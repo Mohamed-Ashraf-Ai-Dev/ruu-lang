@@ -38,6 +38,22 @@ jobs:
           fi
           echo "zig $v"
           echo "RUU_ZIG=$zig" >> "$GITHUB_ENV"
+
+      # One debug key for every build, for the same reason the device workflows carry this step: a
+      # key generated fresh on each runner means the new APK cannot install over the last one
+      # (INSTALL_FAILED_UPDATE_INCOMPATIBLE), so every install needed an uninstall first.
+      #
+      # What this does NOT do, stated narrowly because the narrow claim is the true one: the cache
+      # makes every build FROM THE FIRST CACHED ONE ONWARDS mutually updatable. It cannot reach
+      # backwards. The key that signed the APK built on 16 December 2026 was generated on that
+      # runner and thrown away with it, so the move from that APK to the first cached-key build
+      # still needs ONE uninstall, and that is the only one it needs.
+      - name: Cache the debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.ruu/keystore
+          key: ruu-debug-keystore-v1
+
       - name: Build the APK
         run: |
           node bin/ruu.js build android examples/physlab/main.ruu \

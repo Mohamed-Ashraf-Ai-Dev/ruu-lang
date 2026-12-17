@@ -68,9 +68,14 @@ const capFor = (f) => {
     return { cap, from: `the ${cap}s floor, no recorded weight` };
   }
   const o = overrideFor(f);
+  // An override either names the CI run it came from or says what it is instead. A local measurement
+  // has no run to name, and printing the table's global run beside it would attribute the number to a
+  // run that never measured it - the same stale attribution measured.overrides exists to prevent.
   const from = o && o.run_id
     ? `${measured}s measured x${CAP_FACTOR} (run ${o.run_id} job ${o.job_id})`
-    : `${measured}s measured x${CAP_FACTOR} (${weightsRun})`;
+    : o && o.source
+      ? `${measured}s measured x${CAP_FACTOR} (${o.source})`
+      : `${measured}s measured x${CAP_FACTOR} (${weightsRun})`;
   return {
     cap: Math.max(cap, Math.round(measured * CAP_FACTOR)),
     from,

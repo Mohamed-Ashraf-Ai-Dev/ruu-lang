@@ -1,0 +1,70 @@
+// width_fp: the exact fixed-point width and the rounded pixel width are the same measurement, and
+// neither depends on whether the cache answered or the shaper did.
+//
+// The strings are the 360-string Arabic corpus, not synthetic ones: a width that is an exact
+// multiple of 256 cannot show the difference between rounding up and truncating, and synthetic
+// strings almost never land off that boundary. Real text does.
+//
+// Printed lines:
+//   cache|slots=<n>
+//   cold|i=<i>|px=<n>|fp=<fp>|w=<px>            one per corpus string, first pass
+//   warm|i=<i>|fp=<fp>|w=<px>                   the same strings again, second pass
+//   count|n=<n>|off=<n>|shift=<n>
+// The assertions in tests/width_fp.test.js are: every warm value equals its cold value bit for bit;
+// w == (fp + 255) / 256 for every string; off, the number of strings whose width is not a multiple
+// of 256, is greater than zero; and shift, the number of strings where truncating fp / 256 gives a
+// different pixel than measure() does, is greater than zero - that set is the exposure, and it is
+// empty if the cache ever stores a rounded width instead of the exact one.
+import ttf;
+import kittext;
+import shape;
+import font_data;
+import corpus_data;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn main() {
+  let amiri = load(font_data::font_b64());
+  let px: int64 = 45;
+  let m = kittext::shaped_metrics(amiri, amiri, px, 0);
+  let c = corpus_data::corpus();
+  kittext::width_cache_clear();
+  print("cache|slots=" + to_string(kittext::width_cache_slots()));
+  var off: int64 = 0;
+  var bad: int64 = 0;
+  var shift: int64 = 0;
+  // every 8th corpus string: real text, and sampling rather than all of them keeps the interpreter run
+  // short enough to sit in a test. The count is printed as n and derived from the corpus, never written
+  // down in the test, because a corpus that grows is exactly what made this file assert 45 of 46.
+  var i: uint64 = 0;
+  while i < c.len() {
+    let fp = kittext::measure_fp(&m, c[i]);
+    let w = kittext::measure(&m, c[i]);
+    // The oracle: the shaper's own width, called directly so no cache can answer for it. Without this
+    // a cache that stored a rounded value still prints a number, and fp % 256 != 0 is true for it by
+    // accident, because a pixel count is not usually a multiple of 256 either.
+    let o = shape::measure_rtl(&amiri, c[i], px);
+    if fp != o { bad += 1; }
+    if fp % 256 != 0 { off += 1; }
+    if fp / 256 != w { shift += 1; }
+    if i % 8 == 0 { print("cold|i=" + to_string(i) + "|px=" + to_string(px) + "|fp=" + to_string(fp) + "|w=" + to_string(w)); }
+    i += 1;
+  }
+  i = 0;
+  while i < c.len() {
+    let fp = kittext::measure_fp(&m, c[i]);
+    let w = kittext::measure(&m, c[i]);
+    if i % 8 == 0 { print("warm|i=" + to_string(i) + "|fp=" + to_string(fp) + "|w=" + to_string(w)); }
+    i += 1;
+  }
+  print("count|n=" + to_string((c.len() + 7) / 8) + "|off=" + to_string(off) + "|shift=" + to_string(shift)
+    + "|hits=" + to_string(kittext::width_cache_hits()) + "|bad=" + to_string(bad));
+}
