@@ -249,3 +249,43 @@ binary, keeps its symbols, and is the object the linker consumed.
 The `workflow_dispatch` REST endpoint takes a **branch or tag name** as `ref`, not a commit sha: a sha
 returns 422 "No ref found for: <sha>". Dispatch the branch and take the head sha from `ls-remote` in
 the same command, so the sha in a report is one that was read and not one that was passed in.
+
+## What the verdict job reads
+
+`test (node 22)` runs no tests. It reads a table of job results, and every row that is not `success`
+is a red line naming the job. The table is in the workflow and the rule is in
+`tests/ci_gate_needs.test.js`: every job in `ci.yml` is either in the verdict job's `needs` or named
+in that test's EXEMPT map with the reason it is outside, so a job cannot be added to the PR path and
+left unread.
+
+That rule exists because two lanes were exactly that. The std differential ran on pull_request from
+13 December and was red on three slices, and nothing read it; conformance was gated to dispatch, the
+schedule and a tag for its whole life, so 693 cases were measured on main or by hand and a pull
+request could go green over a tree they would have failed. Both are read now, and both run on every
+event, because a job the verdict reads has to run wherever the verdict runs.
+
+The cost was measured rather than estimated: conformance is 16.5 minutes against test lanes that
+take 58 to 64, so it runs in parallel and adds nothing to a PR's wall clock.
+
+`site` was the third one, and it was the shape this rule was written against: it needs a browser, so
+it was gated to the schedule, a dispatch and a tag and named in the EXEMPT map as outside the PR
+path. #339 removed that event gate and it now runs on every pull request, so it is read like the
+other sixteen and it is no longer exempt - a job that moves into the PR path comes out of EXEMPT in
+the same commit, which is what the exempt check in `tests/ci_gate_needs.test.js` is for.
+
+The jobs that still need a device or a bench stay off the PR path and are in the EXEMPT map with
+their reason.
+
+## A new workflow does not register from a branch
+
+Settled 13 December, after an experiment rather than a reading of the docs: a workflow file that
+contains **only** `workflow_dispatch` does not appear in the repository's workflow list when it is
+pushed to a non-default branch, and a dispatch against it answers 404. A file that also carries a
+`push` trigger registers within about three minutes from the same branch. `signed-app.yml` was
+unreachable for twenty minutes on two branches; a six-line dispatch-only probe file pushed beside it
+did not register either; and the same file registered within seconds of the commit that carried it
+reaching `main`, taking the workflow count from 30 to 31 (workflow id 452398040).
+
+So: land a new workflow on `main` before dispatching it. Do not conclude from a 404 that the file is
+malformed, and do not add a push trigger to force registration - that is a second event nobody
+wants, and the default branch is the actual requirement.
