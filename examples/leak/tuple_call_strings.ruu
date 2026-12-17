@@ -1,0 +1,19 @@
+// REPRO, NOT A PASSING TEST. A tuple that comes back from a CALL with string elements: the callee builds
+// the block and the two strings it holds, and the caller's binding takes the block without the elements.
+// RED on main 4f6e0a24: 3.00 blocks / 27.00 B per iteration. The row is todo-01M9J0E753N5RQG21E44D5J8ZW,
+// and this program is the repro for it - the test file stays on its branch until the behaviour is fixed.
+// The sibling shapes in the same family (tuple_local, tuple_call) already read 0.00.
+fn pair(n: int64) -> (string, string) {
+  let a = to_string(n);
+  let b = a + ":";
+  return (a, b);
+}
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n { let t = pair(i); acc = acc + (len(t.0) as int64) + (len(t.1) as int64); i += 1; }
+  print("done tuple_call_strings " + to_string(n) + " acc " + to_string(acc));
+  return core::ok(());
+}
