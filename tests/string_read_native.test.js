@@ -35,8 +35,12 @@ test('a local read only through a non-retaining native is freed, and the retaine
   const src = readFileSync(join(root, 'compiler/backend/llvm.js'), 'utf8');
   const annotated = (src.match(/, retains: true \s*\}/g) ?? []).length;
   assert.equal(annotated, 7, `the number of natives marked retains: true changed to ${annotated}. If you added a native that keeps a pointer argument, raise this number and say why in the commit; if you removed one, prove it keeps nothing first.`);
-  const derived = (src.match(/retains: true/g) ?? []).length - 2; // the two mentions in the comment above the set
-  assert.ok(derived >= 7, 'the comment above STRING_VALUE_READS still mentions retains: true twice');
+  // ONE COUNT, ON A PATTERN ONLY AN ENTRY CAN MATCH. There was a second assertion here that counted
+  // every `retains: true` in the file and subtracted the two mentions in the comment above the set, so
+  // its pass depended on how many times PROSE said the phrase - the first person to document the
+  // asymmetry better would have seen it go red and "fixed" it by bumping the 2. A guard whose number
+  // is adjusted to keep it green is a number nobody trusts. The count above is the whole check: adding
+  // an eighth retainer changes it, and no comment can.
 
   assert.ok(zigOk, 'zig is missing: this test is the guard for the derived native table and must not be skipped silently');
   assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c): this test must not be skipped silently');
