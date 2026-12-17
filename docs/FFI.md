@@ -106,6 +106,20 @@ adopted and freed.
   `float64`, `string`, unit (return only), a callback, or a struct whose every field is one of the
   scalars. `Vec`, `Result`, `secret`, raw pointers, generics and nested aggregates are refused with
   `E0901`.
+- **`bytes` does not cross to C, and nothing else carries a buffer either.** A `bytes` parameter or
+  result, `&mut int64` and `&Vec<uint32>` are refused with that same `E0901`. Measured on 15 Dec at 25113b9f and again at 1678a534, where both
+  still refuse:
+  `extern "C" fn f(b: bytes)` and `extern "C" fn f(out: &mut int64)` each fail with `extern "C"
+  parameter 'b' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer
+  and a byte length), ... or a struct with only scalar fields`. `bytes` is in the `extern "js"` row
+  of the table above and not in this one, and that is the whole difference: it crosses to a host
+  function, never to a C library. `ffi::call_i64` does not help - it takes up to six `int64` or
+  `float64` arguments and has nothing that can name a Ruu buffer. So a C function that wants a
+  buffer has to own it: allocate in C, return a handle as `int64`, and pass that handle back for
+  every read and write. The other route is a runtime builtin rather than a declaration - the
+  signature table (`std/signatures.js`) does take `bytes`, which is how `mz::gzip` and `img::decode`
+  reach C with one. A declaration shape for an output buffer is an open item,
+  `todo-01M9TAJQGY34MTF59VZX88EF6H`, and this page will describe it when it exists.
 - **`string` in.** Crosses as `(const char* ptr, int64_t len)` (`int32_t` on 32-bit targets). A
   string reaching C holds no NUL: the native backends refuse a string literal containing `\0` with
   `E-BACKEND` (docs/SPEC.md S2.7), so C may also read the pointer as a terminated string. C must
@@ -208,7 +222,8 @@ exit status 134
 
 There is no diagnostic and no build warning: the declaration is well formed and the C side did what
 it was written to do. **What to do:** return memory from `malloc` (or `strdup`) when the result is a
-`string`, or return a length out-parameter and copy the bytes on the Ruu side.
+`string`, or keep the buffer in C and return a handle to it (see `bytes` does not cross to C above:
+a length out-parameter cannot be declared today).
 
 **Status:** open defect, tracked as `todo-01M9QM3AKQ83T8GHVQXR7HE499`.
 
@@ -283,9 +298,11 @@ nul_utf8.ruu:3:9: runtime error [std] binary::to_utf8: a NUL character in a stri
 exit status 1
 ```
 
-**What to do:** do not treat a NUL-containing byte sequence as text. Keep it in `bytes` and pass
-those bytes across the boundary by pointer and length. A program that must behave the same on every
-backend has to assume `to_utf8` can refuse.
+**What to do:** do not treat a NUL-containing byte sequence as text. Keep it in `bytes`, and keep it
+on the Ruu side: there is no `extern "C"` shape that passes a `bytes` buffer to C, by pointer and
+length or otherwise (see `bytes` does not cross to C above), so a C function that needs those bytes
+has to allocate and own them itself and hand back a handle. A program that must behave the same on
+every backend has to assume `to_utf8` can refuse.
 
 **Status:** open defect, tracked as `todo-01M9QNE8MSGZN7EKG27WH0928C`. A fix is written and waiting
 on the gate, so this is the first of the four to go.
