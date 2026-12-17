@@ -321,8 +321,59 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }, "ruu-http").start();
   }
 
+  // "<seq> <done 0|1> <kind>\n<text>". The kind is the third header field so an old program that
+  // reads only head[1] is unaffected, and a new program can tell whether the wrapper it is running
+  // inside knows the type command at all: an old wrapper writes two fields, so the new program sees
+  // no kind and keyboard_type() answers false instead of pretending the field is numeric.
+  // "<seq> <done 0|1> <kind> <selStart> <selEnd>\n<text>". The selection is written in the same
+  // atomic write as the text it belongs to, so the two cannot drift: a reader that opens the file
+  // once has a caret that is an offset into the text in that same file, and the seq says which
+  // version it read. A selection published on its own would be a second source of truth and would
+  // disagree with the text the first time either one was trimmed or replaced.
   private void kbWrite(String text, boolean done) {
-    atomicWrite("kbd_text.txt", (++kbSeq) + " " + (done ? 1 : 0) + "\n" + text);
+    int ss = kb == null ? 0 : Math.max(0, kb.getSelectionStart());
+    int se = kb == null ? 0 : Math.max(0, kb.getSelectionEnd());
+    // A password field's characters never reach the file. The header still moves - the seq, the done
+    // flag, the kind and the selection are all published - but the text is written empty and the
+    // characters are answered from memory instead, through Bridge's "S" op (secretText below). This
+    // is the whole fix: kbd_text.txt is a file in the app's files directory, and a password typed
+    // into a Ruu app was being written to it on every keystroke.
+    String body = "password".equals(kbTypeName) ? "" : text;
+    atomicWrite("kbd_text.txt", (++kbSeq) + " " + (done ? 1 : 0) + " " + kbTypeName + " " + ss + " " + se + "\n" + body);
+  }
+
+  private int lastSelStart = -1, lastSelEnd = -1;
+
+  // The EditText has no selection-changed callback, and a subclass would change the dex for one
+  // method; the poll loop already runs every 150 ms, so the selection is compared there and the file
+  // is rewritten when the user moves the caret.
+  private void pollSelection() {
+    if (kb == null) return;
+    int s = kb.getSelectionStart(), e = kb.getSelectionEnd();
+    if (s < 0 || e < 0) return;
+    if (s == lastSelStart && e == lastSelEnd) return;
+    lastSelStart = s; lastSelEnd = e;
+    kbWrite(kb.getText().toString(), false);
+  }
+
+  private String kbTypeName = "text";
+
+  // The keyboard's kind of field. Suggestions and autocorrect are off for the two kinds where the
+  // text is not prose (email, password): Android turns learning off for a password variation on its
+  // own, and NO_SUGGESTIONS says it for both rather than trusting the platform to keep the promise.
+  private void kbSetType(String kind) {
+    int t = android.text.InputType.TYPE_CLASS_TEXT;
+    String name = kind;
+    if (kind.equals("number")) { t = android.text.InputType.TYPE_CLASS_NUMBER; }
+    else if (kind.equals("decimal")) { t = android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL; }
+    else if (kind.equals("phone")) { t = android.text.InputType.TYPE_CLASS_PHONE; }
+    else if (kind.equals("email")) { t = android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS; }
+    else if (kind.equals("password")) { t = android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS; }
+    else if (kind.equals("multiline")) { t = android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE; }
+    else { name = "text"; }
+    kbTypeName = name;
+    kb.setSingleLine(!name.equals("multiline"));
+    kb.setInputType(t);
   }
 
   // ---- sfx: sound-file playback. One MediaPlayer per handle; every call runs on its own
@@ -421,6 +472,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   }
 
   private void handleKbd() {
+    pollSelection();
     String req = readFile("kbd_req.txt").trim();
     if (req.length() == 0 || req.equals(lastKbdReq) || kb == null) return;
     lastKbdReq = req;
@@ -432,6 +484,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (p[1].equals("show")) { kb.requestFocus(); imm.showSoftInput(kb, InputMethodManager.SHOW_FORCED); }
         else if (p[1].equals("hide")) imm.hideSoftInputFromWindow(kb.getWindowToken(), 0);
         else if (p[1].equals("clear")) { kb.setText(""); kbWrite("", false); }
+        else if (p[1].equals("type") && p.length >= 3) { kbSetType(p[2]); kbWrite(kb.getText().toString(), false); }
+        else if (p[1].equals("sel") && p.length >= 4) {
+          int a = Integer.parseInt(p[2]), z = Integer.parseInt(p[3]);
+          int n = kb.getText().length();
+          if (a < 0) a = 0; if (a > n) a = n;
+          if (z < a) z = a; if (z > n) z = n;
+          kb.setSelection(a, z);
+          lastSelStart = a; lastSelEnd = z;
+          kbWrite(kb.getText().toString(), false);
+        }
       } catch (Throwable ignored) { }
     });
   }
@@ -2864,6 +2926,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       public void ask(String permission, int code) { requestPermissions(new String[]{ permission }, code); }
       public Object context() { return MainActivity.this; }
       public String permState(String permission) { return permStateOf(permission); }
+      // Only for a password field: every other kind keeps the file protocol, which is the one that
+      // works before the bridge is initialised and the one a program already knows.
+      public String secretText() {
+        if (kb == null || !"password".equals(kbTypeName)) return null;
+        return kb.getText().toString();
+      }
     });
     try {
       init(b);
@@ -3250,7 +3318,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     root.setOnApplyWindowInsetsListener((v, wi) -> {
       int l, t, r, b;
       if (android.os.Build.VERSION.SDK_INT >= 30) {
-        android.graphics.Insets in = wi.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+        // The soft keyboard is an inset of its own, and on API 30+ an edge-to-edge window is not
+        // resized for it: without ime() here the surface stayed full height under the keyboard and
+        // a program drawing a text field had it covered the moment the user typed. getInsets over
+        // the union answers the larger of the navigation bar and the keyboard on each side, so the
+        // padding is the keyboard height while it is up and the bar height when it is not.
+        android.graphics.Insets in = wi.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout() | android.view.WindowInsets.Type.ime());
         l = in.left; t = in.top; r = in.right; b = in.bottom;
       } else {
         l = wi.getSystemWindowInsetLeft(); t = wi.getSystemWindowInsetTop();
@@ -3258,7 +3331,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       }
       insL = l; insT = t; insR = r; insB = b;
       if (!bleed) v.setPadding(l, t, r, b); else v.setPadding(0, 0, 0, 0);
-      step("insets l=" + l + " t=" + t + " r=" + r + " b=" + b + (bleed ? " (full bleed: not applied)" : " applied as padding"));
+      step("insets l=" + l + " t=" + t + " r=" + r + " b=" + b + (bleed ? " (full bleed: not applied)" : " applied as padding") + " (b includes the soft keyboard)");
       return wi;
     });
     sv.addOnLayoutChangeListener((v, a, b2, c, d, e, f, g, h) -> publishScreen(root, sv, bleed));

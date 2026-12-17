@@ -14,7 +14,7 @@ the app directory ($GFX_DIR) every 150 ms and answers with response files. No ne
 | `http_post(url, content_type, body) -> Result<string>` | http_req.txt, http_resp.txt | POST with a verbatim UTF-8 body (spaces are stripped from the content type); same reply rules as http_get |
 | `play_tone(hz, ms) -> Result<bool>` | snd_req.txt, snd_resp.txt | AudioTrack, 22.05 kHz mono; Ok means the playback head reached the end |
 | `accel() -> Result<Accel>` | accel.txt | x, y, z in 1/1000 m/s2 and an event count, about 10 updates per second from onResume |
-| `keyboard_show/hide/clear`, `keyboard_text`, `keyboard_done` | kbd_req.txt, kbd_text.txt | hidden EditText, system IME, Done key sets `keyboard_done` |
+| `keyboard_show/hide/clear`, `keyboard_text`, `keyboard_done`, `keyboard_type(kind)`, `keyboard_sel`, `keyboard_set_sel(start, end)` | kbd_req.txt, kbd_text.txt | hidden EditText, system IME, Done key sets `keyboard_done`; `keyboard_type` asks for text, number, decimal, phone, email, password or multiline, and answers `true` only when the wrapper applied it (the kind is the third field of kbd_text.txt's header, so an old wrapper answers `false` instead of quietly typing into a prose field; the selection is published in the same atomic write as the text it is an offset into, with the header's seq saying which version, so a caret can never be read against a text it does not belong to, and an old wrapper answers `android::no_sel` rather than a caret at 0) |
 | `sleep_ms(ms)` | none | the module owns the `ruu_gfx_sleep` extern |
 
 Also in this change: `ruu build android --net-allow=host[,host]` and `--link=<lib.a|obj.o>` (repeatable).
@@ -867,7 +867,7 @@ Then, on a bundle this toolchain produced:
 universal APK is inside the `.apks` zip as `universal.apk`; unpack it and compare its manifest with
 the APK `--type=release-apk` produced from the same program: every attribute should match, and the
 only additions are bundletool's own `meta-data` (`com.android.dynamic.apk.fused.modules`). That
-comparison is how the opt-in `<application>` attributes (`allowBackup`, `largeHeap`,
+comparison is how the `<application>` attributes the project sets (`allowBackup`, `largeHeap`,
 `windowSoftInputMode`) were shown to survive the bundle-to-APK path.
 
 One trap for the test helpers: bundletool deflates `AndroidManifest.xml`, and `readStoredEntry` in
@@ -1198,7 +1198,7 @@ correctly in a dump and is ignored on the device.
 | `android:extractNativeLibs` | `true` | The installer unpacks `lib/<abi>/*.so`. Without it a library can end up never extracted and `System.loadLibrary` fails at run time with nothing at install time to show for it. |
 | `android:debuggable` | `true` for `--type=debug-apk`, `false` otherwise | `adb shell run-as` is how a CI run reads the app's own files; a release build must not carry it. The same resolved value now goes to both writers, so a release bundle is not debuggable while the APK is not. |
 | `android:requestLegacyExternalStorage` | `true` only when `WRITE_EXTERNAL_STORAGE` is declared | That permission carries `maxSdkVersion="28"`, so 29 is the one level where the flag means anything. |
-| `android:allowBackup` | not written unless asked | Whether an app's state follows the user to a new phone is the app author's call. `--allow-backup` / `--no-allow-backup`, or `"allowBackup": true\|false` in `ruu.json`, states it either way; without it the platform default stands. |
+| `android:allowBackup` | `false` unless the project asks for `true` | Whether an app's state follows the user to a new phone is the app author's call, but the default is off: the wrapper's files directory holds `kbd_text.txt`, so a project that said nothing about backup was shipping whatever was last typed to the user's next phone. `--allow-backup` / `--no-allow-backup`, or `"allowBackup": true\|false` in `ruu.json`, states it either way, and asking for `true` still gets `true`. |
 | `android:largeHeap` | not written unless asked | `--large-heap`, or `"largeHeap": true`. |
 | `android:windowSoftInputMode` | not written unless asked | `--soft-input=<mode>` takes the platform's numeric value (`0x10` is `adjustResize`), or `"windowSoftInputMode": 16` in `ruu.json`. |
 

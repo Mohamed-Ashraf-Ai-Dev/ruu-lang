@@ -39,6 +39,12 @@ import { show as showType } from '../types/types.js';
 // JNI function pointers is exactly the kind of thing that has to be generated from a real jni.h
 // and run against a real JVM (tests/bridge_host.test.js) rather than retyped by hand.
 const ANDROID_BRIDGE_C = readFileSync(new URL('./android_bridge.c', import.meta.url), 'utf8');
+// The same two symbols for a build that links no JVM: an executable target has no Android bridge
+// object on its link line, and android.ruu imports androidapi, so without this a host program that
+// imports android fails to link on ruu_bridge_ready (tests/android_platform/platform.ruu). The
+// answers there are "not ready" and "no call", which sends androidapi::request() to the file
+// channel - the path a host test drives.
+const ANDROID_BRIDGE_HOST_C = readFileSync(new URL('./android_bridge_host.c', import.meta.url), 'utf8');
 
 // Integers the backend represents in one 64-bit word. Wider types need a multi-word
 // representation this version does not have, so they are refused instead of truncated.
@@ -4282,7 +4288,15 @@ function auditFreestanding(zig, rt, dir) {
       const instrSites = !!process.env.RUU_SITE_INSTR;
       writeFileSync(join(dir, 'program.ll'), (instrSites ? instrumentSites(ll) : ll) + fsRootGlobals(opts));
       if (instrSites) writeFileSync(join(dir, 'ruu_sites.c'), SITES_RT_C);
-      const rtC = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(null, ll) + RUU_RT_C;
+      // A host executable has no JVM in the process, so the direct bridge is not there - but the
+      // two symbols still have to exist: android.ruu imports androidapi, so any program that
+      // imports android references ruu_bridge_ready, and without a definition the link fails on a
+      // symbol that IS defined, in a file that is not on the link line (that is how
+      // tests/android_platform/platform.ruu went red on #309: "undefined symbol:
+      // ruu_bridge_ready" while android_bridge.c sat there defining it). It has to be part of the
+      // runtime source BEFORE the cache key is taken, or a cached runtime without the symbols
+      // keeps being served.
+      const rtC = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(null, ll) + RUU_RT_C + "\n" + ANDROID_BRIDGE_HOST_C;
       const rtSrc = Buffer.from(rtC, 'utf8');
       auditFreestanding(zig, rtC, dir);
       const run = (args) => {

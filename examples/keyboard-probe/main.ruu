@@ -1,0 +1,108 @@
+// Device probe for the keyboard chain, in two phases, one run.
+//
+// Phase A asks the question the item is about: a password typed into a Ruu app must not reach disk.
+// The wrapper publishes the keyboard's text to kbd_text.txt on every keystroke - that is how a Ruu
+// program receives text at all - so before this change a password was written character by
+// character and Auto Backup would have carried it off the device. The fix keeps a password field's
+// characters in the wrapper's memory, answers them through the direct bridge, and writes the file's
+// text empty for that field.
+//
+// Phase B asks whether the caret is where the program says, by asserting the TEXT after an edit
+// rather than the selection numbers: a setter that records a request and is ignored passes every
+// assertion about selection values and fails this one.
+//
+// THE RUN, exactly, and tools/device-tests-keyboard.sh is the script that does it:
+//   1. launch, wait for ready_password=1, then `adb shell input text 'Secret123'`
+//   2. wait for after_hide_file_has_secret=, which is the end of phase A
+//   3. wait for ready_caret=1, then `adb shell input text 'X'`
+// PASS means: secret=[Secret123], text_in_file=[], file_has_secret=false,
+// after_hide_file_has_secret=false, and after=[abXcd].
+//
+// Every value below is printed by this program, not by the script around it: the characters come
+// from keyboard_secret(), the file's text from keyboard_text(), and the two file checks read
+// kbd_text.txt themselves through fs::read_text. A screenshot proves nothing here.
+import android;
+
+fn file_text() -> string {
+  let dir = os::env("GFX_DIR") ?? "";
+  match fs::read_text(dir + "/kbd_text.txt") {
+    Ok(t) => { return t; }
+    Err(e) => { return ""; }
+  }
+}
+
+fn file_holds(needle: string) -> bool {
+  if string::char_len(needle) == 0 {
+    // An empty needle is not evidence of anything, and string::find would say yes to it.
+    return false;
+  }
+  match string::find(file_text(), needle) {
+    some(at) => { return at >= 0; }
+    none => { return false; }
+  }
+}
+
+fn main() {
+  // ---- phase A: a password's characters must never reach the file ----------------------------
+  print("probe=password");
+  print("applied=" + to_string(android::keyboard_type("password")));
+  print("show=" + to_string(android::keyboard_show()));
+  print("ready_password=1");
+  var waited: int64 = 0;
+  var secret = "";
+  while string::char_len(secret) == 0 && waited < 20000 {
+    os::sleep(100);
+    waited = waited + 100;
+    match android::keyboard_secret() {
+      Ok(s) => { secret = s; }
+      Err(e) => { }
+    }
+  }
+  print("waited_ms=" + to_string(waited));
+  print("secret=[" + secret + "]");
+  print("text_in_file=[" + android::keyboard_text() + "]");
+  print("file_has_secret=" + to_string(file_holds(secret)));
+  print("hide=" + to_string(android::keyboard_hide()));
+  print("show_again=" + to_string(android::keyboard_show()));
+  os::sleep(300);
+  print("after_hide_file_has_secret=" + to_string(file_holds(secret)));
+  print("hide_again=" + to_string(android::keyboard_hide()));
+
+  // ---- phase B: the caret goes where the program says, and an edit lands there ----------------
+  print("probe=caret");
+  print("type=" + to_string(android::keyboard_type("text")));
+  print("show_b=" + to_string(android::keyboard_show()));
+  print("clear=" + to_string(android::keyboard_clear()));
+  // Seed the field the way a program would: it owns the text, writes it, and says where the caret
+  // should be. GFX_DIR is the wrapper's own directory - an Android app has no cwd to resolve a
+  // relative path against.
+  let dir = os::env("GFX_DIR") ?? "";
+  match fs::write_text(dir + "/kbd_text.txt", "1 0 text 4 4\nabcd") {
+    Ok(_) => { print("seeded"); }
+    Err(e) => { print("seed=ERR " + e.code); }
+  }
+  print("set=" + to_string(android::keyboard_set_sel(2, 2)));
+  match android::keyboard_sel() {
+    Ok(s) => { print("sel_before=" + to_string(s.start) + "," + to_string(s.end) + " seq=" + to_string(s.seq)); }
+    Err(e) => { print("sel_before=ERR " + e.code); }
+  }
+  print("ready_caret=1");
+  var text = android::keyboard_text();
+  var waited_b: int64 = 0;
+  while text == "abcd" && waited_b < 20000 {
+    os::sleep(100);
+    waited_b = waited_b + 100;
+    text = android::keyboard_text();
+  }
+  print("waited_ms_b=" + to_string(waited_b));
+  print("after=[" + text + "]");
+  match android::keyboard_sel() {
+    Ok(s) => { say_sel(s.start, s.end, s.seq); }
+    Err(e) => { print("sel_after=ERR " + e.code); }
+  }
+  print("hide_end=" + to_string(android::keyboard_hide()));
+}
+
+fn say_sel(start: int64, end: int64, seq: int64) {
+  print("sel_after=" + to_string(start) + "," + to_string(end) + " seq=" + to_string(seq));
+}

@@ -365,9 +365,15 @@ export function androidBuildArgs(raw) {
     link: raw.link ?? [],
     links: raw.links ?? [],
     queries: raw.queries ?? [],
-    // android:allowBackup, android:largeHeap and android:windowSoftInputMode are opt-in: a Ruu app
-    // ships without them unless the project asks, so the platform default stands (manifest-attrs.js).
-    allowBackup: raw.allowBackup,
+    // android:largeHeap and android:windowSoftInputMode are opt-in: a Ruu app ships without them
+    // unless the project asks, so the platform default stands (manifest-attrs.js).
+    //
+    // android:allowBackup is the one attribute whose PLATFORM DEFAULT is not safe here, so it is
+    // written as false unless the project asks for true. The wrapper publishes the keyboard's text
+    // to kbd_text.txt in the app's files directory on every keystroke - that is how a Ruu program
+    // receives text at all - and Auto Backup would take that directory off the device. A project
+    // that wants its state to follow the user to a new phone sets allowBackup: true and gets it.
+    allowBackup: raw.allowBackup ?? false,
     largeHeap: raw.largeHeap,
     windowSoftInputMode: softInputMode(raw.windowSoftInputMode),
     outDir: raw.outDir ?? 'build',

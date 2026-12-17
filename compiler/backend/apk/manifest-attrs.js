@@ -39,8 +39,10 @@ export function applicationAttributes(spec) {
   // System.loadLibrary fails at run time with nothing at install time to show for it.
   add('extractNativeLibs', ATTR.EXTRACT_NATIVE_LIBS, 'bool', true);
   add('debuggable', ATTR.DEBUGGABLE, 'bool', spec.debuggable !== false);
-  // The app's own state following the user to a new phone is the app author's call: the platform
-  // default stays unless the project says otherwise, either way.
+  // The app's own state following the user to a new phone is the app author's call, but the
+  // platform default (true) is not a safe one for a Ruu app: the wrapper keeps the keyboard's text
+  // in a file in the app's files directory, so a default backup would carry keystrokes off the
+  // device. build_android.js writes false unless the project asks for true.
   if (spec.allowBackup !== undefined) add('allowBackup', ATTR.ALLOW_BACKUP, 'bool', !!spec.allowBackup);
   if (spec.largeHeap) add('largeHeap', ATTR.LARGE_HEAP, 'bool', true);
   // WRITE_EXTERNAL_STORAGE is not grantable on API 29 without the legacy flag. The permission itself
