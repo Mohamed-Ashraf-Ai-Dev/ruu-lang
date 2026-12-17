@@ -179,6 +179,14 @@ final class Bridge {
   private static String dispatch(String rest) throws Bad {
     if (rest.length() == 0) throw new Bad("bad_op", "empty request");    String[] t = rest.split(" +");
     String op = t[0];
+    // S: the password field's text, from memory. Never from kbd_text.txt - that file is the thing
+    // this op exists to keep the characters out of.
+    if (op.equals("S")) {
+      if (t.length != 1) throw new Bad("bad_op", "S takes nothing");
+      String secret = (host == null) ? null : host.secretText();
+      if (secret == null) throw new Bad("no_secret", "no password field is open");
+      return "ok s" + esc(secret);
+    }
     if (op.equals("h")) {
       if (t.length != 1) throw new Bad("bad_op", "h takes nothing");
       return "ok n=" + handles.size() + " cap=" + HANDLE_CAP;
@@ -405,6 +413,12 @@ final class Bridge {
     // and the bridge never invents a word. Null on a host that cannot, and then the three-value
     // reading below is all there is.
     default String permState(String permission) { return null; }
+    // The password field's text, from memory and only from memory. A Ruu program receives text
+    // through a file (kbd_text.txt) on every keystroke, which for a password field means the
+    // characters are written to disk; this answers them without a file, so the only copy is in this
+    // process's memory and in the program's. Null when no password field is open, and then the
+    // caller is told no rather than handed an empty string that looks like an empty password.
+    default String secretText() { return null; }
   }
 
   private static volatile Host host = null;
