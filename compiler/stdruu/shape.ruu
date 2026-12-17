@@ -420,7 +420,7 @@ pub fn memo_stats() -> string {
 // allocations a frame on the probe's eight text runs, for a layout that had not changed since the
 // first frame. The copy bought nothing: the triples are already absolute and already there.
 fn lay_slot(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> int64 {
-  let fp = ttf::face_identity(f.data, f.face);
+  let fp = f.identity;
   var i: uint64 = 0;
   while i < mo_t.len() {
     if mo_fp[i] == fp && mo_px[i] == px && mo_xr[i] == x_right && mo_yb[i] == y_base && mo_t[i] == s {
@@ -543,7 +543,7 @@ var mw_hit: int64 = 0;
 var mw_miss: int64 = 0;
 
 pub fn measure_ltr(f: &ttf::Font, s: string, px: int64) -> int64 {
-  let fp = ttf::face_identity(f.data, f.face);
+  let fp = f.identity;
   var i: uint64 = 0;
   while i < mw_t.len() {
     if mw_fp[i] == fp && mw_px[i] == px && mw_t[i] == s {
