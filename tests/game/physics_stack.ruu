@@ -195,9 +195,12 @@ fn main() {
   // count: the pile was thrown out of the world (bodies 85 to 206 units away), not merely slid.
   // That defect stopped reproducing with adaptive per-island iterations, and these four were the
   // red test the header above asks for: 20 boxes now end 9.97 from the origin asleep at both
-  // counts (slides 0.281 and 0.214), 24 boxes end 13.96 and 13.95 asleep (slides 0.121 and 0.328).
-  // So the assertion is the defect read backwards - inside the world, not toppled, asleep - and
-  // the measured slide stays in the detail line.
+  // counts, 24 boxes end 13.96 and 13.95 asleep. THE SLIDES IN THIS PARAGRAPH ARE SNAPSHOTS, NOT
+  // CONSTANTS: on 903c4289 at 10/4 and 16/8 they read 0.064340 and 0.028955 for twenty boxes and
+  // 0.135517 and 0.066671 for twenty-four, where an earlier tree read 0.281/0.214 and 0.121/0.328.
+  // They move because the sleep rule freezes a settling transient (see rows 11-13), so the rows
+  // assert the 1.0 bound and the asleep flag and print the slide; nothing here asserts a value.
+  // So the assertion is the defect read backwards - inside the world, not toppled, asleep.
   let s20a = run_stack(20, 10, 4, steps);
   fails += check("stack 20 stays in the world and sleeps at 10/4", s20a.4 < 50.0 && glmath::abs(s20a.0) < 1.0 && s20a.3 && glmath::abs(s20a.2) < 0.1, detail("10/4", s20a));
   let s20b = run_stack(20, 16, 8, steps);
