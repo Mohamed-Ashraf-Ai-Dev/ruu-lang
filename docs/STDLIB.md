@@ -1285,7 +1285,8 @@ the boundary rule that gets it right, generated from the Unicode 16.0 data files
 (`compiler/backend/gen_unicode_grapheme.mjs` rebuilds `unicode_data.ruu` from
 `GraphemeBreakProperty.txt` and `emoji-data.txt`).
 
-`boundaries(s)` gives the byte offset where each cluster starts, `graphemes(s)` the clusters
+`boundaries(s)` gives the CODE POINT index where each cluster starts - not a byte offset, and only a
+`string::slice` index because `string::slice` counts code points too - `graphemes(s)` the clusters
 themselves, `grapheme_len(s)` how many there are, `grapheme_at(s, k)` one of them (none past the
 end), `slice_graphemes(s, start, end)` a range of them, and `reverse_graphemes(s)` the text
 reversed cluster by cluster, so a letter keeps its diacritic and a flag stays one flag.
@@ -1295,7 +1296,7 @@ reversed cluster by cluster, so a letter keeps its diacritic and a flag stays on
 import unicode;
 
 fn main() {
-  print(to_string(unicode::grapheme_len("مَرْحَبًا")));   // 5 clusters, 10 code points
+  print(to_string(unicode::grapheme_len("مَرْحَبًا")));   // 5 clusters, 9 code points, 18 bytes
   print(to_string(unicode::graphemes("a🇪🇬b")));          // the flag is one cluster
   print(unicode::reverse_graphemes("مَرْحَبًا"));
 }
