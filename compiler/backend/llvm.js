@@ -8372,8 +8372,25 @@ class FnGen {
     const dbg = !!process.env.RUU_FLUSH_DBG;
     let popped = 0, emitted = 0, dropped = [], namesPopped = [];
     if (this.terminated) {
-      if (dbg) console.error(`FLUSH terminated mark=${mark} have=${this.frees().length} -> entries DROPPED: ${this.frees().slice(mark).map((f) => f.name).join(',') || '(none)'}`);
-      this.frees().length = mark; return;
+      // A block that left early still owns what its lets took: the release calls go in front of the
+      // terminator instead of being dropped. Dropping them was silent - the entry was popped, nothing
+      // was emitted, and the program leaked with correct values, which is the quietest way to be wrong.
+      const before = [];
+      const droppedNames = [];
+      while (this.frees().length > mark) {
+        const f = this.frees().pop();
+        if (!f.appendCell) continue;
+        const slot = this.scope.get(f.name);
+        if (!slot || !slot.append) { droppedNames.push(f.name); continue; }
+        before.push(`  call void @ruu_rt_release_local(ptr ${slot.append})`);
+      }
+      if (dbg || droppedNames.length) console.error(`FLUSH terminated mark=${mark} emitted=${before.length} dropped=${droppedNames.length ? droppedNames.join(',') : '0'}`);
+      if (process.env.RUU_FLUSH_ASSERT && droppedNames.length) throw new Error(`flushFrees: a terminated block dropped ${droppedNames.length} release(s): ${droppedNames.join(',')}`);
+      if (before.length) {
+        const at = Math.max(0, this.cur.length - 1);
+        this.cur.splice(at, 0, ...before.reverse());
+      }
+      return;
     }
     while (this.frees().length > mark) {
       const f = this.frees().pop();
@@ -8382,7 +8399,12 @@ class FnGen {
       const slot = this.scope.get(name);
       if (f.appendCell) {
         if (slot && slot.append) { this.ins(`  call void @ruu_rt_release_local(ptr ${slot.append})`); emitted++; }
-        else dropped.push(name);
+        else {
+          dropped.push(name);
+          // AN ENTRY THAT CANNOT PRODUCE ITS CELL IS AN INTERNAL ERROR, not a skip: a flush that pops an
+          // entry and emits nothing is a dropped free, and without this it is silent.
+          if (process.env.RUU_FLUSH_ASSERT) throw new Error(`flushFrees: entry '${name}' popped with no append cell to release`);
+        }
         continue;
       }
       if (f.closureHelper) {
