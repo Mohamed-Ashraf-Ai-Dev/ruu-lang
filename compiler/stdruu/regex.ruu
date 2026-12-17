@@ -18,8 +18,11 @@
 // that, and every caller that slices a span by hand has to do the same.
 //
 // THE DIALECT, AND WHY IT IS STATED HERE. The engine is PCRE2, so PCRE2 syntax is the language's
-// syntax. On the interpreter and the js backend the engine is node's RegExp (compiled with the u
-// flag), and the two engines agree on the core that almost every pattern uses: literals, classes,
+// syntax. ON THE INTERPRETER AND THE JS BACKEND THIS MODULE CURRENTLY REFUSES WHOLESALE with
+// rx::unsupported_backend - the js half below is a TARGET and not a description of today, and a target
+// described without saying it is a target is the same defect as a guard whose check is narrower than
+// its claim. When it lands, the engine there will be node's RegExp (compiled with the u flag), and the
+// two engines agree on the core that almost every pattern uses: literals, classes,
 // quantifiers (greedy and lazy), groups, alternation, anchors, \d \w \s \b, named groups and \k<name>
 // backreferences, lookahead and lookbehind, and \p{...} Unicode classes. They differ outside it:
 // PCRE2 has possessive quantifiers (a++), atomic groups (?>...), \K, recursion (?R), \Q...\E, \A \z,
