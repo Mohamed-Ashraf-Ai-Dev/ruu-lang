@@ -9828,7 +9828,14 @@ FnGen.prototype.exprInner = function (e) {
           if (p.value === '') continue;
           operand = this.g.stringGlobal(p.value);
         } else {
+          // A BARE NAME INSIDE A CONCAT IS A NON-RETAINING READ: concat copies both inputs, so the
+          // source keeps its block and may still release it at its own exit. Without this the read
+          // cleared the local's record and the block was owned by neither end.
+          const bare = p.expr && p.expr.type === 'Path' && Array.isArray(p.expr.segments) && p.expr.segments.length === 1;
+          const prev = this.nonRetainingRead;
+          if (bare) this.nonRetainingRead = true;
           const sv = this.toStringOf(this.expr(p.expr), p.expr);
+          this.nonRetainingRead = prev;
           operand = sv.text; operandFresh = !!sv.fresh;
         }
         if (acc === null) { acc = operand; accFresh = operandFresh; continue; }
