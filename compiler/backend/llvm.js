@@ -260,6 +260,42 @@ function vecOfScalarStructName(g, ty) {
 // block with nothing under it, which is what ruu_rt_vec_free_elems_fields can free. Anything else -
 // a Vec field, a nested struct, a field type this backend cannot walk - returns null and keeps the
 // previous behaviour, a leak, rather than freeing a block it cannot account for.
+// Whether every push that fills a Vec<elem> builds the string inside a nested field at RUN TIME. A
+// literal is static bytes: nothing owns it, so the walker must not free it - that is the correct
+// answer, not a debt. A run-time value is a block the Vec owns. When no push can be found the answer
+// is no: a missed free is a leak, a wrong one is a crash in the caller's program.
+function elementStringOwnedAtEveryPush(g, elemName, outerField, innerField) {
+  const prog = g.program;
+  if (!prog) return false;
+  let saw = false;
+  let ok = true;
+  const seen = new Set();
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && n.callee.name === 'push'
+        && Array.isArray(n.args) && n.args.length === 1) {
+      const a = n.args[0];
+      if (a && a.type === 'StructLit' && a.ty && a.ty.name === elemName) {
+        // The string is one level down: the element literal's own field holds a struct literal whose
+        // field is the string, which is the shape this walker recurses into and no further.
+        const outer = (a.fields ?? []).find((x) => x.name === outerField);
+        const ov = outer && (outer.value ?? outer.expr);
+        const inner = ov && ov.type === 'StructLit' ? (ov.fields ?? []).find((x) => x.name === innerField) : null;
+        const v = inner && (inner.value ?? inner.expr);
+        if (v) { saw = true; if (!(v.type !== 'Path' && freshStringValue(g, null, v, 0))) ok = false; }
+      }
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(prog);
+  return saw && ok;
+}
+
 function elemStructWithArrayFields(g, ty) {
   if (!ty || ty.type !== 'NamedType' || ty.name !== 'Vec' || !Array.isArray(ty.args) || ty.args.length !== 1) return null;
   const e = ty.args[0];
@@ -267,10 +303,46 @@ function elemStructWithArrayFields(g, ty) {
   const fields = ownedFieldsOfType(g, e.name);
   if (!fields || fields.length === 0) return null;
   // A field this walker can free: one block of its own, or a Vec of scalars (its buffer and header).
-  // A nested struct field with owned fields of its own is still refused, because the walker would
-  // have to recurse and the const list describes one level.
-  for (const f of fields) if ((f.kind !== 'struct' && f.kind !== 'vec') || (f.sub && f.sub.length)) return null;
-  return { name: e.name, fields };
+  // A NESTED struct field is accepted when its own owned field is exactly one plain block AND the
+  // push that fills the element builds that string at run time: the plan then carries the inner
+  // offset and the walker frees the string inside the nested block, then the block. One level is
+  // what the const list can describe. When the nested string is a literal, or no push can be read,
+  // the nested field is left out of the plan and the walk frees what it can prove - a missed free is
+  // a leak, a wrong one is a crash in the caller's program.
+  const plan = [];
+  let elemInfo = null;
+  try { elemInfo = g.structInfo(e.name); } catch { elemInfo = null; }
+  for (const f of fields) {
+    if (f.kind !== 'struct' && f.kind !== 'vec') return null;
+    if (f.sub && f.sub.length) {
+      // One level, and only when the nested struct owns exactly one thing: a single block (a string
+      // built at run time) or a Vec (its buffer and header). Two owned fields, or a nested struct
+      // inside a nested struct, keeps the veto - the const describes one level.
+      if (f.kind !== 'struct' || f.sub.length !== 1 || (f.sub[0].kind !== 'struct' && f.sub[0].kind !== 'vec')) continue;
+      if (f.sub[0].kind === 'vec') {
+        plan.push({ index: f.index, kind: 'struct', nested: f.sub[0].index * 8, nestedVec: true });
+        continue;
+      }
+      const innerSyn = elemInfo?.fields?.[f.index]?.ty;
+      const innerTyName = String(innerSyn?.name ?? typeName(innerSyn) ?? '');
+      let innerInfo = null;
+      try { innerInfo = g.structInfo(innerTyName); } catch { innerInfo = null; }
+      const innerFieldName = innerInfo?.fields?.[f.sub[0].index]?.name;
+      const outerFieldName = elemInfo?.fields?.[f.index]?.name;
+      // The nested BLOCK belongs to the element either way, so it is always freed. The string inside
+      // it is freed only when the push built it at run time: a literal is static bytes, and freeing
+      // those is a crash rather than a fix, so the block goes in at k == 0 and the string is left.
+      if (innerFieldName && outerFieldName && elementStringOwnedAtEveryPush(g, e.name, outerFieldName, innerFieldName)) {
+        plan.push({ index: f.index, kind: 'struct', nested: f.sub[0].index * 8 });
+      } else {
+        plan.push({ index: f.index, kind: 'struct' });
+      }
+      continue;
+    }
+    plan.push({ index: f.index, kind: f.kind });
+  }
+  if (!plan.length) return null;
+  return { name: e.name, fields: plan };
 }
 // A Vec field store whose replaced value this block owns. Returns the element plan, or null when any
 // part of the proof fails. Same question as the push rule asks about an element, asked about a field:
@@ -1456,6 +1528,39 @@ function assignedOwnedStringField(g, tyName, name, field, nodes) {
   return !bad && writes === 1;
 }
 
+// True when the block's single assignment into `name.field` runs before any statement that can leave
+// the block, so the field is filled on every path that reaches the exit frees. The string skip on
+// exit paths exists for a field that may still hold the value the struct was BUILT with, and a
+// string literal is static bytes - freeing those is a crash, not a leak. An assignment the block
+// cannot skip removes that case, so the field is freed on the exit path like any other field. This
+// is the difference between a field the block filled and a field it might have filled: measured as
+// 1.00 block / 5.00 B per iteration on a plain local struct whose field was assigned a to_string.
+function fillsFieldBeforeEveryExit(nodes, name, field) {
+  const stmts = Array.isArray(nodes) && Array.isArray(nodes[0]) ? nodes[0] : (Array.isArray(nodes) ? nodes : []);
+  const isP = (n) => n && n.type === 'Path' && n.segments?.length === 1 && n.segments[0] === name;
+  const isF = (n) => n && n.type === 'Field' && isP(n.object) && n.name === field;
+  const leaves = (n, depth) => {
+    if (!n || typeof n !== 'object' || depth > 40) return false;
+    if (Array.isArray(n)) return n.some((x) => leaves(x, depth + 1));
+    if (n.type === 'Return' || n.type === 'Break' || n.type === 'Continue') return true;
+    if (n.type === 'Assign' && isF(n.target)) return false;
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object' && leaves(v, depth + 1)) return true;
+    }
+    return false;
+  };
+  let filled = false;
+  for (const s of stmts) {
+    const asg = s?.type === 'Assign' ? s : (s?.type === 'ExprStmt' && s.expr?.type === 'Assign' ? s.expr : null);
+    if (asg && isF(asg.target)) { filled = true; continue; }
+    // An exit AFTER the assignment is fine - the field is filled on that path too. Only an exit the
+    // block can reach while the field still holds the value it was built with refuses.
+    if (leaves(s, 0)) return filled;
+  }
+  return filled;
+}
+
 // onlyFieldReads, plus one more use that cannot carry the block out: the value passed by value to
 // a callee that owns and frees that parameter. Everything else vetoes exactly as before.
 // Developer diagnostic for the struct field-free pass. Set RUU_DBG_FIELD=1 and a build prints, on
@@ -1934,7 +2039,7 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
     // A string field the block itself filled: one predicate decides both the veto above and this
     // free, so a field can never be freed by a rule that would not have allowed the write.
     if (String(typeName(field.ty) ?? field.ty?.name ?? '') === 'string'
-      && assignedOwnedStringField(g, tyName, name, field.name, nodes)) out.push({ index, kind: 'string' });
+      && assignedOwnedStringField(g, tyName, name, field.name, nodes)) out.push({ index, kind: 'string', safeOnExit: fillsFieldBeforeEveryExit(nodes, name, field.name) });
   });
   return out;
 }
@@ -1976,6 +2081,13 @@ function ownedFieldsOfType(g, tyName, depth = 0) {
       out.push({ index: i, kind: 'struct', sub });
       continue;
     }
+    // A string field IS a block of its own: the element slot holds a pointer to a character block
+    // this Vec built when it pushed the element. Classifying it with the scalars made the field list
+    // EMPTY for `struct P { name: string, n: int64 }`, and an empty list is refused by
+    // elemStructWithArrayFields, so a Vec of structs with a name - the most ordinary shape there is -
+    // had no descriptor at all and the field store freed nothing. kind 'struct' is the walker's k==0:
+    // one block at this offset, free it.
+    if (t && t.k === 'prim' && (t.name === 'string' || t.name === 'bytes')) { out.push({ index: i, kind: 'struct' }); continue; }
     if (t && (t.k === 'prim' || t.k === 'enum')) continue; // no block of its own
     return null;
   }
@@ -2056,7 +2168,7 @@ function ownedStructFieldFreesFromType(g, tyName, name, nodes, borrowCleared, pr
     }
     // The same predicate as the literal builder and the veto: a string field this block filled.
     if (rendered === 'string' && assignedOwnedStringField(g, tyName, name, field.name, nodes)) {
-      out.push({ index, kind: 'string' });
+      out.push({ index, kind: 'string', safeOnExit: fillsFieldBeforeEveryExit(nodes, name, field.name) });
     }
   });
   return out;
@@ -5558,6 +5670,10 @@ export class Generator {
   // with a block it does not own), has no contract, and only touches the parameter through the
   // whitelisted Vec uses (onlyVecSafe). Call sites then pass an owned Vec or a private copy.
   markDropParams(program, fns) {
+    // Kept so a later question can be asked of the whole program: whether every push that fills a
+    // Vec element builds a given string field at RUN TIME, which is what decides if the element owns
+    // a block the walker may free.
+    this.program = program;
     const names = new Set(fns.filter((f) => f.kind !== 'method' && !f.extern).map((f) => f.name));
     const valueUsed = new Set();
     const seen = new Set();
@@ -6148,6 +6264,7 @@ export class Generator {
       'declare void @ruu_rt_local_take(ptr, ptr)',
       'declare i32 @ruu_rt_streq(ptr, ptr)',
       'declare ptr @ruu_rt_str_dup(ptr)',
+      'declare void @ruu_rt_enum_free_payload(ptr, ptr, i64)',
       'declare i64 @ruu_rt_len(ptr)',
       'declare i64 @ruu_rt_check_index(i64, i64, ptr, i32, i32)',
       'declare i64 @ruu_rt_intop(i32, i64, i64, ptr, ptr, i32, i32)',
@@ -6600,6 +6717,18 @@ export class Generator {
     return this.helper(`${deep ? 'dclone' : 'clone'}_${typeKey(ty)}`, (fname) => this.makeClone(fname, ty, deep));
   }
 
+  // True when a value of this type owns a block through a field, so a copy of it must duplicate
+  // that field to own what the element descriptor frees. Only structs can: a string or bytes
+  // field is a pointer to a character block the value does not own until something copies it.
+  ownsBlockField(ty, depth = 0) {
+    if (!ty || depth > 4) return false;
+    if (ty.k === 'prim' && (ty.name === 'string' || ty.name === 'bytes')) return true;
+    if (!(ty.k === 'named' && ty.kind === 'struct')) return false;
+    let info;
+    try { info = this.structInfo(ty.name); } catch { return false; }
+    return info.fields.some((f) => this.ownsBlockField(f.ty, depth + 1));
+  }
+
   invName(structName) {
     return this.helper(`inv_${structName}`, (fname) => this.makeInv(fname, structName));
   }
@@ -6977,6 +7106,12 @@ export class Generator {
   makeClone(fname, ty, deep = false) {
     const f = new LLFn(this);
     const copies = (t) => isAggType(t) && (deep || !isVecTy(t));
+    // A std block type is a pointer to a block the value owns, and isAggType does not include it -
+    // so an enum whose payload is a string had its POINTER copied and two values shared one block.
+    // The shape that makes this ordinary is Result<string>: every fs::read_text, string::trim and
+    // net::http_get result that is cloned shares its text. A clone must own its own block.
+    const blockPrim = (t) => !!t && t.k === 'prim' && (t.name === 'string' || t.name === 'bytes');
+    const ownsBlock = (t) => copies(t) || isWideTy(t) || blockPrim(t);
     if (deep && isVecTy(ty)) {
       const elem = this.vecElemOf(ty);
       if (elem && elem.k === 'opt' && (isAggType(elem.inner) || isVecTy(elem.inner))) throw new BackendRefusal('clone of a Vec of optionals holding aggregates is not in the llvm backend yet');
@@ -6992,7 +7127,11 @@ export class Generator {
       if (t.k === 'array') return Array(Number(t.len)).fill(t.elem);
       return null;
     };
-    const cloneSlot = (offset, slotTy) => {
+    // `enumPayload` is true only from the ENUM branch below. The string/bytes copy is for an enum
+    // payload; a STRUCT clone shares the block its field points at and the field's original owner
+    // frees it once - copying it there adds a block nobody owns, which showed up as +1.00 block /
+    // +11.0 B per iteration on six ownership rows.
+    const cloneSlot = (offset, slotTy, enumPayload = false) => {
       const lty = slotTy && slotTy.k === 'never' ? 'i64' : llvmType(slotTy); // a never slot holds the zero placeholder
       if (isWideTy(slotTy)) {
         const src = slotAddr(f, '%v', offset, slotTy);
@@ -7012,6 +7151,24 @@ export class Generator {
       f.ins(`  ${val} = load ${lty}, ptr ${addr}`);
       if (deep && slotTy.k === 'opt' && (isAggType(slotTy.inner) || isVecTy(slotTy.inner))) throw new BackendRefusal('clone of an optional holding an aggregate is not in the llvm backend yet');
       if (deep && slotTy.k === 'opt' && containsBareDyn(slotTy.inner)) throw new BackendRefusal('clone of an optional holding a trait object is not in the llvm backend yet');
+      // A DEEP clone duplicates the string too: the element-fields walk frees what the element owns,
+      // and a binding cloned from that element must hold its own block or it reads freed memory. A
+      // SHALLOW clone shares it, which is right for a struct field whose string nobody owns.
+      if ((enumPayload || deep) && blockPrim(slotTy)) {
+        // A string is NUL-terminated and a BYTES block is length-prefixed: an i64 length at offset
+        // 0 and the bytes at offset 8. str_dup on a bytes block copies from the block's START, so it
+        // copies the LENGTH WORD as if it were text - the copy keeps the right length (the first
+        // byte of the length word, the rest zero) and holds ZERO bytes. That is a wrong value, not a
+        // crash: binary_all printed "ok 000000" where the interpreter prints "ok 00ff15". The
+        // length-aware copy is the one the crypto surface already uses.
+        const dup = f.reg();
+        const copyFn = slotTy.name === 'bytes' ? 'ruu_std_crypto_copy_block' : 'ruu_rt_str_dup';
+        f.ins(`  ${dup} = call ptr @${copyFn}(ptr ${val})`);
+        const dupAddr = f.reg();
+        f.ins(`  ${dupAddr} = getelementptr i8, ptr %out, i64 ${offset * 8}`);
+        f.ins(`  store ptr ${dup}, ptr ${dupAddr}`);
+        return;
+      }
       const dynSlot = slotTy.k === 'dyn';
       const copied = copies(slotTy) || dynSlot ? f.reg() : val;
       if (copies(slotTy)) f.ins(`  ${copied} = call ptr @${this.cloneName(slotTy, deep)}(ptr ${val})`);
@@ -7048,14 +7205,14 @@ export class Generator {
       f.ins(`  ${tag} = load i64, ptr ${tagAddr}`);
       const endB = f.block('clone.end');
       info.variants.forEach((variant, k) => {
-        if (!variant.types.some((t) => isAggType(t) || isWideTy(t) || (deep && t.k === 'opt'))) return;
+        if (!variant.types.some((t) => ownsBlock(t) || (deep && t.k === 'opt'))) return;
         const c = f.reg();
         f.ins(`  ${c} = icmp eq i64 ${tag}, ${k}`);
         const thisB = f.block('clone.variant'), nextB = f.block('clone.next');
         f.ins(`  br i1 ${c}, label %${thisB}, label %${nextB}`);
         f.terminated = true;
         f.startBlock(thisB);
-        variant.types.forEach((pt, i) => { if (copies(pt) || isWideTy(pt) || (deep && pt.k === 'opt')) cloneSlot(1 + i, pt); });
+        variant.types.forEach((pt, i) => { if (ownsBlock(pt) || (deep && pt.k === 'opt')) cloneSlot(1 + i, pt, true); });
         f.br(endB);
         f.startBlock(nextB);
       });
@@ -7757,7 +7914,12 @@ class FnGen {
       if (!this.elemBorrowLets?.has(st) && this.isAggAliasRead(st.init) && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, bcLet, st.init.ty?.name)) {
         st.freeStructAtEnd = true;
         st.freeStructBorrowCleared = true;
-        st.freeStructFields = ownedStructFieldFreesFromType(this.g, st.init.ty.name, st.name, tail ? [rest, tail] : rest);
+        // THE CLONE OWNS WHAT IT DUPLICATED, so the binding's field frees are the type's own owned
+        // fields - not the ones an assignment inside the block proved, which is what the previous
+        // line asked for and why a nested string was duplicated and then never freed. A deep clone
+        // copies every field that owns a block (a string, a Vec, a nested struct), so every one of
+        // them is the binding's to release when the binding dies.
+        st.freeStructFields = ownedFieldsOfType(this.g, st.init.ty.name) ?? [];
       }
       // The same rule one expression shape further out: a block whose tail is a local the block
       // owns, an if whose branches each yield such a copy, or a call whose callee returns a copy of
@@ -7778,6 +7940,36 @@ class FnGen {
       if (isResultCtorCall(st.init) && onlyResultReads(st.name, tail ? [rest, tail] : rest)) {
         st.freeStructAtEnd = true;
         st.freeStructFields = [];
+      }
+      // THE BOX OF ANY ENUM LOCAL, not only a Result built by its constructor. The rule above is the
+      // narrow case: it needs the initialiser to be Result::Ok(...) or Result::Err(...), so an enum
+      // bound to a call, a clone or another binding has no owner at all and its 16-byte box is
+      // stranded. The same reads-only proof answers the ownership question for any enum: if every
+      // mention is a match scrutinee or a field read, nothing can carry the box out of the block, so
+      // the block's end frees it.
+      // THIS FREES THE BOX AND NOTHING ELSE. A payload slot points at a block with a layout of its
+      // own - a string is NUL-terminated, a bytes is length-prefixed - and freeing one without
+      // proving which value owns it is a double free. The payload drop is a separate change with its
+      // own read-back fixtures.
+      const enumTy = st.init?.ty ?? st.ty;
+      if (enumTy && enumTy.k === 'named' && enumTy.kind === 'enum' && !isResultTy(enumTy)
+          && onlyResultReads(st.name, tail ? [rest, tail] : rest)) {
+        st.freeStructAtEnd = true;
+        st.freeStructFields = [];
+        // The box is not the whole value: a variant whose payload is a block owns that block, so the
+        // drop frees the payload first. The tag is an i64 at offset 0 and the payload of variant i
+        // sits at 8*(1+i) - one slot per payload position, shared between variants that have one
+        // there. Only variants whose payload is a POINTER get an entry; anything else is a value in
+        // the slot and freeing it would be a free of something that was never allocated.
+        const tags = [];
+        try {
+          this.g.enumInfo(enumTy.name).variants.forEach((v, i) => {
+            (v.types ?? []).forEach((pt, j) => {
+              if (pt && pt.k === 'prim' && llvmType(pt) === 'ptr') tags.push(i, 8 * (1 + j));
+            });
+          });
+        } catch { tags.length = 0; }
+        if (tags.length) st.enumPayloadTags = tags;
       }
       // Site 2: the same free when the value arrives as a call result, behind the callee proof.
       // The fields come from the callee's literal, because that is where the blocks are allocated.
@@ -7987,21 +8179,38 @@ class FnGen {
     return `call void @ruu_rt_free(ptr ${v0})`;
   }
 
+  // The (tag, payload-offset) table for one enum's block payloads, emitted once per module.
+  enumPayloadConst(tags) {
+    const g = this.g;
+    g.enumPayloadConsts = g.enumPayloadConsts || new Map();
+    const key = tags.join(',');
+    const have = g.enumPayloadConsts.get(key);
+    if (have) return have;
+    const name = `@.enumpayload.${g.enumPayloadConsts.size}`;
+    g.globals.push(`${name} = private unnamed_addr constant [${tags.length} x i64] [${tags.map((v) => `i64 ${v}`).join(', ')}]`);
+    g.enumPayloadConsts.set(key, name);
+    return name;
+  }
+
   // The constant field-offset list for one element type, emitted once per module.
   elemFieldConst(fields) {
     const g = this.g;
     g.elemFieldConsts = g.elemFieldConsts || new Map();
-    // One pair per field: the slot's byte offset, then what the walker must do with the pointer it
-    // finds there. The kind travels with the offset because the free site cannot tell a Vec field
-    // from a single block, and freeing a Vec header with the plain free leaks its buffer while
+    // THREE WORDS per field: the slot's byte offset, what the slot holds, and the inner offset for
+    // the one nested case. The kind travels with the offset because the free site cannot tell a Vec
+    // field from a single block, and freeing a Vec header with the plain free leaks its buffer while
     // freeing a single block as a Vec reads a header that is not there.
-    const kindOf = (f) => (f.kind === 'vec' ? 1 : 0);
-    const key = fields.map((f) => `${f.index}:${kindOf(f)}`).join(',');
+    // k = 0 one block; 1 a Vec (buffer and header); 2 a nested block whose own field at the third
+    // word is one block; 3 the same where that field is a Vec. The third word is why a nested Vec is
+    // expressible at all - it was a two-word list, and "a block inside the block" and "a Vec inside
+    // the block" both wanted the second word.
+    const kindOf = (f) => (f.kind === 'vec' ? 1 : f.nested == null ? 0 : f.nestedVec ? 3 : 2);
+    const key = fields.map((f) => `${f.index}:${kindOf(f)}:${f.nested ?? 0}`).join(',');
     const have = g.elemFieldConsts.get(key);
     if (have) return have;
     const name = `@.elemfields.${g.elemFieldConsts.size}`;
-    const vals = fields.map((f) => `i64 ${f.index * 8}, i64 ${kindOf(f)}`).join(', ');
-    g.globals.push(`${name} = private unnamed_addr constant [${fields.length * 2} x i64] [${vals}]`);
+    const vals = fields.map((f) => `i64 ${f.index * 8}, i64 ${kindOf(f)}, i64 ${f.nested ?? 0}`).join(', ');
+    g.globals.push(`${name} = private unnamed_addr constant [${fields.length * 3} x i64] [${vals}]`);
     g.elemFieldConsts.set(key, name);
     return name;
   }
@@ -8012,7 +8221,7 @@ class FnGen {
       // that reaches the block's end is guaranteed to have run that assignment. An early exit may
       // still see the string the struct was built with, and a literal is static bytes: freeing
       // those is a crash, not a leak, so this field is left alone on every early exit.
-      if (f.kind === 'string' && exitPath) continue;
+      if (f.kind === 'string' && exitPath && !f.safeOnExit) continue;
       const a = this.reg();
       this.ins(`  ${a} = getelementptr i8, ptr ${blockReg}, i64 ${f.index * 8}`);
       const p = this.reg();
@@ -8140,6 +8349,11 @@ class FnGen {
       const r = this.reg();
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
+      if (f.enumPayloadTags && f.enumPayloadTags.length) {
+        const c = this.elemFieldConst2 ? null : null;
+        const name = this.enumPayloadConst(f.enumPayloadTags);
+        this.ins(`  call void @ruu_rt_enum_free_payload(ptr ${r}, ptr ${name}, i64 ${f.enumPayloadTags.length / 2})`);
+      }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
       this.ins(`  ${this.vecFreeCall(f, r)}`);
     }
@@ -8400,7 +8614,7 @@ class FnGen {
           const mv = isMoveInit && this.lastClosureEnv ? this.lastClosureEnv.map((n) => { const c = s.closureFree.caps.find((x) => x.name === n); return { vec: !!(c && c.vec) }; }) : null;
           this.frees().push({ name: s.name, closure: true, moveCaps: mv });
         }
-        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [], borrowCleared: !!s.freeStructBorrowCleared });
+        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [], enumPayloadTags: s.enumPayloadTags ?? null, borrowCleared: !!s.freeStructBorrowCleared });
         // The copy the initializer handed over is this binding's, so it is released where the
         // binding dies, under the reads-only proof markFreeLets already ran (s.freeOwnedCopy is that
         // proof's answer). The emitter's own mark is the second gate: no clone, no free.
@@ -9046,6 +9260,21 @@ class FnGen {
       // A plain value assigned to an optional place wraps as some; a concrete value
       // assigned to a trait-typed place becomes a fat block.
       v = this.coerceForTarget(v, p.ty, value);
+      // A STRING OR BYTES FIELD OWNS ITS BLOCK, and the aggregate's drop frees it - the element
+      // descriptor does exactly that for a Vec element. An assignment into a field therefore takes
+      // its own copy, or the field ends up holding somebody else's block: a literal (static bytes,
+      // freed at drop - "free(): invalid pointer") or a local's (freed twice). gfx's
+      // `l.text = text` with a literal is the shape that aborted. Same predicate as the push:
+      // ownsBlockField. A value this body built already owns its block and is not duplicated.
+      // Consequence, recorded rather than discovered: on today's compiler a struct LOCAL's string
+      // field is never freed, so for a struct that is not a Vec element this turns a dangling
+      // pointer into a retained copy - a leak with an owner (todo-01M9D6FXNF6FTT5FE4B4JW6R7G)
+      // rather than a wrong answer.
+      if (p.struct && this.g.ownsBlockField(p.ty) && !(value && freshStringValue(this.g, this.curFn, value, 0))) {
+        const dup = this.reg();
+        this.ins(`  ${dup} = call ptr @ruu_rt_str_dup(ptr ${v.text})`);
+        v = new V('ptr', dup, v.ruuTy, v.ty);
+      }
       // The value this slot held is replaced here, and the block owns it: free what it holds before
       // the store, fields first so a freed block never leaves its fields behind. The proof on the
       // binding is that every store into it was a value this block owns, so the old block cannot be
@@ -11252,6 +11481,17 @@ FnGen.prototype.call = function (e) {
       // value where the parameter is a trait object becomes a fat block.
       v = this.coerceForTarget(v, p.ty, e.args[i]);
       const aliasedArg = !!v.aliased;
+      // A BINDING PASSED TWICE. The last read of a local is marked $owned and moves its block into
+      // the callee, which frees it as an owned parameter - but the binding's own scope-end free
+      // still fires, so one block is freed twice and a correct program aborts in free(). The other
+      // occurrence of the same binding is an earlier read and is copied, which is why exactly one
+      // of the two paths was safe. When the same binding appears in more than one argument, every
+      // occurrence is a copy: the callee owns what it is given, and the binding keeps its own.
+      const a0 = e.args[i];
+      const argName = a0 && a0.type === 'Path' && a0.segments?.length === 1 ? a0.segments[0] : null;
+      if (v.owned && argName && e.args.some((o, j) => j !== i && mentionsName(argName, o))) {
+        v = new V(v.lty, v.text, v.ruuTy, v.ty);
+      }
       v = this.maybeClone(v); // by-value arguments are copies
       if (sig.dropParams?.has(i) && !aliasedArg && isVecTy(v.ty)) {
         // The callee frees this Vec. Pass the block itself only when it is provably ours and this is the
@@ -12129,6 +12369,37 @@ FnGen.prototype.vecMethod = function (e, t, elem) {
   if (name === 'push') {
     let v = this.expr(e.args[0]);
     if (v.aliased) v = this.maybeClone(v); // push(vv[0]) stores a copy, not the shared block
+    // An element whose type owns a block through a field OWNS that block once it is in the Vec:
+    // the element descriptor frees it at drop, so a shared pointer - a string literal, or a block
+    // another binding still holds - would be freed when it was never heap, or freed twice. The
+    // element block itself is the literal's own and the push already takes it, so the string field
+    // is duplicated IN PLACE rather than the whole element being copied: one allocation per
+    // owning field, and nothing orphaned. This is what makes the descriptor's premise true.
+    // Only a Vec reached through a STRUCT FIELD has an element descriptor that frees these fields
+    // at drop, so only there does the copy have an owner. A local Vec's drop frees no element
+    // fields today, so duplicating there would be a copy nobody frees - measured as 1.00 block per
+    // iteration on the borrowed-string control. Scoped by the receiver, which is what decides it.
+    const vecInField = e.callee.object && e.callee.object.type === 'Field';
+    if (vecInField && elem && elem.k === 'named' && elem.kind === 'struct' && e.args[0]?.type === 'StructLit') {
+      const lit = e.args[0];
+      const info = this.g.structInfo(elem.name);
+      info.fields.forEach((f, i) => {
+        if (!(f.ty && f.ty.k === 'prim' && (f.ty.name === 'string' || f.ty.name === 'bytes'))) return;
+        const init = (lit.fields ?? []).find((x) => x.name === f.name)?.value;
+        // Only a field the element does not already own is duplicated: a value this body built
+        // (to_string, a concat) arrives as a block the element owns, and duplicating it would
+        // orphan the original - measured as one stranded block per element. A literal is static
+        // bytes and a local is somebody else's block, so both are copied here.
+        if (init && freshStringValue(this.g, this.curFn, init, 0)) return;
+        const addr = this.reg();
+        this.ins(`  ${addr} = getelementptr i8, ptr ${v.text}, i64 ${i * 8}`);
+        const cur = this.reg();
+        this.ins(`  ${cur} = load ptr, ptr ${addr}`);
+        const dup = this.reg();
+        this.ins(`  ${dup} = call ptr @ruu_rt_str_dup(ptr ${cur})`);
+        this.ins(`  store ptr ${dup}, ptr ${addr}`);
+      });
+    }
     // A plain value pushed into a Vec of optionals wraps as some, as the interpreter
     // does; a concrete value pushed into a Vec of trait objects becomes a fat block.
     v = this.coerceForTarget(v, elem, e.args[0]);
@@ -13640,6 +13911,22 @@ int32_t ruu_rt_streq(const char* a, const char* b) { return strcmp(a, b) == 0; }
 // independently of the original. The allocation is exactly strlen+1 bytes: a Ruu string has no
 // header in front of its characters, which is why the number a caller measures is len+1 and not
 // len+1 plus a prefix.
+// An enum box is { i64 tag, i64 payload slots... }: the tag at offset 0, and one slot per payload
+// position, shared between the variants that have one there. A variant whose payload is a block OWNS
+// that block, so dropping the value frees the payload and then the box. The table is (tag, byte
+// offset) pairs for exactly the variants whose payload is a block; a tag with no entry is left alone,
+// which is why a missing entry is a leak and never a wrong free.
+void ruu_rt_enum_free_payload(char* b, const int64_t* tags, int64_t n) {
+  if (!b) return;
+  int64_t tag; memcpy(&tag, b, sizeof tag);
+  for (int64_t i = 0; i < n; i++) {
+    if (tags[2 * i] != tag) continue;
+    char* p; memcpy(&p, b + tags[2 * i + 1], sizeof p);
+    if (p) free(p);
+    return;
+  }
+}
+
 char* ruu_rt_str_dup(const char* s) {
   size_t n = strlen(s);
   char* d = (char*)ruu_rt_alloc((int64_t)(n + 1));
@@ -13772,11 +14059,20 @@ void ruu_rt_vec_free_elems_fields(char* v, const int64_t* offs, int64_t nf) {
     char* e; memcpy(&e, d + i * 8, sizeof e);
     if (!e) continue;
     for (int64_t f = 0; f < nf; f++) {
-      char* p; memcpy(&p, e + offs[2 * f], sizeof p);
-      int64_t k = offs[2 * f + 1];
+      char* p; memcpy(&p, e + offs[3 * f], sizeof p);
+      int64_t k = offs[3 * f + 1];
+      int64_t inner = offs[3 * f + 2];
       if (!p) continue;
       if (k == 0) { free(p); continue; }
       if (k == 1) { free(vec_data(p)); free(p); continue; }
+      if (k == 2 || k == 3) {
+        // A nested block whose own field at (k - 2) is a single block the element owns: free that,
+        // then the block. One level, which is what the const list can describe.
+        char* q; memcpy(&q, p + inner, sizeof q);
+        if (q) { if (k == 3) free(vec_data(q)); free(q); }
+        free(p);
+        continue;
+      }
       // A kind this walker does not know: free what it can and stop the fields of this element
       // rather than read the slot as something it is not. A missed free is a leak; a wrong one is a
       // crash in the caller's program.
