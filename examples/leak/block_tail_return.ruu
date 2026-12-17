@@ -1,0 +1,27 @@
+// REPRO, NOT A PASSING TEST, and the two spellings are deliberately in one program because the split is
+// the finding: a string returned as the block's LAST EXPRESSION, with no `return` keyword, is not owned by
+// the caller the way a `return` is. RED on main 4f6e0a24 at the block-tail spelling only: 1.00 block per
+// iteration (2002 -> 4002), while the `return` spelling reads 0.00 (2 -> 2) and both answers are correct.
+// Row: todo-01M9J0E753N5RQG21E44D5J8ZW. The test file stays on its branch until the behaviour is fixed.
+// The strings here are 1-4 characters, so the bytes per iteration are NOT comparable to the ~512 B payload
+// fixture this row was first measured with - compare blocks, not bytes, across the two.
+fn tail(n: int64) -> string {
+  to_string(n * 3)
+}
+fn kw(n: int64) -> string {
+  return to_string(n * 3);
+}
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    var a = tail(i);
+    var b = kw(i);
+    acc = acc + (len(a) as int64) + (len(b) as int64);
+    i += 1;
+  }
+  print("done block_tail_return " + to_string(n) + " acc=" + to_string(acc));
+  return core::ok(());
+}
