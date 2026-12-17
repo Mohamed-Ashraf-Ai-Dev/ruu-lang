@@ -10,6 +10,7 @@ import ttf;
 import shapedraw;
 import gfx;
 import font_data;
+import shape;
 
 fn load(chunks: Vec<string>) -> ttf::Font {
   var s = "";

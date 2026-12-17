@@ -14,6 +14,7 @@ import ttf;
 import shapedraw;
 import glyphatlas;
 import font_data;
+import shape;
 
 extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_swap() -> int64;

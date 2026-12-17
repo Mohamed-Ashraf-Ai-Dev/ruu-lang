@@ -85,8 +85,13 @@ fn run(path: string, f: &ttf::Font) -> int32 {
   unsafe { ruu_gfx_fb_init(400, 160); }
   var c = gfx::new_canvas(400, 160);
   gfx::clear(&mut c, gfx::rgb(0, 0, 0));
-  shapedraw::draw_ltr(&mut c, f, latin,shape::fp_raw(10),shape::fp_raw(50), 32, gfx::rgb(255, 255, 255));
-  shapedraw::draw_rtl(&mut c, f, arabic,shape::fp_raw(390),shape::fp_raw(120), 32, gfx::rgb(255, 255, 255));
+  // PIXELS, DECIDED RATHER THAN PRESERVED. These were 10, 50 and 390, 120 passed straight into the
+  // fixed-point call, so the Latin line was drawn at (0.04, 0.20) px and the Arabic line's right edge
+  // at (1.52, 0.47) px - both in the top-left corner of a 400x160 canvas, which is why the picture
+  // this probe dumps was nearly blank. The canvas is 400x160 and the two numbers are a label at 10, 50
+  // and a right-aligned line ending at 390, 120; that is what the author was placing.
+  shapedraw::draw_ltr(&mut c, f, latin, shape::fp_px(10), shape::fp_px(50), 32, gfx::rgb(255, 255, 255));
+  shapedraw::draw_rtl(&mut c, f, arabic, shape::fp_px(390), shape::fp_px(120), 32, gfx::rgb(255, 255, 255));
   print("checksum " + to_string(gfx::checksum(&c)));
   unsafe { ruu_gfx_blit_rect(0, 0, 400, 160); }
   return 0;

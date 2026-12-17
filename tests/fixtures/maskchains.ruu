@@ -6,6 +6,7 @@ import gfx;
 import ttf;
 import shapedraw;
 import font_data;
+import shape;
 
 extern "C" fn ruu_gfx_ready() -> int64;
 extern "C" fn ruu_gfx_width() -> int64;
