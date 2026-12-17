@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { srgbToLinear01 } from './helpers/ink.js';
 
 // COVERAGE ON A CURVE IS THE SIGNED DISTANCE AT THE PIXEL CENTRE, AND THIS IS HOW FAR THAT IS FROM THE AREA.
 //
@@ -36,10 +37,11 @@ const MODEL_CEILING = 0.125;
 const SAMPLES = 32; // 32x32 per pixel: 1/1024 of a pixel of area resolution against a 1/255 coverage step
 const FG = 240, BG = 13; // the probe's fill and background, red channel
 
-const lin = (c) => {
-  const f = c / 255;
-  return f <= 0.04045 ? f / 12.92 : ((f + 0.055) / 1.055) ** 2.4;
-};
+// The sRGB inverse lives in one place, tests/helpers/ink.js, and tests/ink_light_parity.test.js holds
+// that copy against the Ruu one. This file carried a third copy of the curve, and
+// tests/srgb_decode_sites.test.js correctly counted it as a decoder of sRGB: a measurement that
+// re-implements the curve is a decoder whether or not it means to be.
+const lin = srgbToLinear01;
 
 function build(moduleRoot, shim, name) {
   const out = join(dir, name);

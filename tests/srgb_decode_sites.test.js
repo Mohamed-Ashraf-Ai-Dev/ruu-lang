@@ -40,6 +40,10 @@ const DECLARED = [
   'tests/helpers/ink.js',
   'tests/helpers/ink.ruu',
   'tests/rotate_cases/predict30.ruu',
+  // The FORWARD curve, used twice: to encode the reference the filtered magnification is graded
+  // against, and as a mutation payload that names `lin_of`. It is a copy of the curve and not a copy
+  // of the blend rule, so it joins the set as a measurement rather than as a sixth implementation.
+  'tests/scale_filter.test.js',
   'tests/subpixel_position.test.js',
 ];
 
