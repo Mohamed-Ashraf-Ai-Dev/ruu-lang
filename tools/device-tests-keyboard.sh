@@ -67,7 +67,28 @@ assert_is() {
 # payload: the program's own lines, from logcat. A program that crashed leaves its last lines in
 # files/crashlog.txt, which is where the wrapper puts them, so both are read.
 payload() {
-  { "$ADB" logcat -d -s ruu:I 2>/dev/null | grep -a 'probe=\|applied=\|secret=\|text_in_file=\|file_has_secret=\|after_hide_file_has_secret=\|ready_\|sel_\|after=\|seed\|waited_ms'; } || true
+  { "$ADB" logcat -d -s ruu:I 2>/dev/null | grep -a 'probe=\|applied=\|secret_err=\|secret=\|text_in_file=\|file_has_secret=\|after_hide_file_has_secret=\|ready_\|sel_\|after=\|seed\|waited_ms\|transport='; } || true
+}
+
+# field <key> <payload>: the text after "key=" on the last line that carries it, WHATEVER PREFIX the
+# log put in front of it.
+#
+# This is the bug that made run 50045588227 report six empty values while the lines were right there
+# in the log: `adb logcat -s ruu:I` prefixes every line with "MM-DD hh:mm:ss.mmm  pid  tid I ruu :",
+# so an anchored ^secret= match found nothing and every extraction came back empty. The waits passed
+# because they match substrings; only the extraction was anchored, so the script walked straight past
+# its own evidence and asserted against "" six times. A suite is only as good as the shape it parses,
+# and the shape it parses has to be the shape the device writes.
+#
+# The boundary in the grep matters too: "file_has_secret=" is a substring of
+# "after_hide_file_has_secret=", so a plain grep would read the wrong line.
+field() {
+  printf '%s\n' "$2" | grep -aE "(^|[^A-Za-z0-9_])$1=" | tail -1 | sed -E "s/.*[^A-Za-z0-9_]$1=//; s/^$1=//"
+}
+
+# field_bracket <key> <payload>: the same, for the "key=[value]" lines the probe prints.
+field_bracket() {
+  field "$1" "$2" | sed -E 's/^\[//; s/\].*$//'
 }
 
 # wait_for <pattern> <seconds>: 0 when the pattern appeared, 1 when it did not.
@@ -127,15 +148,19 @@ if ! wait_for "after_hide_file_has_secret=" "$WAIT_S"; then
   exit 1
 fi
 p="$(payload)"
-secret=$(printf '%s\n' "$p" | grep -a '^secret=' | tail -1 | sed -E 's/^secret=\[(.*)\]$/\1/')
-text_in_file=$(printf '%s\n' "$p" | grep -a '^text_in_file=' | tail -1 | sed -E 's/^text_in_file=\[(.*)\]$/\1/')
-has_secret=$(printf '%s\n' "$p" | grep -a '^file_has_secret=' | tail -1 | sed -E 's/^file_has_secret=//')
-after_hide=$(printf '%s\n' "$p" | grep -a '^after_hide_file_has_secret=' | tail -1 | sed -E 's/^after_hide_file_has_secret=//')
+secret=$(field_bracket secret "$p")
+secret_err=$(field secret_err "$p")
+text_in_file=$(field_bracket text_in_file "$p")
+has_secret=$(field file_has_secret "$p")
+after_hide=$(field after_hide_file_has_secret "$p")
+transport=$(field transport "$p")
 say "== the four values the program printed"
 say "   secret=[$secret]"
 say "   text_in_file=[$text_in_file]"
 say "   file_has_secret=$has_secret"
 say "   after_hide_file_has_secret=$after_hide"
+say "   transport=$transport"
+say "   secret_err=$secret_err"
 
 assert_is "the characters came back from the wrapper's memory" "Secret123" "$secret"
 assert_is "keyboard_text() is empty for a password field" "" "$text_in_file"
@@ -166,9 +191,9 @@ if ! wait_for "after=[" "$WAIT_S"; then
   exit 1
 fi
 p="$(payload)"
-after=$(printf '%s\n' "$p" | grep -a '^after=\[' | tail -1 | sed -E 's/^after=\[(.*)\]$/\1/')
-sel_before=$(printf '%s\n' "$p" | grep -a '^sel_before=' | tail -1 | sed -E 's/^sel_before=//')
-sel_after=$(printf '%s\n' "$p" | grep -a '^sel_after=' | tail -1 | sed -E 's/^sel_after=//')
+after=$(field_bracket after "$p")
+sel_before=$(field sel_before "$p")
+sel_after=$(field sel_after "$p")
 say "   after=[$after] sel_before=$sel_before sel_after=$sel_after"
 assert_is "the caret was at 2 when X was typed, so the text is abXcd" "abXcd" "$after"
 case "$sel_before" in
