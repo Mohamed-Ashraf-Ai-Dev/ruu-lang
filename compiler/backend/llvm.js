@@ -7599,6 +7599,7 @@ export class Generator {
       'declare void @ruu_rt_local_take(ptr, ptr)',
       'declare i32 @ruu_rt_streq(ptr, ptr)',
       'declare ptr @ruu_rt_str_dup(ptr)',
+      'declare void @ruu_rt_enum_free_payload(ptr, ptr, i64)',
       'declare i64 @ruu_rt_len(ptr)',
       'declare i64 @ruu_rt_check_index(i64, i64, ptr, i32, i32)',
       'declare i64 @ruu_rt_intop(i32, i64, i64, ptr, ptr, i32, i32)',
@@ -9563,6 +9564,7 @@ class FnGen {
     if (ex && Array.isArray(entry.structFields) && entry.structFields.length) {
       ex.structFields = mergeFieldFrees(ex.structFields, entry.structFields);
       if (entry.fillFlags) ex.fillFlags = entry.fillFlags;
+      if (entry.enumPayloadTags) ex.enumPayloadTags = entry.enumPayloadTags;
       return;
     }
     this.frees().push(entry);
@@ -9954,6 +9956,20 @@ class FnGen {
           && onlyResultReads(st.name, tail ? [rest, tail] : rest)) {
         st.freeStructAtEnd = true;
         st.freeStructFields = [];
+        // THE BOX IS NOT THE WHOLE VALUE: a variant whose payload is a block owns that block, so the
+        // drop frees the payload first. The tag is an i64 at offset 0 and the payload of variant i sits
+        // at 8*(1+j) - one slot per payload position, shared between variants that have one there.
+        // Only variants whose payload is a POINTER get an entry; anything else is a value in the slot
+        // and freeing it would be a free of something that was never allocated.
+        const tags = [];
+        try {
+          this.g.enumInfo(enumTy.name).variants.forEach((v, i) => {
+            (v.types ?? []).forEach((pt, j) => {
+              if (pt && pt.k === 'prim' && llvmType(pt) === 'ptr') tags.push(i, 8 * (1 + j));
+            });
+          });
+        } catch { tags.length = 0; }
+        if (tags.length) st.enumPayloadTags = tags;
       }
       // Site 2: the same free when the value arrives as a call result, behind the callee proof.
       // The fields come from the callee's literal, because that is where the blocks are allocated.
@@ -10168,6 +10184,19 @@ class FnGen {
     }
     if (f.vec) return `call void @ruu_rt_vec_free(ptr ${v0})`;
     return `call void @ruu_rt_free(ptr ${v0})`;
+  }
+
+  // The (tag, payload-offset) table for one enum's block payloads, emitted once per module.
+  enumPayloadConst(tags) {
+    const g = this.g;
+    g.enumPayloadConsts = g.enumPayloadConsts || new Map();
+    const key = tags.join(',');
+    const have = g.enumPayloadConsts.get(key);
+    if (have) return have;
+    const name = `@.enumpayload.${g.enumPayloadConsts.size}`;
+    g.globals.push(`${name} = private unnamed_addr constant [${tags.length} x i64] [${tags.map((v) => `i64 ${v}`).join(', ')}]`);
+    g.enumPayloadConsts.set(key, name);
+    return name;
   }
 
   // The constant field-offset list for one element type, emitted once per module.
@@ -10405,6 +10434,10 @@ class FnGen {
       const r = this.reg();
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
+      if (f.enumPayloadTags && f.enumPayloadTags.length) {
+        const name = this.enumPayloadConst(f.enumPayloadTags);
+        this.ins(`  call void @ruu_rt_enum_free_payload(ptr ${r}, ptr ${name}, i64 ${f.enumPayloadTags.length / 2})`);
+      }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
       this.ins(`  ${this.vecFreeCall(f, r)}`);
     }
@@ -10752,7 +10785,9 @@ class FnGen {
         // literal may still be in the field; the per-field flag is what answers that question at run
         // time, so the exit free reads it instead of skipping the field. One entry, one free site,
         // so the two paths cannot free the same block.
-        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.pushStructFieldFree({ name: s.name, structFields: s.freeStructFields ?? [], borrowCleared: !!s.freeStructBorrowCleared, fillFlags: this.scope.get(s.name)?.fieldFillFlags ?? null });
+        // The enum payload tags travel the same way: a field holding an enum construction owns the
+        // box the variant allocated, and the free site needs the tag table to release it.
+        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.pushStructFieldFree({ name: s.name, structFields: s.freeStructFields ?? [], borrowCleared: !!s.freeStructBorrowCleared, fillFlags: this.scope.get(s.name)?.fieldFillFlags ?? null, enumPayloadTags: s.enumPayloadTags ?? null });
         // The copy the initializer handed over is this binding's, so it is released where the
         // binding dies, under the reads-only proof markFreeLets already ran (s.freeOwnedCopy is that
         // proof's answer). The emitter's own mark is the second gate: no clone, no free.
@@ -16720,6 +16755,22 @@ int32_t ruu_rt_streq(const char* a, const char* b) { return strcmp(a, b) == 0; }
 // independently of the original. The allocation is exactly strlen+1 bytes: a Ruu string has no
 // header in front of its characters, which is why the number a caller measures is len+1 and not
 // len+1 plus a prefix.
+// An enum box is { i64 tag, i64 payload slots... }: the tag at offset 0, and one slot per payload
+// position, shared between the variants that have one there. A variant whose payload is a block OWNS
+// that block, so dropping the value frees the payload and then the box. The table is (tag, byte
+// offset) pairs for exactly the variants whose payload is a block; a tag with no entry is left alone,
+// which is why a missing entry is a leak and never a wrong free.
+void ruu_rt_enum_free_payload(char* b, const int64_t* tags, int64_t n) {
+  if (!b) return;
+  int64_t tag; memcpy(&tag, b, sizeof tag);
+  for (int64_t i = 0; i < n; i++) {
+    if (tags[2 * i] != tag) continue;
+    char* p; memcpy(&p, b + tags[2 * i + 1], sizeof p);
+    if (p) free(p);
+    return;
+  }
+}
+
 char* ruu_rt_str_dup(const char* s) {
   size_t n = strlen(s);
   char* d = (char*)ruu_rt_alloc((int64_t)(n + 1));

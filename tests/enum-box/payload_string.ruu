@@ -1,0 +1,14 @@
+enum E { A(string), B }
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    let e: E = E::A(to_string(i));
+    acc = acc + (match e { E::A(s) => (len(s) as int64), E::B => 0 });
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+  return core::ok(());
+}
