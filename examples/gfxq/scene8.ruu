@@ -201,7 +201,16 @@
 //   grid, and it certified an axis that was broken: on that tree the eighth phases moved the ink by
 //   -0.3784 px for a +0.125 px pen step, backwards, while the quarters were perfect. A probe of a
 //   quantisation has to sample off its own grid. The fix - 1/16 px horizontally, 1/4 px vertically - is
-//   what makes the numbers above true.
+//   THE DESIGN ANSWER THIS TILE SETTLES, because it was open with three legitimate answers and nobody had
+//   stated which one is true here: a glyph origin may land at a fractional x and is rasterised with
+//   coverage, the same way the edge anti-aliasing already handles shapes. It is not snapped to whole
+//   pixels, and it is not positioned fractionally with a mask that is then snapped - that second answer
+//   would look like blur at some sizes and not others. The steps above are the evidence: nine phases,
+//   nine distinct centroids, 1.000 px of movement across the whole pixel with the coverage mass flat to
+//   0.23 per cent while it moves. tests/glyphatlas_gate.test.js sees the same decision from the other
+//   end: its ink pin is a coverage count, and when this fill was made to resolve the pen it moved by 131
+//   pixels at the glyph boundaries, not inside the strokes.
+////   what makes the numbers above true.
 //
 // TWO CANVASES, now that the seam has a surface per canvas. This scene was written when it did not:
 // the host seam had one buffer, new_canvas reallocated it, and a second canvas took the picture out
