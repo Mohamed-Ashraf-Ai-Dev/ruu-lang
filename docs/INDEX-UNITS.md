@@ -57,6 +57,13 @@ are the same number.
   prose would have recorded the wrong unit twice.
 - A new function that takes or returns a position adds its row in the same commit, or is listed under
   "not yet classified" with the family it belongs to.
-- The fixture that pins the two wrong rows is `tests/regex/unicode_slice.ruu` (a span after non-ASCII
-  text) plus `tests/regex_unicode_slice.test.js`, which asserts the text line by line on llvm and on
-  wasm. A second fixture for the `unicode::boundaries` row is owed.
+- The fixtures that pin these rows are `tests/regex/unicode_slice.ruu` with
+  `tests/regex_unicode_slice.test.js` (a span after non-ASCII text, asserted line by line on llvm and
+  wasm), and `tests/units/index_units.ruu` with `tests/index_units.test.js` - one asserting example per
+  family whose expected value is true under ONE unit and false under the other, asserted on llvm, the
+  interpreter and the js backend.
+- `string::slice` is NOT being renamed: code points are the sensible default for a text API and the
+  rename would break every caller. What it gets instead is the unit in the first sentence of its doc
+  and the asserting example above. New functions that take or return a position carry the unit in the
+  name when the module does not already imply it (`binary::slice` does; a new text function would say
+  `code_points` or `bytes`).
