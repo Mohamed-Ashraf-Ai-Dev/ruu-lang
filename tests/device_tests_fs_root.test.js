@@ -16,6 +16,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
+// The device prefixes every logcat line, so the stand-in does too: a fixture with bare lines is
+// what let the keyboard suite anchor its matches on ^key= and read nothing on a device.
+const PREFIX = '12-17 16:02:11.123  1234  1234 I ruu     : ';
 const GOOD = [
   'dir=/data/user/0/dev.ruu.fsrootprobe/files',
   'dir_is_app_dir=true',
@@ -54,9 +57,9 @@ case "$*" in
   "logcat -c") : ;;
   "logcat -d -s ruu:I")
     case "$mode" in
-      good) printf '%s\\n' '${GOOD.replace(/\n/g, "' '")}' ;;
+      good) printf '%s\\n' '${GOOD.split('\n').map((l) => PREFIX + l).join("' '")}' ;;
       badroot) printf '%s\\n' '${BAD.replace(/\n/g, "' '")}' ;;
-      stray) printf '%s\\n' '${STRAY.replace(/\n/g, "' '")}' ;;
+      stray) printf '%s\\n' '${STRAY.split('\n').map((l) => PREFIX + l).join("' '")}' ;;
       silent) : ;;
     esac ;;
   *"cat files/fs_root_probe.txt"*) echo "hello from the device" ;;

@@ -60,6 +60,14 @@ payload() {
   { "$ADB" logcat -d -s ruu:I 2>/dev/null | grep -a 'dir=\|dir_is_app_dir=\|write=\|readback=\|relative=\|relative_path=\|relative_readback='; } || true
 }
 
+# field <key> <payload>: the text after "key=" on the last line carrying it, WHATEVER PREFIX the log
+# put in front. `adb logcat -s ruu:I` prefixes each line with "MM-DD hh:mm:ss.mmm  pid  tid I ruu :",
+# so an anchored ^key= match reads nothing on a device - the shape that made the keyboard suite
+# report six empty values in run 50045588227 while the program's lines were in the log.
+field() {
+  printf '%s\n' "$2" | grep -aE "(^|[^A-Za-z0-9_])$1=" | tail -1 | sed -E "s/.*[^A-Za-z0-9_]$1=//; s/^$1=//"
+}
+
 wait_for() {
   local want="$1" limit="$2" waited=0
   while [ "$waited" -lt "$limit" ]; do
@@ -108,12 +116,12 @@ fi
 
 p="$(payload)"
 printf '%s\n' "$p" | tee -a "$LOG"
-dir=$(printf '%s\n' "$p" | grep -a '^dir=' | tail -1 | sed -E 's/^dir=//')
-isapp=$(printf '%s\n' "$p" | grep -a '^dir_is_app_dir=' | tail -1 | sed -E 's/^dir_is_app_dir=//')
-write=$(printf '%s\n' "$p" | grep -a '^write=' | tail -1 | sed -E 's/^write=//')
-readback=$(printf '%s\n' "$p" | grep -a '^readback=' | tail -1 | sed -E 's/^readback=//')
-relative=$(printf '%s\n' "$p" | grep -a '^relative=' | tail -1 | sed -E 's/^relative=//')
-relpath=$(printf '%s\n' "$p" | grep -a '^relative_path=' | tail -1 | sed -E 's/^relative_path=//')
+dir=$(field dir "$p")
+isapp=$(field dir_is_app_dir "$p")
+write=$(field write "$p")
+readback=$(field readback "$p")
+relative=$(field relative "$p")
+relpath=$(field relative_path "$p")
 
 say "== what the program printed: dir=$dir write=$write relative=$relative relative_path=$relpath"
 
