@@ -8441,7 +8441,7 @@ class FnGen {
       this.ins(`  ${append} = alloca [4 x i64], align 8`); // the state cell lives in the frame (hoisted to entry): no heap block per let
       this.ins(`  store ptr null, ptr ${append}`);
     }
-    this.scope.set(name, { ptr, lty: v.lty, ruuTy: v.ruuTy, ty: v.ty, append, initFresh: !!v.fresh, readYet: false, varOwnFields: v.varOwnFields ?? null });
+    this.scope.set(name, { ptr, lty: v.lty, ruuTy: v.ruuTy, ty: v.ty, append, initFresh: !!v.fresh, readYet: false, varOwnFields: v.varOwnFields ?? null, vecFresh: false });
   }
 
   stmt(s) {
@@ -8507,6 +8507,12 @@ class FnGen {
           v = new V(lty, lty === 'i1' ? '0' : lty === 'ptr' ? 'null' : '0', typeName(ty), ty);
         }
         this.bindLocal(s.name, v);
+        // Whether the slot holds a Vec THIS FRAME built: the store-free below is allowed only for such
+        // a value, and a read of the name clears it (see the Path case in expr).
+        {
+          const ent = this.scope.get(s.name);
+          if (ent && isVecTy(ent.ty) && s.init && isFreshVecInit(s.init)) ent.vecFresh = true;
+        }
         // Whether the slot holds a copy the binding owns, for a block or branch that hands it out.
         const ownSlot = this.scope.get(s.name);
         if (ownSlot) ownSlot.ownsClone = !!v.ownsClone;
@@ -9116,6 +9122,13 @@ class FnGen {
     return parts.reverse();
   }
 
+  // Scalar elements only: the buffer and the header are the whole free. An element that owns a block
+  // needs the element walk, which is a different call and a different proof.
+  vecScalarElems(ty) {
+    const el = this.g.vecElemOf?.(ty);
+    return !!el && el.k === 'prim' && VEC_ELEM_SCALARS.has(String(typeName(el) ?? ''));
+  }
+
   assign(target, op, value, node) {
     this.curStmt = node;
     // The interpreter evaluates the right side before it resolves the target. Only a plain
@@ -9210,7 +9223,20 @@ class FnGen {
         this.ins(`  call void @ruu_rt_free(ptr ${old})`);
       }
     }
+    // A VEC LOCAL WHOSE CURRENT VALUE THIS FRAME BUILT AND NOTHING HAS READ is replaced here, and the
+    // block it held is this frame's alone: free it before the store, or every reassignment of a Vec
+    // local strands one header and its buffer for good. The condition is per STORE, not a whole-function
+    // proof - `slot.vecFresh` says the value in the slot was built here and no read has handed it on -
+    // which is what keeps the aliasing case safe: `out = ops` reads ops, so a later `ops = Vec::new()`
+    // does NOT free the block `out` (and the caller) still holds.
+    if (op === '=' && slot && localTarget && p.lty === 'ptr' && slot.vecFresh && !slot.captured && !slot.append
+      && isVecTy(slot.ty) && this.vecScalarElems(slot.ty)) {
+      const old = this.reg();
+      this.ins(`  ${old} = load ptr, ptr ${p.addr}`);
+      this.ins(`  call void @ruu_rt_vec_free(ptr ${old})`);
+    }
     this.ins(`  store ${p.lty} ${v.text}, ptr ${p.addr}`);
+    if (op === '=' && slot && localTarget && isVecTy(slot.ty)) slot.vecFresh = !!value && isFreshVecInit(value);
     if (p.struct) {
       const info = this.g.structInfo(p.struct.name);
       if (info.invariants.length) this.invariantCheck(p.struct.name, p.struct.ptr, node);
@@ -9738,6 +9764,10 @@ FnGen.prototype.exprInner = function (e) {
         // A last-use read of a local that owns a deep copy hands that ownership to the consumer (a
         // block's tail, a branch); every other read leaves the local owning it.
         if (!liveName && slot.ownsClone && e.$owned) pv.ownsClone = true;
+        // A Vec read may hand the block to another binding, so the slot stops being a value nobody
+        // else can reach. Conservative on purpose: an unnecessary mark costs a free that does not
+        // happen, which leaks; a missing mark would free a block somebody else holds.
+        if (localSlot && isVecTy(slot.ty) && !this.nonRetainingRead) localSlot.vecFresh = false;
         return liveName ? placeRead(pv) : pv;
       }
       if (this.g.consts.has(name)) return this.g.consts.get(name);
