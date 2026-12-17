@@ -1411,6 +1411,13 @@ function computeStoringRefParams(program) {
     }
   }
   const stores = new Map([...fns.keys()].map((k) => [k, new Set()]));
+  // WHICH PARAMETERS A FUNCTION RETURNS, the same way `stores` records which ones it stores. A callee
+  // that hands a parameter back through a local - `fn g(p: &P) -> &P { let b: &P = p; return b; }` - is
+  // a passthrough of that parameter, and a caller that stores `g(p)` in a container is storing `p`.
+  // Without this the shape is invisible to BOTH analyses: the front end saw a Call it could not read,
+  // and the emitter's walk only follows a bare parameter name. Measured 16 Dec on f5672ba4: that
+  // program printed 139726168249872 where the source says 41, exit 0.
+  const returns = new Map([...fns.keys()].map((k) => [k, new Set()]));
   for (let changed = true; changed;) {
     changed = false;
     for (const [key, f] of fns) {
@@ -1426,6 +1433,19 @@ function computeStoringRefParams(program) {
         if (n.type === 'Path' && Array.isArray(n.segments) && n.segments.length === 1) {
           const k = prov.get(n.segments[0]);
           return k === undefined ? -1 : k;
+        }
+        // A CALL THAT RETURNS A PARAMETER IS THAT PARAMETER. `g(p)` where `g` returns its parameter 0
+        // carries p's provenance, which is how a borrow that goes out through a return comes back in.
+        // Only a callee whose returned set is exactly one index is read: a function returning one of
+        // two parameters does not say which, and guessing would be the permissive direction.
+        if (n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.args)) {
+          const cs = n.callee.resolvedSegs ?? n.callee.segments;
+          const rk = returns.get(Array.isArray(cs) ? cs.join('::') : cs)
+            ?? (Array.isArray(cs) && cs.length === 1 ? returns.get(cs[0]) : null);
+          if (rk && rk.size === 1) {
+            const [j] = [...rk];
+            if (n.args[j]) return provOf(n.args[j]);
+          }
         }
         return -1;
       };
@@ -1446,6 +1466,30 @@ function computeStoringRefParams(program) {
           }
         };
         scan(f.body);
+      }
+      // Which parameters this body RETURNS, read after the local-provenance map has stopped growing so
+      // that `return b` resolves to the parameter `b` came from.
+      {
+        const rset = returns.get(key);
+        const rets = [];
+        const seenR = new Set();
+        const walkR = (n) => {
+          if (!n || typeof n !== 'object' || seenR.has(n)) return;
+          seenR.add(n);
+          if (Array.isArray(n)) { for (const x of n) walkR(x); return; }
+          if (n.type === 'Closure' || n.type === 'Fn') return;
+          if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+          for (const [rk2, v2] of Object.entries(n)) {
+            if (rk2 === 'ty' || rk2 === 'resolved' || rk2 === 'loc' || rk2 === 'line' || rk2 === 'col') continue;
+            if (v2 && typeof v2 === 'object') walkR(v2);
+          }
+        };
+        walkR(f.body);
+        if (f.body.tail) rets.push(f.body.tail);
+        for (const r of rets) {
+          const k = provOf(r);
+          if (k >= 0 && !rset.has(k)) { rset.add(k); changed = true; }
+        }
       }
       const seen = new Set();
       const visit = (n) => {
