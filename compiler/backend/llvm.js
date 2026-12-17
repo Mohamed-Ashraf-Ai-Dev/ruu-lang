@@ -10293,8 +10293,20 @@ FnGen.prototype.binary = function (e, leftV) {
     const outTy = rhsOpt ? (r.ty ?? l.ty) : (r.ty ?? l.ty.inner);
     return new V(innerLty, out, typeName(outTy), outTy);
   }
+  // A BARE NAME ON EITHER SIDE OF A STRING `+` IS A NON-RETAINING READ: concat copies both inputs, so
+  // the source keeps its block and may still release it at its own exit. The same mark the
+  // interpolation path takes, for the same reason - every path that reads a string has to say whether
+  // it hands the block on or keeps it, and a path that says nothing clears the record and frees nothing.
+  const bareStrOperand = (n) => op === '+' && n && n.type === 'Path' && Array.isArray(n.segments) && n.segments.length === 1
+    && n.ty && String(typeName(n.ty)) === 'string';
+  const lPrev = this.nonRetainingRead;
+  if (bareStrOperand(e.left)) this.nonRetainingRead = true;
   const l = leftV ?? this.expr(e.left);
+  this.nonRetainingRead = lPrev;
+  const rPrev = this.nonRetainingRead;
+  if (bareStrOperand(e.right)) this.nonRetainingRead = true;
   const r = this.expr(e.right);
+  this.nonRetainingRead = rPrev;
   if (op === '==' || op === '!=') {
     let eq;
     if ((l.ty && l.ty.k === 'opt') || (r.ty && r.ty.k === 'opt')) {
