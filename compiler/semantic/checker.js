@@ -2,6 +2,9 @@
 import { parse } from '../parser/parser.js';
 import * as ty from '../types/types.js';
 import { STD, stdTypeFor, splitTypeArgs, stdParseType, SIGNATURES_PROBLEM } from './stdlib.js';
+import { RENAMED_STD } from './renamed.js';
+
+
 import { withPrelude, PRELUDE_PROBLEM } from './prelude.js';
 import { checkOwnership } from './ownership.js';
 import { checkDefiniteAssignment } from './definite-assignment.js';
@@ -2098,6 +2101,8 @@ export class Checker {
     }
     if (segs.length >= 2) {
       const key = segs.join('::');
+      const renamed = RENAMED_STD[key];
+      if (renamed) return this.err('E0100', `'${key}' was renamed to '${renamed.to}': ${renamed.why}`, e);
       const sig = STD[key];
       if (sig) return this.stdSignature(key, sig);
       if (segs[0] === 'crypto') return this.err('E0100', `unknown standard library function '${segs.join('::')}'`, e);

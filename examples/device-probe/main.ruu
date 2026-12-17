@@ -15,11 +15,11 @@ extern "C" fn ruu_gfx_sleep(ms: int64);
 fn draw(lines: &Vec<string>) {
   var c = gfx::new_canvas(1080, 2400);
   gfx::clear(c, gfx::rgb(14, 16, 24));
-  gfx::draw_text(c, "Ruu device probe", 24, 30, 2, gfx::rgb(120, 220, 255));
+  gfx::draw_text_bitmap(c, "Ruu device probe", 24, 30, 2, gfx::rgb(120, 220, 255));
   var y: int64 = 80;
   var i: uint64 = 0;
   while i < lines.len() {
-    gfx::draw_text(c, lines[i], 20, y as int32, 2, gfx::rgb(232, 236, 246));
+    gfx::draw_text_bitmap(c, lines[i], 20, y as int32, 2, gfx::rgb(232, 236, 246));
     y += 42;
     i += 1;
   }
