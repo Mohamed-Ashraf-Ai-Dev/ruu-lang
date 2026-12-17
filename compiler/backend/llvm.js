@@ -3027,9 +3027,87 @@ function freshVecLocal(g, fnDecl, name) {
   const decl = stmts[idx];
   if (!vecOfScalar(decl.ty) || !isFreshVecInit(decl.init)) return null;
   const rest = stmts.slice(idx + 1).concat(fnDecl.body.tail ? [fnDecl.body.tail] : []);
-  if (assignsName(name, rest)) return null;
+  if (assignsName(name, rest)) {
+    // AN ASSIGNED LOCAL CAN STILL BE THE CALLER'S. The refusal above is the whole of shape D: a local
+    // this body hands a Vec it built and then re-points was refused outright, so the caller never owned
+    // the header it was given. What makes it provable is not that it was never assigned, it is that
+    // every value it ever held was a block THIS FRAME built and nothing else can reach.
+    const okA = freshVecAssigned(g, fnDecl, name, rest, stmts, idx);
+    if (!okA) return null;
+    // The assignments to this name were judged above - each one either builds a block here or moves
+    // one out of a source that is re-pointed - so the reads-only walk must not see them as reads.
+    const restSafe = rest.filter((st) => {
+      const core = st && st.type === 'ExprStmt' && st.expr ? st.expr : st;
+      if (!core || core.type !== 'Assign') return true;
+      let t = core.target;
+      while (t && ['Index', 'Field', 'Paren'].includes(t.type)) t = t.object ?? t.expr;
+      return !(t && t.type === 'Path' && t.segments && t.segments.length === 1 && t.segments[0] === name);
+    });
+    const safe = onlyVecSafe(name, restSafe, true);
+    if (!safe) return null;
+    return String(typeName(decl.ty) ?? decl.ty?.name ?? '');
+  }
   if (!onlyVecSafe(name, rest, true)) return null;
   return String(typeName(decl.ty) ?? decl.ty?.name ?? '');
+}
+
+// Strict, and stricter than isFreshVecInit on purpose: Vec::new() and Vec::from([literal, ...]) build
+// a block here, but Vec::from(v) on an existing Vec may SHARE v's buffer, and a proof that called that
+// fresh would free a block the argument still owns.
+function isFreshVecBlockInit(init) {
+  if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return false;
+  const seg = init.callee.segments ?? [];
+  if (seg.length !== 2 || seg[0] !== 'Vec') return false;
+  if (seg[1] === 'new') return (init.args ?? []).length === 0;
+  if (seg[1] === 'from') return (init.args ?? []).length === 1 && init.args[0] && init.args[0].type === 'ArrayLit';
+  return false;
+}
+
+// Walks the body in order over a set of names that hold a block this frame built. An assignment to the
+// returned name replaces its claim: a fresh init keeps it, a move out of another fresh name keeps it and
+// retires the source, anything else refuses. A moved-out source has to be RE-POINTED before the return
+// or both names would free the same block, which is a double free rather than a leak.
+function freshVecAssigned(g, fnDecl, name, rest, stmts, idx) {
+  const fresh = new Set([name]);
+  const moved = new Set();
+  // Any local this body binds to a block it builds is a candidate source, and the walk below sees the
+  // Lets in order, so a name only counts as fresh from the statement that builds it onward.
+  const isVec = (ty) => vecOfScalar(ty) || !!(ty && ty.k === 'named' && ty.name === 'Vec');
+  const target = (n) => {
+    let t = n && n.target;
+    while (t && ['Index', 'Field', 'Paren'].includes(t.type)) t = t.object ?? t.expr;
+    return (t && t.type === 'Path' && t.segments && t.segments.length === 1) ? t.segments[0] : null;
+  };
+  for (const st of rest) {
+    if (!st || typeof st !== 'object') continue;
+    if (st.type === 'Let' && !st.pattern && st.name && st.init && isFreshVecBlockInit(st.init) && isVec(st.ty)) { fresh.add(st.name); continue; }
+    const core = st.type === 'ExprStmt' && st.expr ? st.expr : st;
+    if (core.type === 'Assign') {
+      const tn = target(core);
+      if (tn === name) {
+        const rhs = core.value;
+        if (isFreshVecBlockInit(rhs)) { fresh.add(name); continue; }
+        if (rhs && rhs.type === 'Path' && rhs.segments && rhs.segments.length === 1 && fresh.has(rhs.segments[0])) {
+          fresh.add(name); fresh.delete(rhs.segments[0]); moved.add(rhs.segments[0]); continue;
+        }
+        return false;
+      }
+      if (tn && moved.has(tn)) {
+        // Re-pointing the source to a block built here is what makes the move safe: it forgets the one
+        // it handed over. Anything else is a read of a block that now belongs to the returned name.
+        if (isFreshVecBlockInit(core.value)) { moved.delete(tn); continue; }
+        return false;
+      }
+      for (const m of moved) if (mentionsName(m, st)) return false;
+      continue;
+    }
+    if (mentionsName(name, st)) {
+      if (!onlyVecSafe(name, [st], true, g)) return false;
+    }
+    for (const m of moved) if (mentionsName(m, st)) return false;
+  }
+  if (moved.size) return false;
+  return fresh.has(name);
 }
 
 function freshFieldValue(g, v, depth) {
