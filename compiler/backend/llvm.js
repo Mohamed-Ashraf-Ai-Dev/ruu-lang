@@ -3573,14 +3573,14 @@ const STD_NATIVES = {
   'net::ws_recv': { c: 'ruu_std_net_ws_recv', args: ['i64'], ret: 'ptr' },
   'net::ws_recv_text': { c: 'ruu_std_net_ws_recv_text', args: ['i64'], ret: 'ptr' },
   'net::ws_close': { c: 'ruu_std_net_ws_close', args: ['i64'], ret: 'i64' },
-  'img::decode': { c: 'ruu_std_img_decode', args: ['ptr'], ret: 'i64', retains: true },
-  'text::font_load': { c: 'ruu_std_text_font_load', args: ['ptr'], ret: 'i64', retains: true },
+  'img::decode': { c: 'ruu_std_img_decode', args: ['ptr'], ret: 'i64' },
+  'text::font_load': { c: 'ruu_std_text_font_load', args: ['ptr'], ret: 'i64' },
   'text::font_free': { c: 'ruu_std_text_font_free', args: ['i64'], ret: 'i64' },
   'text::font_glyphs': { c: 'rt_font_glyphs', args: ['i64'], ret: 'i64' },
   'text::font_ascent': { c: 'rt_font_ascent', args: ['i64', 'i64'], ret: 'i64' },
   'text::font_descent': { c: 'rt_font_descent', args: ['i64', 'i64'], ret: 'i64' },
   'text::font_height': { c: 'rt_font_height', args: ['i64', 'i64'], ret: 'i64' },
-  'text::shape': { c: 'ruu_std_text_shape', args: ['i64', 'i64', 'ptr'], ret: 'i64', retains: true },
+  'text::shape': { c: 'ruu_std_text_shape', args: ['i64', 'i64', 'ptr'], ret: 'i64' },
   'text::run_free': { c: 'ruu_std_text_run_free', args: ['i64'], ret: 'i64' },
   'text::run_len': { c: 'rt_run_len', args: ['i64'], ret: 'i64' },
   'text::run_width': { c: 'rt_run_width', args: ['i64'], ret: 'i64' },
@@ -3602,17 +3602,17 @@ const STD_NATIVES = {
   'img::px': { c: 'ruu_std_img_px', args: ['i64', 'i64', 'i64'], ret: 'i64' },
   'img::free': { c: 'ruu_std_img_free', args: ['i64'], ret: 'i64' },
   'img::blit': { c: 'ruu_std_img_blit', args: ['i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
-  'img::blit_rect': { c: 'ruu_std_img_blit_rect', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64', retains: true },
-  'img::blit_rect_scaled': { c: 'ruu_std_img_blit_rect_scaled', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64', retains: true },
+  'img::blit_rect': { c: 'ruu_std_img_blit_rect', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
+  'img::blit_rect_scaled': { c: 'ruu_std_img_blit_rect_scaled', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'sql::open': { c: 'ruu_std_sql_open', args: ['ptr'], ret: 'ptr' },
   'sql::close': { c: 'ruu_std_sql_close', args: ['i64'], ret: 'i64' },
   'sql::exec': { c: 'ruu_std_sql_exec', args: ['i64', 'ptr'], ret: 'ptr' },
   'sql::prepare': { c: 'ruu_std_sql_prepare', args: ['i64', 'ptr'], ret: 'ptr' },
-  'sql::bind_text': { c: 'ruu_std_sql_bind_text', args: ['i64', 'i64', 'ptr'], ret: 'i64', retains: true },
+  'sql::bind_text': { c: 'ruu_std_sql_bind_text', args: ['i64', 'i64', 'ptr'], ret: 'i64' },
   'sql::bind_int': { c: 'ruu_std_sql_bind_int', args: ['i64', 'i64', 'i64'], ret: 'i64' },
   'sql::bind_float': { c: 'ruu_std_sql_bind_float', args: ['i64', 'i64', 'double'], ret: 'i64' },
   'sql::bind_null': { c: 'ruu_std_sql_bind_null', args: ['i64', 'i64'], ret: 'i64' },
-  'sql::bind_bytes': { c: 'ruu_std_sql_bind_bytes', args: ['i64', 'i64', 'ptr'], ret: 'i64', retains: true },
+  'sql::bind_bytes': { c: 'ruu_std_sql_bind_bytes', args: ['i64', 'i64', 'ptr'], ret: 'i64' },
   'sql::step': { c: 'ruu_std_sql_step', args: ['i64'], ret: 'i64' },
   'sql::reset': { c: 'ruu_std_sql_reset', args: ['i64'], ret: 'i64' },
   'sql::clear_bindings': { c: 'ruu_std_sql_clear_bindings', args: ['i64'], ret: 'i64' },
@@ -3817,18 +3817,33 @@ const STD_NATIVES = {
 // caller's block, and `string::contains` was missing, at 1.00 block / 5.00 B an iteration. A list that
 // must cover a tree and is maintained by hand is the vendor-guard defect one level down, so the fact it
 // was really trying to record now lives in the table: `retains: true` on a native that KEEPS a pointer
-// argument past the call, and this set is every native with a ptr argument that returns a value type
-// and is not marked.
+// argument past the call, and this set is every native with a ptr argument that returns a value type and
+// is not marked.
 //
-// THE ASYMMETRY IS THE SAFETY RULE, AND IT POINTS ONE WAY. Marking a non-retainer as a retainer LEAKS -
-// a number on this board. Marking a retainer as a non-retainer FREES A LIVE POINTER - a shipped crash.
-// So WHEN A NATIVE'S C BODY IS NOT CLEAR, THE ANSWER IS `retains: true`. sql::bind_text and
-// sql::bind_bytes are the worked example: they store the pointer in a prepared statement, so a free at
-// the caller's scope end would leave the statement pointing at released memory.
-const STRING_VALUE_READS = new Set(Object.entries(STD_NATIVES)
+// `void` IS IN THE RETURN LIST ON PURPOSE: a void native that takes a ptr is a WRITER - it stores what it
+// was given and hands nothing back - so the caller still owns the block and may free it. The retainer
+// list is the exception, not the rule.
+//
+// THE RETAINER LIST IS EMPTY TODAY, and that is a measurement rather than an omission. All seven
+// candidates were read: sql::bind_text and sql::bind_bytes pass SQLITE_TRANSIENT, so SQLite makes its own
+// private copy at bind time; img::decode decodes into a buffer stb allocated; text::font_load mallocs and
+// memcpys the face data before FreeType sees it; text::shape keeps glyph arrays it copied out of the
+// HarfBuzz buffers and no pointer into the caller's text; img::blit_rect and img::blit_rect_scaled read
+// rows out of the Vec and blend them into the framebuffer. None of the seven keeps the argument.
+//
+// THE FIELD IS NOT DECORATION EVEN SO. It is what a future native with a keeping body gets, and
+// tests/string_read_native.test.js proves the filter READS it by passing a synthetic entry both ways, so
+// the mechanism is exercised on a day when no native carries it.
+//
+// THE ASYMMETRY IS THE SAFETY RULE AND IT POINTS ONE WAY: marking a non-retainer as a retainer LEAKS - a
+// number on this board; marking a retainer as a non-retainer FREES A LIVE POINTER - a shipped crash. So
+// when a native's C body is NOT clear, the answer is `retains: true`. Only then: the rule is a tie-breaker
+// for ignorance, not a licence to keep an entry whose body you have read and can see copies.
+export const deriveStringValueReads = (table) => new Set(Object.entries(table)
   .filter(([, v]) => !v.retains && Array.isArray(v.args) && v.args.includes('ptr')
     && (v.ret === 'i64' || v.ret === 'bool' || v.ret === 'void'))
   .map(([name]) => name));
+const STRING_VALUE_READS = deriveStringValueReads(STD_NATIVES);
 const stdNativeDecl = (n) => `declare ${n.ret === 'bool' ? 'i32' : n.ret} @${n.c}(${[...n.args.map((a) => (a === 'bool' ? 'i32' : a)), ...(n.loc ? ['ptr', 'i32', 'i32'] : [])].join(', ')})`;
 
 const isVecTy = (t) => !!t && t.k === 'named' && parseInstanceName(t.name).base === 'Vec';
@@ -24377,6 +24392,7 @@ char* ruu_std_sdl_error(void) {
 llvmInternals.assertBranchConditionsDefined = assertBranchConditionsDefined;
 llvmInternals.RUU_RT_C = RUU_RT_C;
 llvmInternals.STD_NATIVES = STD_NATIVES;
+llvmInternals.deriveStringValueReads = deriveStringValueReads;
 llvmInternals.requireVendor = requireVendor;
 llvmInternals.fsDefines = fsDefines;
 llvmInternals.textArchives = textArchives;
