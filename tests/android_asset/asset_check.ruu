@@ -47,4 +47,21 @@ fn main() {
     Ok(b) => { line("utf8-mid", to_string(binary::len(b)) + " bytes"); }
     Err(e) => { line("utf8-mid", "ERR " + e.code + " " + e.message); }
   }
+  // A call that fails AFTER the wrapper wrote a file: the file must not survive the call, and the
+  // error has to say what the sweep did with it.
+  match asset::read("orphan.txt") {
+    Ok(b) => { line("orphan", "unexpectedly read " + to_string(binary::len(b)) + " bytes"); }
+    Err(e) => { line("orphan", "ERR " + e.code + " " + e.message); }
+  }
+  // A reply that does not name the file: the wrapper may still have written one, so it is swept.
+  match asset::read("badreply.txt") {
+    Ok(b) => { line("badreply", "unexpectedly read " + to_string(binary::len(b)) + " bytes"); }
+    Err(e) => { line("badreply", "ERR " + e.code + " " + e.message); }
+  }
+  // A temp file that cannot be deleted: reported, never swallowed. This one leaves the file in
+  // place on purpose - the fixture's directory has no write permission - so it runs last.
+  match asset::read("locked.bin") {
+    Ok(b) => { line("locked", "unexpectedly read " + to_string(binary::len(b)) + " bytes"); }
+    Err(e) => { line("locked", "ERR " + e.code + " " + e.message); }
+  }
 }
