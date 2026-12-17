@@ -133,19 +133,23 @@
 //   (580,560), (760,560), (640,560) and (700,560):
 //     exactly 2 values at every non-zero angle in the NEAREST row - white and background, no blend -
 //     because a nearest rotate is aliased, and 6 values in the filtered block beside it at 45 degrees
-//     (841 white pixels against the nearest block's 925), which is the filter spending the difference on
+//     (841 white pixels against the nearest block's 882), which is the filter spending the difference on
 //     the edge;
-//     the white area NO LONGER falls - 900, 897, 905, 901, 925 - because every destination is now the
+//     the white area NO LONGER falls - 900, 900, 896, 901, 882 - because every destination is now the
 //     rotated bounding box (30, 38, 38, 41, 43 px) and rotate_region_into refuses anything smaller. The
 //     earlier numbers, 807/805/759/755, measured a crop that is now impossible: they were the defect,
-//     not the renderer. The leading edge still descends by 0 or 1 px per row along one side (0/-1 at
-//     every angle up to 45 degrees, where tan45 = 1 px per row is the limit) and rises again where the
-//     opposite corner enters;
+//     not the renderer. RE-PINNED with the rounding fix, which took the floor of the coordinate: the
+//     list was 900, 897, 905, 901, 925, and the largest movement is 45 degrees, 925 -> 882, where
+//     truncation over-counted by 25 pixels and rounding under-counts by 18 against the 900 the source
+//     square holds - that residual is the even-size centre tie and it is a row of its own. The
+//     leading edge still descends by 0 or 1 px per row along one side (0/-1 at every angle up to 45
+//     degrees, where tan45 = 1 px per row is the limit) and rises again where the opposite corner enters;
 //     and 15 against 16 degrees - the pair that makes this about rotation rather than about one angle
-//     - the two edge profiles differ in 8 of 38 rows and never by more than 1 px, so one degree of
+//     - the two edge profiles differ in 7 of 38 rows and never by more than 1 px, so one degree of
 //     rotation moves the boundary by a pixel at a fifth of the rows and nowhere else. No seam, no
-//     shimmer. The 3-of-30 this sentence carried before was measured on cropped 30 px blocks; with the
-//     bounding box the boundary has more rows to move in, and the number moved with the layout.
+//     shimmer. The 3-of-30 this sentence carried before was measured on cropped 30 px blocks, and the
+//     8-of-38 was the truncating sampler's count; with the bounding box and the rounding fix the
+//     numbers moved with the sampler, not with the layout.
 //   AND THE NEAREST ROW IS GRADED PER PIXEL, because "exactly 2 values at every non-zero angle" is true of a
 //   TRUNCATING sampler too - and so are the white areas, since a rotated square shifted half a pixel has the
 //   same area. tests/rotate_nearest/main.ruu rotates a 30x30 source with a distinct value in every cell at 0,
@@ -158,8 +162,9 @@
 //   rounds now: 0 differing at 0, 15 and 16 degrees, 4 and 6 left at 30 and 45 where the coordinate is an
 //   exact tie at the block's extreme corner.
 //   WHAT WOULD HAVE TO CHANGE: that difference count. A sampler that went back to truncating reads 703 at 15
-//   degrees; the rounding fix also moved this scene's checksum from 2975590746 to 3931744512, which is the
-//   other half of the evidence that it reached the picture.
+//   degrees; the rounding fix also moved this scene's checksum from 2975590746 to 3931744512 ON THE ROTATE
+//   COMMIT ALONE - with the subpixel and clip fixes beside it on this tree the same scene prints 1024587918 -
+//   which is the other half of the evidence that it reached the picture.
 // 6 SCALED IMAGE AT 4x - that an integer magnification maps EVERY source row onto a block of exactly
 //   4 destination rows, measured over all 80 rows of the block and not at the two lines inside it. A
 //   40x20 source (one white row at sy=8, one white column at sx=20, black elsewhere) blitted by the
