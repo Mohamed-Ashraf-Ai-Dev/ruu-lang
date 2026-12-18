@@ -184,6 +184,7 @@ function runFinish(state) {
     // "checks=155" covered one script of eight for months. The fixture states a real total, and the
     // zero case has its own test below.
     + `agg_checks=${state.checks === undefined ? 40 : state.checks}\n`
+    + `nosummary=${JSON.stringify(state.nosummary || '')}\n`
     + `agg_fail=0\nagg_skip=0\nagg_unproven=0\nagg_unproven_names=""\n`
     + `${finishSource()}\nfinish\n`;
   const r = spawnSync('bash', ['-c', body], { encoding: 'utf8' });
@@ -210,6 +211,15 @@ test('a clean run writes GREEN and exits 0', () => {
   const r = runFinish({ failed: 0, ran: 2 });
   assert.equal(r.code, 0);
   assert.match(String(r.verdict), /^GREEN 2 device script\(s\) ran/);
+});
+
+test('a script that ran and reported no summary line is a precondition naming it', () => {
+  // device-tests-splash.sh closed with "N passed, M failed, K skipped" and no "== ", so the parser
+  // scored it as a script with no summary line: one unproven row and no checks, inside a healthy
+  // battery total. The run now fails and names it.
+  const r = runFinish({ failed: 0, ran: 8, nosummary: ' device-tests-splash' });
+  assert.equal(r.code, 2);
+  assert.match(String(r.verdict), /^PRECONDITION no summary line from: device-tests-splash/);
 });
 
 test('a run that ran scripts and reported no checks is a precondition, not a green', () => {
