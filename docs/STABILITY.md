@@ -168,7 +168,13 @@ as usable with a fallback, not as load-bearing.
   flat wasm memory too, so the 16 B figure this file used to quote was before the string fixes.
   `tools/leak-check.mjs` now carries all ten shapes and fails on a freed one above 8 B per
   iteration; `tests/leak_zero.test.js` runs the same shapes on both backends and fails on a single
-  byte of wasm growth. `tests/wasm_leak.test.js` still holds every wasm
+  byte of wasm growth. A wasm memory fixture must be validated against the PRE-FIX compiler and sized
+  to cross a heap step, because the instance's heap is pre-grown to roughly 32 MiB and grows in
+  steps: a retention smaller than one step reports the same byte length on a compiler that leaks as
+  on one that does not. The scope-exit fixtures at n=2,000 against 4,000 gave 33,685,504 B at both
+  sizes on the unfixed compiler - a bar nobody can fail - while 20,000 against 40,000 gave
+  33,685,504 B then 100,794,368 B there and a flat 33,685,504 B after the fix
+  (`tests/scope_exit_wasm.test.js`). `tests/wasm_leak.test.js` still holds every wasm
   boundary crossing under 4 KB per 100,000 crossings. Measured by the core and verifier agents (not by the release run): 1,000,000 early-return
   calls, 108 MB before and 9 MB after (native); 1,000,000 calls with 100 pushes each, 978 MB before
   and 9 MB after (native); 100,000 calls on wasm, 166 MB before and 67 MB after (node alone is about

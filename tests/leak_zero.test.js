@@ -45,7 +45,18 @@ const rss = (cmd, args) => {
 // asks for is the thing a leak grows, and it is a number V8's garbage collector cannot move. The
 // harness below instantiates program.wasm directly and prints the memory's byte length after the
 // program exits; the bar is exact - the big run may not take a single byte more than the small one.
-const MEM_HARNESS = `import { readFileSync, writeSync } from 'node:fs';
+// A WASM MEMORY FIXTURE IS ONLY AS GOOD AS THE COMPILER IT WAS VALIDATED AGAINST. The instance's heap
+// is pre-grown to roughly 32 MiB before the program starts and grows in steps, so a retention smaller
+// than one step reports the SAME byte length on a compiler that leaks as on one that does not - a bar
+// nobody can fail, and worse than no bar, because it reads as a pass. Two rules for anything that
+// copies this harness: run the row against the PRE-FIX compiler and confirm it is red, and size n so
+// the retention being measured crosses a heap step. Worked example, measured both ways:
+// tests/scope_exit_wasm.test.js at n=2,000 against 4,000 reported 33,685,504 B at both sizes on the
+// UNFIXED compiler (green, and meaningless); at 20,000 against 40,000 the unfixed compiler reported
+// 33,685,504 then 100,794,368, and the fixed one reports 33,685,504 at both.
+const MEM_HARNESS = `// A wasm memory bar is blind below one heap step (the heap is pre-grown to ~32 MiB): validate a new
+// row against the PRE-FIX compiler and size n to cross a step - see the note above MEM_HARNESS.
+import { readFileSync, writeSync } from 'node:fs';
 import { WASI } from 'node:wasi';
 process.emitWarning = () => {};
 const wasi = new WASI({ version: 'preview1', args: ['program', ...process.argv.slice(2)], env: { ...process.env, RUU_CWD: process.cwd() }, preopens: { '/': '/' }, returnOnExit: true });
