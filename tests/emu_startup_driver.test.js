@@ -78,16 +78,23 @@ case "$1" in
     if [ "\${FAKE_STALE:-0}" = "1" ]; then pid=$((pid - 1)); ticks=$((ticks - 1)); fi
     [ "\${FAKE_SAME_TICKS:-0}" = "1" ] && ticks=1000
     s0=$((ticks * 10))
-    sf=$((s0 + 600)); [ -n "\${FAKE_SF:-}" ] && sf=$FAKE_SF
     pre=\${FAKE_PREMAIN:-7}
-    echo "12-14 10:00:00.000  1  1 I ruu     : startup cold_start_ms=$base start_ms=$s0 now_ms=$((s0+base)) enter_ms=$((s0+base)) pre_main_ms=$pre app_ms=4 lang_ms=$((pre+2)) wait_ms=\${FAKE_WAIT:-0} draw_ms=2 blit_ms=1 swap_ms=3 ticks_hz=100 resolution_ms=10 start_ticks=$ticks pid=$pid surface=1080x2400 ready=1 fb=\${FAKE_FB:-1} blit=\${FAKE_BLIT:-1} swap=\${FAKE_SWAP:-1}"
+    # THE FIXTURE IS A RUN LINE THAT ADDS UP, because the driver now checks that it does. app_ms is
+    # the four phases it is the sum of, and cold_start_ms is pre_main_ms + app_ms; both are DERIVED
+    # here rather than printed as numbers chosen to make one assertion look right. The four phases
+    # keep their shapes (draw 2, blit 1, swap 3) and the wait takes the rest, which is also the
+    # realistic shape of a cold start: the surface wait dominates it.
+    app=$((base - pre))
+    wait=$((app - 6))
+    sf=$((s0 + 4)); [ -n "\${FAKE_SF:-}" ] && sf=$FAKE_SF
+    echo "12-14 10:00:00.000  1  1 I ruu     : startup cold_start_ms=$base start_ms=$s0 now_ms=$((s0+base)) enter_ms=$((s0+pre)) pre_main_ms=$pre app_ms=$app lang_ms=$((pre+2)) wait_ms=$wait draw_ms=2 blit_ms=1 swap_ms=3 ticks_hz=100 resolution_ms=10 start_ticks=$ticks pid=$pid surface=1080x2400 ready=1 fb=\${FAKE_FB:-1} blit=\${FAKE_BLIT:-1} swap=\${FAKE_SWAP:-1}"
     echo "12-14 10:00:00.000  1  1 I ruu     : startup selftest \${FAKE_ST:-pass=10 fail=0}"
     us=\${FAKE_STEADY_US:-250}
     if [ -n "\${FAKE_STEADY_RUN1:-}" ]; then
       n=$(cat "$state" 2>/dev/null || echo 0)
       [ "$n" = "1" ] && us="$FAKE_STEADY_RUN1"
     fi
-    [ "$FAKE_MARKS" = "0" ] || echo "12-14 10:00:00.000  1  1 I ruu     : startup marks onCreate_ms=$((s0 + 200)) load_pre_ms=$((s0 + 300)) load_post_ms=$((s0 + 400)) surface_ms=$sf"
+    [ "$FAKE_MARKS" = "0" ] || echo "12-14 10:00:00.000  1  1 I ruu     : startup marks onCreate_ms=$((s0 + 1)) load_pre_ms=$((s0 + 2)) load_post_ms=$((s0 + 3)) surface_ms=$sf"
     [ "\${FAKE_STEADY:-1}" = "0" ] || echo "12-14 10:00:00.000  1  1 I ruu     : startup steady frames=\${FAKE_FRAMES:-1000} total_ms=$((us * \${FAKE_FRAMES:-1000} / 1000)) us_per_frame=$us target_ms=100 max_frames=64000 pid=$pid"
     exit 0 ;;
 esac
@@ -190,10 +197,16 @@ test('a platform total far longer than the process life fails the run', () => {
   assert.match(r.text, /more than 600 ms longer than this process's whole life/);
 });
 
-test('a platform window that begins after main() fails the run', () => {
+// THIS TEST USED TO ASSERT THAT A WINDOW BEGINNING AFTER main() FAILED, AND THAT COULD ONLY BE TRUE
+// BECAUSE THE FIXTURE DID NOT ADD UP. On a coherent line the bound it was exercising is implied by
+// the identities - pre_activity = cold - total, and total >= cold - pre_main - CROSS_MS on every run
+// that reaches the reconciliation - so it can never fire. What the same input actually produces now
+// is the end-instants note, and the run is kept: the platform reported an 800 ms launch for a process
+// whose first frame came 1993 ms after main().
+test('a platform report that ends before this program drew is reported, not failed on', () => {
   const r = drive({ FAKE_COLD: '2000', FAKE_GAP: '-1200' });
-  assert.equal(r.status, 1, r.text);
-  assert.match(r.text, /begins 1200 ms into this process's life, but main\(\) was reached after 7 ms/);
+  assert.equal(r.status, 0, r.text);
+  assert.match(r.text, /note: the framework's launch \(800 ms\) is 1193 ms shorter than the interval from main\(\) to this program's first frame \(1993 ms\)/);
 });
 
 test('a launch that was not cold fails the run', () => {
@@ -403,8 +416,17 @@ test('the steady bar is judged on the median, so one fast batch cannot pull a sl
 test('the wrapper marks split pre_main_ms into the platform share and our own', () => {
   const r = drive({ FAKE_COLD: '700' }, 1);
   assert.equal(r.status, 0, r.text);
-  assert.match(r.text, /startup pre_main_split start_ms=10010 oncreate_ms=10210 load_pre_ms=10310 load_post_ms=10410 surface_ms=10610 enter_ms=10710/);
-  assert.match(r.text, /startup pre_main_parts platform_ms=200 wrapper_create_ms=100 library_load_ms=100 surface_ms=200 handoff_ms=100 program_ms=4 ours_from_load_ms=400/);
+  // EVERY EXPECTED VALUE BELOW IS COMPUTED FROM THE FIXTURE'S OWN OFFSETS, not pasted from a run:
+  // the marks are at start+1, +2, +3, +4 and main() at start+pre_main, so a fixture change moves
+  // these numbers with it instead of leaving assertions describing a run that no longer happens.
+  const F = { start: 10010, oncreate: 10011, loadPre: 10012, loadPost: 10013, surface: 10014, enter: 10017, cold: 700, preMain: 7 };
+  const app = F.cold - F.preMain;
+  assert.match(r.text, new RegExp('startup pre_main_split start_ms=' + F.start + ' oncreate_ms=' + F.oncreate +
+    ' load_pre_ms=' + F.loadPre + ' load_post_ms=' + F.loadPost + ' surface_ms=' + F.surface + ' enter_ms=' + F.enter));
+  assert.match(r.text, new RegExp('startup pre_main_parts platform_ms=' + (F.oncreate - F.start) +
+    ' wrapper_create_ms=' + (F.loadPre - F.oncreate) + ' library_load_ms=' + (F.loadPost - F.loadPre) +
+    ' surface_ms=' + (F.surface - F.loadPost) + ' handoff_ms=' + (F.enter - F.surface) +
+    ' program_ms=' + app + ' ours_from_load_ms=' + (F.start + F.cold - F.loadPre)));
 });
 
 test('a run with no marks line fails, rather than reporting a split it does not have', () => {
