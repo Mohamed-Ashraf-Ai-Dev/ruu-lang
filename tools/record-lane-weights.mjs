@@ -55,11 +55,16 @@ for (const f of froms) {
   }
 }
 
-for (const r of refused) console.log(`REFUSED ${r.file}: ${r.why}`);
-console.log(`\n${usable.length} file(s) usable as a weight, ${refused.length} refused, from ${froms.length} artifact(s), run ${runId}${jobId ? ` job ${jobId}` : ''}`);
-for (const r of usable) console.log(`  ${r.file} ${r.secs}s`);
+// PER FILE, NOT PER TABLE. A file that legitimately skips on one runner - a browser test with no
+// Chrome, a case gated on a tool that lane does not install - must not block the re-derivation of the
+// other 483, or the recorder becomes a thing nobody can satisfy. So the usable files are written, the
+// refused files KEEP their old weight, and both lists are printed: a table with 470 fresh weights and
+// 14 declared-stale ones is better than no table, as long as the 14 are named.
+for (const r of refused) console.log(`NOT RE-DERIVED ${r.file}: ${r.why} - its old weight is kept`);
+console.log(`\n${usable.length} file(s) re-derived, ${refused.length} not re-derived (old weight kept), from ${froms.length} artifact(s), run ${runId}${jobId ? ` job ${jobId}` : ''}`);
+for (const r of usable) console.log(`  RE-DERIVED ${r.file} ${r.secs}s`);
 
-if (has('write')) {
+if (has('write') && usable.length) {
   const p = join(root, 'tools', 'test-lane-weights.json');
   const table = JSON.parse(readFileSync(p, 'utf8'));
   table.seconds = table.seconds ?? {};
@@ -77,9 +82,9 @@ if (has('write')) {
     };
   }
   writeFileSync(p, JSON.stringify(table, null, 1) + '\n');
-  console.log(`\nwrote ${usable.length} weight(s) into tools/test-lane-weights.json`);
+  console.log(`\nwrote ${usable.length} weight(s) into tools/test-lane-weights.json; ${refused.length} kept their old value`);
 }
 
-// A refusal is a failure even when other files were usable: the table must not gain a number that
-// looks measured and is not, and a run that mixes the two is the case that needs a person.
-process.exit(refused.length ? 2 : 0);
+// A run that re-derived NOTHING is a failure: either the artifact is wrong or the whole lane skipped,
+// and in both cases a table written from it would be a table of guesses.
+process.exit(usable.length ? 0 : 2);
