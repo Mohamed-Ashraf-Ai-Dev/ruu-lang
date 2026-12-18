@@ -26,6 +26,13 @@ on:
       - '.github/workflows/device-bridge.yml'
   workflow_dispatch:
 
+# The same single source of truth ci.yml uses: the install step checks that the binary it unpacked
+# reports this version, and an empty value here is what run 50229830782 hit - the step's own name
+# rendered as "Install zig " with nothing after it, and the job failed before the emulator booted.
+env:
+  ZIG_VERSION: 0.17.1
+  ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+
 jobs:
   device-bridge:
     name: device bridge (pull_request)
