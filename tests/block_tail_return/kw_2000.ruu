@@ -1,0 +1,16 @@
+// The half of block_tail_return that is fixed on main, pinned on its own: the same body written
+// with the `return` keyword. One call per iteration: 2000 here, 4000 in kw_4000.
+fn kw(n: int64) -> string {
+  return to_string(n * 3);
+}
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 2000 {
+    var b = kw(i);
+    acc = acc + (len(b) as int64);
+    i += 1;
+  }
+  print("acc=" + to_string(acc));
+  return core::ok(());
+}

@@ -1,0 +1,16 @@
+// kw_2000 with 4,000 iterations: the pair is what makes the per-iteration figure a measurement
+// rather than one absolute count.
+fn kw(n: int64) -> string {
+  return to_string(n * 3);
+}
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 4000 {
+    var b = kw(i);
+    acc = acc + (len(b) as int64);
+    i += 1;
+  }
+  print("acc=" + to_string(acc));
+  return core::ok(());
+}
