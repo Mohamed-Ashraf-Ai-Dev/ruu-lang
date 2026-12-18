@@ -90,6 +90,13 @@ been measured on a second machine; the nightly suite walk runs this test on an
 ubuntu-latest runner and prints the same table, and until that record exists
 these are one host's numbers and are labeled as such.
 
+**The baseline moves, so the range is the claim.** The same `gcc -O2` binary read 30.2 ms and
+51.4 ms for the same float kernel on the same host an hour apart - a seventy per cent swing in the
+denominator - while the integer kernel stayed at 0.80x-0.93x across the same two runs. So the float
+column is good to a factor and no single float ratio should be quoted to two decimals; the range is
+the measurement and the millisecond columns are not. That is also why the pinned bands are wide
+(`llvm/c` under 4x on float): the denominator, not the Ruu side, is what moves.
+
 **Startup, and why the iteration count is part of the claim.** The js column
 pays ~65 ms of process startup against ~1 ms for a C binary. At 20,000,000
 iterations that is ~12% of the js number and under 0.2% of the C number, which is
