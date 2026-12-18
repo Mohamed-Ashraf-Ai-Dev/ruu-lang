@@ -6520,7 +6520,7 @@ export class Generator {
   // The vtable global for a (struct, trait) pair: one fn pointer per trait method, in
   // trait-declaration order. Impl methods point at their compiled bodies; a method the
   // struct does not override points at a compiled default (see defaultMethodFn).
-  vtableGlobal(structName, traitName, node) {
+  vtableGlobal(structName, traitName, node, payloadTy = null) {
     const key = `vt_${structName}::${traitName}`;
     const hit = this.helperMemo.get(key);
     if (hit) return hit;
@@ -6538,7 +6538,10 @@ export class Generator {
     }
     // The last slot is the payload clone function, used when a by-value trait object
     // is copied (value semantics); dynClone loads it at index methods.size.
-    entries.push(`ptr @${this.at(node, () => this.cloneName({ k: 'named', kind: 'struct', name: structName }))}`);
+    // The payload clone is a clone of the payload's OWN type: a struct for a struct impl, and the
+    // primitive itself for `impl Show for int32`, which is why the type is passed in rather than
+    // reconstructed from the name.
+    entries.push(`ptr @${this.at(node, () => this.cloneName(payloadTy ?? { k: 'named', kind: 'struct', name: structName }))}`);
     this.globals.push(`@${gname} = private unnamed_addr constant [${entries.length} x ptr] [${entries.join(', ')}]`);
     return gname;
   }
@@ -7067,6 +7070,15 @@ export class Generator {
       nslots = Math.max(1, elems.length);
       f.ins(`  %out = call ptr @ruu_rt_alloc(i64 ${nslots * 8})`);
       elems.forEach((el, i) => cloneSlot(i, el));
+    } else if (ty.k === 'prim' || ty.k === 'unit') {
+      // A PRIMITIVE payload's clone: one slot holding the value. This slot is only reached by a
+      // BY-VALUE trait object (dynClone); a `&dyn` reference never clones its payload. It still has to
+      // exist, because a vtable is a fixed shape and `impl Show for int32` is a legal impl - the
+      // interpreter runs it and prints `i32 7`, and the checker's E0602 tells the author to take a
+      // reference, so the reference form is the one that has to work.
+      nslots = 1;
+      f.ins(`  %out = call ptr @ruu_rt_alloc(i64 ${isWideTy(ty) ? 16 : 8})`);
+      cloneSlot(0, ty);
     } else {
       throw new BackendRefusal(`clone for ${describeType(ty)} is not in the llvm backend yet`);
     }
@@ -12037,10 +12049,17 @@ FnGen.prototype.coerceDyn = function (v, want, node) {
   if (!(want && want.k === 'ref' && want.inner && want.inner.k === 'dyn')) return v;
   if (v.ty && v.ty.k === 'ref' && v.ty.inner && v.ty.inner.k === 'dyn') return v;
   if (v.ty && v.ty.k === 'dyn') return v; // a fat block is already the reference
-  if (!v.ty || v.ty.k !== 'ref' || !v.ty.inner || v.ty.inner.k !== 'named') {
+  // A reference to a PRIMITIVE is the same fat block as a reference to a struct: the data pointer is
+  // the address of the value (borrowAddr already produced it) and the vtable comes from the impl
+  // registry, which keys `impl Show for int32` by the primitive's own type name. Refusing it here while
+  // E0602 tells the author to take a reference made the advice lead into the hole - the interpreter runs
+  // this program and prints `i32 7`, so the reference form is the semantics of record.
+  const inner0 = v.ty && v.ty.k === 'ref' ? v.ty.inner : null;
+  const innerOk = !!inner0 && ((inner0.k === 'named' && inner0.kind === 'struct') || inner0.k === 'prim');
+  if (!innerOk) {
     throw new UnsupportedByBackend('llvm', node, 'a trait object from this value is not in the llvm backend yet');
   }
-  const vt = this.g.vtableGlobal(v.ty.inner.name, want.inner.name, node);
+  const vt = this.g.vtableGlobal(String(typeName(inner0) ?? inner0.name ?? ''), want.inner.name, node, inner0);
   const blk = this.reg();
   this.ins(`  ${blk} = call ptr @ruu_rt_alloc(i64 16)`);
   this.ins(`  store ptr @${vt}, ptr ${blk}`);
