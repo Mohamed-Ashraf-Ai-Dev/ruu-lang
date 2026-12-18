@@ -53,7 +53,9 @@ precondition() { # precondition <what>: our own wiring is wrong, and nothing was
 
 counts_line() { # counts_line: every row the run produced, and the unproven ones by name
   local passed=$((agg_checks - agg_fail - agg_skip - agg_unproven))
-  local line="checks=${agg_checks} pass=${passed} fail=${agg_fail} skip=${agg_skip} unproven=${agg_unproven}"
+  # The script count is printed BESIDE the check count, because a total without the number of things
+  # it summed is the number that read as the battery while covering one script.
+  local line="scripts=${ran:-0} checks=${agg_checks} pass=${passed} fail=${agg_fail} skip=${agg_skip} unproven=${agg_unproven}"
   if [ "$agg_unproven" -gt 0 ]; then
     line="$line unproven_rows:$(printf '%s' "$agg_unproven_names" | sed 's/^ *//' | cut -c1-400)"
   fi
@@ -78,6 +80,13 @@ finish() { # finish: the one place a run that got to the end becomes a verdict
   # fail=0 skip=0 unproven=0)" because a restriction named a script the loop could not find. A
   # restriction that matches nothing is our wiring, not a product verdict, so it is a PRECONDITION
   # and it says which names it was given.
+  # Same rule one level in: scripts that ran but reported no checks at all are a wiring failure, not
+  # a pass. A green whose total is zero is how "checks=155" covered one script for months.
+  if [ "${ran:-0}" -gt 0 ] && [ "${agg_checks:-0}" -eq 0 ]; then
+    echo "::error::${ran} device script(s) ran and reported no checks at all, so nothing was measured"
+    write_verdict PRECONDITION "${ran} device script(s) ran and reported no checks"
+    exit 2
+  fi
   if [ "${ran:-0}" -eq 0 ]; then
     echo "::error::no device script ran, so nothing was measured; this run says nothing about the product"
     write_verdict PRECONDITION "no device script ran (DEVICE_TEST_SCRIPTS='${DEVICE_TEST_SCRIPTS:-}')"
@@ -473,15 +482,41 @@ for s in $battery; do
   # This script's own summary line is the one place it states what it observed. A script that
   # reached no summary at all is not zero of everything: it is one unproven row, named.
   slog="$out/$(basename "$s" .sh).log"
+  # TWO SUMMARY FORMATS, AND ONLY ONE OF THEM USED TO BE READ. The bridge script closes with
+  # "155 assertions, 2 failed, 5 skipped, 12 unproven"; the other seven close with
+  # "== result: 1220 passed, 0 failed, 0 skipped, 0 unproven" or "== 3 passed, 0 failed, 0 skipped".
+  # The extraction matched only the first, so for the other seven it fell into the no-summary branch
+  # and added ONE UNPROVEN ROW AND NO CHECKS - which is how run 50224644880 reported the battery as
+  # "checks=155 pass=129 fail=2 skip=5 unproven=19" when 155 was the bridge script's own count, the
+  # seven others contributed zero checks, and the "19 unproven" was that script's 12 plus one
+  # placeholder for each of the seven that could not be parsed. The headline number the release claim
+  # rests on has never covered more than one of the eight scripts.
   summary=$(grep -aE '[0-9]+ assertions, [0-9]+ failed, [0-9]+ skipped, [0-9]+ unproven' "$slog" 2>/dev/null | tail -1)
+  scounts=""
   if [ -n "$summary" ]; then
-    agg_checks=$((agg_checks + $(printf '%s' "$summary" | sed -E 's/.* ([0-9]+) assertions.*/\1/')))
-    agg_fail=$((agg_fail + $(printf '%s' "$summary" | sed -E 's/.* ([0-9]+) failed.*/\1/')))
-    agg_skip=$((agg_skip + $(printf '%s' "$summary" | sed -E 's/.* ([0-9]+) skipped.*/\1/')))
-    agg_unproven=$((agg_unproven + $(printf '%s' "$summary" | sed -E 's/.* ([0-9]+) unproven.*/\1/')))
+    scounts=$(printf '%s' "$summary" | sed -E 's/.* ([0-9]+) assertions, ([0-9]+) failed, ([0-9]+) skipped, ([0-9]+) unproven.*/\1 \2 \3 \4/')
+  else
+    summary=$(grep -aE '(^| )== (result: )?[0-9]+ passed, [0-9]+ failed, [0-9]+ skipped' "$slog" 2>/dev/null | tail -1)
+    if [ -n "$summary" ]; then
+      p_n=$(printf '%s' "$summary" | sed -nE 's/.*== (result: )?([0-9]+) passed.*/\2/p')
+      f_n=$(printf '%s' "$summary" | sed -nE 's/.* ([0-9]+) failed.*/\1/p')
+      k_n=$(printf '%s' "$summary" | sed -nE 's/.* ([0-9]+) skipped.*/\1/p')
+      u_n=$(printf '%s' "$summary" | sed -nE 's/.* ([0-9]+) unproven.*/\1/p'); [ -n "$u_n" ] || u_n=0
+      # This format states passes, not assertions, so the script's check count is the four added up.
+      scounts="$((p_n + f_n + k_n + u_n)) $f_n $k_n $u_n"
+    fi
+  fi
+  if [ -n "$scounts" ]; then
+    set -- $scounts
+    agg_checks=$((agg_checks + $1))
+    agg_fail=$((agg_fail + $2))
+    agg_skip=$((agg_skip + $3))
+    agg_unproven=$((agg_unproven + $4))
+    printf '%s %s %s %s %s\n' "$(basename "$s" .sh)" "$1" "$2" "$3" "$4" >> "$out/scripts-counts.txt"
   else
     agg_unproven=$((agg_unproven + 1))
     agg_unproven_names="$agg_unproven_names $(basename "$s" .sh):no-summary-line"
+    printf '%s 0 0 0 1\n' "$(basename "$s" .sh)" >> "$out/scripts-counts.txt"
   fi
   unames=$(grep -a 'UNPROVEN ' "$slog" 2>/dev/null | sed -E 's/^[0-9:]+ +UNPROVEN +//' | head -3 | tr '\n' ';')
   [ -n "$unames" ] && agg_unproven_names="$agg_unproven_names $unames"
