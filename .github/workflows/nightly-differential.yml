@@ -64,6 +64,25 @@ jobs:
           zig version
           test "$(zig version)" = "$ZIG_VERSION"
 
+      # THE HARNESS MUST BE IN THIS TREE, AND THIS STEP EXISTS BECAUSE IT WAS NOT. The workflow landed
+      # calling tools/indep/run.mjs while that file lived only on an unlanded branch, so node exited 1
+      # with "Cannot find module" and the case statement below read exit 1 as a FINDING - six nights
+      # reported as a compiler divergence that were a missing file. A missing file is now its own exit
+      # with its own sentence, before any measurement is attempted.
+      - name: The harness is in this tree
+        run: |
+          set -euo pipefail
+          missing=0
+          for f in tools/indep/run.mjs tools/indep/gen.mjs tools/indep/model.mjs; do
+            if [ ! -f "$f" ]; then
+              echo "::error::HARNESS MISSING: $f is not in this tree, so this night measured nothing. The workflow calls a tool that has not landed. This is NOT a compiler divergence and must not be read as one."
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then exit 3; fi
+          node --check tools/indep/run.mjs
+          echo "the harness parses and every file it needs is present"
+
       - name: Differential over a fresh corpus
         id: diff
         run: |
@@ -81,7 +100,15 @@ jobs:
           echo "exit=$rc" | tee -a "$GITHUB_STEP_SUMMARY"
           case "$rc" in
             0) ;;
-            1) echo "::error::a finding: a divergence, a build failure, a hang, non-determinism or an invalid program. The FINDING lines above name the backend, the seed and both values." ;;
+            # EXIT 1 IS A FINDING ONLY IF A FINDING WAS PRINTED. node also exits 1 for a missing module
+            # or an uncaught crash, and reporting those as "a divergence" accuses the compiler of the
+            # harness's failure - which is what happened for six nights.
+            1) if grep -q '^FINDING' indep-nightly.log; then
+                 echo "::error::a finding: a divergence, a build failure, a hang, non-determinism or an invalid program. The FINDING lines above name the backend, the seed and both values."
+               else
+                 echo "::error::HARNESS, NOT A FINDING: the run exited 1 and printed no FINDING line, so it never got as far as comparing backends. This is not a compiler divergence; the log's last lines say what broke."
+                 rc=3
+               fi ;;
             2) echo "::error::exit 2 is the harness, not the compiler: a coverage SHORTFALL, a STALE-KNOWN entry, or a unit dropped while generating. Read the SHORTFALL or STALE-KNOWN line." ;;
             *) echo "::error::the runner did not finish: exit $rc" ;;
           esac
