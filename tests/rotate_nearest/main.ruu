@@ -1,0 +1,48 @@
+// The NEAREST rotation, graded against a first-principles inverse map instead of by counting values.
+//
+// Tile 8 says the nearest row holds "exactly 2 values at every non-zero angle". Any nearest sampler produces
+// two values over a two-tone source - that count cannot fail - so it says nothing about whether a destination
+// pixel took the source pixel its centre maps back to.
+//
+// This probe rotates a 30x30 source whose every cell holds a different value, at 0, 15, 16, 30 and 45 degrees,
+// and prints every destination pixel of each block. The reference is computed in the test from the geometry
+// alone: destination centre -> rotate back by the angle -> the source cell it lands in.
+import gfx;
+
+fn one(c: &mut gfx::Canvas, cx: int32, cy: int32, size: int32, cosfp: int32, sinfp: int32, dx: int32, dy: int32, side: int32, tag: string) {
+  gfx::rotate_region_into(c, cx, cy, size, cosfp, sinfp, dx, dy, side, 0);
+  var j: int32 = 0;
+  while j < side {
+    var i: int32 = 0;
+    while i < side {
+      let p = gfx::px_get(c, dx + i, dy + j);
+      print("a=" + tag + " i=" + to_string(i) + " j=" + to_string(j) + " r=" + to_string(gfx::red(p)) + " g=" + to_string(gfx::green(p)));
+      i += 1;
+    }
+    j += 1;
+  }
+}
+
+fn main() {
+  let SIZE: int32 = 30;
+  let SIDE: int32 = 43;
+  var c = gfx::new_canvas(80, 80);
+  gfx::clear(&mut c, gfx::rgb(0, 0, 0));
+  // a distinct value per source cell, so a wrong tap cannot coincide with a right one
+  var y: int32 = 0;
+  while y < SIZE {
+    var x: int32 = 0;
+    while x < SIZE {
+      let v = (1 + ((x * 8 + y) % 200)) as uint32;
+      gfx::px_set(&mut c, x, y, gfx::rgb(v, v, v));
+      x += 1;
+    }
+    y += 1;
+  }
+  // 65536 = 1.0 in 16.16; 63367 = cos15, 16962 = sin15, 46341 = cos45 = sin45
+  one(&mut c, 15, 15, SIZE, 65536, 0, 40, 0, 43, "0");
+  one(&mut c, 15, 15, SIZE, 63367, 16962, 40, 0, 43, "15");
+  one(&mut c, 15, 15, SIZE, 63367, 16962, 40, 0, 43, "16");
+  one(&mut c, 15, 15, SIZE, 56756, 32768, 40, 0, 43, "30");
+  one(&mut c, 15, 15, SIZE, 46341, 46341, 40, 0, 43, "45");
+}
