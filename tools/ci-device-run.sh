@@ -352,7 +352,28 @@ failed=0
 # row was observed or a third of them were not, which is how "a check that could not run" became a
 # pass in the first place.
 agg_checks=0; agg_fail=0; agg_skip=0; agg_unproven=0; agg_unproven_names=""
-for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh; do
+# DEVICE_TEST_SCRIPTS restricts the run to the scripts it names (space separated basenames, or full
+# paths). The pull_request bridge gate runs ONE script - the one that drives the wrapper through the
+# channel, which is where a codegen change shows up first - because eight scripts is a main-push
+# battery and one script is what fits inside a pull request's wall clock. Unset means the battery,
+# which is what every main push runs. A name that is not in the tree is a precondition failure rather
+# than a silent skip: a gate asked to run one script and running none is the defect this whole file
+# exists to prevent.
+device_scripts="${DEVICE_TEST_SCRIPTS:-}"
+if [ -n "$device_scripts" ]; then
+  for want_s in $device_scripts; do
+    case "$want_s" in tools/*) named="$want_s" ;; *) named="tools/$want_s" ;; esac
+    if [ ! -f "$named" ]; then
+      echo "::error::DEVICE_TEST_SCRIPTS names $named, which is not in this tree, so nothing was measured"
+      precondition "DEVICE_TEST_SCRIPTS names $named, which is not in this tree"
+    fi
+  done
+  echo "== this run is restricted to: $device_scripts"
+  battery="$device_scripts"
+else
+  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh"
+fi
+for s in $battery; do
   if [ ! -f "$s" ]; then
     echo "SKIP $s (not in this tree)"
     echo "skipped $s: not in this tree" >> "$out/scripts.txt"
