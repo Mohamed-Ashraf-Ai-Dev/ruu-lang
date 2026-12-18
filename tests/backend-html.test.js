@@ -139,10 +139,19 @@ async function resolvePageEndpoint({ getErr, getListen, isDead, pollJson, connec
 }
 
 async function drive(file, stdin, args) {
-  const port = 9800 + Math.floor(Math.random() * 400);
+  // THE PORT IS THE OS'S TO CHOOSE. This used to be `9800 + random(0..400)` - four hundred ports
+  // shared by every concurrent job on the runner - and Chrome then reported an endpoint on one of
+  // them that was not ours: run 49777221141, `ws://127.0.0.1:10080/devtools/browser/...`, "the
+  // websocket to it failed". The resolver below was careful about everything except the one number
+  // that decides whether the browser is the one we started.
+  //
+  // With `--remote-debugging-port=0` the port is only known from Chrome's own
+  // `DevTools listening on ws://host:port/` line, which is the endpoint this file already trusts.
+  // The /json fallback therefore has no port to poll until that line arrives, and when it never
+  // arrives the failure names that rather than polling a number the test invented.
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const launch = () => {
-    const chrome = spawnBrowser(chromeBin, ['--headless=new', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(dir, 'chr-'))}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const chrome = spawnBrowser(chromeBin, ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${mkdtempSync(join(dir, 'chr-'))}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
     chrome.err = '';
     chrome.raw = '';
     chrome.listenUrl = '';
@@ -170,7 +179,11 @@ async function drive(file, stdin, args) {
       getErr: () => chrome.err,
       getListen: () => chrome.listenUrl,
       isDead: () => chrome.exitCode !== null || chrome.signalCode !== null,
-      pollJson: async () => (await fetch(`http://127.0.0.1:${port}/json`)).json(),
+      pollJson: async () => {
+        const reported = chrome.listenUrl ? parseDevtoolsUrl(chrome.listenUrl) : null;
+        if (!reported) throw new Error('no DevTools line yet, and no port was requested, so there is nothing to poll: the port is the OS\'s to choose');
+        return (await fetch(`http://127.0.0.1:${reported.port}/json`)).json();
+      },
       connectBrowser: connectCdp,
       budgetMs: 60000,
       sleepFn: sleep,
@@ -191,7 +204,7 @@ async function drive(file, stdin, args) {
     const elapsed = () => `${((Date.now() - t0) / 1000).toFixed(1)}s`;
     const diagnostics = (why) => {
       const console_tail = consoleLog.slice(-10).join(' | ') || '<none>';
-      throw new Error(`${why} after ${elapsed()} (port ${port}); page console: ${console_tail}; chrome stderr: ${chrome.err.trim().slice(-500) || '<empty>'}`);
+      throw new Error(`${why} after ${elapsed()} (port from chrome's own line); page console: ${console_tail}; chrome stderr: ${chrome.err.trim().slice(-500) || '<empty>'}`);
     };
     const ev = async (expression) => (await send('Runtime.evaluate', { expression, returnByValue: true })).result.result.value;
     await send('Page.navigate', { url: `file://${file}` });
