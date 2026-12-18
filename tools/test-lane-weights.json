@@ -1,4 +1,5 @@
 {
+ "rule": "A weight is recorded only from a run in which the file COMPLETED. A file that skipped its cases (no zig on the runner) or was killed at its cap did no work or did not finish, so its seconds are not a weight - and a skipped file and a fast file are indistinguishable in a number, which is how tests/std_llvm.test.js carried 12.6s while measuring 280s. Every number names the run it came from; a re-measurement names its run, its job and why it replaced the table's number.",
  "_source": "per-file cost measured from the TAP of one full run; see measured.*",
  "measured": {
   "run_id": 48270267218,
