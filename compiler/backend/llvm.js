@@ -9831,7 +9831,12 @@ function isBlockOwnerTy(t) {
   if (!t) return false;
   if (isVecTy(t)) return true;
   const n = String(typeName(t) ?? t.name ?? '');
-  return n === 'string' || n === 'bytes';
+  // A STRING only. A `bytes` is a block owner too, but its block is the whole buffer and the font
+  // parser reads one byte of a 319 kB buffer through a field read in a loop: copying at every read
+  // is O(size) per byte, and a string copy of it is the wrong repr as well (a bytes block carries an
+  // 8-byte length word that a string block does not). A bytes field read stays a borrow, which is
+  // what main does and what the interpreter does.
+  return n === 'string';
 }
 
 function placeRead(v) {
