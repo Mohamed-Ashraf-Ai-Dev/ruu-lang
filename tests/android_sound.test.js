@@ -130,11 +130,28 @@ test('sound module over the channel bridge', { skip: !ZIG && 'needs RUU_ZIG' }, 
     assert.match(out, /pool-triggered 5/);
     const tm = out.match(/pool-5-triggers-ms (\d+)/);
     assert.ok(tm, `no pool-5-triggers-ms line in:\n${out}`);
-    // 500, not 100. Each queued trigger plays a 2000 ms sound, so if the five waited for playback the
-    // number would be in the seconds; the assertion only has to be far below that. At 100 the budget
-    // was 20 ms per trigger, which is half a channel round trip on a loaded runner - the same defect
-    // as the retrigger bound, one assertion lower down the same file.
-    assert.ok(Number(tm[1]) < 500, `five queued triggers took ${tm[1]} ms; the whole point is that they do not wait`);
+    // THE BOUND IS THE GAP BETWEEN TRIGGERS, NOT THE TOTAL, and it is measured in this run. Five
+    // queued triggers is five channel round trips, so a total is a measurement of queue depth wearing
+    // a timing's clothes: at 100 it allowed 20 ms per trigger, half a round trip on a loaded runner,
+    // and at 500 it was only a bigger guess at the same wrong quantity. Each trigger now prints its
+    // own offset, the round trip is the one the retrigger section measured in this same run
+    // (rb2 - ra), and the assertion is that no trigger comes more than one round trip plus a slack
+    // for jitter after the one before it. A trigger that WAITED for playback would show a gap near
+    // the 2000 ms sound duration instead, which is the defect this test exists to catch.
+    const ticks = [...out.matchAll(/pool-trigger-ms (\d+) (\d+)/g)].map((m) => ({ n: Number(m[1]), ms: Number(m[2]) }));
+    assert.equal(ticks.length, 5, `expected five per-trigger timestamps, got ${ticks.length}:\n${out}`);
+    let prev = 0;
+    for (const t of ticks) {
+      const gap = t.ms - prev;
+      assert.ok(gap <= roundTrip + 250,
+        `trigger ${t.n} came ${gap} ms after the previous one, and the round trip measured in this ` +
+        `same run was ${roundTrip} ms - a queued trigger should not take longer than one round trip ` +
+        `plus slack, and a trigger that waited for playback would show a gap near the 2000 ms duration`);
+      prev = t.ms;
+    }
+    assert.ok(Number(tm[1]) < 5 * (roundTrip + 250),
+      `five queued triggers took ${tm[1]} ms against a measured round trip of ${roundTrip} ms: the ` +
+      `total should be within five of those, not the seconds it would take if they waited`);
     // every trigger reached the wrapper: one file each, none overwritten. The log is the wrapper
     // stand-in's own record of what it ran, not the app's opinion.
     const log = readFileSync(join(d, 'sfx_q_log.txt'), 'utf8').trim().split('\n');
