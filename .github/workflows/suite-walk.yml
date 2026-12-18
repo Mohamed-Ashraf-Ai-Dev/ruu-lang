@@ -192,6 +192,7 @@ jobs:
           name: suite-walk-${{ github.sha }}-lane${{ matrix.lane }}
           path: |
             ${{ runner.temp }}/suite-walk.log
+            ${{ runner.temp }}/suite-walk.log.json
             ${{ runner.temp }}/suite-walk-logs
           if-no-files-found: warn
 
