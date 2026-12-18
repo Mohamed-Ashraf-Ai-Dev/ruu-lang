@@ -117,7 +117,14 @@ async function resolvePageEndpoint({ getErr, getListen, isDead, pollJson, connec
     if (!targetId) throw new Error(`chrome reported its DevTools endpoint at ${line.wsUrl} but no page target could be found or created over it`);
     return { pageWsUrl: `${line.scheme}://${line.host}:${line.port}/devtools/page/${targetId}`, via: 'line', browser };
   }
-  if (dead()) throw new Error('chrome exited before it reported a DevTools endpoint, so the /json fallback was never tried');
+  // THE FALLBACK IS NO LONGER INDEPENDENT, AND THAT IS ON PURPOSE. It used to poll a port this file
+  // had chosen, so a missed listen line had a second route. With `--remote-debugging-port=0` there is
+  // no chosen port: if the line never arrives there is nothing to poll. So the dead-process check
+  // below is no longer a diagnostic beside a working fallback - it is the only thing that separates
+  // "chrome died" from "chrome is alive and quiet", and it has to carry the process state, how long
+  // we waited and what stderr had by then.
+  const state = () => `chrome ${chrome.exitCode !== null || chrome.signalCode !== null ? `had exited (${chrome.exitCode ?? chrome.signalCode})` : 'was still running'}, ${elapsed()} elapsed, stderr ${JSON.stringify((chrome.err || '').trim().slice(-300) || '<empty>')}`;
+  if (dead()) throw new Error(`chrome exited before it reported a DevTools endpoint, so there was no port to poll: ${state()}`);
   // Phase 2: the fallback, for a chrome that never prints the line. It gets whatever budget is
   // left, and at least one attempt, so a failure here always names a poll that really ran.
   let lastFetchErr = '';
@@ -125,7 +132,7 @@ async function resolvePageEndpoint({ getErr, getListen, isDead, pollJson, connec
   const deadline = Math.max(started + budgetMs, Date.now() + 1000);
   delay = 100;
   do {
-    if (dead()) throw new Error('chrome exited before it reported a DevTools endpoint, and the /json fallback got no answer');
+    if (dead()) throw new Error(`chrome exited before it reported a DevTools endpoint, and the /json fallback got no answer: ${state()}`);
     try {
       const targets = await pollJson();
       lastTargets = targets.map((t) => t.type).join(',');
