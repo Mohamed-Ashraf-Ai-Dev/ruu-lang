@@ -92,6 +92,12 @@ finish() { # finish: the one place a run that got to the end becomes a verdict
     write_verdict PRECONDITION "no device script ran (DEVICE_TEST_SCRIPTS='${DEVICE_TEST_SCRIPTS:-}')"
     exit 2
   fi
+  # The parts beside the total, in the log and not only in the artifact: a total nobody can add up
+  # from the page it is printed on is the number that read as the battery while covering one script.
+  if [ -f "$out/scripts-counts.txt" ]; then
+    echo "== per-script checks (script checks fail skip unproven)"
+    while IFS= read -r l; do echo "   $l"; done < "$out/scripts-counts.txt"
+  fi
   echo "RESULT: GREEN (${ran:-0} device script(s) ran; $(counts_line))"
   write_verdict GREEN "${ran:-0} device script(s) ran; $(counts_line)"
   exit 0
