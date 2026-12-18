@@ -1,0 +1,11 @@
+{
+  "u64": 2,
+  "str": 2,
+  "dynvecelem": 2,
+  "enum": 1,
+  "nested": 1,
+  "trap": 1,
+  "closure": 1,
+  "dynfield": 1,
+  "struct": 1
+}
