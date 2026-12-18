@@ -82,6 +82,11 @@ finish() { # finish: the one place a run that got to the end becomes a verdict
   # and it says which names it was given.
   # Same rule one level in: scripts that ran but reported no checks at all are a wiring failure, not
   # a pass. A green whose total is zero is how "checks=155" covered one script for months.
+  if [ -n "${nosummary:-}" ]; then
+    echo "::error::no summary line from:${nosummary} - those scripts ran and measured nothing, so this run's total is not the battery's"
+    write_verdict PRECONDITION "no summary line from:${nosummary}"
+    exit 2
+  fi
   if [ "${ran:-0}" -gt 0 ] && [ "${agg_checks:-0}" -eq 0 ]; then
     echo "::error::${ran} device script(s) ran and reported no checks at all, so nothing was measured"
     write_verdict PRECONDITION "${ran} device script(s) ran and reported no checks"
@@ -502,9 +507,17 @@ for s in $battery; do
   if [ -n "$summary" ]; then
     scounts=$(printf '%s' "$summary" | sed -E 's/.* ([0-9]+) assertions, ([0-9]+) failed, ([0-9]+) skipped, ([0-9]+) unproven.*/\1 \2 \3 \4/')
   else
+    # THREE FORMATS, NOT TWO. device-tests-splash.sh closes with a bare "N passed, M failed, K skipped"
+    # - no "==", no "unproven" - so a parser that insisted on the "== " prefix scored it as a script
+    # with no summary line: one unproven row and no checks, inside a healthy total of 1437. That is
+    # how a script can assert nothing for months while the battery reads green.
     summary=$(grep -aE '(^| )== (result: )?[0-9]+ passed, [0-9]+ failed, [0-9]+ skipped' "$slog" 2>/dev/null | tail -1)
+    if [ -z "$summary" ]; then
+      summary=$(grep -aE '^[0-9]+ passed, [0-9]+ failed, [0-9]+ skipped' "$slog" 2>/dev/null | tail -1)
+    fi
     if [ -n "$summary" ]; then
       p_n=$(printf '%s' "$summary" | sed -nE 's/.*== (result: )?([0-9]+) passed.*/\2/p')
+      [ -n "$p_n" ] || p_n=$(printf '%s' "$summary" | sed -nE 's/^([0-9]+) passed.*/\1/p')
       f_n=$(printf '%s' "$summary" | sed -nE 's/.* ([0-9]+) failed.*/\1/p')
       k_n=$(printf '%s' "$summary" | sed -nE 's/.* ([0-9]+) skipped.*/\1/p')
       u_n=$(printf '%s' "$summary" | sed -nE 's/.* ([0-9]+) unproven.*/\1/p'); [ -n "$u_n" ] || u_n=0
@@ -530,8 +543,12 @@ for s in $battery; do
     sunp=$(grep -a 'UNPROVEN ' "$slog" 2>/dev/null | sed -E 's/^[0-9:]+ +UNPROVEN +//' | cut -c1-60 | tr '\n' ';')
     [ -n "$sunp" ] && printf '%s unproven: %s\n' "$(basename "$s" .sh)" "$sunp" >> "$out/scripts-counts.txt"
   else
-    agg_unproven=$((agg_unproven + 1))
-    agg_unproven_names="$agg_unproven_names $(basename "$s" .sh):no-summary-line"
+    # A SCRIPT THAT RAN AND REPORTED NOTHING IS A PRECONDITION, NOT AN UNPROVEN ROW. The run-level
+    # check cannot see this one: device-tests-splash.sh reported no summary line for months inside a
+    # battery that read "checks=1437 pass=1417", contributing zero of those checks. A battery is only
+    # as real as its smallest contributor, so the run fails and names the script.
+    echo "::error::$s ran and reported no summary line, so its checks are not in this run's total; a script that measures nothing is a precondition failure, not an unproven row"
+    nosummary="${nosummary:-} $(basename "$s" .sh)"
     printf '%s 0 0 0 1\n' "$(basename "$s" .sh)" >> "$out/scripts-counts.txt"
   fi
   unames=$(grep -a 'UNPROVEN ' "$slog" 2>/dev/null | sed -E 's/^[0-9:]+ +UNPROVEN +//' | head -3 | tr '\n' ';')
