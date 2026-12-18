@@ -27,6 +27,8 @@ import { appendFileSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const laneStartedAt = Date.now();
+
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const argOf = (name, dflt) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -232,5 +234,11 @@ if (ran + skipped !== files.length) {
   console.error(msg);
   process.exit(2);
 }
+// WHEN THIS LANE RAN, IN ITS OWN OUTPUT. A scheduled run's timestamp is the time GitHub MEANT to start
+// it, and this repository's scheduled runs arrive 6 to 23 hours late (measured across ten days and
+// every workflow), so a lane record dated 16 Dec can be a reading taken late on the 16th. Anyone
+// comparing that record to a commit is comparing it to the wrong tree; this line says when the lane
+// actually started and finished.
+console.log(`suite-walk: lane ${lane} started ${new Date(laneStartedAt).toISOString()} finished ${new Date().toISOString()} after ${((Date.now() - laneStartedAt) / 1000).toFixed(0)}s`);
 console.log(`suite-walk: ran ${ran}, skipped ${skipped} already COMPLETE, ${bad} not COMPLETE, of ${files.length} asked for, log ${log}`);
 process.exit(bad ? 1 : 0);
