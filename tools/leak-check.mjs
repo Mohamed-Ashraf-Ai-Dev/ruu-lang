@@ -53,6 +53,15 @@
 //      reason the message does not offer a way to clear it.
 //   4. Node-hosted rows (interpreter, js, wasm) measure node's heap, not the program's. They print
 //      as an upper bound and never pass or fail, and the exact counter is not read for them at all.
+//   5. A FREE THAT IS WRONG RATHER THAN MISSING. Every number here is what is RETAINED at exit, so a
+//      double free retains nothing and reads exactly like a clean shape - and a block freed out from
+//      under its owner either aborts in the allocator or corrupts silently and then measures clean.
+//      That is the direction this gate structurally cannot see, and it is the direction a change that
+//      WIDENS what the compiler frees can break. The evidence for it is a program that exercises the
+//      freed path under a checking, perturbing allocator and asserts its own printed answer
+//      (MALLOC_CHECK_=3 with MALLOC_PERTURB_=165, as every scope-exit row does), and an arena-bounded
+//      owned-return loop (tests/owned_return_shapes.test.js) for paths no fixture here executes.
+//      A green run of this gate is not evidence that nothing was freed twice.
 //
 // usage:
 //   node tools/leak-check.mjs                 # every backend, every shape
