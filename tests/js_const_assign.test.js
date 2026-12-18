@@ -10,13 +10,17 @@ import { scan } from '../tools/js_const_assign.mjs';
 // instance of a class - an emitted operation the host rejects - so the check for it looks at the
 // generated JavaScript rather than at one fixture, over a corpus rather than one program.
 //
-// WHAT THIS FILE ASSERTS, and what it deliberately does not: a LIVE finding (an assignment in
-// straight-line code) fails it, because that runs whenever the program reaches the line. A
-// LATENT finding (an assignment inside the setter closure of an R.ref, on a binding the checker
-// will not let anything borrow mutably) is counted and printed but not failed on: it cannot fire
-// while `&mut` is refused on a binding that is not a `var`, and a check that reds on 32
-// unreachable landmines is a check somebody turns off. Measured on this tree: 20 of the first 40
-// .ruu files build for js, 6,192 const bindings between them, 32 assigned later, 0 live.
+// WHAT THIS FILE ASSERTS: ZERO findings, live or latent. The first run of the check found 32 -
+// all of them the same shape, a match binding declared `const` and a later borrow emitting a
+// setter closure that assigns it - and 32 of 32 in one emitter path is not thirty-two problems,
+// it is one line in the wrong tense. The emitter now demotes such a declaration to `let`
+// (demoteAssignedConsts in compiler/backend/js.js), so the target for this corpus is zero and the
+// assertion is the fix rather than a watched number. The LATENT class stays in the tool for a
+// corpus this repository does not control.
+//
+// Measured before the emitter change on this tree: 20 of the first 40 .ruu files build for js,
+// 6,192 const bindings between them, 32 assigned later, 0 live. After it: 6,160 const bindings,
+// 0 assigned, which is the 32 demoted and nothing else moved.
 const ROOT = process.cwd();
 
 test('the scanner finds the shape it exists for, and only the shape', () => {
@@ -74,14 +78,13 @@ test('the corpus check finds no live const assignment in the generated JavaScrip
   assert.ok(rec.files >= 20, `only ${rec.files} files enumerated`);
   assert.ok(rec.built >= 10, `only ${rec.built} programs built for js`);
   assert.ok(rec.const_bindings >= 1000, `only ${rec.const_bindings} const bindings seen`);
-  const live = rec.findings.filter((f) => !f.latent);
   assert.deepEqual(
-    live.map((f) => `${f.file} ${f.name} line ${f.assignLine}`),
+    rec.findings.map((f) => `${f.latent ? 'latent' : 'LIVE'} ${f.file} ${f.name} line ${f.assignLine}`),
     [],
-    'a generated program assigns a const in straight-line code: this is the capture defect one instance over',
+    'a generated program declares a const and assigns it later: that is the capture defect one instance over',
   );
   console.log(
     `${rec.built}/${rec.files} built, ${rec.const_bindings} const bindings, ` +
-      `${rec.findings.length} assigned later (${rec.findings.length - live.length} latent), ${live.length} live`,
+      `${rec.findings.length} assigned later (target: zero)`,
   );
 });
