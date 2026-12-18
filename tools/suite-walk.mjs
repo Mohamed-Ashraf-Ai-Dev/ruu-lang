@@ -23,11 +23,12 @@
 //   node tools/suite-walk.mjs --only tests/vec_free.test.js --log /tmp/one.log
 //   node tools/suite-walk.mjs --list FILE --log LOG --cap 300
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const laneStartedAt = Date.now();
+const records = [];
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const argOf = (name, dflt) => {
@@ -224,6 +225,12 @@ for (const f of files) {
   // then reads "last started X" instead of "unknown".
   console.log(`FILE ${f} ${secs}s rc=${r.status} cap=${fileCap}s from ${capFrom} ${verdict}`);
   ran += 1;
+  // THE PER-FILE RECORD, AS DATA. A weight in tools/test-lane-weights.json is supposed to be a
+  // measurement, and the only place a measurement of this file exists is this run. Written as
+  // JSON so tools/record-lane-weights.mjs can refuse to record a number from a run in which the
+  // file did not do the work - the table's 484 weights all rest on one run whose per-file evidence
+  // nobody kept, and tests/std_llvm.test.js carries 12.6s against a 280s measurement because of it.
+  records.push({ file: f, secs, status: r.status, verdict, complete: /RUU-RUN: COMPLETE - /.test(verdict), skipped: skips, cap: fileCap, capFrom });
   if (!/RUU-RUN: COMPLETE - /.test(verdict)) bad += 1;
 }
 // The count is compared with the list, not trusted on its own: every file either ran or was skipped
@@ -240,5 +247,10 @@ if (ran + skipped !== files.length) {
 // comparing that record to a commit is comparing it to the wrong tree; this line says when the lane
 // actually started and finished.
 console.log(`suite-walk: lane ${lane} started ${new Date(laneStartedAt).toISOString()} finished ${new Date().toISOString()} after ${((Date.now() - laneStartedAt) / 1000).toFixed(0)}s`);
+// The artifact a weight recorder reads. It is written even when the lane has failures, because a
+// failed run is exactly when somebody needs to know which files did the work.
+const recordPath = `${log}.json`;
+writeFileSync(recordPath, JSON.stringify({ lane, started_at: new Date(laneStartedAt).toISOString(), finished_at: new Date().toISOString(), ran, bad, files: records }, null, 1) + '\n');
+console.log(`suite-walk: per-file record ${recordPath} (${records.length} file(s), ${records.filter((x) => x.complete && x.skipped === 0).length} usable as a weight)`);
 console.log(`suite-walk: ran ${ran}, skipped ${skipped} already COMPLETE, ${bad} not COMPLETE, of ${files.length} asked for, log ${log}`);
 process.exit(bad ? 1 : 0);
