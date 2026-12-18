@@ -1,5 +1,5 @@
 {
-  "when": "2026-12-18T02:48:33.090Z",
+  "when": "2026-12-18T02:50:59.424Z",
   "host": {
     "node": "v22.23.5",
     "platform": "linux",
@@ -7,6 +7,7 @@
   },
   "timed": "whole-process wall time, min over reps; startup is a constant on both sides and is not subtracted",
   "c_compiler": "gcc -O2",
+  "c_zig_compiler": "zig cc -O2 (the C toolchain the llvm backend links with)",
   "ruu_llvm": "ruu build --backend=llvm (zig cc as the C toolchain), native executable",
   "ruu_js": "ruu build --backend=js, run on node",
   "ruu_interp": null,
@@ -18,11 +19,13 @@
       "shape": "integer: two independent Park-Miller LCG chains, no calls, no allocation",
       "iterations": 20000000,
       "reps": 3,
-      "c_ms": 65.526816,
-      "ruu_llvm_ms": 53.00174199999992,
-      "ratio_llvm_vs_c": 0.808855751514005,
-      "ruu_js_ms": 495.181873,
-      "ratio_js_vs_c": 7.556934751720578,
+      "c_ms": 68.48061200000001,
+      "zigc_ms": 60.27484599999997,
+      "ruu_llvm_ms": 56.06196799999998,
+      "ratio_llvm_vs_c": 0.8186545996405519,
+      "ratio_llvm_vs_zigc": 0.9301055368934499,
+      "ruu_js_ms": 524.8968500000001,
+      "ratio_js_vs_c": 7.664897182869803,
       "checksum": "304584"
     },
     {
@@ -30,11 +33,13 @@
       "shape": "float64: multiply, add, compare, subtract, accumulate, no calls, no allocation",
       "iterations": 20000000,
       "reps": 3,
-      "c_ms": 28.880335000000287,
-      "ruu_llvm_ms": 52.87983200000008,
-      "ratio_llvm_vs_c": 1.830997874505249,
-      "ruu_js_ms": 244.9880009999997,
-      "ratio_js_vs_c": 8.48286562465419,
+      "c_ms": 29.312836999999945,
+      "zigc_ms": 47.49571100000003,
+      "ruu_llvm_ms": 53.85050300000012,
+      "ratio_llvm_vs_c": 1.8370962524030074,
+      "ratio_llvm_vs_zigc": 1.1337971759176335,
+      "ruu_js_ms": 254.31546900000012,
+      "ratio_js_vs_c": 8.67590772602463,
       "checksum": "9668693503984"
     }
   ]

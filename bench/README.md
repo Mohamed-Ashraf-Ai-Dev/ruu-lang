@@ -27,9 +27,11 @@ node bench/vs_c.mjs                  # 200M iterations, 5 reps
 node bench/vs_c.mjs --with-interp    # also time the interpreter (slow)
 ```
 
-It needs zig for the llvm backend (`RUU_ZIG`, or zig on PATH). The C baseline is
-`gcc -O2` with no `-ffast-math`. Current numbers and the 10.4x correction are in
-docs/PERFORMANCE.md.
+It needs zig for the llvm backend (`RUU_ZIG`, or zig on PATH). There are two C
+baselines - `gcc -O2`, and `zig cc -O2`, which is the C toolchain the llvm
+backend links with - because the ratio moves with the C compiler as much as with
+anything else. Neither uses `-ffast-math`. Current numbers, the sensitivity
+across C baselines and the 10.4x correction are in docs/PERFORMANCE.md.
 
 ## Layout
 
