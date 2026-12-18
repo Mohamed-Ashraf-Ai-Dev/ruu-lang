@@ -140,6 +140,8 @@ run_cold() { # run_cold <index>: writes the measurement line to $SHOTS/cold-<i>.
   [ "${leftover:-0}" = "0" ] || die "run $i: logcat still holds ${leftover} line(s) from an earlier launch after $cleared clears, so any line read now could be one of them. The run is refused rather than measured against a buffer that cannot be emptied"
   local start_out total wait
   start_out=$("$ADB" shell am start -W -n "$PKG/$ACT" 2>&1 | tr -d '\r')
+  # PROBE: the raw `am start -W` output, unparsed, so the reading is auditable rather than summarised.
+  say "startup-probe run=$i am_start_raw: $(printf '%s' "$start_out" | tr '\n' '|')"
   total=$(printf '%s\n' "$start_out" | awk -F: '/^TotalTime:/{gsub(/ /,"",$2); print $2}')
   wait=$(printf '%s\n' "$start_out" | awk -F: '/^WaitTime:/{gsub(/ /,"",$2); print $2}')
   local line="" tries=0
