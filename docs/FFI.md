@@ -10,6 +10,13 @@ Ruu reaches foreign code through three boundaries, and they are not interchangea
 | A JavaScript host | `extern "js" fn ...;` | `js`, `wasm` (and the page) | scalars, `string`, `bytes`, scalar callbacks |
 | A library chosen while the program runs | `ffi::open` / `ffi::sym` / `ffi::call_i64` | native `llvm` targets | `int64` or `float64`, up to six arguments |
 
+`extern "C"` is llvm only, and the other three refuse it by name. Measured on 7f040489:
+`ruu build --backend=js` gives `E-BACKEND` at `1:1` - "extern \"C\" function 'mylib_add' needs the
+native llvm backend (--backend=llvm --link=<library>); JavaScript cannot call C libraries" - and
+`--backend=wasm` refuses the same declaration at `1:1`. The interpreter does not build, so it traps
+when the call is reached: `5:30: runtime error [extern] extern "C" functions need the native llvm
+backend`. No backend silently ignores the declaration.
+
 Everything below was run on this page's machine: Linux x86_64, zig 0.17.1, `ruu 1.0.0`.
 
 ## A C library, end to end
@@ -62,7 +69,7 @@ extern "C" fn mylib_add(a: int32, b: int32) -> int32;
 extern "C" fn mylib_scale(x: float64, k: float64) -> float64;
 extern "C" fn mylib_dot(p: Point, q: Point) -> int32;
 extern "C" fn mylib_apply(f: fn(int32) -> int32, v: int32) -> int32;
-extern "C" fn mylib_greet(name: string, len: int64) -> string;
+extern "C" fn mylib_greet(name: string, len: int64) -> owned string;
 
 fn twice(v: int32) -> int32 { return v * 2; }
 
@@ -163,7 +170,7 @@ On native targets the runtime allocates through libc, so a buffer a C library al
 with `free()` normally, and a C library built with the same toolchain shares one allocator with the
 program.
 
-## Four traps, and what actually happens
+## Three traps, and what actually happens
 
 The boundary is `unsafe` for a reason: the compiler checks the shape of the declaration and nothing
 about what the C side does with it. These four are the ones a person hits, each run on this tree,
@@ -175,42 +182,34 @@ all four: it builds the C library, runs the programs and asserts what this page 
 drift gate, not a specification - when a defect is fixed it goes red, and the paragraph it covers is
 deleted rather than kept as history.
 
-### 1. A C function that returns a borrowed string
+### 1. A string result says who owns it (this one is fixed)
 
-A `string` result is a `char*` that C allocated and Ruu adopts, and Ruu frees it with `free()`. A C
-function that returns a pointer it does not own - a static buffer, a literal, a pointer into
-something else - is freed anyway:
-
-```c
-const char* borrowed(void) { static char buf[16]; strcpy(buf, "borrowed"); return buf; }
-```
+A `string` result used to mean "Ruu adopts and frees the pointer", so a C function returning a static
+buffer - `sqlite3_errmsg`, `strerror`, `getenv`, `zlibVersion`, every getter in every C library - was
+freed by us and the program died in the allocator with `free(): invalid pointer` and exit 134, from a
+declaration that typechecked. The declaration now says which side owns it, and there is no default:
 
 ```ruu check
-extern "C" fn borrowed() -> string;
-
-fn main() {
-  unsafe {
-    print(borrowed());
-    print("after the call");
-  }
-}
+extern "C" fn sqlite3_libversion() -> borrowed string;
+extern "C" fn make_name() -> owned string;
 ```
 
-Built and run on the `llvm` backend with that library linked, the program dies at the free:
+- `-> owned string` - the C side allocated it with the C library's own allocator; Ruu adopts the
+  pointer and frees it at scope end. This is what a function returning `strdup`/`malloc` memory means.
+- `-> borrowed string` - the C side keeps the pointer (a static buffer, a literal, a pointer into its
+  own memory); Ruu **copies the bytes** into a string it owns and never frees the pointer. The copy is
+  one `strlen` and one allocation per call, and it is the price of not putting a lifetime into the type
+  system for one interop case.
+- neither word - **refused at build** with E0901, naming both, because guessing is what corrupted the
+  heap.
 
-```text
-free(): invalid pointer
-```
+A NULL from either is a located trap at the call (`a C function returned a null string pointer`), so a
+SQL NULL column or an unset variable is a diagnostic rather than a `strlen` on address zero. A NULL is
+not turned into an empty string: "no value" and "empty value" must not become the same value.
 
-```text
-exit status 134
-```
-
-There is no diagnostic and no build warning: the declaration is well formed and the C side did what
-it was written to do. **What to do:** return memory from `malloc` (or `strdup`) when the result is a
-`string`, or return a length out-parameter and copy the bytes on the Ruu side.
-
-**Status:** open defect, tracked as `todo-01M9QM3AKQ83T8GHVQXR7HE499`.
+**Status:** fixed. `tests/ffi_borrowed_return.test.js` proves all of it, including the control that
+distinguishes a copy from an alias: the C side overwrites its static buffer after the borrowed call
+returns, and the Ruu string must still read the original bytes.
 
 ### 2. A buffer with NUL bytes comes back truncated
 
@@ -226,7 +225,7 @@ const char* with_nul(void) {
 ```
 
 ```ruu check
-extern "C" fn with_nul() -> string;
+extern "C" fn with_nul() -> owned string;
 
 fn main() {
   unsafe {

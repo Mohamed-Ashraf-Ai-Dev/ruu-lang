@@ -7,8 +7,9 @@
 // runs the same programs, and asserts the behaviour the page documents. A failure here means
 // "update the FFI page", never "the fix is wrong".
 //
-// The four sections are 1 (a borrowed string), 2 (a NUL in a buffer), 3 (binary::to_utf8 on a NUL)
-// and 4 (no bionic headers for the Android target). Without zig neither the C library nor the llvm
+// The three sections are 2 (a NUL in a buffer), 3 (binary::to_utf8 on a NUL) and 4 (no bionic
+// headers for the Android target). Section 1, a borrowed string, is no longer a trap: the C ABI now
+// makes the declaration say who owns a string result and copies a borrowed one - tests/ffi_borrowed_return.test.js. Without zig neither the C library nor the llvm
 // build exists, and the test skips with that reason rather than passing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -30,8 +31,6 @@ const skip = zig ? false : 'no RUU_ZIG, so zig cc and the llvm backend are unava
 const MYLIB = `
 #include <stdlib.h>
 #include <string.h>
-
-const char* borrowed(void) { static char buf[16]; strcpy(buf, "borrowed"); return buf; }
 
 const char* with_nul(void) {
   char* p = malloc(4);
@@ -65,25 +64,11 @@ function buildAndRun(source, name, link) {
   return sh(join(out, 'program'), [], { cwd: dir, timeout: 20000 });
 }
 
-test('section 1: a C function returning a borrowed string dies at the free', { skip }, () => {
-  // A failure here means the defect is fixed: delete section 1 of docs/FFI.md and this test.
-  const lib = buildLib();
-  const r = buildAndRun('extern "C" fn borrowed() -> string;\n\nfn main() {\n  unsafe {\n    print(borrowed());\n    print("after the call");\n  }\n}\n', 'borrow', lib);
-  // 134 in a shell is 128 + SIGABRT; node reports the signal instead of the status.
-  assert.ok(r.status === 134 || r.signal === 'SIGABRT', `expected the documented abort, got status ${r.status} signal ${r.signal}: ${r.stdout}${r.stderr}`);
-  // The wording is glibc's, and which word it prints depends on what it finds in the block header:
-  // `free(): invalid pointer` and `free(): invalid size` are the same event, so the family is what
-  // is asserted and the actual line is carried into the failure. The abort above is what keeps this
-  // from passing on a program that exits cleanly.
-  const output = `${r.stdout}${r.stderr}`;
-  assert.match(output, /free\(\): /, `expected glibc to report the bad free, and it printed: ${JSON.stringify(output)}`);
-});
-
 test('section 2: a buffer with NUL bytes comes back truncated to the first one', { skip }, () => {
   // Section 2 says a `-> string` result is a NUL-terminated read, which is a contract rather than a
   // defect. A failure here means that changed: update section 2 of docs/FFI.md.
   const lib = buildLib();
-  const r = buildAndRun('extern "C" fn with_nul() -> string;\n\nfn main() {\n  unsafe {\n    let s = with_nul();\n    print(to_string(string::byte_len(s)));\n    print(s);\n  }\n}\n', 'nul', lib);
+  const r = buildAndRun('extern "C" fn with_nul() -> owned string;\n\nfn main() {\n  unsafe {\n    let s = with_nul();\n    print(to_string(string::byte_len(s)));\n    print(s);\n  }\n}\n', 'nul', lib);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, '1\na\n', 'the page documents four bytes in and one byte out');
 });

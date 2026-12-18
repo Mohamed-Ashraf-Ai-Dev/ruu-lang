@@ -8,7 +8,8 @@
     "run_id": 49836582379,
     "job_id": 153558540949,
     "head_sha": "9534615145ca3ca6e2262b503cedf224b0f1826a",
-    "why": "the suite walk killed this file at its 300s cap in 5 of the 8 walks before this change (runs 48912400064, 48965459139, 49414016924, 49692144347, 49841569717), while the same runner class ran it to completion in 280.0s in the run named here, 225 tests 0 fail. The 12.6 in seconds came from run 48270267218 on 9 December and is 22x low for the file as it is now: 280s under a 300s cap is a twenty-second margin."   },
+    "why": "the suite walk killed this file at its 300s cap in 5 of the 8 walks before this change (runs 48912400064, 48965459139, 49414016924, 49692144347, 49841569717), while the same runner class ran it to completion in 280.0s in the run named here, 225 tests 0 fail. The 12.6 in seconds came from run 48270267218 on 9 December and is 22x low for the file as it is now: 280s under a 300s cap is a twenty-second margin."
+   },
    "tests/width_fp.test.js": {
     "seconds": 260.3,
     "run_id": 49995752959,
@@ -538,7 +539,1764 @@
    "tests/wss.test.js"
   ]
  },
+ "count_floor": {
+  "percent_of_baseline": 99.5,
+  "baseline": 3734,
+  "value": 3715,
+  "why": "the file-union check proves every file ran, not that its tests were counted. A sum at or below 99.5% of the 3734 tests recorded here means a lane lost cases it should have reported, while a handful of tests of ordinary churn stays above the floor and only warns. 99.5% of 3734 is 3715.33, so the floor is 3715 and a sum of 3715 or less is red."
+ },
  "default_seconds": 20.0,
+ "unmeasured": {
+  "tests/android_manifest_attrs.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/android_manifest_lifecycle.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/android_manifest_parity.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/android_manifest_permissions.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/android_manifest_required.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/apk_autorun.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/apk_launch_link.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/arabic_digits.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/arabic_wide_asset.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/array_reference_provenance.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/borrowed_aggregate_reference_provenance.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/borrowed_place_reference_provenance.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/borrowed_vec_string.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/call_manifest.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/canvas_host_release.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/cast_reference_provenance.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/clone_reference_native.test.js": "no per-file figure exists: its time is inside a neighbour's figure in the TAP of the run that recorded this table, so it takes default_seconds rather than being sharded as free",
+  "tests/closure_capture_scope.test.js": "no per-file figure exists: its time is inside a neighbour's figure in the TAP of the run that recorded this table, so it takes default_seconds rather than being sharded as free",
+  "tests/closure_result_native.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/closures.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/colls_iter_more.test.js": "no per-file figure exists: its time is inside a neighbour's figure in the TAP of the run that recorded this table, so it takes default_seconds rather than being sharded as free",
+  "tests/device_abi_machine.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/device_grant_red.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/device_logcat_marker.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/device_rotation_skip.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/diagnostics_dogfood.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/dispatcher_enumeration.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/enum_assoc_fn_parity.test.js": "no per-file figure exists: its time is inside a neighbour's figure in the TAP of the run that recorded this table, so it takes default_seconds rather than being sharded as free",
+  "tests/enum_reference_provenance.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/fmath_colls.test.js": "no per-file figure exists: its time is inside a neighbour's figure in the TAP of the run that recorded this table, so it takes default_seconds rather than being sharded as free",
+  "tests/font_copies.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/fontdraw_cache.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/format_formatter.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/frontend_codes.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/frontend_messages.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/gfx_apps.test.js": "no per-file figure exists: its time is inside a neighbour's figure in the TAP of the run that recorded this table, so it takes default_seconds rather than being sharded as free",
+  "tests/gfx_repaint_retry.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/gfx_shim_refusal.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/gl_wasm_host_release.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/host_handles_events.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/ifexpr_branch_frees.test.js": "no per-file figure exists: its time is inside a neighbour's figure in the TAP of the run that recorded this table, so it takes default_seconds rather than being sharded as free",
+  "tests/interpreter_local_fastpath.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/interpreter_scalar_plan.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/js_negative_zero.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/json-mirror.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/lexer.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/lsp_keywords.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/mutable_aggregate_reference_provenance.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/nested_exhaustiveness.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/optional_composite_literals.test.js": "no per-file figure exists: its time is inside a neighbour's figure in the TAP of the run that recorded this table, so it takes default_seconds rather than being sharded as free",
+  "tests/optional_literal_consumers.test.js": "no per-file figure exists: its time is inside a neighbour's figure in the TAP of the run that recorded this table, so it takes default_seconds rather than being sharded as free",
+  "tests/optional_reference_provenance.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/optional_vec_inference.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/owned_agg_returns.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/ownership_early_return.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/ownership_unhandled_kind.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/ports.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/pow_float.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/ref_std_natives.test.js": "no per-file figure exists: its time is inside a neighbour's figure in the TAP of the run that recorded this table, so it takes default_seconds rather than being sharded as free",
+  "tests/reference_provenance.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/relocatable_fs.test.js": "no per-file figure exists: its time is inside a neighbour's figure in the TAP of the run that recorded this table, so it takes default_seconds rather than being sharded as free",
+  "tests/reserved_words.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/runtime_includes.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/runtime_integer_bounds.test.js": "no per-file figure exists: its time is inside a neighbour's figure in the TAP of the run that recorded this table, so it takes default_seconds rather than being sharded as free",
+  "tests/splash_resources.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/sqlite_shim_abi.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/stack_slots_native.test.js": "no per-file figure exists: its time is inside a neighbour's figure in the TAP of the run that recorded this table, so it takes default_seconds rather than being sharded as free",
+  "tests/std_all_differential.test.js": "no per-file figure exists: its time is inside a neighbour's figure in the TAP of the run that recorded this table, so it takes default_seconds rather than being sharded as free",
+  "tests/stdlib.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/stdlib_ruu.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/stdlib_vec.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/str_cmp_free.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/string_append_native.test.js": "no per-file figure exists: its time is inside a neighbour's figure in the TAP of the run that recorded this table, so it takes default_seconds rather than being sharded as free",
+  "tests/struct_reference_provenance.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/text_vecs.test.js": "no per-file figure exists: its time is inside a neighbour's figure in the TAP of the run that recorded this table, so it takes default_seconds rather than being sharded as free",
+  "tests/traits.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/try.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/tuple_reference_provenance.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/vec.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/vec_drop_for.test.js": "no per-file figure exists: its time is inside a neighbour's figure in the TAP of the run that recorded this table, so it takes default_seconds rather than being sharded as free",
+  "tests/vec_user_impl_parity.test.js": "no per-file figure exists: its time is inside a neighbour's figure in the TAP of the run that recorded this table, so it takes default_seconds rather than being sharded as free",
+  "tests/vendor_text_link.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/wasm_refusal_name.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/web_host_audio_dispose.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/web_host_release.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/widget_resources.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free",
+  "tests/wrapper_services.test.js": "a 0 was recorded for this file, and a 0 is not a measurement - the recording run did not time it. It takes default_seconds instead of being sharded as free"
+ },
+ "recorded_at": {
+  "tests/aab_option_matrix.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/aab_options.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/agg_alias_binding_free.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/agg_alias_borrow_free.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/agg_alias_borrow_kept.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/ai_guide.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/alarm_wrapper.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/android_abi.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/android_build.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/android_crosscompile.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/android_dex.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/android_image.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/android_keystore_race.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/android_lifecycle.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/android_no_emutls.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/android_platform.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/android_project.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/android_sound.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/android_surface.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/android_tls.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/android_touch.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/android_touch_multi.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/apk_beside_manifest.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/apk_debuggable.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/apk_default_no_gate.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/apk_wrapper_dex.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/app_icon_channel.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/app_icon_host.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/apps_list_channel.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/apps_list_host.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/arabic.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/arabic_corpus.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/arabic_cursive_chain.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/arabic_hb.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/arabic_ink.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/arabic_marksets.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/arabic_markstack.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/async_llvm.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/atomic_large.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/audit_codes.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/audit_constant.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/audit_deps.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/audit_taint.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/backend-html.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/backend-js-argon2.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/backend-js-propagation.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/backend-js.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/backend-llvm.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/backend.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/backend_refusal_location.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/backend_target_natives.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/bignum.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/binary_natives.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/biometric.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/borrow_veto.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/borrowed_enum_match.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/bounds_extra.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/bounds_index_diagnostic.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/bridge_host.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/build_modes.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/by_value_arg_copies.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/c_abi.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/call_channel_host.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/call_result_literal_field.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/call_screen.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/call_screen_manifest.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/call_watch_host.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/callback_host.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/canvas_host.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/canvas_pixeldiff.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/cap.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/capabilities.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/capabilities_host.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/channel_claim.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/channel_evt_replay.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/channel_ids.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/channel_poll.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/channel_replies.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/checker.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/cli_flags.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/cli_guard.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/cli_run.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/clone_ref_param.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/closure_block_env.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/closure_body_append.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/closure_caller_free.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/closure_capture.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/closure_capture_shared_cell.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/closure_capture_vec_free.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/closure_cell_kinds.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/closure_escape_flag.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/closure_field_free.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/closure_int128.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/stdlib_io_data.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/closure_return_owner.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/closure_returns.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/closure_vec_local.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/collections_borrow.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/collections_natives.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/colls_iter_bounds.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/colls_numeric.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/concurrency_bool_native.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/concurrency_bool_trylock.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/concurrency_payloads.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/concurrency_payloads_native.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/concurrency_threads.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/conformance.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/cons_list_linear.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/const_pattern.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/crash_handlers.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/crypto.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/crypto_llvm_refusal.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/crypto_vectors.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/debugfont_glyphs.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/round8_reference_defects.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/decimal_overflow_native.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/definite_assignment.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/delta1021.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/destructure.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/device_camera_loop.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/device_front_guard.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/device_gate.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/device_invalid_run.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/device_tests_callwatch.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/device_tests_lifecycle.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/device_tests_splash.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/device_tests_tls.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/dfree_detector.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/diagnostic_cascades.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/dist.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/dist_imports.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/docs_examples.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/docs_transcripts.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/drop_struct_param_fields.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/drop_struct_param_kept.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/dyn_trait_objects.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/emu_menu_pass.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/emutls.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/epipe_exit.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/example_filestats.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/exit_after_drain.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/export_fn_js_refusal.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/extern_callbacks_scalar.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/extern_dup_sig.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/extern_js.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/fallback_cases.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/ffi_dlopen.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/field_move_owned.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/field_store_reference.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/fmath_bounds.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/fmath_math.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/fmt_idempotent.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/fn_value_flags_word.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/font_coverage.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/fontdraw_atlas.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/fontprobe.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/for_snapshot.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/format_idempotence.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/frontend_diagnostics.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/fs_read_range.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/fs_root_message.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/fs_root_parity.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/fs_symlink.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/fs_utf8.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/fuzz_grammar.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/fuzz_ownership.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/game_collide.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/game_mini.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/game_particles.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/game_physics.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/game_scene.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/game_tween.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/game_webhost.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/generics.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/gfx-backends.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/gfx.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/gfx_blit_rect.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/gfx_surface_gen.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/gfxtext.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/gl.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/gl_wasm.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/glmath_edge.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/global_mut_alias.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/glyphatlas_gate.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/gpu_scene_labels.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/gpu_textures.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/harness-completeness.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/icon_rgba_host.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/img_native_trap.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/inline_int_cast.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/input_checks.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/optional_fold.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/integer_inline_native.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/internal_error_report.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/interp-fat-frames.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/interp.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/interpreter.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/iofs_natives.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/ir.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/ir_globalvar.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/ir_retention.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/itemize.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/native_channels.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/iter.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/iter_adapters.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/js-stack-trap.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/js_block_shadow.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/js_crypto.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/js_crypto_trap.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/js_fast_ints.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/js_guard_match.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/js_loop_body_tail.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/js_native_routing.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/js_number_locals.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/js_tuple_assign.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/json_decimal.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/json_natives.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/keygen_keeps_keys.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/kit.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/kit_fill.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/kit_hit_space.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/kit_layout_trap.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/kit_mask_chains.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/kit_mask_face.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/kit_nested.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/kit_shaped_text.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/kit_surface.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/kitdraw.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/kitfont_coverage.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/kitfont_ink.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/kitfont_notdef.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/kitwidgets.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/leak_reassign.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/leak_struct_fields.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/leak_zero.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/lexer_number_suffix.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/lexer_tuple_index.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/link_c_source_optimized.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/live_floor.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/livelog_detector.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/livelog_points.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/llvm_coerce_opt.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/llvm_hot_math.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/llvm_sigpipe.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/llvm_sweep.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/lsp.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/lsp_parity.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/lsp_robust.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/macro_field_key.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/macro_ident_member.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/macros.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/map_persistent_native.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/match_expr_return.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/match_shadowing.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/math_natives.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/member_visibility.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/method_receiver_reference.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/methods.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/module_shadowing.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/module_vars.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/owned_returns_rule.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/modules.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/moved_format_string.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/multiline_strings.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/native_perf.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/native_perf2.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/native_threads.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/net_tcp.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/net_timeout.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/network.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/network_limits.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/no_network_imports.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/nul_literal_native.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/optional_chain.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/callback_param_matrix.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/optional_literal_native.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/type_name_roundtrip.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/optional_match.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/optional_through_failopen_switch.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/optional_type_walk.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/or_else_present.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/or_else_type.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/or_pattern_bindings.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/os_args.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/os_args_exit.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/overflow_fold.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/ownership.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/ownership_origin_accounting.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/ownership_origin_positions.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/package.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/package_cache.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/package_compiler_parity.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/parser.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/parser_depth.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/passthrough_vec_arg_free.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/perf_bench.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/perm_proof.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/perm_states.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/picked_names.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/pipe_close.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/prelude_load_errors.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/process_spawn.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/pub_impl.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/reactive_web.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/ref_copy_borrow.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/ref_escape.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/reference.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/reflect.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/release_fixes.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/result_inferred.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/result_payload_safety.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/result_runtime_identity.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/result_unit_ctor.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/return_tail_fresh.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/round9_semantics.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/router_stack.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/rt_cache_contention.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/run_marker.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/runtime_audit_cache.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/screen_orientation.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/screen_resize.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/sensor_kinds.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/serve_fallback.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/sha256_native_vectors.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/shadow_silhouette.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/shape_corpus.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/shape_split.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/sqlite.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/sqlite_shim_stat.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/stack_exhaustion.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_free.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/stack_trap.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/std_audit.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/std_binary_u8.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/std_case_shape.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/std_error_helpers.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/std_llvm.test.js": {
+   "at": "2026-12-16",
+   "run_id": 49836582379
+  },
+  "tests/width_fp.test.js": {
+   "at": "2026-12-17",
+   "run_id": 49995752959
+  },
+  "tests/stdcrypto.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/stdlib_registry.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/std_plain_return.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/std_unicode_case.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/stdlib_modules.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/stdruu_ext.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/string_append.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/string_append_owner.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/string_append_shapes.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/string_classes.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/string_free.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/string_hole_quotes.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/string_lines_crlf.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/string_natives.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/string_passthrough.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/string_return_owner.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/struct_field_store.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/struct_field_write.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/struct_literal_field_frees.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/struct_vec_field_scope_end.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/sysfont.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/tail_block_let_free.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/test_runner_limits.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/testing_eq.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/time_out_of_range_trap.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/time_testing_natives.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/tls_https.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/touch_cursor.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/trait_objects.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/trap_relative_paths.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/ttf_cff.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/ttf_cmap12.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/tutorial.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/unit_if_native.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/unit_match_fourway.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/unwrap_or_aggregate.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/unwrap_or_type.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_alias.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_deep_free_wasm.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_drop.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_drop_params.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_elem_field_read_free.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_elem_fields.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_elem_free.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_element_bind_free.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_element_borrow.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_element_copy.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_field_assign.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_field_copy.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_grow.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_header_free.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_header_hoist.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_nested_field_read_free.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_owned_field_walk.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_slot_order.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vec_string_field_elem_free.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/vendor_refusal_targets.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/wasm-pointer-dpr.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/wasm-reactor-resize.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/wasm-runtime.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/wasm_build_failure.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/wasm_gc.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/wasm_harness_guards.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/wasm_leak.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/wasm_pipe_drain.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/wasm_stack_limit.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/wasm_strip.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/web_ui.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/width_cache.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/worker_exit_output.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/workflow_builds.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/wrapper_host.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/wss.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/backend-wasm-canvas.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/backend-wasm.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/conformance-sweep.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  },
+  "tests/gfx_wasm_apps.test.js": {
+   "at": "2026-12-09",
+   "run_id": 48270267218
+  }
+ },
  "seconds": {
   "tests/aab_option_matrix.test.js": 0.6,
   "tests/aab_options.test.js": 1.4,
@@ -554,11 +2312,6 @@
   "tests/android_image.test.js": 77.9,
   "tests/android_keystore_race.test.js": 48.3,
   "tests/android_lifecycle.test.js": 0.8,
-  "tests/android_manifest_attrs.test.js": 0.0,
-  "tests/android_manifest_lifecycle.test.js": 0.0,
-  "tests/android_manifest_parity.test.js": 0.0,
-  "tests/android_manifest_permissions.test.js": 0.0,
-  "tests/android_manifest_required.test.js": 0.0,
   "tests/android_no_emutls.test.js": 7.7,
   "tests/android_platform.test.js": 11.3,
   "tests/android_project.test.js": 0.2,
@@ -567,11 +2320,9 @@
   "tests/android_tls.test.js": 82.9,
   "tests/android_touch.test.js": 2.2,
   "tests/android_touch_multi.test.js": 0.9,
-  "tests/apk_autorun.test.js": 0.0,
   "tests/apk_beside_manifest.test.js": 2.5,
   "tests/apk_debuggable.test.js": 1.8,
   "tests/apk_default_no_gate.test.js": 3.0,
-  "tests/apk_launch_link.test.js": 0.0,
   "tests/apk_wrapper_dex.test.js": 10.5,
   "tests/app_icon_channel.test.js": 3.1,
   "tests/app_icon_host.test.js": 0.7,
@@ -580,13 +2331,10 @@
   "tests/arabic.test.js": 10.8,
   "tests/arabic_corpus.test.js": 55.0,
   "tests/arabic_cursive_chain.test.js": 1.0,
-  "tests/arabic_digits.test.js": 0.0,
   "tests/arabic_hb.test.js": 5.4,
   "tests/arabic_ink.test.js": 17.4,
   "tests/arabic_marksets.test.js": 1.8,
   "tests/arabic_markstack.test.js": 2.6,
-  "tests/arabic_wide_asset.test.js": 0.0,
-  "tests/array_reference_provenance.test.js": 0.0,
   "tests/async_llvm.test.js": 3.6,
   "tests/atomic_large.test.js": 1.2,
   "tests/audit_codes.test.js": 1.9,
@@ -605,10 +2353,7 @@
   "tests/binary_natives.test.js": 2.1,
   "tests/biometric.test.js": 0.5,
   "tests/borrow_veto.test.js": 2.4,
-  "tests/borrowed_aggregate_reference_provenance.test.js": 0.0,
   "tests/borrowed_enum_match.test.js": 4.3,
-  "tests/borrowed_place_reference_provenance.test.js": 0.0,
-  "tests/borrowed_vec_string.test.js": 0.0,
   "tests/bounds_extra.test.js": 6.8,
   "tests/bounds_index_diagnostic.test.js": 11.6,
   "tests/bridge_host.test.js": 5.0,
@@ -616,19 +2361,16 @@
   "tests/by_value_arg_copies.test.js": 0.9,
   "tests/c_abi.test.js": 12.6,
   "tests/call_channel_host.test.js": 6.0,
-  "tests/call_manifest.test.js": 0.0,
   "tests/call_result_literal_field.test.js": 0.9,
   "tests/call_screen.test.js": 1.0,
   "tests/call_screen_manifest.test.js": 2.8,
   "tests/call_watch_host.test.js": 1.0,
   "tests/callback_host.test.js": 59.5,
   "tests/canvas_host.test.js": 7.4,
-  "tests/canvas_host_release.test.js": 0.0,
   "tests/canvas_pixeldiff.test.js": 12.7,
   "tests/cap.test.js": 15.2,
   "tests/capabilities.test.js": 4.6,
   "tests/capabilities_host.test.js": 0.7,
-  "tests/cast_reference_provenance.test.js": 0.0,
   "tests/channel_claim.test.js": 1.0,
   "tests/channel_evt_replay.test.js": 6.6,
   "tests/channel_ids.test.js": 3.0,
@@ -650,11 +2392,9 @@
   "tests/closure_field_free.test.js": 1.2,
   "tests/closure_int128.test.js": 7.4,
   "tests/stdlib_io_data.test.js": 3.8,
-  "tests/closure_result_native.test.js": 0.0,
   "tests/closure_return_owner.test.js": 4.5,
   "tests/closure_returns.test.js": 3.4,
   "tests/closure_vec_local.test.js": 3.1,
-  "tests/closures.test.js": 0.0,
   "tests/collections_borrow.test.js": 1.5,
   "tests/collections_natives.test.js": 2.2,
   "tests/colls_iter_bounds.test.js": 61.4,
@@ -677,22 +2417,16 @@
   "tests/definite_assignment.test.js": 4.6,
   "tests/delta1021.test.js": 9.1,
   "tests/destructure.test.js": 1.6,
-  "tests/device_abi_machine.test.js": 0.0,
   "tests/device_camera_loop.test.js": 27.7,
   "tests/device_front_guard.test.js": 0.1,
   "tests/device_gate.test.js": 0.1,
-  "tests/device_grant_red.test.js": 0.0,
   "tests/device_invalid_run.test.js": 0.2,
-  "tests/device_logcat_marker.test.js": 0.0,
-  "tests/device_rotation_skip.test.js": 0.0,
   "tests/device_tests_callwatch.test.js": 12.8,
   "tests/device_tests_lifecycle.test.js": 85.6,
   "tests/device_tests_splash.test.js": 4.5,
   "tests/device_tests_tls.test.js": 2.2,
   "tests/dfree_detector.test.js": 0.2,
   "tests/diagnostic_cascades.test.js": 0.2,
-  "tests/diagnostics_dogfood.test.js": 0.0,
-  "tests/dispatcher_enumeration.test.js": 0.0,
   "tests/dist.test.js": 28.0,
   "tests/dist_imports.test.js": 0.2,
   "tests/docs_examples.test.js": 22.9,
@@ -702,7 +2436,6 @@
   "tests/dyn_trait_objects.test.js": 1.0,
   "tests/emu_menu_pass.test.js": 0.1,
   "tests/emutls.test.js": 7.6,
-  "tests/enum_reference_provenance.test.js": 0.0,
   "tests/epipe_exit.test.js": 13.5,
   "tests/example_filestats.test.js": 1.2,
   "tests/exit_after_drain.test.js": 0.1,
@@ -718,17 +2451,12 @@
   "tests/fmath_math.test.js": 15.0,
   "tests/fmt_idempotent.test.js": 14.7,
   "tests/fn_value_flags_word.test.js": 0.8,
-  "tests/font_copies.test.js": 0.0,
   "tests/font_coverage.test.js": 3.9,
   "tests/fontdraw_atlas.test.js": 10.7,
-  "tests/fontdraw_cache.test.js": 0.0,
   "tests/fontprobe.test.js": 4.8,
   "tests/for_snapshot.test.js": 11.4,
-  "tests/format_formatter.test.js": 0.0,
   "tests/format_idempotence.test.js": 5.7,
-  "tests/frontend_codes.test.js": 0.0,
   "tests/frontend_diagnostics.test.js": 0.1,
-  "tests/frontend_messages.test.js": 0.0,
   "tests/fs_read_range.test.js": 1.0,
   "tests/fs_root_message.test.js": 3.7,
   "tests/fs_root_parity.test.js": 0.8,
@@ -747,20 +2475,16 @@
   "tests/gfx-backends.test.js": 47.4,
   "tests/gfx.test.js": 38.7,
   "tests/gfx_blit_rect.test.js": 0.8,
-  "tests/gfx_repaint_retry.test.js": 0.0,
-  "tests/gfx_shim_refusal.test.js": 0.0,
   "tests/gfx_surface_gen.test.js": 0.4,
   "tests/gfxtext.test.js": 7.8,
   "tests/gl.test.js": 58.6,
   "tests/gl_wasm.test.js": 149.0,
-  "tests/gl_wasm_host_release.test.js": 0.0,
   "tests/glmath_edge.test.js": 6.3,
   "tests/global_mut_alias.test.js": 1.5,
   "tests/glyphatlas_gate.test.js": 43.7,
   "tests/gpu_scene_labels.test.js": 17.5,
   "tests/gpu_textures.test.js": 5.0,
   "tests/harness-completeness.test.js": 0.2,
-  "tests/host_handles_events.test.js": 0.0,
   "tests/icon_rgba_host.test.js": 6.3,
   "tests/img_native_trap.test.js": 0.6,
   "tests/inline_int_cast.test.js": 2.7,
@@ -771,8 +2495,6 @@
   "tests/interp-fat-frames.test.js": 11.4,
   "tests/interp.test.js": 3.1,
   "tests/interpreter.test.js": 0.1,
-  "tests/interpreter_local_fastpath.test.js": 0.0,
-  "tests/interpreter_scalar_plan.test.js": 0.0,
   "tests/iofs_natives.test.js": 2.8,
   "tests/ir.test.js": 0.6,
   "tests/ir_globalvar.test.js": 0.5,
@@ -789,10 +2511,8 @@
   "tests/js_guard_match.test.js": 3.6,
   "tests/js_loop_body_tail.test.js": 1.2,
   "tests/js_native_routing.test.js": 130.8,
-  "tests/js_negative_zero.test.js": 0.0,
   "tests/js_number_locals.test.js": 7.7,
   "tests/js_tuple_assign.test.js": 3.6,
-  "tests/json-mirror.test.js": 0.0,
   "tests/json_decimal.test.js": 0.6,
   "tests/json_natives.test.js": 2.2,
   "tests/keygen_keeps_keys.test.js": 2.5,
@@ -813,7 +2533,6 @@
   "tests/leak_reassign.test.js": 4.1,
   "tests/leak_struct_fields.test.js": 28.5,
   "tests/leak_zero.test.js": 28.9,
-  "tests/lexer.test.js": 0.0,
   "tests/lexer_number_suffix.test.js": 0.7,
   "tests/lexer_tuple_index.test.js": 1.8,
   "tests/link_c_source_optimized.test.js": 2.5,
@@ -825,7 +2544,6 @@
   "tests/llvm_sigpipe.test.js": 1.0,
   "tests/llvm_sweep.test.js": 94.4,
   "tests/lsp.test.js": 0.8,
-  "tests/lsp_keywords.test.js": 0.0,
   "tests/lsp_parity.test.js": 1.2,
   "tests/lsp_robust.test.js": 0.1,
   "tests/macro_field_key.test.js": 7.4,
@@ -844,11 +2562,9 @@
   "tests/modules.test.js": 0.1,
   "tests/moved_format_string.test.js": 0.9,
   "tests/multiline_strings.test.js": 3.6,
-  "tests/mutable_aggregate_reference_provenance.test.js": 0.0,
   "tests/native_perf.test.js": 10.9,
   "tests/native_perf2.test.js": 1.8,
   "tests/native_threads.test.js": 25.6,
-  "tests/nested_exhaustiveness.test.js": 0.0,
   "tests/net_tcp.test.js": 21.1,
   "tests/net_timeout.test.js": 3.2,
   "tests/network.test.js": 9.3,
@@ -860,22 +2576,17 @@
   "tests/optional_literal_native.test.js": 3.1,
   "tests/type_name_roundtrip.test.js": 3.0,
   "tests/optional_match.test.js": 1.8,
-  "tests/optional_reference_provenance.test.js": 0.0,
   "tests/optional_through_failopen_switch.test.js": 0.3,
   "tests/optional_type_walk.test.js": 158.7,
-  "tests/optional_vec_inference.test.js": 0.0,
   "tests/or_else_present.test.js": 3.4,
   "tests/or_else_type.test.js": 3.6,
   "tests/or_pattern_bindings.test.js": 1.2,
   "tests/os_args.test.js": 8.8,
   "tests/os_args_exit.test.js": 5.5,
   "tests/overflow_fold.test.js": 0.8,
-  "tests/owned_agg_returns.test.js": 0.0,
   "tests/ownership.test.js": 0.1,
-  "tests/ownership_early_return.test.js": 0.0,
   "tests/ownership_origin_accounting.test.js": 2.1,
   "tests/ownership_origin_positions.test.js": 0.6,
-  "tests/ownership_unhandled_kind.test.js": 0.0,
   "tests/package.test.js": 7.1,
   "tests/package_cache.test.js": 0.2,
   "tests/package_compiler_parity.test.js": 6.2,
@@ -887,8 +2598,6 @@
   "tests/perm_states.test.js": 2.2,
   "tests/picked_names.test.js": 0.7,
   "tests/pipe_close.test.js": 1.6,
-  "tests/ports.test.js": 0.0,
-  "tests/pow_float.test.js": 0.0,
   "tests/prelude_load_errors.test.js": 0.2,
   "tests/process_spawn.test.js": 22.1,
   "tests/pub_impl.test.js": 1.0,
@@ -896,10 +2605,8 @@
   "tests/ref_copy_borrow.test.js": 5.6,
   "tests/ref_escape.test.js": 10.6,
   "tests/reference.test.js": 3.0,
-  "tests/reference_provenance.test.js": 0.0,
   "tests/reflect.test.js": 9.3,
   "tests/release_fixes.test.js": 11.8,
-  "tests/reserved_words.test.js": 0.0,
   "tests/result_inferred.test.js": 1.3,
   "tests/result_payload_safety.test.js": 1.9,
   "tests/result_runtime_identity.test.js": 2.5,
@@ -910,7 +2617,6 @@
   "tests/rt_cache_contention.test.js": 41.1,
   "tests/run_marker.test.js": 0.7,
   "tests/runtime_audit_cache.test.js": 15.3,
-  "tests/runtime_includes.test.js": 0.0,
   "tests/screen_orientation.test.js": 0.9,
   "tests/screen_resize.test.js": 0.9,
   "tests/sensor_kinds.test.js": 0.9,
@@ -919,9 +2625,7 @@
   "tests/shadow_silhouette.test.js": 2.3,
   "tests/shape_corpus.test.js": 26.3,
   "tests/shape_split.test.js": 21.5,
-  "tests/splash_resources.test.js": 0.0,
   "tests/sqlite.test.js": 25.1,
-  "tests/sqlite_shim_abi.test.js": 0.0,
   "tests/sqlite_shim_stat.test.js": 0.1,
   "tests/stack_exhaustion.test.js": 124.6,
   "tests/vec_free.test.js": 35.0,
@@ -936,12 +2640,8 @@
   "tests/stdlib_registry.test.js": 109.2,
   "tests/std_plain_return.test.js": 7.4,
   "tests/std_unicode_case.test.js": 0.4,
-  "tests/stdlib.test.js": 0.0,
   "tests/stdlib_modules.test.js": 2.2,
-  "tests/stdlib_ruu.test.js": 0.0,
-  "tests/stdlib_vec.test.js": 0.0,
   "tests/stdruu_ext.test.js": 3.7,
-  "tests/str_cmp_free.test.js": 0.0,
   "tests/string_append.test.js": 4.4,
   "tests/string_append_owner.test.js": 8.3,
   "tests/string_append_shapes.test.js": 4.0,
@@ -955,7 +2655,6 @@
   "tests/struct_field_store.test.js": 7.5,
   "tests/struct_field_write.test.js": 1.2,
   "tests/struct_literal_field_frees.test.js": 0.8,
-  "tests/struct_reference_provenance.test.js": 0.0,
   "tests/struct_vec_field_scope_end.test.js": 1.6,
   "tests/sysfont.test.js": 20.6,
   "tests/tail_block_let_free.test.js": 6.2,
@@ -966,18 +2665,14 @@
   "tests/tls_https.test.js": 13.8,
   "tests/touch_cursor.test.js": 13.6,
   "tests/trait_objects.test.js": 2.5,
-  "tests/traits.test.js": 0.0,
   "tests/trap_relative_paths.test.js": 11.7,
-  "tests/try.test.js": 0.0,
   "tests/ttf_cff.test.js": 6.9,
   "tests/ttf_cmap12.test.js": 3.6,
-  "tests/tuple_reference_provenance.test.js": 0.0,
   "tests/tutorial.test.js": 6.7,
   "tests/unit_if_native.test.js": 6.2,
   "tests/unit_match_fourway.test.js": 13.9,
   "tests/unwrap_or_aggregate.test.js": 14.8,
   "tests/unwrap_or_type.test.js": 3.7,
-  "tests/vec.test.js": 0.0,
   "tests/vec_alias.test.js": 34.1,
   "tests/vec_deep_free_wasm.test.js": 2.2,
   "tests/vec_drop.test.js": 4.3,
@@ -998,7 +2693,6 @@
   "tests/vec_slot_order.test.js": 7.3,
   "tests/vec_string_field_elem_free.test.js": 19.9,
   "tests/vendor_refusal_targets.test.js": 0.1,
-  "tests/vendor_text_link.test.js": 0.0,
   "tests/wasm-pointer-dpr.test.js": 20.0,
   "tests/wasm-reactor-resize.test.js": 12.0,
   "tests/wasm-runtime.test.js": 7.7,
@@ -1007,28 +2701,17 @@
   "tests/wasm_harness_guards.test.js": 9.8,
   "tests/wasm_leak.test.js": 4.2,
   "tests/wasm_pipe_drain.test.js": 60.7,
-  "tests/wasm_refusal_name.test.js": 0.0,
   "tests/wasm_stack_limit.test.js": 4.8,
   "tests/wasm_strip.test.js": 31.1,
-  "tests/web_host_audio_dispose.test.js": 0.0,
-  "tests/web_host_release.test.js": 0.0,
   "tests/web_ui.test.js": 5.5,
-  "tests/widget_resources.test.js": 0.0,
   "tests/width_cache.test.js": 22.5,
   "tests/worker_exit_output.test.js": 0.6,
   "tests/workflow_builds.test.js": 107.7,
   "tests/wrapper_host.test.js": 1.1,
-  "tests/wrapper_services.test.js": 0.0,
   "tests/wss.test.js": 11.2,
   "tests/backend-wasm-canvas.test.js": 51.0,
   "tests/backend-wasm.test.js": 291.0,
   "tests/conformance-sweep.test.js": 623.0,
   "tests/gfx_wasm_apps.test.js": 211.0
- },
- "count_floor": {
-  "percent_of_baseline": 99.5,
-  "baseline": 3734,
-  "value": 3715,
-  "why": "the file-union check proves every file ran, not that its tests were counted. A sum at or below 99.5% of the 3734 tests recorded here means a lane lost cases it should have reported, while a handful of tests of ordinary churn stays above the floor and only warns. 99.5% of 3734 is 3715.33, so the floor is 3715 and a sum of 3715 or less is red."
  }
 }

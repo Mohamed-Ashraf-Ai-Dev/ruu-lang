@@ -923,8 +923,9 @@ Emitted from: `compiler/semantic/checker.js`
 
 Messages:
 
+- `extern "C" fn '...' returns a string, so the declaration must say which side owns it: '-> owned string' when the C side allocated it with the C allocator and Ruu frees it, or '-> borrowed string' when the C side keeps it - a static buffer, a literal, a pointer into a library's own memory - and Ruu copies the bytes instead. There is no default because guessing it is heap corruption with no diagnostic: a borrowed pointer freed by us aborts the program in the allocator, which is what every C getter (sqlite3_errmsg, strerror, getenv) does.`
 - `extern "C" parameter '...' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer and a byte length), a callback fn with scalar-or-string parameters and a scalar or unit result, or a struct with only scalar fields (passed by value)`
-- `extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, string (an owned, NUL-terminated pointer the C side allocated with the C library\'s own allocator) or a struct with only scalar fields (returned by value)`
+- `extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, owned string or borrowed string (see docs/FFI.md: owned is a NUL-terminated pointer the C side allocated with the C library\'s own allocator, borrowed is one the C side keeps and Ruu copies), or a struct with only scalar fields (returned by value)`
 - `extern functions cannot be generic`
 - `extern functions must have a semicolon, no body, async marker or contracts`
 - `extern JS functions must be called directly, not used as values`

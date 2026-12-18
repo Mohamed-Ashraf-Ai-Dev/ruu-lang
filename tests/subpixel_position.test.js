@@ -14,10 +14,11 @@
 // monotone. Measured both ways on the same render, 15 Dec 2026; the raw sum is the wrong instrument
 // and tile 3 of the reference scene is the tile that says so.
 //
-// MEASURED ON THIS RENDERER, one glyph "H" at 26px, pen at x + 0/64/128/192 of 256:
-//   linear mass    287.43  287.28  287.55  287.10     (0.16% spread)
-//   x centroid     48.9315 49.2155 49.4469 49.6915    (+0.284 +0.231 +0.245 for 0.25 each)
-//   0.760 px over the four draws for a requested 0.75.
+// MEASURED ON THIS RENDERER, one glyph "H" at 26px, pen at x + 0/32/64/.../256 of 256 - the EIGHTH
+// phases, not the quarters. The quarters are the phases a fill that resolves 1/4 px gets exactly right,
+// so a probe that draws only those cannot refuse the axis; this file drew only those until 16 Dec 2026,
+// which is how tile 7 of the reference scene came to certify it. On the tree before that day the eighth
+// phases landed up to 0.111 px from the pen and lost 1.9 per cent of the ink.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { hostShim } from './_shim.js';
@@ -27,8 +28,8 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const ZIG = process.env.RUU_ZIG, SHIM = hostShim();
-const STEP = 0.25;
-const STEPS = [0, 64, 128, 192];
+const STEP = 0.125;
+const STEPS = [0, 32, 64, 96, 128, 160, 192, 224, 256];
 const MASS_TOL = 0.002;
 const STEP_TOL = 0.05;
 
@@ -53,9 +54,16 @@ test('subpixel position: the key carries the phase, the ink is preserved and the
   assert.equal(r.status, 0, String(r.stdout) + String(r.stderr));
   const out = String(r.stdout);
 
+  // A WHOLE-PIXEL PEN NEEDS NO PHASE MASK: phase 256 is the next integer position, so that draw takes
+  // the integer path and prints "mask none" instead of a key. Eight fractional phases, eight keys, one
+  // integer draw - and asserting it is what keeps a future collision from hiding behind this one.
   const keys = [...out.matchAll(/key=(\d+)/g)].map((m) => m[1]);
-  assert.equal(keys.length, 4, out);
-  assert.equal(new Set(keys).size, 4, `two phases share one mask key, so the cache would answer one phase with another's ink: ${keys.join(', ')}`);
+  // The instrument prints "<phase> none" for a draw that took the integer path (mask_dump answers
+  // "none" when there is no phase mask to dump).
+  const none = (out.match(/^phase \d+ none$/gm) || []).length;
+  assert.equal(keys.length, STEPS.length - 1, out);
+  assert.equal(none, 1, `exactly one phase - the whole-pixel one - takes the integer path: ${out}`);
+  assert.equal(new Set(keys).size, STEPS.length - 1, `two fractional phases share one mask key, so the cache would answer one phase with another's ink: ${keys.join(', ')}`);
 
   const ppm = readFileSync(join(d, 'subpixel.ppm'), 'utf8').trim().split(/\s+/);
   assert.equal(ppm[0], 'P3', 'gfx::ppm writes P3');
@@ -74,7 +82,7 @@ test('subpixel position: the key carries the phase, the ink is preserved and the
     if (!any && start >= 0) { runs.push([start, y - 1]); start = -1; }
   }
   if (start >= 0) runs.push([start, h - 1]);
-  assert.equal(runs.length, 4, `expected four ink bands, found ${runs.length}: ${JSON.stringify(runs)}`);
+  assert.equal(runs.length, STEPS.length, `expected one ink band per phase, found ${runs.length}: ${JSON.stringify(runs)}`);
 
   const mass = [], cen = [];
   for (const [y0, y1] of runs) {
@@ -86,19 +94,22 @@ test('subpixel position: the key carries the phase, the ink is preserved and the
     mass.push(tot); cen.push(mom / tot);
   }
 
-  const mean = mass.reduce((a, b2) => a + b2, 0) / 4;
-  for (let i = 0; i < 4; i += 1) {
+  const mean = mass.reduce((a, b2) => a + b2, 0) / STEPS.length;
+  for (let i = 0; i < STEPS.length; i += 1) {
     const dev = Math.abs(mass[i] - mean) / mean;
     assert.ok(dev <= MASS_TOL,
       `phase ${STEPS[i]}/256 changes the glyph's ink by ${(dev * 100).toFixed(2)}%, over ${(MASS_TOL * 100).toFixed(1)}%: mass ${mass.map((m) => m.toFixed(2)).join(' ')} (measured in linear light; a raw byte sum would report this wrongly)`);
   }
 
-  for (let i = 1; i < 4; i += 1) {
+  for (let i = 1; i < STEPS.length; i += 1) {
     const step = cen[i] - cen[i - 1];
     assert.ok(Math.abs(step - STEP) <= STEP_TOL,
       `the pen moved ${STEP} px from ${STEPS[i - 1]}/256 to ${STEPS[i]}/256 and the ink moved ${step.toFixed(4)} px: centroids ${cen.map((c) => c.toFixed(4)).join(' ')}`);
   }
-  const total = cen[3] - cen[0];
-  assert.ok(Math.abs(total - 3 * STEP) <= 3 * STEP_TOL,
-    `the pen moved ${3 * STEP} px across the four draws and the ink moved ${total.toFixed(4)} px`);
+  const total = cen[STEPS.length - 1] - cen[0];
+  const want = (STEPS.length - 1) * STEP;
+  assert.ok(Math.abs(total - want) <= (STEPS.length - 1) * STEP_TOL,
+    `the pen moved ${want} px across the ${STEPS.length} draws and the ink moved ${total.toFixed(4)} px`);
+  console.log('subpixel_position centroid_mpx ' + cen.map((c) => (c * 1000).toFixed(0)).join(' ')
+    + ' mass ' + mass.map((m) => m.toFixed(2)).join(' '));
 });

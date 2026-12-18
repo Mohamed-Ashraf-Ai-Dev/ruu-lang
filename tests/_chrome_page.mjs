@@ -15,7 +15,7 @@
 // No dependency: Node 22 has a global WebSocket, and the DevTools protocol is plain JSON over it.
 
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -23,10 +23,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Chrome prints "DevTools listening on ws://..." on stderr once the endpoint is up. Waiting for that
 // line is how we learn the port, because the port is 0 (the OS picks one).
-async function launchChrome() {
+// THE TWO GL TWINS DID NOT LAUNCH THE SAME BROWSER. gl.test.js has passed these flags since before
+// today - angle over swiftshader, the unsafe-swiftshader allowance, the blocklist ignored - and this
+// launcher, which the wasm twin uses, passed --disable-gpu, the flag that DENIES a context. So a box
+// that blocks hardware GL, or cannot reach it, killed gl_wasm and left gl.test.js alone. Run
+// 50107004851 lane 3 is that shape: ten of thirteen gl_wasm tests red on
+// `webgl2:denied,webgl:false,experimental-webgl:false`, on a tree that had run the same file green
+// forty minutes earlier on a box that had a context.
+const GL_ARGS = ['--headless=new', '--no-sandbox', '--disable-gpu-sandbox', '--use-gl=angle',
+  '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
+async function launchChrome(args = GL_ARGS) {
   const profile = mkdtempSync(join(tmpdir(), 'ruu-cdp-'));
   const child = spawn('google-chrome', [
-    '--headless=new', '--no-sandbox', '--disable-gpu',
+    ...args,
     '--remote-debugging-port=0', `--user-data-dir=${profile}`,
     'about:blank',
   ], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -214,4 +223,81 @@ export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 
     result.elapsedMs = Date.now() - started;
   }
   return result;
+}
+
+// ---- Does this box have a WebGL context? ------------------------------------------------------
+//
+// THE CONDITION THIS NAMES, because eleven tests named it as eleven code defects instead. Run
+// 50107004851 lane 3 lost ten of thirteen gl_wasm tests and one of three canvas_pixeldiff tests, and
+// the message that mattered was inside them: expected a WebGL1 context, got
+// "webgl2:denied,webgl:false,experimental-webgl:false". The browser on that runner had no WebGL at
+// all. The same lane, on the same tree, forty minutes earlier, ran gl_wasm 13/13 in 129.6 s and
+// canvas_pixeldiff 3/3 in 31.7 s. So the red was the box and read as the program.
+//
+// A suite that needs a context now asks for one first. A denial is one named failure carrying what
+// the box looked like at that moment - because "the runner was starved" is a hypothesis until
+// something records the load and the process count at the denial.
+function boxState() {
+  const read = (f) => { try { return readFileSync(f, 'utf8'); } catch { return null; } };
+  let procs = null;
+  try { procs = readdirSync('/proc').filter((e) => /^[0-9]+$/.test(e)).length; } catch { /* not linux */ }
+  const mem = /MemAvailable:\s+(\d+) kB/.exec(read('/proc/meminfo') ?? '');
+  return `load ${(read('/proc/loadavg') ?? 'unavailable').trim()}, ` +
+    `${procs ?? 'unknown'} processes, ` +
+    `MemAvailable ${mem ? Math.round(Number(mem[1]) / 1024) + ' MB' : 'unknown'}`;
+}
+
+// One canvas per context type: a canvas that has handed out a webgl2 context answers null for every
+// other type, so asking the same canvas three times reports two false denials.
+const WEBGL_PROBE = `(() => {
+  const one = (type) => {
+    try {
+      const g = document.createElement('canvas').getContext(type);
+      return g ? { renderer: String(g.getParameter(g.RENDERER)), vendor: String(g.getParameter(g.VENDOR)) } : null;
+    } catch { return null; }
+  };
+  return JSON.stringify({ webgl2: one('webgl2'), webgl: one('webgl'), experimental: one('experimental-webgl') });
+})()`;
+
+/**
+ * Ask the browser whether it can hand out a WebGL context, and record what the box looked like.
+ *
+ * @returns {Promise<{ok: boolean, contexts: object, renderer: string|null, state: string}>}
+ */
+export async function webglCapability({ args = GL_ARGS } = {}) {
+  const launched = await launchChrome(args);
+  let cdp;
+  try {
+    cdp = await connectRetry(launched.wsUrl);
+    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+    const { result } = await cdp.send('Runtime.evaluate', { expression: WEBGL_PROBE, returnByValue: true }, sessionId);
+    const contexts = JSON.parse(result.value);
+    const first = contexts.webgl2 ?? contexts.webgl ?? contexts.experimental;
+    return { ok: Boolean(first), contexts, renderer: first ? first.renderer : null, state: boxState() };
+  } finally {
+    try { cdp?.close(); } catch { /* already closed */ }
+    try { launched.child.kill('SIGKILL'); } catch { /* already gone */ }
+    try { rmSync(launched.profile, { recursive: true, force: true }); } catch { /* the tmpdir reaper gets it */ }
+  }
+}
+
+/**
+ * Throw one named failure when this box cannot hand out a WebGL context.
+ *
+ * A runner condition is not a failure of the program under test, and a suite that reports it as
+ * eleven assertion errors teaches the next reader the wrong thing about the tree.
+ */
+export async function requireWebGL({ args = GL_ARGS } = {}) {
+  const cap = await webglCapability({ args });
+  if (cap.ok) return cap;
+  const said = (v) => (v ? 'yes' : 'denied');
+  throw new Error(
+    'this runner has no WebGL: the browser handed out no context ' +
+    `(webgl2 ${said(cap.contexts.webgl2)}, webgl ${said(cap.contexts.webgl)}, ` +
+    `experimental-webgl ${said(cap.contexts.experimental)}), and the box at that moment was ${cap.state}. ` +
+    'A context is what these tests measure pixels through, so this is a condition of the runner and not a ' +
+    'failure of the program under test - re-run on a box that has one. Recorded because "the box was ' +
+    'starved" is a hypothesis until something writes down the load at the moment of the denial.',
+  );
 }

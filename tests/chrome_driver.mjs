@@ -10,16 +10,39 @@ export const chromeBin = ['google-chrome', 'chromium', 'chromium-browser'].find(
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export { sleep };
 
+// HOW LONG A COLD CHROME GETS BEFORE WE CALL IT A FAILURE. It used to be 60 polls at 200 ms, a 12 s
+// ceiling that a shared runner exceeded: run 50058120237 lane 0 measured a 13.56 s cold start, and
+// the loop then dereferenced an undefined target and reported "Cannot read properties of undefined
+// (reading 'webSocketDebuggerUrl')" - a message that names neither the browser nor the wait. The
+// default is now 30 s, which is three times the slowest cold start on record here, and a lane can
+// tighten or widen it per file with RUU_CHROME_READY_MS without editing this file.
+const READY_MS = Number(process.env.RUU_CHROME_READY_MS || 30000);
+const READY_POLL_MS = 200;
+
 // Opens file:// url at a phone-sized viewport, hands `use` a page object, always cleans up.
-export async function withPage(url, use, { width = 390, height = 800, dpr = 2, args = ['--disable-gpu'] } = {}) {
+export async function withPage(url, use, { width = 390, height = 800, dpr = 2, args = ['--disable-gpu'], readyMs = READY_MS } = {}) {
   const prof = mkdtempSync(join(tmpdir(), 'ruu-chr-'));
   const port = 9300 + Math.floor(Math.random() * 600);
   const chrome = spawnBrowser(chromeBin, ['--headless=new', '--no-sandbox', ...args, `--remote-debugging-port=${port}`, `--user-data-dir=${prof}`, 'about:blank'], { stdio: 'ignore' });
   try {
     let target;
-    for (let i = 0; i < 60 && !target; i++) {
-      try { target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page'); } catch { /* not up yet */ }
-      if (!target) await sleep(200);
+    const polls = Math.max(1, Math.ceil(readyMs / READY_POLL_MS));
+    let lastError = 'no answer from /json';
+    const started = Date.now();
+    for (let i = 0; i < polls && !target; i++) {
+      try { target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page'); } catch (e) { lastError = e.message; /* not up yet */ }
+      if (!target) await sleep(READY_POLL_MS);
+    }
+    // A browser that never answered is a fact about the box, not a TypeError about a property of
+    // undefined. Name the condition, the wait and what the last poll said, so the next reader knows
+    // in the first second what took a lane 46 minutes to work out by hand.
+    if (!target) {
+      throw new Error(
+        `the browser did not start: no page target on port ${port} after ${Date.now() - started} ms ` +
+        `(${polls} polls of ${READY_POLL_MS} ms, ceiling ${readyMs} ms, binary ${chromeBin ?? 'none found'}, ` +
+        `last poll: ${lastError}). A cold Chrome on a loaded runner is the usual cause; this is a ` +
+        `harness condition, not a failure of the program under test.`,
+      );
     }
     const ws = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((r) => ws.addEventListener('open', r));
