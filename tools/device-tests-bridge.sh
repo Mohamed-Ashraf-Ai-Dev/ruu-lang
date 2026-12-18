@@ -1393,7 +1393,20 @@ if want_check ruu_side; then
         # when there was none to have. adb emu geo fix takes <longitude> <latitude>; a real device
         # refuses it, and then the fix really is absent and the gps answer stays unproven.
         gps_fix_sent=0
-        if "$ADB" emu geo fix 31.04 30.04 >/dev/null 2>&1; then gps_fix_sent=1; fi
+        # AN EXIT CODE FROM A TOOL THAT EXITS 0 WHEN IT DID NOTHING IS NOT EVIDENCE. `adb emu geo fix`
+        # exits 0 against a dead emulator, so this believed it had sent a fix and the honest
+        # "FAIL gps | unavailable" branch below became unreachable. The device has to say it is alive
+        # first: state 'device', and boot_completed 1.
+        alive=0
+        if [ "$("$ADB" devices 2>/dev/null | awk 'NR>1 && NF>1 {print $2; exit}')" = "device" ] \
+           && [ "$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+          alive=1
+        fi
+        if [ "$alive" = "1" ]; then
+          if "$ADB" emu geo fix 31.04 30.04 >/dev/null 2>&1; then gps_fix_sent=1; fi
+        else
+          say "ruu_side: gps fix not attempted - the device is not in state 'device' with boot_completed=1, so an exit 0 from adb emu would mean nothing"
+        fi
         say "ruu_side: gps fix sent=$gps_fix_sent"
         # What the platform says about location, recorded instead of inferred, and what the bridge's
         # own Java gps call answers after the same fix. The bridge is not the runtime: when both answer
