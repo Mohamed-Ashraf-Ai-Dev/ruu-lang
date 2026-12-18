@@ -262,28 +262,61 @@ function collectOld(n, out) {
 // including the temporal dead zone, so this cannot change what a program means; it removes an
 // operation the host rejects. tools/js_const_assign.mjs checks the same shape independently and
 // over a corpus, which is what keeps this from being a claim about the emitter's intent.
-function demoteAssignedConsts(code) {
+export function demoteAssignedConsts(code) {
   const lines = code.split('\n');
+  // A STRING IS NOT CODE. The pass reads finished text, and a program can print a string that
+  // contains a declaration - `print("const $v_2_e_119 = 5")` - with a name the emitter also
+  // produces, so a scan that does not know where the strings are would rewrite what the program
+  // prints. This masks the literal and comment regions of each line (replacing them with spaces so
+  // every remaining index still points at the same place in the original line) and does all its
+  // matching against the masked text. The emitter writes string literals with JSON.stringify, so
+  // they are single-line; a quote that is never closed masks the rest of its line, which is the
+  // safe direction - a missed demotion shows up in tools/js_const_assign.mjs, a wrong one changes
+  // a program's output.
+  const maskLine = (l) => {
+    let out = '';
+    let i = 0;
+    while (i < l.length) {
+      const c = l[i];
+      if (c === '/' && l[i + 1] === '/') return out + ' '.repeat(l.length - i);
+      if (c === '"' || c === "'" || c === '`') {
+        const q = c;
+        out += ' ';
+        i++;
+        while (i < l.length) {
+          if (l[i] === '\\') { out += '  '; i += 2; continue; }
+          if (l[i] === q) { out += ' '; i++; break; }
+          out += ' ';
+          i++;
+        }
+        continue;
+      }
+      out += c;
+      i++;
+    }
+    return out;
+  };
+  const masked = lines.map(maskLine);
   const DECL = /^(\s*)const ([A-Za-z_$][\w$]*)(\s*)=/;
   const ASSIGN = /(?<![=!<>+\-*/%&|^?.\w$])([A-Za-z_$][\w$]*)\s*(=|\+=|-=|\*=|\/=|%=|\*\*=|<<=|>>=|&=|\|=|\^=|\?\?=|\|\|=|&&=)(?!=)/g;
   const rebound = new Set();
   const declared = new Set();
-  for (const l of lines) {
+  for (const l of masked) {
     const m = l.match(/^\s*(const|let|var) ([A-Za-z_$][\w$]*)\s*=/);
     if (!m) continue;
     if (m[1] === 'const') declared.add(m[2]);
     else rebound.add(m[2]);
   }
   const assigned = new Set();
-  for (const l of lines) {
+  for (const l of masked) {
     if (/^\s*const [A-Za-z_$][\w$]*\s*=/.test(l)) continue;
     ASSIGN.lastIndex = 0;
     let m;
     while ((m = ASSIGN.exec(l))) if (declared.has(m[1])) assigned.add(m[1]);
   }
   if (!assigned.size) return code;
-  return lines.map((l) => {
-    const m = l.match(DECL);
+  return lines.map((l, i) => {
+    const m = masked[i].match(DECL);
     if (m && assigned.has(m[2]) && !rebound.has(m[2])) return `${m[1]}let ${m[2]}${m[3]}=` + l.slice(m[0].length);
     return l;
   }).join('\n');
