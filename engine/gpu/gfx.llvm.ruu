@@ -436,6 +436,13 @@ pub fn rotate_region_into(c: &mut Canvas, cx: int32, cy: int32, size: int32, cos
 pub const PRESENT_NEAREST: int64 = 0;
 pub const PRESENT_LINEAR: int64 = 1;
 
+// ONE THING THIS IS NOT: a cure for thin diagonal art. A 1px diagonal scaled 4x through this filter
+// beads - each source pixel becomes a soft blob and the blobs along the stroke read as a dotted line.
+// That is bilinear's own texture on a hard one-pixel edge, not a defect in the filter, and it was seen
+// in the picture this change was proved with (tests/gfx_present_filter.test.js' larger sibling: 221
+// distinct green levels against 15 for nearest). If it is ever worth removing, the answer is
+// supersampling the source, not a different filter here - so do not chase it as a regression.
+//
 // Presents this canvas into the surface rect [x, x+w) x [y, y+h), FILTERED: the four nearest
 // source pixels weighted by where the destination pixel's centre falls. This is what a canvas
 // drawn at a logical size needs when the screen is a multiple of it. NEAREST, which is what the
