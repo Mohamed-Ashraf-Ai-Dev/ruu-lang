@@ -556,6 +556,14 @@ Messages:
 
 **What to do:** A `Result` is being dropped, so a failure would be silent: handle it with `?`, `match`, or say it is deliberate with `let _ = ...`.
 
+#### `E0236` a condition is fixed by the source, so the body never runs or always runs
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `this ... condition is always false, so the body never runs; if that is deliberate, say why in a comment or delete the branch`
+
+**What to do:** The condition cannot change, so one arm is dead: delete the branch, or say in a comment why it is there; a value that came back from a call, a parameter and a mutable binding never reach this check.
+
 ### E03xx: mutability, secret values, unsafe
 
 #### `E0300` cannot mutate or borrow through a shared reference
