@@ -59,3 +59,40 @@ test('a row that declares a size declares one the gate will honour at CI\'s size
       `${s.shape} declares n=${s.n}, above the gate's ${CEILING_PIN_N}: at CI's size the row would not run where it says it does. A ceiling on the size is \`capN\`, which is a different word because it is a different thing`);
   }
 });
+
+// THE CAP, IN TWO PARTS. A cap is a belt against the counter's table, and a belt that quietly shortens
+// a measurement is the defect above one level down. So a cap says why, a counter cap carries the load
+// the arithmetic gives, and a cap may not bind at the size the gate runs.
+const COUNTER_CAP = (() => {
+  const c = readFileSync(join(root, 'tools', 'leak', 'mtrack_live.c'), 'utf8');
+  const m = c.match(/#define CAP \(1u\s*<<\s*(\d+)\)/);
+  assert.ok(m, 'no `#define CAP (1u<<N)` in tools/leak/mtrack_live.c, so this test cannot check a load figure against the table it names');
+  return 1 << Number(m[1]);
+})();
+
+test('a row with a cap says why, and a counter cap carries the load the table arithmetic gives', () => {
+  const REASONS = new Set(['counter-capacity', 'cost', 'history']);
+  const capped = SHAPES.filter((s) => s.capN !== undefined);
+  assert.ok(capped.length > 0, 'no capped rows at all, so this test is checking nothing');
+  for (const s of capped) {
+    assert.ok(REASONS.has(s.capReason),
+      `${s.shape} carries capN=${s.capN} with capReason ${JSON.stringify(s.capReason)}: a cap with no stated reason is a guess wearing a field name, and whoever reads it next will trust it`);
+    if (s.capReason !== 'counter-capacity') continue;
+    const pinN = s.pinN ?? CEILING_PIN_N;
+    const rate = s.ceilBlocks - 1 / pinN;   // the ceiling is the measurement plus one quantum
+    const blocksAtCap = rate * s.capN;
+    const load = blocksAtCap / COUNTER_CAP;
+    assert.ok(Math.abs(load - s.capLoad) < 0.0005,
+      `${s.shape}: ${rate} blocks/iteration x capN ${s.capN} = ${blocksAtCap} blocks, which is load ${load.toFixed(3)} of the counter's ${COUNTER_CAP} slots, but the row declares capLoad ${s.capLoad}`);
+    assert.ok(s.capLoad < 0.95,
+      `${s.shape}: capLoad ${s.capLoad} is at or past the measured cliff - the instrument reported no lost insert at load 0.954 and saturation at load 1.000`);
+  }
+});
+
+test('a cap may not bind below the size the gate runs, because that is a shorter run wearing the gate name', () => {
+  for (const s of SHAPES) {
+    if (s.capN === undefined || s.n !== undefined) continue;   // a row that declares its own n measures there by design
+    assert.ok(s.capN >= CEILING_PIN_N,
+      `${s.shape} is capped at ${s.capN} while the gate runs ${CEILING_PIN_N}: the row would silently measure at ${s.capN} and the verdict would still say ${CEILING_PIN_N}. Raise the cap, or declare n: ${s.capN} if the row is meant to measure at its own size`);
+  }
+});
