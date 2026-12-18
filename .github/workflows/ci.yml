@@ -1770,6 +1770,15 @@ jobs:
   # device job that silently ran nothing is worse than no device job.
   device-tests:
     name: device tests (emulator)
+    # ONE EMULATOR POOL, ONE GROUP. The group used to be per event and per ref, so a pull-request gate
+    # and a push gate ran device work at the same time: at 23:30-23:31 on 17 Dec, CI 50183723046 and
+    # CI 50183801621 both started device jobs in the same minute, alongside android-startup
+    # 50183723136 and 50183801586 and arabic device stage 50183801585. That is two emulators, two
+    # boots and two stages contending, and the contended run took 27:06 against 20:08 alone. A push
+    # may now WAIT for a pull-request gate to finish; that is the trade and it is deliberate.
+    concurrency:
+      group: device-emulator
+      cancel-in-progress: false
     # No needs: on android-examples. Twice the device verdict was skipped because one example in that
     # matrix failed - run 47608874714 was the second - and each time the frame gate fix, the lifecycle
     # assertion and the orientation lock went unproven for a reason that had nothing to do with them.
@@ -1779,7 +1788,14 @@ jobs:
     # so it does not gate every push or pull request.
     if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 35, FROM THE STEP TABLE RATHER THAN FROM ROUNDING. Two jobs of this workflow: 154763004464 ran
+    # 23:31:02Z -> 23:58:08Z (27:06, contended, and 5:53 of it a cold zig cache) and 154977336445 ran
+    # 07:28:13Z -> 07:48:21Z (20:08, alone). The device block itself - boot, install, launch, run the
+    # scripts - was 20:07 and 19:05, so it is stable at about twenty minutes, and the build the job
+    # does is 24 s and 20 s. After the concurrency group above removes the contention the honest
+    # worst case is ~26 minutes, so 35 leaves nine. Not 30, which is the best case plus three; not 60,
+    # which is a ceiling nobody can hit and therefore hides the next regression.
+    timeout-minutes: 35
     env:
       # The android-examples job builds one APK per example. The bridge script drives the wrapper
       # through the channel, so the default is the bridge demo (dev.ruu.androidapi), overridable per

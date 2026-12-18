@@ -31,6 +31,14 @@ runs:
       with:
         path: ~/zig
         key: zig-${{ inputs.zig-version }}-linux-x86_64
+        # A MISS COSTS NEARLY SIX MINUTES. Run 154763004464 installed zig in 353 s against 8 s in
+        # run 154977336445, and that 5:45 is most of the seven-minute spread between two device jobs
+        # on the same workflow. The key above is stable and the cache is real, so a miss is a SCOPE
+        # miss: actions/cache saves per branch and a branch with no entry of its own falls through
+        # to nothing. restore-keys lets it fall through to the default branch's entry instead, which
+        # is the same tarball for the same version.
+        restore-keys: |
+          zig-${{ inputs.zig-version }}-
 
     - name: Install zig
       if: steps.zig-cache.outputs.cache-hit != 'true'

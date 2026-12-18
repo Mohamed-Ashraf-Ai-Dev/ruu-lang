@@ -41,8 +41,12 @@ permissions:
 # A pull request supersedes its own earlier run: the head it measured is gone. Nothing else cancels
 # anything - a push to main and a dispatch are runs whose number somebody is waiting for.
 concurrency:
-  group: emu-startup-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # THE SAME GROUP AS THE DEVICE JOB AND THE ARABIC STAGE, because they all pay for an emulator and
+  # they were contending: at 23:30-23:31 on 17 Dec a push and a pull request started their device
+  # work in the same minute. cancel-in-progress is false here on purpose - cancelling inside a shared
+  # group would cancel another workflow's running device job, not this one's superseded run.
+  group: device-emulator
+  cancel-in-progress: false
 
 env:
   ZIG_VERSION: 0.17.1
