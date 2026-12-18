@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// THE FLUSH'S PER-ROW BOOKKEEPING, lifted out of the fill and measured one piece at a time.
+//
+// A path fill's cost per pixel row at SUBX=16 is about 175 ns. Three pieces make it up and only one was
+// isolated before this file: the per-column coverage sum (35 ns, tests/fillcost/sum_subx.ruu), the one
+// full-cover emit per row (about 50 ns, the seam call), and the bookkeeping measured here - the
+// insertion sort over the row's delta events and the event walk.
+//
+// The shapes are the ones the fill actually runs: a 120x40 rect has TWO delta events per row, so the
+// sort is over two elements and the walk is two steps.
+const ROWS: int64 = 40;
+const EVENTS: int64 = 2;
+
+fn main() {
+  var touched: Vec<int64> = Vec::new();
+  var sink: int64 = 0;
+  let sort_row = |n: int64| -> int64 {
+    var acc: int64 = 0;
+    var k: int64 = 0;
+    while k < n {
+      touched.clear();
+      touched.push(7 + (k % 3));
+      touched.push(2 + (k % 5));
+      var m: uint64 = 1;
+      while m < touched.len() {
+        let key = touched[m];
+        var t = m;
+        while t > 0 && touched[t - 1] > key { touched[t] = touched[t - 1]; t -= 1; }
+        touched[t] = key;
+        m += 1;
+      }
+      acc += touched[0];
+      k += 1;
+    }
+    return acc;
+  };
+  let walk_row = |n: int64| -> int64 {
+    var acc: int64 = 0;
+    var k: int64 = 0;
+    while k < n {
+      var ti: uint64 = 0;
+      while ti < EVENTS as uint64 {
+        let ev = (ti as int64) * 120;
+        let ev_px = ev / 16;
+        acc += ev_px;
+        ti += 1;
+      }
+      k += 1;
+    }
+    return acc;
+  };
+  let N: int64 = 400000;
+  let s0 = os::monotonic_ms();
+  let a = sort_row(N);
+  let s1 = os::monotonic_ms();
+  let b = walk_row(N);
+  let s2 = os::monotonic_ms();
+  sink += a + b;
+  let sort_ns = (s1 - s0) * 1000000 / N;
+  let walk_ns = (s2 - s1) * 1000000 / N;
+  print("flush_book sort_row_ns=" + to_string(sort_ns) + " walk_row_ns=" + to_string(walk_ns)
+    + " events_per_row=" + to_string(EVENTS) + " rows_in_a_120x40=" + to_string(ROWS)
+    + " sink=" + to_string(sink % 1000));
+}

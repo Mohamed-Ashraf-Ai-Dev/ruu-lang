@@ -7,7 +7,7 @@
 //
 // <app-dir> plays the app's files directory: GFX_DIR for the program, chan_req.txt in, chan_resp.txt
 // out, and assets/ holding the packaged files this stand-in serves.
-import { readFileSync, writeFileSync, existsSync, renameSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, renameSync, statSync, mkdirSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 
 const dir = process.argv[2];
@@ -34,6 +34,30 @@ function answer(req) {
   const a = payload.split(' ').filter((x) => x.length > 0);
   const name = a[0] ?? '';
   if (!name || name.includes('..') || name.startsWith('/')) return `${id} error bad_name ${name || '(empty)'}`;
+  // Two fixtures for the temp file's failure paths, so the module's behaviour there is measured
+  // rather than argued:
+  //   locked.bin  - the bytes are written inside a directory with no write permission, so the
+  //                 unlink MUST fail. The module has to report that, not swallow it.
+  //   orphan.txt  - the wrapper writes a file and then fails the call, which is the shape that used
+  //                 to leave a survivor behind an early return. The module has to sweep it.
+  if (name === 'locked.bin') {
+    const ro = join(dir, 'ro');
+    if (!existsSync(ro)) mkdirSync(ro, { mode: 0o755 });
+    const payload = Buffer.from('locked payload');
+    writeFileSync(join(ro, 'asset_locked.bin'), payload);
+    chmodSync(ro, 0o555);
+    return `${id} ok ro/asset_locked.bin ${payload.length}`;
+  }
+  if (name === 'badreply.txt') {
+    // The wrapper writes the file and then answers something that is not '<file> <len>'. The reply
+    // cannot name the file, so the module has to sweep rather than trust that nothing was written.
+    writeFileSync(join(dir, 'asset_bad_1.bin'), Buffer.from('bad'));
+    return `${id} ok`;
+  }
+  if (name === 'orphan.txt') {
+    writeFileSync(join(dir, 'asset_orphan_1.bin'), Buffer.from('orphan'));
+    return `${id} error not_found orphan.txt`;
+  }
   const src = join(dir, 'assets', name);
   if (!existsSync(src)) return `${id} error not_found ${name}`;
   const all = readFileSync(src);

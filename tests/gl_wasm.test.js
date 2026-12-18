@@ -3,10 +3,10 @@
 // pixels read back from the framebuffer, a decoded screenshot compared against them, synthetic
 // input; plus the wasm build must print exactly the same probe pixels as the js build.
 // Skipped when there is no Chrome or no zig. Run: node --test tests/gl_wasm.test.js
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { dumpPageWhenReady } from './_chrome_page.mjs';
+import { dumpPageWhenReady, requireWebGL } from './_chrome_page.mjs';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { inflateSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
@@ -16,6 +16,11 @@ import { getBackend } from '../compiler/backend/index.js';
 const zigOk = getBackend('wasm').available().ok;
 const chrome0 = ['google-chrome', 'chromium', 'chromium-browser'].find((c) => spawnSync(c, ['--version']).status === 0);
 const chrome = zigOk ? chrome0 : undefined;
+
+// ONE NAMED FAILURE INSTEAD OF THIRTEEN. A box with no WebGL used to take this file down as ten
+// assertion errors that read like pixel bugs; it is a runner condition, and it says so once, with the
+// load and the process count recorded at the moment of the denial.
+before(async () => { if (chrome) await requireWebGL(); });
 const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
 
 // Makes getContext('webgl2') fail so gl_create falls back to WebGL1; records which contexts were handed out.
