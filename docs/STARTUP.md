@@ -88,11 +88,30 @@ life - which is where the activity is launched, after ART init and before `main(
 `pre_main_ms` was 516). A window inside the process's life is not an error, so the check no longer
 subtracts and judges a sign.
 
-What it does instead: it prints both numbers and `pre_activity_ms = cold_start_ms - am_total_ms`, the
-offset of the platform's window from the fork, positive when the window began inside this process's
-life and negative when it began before the fork. It fails only when that offset is outside
-`-600 .. pre_main_ms + 600`, which a clock scaled wrong by 1.5 or more cannot survive and a real run
-on this image sits well inside.
+What it did next was print both numbers and `pre_activity_ms = cold_start_ms - am_total_ms`, the
+offset of the platform's window from the fork, and fail when it fell outside
+`-600 .. pre_main_ms + 600`. **That bound is gone, and the reason is measured rather than argued.**
+
+The difference is only a window offset if both intervals END at the same instant, and they do not:
+`cold_start_ms` ends after `ruu_gfx_swap()` returned, `TotalTime` ends when the platform considers the
+activity drawn. A probe (branch `probe/startup-total-vs-cold`, run `50302131655`) inserted a known
+400 ms AFTER the frame was handed over and BEFORE the app read its clock, which grows `cold_start_ms`
+by exactly 400 ms and cannot grow `TotalTime`. The median `pre_activity_ms` moved **+423 ms**, and
+`TotalTime` moved 206 ms inside a spread that already spans 1023-1608 on unprobed runs: the
+difference carries post-frame work one for one.
+
+Worse, the quantity's own noise is larger than the bound it was judged against. On one commit and one
+image, five healthy unprobed runs (run `50290104948`) read **307, 623, 671, -169, 529** - an 840 ms
+spread against `CROSS_MS = 600`, with a sign that is not stable either (`-169` means the platform's
+window appeared to begin before the fork on a healthy run). A bound inside its own noise does not
+detect a wrong clock; it reports which side of the noise the run landed on. That is what the red at
+`3be4f185` was: a small-ish `pre_main_ms` meeting a large-ish `pre_activity_ms` from that spread.
+
+So the two numbers are still printed per run, and the difference is printed once per job with its
+distribution (`startup two_clocks values_ms=... min_ms=... median_ms=... max_ms=... spread_ms=...
+reported_not_judged=1`). Nothing is asserted on it. What the instrument still proves, it still
+asserts: the marks are ordered and inside the process's life, `cold_start_ms` is above the floor,
+`pre_main_ms >= 0`, and every field is present and a number.
 
 ## What is in the frame, and what is not
 
@@ -117,7 +136,7 @@ page is built against, so the run refuses to report one unless every one of thes
 | no pid after `am force-stop` | a warm start reported as a cold one |
 | `cold_start_ms` at or above the floor (100 ms) | a process that was not cold, or a start that was not read |
 | `pre_main_ms >= 0` | the ticks-per-second scale: the clock at entry cannot be earlier than the process start |
-| `pre_activity_ms` inside `-600 .. pre_main_ms + 600` | a clock scaled wrong, or the two clocks not measuring the same thing. The offset is printed, not subtracted into a "gap" |
+| nothing, on `pre_activity_ms` | it is printed with its distribution and asserted on by nothing: its run-to-run spread (840 ms over five healthy runs) is larger than the 600 ms bound it used to be judged against, so a bound there reports noise rather than a wrong clock |
 | the line's `pid=` equals the process `pidof` reports | a line read from an earlier launch. Run 2 of this instrument printed run 1's line digit for digit after a `logcat -c` that did not empty the buffer, and a median of five such runs is one run counted five times |
 | a distinct `start_ticks` in every run | the same launch counted twice, checked beside the order guard so a repeat is refused for what it is |
 | the logcat buffer proved empty before each launch | the clear above: the driver reads the buffer back and does not launch until it holds nothing |
