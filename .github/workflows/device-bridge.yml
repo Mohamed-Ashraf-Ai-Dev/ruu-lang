@@ -1,0 +1,345 @@
+name: device bridge
+
+# WHAT THIS IS FOR. `device tests (emulator)` in ci.yml runs only on a push to main, a tag or a manual
+# dispatch, so a pull request can be green while shipping a device regression - and on 18 Dec one was:
+# `a3743970` passed every job on its pull_request run `50219119729` and red'd `tools/device-tests-bridge.sh`
+# on the push that followed, `50224644880`. A gate that cannot run the check that catches the defect is
+# not a gate for that defect.
+#
+# WHY ONE SCRIPT AND NOT EIGHT. Eight scripts is the main-push battery and it needs most of a 30-minute
+# wall clock. The bridge script drives the wrapper through the channel, which is where a codegen or
+# bridge change shows up first, and it is the script that red'd.
+#
+# WHY THESE PATHS. Only a change that can move what this script measures should pay for an emulator
+# boot: the llvm codegen, the C bridge, the wrapper, the stdruu surface the bridge example calls, the
+# example itself, and the harness that runs it.
+on:
+  pull_request:
+    paths:
+      - 'compiler/backend/llvm.js'
+      - 'compiler/backend/android_bridge.c'
+      - 'compiler/backend/apk/wrapper/**'
+      - 'compiler/stdruu/**'
+      - 'examples/bridge-device/**'
+      - 'tools/device-tests-bridge.sh'
+      - 'tools/ci-device-run.sh'
+      - '.github/workflows/device-bridge.yml'
+  workflow_dispatch:
+    inputs:
+      # Declared so the env below may read it: actionlint types `inputs` as {} when nothing is
+      # declared, and run 50234134738's lint job red'd on exactly that - property
+      # "device-test-example" is not defined in object type {}. The pull_request path never needs it;
+      # the manual path does, and its default is the bridge demo the gate runs anyway.
+      device-test-example:
+        description: the example the bridge script drives
+        required: false
+        default: examples/bridge-device
+
+# The same single source of truth ci.yml uses: the install step checks that the binary it unpacked
+# reports this version, and an empty value here is what run 50229830782 hit - the step's own name
+# rendered as "Install zig " with nothing after it, and the job failed before the emulator booted.
+env:
+  ZIG_VERSION: 0.17.1
+  ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+
+jobs:
+  device-bridge:
+    name: device bridge (pull_request)
+    # No needs: on android-examples. Twice the device verdict was skipped because one example in that
+    # matrix failed - run 47608874714 was the second - and each time the frame gate fix, the lifecycle
+    # assertion and the orientation lock went unproven for a reason that had nothing to do with them.
+    # This job builds the one APK it installs, from this head, and the examples matrix reports on its
+    # own. A device verdict that any single example can veto is not a device verdict.
+    # The release branch and a manual dispatch, as agreed: a device run pays for an emulator boot,
+    # so it does not gate every push or pull request.
+    # No `if:`. This workflow exists for the pull_request and the manual dispatch and for
+    # nothing else, so the trigger is the condition: the eight-script battery stays on main
+    # pushes in ci.yml, and this runs the one script a codegen change shows up in first.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # The android-examples job builds one APK per example. The bridge script drives the wrapper
+      # through the channel, so the default is the bridge demo (dev.ruu.androidapi), overridable per
+      # dispatch with an example name or an examples/ path.
+      DEVICE_TEST_EXAMPLE: ${{ inputs.device-test-example || 'examples/bridge-device' }}
+      # ONE SCRIPT, because a pull request's wall clock cannot hold the battery and this is
+      # the script that drives the wrapper through the channel. Unset means the battery, which
+      # is what the main push still runs.
+      DEVICE_TEST_SCRIPTS: device-tests-bridge.sh
+    steps:
+      - uses: actions/checkout@v4
+
+      # The KVM node is crw-rw---- root:kvm, so a job whose user is not in the kvm group cannot open
+      # it. That is what the emulator action's own detection hit on the first device run: it tried,
+      # failed, concluded "no hardware acceleration", and launched with -accel off, which emulator
+      # 37 refuses outright. This is the rule the action's docs prescribe for GitHub runners.
+      - name: Enable KVM group perms
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      # An emulator without KVM boots in software, and this job would then die on the clock
+      # instead of on a test. Fail here, in two seconds, with the reason.
+      - name: This runner can accelerate an emulator
+        run: |
+          set -euo pipefail
+          ls -l /dev/kvm || true
+          # Existing is not enough: the emulator needs to open it read-write, and a runner where the
+          # job's user cannot is the same as a runner with no KVM at all - the action would then
+          # launch with -accel off, which emulator 37 refuses outright. The first device run died
+          # exactly there: "Software CPU emulation (-accel off) is not supported", after 600 seconds
+          # of waiting for a device that was never going to appear.
+          if [ ! -e /dev/kvm ] || [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "::error::this runner cannot open /dev/kvm read-write, so the emulator would run without the KVM accelerator and this job would time out instead of testing anything"
+            exit 1
+          fi
+          echo "kvm is present and writable"
+
+      # The launch readiness check is decided by a parse of /proc/<pid>/stat, where the command name
+      # sits in parentheses and can hold spaces and parentheses of its own. That parse is checked
+      # here, against a name with both, before the emulator is asked to prove anything: a parse that
+      # reads the wrong field would make every launch look new, or none of them.
+      - name: The launch epoch parse reads starttime through a command name with a space
+        run: bash tools/device-epoch-selftest.sh
+
+      # The device script builds one example on the runner and runs it, so the Ruu side of the
+      # bridge is exercised by a real program and not only by the Java. That build needs the
+      # compiler backend, which needs zig: without it the assertion fails with "backend 'llvm' is
+      # not available here: zig cc not found", which says nothing about the product.
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      - uses: ./.github/actions/android-toolchain
+
+      # Build the one APK this job installs, from this head. It used to come from the android-examples
+      # artifact, which made the device verdict depend on all 15 examples compiling; this job needs
+      # exactly one of them and can build it itself.
+      - name: Build the APK this job installs
+        id: apk
+        run: |
+          set -euo pipefail
+          want="${DEVICE_TEST_EXAMPLE%/}"
+          case "$want" in
+            examples/*) ;;
+            *) if [ -d "examples/$want" ]; then want="examples/$want"; fi ;;
+          esac
+          if [ ! -f "$want/ruu.json" ]; then
+            echo "::error::$want has no ruu.json, so there is no project for the device run to install"
+            exit 1
+          fi
+          entry=$(node -e 'const c=require(process.argv[1]); if(!c.entry){process.exit(3)} console.log(c.entry)' "$PWD/$want/ruu.json") || {
+            echo "::error::$want/ruu.json has no \"entry\", so there is no program to build"
+            exit 1
+          }
+          out="$RUNNER_TEMP/device-apk"
+          log="$RUNNER_TEMP/device-apk.log"
+          echo "== $want ($entry)"
+          if ! node bin/ruu.js build android "$want/$entry" --type=debug-apk --out="$out" > "$log" 2>&1; then
+            sed -n '1,60p' "$log"
+            echo "::error::$want does not compile for android, so this device run has nothing to install"
+            exit 1
+          fi
+          apk=$(find "$out" -name '*.apk' | head -1)
+          if [ -z "$apk" ]; then
+            echo "::error::the build reported success but wrote no APK"
+            exit 1
+          fi
+          pkg=$(basename "$apk")
+          pkg=${pkg%-debug.apk}
+          if command -v aapt >/dev/null 2>&1; then
+            frommanifest=$(aapt dump badging "$apk" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+            if [ -n "$frommanifest" ]; then pkg="$frommanifest"; fi
+          fi
+          echo "apk=$apk" >> "$GITHUB_OUTPUT"
+          echo "pkg=$pkg" >> "$GITHUB_OUTPUT"
+          echo "built $(basename "$apk") from $want, $(stat -c %s "$apk") bytes, as package $pkg"
+          sha256sum "$apk"
+          # The manifest the phone installs is the one inside this APK, not the one the writer was
+          # asked for, and a device refusal like "does not require android.permission.BIND_JOB_SERVICE"
+          # can only be settled by reading that file. aapt2 prints attributes in the order they were
+          # written, so this also answers whether attribute order could be the cause - the two
+          # candidates for that refusal were a skipped entry and a reordered attribute list.
+          tree="$RUNNER_TEMP/manifest-xmltree.txt"
+          if command -v aapt2 >/dev/null 2>&1; then
+            aapt2 dump xmltree --file AndroidManifest.xml "$apk" > "$tree" 2>&1 || true
+          else
+            aapt dump xmltree "$apk" AndroidManifest.xml > "$tree" 2>&1 || true
+          fi
+          echo "== the service element the device refuses on, attributes in file order:"
+          grep -A8 -E "E: service" "$tree" | head -40 || true
+          echo "== the whole manifest, in case the element is not where this expects it:"
+          head -80 "$tree" || true
+          echo "== (the whole tree is at manifest-xmltree.txt and is copied into the device evidence below)"
+          if [ -d "$RUNNER_TEMP/device" ]; then cp "$tree" "$RUNNER_TEMP/device/manifest-xmltree.txt" 2>/dev/null || true; fi
+
+      # Assert the accelerator works before booting, so a failure names its cause in one line
+      # instead of arriving as a 600-second "Timeout waiting for emulator to boot".
+      - name: The emulator can accelerate
+        run: |
+          set -euo pipefail
+          emu=$(command -v emulator || true)
+          if [ -z "$emu" ]; then
+            for c in "${ANDROID_HOME:-}/emulator/emulator" "${ANDROID_SDK_ROOT:-}/emulator/emulator" /usr/local/lib/android/sdk/emulator/emulator; do
+              if [ -x "$c" ]; then emu="$c"; break; fi
+            done
+          fi
+          if [ -z "$emu" ]; then
+            # The runner image has no emulator until something installs it, and the emulator action
+            # installs it after this step. Install it here instead of skipping the check: a skipped
+            # check is not a passed one, and this step exists to fail before a boot, not after it.
+            yes | "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager" --install emulator --channel=0 >/dev/null 2>&1 || true
+            for c in "${ANDROID_HOME:-}/emulator/emulator" "${ANDROID_SDK_ROOT:-}/emulator/emulator" /usr/local/lib/android/sdk/emulator/emulator; do
+              if [ -x "$c" ]; then emu="$c"; break; fi
+            done
+          fi
+          if [ -z "$emu" ]; then
+            echo "::error::no emulator binary could be installed on this runner, so the accelerator cannot be checked"
+            exit 1
+          fi
+          out=$("$emu" -accel-check 2>&1) || true
+          echo "$out"
+          if ! printf '%s' "$out" | grep -q "is installed and usable"; then
+            echo "::error::the emulator reports no usable accelerator, so the boot step would launch with -accel off and time out; its output is above"
+            exit 1
+          fi
+
+      - name: Boot the emulator, install, launch, run the device scripts
+        id: device
+        # This step does not decide the job. tools/ci-device-run.sh exits 0, 1, 2 or 3 with four
+        # different meanings, and android-emulator-runner turns every non-zero into a failed step,
+        # so before this the run below rendered as a red job: run 47698672549's device run was
+        # INVALID (a not-responding dialog had the screen) and the job said "failure", which is the
+        # one thing an INVALID run must never be confused with. The gate step below reads the
+        # verdict and is the only thing that decides.
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d  # v2.38.0
+        with:
+          api-level: 34
+          # google_apis, not google_atd. The ATD image was tried in run 47600469541 and it cannot run
+          # what we build: it boots (19.9s, home is com.android.fakesystemapp/EmptyHomeActivity, so no
+          # launcher to ANR) and then refuses the APK with
+          #   INSTALL_FAILED_NO_MATCHING_ABIS: Failed to extract native libraries, res=-113
+          # because the APK carries lib/arm64-v8a/libprogram.so and nothing else, google_atd is x86_64
+          # with no arm64 translation, and google_apis is the image whose abilist is x86_64,arm64-v8a
+          # and which installs it. Swapping the image needs an x86_64 .so in the APK first, which is a
+          # build change, not a workflow one.
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          # The action's auto-detection decided this runner had no hardware acceleration and passed
+          # -accel off, which the emulator in build-tools 37 refuses. The runner has /dev/kvm, so
+          # ask for the accelerator explicitly rather than letting the heuristic turn a device run
+          # into a 600-second timeout.
+          disable-linux-hw-accel: false
+          # -camera-back virtualscene gives the AVD a camera service. Without one camera_open answers
+          # "error unknown_service", which reads like a wrapper bug and is an AVD with no camera.
+          # -gpu swiftshader_indirect has been here since the lane was written, and the emulator still
+          # reports `VER: Using Vulkan device: llvmpipe (LLVM 21.1.8, 256 bits)` on every run: the flag
+          # selects SwiftShader for GL and the Vulkan path falls back to the host's Mesa llvmpipe, which
+          # is the slowest software path there is. Runs 47601569448 and 47602114815 both measured 4950 ms
+          # frames with the app in front and drawn, and a device that slow answers `dumpsys package` with
+          # 4263 bytes because the dump never finishes. So Vulkan is turned off: this app draws through
+          # EGL, nothing here needs a Vulkan device, and the next run's job log says whether the llvmpipe
+          # line is gone and the frame time with it.
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -feature -Vulkan -camera-back virtualscene
+          # android-emulator-runner runs each line of `script:` as its own `sh -c`, so shell
+          # variables do not survive from one line to the next: the first run of this job died at
+          # `mkdir -p "$out/screenshots"` with "Permission denied" because $out was empty by then
+          # and mkdir was asked for /screenshots. The body lives in tools/ci-device-run.sh and is
+          # called as one command, so it runs in a single shell.
+          script: bash tools/ci-device-run.sh
+        env:
+          DEVICE_APK: ${{ steps.apk.outputs.apk }}
+          DEVICE_PKG: ${{ steps.apk.outputs.pkg }}
+          OUT: ${{ runner.temp }}/device
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+
+      # The device gate: the only thing that turns what happened into a job result. The script above
+      # writes one word to verdict.txt and exits 0, 1, 2 or 3, and the four words mean four things:
+      #   GREEN        measured, and the product passed                     -> the job passes
+      #   INVALID      the emulator refused to be measured                  -> the job passes, and
+      #                                                                      says it measured nothing
+      #   RED          measured, and the product failed                     -> the job fails
+      #   PRECONDITION our own wiring was wrong, so nothing was measured    -> the job fails
+      #   UNPROVEN     measured, and a row could not be proven while not on
+      #                the expected-unproven ledger                          -> the job fails
+      # The fifth word exists because the counts alone are prose: the gate reads one word, so a run
+      # with unproven rows and no failures used to write GREEN and pass. GREEN now means every
+      # unproven row is on the expected-unproven ledger, and the reason prints that ledger's size.
+      # Only GREEN and INVALID may let a release through. They are never summarised together: an
+      # INVALID run makes no claim about the product, a RED one does, and the release turns on that
+      # difference. One success in 34 attempts on this job is why the bar is written this way: a gate
+      # that needs a reroll to pass is measuring the emulator's mood, not the product.
+      - name: device gate
+        if: always()
+        run: |
+          set -uo pipefail
+          # DEVICE GATE BEGIN - tests/device_gate.test.js runs this block, so the mapping it proves
+          # is the mapping that ships.
+          # The evidence directory is the emulator step's OUT, which is runner.temp/device; this step
+          # is a different step, so it does not inherit that env. Run 47703100706 is why the default
+          # has to be here: the script wrote "RED 1 device script(s) failed" to
+          # $RUNNER_TEMP/device/verdict.txt and this block looked in "/verdict.txt", found nothing and
+          # reported no verdict at all.
+          out="${OUT:-${RUNNER_TEMP:-/tmp}/device}"
+          vf="$out/verdict.txt"
+          if [ ! -s "$vf" ]; then vf="${RUNNER_TEMP:-/tmp}/device-verdict.txt"; fi
+          if [ ! -s "$vf" ]; then
+            echo "::error::no verdict was written: the device script died before it decided, so this run measured nothing"
+            {
+              echo "## Device gate: NO VERDICT"
+              echo ""
+              echo "The device script died before it decided. Nothing was measured, so this is not a green run."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          state=$(cut -d' ' -f1 "$vf")
+          reason=$(cut -d' ' -f2- "$vf")
+          echo "verdict: $state ($reason)"
+          {
+            echo "## Device gate: $state"
+            echo ""
+            echo "$reason"
+            echo ""
+            case "$state" in
+              GREEN) echo "Measured, and the product passed." ;;
+              INVALID) echo "The emulator refused to be measured. This run makes no claim about the product, and it is not a green measurement." ;;
+              RED) echo "Measured, and the product failed." ;;
+              PRECONDITION) echo "Harness precondition not met: nothing was measured, and this is a defect in our wiring, not a product failure." ;;
+              UNPROVEN) echo "Measured, and at least one row could not be proven - and it is not on the expected-unproven ledger. A hole with no owner fails the run." ;;
+              *) echo "Unknown verdict state, so this is treated as a failure." ;;
+            esac
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$state" in
+            GREEN) exit 0 ;;
+            INVALID) echo "::warning::INVALID RUN: the emulator refused to be measured, so this run makes no claim about the product and is not a green"; exit 0 ;;
+            RED) echo "::error::RED: the product was measured and failed"; exit 1 ;;
+            PRECONDITION) echo "::error::PRECONDITION: nothing was measured, and this is a defect in our wiring"; exit 1 ;;
+            UNPROVEN) echo "::error::UNPROVEN: a row could not be proven and it is not on the expected-unproven ledger"; exit 1 ;;
+            *) echo "::error::unknown verdict '$state'"; exit 1 ;;
+          esac
+          # DEVICE GATE END
+
+      # Evidence on every outcome, including a failure. A green device run with no logcat and no
+      # screenshots cannot be checked by anyone, and a red one without them cannot be diagnosed.
+      - name: Upload the device evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: device-tests-evidence
+          path: ${{ runner.temp }}/device
+          if-no-files-found: warn

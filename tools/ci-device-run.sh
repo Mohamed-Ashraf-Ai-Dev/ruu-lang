@@ -53,7 +53,9 @@ precondition() { # precondition <what>: our own wiring is wrong, and nothing was
 
 counts_line() { # counts_line: every row the run produced, and the unproven ones by name
   local passed=$((agg_checks - agg_fail - agg_skip - agg_unproven))
-  local line="checks=${agg_checks} pass=${passed} fail=${agg_fail} skip=${agg_skip} unproven=${agg_unproven}"
+  # The script count is printed BESIDE the check count, because a total without the number of things
+  # it summed is the number that read as the battery while covering one script.
+  local line="scripts=${ran:-0} checks=${agg_checks} pass=${passed} fail=${agg_fail} skip=${agg_skip} unproven=${agg_unproven}"
   if [ "$agg_unproven" -gt 0 ]; then
     line="$line unproven_rows:$(printf '%s' "$agg_unproven_names" | sed 's/^ *//' | cut -c1-400)"
   fi
@@ -72,6 +74,29 @@ finish() { # finish: the one place a run that got to the end becomes a verdict
     echo "RESULT: RED ($(counts_line))"
     write_verdict RED "${failed} device script(s) failed; $(counts_line)"
     exit 1
+  fi
+  # A run that ran NO script measured nothing, and a green over nothing is the defect this file
+  # exists to prevent: run 50229908424 reported "GREEN (0 device script(s) ran; checks=0 pass=0
+  # fail=0 skip=0 unproven=0)" because a restriction named a script the loop could not find. A
+  # restriction that matches nothing is our wiring, not a product verdict, so it is a PRECONDITION
+  # and it says which names it was given.
+  # Same rule one level in: scripts that ran but reported no checks at all are a wiring failure, not
+  # a pass. A green whose total is zero is how "checks=155" covered one script for months.
+  if [ "${ran:-0}" -gt 0 ] && [ "${agg_checks:-0}" -eq 0 ]; then
+    echo "::error::${ran} device script(s) ran and reported no checks at all, so nothing was measured"
+    write_verdict PRECONDITION "${ran} device script(s) ran and reported no checks"
+    exit 2
+  fi
+  if [ "${ran:-0}" -eq 0 ]; then
+    echo "::error::no device script ran, so nothing was measured; this run says nothing about the product"
+    write_verdict PRECONDITION "no device script ran (DEVICE_TEST_SCRIPTS='${DEVICE_TEST_SCRIPTS:-}')"
+    exit 2
+  fi
+  # The parts beside the total, in the log and not only in the artifact: a total nobody can add up
+  # from the page it is printed on is the number that read as the battery while covering one script.
+  if [ -f "$out/scripts-counts.txt" ]; then
+    echo "== per-script checks (script checks fail skip unproven)"
+    while IFS= read -r l; do echo "   $l"; done < "$out/scripts-counts.txt"
   fi
   echo "RESULT: GREEN (${ran:-0} device script(s) ran; $(counts_line))"
   write_verdict GREEN "${ran:-0} device script(s) ran; $(counts_line)"
@@ -352,7 +377,32 @@ failed=0
 # row was observed or a third of them were not, which is how "a check that could not run" became a
 # pass in the first place.
 agg_checks=0; agg_fail=0; agg_skip=0; agg_unproven=0; agg_unproven_names=""
-for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh; do
+# DEVICE_TEST_SCRIPTS restricts the run to the scripts it names (space separated basenames, or full
+# paths). The pull_request bridge gate runs ONE script - the one that drives the wrapper through the
+# channel, which is where a codegen change shows up first - because eight scripts is a main-push
+# battery and one script is what fits inside a pull request's wall clock. Unset means the battery,
+# which is what every main push runs. A name that is not in the tree is a precondition failure rather
+# than a silent skip: a gate asked to run one script and running none is the defect this whole file
+# exists to prevent.
+device_scripts="${DEVICE_TEST_SCRIPTS:-}"
+if [ -n "$device_scripts" ]; then
+  for want_s in $device_scripts; do
+    case "$want_s" in tools/*) named="$want_s" ;; *) named="tools/$want_s" ;; esac
+    if [ ! -f "$named" ]; then
+      echo "::error::DEVICE_TEST_SCRIPTS names $named, which is not in this tree, so nothing was measured"
+      precondition "DEVICE_TEST_SCRIPTS names $named, which is not in this tree"
+    fi
+  done
+  echo "== this run is restricted to: $device_scripts"
+  battery=""
+  for want_s in $device_scripts; do
+    case "$want_s" in tools/*) battery="$battery $want_s" ;; *) battery="$battery tools/$want_s" ;; esac
+  done
+  battery="${battery# }"
+else
+  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh"
+fi
+for s in $battery; do
   if [ ! -f "$s" ]; then
     echo "SKIP $s (not in this tree)"
     echo "skipped $s: not in this tree" >> "$out/scripts.txt"
@@ -438,15 +488,51 @@ for s in tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/devi
   # This script's own summary line is the one place it states what it observed. A script that
   # reached no summary at all is not zero of everything: it is one unproven row, named.
   slog="$out/$(basename "$s" .sh).log"
+  # TWO SUMMARY FORMATS, AND ONLY ONE OF THEM USED TO BE READ. The bridge script closes with
+  # "155 assertions, 2 failed, 5 skipped, 12 unproven"; the other seven close with
+  # "== result: 1220 passed, 0 failed, 0 skipped, 0 unproven" or "== 3 passed, 0 failed, 0 skipped".
+  # The extraction matched only the first, so for the other seven it fell into the no-summary branch
+  # and added ONE UNPROVEN ROW AND NO CHECKS - which is how run 50224644880 reported the battery as
+  # "checks=155 pass=129 fail=2 skip=5 unproven=19" when 155 was the bridge script's own count, the
+  # seven others contributed zero checks, and the "19 unproven" was that script's 12 plus one
+  # placeholder for each of the seven that could not be parsed. The headline number the release claim
+  # rests on has never covered more than one of the eight scripts.
   summary=$(grep -aE '[0-9]+ assertions, [0-9]+ failed, [0-9]+ skipped, [0-9]+ unproven' "$slog" 2>/dev/null | tail -1)
+  scounts=""
   if [ -n "$summary" ]; then
-    agg_checks=$((agg_checks + $(printf '%s' "$summary" | sed -E 's/.* ([0-9]+) assertions.*/\1/')))
-    agg_fail=$((agg_fail + $(printf '%s' "$summary" | sed -E 's/.* ([0-9]+) failed.*/\1/')))
-    agg_skip=$((agg_skip + $(printf '%s' "$summary" | sed -E 's/.* ([0-9]+) skipped.*/\1/')))
-    agg_unproven=$((agg_unproven + $(printf '%s' "$summary" | sed -E 's/.* ([0-9]+) unproven.*/\1/')))
+    scounts=$(printf '%s' "$summary" | sed -E 's/.* ([0-9]+) assertions, ([0-9]+) failed, ([0-9]+) skipped, ([0-9]+) unproven.*/\1 \2 \3 \4/')
+  else
+    summary=$(grep -aE '(^| )== (result: )?[0-9]+ passed, [0-9]+ failed, [0-9]+ skipped' "$slog" 2>/dev/null | tail -1)
+    if [ -n "$summary" ]; then
+      p_n=$(printf '%s' "$summary" | sed -nE 's/.*== (result: )?([0-9]+) passed.*/\2/p')
+      f_n=$(printf '%s' "$summary" | sed -nE 's/.* ([0-9]+) failed.*/\1/p')
+      k_n=$(printf '%s' "$summary" | sed -nE 's/.* ([0-9]+) skipped.*/\1/p')
+      u_n=$(printf '%s' "$summary" | sed -nE 's/.* ([0-9]+) unproven.*/\1/p'); [ -n "$u_n" ] || u_n=0
+      # This format states passes, not assertions, so the script's check count is the four added up.
+      scounts="$((p_n + f_n + k_n + u_n)) $f_n $k_n $u_n"
+    fi
+  fi
+  if [ -n "$scounts" ]; then
+    set -- $scounts
+    agg_checks=$((agg_checks + $1))
+    agg_fail=$((agg_fail + $2))
+    agg_skip=$((agg_skip + $3))
+    agg_unproven=$((agg_unproven + $4))
+    printf '%s %s %s %s %s\n' "$(basename "$s" .sh)" "$1" "$2" "$3" "$4" >> "$out/scripts-counts.txt"
+    # A SKIPPED ROW IS A ROW THAT DID NOT MEASURE, and the verdict absorbs it as not-a-failure: the
+    # camera row went from skip=5 to skip=7 between two runs of the same script, both GREEN, because
+    # fail() converts to a skip when the top window is not ours. So the names go on the page: a row
+    # that stops measuring then shows up as a named absence instead of a count that drifts.
+    sskip=$(grep -a 'SKIP ' "$slog" 2>/dev/null | sed -E 's/^[0-9:]+ +SKIP +//' | cut -c1-60 | tr '\n' ';')
+    [ -n "$sskip" ] && printf '%s skipped: %s\n' "$(basename "$s" .sh)" "$sskip" >> "$out/scripts-counts.txt"
+    # UNPROVEN rows are named for the same reason a skip is: a row that did not measure must be
+    # visible in the verdict it did not contribute a pass to.
+    sunp=$(grep -a 'UNPROVEN ' "$slog" 2>/dev/null | sed -E 's/^[0-9:]+ +UNPROVEN +//' | cut -c1-60 | tr '\n' ';')
+    [ -n "$sunp" ] && printf '%s unproven: %s\n' "$(basename "$s" .sh)" "$sunp" >> "$out/scripts-counts.txt"
   else
     agg_unproven=$((agg_unproven + 1))
     agg_unproven_names="$agg_unproven_names $(basename "$s" .sh):no-summary-line"
+    printf '%s 0 0 0 1\n' "$(basename "$s" .sh)" >> "$out/scripts-counts.txt"
   fi
   unames=$(grep -a 'UNPROVEN ' "$slog" 2>/dev/null | sed -E 's/^[0-9:]+ +UNPROVEN +//' | head -3 | tr '\n' ';')
   [ -n "$unames" ] && agg_unproven_names="$agg_unproven_names $unames"
