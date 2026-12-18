@@ -73,6 +73,16 @@ finish() { # finish: the one place a run that got to the end becomes a verdict
     write_verdict RED "${failed} device script(s) failed; $(counts_line)"
     exit 1
   fi
+  # A run that ran NO script measured nothing, and a green over nothing is the defect this file
+  # exists to prevent: run 50229908424 reported "GREEN (0 device script(s) ran; checks=0 pass=0
+  # fail=0 skip=0 unproven=0)" because a restriction named a script the loop could not find. A
+  # restriction that matches nothing is our wiring, not a product verdict, so it is a PRECONDITION
+  # and it says which names it was given.
+  if [ "${ran:-0}" -eq 0 ]; then
+    echo "::error::no device script ran, so nothing was measured; this run says nothing about the product"
+    write_verdict PRECONDITION "no device script ran (DEVICE_TEST_SCRIPTS='${DEVICE_TEST_SCRIPTS:-}')"
+    exit 2
+  fi
   echo "RESULT: GREEN (${ran:-0} device script(s) ran; $(counts_line))"
   write_verdict GREEN "${ran:-0} device script(s) ran; $(counts_line)"
   exit 0
@@ -369,7 +379,11 @@ if [ -n "$device_scripts" ]; then
     fi
   done
   echo "== this run is restricted to: $device_scripts"
-  battery="$device_scripts"
+  battery=""
+  for want_s in $device_scripts; do
+    case "$want_s" in tools/*) battery="$battery $want_s" ;; *) battery="$battery tools/$want_s" ;; esac
+  done
+  battery="${battery# }"
 else
   battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh"
 fi
