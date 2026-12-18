@@ -249,3 +249,30 @@ binary, keeps its symbols, and is the object the linker consumed.
 The `workflow_dispatch` REST endpoint takes a **branch or tag name** as `ref`, not a commit sha: a sha
 returns 422 "No ref found for: <sha>". Dispatch the branch and take the head sha from `ls-remote` in
 the same command, so the sha in a report is one that was read and not one that was passed in.
+
+## Bounds that must measure, not guess
+
+A test that compares a measured duration to a literal number is comparing the machine to a
+constant, and the comparison gets weaker every time the constant is raised. Three assertions in
+this repo were "fixed" that way and one of them still failed afterwards: `channel_poll` went 100
+to 30, `android_sound`'s five-trigger bound went 100 to 500, and the retrigger bound went 60 to
+300 before it failed again at 385 ms of round trip on a loaded runner. A bound that has been
+widened once is evidence that the quantity was never the right subject.
+
+The rule: if the quantity being measured depends on the machine or on a channel round trip, the
+test measures its own baseline in the same run and judges against that. `channel_poll` compares
+the polling overhead against the service time the stand-in recorded in that run, plus the poll
+interval read out of `compiler/stdruu/channel.ruu`; the retrigger assertion compares the position
+after a retrigger against the round trip measured by a second read immediately afterwards.
+
+Audited on 14 Dec, and these are LEFT ON PURPOSE rather than missed - each has ten to a thousand
+times of slack, so a red there means the machine is unusable rather than the code is slow:
+`tests/android_sound.test.js:70` (bounds far from the observed value, and the lower one cannot
+flake upward), `tests/apps_list_channel.test.js:104` (10 s to parse 719 rows),
+`tests/cons_list_linear.test.js:19`, `:31` and `:41`, `tests/string_append.test.js:54`,
+`tests/release_fixes.test.js:51`, `tests/game_physics.test.js:238`. Touching those would be churn
+with a flakiness risk attached.
+
+One assertion was left because it is not in the class at all: `tests/android_sound.test.js:84`
+compares a position to 500 after a declared 600 ms sleep, so the bound sits below a sleep the test
+itself asks for and cannot flake upward.
