@@ -267,6 +267,15 @@ fn main() {
   let blit = unsafe { ruu_gfx_blit(0, 0) };
   let t_blit = os::monotonic_ms();
   let swapped = unsafe { ruu_gfx_swap() };
+  // PROBE (probe/startup-total-vs-cold): a known extra delay AFTER the frame was handed to the
+  // display and BEFORE now_ms is read. cold_start_ms grows by exactly this much; `am start -W`'s
+  // TotalTime cannot, because the frame it times has already been drawn. So if pre_activity_ms
+  // (cold - total) grows by the same amount, that difference is not a window offset: it carries
+  // whatever this process does after its frame, and the assertion built on it compares two
+  // quantities that do not end at the same instant.
+  let probe_delay: int64 = 400;
+  let probe_until = os::monotonic_ms() + probe_delay;
+  while os::monotonic_ms() < probe_until { }
   // Read after the swap returned, so the frame this measures is a frame the display was given.
   let now_ms = os::monotonic_ms();
 
@@ -294,7 +303,8 @@ fn main() {
     + " wait_ms=" + to_string(t_draw0 - enter)
     + " draw_ms=" + to_string(t_draw1 - t_draw0)
     + " blit_ms=" + to_string(t_blit - t_draw1)
-    + " swap_ms=" + to_string(now_ms - t_blit)
+    + " swap_ms=" + to_string(now_ms - t_blit - probe_delay)
+    + " probe_delay_ms=" + to_string(probe_delay)
     + " ticks_hz=" + to_string(ticks_hz())
     + " resolution_ms=" + to_string(tick_ms())
     + " start_ticks=" + to_string(start_ticks)
