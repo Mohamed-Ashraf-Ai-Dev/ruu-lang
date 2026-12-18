@@ -347,19 +347,38 @@ no_shot() { # no_shot <name> <why this stage cannot change the screen>
   fi
   prev=$(ls "$OUT"/*.png 2>/dev/null | tail -1)
   probe="$OUT/.probe.png"
-  "$ADB" exec-out screencap -p > "$probe" 2>/dev/null || true
-  if [ ! -s "$probe" ]; then
-    fail "shot $name: the screen could not be read, so whether this stage changed it is unknown"
-    rm -f "$probe"
-    return 0
-  fi
-  if [ -n "$prev" ] && [ -s "$prev" ] && ! cmp -s "$probe" "$prev"; then
-    fail "shot $name: the screen changed during a stage that does not draw ($why), so this stage is putting something on the display that the check did not expect"
-    rm -f "$probe"
-    return 0
-  fi
-  rm -f "$probe"
-  pass "shot $name: no screenshot, because $why - the screen is unchanged, and the answers above are this stage's evidence"
+  # ONE SAMPLE OF A REPAINT IS NOT A MEASUREMENT. A stage that does not draw can still leave the
+  # display settling when it ends - camera teardown, a dialog closing, a status bar redraw - and a
+  # single screencap taken a second after the last call reads that settling as "this stage drew
+  # something". Run 50224644880 failed exactly that way on the camera stage, one second after
+  # camera_close answered. So the screen is read until it agrees with the previous shot, for up to
+  # NO_SHOT_SETTLE seconds, and the check keeps its teeth: a stage that really drew leaves a screen
+  # that never comes back, so it still fails, and the failure says how long it was watched.
+  local settle=${NO_SHOT_SETTLE:-10} waited=0
+  while :; do
+    "$ADB" exec-out screencap -p > "$probe" 2>/dev/null || true
+    if [ ! -s "$probe" ]; then
+      fail "shot $name: the screen could not be read, so whether this stage changed it is unknown"
+      rm -f "$probe"
+      return 0
+    fi
+    if [ -z "$prev" ] || [ ! -s "$prev" ] || cmp -s "$probe" "$prev"; then
+      rm -f "$probe"
+      if [ "$waited" -gt 0 ]; then
+        pass "shot $name: no screenshot, because $why - the screen is unchanged after ${waited}s of settling, and the answers above are this stage's evidence"
+      else
+        pass "shot $name: no screenshot, because $why - the screen is unchanged, and the answers above are this stage's evidence"
+      fi
+      return 0
+    fi
+    if [ "$waited" -ge "$settle" ]; then
+      fail "shot $name: the screen changed during a stage that does not draw ($why), and it was still different after ${waited}s of reading it, so this stage is putting something on the display that the check did not expect"
+      rm -f "$probe"
+      return 0
+    fi
+    sleep 1
+    waited=$((waited+1))
+  done
 }
 
 want_check() { # want_check <name>: run this check at all?
@@ -1037,7 +1056,20 @@ if want_check work; then
   want "work: periodic at the 15 minute minimum" "ok" "$a"
   a=$(req work_periodic "too-soon|5")
   want "work: a period under 15 minutes is refused, not rounded" "error" "$a"
-  a=$(req work_list)
+  # WorkManager's enqueue returns before getWorkInfos is guaranteed to see the work, so ONE sample of
+  # work_list right after the enqueue is a sample of a race. Run 50224644880 asked at 04:30:40, two
+  # seconds after an enqueue that had just answered ok, was told "ok 0 none", and then found both jobs
+  # in work.txt two seconds later. This stage already waits for the job to fire; it now waits for the
+  # job to be LISTED the same way, and the failure still carries the last answer, so a wrapper that
+  # never lists its own work fails and says what it said.
+  a=""
+  lw=0
+  while [ "$lw" -lt 20 ]; do
+    a=$(req work_list)
+    case "$a" in *device-test*) break ;; esac
+    sleep 1
+    lw=$((lw+1))
+  done
   want "work: both jobs are listed" "device-test" "$a"
   # A schedule that answers ok and never runs is the failure this check exists for: wait for the
   # job to fire (5 s after the enqueue) and read the line the wrapper writes when it does.
