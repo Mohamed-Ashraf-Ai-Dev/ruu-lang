@@ -223,6 +223,15 @@ for (const b of BACKENDS) {
     // to be pinned at a size the gate does not run. tests/leak_ceiling_pin.test.js holds the two
     // declarations to this rule.
     const rowN = s.n ?? (s.capN !== undefined ? Math.min(n, s.capN) : n);
+    // A CAP THAT BINDS IS A RED, NOT A SHORTER RUN. A cap is a belt against the counter's table, and a
+    // belt that quietly shortens a measurement is the same defect as a ceiling pinned at a size
+    // nothing runs, one level down: the day the gate's n passes a row's capN, that row measures at the
+    // cap while the verdict still says "of N rows at n=<the gate's n>". A row that is MEANT to measure
+    // at its own size declares `n`, which is a decision somebody wrote down (result-bound-match does).
+    if (s.n === undefined && s.capN !== undefined && n > s.capN) {
+      rows.push({ backend: b.name, ...s, rowN, error: `CAP BINDS BELOW THE GATE'S n: this row is capped at ${s.capN} while the gate runs ${n}, so it would silently measure at ${s.capN} and the verdict would still name ${n}. Raise capN, or declare n: ${s.capN} if this row is meant to measure at its own size` });
+      continue;
+    }
     // THE ARGUMENT'S LENGTH IS PART OF WHAT IS MEASURED, so every numeric argument is zero-padded to a
     // constant width. The runtime keeps argv alive for the program's life and the live total at exit
     // carries 2 bytes for every character of the argument: vecint reads 4237 bytes at argv `500000`,
