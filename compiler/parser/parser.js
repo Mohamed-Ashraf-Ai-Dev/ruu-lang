@@ -216,7 +216,7 @@ class Parser {
           if (abi.kind !== T.String || abi.parts) throw new ParseError('extern needs a literal ABI name, such as "js"', abi);
           this.next();
           const f = this.fn(start, pub, true);
-          f.extern = {abi:abi.value, name:f.name};
+          f.extern = {abi:abi.value, name:f.name, retOwn:f.retOwn};
           return f;
         }
         case 'async': case 'fn': case 'rule': { const f = this.fn(start, pub); if (exported) f.export = true; return f; }
@@ -312,7 +312,17 @@ class Parser {
       if (!this.eatOp(',')) break;
     }
     this.expectOp(')');
-    const ret = this.eatOp('->') ? this.type() : null;
+    // An extern "C" declaration says which side owns a string result: `owned` (the C side
+    // allocated it with the C allocator and Ruu frees it) or `borrowed` (the C side keeps it and
+    // Ruu copies the bytes). Nothing else takes the modifier, and there is no default - a string
+    // result that says neither is refused at the check, because guessing is how a borrowed pointer
+    // came to be freed.
+    let retOwn = null;
+    let ret = null;
+    if (this.eatOp('->')) {
+      if (allowNoBody && (this.tok.kind === T.Keyword || this.tok.kind === T.Ident) && (this.tok.value === 'owned' || this.tok.value === 'borrowed')) { retOwn = this.tok.value; this.next(); }
+      ret = this.type();
+    }
     // Contracts sit between the signature and the body so they read as part of it.
     const requires = [], ensures = [];
     for (;;) {
@@ -324,7 +334,7 @@ class Parser {
     let body = null;
     if (allowNoBody && this.eatOp(';')) body = null;
     else body = this.block();
-    return node('Fn', start, { pub, isAsync, isRule, name, generics, params, ret, requires, ensures, body });
+    return node('Fn', start, { pub, isAsync, isRule, name, generics, params, ret, retOwn, requires, ensures, body });
   }
 
   struct(start, pub) {

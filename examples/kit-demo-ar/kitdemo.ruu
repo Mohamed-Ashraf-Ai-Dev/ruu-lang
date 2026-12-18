@@ -34,7 +34,7 @@ extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_ready() -> int64;
 // A pixel-level check of what actually reached the surface: a black screen cannot read as a pass.
-extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> string;
+extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> owned string;
 extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
 extern "C" fn ruu_gfx_width() -> int64;
 extern "C" fn ruu_gfx_height() -> int64;

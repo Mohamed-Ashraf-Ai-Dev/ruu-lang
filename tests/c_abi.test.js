@@ -139,7 +139,10 @@ test('extern "C": bad values from C are located traps, and callback strings are 
   // A returned string is adopted only after its terminator is found within RUU_C_STRLEN_CAP
   // (default 64 MB): past the cap is a located trap, and the override is honored.
   const capf = join(dir, 'cap.ruu');
-  writeFileSync(capf, 'extern "C" fn str_nocap() -> string;\nextern "C" fn str_fits() -> string;\nfn main() { unsafe { print(str_fits()); print(str_nocap()); } }\n');
+  // THE RETURN SAYS WHICH SIDE OWNS IT, and both of these are owned: the C side allocates with
+  // malloc and Ruu frees. This fixture is written as a STRING inside a JS test, which is why the
+  // migration sweep over .ruu and .md files did not see it.
+  writeFileSync(capf, 'extern "C" fn str_nocap() -> owned string;\nextern "C" fn str_fits() -> owned string;\nfn main() { unsafe { print(str_fits()); print(str_nocap()); } }\n');
   const capOut = join(dir, 'o-cap');
   assert.equal(ruu('build', capf, '--backend=llvm', `--link=${a}`, `--out=${capOut}`).status, 0);
   const tight = run(join(capOut, 'program'), [], { env: { ...process.env, RUU_C_STRLEN_CAP: '16' } });
