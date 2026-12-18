@@ -218,7 +218,11 @@ for (const b of BACKENDS) {
     // A ROW'S OWN n. A row whose live set would exceed the counter's capacity at the run's n is
     // measured at its own, and its line says which - a row asserted above the ceiling is a row
     // whose reading is the instrument, which is exactly what happened at n=1e6 to rebind-push.
-    const rowN = s.n ? Math.min(n, s.n) : n;
+    // `n` is the size a row runs at; `capN` is a ceiling on it. They were one field, so a row could
+    // declare 200000 and be run at 100000 without anything saying so - which is how the ceilings came
+    // to be pinned at a size the gate does not run. tests/leak_ceiling_pin.test.js holds the two
+    // declarations to this rule.
+    const rowN = s.n ?? (s.capN !== undefined ? Math.min(n, s.capN) : n);
     // THE ARGUMENT'S LENGTH IS PART OF WHAT IS MEASURED, so every numeric argument is zero-padded to a
     // constant width. The runtime keeps argv alive for the program's life and the live total at exit
     // carries 2 bytes for every character of the argument: vecint reads 4237 bytes at argv `500000`,
