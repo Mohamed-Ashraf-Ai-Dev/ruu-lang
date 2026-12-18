@@ -1,0 +1,13 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The shared ink decode, printed for every byte so its JS twin can be held to it
+// (tests/ink_light_parity.test.js).
+import ink;
+
+fn main() {
+  print("ink_light light=" + to_string(ink::LIGHT));
+  var v: int64 = 0;
+  while v <= 255 {
+    print("ink_light v=" + to_string(v) + " lin=" + to_string(ink::lin(v)));
+    v += 1;
+  }
+}
