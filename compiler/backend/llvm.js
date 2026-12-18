@@ -1702,6 +1702,42 @@ const ELEM_FIELD_METHODS = new Set(['push', 'len', 'is_empty']);
 // push whose argument is a struct literal and a write through an index whose value is one; anything
 // else refuses, because an element built somewhere else would have its own fields freed by this
 // block. This is the per-push proof, and it fails toward keeping the leak.
+// A `Vec<string>` field the block itself filled. Same walk as fieldElementsBuiltHere with one
+// predicate changed: the element has to be a STRING THE BLOCK BUILT (freshStringValue), because
+// ruu_rt_vec_free_elems frees every slot as a flat block - and a string that came from somewhere else
+// is either another owner's block or a literal's static bytes, both of which are a crash rather than a
+// leak when freed. Everything that could put a string in by another route refuses: an index store into
+// the field, an assignment to the field itself, and any closure in the block, which could capture the
+// field and push later.
+function fieldStringElementsBuiltHere(g, name, field, nodes) {
+  let ok = true;
+  const seen = new Set();
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const isF = (n) => n && n.type === 'Field' && isP(n.object) && n.name === field;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure') { ok = false; return; }
+    const callee = n.type === 'Call' ? n.callee : (n.type === 'MethodCall' ? n : null);
+    if (callee && callee.type === 'Field' && callee.name === 'push' && isF(callee.object)) {
+      const args = n.args ?? [];
+      if (!args.length) { ok = false; return; }
+      for (const a of args) if (!freshStringValue(g, null, a, 0)) { ok = false; return; }
+    }
+    // A store into the field's elements, or an assignment to the field itself, puts a string in that
+    // this proof did not see built.
+    if (n.type === 'Assign' && n.target && n.target.type === 'Index' && isF(n.target.object)) { ok = false; return; }
+    if (n.type === 'Assign' && isF(n.target)) { ok = false; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(nodes);
+  return ok;
+}
+
 function fieldElementsBuiltHere(name, field, nodes) {
   let ok = true;
   const seen = new Set();
@@ -1874,9 +1910,23 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
         out.push({ index, kind: 'elemfields', fields: elemOwn.fields });
         return;
       }
+      // A Vec<string> field: the header, the buffer AND the element strings, which is the one shape
+      // this rule refused until now - `struct Two { a: Vec<string>, b: Vec<string> }` declared in a
+      // loop read 404.00 blocks / 5,524.00 B an iteration, 400 of the 404 being the strings
+      // themselves. The element free is ruu_rt_vec_free_elems, the same call a Vec<string> LOCAL
+      // already gets, so this is a registration on an existing emit path rather than a new one. It is
+      // granted only when every push into the field is a string the block built and nothing else can
+      // put a string in - see fieldStringElementsBuiltHere - because that walk frees every slot as a
+      // flat block, and freeing another owner's string is a crash rather than a leak.
+      if (!innerIsVec && inner === 'string') {
+        if (!onlyFieldInnerReads(name, field.name, nodes, VEC_METHODS, borrowCleared)) return;
+        if (!fieldStringElementsBuiltHere(g, name, field.name, nodes)) return;
+        out.push({ index, kind: 'vecelemstrings' });
+        return;
+      }
       // Only the two shapes the runtime knows how to free: a Vec of scalars (block and buffer) and
-      // a Vec of Vecs of scalars (deep, every inner block first). A Vec of closures or of strings
-      // keeps the leak it has today.
+      // a Vec of Vecs of scalars (deep, every inner block first). A Vec of closures keeps the leak it
+      // has today.
       if (innerIsVec ? !/^Vec<[^<>]+>$/.test(inner) : !VEC_ELEM_SCALARS.has(inner)) return;
       // A `Vec<Vec<...>>` field is freed deeply, which frees every inner block, so a push() into it
       // after the literal could have put a block there this block does not own: only index and
@@ -8091,6 +8141,13 @@ class FnGen {
         this.ins(`  call void @ruu_rt_closure_free(ptr ${p})`);
       } else if (f.kind === 'string') {
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
+      } else if (f.kind === 'vecelemstrings') {
+        // The element strings, then the buffer and the header: ruu_rt_vec_free_elems walks the slots
+        // and then frees the block, which is the same order the Vec<string> local free uses. Unlike
+        // the 'string' kind above this is not skipped on an exit path: the grant required every push
+        // into the field to be a string this block built, so what the slots hold at an early exit is
+        // still this block's to free.
+        this.ins(`  call void @ruu_rt_vec_free_elems(ptr ${p})`);
       } else if (f.kind === 'elemfields') {
         // Elements' own fields first, then the elements, the buffer and the header - the same order
         // the store rule uses, so a skipped free can only ever leak.
