@@ -1,0 +1,113 @@
+// Integer scale, measured as the WHOLE mapping instead of at two features.
+//
+// blit_scaled maps destination row j to source row (j * sh) / dh. At an integer factor that rule
+// makes every source row a block of exactly dh/sh destination rows, and the failure it can have is a
+// DRIFT: a scale that carried a fraction forward would hand one source row three destination rows and
+// the next five. A count of "the line occupies 4 rows" cannot see that if the drift lands outside the
+// line, which is why this probe states the entire mapping.
+//
+// For each destination row it prints the ink count and the left and right ink column, compresses equal
+// rows into bands, then prints how many destination rows each source row got. It also counts the pixels
+// that differ from the mapping computed independently below, so the reference lives in this file and
+// not only in the test that reads the output.
+//
+// tests/scale4x.test.js asserts every line of it. THE ASSERTION THAT CAN GO RED ON A DRIFT is the
+// rowruns line: any 3 or any 5 breaks it. Proved by mutating blit_scaled's row rule to sample at the
+// nearest centre, which gives 2,4,4,...,4,6 - see the commit message.
+import gfx;
+
+fn main() {
+  let SW: int32 = 40;
+  let SH: int32 = 20;
+  let DX: int32 = 40;
+  let DY: int32 = 0;
+  let DW: int32 = 160;
+  let DH: int32 = 80;
+  var c = gfx::new_canvas(220, 100);
+  gfx::clear(&mut c, gfx::rgb(0, 0, 0));
+  // the source: one white row at sy=8 and one white column at sx=20, in a 40x20 black field
+  var sx: int32 = 0;
+  while sx < SW {
+    var sy: int32 = 0;
+    while sy < SH {
+      var v = gfx::rgb(0, 0, 0);
+      if sy == 8 { v = gfx::rgb(255, 255, 255); }
+      if sx == 20 { v = gfx::rgb(255, 255, 255); }
+      gfx::px_set(&mut c, sx, sy, v);
+      sy += 1;
+    }
+    sx += 1;
+  }
+  gfx::blit_scaled(&mut c, 0, 0, SW, SH, DX, DY, DW, DH);
+
+  // the block: ink count, anything that is neither ink nor background, and the independent reference
+  var ink: int64 = 0;
+  var other: int64 = 0;
+  var diff: int64 = 0;
+  var j: int32 = 0;
+  while j < DH {
+    let esy = (j * SH) / DH;
+    var i: int32 = 0;
+    while i < DW {
+      let esx = (i * SW) / DW;
+      let want = if esy == 8 || esx == 20 { 1 } else { 0 };
+      let p = gfx::px_get(&c, DX + i, DY + j);
+      let isink = if p == gfx::rgb(255, 255, 255) { 1 } else { 0 };
+      if isink == 1 { ink += 1; } else { if p != gfx::rgb(0, 0, 0) { other += 1; } }
+      if isink != want { diff += 1; }
+      i += 1;
+    }
+    j += 1;
+  }
+  print("block dw=" + to_string(DW) + " dh=" + to_string(DH) + " ink=" + to_string(ink) + " other=" + to_string(other) + " expect_diff=" + to_string(diff));
+
+  // ROW BANDS, MEASURED FROM THE PICTURE: equal (ink, left, right) rows compressed into one line each.
+  // Nothing below is derived from the mapping formula - a line computed from the formula would agree
+  // with the formula whatever the renderer did, which is the defect this probe exists to avoid.
+  var pcount: int64 = 0 - 1;
+  var pleft: int32 = 0 - 1;
+  var pright: int32 = 0 - 1;
+  var start: int32 = 0;
+  var nbands: int64 = 0;
+  var divisible: int64 = 0;
+  var edges: int64 = 0;
+  var prevink: int64 = 0 - 1;
+  let per = DH / SH;
+  j = 0;
+  while j <= DH {
+    var done = 0;
+    var cnt: int64 = 0;
+    var left: int32 = 0 - 1;
+    var right: int32 = 0 - 1;
+    if j < DH {
+      var i: int32 = 0;
+      while i < DW {
+        if gfx::px_get(&c, DX + i, DY + j) == gfx::rgb(255, 255, 255) {
+          if left < 0 { left = i; }
+          right = i;
+          cnt += 1;
+        }
+        i += 1;
+      }
+      if prevink >= 0 { if cnt != prevink { edges += 1; } }
+      prevink = cnt;
+      done = 1;
+    }
+    if done == 1 && cnt == pcount && left == pleft && right == pright {
+      j += 1;
+    } else {
+      if pcount >= 0 {
+        let run = j - start;
+        nbands += 1;
+        if run % per == 0 { divisible += 1; }
+        print("band ink=" + to_string(pcount) + " left=" + to_string(pleft) + " right=" + to_string(pright) + " rows=" + to_string(start) + ".." + to_string(j - 1) + " run=" + to_string(run) + " srcrows=" + to_string(run / per));
+      }
+      if done == 1 {
+        pcount = cnt; pleft = left; pright = right; start = j;
+      }
+      j += 1;
+    }
+  }
+  print("bands=" + to_string(nbands) + " runs_divisible_by_" + to_string(per) + "=" + to_string(divisible));
+  print("edges=" + to_string(edges));
+}
