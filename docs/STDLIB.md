@@ -764,10 +764,20 @@ accepted by PCRE2 and rejected by ECMAScript's RegExp, which is the only other e
 
 The shared core - literals, classes, greedy and lazy quantifiers, groups, alternation, `^` `$`,
 `\d` `\w` `\s` `\b`, named groups with `\k<name>`, backreferences, lookahead, lookbehind and
-`\p{...}` - behaves the same in both. On the interpreter and the js backend every `regex::` call
-answers `Err(rx::unsupported_backend)` rather than running node's engine: with it, those ten would
-match differently on two backends instead of failing, and a silent difference between backends is
-worse than a stated refusal. `tests/regex.test.js` pins both halves.
+`\p{...}` - behaves the same on all four backends. The interpreter and the js backend run node's
+RegExp, and a pattern that uses one of the ten constructs above is refused there at compile time with
+`Err(regex::unsupported_syntax)` naming the construct, rather than run on an engine that would match it
+differently. A pattern neither engine can compile is `Err(regex::bad_pattern)`; a handle used after
+`free` is `Err(regex::bad_handle)`.
+
+**Two engine differences that are fixed rather than documented.** `$` in PCRE2 also matches before a
+final newline and in ECMAScript it does not, so the js side rewrites an unescaped `$` (outside a
+character class, with `MULTILINE` off) to the zero-width lookahead `(?=\n?$)`, which has PCRE2's
+meaning and leaves the span unchanged. And spans are BYTE offsets on every backend - node answers
+UTF-16 indices and they are converted at the boundary - so `regex::text_of` slices bytes and a match
+after non-ASCII text comes back as its own text. `tests/regex_equivalence.test.js` asserts eleven
+lines, each a place two engines are most likely to disagree, byte for byte on llvm, wasm, the
+interpreter and js; `tests/regex.test.js` pins the example and both halves of the dialect.
 
 **`\w`, `\d` and `\b` are ASCII on every backend, on purpose.** PCRE2 is compiled with
 `PCRE2_UTF` and without `PCRE2_UCP`. With UCP, `\w` would match Arabic letters on the native

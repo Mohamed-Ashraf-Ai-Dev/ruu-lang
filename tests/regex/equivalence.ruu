@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The drift cases: the places two regex engines are most likely to disagree INSIDE the shared core.
+// Every line here is a fact about the pattern and the subject, printed so each backend's own output
+// can be compared with the same program on another backend - never one implementation against the
+// other. tests/regex_equivalence.test.js asserts the exact lines on llvm, wasm, the interpreter and js.
+import regex;
+
+fn span(s: string, m: regex::Match) -> string {
+  return to_string(m.start) + ".." + to_string(m.end) + "[" + regex::text_of(s, m) + "]";
+}
+
+fn main() -> Result<()> {
+  let arabic = "مرحبا";
+
+  // 1. empty-match iteration over multi-byte text: one match per character boundary.
+  print("empty-matches " + to_string((regex::find_all("a*", arabic)?).len()));
+
+  // 2. \b at the edges of a word, and at the ends of the subject.
+  print("word-edges " + to_string(regex::is_match("\\bfoo\\b", "a foo b")?) + " " + to_string(regex::is_match("\\bfoo\\b", "afoob")?));
+
+  // 3. a lazy quantifier takes the shortest match.
+  let lazy = regex::find("a+?", "aaa")? ?? regex::Match { start: -1, end: -1 };
+  print("lazy " + span("aaa", lazy));
+
+  // 4. backreference numbering with nested groups: ((a)(b)) is 1, (a) is 2, (b) is 3.
+  let back = regex::find("((a)(b))\\3", "abb")? ?? regex::Match { start: -1, end: -1 };
+  print("backref " + span("abb", back));
+
+  // 5. lookbehind.
+  print("lookbehind " + to_string(regex::is_match("(?<=foo)bar", "foobar")?));
+
+  // 6. Unicode property classes, and \w deliberately ASCII beside them.
+  print("unicode-class " + to_string(regex::is_match("^\\p{{L}}+$", arabic)?) + " ascii-w " + to_string(regex::is_match("^\\w+$", arabic)?));
+
+  // 7. $ before a trailing newline.
+  print("dollar-newline " + to_string(regex::is_match("foo$", "foo\n")?));
+
+  // 8. a capture that did not participate, after non-ASCII text.
+  let rx = regex::compile("(مر)(x)?")?;
+  let m = rx.find(arabic)? ?? regex::Match { start: -1, end: -1 };
+  print("absent-group " + to_string(regex::present(rx.group(1))) + " " + to_string(regex::present(rx.group(2))) + " " + span(arabic, m));
+  rx.free();
+
+  // 9. the empty pattern, and a pattern that matches nothing.
+  print("empty-pattern " + to_string(regex::is_match("", "abc")?) + " no-match " + to_string(regex::is_match("zzz", "abc")?));
+
+  // 10. a non-ASCII match in the middle, read back as text.
+  let mid = regex::find("\\d+", "س1ص22ع")? ?? regex::Match { start: -1, end: -1 };
+  print("mid-text " + span("س1ص22ع", mid));
+
+  // 11. case-insensitive matching inside the ASCII core.
+  let ci = regex::compile_with("hello", 1)?;
+  print("caseless " + to_string(ci.is_match("HeLLo")?));
+  ci.free();
+  return core::ok(());
+}

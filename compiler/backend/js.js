@@ -1477,8 +1477,9 @@ class Generator {
       // this backend and the interpreter. Routing it here instead of letting it fall through to the
       // refusal below is what makes the two sides answer the same thing at the same place; the
       // differential in tests/std_differential.test.js compares them character for character.
-      if (String(t.fn).startsWith('img::') || String(t.fn).startsWith('text::') || String(t.fn).startsWith('sql::') || String(t.fn).startsWith('ffi::') || String(t.fn).startsWith('rx::') || String(t.fn).startsWith('sdl3::')) return `R.nativeCall(${JSON.stringify(t.fn)}, ${this.where(e.callee)})`;
+      if (String(t.fn).startsWith('img::') || String(t.fn).startsWith('text::') || String(t.fn).startsWith('sql::') || String(t.fn).startsWith('ffi::') || String(t.fn).startsWith('sdl3::')) return `R.nativeCall(${JSON.stringify(t.fn)}, ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('testing::')) return `R.testingCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
+      if (String(t.fn).startsWith('rx::')) return `R.rxCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('string::')) return `R.strCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('float::')) return `R.floatCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;
       if (String(t.fn).startsWith('path::')) return `R.pathCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;

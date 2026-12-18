@@ -1566,6 +1566,7 @@ const str = {
     // A line ends at \n or \r\n; the \r of a CRLF is not part of the line. A lone \r stays.
     return { $vec: body === '' ? [] : body.split('\n').map((l) => (l.endsWith('\r') ? l.slice(0, -1) : l)) };
   }),
+
 };
 
 // A `&Vec<string>` argument arrives as a reference; the natives work on the value, which
@@ -1586,7 +1587,6 @@ export function nativeCall(name, where) {
     : ns === 'text' ? 'text:: needs the llvm backend (FreeType + HarfBuzz + SheenBidi are native there)'
     : ns === 'sql' ? 'sql:: needs the llvm backend (SQLite is a native C library there; the interpreter and the js backend have no engine)'
     : ns === 'mz' ? 'zip:: needs the llvm or wasm backend (miniz is a native C library there; the interpreter and the js backend have no miniz)'
-    : ns === 'rx' ? 'regex:: needs the llvm or wasm backend (PCRE2 is a native C library there; the interpreter and the js backend have no engine whose behaviour matches it)'
     : ns === 'ffi' ? 'ffi:: needs the llvm backend (dlopen is native there; the interpreter and the js backend cannot load a library)'
     : `${name} needs the llvm backend`;
   // A plain-returning namespace (img::, text::) traps this Err at the call site like the
@@ -1656,6 +1656,152 @@ export function zipCall(name, args, where) {
     return valueOnly(name, errRes('zip::unsupported_backend', 'zip archives need the llvm or wasm backend (miniz reads and writes them there); the interpreter and the js backend have the stream functions only'), where);
   }
   throw new Error(`no implementation for ${name}`);
+}
+
+// ---- rx:: (regular expressions) ----
+//
+// The llvm and wasm backends run the vendored PCRE2; here node's RegExp does the work, and the
+// difference between the two engines is a MEASURED LIST rather than an assumption: of 22 patterns
+// compiled in both, ECMAScript rejects ten that PCRE2 accepts (the table below). The other twelve -
+// literals, classes, greedy and lazy quantifiers, groups, alternation, ^ $, \d \w \s \b, named groups
+// with \k<n>, backreferences, lookahead, lookbehind, \p{...} - are the core this side runs.
+//
+// A pattern that uses one of the ten is refused at compile time with regex::unsupported_syntax naming
+// the construct, rather than run on an engine that would match it differently. Spans are BYTES, like
+// the native side's: node answers UTF-16 indices and they are converted at the boundary, so the Ruu
+// face has one rule on every backend. The same engine is in std/regex.js for the interpreter, because
+// this runtime is copied verbatim into every build and cannot import it; tests/regex_equivalence.test.js
+// is what keeps the two answers identical.
+const rx = (() => {
+  const ENC = new TextEncoder();
+  const DEC = new TextDecoder();
+  const PCRE2_ONLY = [
+    [/[+*?]\+|\{\d+(,\d*)?\}\+/, 'a possessive quantifier (a++, a{2}+)'],
+    [/\(\?>/, 'an atomic group (?>...)'],
+    [/\[\[:/, 'a POSIX character class ([[:alpha:]])'],
+    [/\(\?[a-zA-Z-]+\)/, 'inline flags ((?i), (?s), ...)'],
+    [/\\K/, '\\K (reset the match start)'],
+    [/\(\?R\)|\(\?\d+\)|\(\?&/, 'recursion ((?R), (?1), (?&name))'],
+    [/\\Q[\s\S]*\\E/, '\\Q...\\E (literal quoting)'],
+    [/\\[hHvV]/, '\\h or \\v (horizontal and vertical whitespace classes)'],
+    [/\\[AzZ]/, '\\A, \\z or \\Z (absolute anchors)'],
+  ];
+  // PCRE2's $ matches at the end of the subject AND immediately before a final newline; ECMAScript's
+  // matches only at the end unless the m flag is on, where both engines agree again. So an unescaped $
+  // outside a character class, with m off, is rewritten to a zero-width lookahead with PCRE2's meaning:
+  // (?=\n?$). A lookahead consumes nothing, so the span is unchanged. The dollar-newline line in
+  // tests/regex/equivalence.ruu is the case that forced this.
+  function pcreDollar(pattern, multiline) {
+    if (multiline) return pattern;
+    let out = '';
+    let inClass = false;
+    for (let i = 0; i < pattern.length; i++) {
+      const c = pattern[i];
+      if (c === '\\') { out += c + (pattern[i + 1] === undefined ? '' : pattern[i + 1]); i++; continue; }
+      if (inClass) { out += c; if (c === ']') inClass = false; continue; }
+      if (c === '[') { inClass = true; out += c; continue; }
+      if (c === '$') { out += '(?=\\n?$)'; continue; }
+      out += c;
+    }
+    return out;
+  }
+  const HANDLES = new Map();
+  let next = 1n;
+  const handleArg = (v) => {
+    if (typeof v !== 'bigint') throw new BadArg('regex::bad_handle', 'a pattern handle must be an integer');
+    return v;
+  };
+  const state = (h) => {
+    const id = handleArg(h);
+    const st = HANDLES.get(id);
+    if (!st) throw new BadArg('regex::bad_handle', 'no compiled pattern for handle ' + id + ' (it was freed, or it was never one of this module\'s)');
+    return st;
+  };
+  const groupLayout = (pattern) => {
+    const names = new Map();
+    let count = 0;
+    for (let i = 0; i < pattern.length; i++) {
+      const c = pattern[i];
+      if (c === '\\') { i++; continue; }
+      if (c === '[') { for (i++; i < pattern.length && pattern[i] !== ']'; i++) if (pattern[i] === '\\') i++; continue; }
+      if (c !== '(') continue;
+      if (pattern[i + 1] !== '?') { count++; continue; }
+      const n = pattern[i + 2];
+      if (n === '<' && pattern[i + 3] !== '=' && pattern[i + 3] !== '!') {
+        count++;
+        const close = pattern.indexOf('>', i + 3);
+        if (close > 0) names.set(pattern.slice(i + 3, close), count);
+      }
+    }
+    return { count, names };
+  };
+  const b2i = (text, bytes, from) => (from <= 0 ? 0 : from >= bytes.length ? text.length : DEC.decode(bytes.subarray(0, from)).length);
+  const i2b = (text, idx) => (idx <= 0 ? 0 : ENC.encode(text.slice(0, idx)).length);
+  return {
+    'rx::compile': (pattern, opts) => {
+      checkStr(pattern, 'pattern');
+      const o = Number(opts ?? 0n);
+      for (const [re, label] of PCRE2_ONLY) {
+        if (re.test(pattern)) {
+          throw new BadArg('regex::unsupported_syntax', 'the pattern uses ' + label + ', which PCRE2 has and ECMAScript does not. This backend refuses it rather than matching differently; the same pattern compiles on the llvm and wasm backends');
+        }
+      }
+      if (o & 8) throw new BadArg('regex::unsupported_syntax', 'EXTENDED (free-spacing) mode has no ECMAScript equivalent, so this backend refuses it rather than ignoring the flag');
+      // 'u' is what makes \p{L} a Unicode property rather than a literal 'p{L}', and it is the same
+      // reading PCRE2 has with PCRE2_UTF and PCRE2_UCP off: \w and \d stay ASCII, \p{...} is Unicode.
+      let flags = 'gdu';
+      if (o & 1) flags += 'i';
+      if (o & 2) flags += 'm';
+      if (o & 4) flags += 's';
+      let re;
+      try { re = new RegExp(pcreDollar(pattern, (o & 2) !== 0), flags); } catch (e) { throw new BadArg('regex::bad_pattern', String(e.message)); }
+      const { count, names } = groupLayout(pattern);
+      const h = next++;
+      HANDLES.set(h, { re, count, names, last: null });
+      return h;
+    },
+    'rx::match': (h, text, from) => {
+      const st = state(h);
+      checkStr(text, 'subject');
+      const bytes = ENC.encode(text);
+      const at = Number(numArg(from, 'from'));
+      // A start past the end of the subject cannot match, and it must say so rather than clamp to the
+      // end: an empty match AT the end is legal and repeats forever if the caller then steps past it.
+      if (at > bytes.length) { st.last = null; return -1n; }
+      st.re.lastIndex = b2i(text, bytes, at);
+      const m = st.re.exec(text);
+      if (!m) { st.last = null; return -1n; }
+      const spans = [];
+      for (let i = 0; i < m.length; i++) {
+        const idx = m.indices ? m.indices[i] : null;
+        spans.push(idx ? [i2b(text, idx[0]), i2b(text, idx[1])] : [-1, -1]);
+      }
+      st.last = spans;
+      return BigInt(spans[0][0]);
+    },
+    'rx::groups': (h) => BigInt(1 + state(h).count),
+    'rx::start': (h, i) => {
+      const st = state(h);
+      const k = Number(numArg(i, 'group'));
+      return !st.last || k < 0 || k >= st.last.length ? -1n : BigInt(st.last[k][0]);
+    },
+    'rx::end': (h, i) => {
+      const st = state(h);
+      const k = Number(numArg(i, 'group'));
+      return !st.last || k < 0 || k >= st.last.length ? -1n : BigInt(st.last[k][1]);
+    },
+    'rx::name_index': (h, name) => {
+      const at = state(h).names.get(String(name));
+      return at === undefined ? -1n : BigInt(at);
+    },
+    'rx::free': (h) => (HANDLES.delete(handleArg(h)) ? 1n : 0n),
+  };
+})();
+
+export function rxCall(name, args, where) {
+  const fn = rx[name];
+  if (!fn) throw new Error('no implementation for ' + name);
+  return valueOnly(name, safeNative(fn)(...args.map(deref)), where);
 }
 
 export function strCall(name, args, where) {
