@@ -301,3 +301,63 @@ export async function requireWebGL({ args = GL_ARGS } = {}) {
     'starved" is a hypothesis until something writes down the load at the moment of the denial.',
   );
 }
+
+// A LAUNCH IS NOT A TEST RESULT, AND IT HAS TO SAY WHICH FAILURE IT WAS.
+//
+// Two tests used to pick their own debugging port - `20000 + random(0..20000)` - and then poll
+// `/json` 100 times at 200 ms before asserting `Chrome started`. That cannot tell "Chrome never
+// started" from "Chrome started and the endpoint never answered" from "the endpoint answered and the
+// target list was not what I expected", and a random port in a fixed range is a port another job on
+// the same runner can be holding. It failed that way in CI on branches whose diff was two workflow
+// files, while the next test in the same file reached Chrome on the same runner:
+// `tests/backend-wasm-canvas.test.js` in run 50300223181 lane 2.
+//
+// This hands the port choice to the OS (`--remote-debugging-port=0`), learns the port from Chrome's
+// own `DevTools listening on ws://127.0.0.1:PORT/` line, and throws a NAMED error that carries the
+// port, how long it waited and Chrome's stderr. A caller that gets this error knows the instrument
+// failed, not the page - which is the distinction the old assertion could not make.
+export class ChromeLaunchError extends Error {
+  constructor(message, { port, waitedMs, exit, stderr } = {}) {
+    super(message);
+    this.name = 'ChromeLaunchError';
+    this.outcome = 'chrome-launch-failed';
+    this.port = port ?? null;
+    this.waitedMs = waitedMs ?? null;
+    this.exit = exit ?? null;
+    this.stderr = stderr ?? '';
+  }
+}
+
+export async function launchChromeOnPort(extraArgs = [], { bin = 'google-chrome', deadlineMs = 20000 } = {}) {
+  const profile = mkdtempSync(join(tmpdir(), 'ruu-port-'));
+  const started = Date.now();
+  const child = spawn(bin, [...extraArgs, '--remote-debugging-port=0', `--user-data-dir=${profile}`],
+    { stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  let exited = null;
+  child.on('exit', (code, signal) => { exited = signal ?? code; });
+  // A binary that is not there emits 'error', not 'exit'. Unhandled it is an uncaughtException, which
+  // reads as a broken test rather than a browser that could not be started - the exact confusion
+  // this launcher exists to remove.
+  const spawnFailure = new Promise((_, reject) => {
+    child.on('error', (e) => reject(new ChromeLaunchError(
+      `chrome could not be spawned (${bin}): ${e.message}`, { waitedMs: Date.now() - started, stderr })));
+  });
+  const port = await Promise.race([spawnFailure, new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new ChromeLaunchError(
+      `chrome printed no DevTools endpoint within ${deadlineMs} ms (port was the OS's to choose; exit ${exited})`,
+      { waitedMs: Date.now() - started, exit: exited, stderr })), deadlineMs);
+    child.stderr.on('data', (d) => {
+      stderr += d.toString();
+      const m = /DevTools listening on ws:\/\/[^:]+:(\d+)\//.exec(stderr);
+      if (m) { clearTimeout(timer); resolve(Number(m[1])); }
+    });
+    child.on('exit', () => {
+      if (exited === null) return;
+      clearTimeout(timer);
+      reject(new ChromeLaunchError(
+        `chrome exited (${exited}) before its DevTools endpoint was up`, { waitedMs: Date.now() - started, exit: exited, stderr }));
+    });
+  })]);
+  return { child, port, profile, stderrTail: () => stderr.slice(-400) };
+}
