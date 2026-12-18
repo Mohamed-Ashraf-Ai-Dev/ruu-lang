@@ -205,7 +205,7 @@ export default {
     gen.netAllow = html ? [] : (opts.netAllow ?? []);
     // The page's arguments box is the user's own input and its environment is empty, so html grants both.
     gen.caps = html ? ['args', 'env'] : (opts.caps ?? []);
-    const body = gen.program(unit.program);
+    const body = demoteAssignedConsts(gen.program(unit.program));
     if (html) {
       return {
         backend: this.id,
@@ -250,6 +250,45 @@ function collectOld(n, out) {
 
 // True when a subtree contains a `?`, skipping closures (they have their own return path).
 // Whether a node tree still contains a read of the single-segment name `name`.
+// A name the generated code assigns must not be declared `const`. That shape is what made a
+// program that typechecked, built and linked die at run with the host's own "Assignment to
+// constant variable." and no file, no line and no Ruu framing: a match binding is declared
+// const, and borrowing it later emits a setter closure that assigns it.
+//
+// The declaration can come before the assignment is known - the emitter decides a place is
+// assigned only when it emits the reference - so the decision is made once over the finished
+// program instead of at each declaration: every `const NAME = ` whose NAME is assigned later in
+// the same file becomes `let`. `let` accepts everything `const` does in this generated code,
+// including the temporal dead zone, so this cannot change what a program means; it removes an
+// operation the host rejects. tools/js_const_assign.mjs checks the same shape independently and
+// over a corpus, which is what keeps this from being a claim about the emitter's intent.
+function demoteAssignedConsts(code) {
+  const lines = code.split('\n');
+  const DECL = /^(\s*)const ([A-Za-z_$][\w$]*)(\s*)=/;
+  const ASSIGN = /(?<![=!<>+\-*/%&|^?.\w$])([A-Za-z_$][\w$]*)\s*(=|\+=|-=|\*=|\/=|%=|\*\*=|<<=|>>=|&=|\|=|\^=|\?\?=|\|\|=|&&=)(?!=)/g;
+  const rebound = new Set();
+  const declared = new Set();
+  for (const l of lines) {
+    const m = l.match(/^\s*(const|let|var) ([A-Za-z_$][\w$]*)\s*=/);
+    if (!m) continue;
+    if (m[1] === 'const') declared.add(m[2]);
+    else rebound.add(m[2]);
+  }
+  const assigned = new Set();
+  for (const l of lines) {
+    if (/^\s*const [A-Za-z_$][\w$]*\s*=/.test(l)) continue;
+    ASSIGN.lastIndex = 0;
+    let m;
+    while ((m = ASSIGN.exec(l))) if (declared.has(m[1])) assigned.add(m[1]);
+  }
+  if (!assigned.size) return code;
+  return lines.map((l) => {
+    const m = l.match(DECL);
+    if (m && assigned.has(m[2]) && !rebound.has(m[2])) return `${m[1]}let ${m[2]}${m[3]}=` + l.slice(m[0].length);
+    return l;
+  }).join('\n');
+}
+
 function readsName(n, name) {
   if (!n || typeof n !== 'object') return false;
   if (Array.isArray(n)) return n.some((x) => readsName(x, name));
