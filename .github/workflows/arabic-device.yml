@@ -38,8 +38,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: arabic-device-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  # One emulator pool: see the note in ci.yml's device job. Shared group, and no cancellation inside
+  # it, so a superseded run of THIS workflow cannot kill another workflow's device job.
+  group: device-emulator
+  cancel-in-progress: false
 
 env:
   ZIG_VERSION: 0.17.1
