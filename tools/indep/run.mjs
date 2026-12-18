@@ -376,7 +376,8 @@ function parseArgs(argv) {
 
 const invokedDirectly = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
-  const opts = parseArgs(process.argv.slice(2));
+  const startedAt = new Date();
+const opts = parseArgs(process.argv.slice(2));
   const root = mkdtempSync(join(tmpdir(), 'ruu-indep-'));
   opts.root = root;
   process.on('exit', () => rmSync(root, { recursive: true, force: true }));
@@ -477,7 +478,13 @@ if (invokedDirectly) {
   }
   const classes = {};
   for (const r of seen.values()) classes[r.cls] = (classes[r.cls] ?? 0) + 1;
-  console.log(`\n${opts.count} programs (seeds ${opts.seed}..${opts.seed + opts.count - 1}) x backends ${opts.backends.join(',')}`);
+  // WHEN THIS RAN, IN ITS OWN OUTPUT. A scheduled run's record is stamped with the time GitHub MEANT to
+  // start it, and this repository's scheduled runs arrive 6 to 23 hours late (measured across ten days
+  // and every workflow), so a record dated 17 Dec can be a reading taken late on the 17th or early on
+  // the 18th. Anyone comparing that record to a commit is comparing it to the wrong tree. The run says
+  // when it actually ran, so the record carries the time rather than the intention.
+  console.log(`\nrun started ${startedAt.toISOString()} finished ${new Date().toISOString()} after ${((Date.now() - startedAt.getTime()) / 1000).toFixed(0)}s`);
+  console.log(`${opts.count} programs (seeds ${opts.seed}..${opts.seed + opts.count - 1}) x backends ${opts.backends.join(',')}`);
   // Coverage is written before every exit path, not after the summary: the first version wrote it
   // after a stale-known exit, so a run that exited 2 recorded none of the draws it had made, and the
   // distribution it left behind was missing a whole budget's worth of slots. A counter that loses
