@@ -38,6 +38,15 @@
 // saturates, and it reported 1,609,426 where the slope implies 1,616,007 - a wrong number rather than an
 // error, which is worse than a red. It is measured at 500 and 1000, where the counter is under capacity.
 //
+// WHAT THIS SUITE DOES NOT PROVE, stated because a green suite reads as a complete answer. Every run
+// here is under MALLOC_CHECK_=3 with MALLOC_PERTURB_=165 and every row asserts its program's own printed
+// answer beside its two-size slope, so BOTH DIRECTIONS ARE WATCHED FOR THE SHAPES THIS SUITE RUNS: a
+// block freed twice aborts the process (exit 134) and a value read after its free prints the wrong acc.
+// What that does not cover is an ownership disagreement on a path these fixtures never execute - a free
+// that is correct for every program here and wrong for another one. That is the case an arena-bounded
+// owned-return loop exists for (tests/owned_return_shapes.test.js), and a leak suite cannot reach it,
+// because a leak gate measures what is RETAINED and a double free retains nothing.
+//
 // A DECLARED LEAK IS A MEASUREMENT, NOT A TOLERANCE: a row above zero is what the compiler does today,
 // it carries the reason it is still there and what moving it would mean, and it moves only in the commit
 // that changes the behaviour - never to make this file green. THE COUNT AND THE REASONS ARE ASSERTED
