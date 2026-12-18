@@ -6084,6 +6084,7 @@ export class Generator {
       'declare i64 @ruu_rt_c_strlen(ptr)',
       'declare i1 @ruu_rt_c_bool(i64, ptr, i32, i32)',
       'declare ptr @ruu_rt_c_str(ptr, ptr, i32, i32)',
+      'declare ptr @ruu_rt_c_str_copy(ptr, ptr, i32, i32)',
       'declare ptr @ruu_rt_c_strn(ptr, i64, ptr, i32, i32)',
       'declare i1 @ruu_rt_c_bool_arg(i64, ptr, i32, i32)',
       'declare i1 @ruu_rt_c_bool_field(i64, ptr, i32, i32)',
@@ -7253,11 +7254,19 @@ class FnGen {
     }
     if (rn === 'float64') { this.ins(`  ${r} = call double @${this.g.cSym(sig.name)}(${args})`); return new V('double', r, 'float64', e.ty); }
     if (rn === 'string') {
-      // Ownership moves to Ruu: the pointer is adopted as the string (no copy), and the scope-end
-      // free machinery treats it like a fresh concat result. A null is a located trap.
+      // The declaration said which side owns the result, and that decides what happens to the
+      // pointer the C function returned.
+      //   owned    - the C side allocated it with the C allocator, so Ruu adopts it (no copy) and the
+      //              scope-end free machinery treats it like a fresh concat result.
+      //   borrowed - the C side keeps it (a static buffer, a literal, a library's own memory), so the
+      //              bytes are COPIED into a string Ruu owns and the pointer is never freed. Copying
+      //              rather than aliasing is what keeps this a small change: an alias would need a
+      //              lifetime in the type system for one interop case.
+      // A null is a located trap in both, naming this declaration.
       this.ins(`  ${r} = call ptr @${this.g.cSym(sig.name)}(${args})`);
       const t = this.reg();
-      this.ins(`  ${t} = call ptr @ruu_rt_c_str(ptr ${r}, ptr ${this.loc(e.callee)})`);
+      const conv = sig.cabi.retOwn === 'borrowed' ? 'ruu_rt_c_str_copy' : 'ruu_rt_c_str';
+      this.ins(`  ${t} = call ptr @${conv}(ptr ${r}, ptr ${this.loc(e.callee)})`);
       return fresh(new V('ptr', t, 'string', e.ty));
     }
     if (rn.startsWith('struct:')) {
@@ -14221,6 +14230,17 @@ char* ruu_rt_c_str(char* p, const char* file, int32_t line, int32_t col) {
     ruu_rt_trap(file, line, col, "extern", mbuf);
   }
   return p;
+}
+char* ruu_rt_c_str_copy(char* p, const char* file, int32_t line, int32_t col) {
+  // A '-> borrowed string' return: the pointer belongs to the C library, so the bytes are COPIED into
+  // a string Ruu owns and the C pointer is never freed. The null and NUL-terminator checks are the
+  // same ones an owned return gets, so a NULL from sqlite3_column_text or getenv is a located trap
+  // naming the declaration rather than a strlen on address zero.
+  char* s = ruu_rt_c_str(p, file, line, col);
+  size_t n = strlen(s);
+  char* out = ruu_xmalloc(n + 1);
+  memcpy(out, s, n + 1);
+  return out;
 }
 RUU_TLS int ruu_call_depth = 0;
 void ruu_rt_enter_call(const char* file, int32_t line, int32_t col) {
