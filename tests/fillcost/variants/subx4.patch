@@ -1,0 +1,16 @@
+--- a/compiler/stdruu/paths.ruu
++++ b/compiler/stdruu/paths.ruu
+@@ -24,11 +24,11 @@
+ // subscanlines of 64 units). Both units are named here so that mistake cannot be made by accident.
+ const FP: int64 = 256;          // units per pixel in stored points
+ const SUB: int64 = 4;           // VERTICAL supersample factor: subscanlines per pixel row
+-const SUBX: int64 = 16;         // HORIZONTAL subpixel columns per pixel (tests/text_subpixel.test.js)
++const SUBX: int64 = 4;          // A/B VARIANT for the 1.44x re-cut: the pre-split horizontal resolution
+ const SFPY: int64 = 64;         // vertical units per subscanline, MUST equal FP / SUB (the
+                                 // llvm backend takes literal consts only, so this cannot be written
+                                 // as the division: change it with SUB or the scan is misplaced)
+-const SFPX: int64 = 16;         // horizontal units per subpixel column, MUST equal FP / SUBX
++const SFPX: int64 = 64;         // A/B VARIANT: MUST equal FP / SUBX = 256/4
+ 
+ pub struct Path {
+   pub xs: Vec<int64>,   // flattened vertices, fixed point
