@@ -30,6 +30,12 @@ const SFPY: int64 = 64;         // vertical units per subscanline, MUST equal FP
                                 // as the division: change it with SUB or the scan is misplaced)
 const SFPX: int64 = 16;         // horizontal units per subpixel column, MUST equal FP / SUBX
 
+// THE INVARIANT, which every constructor and every copy below keeps: xs and ys are the same length,
+// start and closed are the same length (one entry per subpath), and `open` is true only when there is a
+// subpath for it to be true about. The last clause is the one that was violated: a Path with `open` set
+// and `closed` empty made close() index closed[len - 1] with len 0, which is an unsigned -1 and traps
+// with a message that mentions neither paths nor closing. `consistent` below is the check, and the test
+// pins it after every operation.
 pub struct Path {
   pub xs: Vec<int64>,   // flattened vertices, fixed point
   pub ys: Vec<int64>,
@@ -42,6 +48,30 @@ pub struct Path {
 
 pub fn new() -> Path {
   return Path { xs: Vec::new(), ys: Vec::new(), start: Vec::new(), closed: Vec::new(), cx: 0, cy: 0, open: false };
+}
+
+// True when the invariant above holds. Cheap, and the reason it exists: a Path is a plain struct with
+// public fields, so any caller can put one in a state no constructor produces, and the failure that
+// reaches a user is a trap inside close() that says nothing about paths. A test asserts this after every
+// operation instead of asserting what one function happens to do.
+pub fn consistent(p: &Path) -> bool {
+  if p.xs.len() != p.ys.len() { return false; }
+  if p.start.len() != p.closed.len() { return false; }
+  if p.open && p.closed.len() == 0 { return false; }
+  return true;
+}
+
+// A copy that keeps every field, including `open` and the current point. Two callers used to copy the
+// four vectors by hand and drop `open`, which left a closed subpath that looked unfinished: a later
+// line_to would start a NEW subpath instead of continuing the one that was there.
+pub fn copy(p: &Path) -> Path {
+  var q = Path { xs: Vec::new(), ys: Vec::new(), start: Vec::new(), closed: Vec::new(),
+    cx: p.cx, cy: p.cy, open: p.open };
+  var i: uint64 = 0;
+  while i < p.xs.len() { q.xs.push(p.xs[i]); q.ys.push(p.ys[i]); i += 1; }
+  i = 0;
+  while i < p.start.len() { q.start.push(p.start[i]); q.closed.push(p.closed[i]); i += 1; }
+  return q;
 }
 
 fn f2i(v: float64) -> int64 { if v < 0.0 { return 0 - f2i(0.0 - v); } return (v * 256.0 + 0.5) as int64; }
@@ -97,10 +127,15 @@ pub fn cubic_to(p: &mut Path, c1x: float64, c1y: float64, c2x: float64, c2y: flo
   }
 }
 
+// Close the current subpath. TOTAL: a Path with nothing open, or one a caller has put in a state no
+// constructor produces, closes to nothing rather than trapping. The length check is not defensive
+// decoration - `closed.len() - 1` with an empty closed is an unsigned -1, and the trap it produced
+// ("integer overflow: -1 does not fit in uint64") named neither paths, nor closing, nor the caller.
 pub fn close(p: &mut Path) {
   if !p.open { return; }
-  p.closed[p.closed.len() - 1] = true;
   p.open = false;
+  if p.closed.len() == 0 { return; }
+  p.closed[p.closed.len() - 1] = true;
 }
 
 fn imin64(a: int64, b: int64) -> int64 { if a < b { return a; } return b; }

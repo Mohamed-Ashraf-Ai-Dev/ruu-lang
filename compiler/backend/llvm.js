@@ -2062,6 +2062,43 @@ function ownedStructFieldFreesFromType(g, tyName, name, nodes, borrowCleared, pr
   return out;
 }
 
+// The blocks a struct VALUE owns that a SHALLOW clone does not share. makeClone copies every
+// aggregate slot except a Vec (copies(t) = isAggType(t) && (deep || !isVecTy(t))) and copies a string
+// slot as a bare pointer, so after `clone_struct(v)` the source still owns its block, its arrays and
+// its nested structs, and still shares every Vec field and every string block with the copy.
+//
+// This list is deliberately the narrow half of that: arrays of scalars (one block, no elements to
+// follow) and nested structs, recursively, and nothing else. It is used for a value with no name - a
+// by-value temporary at a call site - where no read proof exists to consult, so the safe rule is the
+// one that holds by construction: free exactly what the clone did not copy.
+function tempAggFieldFrees(g, tyName, depth = 0) {
+  if (depth > 6) return [];
+  let info;
+  try { info = g.structInfo(tyName); } catch { return []; }
+  const out = [];
+  info.fields.forEach((field, index) => {
+    const t = field.ty;
+    if (!t) return;
+    // A VEC FIELD IS SHARED WITH THE COPY AND MUST NOT BE FREED HERE. isVecTy is
+    // `t.k === 'named' && parseInstanceName(t.name).base === 'Vec'`, so a Vec field reaches the
+    // nested-struct branch below and looks exactly like one - and a shallow clone does NOT copy it
+    // (copies(t) = isAggType(t) && (deep || !isVecTy(t))), so freeing the source's Vec block frees
+    // the block the copy in the slot now points at. That is what #352's second form did to
+    // ttfpath::cff_new_st: `Path { xs: Vec::new(), ... }` had its four Vec blocks freed under a
+    // clone that kept all four pointers, and the program segfaulted on the next push.
+    if (isVecTy(t)) return;
+    // An array of scalars is one block of its own, allocated where the value was built.
+    if (t.k === 'array' && t.elem && (t.elem.k === 'prim' || t.elem.k === 'enum')) { out.push({ index, kind: 'struct' }); return; }
+    // A nested struct is copied recursively by the shallow clone, so the copy has its own blocks
+    // and the source keeps its own - the same rule one level down.
+    if (t.k === 'named' && t.kind === 'struct') { out.push({ index, kind: 'struct', sub: tempAggFieldFrees(g, t.name, depth + 1) }); return; }
+    // A Vec field is shared with the clone; a string slot is copied as a pointer; an array of
+    // aggregates holds pointers to element blocks the clone duplicated. None of them is ours to
+    // free here, and freeing one would take a block the copy still reads.
+  });
+  return out;
+}
+
 // `return out` hands the caller the block the body built. It is fresh when the body binds `out`
 // exactly once, the binding's init is proven fresh, the local is never reassigned, no aggregate
 // field is ever replaced (scalar field writes and in-place index writes keep block and buffers),
@@ -9466,6 +9503,39 @@ FnGen.prototype.maybeClone = function (v) {
   return v;
 };
 
+// THE CONDITION, ONE FUNCTION, BOTH SITES. A value this expression BUILT - a call to a callee that
+// provably returns an aggregate it built (freshStructReturn) - is copied by maybeClone for the consumer
+// that takes it, and the original is then named by nothing, so it is this expression's to free.
+//
+// Every other shape is refused, and the refusals are the whole safety argument:
+//   moved   ($owned)   the consumer takes the block itself, so nothing was copied and a free here
+//                      would be a second one;
+//   aliased            the value was read out of a live place, so its block is somebody else's;
+//   no clone made      nothing was copied, so there is no orphaned original;
+//   not a Call         a named local, a field, an index read or a literal. A LITERAL is not refused
+//                      for freshness: freshFieldValue's Path case accepts a local bound to a literal,
+//                      which is a NAMED local that later statements still read, so using it here
+//                      freed `let i = Inner {...}` at a field store and #352 segfaulted on the next
+//                      read of i. The only shape whose block nothing else can name is the one whose
+//                      expression is the call that built it.
+//
+// CALLING THE SAME FUNCTION IS NOT ASKING THE SAME QUESTION. Site 2 first reached freshFieldValue,
+// which does call freshStructReturn - so "both sites call the same function" was true and the store
+// still freed a live local, because freshFieldValue's Path case answers a different question first.
+// A proof by shared callee has to check what the callee answers FOR THIS INPUT, not that it is the
+// same callee. And the property that matters now is not that both sites call this function but that
+// NEITHER SITE CAN RESTATE PART OF IT: a site that re-derives one clause here is how #352 happened,
+// so anything added later calls freshAggTemp rather than the pieces.
+FnGen.prototype.freshAggTemp = function (ownText, ownTy, moved, aliased, consumerText, node) {
+  if (moved || aliased || consumerText === ownText) return null;
+  if (!ownTy || ownTy.k !== 'named' || ownTy.kind !== 'struct') return null;
+  if (!node || node.type !== 'Call' || node.callee?.type !== 'Path' || !Array.isArray(node.callee.segments)) return null;
+  const callee = this.g.fnByName?.get(qkey(this.g, node.callee.segments));
+  const proof = freshStructReturn(this.g, callee);
+  if (!proof || proof.tyName !== ownTy.name) return null;
+  return { text: ownText, fields: tempAggFieldFrees(this.g, ownTy.name) };
+};
+
 // The optional repr is null for none, a one-slot box for some. Wrapping a plain value
 // (a returned value or an argument where the target type is ?T) boxes it.
 FnGen.prototype.boxOpt = function (v, optTy) {
@@ -10574,8 +10644,34 @@ FnGen.prototype.structLit = function (e) {
     // A plain value assigned to an optional field wraps as some, as the interpreter
     // does; a concrete value in a trait-typed field becomes a fat block.
     v = this.coerceForTarget(v, field.ty, src);
+    const ownText = v.text;
+    const ownTy = v.ty;
+    const movedField = !!v.owned; // $owned: the store takes the block itself, nothing is copied
+    const aliasedField = !!v.aliased;
     v = this.maybeClone(v);
     this.storeSlot(ptr, i, v, src);
+    // THE SAME RULE AS THE CALL SITE, one consumer over. A field whose value is a call result this
+    // expression built is copied by maybeClone above, the literal's slot takes the copy, and the
+    // callee's own block is then named by nothing - no local, no field, no pattern - so nothing can
+    // free it. Measured on f1e: `let o = Outer { inner: mkInner(i) }` stranded 16 B a call.
+    // The free runs after the store that took the copy, and it releases only what a shallow clone
+    // did not copy (tempAggFieldFrees), exactly as the call-site free does, because the list is a
+    // property of makeClone rather than of either site. The proof that the original is this
+    // expression's own is freshFieldValue's Call case, which is freshStructReturn - the same proof
+    // the call site uses. Taking the block instead of copying it is not reachable here for the same
+    // reason it is not reachable there: the literal's field free list is built from the literal's own
+    // nodes and does not include a call-result field, so a store that took the block would leave it
+    // owned by a struct that never frees it, which is a leak moved, not a leak removed.
+    // THE SAME CONDITION FUNCTION AS THE CALL SITE. It was written again here the first time, with
+    // freshFieldValue standing in for "this expression built the block", and freshFieldValue's Path
+    // case accepts a local bound to a struct literal - so the store freed `let i = Inner {...}` while
+    // a later statement still read i, and #352 segfaulted. A condition that exists twice is a
+    // condition that can differ twice.
+    const t = this.freshAggTemp(ownText, ownTy, movedField, aliasedField, v.text, src);
+    if (t) {
+      if (t.fields.length) this.emitStructFieldFrees(t.text, t.fields);
+      this.ins(`  call void @ruu_rt_free(ptr ${t.text})`);
+    }
   });
   if (info.invariants.length) this.invariantCheck(ty.name, ptr, e);
   return new V('ptr', ptr, ty.name, ty);
@@ -11271,13 +11367,30 @@ FnGen.prototype.call = function (e) {
       throw new UnsupportedByBackend('llvm', e, `no function is compiled for '${t.fn}' (a Vec constructor or a std call this backend does not handle)`);
     }
     if (sig.cabi) return this.cCall(sig, e);
+    // A by-value struct argument the caller BUILT in this expression is copied at the call site, and
+    // the callee owns that copy. The caller's own block is then named by nothing - no local, no
+    // field, no pattern - so no other rule in this file can free it, and it leaked a whole value on
+    // every call. Measured on origin/main, `acc + take_by_value(poly(i))`: 6.00 blocks / 152.0 B per
+    // call, the value and its clone. The free goes AFTER the call, so a callee that reads its copy
+    // has already run, and it releases only what a shallow clone did not copy (tempAggFieldFrees).
+    const tempArgFrees = [];
     const args = sig.params.map((p, i) => {
       let v = this.expr(e.args[i]);
       // Passing a plain value where the parameter is ?T wraps it as some; a concrete
       // value where the parameter is a trait object becomes a fat block.
       v = this.coerceForTarget(v, p.ty, e.args[i]);
       const aliasedArg = !!v.aliased;
+      const movedArg = !!v.owned; // $owned: the callee takes this block itself and nothing is copied
+      const ownText = v.text;
+      const ownTy = v.ty;
       v = this.maybeClone(v); // by-value arguments are copies
+      // The clone is the only thing the callee may hold: when one was made (the text changed) and
+      // the value was neither moved nor read out of a live place, the original is this expression's
+      // own block and this call site is the last place that can free it.
+      if (p.ty && p.ty.k === 'named' && p.ty.kind === 'struct' && p.ty.name === ownTy?.name) {
+        const t = this.freshAggTemp(ownText, ownTy, movedArg, aliasedArg, v.text, e.args[i]);
+        if (t) tempArgFrees.push(t);
+      }
       if (sig.dropParams?.has(i) && !aliasedArg && isVecTy(v.ty)) {
         // The callee frees this Vec. Pass the block itself only when it is provably ours and this is the
         // only use: a Vec::new()/from() expression, or a local made by one (or by an S0 copy) that is never
@@ -11302,12 +11415,22 @@ FnGen.prototype.call = function (e) {
       }
       return `${p.lty} ${v.text}`;
     }).join(', ');
+    // Fields first, then the block, the same order every other free in this file uses: a skipped
+    // free can then only ever leak, never leave a block behind that nobody can reach.
+    const flushTempArgFrees = () => {
+      for (const t of tempArgFrees) {
+        if (t.fields.length) this.emitStructFieldFrees(t.text, t.fields);
+        this.ins(`  call void @ruu_rt_free(ptr ${t.text})`);
+      }
+    };
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
+      flushTempArgFrees();
       return new V('void', 'void', null, null);
     }
     const r = this.reg();
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
+    flushTempArgFrees();
     const rv = new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
     // A string this callee built belongs to the caller: every return in its body hands out a block
     // the callee built and nobody else holds (freshStringReturn), so the consumers that keep no
