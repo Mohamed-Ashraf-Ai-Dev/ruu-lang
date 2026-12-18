@@ -623,6 +623,7 @@ stops matching, so a code cannot exist in the compiler and be missing here.
 | `E0233` | too many generic instantiations (a generic type may be instantiating itself) | A generic is instantiating itself without end: break the cycle with a concrete type at one level. |
 | `E0234` | impl with type parameters must target a generic struct or enum | An impl with type parameters has to target a generic struct or enum: drop the parameters, or make the target generic. |
 | `E0235` | a Result value is thrown away, so its failure would be silent | A `Result` is being dropped, so a failure would be silent: handle it with `?`, `match`, or say it is deliberate with `let _ = ...`. |
+| `E0236` | a condition is fixed by the source, so the body never runs or always runs | The condition cannot change, so one arm is dead: delete the branch, or say in a comment why it is there; a value that came back from a call, a parameter and a mutable binding never reach this check. |
 | `E0300` | cannot mutate or borrow through a shared reference | A `&T` cannot be mutated through: take `&mut T`, or make the binding a mutable place with `var`. |
 | `E0301` | values containing 'secret' cannot be compared with '==' | `secret` values are compared with `crypto::secret_eq`, not `==`, so the comparison takes the same time whatever the values are. |
 | `E0303` | values containing 'secret' cannot be converted to a string | A `secret` cannot become a string: keep it a `secret`, and reveal it only inside `unsafe` with `crypto::reveal` when that is the point. |

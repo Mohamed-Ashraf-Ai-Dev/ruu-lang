@@ -21,7 +21,13 @@
 #   A run where TLS fell back to plaintext fails the second assertion, not the first.
 #
 # What it cannot prove: anything about the certificate store beyond "the system anchors were used",
-# a real device's network stack, or a wss:// or tcp_* path - those have their own tests.
+# or a real device's network stack. It also proves nothing about a tcp_* or wss:// path, and the
+# earlier version of this line said those "have their own tests", which was wrong about the second
+# one: tests/net_tcp.test.js and tests/wss.test.js are HOST tests, and no device script makes a
+# WebSocket assertion. WebSocket is unproven on a device. Proving it needs a WebSocket server the
+# emulator can reach, and standing one up inside CI without a paid service or a public endpoint
+# that can break has not been done. Read a green run here as HTTPS on a device and as nothing at
+# all about WebSocket.
 set -uo pipefail
 
 ADB="${ADB:-adb}"
