@@ -519,6 +519,12 @@ for s in $battery; do
     agg_skip=$((agg_skip + $3))
     agg_unproven=$((agg_unproven + $4))
     printf '%s %s %s %s %s\n' "$(basename "$s" .sh)" "$1" "$2" "$3" "$4" >> "$out/scripts-counts.txt"
+    # A SKIPPED ROW IS A ROW THAT DID NOT MEASURE, and the verdict absorbs it as not-a-failure: the
+    # camera row went from skip=5 to skip=7 between two runs of the same script, both GREEN, because
+    # fail() converts to a skip when the top window is not ours. So the names go on the page: a row
+    # that stops measuring then shows up as a named absence instead of a count that drifts.
+    sskip=$(grep -a 'SKIP ' "$slog" 2>/dev/null | sed -E 's/^[0-9:]+ +SKIP +//' | cut -c1-60 | tr '\n' ';')
+    [ -n "$sskip" ] && printf '%s skipped: %s\n' "$(basename "$s" .sh)" "$sskip" >> "$out/scripts-counts.txt"
   else
     agg_unproven=$((agg_unproven + 1))
     agg_unproven_names="$agg_unproven_names $(basename "$s" .sh):no-summary-line"
