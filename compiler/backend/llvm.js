@@ -7677,6 +7677,25 @@ class FnGen {
       // through the Vec whitelist, so freeing the value cannot pull memory out from under anyone.
       // A struct local built by its literal owns a fresh block; free it when only its fields are read.
       const bcLet = (cn, i) => borrowClearedAt(this.g, cn, i);
+      // THE SAME RULE ONE LEVEL IN: a binding whose initialiser is a BLOCK EXPRESSION ending in a struct
+      // literal holds the block that literal built, exactly as `let s = S { .. }` does. Without this the
+      // literal's own block was the last block of the struct-tail shape still leaking after the block's
+      // lets were released - 1.00 block / 8.00 B an iteration, measured, where the tail shape read
+      // 3.00 / 544.00 before the flush and 1.00 / 8.00 after it. The grant is the same narrow one the
+      // flush takes: a type with NO owned fields (an empty list, never a null, which is a refusal), so
+      // there is no field block for the block's own flush and this free to fight over.
+      {
+        const blkLit = st.init.type === 'Block' && st.init.tail?.type === 'StructLit' ? st.init.tail : null;
+        if (blkLit && blkLit.ty?.name && !movedFieldLocal(this.g, this.curFn, st.name)) {
+          const blkFields = ownedFieldsOfType(this.g, blkLit.ty.name);
+          if (Array.isArray(blkFields) && blkFields.length === 0
+            && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, bcLet, blkLit.ty.name)) {
+            st.freeStructAtEnd = true;
+            st.freeStructBorrowCleared = true;
+            st.freeStructFields = [];
+          }
+        }
+      }
       if (st.init.type === 'StructLit' && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, bcLet, st.init.ty?.name)) {
         st.freeStructAtEnd = true;
         st.freeStructBorrowCleared = true;
@@ -8168,6 +8187,31 @@ class FnGen {
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
       this.ins(`  ${this.vecFreeCall(f, r)}`);
     }
+  }
+
+  // True when a block expression's TAIL VALUE is a block of its own that cannot point into any block
+  // the same block declared, so releasing those lets at the block's end cannot pull memory out from
+  // under the value the block hands back. Two forms are proved, and the list is deliberately short:
+  //
+  //   - a string the tail expression itself BUILT: a string literal (interpolation lowers to one), a
+  //     string `+`, `to_string(...)`, or a call whose callee proves it returns a fresh string. A fresh
+  //     string is its own NUL-terminated block; it holds no pointer into anything else.
+  //   - a struct LITERAL whose type has no owned fields at all (ownedFieldsOfType answers with an
+  //     empty list): every field is a primitive, so the literal's block holds numbers and nothing that
+  //     could point into a released buffer. An EMPTY list is a grant and a NULL is a refusal - the
+  //     walk returns null for a field it will not enumerate, and a refusal is never read as a grant.
+  //
+  // Everything else - a path to an outer binding, a field read, an index, a struct literal holding an
+  // owned field, an aggregate of any other shape - keeps today's behaviour and the block's lets leak,
+  // which is the safe direction. This narrows an exception; it never widens a release.
+  tailHoldsNoBlockPointer(node, v) {
+    const t = String(typeName(v.ty) ?? '');
+    if (t === 'string') return freshStringValue(this.g, this.curFn, node, 0);
+    if (node && node.type === 'StructLit' && node.ty?.name) {
+      const fields = ownedFieldsOfType(this.g, node.ty.name);
+      return Array.isArray(fields) && fields.length === 0;
+    }
+    return false;
   }
 
   retValue(v, node) {
@@ -9795,9 +9839,11 @@ FnGen.prototype.exprInner = function (e) {
         // a local declared inside a block-expression initializer was never dropped at all
         // (`let t = { var v = Vec::new(); v.push(1); v.len() };` kept its header and buffer every
         // iteration: 2.00 blocks / 88.00 B), while the same two lines in the enclosing body were
-        // freed. A string or a struct tail keeps the old behaviour.
+        // freed. A string or a struct tail keeps the old behaviour unless the tail value is proved
+        // self-contained (see tailHoldsNoBlockPointer below).
         const primTail = out.ty && out.ty.k === 'prim' && !/^(string|bytes)$/.test(String(typeName(out.ty) ?? ''));
-        if (!e.tail || out.lty === 'void' || primTail) this.flushFrees(mark);
+        const selfContainedTail = !primTail && !!e.tail && this.tailHoldsNoBlockPointer(e.tail, out);
+        if (!e.tail || out.lty === 'void' || primTail || selfContainedTail) this.flushFrees(mark);
       });
       this.frees().length = mark;
       return out;
