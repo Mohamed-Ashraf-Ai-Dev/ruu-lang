@@ -74,8 +74,9 @@ integer and one float, because those are different claims with different ratios.
 | arith_float | 20,000,000 | 30.2 ms | 47.6 ms | 54.3 ms | **1.80x** | **1.14x** | 263 ms | 8.72x |
 
 Checksums agree on every implementation: `304584` for arith_int, `9668693503984`
-for arith_float. Both are asserted, and so are the ratios, by
-`tests/bench_vs_c_ratio.test.js`.
+for arith_float. The ratio guard - a test that pins these bands and would go red if the backend
+drifted toward 10x C - follows in its own change with an `OWN_JOB` entry, because a file in
+`tests/` joins the required PR pool by filename and a wall-clock ratio on a shared runner flakes.
 
 **One host, and the ratio moves with the C compiler.** These are five runs of the
 same two loops on the same box with different C baselines (`gcc -O2`, `zig cc
@@ -97,6 +98,20 @@ iterations the same js run would be about a third startup, and the ratio would b
 describing node's boot rather than the loop. The interpreter column, asked for
 with `--with-interp`, is 100x+ (6034 ms and 7361 ms on these two kernels, 89x and
 244x C) and is not comparable to either.
+
+**Why the integer loop is at parity: two codegen decisions, from the disassembly.** Both binaries
+were dumped with `objdump -d` and the loop located by the 48271 immediate. Ruu carries a checked
+add per addition - `cmp $0x7ffffffe` then `cmove`, a clamp where the language says a trap - and
+gcc emits a bare `lea`. Ruu unrolls the body; gcc keeps it rolled. So the checked arithmetic costs
+instructions and the unroller buys back roughly the same amount, which is what 0.79x-0.95x of C
+looks like. The split between the guard's cost and the unroller's gain is NOT measured, and cannot
+be without a build that omits the checks: `ruu build` has no such flag, and by ruling it should
+not - checked arithmetic is part of what the language promises, so there is nothing to buy back by
+letting a loop wrap. A cheaper guard or better instruction selection is the honest direction if the
+cost ever matters. One hazard for whoever looks next: the unrolling is not free - four copies of a
+14-instruction body is 56 instructions where gcc has 14, and on a large function that is
+instruction cache rather than throughput. If the emitter unrolls by a fixed factor regardless of
+body size, nobody has measured what it costs in code size.
 
 **The correction, stated plainly:** 10.4x is not the native backend. On this host
 and these two loops the native backend is at parity with C on integer work
