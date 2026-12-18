@@ -1073,6 +1073,9 @@ jobs:
           lint='${{ needs['workflows'].result }}'
           leaks='${{ needs['leak-gate'].result }}'
           union='${{ steps.union.outcome }}'
+          # The word the union check printed, so a refusal is not read as a failing test. An empty
+          # value means the step never reached its verdict, which is itself a refusal.
+          union_verdict='${{ steps.union.outputs.verdict }}'
           kit='${{ needs['kitfont-device'].result }}'
           phys='${{ needs['physlab'].result }}'
           sdl='${{ needs['sdl3'].result }}'
@@ -1083,13 +1086,29 @@ jobs:
             echo "| lane jobs | $lanes |"
             echo "| workflow lint | $lint |"
             echo "| leak gate | $leaks |"
-            echo "| lane union check | $union |"
+            echo "| lane union check | $union${union_verdict:+ ($union_verdict)} |"
             echo "| kitfont device artifact | $kit |"
             echo "| physlab example | $phys |"
             echo "| sdl3 archive | $sdl |"
             echo "| std differential | $stddiff |"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit physlab=$phys sdl=$sdl stddiff=$stddiff"
+          # A cancelled or skipped job reported NOTHING. A failed one reported a failure. They are
+          # different verdicts and must not share a word: the first is a precondition that was never
+          # met, the second is a test that ran and lost.
+          reported=0
+          unreported=0
+          for r in "$lanes" "$lint" "$leaks" "$kit" "$phys" "$sdl" "$stddiff"; do
+            case "$r" in
+              success) reported=$((reported + 1)) ;;
+              cancelled|skipped|'') unreported=$((unreported + 1)) ;;
+            esac
+          done
+          case "$union_verdict" in
+            PRECONDITION) unreported=$((unreported + 1)) ;;
+            PASS|FAIL) reported=$((reported + 1)) ;;
+            *) [ "$union" = success ] || unreported=$((unreported + 1)) ;;
+          esac
           bad=0
           if [ "$lanes" != success ]; then
             echo "::error::a lane job did not succeed (needs.test-lanes = $lanes), so this is not a pass"
@@ -1126,6 +1145,21 @@ jobs:
           if [ "$stddiff" != success ]; then
             echo "::error::the std differential did not succeed (needs.std-differential = $stddiff), so this is not a pass"
             bad=1
+          fi
+          # THE VERDICT, as one word. A run where nothing reported is neither a pass nor a failure:
+          # it is a PRECONDITION, and it is still red here, because a gate that goes green on a run
+          # that measured nothing is the defect this whole step exists to prevent.
+          if [ "$bad" = 0 ]; then
+            verdict=PASS
+          elif [ "$reported" = 0 ] || { [ "$union_verdict" = PRECONDITION ] && [ "$lanes" != failure ] && [ "$lint" != failure ] && [ "$leaks" != failure ] && [ "$kit" != failure ] && [ "$phys" != failure ] && [ "$sdl" != failure ] && [ "$stddiff" != failure ]; }; then
+            verdict=PRECONDITION
+          else
+            verdict=FAIL
+          fi
+          echo "VERDICT: $verdict"
+          echo "**VERDICT: $verdict**" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$verdict" = PRECONDITION ]; then
+            echo "::error::no verdict: $unreported input(s) reported nothing, so this run measured nothing to pass or fail. Read the job results above, not a test log."
           fi
           exit $bad
 

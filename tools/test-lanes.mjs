@@ -39,7 +39,31 @@ function flag(name, fallback = undefined) {
 
 function fail(message, annotate = false) {
   console.error(`${annotate ? '::error::' : ''}test-lanes: ${message}`);
+  console.error('VERDICT: FAIL');
+  verdictOut('FAIL');
   process.exit(1);
+}
+
+// A REFUSED verdict. The exit code is 2 so it is distinguishable from a failing test, and the word
+// is printed rather than implied: a lane that never reported is not a red test, and a job that
+// concludes like a failing test tells the history a test failed when none ran.
+function refuse(message) {
+  console.error(`::error::test-lanes: ${message}`);
+  console.error('VERDICT: PRECONDITION');
+  verdictOut('PRECONDITION');
+  process.exit(2);
+}
+
+// The verdict word is also an output, so the gate step downstream can tell a refusal from a failure
+// without re-deriving it from an exit code it cannot see.
+function verdictOut(word) {
+  const f = process.env.GITHUB_OUTPUT;
+  if (!f) return;
+  try {
+    writeFileSync(f, `verdict=${word}\n`, { flag: 'a' });
+  } catch {
+    /* the file is a convenience for the workflow; the printed word is the record */
+  }
 }
 
 // A records directory that is not there, or that holds no record, is NOT a failing test: the lane
@@ -47,12 +71,11 @@ function fail(message, annotate = false) {
 // sends the next person to read a log that does not exist and tells the history a test failed when no
 // test ran, so this path says which path is missing and says plainly that nothing ran.
 function failNoRecords(dir, detail) {
-  fail(
+  refuse(
     `no lane records under ${dir}${detail ? ` (${detail})` : ''}, so NO TEST RAN in this job. ` +
       'This is not a failing test: either the lanes wrote no record, or --records points somewhere ' +
       'other than where they wrote. Each lane writes <dir>/lane-<n>.json and the union check reads ' +
       'only that directory.',
-    true,
   );
 }
 
@@ -234,10 +257,14 @@ function check() {
     byLane.set(r.lane, r);
   }
   const ran = new Map();
+  // A lane that left no record reported NOTHING. That is a refused verdict, not a failing test: the
+  // lane may have been cancelled, or its upload may have gone nowhere. It is kept apart from `errors`
+  // so the two never average into "a test failed".
+  const noReport = [];
   for (let lane = 0; lane < n; lane++) {
     const r = byLane.get(lane);
     if (!r) {
-      errors.push(`lane ${lane} left no record, so nothing proves it ran anything`);
+      noReport.push(lane);
       continue;
     }
     const expected = bins[lane].files.slice().sort().join('\n');
@@ -258,7 +285,11 @@ function check() {
       ran.set(f, lane);
     }
   }
-  for (const f of files) if (!ran.has(f)) errors.push(`no lane ran ${f}`);
+  // A file that belongs to a lane with no record is not "a file no lane ran" - that is the same
+  // absence said twice, and the second version reads like a defect in the tree. It is counted under
+  // the refusal, which names the lane.
+  const silentFiles = new Set(noReport.flatMap((l) => bins[l].files));
+  for (const f of files) if (!ran.has(f) && !silentFiles.has(f)) errors.push(`no lane ran ${f}`);
   for (const f of ran.keys()) if (!files.includes(f)) errors.push(`${f} is not in this tree's pool but a lane ran it`);
   const sum = records.reduce((a, r) => a + (typeof r.tests === 'number' ? r.tests : 0), 0);
   const baseline = (w.measured?.test_counts?.wasm ?? 0) + (w.measured?.test_counts?.rest ?? 0);
@@ -280,11 +311,25 @@ function check() {
     warnings.push(`the lanes report ${sum} tests where the measurement recorded ${baseline}; ${baseline - sum} fewer, above the floor of ${floor}, so this warns and does not fail.`);
   }
   for (const warning of warnings) console.log(`::warning::${warning}`);
+  for (const lane of noReport) {
+    console.log(`::error::lane ${lane} left no record, so nothing proves it ran anything; this is not a failing test`);
+  }
   for (const error of errors) console.log(`::error::${error}`);
+  // A finding about a lane that DID report outranks a lane that did not: "lane 0 ran the wrong set"
+  // is a defect whether or not lane 3 ever turned up, and hiding it behind a refusal would be the
+  // same mistake in the other direction.
   if (errors.length) {
     console.log(`test-lanes: ${errors.length} problem(s) with the lane union`);
+    console.log('VERDICT: FAIL');
+    verdictOut('FAIL');
     process.exit(1);
   }
+  if (noReport.length) {
+    console.log(`test-lanes: ${noReport.length} of ${n} lane(s) reported nothing (${noReport.join(', ')}); refusing a verdict rather than calling it a failure`);
+    refuse(`${noReport.length} of ${n} lane(s) left no record (${noReport.join(', ')}), so ${silentFiles.size} file(s) were never accounted for. This run measured ${n - noReport.length} of ${n} lanes, so there is nothing here to call a pass or a fail.`);
+  }
+  console.log('VERDICT: PASS');
+  verdictOut('PASS');
   console.log('test-lanes: the union of the lanes is this tree exactly once');
 }
 

@@ -22,7 +22,8 @@ function run(args) {
 test('a records directory that does not exist names the path and says no test ran', () => {
   const dir = join(tmpdir(), 'test-lanes-records-absent-does-not-exist');
   const r = run(['--lanes', '2', '--check', '--records', dir]);
-  assert.equal(r.status, 1, `the check passed with no records at all: ${r.out}`);
+  // 2, not 1: a refusal is now its own exit code, so no wrapper can average it into a failing test.
+  assert.equal(r.status, 2, `the check did not refuse a verdict with no records at all: ${r.out}`);
   assert.match(r.out, /NO TEST RAN in this job/, `the failure does not say nothing ran: ${r.out}`);
   assert.ok(r.out.includes(dir), `the failure does not name the path it looked in: ${r.out}`);
   assert.match(r.out, /This is not a failing test/, `the failure reads like a failing test: ${r.out}`);
@@ -35,7 +36,7 @@ test('a records directory that is there but empty says so, rather than reporting
   const dir = mkdtempSync(join(tmpdir(), 'test-lanes-empty-'));
   try {
     const r = run(['--lanes', '2', '--check', '--records', dir]);
-    assert.equal(r.status, 1, `the check passed with an empty records directory: ${r.out}`);
+    assert.equal(r.status, 2, `the check did not refuse a verdict with an empty records directory: ${r.out}`);
     assert.match(r.out, /holds no \.json record/, `the empty case is not named as empty: ${r.out}`);
     assert.match(r.out, /NO TEST RAN in this job/, `the empty case does not say nothing ran: ${r.out}`);
   } finally {
