@@ -18,6 +18,22 @@ export const CEILING_PIN_N = 100000;
 // and a row that declares neither runs at the gate's n. `n` and `capN` are different words because
 // they are different things - one is the size, the other is a ceiling on it - and the five rows that
 // used to say `n: 200000` while running at 100,000 said the first when they meant the second.
+// THE CAP'S REASON, MEASURED RATHER THAN INHERITED. The counter's table is CAP = 1<<21 slots
+// (tools/leak/mtrack_live.c:7) and its probe budget is 4096, so a cap exists to keep a row's live
+// block count clear of a table that is FULL - not to keep probe chains short. Measured on this tree
+// with the instrument itself: rebind-push (2 blocks an iteration) reports lost_insert=0
+// lost_chain=0 at n=1,000,000 (2,000,007 blocks, load 0.954) and saturates at n=1,200,000 (load
+// 1.000, 454,286 inserts dropped); holders source-first (1 block an iteration) is clean at
+// n=2,000,000 (load 0.954) and saturates at n=2,500,000. So the cliff is the table filling, at load
+// 1.000, and 200,000 - load 0.191 on the heaviest of the capped rows - sits five times under it.
+// The headroom is kept deliberately: a cap that BINDS is a red (leak-check refuses the row), so the
+// cost of headroom is a smaller run, while the cost of tightness is a row that stops measuring at
+// the size the gate names.
+// AND A CAP IS STATED AS A FRACTION OF THE FILL POINT, NOT AS A SIZE: 0.191 is how much room is left
+// and 200,000 is not, so `capLoad` is the field a reader needs and the size follows from it.
+// AND A CAP CARRIES ITS REASON IN THE ROW, from a closed set, with `counter-capacity` carrying the
+// load a test recomputes from the row's own block rate against that CAP: a label alone is a comment
+// with a type, and a label plus the arithmetic is a reason.
 export const runSize = (row) => row.n ?? Math.min(CEILING_PIN_N, row.capN ?? CEILING_PIN_N);
 
 export const SHAPES = [
@@ -56,14 +72,14 @@ export const SHAPES = [
   // so ordinary jitter cannot flake the row, and a shape that stops leaking falls through it and
   // goes red as LEAK MISSING, which is the point: a leak that disappears is a semantic change that
   // a human declares, with the commit that did it named in the reason.
-  { shape: 'holders-source-first', ceilBlocks: 1 + 1 / CEILING_PIN_N, ceil: 32 + 1 / CEILING_PIN_N,  kind: 'linear', capN: 200000, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/holders.ruu', args: (k) => ['source-first', String(k)], what: 'a Vec<Tag> whose source string outlives the push. REFUSED BY THE ELEMENT-FIELDS PROOF ON field-is-not-a-fresh-string (the pushed field is a StringLit) and local-mentioned-elsewhere (the local is mentioned three times, not once at the push) - measured 1 block / 32 B per iteration)' },
-  { shape: 'holders-copy-first', ceilBlocks: 1 + 1 / CEILING_PIN_N, ceil: 32 + 1 / CEILING_PIN_N,  kind: 'linear', capN: 200000, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/holders.ruu', args: (k) => ['copy-first', String(k)], what: 'the same, with the copy holder dying first. REFUSED BY THE ELEMENT-FIELDS PROOF ON field-is-not-a-fresh-string (the pushed field is a StringLit) and local-mentioned-elsewhere - measured 1 block / 32 B per iteration)' },
-  { shape: 'mixed-push', ceilBlocks: 1 + 1 / CEILING_PIN_N, ceil: 32 + 1 / CEILING_PIN_N,  kind: 'linear', capN: 200000, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/mixed_push.ruu', args: (k) => ['x', String(k)], what: 'a mixed holder shape. REFUSED BY THE ELEMENT-FIELDS PROOF ON field-is-not-a-fresh-string: the pushed field is a StringLit, which is static bytes and freeing it would be a crash rather than a leak fixed (measured 1 block / 32 B per iteration)' },
-  { shape: 'copy-count-shared', ceilBlocks: 1 + 1 / CEILING_PIN_N, ceil: 32 + 1 / CEILING_PIN_N,  kind: 'linear', capN: 200000, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/copy_count.ruu', args: (k) => ['shared', String(k), '1'], what: 'a shared holder counted per read. REFUSED BY THE ELEMENT-FIELDS PROOF ON local-mentioned-elsewhere (the local is mentioned twice, not once at the push) and local-not-built-here (the inner Vec holds a local this body did not build) - measured 1 block / 32 B per iteration)' },
+  { shape: 'holders-source-first', ceilBlocks: 1 + 1 / CEILING_PIN_N, ceil: 32 + 1 / CEILING_PIN_N,  kind: 'linear', capN: 200000, capReason: 'counter-capacity', capLoad: 0.095, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/holders.ruu', args: (k) => ['source-first', String(k)], what: 'a Vec<Tag> whose source string outlives the push. REFUSED BY THE ELEMENT-FIELDS PROOF ON field-is-not-a-fresh-string (the pushed field is a StringLit) and local-mentioned-elsewhere (the local is mentioned three times, not once at the push) - measured 1 block / 32 B per iteration)' },
+  { shape: 'holders-copy-first', ceilBlocks: 1 + 1 / CEILING_PIN_N, ceil: 32 + 1 / CEILING_PIN_N,  kind: 'linear', capN: 200000, capReason: 'counter-capacity', capLoad: 0.095, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/holders.ruu', args: (k) => ['copy-first', String(k)], what: 'the same, with the copy holder dying first. REFUSED BY THE ELEMENT-FIELDS PROOF ON field-is-not-a-fresh-string (the pushed field is a StringLit) and local-mentioned-elsewhere - measured 1 block / 32 B per iteration)' },
+  { shape: 'mixed-push', ceilBlocks: 1 + 1 / CEILING_PIN_N, ceil: 32 + 1 / CEILING_PIN_N,  kind: 'linear', capN: 200000, capReason: 'counter-capacity', capLoad: 0.095, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/mixed_push.ruu', args: (k) => ['x', String(k)], what: 'a mixed holder shape. REFUSED BY THE ELEMENT-FIELDS PROOF ON field-is-not-a-fresh-string: the pushed field is a StringLit, which is static bytes and freeing it would be a crash rather than a leak fixed (measured 1 block / 32 B per iteration)' },
+  { shape: 'copy-count-shared', ceilBlocks: 1 + 1 / CEILING_PIN_N, ceil: 32 + 1 / CEILING_PIN_N,  kind: 'linear', capN: 200000, capReason: 'counter-capacity', capLoad: 0.095, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/copy_count.ruu', args: (k) => ['shared', String(k), '1'], what: 'a shared holder counted per read. REFUSED BY THE ELEMENT-FIELDS PROOF ON local-mentioned-elsewhere (the local is mentioned twice, not once at the push) and local-not-built-here (the inner Vec holds a local this body did not build) - measured 1 block / 32 B per iteration)' },
   // rebind_push leaks at TWICE the slope of the others, 2 blocks and 64 B per iteration, and that is
   // the expected signature rather than an anomaly: it is the shape that rebinds the source after the
   // push, so it touches two payloads per iteration.
-  { shape: 'rebind-push', ceilBlocks: 2 + 1 / CEILING_PIN_N, ceil: 64 + 1 / CEILING_PIN_N,  kind: 'linear', capN: 200000, expect: 'leak', floorBlocks: 1.8, floor: 60, src: 'examples/leak/rebind_push.ruu', args: (k) => [String(k)], what: 'a holder that rebinds the source after the push (measured 2 blocks / 64 B per iteration)' },
+  { shape: 'rebind-push', ceilBlocks: 2 + 1 / CEILING_PIN_N, ceil: 64 + 1 / CEILING_PIN_N,  kind: 'linear', capN: 200000, capReason: 'counter-capacity', capLoad: 0.191, expect: 'leak', floorBlocks: 1.8, floor: 60, src: 'examples/leak/rebind_push.ruu', args: (k) => [String(k)], what: 'a holder that rebinds the source after the push (measured 2 blocks / 64 B per iteration)' },
   // A FREED MODE INSIDE A LEAKING FIXTURE, kept on purpose: holders.ruu's literal mode hands the Vec
   // a literal, so nothing is retained and the pair is identical at n and 2n. It is the proof that
   // pair equality is the right assertion: a shape that retains nothing gives the same pair twice.
