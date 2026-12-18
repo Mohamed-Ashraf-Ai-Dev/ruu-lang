@@ -20,17 +20,29 @@
 //                                              block. It must stay unflushed, and its own answer must stay
 //                                              right under MALLOC_PERTURB_, which is what a wrong free
 //                                              would corrupt
-//   two_vecs_string  404.00 / 5,524.00        unchanged: two Vec<string> fields, 200 strings each, a
-//                                              struct local in a loop - a different cause (the owned-field
-//                                              walk), not a block-expression tail
+//   two_vecs_string   0.00 /   0.00           (was 404.00 / 5,524.00: two Vec<string> fields, 200 strings
+//                                              each, a struct local in a loop - the owned-field walk now
+//                                              frees the elements, their buffer and the header)
+//   vec_string_field_borrowed 2.00 / 2,072.00 DECLARED LEAK AND THE ELEMENT-OWNERSHIP CONTROL: the field's
+//                                              pushes are strings the block did NOT build, so the walk
+//                                              refuses that field and only its header and buffer leak.
+//                                              THE 2.00 IS NOT A BUG TO BE CLOSED: those strings belong to
+//                                              an outer Vec that frees them itself, so freeing them from
+//                                              this struct's field would be a DOUBLE FREE of another
+//                                              owner's memory - corruption, not a fix. A lane that
+//                                              "fixes" this row has broken the compiler, and this row is
+//                                              what will say so.
 //
 // THE LAST SHAPE CANNOT BE MEASURED AT THE STANDARD SIZES, and that is a property of the fixture rather
 // than a workaround: at n=2000 against 4000 its live set is about 1.6 million blocks, the counter
 // saturates, and it reported 1,609,426 where the slope implies 1,616,007 - a wrong number rather than an
 // error, which is worse than a red. It is measured at 500 and 1000, where the counter is under capacity.
 //
-// A DECLARED LEAK IS A MEASUREMENT, NOT A TOLERANCE: the two 2.00/3.00 rows are what the compiler does
-// today, they carry the reason they are still there, and they move in the commit that drops them.
+// A DECLARED LEAK IS A MEASUREMENT, NOT A TOLERANCE: a row above zero is what the compiler does today,
+// it carries the reason it is still there and what moving it would mean, and it moves only in the commit
+// that changes the behaviour - never to make this file green. THE COUNT AND THE REASONS ARE ASSERTED
+// BELOW rather than written here, because a number in a comment that nothing checks goes stale the
+// moment the table changes: every row above zero must carry a `why`, and the number of them is pinned.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -51,9 +63,13 @@ const ROWS = {
   struct_tail:      { n: 2000, blocks: 0,   bytes: 0,    answer: (k) => `acc ${64 * k}`,  note: 'a block-expression tail that is a struct: the block\'s Vec local and the literal\'s own block are both dropped' },
   string_tail:      { n: 2000, blocks: 0,   bytes: 0,    answer: (k) => `acc ${2 * k}`,   note: 'the same tail as a string' },
   prim_tail:        { n: 2000, blocks: 0,   bytes: 0,    answer: (k) => `acc ${64 * k}`,  note: 'the type control: the same body with a primitive tail, freed before the fix' },
-  tail_outer_string:{ n: 2000, blocks: 2,   bytes: 536,  answer: (k) => `acc ${k}`,       note: 'declared leak: the tail is an index into a Vec the block did not build, so it is not proved fresh and the block\'s lets still leak' },
-  tail_is_local:    { n: 2000, blocks: 3,   bytes: 539,  answer: (k) => `acc ${2 * k}`,   note: 'declared leak and safety control: the tail IS a string the block declared, so flushing would hand back a freed block' },
-  two_vecs_string:  { n: 500,  blocks: 404, bytes: 5524, answer: (k) => `acc ${400 * k}`, note: 'two Vec<string> fields, 200 strings each, a struct local in a loop' },
+  tail_outer_string:{ n: 2000, blocks: 2,   bytes: 536,  answer: (k) => `acc ${k}`,       note: 'declared leak: the tail is an index into a Vec the block did not build, so it is not proved fresh and the block\'s lets still leak',
+    why: 'moving this to zero means flushing a block whose tail may point into it: a freed value handed back, not a fix' },
+  tail_is_local:    { n: 2000, blocks: 3,   bytes: 539,  answer: (k) => `acc ${2 * k}`,   note: 'declared leak and safety control: the tail IS a string the block declared, so flushing would hand back a freed block',
+    why: 'moving this to zero is a use-after-free by construction: the tail value IS one of the blocks the flush releases' },
+  two_vecs_string:  { n: 500,  blocks: 0,   bytes: 0,    answer: (k) => `acc ${400 * k}`, note: 'two Vec<string> fields, 200 strings each, a struct local in a loop' },
+  vec_string_field_borrowed: { n: 500, blocks: 2, bytes: 2072, answer: (k) => `acc ${200 * k + 200}`, note: 'declared leak and element-ownership control: the field is pushed with strings the block did not build, so the walk refuses that field and only its header and buffer leak',
+    why: 'moving this to zero frees strings an outer Vec owns: a double free of another owner\'s memory, corruption rather than a fix' },
 };
 
 test('scope-exit shapes: what each costs per iteration, at a size the counter can hold', { timeout: 600000 }, () => {
@@ -73,6 +89,17 @@ test('scope-exit shapes: what each costs per iteration, at a size the counter ca
     assert.ok(m, `${name} at n=${k}: no counter line: ${r.stderr}`);
     return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout.trim() };
   };
+  // The count and the reasons the header talks about, derived from ROWS instead of restated in a
+  // comment. A row that goes to zero has to lose its `why` in the same commit, and the number of rows
+  // above zero is pinned here so the prose cannot quietly stop matching the table.
+  const above = Object.entries(ROWS).filter(([, w]) => w.blocks > 0 || w.bytes > 0);
+  assert.equal(above.length, 3, `rows still above zero: ${above.map(([n]) => n).join(', ')} - if this changed, the header's count changed too`);
+  for (const [name, w] of above) {
+    assert.ok(typeof w.why === 'string' && w.why.length > 40, `${name} is above zero and does not say what moving it would mean`);
+  }
+  for (const [name, w] of Object.entries(ROWS)) {
+    if (!(w.blocks > 0 || w.bytes > 0)) assert.equal(w.why, undefined, `${name} is at zero and still carries a reason for being above it`);
+  }
   for (const [name, want] of Object.entries(ROWS)) {
     const a = run(name, want.n), z = run(name, want.n * 2);
     assert.equal(a.out, want.answer(want.n), `${name}: the program's own answer at n=${want.n}: ${a.out}`);
