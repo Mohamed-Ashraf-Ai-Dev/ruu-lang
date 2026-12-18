@@ -10,6 +10,7 @@ import ttf;
 import shapedraw;
 import gfx;
 import font_data;
+import ink;
 
 fn load(chunks: Vec<string>) -> ttf::Font {
   var s = "";
@@ -64,4 +65,16 @@ fn main() {
     y += 1;
   }
   print("INK=" + to_string(ink));
+  // WHERE EACH LINE'S LIGHT ACTUALLY SITS, in the unit tests/helpers/ink.ruu defines. The thresholded
+  // count above cannot serve as a layout gate: it measures the coverage ramp, not the glyph, and a
+  // rasteriser resolution change moves it by a per cent while every bbox stays put. This is the same
+  // paint measured as light, which is what a position assertion has to be made of.
+  var li: int32 = 0;
+  while li < 9 {
+    let top: int32 = 70 + li * 66 - 45;
+    let (cov, mom, first) = ink::region(&c, 0, top, 1000, 66);
+    print("LINE_CENTROID i=" + to_string(li as int64) + " cov=" + to_string(cov)
+      + " centroid_mpx=" + to_string(ink::centroid_mpx(cov, mom)));
+    li += 1;
+  }
 }

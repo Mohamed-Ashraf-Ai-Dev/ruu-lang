@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// THE UNIT INK IS MEASURED IN, in one place, so a probe cannot get it wrong by leaving it out.
+//
+// This renderer blends in linear light (gfx::blend), so a coverage-weighted measurement of a glyph, a
+// line or an edge has to decode the stored sRGB byte back to the light it stands for. Summing encoded
+// bytes over a linear blend reads a concentrated distribution as less light: the same ink moved from
+// one pixel to two leaves an encoded sum per cent short while the light it carries does not change.
+// That mistake was made on the subpixel axis twice and withdrawn both times, so the arithmetic lives
+// here rather than in each probe: a probe that wants ink imports it instead of restating it.
+//
+// The exact sRGB inverse, not a 2.2 approximation: the engine's blend tables are the standard curve,
+// and a gamma shortcut reads a couple of per cent of the ink as missing all by itself.
+//
+// tests/helpers/ink.js is the JS twin of this file; tests/ink_light_parity.test.js holds the two
+// together so neither can drift.
+import gfx;
+import fmath;
+
+pub const LIGHT: int64 = 1000000;
+
+// An sRGB-encoded byte (0..255) as the light it stands for, scaled by LIGHT.
+pub fn lin(v: int64) -> int64 {
+  let f = (v as float64) / 255.0;
+  var l: float64 = 0.0;
+  if f <= 0.04045 { l = f / 12.92; } else { l = fmath::pow((f + 0.055) / 1.055, 2.4); }
+  return (l * (LIGHT as float64)) as int64;
+}
+
+// The ink a pixel carries on a white canvas: black ink over white is the light the pixel is missing.
+pub fn ink(v: int64) -> int64 { return LIGHT - lin(v); }
+
+// Coverage, first moment of x and the leftmost inked column of a black-on-white rectangle.
+pub fn region(c: &gfx::Canvas, x0: int32, y0: int32, w: int32, h: int32) -> (int64, int64, int64) {
+  var cov: int64 = 0;
+  var mom: int64 = 0;
+  var first: int64 = -1;
+  var y: int32 = y0;
+  while y < y0 + h {
+    var x: int32 = x0;
+    while x < x0 + w {
+      let cv = ink((gfx::red(gfx::px_get(c, x, y))) as int64);
+      if cv > 0 {
+        cov += cv;
+        mom += cv * (x as int64);
+        if first < 0 { first = x as int64; }
+      }
+      x += 1;
+    }
+    y += 1;
+  }
+  return (cov, mom, first);
+}
+
+// The coverage-weighted mean x of a region, in thousandths of a pixel; -1 when it holds no ink.
+pub fn centroid_mpx(cov: int64, mom: int64) -> int64 {
+  return if cov == 0 { -1 } else { mom * 1000 / cov };
+}

@@ -1,0 +1,16 @@
+--- a/compiler/stdruu/paths.ruu
++++ b/compiler/stdruu/paths.ruu
+@@ -260,7 +260,12 @@
+   // subpixel split, and it was the largest single term in the fill - none of it drawing. The buffer
+   // only grows, and it comes back all-zero because the flush below zeroes exactly the columns it
+   // touched, so a reused row starts clean without being cleared wholesale.
+-  cover_ensure(cw_sub);
++  // THE OLD SHAPE, restored for the A/B: a fresh allocation and a push loop per fill, which is what
++  // commit 49f24256 removed. Zeroing the shared buffer instead would skip the allocation and measure
++  // the cheaper half of the change.
++  COVER = Vec::new();
++  var kz: int64 = 0;
++  while kz < cw_sub { COVER.push(0); kz += 1; }
+   var xs: Vec<int64> = Vec::new(); // crossing buffer, reused per subscanline
+   var ds: Vec<int64> = Vec::new(); // crossing directions (+1/-1), same order as xs
+   var touched: Vec<int64> = Vec::new(); // delta columns written this row, for cheap reset

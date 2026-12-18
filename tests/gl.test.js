@@ -1,15 +1,21 @@
 // Browser tests for the gl libraries: build each example to html, load it in headless Chrome
 // with software WebGL, and check pixel values the program read back from the framebuffer
 // (gl::pixel_text). Skipped when no Chrome is found. Run: node --test tests/gl.test.js
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { inflateSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { requireWebGL } from './_chrome_page.mjs';
 
 const chrome = ['google-chrome', 'chromium', 'chromium-browser'].find((c) => spawnSync(c, ['--version']).status === 0);
+
+// The same guard the wasm twin carries: this file launches with angle over swiftshader, so it usually
+// survives a box that blocks hardware GL - but when it does not, the failure should name the missing
+// context rather than arrive as one assertion error per scene.
+before(async () => { if (chrome) await requireWebGL(); });
 const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
 
 function runExample(name) {

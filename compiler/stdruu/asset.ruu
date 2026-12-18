@@ -21,7 +21,14 @@
 // - Outside the wrapper - the interpreter, js, wasm, a host llvm build - every call answers
 //   `asset::no_wrapper` at once. A program that must run in both places should fall back to fs
 //   on that code, which is what apps/dictionary/store.ruu does.
-// - The temp file is deleted after it is read. A read that fails halfway leaves nothing behind.
+// - The temp file is deleted after it is read. A delete that fails AFTER a successful read does
+//   not fail the read: the caller asked for bytes and gets them, and the leftover is recorded in
+//   `left_behind_count()` and `left_behind_path()` so a program that cares can report or retry it.
+//   A delete that fails on a call that was already failing is `asset::left_behind`, because there
+//   the error is the whole outcome and nothing is lost by naming it. Either way it is never
+//   silence: a file the wrapper wrote stays on the user's storage, and the caller is the only
+//   thing that can act on it. A call that fails before its reply names a file sweeps whatever the
+//   wrapper had already written under its temp prefix, so a failed call leaves nothing behind.
 // - `read` and `read_range` are bounded by what the app may allocate: the wrapper caps a single
 //   reply at 64 MiB and answers `asset::too_large` beyond it, so a program cannot ask for a range
 //   that would take the process down.
@@ -56,6 +63,73 @@ fn map_err(e: StdError, name: string) -> StdError {
   return e;
 }
 
+// The wrapper writes one temp file per reply. EVERY path that can leave one behind either deletes
+// it or reports that it could not, because a swallowed unlink is how a read fills a user's storage
+// with nothing saying so: a survivor was observed on a device surface (run 50020209703, job
+// 154235831146, asset_1797505413901_7.bin left after a read) and both deletes in this file used to
+// throw their error away. Returns the path it removed; a failure is the caller's error.
+//
+// WHAT A LEFT-BEHIND FILE IS NOT: a failed read. A caller that got its bytes and could not delete
+// a temp file has a storage problem, not a read failure, and turning that into an error throws
+// away the data it asked for. So the two outcomes are different on purpose - a failing call turns
+// a failed unlink into its error (nothing to lose), and a succeeding call records it here and
+// still returns the bytes. Recorded, not silent: see left_behind_count() and left_behind_path().
+var LEFT_BEHIND: int64 = 0;
+var LAST_LEFT_BEHIND: string = "";
+
+// How many temp files this process read successfully and then could not delete. Zero is the
+// normal answer; a number above zero is storage the program may want to report or retry.
+pub fn left_behind_count() -> int64 {
+  return LEFT_BEHIND;
+}
+
+// The path of the most recent one, or "" if there has not been one.
+pub fn left_behind_path() -> string {
+  return LAST_LEFT_BEHIND;
+}
+fn discard(path: string) -> Result<string> {
+  match fs::remove_file(path) {
+    Ok(_) => { return core::ok(path); }
+    Err(e) => {
+      return core::err("asset::left_behind", "the wrapper's temp file '" + path + "' could not be deleted (" + e.code + "): it stays on the device, and one left behind per read fills storage");
+    }
+  }
+}
+
+// A call that failed before its reply named a file: the wrapper may already have written one, so
+// anything under its temp prefix is removed now instead of waiting for the next read to trip over
+// it. The counts come back so the caller's message can say when the sweep itself failed - a sweep
+// that hides its failures would be the same defect one layer down.
+fn sweep(dir: string) -> (int64, int64) {
+  var removed: int64 = 0;
+  var stuck: int64 = 0;
+  let entries = match fs::list_dir(dir) {
+    Ok(v) => { v }
+    Err(e) => { let empty: Vec<string> = Vec::new(); empty }
+  };
+  var i: uint64 = 0;
+  while i < entries.len() {
+    let n = entries[i];
+    if string::starts_with(n, "asset_") && string::ends_with(n, ".bin") {
+      match fs::remove_file(dir + "/" + n) {
+        Ok(_) => { removed += 1; }
+        Err(e) => { stuck += 1; }
+      }
+    }
+    i += 1;
+  }
+  return (removed, stuck);
+}
+
+// The error a failed call returns, with what the sweep did to it.
+fn with_sweep(e: StdError, dir: string) -> StdError {
+  let (removed, stuck) = sweep(dir);
+  var msg = e.message;
+  if removed > 0 { msg = msg + "; " + to_string(removed) + " temp file(s) the wrapper had already written were removed"; }
+  if stuck > 0 { msg = msg + "; " + to_string(stuck) + " temp file(s) could not be removed and stay on the device"; }
+  return StdError { code: e.code, message: msg };
+}
+
 // The whole asset. For anything above a few megabytes prefer read_range.
 pub fn read(name: string) -> Result<bytes> {
   return read_range(name, 0, 0 - 1);
@@ -74,18 +148,40 @@ pub fn read_range(name: string, offset: int64, length: int64) -> Result<bytes> {
   }
   let reply = match channel::call("asset", payload, 30000) {
     Ok(r) => { r }
-    Err(e) => { return core::err(map_err(e, name).code, map_err(e, name).message); }
+    Err(e) => {
+      // The wrapper may have written the file before the call failed, so sweep rather than return
+      // straight out: an early return here used to leave whatever it had written.
+      let m = with_sweep(map_err(e, name), dir);
+      return core::err(m.code, m.message);
+    }
   };
-  let pair = split_reply(reply)?;
+  let pair = match split_reply(reply) {
+    Ok(p) => { p }
+    Err(e) => {
+      // Same reason: a reply that does not name the file does not mean no file was written.
+      let m = with_sweep(e, dir);
+      return core::err(m.code, m.message);
+    }
+  };
   let path = dir + "/" + pair.0;
   let data = match fs::read_bytes(path) {
     Ok(b) => { b }
     Err(e) => {
-      match fs::remove_file(path) { Ok(_) => { } Err(x) => { } }
-      return core::err("asset::io", "the wrapper wrote '" + pair.0 + "' but it could not be read back");
+      match discard(path) {
+        Ok(_) => { return core::err("asset::io", "the wrapper wrote '" + pair.0 + "' but it could not be read back"); }
+        Err(d) => { return core::err(d.code, d.message); }
+      }
     }
   };
-  match fs::remove_file(path) { Ok(_) => { } Err(x) => { } }
+  // The bytes are in hand and the read has succeeded: a delete that fails is recorded, never
+  // turned into an error that throws them away.
+  match discard(path) {
+    Ok(_) => { }
+    Err(e) => {
+      LEFT_BEHIND = LEFT_BEHIND + 1;
+      LAST_LEFT_BEHIND = path;
+    }
+  }
   if (binary::len(data) as int64) != pair.1 {
     return core::err("asset::short", "asked for " + to_string(pair.1) + " bytes of '" + name + "' and got " + to_string(binary::len(data)));
   }
