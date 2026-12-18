@@ -61,36 +61,61 @@ integer and one float, because those are different claims with different ratios.
   chains; `arith_float` is multiply, add, compare, subtract, accumulate. No
   calls, no allocation, nothing read or written but the loop's own variables.
 - Iterations: 20,000,000 for the pinned run (`--quick`), 200,000,000 full.
-- C side: `gcc -O2`, no `-ffast-math`, so the float kernel compares the same
-  IEEE operations on both sides.
-- Ruu side: `ruu build --backend=llvm` (zig cc as its C toolchain) for the
-  native column, `--backend=js` on node for the js column.
-- Whole-process wall time, min of 3, startup not subtracted: the startup floor
-  is ~1 ms on the C side and ~65 ms on the js side, which is 0.2% and 13% of
-  these runs. The interpreter row, when asked for with `--with-interp`, is 100x+
-  and is not comparable.
+- C side, two baselines: `gcc -O2` is the stand-in `bench/run.mjs` uses, and
+  `zig cc -O2` is the same C toolchain the llvm backend links with. Neither uses
+  `-ffast-math`, so the float kernel compares the same IEEE operations.
+- Ruu side: `ruu build --backend=llvm` for the native column, `--backend=js` on
+  node for the js column.
+- Whole-process wall time, min of 3, startup not subtracted.
 
-| kernel | iterations | C (gcc -O2) | ruu native (llvm) | llvm / C | ruu js | js / C |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| arith_int | 20,000,000 | 67.7 ms | 54.9 ms | **0.81x** | 503 ms | 7.43x |
-| arith_float | 20,000,000 | 30.2 ms | 55.7 ms | **1.84x** | 255 ms | 8.44x |
+| kernel | iterations | gcc -O2 | zig cc -O2 | ruu native | llvm/gcc | llvm/zigcc | ruu js | js/C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| arith_int | 20,000,000 | 65.4 ms | 60.3 ms | 57.2 ms | **0.88x** | **0.95x** | 531 ms | 8.12x |
+| arith_float | 20,000,000 | 30.2 ms | 47.6 ms | 54.3 ms | **1.80x** | **1.14x** | 263 ms | 8.72x |
 
 Checksums agree on every implementation: `304584` for arith_int, `9668693503984`
 for arith_float. Both are asserted, and so are the ratios, by
-`tests/bench_vs_c_ratio.test.js`, whose bands go red if the native backend
-drifts toward 10x C.
+`tests/bench_vs_c_ratio.test.js`.
 
-**The correction, stated plainly:** 10.4x is not the native backend. On this
-host and these two loops the native backend is at parity with C on integer work
-(0.81x, i.e. faster than gcc -O2 on this loop) and 1.84x on float work. The
-reason for the integer result was not isolated: the emitted IR carries a real
-`urem i64 ..., 2147483647` on both sides, so it is not a strength reduction at
-the IR level, and the difference is somewhere in the two back ends' codegen for
-that loop. The ratio is measured; its cause is open. 10.4x is
-the order of the **js backend** on a tight loop (7.4x-8.7x here), and the
-interpreter is far past it (89x and 244x). So the honest sentence is "native
-within 2x of C, js backend 7-9x C, interpreter 100x+" - and the number that was
-told to the user described the js backend, not the one his apps ship on.
+**One host, and the ratio moves with the C compiler.** These are five runs of the
+same two loops on the same box with different C baselines (`gcc -O2`, `zig cc
+-O2`, `gcc -O3`), min of 5: integer work came out **0.79x-0.95x** of C, float
+work **1.14x-1.84x**. So the integer result is "at parity with C" rather than
+"faster than C": the fastest and slowest C baselines are 12% apart and Ruu sits
+inside that spread. The float result depends almost entirely on which C compiler
+is the baseline - 1.14x against the toolchain Ruu itself links with, 1.80x
+against gcc -O2, which is 50% faster than zig cc on this loop. Nothing here has
+been measured on a second machine; the nightly suite walk runs this test on an
+ubuntu-latest runner and prints the same table, and until that record exists
+these are one host's numbers and are labeled as such.
+
+**Startup, and why the iteration count is part of the claim.** The js column
+pays ~65 ms of process startup against ~1 ms for a C binary. At 20,000,000
+iterations that is ~12% of the js number and under 0.2% of the C number, which is
+why the ratio is reported at this size and not at a smaller one - at 2,000,000
+iterations the same js run would be about a third startup, and the ratio would be
+describing node's boot rather than the loop. The interpreter column, asked for
+with `--with-interp`, is 100x+ (6034 ms and 7361 ms on these two kernels, 89x and
+244x C) and is not comparable to either.
+
+**The correction, stated plainly:** 10.4x is not the native backend. On this host
+and these two loops the native backend is at parity with C on integer work
+(0.79x-0.95x) and between 1.1x and 1.8x on float work depending on the C
+baseline. The reason for the integer result was not isolated: the emitted IR
+carries a real `urem i64 ..., 2147483647` on both sides, so it is not a strength
+reduction at the IR level, and the difference is somewhere in the two back ends'
+codegen for that loop. The ratio is measured; its cause is open. 10.4x is the
+order of the **js backend** on a tight loop (7.4x-8.7x here), and the interpreter
+is far past it. So the honest sentence is "native at parity to 1.8x of C
+depending on the baseline, js backend 7-9x C, interpreter 100x+" - and the number
+that was told to the user described the js backend, not the one his apps ship on.
+
+**Where the pin runs.** `tests/bench_vs_c_ratio.test.js` is in the nightly suite
+walk (which walks every `tests/*.test.js`) and is deliberately **not** a required
+PR check: a wall-clock ratio on a shared runner flakes, and a required check that
+flakes is a required check somebody disables, at which point the pin is gone. The
+bands are wide on purpose (they catch an order-of-magnitude codegen change, not a
+percentage) and the table prints whether it passes or fails.
 
 ## Where the js backend's time goes (measured by ablation)
 

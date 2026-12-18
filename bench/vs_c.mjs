@@ -22,9 +22,14 @@
 //   node bench/vs_c.mjs --with-interp    # also time `ruu run` (slow: it is 100x+)
 //
 // Every implementation prints RESULT <checksum>; a mismatch exits non-zero.
-// Needs zig for the llvm backend (RUU_ZIG, or zig on PATH); the C baseline is
-// gcc -O2 with no -ffast-math, so the float kernel compares the same IEEE
-// operations on both sides.
+// Needs zig for the llvm backend (RUU_ZIG, or zig on PATH).
+//
+// TWO C BASELINES, because the ratio moves with the C compiler as much as with
+// anything else and the Ruu side is built by zig cc: `gcc -O2` is the
+// documented stand-in used by bench/run.mjs, and `zig cc -O2` is the same C
+// toolchain the llvm backend links with. Neither uses -ffast-math, so the float
+// kernel compares the same IEEE operations on both sides. Quoting one without
+// the other is how a comparison becomes a claim about the wrong thing.
 
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -115,6 +120,12 @@ for (const k of names) {
   const c = timeCmd([cBin], REPS, QUICK ? ['quick'] : []);
   row.c_ms = c.min;
 
+  // The same C source through the C toolchain the Ruu side links with.
+  const zcBin = join(OUT, `${k}-zigc`);
+  run([ZIG, 'cc', ...C_FLAGS, '-o', zcBin, cSrc]);
+  const zc = timeCmd([zcBin], REPS, QUICK ? ['quick'] : []);
+  row.zigc_ms = zc.min;
+
   const kernel = join(HERE, 'kernels', `${k}.ruu`);
   const llvmOut = join(OUT, `${k}-llvm`);
   run(['node', join(ROOT, 'bin/ruu.js'), 'build', kernel, '--backend=llvm', '--cap=args', `--out=${llvmOut}`], {
@@ -123,6 +134,7 @@ for (const k of names) {
   const llvm = timeCmd([join(llvmOut, 'program')], REPS, QUICK ? ['quick'] : []);
   row.ruu_llvm_ms = llvm.min;
   row.ratio_llvm_vs_c = llvm.min / c.min;
+  row.ratio_llvm_vs_zigc = llvm.min / zc.min;
 
   if (!NO_JS) {
     const jsOut = join(OUT, `${k}-js`);
@@ -151,6 +163,10 @@ for (const k of names) {
     failures++;
     console.error(`CHECKSUM MISMATCH ${k}: ruu-llvm gave ${llvm.checksum}, C gave ${c.checksum}`);
   }
+  if (zc.checksum !== c.checksum) {
+    failures++;
+    console.error(`CHECKSUM MISMATCH ${k}: c-zig gave ${zc.checksum}, C-gcc gave ${c.checksum}`);
+  }
   row.checksum = c.checksum;
   rows.push(row);
 }
@@ -160,6 +176,7 @@ const rec = {
   host: { node: process.version, platform: process.platform, arch: process.arch },
   timed: 'whole-process wall time, min over reps; startup is a constant on both sides and is not subtracted',
   c_compiler: `gcc ${C_FLAGS.join(' ')}`,
+  c_zig_compiler: `zig cc ${C_FLAGS.join(' ')} (the C toolchain the llvm backend links with)`,
   ruu_llvm: 'ruu build --backend=llvm (zig cc as the C toolchain), native executable',
   ruu_js: NO_JS ? null : 'ruu build --backend=js, run on node',
   ruu_interp: WITH_INTERP ? 'node bin/ruu.js run (interpreter; quick size, includes the front end)' : null,
@@ -175,7 +192,7 @@ const fmt = (v) => (v == null ? '     -  ' : v >= 100 ? v.toFixed(0).padStart(7)
 console.log('');
 console.log(`host: node ${process.version} ${process.platform}/${process.arch}`);
 console.log(`timed: ${rec.timed}`);
-console.log(`C baseline: ${rec.c_compiler} (no -ffast-math)`);
+console.log(`C baselines: ${rec.c_compiler} (no -ffast-math), and ${rec.c_zig_compiler}`);
 console.log(`Ruu native: ${rec.ruu_llvm}`);
 if (rec.ruu_js) console.log(`Ruu js:     ${rec.ruu_js}`);
 if (rec.ruu_interp) console.log(`Ruu interp: ${rec.ruu_interp}`);
@@ -185,7 +202,8 @@ for (const r of rows) {
   console.log(`${r.kernel}  (${r.iterations.toLocaleString('en-US')} iterations)`);
   console.log(`  work: ${r.shape}`);
   console.log(`  checksum ${r.checksum} agrees on every implementation`);
-  console.log(`  c-gcc ${fmt(r.c_ms)} ms   ruu-llvm ${fmt(r.ruu_llvm_ms)} ms   ratio llvm/c ${r.ratio_llvm_vs_c.toFixed(2)}x` +
+  console.log(`  c-gcc ${fmt(r.c_ms)} ms   c-zigcc ${fmt(r.zigc_ms)} ms   ruu-llvm ${fmt(r.ruu_llvm_ms)} ms   ` +
+    `ratio llvm/gcc ${r.ratio_llvm_vs_c.toFixed(2)}x   ratio llvm/zigcc ${r.ratio_llvm_vs_zigc.toFixed(2)}x` +
     (r.ruu_js_ms != null ? `   ruu-js ${fmt(r.ruu_js_ms)} ms   ratio js/c ${r.ratio_js_vs_c.toFixed(2)}x` : '') +
     (r.ruu_interp_ms != null ? `   ruu-interp ${fmt(r.ruu_interp_ms)} ms   ratio interp/c ${r.ratio_interp_vs_c.toFixed(0)}x` : ''));
 }
