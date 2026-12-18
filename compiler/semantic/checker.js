@@ -2,6 +2,9 @@
 import { parse } from '../parser/parser.js';
 import * as ty from '../types/types.js';
 import { STD, stdTypeFor, splitTypeArgs, stdParseType, SIGNATURES_PROBLEM } from './stdlib.js';
+import { RENAMED_STD } from './renamed.js';
+
+
 import { withPrelude, PRELUDE_PROBLEM } from './prelude.js';
 import { checkOwnership } from './ownership.js';
 import { checkDefiniteAssignment } from './definite-assignment.js';
@@ -1434,8 +1437,9 @@ export class Checker {
           const params = sg.params.map(p => cName(p.ty) ?? cbType(p.ty) ?? cStruct(p.ty)), ret = cName(sg.ret) ?? cStruct(sg.ret);
           const badP = params.findIndex(t => !(cScalar.has(t) || t === 'string' || (t && (t.startsWith('callback:') || t.startsWith('struct:')))));
           if (badP >= 0) this.err('E0901', `extern "C" parameter '${sg.params[badP].name ?? badP + 1}' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer and a byte length), a callback fn with scalar-or-string parameters and a scalar or unit result, or a struct with only scalar fields (passed by value)`, it);
-          else if (!(ret === 'unit' || cScalar.has(ret) || ret === 'string' || (ret && ret.startsWith('struct:')))) this.err('E0901', 'extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, string (an owned, NUL-terminated pointer the C side allocated with the C library\'s own allocator) or a struct with only scalar fields (returned by value)', it);
-          else it.extern = {...it.extern, params, ret};
+          else if (ret === 'string' && it.retOwn !== 'owned' && it.retOwn !== 'borrowed') this.err('E0901', `extern "C" fn '${it.name}' returns a string, so the declaration must say which side owns it: '-> owned string' when the C side allocated it with the C allocator and Ruu frees it, or '-> borrowed string' when the C side keeps it - a static buffer, a literal, a pointer into a library's own memory - and Ruu copies the bytes instead. There is no default because guessing it is heap corruption with no diagnostic: a borrowed pointer freed by us aborts the program in the allocator, which is what every C getter (sqlite3_errmsg, strerror, getenv) does.`, it);
+          else if (!(ret === 'unit' || cScalar.has(ret) || ret === 'string' || (ret && ret.startsWith('struct:')))) this.err('E0901', 'extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, owned string or borrowed string (see docs/FFI.md: owned is a NUL-terminated pointer the C side allocated with the C library\'s own allocator, borrowed is one the C side keeps and Ruu copies), or a struct with only scalar fields (returned by value)', it);
+          else it.extern = {...it.extern, params, ret, retOwn: ret === 'string' ? it.retOwn : null};
           (this.externC ??= new Set()).add(it.name);
         } else if (it.extern) {
           const allowed = new Set(['bool','string','bytes','int32','uint32','int64','float64']);
@@ -1670,6 +1674,7 @@ export class Checker {
         break;
       case 'While':
         this.expectBool(s.cond);
+        this.warnConstCond(s.cond, 'while');
         this.loopBody(s.body);
         break;
       case 'Loop': this.loopBody(s.body); break;
@@ -2097,6 +2102,8 @@ export class Checker {
     }
     if (segs.length >= 2) {
       const key = segs.join('::');
+      const renamed = RENAMED_STD[key];
+      if (renamed) return this.err('E0100', `'${key}' was renamed to '${renamed.to}': ${renamed.why}`, e);
       const sig = STD[key];
       if (sig) return this.stdSignature(key, sig);
       if (segs[0] === 'crypto') return this.err('E0100', `unknown standard library function '${segs.join('::')}'`, e);
@@ -2207,8 +2214,52 @@ export class Checker {
     return ERR;
   }
 
+  // E0236: a condition the source already fixes. Three shapes and no more - a bool literal, a bare
+  // name whose innermost binding is an immutable `let` initialised with a bool literal, and a
+  // comparison of two literals of the same type. Anything wider (a call, arithmetic, a mutable
+  // binding, a parameter) is left alone on purpose: a warning that fires on working code costs more
+  // than the silence it replaces.
+  constCond(n) {
+    const lit = (x) => (x && x.type === 'BoolLit' ? x.value : undefined);
+    const b = lit(n);
+    if (b !== undefined) return b;
+    if (n && n.type === 'Path' && n.segments && n.segments.length === 1) {
+      const bind = this.lookup(n.segments[0]);
+      const d = bind && bind.node;
+      if (bind && bind.mutable === false && d && d.type === 'Let' && d.init) {
+        const v = lit(d.init);
+        if (v !== undefined) return v;
+      }
+      return undefined;
+    }
+    if (n && n.type === 'Binary' && (n.op === '==' || n.op === '!=') && n.left && n.right) {
+      const L = n.left, R = n.right;
+      const SAME = L.type === R.type && ['IntLit', 'FloatLit', 'DecimalLit', 'StringLit', 'BoolLit'].includes(L.type);
+      if (SAME && L.value !== undefined && R.value !== undefined) {
+        const eq = String(L.value) === String(R.value);
+        return n.op === '==' ? eq : !eq;
+      }
+    }
+    return undefined;
+  }
+
+  // Only the FALSE form warns. A constant-true condition is an idiom, not a mistake: `while true {
+  // ... break ... }` is how a loop with its exit inside it is written, and there are 52 of them in
+  // this repository's own code, 28 in the standard library alone - a warning there would fire on
+  // every program that imports channel.ruu. The dead body is the defect; the live one is the design.
+  warnConstCond(n, what) {
+    if (!this.warnings) return;
+    if (this.constCond(n) !== false) return;
+    this.quiet.push({
+      severity: 'warning', code: 'E0236',
+      message: `this ${what} condition is always false, so the body never runs; if that is deliberate, say why in a comment or delete the branch`,
+      line: n.line ?? 0, col: n.col ?? 0, ...((n.file ?? this.file) ? { file: n.file ?? this.file } : {}),
+    });
+  }
+
   ifExpr(e, exp) {
     this.expectBool(e.cond);
+    this.warnConstCond(e.cond, 'if');
     const a = this.block(e.then, exp);
     if (!e.otherwise) {
       // A branch that produces a value needs an else to produce the other one. Without the

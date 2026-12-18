@@ -312,6 +312,11 @@ function fail(file, e) {
     console.error(renderDiagnostic(file, srcOf(file), { line: e.line, col: e.col, code: e.code, severity: 'error', message: e.message }));
   } else if (e instanceof Trap) {
     console.error(`${e.file ? relative(dirname(resolve(file)), resolve(e.file)).replace(/\\/g, '/') : basename(file)}:${e.line}:${e.col}: runtime error ${e.message}`);
+    // A trap raised inside the standard library is not a place the reader has ever written. Name
+    // their own call site too, so a beginner whose window does not appear sees their line.
+    if (e.via && e.via.line && (!e.file || /(^|\/)stdruu\//.test(e.file) || /(^|\/)stdruu\//.test(e.via.file ?? ''))) {
+      console.error(`  called from ${e.via.file ? relative(dirname(resolve(file)), resolve(e.via.file)).replace(/\\/g, '/') : basename(file)}:${e.via.line}:${e.via.col}`);
+    }
   } else if (e instanceof MissingMain) {
     // The program is fine as a library; it just has nothing to start at. Say so, with the
     // file, instead of reporting a compiler bug.
@@ -589,7 +594,12 @@ try {
     }
     if (flags.has('--emit-ir') || flags.has('--emit-ir=raw')) {
       const { unit, optimized } = compileFileToIr(file, { raw: flags.has('--emit-ir=raw'), ...ctx });
-      console.log(printIr(flags.has('--emit-ir=raw') ? unit.program : optimized.program));
+      // Synchronously, and therefore before the program's own output: the program writes with
+      // writeSync(1, ...) below, and a `console.log` here is a queued write on a pipe, so a small
+      // program's output overtook the IR and the page's order (IR, then the program's lines) came
+      // out reversed in about one run in ten. Same reason the program's output is written
+      // synchronously; nothing had asked what order the two paths run in.
+      forward(1, `${printIr(flags.has('--emit-ir=raw') ? unit.program : optimized.program)}\n`);
       if (flags.has('--emit-ir=raw')) await exitAfterDrain(0);
     }
     // The IR pipeline is what runs: lower, optimize, then interpret the result.

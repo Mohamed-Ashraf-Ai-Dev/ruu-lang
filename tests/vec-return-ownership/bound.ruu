@@ -1,0 +1,10 @@
+// THE CONTROL THAT SAYS WHAT CORRECT COSTS: the same local, never passed to anything.
+fn mk(i: int32) -> Vec<int32> { return Vec::from([i, i + 1, i + 2]); }
+fn main() -> Result<()> {
+  let a = os::args(); let n = string::parse_int(a[0])? as int32;
+  var i: int32 = 0; var acc: int32 = 0;
+  while i < n { let x = mk(i); acc += x.len() as int32; i = i + 1; }
+  if acc == 0 { print("never"); }
+  print("done bound {n} {acc}");
+  return core::ok(());
+}

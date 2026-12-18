@@ -15,7 +15,7 @@
 // No dependency: Node 22 has a global WebSocket, and the DevTools protocol is plain JSON over it.
 
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -23,10 +23,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Chrome prints "DevTools listening on ws://..." on stderr once the endpoint is up. Waiting for that
 // line is how we learn the port, because the port is 0 (the OS picks one).
-async function launchChrome() {
+// THE TWO GL TWINS DID NOT LAUNCH THE SAME BROWSER. gl.test.js has passed these flags since before
+// today - angle over swiftshader, the unsafe-swiftshader allowance, the blocklist ignored - and this
+// launcher, which the wasm twin uses, passed --disable-gpu, the flag that DENIES a context. So a box
+// that blocks hardware GL, or cannot reach it, killed gl_wasm and left gl.test.js alone. Run
+// 50107004851 lane 3 is that shape: ten of thirteen gl_wasm tests red on
+// `webgl2:denied,webgl:false,experimental-webgl:false`, on a tree that had run the same file green
+// forty minutes earlier on a box that had a context.
+const GL_ARGS = ['--headless=new', '--no-sandbox', '--disable-gpu-sandbox', '--use-gl=angle',
+  '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
+async function launchChrome(args = GL_ARGS) {
   const profile = mkdtempSync(join(tmpdir(), 'ruu-cdp-'));
   const child = spawn('google-chrome', [
-    '--headless=new', '--no-sandbox', '--disable-gpu',
+    ...args,
     '--remote-debugging-port=0', `--user-data-dir=${profile}`,
     'about:blank',
   ], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -117,12 +126,19 @@ export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
     await cdp.send('Page.enable', {}, sessionId);
     await cdp.send('Page.navigate', { url: fileUrl }, sessionId);
+    // The deadline is the PAGE's budget, so it starts when the page does. Measured from before
+    // launchChrome, a cold start spent it before the page had parsed: the ready-and-silent fixture
+    // was reported as "did not signal ready: {ready:false,boot:null,error:null}" after 11 s on a
+    // loaded runner with a 5 s deadline, which is a page that was never given a chance, not a page
+    // that failed. Launching and connecting keep their own bounds (a 15 s endpoint wait and five
+    // connect tries), so nothing here can hang for longer than before.
+    const pageStarted = Date.now();
     const evaluate = async (expression) => {
       const r = await cdp.send('Runtime.evaluate', { expression, returnByValue: true }, sessionId);
       return r?.result?.value;
     };
     // Phase 1: the page's own ready marker, which means the program's entry point returned.
-    while (Date.now() - started < deadlineMs) {
+    while (Date.now() - pageStarted < deadlineMs) {
       const state = await evaluate('({ready: document.body.dataset.ready ?? null, boot: document.body.dataset.boot ?? null})');
       result.boot = state?.boot ?? null;
       if (state?.ready === '1') { result.ready = true; break; }
@@ -151,7 +167,7 @@ export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 
         `(() => { const o = document.getElementById("out"); return { len: (o ? o.textContent.length : -1), pend: (document.body.dataset.pending ?? null), boot: (document.body.dataset.boot ?? "").length }; })()`);
       let last = await snapshot();
       let changedAt = Date.now();
-      while (Date.now() - started < deadlineMs) {
+      while (Date.now() - pageStarted < deadlineMs) {
         await sleep(pollMs);
         const now = await snapshot();
         result.pending = now.pend;
@@ -207,4 +223,141 @@ export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 
     result.elapsedMs = Date.now() - started;
   }
   return result;
+}
+
+// ---- Does this box have a WebGL context? ------------------------------------------------------
+//
+// THE CONDITION THIS NAMES, because eleven tests named it as eleven code defects instead. Run
+// 50107004851 lane 3 lost ten of thirteen gl_wasm tests and one of three canvas_pixeldiff tests, and
+// the message that mattered was inside them: expected a WebGL1 context, got
+// "webgl2:denied,webgl:false,experimental-webgl:false". The browser on that runner had no WebGL at
+// all. The same lane, on the same tree, forty minutes earlier, ran gl_wasm 13/13 in 129.6 s and
+// canvas_pixeldiff 3/3 in 31.7 s. So the red was the box and read as the program.
+//
+// A suite that needs a context now asks for one first. A denial is one named failure carrying what
+// the box looked like at that moment - because "the runner was starved" is a hypothesis until
+// something records the load and the process count at the denial.
+function boxState() {
+  const read = (f) => { try { return readFileSync(f, 'utf8'); } catch { return null; } };
+  let procs = null;
+  try { procs = readdirSync('/proc').filter((e) => /^[0-9]+$/.test(e)).length; } catch { /* not linux */ }
+  const mem = /MemAvailable:\s+(\d+) kB/.exec(read('/proc/meminfo') ?? '');
+  return `load ${(read('/proc/loadavg') ?? 'unavailable').trim()}, ` +
+    `${procs ?? 'unknown'} processes, ` +
+    `MemAvailable ${mem ? Math.round(Number(mem[1]) / 1024) + ' MB' : 'unknown'}`;
+}
+
+// One canvas per context type: a canvas that has handed out a webgl2 context answers null for every
+// other type, so asking the same canvas three times reports two false denials.
+const WEBGL_PROBE = `(() => {
+  const one = (type) => {
+    try {
+      const g = document.createElement('canvas').getContext(type);
+      return g ? { renderer: String(g.getParameter(g.RENDERER)), vendor: String(g.getParameter(g.VENDOR)) } : null;
+    } catch { return null; }
+  };
+  return JSON.stringify({ webgl2: one('webgl2'), webgl: one('webgl'), experimental: one('experimental-webgl') });
+})()`;
+
+/**
+ * Ask the browser whether it can hand out a WebGL context, and record what the box looked like.
+ *
+ * @returns {Promise<{ok: boolean, contexts: object, renderer: string|null, state: string}>}
+ */
+export async function webglCapability({ args = GL_ARGS } = {}) {
+  const launched = await launchChrome(args);
+  let cdp;
+  try {
+    cdp = await connectRetry(launched.wsUrl);
+    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+    const { result } = await cdp.send('Runtime.evaluate', { expression: WEBGL_PROBE, returnByValue: true }, sessionId);
+    const contexts = JSON.parse(result.value);
+    const first = contexts.webgl2 ?? contexts.webgl ?? contexts.experimental;
+    return { ok: Boolean(first), contexts, renderer: first ? first.renderer : null, state: boxState() };
+  } finally {
+    try { cdp?.close(); } catch { /* already closed */ }
+    try { launched.child.kill('SIGKILL'); } catch { /* already gone */ }
+    try { rmSync(launched.profile, { recursive: true, force: true }); } catch { /* the tmpdir reaper gets it */ }
+  }
+}
+
+/**
+ * Throw one named failure when this box cannot hand out a WebGL context.
+ *
+ * A runner condition is not a failure of the program under test, and a suite that reports it as
+ * eleven assertion errors teaches the next reader the wrong thing about the tree.
+ */
+export async function requireWebGL({ args = GL_ARGS } = {}) {
+  const cap = await webglCapability({ args });
+  if (cap.ok) return cap;
+  const said = (v) => (v ? 'yes' : 'denied');
+  throw new Error(
+    'this runner has no WebGL: the browser handed out no context ' +
+    `(webgl2 ${said(cap.contexts.webgl2)}, webgl ${said(cap.contexts.webgl)}, ` +
+    `experimental-webgl ${said(cap.contexts.experimental)}), and the box at that moment was ${cap.state}. ` +
+    'A context is what these tests measure pixels through, so this is a condition of the runner and not a ' +
+    'failure of the program under test - re-run on a box that has one. Recorded because "the box was ' +
+    'starved" is a hypothesis until something writes down the load at the moment of the denial.',
+  );
+}
+
+// A LAUNCH IS NOT A TEST RESULT, AND IT HAS TO SAY WHICH FAILURE IT WAS.
+//
+// Two tests used to pick their own debugging port - `20000 + random(0..20000)` - and then poll
+// `/json` 100 times at 200 ms before asserting `Chrome started`. That cannot tell "Chrome never
+// started" from "Chrome started and the endpoint never answered" from "the endpoint answered and the
+// target list was not what I expected", and a random port in a fixed range is a port another job on
+// the same runner can be holding. It failed that way in CI on branches whose diff was two workflow
+// files, while the next test in the same file reached Chrome on the same runner:
+// `tests/backend-wasm-canvas.test.js` in run 50300223181 lane 2.
+//
+// This hands the port choice to the OS (`--remote-debugging-port=0`), learns the port from Chrome's
+// own `DevTools listening on ws://127.0.0.1:PORT/` line, and throws a NAMED error that carries the
+// port, how long it waited and Chrome's stderr. A caller that gets this error knows the instrument
+// failed, not the page - which is the distinction the old assertion could not make.
+export class ChromeLaunchError extends Error {
+  constructor(message, { port, waitedMs, exit, stderr } = {}) {
+    super(message);
+    this.name = 'ChromeLaunchError';
+    this.outcome = 'chrome-launch-failed';
+    this.port = port ?? null;
+    this.waitedMs = waitedMs ?? null;
+    this.exit = exit ?? null;
+    this.stderr = stderr ?? '';
+  }
+}
+
+export async function launchChromeOnPort(extraArgs = [], { bin = 'google-chrome', deadlineMs = 20000 } = {}) {
+  const profile = mkdtempSync(join(tmpdir(), 'ruu-port-'));
+  const started = Date.now();
+  const child = spawn(bin, [...extraArgs, '--remote-debugging-port=0', `--user-data-dir=${profile}`],
+    { stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  let exited = null;
+  child.on('exit', (code, signal) => { exited = signal ?? code; });
+  // A binary that is not there emits 'error', not 'exit'. Unhandled it is an uncaughtException, which
+  // reads as a broken test rather than a browser that could not be started - the exact confusion
+  // this launcher exists to remove.
+  const spawnFailure = new Promise((_, reject) => {
+    child.on('error', (e) => reject(new ChromeLaunchError(
+      `chrome could not be spawned (${bin}): ${e.message}`, { waitedMs: Date.now() - started, stderr })));
+  });
+  const port = await Promise.race([spawnFailure, new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new ChromeLaunchError(
+      `chrome printed no DevTools endpoint within ${deadlineMs} ms (port was the OS's to choose; exit ${exited})`,
+      { waitedMs: Date.now() - started, exit: exited, stderr })), deadlineMs);
+    child.stderr.on('data', (d) => {
+      stderr += d.toString();
+      const m = /DevTools listening on ws:\/\/[^:]+:(\d+)\//.exec(stderr);
+      if (m) { clearTimeout(timer); resolve(Number(m[1])); }
+    });
+    child.on('exit', () => {
+      if (exited === null) return;
+      clearTimeout(timer);
+      reject(new ChromeLaunchError(
+        `chrome exited (${exited}) before its DevTools endpoint was up`, { waitedMs: Date.now() - started, exit: exited, stderr }));
+    });
+  })]);
+  return { child, port, profile, stderrTail: () => stderr.slice(-400) };
 }

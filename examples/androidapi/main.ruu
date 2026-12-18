@@ -35,7 +35,7 @@ fn draw(lines: &Vec<string>) {
   var y: int64 = 90;
   var i: uint64 = 0;
   while i < lines.len() {
-    gfx::draw_text(c, lines[i], 40, y as int32, 3, gfx::rgb(235, 240, 250));
+    gfx::draw_text_bitmap(c, lines[i], 40, y as int32, 3, gfx::rgb(235, 240, 250));
     y += 60;
     i += 1;
   }

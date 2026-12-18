@@ -15,7 +15,7 @@ extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
 extern "C" fn ruu_gfx_swap() -> int64;
 extern "C" fn ruu_gfx_surface_gen() -> int64;
 extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
-extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> string;
+extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> owned string;
 extern "C" fn ruu_gfx_gl_error() -> int64;
 extern "C" fn ruu_gfx_sleep(ms: int64);
 extern "C" fn ruu_gfx_set_msaa(v: int64);
@@ -25,6 +25,7 @@ import paths;
 import gpu;
 import comp;
 import ttf;
+import font;
 import shape;
 import shapedraw;
 import font_data;
@@ -368,8 +369,8 @@ fn label_px(gs: float64) -> int64 {
 // Measured by the shaper, not counted in characters: the label's rect is what the font says the
 // string is, so a wide glyph or a kern pair cannot push the label out of its cell.
 fn label_rect(f: &ttf::Font, cell: kit::Rect, s: string, px: int64) -> kit::Rect {
-  // measure_ltr is fixed point, 1/256 px.
-  let w = shape::measure_ltr(f, s, px) / 256;
+  // font:: measures in pixels, which is what a rect is in.
+  let w = font::measure_face(f, s, px);
   var x = cell.x + (cell.w - w) / 2;
   if x < cell.x { x = cell.x; }
   let h = ttf::line_px(f, px);
@@ -379,10 +380,10 @@ fn label_rect(f: &ttf::Font, cell: kit::Rect, s: string, px: int64) -> kit::Rect
 fn draw_label(c: &mut gfx::Canvas, f: &ttf::Font, cell: kit::Rect, s: string, col: uint32, px: int64) {
   let r = label_rect(f, cell, s, px);
   let base = r.y + ttf::ascent_px(f, px);
-  // draw_ltr takes fixed-point (1/256 px) coordinates, like the rest of the shaper: passing
-  // plain pixels drew every label at the top-left corner, where the last one drawn covered
-  // the rest. The big text has always multiplied by 256 here; the labels did not.
-  shapedraw::draw_ltr(c, f, s, r.x * 256, base * 256, px, col);
+  // font:: draws in pixels: the multiply-by-256 this used to need is the trap font:: exists to
+  // remove - passing plain pixels to the fixed-point draw put every label at the top-left corner,
+  // where the last one drawn covered the rest.
+  font::draw_face(c, f, s, r.x, base, px, col);
 }
 
 // The grid's labels, in one table: the drawing loop and the check loop both read it, so an
@@ -625,7 +626,7 @@ fn pan_draw(pan: &kit::Box, lines: &Vec<string>, scales: &Vec<int64>, cols: &Vec
   var i: uint64 = 0;
   while i < pan.children.len() {
     let r = pan.children[i].rect;
-    gfx::draw_text(c, lines[i], r.x as int32, r.y as int32, scales[i] as int32, cols[i]);
+    gfx::draw_text_bitmap(c, lines[i], r.x as int32, r.y as int32, scales[i] as int32, cols[i]);
     i += 1;
   }
 }
