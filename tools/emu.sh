@@ -294,11 +294,22 @@ dump_state() {
 }
 
 # shoot <package> <png> <seconds-to-draw>
+#
+# A picture that is missing, empty, unreadable or a solid frame is a FAILURE of the stage that asked
+# for it, not a note. This used to be `adb exec-out screencap -p > ... || true` with the only checks
+# on app.png and arabic.png, so image.png, sound.png and the three menu/tap stages could produce no
+# picture at all and leave their stage green - the same defect that let a blank device row pass for a
+# week, narrowed instead of closed. The check lives in this helper, on every picture, so a caller
+# cannot forget it and a stage that draws nothing cannot look like a stage that passed.
 shoot() {
   local pkg=$1
   local png=$2
   local wait_s=$3
   adb exec-out screencap -p > "$SHOTS/$png" || true
+  if ! python3 tools/png_ok.py "$SHOTS/$png"; then
+    echo "::error::no usable screenshot of $pkg for '$png': $SHOTS/$png is missing, empty, unreadable or a solid frame, so this stage has no picture to show for itself" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+  fi
   adb logcat -d > "$SHOTS/logcat-$pkg-$png.txt" 2>&1 || true
   # The runtime prints its own breadcrumbs under the "ruu" tag, which survives even when the
   # app-private files cannot be pulled.
