@@ -39,6 +39,9 @@ const EXPECTED =
   'absent-group true false 0..4[مر]\n' +       // a capture that did not take part, after non-ASCII
   'empty-pattern true no-match false\n' +
   'mid-text 2..3[1]\n' +                       // a span inside non-ASCII text
+  // The shape where a zero-width $ substitution could differ in what it CAPTURES: a group after the
+  // anchor, on a subject ending in a newline. It must take part, and capture exactly the newline.
+  'dollar-groups 0..4 g1=foo g2=true g2len=1\n' +
   'caseless true\n';
 
 function build(backend, name) {

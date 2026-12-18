@@ -48,7 +48,16 @@ fn main() -> Result<()> {
   let mid = regex::find("\\d+", "س1ص22ع")? ?? regex::Match { start: -1, end: -1 };
   print("mid-text " + span("س1ص22ع", mid));
 
-  // 11. case-insensitive matching inside the ASCII core.
+  // 11. $ before a trailing newline WITH a group after it. This is the shape where a zero-width
+  // substitution could differ from an anchor in what it CAPTURES rather than in what it matches: the
+  // js side rewrites $ to (?=\n?$), and this line says the group that follows still takes part and
+  // still captures the newline.
+  let dl = regex::compile("(foo$)(\\n?)")?;
+  let dm = dl.find("foo\n")? ?? regex::Match { start: -1, end: -1 };
+  print("dollar-groups " + to_string(dm.start) + ".." + to_string(dm.end) + " g1=" + regex::text_of("foo\n", dl.group(1)) + " g2=" + to_string(regex::present(dl.group(2))) + " g2len=" + to_string(string::byte_len(regex::text_of("foo\n", dl.group(2)))));
+  dl.free();
+
+  // 12. case-insensitive matching inside the ASCII core.
   let ci = regex::compile_with("hello", 1)?;
   print("caseless " + to_string(ci.is_match("HeLLo")?));
   ci.free();
