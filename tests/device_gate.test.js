@@ -131,6 +131,31 @@ function runScript(env) {
   return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), verdict };
 }
 
+test('an emulator that never comes up is an INVALID run, not a product failure', () => {
+  // Run e69d1c94 could not install an emulator at all and the gate still printed "RED: the product
+  // was measured and failed", over a screenshot byte-identical to the app's own screen because the
+  // reference came from the same dead display. The wait is bounded now and a device that never
+  // appears marks the run invalid: nothing was measured, so nothing may be blamed on the product.
+  const d = mkdtempSync(join(tmpdir(), 'ruu-dead-'));
+  const bin = join(d, 'bin');
+  mkdirSync(bin, { recursive: true });
+  // An adb that answers nothing and exits 0: the shape of a dead emulator.
+  writeFileSync(join(bin, 'adb'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const apk = join(d, 'app.apk');
+  writeFileSync(apk, 'not really an apk\n');
+  const r = spawnSync('bash', [join(root, 'tools/ci-device-run.sh')], {
+    env: { ...process.env, RUNNER_TEMP: d, PATH: `${bin}:${process.env.PATH}`, ADB_WAIT_S: '1',
+      DEVICE_APK: apk, DEVICE_PKG: 'dev.ruu.x', OUT: join(d, 'device') },
+    encoding: 'utf8', timeout: 60000,
+  });
+  const vf = join(d, 'device', 'verdict.txt');
+  const verdict = existsSync(vf) ? readFileSync(vf, 'utf8') : '';
+  rmSync(d, { recursive: true, force: true });
+  assert.equal(r.status, 3, `a run with no device must exit 3 (INVALID), got ${r.status}: ${r.stdout}${r.stderr}`);
+  assert.match(verdict, /^INVALID .*no emulator device appeared/, `the verdict must name the missing device: ${verdict}`);
+  assert.doesNotMatch(verdict, /^RED/, 'nothing was measured, so nothing may be called a product failure');
+});
+
 test('a missing DEVICE_APK exits 2 as a PRECONDITION and still writes a verdict', () => {
   const r = runScript({ DEVICE_APK: '', DEVICE_PKG: '' });
   assert.equal(r.code, 2);

@@ -239,9 +239,37 @@ invalid_run() { # invalid_run <what>: nothing here can be read as a product verd
   "$adb" exec-out screencap -p > "$out/screenshots/invalid-run.png" 2>/dev/null || true
 }
 
-"$adb" wait-for-device
+# A DEVICE THAT NEVER APPEARS IS THE HARNESS, NOT THE PRODUCT. These were bare `wait-for-device`
+# calls with no failure path: at e69d1c94 the job could not install an emulator at all - no emulator
+# binary, adb offline - and the gate went on to print "RED: the product was measured and failed" over
+# a screenshot byte-identical to the app's own screen, because the screen it compared against was
+# captured from the same dead display. Nothing was measured and the machinery said the product failed.
+#
+# Bounded, and the elapsed time is printed: an unbounded wait is how a job sits until its wall clock
+# and reports the clock as the product's fault.
+device_state() { "$adb" devices 2>/dev/null | awk 'NR>1 && NF>1 {print $2; exit}'; }
+wait_for_device() { # wait_for_device <what>
+  local t0 limit="${ADB_WAIT_S:-180}" st
+  t0=$(date +%s)
+  while :; do
+    st=$(device_state)
+    if [ "$st" = "device" ]; then
+      echo "== $1: adb reports a device after $(( $(date +%s) - t0 ))s"
+      return 0
+    fi
+    if [ $(( $(date +%s) - t0 )) -ge "$limit" ]; then
+      invalid_run "no emulator device appeared within ${limit}s (adb devices last said '${st:-nothing}'), so nothing below was measured"
+      return 1
+    fi
+    sleep 2
+  done
+}
+if ! command -v "$adb" >/dev/null 2>&1; then
+  invalid_run "adb ('$adb') is not on this runner, so no device can be driven and nothing was measured"
+fi
+wait_for_device "before root" || true
 "$adb" root >/dev/null 2>&1 || true
-"$adb" wait-for-device
+wait_for_device "after root" || true
 
 # Before the install, and before anything is asserted: a modal that is not our app is already the
 # whole story, and it costs one dumpsys to find out.
