@@ -25,6 +25,15 @@ on:
       - 'tools/ci-device-run.sh'
       - '.github/workflows/device-bridge.yml'
   workflow_dispatch:
+    inputs:
+      # Declared so the env below may read it: actionlint types `inputs` as {} when nothing is
+      # declared, and run 50234134738's lint job red'd on exactly that - property
+      # "device-test-example" is not defined in object type {}. The pull_request path never needs it;
+      # the manual path does, and its default is the bridge demo the gate runs anyway.
+      device-test-example:
+        description: the example the bridge script drives
+        required: false
+        default: examples/bridge-device
 
 # The same single source of truth ci.yml uses: the install step checks that the binary it unpacked
 # reports this version, and an empty value here is what run 50229830782 hit - the step's own name
