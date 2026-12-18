@@ -1,0 +1,25 @@
+// Tile 4's instrument: a disc drawn unclipped and the same disc cut by a clip at an integer edge, so
+// the claim "background at x=239, full fill at x=240, nothing in between" becomes two comparisons
+// instead of a description. tests/clip_edge.test.js asserts them.
+import gfx;
+
+fn column(c: &gfx::Canvas, x: int32, y0: int32, y1: int32) -> string {
+  var s = "";
+  var y: int32 = y0;
+  while y <= y1 { s = s + to_string(gfx::px_get(c, x, y)) + ","; y += 1; }
+  return s;
+}
+
+fn main() {
+  var c = gfx::new_canvas(400, 200);
+  gfx::clear(&mut c, gfx::rgb(13, 15, 19));
+  let green = gfx::rgb(120, 200, 140);
+  gfx::fill_circle(&mut c, 100, 100, 70, green);
+  print("unclipped_centre " + column(&c, 100, 30, 170));
+  gfx::set_clip(&mut c, 240, 20, 120, 160);
+  gfx::fill_circle(&mut c, 240, 100, 70, green);
+  gfx::clear_clip(&mut c);
+  print("clipped_edge " + column(&c, 240, 30, 170));
+  print("outside " + column(&c, 239, 30, 170));
+  print("bg=" + to_string(gfx::rgb(13, 15, 19)));
+}

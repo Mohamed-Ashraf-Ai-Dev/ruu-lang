@@ -64,6 +64,25 @@ jobs:
           zig version
           test "$(zig version)" = "$ZIG_VERSION"
 
+      # THE HARNESS ITSELF IS A PRECONDITION, NOT A FINDING. tools/indep/run.mjs was not in this tree
+      # while this workflow called it: node exits 1 on a missing module, and the step below maps exit
+      # 1 to "a finding: a divergence, a build failure, a hang, non-determinism or an invalid
+      # program". Six consecutive nights reported compiler divergence that was a missing file. A run
+      # that cannot start measured nothing, and it must say so in its own words rather than borrowing
+      # the vocabulary of a result.
+      - name: The harness is in this tree and it parses
+        run: |
+          set -euo pipefail
+          if [ ! -f tools/indep/run.mjs ]; then
+            echo "::error::the harness is not in this tree: tools/indep/run.mjs does not exist on $GITHUB_SHA, so this night measured nothing and no compiler divergence can be inferred from it"
+            exit 3
+          fi
+          if ! node --check tools/indep/run.mjs; then
+            echo "::error::tools/indep/run.mjs is present but does not parse on $GITHUB_SHA, so this night measured nothing"
+            exit 3
+          fi
+          echo "the harness is present and parses"
+
       - name: Differential over a fresh corpus
         id: diff
         run: |
@@ -83,6 +102,7 @@ jobs:
             0) ;;
             1) echo "::error::a finding: a divergence, a build failure, a hang, non-determinism or an invalid program. The FINDING lines above name the backend, the seed and both values." ;;
             2) echo "::error::exit 2 is the harness, not the compiler: a coverage SHORTFALL, a STALE-KNOWN entry, or a unit dropped while generating. Read the SHORTFALL or STALE-KNOWN line." ;;
+            3) echo "::error::the harness could not be run at all: it is missing from this tree or does not parse. NOTHING WAS MEASURED and this night is not evidence about the compiler - see the precondition step above." ;;
             *) echo "::error::the runner did not finish: exit $rc" ;;
           esac
           exit "$rc"

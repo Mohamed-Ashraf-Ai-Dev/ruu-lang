@@ -1,0 +1,97 @@
+// fractional_clip: a clip edge that lands INSIDE a pixel must attenuate that pixel, not cut it.
+//
+// The clip is set at x = 24.5 and y = 8.25, well inside the canvas, and an opaque disc is drawn over
+// it. Column 23 is outside the clip and must stay background; column 24 is the boundary pixel and
+// must carry the half of it the clip leaves; column 25 is inside and must be the full fill. Same for
+// the top row: 7 background, 8 three quarters, 9 full.
+//
+// The expected values are not written as literals: they are gfx::blend's own answer for the same
+// colour at the same coverage, so the comparison is against the renderer's blend rather than against
+// a number that could drift from it.
+//
+// Before fractional clips existed the boundary column was background at 23 and full fill at 24, with
+// no coverage anywhere - a hard cut through an anti-aliased shape.
+import gfx;
+
+fn main() {
+  let black = gfx::rgba(0, 0, 0, 255);
+  let white = gfx::rgba(255, 255, 255, 255);
+  var c = gfx::new_canvas(64, 64);
+  gfx::clear(&mut c, black);
+  // THREE EDGES, and the second and third make this a test of the UNIT rather than of one fraction.
+  // 24.5 is a half; 24.125 is an EIGHTH, which a renderer resolving 1/4 px would drop while passing the
+  // half - exactly how the subpixel text axis stayed certified with a broken rasteriser (tile 7, 16 Dec);
+  // and 24.3 is finer than the clip's own 1/256 unit, so the honest expectation is the coverage of the
+  // edge the renderer can express, 24 + 77/256.
+  gfx::set_clip_fp(&mut c, 24 * 256 + 128, 8 * 256 + 64, 30 * 256, 40 * 256);
+  gfx::fill_circle(&mut c, 32, 32, 40, white);
+  gfx::clear_clip(&mut c);
+  let l23 = gfx::red(gfx::px_get(&c, 23, 30));
+  let l24 = gfx::red(gfx::px_get(&c, 24, 30));
+  let l25 = gfx::red(gfx::px_get(&c, 25, 30));
+  let t7 = gfx::red(gfx::px_get(&c, 40, 7));
+  let t8 = gfx::red(gfx::px_get(&c, 40, 8));
+  let t9 = gfx::red(gfx::px_get(&c, 40, 9));
+  print("left 23=" + to_string(l23) + " 24=" + to_string(l24) + " 25=" + to_string(l25));
+  print("top  7=" + to_string(t7) + " 8=" + to_string(t8) + " 9=" + to_string(t9));
+  // The coverage the clip leaves, as the renderer counts it: the shape covers the pixel at 255, and
+  // the clip leaves 128/256 of it at the left edge and 192/256 at the top, so the coverage is
+  // round(255 * frac / 256) - 128 and 191, not 128 and 192.
+  let half = (255 * 128 + 128) / 256;
+  let quarter = (255 * 192 + 128) / 256;
+  print("want half=" + to_string(gfx::red(gfx::blend(black, white, half as uint32))) + " quarter=" + to_string(gfx::red(gfx::blend(black, white, quarter as uint32))));
+  var ok = l23 == 0 && l25 == 255 && t7 == 0 && t9 == 255
+    && l24 == gfx::red(gfx::blend(black, white, half as uint32))
+    && t8 == gfx::red(gfx::blend(black, white, quarter as uint32));
+  // AN EIGHTH OF A PIXEL: the clip leaves 32/256 of column 24, so the boundary pixel carries that
+  // fraction of the fill and nothing else. A fill resolving 1/4 px would leave nothing or the whole
+  // column here, which is the defect the half alone cannot see.
+  var e = gfx::new_canvas(64, 64);
+  gfx::clear(&mut e, black);
+  gfx::set_clip_fp(&mut e, 24 * 256 + 32, 0, 40 * 256, 64 * 256);
+  gfx::fill_rect(&mut e, 0, 0, 64, 64, white);
+  gfx::clear_clip(&mut e);
+  let e23 = gfx::red(gfx::px_get(&e, 23, 30));
+  let e24 = gfx::red(gfx::px_get(&e, 24, 30));
+  let e25 = gfx::red(gfx::px_get(&e, 25, 30));
+  // The clip covers x >= 24 + 32/256, so it LEAVES 224/256 of column 24 - the fraction is what is left,
+  // not what was cut, the same rule the half case follows (128 of 256 left).
+  let want_eighth = gfx::red(gfx::blend(black, white, ((255 * 224 + 128) / 256) as uint32));
+  print("eighth 23=" + to_string(e23) + " 24=" + to_string(e24) + " 25=" + to_string(e25) + " want=" + to_string(want_eighth));
+  ok = ok && e23 == 0 && e25 == 255 && e24 == want_eighth;
+  // FINER THAN THE UNIT: 24.3 px is 24 + 76.8/256, which the clip cannot express, so the edge is the
+  // nearest it can hold - 24 + 77/256 - and the coverage is that fraction, stated as the edge the
+  // renderer has rather than the edge that was asked for.
+  var f = gfx::new_canvas(64, 64);
+  gfx::clear(&mut f, black);
+  gfx::set_clip_fp(&mut f, 24 * 256 + 77, 0, 40 * 256, 64 * 256);
+  gfx::fill_rect(&mut f, 0, 0, 64, 64, white);
+  gfx::clear_clip(&mut f);
+  let f24 = gfx::red(gfx::px_get(&f, 24, 30));
+  let want_243 = gfx::red(gfx::blend(black, white, ((255 * 179 + 128) / 256) as uint32));
+  print("24.3->77/256 24=" + to_string(f24) + " want=" + to_string(want_243));
+  ok = ok && f24 == want_243;
+  // A TRANSLUCENT RECT takes blend_span instead of px_fill_rect and was wrong the same way: same edge,
+  // alpha-128 fill, the boundary column carrying the clip's fraction of the blend.
+  var g = gfx::new_canvas(64, 64);
+  gfx::clear(&mut g, black);
+  gfx::set_clip_fp(&mut g, 24 * 256 + 32, 0, 40 * 256, 64 * 256);
+  gfx::fill_rect(&mut g, 0, 0, 64, 64, gfx::rgba(255, 255, 255, 128));
+  gfx::clear_clip(&mut g);
+  let g24 = gfx::red(gfx::px_get(&g, 24, 30));
+  let g25 = gfx::red(gfx::px_get(&g, 25, 30));
+  print("translucent 24=" + to_string(g24) + " 25=" + to_string(g25));
+  ok = ok && g25 > g24 && g24 > 0;
+  // AND THE PICTURE DOES NOT MOVE WHERE THE CLIP IS ON THE GRID: an integral clip at 24 must leave column
+  // 24 at full opacity and column 23 at the background - the regression this change could cause.
+  var h = gfx::new_canvas(64, 64);
+  gfx::clear(&mut h, black);
+  gfx::set_clip_fp(&mut h, 24 * 256, 0, 40 * 256, 64 * 256);
+  gfx::fill_rect(&mut h, 0, 0, 64, 64, white);
+  gfx::clear_clip(&mut h);
+  let h23 = gfx::red(gfx::px_get(&h, 23, 30));
+  let h24 = gfx::red(gfx::px_get(&h, 24, 30));
+  print("integral 23=" + to_string(h23) + " 24=" + to_string(h24));
+  ok = ok && h23 == 0 && h24 == 255;
+  if ok { print("CLIP-OK"); } else { print("CLIP-BAD"); }
+}

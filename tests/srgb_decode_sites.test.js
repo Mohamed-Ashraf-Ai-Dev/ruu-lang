@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, dirname, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// EVERY PLACE THIS TREE DECODES sRGB, AS A SET THAT FAILS WHEN THE SET GROWS.
+//
+// Two hand-written implementations of the blend rule drifted once already: blend_row.h kept the encoded
+// lerp when the four Ruu copies moved to light, and the only test that caught it ran in the android job
+// behind an APK build. Both parity tests that exist are anchored to a file a human wrote down -
+// tests/gfx_copies.test.js discovers copies by looking for `pub struct Canvas`, which cannot see a C
+// header, and tests/blend_row_vs_ruu.test.js names blend_row.h by path. Neither fails if a SIXTH copy
+// appears.
+//
+// This one fails on growth. Any implementation of the rule has to either evaluate the sRGB curve or carry
+// a table of it, so the files containing the curve's constants or a light table are a set a sixth copy
+// cannot avoid joining without also avoiding the curve. The set is declared below; if it changes this test
+// goes red and a person decides whether the new member is a copy of the rule that needs a parity entry, or
+// something that merely mentions the constant.
+//
+// WHAT IT DOES NOT CATCH, stated so nobody reads it as more than it is: a sixth copy that carries a
+// precomputed table under a name not listed here, in a file that mentions none of these constants, would
+// not join the set. The tripwire is on the curve and on the existing table names, not on the idea of
+// blending.
+const MARKERS = ['0.04045', '12.92', 'ruu_lin_of', 'lin_of['];
+
+// The declared set, with what each member is. Adding a line here is a decision; that is the point.
+const DECLARED = [
+  'compiler/backend/fbrow/blend_row.h',
+  'compiler/backend/vendor/sdl3/src/video/SDL_pixels.c',
+  'engine/gpu/gfx.llvm.ruu',
+  'examples/demo/kitweb/gfx.canvas.ruu',
+  'examples/gfx/gfx.ruu',
+  'examples/gfx/gfx_fb.ruu',
+  'examples/js/chart.umd.js',
+  'examples/site/lab/assets/chart.umd.js',
+  'tests/alpha_blend_unit.test.js',
+  'tests/alpha_dense.test.js',
+  'tests/helpers/ink.js',
+  'tests/helpers/ink.ruu',
+  'tests/rotate_cases/predict30.ruu',
+  // The FORWARD curve, used twice: to encode the reference the filtered magnification is graded
+  // against, and as a mutation payload that names `lin_of`. It is a copy of the curve and not a copy
+  // of the blend rule, so it joins the set as a measurement rather than as a sixth implementation.
+  'tests/scale_filter.test.js',
+  'tests/subpixel_position.test.js',
+];
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+// This file names the markers as strings, so it matches its own scan. Skipping itself is the one
+// exception, and it is stated rather than silent: the alternative is a test that cannot agree with itself.
+const SELF = 'tests/srgb_decode_sites.test.js';
+const SKIP = new Set(['.git', 'node_modules', 'build', 'dist', '.zig-cache', 'zig-out']);
+
+function walk(dir, out) {
+  for (const name of readdirSync(dir)) {
+    if (SKIP.has(name)) continue;
+    const p = join(dir, name);
+    let st;
+    try { st = statSync(p); } catch { continue; }
+    if (st.isDirectory()) { walk(p, out); continue; }
+    if (st.size > 4 * 1024 * 1024) continue;
+    let text;
+    try { text = readFileSync(p, 'utf8'); } catch { continue; }
+    const rel = relative(root, p).split('\\').join('/');
+    if (rel === SELF) continue;
+    if (MARKERS.some((m) => text.includes(m))) out.push(rel);
+  }
+  return out;
+}
+
+test('the set of files that decode sRGB equals the declared set, so a sixth copy cannot arrive unnoticed', () => {
+  const found = walk(root, []).sort();
+  assert.deepEqual(found, [...DECLARED].sort(),
+    'the set of files that decode sRGB changed. If the new member is another implementation of the blend '
+    + 'rule, it needs a parity entry in tests/alpha_dense.test.js or tests/blend_row_vs_ruu.test.js before '
+    + 'it is added here; if it only mentions a constant, add it to DECLARED with a note saying which.');
+});

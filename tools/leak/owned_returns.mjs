@@ -90,6 +90,20 @@ export const OWNED_AGG_RETURNS = new Map([
 // A row enables a free only when it says fresh AND carries its evidence, and only when the result is
 // an owning aggregate: clone of an int64 hands back a scalar and there is no block to own. Anything
 // else refuses, and refusing is the safe direction - it leaks instead of corrupting.
+// Natives that return a Result they BUILT: the wrapper block and the payload inside it are both the
+// callee's own allocations, so the caller owns both - the wrapper can be released as soon as `?` has
+// read the payload, and the payload is the binding's to free. Same evidence discipline as the two
+// tables above: a row needs the emitter fact, and a native that hands back a block it was given (or
+// one it keeps in a static) must not appear here.
+export const FRESH_RESULT_RETURNS = new Map([
+  ['fs::read_bytes', { evidence: 'body-read', why: 'ruu_std_fs_read_bytes allocates the payload with crypto_block(n) and wraps it with std_ok_ptr, which allocates the Result block; neither aliases an argument and the temp read buffer is libc memory freed before the return' }],
+]);
+
+export function freshResultReturn(name, table = FRESH_RESULT_RETURNS) {
+  const row = table.get(name);
+  return !!(row && row.evidence);
+}
+
 export function ownedAggReturn(name, ty, isAggType, table = OWNED_AGG_RETURNS) {
   const row = table.get(name);
   if (!row || row.kind !== 'fresh' || !row.evidence) return null;
