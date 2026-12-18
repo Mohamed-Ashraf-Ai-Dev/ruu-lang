@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// THE SMALLEST LOOP THE FILL'S PRICE SITS IN, on its own, so a codegen question can be asked about it
+// without the rasteriser around it.
+//
+// This is the flush's per-column coverage sum, lifted verbatim from compiler/stdruu/paths.ruu: for one
+// pixel at a coverage event it adds the SUBX subpixel columns that belong to that pixel. On a rect that
+// runs on exactly TWO pixels per row, 32 iterations a row, and it is where the horizontal resolution's
+// whole cost goes - 7 us on a 120x40 rect, measured by holding SUB at 4 and changing only SUBX
+// (tests/fillcost/main.ruu: 23 us at SUBX=16 against 16 us at SUBX=4).
+//
+//   node bin/ruu.js build tests/fillcost/sum_subx.ruu --backend=llvm --link=<shim_env.o> \
+//     --module-root=compiler/stdruu --module-root=engine/gpu --cap=env --out=/tmp/sum
+//   /tmp/sum/program
+//   sum_subx iters=32 per_pixel_ns=<n> ...
+//
+// No allocation, no calls and no branches worth counting inside the loop: a fixed 32-iteration sum over
+// a Vec with a multiply for the index. If this is slow, the fill is slow for the same reason the rotate
+// is 21-23x C and the tight arithmetic loop is 10.4x, and it is a compiler question rather than a
+// rasteriser one.
+const SUBX: int64 = 16;
+
+fn main() {
+  // A cover row of four pixels' worth of subcolumns, filled so the sum cannot be folded away.
+  var cover: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < SUBX * 4 { cover.push(i % 3); i += 1; }
+  let px_lo: int64 = 0;
+  var sink: int64 = 0;
+  // The loop under test, run N times over a fixed pixel index so the count is exact.
+  let run = |n: int64| -> int64 {
+    var acc: int64 = 0;
+    var k: int64 = 0;
+    while k < n {
+      let px: int64 = 1 + (k % 2);
+      var tot: int64 = 0;
+      var s2: int64 = 0;
+      while s2 < SUBX {
+        let ci = (px - px_lo) * SUBX + s2;
+        tot += cover[ci as uint64];
+        s2 += 1;
+      }
+      acc += tot;
+      k += 1;
+    }
+    return acc;
+  };
+  let small = run(100000);
+  let t0 = os::monotonic_ms();
+  let big = run(4000000);
+  let t1 = os::monotonic_ms();
+  sink += big + small;
+  // Per iteration of the OUTER loop, i.e. per pixel: SUBX inner iterations each.
+  let ns_per_pixel = (t1 - t0) * 1000000 / 3900000;
+  print("sum_subx iters=" + to_string(SUBX) + " per_pixel_ns=" + to_string(ns_per_pixel)
+    + " per_inner_ns_milli=" + to_string((t1 - t0) * 1000000 / 3900000 * 1000 / SUBX)
+    + " sink=" + to_string(sink % 1000));
+}
