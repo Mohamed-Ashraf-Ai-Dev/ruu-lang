@@ -197,6 +197,11 @@ if (doc) {
     // row and naming the commit that did it. Neither can be cleared by raising a number here.
     const nativeRows = rows.filter((r) => r.backend === 'llvm' && !r.error);
     const unjudged = nativeRows.filter((r) => r.instrument !== 'exact counter' || typeof r.blocksPer !== 'number');
+    // A row whose two block slopes disagree is not a per-iteration figure at all, so it is not a red about
+    // the program and not a green either: the measurement is unsound and the row has to be declared with a
+    // mechanism or fixed. Its own bucket, so the count is visible rather than folded into another failure.
+    const notARate = nativeRows.filter((r) => String(verdictOf(r)).startsWith('NOT A RATE'));
+
     const freedLeaks = nativeRows.filter((r) => r.expect === 'freed' && typeof r.blocksPer === 'number'
       && !(r.blocksPer === 0 && r.bytesPer === 0));
     const overCap = nativeRows.filter((r) => r.kind === 'bounded' && typeof r.boundedBytes === 'number' && r.boundedBytes > r.capBytes);
@@ -216,9 +221,11 @@ if (doc) {
     const ceilBreach = nativeRows.filter((r) => String(verdictOf(r)).startsWith('CEILING BREACHED'));
     if (!ceilBreach.length) ok('no ceiling breached', 'every row that declares a ceiling is at or under it');
     else fail('no ceiling breached', `over the ceiling they declare, so a construct measured clean has started leaking: ${ceilBreach.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against ceiling ${(ROW_OF.get(r.shape) || {}).ceilBlocks} blocks / ${(ROW_OF.get(r.shape) || {}).ceil} B`).join(', ')} - this is not a stale declaration: nothing about it is expected to move`);
+    if (!notARate.length) ok('every row is a rate at this n', 'each row\'s two block slopes - (n/2, n) and (n, 2n) - agree, or its movement is declared with a mechanism');
+    else fail('every row is a rate at this n', `a per-iteration figure that moves with the size is a total, not a rate: ${notARate.map((r) => `${r.shape} ${verdictOf(r)}`).join('; ')} - declare it with nDependent naming the mechanism, or fix the shape`);
     if (!staleDecl.length) ok('no stale declaration', 'every declared-leak row is at or above its floor');
     else fail('no stale declaration', `under its floor, so the leak it declares is gone: ${staleDecl.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against floor ${(ROW_OF.get(r.shape) || {}).floor} B`).join(', ')} - move the row in tools/leak/shapes.mjs with a reason that names the commit`);
-    console.log(`verdict: ${freedLeaks.length} program red, ${staleDecl.length} stale declaration, ${ceilBreach.length} ceiling breached, ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
+    console.log(`verdict: ${freedLeaks.length} program red, ${staleDecl.length} stale declaration, ${ceilBreach.length} ceiling breached, ${notARate.length} not a rate at this n, ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
     // NOT A VERDICT, AND NOT NOTHING. Peak RSS growing by more than the row's own bytes, over the same
     // window, while the exact counter read flat is the one thing the counter cannot report about
     // itself: either it stopped seeing something real or it stopped interposing. It must not red - it

@@ -65,7 +65,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SHAPES } from './leak/shapes.mjs';
-import { judge, exactFreed, sgn, exactNum } from './leak/verdict.mjs';
+import { judge, exactFreed, sgn, exactNum, sizeInvariant } from './leak/verdict.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const src = join(root, 'examples/leak/leakcheck.ruu');
@@ -234,6 +234,8 @@ for (const b of BACKENDS) {
     const perIter = (c - a) / rowN;
     // The exact pair, native rows only: on node it counts node's heap, which is not the program's.
     let blocksPer = null, bytesPer = null, exactErr = null, baselineBlocks = null, ran = null, tail = '';
+    // The half pair's slope, beside the full pair's. Judged on BLOCKS only - see verdict.mjs.
+    let blocksPerHalf = null, bytesPerHalf = null;
     // THE NUMBER THAT FAILED, undivided. The pair is judged on an exact zero, so the verdict has to
     // print the residual rather than the two-decimal quotient: a row that prints 0.00 and is called a
     // leak tells a reader nothing.
@@ -249,16 +251,29 @@ for (const b of BACKENDS) {
       else { boundedBytes = e.bytes; boundedAt = atN; ran = e.ran; tail = e.out; exactLoad = e.load; exactLive = e.blocks; }
     }
     if (b.name === 'llvm') {
+      // THREE SIZES, NOT TWO, because a rate measured at one n is only a rate at that n. The full
+      // pair (n, 2n) is what every ceiling and floor in the table was pinned against and stays the
+      // judged number; the HALF pair (n/2, n) is the size-invariance check beside it. A row whose two
+      // block slopes disagree is not a rate at this n, whatever its absolute value - which is exactly
+      // how six rows read 2.00 blocks on three trees at n=20000 and doubled only at n=100000, with
+      // every ceiling pinned at the size the numbers did not move at.
+      //
+      // The third size is n/2 and not 4n on purpose: 4n at CI's n is 400,000, and b1c95559 made a
+      // capN that binds below the gate's n a refusal, so a 4n run would refuse every capped row. A
+      // check that needs the counter's safety limit moved is a check that has not been designed yet.
+      const halfN = Math.max(1, Math.floor(rowN / 2));
+      const e0 = exact(cmd, [...pre, ...argsFor(halfN)]);
       const e1 = exact(cmd, [...pre, ...argsFor(rowN)]);
       const e2 = exact(cmd, [...pre, ...argsFor(rowN * 2)]);
-      if (e1.err || e2.err) exactErr = e1.err || e2.err;
-      else if (e1.saturated || e2.saturated || e1.lostInsert || e2.lostInsert || e1.lostChain || e2.lostChain) {
+      if (e0.err || e1.err || e2.err) exactErr = e0.err || e1.err || e2.err;
+      else if (e0.saturated || e1.saturated || e2.saturated || e0.lostInsert || e1.lostInsert || e2.lostInsert || e0.lostChain || e1.lostChain || e2.lostChain) {
         // NOT A MEASUREMENT. The counter knows it lost blocks, so the number is void and the tool
         // refuses rather than printing a figure somebody could compare against a floor.
         exactErr = `COUNTER SATURATED at n=${rowN} (load ${e1.load}, lost_insert ${e1.lostInsert}, lost_chain ${e1.lostChain}) or n=${rowN * 2} (load ${e2.load}, lost_insert ${e2.lostInsert}, lost_chain ${e2.lostChain}): this row's live set is above the counter's capacity, so every number here is void`;
         exactLoad = e1.load;
       } else {
         blocksPer = (e2.blocks - e1.blocks) / rowN; bytesPer = (e2.bytes - e1.bytes) / rowN;
+        blocksPerHalf = (e1.blocks - e0.blocks) / halfN; bytesPerHalf = (e1.bytes - e0.bytes) / halfN;
         exactDeltaBlocks = e2.blocks - e1.blocks; exactDeltaBytes = e2.bytes - e1.bytes;
         baselineBlocks = e1.blocks; ran = e1.ran && e2.ran; tail = e1.out;
         exactLoad = e1.load; exactLive = e1.blocks;
@@ -269,7 +284,7 @@ for (const b of BACKENDS) {
     // row the counter cannot reach (the node-hosted ones, where it counts node's heap and is an upper
     // bound). Which instrument judged a row is in the log, per row, so nobody has to infer it.
     const instrument = b.name !== 'llvm' ? 'peak RSS (node heap)' : exactErr ? 'none' : 'exact counter';
-    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, ran, tail });
+    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, blocksPerHalf, bytesPerHalf, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, ran, tail });
   }
 }
 
@@ -286,7 +301,7 @@ if (json) {
   for (const s of SHAPES) console.log(`  ${s.shape.padEnd(14)} ${s.what}`);
   console.log('');
   console.log('backend      shape          expect         n      live  load  instrument        peak(n)  peak(2n)  RSS B/it  blocks/it  B/it  result');
-  for (const r of rows) {
+for (const r of rows) {
     if (r.error) {
       console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${''.padStart(9)} ${''.padStart(5)} ${'none'.padEnd(17)} ${''.padStart(7)}  ${''.padStart(8)}  ${''.padStart(8)}  ${''.padStart(9)} ${''.padStart(6)}  SKIPPED: ${r.error}`);
       continue;
@@ -320,6 +335,17 @@ if (json) {
   }
 }
 const native = rows.filter((r) => !r.error && r.backend === 'llvm');
+// A ROW WHOSE RATE IS NOT A RATE is its own bucket, not a program red: the number it printed is real,
+// what is unsound is calling it a per-iteration figure. It fails the run all the same.
+//
+// COMPUTED HERE AND NOT IN THE PRINT LOOP, and the mutation is why: the first version counted these
+// rows while printing them, so `--json` mode - which prints no rows - exited 0 on rows the tool had
+// just called not-a-rate, and the gate runs this tool in exactly that mode. A category that is
+// invisible in the mode CI uses is not a category.
+const notARate = native.filter((r) => {
+  const v = sizeInvariant(r, {});
+  return typeof v === 'string' && v.startsWith('NOT A RATE');
+});
 // One row belongs to one bucket: a declared-leak row that falls under its floor is counted as
 // vacuous, not as both vacuous and a program red.
 const programRed = native.filter((r) => r.expect === 'freed'
@@ -359,7 +385,7 @@ for (const r of rssWitness) {
   const note = `${r.shape}: peak RSS grew ${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} B counted - more than ${WITNESS_RATIO}x, so the two instruments describe different programs; the counter is the verdict for this row`;
   if (json) console.error(`note: ${note}`); else console.log(`note: ${note}`);
 }
-const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped`;
+const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${notARate.length} not a rate at this n (the two block slopes disagree and no mechanism is declared), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped`;
 if (json) console.error(`summary: ${summary}`);
 else { console.log(''); console.log(`summary: ${summary}`); }
-process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skipped.length ? 1 : 0);
+process.exit(programRed.length || vacuous.length || notARate.length || refused.length || didNotRun.length || skipped.length ? 1 : 0);
