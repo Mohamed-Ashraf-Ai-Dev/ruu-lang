@@ -1512,11 +1512,17 @@ class Generator {
 
   // A reference to a place, as the runtime models it.
   lend(n) {
+    // A reference to a PRIMITIVE carries its own type name as the tag, for the same reason borrow()
+    // does: tagOf can read a struct's name off the value but a primitive is a bare number, so `&n`
+    // handed on as a trait object dispatched with a null tag and trapped. R.ref already takes the tag
+    // as its third argument.
+    const ptag = n.ty && n.ty.k === 'prim' ? String(typeName(n.ty) ?? '') : '';
+    const ptagArg = ptag ? `, ${JSON.stringify(ptag)}` : '';
     if (n.type === 'Path') {
       const hit = this.scope.get(n.segments[0]);
       if (hit && hit.ref) return hit.id;
       const v = this.place(n);
-      return `R.ref(() => ${v}, ($x) => { ${v} = $x; })`;
+      return `R.ref(() => ${v}, ($x) => { ${v} = $x; }${ptagArg})`;
     }
     if (n.type === 'Field') {
       const obj = n.object.ty && n.object.ty.k === 'ref' ? `R.deref(${this.expr(n.object)})` : this.expr(n.object);
@@ -1530,13 +1536,20 @@ class Generator {
     if (n.type === 'Unary' && n.op === '*') return this.expr(n.operand);
     // `&5` or `&make()`: a reference to a temporary, which lives as long as the reference.
     const tmp = this.tmp('tmp');
-    return `(() => { let ${tmp} = ${this.expr(n)}; return R.ref(() => ${tmp}, ($x) => { ${tmp} = $x; }); })()`;
+    return `(() => { let ${tmp} = ${this.expr(n)}; return R.ref(() => ${tmp}, ($x) => { ${tmp} = $x; }${ptagArg}); })()`;
   }
 
   borrow(e) {
+    // A reference to a PRIMITIVE carries its own type name as the tag. tagOf reads a struct's or an
+    // enum's name off the value itself, so a struct reference needs none; a primitive is a bare number
+    // and carries nothing, which is why `&n as &Show` dispatched with a null tag and trapped with
+    // "no implementation of 'show' for 'this value'" - the one form the checker's E0602 recommends.
+    // R.ref already takes the tag as its third argument; this is passing what was always available.
+    const otag = e.operand.ty && e.operand.ty.k === 'prim' ? String(typeName(e.operand.ty) ?? '') : '';
+    const tagArg = otag ? `, ${JSON.stringify(otag)}` : '';
     if (e.operand.type === 'Path') {
       const v = this.place(e.operand);
-      return `R.ref(() => ${v}, ($x) => { ${v} = $x; })`;
+      return `R.ref(() => ${v}, ($x) => { ${v} = $x; }${tagArg})`;
     }
     return this.lend(e.operand);
   }
