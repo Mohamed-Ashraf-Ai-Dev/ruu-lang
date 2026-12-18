@@ -525,6 +525,10 @@ for s in $battery; do
     # that stops measuring then shows up as a named absence instead of a count that drifts.
     sskip=$(grep -a 'SKIP ' "$slog" 2>/dev/null | sed -E 's/^[0-9:]+ +SKIP +//' | cut -c1-60 | tr '\n' ';')
     [ -n "$sskip" ] && printf '%s skipped: %s\n' "$(basename "$s" .sh)" "$sskip" >> "$out/scripts-counts.txt"
+    # UNPROVEN rows are named for the same reason a skip is: a row that did not measure must be
+    # visible in the verdict it did not contribute a pass to.
+    sunp=$(grep -a 'UNPROVEN ' "$slog" 2>/dev/null | sed -E 's/^[0-9:]+ +UNPROVEN +//' | cut -c1-60 | tr '\n' ';')
+    [ -n "$sunp" ] && printf '%s unproven: %s\n' "$(basename "$s" .sh)" "$sunp" >> "$out/scripts-counts.txt"
   else
     agg_unproven=$((agg_unproven + 1))
     agg_unproven_names="$agg_unproven_names $(basename "$s" .sh):no-summary-line"

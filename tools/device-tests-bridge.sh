@@ -1136,7 +1136,19 @@ if want_check camera; then
       a=$(req camera_close)
       want "camera: close" "ok" "$a"
     fi
-    no_shot camera "the camera frames are pulled into files, not drawn, so this stage changes nothing on the display"
+    # THE PREMISE OF A no_shot HERE WAS FALSE, AND THE ROW PROVED IT RATHER THAN ARGUING IT. The
+    # platform draws the camera preview: with our own app in front the screen stayed different for ten
+    # seconds after camera_close, so this stage legitimately changes the display and a byte-identical
+    # screen is not evidence about it. Three runs of this one row gave PASS (screen happened to be
+    # unchanged), SKIP (screen changed, the launcher had the focus) and FAIL (screen changed, our app
+    # had it) - a row measuring whether a preview was up and who owned the window, not whether the
+    # program misbehaved.
+    #
+    # The stage's real promises are asserted above and they are what it keeps: the session opened, a
+    # frame was 320x240 RGBA, the still was written, the close answered. What it loses is a claim it
+    # should never have made. It is declared UNPROVEN with the reason in the per-script table, so it
+    # counts in unproven= and is named in every verdict rather than drifting out of the total.
+    unproven "shot camera: the platform draws the camera preview, so a byte-identical screen is not this stage's evidence (three runs of this row read PASS, SKIP and FAIL depending on whether a preview was up and which window had the focus)"
   fi
 fi
 
