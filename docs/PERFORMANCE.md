@@ -50,6 +50,48 @@ sqlite_crud: Node baseline 33 ms wall for 5,000 rows. The Ruu side type-checks
 but cannot run on the interpreter or js backend (`sql::unsupported_backend`);
 a native run is pending a zig toolchain.
 
+## Ruu against C on a tight arithmetic loop (18 Dec 2026)
+
+`bench/vs_c.mjs`. This exists because a figure was quoted without one: on 18 Dec
+"Ruu costs 10.4x the same arithmetic that C does in a tight loop" was told to the
+user, and no file in this tree produced or checked it. Two kernels now do, one
+integer and one float, because those are different claims with different ratios.
+
+- Work timed: the loop only. `arith_int` is two independent Park-Miller LCG
+  chains; `arith_float` is multiply, add, compare, subtract, accumulate. No
+  calls, no allocation, nothing read or written but the loop's own variables.
+- Iterations: 20,000,000 for the pinned run (`--quick`), 200,000,000 full.
+- C side: `gcc -O2`, no `-ffast-math`, so the float kernel compares the same
+  IEEE operations on both sides.
+- Ruu side: `ruu build --backend=llvm` (zig cc as its C toolchain) for the
+  native column, `--backend=js` on node for the js column.
+- Whole-process wall time, min of 3, startup not subtracted: the startup floor
+  is ~1 ms on the C side and ~65 ms on the js side, which is 0.2% and 13% of
+  these runs. The interpreter row, when asked for with `--with-interp`, is 100x+
+  and is not comparable.
+
+| kernel | iterations | C (gcc -O2) | ruu native (llvm) | llvm / C | ruu js | js / C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| arith_int | 20,000,000 | 67.7 ms | 54.9 ms | **0.81x** | 503 ms | 7.43x |
+| arith_float | 20,000,000 | 30.2 ms | 55.7 ms | **1.84x** | 255 ms | 8.44x |
+
+Checksums agree on every implementation: `304584` for arith_int, `9668693503984`
+for arith_float. Both are asserted, and so are the ratios, by
+`tests/bench_vs_c_ratio.test.js`, whose bands go red if the native backend
+drifts toward 10x C.
+
+**The correction, stated plainly:** 10.4x is not the native backend. On this
+host and these two loops the native backend is at parity with C on integer work
+(0.81x, i.e. faster than gcc -O2 on this loop) and 1.84x on float work. The
+reason for the integer result was not isolated: the emitted IR carries a real
+`urem i64 ..., 2147483647` on both sides, so it is not a strength reduction at
+the IR level, and the difference is somewhere in the two back ends' codegen for
+that loop. The ratio is measured; its cause is open. 10.4x is
+the order of the **js backend** on a tight loop (7.4x-8.7x here), and the
+interpreter is far past it (89x and 244x). So the honest sentence is "native
+within 2x of C, js backend 7-9x C, interpreter 100x+" - and the number that was
+told to the user described the js backend, not the one his apps ship on.
+
 ## Where the js backend's time goes (measured by ablation)
 
 Ablations were applied to the *generated* program only, as measurements, never
