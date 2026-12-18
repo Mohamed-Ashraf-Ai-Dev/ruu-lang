@@ -180,6 +180,11 @@ function runFinish(state) {
   mkdirSync(out);
   const body = `out=${JSON.stringify(out)}\nverdict_fallback=${JSON.stringify(join(d, 'device-verdict.txt'))}\n`
     + `invalid=${JSON.stringify(state.invalid || '')}\nfailed=${state.failed}\nran=${state.ran}\n`
+    // finish() now refuses a run that reported no checks at all: a green whose total is zero is how
+    // "checks=155" covered one script of eight for months. The fixture states a real total, and the
+    // zero case has its own test below.
+    + `agg_checks=${state.checks === undefined ? 40 : state.checks}\n`
+    + `agg_fail=0\nagg_skip=0\nagg_unproven=0\nagg_unproven_names=""\n`
     + `${finishSource()}\nfinish\n`;
   const r = spawnSync('bash', ['-c', body], { encoding: 'utf8' });
   const vf = join(out, 'verdict.txt');
@@ -207,6 +212,12 @@ test('a clean run writes GREEN and exits 0', () => {
   assert.match(String(r.verdict), /^GREEN 2 device script\(s\) ran/);
 });
 
+test('a run that ran scripts and reported no checks is a precondition, not a green', () => {
+  const r = runFinish({ failed: 0, ran: 2, checks: 0 });
+  assert.equal(r.code, 2);
+  assert.match(String(r.verdict), /^PRECONDITION 2 device script\(s\) ran and reported no checks/);
+});
+
 // The runner's list of scripts is the only thing that makes a device script run, and it is a
 // hardcoded list in tools/ci-device-run.sh. A script in the tree that is not in it is a suite that
 // exists, passes on a machine where someone runs it by hand, and never runs in CI - while the run
@@ -218,9 +229,22 @@ test('a clean run writes GREEN and exits 0', () => {
 // not in CI belongs on a list of exceptions with the reason, not on no list at all.
 test('every device script in the tree is one the runner actually runs', () => {
   const runner = readFileSync(join(root, 'tools/ci-device-run.sh'), 'utf8');
+  // The list is either the loop's own words or the `battery=` default the loop iterates, because a
+  // restricted run (DEVICE_TEST_SCRIPTS) has to be able to narrow it without editing the battery.
   const loop = runner.match(/\nfor s in ([^;]+); do/);
   assert.ok(loop, 'tools/ci-device-run.sh must still have the `for s in ...; do` list this test reads');
-  const listed = loop[1].trim().split(/\s+/);
+  let listed = loop[1].trim().split(/\s+/);
+  if (listed.length === 1 && listed[0].startsWith('$')) {
+    const name = listed[0].replace(/^\$\{?/, '').replace(/\}?$/, '');
+    // The last non-empty assignment: a restricted run starts from `battery=""` and builds it from
+    // DEVICE_TEST_SCRIPTS, and the default the battery runs on is the literal at the end of the
+    // if/else. Reading the first match would read the empty initialiser and call every script missing.
+    const defs = [...runner.matchAll(new RegExp(`\\n\\s*${name}="([^"]*)"`, 'g'))]
+      .map((m) => m[1].trim())
+      .filter((v) => v.length > 0);
+    assert.ok(defs.length > 0, `the loop iterates $${name}, so a ${name}="..." default must exist for this test to read`);
+    listed = defs[defs.length - 1].split(/\s+/);
+  }
   const inTree = readdirSync(join(root, 'tools'))
     .filter((f) => /^device-tests-.+\.sh$/.test(f))
     .map((f) => `tools/${f}`)
