@@ -184,16 +184,26 @@ test('the two clocks are reported as two numbers, with where the platform window
   assert.doesNotMatch(r.text, /gap_ms=/, 'a subtracted gap is what the check could not defend');
 });
 
-test('a platform total far longer than the process life fails the run', () => {
+// The reconciliation used to be judged, and it cannot be: `pre_activity_ms = cold_start_ms -
+// am_start_total_ms` is only a window offset if both intervals end at the same instant, and they do
+// not (cold ends after swap returned, TotalTime ends when the platform calls the activity drawn). A
+// probe moved the median by +423 ms for a +400 ms insert placed after the frame, and five healthy
+// runs on one commit read 307, 623, 671, -169, 529 - an 840 ms spread against a 600 ms bound. So the
+// two numbers are reported and the difference is printed with its distribution, and nothing is
+// asserted on it. These two tests pin that it is REPORTED rather than silently dropped: the same
+// inputs that used to be two failures now appear in the output and the run passes.
+test('a platform total longer than the process life is reported, not failed', () => {
   const r = drive({ FAKE_COLD: '700', FAKE_GAP: '800' });
-  assert.equal(r.status, 1, r.text);
-  assert.match(r.text, /more than 600 ms longer than this process's whole life/);
+  assert.equal(r.status, 0, r.text);
+  assert.match(r.text, /pre_activity_ms=-800/);
+  assert.match(r.text, /reported_not_judged=1/);
 });
 
-test('a platform window that begins after main() fails the run', () => {
+test('a window that appears to begin after main() is reported, not failed', () => {
   const r = drive({ FAKE_COLD: '2000', FAKE_GAP: '-1200' });
-  assert.equal(r.status, 1, r.text);
-  assert.match(r.text, /begins 1200 ms into this process's life, but main\(\) was reached after 7 ms/);
+  assert.equal(r.status, 0, r.text);
+  assert.match(r.text, /pre_activity_ms=1200/);
+  assert.match(r.text, /startup two_clocks values_ms=.* spread_ms=/);
 });
 
 test('a launch that was not cold fails the run', () => {

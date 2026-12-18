@@ -210,6 +210,7 @@ run_cold() { # run_cold <index>: writes the measurement line to $SHOTS/cold-<i>.
 medians=""
 langs=""
 steadies=""
+pres=""
 ocs=""
 lps=""
 lpos=""
@@ -298,12 +299,20 @@ while [ "$i" -lt "$RUNS" ]; do
   else
     pre_activity=$((cold - total))
     say "startup run=$i cold_start_ms=$cold am_start_total_ms=$total am_start_wait_ms=$wait pre_activity_ms=$pre_activity pre_main_ms=$pre_main app_ms=$app wait_ms=$waitms draw_ms=$draw blit_ms=$blitms swap_ms=$swapms start_ticks=$start_ticks pid=$RUN_LINEPID live_pid=$RUN_LIVE resolution_ms=$res"
-    if [ "$pre_activity" -lt "-$CROSS_MS" ]; then
-      die "run $i: the platform's TotalTime ($total ms) is more than $CROSS_MS ms longer than this process's whole life ($cold ms). A launch can precede the fork by a little, not by that much, so one of the two clocks is scaled wrong"
-    fi
-    if [ "$pre_activity" -gt "$((pre_main + CROSS_MS))" ]; then
-      die "run $i: the platform's window begins $pre_activity ms into this process's life, but main() was reached after $pre_main ms and the activity is launched before main runs. The two clocks cannot be reconciled, so one of them is wrong"
-    fi
+    # REPORTED, NOT JUDGED. The two numbers are printed side by side and their difference is kept
+    # because it is worth looking at, but it is not compared against a bound any more. The reason is
+    # measured rather than argued: `pre_activity_ms = cold_start_ms - am_start_total_ms` is only a
+    # window offset if both intervals END at the same instant, and they do not - cold_start_ms ends
+    # after ruu_gfx_swap() returned, TotalTime ends when the platform considers the activity drawn.
+    # A probe (branch probe/startup-total-vs-cold, run 50302131655) inserted a known 400 ms AFTER the
+    # frame was handed over and moved the median pre_activity_ms by +423 ms while TotalTime moved
+    # 206 ms inside its own spread, so the difference carries post-frame work one for one.
+    # AND THE QUANTITY'S OWN NOISE IS LARGER THAN THE TOLERANCE IT USED TO BE JUDGED AGAINST: on one
+    # commit and one image, five healthy unprobed runs (50290104948) read 307, 623, 671, -169, 529 -
+    # an 840 ms spread against CROSS_MS=600, and a sign that is not even stable. A bound inside its
+    # own noise does not detect a wrong clock; it reports which side of the noise a run landed on.
+    # So the difference is reported with its distribution below and asserted on by nothing.
+    pres="$pres $pre_activity"
   fi
   if [ "$cold" -lt "$FLOOR_MS" ]; then
     die "run $i: cold_start_ms=$cold is below the $FLOOR_MS ms floor, so the process was not cold or the start was not read"
@@ -379,6 +388,15 @@ if [ "$fail" -ne 0 ]; then
   die "startup regressed: total median ${median} ms against a ${BAR_MS} ms ceiling (min $lo, max $hi), language share median ${lang_median} ms against a ${LANG_BAR_MS} ms bar (min $lang_lo, max $lang_hi). Both bars move only with a recorded run id and a reason, in docs/STARTUP.md"
 fi
 say "startup verdict=PASS total_median_ms=$median total_bar_ms=$BAR_MS lang_median_ms=$lang_median lang_bar_ms=$LANG_BAR_MS api_level=${api_level:-unknown} abilist=${abilist:-unknown}"
+
+# The two clocks, with the distribution rather than a verdict. A single value judged against a
+# constant cannot be told apart from that constant's own noise; the spread across the runs can.
+if [ -n "${pres// /}" ]; then
+  pre_lo=$(printf '%s\n' $pres | sort -n | head -1)
+  pre_hi=$(printf '%s\n' $pres | sort -n | tail -1)
+  pre_med=$(median_of "$pres")
+  say "startup two_clocks values_ms=$(echo $pres | sed 's/^ //') min_ms=$pre_lo median_ms=$pre_med max_ms=$pre_hi spread_ms=$((pre_hi - pre_lo)) reported_not_judged=1 (a bound inside this spread would report which side of the noise a run landed on, not a wrong clock; see the note in the run loop and docs/STARTUP.md)"
+fi
 
 # --- 3a. what pre_main_ms is made of ---------------------------------------------------------
 # pre_main_ms is the largest part of the language's share of a cold start, and until now it was one
