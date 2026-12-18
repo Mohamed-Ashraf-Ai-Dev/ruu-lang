@@ -148,6 +148,10 @@ fn main() {
       while n < 5 {
         match sound::pool_trigger(&mut p) { Ok(_) => { } Err(e) => { print("pool-trigger ERR " + e.code); } }
         n += 1;
+        // Each trigger's own offset, so the test can assert the GAP between two triggers rather than
+        // the total. Five queued triggers is five channel round trips, so a total is queue depth
+        // wearing a timing's clothes - the same shape as the retrigger bound above it.
+        print("pool-trigger-ms " + to_string(n) + " " + to_string(time::now_millis() - t0));
       }
       print("pool-5-triggers-ms " + to_string(time::now_millis() - t0));
       print("pool-triggered " + to_string(p.triggered));
