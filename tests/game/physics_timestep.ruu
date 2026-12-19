@@ -85,7 +85,9 @@ fn main() {
   fails += check("4 fps stays finite and bounded", bad == 0, "bad_frames " + to_string(bad));
   //    The floor's near face is y = 9.5 and the box is 0.5 tall, so its centre rests at 9.25; a
   //    body that went through the floor would be past 9.5 and keep falling.
-  fails += check("4 fps lands on the floor, does not tunnel", near(physics::y(&w2, box), 9.25, 0.01), "y " + to_string(physics::y(&w2, box)));
+  //    The face and the height give an exact 9.25, so it is pinned at 1e-6 rather than held to a centimetre:
+  //    the landing is geometry, and a solver change that moves it by a thousandth is a regression.
+  fails += check("4 fps lands on the floor, does not tunnel", near(physics::y(&w2, box), 9.25, 1.0e-6), "y " + to_string(physics::y(&w2, box)));
   fails += check("4 fps comes to rest on the floor", physics::is_sleeping(&w2, box) && glmath::abs(physics::vy(&w2, box)) < 0.01, "sleeping " + to_string(physics::is_sleeping(&w2, box)) + " vy " + to_string(physics::vy(&w2, box)));
 
   // 4. frames that are never exactly one step: 600 frames of 16.6 ms against a 16.667 ms step.

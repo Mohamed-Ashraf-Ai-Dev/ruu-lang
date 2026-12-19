@@ -287,5 +287,40 @@ fn main() {
     to_string(k_dy1) + ", its next step vy " + to_string(k_v2));
   if !wj_ok { fails += 1; }
 
+  // (wk) The two counters that answer one question. awake_bodies and sleeping_bodies are what a game reads to
+  // decide whether to keep stepping; is_sleeping is what a reader checks a body with. Both wake() and sleep()
+  // move the counters themselves, so all three agree in the same breath. Before this fix the counters moved
+  // one step later in both directions, and a game that stops stepping when awake_bodies is 0 stopped for a
+  // frame after waking something.
+  var m = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut m, 1.0 / 60.0);
+  physics::set_sleep(&mut m, true, 0.05, 0.05, 0.5);
+  let mpost = physics::add_static_box(&mut m, 0.0, 0.0, 0.2, 0.2);
+  let marm = physics::add_box(&mut m, 0.7, 0.0, 1.0, 0.2, 1.0);
+  let mj = physics::add_revolute_joint(&mut m, mpost, marm, 0.0, 0.0);
+  physics::set_joint_limits(&mut m, mj, -1.0, 0.5);
+  physics::set_joint_motor(&mut m, mj, 2.0, 100.0);
+  i = 0;
+  while i < 600 { physics::step(&mut m, 1.0 / 60.0); i += 1; }
+  let m_asleep = physics::is_sleeping(&m, marm);
+  let m_aw0 = physics::awake_bodies(&m);
+  let m_sl0 = physics::sleeping_bodies(&m);
+  let m_woke = physics::wake(&mut m, marm);
+  let m_aw1 = physics::awake_bodies(&m);
+  let m_sl1 = physics::sleeping_bodies(&m);
+  let m_is1 = physics::is_sleeping(&m, marm);
+  let m_slept = physics::sleep(&mut m, marm);
+  let m_aw2 = physics::awake_bodies(&m);
+  let m_sl2 = physics::sleeping_bodies(&m);
+  let m_is2 = physics::is_sleeping(&m, marm);
+  let wk_ok = m_asleep && m_aw0 == 0 && m_sl0 == 1 && m_woke && m_aw1 == 1 && m_sl1 == 0 && !m_is1 &&
+    m_slept && m_aw2 == 0 && m_sl2 == 1 && m_is2;
+  print((if wk_ok { "PASS " } else { "FAIL " }) + "(wk) the awake counters move with wake and with sleep, not one step later: before, awake_bodies " +
+    to_string(m_aw0) + " sleeping_bodies " + to_string(m_sl0) + " and the arm asleep " + to_string(m_asleep) +
+    "; after wake returns " + to_string(m_woke) + ", awake_bodies " + to_string(m_aw1) + " sleeping_bodies " + to_string(m_sl1) +
+    " is_sleeping " + to_string(m_is1) + "; after sleep returns " + to_string(m_slept) + ", awake_bodies " + to_string(m_aw2) +
+    " sleeping_bodies " + to_string(m_sl2) + " is_sleeping " + to_string(m_is2));
+  if !wk_ok { fails += 1; }
+
   print("FAILS " + to_string(fails));
 }
