@@ -1989,8 +1989,8 @@ pub fn button_state_report(a: &App) -> string {
 
 fn style_index(a: &App, id: int64) -> int64 {
   var k: int64 = 0;
-  while k < a.st.ids.len() as int64 {
-    if a.st.ids[k as uint64] == id { return k; }
+  while k < kitbutton::count(&a.st) {
+    if kitbutton::button_id_at(&a.st, k) == id { return k; }
     k += 1;
   }
   return 0 - 1;
@@ -2012,10 +2012,10 @@ fn check_buttons(a: &App, b: &kit::Box) -> string {
   if b.id != 0 {
     let k = style_index(a, b.id);
     if k >= 0 {
-      let st = a.st.styles[k as uint64];
+      let st = kitbutton::style_at(&a.st, k);
       var want = st.bg;
-      if a.st.off[k as uint64] { want = st.bg_disabled; }
-      else if a.st.pressed == b.id { want = st.bg_pressed; }
+      if kitbutton::disabled_at(&a.st, k) { want = st.bg_disabled; }
+      else if kitbutton::pressed_id(&a.st) == b.id { want = st.bg_pressed; }
       if b.bg != want {
         s = s + "id=" + to_string(b.id) + " painted=" + to_string(b.bg) + " want=" + to_string(want) + "; ";
       }
