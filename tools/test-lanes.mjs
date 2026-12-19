@@ -72,15 +72,17 @@ function weights() {
   return w;
 }
 
-// A file named in the table has the cost measured for it, including 0: a 0 means its time is inside a
-// neighbour's figure, because the TAP names tests and not files, and the lane total stays exact. A file
-// the table does not name is new since the measurement, so it takes default_seconds and still moves the
-// split instead of counting as free.
+// A POSITIVE number is a measurement. ANYTHING ELSE IS UNKNOWN, and unknown takes default_seconds.
+//
+// This used to read a 0 as "its time is inside a neighbour's figure, so the lane total stays exact",
+// and 69 of the 484 weights are 0. That is not a measurement: a 0 in this table came from a file the
+// recording run did not time, and sharding it as free is a guess that the file costs nothing - the
+// same guess that made a 12.6 s entry stand for a 280 s file. A number with no measurement behind it
+// is worse than a missing one, because a missing one takes the default and a wrong one sizes a lane.
 function cost(file, w) {
   const s = w.seconds[file];
-  if (typeof s === 'number') return Math.max(0, s);
-  const measuredPool = new Set(w.measured?.pool || []);
-  return measuredPool.has(file) ? 0 : w.default_seconds;
+  if (typeof s === 'number' && s > 0) return s;
+  return w.default_seconds;
 }
 
 // Longest processing time first, ties broken by path so the same tree always gives the same lanes.
