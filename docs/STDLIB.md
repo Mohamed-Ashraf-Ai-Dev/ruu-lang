@@ -1493,7 +1493,7 @@ this list is the map, so a module is findable from here.
 - `files`: the tree operations on top of `fs::`: atomic writes, recursive walk, copy, read_lines, remove_tree. (this file)
 - `fmath`: Float helpers, written in Ruu.
 - `fmt`: format strings in the syntax a Java or Kotlin programmer knows (`{0}`, `{1:04d}`, `{2:.2f}`), with a typed argument list instead of varargs. (this file)
-- `font`: the ordinary text call on a real face: shaped, antialiased glyphs from a TrueType face, measured, wrapped and drawn in pixels, at a weight, with `gfx::draw_text` as the named fallback when no face loaded. (this file)
+- `font`: a real TrueType face drawn on a canvas: load, measure, wrap, draw, with the bitmap font as the named fallback. (this file)
 - `fontdraw`: shaped Arabic text rasterized once and drawn from a cache, so a label that repeats pays the shaping on the first frame only. (this file)
 - `fontmetrics`: measure a line over a `ttf::Font`: width, wrap, ascent, descent, line height, in pixels or 1/256 px. (docs/FONTMETRICS.md)
 - `frame`: the frame loop for Android GPU apps over the `ruu_gfx_*` seam: the surface wait, dt, and surface recreation. (this file)
@@ -1521,7 +1521,7 @@ this list is the map, so a module is findable from here.
 - `kittext_gpu`: Android-side adapter that plugs the real text stack into kit. (docs/KIT.md)
 - `nfc`: Unicode normalization in plain Ruu: NFD, NFC and is_nfc, generated from the Unicode 17.0 tables. (this file)
 - `particles`: a deterministic 2D particle system in plain Ruu. (docs/GAME_PARTICLES.md)
-- `paths`: vector paths on any `gfx` seam: polylines, quadratic and cubic curves, polygon fill and widened strokes, in fixed point, so every backend draws the same pixels. (this file)
+- `paths`: outlines as fixed-point data, and the rasteriser that fills and strokes them. (this file)
 - `physics`: a full 2D rigid-body engine in plain Ruu: circles, boxes and convex polygons, a sweep-and-prune broadphase, contact manifolds, a sequential-impulse solver with friction, warm starting and restitution, distance/revolute/prismatic/weld joints with limits and motors, CCD, sleeping and a fixed timestep. (docs/GAME_PHYSICS.md)
 - `reactive`: signals and effects with automatic dependency tracking, written in Ruu. (docs/SITE.md)
 - `regex`: regular expressions over UTF-8 text, on the vendored PCRE2. (this file)
@@ -1697,76 +1697,199 @@ once per module that needs it. `docs/FONTMETRICS.md` is the full page.
 
 ## Bundled Ruu modules: `font`
 
-The ordinary text call, on a real face (`import font;`). `gfx::draw_text` is a 5x7 bitmap font - one
-weight, no antialiasing, integer scaling - and it is still there, but it is not what an app should
-draw with. `font::` gives shaped, antialiased glyphs from a TrueType face, measured in pixels,
-wrapped in pixels, at a weight.
+Drawing a real face (`import font;`): a TrueType face parsed by `ttf`, shaped by `shape`, drawn by
+`shapedraw`, measured and wrapped in pixels. `gfx::draw_text` is a 5x7 bitmap font - one weight, no
+antialiasing, integer scaling - and it is still what this module falls back to when no face parsed,
+but it is not what an app should draw with.
 
-Everything here is in pixels. A size is the em size in pixels, and `line_h(f, px)` is the face's own
-line height at that size, which is what a caller should space lines with; `ascent`, `descent` and
-`cap` give the rest of the line box. The layout layer under it (`shape::`) works in 1/256 of a pixel,
-because a glyph origin is fractional, and `shapedraw::` converts once at that boundary, so a caller
-of this module never sees 1/256 of anything.
+`font` imports `gfx`, so a program that uses it needs the gfx module on its module roots (a project
+lists `engine/gpu` under `modules` in `ruu.json`) and draws on a backend that provides it: drawing
+reaches `gfx`'s `extern "C"` entry points, so the interpreter stops there and the llvm build is
+where a canvas is real. `ttf`, `shape` and `fontmetrics` need nothing beyond the standard library.
 
-Loading answers `Result<Font>`: `from_bytes(data)`, `from_bytes_pair(reg, bold)`, `from_asset(name)`
-and `from_asset_pair(reg, bold)` for the files the Android build packaged, and `load(path)` for a
-file on disk. `empty()` is a font with nothing loaded. The fallback is named rather than hidden:
-`loaded(&f)` is false when no face parsed, and `draw` then calls `gfx::draw_text` at the scale
-nearest the requested size, so a program that cannot read its face still draws words instead of
-nothing.
+The two weights are `REGULAR` and `BOLD`. A `Font` holds a regular face and, optionally, a bold one;
+`BOLD` draws with the bold face when one was loaded and the regular face when it was not, so
+`has_bold(f)` is how a caller that cares finds out instead of guessing.
 
-Two weights, `REGULAR` and `BOLD`. `BOLD` draws with the bold face when one was loaded and with the
-regular face when it was not, and `has_bold(&f)` says which, so a caller that cares can check instead
-of guessing.
+Construction is six calls. `empty()` is a face that draws nothing, so every call falls back.
+`from_bytes(data)` and `from_bytes_pair(reg, bold)` parse bytes the caller already has, `load(path)`
+reads a font file, and `from_asset(name)` / `from_asset_pair(reg, bold)` read the app's own
+`assets/` through the wrapper's file bridge. `from_asset` does **not** fall back to the filesystem: a
+function that tried the asset service and then the filesystem would fail differently depending on
+where it runs, so there are two functions and no guessing - on a host without the wrapper it answers
+`asset::no_wrapper`. Bytes that are not a TrueType face are `font::parse` ("these bytes are not a
+TrueType face"), and a path that cannot be read is `font::io`.
 
-Measuring and wrapping: `measure(&f, s, px, weight)`, `measure_right` for a right-to-left line, and
-`wrap(&f, s, px, max_w, weight)` / `wrap_right`. Drawing: `draw(c, &f, s, x, y_base, px, weight,
-color)`, `draw_right` (which takes `x_right`), `draw_center` (which takes `cx`), and
-`draw_paragraph(c, &f, s, x, y_base, max_w, px, line_h, weight, color)`, which wraps the string and
-draws the lines one `line_h` apart.
+`loaded(f)` and `has_bold(f)` answer the state; `face(f, weight)` hands back the `ttf::Font` a
+weight draws with, which is a copy and owns neither the font nor its buffers. The vertical numbers
+are `line_h(f, px)`, `ascent(f, px)`, `descent(f, px)` and `cap(f, px)`; with no face loaded they are
+the bitmap font's own - 7 scale, 7 scale, 0 and 5 scale, for the scale nearest the size - so a
+program without a face still spaces lines and aligns chrome text.
 
-The face-level functions take a `ttf::Font` directly, for a caller that loaded and measured a face
-itself: `measure_face`, `measure_face_right`, `wrap_face`, `draw_face`, `draw_face_right`,
-`draw_paragraph_face`, and the `_fp` variants (`measure_face_fp`, `measure_face_right_fp`,
-`wrap_face_fp`, `draw_face_fp`, `draw_face_right_fp`) that take and answer 1/256-pixel fixed point,
-forwarded to `fontmetrics`.
+`measure(f, s, px, weight)` is the drawing measurement: it rounds to nearest, so it agrees with the
+ink and with where `draw` puts the next thing. A layout width rounds up instead so a box can never be
+narrower than its text, and that is `kittext::measure`; the two differ by a pixel whenever the shaped
+width has a half pixel in it, and `tests/width_rounding.test.js` holds both to it.
+`measure_right(f, s, px, weight)` is the width `draw_right` places, which is not the same number when
+the line is not symmetric. `wrap(f, s, px, max_w, weight)` breaks on spaces into lines that each
+measure at most `max_w`, and `wrap_right(f, s, px, max_w)` does it for a line drawn from the right.
 
-`tests/font_asset.test.js` loads a face through the wrapper's asset stand-in and tells a loaded face
-from the fallback (a face measures "ii" narrower than "WW" and leaves antialiased pixels; the bitmap
-fallback measures them equal and leaves none). `tests/one_text_path.test.js` pins that `font`
-measures through `fontmetrics` rather than around it. `tests/draw_text_rename.test.js` holds the
-drawing entry points' names.
+Drawing takes a canvas and a baseline: `draw(c, f, s, x, y_base, px, weight, color)` puts the left
+edge at `x`, `draw_right` puts the right edge at `x_right`, `draw_center` centres on `cx`, and
+`draw_paragraph(c, f, s, x, y_base, max_w, px, line_h, weight, color)` wraps and draws each line
+`line_h` lower, using the same measurement for both so a line never overflows the width.
+
+The kit, the glyph atlas and the cached-run module each carry their own `ttf::Font` - a fallback
+chain, one face per atlas - and need the same drawing without a `font::Font` wrapper. Those are
+`measure_face`, `measure_face_right`, `wrap_face`, `draw_face`, `draw_face_right` and
+`draw_paragraph_face`, and their fixed-point twins `measure_face_fp`, `measure_face_right_fp`,
+`wrap_face_fp`, `draw_face_fp` and `draw_face_right_fp`, which take and place origins in 1/256 px.
+They are the only place in the language where a pixel becomes fixed point for text: every module that
+draws a glyph goes through one of them, so "which unit is this coordinate" has one answer.
+
+This is the whole surface in one program, run on this tree with a subset face that ships with it:
+
+```ruu
+import font;
+
+fn main() {
+  let face = match font::load("examples/kit-demo/amiri_subset.ttf") {
+    Ok(f) => { f }
+    Err(e) => { print(e.code + ": " + e.message); return; }
+  };
+  print("loaded " + to_string(font::loaded(&face)));
+  print("bold " + to_string(font::has_bold(&face)));
+  print("measure " + to_string(font::measure(&face, "Hello", 24, font::REGULAR)));
+  print("ascent " + to_string(font::ascent(&face, 24)));
+  print("descent " + to_string(font::descent(&face, 24)));
+  print("line_h " + to_string(font::line_h(&face, 24)));
+  let lines = font::wrap(&face, "the quick brown fox jumps", 16, 60, font::REGULAR);
+  print("lines " + to_string(lines.len() as int64));
+}
+```
+
+```text
+loaded true
+bold false
+measure 50
+ascent 27
+descent 15
+line_h 42
+lines 4
+```
+
+The drawing calls are shown as a check rather than a run, because a canvas is memory until a backend
+with `gfx`'s externs writes it:
+
+```ruu check
+import font;
+import gfx;
+
+fn main() {
+  let face = match font::load("examples/kit-demo/amiri_subset.ttf") {
+    Ok(f) => { f }
+    Err(e) => { print(e.code); return; }
+  };
+  var c = gfx::new_canvas(240, 120);
+  gfx::clear(c, gfx::rgba(20, 24, 32, 255));
+  let ink = gfx::rgba(240, 240, 240, 255);
+  font::draw(&mut c, &face, "Hello", 8, 32, 24, font::REGULAR, ink);
+  font::draw_center(&mut c, &face, "Hello", 120, 72, 24, font::REGULAR, ink);
+  font::draw_paragraph(&mut c, &face, "wrapped over the width", 8, 104, 200, 16, font::line_h(&face, 16), font::REGULAR, ink);
+}
+```
+
+`tests/font.test.js` pins the parse and the fallback, `tests/font_asset.test.js` the asset path over
+the same stand-in `asset` uses, `tests/font_copies.test.js` that a copied `Font` keeps working, and
+`tests/one_text_path.test.js` that this module measures through `fontmetrics` and not around it.
 
 ## Bundled Ruu modules: `paths`
 
-Vector paths on any `gfx` seam (`import paths;`): polylines, quadratic and cubic curves, polygon fill
-and widened strokes. Every point is stored in fixed point, 1/256 of a pixel, so a path built from the
-same numbers draws the same pixels on every backend.
+Outlines as data, and the rasteriser that fills and strokes them (`import paths;`). A `Path` is a
+list of subpaths of vertices in fixed point - 1/256 px - so the geometry is exact integers and the
+same on every backend; the calls take and return `float64` pixels, and `i2f(v)` reads a stored
+coordinate back as pixels.
 
-A path is a `Path` from `new()`, built with `move_to(&mut p, x, y)`, `line_to`, `quad_to(cx, cy, x,
-y)`, `cubic_to(c1x, c1y, c2x, c2y, x, y)` and `close(&mut p)`, all taking `float64` pixels; `i2f(v)`
-turns a stored 1/256 value back into pixels.
+Building one: `new()`, `move_to(p, x, y)` starts a subpath, `line_to(p, x, y)` adds a vertex
+(starting a subpath if there is no current point), `quad_to(p, cx, cy, x, y)` flattens a quadratic
+curve to 16 segments and `cubic_to(p, c1x, c1y, c2x, c2y, x, y)` a cubic to 24, both a fixed count
+so the shape does not depend on the size, and `close(p)` marks the current subpath closed. A subpath
+that is never closed keeps its explicit segments only: the scan does not add the closing edge, and
+neither does `stroke`. The `Path` struct's fields are public (`xs`, `ys`, `start`, `closed`, `cx`,
+`cy`, `open`), which is how `ttfpath` builds a glyph outline without a second representation.
 
-`fill(c, &p, color)` fills even-odd over all subpaths, `fill_nonzero` fills by winding number
-instead, and `stroke(c, &p, width, color)` widens the outline with butt caps and bevel joins.
-`coverage_nonzero(&p, &mut out, mw, mh)` writes a coverage mask instead of drawing, for a caller that
-composites itself.
+Filling: `fill(c, p, color)` is even-odd and `fill_nonzero(c, p, color)` is the nonzero winding rule
+that a TrueType glyph outline expects, where overlapping contours add. Both are 4x4 supersampled per
+pixel, so a pixel's cover is a count out of 16 scaled to 0-255: 255 fully inside, 127 on an edge.
+An opaque colour takes the rectangle fast path and anything translucent is blended.
 
-Anti-aliasing is supersampled, and the two axes are separate on purpose: four subscanlines per pixel
-row (`SUB`) and sixteen subpixel columns per pixel (`SUBX`). Vertical supersampling is what a fill
-pays for on every row; horizontal resolution is what a glyph origin landing between pixels needs,
-because the shaper hands the drawer 1/256 px in x. An earlier attempt raised both together and made
-every fill about three times dearer - the module's own note puts the price entirely in the 4x in
-subscanline count, with the per-subscanline cost identical at both resolutions (69 ns against 65 ns,
-`tests/fillcost/main.ruu`) - and it also drew nothing at pen phase 0, because the vertical scan
-position was still computed with the horizontal unit. Both units are named in the module so that
-mistake cannot be made by accident.
+`coverage_nonzero(p, out, mw, mh)` runs the same scan with its plot calls redirected into a mask:
+cell `(i, j)` of `out` receives the cover the fill would have plotted at pixel `(i, j)` of a surface
+whose origin is the path's own. Nothing is drawn, so a caller that rasterises a glyph once and
+replays the mask every frame draws the same pixels by construction rather than by a second
+implementation of the scan. This is the one fill that runs without a canvas:
 
-`set_fill_aet(on)` and `fill_aet_enabled()` switch the active-edge-table fill. `set_cover_check(on)`
-and `cover_leaks()` are a test gate rather than a per-fill cost: with the check on, every fill that
-returns scans the row it used and counts any column it left non-zero, so a flush that stops zeroing
-turns a suite red instead of leaving it green. Off by default.
+```ruu
+import paths;
 
-`tests/fillcost/main.ruu` is where the fill's price was measured, `tests/cover_reuse.test.js` drives
-the coverage check, and `tests/ttf_cff.test.js` fills CFF outlines through it. `ttfpath` turns a
-glyph outline into a `paths::Path` and `shapedraw` draws shaped text with it.
+fn main() {
+  var p = paths::new();
+  paths::move_to(&mut p, 0.0, 0.0);
+  paths::line_to(&mut p, 4.0, 0.0);
+  paths::line_to(&mut p, 4.0, 4.0);
+  paths::close(&mut p);
+
+  var mask: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < 16 { mask.push(0); i += 1; }
+  paths::coverage_nonzero(&p, &mut mask, 4, 4);
+  print("corner " + to_string(mask[0]));
+  print("inside " + to_string(mask[3]));
+  print("edge " + to_string(mask[5]));
+  print("i2f " + to_string(paths::i2f(384)));
+  print("aet " + to_string(paths::fill_aet_enabled()));
+  print("leaks " + to_string(paths::cover_leaks()));
+}
+```
+
+```text
+corner 127
+inside 255
+edge 127
+i2f 1.5
+aet true
+leaks 0
+```
+
+`stroke(c, p, width, color)` outlines the path: each segment becomes a quad `width` wide with a
+triangle at every join, and a width whose half is zero or less draws nothing. `fill`, `fill_nonzero`
+and `stroke` all need a canvas, so the check below is where they are shown:
+
+```ruu check
+import gfx;
+import paths;
+
+fn main() {
+  var c = gfx::new_canvas(64, 64);
+  gfx::clear(c, gfx::rgba(0, 0, 0, 255));
+  var p = paths::new();
+  paths::move_to(&mut p, 8.0, 8.0);
+  paths::line_to(&mut p, 56.0, 8.0);
+  paths::line_to(&mut p, 32.0, 56.0);
+  paths::close(&mut p);
+  paths::fill(&mut c, &p, gfx::rgba(255, 128, 0, 255));
+  paths::stroke(&mut c, &p, 2.0, gfx::rgba(255, 255, 255, 255));
+}
+```
+
+Two switches are for tests, not for programs. `set_fill_aet(false)` runs the full scan instead of the
+active-edge-table one, so a test can diff the two on the same shape and prove the fast path changed
+no pixel (`fill_aet_enabled()` reads it back). `set_cover_check(true)` makes every fill scan the cover
+row it used and count what it left dirty, and `cover_leaks()` reports the count: "every row flushes,
+so every touched column is zeroed" is a claim about an exit path that a pixel test cannot see, so it
+is asserted rather than inferred. Both are off in the default state a program gets, and the cover
+check costs a scan per fill.
+
+`tests/cover_reuse.test.js` pins the reused cover row and `tests/glyphatlas_gate.test.js` the mask
+that replays it; `tests/ttf_cff.test.js` drives `glyph_path` through this module for a CFF outline.
+

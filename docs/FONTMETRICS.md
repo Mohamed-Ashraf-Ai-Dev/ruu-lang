@@ -105,7 +105,7 @@ fn main() {
 
 - **No drawing.** There is no canvas, no glyph, no colour; `font::draw` and `gfx::` are the drawing
   half, and they measure through this module rather than around it.
-- **No font loading.** A face comes from `font::` or `ttf::`.
+- **No font loading.** A face comes from `font::` (`font::load`, `font::from_bytes`, `font::from_asset`, and the `*_pair` forms for a bold face) or from `ttf::` when the bytes are already in hand. The `font::` section of `docs/STDLIB.md` has every one of those calls with what each answers when it fails, which is the part this module leaves out on purpose.
 - **No `wrap_rtl_fp`.** Wrapping in fixed point exists for left-to-right lines only; a right-to-left
   column wraps in pixels, or measures in fixed point and converts with `fp_to_px` first. That is the
   current surface, not a hidden default.
