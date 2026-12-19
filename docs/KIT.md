@@ -229,8 +229,9 @@ SinglePos and PairPos lookups it names.
 
 A font without GPOS gets native hmtx advances only, with no GPOS positioning.
 There is no generated-table positioning fallback. The old `mark_data.ruu` and
-`kern_data.ruu` modules remain as diagnostic records, not a second source of
-positions for the shaper. PairPos applies both placement and advance fields;
+`kern_data.ruu` modules were diagnostic records only, never a source of
+positions for the shaper, and they have been deleted: the generator no longer
+emits them. PairPos applies both placement and advance fields;
 GDEF mark filtering sets are honoured when present. The focused regressions in
 `tests/arabic_marksets.test.js` cover those rules, absent-GPOS behaviour, and
 cursive parent-y attachment.
