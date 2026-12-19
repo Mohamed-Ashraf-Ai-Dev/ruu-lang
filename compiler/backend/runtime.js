@@ -778,7 +778,16 @@ export function runMain(fn) {
       setExit(1);
       return;
     }
-    throw e;
+    // Anything left is a defect in this backend, not in the program: a program's own failures
+    // are RuuTrap and RuuExit, and every one of those is reported above. Report this one the
+    // same way, as a located `runtime error` line, so that a raw host exception never reaches a
+    // user from generated code. Before this, an unexpected host error escaped to the worker's
+    // error handler and surfaced as a bare JavaScript message with exit 1 and no output at all.
+    const at = calls.last && calls.last.line
+      ? `${calls.last.file ? `${shortPath(calls.last.file)}:` : ''}${calls.last.line}:${calls.last.col}: `
+      : '';
+    errLine(`${at}runtime error [backend] the js backend failed while running this program: ${e && e.message ? e.message : String(e)}`);
+    setExit(1);
   }
 }
 
