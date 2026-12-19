@@ -1,0 +1,25 @@
+// CONTROL: the string in the element comes from a LOCAL that also owns a block. If the struct
+// literal borrows instead of copying, freeing the element's field double-frees the local's block.
+struct P { name: string, n: int64, }
+struct W { v: Vec<P>, }
+fn main() {
+  let args = os::args();
+  match string::parse_int(args[0]) {
+    Ok(kk) => {
+      var w = W { v: Vec::new() };
+      var sink: int64 = 0;
+      var r: int64 = 0;
+      let rounds = kk as int64;
+      while r < rounds {
+        var nv: Vec<P> = Vec::new();
+        var nm: string = to_string(r) + "-shared";
+        nv.push(P { name: nm, n: 1 });
+        w.v = nv;
+        sink = sink + w.v.len() as int64;
+        r += 1;
+      }
+      print("shared-string elements " + to_string(rounds) + ", len " + to_string(sink));
+    }
+    Err(_) => { print("bad n"); }
+  }
+}
