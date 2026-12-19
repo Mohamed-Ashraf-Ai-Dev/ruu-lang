@@ -365,7 +365,18 @@ const didNotRun = native.filter((r) => !r.exactErr && (r.ran === false
 // A row this gate could not measure is not a green: a missing toolchain, a broken build or a
 // missing fixture all read as "nothing to report" otherwise, which is how a gate measures nothing
 // and still passes. Node-hosted rows are exempt only because they are never judged.
-const skipped = rows.filter((r) => r.error && r.backend === 'llvm');
+// A SKIP IS A SKIP ON EVERY BACKEND. This counted llvm rows only, so a table that printed two
+// SKIPPED lines for js and wasm ended with "0 skipped" underneath them: the count measuring nothing,
+// in the one line a reader takes as the whole table's verdict. Every row the table printed as SKIPPED
+// is counted here and NAMED, and the summary states how many rows were actually measured, because a
+// summary is a claim about the rows above it and nothing else.
+const skipped = rows.filter((r) => r.error);
+// The exit code keeps the meaning it had: a row that could not run on the backend this tool judges
+// (llvm) fails the run. A js or wasm row that could not run is COUNTED and NAMED above and does not
+// set the code, because those two backends are measured for their numbers and gated elsewhere.
+const skippedFatal = skipped.filter((r) => r.backend === 'llvm');
+const skippedNote = skipped.length ? ` (${skipped.map((r) => `${r.backend}/${r.shape}`).join(', ')})` : '';
+const measuredRows = rows.length - skipped.length;
 // A row the counter refused to measure is neither a red nor a green: it is a run that proved
 // nothing, and it must fail. Without this bucket a saturated row on a declared-leak row fell through
 // every other filter and the tool exited 0 on a number it had already called void.
@@ -374,7 +385,7 @@ for (const r of rssWitness) {
   const note = `${r.shape}: peak RSS grew ${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} B counted - more than ${WITNESS_RATIO}x, so the two instruments describe different programs; the counter is the verdict for this row`;
   if (json) console.error(`note: ${note}`); else console.log(`note: ${note}`);
 }
-const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped`;
+const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped${skippedNote} - ${measuredRows} of ${rows.length} rows measured`;
 if (json) console.error(`summary: ${summary}`);
 else { console.log(''); console.log(`summary: ${summary}`); }
-process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skipped.length ? 1 : 0);
+process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skippedFatal.length ? 1 : 0);
