@@ -216,17 +216,29 @@ if (doc) {
     const ceilBreach = nativeRows.filter((r) => String(verdictOf(r)).startsWith('CEILING BREACHED'));
     if (!ceilBreach.length) ok('no ceiling breached', 'every row that declares a ceiling is at or under it');
     else fail('no ceiling breached', `over the ceiling they declare, so a construct measured clean has started leaking: ${ceilBreach.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against ceiling ${(ROW_OF.get(r.shape) || {}).ceilBlocks} blocks / ${(ROW_OF.get(r.shape) || {}).ceil} B`).join(', ')} - this is not a stale declaration: nothing about it is expected to move`);
+    // THE OTHER DIRECTION OF UNJUDGED: a row whose expectation word the judge does not know is a row
+    // nothing measured, and the gate passed it (measured: expect 'weird' printed "unknown expectation"
+    // and the gate said LEAK GATE PASSED, exit 0). An unjudged row is not a green here either.
+    const unknownVerdict = nativeRows.filter((r) => String(verdictOf(r)) === 'unknown expectation');
+    if (!unknownVerdict.length) ok('every row has an expectation this gate can judge', 'no row came back unjudged');
+    else fail('every row has an expectation this gate can judge', `unjudged because the expectation word is not one the judge knows: ${unknownVerdict.map((r) => `${r.shape} (expect ${JSON.stringify(r.expect)})`).join(', ')} - a row nothing can judge is not a green`);
     if (!staleDecl.length) ok('no stale declaration', 'every declared-leak row is at or above its floor');
     else fail('no stale declaration', `under its floor, so the leak it declares is gone: ${staleDecl.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against floor ${(ROW_OF.get(r.shape) || {}).floor} B`).join(', ')} - move the row in tools/leak/shapes.mjs with a reason that names the commit`);
-    console.log(`verdict: ${freedLeaks.length} program red, ${staleDecl.length} stale declaration, ${ceilBreach.length} ceiling breached, ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
+    console.log(`verdict: ${freedLeaks.length} program red, ${staleDecl.length} stale declaration, ${ceilBreach.length} ceiling breached, ${unjudged.length} not judged, ${unknownVerdict.length} unjudged by expectation (of ${nativeRows.length} llvm rows)`);
     // NOT A VERDICT, AND NOT NOTHING. Peak RSS growing by more than the row's own bytes, over the same
     // window, while the exact counter read flat is the one thing the counter cannot report about
     // itself: either it stopped seeing something real or it stopped interposing. It must not red - it
     // would be a row with two judges - but it is printed on every run as a count, so the day it stops
     // being zero the run says so in a sentence instead of in a red somebody deletes.
+    // A RATE IS PRINTED ONLY WHERE ITS NOISE FLOOR IS UNDER THE BAR. The peak-RSS band was measured on
+    // this tree at ~200 kB whatever n is (deltas of +96/-4/-160/+132 kB across 50,000..800,000 on
+    // vecstring), so below n = band/BAR the band divided by n is itself bigger than the bar and a
+    // "witness" would fire on page watermark. Above it, the rate means something and is printed.
+    const RSS_BAND_BYTES = 200 * 1024;
+    const witnessRateMeaningful = (r) => (r.rowN || n) * BAR >= RSS_BAND_BYTES;
     const witnesses = nativeRows.filter((r) => typeof r.blocksPer === 'number' && typeof r.perIter === 'number'
-      && r.bytesPer <= r.blocksPer * 0 && r.perIter > r.bytesPer + BAR);
-    console.log(`witness: ${witnesses.length} row${witnesses.length === 1 ? '' : 's'} where peak RSS grew more than the row's own bytes plus the ${BAR} B noise bar while the exact counter read flat${witnesses.length ? ` (${witnesses.map((r) => `${r.shape} +${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} counted`).join('; ')})` : ''}`);
+      && witnessRateMeaningful(r) && r.bytesPer <= r.blocksPer * 0 && r.perIter > r.bytesPer + BAR);
+    console.log(`witness: ${witnesses.length} row${witnesses.length === 1 ? '' : 's'} where peak RSS grew more than the row's own bytes plus the ${BAR} B noise bar while the exact counter read flat${witnesses.length ? ` (${witnesses.map((r) => `${r.shape} +${r.perIter.toFixed(1)} B/iteration at n=${r.rowN || n} against ${r.bytesPer.toFixed(2)} counted, band ${(RSS_BAND_BYTES / 1024).toFixed(0)} kB`).join('; ')})` : ''}`);
   }
 }
 

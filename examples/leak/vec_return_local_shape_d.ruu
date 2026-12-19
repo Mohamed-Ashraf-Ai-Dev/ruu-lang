@@ -1,0 +1,31 @@
+// REPRO, NOT A PASSING TEST. Shape D of the returned-Vec family, the shape compiler/stdruu/ttf.ruu:1263
+// dict_operands has: a Vec local declared fresh, handed a Vec this body built, the source re-pointed, and
+// the local returned. The caller owns the returned header only if the callee's return is proved fresh, and
+// that proof refuses a local that is assigned - so the caller never frees it.
+// WAS RED on main 4f6e0a24 at 4.00 blocks / 136.00 B per iteration, answers correct. CLOSED in three
+// commits on fix/assign-frees-old-v2, each with its own control: 3cf5d615 the store frees the block it
+// replaces (3.00 / 112.00), 90caed02 the return proof accepts a local assigned only from blocks this
+// frame built (1.00 / 24.00), and this commit the assigned local frees its FINAL value at exit - flat at
+// 7 blocks / 4,230 B at n=100,000 and 200,000, 0.00 / 0.00, answers identical throughout. Row:
+// todo-01M9J0E753N5RQG21E44D5J8ZW.
+fn pick(n: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  var ops: Vec<int64> = Vec::new();
+  ops.push(n);
+  out = ops;
+  ops = Vec::new();
+  return out;
+}
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    let g = pick(i);
+    acc = acc + g[0];
+    i += 1;
+  }
+  print("done vec_return_local_shape_d " + to_string(n) + " acc {acc}");
+  return core::ok(());
+}
