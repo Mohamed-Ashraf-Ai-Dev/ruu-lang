@@ -6948,6 +6948,18 @@ export class Generator {
     return this.helper(`${deep ? 'dclone' : 'clone'}_${typeKey(ty)}`, (fname) => this.makeClone(fname, ty, deep));
   }
 
+  // True when a value of this type owns a block through a field, so a copy of it must duplicate
+  // that field to own what the element descriptor frees. Only structs can: a string or bytes
+  // field is a pointer to a character block the value does not own until something copies it.
+  ownsBlockField(ty, depth = 0) {
+    if (!ty || depth > 4) return false;
+    if (ty.k === 'prim' && (ty.name === 'string' || ty.name === 'bytes')) return true;
+    if (!(ty.k === 'named' && ty.kind === 'struct')) return false;
+    let info;
+    try { info = this.structInfo(ty.name); } catch { return false; }
+    return info.fields.some((f) => this.ownsBlockField(f.ty, depth + 1));
+  }
+
   invName(structName) {
     return this.helper(`inv_${structName}`, (fname) => this.makeInv(fname, structName));
   }
@@ -11750,6 +11762,17 @@ FnGen.prototype.call = function (e) {
       // value where the parameter is a trait object becomes a fat block.
       v = this.coerceForTarget(v, p.ty, e.args[i]);
       const aliasedArg = !!v.aliased;
+      // A BINDING PASSED TWICE. The last read of a local is marked $owned and moves its block into
+      // the callee, which frees it as an owned parameter - but the binding's own scope-end free
+      // still fires, so one block is freed twice and a correct program aborts in free(). The other
+      // occurrence of the same binding is an earlier read and is copied, which is why exactly one
+      // of the two paths was safe. When the same binding appears in more than one argument, every
+      // occurrence is a copy: the callee owns what it is given, and the binding keeps its own.
+      const a0 = e.args[i];
+      const argName = a0 && a0.type === 'Path' && a0.segments?.length === 1 ? a0.segments[0] : null;
+      if (v.owned && argName && e.args.some((o, j) => j !== i && mentionsName(argName, o))) {
+        v = new V(v.lty, v.text, v.ruuTy, v.ty);
+      }
       v = this.maybeClone(v); // by-value arguments are copies
       if (sig.dropParams?.has(i) && !aliasedArg && isVecTy(v.ty)) {
         // The callee frees this Vec. Pass the block itself only when it is provably ours and this is the
@@ -12627,6 +12650,37 @@ FnGen.prototype.vecMethod = function (e, t, elem) {
   if (name === 'push') {
     let v = this.expr(e.args[0]);
     if (v.aliased) v = this.maybeClone(v); // push(vv[0]) stores a copy, not the shared block
+    // An element whose type owns a block through a field OWNS that block once it is in the Vec:
+    // the element descriptor frees it at drop, so a shared pointer - a string literal, or a block
+    // another binding still holds - would be freed when it was never heap, or freed twice. The
+    // element block itself is the literal's own and the push already takes it, so the string field
+    // is duplicated IN PLACE rather than the whole element being copied: one allocation per
+    // owning field, and nothing orphaned. This is what makes the descriptor's premise true.
+    // Only a Vec reached through a STRUCT FIELD has an element descriptor that frees these fields
+    // at drop, so only there does the copy have an owner. A local Vec's drop frees no element
+    // fields today, so duplicating there would be a copy nobody frees - measured as 1.00 block per
+    // iteration on the borrowed-string control. Scoped by the receiver, which is what decides it.
+    const vecInField = e.callee.object && e.callee.object.type === 'Field';
+    if (vecInField && elem && elem.k === 'named' && elem.kind === 'struct' && e.args[0]?.type === 'StructLit') {
+      const lit = e.args[0];
+      const info = this.g.structInfo(elem.name);
+      info.fields.forEach((f, i) => {
+        if (!(f.ty && f.ty.k === 'prim' && (f.ty.name === 'string' || f.ty.name === 'bytes'))) return;
+        const init = (lit.fields ?? []).find((x) => x.name === f.name)?.value;
+        // Only a field the element does not already own is duplicated: a value this body built
+        // (to_string, a concat) arrives as a block the element owns, and duplicating it would
+        // orphan the original - measured as one stranded block per element. A literal is static
+        // bytes and a local is somebody else's block, so both are copied here.
+        if (init && freshStringValue(this.g, this.curFn, init, 0)) return;
+        const addr = this.reg();
+        this.ins(`  ${addr} = getelementptr i8, ptr ${v.text}, i64 ${i * 8}`);
+        const cur = this.reg();
+        this.ins(`  ${cur} = load ptr, ptr ${addr}`);
+        const dup = this.reg();
+        this.ins(`  ${dup} = call ptr @ruu_rt_str_dup(ptr ${cur})`);
+        this.ins(`  store ptr ${dup}, ptr ${addr}`);
+      });
+    }
     // A plain value pushed into a Vec of optionals wraps as some, as the interpreter
     // does; a concrete value pushed into a Vec of trait objects becomes a fat block.
     v = this.coerceForTarget(v, elem, e.args[0]);
