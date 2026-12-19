@@ -1,0 +1,10 @@
+{
+  "name": "Ruu Tensor Bench",
+  "package": "dev.ruu.tensorbench",
+  "versionCode": 1,
+  "entry": "main.ruu",
+  "permissions": [],
+  "minSdk": 24,
+  "targetSdk": 35,
+  "sign": "debug"
+}
