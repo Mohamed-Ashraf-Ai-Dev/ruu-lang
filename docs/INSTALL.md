@@ -13,6 +13,7 @@ versions and paths in them are that machine's.
 | check, run, test and build `--backend=js` | Node.js 20 or newer, or nothing at all if you use the standalone distribution |
 | build `--backend=llvm` or `--backend=wasm` | the same, plus a zig distribution (0.17.1), see [Native and WebAssembly builds](#native-and-webassembly-builds) |
 | build an APK | the same as native, plus the vendored C archives (docs/ANDROID_PLATFORM.md) |
+| use `sql::` (SQLite) | the same as `--backend=js`, plus the SQLite archive: `compiler/backend/vendor/sqlite/build.sh` builds it with `zig cc` |
 
 There is no package manager to configure, no build step and no network access at compile time. The
 compiler is JavaScript, and `bin/ruu.js` is the whole command line.
@@ -27,14 +28,12 @@ is installed system-wide.
 
 The release workflow attaches one per platform to a GitHub release, as
 `ruu-lang-<version>-<platform>.tar.gz` with a `SHA256SUMS.txt` beside it. Check what a release
-actually carries before you quote a download: the
-[v1.0.3 release](https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang/releases/tag/v1.0.3) carries
-`ruu-lang-1.0.3-linux-x64.tar.gz`, `-linux-arm64`, `-darwin-x64`, `-darwin-arm64` and `-win-x64`,
-and the `v1.0.0` tag carries no platform tarball. To build a standalone tarball from a checkout
-instead:
+actually carries before you quote a download: the assets are listed on the release page itself.
+To build a standalone tarball from a checkout instead (`<version>` is the release you are
+installing):
 
 ```sh
-git clone --branch v1.0.0 https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
+git clone --branch v<version> https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
 cd ruu-lang
 node tools/dist.mjs --platforms=linux-x64 --out=dist
 ```
@@ -99,7 +98,7 @@ This is the shortest path if you already have Node.js 20 or newer, and it is the
 want to read or change the compiler.
 
 ```sh
-git clone --branch v1.0.0 https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
+git clone --branch v<version> https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
 cd ruu-lang
 node bin/ruu.js --version
 node bin/ruu.js run examples/fib.ruu

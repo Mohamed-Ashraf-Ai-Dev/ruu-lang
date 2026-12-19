@@ -6,8 +6,10 @@ Both parts are wired into the compiler and callable from Ruu source:
 
 1. **`crypto::*` and `Vec<T>`** are natives, implemented in `std/crypto.js` and `std/vec.js`
    and reached from the interpreter through its native table.
-2. **Twenty-one modules in `std/`** (core, collections, math, float, string, io, os, process, ffi, filesystem,
-   network, reflect, time, json, binary, testing, path, rand, wasm) are JavaScript modules registered through one interface. The checker
+2. **Twenty-five modules in `std/`** (core, collections, math, float, string, io, os, process, ffi,
+   filesystem, network, reflect, time, json, binary, testing, path, rand, wasm, image, text, sqlite, zip,
+   sdl, regex) are JavaScript modules registered through one interface; `MODULES` in `std/registry.js` is
+   the list, and it is the count to trust. The checker
    takes their signatures from `std/signatures.js`, the interpreter takes their
    implementations from `std/registry.js`, and the types they name (`Result`, `StdError`,
    `JsonValue`, `Map`, `StrMap`, `StrSet`) come from `std/prelude.js`. Nothing has to be imported:
@@ -1474,52 +1476,78 @@ Every module below is one `.ruu` file in `compiler/stdruu/`. The sections above 
 this list is the map, so a module is findable from here.
 
 - `android`: platform services for programs built with `ruu build android`: HTTPS GET, sound, the accelerometer and the ...
+- `androidapi`: the dynamic bridge: a program names an Android class, method or field at run time and the wrapper performs the call by reflection, so an Android API with no typed module is reachable without new Java and without rebuilding classes.dex. (this file)
 - `arabic`: shaping for Arabic text in pure Ruu, with no font and no native code, so it runs on every backend ...
 - `asset`: the files packaged with the app, read through the wrapper's file bridge; outside the wrapper every call is `asset::no_wrapper`. (docs/ASSET.md)
+- `bidi`: the paragraph direction, level pass, mirroring and default-ignorable hiding that the shapers and the kit text path share; pure Ruu with no import and no native call, so every backend builds it. (this file)
 - `bignum`: arbitrary-precision integers in pure Ruu.
+- `binio`: binary integers in plain Ruu: little-endian words, LEB128 varint with zigzag, and crc32. (this file)
+- `calendar`: civil dates in plain Ruu: day numbers, weekday, month and year arithmetic with clamping, ISO week, format and parse. (this file)
 - `canvas`: the complete HTML Canvas 2D API, written in Ruu.
+- `casefold`: case-insensitive compare and search in plain Ruu, on simple case folding from CaseFolding.txt, Unicode 17.0. (this file)
 - `channel`: a typed call bridge between the app and the Android wrapper.
 - `collide`: 2D collision tests in plain Ruu: boxes, circles, segments, swept motion and a broad phase. (docs/GAME_COLLIDE.md)
 - `colls`: Small Vec helpers, written in Ruu.
 - `csv`: RFC 4180 parse and format in Ruu, quoting only where it is needed. (this file)
+- `duration`: an exact number of milliseconds, with the units a program names and a text form that round-trips through parse. (this file)
 - `files`: the tree operations on top of `fs::`: atomic writes, recursive walk, copy, read_lines, remove_tree. (this file)
 - `fmath`: Float helpers, written in Ruu.
+- `fmt`: format strings in the syntax a Java or Kotlin programmer knows (`{0}`, `{1:04d}`, `{2:.2f}`), with a typed argument list instead of varargs. (this file)
+- `font`: the ordinary text call on a real face: shaped, antialiased glyphs from a TrueType face, measured, wrapped and drawn in pixels, at a weight, with `gfx::draw_text` as the named fallback when no face loaded. (this file)
+- `fontdraw`: shaped Arabic text rasterized once and drawn from a cache, so a label that repeats pays the shaping on the first frame only. (this file)
 - `fontmetrics`: measure a line over a `ttf::Font`: width, wrap, ascent, descent, line height, in pixels or 1/256 px. (docs/FONTMETRICS.md)
+- `frame`: the frame loop for Android GPU apps over the `ruu_gfx_*` seam: the surface wait, dt, and surface recreation. (this file)
 - `gamepad`: read game controllers through the browser's Gamepad API, on top of `js`. (docs/GAME_WEBHOST.md)
 - `gl`: WebGL from Ruu. The raw layer is the gl_* functions (one per WebGL call, handles are int32, 0 is "none"); on ... (docs/GL.md)
 - `gl2d`: a 2D sprite library on top of gl. (docs/GL.md)
 - `gl3d`: a small 3D scene library on top of gl: meshes (cube, sphere, plane, cylinder, or your own), a camera ... (docs/GL.md)
 - `glmath`: the small maths the gl libraries need, written in Ruu (the language has no sin or cos of its own). (docs/GL.md)
+- `glyphatlas`: shaped text drawn from a cached layout and per-glyph bitmaps, so any string draws at blit cost once its glyphs are baked. (this file)
+- `gsub`: GSUB/GDEF binary parsing and lookup enumeration read straight from the font bytes, with no fontTools, for the shaper. (this file)
+- `heap`: a priority queue (binary heap) in plain Ruu: O(log n) push and pop, ties drained in push order, O(n log k) top_k. (this file)
 - `http`: an HTTP/1.x reply you can read over a socket: `httpmsg` plus the transport, one import. (this file)
 - `httpmsg`: the same reply read from bytes: status, reason, headers in wire order, the body as bytes, chunked decoded, no socket in it, so wasm builds it. (this file)
-- `heap`: a priority queue (binary heap) in plain Ruu: O(log n) push and pop, ties drained in push order, O(n log k) top_k. (this file)
-- `calendar`: civil dates in plain Ruu: day numbers, weekday, month and year arithmetic with clamping, ISO week, format and parse. (this file)
+- `itemize`: which font draws which character, one character at a time over a display-order string; `bidi` decides the order, this decides the font. (this file)
 - `iter`: Lazy iterators, written in Ruu.
 - `js`: call ANY JavaScript library from Ruu (browser build, `--backend=js --target=html`). (docs/SITE.md)
 - `kit`: app UI in Ruu — flexbox layout, then widgets on top of canvas + text:: + touch. (docs/KIT.md)
 - `kitbutton`: buttons as tagged kit::Boxes plus a touch state machine. (docs/KIT.md)
 - `kitdraw`: draws a kit layout tree onto the software canvas of the app's `gfx` module (the same Canvas the Android ... (docs/KIT.md)
+- `kitfaces`: the faces an app ships, asked for explicitly, so `kit` imports no font module of its own and an app that draws with the phone's faces carries no font bytes. (docs/KIT.md)
+- `kitfont`: real outline text for kit, shared by every app that supplies `font_plex`, `font_data`, `ttf`, `shape` and `paths` beside its entry file. (docs/KIT.md)
 - `kitscroll`: a vertical scroll container over a kit::Box subtree. (docs/KIT.md)
 - `kitscrolldraw`: draws a kitscroll content tree on the software canvas, clipped to the viewport. (docs/KIT.md)
 - `kittext`: text metrics and text runs for kit, by dependency injection. (docs/KIT.md)
 - `kittext_gpu`: Android-side adapter that plugs the real text stack into kit. (docs/KIT.md)
+- `nfc`: Unicode normalization in plain Ruu: NFD, NFC and is_nfc, generated from the Unicode 17.0 tables. (this file)
 - `particles`: a deterministic 2D particle system in plain Ruu. (docs/GAME_PARTICLES.md)
+- `paths`: vector paths on any `gfx` seam: polylines, quadratic and cubic curves, polygon fill and widened strokes, in fixed point, so every backend draws the same pixels. (this file)
 - `physics`: a full 2D rigid-body engine in plain Ruu: circles, boxes and convex polygons, a sweep-and-prune broadphase, contact manifolds, a sequential-impulse solver with friction, warm starting and restitution, distance/revolute/prismatic/weld joints with limits and motors, CCD, sleeping and a fixed timestep. (docs/GAME_PHYSICS.md)
 - `reactive`: signals and effects with automatic dependency tracking, written in Ruu. (docs/SITE.md)
+- `regex`: regular expressions over UTF-8 text, on the vendored PCRE2. (this file)
+- `router`: a screen stack for a single-activity Ruu app: the app stays one activity, the screens are drawn by Ruu, and the stack decides which one is on top. (this file)
 - `scene`: a 2D scene graph in plain Ruu. (docs/GAME_SCENE.md)
+- `screen`: the drawable area of the app as values a program reads instead of infers: `area()` and `insets()`, in pixels. (this file)
+- `sdl`: window and video through the vendored SDL3. (this file)
+- `shape`: Arabic shaping, combining marks and bidi layout on top of `ttf`. (this file)
+- `shapedraw`: draw shaped text onto a `gfx` canvas: the layout from `shape` plus the CPU glyph fill, which needs `gfx` and `paths`. (this file)
 - `sound`: real sound-file playback (wav/ogg/mp3 and anything else the platform decodes) for programs built with `ruu ... (docs/GAME_WEBHOST.md)
+- `sprite`: batched sprite drawing on the `gpu` module: quads with the same texture and tint go out in one draw call. (this file)
 - `sqlite`: a small SQL database in one file, or in memory.
+- `stream`: a reader that walks a file a chunk at a time, so a file bigger than memory still reads line by line. (this file)
+- `sysfont`: the device's own fallback faces: nothing is bundled, and a system face is read by prefix so an 18 MB CJK font costs what is parsed. (this file)
 - `text`: Small text helpers, written in Ruu on top of the string natives.
 - `touch`: pointer gestures on Android, written in Ruu on top of `channel`.
+- `ttf`: a minimal TrueType reader in pure Ruu: the sfnt directory, a format-4 or format-12 cmap, metrics, glyf outlines with composites resolved, and post 2.0 names. (this file)
+- `ttfpath`: glyph outlines as a `paths::Path`, for TrueType (`glyf`) and CFF (charstring) faces. (this file)
 - `tween`: easing functions and value tweens in plain Ruu. (docs/GAME_TWEEN.md)
+- `tz`: zone-aware time from a table the build generates, so every backend answers the same, and `tzdata_version()` says which rules a build carries. (this file)
 - `ui`: the site framework, written in Ruu. (docs/SITE.md)
+- `unicode`: grapheme clusters in plain Ruu, generated from the Unicode 17.0 break tables. (this file)
 - `vecs`: Generic helpers over a borrowed Vec, written in Ruu.
 - `web`: the browser, from Ruu. (docs/WEB.md)
 - `webaudio`: simple sound from Ruu through the browser's Web Audio API, on top of `js`. (docs/GAME_WEBHOST.md)
-- `unicode`: grapheme clusters in plain Ruu, generated from the Unicode 17.0 break tables. (this file)
-- `binio`: binary integers in plain Ruu: little-endian words, LEB128 varint with zigzag, and crc32. (this file)
-- `nfc`: Unicode normalization in plain Ruu: NFD, NFC and is_nfc, generated from the Unicode 17.0 tables. (this file)
-- `casefold`: case-insensitive compare and search in plain Ruu, on simple case folding from CaseFolding.txt, Unicode 17.0. (this file)
+- `zip`: gzip, zlib, raw deflate and zip archives, over the vendored miniz. (this file)
 
 ## How the modules are wired
 
@@ -1666,3 +1694,79 @@ truncates. Wrapping in fixed point exists for left-to-right lines only. There is
 font loading here. `tests/one_text_path.test.js` pins the arrangement: `font` measures through
 `fontmetrics` and not around it, `kittext` does the same, and the fixed-point constant is declared
 once per module that needs it. `docs/FONTMETRICS.md` is the full page.
+
+## Bundled Ruu modules: `font`
+
+The ordinary text call, on a real face (`import font;`). `gfx::draw_text` is a 5x7 bitmap font - one
+weight, no antialiasing, integer scaling - and it is still there, but it is not what an app should
+draw with. `font::` gives shaped, antialiased glyphs from a TrueType face, measured in pixels,
+wrapped in pixels, at a weight.
+
+Everything here is in pixels. A size is the em size in pixels, and `line_h(f, px)` is the face's own
+line height at that size, which is what a caller should space lines with; `ascent`, `descent` and
+`cap` give the rest of the line box. The layout layer under it (`shape::`) works in 1/256 of a pixel,
+because a glyph origin is fractional, and `shapedraw::` converts once at that boundary, so a caller
+of this module never sees 1/256 of anything.
+
+Loading answers `Result<Font>`: `from_bytes(data)`, `from_bytes_pair(reg, bold)`, `from_asset(name)`
+and `from_asset_pair(reg, bold)` for the files the Android build packaged, and `load(path)` for a
+file on disk. `empty()` is a font with nothing loaded. The fallback is named rather than hidden:
+`loaded(&f)` is false when no face parsed, and `draw` then calls `gfx::draw_text` at the scale
+nearest the requested size, so a program that cannot read its face still draws words instead of
+nothing.
+
+Two weights, `REGULAR` and `BOLD`. `BOLD` draws with the bold face when one was loaded and with the
+regular face when it was not, and `has_bold(&f)` says which, so a caller that cares can check instead
+of guessing.
+
+Measuring and wrapping: `measure(&f, s, px, weight)`, `measure_right` for a right-to-left line, and
+`wrap(&f, s, px, max_w, weight)` / `wrap_right`. Drawing: `draw(c, &f, s, x, y_base, px, weight,
+color)`, `draw_right` (which takes `x_right`), `draw_center` (which takes `cx`), and
+`draw_paragraph(c, &f, s, x, y_base, max_w, px, line_h, weight, color)`, which wraps the string and
+draws the lines one `line_h` apart.
+
+The face-level functions take a `ttf::Font` directly, for a caller that loaded and measured a face
+itself: `measure_face`, `measure_face_right`, `wrap_face`, `draw_face`, `draw_face_right`,
+`draw_paragraph_face`, and the `_fp` variants (`measure_face_fp`, `measure_face_right_fp`,
+`wrap_face_fp`, `draw_face_fp`, `draw_face_right_fp`) that take and answer 1/256-pixel fixed point,
+forwarded to `fontmetrics`.
+
+`tests/font_asset.test.js` loads a face through the wrapper's asset stand-in and tells a loaded face
+from the fallback (a face measures "ii" narrower than "WW" and leaves antialiased pixels; the bitmap
+fallback measures them equal and leaves none). `tests/one_text_path.test.js` pins that `font`
+measures through `fontmetrics` rather than around it. `tests/draw_text_rename.test.js` holds the
+drawing entry points' names.
+
+## Bundled Ruu modules: `paths`
+
+Vector paths on any `gfx` seam (`import paths;`): polylines, quadratic and cubic curves, polygon fill
+and widened strokes. Every point is stored in fixed point, 1/256 of a pixel, so a path built from the
+same numbers draws the same pixels on every backend.
+
+A path is a `Path` from `new()`, built with `move_to(&mut p, x, y)`, `line_to`, `quad_to(cx, cy, x,
+y)`, `cubic_to(c1x, c1y, c2x, c2y, x, y)` and `close(&mut p)`, all taking `float64` pixels; `i2f(v)`
+turns a stored 1/256 value back into pixels.
+
+`fill(c, &p, color)` fills even-odd over all subpaths, `fill_nonzero` fills by winding number
+instead, and `stroke(c, &p, width, color)` widens the outline with butt caps and bevel joins.
+`coverage_nonzero(&p, &mut out, mw, mh)` writes a coverage mask instead of drawing, for a caller that
+composites itself.
+
+Anti-aliasing is supersampled, and the two axes are separate on purpose: four subscanlines per pixel
+row (`SUB`) and sixteen subpixel columns per pixel (`SUBX`). Vertical supersampling is what a fill
+pays for on every row; horizontal resolution is what a glyph origin landing between pixels needs,
+because the shaper hands the drawer 1/256 px in x. An earlier attempt raised both together and made
+every fill about three times dearer - the module's own note puts the price entirely in the 4x in
+subscanline count, with the per-subscanline cost identical at both resolutions (69 ns against 65 ns,
+`tests/fillcost/main.ruu`) - and it also drew nothing at pen phase 0, because the vertical scan
+position was still computed with the horizontal unit. Both units are named in the module so that
+mistake cannot be made by accident.
+
+`set_fill_aet(on)` and `fill_aet_enabled()` switch the active-edge-table fill. `set_cover_check(on)`
+and `cover_leaks()` are a test gate rather than a per-fill cost: with the check on, every fill that
+returns scans the row it used and counts any column it left non-zero, so a flush that stops zeroing
+turns a suite red instead of leaving it green. Off by default.
+
+`tests/fillcost/main.ruu` is where the fill's price was measured, `tests/cover_reuse.test.js` drives
+the coverage check, and `tests/ttf_cff.test.js` fills CFF outlines through it. `ttfpath` turns a
+glyph outline into a `paths::Path` and `shapedraw` draws shaped text with it.
