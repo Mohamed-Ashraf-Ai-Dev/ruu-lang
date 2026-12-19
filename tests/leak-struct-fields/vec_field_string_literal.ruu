@@ -1,0 +1,7 @@
+struct Label { text: string, n: int64, }
+struct Ui { labels: Vec<Label>, }
+fn main() {
+  var ui: Ui = Ui { labels: Vec::new() };
+  ui.labels.push(Label { text: "lit", n: 1 });
+  print("ok");
+}

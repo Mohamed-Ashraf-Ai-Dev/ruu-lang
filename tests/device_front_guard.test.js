@@ -242,6 +242,47 @@ test('the wait gives up at the bound and reports the count instead of waiting fo
   assert.match(out, /RC=1 USED=4/, out);
 });
 
+// Run 50465271009: the poll succeeded at poll 2 - the screen had changed - and the stage then took a
+// fresh capture, compared THAT against the reference, found it identical and reported "nothing new
+// was drawn". Both statements were true of different moments and the verdict named the wrong one.
+// The frame the poll saw is now the frame the stage compares, so the evidence and the compared image
+// are the same object.
+test('the frame the poll saw is the frame it hands back, not a later capture', () => {
+  const d = mkdtempSync(join(dir, 'p-'));
+  const out = join(d, 'out');
+  mkdirSync(join(out, 'ref'), { recursive: true });
+  const counter = join(d, 'n');
+  const stub = join(d, 'adb');
+  writeFileSync(stub, [
+    '#!/bin/bash',
+    `case "$*" in *"screencap"*)`,
+    `  n=$(cat ${JSON.stringify(counter)} 2>/dev/null || echo 0); n=$((n+1)); printf '%s' "$n" > ${JSON.stringify(counter)}`,
+    `  if [ "$n" -ge 2 ]; then printf 'dialog-at-%s' "$n"; else printf 'same-frame'; fi ;;`,
+    'esac',
+    'exit 0',
+  ].join('\n'));
+  chmodSync(stub, 0o755);
+  const ref = join(out, 'ref', 'save-dialog-before.png');
+  writeFileSync(ref, 'same-frame');
+  const kept = join(out, 'kept.png');
+  const file = join(d, 't.sh');
+  writeFileSync(file, [
+    'set -uo pipefail',
+    `ADB=${stub}`,
+    `OUT=${out}`,
+    'OBSTRUCTION_POLLS=20',
+    'OBSTRUCTION_POLL_SECONDS=0',
+    extract('obstruction_shown'),
+    extract('wait_for_obstruction'),
+    `wait_for_obstruction ${JSON.stringify(ref)} ${JSON.stringify(kept)}; echo "RC=$? USED=$OBSTRUCTION_POLLS_USED"`,
+    `echo "KEPT=$(cat ${JSON.stringify(kept)} 2>/dev/null)"`,
+  ].join('\n'));
+  const r = spawnSync('bash', [file], { encoding: 'utf8' });
+  const text = String(r.stdout) + String(r.stderr);
+  assert.match(text, /RC=0 USED=2/, text);
+  assert.match(text, /KEPT=dialog-at-2/, `the frame the poll saw was not the frame handed back: ${text}`);
+});
+
 test('the stage waits before it photographs the dialog, and the verdict carries the poll count', () => {
   // Read from the script rather than from a copy, so removing the wait or dropping the count from
   // the verdict is a change to this test.

@@ -1779,7 +1779,22 @@ jobs:
     # so it does not gate every push or pull request.
     if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # PROVISIONAL, and the number is not derived from anything: 60 is chosen so that ONE complete
+    # device run can happen and be measured. The battery measures 27:06 on its own; this job reached
+    # 30:08 - its whole ceiling - with the scripts still running, and nobody knows what a complete
+    # push run costs end to end (setup, toolchain, zig, APK build, KVM, acceleration, boot, install,
+    # launch, scripts, evidence upload).
+    #
+    # TWO PUSHES HAVE NOW LOST THIS JOB TO THE SAME WALL CLOCK: #404's post-merge push was cancelled
+    # at 30:05, and #441's - the certification of the only memory-safety fix in the tree - at 30:08.
+    # That is why the number changes now rather than after the release.
+    #
+    # THE ROW STAYS OPEN UNTIL THE CEILING IS DERIVED: after the first complete device run, read its
+    # actual duration and set this from that measurement plus margin, the way the per-file caps are
+    # supposed to work. If the derived number is near 60, the battery gets shortened or split instead.
+    # A constant that does not fit the thing it limits is the defect this night was about, and
+    # replacing a too-small one with a too-large one is not a fix.
+    timeout-minutes: 60
     env:
       # The android-examples job builds one APK per example. The bridge script drives the wrapper
       # through the channel, so the default is the bridge demo (dev.ruu.androidapi), overridable per
