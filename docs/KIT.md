@@ -240,3 +240,41 @@ The embedded Amiri subset has GDEF version 1.2, with MarkGlyphSetsDef at header
 set 1, 27 glyphs; set 2, 7 glyphs; set 3, 8 glyphs. GPOS lookups 27, 28, 29,
 and 30 use those sets respectively. A missing MarkGlyphSetsDef means an absent
 filter, not an empty filter that excludes every mark.
+
+### Shaping features (GSUB)
+
+The GSUB stage list in `gsub.ruu` is fixed and runs in this order: `ccmp` + `locl`,
+then `isol`, `fina`, `medi`, `init` under their joining masks, then `rlig`, then
+`calt`, then `liga` + `rtlm` + `mark`. That is HarfBuzz's default order for
+Arabic.
+
+| Feature | Applied here | HarfBuzz default | Notes |
+| --- | --- | --- | --- |
+| `ccmp`, `locl` | yes | yes | |
+| `isol`, `fina`, `medi`, `init` | yes | yes | under per-position joining masks |
+| `rlig` | yes | yes | |
+| `calt` | yes | yes | added 9 Dec; three corpus strings need it |
+| `liga` | yes | yes | |
+| `rtlm` | yes | yes | |
+| `mark` | yes | yes | GSUB mark positioning lookups only |
+| `clig` | no | yes | no face we ship has a `clig` lookup |
+| `rclt` | no | yes | no face we ship has an `rclt` lookup |
+| `curs`, `kern`, `mkmk` | GPOS | GPOS | outside the GSUB port; see Runtime font positioning |
+
+A face whose shaping depends on `clig` or `rclt` will shape as if those features
+were off. Kerning parity is not expected from a face change either: `kern` is a
+GPOS feature and this port's GSUB stage list never touches it.
+
+Two properties the GSUB port holds, both from fixes on 9 Dec:
+
+A nested lookup may match within the parent's matched range, including positions
+before the position that triggered it, and it must not match anything outside
+that range. It matches against the glyphs as they stand when the parent fired,
+not against the glyphs the parent first matched: record `(2,17)` in the Allah
+chain inserts a glyph inside the range, and the glyph the next nested lookup needs
+first belongs to no member of the parent's original matched set. So the nested
+call is given the parent's matched span, not the parent's matched set.
+
+A lookup reports itself as applied only when the buffer changed. A type 5 context
+that matched but whose records changed nothing is not applied, and reporting it as
+applied is how the backward reach above was never attempted.
