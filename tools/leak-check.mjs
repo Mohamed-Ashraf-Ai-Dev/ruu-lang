@@ -76,6 +76,15 @@ const argOf = (name, dflt) => {
 const json = process.argv.includes('--json');
 const n = Number(argOf('n', '100000'));
 const only = argOf('backend', '');
+// A NAMED SUBSET, so the one row a change just added can be measured in the tool that owns the
+// arithmetic without a 43-row run. It is a measuring flag and not a gate: leak-gate still derives its
+// expected set from the whole table and reds a log with rows missing. A partial run therefore SAYS it
+// is partial, with the count it left out and their names, because a subset that reports like the whole
+// table is how "0 red" comes to mean nothing.
+const onlyRows = (argOf('rows', '') || '').split(',').map((x) => x.trim()).filter(Boolean);
+const unknownRows = onlyRows.filter((x) => !SHAPES.some((s) => s.shape === x));
+if (unknownRows.length) { console.error(`leak check: no row named ${unknownRows.join(', ')}`); process.exit(2); }
+const TABLE = onlyRows.length ? SHAPES.filter((s) => onlyRows.includes(s.shape)) : SHAPES;
 const threshold = 8; // RSS backstop, bytes per iteration a freed shape may still show
 // The exact counter's assertion is EQUALITY, not a bar: identical [blocks, bytes] at n and 2n. There
 // is no noise to clear and no threshold for anyone to move, which is the whole reason it is the
@@ -196,7 +205,7 @@ function exact(cmd, args) {
 const rows = [];
 for (const b of BACKENDS) {
   if (only && b.name !== only) continue;
-  for (const s of SHAPES) {
+  for (const s of TABLE) {
     if (b.error) { rows.push({ backend: b.name, ...s, error: b.error }); continue; }
     // A row with its own fixture gets its own program; the ten shared shapes use the one built above.
     let cmd = b.cmd, pre = b.pre;
@@ -282,8 +291,8 @@ if (json) {
   console.log(`     it judges every llvm row; peak RSS ${threshold} B/iteration is printed beside it as a witness and judges nothing;`);
   console.log(`     a shape declared leak or retained must stay above its floor, or this tool exits 1;`);
   console.log(`     node-hosted rows are node's peak RSS, an upper bound, and never pass or fail`);
-  console.log(`shapes (${SHAPES.length}):`);
-  for (const s of SHAPES) console.log(`  ${s.shape.padEnd(14)} ${s.what}`);
+  console.log(`shapes (${TABLE.length}${onlyRows.length ? ` of ${SHAPES.length}` : ''}):`);
+  for (const s of TABLE) console.log(`  ${s.shape.padEnd(14)} ${s.what}`);
   console.log('');
   console.log('backend      shape          expect         n      live  load  instrument        peak(n)  peak(2n)  RSS B/it  blocks/it  B/it  result');
   for (const r of rows) {
@@ -318,6 +327,12 @@ if (json) {
     const load = typeof r.exactLoad === 'number' ? r.exactLoad.toFixed(3) : '-';
     console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)}  ${result}`);
   }
+}
+// THE SUBSET ANNOUNCES ITSELF, after the table and before any verdict count, so a partial run cannot
+// be read as a clean one.
+if (onlyRows.length && !json) {
+  const excluded = SHAPES.map((s) => s.shape).filter((x) => !onlyRows.includes(x));
+  console.log(`PARTIAL RUN: ${TABLE.length} of ${SHAPES.length} rows, ${excluded.length} NOT MEASURED (${excluded.join(', ')}). The counts below judge only the rows above.`);
 }
 const native = rows.filter((r) => !r.error && r.backend === 'llvm');
 // One row belongs to one bucket: a declared-leak row that falls under its floor is counted as
