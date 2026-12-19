@@ -216,6 +216,28 @@ if (doc) {
     const ceilBreach = nativeRows.filter((r) => String(verdictOf(r)).startsWith('CEILING BREACHED'));
     if (!ceilBreach.length) ok('no ceiling breached', 'every row that declares a ceiling is at or under it');
     else fail('no ceiling breached', `over the ceiling they declare, so a construct measured clean has started leaking: ${ceilBreach.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against ceiling ${(ROW_OF.get(r.shape) || {}).ceilBlocks} blocks / ${(ROW_OF.get(r.shape) || {}).ceil} B`).join(', ')} - this is not a stale declaration: nothing about it is expected to move`);
+    // A ROW THAT ALLOCATED NOTHING MEASURED NOTHING. Its [blocks, bytes] pair is whatever the
+    // program's start-up left behind, so it is flat for a reason that has nothing to do with the
+    // shape, and a green from it is the stringarg row's story: the fixture stopped exercising what it
+    // was written for and every line still read clean. The counter reports allocations as well as
+    // what is still live because the two questions have different answers - a shape that frees
+    // everything and a shape that never allocated both read flat.
+    const didNotAllocate = nativeRows.filter((r) => typeof r.allocsPer === 'number' && r.allocsPer === 0);
+    if (!didNotAllocate.length) ok('no row allocated nothing', `every llvm row allocated between n and 2n (${nativeRows.filter((r) => typeof r.allocsPer === 'number').length} of ${nativeRows.length} rows carry the count)`);
+    else fail('no row allocated nothing', `DID NOT ALLOCATE: ${didNotAllocate.map((r) => `${r.shape} made ${r.allocsPer} allocations per iteration`).join(', ')} - a row that allocates nothing cannot leak, cannot be measured, and must not report green`);
+    // AND THE SAME VACUITY FROM THE OTHER SIDE: a declared-leak row under BOTH floors. Reading only the
+    // block floor let a row with the right block count and no bytes pass as neither red nor vacuous.
+    // BOTH FLOORS, and either one breached is vacuous. The old filter read the block floor only, so a
+    // row with the right block count and no bytes was neither red nor vacuous and passed as clean.
+    const underFloor = nativeRows.filter((r) => (r.expect === 'leak' || r.expect === 'retained') && r.kind !== 'bounded'
+      && typeof r.blocksPer === 'number' && typeof r.bytesPer === 'number'
+      && (r.blocksPer < (r.floorBlocks ?? 0) || r.bytesPer < (r.floor ?? 0)));
+    if (!underFloor.length) ok('no row under a floor', 'every declared-leak row is at or above both of its floors');
+    else fail('no row under a floor', `ALLOCATED NOTHING: ${underFloor.map((r) => {
+      const which = r.blocksPer < (r.floorBlocks ?? 0) && r.bytesPer < (r.floor ?? 0) ? 'both floors'
+        : r.blocksPer < (r.floorBlocks ?? 0) ? 'its block floor' : 'its byte floor';
+      return `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration is under ${which} (${r.floorBlocks} blocks / ${r.floor ?? 0} B)`;
+    }).join(', ')} - the leak it declares is gone, and a row under a floor is vacuous rather than green`);
     if (!staleDecl.length) ok('no stale declaration', 'every declared-leak row is at or above its floor');
     else fail('no stale declaration', `under its floor, so the leak it declares is gone: ${staleDecl.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against floor ${(ROW_OF.get(r.shape) || {}).floor} B`).join(', ')} - move the row in tools/leak/shapes.mjs with a reason that names the commit`);
     console.log(`verdict: ${freedLeaks.length} program red, ${staleDecl.length} stale declaration, ${ceilBreach.length} ceiling breached, ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
