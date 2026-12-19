@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Benchmark kernel: a tight loop of FLOAT64 arithmetic - multiply, add, compare,
+// subtract and accumulate, no calls and no allocation. Kept in a range where
+// every step is exact enough that two compilers agree on the checksum.
+// Prints "RESULT <checksum>" so bench/vs_c.mjs can cross-check implementations.
+fn main() {
+  var n: uint64 = 200000000;
+  let args = os::args();
+  for a in args {
+    if a == "quick" { n = 20000000; }
+  }
+  var x: float64 = 1.0;
+  var acc: float64 = 0.0;
+  var i: uint64 = 0;
+  while i < n {
+    x = x * 1.0000001 + 0.5;
+    if x > 1000000.0 { x = x - 1000000.0; }
+    acc = acc + x;
+    i += 1;
+  }
+  print("RESULT {acc as int64}");
+}
