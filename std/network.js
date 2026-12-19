@@ -50,6 +50,12 @@
 import { spawnSync } from 'node:child_process';
 import { BadArg, safe, ok } from './values.js';
 
+// The functions this module cannot serve on the interpreter or the js backend, and why. ONE
+// place for the sentence: the run-time trap and the build refusal both read this list, so the
+// two cannot drift apart.
+export const UNAVAILABLE_REASON = "interactive sockets are native there; the interpreter and the js backend have only one-shot http";
+export const UNAVAILABLE = ['net::dns_resolve', 'net::tcp_connect', 'net::tcp_send', 'net::tcp_recv', 'net::tcp_close', 'net::ws_connect', 'net::ws_send_text', 'net::ws_send', 'net::ws_recv', 'net::ws_recv_text', 'net::ws_close'];
+
 export const NET_TIMEOUT_MS = 10000; // the documented default for the plain three
 export const NET_TIMEOUT_MAX_MS = 600000;
 export const NET_MAX_REPLY = 16 * 1024 * 1024;
@@ -185,6 +191,7 @@ export function httpCall(method, url, body, allow, ms) {
   return parseReply(httpFetchRaw(method, url, body, allow, ms));
 }
 
+
 export function register(reg) {
   reg.define('net::http_get', 1, safe((url) => ok(httpCall('GET', url, null, reg.netAllow, NET_TIMEOUT_MS))));
   reg.define('net::http_get_ms', 2, safe((url, ms) => ok(httpCall('GET', url, null, reg.netAllow, checkTimeout(ms)))));
@@ -208,16 +215,22 @@ export function register(reg) {
   }));
   // Interactive sockets and DNS are native-only (llvm, including android): the interpreter
   // and the js backend have only the one-shot http above.
-  const native = (name) => () => { throw new BadArg('net::unsupported_backend', `${name} needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)`); };
+  // The sentence comes from UNAVAILABLE_REASON, the same string the build refusal reads, so the two
+  // cannot drift: tests/std_refusal_text.test.js fails the day one side is edited alone.
+  const native = (name) => () => { throw new BadArg('net::unsupported_backend', `${name} needs the llvm backend (${UNAVAILABLE_REASON})`); };
   reg.define('net::dns_resolve', 1, safe(native('net::dns_resolve')));
   reg.define('net::tcp_connect', 2, safe(native('net::tcp_connect')));
   reg.define('net::tcp_send', 2, safe(native('net::tcp_send')));
   reg.define('net::tcp_recv', 2, safe(native('net::tcp_recv')));
-  reg.define('net::tcp_close', 1, () => 0);
+  // A close cannot succeed on a backend that can never open the socket: returning 0 here told a
+  // program the socket closed, and returned a float where the signature says int64. It refuses like
+  // its siblings instead, so the two backends that cannot close also cannot claim to have.
+  reg.define('net::tcp_close', 1, safe(native('net::tcp_close')));
   reg.define('net::ws_connect', 1, safe(native('net::ws_connect')));
   reg.define('net::ws_send_text', 2, safe(native('net::ws_send_text')));
   reg.define('net::ws_send', 2, safe(native('net::ws_send')));
   reg.define('net::ws_recv', 1, safe(native('net::ws_recv')));
   reg.define('net::ws_recv_text', 1, safe(native('net::ws_recv_text')));
-  reg.define('net::ws_close', 1, () => 0);
+  reg.define('net::ws_close', 1, safe(native('net::ws_close')));
 }
+

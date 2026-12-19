@@ -18,7 +18,14 @@
 //   img::free(h) -> int64         releases the decoded pixels
 import { BadArg, safe } from './values.js';
 
-const native = () => { throw new BadArg('img::unsupported_backend', 'img::decode needs the llvm backend (stb_image is native there)'); };
+// The functions this module cannot serve on the interpreter or the js backend, and why. ONE
+// place for the sentence: the run-time trap and the build refusal both read this list, so the
+// two cannot drift apart.
+export const UNAVAILABLE_REASON = "stb_image is native there";
+export const UNAVAILABLE = ['img::blit', 'img::blit_rect', 'img::blit_rect_scaled', 'img::decode', 'img::free', 'img::height', 'img::px', 'img::width'];
+
+const native = () => { throw new BadArg('img::unsupported_backend', `img::decode needs the llvm backend (${UNAVAILABLE_REASON})`); };
+
 
 export function register(reg) {
   reg.define('img::decode', 1, safe(native));
@@ -30,3 +37,4 @@ export function register(reg) {
   reg.define('img::blit_rect_scaled', 11, safe(native));
   reg.define('img::free', 1, safe(native));
 }
+

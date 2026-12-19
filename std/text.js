@@ -15,7 +15,14 @@
 //   text::font_free/run_free/bm_free(h)    release
 import { BadArg, safe } from './values.js';
 
-const native = () => { throw new BadArg('text::unsupported_backend', 'text:: needs the llvm backend (FreeType + HarfBuzz + SheenBidi are native there)'); };
+// The functions this module cannot serve on the interpreter or the js backend, and why. ONE
+// place for the sentence: the run-time trap and the build refusal both read this list, so the
+// two cannot drift apart.
+export const UNAVAILABLE_REASON = "FreeType + HarfBuzz + SheenBidi are native there";
+export const UNAVAILABLE = ['text::bm_free', 'text::bm_h', 'text::bm_left', 'text::bm_px', 'text::bm_top', 'text::bm_w', 'text::font_ascent', 'text::font_descent', 'text::font_free', 'text::font_glyphs', 'text::font_height', 'text::font_load', 'text::glyph_render', 'text::run_cluster', 'text::run_free', 'text::run_gid', 'text::run_len', 'text::run_rtl', 'text::run_width', 'text::run_xadv', 'text::run_xoff', 'text::run_yoff', 'text::shape'];
+
+const native = () => { throw new BadArg('text::unsupported_backend', `text:: needs the llvm backend (${UNAVAILABLE_REASON})`); };
+
 
 export function register(reg) {
   reg.define('text::font_load', 1, safe(native));
@@ -42,3 +49,4 @@ export function register(reg) {
   reg.define('text::run_free', 1, safe(native));
   reg.define('text::bm_free', 1, safe(native));
 }
+
