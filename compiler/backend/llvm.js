@@ -24,7 +24,7 @@
 import { OWNED_STRING_RETURNS, ownedAggReturn, nonRetainingCallee, freshResultReturn } from '../../tools/leak/owned_returns.mjs';
 import { profile, ModeError } from './modes.js';
 import { writeFileSync, readFileSync, copyFileSync, mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, renameSync, unlinkSync, statSync } from 'node:fs';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve as resolvePath, relative, dirname, basename } from 'node:path';
@@ -4316,7 +4316,7 @@ function auditFreestanding(zig, rt, dir) {
       // The object is in place, so this worker is done with the directory: drop the claim that kept
       // eviction away from it. A worker that dies before this line leaves a claim that the eviction
       // rule treats as stale after the grace period, so a dead worker cannot pin a directory either.
-      try { unlinkSync(join(rtDir, `claim.${process.pid}`)); } catch {}
+      rtClaimRelease(rtDir);
       if (instrSites) run(['cc', prof.optFlag, ...prof.cflags, '-c', 'ruu_sites.c', '-o', 'ruu_sites.o']);
       const textLibs = textLink(null, ll);
       // A --link entry that is C or C++ SOURCE is compiled here, with this build's optimization
@@ -4478,6 +4478,54 @@ const RT_CACHE_CAP = (() => { const n = Number(process.env.RUU_RT_CACHE_CAP); re
 // directory of its own instead of sharing a directory nobody is going to finish.
 const RT_WAIT_MS = 120000;
 const RT_POLL_MS = 25;
+// A CLAIM HAS AN OWNER ONLY WHILE THAT OWNER IS HEARTBEATING. The claim is the mkdir and the pid in
+// claim.<pid> is read by nothing, so before this a killed worker left a directory that every later
+// build of the same flags waited RT_WAIT_MS for - two minutes of "slowness" that made every
+// measurement taken after a killed build suspect. The owner's heartbeat is a child process that
+// touches its claim file every RT_BEAT_MS (the parent's event loop is blocked inside execFileSync
+// while zig compiles, so a timer in the parent could never fire), and the waiter takes the claim over
+// once it has not moved for RT_STALE_MS. RT_WAIT_MS stays as the outer bound for a claim that IS
+// heartbeating, and a heartbeating claim is never taken over: that control is what keeps a slow build
+// from becoming two builds racing on one cache key.
+const RT_BEAT_MS = 2000;
+const RT_STALE_MS = 15000;
+const rtClaims = new Map();
+const RT_BEAT_SRC = "const fs=require('fs');const p=process.argv[1],pp=Number(process.argv[2]);"
+  + "const alive=(x)=>{try{process.kill(x,0);return true}catch{return false}};"
+  + "const t=()=>{try{const n=new Date();fs.utimesSync(p,n,n)}catch{process.exit(0)}};t();"
+  + "setInterval(()=>{if(!alive(pp))process.exit(0);t()},2000);";
+function rtClaimStart(dir) {
+  const claim = join(dir, `claim.${process.pid}`);
+  try { writeFileSync(claim, ''); } catch { return; }
+  try {
+    const hb = spawn(process.execPath, ['-e', RT_BEAT_SRC, claim, String(process.pid)], { stdio: 'ignore' });
+    hb.unref?.();
+    rtClaims.set(dir, hb);
+  } catch {}
+}
+function rtClaimRelease(dir) {
+  const hb = rtClaims.get(dir);
+  if (hb) { try { hb.kill(); } catch {} rtClaims.delete(dir); }
+  try { unlinkSync(join(dir, `claim.${process.pid}`)); } catch {}
+}
+// The age of the freshest claim in a directory. Infinity when there is no claim file at all: a worker
+// that took the mkdir and died before writing one has no live owner either.
+function rtClaimAge(dir) {
+  let newest = 0;
+  try {
+    for (const f of readdirSync(dir)) {
+      if (!f.startsWith('claim.')) continue;
+      try { newest = Math.max(newest, statSync(join(dir, f)).mtimeMs); } catch {}
+    }
+  } catch { return Infinity; }
+  return newest ? Date.now() - newest : Infinity;
+}
+function rtClaimStale(dir) {
+  const names = [];
+  try { for (const f of readdirSync(dir)) if (f.startsWith('claim.')) names.push(f); } catch {}
+  for (const f of names) { try { unlinkSync(join(dir, f)); } catch {} }
+  return names;
+}
 // Eviction may only take a directory that holds a finished object and has not been touched for this
 // long. A compile renames its object into the directory immediately before linking it, which
 // refreshes the directory's mtime, so an in-use directory is never a candidate.
@@ -4653,13 +4701,25 @@ function rtCacheDir(zig, argv, src, roots) {
     // privately if it never comes: a dead first worker must not be able to hang the suite, and it
     // must not be able to make this one link an object that will never appear.
     const deadline = Date.now() + RT_WAIT_MS;
-    let done = false;
+    let done = false, tookOver = false, staleAge = 0, staleNames = [];
     while (Date.now() < deadline) {
       if (existsSync(objPath)) { done = true; break; }
+      // A claim that has not moved in RT_STALE_MS has no live owner: a heartbeating worker touches its
+      // claim every RT_BEAT_MS, so a slow build is waited for and a dead one is not.
+      const age = rtClaimAge(dir);
+      if (age > RT_STALE_MS) { tookOver = true; staleAge = age; staleNames = rtClaimStale(dir); break; }
       sleepMs(RT_POLL_MS);
     }
     if (done) {
       seed(dir);
+    } else if (tookOver) {
+      // TAKEN OVER, AND SAID SO. A recovery nobody can see is the next version of this bug: the line
+      // names the claim, how stale it was, and what the build did instead.
+      used = join(base, `${key}.priv.${process.pid}`);
+      mkdirSync(used, { recursive: true });
+      seed(used);
+      const which = staleNames.length ? staleNames.join(',') : 'no claim file';
+      process.stderr.write(`ruu: the runtime cache entry ${key} was claimed by a worker that stopped heartbeating ${Math.round(staleAge / 1000)}s ago (${which}), so this build took the claim over and compiled its own copy in ${basename(used)}\n`);
     } else {
       used = join(base, `${key}.priv.${process.pid}`);
       mkdirSync(used, { recursive: true });
@@ -4670,7 +4730,7 @@ function rtCacheDir(zig, argv, src, roots) {
   // A claim file says a worker is building here right now; it is what keeps eviction off a
   // directory whose object is finished but whose owner is still compiling. Private directories need
   // none - nobody else can name them - and the callers clear the claim after the rename.
-  if (used === dir) { try { writeFileSync(join(dir, `claim.${process.pid}`), ''); } catch {} }
+  if (used === dir) rtClaimStart(dir);
   rtCacheEvict(base, basename(used));
   return used;
 }
@@ -5411,7 +5471,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     const rtTmpX = join(rtDirX, `ruu_rt.${process.pid}.o`);
     run(['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, '-c', join(rtDirX, 'ruu_rt.c'), '-o', rtTmpX]);
     renameSync(rtTmpX, rtObjX);
-    try { unlinkSync(join(rtDirX, `claim.${process.pid}`)); } catch {}
+    rtClaimRelease(rtDirX);
     let outName, files;
     if (target.kind === 'android') {
       // Empty stubs named like the system libraries give the library DT_NEEDED entries
