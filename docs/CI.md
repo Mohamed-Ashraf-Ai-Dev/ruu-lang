@@ -25,7 +25,10 @@ cases, which is where a compiler change usually shows up first. Everything else 
 `workflow_dispatch` and once a night.
 
 All three workflows cancel a superseded run (`concurrency` with `cancel-in-progress`) and every
-job has a `timeout-minutes`, so a hung job cannot hold a queue slot for an hour.
+job has a `timeout-minutes`, so a hung job cannot hold a queue slot for an hour. In `ci.yml` that
+covers a pull request and a `workflow_dispatch`: a newer dispatch at the same ref cancels the older
+one instead of queueing behind it, and a completed job keeps its log when its run is cancelled. A
+push is never cancelled this way, because a push is the record of what was pushed.
 
 ## Two rules a check has to obey
 
