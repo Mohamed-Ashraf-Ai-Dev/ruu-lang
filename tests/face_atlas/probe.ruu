@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// Two faces, one process, drawn through the glyph-mask cache.
+//
+// The atlas is keyed by shapedraw::mask_key, which packs a per-face ordinal into the top bits of
+// the key. The ordinal comes from shapedraw::face_id, which interns ttf::face_identity. So two
+// faces that share an identity share atlas slots: the second face's glyphs are served from the
+// first face's masks, and what a caller sees is a glyph in the wrong shape - a rendering bug, not
+// a cache bug.
+//
+// This probe prints, per face, the identity, the mask key for one glyph at one size, and the
+// checksum of a canvas the face drew the same string into. The test around it asserts that all
+// three differ between two faces of the same length and the same header.
+//
+//   FACE_A, FACE_B   paths, set by the test
+//   MASK_GID         the glyph the key is taken for (default 42; the key's face field is the point)
+//   MASK_TEXT, MASK_PX
+import ttf;
+import shapedraw;
+import gfx;
+
+fn row(tag: string, path: string, s: string, px: int64, gid: int64) {
+  let b = match fs::read_bytes(path) {
+    Ok(x) => x,
+    Err(e) => { print("row tag=" + tag + " read_failed=1 code=" + e.code); return; }
+  };
+  let f = ttf::parse(b);
+  if !f.ok { print("row tag=" + tag + " parse_failed=1"); return; }
+  let key = shapedraw::mask_key_of(&f, gid, px, 0, 0);
+  let ord = key / 281474976710656;
+  var c = gfx::new_canvas(240, 80);
+  gfx::clear(&mut c, gfx::rgb(0, 0, 0));
+  shapedraw::draw_ltr(&mut c, &f, s, 8 * 256, 50 * 256, px, 0xFFFFFFFF);
+  print("row tag=" + tag + " id=" + to_string(f.identity)
+    + " ord=" + to_string(ord)
+    + " key=" + to_string(key)
+    + " ink=" + to_string(gfx::checksum(&c) as int64));
+}
+
+fn main() {
+  let a = os::env("FACE_A") ?? "";
+  let b = os::env("FACE_B") ?? "";
+  let s = os::env("MASK_TEXT") ?? "PHYSLAB";
+  let px = match string::parse_int(os::env("MASK_PX") ?? "26") { Ok(n) => n, Err(e) => 26 as int64 };
+  let gid = match string::parse_int(os::env("MASK_GID") ?? "42") { Ok(n) => n, Err(e) => 42 as int64 };
+  if a == "" || b == "" { print("need FACE_A and FACE_B"); return; }
+  row("A", a, s, px, gid);
+  row("B", b, s, px, gid);
+}
