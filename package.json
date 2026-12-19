@@ -22,7 +22,8 @@
     "README.md",
     "CONTRIBUTING.md",
     "LICENSE",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "!compiler/backend/vendor/**/*.a"
   ],
   "engines": {
     "node": ">=20"
