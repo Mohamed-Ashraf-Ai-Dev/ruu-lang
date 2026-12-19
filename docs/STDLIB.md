@@ -1475,6 +1475,7 @@ this list is the map, so a module is findable from here.
 
 - `android`: platform services for programs built with `ruu build android`: HTTPS GET, sound, the accelerometer and the ...
 - `arabic`: shaping for Arabic text in pure Ruu, with no font and no native code, so it runs on every backend ...
+- `asset`: the files packaged with the app, read through the wrapper's file bridge; outside the wrapper every call is `asset::no_wrapper`. (docs/ASSET.md)
 - `bignum`: arbitrary-precision integers in pure Ruu.
 - `canvas`: the complete HTML Canvas 2D API, written in Ruu.
 - `channel`: a typed call bridge between the app and the Android wrapper.
@@ -1583,3 +1584,47 @@ right. A zone whose rules change after a build keeps the old rules until the tab
 which is the same trade as vendoring PCRE2 or miniz, and `tz::tzdata_version` is how an old build says
 so. `tests/tz_zone_time.test.js` pins a fixed instant in five zones, the gap, both occurrences of the
 repeated hour, and compares the committed table byte for byte with a fresh run of the generator.
+
+## Bundled Ruu modules: `asset`
+
+The files the build packaged into the app (`import asset;`): the `assets/` directory the Android
+build writes into the APK. Android gives those files to Java and to nobody else, so every call is a
+request to the wrapper's file bridge, which writes the bytes into the app directory as a temp file
+and answers with its name and length; this module reads that file, deletes it and returns the bytes.
+Outside the wrapper - the interpreter, js, wasm, a host `llvm` build - every call answers
+`asset::no_wrapper`, and the module reads `GFX_DIR` through `os::env` to know which case it is in, so
+a program that uses it needs `--cap=env`.
+
+`read(name) -> Result<bytes>`, `read_range(name, offset, length) -> Result<bytes>` (`length` below
+zero means to the end, `read` is `read_range(name, 0, -1)`), `exists(name) -> bool` (a real one-byte
+read, so present and readable), `size(name) -> Result<int64>`, and `left_behind_count()` /
+`left_behind_path()` for the temp files a process read and could not delete. A zero length returns
+an empty `bytes` without calling the wrapper, which is the one call that answers the same
+everywhere:
+
+```ruu
+import asset;
+
+fn main() {
+  match asset::read_range("anything.bin", 0, 0) {
+    Ok(b) => { print("ok " + to_string(binary::len(b)) + " bytes"); }
+    Err(e) => { print(e.code); }
+  }
+  match asset::read_range("anything.bin", -1, 4) {
+    Ok(b) => { print("ok"); }
+    Err(e) => { print(e.code + ": " + e.message); }
+  }
+}
+```
+
+```text
+ok 0 bytes
+asset::bad_range: offset -1 is negative
+```
+
+The failure codes are `asset::no_wrapper`, `not_found`, `too_large` (one reply carries 64 MiB; use
+`read_range`), `short`, `bad_name` (a leading `/` or a `..`), `bad_range`, `bad_reply` and `io`.
+There is no write, no listing and no delete: the assets are read-only by construction.
+`tests/android_asset.test.js` drives the module against a stand-in that speaks the same contract as
+the Java side. `docs/ASSET.md` is the full page.
+
