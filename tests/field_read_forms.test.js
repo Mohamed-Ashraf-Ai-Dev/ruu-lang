@@ -30,6 +30,7 @@ const FORMS = {
   field_read_bare:   { first: '1000xxxxxxxxxxxxxxxx', done: (n, acc) => `done field-read-bare ${n} acc ${acc}` },
   field_read_interp: { first: 'kept 1000xxxxxxxxxxxxxxxx', done: (n, acc) => `done field-read-interp ${n} acc ${acc}` },
   field_read_plus:   { first: 'kept 1000xxxxxxxxxxxxxxxx', done: (n, acc) => `done field-read-plus ${n} acc ${acc}` },
+  field_read_binding: { first: '1000xxxxxxxxxxxxxxxx', done: (n, acc) => `done field-read-binding ${n} acc ${acc}` },
 };
 const N = 2000;
 
