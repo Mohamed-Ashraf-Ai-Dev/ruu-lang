@@ -260,31 +260,74 @@ function vecOfScalarStructName(g, ty) {
 // block with nothing under it, which is what ruu_rt_vec_free_elems_fields can free. Anything else -
 // a Vec field, a nested struct, a field type this backend cannot walk - returns null and keeps the
 // previous behaviour, a leak, rather than freeing a block it cannot account for.
+// The field list for an ELEMENT type, ONE LEVEL deep: a string field is one block the walk frees, a
+// scalar has nothing under it, and a nested struct is walked for its own owned field - which is what
+// makes an element holding a struct that holds a string or a Vec walkable at all. null PROPAGATES: a
+// sub-walk that cannot enumerate its struct makes the parent say so too, rather than handing an empty
+// list up as if there were nothing there. That empty-versus-null distinction is ca06a288's, applied
+// one level down: a nested struct the walk cannot describe must not read as one with nothing to free.
+function rebuildElementFields(g, tyName, depth = 0) {
+  if (!tyName || depth > 1) return null;
+  let info;
+  try { info = g.structInfo(tyName); } catch { return null; }
+  const out = [];
+  for (let i = 0; i < info.fields.length; i++) {
+    const t = info.fields[i].ty;
+    const rendered = String(typeName(t) ?? t?.name ?? '');
+    if (rendered === 'string') { out.push({ index: i, kind: 'string' }); continue; }
+    const vm = /^Vec<(.+)>$/.exec(rendered);
+    if (vm) {
+      if (!VEC_ELEM_SCALARS.has(vm[1].trim())) return null;
+      out.push({ index: i, kind: 'vec' });
+      continue;
+    }
+    if (t && t.k === 'named' && t.kind === 'struct') {
+      const sub = rebuildElementFields(g, t.name, depth + 1);
+      if (!sub) return null;
+      out.push({ index: i, kind: 'struct', sub });
+      continue;
+    }
+    if (t && (t.k === 'prim' || t.k === 'enum')) continue;
+    return null;
+  }
+  return out;
+}
 function elemStructWithArrayFields(g, ty) {
   if (!ty || ty.type !== 'NamedType' || ty.name !== 'Vec' || !Array.isArray(ty.args) || ty.args.length !== 1) return null;
   const e = ty.args[0];
   if (!e || e.type !== 'NamedType' || (e.args && e.args.length)) return null;
   let fields = ownedFieldsOfType(g, e.name);
   if (!fields || fields.length === 0) {
-    // A struct whose only owned field is a string comes back as an EMPTY LIST from ownedFieldsOfType,
-    // because a string field has no block of its own for a struct LOCAL. For an element the string
-    // block is exactly what the walk must free, so the list is rebuilt here with it in.
-    let info;
-    try { info = g.structInfo(e.name); } catch { return null; }
-    fields = [];
-    for (let i = 0; i < info.fields.length; i++) {
-      const t = info.fields[i].ty;
-      if (String(typeName(t) ?? t?.name ?? '') === 'string') { fields.push({ index: i, kind: 'string' }); continue; }
-      if (t && (t.k === 'prim' || t.k === 'enum')) continue;
-      return null;
-    }
-    if (fields.length === 0) return null;
+    // A struct whose only owned field is a string comes back from ownedFieldsOfType as null, not as
+    // an empty list, because for a struct LOCAL only the path that filled the field may free it. For
+    // an ELEMENT the walk IS the owner, so the list is rebuilt here with the string in - and one
+    // level down as well, so a nested struct is described by its own owned field instead of refusing
+    // the whole element and dropping back to a header-only free.
+    fields = rebuildElementFields(g, e.name);
+    if (!fields || fields.length === 0) return null;
   }
-  // A field this walker can free: one block of its own, or a Vec of scalars (its buffer and header).
-  // A nested struct field with owned fields of its own is still refused, because the walker would
-  // have to recurse and the const list describes one level.
-  for (const f of fields) if ((f.kind !== 'struct' && f.kind !== 'vec' && f.kind !== 'string') || (f.sub && f.sub.length)) return null;
-  return { name: e.name, fields };
+  // The plan is what the const list can describe: one block, a Vec's buffer and header, and ONE level
+  // of nesting (a block inside the nested block, or a Vec inside it). A nested struct with more than
+  // one owned field, or a struct inside a struct, keeps the veto: a missed free is a leak and a wrong
+  // one is a crash in the caller's program.
+  const plan = [];
+  for (const f of fields) {
+    if (f.kind === 'string' || f.kind === 'vec') { plan.push({ index: f.index, kind: f.kind }); continue; }
+    if (f.kind !== 'struct') return null;
+    if (!f.sub || f.sub.length === 0) { plan.push({ index: f.index, kind: 'struct' }); continue; }
+    if (f.sub.length !== 1) return null;
+    const inner = f.sub[0];
+    if (inner.kind === 'vec') { plan.push({ index: f.index, kind: 'struct', nested: inner.index * 8, nestedVec: true }); continue; }
+    // The nested BLOCK belongs to the element whichever way it was filled, so it is always freed. The
+    // string inside it is freed only when the push that fills it builds that string at run time, and
+    // nothing here proves that: a literal is static bytes, and freeing those is a crash rather than a
+    // leak fixed. So the nested field goes in at kind 0 - the block, not its string - and the string
+    // stays a leak, which is the safe direction and a row of its own.
+    if (inner.kind === 'string') { plan.push({ index: f.index, kind: 'struct' }); continue; }
+    return null;
+  }
+  if (!plan.length) return null;
+  return { name: e.name, fields: plan };
 }
 // A Vec field store whose replaced value this block owns. Returns the element plan, or null when any
 // part of the proof fails. Same question as the push rule asks about an element, asked about a field:
@@ -8347,17 +8390,20 @@ class FnGen {
   elemFieldConst(fields) {
     const g = this.g;
     g.elemFieldConsts = g.elemFieldConsts || new Map();
-    // One pair per field: the slot's byte offset, then what the walker must do with the pointer it
-    // finds there. The kind travels with the offset because the free site cannot tell a Vec field
-    // from a single block, and freeing a Vec header with the plain free leaks its buffer while
+    // THREE WORDS per field: the slot's byte offset, what the slot holds, and the inner offset for
+    // the one nested case. The kind travels with the offset because the free site cannot tell a Vec
+    // field from a single block, and freeing a Vec header with the plain free leaks its buffer while
     // freeing a single block as a Vec reads a header that is not there.
-    const kindOf = (f) => (f.kind === 'vec' ? 1 : 0);
-    const key = fields.map((f) => `${f.index}:${kindOf(f)}`).join(',');
+    // k = 0 one block; 1 a Vec (buffer and header); 2 a nested block whose own field at the third
+    // word is one block; 3 the same where that field is a Vec. Two words could not say "a Vec inside
+    // the block": both that and "a block inside the block" wanted the second word.
+    const kindOf = (f) => (f.kind === 'vec' ? 1 : f.nested == null ? 0 : f.nestedVec ? 3 : 2);
+    const key = fields.map((f) => `${f.index}:${kindOf(f)}:${f.nested ?? 0}`).join(',');
     const have = g.elemFieldConsts.get(key);
     if (have) return have;
     const name = `@.elemfields.${g.elemFieldConsts.size}`;
-    const vals = fields.map((f) => `i64 ${f.index * 8}, i64 ${kindOf(f)}`).join(', ');
-    g.globals.push(`${name} = private unnamed_addr constant [${fields.length * 2} x i64] [${vals}]`);
+    const vals = fields.map((f) => `i64 ${f.index * 8}, i64 ${kindOf(f)}, i64 ${f.nested ?? 0}`).join(', ');
+    g.globals.push(`${name} = private unnamed_addr constant [${fields.length * 3} x i64] [${vals}]`);
     g.elemFieldConsts.set(key, name);
     return name;
   }
@@ -14224,11 +14270,20 @@ void ruu_rt_vec_free_elems_fields(char* v, const int64_t* offs, int64_t nf) {
     char* e; memcpy(&e, d + i * 8, sizeof e);
     if (!e) continue;
     for (int64_t f = 0; f < nf; f++) {
-      char* p; memcpy(&p, e + offs[2 * f], sizeof p);
-      int64_t k = offs[2 * f + 1];
+      char* p; memcpy(&p, e + offs[3 * f], sizeof p);
+      int64_t k = offs[3 * f + 1];
+      int64_t inner = offs[3 * f + 2];
       if (!p) continue;
       if (k == 0) { free(p); continue; }
       if (k == 1) { free(vec_data(p)); free(p); continue; }
+      if (k == 2 || k == 3) {
+        // A nested block whose own field at the inner offset is one block (k == 2) or a Vec (k == 3): free
+        // that, then the block. One level, which is what the const list can describe.
+        char* q; memcpy(&q, p + inner, sizeof q);
+        if (q) { if (k == 3) free(vec_data(q)); free(q); }
+        free(p);
+        continue;
+      }
       // A kind this walker does not know: free what it can and stop the fields of this element
       // rather than read the slot as something it is not. A missed free is a leak; a wrong one is a
       // crash in the caller's program.
@@ -14253,11 +14308,18 @@ void ruu_rt_vec_clear_elems_fields(char* v, const int64_t* offs, int64_t nf) {
     char* e; memcpy(&e, d + i * 8, sizeof e);
     if (!e) continue;
     for (int64_t f = 0; f < nf; f++) {
-      char* p; memcpy(&p, e + offs[2 * f], sizeof p);
-      int64_t k = offs[2 * f + 1];
+      char* p; memcpy(&p, e + offs[3 * f], sizeof p);
+      int64_t k = offs[3 * f + 1];
+      int64_t inner = offs[3 * f + 2];
       if (!p) continue;
       if (k == 0) { free(p); continue; }
       if (k == 1) { free(vec_data(p)); free(p); continue; }
+      if (k == 2 || k == 3) {
+        char* q; memcpy(&q, p + inner, sizeof q);
+        if (q) { if (k == 3) free(vec_data(q)); free(q); }
+        free(p);
+        continue;
+      }
       break;
     }
     free(e);
