@@ -171,7 +171,7 @@ const mtrackBuild = (() => {
   return 'no C compiler could build tools/leak/mtrack_live.c';
 })();
 
-function exact(cmd, args) {
+function exact(cmd, args, row = null) {
   if (mtrackBuild) return { err: mtrackBuild };
   const r = spawnSync(cmd, args, { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: mtrackSo } });
   const m = /LIVE total=(\d+) bytes=(\d+) load=([\d.]+) lost_insert=(\d+) lost_chain=(\d+)/.exec(r.stderr || '');
@@ -190,7 +190,21 @@ function exact(cmd, args) {
   // the argument, and every fixture prints the n it parsed, which is `50000`.
   const lastArgRaw = String(args[args.length - 1]);
   const lastArg = /^\d+$/.test(lastArgRaw) ? String(Number(lastArgRaw)) : lastArgRaw;
-  const ran = /(^|\n)done /.test(out) && out.includes(lastArg);
+  // A FIXTURE THAT IS NOT THIS TOOL'S OWNS ITS OWN ANSWER LINE. Every fixture written for this tool
+  // prints "done <shape> <n>", but a fixture that also serves a test suite prints what that suite
+  // asserts ("acc 200000"), and rewriting its output to satisfy this check would be editing a fixture
+  // another test owns. Such a row declares `ranRe`, the line that proves it reached its own end, and
+  // the n it parsed is still required in that output. A row without it is checked exactly as before.
+  // A ROW MAY PIN ITS FIXTURE'S ANSWER INSTEAD, and that is the stronger form: this fixture is owned
+  // by a test suite that asserts its output line, so the row declares what that line must say for the
+  // n it was given - `ranAnswer: (k) => 'acc ' + 400 * k` - and a run whose answer is wrong does not
+  // count as a run at all. The n is still echoed, inside the answer, so nothing is lost against the
+  // "done ... n" form: the answer cannot be right for an n the program did not iterate.
+  const ran = row?.ranAnswer
+    ? out.trim().split('\n').filter(Boolean).pop() === row.ranAnswer(Number(lastArg))
+    : row?.ranRe
+      ? new RegExp(row.ranRe).test(out) && out.includes(lastArg)
+      : /(^|\n)done /.test(out) && out.includes(lastArg);
   // THE NUMBER'S HEALTH, not only the number. The counter counts the insertions it dropped and the
   // probe chains it truncated, so a saturated reading is a fact rather than a plausible figure: at
   // its ceiling it used to report 0.10 blocks per iteration for a shape that produces 2.00.
@@ -252,14 +266,14 @@ for (const b of BACKENDS) {
       // A bounded row is not a rate: it asserts a total at a named n, because its per-iteration
       // rate falls with n and a rate floor would be a claim about n that nobody made.
       const atN = s.atN || rowN;
-      const e = exact(cmd, [...pre, ...argsFor(atN)]);
+      const e = exact(cmd, [...pre, ...argsFor(atN)], s);
       if (e.err) exactErr = e.err;
       else if (e.saturated || e.lostInsert || e.lostChain) exactErr = `COUNTER SATURATED at n=${atN}: every number here is void`;
       else { boundedBytes = e.bytes; boundedAt = atN; ran = e.ran; tail = e.out; exactLoad = e.load; exactLive = e.blocks; }
     }
     if (b.name === 'llvm') {
-      const e1 = exact(cmd, [...pre, ...argsFor(rowN)]);
-      const e2 = exact(cmd, [...pre, ...argsFor(rowN * 2)]);
+      const e1 = exact(cmd, [...pre, ...argsFor(rowN)], s);
+      const e2 = exact(cmd, [...pre, ...argsFor(rowN * 2)], s);
       if (e1.err || e2.err) exactErr = e1.err || e2.err;
       else if (e1.saturated || e2.saturated || e1.lostInsert || e2.lostInsert || e1.lostChain || e2.lostChain) {
         // NOT A MEASUREMENT. The counter knows it lost blocks, so the number is void and the tool
