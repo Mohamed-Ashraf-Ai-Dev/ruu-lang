@@ -38,7 +38,6 @@ const CI = join(root, '.github/workflows/ci.yml');
 // job that gains a condition again lands in the list above by failing the set assertion below.
 const GATED = {
   conformance: 'conformance on node 22',
-  site: 'the site suite',
   native: 'the native conformance lane',
   fuzz: 'the fuzz suite',
   'device-tests': 'the emulator device tests',
