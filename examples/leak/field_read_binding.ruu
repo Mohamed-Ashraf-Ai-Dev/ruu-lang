@@ -1,0 +1,35 @@
+// A STRING FIELD READ INTO A BINDING THAT OUTLIVES THE CONTAINER - the gate fixture for the
+// field-read rule, in its bare form.
+// THE SHAPE IS THE ONE THE RULE CHANGES. A Vec<Tag> element holds a heap string; the element is read
+// into a local binding; the container's block ends at the closing brace while the binding is read
+// after it, so the binding cannot be a second name for the field's block. A copy or a free therefore
+// has to happen at the read, and which one happens is exactly what the field-read rule decides.
+// THE VALUE IS A RUN-TIME STRING (to_string + concat), so there is a block to own and its bytes are
+// not static.
+// WHAT IT READ WHEN THIS ROW WAS PINNED (main 8e8c60e4): 1.00 block / 32.00 B per iteration, from
+// 2007 blocks / 68,226 B at n=2,000 to 4,007 / 132,226 at n=4,000. The field's block is never freed.
+// THIS ROW IS A VALUE-AND-COUNT PAIR: the program prints the value it read on the first iteration and
+// the length it read on every one, and the row pins both - a count that moved with the answer wrong
+// is not an improvement.
+struct Tag { n: int32, s: string }
+fn one(i: int64) -> int64 {
+  var kept: string = "";
+  {
+    var xs: Vec<Tag> = Vec::new();
+    var s: string = to_string(1000 + i);
+    s = s + "xxxxxxxxxxxxxxxx";
+    xs.push(Tag { n: 1, s: s });
+    kept = xs[0].s;
+  }
+  if i == 0 { print(kept); }
+  return len(kept) as int64;
+}
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n { acc = acc + one(i); i += 1; }
+  print("done field-read-binding " + to_string(n) + " acc {acc}");
+  return core::ok(());
+}
