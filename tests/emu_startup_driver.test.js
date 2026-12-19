@@ -123,7 +123,8 @@ function drive(env = {}, runs = 5) {
       STARTUP_BAR_MS: '2525',
       STARTUP_LANG_BAR_MS: '1175',
       STARTUP_FLOOR_MS: '100',
-      STARTUP_CROSS_MS: '600',
+      // No STARTUP_CROSS_MS: there is no cross bound any more (the band sat inside its own noise, see
+      // the run loop in tools/emu-startup.sh), and the bars line reports cross_bound_ms=none.
       FAKE_MARKS: '1',
       ...env,
     },
