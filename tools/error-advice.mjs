@@ -90,6 +90,7 @@ export const ADVICE = {
   E0705: 'A borrowed place cannot be assigned: end the borrow first, then assign.',
   E0706: 'The value may be read before it is assigned: give it an initial value at the declaration, or assign on every path.',
   E0707: 'The reference outlives the value it borrows: move the value out of the block with it, or keep the reference inside the block.',
+  E0713: 'The fn type says the callee borrows its parameter, and the value you are assigning keeps it instead - returns it, stores it, captures it or passes it on - so the caller cannot free what it built. Pass a function whose body only reads the parameter, or take the borrow out of the fn type and own the value.',
 
   // concurrency and library collections
   E0800: 'A concurrency handle is move-only and consumed once (`join`, `close`, `await`): pass it by value, do not clone or format it, and check the async gate in docs/CONCURRENCY.md.',

@@ -854,6 +854,20 @@ Message: `cannot store a reference in '...': it is reached through a reference, 
 
 **What to do:** The reference outlives the value it borrows: move the value out of the block with it, or keep the reference inside the block.
 
+#### `E0713` a fn type that promises a borrowed parameter, where the promise cannot be proved
+
+Emitted from: `compiler/semantic/checker.js`
+
+Messages:
+
+- `a fn type that promises a borrowed parameter needs a value whose body the compiler can read`
+- `this fn type promises a borrowed parameter at index ..., but the value takes no such parameter`
+- `this fn type promises a borrowed parameter, but the value has no body the compiler can read`
+- `this fn type promises a borrowed parameter, but the value is ... whose body the compiler cannot see, so the promise cannot be proved`
+- `this fn type promises parameter ... ('...') is borrowed, but the value's body keeps it: it is returned, stored, captured or passed on, and the caller would free a block that is still in use`
+
+**What to do:** The fn type says the callee borrows its parameter, and the value you are assigning keeps it instead - returns it, stores it, captures it or passes it on - so the caller cannot free what it built. Pass a function whose body only reads the parameter, or take the borrow out of the fn type and own the value.
+
 ### E08xx: concurrency and library collections
 
 #### `E0800` concurrency handle misuse, or an unsupported construct in an async function

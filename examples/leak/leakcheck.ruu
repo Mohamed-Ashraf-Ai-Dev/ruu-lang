@@ -3,12 +3,22 @@
 // the process at N and at 2N and reports the difference per iteration, so a leak shows up as
 // bytes per iteration instead of as a claim.
 //
-// Shapes come in two groups. The first group is what the llvm and wasm backends say they free;
-// those must measure zero. The second group is what docs/STABILITY.md lists as still leaking;
-// the check reports their cost instead of pretending it is zero.
+// Every shape here builds its value at RUN TIME, from n. That is the whole point of the file: a
+// shape that passes a compile-time constant is folded or dropped before codegen, allocates nothing,
+// and its row reads zero because there was nothing to free. Five of these ten used to do exactly
+// that, and their green rows proved nothing until the bodies were rewritten - "left" + "right"
+// folds, "x" is a literal, Point { label: "hello" } is a literal field, a closure that captures an
+// int32 never captures the Vec, and takes_string("a" + "b") folds.
+//
+// The declaration of what each row MUST measure lives in tools/leak/shapes.mjs, one row per shape,
+// not in this file: a shape is either freed (zero blocks and zero bytes per iteration) or it is
+// declared leaking with a floor and the todo that owns it. Eight of the ten are freed. Two are
+// declared leaking on this tree - a struct holding a runtime-built string (todo-01M96JYQFA97...)
+// and a fresh concat string passed to a function (todo-01M9H7PR3W...) - and their rows are red on
+// purpose, at 1.00 block per iteration each.
 //
 // usage: leakcheck <shape> <n>          (needs --cap=args)
-// shapes: vecint string vecstring structstring closurevec movevec vecgrow vecvec stringarg veccallback
+// shapes: vecint string vecstring structstring closurevec movevec vecgrow vecvec stringarg stringarg-fnvalue stringarg-fnvalue-noborrow veccallback
 
 struct Point {
   label: string,
@@ -25,8 +35,12 @@ fn vecint(n: int32) {
 
 // Freed: a string built by a concat and compared right away.
 fn string(n: int32) {
-  let s = "left" + "right";
-  if s == "leftright" { }
+  // THE INPUT COMES FROM A RUNTIME VALUE ON PURPOSE. With two literals the concat was folded before
+  // codegen and the shape allocated NOTHING per iteration - measured: 13 allocations for a whole
+  // n=20,000 run, the runtime's own startup, which made this row a green that proved nothing. n is
+  // read from argv, so the concat cannot be folded and the row now exercises what it names.
+  let s = to_string(n) + "right";
+  if s == "0right" { }
 }
 
 // Freed: the old buffer each time a Vec<int32> grows.
@@ -39,24 +53,29 @@ fn vecgrow(n: int32) {
 
 // Leaks (docs/STABILITY.md): a Vec<string> with one fresh push.
 fn vecstring(n: int32) {
+  // RUNTIME-BUILT ON PURPOSE. `v.push("x")` pushed a literal, so the shape allocated nothing and its
+  // green row proved nothing. n is read from argv, so the push is a real allocation every call.
   var v: Vec<string> = Vec::new();
-  v.push("x");
+  v.push(to_string(n) + "x");
   if v.len() == 0 { print("never"); }
 }
 
 // Leaks: a struct holding a string.
 fn structstring(n: int32) {
-  let p = Point { label: "hello", n: 1 };
+  // RUNTIME-BUILT ON PURPOSE: a literal field allocated nothing, so the row named a shape it never
+  // built. The label is built from argv, so the struct holds a real block on every call.
+  let p = Point { label: to_string(n) + "hello", n: n };
   if p.n == 0 { print("never"); }
 }
 
 // Leaks: a closure capturing a Vec.
 fn closurevec(n: int32) {
-  var seen: int32 = 0;
-  let v: Vec<int32> = Vec::from([1, 2, 3]);
-  let cb = |x: int32| { seen += x; };
-  cb(v.len() as int32);
-  if seen == 0 { print("never"); }
+  // THE CLOSURE HAS TO CAPTURE THE VEC. It captured an int32 and only read v.len() as an argument,
+  // so the Vec was never captured and the shape was not exercised. This one captures v itself.
+  var v: Vec<int32> = Vec::new();
+  v.push(n);
+  let cb = || { return v.len(); };
+  if cb() == 0 { print("never"); }
 }
 
 // A `move` closure copies the Vec it captures; both the original and the copy must be freed.
@@ -82,7 +101,25 @@ fn takes_string(s: string) -> int32 {
 }
 
 fn stringarg(n: int32) {
-  if takes_string("a" + "b") == 0 { print("never"); }
+  // Same reason as string(): a literal concat folds away, so the argument is built from a runtime value.
+  if takes_string("a" + to_string(n)) == 0 { print("never"); }
+}
+
+// The same call through a FUNCTION VALUE. A fn type carries no borrow promise, so the indirect call
+// site cannot prove the callee drops the argument and keeps the pointer instead - the block the
+// caller built is stranded once per call. The argument is built FROM n, so the shape scales with the
+// loop rather than doing the same fixed work every iteration.
+fn stringarg_fnvalue(n: int32) {
+  let f: fn(borrow string) -> int32 = takes_string;
+  if f("a" + to_string(n)) == 0 { print("never"); }
+}
+
+// THE CONTROL. The same call through a fn value whose type says NOTHING about borrowing. Absence means
+// keeps, so this one must still strand the block: if it ever reads 0.00 the annotation stopped being
+// the thing that decides, and the row above would be green for the wrong reason.
+fn stringarg_fnvalue_noborrow(n: int32) {
+  let f: fn(string) -> int32 = takes_string;
+  if f("a" + to_string(n)) == 0 { print("never"); }
 }
 
 // Unmeasured: a Vec passed to a callback.
@@ -120,6 +157,10 @@ fn main() -> Result<()> {
     while i < n { vecvec(i); i += 1; }
   } else if shape == "stringarg" {
     while i < n { stringarg(i); i += 1; }
+  } else if shape == "stringarg-fnvalue" {
+    while i < n { stringarg_fnvalue(i); i += 1; }
+  } else if shape == "stringarg-fnvalue-noborrow" {
+    while i < n { stringarg_fnvalue_noborrow(i); i += 1; }
   } else if shape == "veccallback" {
     while i < n { veccallback(i); i += 1; }
   } else {

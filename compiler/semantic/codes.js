@@ -106,6 +106,7 @@ export const CODES = {
   E0705: 'assigning to a borrowed place',
   E0706: 'value may be read before it is assigned',
   E0707: 'a reference outlives the value it borrows',
+  E0713: 'a fn type that promises a borrowed parameter, where the promise cannot be proved',
 
   E0800: 'concurrency handle misuse, or an unsupported construct in an async function',
   E0801: 'library collections cannot be built with a struct literal',
