@@ -2928,7 +2928,23 @@ function freshFieldValue(g, v, depth) {
     case 'IntLit': case 'FloatLit': case 'BoolLit': case 'DecimalLit': return true;
     case 'StructLit': {
       if (!v.ty || v.ty.k !== 'named') return false;
-      for (const f of v.fields ?? []) if (!freshFieldValue(g, f.value, depth)) return false;
+      // THE SCALAR EXEMPTION APPLIES AT EVERY LEVEL, not only at the top. freshStructReturn skips a
+      // scalar field because a scalar field is a copy of a number - there is no block to own and
+      // nothing to free twice - and this recursion did not, so a nested literal with one computed
+      // scalar was refused for that field alone and the caller kept a copy it did not need.
+      // WHAT THIS BUYS IS BYTES AND NOT BLOCKS, measured on main 1678a534: f1c 32.00 -> 24.00 B a
+      // call with its block count unchanged at 2.00, and f1d's callee gains its first free. It does
+      // NOT close f1e (3.00 blocks / 40.00 B unchanged, callee still 0 frees), so it is an
+      // inconsistency fixed rather than a leak fixed, and the commit says so.
+      let info = null;
+      try { info = g.structInfo(v.ty.name); } catch { info = null; }
+      for (const f of v.fields ?? []) {
+        const ft = info?.fields?.find((x) => x.name === f.name)?.ty ?? f.value?.ty;
+        const rendered = String(typeName(ft) ?? ft?.name ?? '');
+        const scalar = !!ft && ((ft.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || ft.k === 'enum');
+        if (scalar) continue;
+        if (!freshFieldValue(g, f.value, depth)) return false;
+      }
       return true;
     }
     case 'Call': {
