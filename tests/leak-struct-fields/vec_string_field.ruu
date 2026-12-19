@@ -1,8 +1,11 @@
-// The same shape with a string field whose value is built at runtime. What is left is 1.00 block /
-// 32.00 B per iteration: the element's string buffer, because the element walk frees the header and
-// not the buffer. The string is read back through the element before the element is dropped, so this
-// row is a pin and not a target - whether the element or the local owns that buffer is the ownership
-// question share.ruu exists to keep open, and a free taken on a guess would be worse than the leak.
+// The same shape with a string field whose value is built at runtime. THE ELEMENT OWNS THE BUFFER AND
+// THE WALK FREES IT: this row read 1.00 block / 32.00 B per iteration while the walk freed the element
+// block and left the string, and reads 0.00 / 0.00 now that the element's string field is in the plan
+// (const [8, 0, 0] - offset 8, kind 0, one block) and the walk frees it. The ownership question the old
+// header left open was answered by measurement: a string pushed into a Vec inside an inner block, with
+// the source freed at the block's end, still prints every character right under MALLOC_PERTURB_=165 and
+// leaks 0.00, so the element owns the characters once the source is gone. The read-back stays in the
+// program because it is what would read as garbage if that free were wrong.
 struct Tag {
   n: int32,
   s: string,

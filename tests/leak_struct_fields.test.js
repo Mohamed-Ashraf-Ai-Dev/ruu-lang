@@ -131,10 +131,20 @@ test('a struct field built by the callee costs what the record says per iteratio
     // deleted so the shape stays measured: if a later change stops walking into the nested field this
     // goes red instead of quietly disappearing.
     vec_nested_owned: { blocks: 0, bytes: 0 },
-    // The same shape with a string field built at runtime: the element's string buffer, which the
-    // element walk does not free. Whether the element or the local owns that buffer is the ownership
-    // question share.ruu keeps open, so this is a pin and not a target.
-    vec_string_field: { blocks: 1, bytes: 32 },
+    // The same shape with a string field built at runtime. THIS ROW WAS A TARGET AND IS NOW A PIN: it
+    // read 1.00 block / 32.00 B per iteration while the element walk freed the element block and left
+    // the string, and it reads 0.00 / 0.00 now that the walk frees the element's string field too. The
+    // before-number is in this comment because the row cannot show it: a 1.00 that becomes 0.00 is the
+    // shape of a fixture that stopped measuring, so the two things that make this a pin rather than a
+    // guess are written down here. THE FIXTURE STILL BUILDS THE SHAPE: per iteration its IR builds a
+    // run-time string (i64_to_string, concat), pushes it as Tag { n: 1, s }, reads len(xs[0].s) back
+    // through the element and drops the Vec. THE WALK IS PRESENT, not absent: the same IR carries
+    // `call void @ruu_rt_vec_free_elems_fields(ptr, ptr @.elemfields.0, i64 1)` with the const
+    // [i64 8, i64 0, i64 0] - one field, offset 8 (the string), kind 0 (one block) - so the zero comes
+    // from the walk freeing the buffer, not from a walk that stopped being emitted. The read-back is
+    // kept: it is what would read as garbage under MALLOC_PERTURB_ if the buffer were freed while the
+    // element still pointed at it.
+    vec_string_field: { blocks: 0, bytes: 0 },
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
