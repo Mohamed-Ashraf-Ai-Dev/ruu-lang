@@ -8,11 +8,11 @@ export const SHAPES = [
   { shape: 'vecgrow', expect: 'freed', what: 'Vec<int32> grown to 64, old buffers dropped' },
   { shape: 'string', expect: 'freed', what: 'concat string compared right away' },
   { shape: 'vecstring', expect: 'freed', what: 'Vec<string> with one push' },
-  { shape: 'structstring', expect: 'freed', what: 'struct holding a string' },
+  { shape: 'structstring', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 9, tracks: 'todo-01M96JYQFA97BAPF52DBDJRZB4', what: 'a struct holding a string built at run time: a string field matches no branch in ownedStructFieldFrees, so it is never freed whether the value is a literal or a path (measured by this gate at n=20000 on 0746e044: 1.00 block / 11.00 B per iteration, once the fixture stopped passing a literal)' },
   { shape: 'closurevec', expect: 'freed', what: 'closure capturing a Vec' },
   { shape: 'movevec', expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
-  { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
+  { shape: 'stringarg', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 5, tracks: 'todo-01M9H7PR3WFTEXEYPW5Q0Z88CE', what: 'a fresh concat string passed to a function: one block per call, not one per parameter (measured by this gate at n=20000 on 0746e044: 1.00 block / 7.00 B per iteration, once the fixture built the argument at run time)' },
   { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
   // A DECLARED LEAK HAS A KIND, because a floor on a per-iteration rate is a claim that the growth
   // is linear in iterations and nothing used to say which rows that is true of. Two kinds:
