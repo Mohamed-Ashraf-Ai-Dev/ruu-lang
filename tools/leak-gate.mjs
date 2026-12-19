@@ -94,8 +94,13 @@ if (checkOnly) {
   }
 } else {
   console.log(`leak gate: node tools/leak-check.mjs --backend=${backend} --n=${n} --json`);
+  // RUU_FLUSH_ASSERT is the compiler's own counter behind flushFrees: it throws when a terminated block
+  // drops a release, and when an entry is popped with no append cell to release. Nothing set it in this
+  // gate before, so the assertion existed and was never asked - a check that no run reaches is a comment.
+  // It is set here for the whole run, so every build the gate performs answers it.
   const r = spawnSync(process.execPath, [join(root, 'tools/leak-check.mjs'), `--backend=${backend}`, `--n=${n}`, '--json'], {
     encoding: 'utf8', timeout: 900000, maxBuffer: 32 * 1024 * 1024,
+    env: { ...process.env, RUU_FLUSH_ASSERT: '1' },
   });
   const out = `${r.stdout || ''}${r.stderr || ''}`;
   writeFileSync(logPath, out);
