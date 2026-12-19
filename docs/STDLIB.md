@@ -136,9 +136,9 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 408 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
+function. 408 registered NATIVES across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
 img 8, io 7, json 23, math 41, mz 16, net 17, os 9, path 9, process 2, rand 6, reflect 2, rx 7, sdl 7,
-sql 24, string 46, testing 11, text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
+sql 24, string 46, testing 11, text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. THIS IS A COUNT OF NATIVES, NOT THE SIZE OF THE LIBRARY: the Ruu-source modules under `compiler/stdruu` - `map`, `sqlite`, `kitfont`, `regex` and the rest - carry public functions of their own, and none of them is in the 408. `docs/STABILITY.md` states the same surface from the registry side and says the same thing in one sentence: the registered natives plus the Ruu-source modules. A number that says "in total" when it counts the natives is how a library comes to look smaller than it is. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
 
