@@ -283,6 +283,13 @@ for (const b of BACKENDS) {
 }
 
 const mb = (b) => (b / 1048576).toFixed(1).padStart(7);
+// Every backend that could not measure a shape, gathered from the rows themselves so it covers all
+// three ways a row can fail to run (no backend, a build that failed, a run that failed).
+const skippedBackendsByShape = new Map();
+for (const r of rows) if (r.error) {
+  if (!skippedBackendsByShape.has(r.shape)) skippedBackendsByShape.set(r.shape, []);
+  skippedBackendsByShape.get(r.shape).push(r.backend);
+}
 if (json) {
   console.log(JSON.stringify({ n, threshold, rows }, null, 2));
 } else {
@@ -325,7 +332,13 @@ if (json) {
     const ex = (v) => (v === null || v === undefined ? '       n/a' : v.toFixed(2).padStart(10));
     const live = typeof r.exactLive === 'number' ? String(r.exactLive) : '-';
     const load = typeof r.exactLoad === 'number' ? r.exactLoad.toFixed(3) : '-';
-    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)}  ${result}`);
+    // WHICH BACKENDS THE FIGURE CAME FROM, attached to the figure. A row measured on two backends of
+    // four and a row measured on all four printed the same number, so a reader could not tell a
+    // 2-of-4 measurement from a 4-of-4 one. The line names its own backend; this names the ones that
+    // did NOT measure the same shape, where the figure is.
+    const missOn = (skippedBackendsByShape.get(r.shape) || []).filter((b) => b !== r.backend);
+    const onNote = missOn.length ? ` [measured on ${r.backend}; ${missOn.join(', ')} skipped]` : '';
+    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)}  ${result}${onNote}`);
   }
 }
 // THE SUBSET ANNOUNCES ITSELF, after the table and before any verdict count, so a partial run cannot
@@ -333,6 +346,15 @@ if (json) {
 if (onlyRows.length && !json) {
   const excluded = SHAPES.map((s) => s.shape).filter((x) => !onlyRows.includes(x));
   console.log(`PARTIAL RUN: ${TABLE.length} of ${SHAPES.length} rows, ${excluded.length} NOT MEASURED (${excluded.join(', ')}). The counts below judge only the rows above.`);
+  // ROWS ARE NOT BACKENDS. The line above counts rows; this one counts what each backend actually
+  // measured, because "2 of 4 rows" and "2 of 4 backends" are different facts and only one of them
+  // says whether a figure on this page covers the backends a reader assumes it covers.
+  const perBackend = BACKENDS.map((b) => {
+    const all = rows.filter((r) => r.backend === b.name).length;
+    const ran = rows.filter((r) => r.backend === b.name && !r.error).length;
+    return `${b.name} ${ran}/${all}`;
+  });
+  console.log(`BACKENDS: ${perBackend.join(', ')} rows measured - a figure above is a measurement on the backend named in its own line.`);
 }
 const native = rows.filter((r) => !r.error && r.backend === 'llvm');
 // One row belongs to one bucket: a declared-leak row that falls under its floor is counted as
