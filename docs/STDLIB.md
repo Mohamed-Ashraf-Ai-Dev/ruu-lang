@@ -1475,6 +1475,7 @@ this list is the map, so a module is findable from here.
 
 - `android`: platform services for programs built with `ruu build android`: HTTPS GET, sound, the accelerometer and the ...
 - `arabic`: shaping for Arabic text in pure Ruu, with no font and no native code, so it runs on every backend ...
+- `asset`: the files packaged with the app, read through the wrapper's file bridge; outside the wrapper every call is `asset::no_wrapper`. (docs/ASSET.md)
 - `bignum`: arbitrary-precision integers in pure Ruu.
 - `canvas`: the complete HTML Canvas 2D API, written in Ruu.
 - `channel`: a typed call bridge between the app and the Android wrapper.
@@ -1483,6 +1484,7 @@ this list is the map, so a module is findable from here.
 - `csv`: RFC 4180 parse and format in Ruu, quoting only where it is needed. (this file)
 - `files`: the tree operations on top of `fs::`: atomic writes, recursive walk, copy, read_lines, remove_tree. (this file)
 - `fmath`: Float helpers, written in Ruu.
+- `fontmetrics`: measure a line over a `ttf::Font`: width, wrap, ascent, descent, line height, in pixels or 1/256 px. (docs/FONTMETRICS.md)
 - `gamepad`: read game controllers through the browser's Gamepad API, on top of `js`. (docs/GAME_WEBHOST.md)
 - `gl`: WebGL from Ruu. The raw layer is the gl_* functions (one per WebGL call, handles are int32, 0 is "none"); on ... (docs/GL.md)
 - `gl2d`: a 2D sprite library on top of gl. (docs/GL.md)
@@ -1583,3 +1585,84 @@ right. A zone whose rules change after a build keeps the old rules until the tab
 which is the same trade as vendoring PCRE2 or miniz, and `tz::tzdata_version` is how an old build says
 so. `tests/tz_zone_time.test.js` pins a fixed instant in five zones, the gap, both occurrences of the
 repeated hour, and compares the committed table byte for byte with a fresh run of the generator.
+
+## Bundled Ruu modules: `asset`
+
+The files the build packaged into the app (`import asset;`): the `assets/` directory the Android
+build writes into the APK. Android gives those files to Java and to nobody else, so every call is a
+request to the wrapper's file bridge, which writes the bytes into the app directory as a temp file
+and answers with its name and length; this module reads that file, deletes it and returns the bytes.
+Outside the wrapper - the interpreter, js, wasm, a host `llvm` build - every call answers
+`asset::no_wrapper`, and the module reads `GFX_DIR` through `os::env` to know which case it is in, so
+a program that uses it needs `--cap=env`.
+
+`read(name) -> Result<bytes>`, `read_range(name, offset, length) -> Result<bytes>` (`length` below
+zero means to the end, `read` is `read_range(name, 0, -1)`), `exists(name) -> bool` (a real one-byte
+read, so present and readable), `size(name) -> Result<int64>`, and `left_behind_count()` /
+`left_behind_path()` for the temp files a process read and could not delete. A zero length returns
+an empty `bytes` without calling the wrapper, which is the one call that answers the same
+everywhere:
+
+```ruu
+import asset;
+
+fn main() {
+  match asset::read_range("anything.bin", 0, 0) {
+    Ok(b) => { print("ok " + to_string(binary::len(b)) + " bytes"); }
+    Err(e) => { print(e.code); }
+  }
+  match asset::read_range("anything.bin", -1, 4) {
+    Ok(b) => { print("ok"); }
+    Err(e) => { print(e.code + ": " + e.message); }
+  }
+}
+```
+
+```text
+ok 0 bytes
+asset::bad_range: offset -1 is negative
+```
+
+The failure codes are `asset::no_wrapper`, `not_found`, `too_large` (one reply carries 64 MiB; use
+`read_range`), `short`, `bad_name` (a leading `/` or a `..`), `bad_range`, `bad_reply` and `io`.
+There is no write, no listing and no delete: the assets are read-only by construction.
+`tests/android_asset.test.js` drives the module against a stand-in that speaks the same contract as
+the Java side. `docs/ASSET.md` is the full page.
+
+## Bundled Ruu modules: `fontmetrics`
+
+Measuring a line of text over a face (`import fontmetrics;`): how wide it is, where it breaks, and
+the vertical numbers a line box needs. It is the measuring half of `font::` split out so a
+layout-only module can measure without importing `gfx` for a canvas - `font` and `kittext` both
+measure through it, so there is one answer to "how wide is this string".
+
+`FP` (256), `px_to_fp(px)`, `fp_to_px(v)` (truncating), `measure_ltr_px(f, s, px)`,
+`measure_rtl_px`, `measure_ltr_fp`, `measure_rtl_fp`, `wrap_ltr_px(f, s, px, max_w)`,
+`wrap_ltr_fp(f, s, px, max_w_fp)`, `wrap_rtl_px(f, s, px, max_w)`, `line_h(f, px)`, `ascent(f, px)`,
+`descent(f, px)` and `cap(f, px)`. The unit is in the name: `*_px` answers pixels, `*_fp` answers
+1/256 px. `f` is a `&ttf::Font`, which `font::load`, `font::from_bytes` or `font::from_asset` gives
+you; no function here fails, because a loaded face has these numbers.
+
+```ruu
+import fontmetrics;
+
+fn main() {
+  print(to_string(fontmetrics::FP));
+  print(to_string(fontmetrics::px_to_fp(12)));
+  print(to_string(fontmetrics::fp_to_px(3000)));
+  print(to_string(fontmetrics::fp_to_px(fontmetrics::px_to_fp(17))));
+}
+```
+
+```text
+256
+3072
+11
+17
+```
+
+`px_to_fp` then `fp_to_px` gives the pixel back exactly; `fp_to_px(3000)` is 11 because the division
+truncates. Wrapping in fixed point exists for left-to-right lines only. There is no drawing and no
+font loading here. `tests/one_text_path.test.js` pins the arrangement: `font` measures through
+`fontmetrics` and not around it, `kittext` does the same, and the fixed-point constant is declared
+once per module that needs it. `docs/FONTMETRICS.md` is the full page.
