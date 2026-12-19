@@ -1,0 +1,27 @@
+// NEGATIVE CONTROL for part (iii), the assigned local's FINAL value at exit. The local is re-pointed to a
+// fresh Vec and then READ OUT into another binding, so the block is somebody else's and freeing it at the
+// block's end would be a double free. The exit free must not fire: 1.00 block / 24.00 B per iteration,
+// answers correct, no crash under MALLOC_CHECK_=3 with MALLOC_PERTURB_=165.
+fn pick(n: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  var ops: Vec<int64> = Vec::new();
+  ops.push(n);
+  out = ops;
+  ops = Vec::new();
+  let kept = ops;
+  if kept.len() > 5 { print("never"); }
+  return out;
+}
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    let g = pick(i);
+    acc = acc + g[0];
+    i += 1;
+  }
+  print("done vec_return_assigned_final_read " + to_string(n) + " acc {acc}");
+  return core::ok(());
+}

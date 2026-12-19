@@ -86,6 +86,15 @@ const unknownRows = onlyRows.filter((x) => !SHAPES.some((s) => s.shape === x));
 if (unknownRows.length) { console.error(`leak check: no row named ${unknownRows.join(', ')}`); process.exit(2); }
 const TABLE = onlyRows.length ? SHAPES.filter((s) => onlyRows.includes(s.shape)) : SHAPES;
 const threshold = 8; // RSS backstop, bytes per iteration a freed shape may still show
+// THE BAND, MEASURED 17 Dec on this tree: peak-RSS deltas across n=50,000..800,000 were +96, -4, -160,
+// +132 kB on vecstring and +36, +4, -12, -8 kB on result-rand-int-in - signs both ways, no trend, a
+// fixed ~200 kB of page watermark and heap steady state that does not scale with n. A RATE IS ONLY
+// PRINTED WHERE ITS NOISE FLOOR IS SMALLER THAN THE THRESHOLD IT IS COMPARED AGAINST: below that,
+// band/n is bigger than the bar and the figure is the band divided by n, not a measurement. At the
+// default n=20,000 one 0.1 MB display step is already 5.24 B/iteration, which is how "10.6 B/iteration"
+// was printed for a program whose live count was identical at every size.
+const RSS_BAND_BYTES = 200 * 1024;
+const rateMeaningful = (rowN) => rowN * threshold >= RSS_BAND_BYTES;
 // The exact counter's assertion is EQUALITY, not a bar: identical [blocks, bytes] at n and 2n. There
 // is no noise to clear and no threshold for anyone to move, which is the whole reason it is the
 // sensitive measure. A declared-leak row asserts its measured slope instead (floor, floorBlocks).
@@ -218,7 +227,20 @@ for (const b of BACKENDS) {
     // A ROW'S OWN n. A row whose live set would exceed the counter's capacity at the run's n is
     // measured at its own, and its line says which - a row asserted above the ceiling is a row
     // whose reading is the instrument, which is exactly what happened at n=1e6 to rebind-push.
-    const rowN = s.n ? Math.min(n, s.n) : n;
+    // `n` is the size a row runs at; `capN` is a ceiling on it. They were one field, so a row could
+    // declare 200000 and be run at 100000 without anything saying so - which is how the ceilings came
+    // to be pinned at a size the gate does not run. tests/leak_ceiling_pin.test.js holds the two
+    // declarations to this rule.
+    const rowN = s.n ?? (s.capN !== undefined ? Math.min(n, s.capN) : n);
+    // A CAP THAT BINDS IS A RED, NOT A SHORTER RUN. A cap is a belt against the counter's table, and a
+    // belt that quietly shortens a measurement is the same defect as a ceiling pinned at a size
+    // nothing runs, one level down: the day the gate's n passes a row's capN, that row measures at the
+    // cap while the verdict still says "of N rows at n=<the gate's n>". A row that is MEANT to measure
+    // at its own size declares `n`, which is a decision somebody wrote down (result-bound-match does).
+    if (s.n === undefined && s.capN !== undefined && n > s.capN) {
+      rows.push({ backend: b.name, ...s, rowN, error: `CAP BINDS BELOW THE GATE'S n: this row is capped at ${s.capN} while the gate runs ${n}, so it would silently measure at ${s.capN} and the verdict would still name ${n}. Raise capN, or declare n: ${s.capN} if this row is meant to measure at its own size` });
+      continue;
+    }
     // THE ARGUMENT'S LENGTH IS PART OF WHAT IS MEASURED, so every numeric argument is zero-padded to a
     // constant width. The runtime keeps argv alive for the program's life and the live total at exit
     // carries 2 bytes for every character of the argument: vecint reads 4237 bytes at argv `500000`,
@@ -329,16 +351,20 @@ if (json) {
       : r.kind === 'bounded' && r.boundedBytes === null ? 'COULD NOT MEASURE EXACTLY'
       : r.expect === 'freed' && pairIsZero && rssGrew ? 'zero (RSS grew - witness only, see the note below)'
       : judge(r);
+    r.result = result;
     const ex = (v) => (v === null || v === undefined ? '       n/a' : v.toFixed(2).padStart(10));
     const live = typeof r.exactLive === 'number' ? String(r.exactLive) : '-';
     const load = typeof r.exactLoad === 'number' ? r.exactLoad.toFixed(3) : '-';
+    // The RSS column is a RATE only where the band divided by n is under the bar; otherwise it says so
+  // and the absolute delta travels with the witness note, where a reader can see the band beside it.
+  const rssCol = rateMeaningful(r.rowN || n) ? r.perIter.toFixed(1).padStart(8) : '   n/a  ';
     // WHICH BACKENDS THE FIGURE CAME FROM, attached to the figure. A row measured on two backends of
     // four and a row measured on all four printed the same number, so a reader could not tell a
     // 2-of-4 measurement from a 4-of-4 one. The line names its own backend; this names the ones that
     // did NOT measure the same shape, where the figure is.
     const missOn = (skippedBackendsByShape.get(r.shape) || []).filter((b) => b !== r.backend);
     const onNote = missOn.length ? ` [measured on ${r.backend}; ${missOn.join(', ')} skipped]` : '';
-    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)}  ${result}${onNote}`);
+    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${rssCol}  ${ex(r.blocksPer)} ${ex(r.bytesPer)}  ${result}${onNote}`);
   }
 }
 // THE SUBSET ANNOUNCES ITSELF, after the table and before any verdict count, so a partial run cannot
@@ -374,8 +400,10 @@ const instrumentRed = [];
 // the line because a shape's own counted bytes should account for most of the process's growth; an
 // order of magnitude between them is the two instruments describing different programs.
 const WITNESS_RATIO = 10;
+// A witness row has to be able to fire on a measurement rather than on the band: the rate must be one
+// whose noise floor is under the bar, which is what rateMeaningful asks.
 const rssWitness = native.filter((r) => !r.exactErr && typeof r.bytesPer === 'number' && typeof r.perIter === 'number'
-  && r.perIter > WITNESS_RATIO * Math.max(r.bytesPer, 0) && r.perIter > threshold);
+  && rateMeaningful(r.rowN || n) && r.perIter > WITNESS_RATIO * Math.max(r.bytesPer, 0) && r.perIter > threshold);
 // The other direction of vacuity: a shape declared to leak (or to retain) that stopped showing its
 // number. Without this, the fixture can quietly stop exercising what it was written for and every
 // line still reads green.
@@ -403,11 +431,30 @@ const measuredRows = rows.length - skipped.length;
 // nothing, and it must fail. Without this bucket a saturated row on a declared-leak row fell through
 // every other filter and the tool exited 0 on a number it had already called void.
 const refused = rows.filter((r) => r.backend === 'llvm' && !r.error && r.exactErr);
-for (const r of rssWitness) {
-  const note = `${r.shape}: peak RSS grew ${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} B counted - more than ${WITNESS_RATIO}x, so the two instruments describe different programs; the counter is the verdict for this row`;
+// A CEILING IS A VERDICT OR IT IS DECORATION. verdict.mjs has returned "CEILING BREACHED" since the
+// ceilings were added, and nothing counted it: a leak row above its ceiling was not in programRed
+// (which is false for every leak row that is not kind 'bounded'), not in vacuous (below-floor only),
+// and so not in the exit expression either. The gate printed the breach and exited 0. Measured
+// tonight by mutation: ceilBlocks 3.3 -> 2.5 printed CEILING BREACHED and the run still exited 0.
+const ceilingBreach = native.filter((r) => typeof r.result === 'string' && r.result.startsWith('CEILING BREACHED'));
+// THE SAME CLASS ONE CATEGORY FURTHER OUT: a row whose `expect` is a word the judge does not know comes
+// back "unknown expectation" - a verdict word with no consequence, exactly like the ceiling was. An
+// unjudged row is not a green: the row was asked a question this gate cannot answer, and passing it
+// means the table can drift into a shape nothing measures. Measured before this commit: one row's
+// expect set to 'weird' printed "unknown expectation", the summary counted nothing, EXIT 0.
+const unknownVerdict = native.filter((r) => r.result === 'unknown expectation');
+for (const r of ceilingBreach) {
+  const note = `${r.shape}: ${r.result} - counted, and the run fails`;
   if (json) console.error(`note: ${note}`); else console.log(`note: ${note}`);
 }
-const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped${skippedNote} - ${measuredRows} of ${rows.length} rows measured`;
+for (const r of rssWitness) {
+  const deltaKb = ((r.peak2N - r.peakN) / 1024).toFixed(0);
+  const note = `${r.shape}: peak RSS grew ${deltaKb} kB from n=${r.rowN || n} to n=${2 * (r.rowN || n)} (${r.perIter.toFixed(1)} B/iteration, band ${(RSS_BAND_BYTES / 1024).toFixed(0)} kB, so the rate is above its own noise floor here) against ${r.bytesPer.toFixed(2)} B counted - more than ${WITNESS_RATIO}x, so the two instruments describe different programs; the counter is the verdict for this row`;
+  if (json) console.error(`note: ${note}`); else console.log(`note: ${note}`);
+}
+// BOTH SUMMARIES: the chain's counts (ceiling breaches and rows whose expectation this gate does not
+// know) and the leak tool's (every skipped row, named, and how many rows were actually measured).
+const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped${skippedNote}, ${ceilingBreach.length} ceiling breach(es), ${unknownVerdict.length} unjudged (expectation this gate does not know) - ${measuredRows} of ${rows.length} rows measured`;
 if (json) console.error(`summary: ${summary}`);
 else { console.log(''); console.log(`summary: ${summary}`); }
-process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skippedFatal.length ? 1 : 0);
+process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skippedFatal.length || ceilingBreach.length || unknownVerdict.length ? 1 : 0);

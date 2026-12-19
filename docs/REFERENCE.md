@@ -1478,6 +1478,18 @@ it, and no string operation changes the characters of an existing string. What a
 observe is the cost, and the cost is one allocation of `len + 1` bytes at each store after the
 first.
 
+Reading a **string** field out of a container copies it: `let s = v[i].name;` gives the binding
+its own `len + 1` bytes, so the binding stays valid after the container is dropped. Reading a
+**`bytes`** field does not copy: the binding borrows the container's buffer and is valid only
+while the container is. The difference is deliberate and it is a cost rule, not a type rule. A
+string is small and its copy is bounded; a `bytes` can be hundreds of kilobytes and the read can
+sit in a loop, where a copy per read is O(size) per read. A parser that reads one byte of a 319 kB
+face through a field read in a loop copies the whole face for every byte, and that does not fail
+loudly - it exhausts memory, which reads as a resource problem rather than as a wrong rule. So a
+change to what a field read hands back has to say which of the two kinds it changes. The rule is
+not on main as this paragraph is written: it arrives with the change that makes a field read copy,
+and a tree that predates that change reads a field of either kind without copying.
+
 The checker runs after type checking and before anything executes. Its codes are:
 
 | Code | Reported for |

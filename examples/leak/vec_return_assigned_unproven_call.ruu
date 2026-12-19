@@ -1,0 +1,27 @@
+// SECOND NEGATIVE CONTROL for the assigned-local return proof. The value moved into the returned local
+// comes from a CALL, and a call's result is not a block this frame built, so the proof must REFUSE:
+// 2.00 blocks / 88.00 B per iteration, answers correct. A proof that accepted any assignment would
+// take this and let the caller free what the callee's callee still owns.
+fn build(n: int64) -> Vec<int64> {
+  var v: Vec<int64> = Vec::new();
+  v.push(n);
+  return v;
+}
+fn pick(n: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  out = build(n);
+  return out;
+}
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    let g = pick(i);
+    acc = acc + g[0];
+    i += 1;
+  }
+  print("done vec_return_assigned_unproven_call " + to_string(n) + " acc {acc}");
+  return core::ok(());
+}
