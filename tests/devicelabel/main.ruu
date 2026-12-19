@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// devicelabel: the label the phone draws, in pixels, with the phone's own face.
+//
+// The label collapse was reachable only through a font class this repository does not contain - a
+// cmap that maps U+0000 - so no host run could show the fixed path. /system/fonts is the only place
+// that class lives. This entry exists to be screenshotted on an Android image:
+//
+//   * it builds the DEVICE chain with kitfont::build_device, which prints the kitface ok=... line
+//     tools/emu.sh asserts, so a dispatch with require_kitface=true fails when no face resolved;
+//   * it lays out a multi-word string through engine/gpu's blit path with the face that resolved.
+//     PHYSLAB READY is 13 characters and carries a space, because a shaper that swallows a space
+//     is a different failure from one that swallows letters;
+//   * it draws a bar and three discs, which do not depend on text, so a blank frame is
+//     distinguishable from a frame where only the text failed;
+//   * it prints ONE line for the stage to grep:
+//       labelwidth glyphs=<n> width=<w> one=<o> ok=<bool>
+//     ok is true only when the glyph count equals the character count, the width is not zero, and
+//     the width is not one glyph's advance. That is tests/layout_width.test.js's guard, printed
+//     instead of asserted, because a picture cannot fail a job and a line can.
+//
+// Build (x86_64 emulator job; see .github/workflows/android-emulator.yml's app_entry stage):
+//   node bin/ruu.js build android tests/devicelabel/main.ruu --package=dev.ruu.devicelabel \
+//     --name="Ruu Device Label" --version-code=1 --type=debug-apk --out=out/app --module-root=engine/gpu
+import gfx;
+import font;
+import shape;
+import kitfont;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64) -> int64;
+
+fn main() {
+  let text = "PHYSLAB READY";
+  let px: int64 = 96;
+  var c = gfx::new_canvas(1080, 2400);
+  gfx::clear(&mut c, gfx::rgb(255, 255, 255));
+  gfx::fill_rect(&mut c, 60, 200, 960, 32, gfx::rgb(20, 60, 160));
+  gfx::fill_circle(&mut c, 160, 320, 56, gfx::rgb(200, 40, 40));
+  gfx::fill_circle(&mut c, 340, 320, 56, gfx::rgb(40, 160, 90));
+  gfx::fill_circle(&mut c, 520, 320, 56, gfx::rgb(230, 170, 30));
+  var no_titles: Vec<string> = Vec::new();
+  let k = kitfont::build_device(&no_titles, 0, 18, 0, 22);
+  font::draw_face(&mut c, &k.f, text, 60, 620, px, gfx::rgb(0, 0, 0));
+  let chars = string::char_len(text) as int64;
+  let glyphs = (shape::layout_ltr(&k.f, text, 0, 0, px).len() / 3) as int64;
+  let width = shape::measure_ltr(&k.f, text, px);
+  let one = shape::measure_ltr(&k.f, "P", px);
+  let ok = glyphs == chars && width != 0 && width != one;
+  print("labelwidth glyphs=" + to_string(glyphs) + " width=" + to_string(width)
+    + " one=" + to_string(one) + " ok=" + to_string(ok));
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+    while true { ruu_gfx_sleep(500); }
+  }
+}
