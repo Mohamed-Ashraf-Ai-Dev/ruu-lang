@@ -419,8 +419,17 @@ pub fn memo_stats() -> string {
 // every triple into it, which meant a cached frame paid for a miss minus the shaping - 115
 // allocations a frame on the probe's eight text runs, for a layout that had not changed since the
 // first frame. The copy bought nothing: the triples are already absolute and already there.
+// WHAT THE OLD KEY WOULD HAVE DONE HERE, and it is not the width case: this memo stores shaped
+// triples - glyph ids and their positions - keyed on (face, px, right edge, baseline, text). A key
+// that folds two faces together does not return a number that is slightly wrong, it REPLAYS the
+// first face's shaping for the second: the wrong glyph ids at the wrong advances, on RTL text,
+// where the positions are the whole point. It is the same shape as the width bug and a worse one
+// to read, because a line of Arabic in the wrong face's glyphs looks like a font problem.
+// NO TEST DISTINGUISHES THIS: face_identity.test.js measures widths through measure_ltr, and
+// nothing here shapes the same RTL string under two faces and compares the triples. This line is
+// the only record that the case exists.
 fn lay_slot(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> int64 {
-  let fp = ttf::face_identity(f.data, f.face);
+  let fp = f.identity;
   var i: uint64 = 0;
   while i < mo_t.len() {
     if mo_fp[i] == fp && mo_px[i] == px && mo_xr[i] == x_right && mo_yb[i] == y_base && mo_t[i] == s {
@@ -542,8 +551,13 @@ var mw_w: Vec<int64> = Vec::new();
 var mw_hit: int64 = 0;
 var mw_miss: int64 = 0;
 
+// WHAT THE OLD KEY WOULD HAVE DONE HERE: this is the measured one. Two 732-byte faces with the
+// same length and the same four header bytes shared one identity, so the second face measured
+// 23296 fp - the first face's width - and every caller laid text out for a face it was not
+// drawing with. It is caught by tests/face_identity.test.js, which measures each face in both
+// orders and fails when the second measurement is the first one's.
 pub fn measure_ltr(f: &ttf::Font, s: string, px: int64) -> int64 {
-  let fp = ttf::face_identity(f.data, f.face);
+  let fp = f.identity;
   var i: uint64 = 0;
   while i < mw_t.len() {
     if mw_fp[i] == fp && mw_px[i] == px && mw_t[i] == s {
