@@ -292,18 +292,27 @@ while [ "$i" -lt "$RUNS" ]; do
   # fork, and cannot begin after main() was reached (the activity is launched before main runs), so
   # pre_activity_ms has to sit between -CROSS_MS and pre_main_ms + CROSS_MS. A clock scaled wrong by
   # even a factor of 1.5 leaves that window; a real run on this image sits well inside it.
+  # THE RECONCILIATION ITSELF LIVES IN tools/startup_reconcile.js, where a test can feed it numbers.
+  # Two things happen there and the order matters: this program's own phases are checked against each
+  # other first, with no platform clock involved, and only then is the platform's duration judged. A
+  # cold_start_ms that is inflated cannot hide behind "the two clocks disagree", because it fails the
+  # program's own identity before the platform is consulted.
   if [ "$total" = "none" ]; then
     say "startup run=$i cold_start_ms=$cold am_start_total_ms=none pre_main_ms=$pre_main app_ms=$app wait_ms=$waitms draw_ms=$draw blit_ms=$blitms swap_ms=$swapms"
-    say "startup warning: the platform printed no TotalTime for run $i, so the two clocks could not be reconciled"
   else
     pre_activity=$((cold - total))
     say "startup run=$i cold_start_ms=$cold am_start_total_ms=$total am_start_wait_ms=$wait pre_activity_ms=$pre_activity pre_main_ms=$pre_main app_ms=$app wait_ms=$waitms draw_ms=$draw blit_ms=$blitms swap_ms=$swapms start_ticks=$start_ticks pid=$RUN_LINEPID live_pid=$RUN_LIVE resolution_ms=$res"
-    if [ "$pre_activity" -lt "-$CROSS_MS" ]; then
-      die "run $i: the platform's TotalTime ($total ms) is more than $CROSS_MS ms longer than this process's whole life ($cold ms). A launch can precede the fork by a little, not by that much, so one of the two clocks is scaled wrong"
-    fi
-    if [ "$pre_activity" -gt "$((pre_main + CROSS_MS))" ]; then
-      die "run $i: the platform's window begins $pre_activity ms into this process's life, but main() was reached after $pre_main ms and the activity is launched before main runs. The two clocks cannot be reconciled, so one of them is wrong"
-    fi
+  fi
+  verdict=$(node "$(dirname "$0")/startup_reconcile.js" \
+    cold_start_ms="$cold" pre_main_ms="$pre_main" app_ms="$app" \
+    wait_ms="$waitms" draw_ms="$draw" blit_ms="$blitms" swap_ms="$swapms" \
+    am_total_ms="$total" 2>&1)
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    die "run $i: $verdict"
+  fi
+  if [ -n "$verdict" ]; then
+    say "startup run=$i note: $verdict"
   fi
   if [ "$cold" -lt "$FLOOR_MS" ]; then
     die "run $i: cold_start_ms=$cold is below the $FLOOR_MS ms floor, so the process was not cold or the start was not read"
