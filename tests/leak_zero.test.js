@@ -7,6 +7,13 @@ import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+// The freed shapes are DERIVED from the one table that declares them, not restated here. They were
+// written out twice in this file, so a shape could be declared a leak in tools/leak/shapes.mjs and
+// still be asserted flat here - which is what happened to structstring, and the two files disagreed
+// until a CI run picked one of them. A rule written as a list in two places is two rules.
+import { SHAPES } from '../tools/leak/shapes.mjs';
+
+const FREED_SHAPES = SHAPES.filter((x) => x.expect === 'freed').map((x) => x.shape);
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const have = (cmd) => { try { execFileSync(cmd, ['--version'], { stdio: 'ignore' }); return true; } catch { return false; } };
@@ -17,7 +24,7 @@ test('freed allocation shapes cost nothing per iteration on the native backend',
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const { rows, threshold } = JSON.parse(r.stdout);
   const byShape = Object.fromEntries(rows.map((x) => [x.shape, x]));
-  for (const shape of ['vecint', 'vecgrow', 'string', 'vecstring', 'structstring', 'closurevec', 'movevec', 'stringarg', 'vecvec', 'veccallback']) {
+  for (const shape of FREED_SHAPES) {
     const row = byShape[shape];
     assert.ok(row && !row.error, `${shape}: ${row && row.error}`);
     assert.ok(row.perIter <= threshold, `${shape} added ${row.perIter.toFixed(1)} B per iteration, over the ${threshold} B allowance`);
@@ -33,7 +40,7 @@ test('freed allocation shapes cost nothing per iteration on the native backend',
 // way tools/leak-check.mjs reads it. wasm runs under node, whose own baseline cancels in the subtraction.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-const SHAPES0 = ['vecint', 'vecgrow', 'string', 'vecstring', 'structstring', 'closurevec', 'movevec', 'stringarg', 'vecvec', 'veccallback'];
+const SHAPES0 = FREED_SHAPES;
 const RU = 'import resource,subprocess,sys\nr=subprocess.run(sys.argv[1:],capture_output=True)\nif r.returncode!=0: sys.exit(r.returncode)\nprint("maxrss",resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n';
 const rss = (cmd, args) => {
   const r = spawnSync('python3', ['-c', RU, cmd, ...args], { encoding: 'utf8' });
