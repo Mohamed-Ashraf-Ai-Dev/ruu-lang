@@ -46,7 +46,10 @@ RUNS=${RUNS:-5}
 BAR_MS=$STARTUP_BAR_MS
 LANG_BAR_MS=$STARTUP_LANG_BAR_MS
 FLOOR_MS=${STARTUP_FLOOR_MS:-100}
-CROSS_MS=${STARTUP_CROSS_MS:-600}
+# The bound that used to judge pre_activity_ms. It is a constant and not a setting: nothing reads it
+# any more, it is named by the comments at the run loop that explain why the bound is gone, and an
+# environment variable for it would be a knob a reader believes changes a verdict.
+CROSS_MS=600
 LOG="$SHOTS/startup.txt"
 mkdir -p "$SHOTS"
 : > "$LOG"
