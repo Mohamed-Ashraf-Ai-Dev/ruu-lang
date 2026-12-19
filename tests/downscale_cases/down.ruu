@@ -1,0 +1,81 @@
+import gfx;
+// Downscale tiles: what a FILTERED downscale does to detail finer than the destination grid.
+//
+// A 2 px black line on white, 64x64, blitted into 8x8 (8x downscale). The area average over the
+// destination pixel that covers the line is 2/8 black = linear 0.75 -> 225 encoded. A filter that
+// samples a 2x2 window can land entirely beside the line and paint 255: the line leaves the picture.
+// A 4 px line is 4/8 = linear 0.5 -> 188, and a 2x2 window happens to land on it, so that one was
+// right before the fix too - which is why both are printed: one row would not tell them apart.
+fn fill_lines(c: &mut gfx::Canvas, w: int32, n: int32) {
+  var y: int32 = 0;
+  while y < 64 {
+    var x: int32 = 0;
+    while x < 64 {
+      var v = gfx::rgb(255, 255, 255);
+      if x < n { v = gfx::rgb(0, 0, 0); }
+      gfx::px_set(c, x, y, v);
+      x = x + 1;
+    }
+    y = y + 1;
+  }
+}
+
+fn row0(c: &gfx::Canvas, dx: int32, dy: int32, n: int32) -> string {
+  var s = "";
+  var i: int32 = 0;
+  while i < n {
+    if i > 0 { s = s + ","; }
+    s = s + to_string(gfx::red(gfx::px_get(c, dx + i, dy)) as int64);
+    i = i + 1;
+  }
+  return s;
+}
+
+fn main() {
+  var c = gfx::new_canvas(128, 128);
+  fill_lines(&mut c, 64, 2);
+  gfx::blit_scaled_filtered(&mut c, 0, 0, 64, 64, 70, 70, 8, 8);
+  print("line2=" + row0(&c, 70, 70, 8));
+  fill_lines(&mut c, 64, 4);
+  gfx::blit_scaled_filtered(&mut c, 0, 0, 64, 64, 70, 70, 8, 8);
+  print("line4=" + row0(&c, 70, 70, 8));
+  // 1:1 must be the identity: a patterned 8x8 blitted onto another spot comes back unchanged.
+  var q = gfx::new_canvas(64, 64);
+  var y: int32 = 0;
+  while y < 8 {
+    var x: int32 = 0;
+    while x < 8 {
+      gfx::px_set(&mut q, x, y, gfx::rgb(((x * 31 + y * 7) % 256) as uint32, ((x * 13) % 256) as uint32, ((y * 29) % 256) as uint32));
+      x = x + 1;
+    }
+    y = y + 1;
+  }
+  let before = gfx::checksum(&q);
+  gfx::blit_scaled_filtered(&mut q, 0, 0, 8, 8, 16, 16, 8, 8);
+  // A 1:1 filtered blit is ALMOST the identity: the linear-light round trip is quantised (lin_of is
+  // 16-bit, enc_of indexes >>4), so a channel can come back one level away. This counts how far
+  // rather than asserting the module's stronger claim, because the stronger claim is not true.
+  var off: int64 = 0;
+  var maxd: int64 = 0;
+  var j: int32 = 0;
+  while j < 8 {
+    var i: int32 = 0;
+    while i < 8 {
+      let a = gfx::px_get(&q, i, j);
+      let b = gfx::px_get(&q, 16 + i, 16 + j);
+      var d = (gfx::red(a) as int64) - (gfx::red(b) as int64);
+      if d < 0 { d = 0 - d; }
+      if d > maxd { maxd = d; }
+      var dg = (gfx::green(a) as int64) - (gfx::green(b) as int64);
+      if dg < 0 { dg = 0 - dg; }
+      if dg > maxd { maxd = dg; }
+      var db = (gfx::blue(a) as int64) - (gfx::blue(b) as int64);
+      if db < 0 { db = 0 - db; }
+      if db > maxd { maxd = db; }
+      if a != b { off = off + 1; }
+      i = i + 1;
+    }
+    j = j + 1;
+  }
+  print("identity_off=" + to_string(off) + " maxdelta=" + to_string(maxd) + " checksum=" + to_string(before as int64));
+}
