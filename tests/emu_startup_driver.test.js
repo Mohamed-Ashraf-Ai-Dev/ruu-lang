@@ -139,6 +139,10 @@ test('a device that reports a cold start inside the bar passes, and the record n
   assert.match(r.text, /startup runs=5 values_ms=700 700 700 700 700 min_ms=700 median_ms=700 max_ms=700/);
   assert.match(r.text, /startup verdict=PASS total_median_ms=700 total_bar_ms=2525 lang_median_ms=9 lang_bar_ms=1175/);
   assert.match(r.text, /startup steady values_us=250 250 250 250 250 min_us=250 median_us=250 max_us=250 frames_per_batch=1000/);
+  // The bars line says what is in force, and no cross bound is: the field is kept for shape and
+  // reads none, because the band it used to carry was removed for sitting inside its own noise.
+  assert.match(r.text, /startup bars total_ms=2525 language_ms=1175 floor_ms=100 cross_bound_ms=none/);
+  assert.doesNotMatch(r.text, /cross_bound_ms=\d/);
   // The evidence a reader needs to believe the five runs were five launches, on the log and not only
   // in the code: each run's own pid beside its start_ticks, and the distinct counts.
   assert.match(r.text, /startup run=0 .*start_ticks=1001 pid=4001 live_pid=4001/);

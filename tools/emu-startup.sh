@@ -369,7 +369,10 @@ lang_hi=$(printf '%s\n' $langs | sort -n | tail -1)
 say "startup launches start_ticks=$(echo $seen_ticks | sed 's/^ //') pids=$(echo $seen_pids | sed 's/^ //') distinct_start_ticks=$(echo $seen_ticks | tr ' ' '\n' | sort -u | wc -l | tr -d ' ') distinct_pids=$(echo $seen_pids | tr ' ' '\n' | sort -u | wc -l | tr -d ' ')"
 say "startup runs=$RUNS values_ms=$(echo $medians | sed 's/^ //') min_ms=$lo median_ms=$median max_ms=$hi api_level=${api_level:-unknown} abilist=${abilist:-unknown}"
 say "startup lang_values_ms=$(echo $langs | sed 's/^ //') lang_min_ms=$lang_lo lang_median_ms=$lang_median lang_max_ms=$lang_hi"
-say "startup bars total_ms=$BAR_MS language_ms=$LANG_BAR_MS floor_ms=$FLOOR_MS cross_bound_ms=$CROSS_MS"
+# cross_bound_ms=none, not 600: the field is kept so a reader comparing this line with an older run
+# sees the same shape, but nothing is judged against a cross bound any more (the reason is at the run
+# loop). Printing the constant here would report a bound that cannot fail as though it were in force.
+say "startup bars total_ms=$BAR_MS language_ms=$LANG_BAR_MS floor_ms=$FLOOR_MS cross_bound_ms=none"
 
 # TWO BARS, because one number here is two things. The total is mostly the emulator's software
 # rasteriser (wait + blit + swap), so a tight bar on it would go red on SwiftShader's variance and a
