@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A tool whose description is read out of its handler's own argument type.
+import agent_tool;
+
+struct WeatherArgs {
+  city: string,
+  days: int64,
+  celsius: bool,
+  note: ?string,
+}
+
+// The handler takes exactly the struct the schema was built from, so the two cannot drift.
+fn weather(a: WeatherArgs) -> string {
+  return a.city + " for " + to_string(a.days) + " days";
+}
+
+fn main() {
+  let description = agent_tool::tool("weather", "Forecast for a city", WeatherArgs { city: "", days: 0, celsius: true, note: none });
+  print(description);
+}
