@@ -4671,6 +4671,12 @@ function rtCacheDir(zig, argv, src, roots) {
   // one of them and EEXIST is the answer for everyone else.
   let mine = false;
   try { mkdirSync(dir); mine = true; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  // THE CLAIM IS WRITTEN THE INSTANT THE MKDIR SUCCEEDS, not at the end of this function. The owner
+  // holds the directory from the mkdir on, so every instruction between the mkdir and its claim file
+  // is a window in which a waiter finds no claim, reads an infinite age, and compiles the duplicate
+  // the claim exists to prevent. Nothing rtClaimStart needs is computed after this line: the path is
+  // claim.<pid> inside dir, which exists here.
+  if (mine) rtClaimStart(dir);
   const seed = (d) => {
     const manifest = join(d, 'manifest.txt');
     const curMan = existsSync(manifest) ? readFileSync(manifest, 'utf8') : null;
@@ -4718,8 +4724,9 @@ function rtCacheDir(zig, argv, src, roots) {
       used = join(base, `${key}.priv.${process.pid}`);
       mkdirSync(used, { recursive: true });
       seed(used);
-      const which = staleNames.length ? staleNames.join(',') : 'no claim file';
-      process.stderr.write(`ruu: the runtime cache entry ${key} was claimed by a worker that stopped heartbeating ${Math.round(staleAge / 1000)}s ago (${which}), so this build took the claim over and compiled its own copy in ${basename(used)}\n`);
+      const which = staleNames.length ? `claim ${staleNames.join(',')}` : 'no claim file at all';
+      const age = Number.isFinite(staleAge) ? `last moved ${Math.round(staleAge / 1000)}s ago` : 'nothing to read a heartbeat from';
+      process.stderr.write(`ruu: the runtime cache entry ${key} has no live owner (${age}, ${which}), so this build took the claim over and compiled its own copy in ${basename(used)}\n`);
     } else {
       used = join(base, `${key}.priv.${process.pid}`);
       mkdirSync(used, { recursive: true });
@@ -4730,7 +4737,7 @@ function rtCacheDir(zig, argv, src, roots) {
   // A claim file says a worker is building here right now; it is what keeps eviction off a
   // directory whose object is finished but whose owner is still compiling. Private directories need
   // none - nobody else can name them - and the callers clear the claim after the rename.
-  if (used === dir) rtClaimStart(dir);
+  if (used === dir && !rtClaims.has(dir)) rtClaimStart(dir);
   rtCacheEvict(base, basename(used));
   return used;
 }
