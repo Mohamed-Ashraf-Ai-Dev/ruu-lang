@@ -1,0 +1,18 @@
+struct L { text: string, n: int64, }
+struct Ui { labels: Vec<L>, }
+fn set_label(ui: &mut Ui, text: string) {
+  var l = ui.labels[0 as uint64];
+  l.text = text;
+  ui.labels[0 as uint64] = l;
+}
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var ui: Ui = Ui { labels: Vec::new() };
+  ui.labels.push(L { text: "a", n: 0 });
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n { set_label(&mut ui, "hello"); acc = acc + (len(ui.labels[0 as uint64].text) as int64); i = i + 1; }
+  print("acc {acc}");
+  return core::ok(());
+}
