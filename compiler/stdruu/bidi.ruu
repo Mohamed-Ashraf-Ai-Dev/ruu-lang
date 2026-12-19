@@ -5,6 +5,7 @@
 // is the kit's text-layout module; the shapers (shape.ruu) and the kit both need the bidi pass, and
 // neither should have to import the other to get it. The code is unchanged; only its module moved.
 
+import unicode;
 // True when the text has a strong right-to-left letter (Hebrew, Arabic blocks and the Arabic
 // presentation forms): such runs are drawn right-anchored through the RTL shaper.
 pub fn is_rtl(t: string) -> bool {
@@ -22,31 +23,12 @@ pub fn is_rtl(t: string) -> bool {
 }
 
 // UTF-8 decode to code points.
-fn byte_at(b: bytes, i: int64) -> int64 {
-  match binary::get(b, i as uint64) {
-    Ok(x) => { return x as int64; }
-    Err(e) => { return 0; }
-  }
-}
 
+// ONE UTF-8 DECODER IN THE TREE: unicode::code_points is the implementation, and this is a wrapper
+// over it. The same nineteen lines existed in five modules - unicode, kittext, arabic, bidi and this
+// one - which is five decoders that must agree with nothing checking that they do.
 fn codepoints(s: string) -> Vec<int64> {
-  let b = binary::from_utf8(s);
-  var out: Vec<int64> = Vec::new();
-  var i: int64 = 0;
-  let n = binary::len(b) as int64;
-  while i < n {
-    let b0 = byte_at(b, i);
-    if b0 < 128 {
-      out.push(b0); i += 1;
-    } else if b0 < 224 {
-      out.push((b0 - 192) * 64 + byte_at(b, i + 1) - 128); i += 2;
-    } else if b0 < 240 {
-      out.push((b0 - 224) * 4096 + (byte_at(b, i + 1) - 128) * 64 + byte_at(b, i + 2) - 128); i += 3;
-    } else {
-      out.push((b0 - 240) * 262144 + (byte_at(b, i + 1) - 128) * 4096 + (byte_at(b, i + 2) - 128) * 64 + byte_at(b, i + 3) - 128); i += 4;
-    }
-  }
-  return out;
+  return unicode::code_points(s);
 }
 
 // ---- Bidi: paragraph direction, mirroring, default-ignorable hiding ----
