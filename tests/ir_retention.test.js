@@ -59,7 +59,11 @@ test('a failed native build keeps the IR in RUU_KEEP_IR and names the file', { t
   assert.match(r.stderr, /failed: zig cc exited 1/, 'the failure should be the IR compile');
   assert.ok(r.stderr.includes(`RUU_KEEP_IR kept the IR at ${join(keep, 'program.ll')}`), `the message should name the kept IR: ${r.stderr}`);
   const ir = readFileSync(join(keep, 'program.ll'), 'utf8');
-  assert.match(ir, /define void @ruuf_main\(/, 'the kept file should be this program\'s IR, not an empty file');
+  // The sibling idiom for finding a Ruu function's body (tests/string_passthrough.test.js,
+  // tests/vec_drop.test.js): a linkage keyword may sit between `define` and the return type.
+  // The assertion is "find main's body", not "assert the linkage keyword is absent" - the latter is
+  // what this line used to say by accident, and it broke the moment every function became internal.
+  assert.match(ir, /^define [^@]*@ruuf_main\(/m, 'the kept file should be this program\'s IR, not an empty file');
   assert.match(ir, /hello/, 'the kept IR should carry the program\'s own text');
 });
 

@@ -186,7 +186,15 @@ test('a proven-fresh call result is taken, not cloned', { timeout: 600000 }, () 
     const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(fixtures, `${name}.ruu`), '--backend=llvm', '--emit-ir', `--out=${join(d, 'out')}`], { encoding: 'utf8' });
     assert.equal(b.status, 0, `${name}: ${b.stdout}${b.stderr}`);
     const ir = readFileSync(join(d, 'out/program.ll'), 'utf8');
-    const at = ir.indexOf('define void @ruuf_main');
+    // Same idiom as tests/string_passthrough.test.js and tests/vec_drop.test.js: a linkage keyword may
+    // sit between `define` and the return type, so the locator tolerates it rather than baking one in.
+    // AND THE LOCATOR IS ASSERTED. It used to be indexOf on a literal, which returned -1 once every
+    // function became internal, sliced the empty string, and let both doesNotMatch assertions above
+    // pass while proving nothing. A test that passes because it found nothing is worse than a failing
+    // one - the failure at least says where to look.
+    const m = /^define [^@]*@ruuf_main\(/m.exec(ir);
+    assert.ok(m, `${name}: the IR must define main's body, or every assertion on it below is vacuous`);
+    const at = m.index;
     return ir.slice(at, ir.indexOf('\ndefine ', at + 10));
   };
   for (const name of ['scalars', 'str_lit', 'vec_path']) {
