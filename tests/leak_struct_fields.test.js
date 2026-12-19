@@ -121,14 +121,16 @@ test('a struct field built by the callee costs what the record says per iteratio
     // The same call with a string field: no rule frees a string field, so this stays at the
     // documented 2.00 / 48.00. It is here so a change to the string rule has a row that moves.
     keep_return_str: { blocks: 2, bytes: 48 },
-    // A Vec of structs whose element has a nested owned field. The element walk frees the outer Vec's
-    // block and not what the element owns, so the row is 4.00 blocks / 112.00 B per element with the
-    // element's inner Vec holding two entries, and 3.00 / 48.00 with it empty: the block count
-    // follows the element's own buffer, which is how we know the counter sees the element's storage
-    // and not a constant. The assertion is equality in both directions on purpose - if this ever
-    // reads 0.00 the leak was fixed, and the row has to be replaced with the reason rather than
-    // quietly deleted.
-    vec_nested_owned: { blocks: 4, bytes: 112 },
+    // A Vec of structs whose element has a nested owned field. THE ROW MOVED IN THE COMMIT THAT MADE
+    // THE ELEMENT WALK RECURSE: it read 4.00 blocks / 112.00 B per element (3.00 / 48.00 with the
+    // element's inner Vec empty) while the walk described one level, and reads 0.00 / 0.00 now that
+    // the const carries the inner offset and the walker frees the element's inner Vec - buffer and
+    // header - before the element block. The reason it stayed at 4.00 for so long is ca06a288: a
+    // struct holding a string made ownedFieldsOfType return null, the element plan fell back to a
+    // header-only free, and a nested struct field was refused outright. The row is kept rather than
+    // deleted so the shape stays measured: if a later change stops walking into the nested field this
+    // goes red instead of quietly disappearing.
+    vec_nested_owned: { blocks: 0, bytes: 0 },
     // The same shape with a string field built at runtime: the element's string buffer, which the
     // element walk does not free. Whether the element or the local owns that buffer is the ownership
     // question share.ruu keeps open, so this is a pin and not a target.
