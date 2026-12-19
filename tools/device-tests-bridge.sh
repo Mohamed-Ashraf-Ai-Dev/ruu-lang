@@ -266,8 +266,14 @@ obstruction_shown() { # obstruction_shown <reference.png> <picture.png>: 0 when 
 # evidence, and neither is a wait that gave up.
 OBSTRUCTION_POLLS=20
 OBSTRUCTION_POLL_SECONDS=1
-wait_for_obstruction() { # wait_for_obstruction <reference.png>: 0 when a poll differs, 1 when the bound runs out
-  local ref="$1" i=0
+# The frame the poll saw is the evidence, so the poll KEEPS it rather than reporting that it saw
+# something and then letting a later capture stand in for it. On run 50465271009 the poll succeeded at
+# poll 2 - the screen had changed - and the stage then took a fresh capture 0 s later, compared THAT
+# against the reference, found it identical and reported "nothing new was drawn". Both statements were
+# true of different moments, and the verdict named the wrong one. The compared image and the evidence
+# are now the same object.
+wait_for_obstruction() { # wait_for_obstruction <reference.png> <capture.png>: 0 when a poll differs (and <capture> holds that frame), 1 when the bound runs out
+  local ref="$1" out="${2:-}" i=0
   OBSTRUCTION_POLLS_USED=0
   mkdir -p "$OUT/ref"
   while [ "$i" -lt "$OBSTRUCTION_POLLS" ]; do
@@ -275,6 +281,7 @@ wait_for_obstruction() { # wait_for_obstruction <reference.png>: 0 when a poll d
     "$ADB" exec-out screencap -p > "$OUT/ref/.poll-$i.png" 2>/dev/null || true
     if obstruction_shown "$ref" "$OUT/ref/.poll-$i.png"; then
       OBSTRUCTION_POLLS_USED=$i
+      if [ -n "$out" ]; then cp -f "$OUT/ref/.poll-$i.png" "$out"; fi
       rm -f "$OUT"/ref/.poll-*.png
       return 0
     fi
@@ -783,13 +790,19 @@ if want_check save_document; then
   # The dialog is the system's to draw and it draws after the reply, so wait for it, bounded, before
   # photographing it. The count is carried into the verdict below, so an exhausted wait says how long
   # it waited instead of reading like a picture this stage simply could not see.
-  wait_for_obstruction "$save_ref" || true
-  # Plain shot(), not shot_when(), and the ordering is real: this picture is the input to the next
-  # assertion. The node lookup for Save runs on the dialog in this image, so the dialog has to be
-  # photographed while it is open and before anything is asserted about it. The compare against the
-  # previous file still applies, so a dialog that never appeared still shows up as a duplicate.
-  shot save-dialog
-  save_shot="$OUT/$(printf '%02d' "$SHOTS")-save-dialog.png"
+  # The poll's own frame is the photograph: it is the one moment at which the screen is known to have
+  # moved, and a capture taken afterwards is a photograph of a different moment. A run that polled
+  # successfully and then compared a later, identical frame reported "nothing new was drawn" about a
+  # screen it had already seen change - the wait succeeded and the picture disagreed with it.
+  save_shot="$OUT/$(printf '%02d' "$((SHOTS + 1))")-save-dialog.png"
+  if wait_for_obstruction "$save_ref" "$save_shot"; then
+    SHOTS=$((SHOTS + 1))
+  else
+    # The bound ran out: no frame ever differed. Take the ordinary capture so the verdict still
+    # carries a picture, and let the messages below say which of the two happened.
+    shot save-dialog
+    save_shot="$OUT/$(printf '%02d' "$SHOTS")-save-dialog.png"
+  fi
   # The dialog is DocumentsUI: type a name and press Save. If the button cannot be found the check
   # says what the dump contained instead of guessing a coordinate.
   tap_text "ruu-device-test.txt" >/dev/null 2>&1
