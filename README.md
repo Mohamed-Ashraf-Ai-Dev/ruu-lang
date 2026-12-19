@@ -29,6 +29,10 @@ is the installation page**: all three paths, the zig setup that `--backend=llvm`
     $ ruu-lang-1.0.3-linux-x64/bin/ruu --version
     ruu 1.0.3 (build 1.0.0-235a777)
 
+The battery runs Node.js 22, which is what every CI job pins. Node.js 20 is supported and was
+measured working for `check`, `run`, `test` and `--backend=js` (20.19.5), but no job runs it, so a
+regression there would not be caught before a release.
+
 On a machine that already has Node.js 20 or newer, the package tarball works too. Build it with
 `npm pack`, then install it:
 
@@ -43,7 +47,13 @@ your working directory. The package is marked `private`, so `npm publish` refuse
 From a checkout of this repository:
 
     git clone https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang && cd ruu-lang
-    npm install -g .
+    node bin/ruu.js --version
+
+`node bin/ruu.js` needs nothing but Node.js, so from a checkout that is the shortest path. Installing
+the checkout globally also works and needs a prefix you can write to: `npm install -g .` fails with
+`npm error code EACCES` when the prefix is root-owned (`npm config get prefix` prints the one npm
+would use), so give it one you own instead - `npm i -g --prefix ~/.local .` and put `~/.local/bin`
+on your PATH.
 
 To build that tarball yourself and check it the way the release workflow does before it
 attaches one:

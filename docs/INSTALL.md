@@ -13,12 +13,17 @@ versions and paths in them are that machine's.
 | check, run, test and build `--backend=js` | Node.js 20 or newer, or nothing at all if you use the standalone distribution |
 | build `--backend=llvm` or `--backend=wasm` | the same, plus a zig distribution (0.17.1), see [Native and WebAssembly builds](#native-and-webassembly-builds) |
 | build an APK | the same as native, plus the vendored C archives (docs/ANDROID_PLATFORM.md) |
+| build a program that uses `sql::` | the same as native, plus that archive built once: `bash compiler/backend/vendor/sqlite/build.sh` (a build without it refuses and names the script) |
 
 There is no package manager to configure, no build step and no network access at compile time. The
 compiler is JavaScript, and `bin/ruu.js` is the whole command line.
 
 What was checked here: Linux x86_64, Node.js 22.23.5, zig 0.17.1. macOS and Windows are untested
 in this tree (docs/STABILITY.md says why, and what would have to change).
+
+Node.js 20 is supported and was measured working on this page's commands (20.19.5: `--version`,
+`run`, `test`, `--backend=js`), but the battery runs 22 only, so nothing in CI would catch a
+regression on 20.
 
 ## Path 1: the standalone distribution (no Node.js needed)
 
@@ -34,7 +39,7 @@ and the `v1.0.0` tag carries no platform tarball. To build a standalone tarball 
 instead:
 
 ```sh
-git clone --branch v1.0.0 https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
+git clone --branch v1.0.3 https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
 cd ruu-lang
 node tools/dist.mjs --platforms=linux-x64 --out=dist
 ```
@@ -99,7 +104,7 @@ This is the shortest path if you already have Node.js 20 or newer, and it is the
 want to read or change the compiler.
 
 ```sh
-git clone --branch v1.0.0 https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
+git clone --branch v1.0.3 https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
 cd ruu-lang
 node bin/ruu.js --version
 node bin/ruu.js run examples/fib.ruu
