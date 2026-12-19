@@ -31,6 +31,29 @@ name: android-startup
 
 on:
   pull_request:
+    # A pull request that changes ONLY documentation, LICENSE or .gitignore cannot change what this
+    # job measures. paths-ignore means "skip only if EVERY changed file matches" - a pull request
+    # that touches the compiler, the stdlib, the example or ANY test still runs this, so nothing is
+    # lost where it matters.
+    #
+    # tests/ IS DELIBERATELY NOT IN THIS LIST, and it is the entry that looks obvious and is wrong:
+    # a pull request that changes only the fixtures this stage exists to exercise would match a
+    # 'tests/**' pattern and skip the one job that would catch the regression. A paths filter is a
+    # claim that no file it skips can affect the job it skips, and that claim cannot be made about
+    # tests for a job whose purpose is running them.
+    #
+    # WHAT THIS COSTS IF IT IS WRONG: a red that only appears on a documentation-only pull request.
+    # That red would be about the machine, because nothing it builds has changed.
+    #
+    # AND WHAT IT BUYS: this job is one of three runs every push starts (CI, this, android-startup)
+    # and it is an emulator boot plus five cold runs, roughly 10-12 minutes. A docs-only pull request now costs one run instead of three.
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - '.gitignore'
+  # A push to main keeps the unfiltered trigger on purpose: that is where the number is recorded,
+  # and a docs-only push skipping it would leave a gap in the record for a commit nobody measured.
   push:
     branches: [main]
   workflow_dispatch:
