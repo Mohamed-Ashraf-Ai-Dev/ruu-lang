@@ -830,7 +830,7 @@ if want_check save_document; then
       if obstruction_shown "$save_ref" "$save_shot"; then
         fail_no_screen "save_document: the dump names no picker window, yet $save_shot differs from our own screen at $save_ref, so something is on screen that this stage cannot name - the launch cannot be called a timeout on a screen it did not expect"
       else
-        skip "save_document: no SAF dialog on screen after the launch request (screenshot $save_shot, unchanged from our own screen at $save_ref): this emulator never presented the picker window, so there was nothing to tap"
+        skip "save_document: no SAF dialog on screen after the launch request: $save_shot is unchanged from our own screen at $save_ref, no frame differed across ${OBSTRUCTION_POLLS_USED} poll(s) over $((OBSTRUCTION_POLLS_USED * OBSTRUCTION_POLL_SECONDS)) s, and the activity dump named no picker window. This stage cannot tell a picker that never appeared from a save the app never asked for, so it says both of those and skips rather than asserting either"
       fi
     fi
     "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
