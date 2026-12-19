@@ -1,0 +1,23 @@
+import sortedvec;
+fn main() {
+  var m = sortedvec::new::<string, int64>();
+  sortedvec::put(&mut m, "b", 2, sortedvec::cmp_string);
+  sortedvec::put(&mut m, "a", 1, sortedvec::cmp_string);
+  sortedvec::put(&mut m, "c", 3, sortedvec::cmp_string);
+  sortedvec::put(&mut m, "a", 10, sortedvec::cmp_string);
+  print("len " + to_string(sortedvec::len(&m)));
+  match sortedvec::get(&m, "a", sortedvec::cmp_string) { some(v) => { print("a " + to_string(v)); } none => { print("a none"); } }
+  match sortedvec::get(&m, "zz", sortedvec::cmp_string) { some(v) => { print("zz " + to_string(v)); } none => { print("zz none"); } }
+  print("has b " + to_string(sortedvec::has(&m, "b", sortedvec::cmp_string)));
+  print("keys " + to_string(sortedvec::keys(&m)));
+  match sortedvec::remove(&mut m, "b", sortedvec::cmp_string) { some(v) => { print("removed " + to_string(v)); } none => { print("removed none"); } }
+  print("len2 " + to_string(sortedvec::len(&m)));
+  var f = sortedvec::new::<float64, string>();
+  sortedvec::put(&mut f, 2.5, "two", sortedvec::cmp_float64);
+  sortedvec::put(&mut f, 1.5, "one", sortedvec::cmp_float64);
+  match sortedvec::get(&f, 1.5, sortedvec::cmp_float64) { some(s) => { print("f " + s); } none => { print("f none"); } }
+  var p = sortedvec::new::<int64, int64>();
+  var i: int64 = 0;
+  while i < 5 { sortedvec::put(&mut p, i * 10, i, sortedvec::cmp_int64); i = i + 1; }
+  match sortedvec::get(&p, 30, sortedvec::cmp_int64) { some(v) => { print("int " + to_string(v)); } none => { print("int none"); } }
+}
