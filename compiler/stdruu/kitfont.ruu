@@ -359,6 +359,13 @@ pub fn build_device(title_texts: &Vec<string>, ty_title: int64, ty_body: int64, 
 
 // Which face this is, by its own tables rather than by the order it was handed in: the same face
 // read twice gives the same number, two different faces do not. -1 means there is no face.
+// WHAT THE OLD KEY WOULD HAVE DONE HERE: this is the answer to "which face did I actually get".
+// It is printed by the device line above and used by callers that key per-face state, so a key
+// that folds two faces together makes a chain that fell back to the wrong face report the number
+// of the one it should have had - the device run's own evidence would say the right face was
+// chosen. It is the failure that hides the other three rather than one of them.
+// NO TEST DISTINGUISHES THIS: the device line is asserted for ok and chain length, not for two
+// different faces reporting two different identities.
 fn face_ident(f: &ttf::Font) -> int64 {
   if !f.ok { return -1; }
   return f.identity;

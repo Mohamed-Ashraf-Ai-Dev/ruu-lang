@@ -120,6 +120,15 @@ fn mask_find(bucket: int64, key: int64) -> int64 {
 // number, so it maps an identity to 1..n and it is the only face table in the file.
 var face_ids: Vec<int64> = Vec::new();
 
+// WHAT THE OLD KEY WOULD HAVE DONE HERE, and why this caller is the worst of the four: face_id
+// interns the identity into a small number, and mask_key packs that number into the top bits of
+// every glyph-mask key. Two faces sharing an identity therefore share ATLAS SLOTS: the second
+// face's glyphs are drawn from the first face's masks. Nothing about that looks like a cache
+// failure - it is a glyph in the wrong shape on screen, which reads as a rendering bug and sends
+// whoever sees it into the rasteriser.
+// NO TEST DISTINGUISHES THIS: fontdraw_atlas and fontdraw_cache check that the atlas is
+// consistent with itself, and a wrong-face glyph is perfectly consistent with itself. There is no
+// fixture that draws the same string under two faces and compares the masks.
 fn face_id(f: &ttf::Font) -> int64 {
   let id = f.identity;
   var i: uint64 = 0;
