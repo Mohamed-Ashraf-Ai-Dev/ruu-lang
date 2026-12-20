@@ -24,11 +24,14 @@ and not `gfx_fb`.
 page, screenshots the canvas, clicks the start button at its own coordinates, screenshots again,
 lets two seconds of real time pass, screenshots a third time, clicks pause, screenshots a fourth.
 
-| step | changed pixels |
-|---|---|
-| ready → running | 9741 |
-| running → after 2 s | 2262 (the clock went 25:00 → 24:58) |
-| after 2 s → paused | 9579 |
+| step | changed pixels at DPR 1 | at DPR 3 |
+|---|---|---|
+| ready → running | 9739 | 86336 |
+| running → after 2 s | 2260 (the clock went 25:00 → 24:58) | 16806 |
+| after 2 s → paused | 9571 | 92747 |
+
+`node apps/focus/page.mjs /downloads <url> 3` captures at DPR 3, which is what a phone shows;
+the DPR 1 capture is what a desktop browser draws.
 
 I looked at all four before claiming this: ready reads `25:00 / ready / start` with an empty ring;
 running reads `25:00 / running / pause` in the accent colour; the third reads `24:58 / running` with
@@ -39,11 +42,29 @@ a dot of the progress arc at the top of the ring; the fourth reads `24:58 / paus
 0.0..1.0 and half at half time, and the three buttons' hit rectangles contain their centres and not
 their neighbours.
 
+## Resolution and contrast
+
+The canvas' backing store is **`W*dpr` by `H*dpr` device pixels** and its CSS box is **`W` by `H`**
+(360x640), so on a phone at 3x every stroke is drawn at the screen's own resolution instead of being
+stretched three ways. `canvas::device_pixel_ratio()` supplies the ratio; `canvas::style(cvs,
+"width", "360px")` pins the CSS box; `canvas::scale(cvs, dpr, dpr)` after each `canvas::reset` keeps
+the drawing code in logical coordinates.
+
+The first version of this app had neither: `canvas::create(360, 640)` gave a 360x640 backing store
+*and* a 360x640 CSS box, no ratio was read, and on a 1080-wide phone every pixel was tripled. That is
+what "very faded" looks like. The headless capture was taken at DPR 1, so the screenshots that were
+sent showed the sharpest case, not the phone's.
+
+The progress ring's track was `#232b44`: **1.31:1** against the `#0f1420` background, which is
+decoration nobody can read. It is now `#55659a`, measured from the rendered pixels at **3.25:1**
+(rgb 85,101,154 against rgb 15,20,32), and the secondary text went from `#7b87a8` (5.15:1) to
+`#8b97b8` (6.32:1).
+
 ## The failure mode
 
 If a click stopped reaching the app, or the clock stopped being redrawn, the running shot would stop
-differing from the ready shot in the clock and the status line - the 2262-pixel middle diff is the
-only thing carrying "it is counting", and the 9741-pixel first diff is the only thing carrying "the
+differing from the ready shot in the clock and the status line - the 2260-pixel middle diff is the
+only thing carrying "it is counting", and the 9739-pixel first diff is the only thing carrying "the
 click landed". A green first diff with a zero middle diff is exactly what the bitmap version showed
 before its draw order was fixed.
 
