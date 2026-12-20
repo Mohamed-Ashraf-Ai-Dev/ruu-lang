@@ -240,3 +240,42 @@ fn main() {
   // The refusal (E0901, "cstr is a parameter shape of an extern C declaration") is its own commit,
   // and this test grows that half when it lands rather than asserting a rule that does not exist.
 });
+
+test('extern "C": bytes(len) passes the count ONCE, whatever position the buffer is in', opts, () => {
+  // A C function that takes the buffer and its count as SEPARATE arguments - zlib's compress and
+  // uncompress, read, write - needs one pointer, not pointer plus length. `bytes(len)` is that
+  // shape: the count lives in the parameter named len, on either side of the arrow. Without it the
+  // declaration pushes an extra argument, every later argument shifts, the last one is dropped, and
+  // a trailing &mut int64 receives the length as a pointer and dereferences it.
+  const c = join(dir, 'pos.c');
+  writeFileSync(c, '#include <stdint.h>\n' +
+    'int64_t pos3(const char *row, int64_t n, int64_t k) { (void)row; return n * 100 + k; }\n' +
+    'int64_t pos4(const char *row, int64_t n, int64_t k, int64_t j) { (void)row; return n * 1000000 + k * 1000 + j; }\n' +
+    'int64_t posb(int64_t n, const char *row, int64_t k) { (void)row; return n * 100 + k; }\n' +
+    'int64_t posout(const char *row, int64_t n, int64_t *out) { (void)row; *out = n; return 0; }\n');
+  const o = join(dir, 'pos.o'), a = join(dir, 'libpos.a');
+  assert.equal(run(zigPath, ['cc', '-fno-sanitize=undefined', '-c', c, '-o', o]).status, 0);
+  assert.equal(run(zigPath, ['ar', 'rcs', a, o]).status, 0);
+  const f = join(dir, 'pos.ruu');
+  writeFileSync(f, `extern "C" fn pos3(row: bytes(n), n: int64, k: int64) -> int64;
+extern "C" fn pos4(row: bytes(n), n: int64, k: int64, j: int64) -> int64;
+extern "C" fn posb(n: int64, row: bytes(n), k: int64) -> int64;
+extern "C" fn posout(row: bytes(n), n: int64, out: &mut int64) -> int64;
+fn main() {
+  let row = binary::zero(4);
+  let a = unsafe { pos3(row, 4, 9) };
+  let b = unsafe { pos4(row, 4, 9, 3) };
+  let c = unsafe { posb(4, row, 9) };
+  var out: int64 = 0;
+  let rc = unsafe { posout(row, 4, &mut out) };
+  print("{a} {b} {c} {rc} {out}");
+}
+`);
+  const out = join(dir, 'pos');
+  const b = ruu('build', f, '--backend=llvm', `--link=${a}`, `--out=${out}`);
+  assert.equal(b.status, 0, b.stderr);
+  const r = run(join(out, 'program'), []);
+  assert.equal(r.status, 0, r.stderr);
+  // 409 = C saw (n=4, k=9); 404 would be (4, 4). 4009003 = (4, 9, 3); 4004009 would be (4, 4, 9).
+  assert.equal(r.stdout.trim(), '409 4009003 409 0 4');
+});
