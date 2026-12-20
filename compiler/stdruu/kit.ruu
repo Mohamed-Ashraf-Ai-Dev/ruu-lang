@@ -500,6 +500,10 @@ fn layout_into(b: &mut Box) {
     } else {
       b.children[i].rect = Rect { x: px0 + co, y: py0 + pos, w: cc, h: cm };
     }
+    // RTL INHERITS: a direction set on a container governs everything inside it, the way `dir` does
+    // on the web. Without this, kit::rtl(root) mirrored only the root's own children - the cards and
+    // rows inside it stayed left-to-right, which is the left-anchored tree the device capture showed.
+    if b.rtl { b.children[i].rtl = true; }
     layout_into(&mut b.children[i]);
     pos = pos + cm + b.gap;
     i += 1;
