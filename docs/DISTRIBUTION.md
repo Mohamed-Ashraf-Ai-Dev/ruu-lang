@@ -84,6 +84,60 @@ A tag `v<version>` (matching package.json) triggers the release workflow:
 4. attach everything — package tarball, standalone tarballs, and the checksum files — to
    the release with generated notes.
 
+## What a release ships, and what was run
+
+Every release attaches five standalone tarballs and the package tarball. One of them is executed by
+the workflow; the rest are built and checksummed, and that difference is stated in the release body.
+
+| artifact | built | run |
+| --- | --- | --- |
+| `ruu-lang-<version>-linux-x64.tar.gz` | yes | yes: `env -i PATH=/nonexistent`, `--version`, `run`, a native build, then the binary |
+| `ruu-lang-<version>-linux-arm64.tar.gz` | yes | never |
+| `ruu-lang-<version>-darwin-x64.tar.gz` | yes | never |
+| `ruu-lang-<version>-darwin-arm64.tar.gz` | yes | never |
+| `ruu-lang-<version>-win-x64.tar.gz` | yes | never |
+| `ruu-lang-<version>.tgz` (the npm package) | yes | yes: installed into a throwaway prefix, run, and a native build from it |
+
+`docs/COMPATIBILITY.md` is the record of which platform has been run and on which tree; this table is
+what the release workflow does. The release notes must repeat it, because the person downloading the
+darwin-arm64 tarball reads the release page and not this file.
+
+A vendored archive (`compiler/backend/vendor/*/lib*.a`) is never part of any artifact. It is a build
+output for one target, built by zig on the machine that needs it, and the reason it cannot be shipped
+on a platform's behalf is that the suffix in its name is a filename and not a probe: the compiler
+looks for `lib<name>-host.a` (`vendorSuffix` and `vendorArchive` in `compiler/backend/llvm.js`) and
+never checks that the archive it finds was built for the machine reading it. A linux
+`libsqlite-host.a` inside the darwin-arm64 tarball is therefore exactly the file that tarball's first
+build would find, and the link would fail on a wrong-architecture archive instead of reaching the
+refusal that names `build.sh`. The release job cannot build them on the platforms' behalf either: it
+can only produce `-host` archives for its own machine, and all five platforms look for the same name.
+The sources do ship, and the compiler builds the archive into a per-user cache on first use
+(`$RUU_CACHE_DIR`, else `$XDG_CACHE_HOME/ruu`, else `~/.cache/ruu`, else `$TMPDIR/ruu-cache-<uid>`).
+
+What that costs the user, stated here because it is a requirement rather than a footnote: a program
+that needs one of these archives now needs zig on the machine that builds it, where a shipped archive
+would have needed nothing, and on Windows the cache build runs `sh build.sh`, so it needs a POSIX
+`sh` as well. A machine with neither gets the refusal that names the script instead of a binary that
+fails to link, which is the state this change chooses deliberately. `docs/STABILITY.md` already says
+Windows is untested in this tree.
+
+Both the npm package and the standalone tarballs exclude the archives (`package.json`'s `files`
+negation and `tools/dist.mjs`'s copy filter, pinned by
+`tests/pack_no_vendor_archives.test.js`).
+
+## Stated, not pinned
+
+Two things a release depends on that no file in this tree pins:
+
+- **The Java compiler that builds the APK's wrapper dex.** CI uses java 17 (`release.yml`,
+  `setup-java`), but `tools/build-wrapper.sh` takes whatever `javac` is on the PATH or `RUU_ECJ`
+  names, and `docs/ANDROID_PLATFORM.md` says any JDK works. The dex bytes depend on that compiler,
+  so an APK is reproducible only on a JDK-17 machine. Nothing claims byte-reproducibility; this is
+  the reason it could not claim it.
+- **The runner image.** Every job runs on `ubuntu-latest`, and the browser suites install Chrome from
+  the distribution. The artifacts are checksummed, but the gate's environment drifts underneath it: a
+  suite that passes today may be measuring a different Chrome next month.
+
 ## Deliberate limits, for now
 
 - No code signing and no notarization yet; macOS Gatekeeper will ask the user to allow
