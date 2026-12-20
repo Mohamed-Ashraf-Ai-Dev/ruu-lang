@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// type-path: an app that claims real type has to prove it at run time, not in its source.
+//
+//   type-path face      load the shipped face, draw, and require font::bitmap_fallbacks() == 0
+//   type-path noface    draw with no face on purpose, and require the counter to be above zero
+//
+// The source-level rule in apps/tools/gate.sh catches a call that names the bitmap. This catches
+// the case that rule cannot see: the call says font::draw, the face did not load, and the bitmap
+// appeared anyway - which is exactly how the first version of apps/focus shipped a 5x7 screen.
+//
+// font::bitmap_fallbacks() is the runtime counter the font layer gained with the silence fix
+// (compiler/stdruu/font.ruu; scratch/gate-silence-r2 at ddb950dd). Until that lands in the tree this
+// program is built against a stub, so the gate's plumbing is proved either way.
+import font;
+import font_plex;
+import gfx;
+
+fn load_face() -> Result<font::Font> {
+  let b64 = string::join(font_plex::font_b64(), "");
+  let bytes = binary::base64_decode(b64)?;
+  return font::from_bytes(bytes);
+}
+
+fn draw_something(f: &font::Font) -> int64 {
+  var c = gfx::new_canvas(160, 64);
+  gfx::clear(&mut c, gfx::rgb(14, 18, 30));
+  font::draw(&mut c, f, "tally", 4, 40, 28, font::REGULAR, gfx::rgb(236, 241, 252));
+  font::draw(&mut c, f, "0123", 4, 58, 28, font::REGULAR, gfx::rgb(236, 241, 252));
+  return gfx::px_get(&c, 8, 20) as int64;
+}
+
+fn main() -> Result<()> {
+  let args = os::args();
+  let mode = if args.len() > 0 { args[0] } else { "face" };
+  var face = font::empty();
+  if mode == "face" {
+    face = load_face()?;
+    if !font::loaded(&face) {
+      return core::err("type_path::not_loaded", "the shipped face did not parse, so this app has no real type");
+    }
+  }
+  let px = draw_something(&face);
+  let fallbacks = font::bitmap_fallbacks();
+  print("mode " + mode + ", loaded " + to_string(font::loaded(&face)) + ", fallbacks " + to_string(fallbacks) + ", pixel " + to_string(px));
+  if mode == "face" {
+    if fallbacks != 0 {
+      return core::err("type_path::fallback", to_string(fallbacks) + " draw(s) fell back to the bitmap although this app claims real type");
+    }
+    print("ok: real type, no fallback");
+    return core::ok(());
+  }
+  if fallbacks == 0 {
+    return core::err("type_path::no_fallback", "drawing with no face did not report a fallback, so the counter cannot be trusted");
+  }
+  print("ok: the fallback is reported");
+  return core::ok(());
+}
