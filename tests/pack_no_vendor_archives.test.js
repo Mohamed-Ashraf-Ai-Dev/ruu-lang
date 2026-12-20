@@ -4,7 +4,10 @@
 // negation in package.json's files list, which is the one npm reads.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { packagePathIncluded } from '../tools/dist.mjs';
 
 test('a vendored archive is not copied into a standalone tarball', () => {
@@ -27,4 +30,31 @@ test('the npm package excludes them too, because npm does not apply .gitignore t
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.ok(pkg.files.includes('compiler/'), 'compiler/ is shipped');
   assert.ok(pkg.files.includes('!compiler/backend/vendor/**/*.a'), 'and the archives are excluded from it');
+});
+
+// The two assertions above pin the predicate and the string. Neither proves npm honours the
+// negation, and npm is the one that decides what lands in the tarball. This packs a throwaway
+// package with the same `files` entry and a planted archive, so the rule is measured by npm rather
+// than assumed from the docs: a fixture, not this tree, because a real `npm pack` here takes a
+// minute and this has to run on every change.
+test('npm itself drops a planted archive from a package whose files list carries the negation', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ruu-pack-fixture-'));
+  try {
+    mkdirSync(join(dir, 'compiler', 'backend', 'vendor', 'sqlite'), { recursive: true });
+    writeFileSync(join(dir, 'compiler', 'backend', 'vendor', 'sqlite', 'sqlite3.c'), '/* source */\n');
+    writeFileSync(join(dir, 'compiler', 'backend', 'vendor', 'sqlite', 'libsqlite-host.a'), 'not an archive\n');
+    writeFileSync(join(dir, 'index.js'), 'module.exports = 1;\n');
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: 'ruu-pack-negation-fixture',
+      version: '0.0.0',
+      files: ['compiler/', ...pkg.files.filter((e) => e.startsWith('!'))],
+    }));
+    const out = execFileSync('npm', ['pack', '--dry-run', '--json', '--silent'], { cwd: dir, encoding: 'utf8' });
+    const files = JSON.parse(out)[0].files.map((f) => f.path);
+    assert.ok(files.includes('compiler/backend/vendor/sqlite/sqlite3.c'), 'the source beside the archive ships');
+    assert.equal(files.filter((f) => f.endsWith('.a')).length, 0, 'and the planted archive does not');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
