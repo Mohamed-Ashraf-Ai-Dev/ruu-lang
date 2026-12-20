@@ -106,7 +106,7 @@ Both are in the README's Install section, which is the copy that has to stay tru
 
 ## Version numbers
 
-`1.0.0` is the current release; `0.7.0` was the first public one. A major bump is what may break
+The current release is the `version` in `package.json`; `0.7.0` was the first public one. A major bump is what may break
 source compatibility, a minor bump adds without breaking. Every bump gets a `CHANGELOG.md` section
 saying what changed for someone with existing code, not only what was added.
 

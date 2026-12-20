@@ -66,37 +66,36 @@ jobs:
           # and this job only put zig on PATH.
           echo "RUU_ZIG=$RUNNER_TEMP/zig/zig" >> "$GITHUB_ENV"
 
+      # THE LOGIC IS IN tools/build-id.mjs, NOT HERE. This step used to hold the only copy of two
+      # facts - the tag equals `v` + package.json's version, and the build id starts with that
+      # version - inside a step gated on `github.ref_type == 'tag'`, so its first real execution was
+      # the tag itself. v1.1.0 shipped a release page whose build id had been typed by hand, and
+      # v1.0.1 through v1.0.3 shipped an id naming a 1.0.0 commit, because nothing computed the
+      # number anywhere a pull request could run it. tests/release_build_id.test.js now asserts that
+      # the id this tree claims is the id `ruu --version` prints, on every pull request.
+      # What is left here is the tag comparison, which cannot move: it needs a tag to compare to.
+      - name: Read the version and build id this tree claims
+        id: buildid
+        run: |
+          set -euo pipefail
+          version=$(node tools/build-id.mjs --field version)
+          build=$(node tools/build-id.mjs)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "this tree is version $version, build id $build"
+
       - name: The tag matches package.json, and the build id was sealed for it
         if: github.ref_type == 'tag'
         run: |
           set -euo pipefail
-          version=$(node -p "require('./package.json').version")
+          version='${{ steps.buildid.outputs.version }}'
+          build='${{ steps.buildid.outputs.build }}'
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "tag $GITHUB_REF_NAME does not match package.json version $version" >&2
             exit 1
           fi
-          # The build id names the commit the full gate ran on, so it starts with the version the
-          # tag carries. Nothing enforced that, and three releases shipped the id the 1.0.0 seal
-          # wrote: v1.0.1, v1.0.2 and v1.0.3 all carry 1.0.0-235a777, so a 1.0.3 binary reported a
-          # build id naming a 1.0.0 commit. `node tools/seal-build-id.mjs` writes it; this refuses
-          # the tag when it was not run. It checks that the id names the tag's own version, not
-          # that the commit it names is an ancestor: this job checks out shallow and has no
-          # history to walk, so the ancestry half is left to the seal step in docs/RELEASING.md.
-          build=$(node -p "require('./package.json').buildId || ''")
-          case "$build" in
-            "$version"-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;;
-            *)
-              echo "build id '$build' does not start with '$version-<short sha>': run node tools/seal-build-id.mjs before tagging" >&2
-              exit 1
-              ;;
-          esac
-          echo "build id $build"
+          echo "tag $GITHUB_REF_NAME carries version $version and build id $build"
 
-      # Everything below is what ci.yml's test job sets up before it runs this same suite. This job
-      # ran it in a thinner environment and failed 25 tests at v1.0.0 for missing pieces rather than
-      # for anything wrong with the tree (release.yml run 47735242149, red on 4d199437, while ci.yml
-      # run 47726834909 was green on the same commit). A release gate that runs the suite somewhere
-      # else than the gate that passed is not the same gate, so the setup is mirrored here.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -211,6 +210,40 @@ jobs:
           ar rcs "$RUNNER_TEMP/shim/libshimenv.a" "$RUNNER_TEMP/shim/shim_env.o"
           ls -l "$RUNNER_TEMP/shim/libshimenv.a"
           echo "RUU_SHIMENV=$RUNNER_TEMP/shim/libshimenv.a" >> "$GITHUB_ENV"
+
+      # TWO FILES IN THE REST LANE NEED AN ARTEFACT, NOT A FLAG, and this job built neither. On the
+      # 1.1.0 tag the lane gate stopped the release with `the skips lane did not pass (outcome:
+      # failure)`: tests/kitfont_device.test.js reads an APK (RUU_APK) and tests/sdl.test.js links
+      # libSDL3-host.a, this job handed over neither, and both skipped with a reason
+      # tests/skip-allowlist.txt does not carry. That is the gate working on a gap that was ours.
+      # ci.yml gives each of those files its own job; here they stay in the rest lane, because a
+      # release gate must cover at least what the gate that went green covered - so this job builds
+      # what they need instead of narrowing what it runs.
+      - uses: ./.github/actions/android-toolchain
+
+      - name: Build the APK the kitfont suite reads
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/kitfont-device-apk"
+          mkdir -p "$out"
+          node bin/ruu.js build android examples/physlab/main.ruu --package=com.moashraf.physlab \
+            --name=PhysLab --type=debug-apk --out="$out"
+          apk=$(find "$out" -maxdepth 1 -type f -name '*.apk' | sort | sed -n '1p')
+          if [ -z "$apk" ]; then
+            echo "::error::the build reported success but wrote no APK, so this suite would read nothing"
+            exit 1
+          fi
+          echo "built $apk ($(stat -c %s "$apk") bytes)"
+          echo "RUU_APK=$apk" >> "$GITHUB_ENV"
+
+      - name: Build the SDL3 archive the sdl suite links
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -euo pipefail
+          sh compiler/backend/vendor/sdl3/build.sh
+          test -f compiler/backend/vendor/sdl3/libSDL3-host.a
+          ls -l compiler/backend/vendor/sdl3/libSDL3-host.a
 
       # tests/arabic_wide_asset.test.js runs tools/arabic_wide_audit.py, which imports uharfbuzz and
       # fontTools, and this workflow installed neither: on 48136663127 the three wide-subset cases
