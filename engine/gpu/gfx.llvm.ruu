@@ -665,6 +665,8 @@ impl pixelsink::PixelSink for Canvas {
   fn clip_y0(&self) -> int32 { return self.cy0; }
   fn clip_x1(&self) -> int32 { return self.cx1; }
   fn clip_y1(&self) -> int32 { return self.cy1; }
+  // The framebuffer IS the surface: every span above already wrote its pixels.
+  fn flush(&mut self) {}
 }
 
 pub fn hline(c: &mut Canvas, x: int32, y: int32, len: int32, color: uint32) {

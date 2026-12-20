@@ -3,10 +3,19 @@
 // in every draw function - and gfx resolves only to the llvm implementation, so `font::` could not
 // be built for wasm at all and no browser program could reach the real shaper.
 //
-// The seam is five primitives, because that is all the shaper uses: a coverage-weighted pixel, a
-// horizontal run, a vertical run, a filled rectangle, and the surface's size. A sink is generic in
-// the hot loop (a vtable call per pixel would cost more than the seam saves) and `dyn` at the
-// public boundary (so a caller passes its canvas and does not learn a new type).
+// The seam is six primitives, because that is all the shaper uses: a coverage-weighted pixel, a
+// horizontal run, a vertical run, a filled rectangle, the surface's size and its clip, and a flush.
+//
+// A sink is reached through a generic parameter at every boundary, never as `&mut dyn PixelSink`:
+// passing a `&mut dyn PixelSink` into a function generic over `S: PixelSink` does not typecheck
+// (E0230, "type dyn pixelsink::PixelSink does not implement trait 'pixelsink::PixelSink'"), so dyn
+// does not survive the boundary. That is a limitation this seam hit, not a shape chosen over it.
+// The generic parameter is inferred at the call, so a caller that passes its canvas does not learn
+// a new type.
+//
+// flush() is part of the seam rather than something a caller remembers to do, because a sink that
+// holds pixels back (a browser canvas that batches into an ImageData) would otherwise return from
+// a draw with the text still in a buffer, and the symptom is text that sometimes does not appear.
 //
 // Implementations live with the surface they draw into: gfx::Canvas in engine/gpu/gfx.llvm.ruu, the
 // browser canvas in compiler/stdruu/canvas.ruu, and a recording sink in the tests, which is how the
@@ -27,6 +36,9 @@ pub trait PixelSink {
   fn clip_y0(&self) -> int32;
   fn clip_x1(&self) -> int32;
   fn clip_y1(&self) -> int32;
+  // Make what has been drawn visible. A sink that draws straight through to its surface does
+  // nothing here; a sink that batches has to be finished before the caller sees the surface.
+  fn flush(&mut self);
 }
 
 // The two colour helpers the rasteriser uses. They are arithmetic on a uint32, not surface

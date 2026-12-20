@@ -265,11 +265,13 @@ pub fn wrap_face(f: &ttf::Font, s: string, px: int64, max_w: int64) -> Vec<strin
 // Left edge at x, baseline at y_base.
 pub fn draw_face<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x: int64, y_base: int64, px: int64, color: uint32) {
   shapedraw::draw_ltr_px(c, f, s, x, y_base, px, color);
+  c.flush();
 }
 
 // Right edge at x_right, baseline at y_base: a right-to-left line.
 pub fn draw_face_right<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
   shapedraw::draw_rtl_px(c, f, s, x_right, y_base, px, color);
+  c.flush();
 }
 
 // ---- the fixed-point calls: for a caller that lays out glyph runs itself -----------------
@@ -282,14 +284,17 @@ pub fn measure_face_right_fp(f: &ttf::Font, s: string, px: int64) -> int64 { ret
 pub fn wrap_face_fp(f: &ttf::Font, s: string, px: int64, max_w_fp: int64) -> Vec<string> { return fontmetrics::wrap_ltr_fp(f, s, px, max_w_fp); }
 pub fn draw_face_fp<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
   shapedraw::draw_ltr(c, f, s, x_fp, y_base_fp, px, color);
+  c.flush();
 }
 pub fn draw_face_right_fp<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_right_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
   shapedraw::draw_rtl(c, f, s, x_right_fp, y_base_fp, px, color);
+  c.flush();
 }
 
 // A wrapped paragraph over a bare face, first baseline at y_base, each line line_h later.
 pub fn draw_paragraph_face<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x: int64, y_base: int64, max_w: int64, px: int64, line_h: int64, color: uint32) {
   shapedraw::draw_paragraph_ltr_px(c, f, s, x, y_base, max_w, px, line_h, color);
+  c.flush();
 }
 
 // Draw `s` with its left edge at x and its baseline at y_base.
@@ -298,6 +303,7 @@ pub fn draw<S: pixelsink::PixelSink>(c: &mut S, f: &Font, s: string, x: int64, y
     if !f.chosen { note_bitmap_fallback("the Font is not loaded"); }
     let sc = bitmap_scale(px);
     pixelsink::draw_text_bitmap(c, s, x as int32, (y_base - 7 * (sc as int64)) as int32, sc, color);
+    c.flush();
     return;
   }
   if weight == BOLD && f.has_bold {
@@ -313,6 +319,7 @@ pub fn draw_right<S: pixelsink::PixelSink>(c: &mut S, f: &Font, s: string, x_rig
     if !f.chosen { note_bitmap_fallback("the Font is not loaded"); }
     let sc = bitmap_scale(px);
     pixelsink::draw_text_bitmap(c, s, (x_right - (pixelsink::text_width(s, sc) as int64)) as int32, (y_base - 7 * (sc as int64)) as int32, sc, color);
+    c.flush();
     return;
   }
   if weight == BOLD && f.has_bold {
