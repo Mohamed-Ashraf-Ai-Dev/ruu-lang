@@ -7451,7 +7451,14 @@ class FnGen {
         }
       }
     });
-    const rn = sig.cabi.ret;
+    // `cstr` is how the checker spells a string result that crosses as ONE NUL-terminated pointer -
+    // a `-> borrowed string` return. For this call it is the same result type as `string`: a pointer
+    // comes back, and retOwn decides whether Ruu adopts or copies it. Without this normalization the
+    // token fell through to the integer path below, cw('cstr') returned 0, and the call was emitted
+    // as `signext i0 @f()` - "bitwidth for integer type out of range" - which is what broke
+    // tests/ffi_borrowed_return.test.js and tests/owned_return_shapes.test.js at 97a90f8a.
+    const rnRaw = sig.cabi.ret;
+    const rn = rnRaw === 'cstr' ? 'string' : rnRaw;
     const args = parts.map((a) => `${a.t}${a.attr ? ' ' + a.attr : ''} ${a.v}`).join(', ');
     if (rn === 'unit') { this.ins(`  call void @${this.g.cSym(sig.name)}(${args})`); return new V('void', 'void', 'unit', e.ty); }
     const r = this.reg();
