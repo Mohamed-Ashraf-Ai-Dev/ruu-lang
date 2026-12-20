@@ -1,0 +1,34 @@
+// scratch diagnostic: the same Arabic label drawn through shapedraw directly and through font::,
+// with the mask and layout counters printed after each loop.
+import gfx;
+import font;
+import shapedraw;
+import shape;
+import ttf;
+import font_data;
+
+fn face(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn main() {
+  let f = face(font_data::font_b64());
+  var c = gfx::new_canvas(1080 as int32, 400 as int32);
+  let s = "الرصيد الحالي";
+  print("start " + shapedraw::mask_stats());
+  var i: int64 = 0;
+  while i < 5 { shapedraw::draw_rtl_px(&mut c, &f, s, 900, 100, 42, 0xFF000000 as uint32); i += 1; }
+  print("after_shapedraw " + shapedraw::mask_stats());
+  i = 0;
+  while i < 5 { font::draw_face_right(&mut c, &f, s, 900, 100, 42, 0xFF000000 as uint32); i += 1; }
+  print("after_font " + shapedraw::mask_stats() + " | " + shape::memo_stats());
+  i = 0;
+  while i < 5 { let g = f; font::draw_face_right(&mut c, &g, s, 900, 100, 42, 0xFF000000 as uint32); i += 1; }
+  print("after_copy " + shapedraw::mask_stats() + " | " + shape::memo_stats());
+}
