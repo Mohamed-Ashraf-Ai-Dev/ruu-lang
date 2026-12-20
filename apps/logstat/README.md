@@ -27,7 +27,7 @@ the same program has produced the same bytes on all four.
 | `cmp` ×6 | both files are identical on all four backends, byte for byte |
 | a node check | the report's `lines`, `parsed`, `skipped` and `errors_5xx` equal what node counts from the same log, and the per-route counts add up to the parsed lines |
 
-Run on 2026-12-20, this tree at 9ef2bfdf, zig 0.17.1: PASS. `report.txt`
+Run on 2026-12-20 at main `0f8ad12b` (rebased), zig 0.17.1: PASS. `report.txt`
 `a668f33e5c2032e2…`, `report.json` `6e214516d3123206…`, 603 lines, 600 parsed, 3 skipped, 33 5xx.
 
 ## Input
