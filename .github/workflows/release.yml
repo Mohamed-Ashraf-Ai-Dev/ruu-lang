@@ -96,6 +96,16 @@ jobs:
           fi
           echo "tag $GITHUB_REF_NAME carries version $version and build id $build"
 
+      # A rehearsal has no tag, so the step above is skipped and a skipped step says nothing in the
+      # log. The lane gate does not read it either, and that is right - a rehearsal cannot check a
+      # seal it has no tag for - but it was invisible: a dispatch run read as a full green while the
+      # tag match and the sealed build id had not been looked at. This makes the rehearsal say what
+      # it did not prove, in its own log, rather than leaving that to be assumed.
+      - name: The tag check is skipped on a rehearsal, and says so
+        if: github.ref_type != 'tag'
+        run: |
+          echo "::notice::ref_type=${{ github.ref_type }} ref=${{ github.ref }}, so the tag check did not run: this run proves the suites, not that the tag matches package.json or that the build id was sealed for it"
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -171,6 +181,25 @@ jobs:
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
           ls -l ./*/*.a
+
+      # THE ARCHIVES EVERY LATER SUITE LINKS, checked where the check runs either way. The only
+      # assertion that the set was complete used to be the `ls -l` inside the step above, which a
+      # cache hit skips - so a hit asserted nothing at all, and a missing archive surfaced much later
+      # as a TLS test failure that named the test rather than the cache.
+      - name: The vendored archives are all present
+        run: |
+          set -euo pipefail
+          missing=0
+          for d in bearssl freetype harfbuzz sheenbidi text sqlite stb; do
+            n=$(ls compiler/backend/vendor/"$d"/*.a 2>/dev/null | wc -l)
+            if [ "$n" -eq 0 ]; then
+              echo "::error::no .a archive in compiler/backend/vendor/$d: the cache restored an incomplete set, or the build above did not produce it"
+              missing=1
+            else
+              echo "compiler/backend/vendor/$d: $n archive(s)"
+            fi
+          done
+          exit $missing
 
       - name: Build the sqlite device archive
         run: |
