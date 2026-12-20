@@ -84,6 +84,11 @@ fn screen(t: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
   return root;
 }
 
+fn face_ident(f: ttf::Font) -> string {
+  if !f.ok { return "-1"; }
+  return to_string(f.identity);
+}
+
 fn main() {
   let t = kit::dark();
   let tk = tokens();
@@ -104,7 +109,17 @@ fn main() {
     kitdraw::draw(&root, &mut c, &imgs);
     i += 1;
   }
-  print("frames " + to_string(ITERS) + " leaves " + to_string(root.children.len()) + " face_ok " + to_string(amiri.ok));
+  // THE LINE THE EMULATOR JOB'S require_kitface READS, in its own format:
+  //   kitface ok=<bool> chain=<n> rtl=<bool> face=<identity> rtlface=<identity> px=<n>
+  // Every value here is real and comes from the faces this program actually drew with, not from a
+  // placeholder: ok is both faces parsed, chain is how many faces the metrics table was given, rtl is
+  // whether the Arabic face parsed, and the two identities are the faces' own (ttf::face_identity, the
+  // same number the device line prints), -1 when a face is missing. It is NOT kitfont::build_device's
+  // line: this probe builds its metrics with kittext::shaped_metrics from the bundled faces, so there is
+  // no sysfont chain behind it and chain is 2 by construction rather than by discovery.
+  print("kitface ok=" + to_string(plex.ok && amiri.ok) + " chain=2 rtl=" + to_string(amiri.ok)
+    + " face=" + face_ident(plex) + " rtlface=" + face_ident(amiri) + " px=" + to_string(tk.ty_body));
+  print("frames " + to_string(ITERS) + " leaves " + to_string(root.children.len()));
   unsafe {
     ruu_gfx_blit(0, 0);
     ruu_gfx_swap();
