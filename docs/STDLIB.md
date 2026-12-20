@@ -541,6 +541,49 @@ with `Z`, a `±HH:MM` or `±HHMM` offset, or no zone (which means UTC), and vali
 calendar date (2023-02-29 is `time::bad_format`). A fraction finer than a millisecond is
 refused rather than truncated.
 
+## Bundled Ruu modules: `map`
+
+`Map<K, V>` is generic over both halves - the feature the prelude's `Map` (string to int64) and `StrMap`
+(string to string) each pinned. A map carries its own equality and hash, so any `K` works: the four
+`hash_string`, `hash_int`, `hash_bool` and `hash_float` functions cover the builtin key types, and a
+program with its own key type supplies both functions.
+
+```ruu check
+import map;
+
+fn main() {
+  var m: map::Map<string, int64> = map::new(|a: string, b: string| a == b, map::hash_string);
+  map::put(&mut m, "one", 1);
+  map::put(&mut m, "one", 11);
+  print(to_string(map::len(&m)) + " " + to_string(map::get(&m, "one") ?? 0 - 1));
+  print(to_string(map::capacity(&m)) + " " + to_string(map::consistent(&m)));
+  match map::remove(&mut m, "one") { some(v) => { print(to_string(v)); }, none => { print("none"); } }
+}
+```
+
+WHAT A PROGRAM CAN EXPECT, because a container's shape is a promise about cost: open addressing over a
+table of entry indices, a load factor of 3/4, and double-and-rehash before an insert would pass it - so 8
+slots up to 6 entries, 16 up to 12, 32 up to 24. `capacity` is public so a program (and the test that pins
+this) can see the table rather than trust the sentence. Lookup is expected O(1). REMOVAL IS O(n): the
+entry is swap-removed and the slot table rebuilt, so no tombstones accumulate and no third state leaks; a
+tombstone path is the next stage if a program ever removes in bulk.
+
+`update(&mut m, k, if_absent, f)` is the counter idiom in one borrow - `map::update(&mut counts, w, 0,
+|n: int64| n + 1)` is a word count's whole inner step. It exists because the obvious spelling does not
+compile: `match get(&m, k) { some(v) => put(&mut m, k, v + 1), ... }` is E0702, because `get` borrows the
+map shared and `put` needs it mutably, and the language refuses both at once - correctly, since a `get`
+handing out a reference into a table a `put` may rehash would be a dangling read. `update` does the read
+and the write in that order inside one call, so no caller holds one across the other.
+
+`hash_string` and `hash_int` are 32-bit FNV-1a and a 32-bit mix because the language's integer maths is
+CHECKED - a 64-bit FNV step overflows and traps, and a hash that traps on a long string is worse than a
+weaker one. `hash_float` hashes the value's decimal text, because there is no bit-cast in the language
+yet; it is correct and slow, and it says so rather than being discovered in a profile.
+
+`tests/std_map_generic.test.js` runs one program on the interpreter, js, wasm and llvm and asserts the
+same seven lines on all four, including the capacity after every one of fourteen inserts - a map that
+never rehashed is correct and quadratic, so correctness alone would pass forever.
+
 ## Bundled Ruu modules: `duration`
 
 A span of time as an exact number of milliseconds (`import duration;`), pure Ruu, so the same value
