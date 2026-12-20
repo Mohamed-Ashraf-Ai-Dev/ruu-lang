@@ -1,0 +1,202 @@
+// masrofy: the Arabic money screen as a real app - the screen a Ruu user reads, in Arabic, laid
+// out right to left, drawn by kitdraw with the app's own faces.
+//
+// This is the example the directory name promises. examples/kit-demo-ar/kitdemo.ruu is the Latin
+// kit demo (IBM Plex, "This quarter"); this one is Arabic only: every string on it is Arabic, the
+// root carries rtl, and the type comes from the embedded Amiri subset through kittext, so the
+// screen exercises the shaped RTL path on a device rather than in a probe.
+//
+//   ruu build examples/kit-demo-ar/masrofy.ruu --backend=llvm --link=<shim>   host render
+//   ruu build android examples/kit-demo-ar/masrofy.ruu --package=... --out=... installable APK
+//   RUU_FRAMES=2 ./program   draws two frames and exits (for a still, and for CI)
+//
+// On a host with no android wrapper (channel::ping fails) it runs the selftest and then the same
+// frame loop, capped by RUU_FRAMES when that is set.
+import kit;
+import kitdraw;
+import kittext;
+import kitfaces;
+import font_plex;
+import font_data;
+import touch;
+import channel;
+import gfx;
+import comp;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+fn scr_w() -> int64 { return 360; }
+fn scr_h() -> int64 { return 640; }
+fn toggle_id() -> int64 { return 100; }
+
+fn titles() -> Vec<string> {
+  var v: Vec<string> = Vec::new();
+  v.push("مصروفي");
+  v.push("الرصيد الحالي");
+  return v;
+}
+
+// One transaction line: the merchant on the leading (right) edge, the amount on the trailing one.
+fn txn(th: &kit::Theme, tk: &kit::Tokens, name: string, amount: string) -> kit::Box {
+  var row = kit::box_row(tk.sp2, kit::pad2(tk.sp2, tk.sp1));
+  row.cross_size = kit::fill(1);
+  row.cross = "center";
+  var label = kit::themed_leaf(th, name, kit::fill(1), kit::hug());
+  kit::add(&mut row, label);
+  kit::add(&mut row, kit::tbody_leaf(th, tk, amount));
+  return row;
+}
+
+// The screen: app bar with the theme toggle, the balance card, the transactions card, the two
+// actions, and a footer. Every metric comes from kit::tokens(); nothing here is a magic number.
+fn screen(th: &kit::Theme, tk: &kit::Tokens, taps: int64) -> kit::Box {
+  var root = kit::rtl(kit::box_col(tk.sp3, kit::pad(tk.sp3)));
+  root.main_size = kit::fill(1);
+  root.cross_size = kit::fill(1);
+  root.bg = th.bg;
+
+  var bar = kit::box_row(tk.sp2, kit::pad2(tk.sp3, tk.sp2));
+  bar.main_size = kit::fixed(tk.appbar_h);
+  bar.cross_size = kit::fill(1);
+  bar.cross = "center";
+  // rtl packs from the right, so the title is first and the toggle is last
+  kit::add(&mut bar, kit::themed_leaf(th, "مصروفي", kit::hug(), kit::hug()));
+  kit::add(&mut bar, kit::leaf("", kit::fill(1), kit::hug()));
+  kit::add(&mut bar, kit::tbutton(th, tk, "الوضع", toggle_id()));
+  var barc = kit::tcard(th, tk, bar);
+  barc.cross_size = kit::fill(1);
+  barc.bg = th.accent;
+  barc.fg = th.bg;
+  barc.sh_color = 36;
+  kit::add(&mut root, barc);
+
+  var bal = kit::tcard(th, tk, kit::box_col(tk.sp1, kit::pad(tk.card_pad)));
+  bal.cross_size = kit::fill(1);
+  kit::add(&mut bal, kit::tmuted_leaf(th, tk, "الرصيد الحالي"));
+  kit::add(&mut bal, kit::tbody_leaf(th, tk, "٤٬٣٥٠٫٧٥ ج.م"));
+  kit::add(&mut bal, kit::tmuted_leaf(th, tk, "آخر تحديث اليوم"));
+  kit::add(&mut root, bal);
+
+  var list = kit::tcard(th, tk, kit::box_col(0, kit::pad2(tk.sp1, tk.sp1)));
+  list.cross_size = kit::fill(1);
+  list.main_size = kit::fill(1);
+  kit::add(&mut list, txn(th, tk, "قهوة", "٤٥٫٠٠"));
+  kit::add(&mut list, txn(th, tk, "مواصلات", "١٢٠٫٠٠"));
+  kit::add(&mut list, txn(th, tk, "سوبر ماركت", "٨٧٥٫٥٠"));
+  kit::add(&mut list, txn(th, tk, "إنترنت", "٢٥٠٫٠٠"));
+  kit::add(&mut root, list);
+
+  var actions = kit::box_row(tk.row_gap, kit::pad(0));
+  actions.main_size = kit::fixed(tk.btn_h);
+  actions.cross_size = kit::fill(1);
+  kit::add(&mut actions, kit::tbutton(th, tk, "إضافة", 21));
+  kit::add(&mut actions, kit::tbutton(th, tk, "تقرير", 22));
+  kit::add(&mut root, actions);
+
+  kit::add(&mut root, kit::tmuted_leaf(th, tk, "مصروفي " + to_string(taps)));
+  return root;
+}
+
+fn run_ui() {
+  let tk = kit::tokens();
+  var th = kit::light();
+  var root = screen(&th, &tk, 0);
+  var fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &root, &root, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+  print("masrofy face_ok=" + to_string(if fk.ok { 1 } else { 0 }) + " rtl_ok=" + to_string(if fk.ok_rtl { 1 } else { 0 }));
+  kittext::apply(&mut root, &fk.m);
+  kit::layout(&mut root, scr_w(), scr_h());
+
+  var up: int64 = 0;
+  var tries: int64 = 0;
+  while up == 0 && tries < 200 {
+    up = unsafe { ruu_gfx_ready() };
+    if up == 0 { unsafe { ruu_gfx_sleep(10); } }
+    tries += 1;
+  }
+  var sw: int64 = unsafe { ruu_gfx_width() };
+  var sh: int64 = unsafe { ruu_gfx_height() };
+  print("masrofy surface " + to_string(sw) + "x" + to_string(sh));
+
+  let cap_s = os::env("RUU_FRAMES") ?? "";
+  var frame_cap: int64 = 0;
+  if len(cap_s) > 0 {
+    match string::parse_int(cap_s) {
+      Ok(n) => { frame_cap = n; }
+      Err(e) => { frame_cap = 0; }
+    }
+  }
+  var taps: int64 = 0;
+  var frames: int64 = 0;
+  while true {
+    let evs = touch::poll();
+    var i: uint64 = 0;
+    while i < evs.len() {
+      let e = evs[i];
+      if e.kind == "down" {
+        let hid = kit::hit(&root, e.x, e.y);
+        if hid == toggle_id() {
+          if th.bg == kit::light().bg { th = kit::dark(); } else { th = kit::light(); }
+          root = screen(&th, &tk, taps);
+          kittext::apply(&mut root, &fk.m);
+          kit::layout(&mut root, scr_w(), scr_h());
+        } else if hid > 0 {
+          taps += 1;
+          root = screen(&th, &tk, taps);
+          kittext::apply(&mut root, &fk.m);
+          kit::layout(&mut root, scr_w(), scr_h());
+        }
+      }
+      i += 1;
+    }
+    var c = gfx::new_canvas(scr_w() as int32, scr_h() as int32);
+    gfx::clear(&mut c, gfx::rgb(((th.bg / 65536) % 256) as uint32, ((th.bg / 256) % 256) as uint32, (th.bg % 256) as uint32));
+    let imgs: Vec<comp::Img> = Vec::new();
+    kitdraw::draw(&root, &mut c, &imgs);
+    unsafe {
+      var k = sw / 360;
+      let kh = sh / 640;
+      if kh < k { k = kh; }
+      if k < 1 { k = 1; }
+      let dw = 360 * k;
+      let dh = 640 * k;
+      ruu_gfx_clear((th.bg / 65536) % 256, (th.bg / 256) % 256, th.bg % 256);
+      ruu_gfx_blit_rect((sw - dw) / 2, (sh - dh) / 2, dw, dh);
+      ruu_gfx_swap();
+      ruu_gfx_sleep(16);
+    }
+    frames += 1;
+    if frame_cap > 0 && frames >= frame_cap { return; }
+  }
+}
+
+fn selftest() {
+  let tk = kit::tokens();
+  let th = kit::light();
+  var root = screen(&th, &tk, 0);
+  var fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &root, &root, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+  kittext::apply(&mut root, &fk.m);
+  kit::layout(&mut root, scr_w(), scr_h());
+  // The first card's title leaf must sit at the card's right edge: in a mirrored tree the cross
+  // start of a column is the right side, and this number is the layout fact behind the picture.
+  let bar = &root.children[0];
+  let title = &bar.children[0];
+  print("masrofy face_ok=" + to_string(if fk.ok { 1 } else { 0 }) + " rtl_ok=" + to_string(if fk.ok_rtl { 1 } else { 0 }));
+  print("masrofy bar=" + to_string(bar.rect.x) + "," + to_string(bar.rect.y) + " " + to_string(bar.rect.w) + "x" + to_string(bar.rect.h));
+  print("masrofy title_right=" + to_string(title.rect.x + title.rect.w) + " bar_inner_right=" + to_string(bar.rect.x + bar.rect.w - tk.sp3));
+}
+
+fn main() {
+  match channel::ping("masrofy") {
+    Ok(p) => { run_ui(); }
+    Err(e) => {
+      selftest();
+      run_ui();
+    }
+  }
+}
