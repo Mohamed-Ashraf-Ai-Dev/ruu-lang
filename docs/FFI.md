@@ -122,8 +122,12 @@ adopted and freed.
   at all: the interpreter traps at the call (`extern "C" functions need the native llvm backend`)
   and `js` refuses the build (`E-BACKEND`). Measured on all three: the interpreter reports
   `byte_len=3` for `"a\0b"` and then traps at the call, `js` never builds, and `llvm` never builds
-  the string. So no backend silently hands C a short buffer. C must not keep the pointer after the
-  call returns.
+  the string. So no backend silently hands C a short buffer. A channel is the one door that carries a
+  value rather than building one, and it does not need its own check: on `llvm` a string cannot hold a
+  NUL because every door above refuses one, so what a channel delivers there is NUL-free by
+  construction; on the interpreter a NUL string does survive a channel, which is the property that
+  test exists to prove, and it still cannot reach C, because the interpreter cannot make the call.
+  C must not keep the pointer after the call returns.
 - **`string` out.** C returns a NUL-terminated `char*` it allocated; Ruu adopts the buffer and frees
   it with `free()`. Return an allocated empty string for an empty result: a NULL return is a located
   `[extern]` trap. The terminator is searched for with a cap (`RUU_C_STRLEN_CAP`, 64 MB by default),
