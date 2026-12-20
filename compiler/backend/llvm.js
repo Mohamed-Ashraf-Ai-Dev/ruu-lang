@@ -1983,8 +1983,16 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
     }
     // A string field the block itself filled: one predicate decides both the veto above and this
     // free, so a field can never be freed by a rule that would not have allowed the write.
-    if (String(typeName(field.ty) ?? field.ty?.name ?? '') === 'string'
-      && assignedOwnedStringField(g, tyName, name, field.name, nodes)) out.push({ index, kind: 'string' });
+    if (String(typeName(field.ty) ?? field.ty?.name ?? '') === 'string') {
+      if (assignedOwnedStringField(g, tyName, name, field.name, nodes)) { out.push({ index, kind: 'string' }); return; }
+      // A string field whose value is a PATH the callee's own proof cleared: `return P { a: s }` with
+      // `s` built in the callee. The return proof (freshFieldValue) has already answered this exact
+      // question for this exact node, so it is asked again rather than reimplemented - and only for a
+      // PATH, because a StringLit field points at the program's static bytes and freeing one is a
+      // crash, not a leak fix.
+      if (process.env.RUU_DBG_FPATH) process.stderr.write(`fld ${tyName}.${field.name} proof=${proofBacked} src=${src?.type} fv=${src ? freshFieldValue(g, src, 0) : 'n/a'}\n`);
+      if (proofBacked && src && src.type === 'Path' && freshFieldValue(g, src, 0)) out.push({ index, kind: 'string' });
+    }
   });
   return out;
 }
@@ -3016,6 +3024,72 @@ function freshFieldValue(g, v, depth) {
         const gv1 = g.globalVars?.get(v.segments[0]);
         const g1 = gv1?.ty;
         if (g1 && g1.k === 'named' && g1.kind === 'struct' && g1.name) return true;
+      }
+      // A STRING local this body built: the field receives a string whose block nothing else can
+      // reach - the local's own appends are the only other mentions, which is the proof
+      // freshStringValue already asks for. Without this a struct literal returning `P { a: s }` with
+      // `s` built in the callee was refused, so the caller kept the field's block forever: measured
+      // 3.00 blocks / 48.00 B a call. A string local bound to a PARAMETER, a global or a field read
+      // is refused by that same predicate, which is what keeps vec_string_field_borrowed at its
+      // declared 2.00 / 2,072.00.
+      if (String(typeName(v.ty) ?? v.ty?.name ?? '') === 'string') {
+        const ctx0 = g._ctx?.[g._ctx.length - 1];
+        const fd0 = ctx0 ? g.fnByName?.get(ctx0) : null;
+        if (fd0) {
+          const nm = v.segments[0];
+          const decl0 = (fd0.body?.stmts ?? []).find((x) => x.type === 'Let' && !x.pattern && x.name === nm && x.init);
+          // The local must be DECLARED here with a string this body built, and every other mention of
+          // it must be either this very node (the field being proved) or the target of an assignment
+          // whose value is fresh. freshStringValue alone is not enough: it allows the RETURN ITSELF as
+          // a mention, and a struct literal's field is a mention it refuses, so the same local that is
+          // a fresh return is refused as a fresh FIELD. This asks the same question with the one
+          // mention that matters here allowed.
+          if (decl0 && freshStringValue(g, fd0, decl0.init, depth + 1)) {
+            // The append form `s = s + "..."` mentions s on BOTH sides: the target is handled below,
+            // and the right-hand mention is allowed by building the set of nodes that live inside an
+            // assignment to s whose value is itself fresh.
+            const allowed = new Set();
+            const collect = (n) => {
+              if (!n || typeof n !== 'object' || allowed.has(n)) return;
+              allowed.add(n);
+              if (Array.isArray(n)) { for (const y of n) collect(y); return; }
+              for (const [k, x] of Object.entries(n)) {
+                if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+                if (x && typeof x === 'object') collect(x);
+              }
+            };
+            const scanAsg = (n) => {
+              if (!n || typeof n !== 'object') return;
+              if (Array.isArray(n)) { for (const y of n) scanAsg(y); return; }
+              if (n.type === 'Assign' && n.target?.type === 'Path' && n.target.segments?.length === 1 && n.target.segments[0] === nm
+                && freshStringValue(g, fd0, n.value, depth + 1)) collect(n.value);
+              for (const [k, x] of Object.entries(n)) {
+                if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+                if (x && typeof x === 'object') scanAsg(x);
+              }
+            };
+            scanAsg(fd0.body);
+            let ok0 = true;
+            const seen0 = new Set();
+            const walk0 = (n, parent) => {
+              if (!n || typeof n !== 'object' || seen0.has(n) || !ok0) return;
+              seen0.add(n);
+              if (Array.isArray(n)) { for (const y of n) walk0(y, n); return; }
+              if (n.type === 'Closure' || n.type === 'Fn') { if (mentionsName(nm, n)) ok0 = false; return; }
+              if (n.type === 'Path' && n.segments?.length === 1 && n.segments[0] === nm) {
+                if (n === v || allowed.has(n)) return;
+                if (parent && parent.type === 'Assign' && parent.target === n && freshStringValue(g, fd0, parent.value, depth + 1)) return;
+                ok0 = false; return;
+              }
+              for (const [k, x] of Object.entries(n)) {
+                if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+                if (x && typeof x === 'object') walk0(x, n);
+              }
+            };
+            walk0(fd0.body, null);
+            if (ok0) return true;
+          }
+        }
       }
       const ctx = g._ctx?.[g._ctx.length - 1];
       const fd = ctx ? g.fnByName?.get(ctx) : null;
@@ -7947,6 +8021,7 @@ class FnGen {
           const okReads = onlyFieldReadsOrDroppedArg(this.g, st.name, scope2, bc2, proofTy);
           const movedF = movedFieldLocal(this.g, this.curFn, st.name);
           const takeFree = (!!proof || !!pt || !!builtinRow) && !movedF && okReads;
+          if (process.env.RUU_DBG_SITE2) process.stderr.write(`site2 ${this.curFn?.name} ${st.name} proof=${proof ? proof.tyName : 'none'} lit=${proof ? !!proof.litFields : 'n/a'} fields=${JSON.stringify((proof && proof.litFields) ? proof.litFields.map((f) => f.name + ':' + (f.value?.type ?? '?')) : null)}\n`);
           if (FIELD_DBG) FIELD_DBG(this.curFn?.name ?? '?', st.name, proof ? proof.tyName : '-', 'free=' + takeFree,
             'veto=' + (takeFree ? 'none' : (!proof ? 'no-fresh-return' : (movedF ? 'field-moved' : (FIELD_VETO ?? 'field-reads')))));
           if (takeFree) {
