@@ -1,0 +1,32 @@
+// scratch: does a struct local that owns heap get freed at the end of its scope?
+import ttf;
+import font_data;
+
+var G: ttf::Font = ttf::parse(binary::zero(0));
+var N: int64 = 9;
+
+fn face(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn copy_face() -> ttf::Font { let f = G; return f; }
+
+fn main() {
+  G = face(font_data::font_b64());
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < N {
+    let a = G;
+    acc = acc + a.identity;
+    let b = copy_face();
+    acc = acc + b.identity;
+    i += 1;
+  }
+  print("iters " + to_string(N) + " acc " + to_string(acc));
+}
