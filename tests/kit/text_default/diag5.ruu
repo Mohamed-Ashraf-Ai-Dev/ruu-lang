@@ -5,6 +5,10 @@ import font_data;
 struct P { pub n: int32, pub m: int32 }
 struct S { pub data: string }
 var GS: S = S { data: "abcdefghij" };
+struct MM { pub f: ttf::Font }
+struct MM2 { pub f: ttf::Font, pub titles: Vec<string> }
+var M0: MM = MM { f: ttf::parse(binary::zero(0)) };
+var M2: MM2 = MM2 { f: ttf::parse(binary::zero(0)), titles: Vec::new() };
 
 var G: ttf::Font = ttf::parse(binary::zero(0));
 var N: int64 = 3;
@@ -26,6 +30,8 @@ fn use_ref(f: &ttf::Font) -> int64 { return f.identity; }
 
 fn main() {
   G = face(font_data::font_b64());
+  M0 = MM { f: G };
+  M2 = MM2 { f: G, titles: Vec::new() };
   var i: int64 = 0;
   var acc: int64 = 0;
   while i < N {
@@ -47,9 +53,15 @@ fn main() {
     } else if MODE == 6 {
       let b = from_global_s();
       acc = acc + (string::char_len(b.data) as int64);
-    } else {
+    } else if MODE == 9 {
       let f = G;
       acc = acc + use_ref(&f);
+    } else if MODE == 10 {
+      let q = if true { M0.f } else { M0.f };
+      acc = acc + q.identity;
+    } else {
+      let r = if true { M2.f } else { M2.f };
+      acc = acc + r.identity;
     }
     i += 1;
   }
