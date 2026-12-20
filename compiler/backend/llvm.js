@@ -1991,7 +1991,7 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       // PATH, because a StringLit field points at the program's static bytes and freeing one is a
       // crash, not a leak fix.
       if (process.env.RUU_DBG_FPATH) process.stderr.write(`fld ${tyName}.${field.name} proof=${proofBacked} src=${src?.type} fv=${src ? freshFieldValue(g, src, 0) : 'n/a'}\n`);
-      if (proofBacked && src && src.type === 'Path' && freshFieldValue(g, src, 0)) out.push({ index, kind: 'string' });
+      if (proofBacked && src && src.type === 'Path' && freshFieldValue(g, src, 0)) out.push({ index, kind: 'proofstring' });
     }
   });
   return out;
@@ -8029,8 +8029,14 @@ class FnGen {
             st.freeStructBorrowCleared = true;
             // The proof's literal fields when every return was a literal; otherwise the struct
             // definition's, which the returned-local proof has already shown are all owned.
+            // THE FIELD WALK RUNS IN THE CALLEE'S CONTEXT. Its nodes are the callee's literal and the
+            // callee's locals, and a proof that asks "did this body build that string?" by looking up
+            // the CURRENT function's body answers about the caller - which never declared the name -
+            // and refuses. That is what left exactly one 32-byte block an iteration after the field
+            // free was registered: the walk was reading main's body for a local of mk.
+            const inCallee = (f) => (proof && callee?.name ? withCtx(this.g, callee.name, f) : f());
             st.freeStructFields = proof && proof.litFields
-              ? ownedStructFieldFrees(this.g, proof.tyName, proof.litFields, st.name, scope2, bc2, true)
+              ? inCallee(() => ownedStructFieldFrees(this.g, proof.tyName, proof.litFields, st.name, scope2, bc2, true))
               : ownedStructFieldFreesFromType(this.g, proofTy ?? st.init.ty.name, st.name, scope2, bc2);
             // Every borrow of this local was just proven non-retaining, so the exit-free emitters'
             // borrowedLocals skip no longer applies to it.
@@ -8221,6 +8227,12 @@ class FnGen {
       // that reaches the block's end is guaranteed to have run that assignment. An early exit may
       // still see the string the struct was built with, and a literal is static bytes: freeing
       // those is a crash, not a leak, so this field is left alone on every early exit.
+      // 'string' is the ASSIGNMENT-based grant: the field is this block's because a store into it
+      // ran inside the block, so an early exit may still see the string the struct was built with,
+      // and a literal's static bytes must never be freed. 'proofstring' is the PROOF-based grant: the
+      // value came from the callee's own literal and was proved fresh there, so it is this block's on
+      // every path and skipping it on the exit path left exactly one 32-byte block an iteration
+      // (measured: 1.00 / 32.00 after the field free was registered and never emitted).
       if (f.kind === 'string' && exitPath) continue;
       const a = this.reg();
       this.ins(`  ${a} = getelementptr i8, ptr ${blockReg}, i64 ${f.index * 8}`);
@@ -8242,7 +8254,7 @@ class FnGen {
         // unread. Only the environment is released here: a closure freed through a field carries no
         // kind table yet, so the cells it captured are still leaked and stay an open item.
         this.ins(`  call void @ruu_rt_closure_free(ptr ${p})`);
-      } else if (f.kind === 'string') {
+      } else if (f.kind === 'string' || f.kind === 'proofstring') {
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
       } else if (f.kind === 'vecelemstrings') {
         // The element strings, then the buffer and the header: ruu_rt_vec_free_elems walks the slots
