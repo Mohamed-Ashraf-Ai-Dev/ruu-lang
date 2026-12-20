@@ -83,3 +83,18 @@ for (const backend of ['js', 'wasm']) {
     assert.equal(d.n, 0, `${d.n} of ${A.w * A.h} pixels differ, worst channel ${d.worst}`);
   });
 }
+
+// A comparison that cannot go red is not a comparison, so this proves it can: one position, one
+// unit, and the diff has to see it. It proves the COMPARATOR - that a single pixel a single unit
+// out is counted - not that either sink draws correctly; the scene test above is what says that.
+test('canvas sink: the comparison counts one pixel one unit out', () => {
+  const px = Buffer.alloc(4 * 8 * 8);
+  for (let i = 0; i < px.length; i++) px[i] = (i * 7) & 255;
+  const a = { w: 8, h: 8, ch: 4, px };
+  const b = { w: 8, h: 8, ch: 4, px: Buffer.from(px) };
+  assert.equal(diff(a, b).n, 0, 'a copy of an image must not differ from it');
+  b.px[(3 * 8 + 5) * 4 + 1] += 1; // row 3, column 5, green channel, one unit
+  const d = diff(a, b);
+  assert.equal(d.n, 1, 'one pixel one unit out must count as one');
+  assert.equal(d.worst, 1, 'and the worst channel must be one');
+});
