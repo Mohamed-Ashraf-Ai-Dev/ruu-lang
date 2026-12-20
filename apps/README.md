@@ -14,6 +14,20 @@ claims stops being true. They are on this branch only; nothing here touches the 
 Every app has a `proof.sh` (or, for focus, `page.mjs`) that runs the whole thing and exits nonzero
 on the first failure, and a README that says what is proved, what is not, and why.
 
+## The visual gate
+
+`sh apps/tools/gate.sh` measures a picture before it goes in front of a person, and each check has a
+case that goes red:
+
+- **no default ratio** - the capture harness exits 2 when no device pixel ratio is given, and a
+  DPR 1 capture says out loud that it is a desktop browser and not what a phone shows;
+- **contrast** - the colour census of a real capture: the dominant colour is the surface, and every
+  colour over 0.3% of the frame must clear 4.5:1 as text, or 3:1 as a graphic the program names,
+  with every ratio and its margin printed. It found the ring at 1.31:1 and the secondary buttons at
+  1.48:1 in this set;
+- **text path** - a program that calls the bitmap fallback without a `// bitmap: <why>` marker is
+  refused. It found `tally` drawing its whole screen in the 5x7 table, which is now real type.
+
 ## What would have to break
 
 - **zpack**: the archive stops verifying - unpack's own re-read-and-hash, or node's independent

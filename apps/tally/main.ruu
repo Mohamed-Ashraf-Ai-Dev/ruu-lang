@@ -5,6 +5,8 @@
 //
 // This is the Android application: Ruu draws every pixel into the surface, takes touches from the
 // wrapper, and persists through fs:: inside the app's private directory.
+import font;
+import font_plex;
 import gfx;
 import screen;
 import touch;
@@ -34,32 +36,46 @@ fn save(path: string, n: int64) {
   }
 }
 
-fn draw(n: int64, w: int32, h: int32) {
+// Text is a real face: IBM Plex Sans, shipped with the app as base64 in font_plex.ruu, parsed by
+// Ruu's own TrueType reader and shaped by Ruu's own shaper. Not the 5x7 bitmap fallback.
+fn load_face() -> font::Font {
+  let b64 = string::join(font_plex::font_b64(), "");
+  let bytes = core::unwrap_or(binary::base64_decode(b64), binary::zero(0));
+  return core::unwrap_or(font::from_bytes(bytes), font::empty());
+}
+
+fn text(c: &mut gfx::Canvas, f: &font::Font, s: string, x: int64, y_base: int64, px: int64, weight: int64, colour: uint32) {
+  font::draw(c, f, s, x, y_base, px, weight, colour);
+}
+
+fn text_center(c: &mut gfx::Canvas, f: &font::Font, s: string, cx: int64, y_base: int64, px: int64, weight: int64, colour: uint32) {
+  let wdt = font::measure(f, s, px, weight);
+  font::draw(c, f, s, cx - wdt / 2, y_base, px, weight, colour);
+}
+
+fn draw(n: int64, w: int32, h: int32, f: &font::Font) {
   var c = gfx::new_canvas(w, h);
   gfx::clear(&mut c, bg());
-  gfx::draw_text_bitmap(&mut c, "tally", 48, 64, 6, ink());
-  gfx::draw_text_bitmap(&mut c, "tap the panels", 48, 132, 2, muted());
+  text(&mut c, f, "tally", 48, 118, 64, font::BOLD, ink());
+  text(&mut c, f, "tap the panels", 48, 168, 28, font::REGULAR, muted());
 
-  // The count, as large as the width allows: the digits are 6 px wide per scale step.
-  let text = to_string(n);
-  let scale: int32 = if w < 900 { 14 } else { 20 };
-  gfx::draw_text_centered(&mut c, text, 0, (h / 2) - 120, w, 200, scale, ink());
-  gfx::draw_text_centered(&mut c, "saved to tally.txt", 0, (h / 2) + 90, w, 40, 2, muted());
+  let text_now = to_string(n);
+  let px: int64 = if w < 900 { 220 } else { 300 };
+  text_center(&mut c, f, text_now, (w / 2) as int64, (h / 2) as int64 + px / 3, px, font::BOLD, ink());
+  text_center(&mut c, f, "saved to tally.txt", (w / 2) as int64, (h / 2) as int64 + 150, 30, font::REGULAR, muted());
 
-  // Two panels: minus on the left, plus on the right.
   let pad: int32 = 40;
   let panel_h: int32 = h / 6;
   let panel_y: int32 = h - panel_h - pad;
   let panel_w: int32 = (w - pad * 3) / 2;
   gfx::fill_round_rect(&mut c, pad, panel_y, panel_w, panel_h, 28, down());
-  gfx::draw_text_centered(&mut c, "-1", pad, panel_y, panel_w, panel_h, 8, ink());
+  text_center(&mut c, f, "-1", (pad + panel_w / 2) as int64, (panel_y + panel_h / 2) as int64 + 26, 76, font::BOLD, ink());
   gfx::fill_round_rect(&mut c, pad * 2 + panel_w, panel_y, panel_w, panel_h, 28, up());
-  gfx::draw_text_centered(&mut c, "+1", pad * 2 + panel_w, panel_y, panel_w, panel_h, 8, ink());
+  text_center(&mut c, f, "+1", (pad * 2 + panel_w + panel_w / 2) as int64, (panel_y + panel_h / 2) as int64 + 26, 76, font::BOLD, ink());
 
-  // Reset, small, in the corner, so a wrong tap is recoverable but not easy to hit by accident.
-  let reset_w: int32 = 220;
-  gfx::fill_round_rect(&mut c, w - reset_w - 40, 40, reset_w, 96, 20, panel());
-  gfx::draw_text_centered(&mut c, "reset", w - reset_w - 40, 40, reset_w, 96, 2, muted());
+  let reset_w: int32 = 240;
+  gfx::fill_round_rect(&mut c, w - reset_w - 40, 40, reset_w, 110, 24, panel());
+  text_center(&mut c, f, "reset", (w - reset_w - 40 + reset_w / 2) as int64, 40 + 110 / 2 + 12, 32, font::REGULAR, ink());
   unsafe {
     ruu_gfx_blit(0, 0);
     ruu_gfx_swap();
@@ -79,14 +95,15 @@ fn main() {
     h = 2400;
   }
   let path = "tally.txt";
+  let face = load_face();
   var count = load(path);
-  draw(count, w, h);
+  draw(count, w, h, &face);
 
   let pad: int32 = 40;
   let panel_h: int32 = h / 6;
   let panel_y: int32 = h - panel_h - pad;
   let panel_w: int32 = (w - pad * 3) / 2;
-  let reset_w: int32 = 220;
+  let reset_w: int32 = 240;
 
   loop {
     let events = touch::poll();
@@ -101,7 +118,7 @@ fn main() {
         } else if inside(e.x, e.y, pad * 2 + panel_w, panel_y, panel_w, panel_h) {
           count += 1;
           changed = true;
-        } else if inside(e.x, e.y, w - reset_w - 40, 40, reset_w, 96) {
+        } else if inside(e.x, e.y, w - reset_w - 40, 40, reset_w, 110) {
           count = 0;
           changed = true;
         }
@@ -110,7 +127,7 @@ fn main() {
     }
     if changed {
       save(path, count);
-      draw(count, w, h);
+      draw(count, w, h, &face);
     }
     unsafe {
       ruu_gfx_sleep(16);
