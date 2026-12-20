@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -51,27 +52,44 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // This file names the markers as strings, so it matches its own scan. Skipping itself is the one
 // exception, and it is stated rather than silent: the alternative is a test that cannot agree with itself.
 const SELF = 'tests/srgb_decode_sites.test.js';
-const SKIP = new Set(['.git', 'node_modules', 'build', 'dist', '.zig-cache', 'zig-out']);
 
-function walk(dir, out) {
-  for (const name of readdirSync(dir)) {
-    if (SKIP.has(name)) continue;
-    const p = join(dir, name);
+// WHY THIS READS THE FILES GIT TRACKS AND NOT THE WORKING TREE. The set this test protects is a set
+// of SOURCE files, and a generated artifact can never be a sixth implementation of the blend rule -
+// but a recursive walk cannot tell the two apart, and it has already fired on a benchmark's own
+// output: bench/results/perf-<timestamp>.json carries millisecond timings, one of the markers below
+// is the bare number 12.92, and a run whose timing landed on that number turned this test red on a
+// stopwatch rather than on a copy of the rule (run 50657428990, lane 2, 2026-12-20). `git ls-files`
+// is the line between what a person wrote and what a run produced. Do not "fix" this back to a walk.
+function trackedFiles(dir) {
+  let out;
+  try {
+    out = execFileSync('git', ['ls-files', '-z'], { cwd: dir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  } catch (e) {
+    // A scan that cannot enumerate the tree would pass on an empty set, which is the defect this
+    // whole file exists to catch. Fail loudly instead.
+    throw new Error(`git ls-files failed in ${dir}, so this test cannot say what the tree contains: ${e.message}`);
+  }
+  return out.split('\0').filter(Boolean);
+}
+
+function scan(dir) {
+  const out = [];
+  for (const rel of trackedFiles(dir)) {
+    if (rel === SELF) continue;
+    const p = join(dir, rel);
     let st;
     try { st = statSync(p); } catch { continue; }
-    if (st.isDirectory()) { walk(p, out); continue; }
+    if (!st.isFile()) continue;
     if (st.size > 4 * 1024 * 1024) continue;
     let text;
     try { text = readFileSync(p, 'utf8'); } catch { continue; }
-    const rel = relative(root, p).split('\\').join('/');
-    if (rel === SELF) continue;
-    if (MARKERS.some((m) => text.includes(m))) out.push(rel);
+    if (MARKERS.some((m) => text.includes(m))) out.push(rel.split('\\').join('/'));
   }
   return out;
 }
 
 test('the set of files that decode sRGB equals the declared set, so a sixth copy cannot arrive unnoticed', () => {
-  const found = walk(root, []).sort();
+  const found = scan(root).sort();
   assert.deepEqual(found, [...DECLARED].sort(),
     'the set of files that decode sRGB changed. If the new member is another implementation of the blend '
     + 'rule, it needs a parity entry in tests/alpha_dense.test.js or tests/blend_row_vs_ruu.test.js before '
