@@ -2842,7 +2842,25 @@ function freshStructReturn0(g, fnDecl, depth = 0) {
     // never handed out (proveReturnedLocal), and a call to a callee this same proof clears.
     if (r && r.type === 'Path' && r.segments?.length === 1) {
       const pr = proveReturnedLocal(g, fnDecl, r.segments[0], depth);
-      if (!pr) return null;
+      if (!pr) {
+        // A MODULE GLOBAL IS NOT A LOCAL, AND `return G;` STILL HANDS THE CALLER A FRESH BLOCK. The
+        // return path clones any aliased aggregate on the way out (the same rule that makes every
+        // returned tuple fresh), so the global keeps its own block and the caller owns the copy.
+        // Without this the caller cloned the copy a second time and neither block was ever freed:
+        // measured 2.00 blocks / 16.00 B a call for a struct with a literal string field, 2.00 / 32.00
+        // for a primitive one, the two blocks being the callee's return value and the caller's clone.
+        // Read from gv.ty and NOT from gv.ruuTy: typeName() returns null for a named struct, so the
+        // first version of this clause asked a field that is always null and never fired.
+        // A STRUCT only: a Vec global stays refused, because the binding that owns a Vec's block is
+        // the one that cloned it and Site 2 deliberately frees no Vec.
+        const gv = g.globalVars?.get(r.segments[0]);
+        const gty = gv?.ty;
+        if (!(gty && gty.k === 'named' && gty.kind === 'struct' && gty.name)) return null;
+        if (ty === null) ty = gty.name;
+        else if (ty !== gty.name) return null;
+        litFields = null; names = null; sawNonLiteral = true;
+        continue;
+      }
       if (ty === null) ty = pr.tyName;
       else if (ty !== pr.tyName) return null;
       litFields = null; names = null; sawNonLiteral = true;
