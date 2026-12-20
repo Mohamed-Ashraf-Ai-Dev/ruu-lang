@@ -1,0 +1,51 @@
+// A FALLBACK IS NOT A DRAW. font::draw on a Font that is not loaded draws the 5x7 bitmap and used to
+// say nothing at all: the call succeeded, the pixels were typewriter, and an app that called the real
+// API was reported as drawing real type. A comment is a promise; this is the check. The first
+// fallback in a process writes one line to stderr, and font::bitmap_fallbacks() counts them.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { hostShim } from './_shim.js';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const zig = process.env.RUU_ZIG;
+const shim = hostShim();
+const skip = !zig || !shim ? 'needs RUU_ZIG and a host shim to link a canvas program' : false;
+
+function buildAndRun(name, extra = []) {
+  const dir = mkdtempSync(join(tmpdir(), 'fontfb-'));
+  const out = join(dir, 'p');
+  const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(root, 'tests/fontfallback', `${name}.ruu`),
+    '--backend=llvm', `--link=${shim}`, '--cap=env', '--fs-root=.',
+    `--module-root=${join(root, 'compiler/stdruu')}`, `--module-root=${join(root, 'engine/gpu')}`, `--out=${out}`, ...extra],
+    { cwd: root, encoding: 'utf8', env: { ...process.env, RUU_ZIG: zig }, timeout: 240000 });
+  assert.equal(b.status, 0, `build ${name}: ${b.stdout}${b.stderr}`);
+  const r = spawnSync(join(out, 'program'), { cwd: root, encoding: 'utf8', timeout: 60000 });
+  return { stdout: r.stdout || '', stderr: r.stderr || '', status: r.status };
+}
+
+test('a draw with no face says so on stderr and counts the fallback', { skip }, () => {
+  const r = buildAndRun('no_face');
+  assert.equal(r.status, 0, `the program itself failed: ${r.stderr}`);
+  assert.match(r.stderr, /font: draw fell back to the 5x7 bitmap/,
+    `a draw with no face was silent, so nothing in the run says the type is not real:\n${r.stderr}`);
+  assert.match(r.stderr, /the Font is not loaded/, 'the line does not say why it fell back');
+  assert.match(r.stderr, /font::load|font::from_asset|font::from_bytes/, 'the line does not say how to load a face');
+  assert.match(r.stdout, /fallbacks=2/, `two draws with no face should count two fallbacks:\n${r.stdout}`);
+  // One line, not one per draw: a diagnostic that repeats itself gets filtered out of a log.
+  assert.equal(r.stderr.split('\n').filter((l) => /fell back to the 5x7 bitmap/.test(l)).length, 1,
+    `the diagnostic repeated itself:\n${r.stderr}`);
+});
+
+test('a draw with a face is silent and counts nothing', { skip }, () => {
+  const r = buildAndRun('with_face');
+  assert.equal(r.status, 0, `the program itself failed: ${r.stderr}`);
+  assert.match(r.stdout, /loaded=true/, `the face did not load, so this is not the control it says it is:\n${r.stdout}`);
+  assert.match(r.stdout, /fallbacks=0/, `a draw with a face counted a fallback:\n${r.stdout}`);
+  assert.equal(/fell back to the 5x7 bitmap/.test(r.stderr), false,
+    `a draw with a face printed the fallback diagnostic:\n${r.stderr}`);
+});

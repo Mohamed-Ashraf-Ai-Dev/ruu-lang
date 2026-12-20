@@ -106,6 +106,24 @@ pub fn face(f: &Font, weight: int64) -> ttf::Font {
   return f.reg;
 }
 
+// A FALLBACK IS NOT A DRAW. When a program calls font::draw and the face is not loaded, this module
+// draws the 5x7 bitmap instead: the call succeeds, the pixels are typewriter, and nothing says so.
+// That silence has already cost a night - an app called the real API, drew a bitmap, and the person
+// reading the screenshots was told the type was real. So the first fallback in a process writes one
+// line to stderr naming the call, the reason and the two ways out, and the count stays readable:
+// font::bitmap_fallbacks() is 0 when every draw used the face.
+var bitmap_fallbacks_seen: int64 = 0;
+
+pub fn bitmap_fallbacks() -> int64 { return bitmap_fallbacks_seen; }
+
+fn note_bitmap_fallback(why: string) {
+  bitmap_fallbacks_seen += 1;
+  if bitmap_fallbacks_seen == 1 {
+    io::eprint_line("font: draw fell back to the 5x7 bitmap - " + why +
+      "; load a face with font::load, font::from_asset or font::from_bytes, or call gfx::draw_text_bitmap yourself to say the bitmap is what you want");
+  }
+}
+
 // The bitmap scale gfx::draw_text uses for this pixel size: 7 px per em, and never 0.
 fn bitmap_scale(px: int64) -> int32 {
   var s = px / 7;
@@ -244,6 +262,7 @@ pub fn draw_paragraph_face(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x: int
 // Draw `s` with its left edge at x and its baseline at y_base.
 pub fn draw(c: &mut gfx::Canvas, f: &Font, s: string, x: int64, y_base: int64, px: int64, weight: int64, color: uint32) {
   if !f.ok {
+    note_bitmap_fallback("the Font is not loaded");
     let sc = bitmap_scale(px);
     gfx::draw_text_bitmap(c, s, x as int32, (y_base - 7 * (sc as int64)) as int32, sc, color);
     return;
@@ -258,6 +277,7 @@ pub fn draw(c: &mut gfx::Canvas, f: &Font, s: string, x: int64, y_base: int64, p
 // Draw with the RIGHT edge at x_right, which is what a right-to-left line is anchored to.
 pub fn draw_right(c: &mut gfx::Canvas, f: &Font, s: string, x_right: int64, y_base: int64, px: int64, weight: int64, color: uint32) {
   if !f.ok {
+    note_bitmap_fallback("the Font is not loaded");
     let sc = bitmap_scale(px);
     gfx::draw_text_bitmap(c, s, (x_right - (gfx::text_width(s, sc) as int64)) as int32, (y_base - 7 * (sc as int64)) as int32, sc, color);
     return;
