@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // paths: vector paths on top of any gfx seam - polylines, quadratic curves, polygon fill
-// and widened strokes, anti-aliased by 4x4 supersampling. Pure fixed-point integer math
-// (1/256 subpixel units), so every backend produces byte-identical pixels.
+// and widened strokes, anti-aliased by 4 vertical subscanlines and 16 horizontal subpixel
+// columns per pixel (SUB and SUBX below; the axes are separate on purpose, see the constants).
+// Pure fixed-point integer math (1/256 subpixel units), so every backend produces
+// byte-identical pixels.
 //
 //   var p = paths::new();
 //   paths::move_to(&mut p, 10.0, 10.0);  ... paths::quad_to(...); paths::close(&mut p);

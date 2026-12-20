@@ -17,53 +17,57 @@ interpreter and the native build on every step.
 
 Ruu is distributed from this repository, not from the npm registry. The standalone tarball needs
 nothing installed: no Node.js, no npm. It carries its own Node.js runtime. The
-[v1.0.3 release](https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang/releases/tag/v1.0.3) attaches one
-per platform - `ruu-lang-1.0.3-linux-x64.tar.gz`, `-linux-arm64`, `-darwin-x64`, `-darwin-arm64`
-and `-win-x64` - with `SHA256SUMS.txt` beside them, and `node
+[latest release](https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang/releases/latest) attaches one
+per platform - `ruu-lang-<version>-linux-x64.tar.gz`, `-linux-arm64`, `-darwin-x64`,
+`-darwin-arm64` and `-win-x64` - with `SHA256SUMS.txt` beside them, and `node
 tools/dist.mjs --platforms=linux-x64 --out=dist` builds the same tarball from a checkout. Unpack
 it anywhere and call its `bin/ruu`, or put that `bin/` on your PATH. **[docs/INSTALL.md](docs/INSTALL.md)
 is the installation page**: all three paths, the zig setup that `--backend=llvm` and
 `--backend=wasm` need, and the messages a broken install prints.
 
-    $ tar -xzf ruu-lang-1.0.3-linux-x64.tar.gz
-    $ ruu-lang-1.0.3-linux-x64/bin/ruu --version
-    ruu 1.0.3 (build 1.0.0-235a777)
+    $ tar -xzf ruu-lang-<version>-linux-x64.tar.gz
+    $ ruu-lang-<version>-linux-x64/bin/ruu --version
+    ruu <version> (build <version>-<short sha>)
+
+The battery runs Node.js 22, which is what every CI job pins. Node.js 20 is supported and was
+measured working for `check`, `run`, `test` and `--backend=js` (20.19.5), but no job runs it, so a
+regression there would not be caught before a release.
 
 The battery runs Node.js 22, which is what every CI job pins. Node.js 20 is supported and was
 measured working for `check`, `run`, `test` and `--backend=js` (20.19.5), but no job runs it, so a
 regression there would not be caught before a release.
 
 On a machine that already has Node.js 20 or newer, the package tarball works too. Build it with
-`npm pack`, then install it:
+`npm pack` and install it into a prefix you own: `npm i -g` without `--prefix` writes to the system
+prefix and fails with `EACCES` unless you are root.
 
-    $ npm i -g ./ruu-lang-1.0.3.tgz
+    $ npm pack
+    $ npm i -g --prefix "$HOME/.local" ./ruu-lang-<version>.tgz
+    $ export PATH="$HOME/.local/bin:$PATH"
     $ ruu --version
-    ruu 1.0.3 (build 1.0.0-<short sha>)
+    ruu <version> (build <version>-<short sha>)
 
 Either way `ruu` is the only executable, and it works from any directory once installed: the
 standard library, the examples and the docs are found relative to the installed package, not to
 your working directory. The package is marked `private`, so `npm publish` refuses to run on it.
 
-From a checkout of this repository:
+If `ruu` is not on your PATH after an install, the prefix is not on it either: `npm config get
+prefix` prints the prefix and `<prefix>/bin` is the directory to add - which is what the `export`
+line above does for `$HOME/.local`.
 
-    git clone https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang && cd ruu-lang
-    node bin/ruu.js --version
+From a checkout of this repository, with nothing installed at all and the same command the tests
+run:
 
-`node bin/ruu.js` needs nothing but Node.js, so from a checkout that is the shortest path. Installing
-the checkout globally also works and needs a prefix you can write to: `npm install -g .` fails with
-`npm error code EACCES` when the prefix is root-owned (`npm config get prefix` prints the one npm
-would use), so give it one you own instead - `npm i -g --prefix ~/.local .` and put `~/.local/bin`
-on your PATH.
+    $ git clone https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang && cd ruu-lang
+    $ node bin/ruu.js --version
+    ruu <version> (build <version>-<short sha>)
 
-To build that tarball yourself and check it the way the release workflow does before it
-attaches one:
+To check the package tarball yourself the way the release workflow does before it attaches one:
 
     $ npm pack
-    ruu-lang-1.0.3.tgz
-    $ npm i -g --prefix /tmp/prefix ./ruu-lang-1.0.3.tgz
-    $ export PATH=/tmp/prefix/bin:$PATH
-    $ cd /tmp && ruu --version
-    ruu 1.0.3 (build 1.0.0-<short sha>)
+    $ npm i -g --prefix /tmp/prefix ./ruu-lang-<version>.tgz
+    $ cd /tmp && PATH=/tmp/prefix/bin:$PATH ruu --version
+    ruu <version> (build <version>-<short sha>)
 
 What ships in the package is `bin/`, `compiler/`, `std/`, `crypto/`, `examples/`, `docs/`,
 `engine/`, `README.md`, `CONTRIBUTING.md`, `LICENSE` and `CHANGELOG.md`. `crypto/` is in there because `std/` imports it;
@@ -74,11 +78,12 @@ the examples are in there so `ruu run` has something to run on day one:
 
 `ruu build --backend=llvm` and `ruu build --backend=wasm` are the only commands that need
 more than node: both drive the `clang` inside a zig distribution, found through `$RUU_ZIG` or
-the `PATH`. `ruu backends` says whether each can run here. The `interpreted` and `js`
-backends need nothing but node.
-
-If `ruu` is not on your PATH after a global install, your npm prefix is not on it either:
-`npm config get prefix` prints the prefix, and `<prefix>/bin` is the directory to add.
+the `PATH`. The download is one archive from https://ziglang.org/download/ - 0.17.1, the version
+this tree is tested with, at `https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz`
+for Linux x86_64 and a matching archive beside it for the other platforms - and
+[docs/INSTALL.md](docs/INSTALL.md#native-and-webassembly-builds) walks the unpack and the
+`RUU_ZIG` setting. `ruu backends` says whether each backend can run here. The `interpreted` and
+`js` backends need nothing but node.
 
 ## Try it in five minutes
 
