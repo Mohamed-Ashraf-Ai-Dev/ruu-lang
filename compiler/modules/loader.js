@@ -207,8 +207,15 @@ class Loader {
             const [sfx, file] = [...avail.entries()][0];
             hit = { file, cls: sfx };
             const how = sfx === 'canvas' ? '--target=html' : `--backend=${sfx}`;
+            // The route comes FIRST and the "pass --backend" clause becomes the fallback, not the
+            // advice: a person who wants a page should not be told to abandon it, and a person who
+            // wants this module itself still needs the flag. Modules with no route keep the
+            // original sentence exactly.
             const route = BACKEND_ROUTE.get(parts.join('.'));
-            const note = `module '${parts.join('.')}' has only the ${sfx} implementation (${relative(this.entryDir, file)}), so that is what this build reads; pass ${how} to make the choice explicit${route ? `; ${route}` : ''}`;
+            const flag = route
+              ? `; if you need this module itself, pass ${how} to make the choice explicit`
+              : `; pass ${how} to make the choice explicit`;
+            const note = `module '${parts.join('.')}' has only the ${sfx} implementation (${relative(this.entryDir, file)}), so that is what this build reads${route ? `; ${route}` : ''}${flag}`;
             if (!this.notes.includes(note)) this.notes.push(note);
           } else {
             const files = [...avail.entries()].map(([sfx, f]) => `${relative(this.entryDir, f)} (${sfx})`);
