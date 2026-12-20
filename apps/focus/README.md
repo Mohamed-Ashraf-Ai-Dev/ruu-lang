@@ -28,7 +28,7 @@ lets two seconds of real time pass, screenshots a third time, clicks pause, scre
 |---|---|
 | ready → running | 9741 |
 | running → after 2 s | 2262 (the clock went 25:00 → 24:58) |
-| after 2 s → paused | 9580 |
+| after 2 s → paused | 9579 |
 
 I looked at all four before claiming this: ready reads `25:00 / ready / start` with an empty ring;
 running reads `25:00 / running / pause` in the accent colour; the third reads `24:58 / running` with

@@ -19,13 +19,13 @@ zig only, and the APK's manifest, resources, dex wrapper and v2 signature are wr
 
 ## The artifacts, and what was done to them
 
-Built on 2026-12-20 from this branch (cut from main 9ef2bfdf), zig 0.17.1:
+Built on 2026-12-20 from this branch rebased onto main `0f8ad12b`, zig 0.17.1:
 
 | artifact | sha256 | size |
 |---|---|---|
-| `dev.ruu.tally-debug.apk` | `b0e72366f4bf226d91da44acfd72a694fb919709460738256181cd67dbf5d188` | 2.0 MB |
-| `dev.ruu.tally-release.apk` | `9a031b3942c9d945373134794c9b0babc5e450898980e9b6a24c76271f37a57f` | 2.0 MB |
-| `dev.ruu.tally-release.aab` | `13ecd28b73f4e3359ec7a41acea10e5e83c5bc873e9b21475723cfb232190483` | 2.0 MB |
+| `dev.ruu.tally-debug.apk` | `3fdda1977b111f74eba31ad2796fdf96fab5e13ea84f8f7df7a2a2f007c54ee3` | 1.9 MB |
+| `dev.ruu.tally-release.apk` | `562c9b7de6dea98cf14ba401301d22943e38c1bed62338a0d70dae982a27c921` | 1.9 MB |
+| `dev.ruu.tally-release.aab` | `ec84381e31b285c0a58379a3f51f753f1f445bf7f7f883fb3979c7a9bf12489c` | 1.9 MB |
 
 **Built, not run.** None of the three has been installed on a phone or an emulator: this machine
 has no `/dev/kvm`, no Android SDK, no adb and no arm64 device. So nothing here says the app works
@@ -36,7 +36,7 @@ What was checked statically:
 - `sh tools/apk-verify.sh dev.ruu.tally-release.apk` - zipalign verified, signature verified [v2],
   `Subject: CN=Mohamed Ashraf`, RSA 2048, 0 errors.
 - The release APK holds `AndroidManifest.xml`, `classes.dex`, `resources.arsc`, the launcher icon
-  and `lib/arm64-v8a/libprogram.so` (893,928 bytes) plus `lib/x86_64/libprogram.so` (913,056 bytes).
+  and `lib/arm64-v8a/libprogram.so` (832,752 bytes) plus `lib/x86_64/libprogram.so` (849,048 bytes).
 - The AAB holds `base/manifest/AndroidManifest.xml`, `base/dex/classes.dex`, `base/resources.pb`,
   the icon and `base/lib/arm64-v8a/libprogram.so`, plus the `META-INF` signature files.
 - `ruu check` on the source is clean, and the module it draws with (`gfx` from `engine/gpu`) is the

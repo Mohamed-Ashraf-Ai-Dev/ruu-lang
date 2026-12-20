@@ -60,15 +60,17 @@ and the pack prints the archive's sha256.
 | check | what it shows |
 |---|---|
 | `ruu test` (6 tests) | the format, on the interpreter, with no C: a bad magic, a truncated record, a stored entry round trip, one changed byte caught by the digest, the encoder's recorded lengths surviving a decode, the flag reader |
-| build, then pack a real tree | 8 files, 1.19 MB: a 425 KB pattern, a 516 KB `.a` archive, a PNG, three docs, an Arabic-named file, an empty file |
+| build, then pack a real tree | 8 files, 1,189,827 bytes: a 425 KB pattern, a 516 KB `.a` archive, a PNG, three docs, an Arabic-named file, an empty file |
 | `verify` | every entry decompresses and every sha256 matches |
 | `unpack` + `diff -r` | the unpacked tree is identical to the source, byte for byte, after the program re-read and re-hashed every file it wrote |
 | `oracle.mjs` | node's own `zlib.inflateRawSync` and `crypto.createHash('sha256')` read the archive with no shared code and agree: 8/8 entries, 0 bad |
 | one flipped byte | `verify` refuses the archive and names the entry |
 | pack twice | the same sha256 both times |
 
-Run on 2026-12-20, this tree at 9ef2bfdf, zig 0.17.1: PASS, `ratio 20%`, archive sha256
-`59587f985f4d326a49602a8f3af865b098bb600507cf6d0e1459278d238c1828`.
+Run on 2026-12-20 at main `0f8ad12b` (rebased), zig 0.17.1: PASS. 8 files, 1,189,827 bytes raw ->
+241,643 bytes packed, archive 242,182 bytes (`ratio 20%`), archive sha256
+`4713fa0a9f75971e0d88ed819bebf8aec5c71130d0d8f6aa74cb034e894c3091`, and the same sha256 from
+both packs.
 
 ## Limits, stated
 
