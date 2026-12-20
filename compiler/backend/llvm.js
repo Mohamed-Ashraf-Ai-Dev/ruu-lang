@@ -7292,6 +7292,13 @@ class FnGen {
         return;
       }
       const v = this.expr(e.args[i]);
+      if (pn === 'zstr') {
+        // One NUL-terminated pointer and nothing else: the C side's own string shape. A Ruu string
+        // is already NUL-terminated and NUL-free, so the pointer it holds is the pointer C gets -
+        // no copy, no scan, and no second argument for a length the callee would not read.
+        parts.push({ t: 'ptr', v: v.text });
+        return;
+      }
       if (pn === 'bytes') {
         // A bytes parameter crosses exactly like a string one - pointer and byte length - but the
         // length is the block's own, not a strlen: a payload with NUL bytes arrives whole.
