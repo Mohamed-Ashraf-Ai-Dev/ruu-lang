@@ -15,6 +15,17 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const RELEASE = join(root, '.github/workflows/release.yml');
+const CI = join(root, '.github/workflows/ci.yml');
+
+// One step in ci.yml can fail without failing the job and is read by something other than its
+// outcome: the emulator run. android-emulator-runner turns every non-zero exit into a failed step,
+// which is why it is continue-on-error, and what decides the job is the verdict file
+// tools/ci-device-run.sh writes - a run that writes no verdict fails the gate. An entry here is a
+// claim about another reader, so the test fails if the step stops existing or stops being
+// continue-on-error: an exception that outlives its reason is the same lie as an outlived skip.
+const CI_READ_ANOTHER_WAY = new Map([
+  ['device', 'its gate reads the verdict file tools/ci-device-run.sh writes, and a run that writes no verdict fails that gate'],
+]);
 
 // A step is a line with exactly six spaces and a dash; everything indented under it belongs to it.
 function steps(text) {
@@ -50,7 +61,7 @@ function readOutcomes(text) {
 }
 
 // Returns the problems, so the control below can run the same check on a broken copy.
-function problems(text) {
+function problems(text, excused = new Map()) {
   const all = steps(text);
   const declared = new Set(all.filter((s) => s.id).map((s) => s.id));
   const read = readOutcomes(text);
@@ -61,7 +72,7 @@ function problems(text) {
       found.push(`a step can fail without failing the job and has no id, so nothing can read it: "${s.name}"`);
       continue;
     }
-    if (!read.has(s.id)) {
+    if (!read.has(s.id) && !excused.has(s.id)) {
       found.push(`"${s.name}" (id: ${s.id}) has continue-on-error: true and no step reads steps.${s.id}.outcome, so its red leaves the job green`);
     }
   }
@@ -78,6 +89,32 @@ test('every step that can fail without failing the release job has its outcome r
   // A file with no such step would pass this test having checked nothing, so say the count.
   const n = steps(text).filter((s) => s.continues).length;
   assert.ok(n > 0, 'no step in release.yml carries continue-on-error: true, which cannot be true of this file');
+});
+
+test('ci.yml: every step that can fail without failing the job has its outcome read, or another reader', () => {
+  const text = readFileSync(CI, 'utf8');
+  const found = problems(text, CI_READ_ANOTHER_WAY);
+  assert.deepEqual(found, [], found.join('\n'));
+  const n = steps(text).filter((s) => s.continues).length;
+  assert.ok(n > 0, 'no step in ci.yml carries continue-on-error: true, which cannot be true of this file');
+  // The exceptions are claims about steps that exist and are still continue-on-error.
+  for (const [id, why] of CI_READ_ANOTHER_WAY) {
+    const step = steps(text).find((s) => s.id === id);
+    assert.ok(step, `${id} is excused from having its outcome read (${why}) and no step declares it`);
+    assert.ok(step.continues, `${id} is excused from having its outcome read and is no longer continue-on-error; delete the entry`);
+  }
+});
+
+test('ci.yml controls: an unread outcome and a new unregistered step both have to be reported', () => {
+  const text = readFileSync(CI, 'utf8');
+  const withoutRead = text.split('\n').map((l) => (l.includes('steps.conformance.outcome') ? '' : l)).join('\n');
+  assert.notEqual(withoutRead, text, 'the control could not remove the conformance read');
+  assert.ok(problems(withoutRead, CI_READ_ANOTHER_WAY).some((f) => f.includes('conformance')),
+    'removing the read of steps.conformance.outcome was not reported');
+  const grown = text.replace(/^( {6}- name: Pack)$/m, '      - name: A new lane nobody registered\n        id: newlane2\n        continue-on-error: true\n        run: echo hi\n$1');
+  assert.notEqual(grown, text, 'the control could not add a step to ci.yml');
+  assert.ok(problems(grown, CI_READ_ANOTHER_WAY).some((f) => f.includes('newlane2')),
+    'a new continue-on-error step in ci.yml was not reported');
 });
 
 test('the check itself: removing one outcome read from a copy has to fail it', () => {
