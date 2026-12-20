@@ -103,10 +103,26 @@ what the release workflow does. The release notes must repeat it, because the pe
 darwin-arm64 tarball reads the release page and not this file.
 
 A vendored archive (`compiler/backend/vendor/*/lib*.a`) is never part of any artifact. It is a build
-output for one target, built by zig on the machine that needs it; shipping one would put a linux
-archive inside the darwin and win tarballs, and would make an artifact's size and checksum depend on
-whether the build machine ever ran a sqlite or TLS program. Both the npm package and the standalone
-tarballs exclude it (`package.json`'s `files` negation and `tools/dist.mjs`'s copy filter, pinned by
+output for one target, built by zig on the machine that needs it, and the reason it cannot be shipped
+on a platform's behalf is that the suffix in its name is a filename and not a probe: the compiler
+looks for `lib<name>-host.a` (`vendorSuffix` and `vendorArchive` in `compiler/backend/llvm.js`) and
+never checks that the archive it finds was built for the machine reading it. A linux
+`libsqlite-host.a` inside the darwin-arm64 tarball is therefore exactly the file that tarball's first
+build would find, and the link would fail on a wrong-architecture archive instead of reaching the
+refusal that names `build.sh`. The release job cannot build them on the platforms' behalf either: it
+can only produce `-host` archives for its own machine, and all five platforms look for the same name.
+The sources do ship, and the compiler builds the archive into a per-user cache on first use
+(`$RUU_CACHE_DIR`, else `$XDG_CACHE_HOME/ruu`, else `~/.cache/ruu`, else `$TMPDIR/ruu-cache-<uid>`).
+
+What that costs the user, stated here because it is a requirement rather than a footnote: a program
+that needs one of these archives now needs zig on the machine that builds it, where a shipped archive
+would have needed nothing, and on Windows the cache build runs `sh build.sh`, so it needs a POSIX
+`sh` as well. A machine with neither gets the refusal that names the script instead of a binary that
+fails to link, which is the state this change chooses deliberately. `docs/STABILITY.md` already says
+Windows is untested in this tree.
+
+Both the npm package and the standalone tarballs exclude the archives (`package.json`'s `files`
+negation and `tools/dist.mjs`'s copy filter, pinned by
 `tests/pack_no_vendor_archives.test.js`).
 
 ## Stated, not pinned
