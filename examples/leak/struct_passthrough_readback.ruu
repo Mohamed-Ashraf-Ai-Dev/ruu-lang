@@ -1,0 +1,23 @@
+// READ-AFTER-CALL: the callee returns a struct the CALLER passed in by value, and the caller then
+// reads its own copy. If the binding takes the returned block while the callee's copy is the same
+// block, this reads freed memory and prints garbage rather than crashing.
+struct P { a: string }
+fn ident(p: P) -> P { return p; }
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0; var acc: int64 = 0;
+  while i < n {
+    {
+      var s: string = to_string(1000 + i);
+      s = s + "xxxxxxxxxxxxxxxx";
+      var p: P = P { a: s };
+      var q: P = ident(p);
+      acc = acc + (len(q.a) as int64);
+      acc = acc + (len(p.a) as int64) * 0;   // the caller still holds p
+    }
+    i += 1;
+  }
+  print("done struct-passthrough-readback " + to_string(n) + " acc {acc}");
+  return core::ok(());
+}
