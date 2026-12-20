@@ -216,3 +216,27 @@ for (const target of ['aarch64-linux-android', 'aarch64-linux']) {
     assert.match(b.stdout, /linked C libraries/);
   });
 }
+
+test('extern "C": a cstr parameter is ONE NUL-terminated pointer, and nothing else', opts, () => {
+  // A C function whose string interface is a single `const char*`: sqlite3_complete, sqlite3_open,
+  // strcmp, every "give me the text" API. A `string` parameter would push a pointer AND a byte
+  // length, which shifts every argument after it; `cstr` pushes the one pointer the callee reads,
+  // with no copy and no scan, because a Ruu string is already NUL-terminated and NUL-free.
+  const f = join(dir, 'cstr.ruu');
+  writeFileSync(f, `extern "C" fn mylib_strlen(s: cstr) -> int64;
+fn main() {
+  let a = unsafe { mylib_strlen("hello") };
+  let b = unsafe { mylib_strlen("") };
+  print("{a} {b}");
+}
+`);
+  const out = join(dir, 'cstr');
+  const b = ruu('build', f, '--backend=llvm', `--link=${lib('mylib')}`, `--out=${out}`);
+  assert.equal(b.status, 0, b.stderr);
+  const r = run(join(out, 'program'), []);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '5 0');
+  // NOT YET: a `cstr` outside an extern "C" parameter list still compiles as a plain string here.
+  // The refusal (E0901, "cstr is a parameter shape of an extern C declaration") is its own commit,
+  // and this test grows that half when it lands rather than asserting a rule that does not exist.
+});

@@ -613,6 +613,10 @@ export class Checker {
       case 'RefType': return ty.ref(t.mut, this.resolveType(t.inner));
       // `bytes(len)`: a C buffer return whose length the library writes through a named parameter.
       case 'CBytesType': return { k: 'prim', name: 'bytes', clen: t.len };
+      // A `cstr` parameter IS a string as far as the language is concerned - any Ruu string can be
+      // passed, because every Ruu string is NUL-terminated and NUL-free - and the `cstr` flag is
+      // what tells the C ABI to cross it as one pointer instead of pointer plus length.
+      case 'CStrType': return { k: 'prim', name: 'string', cstr: true };
       case 'ArrayType': return ty.array(this.resolveType(t.elem), t.len);
       case 'TupleType': return t.elems.length ? ty.tuple(t.elems.map((e) => this.resolveType(e))) : UNIT;
       case 'FnType': return ty.fnType(t.params.map((p) => this.resolveType(p)), t.ret ? this.resolveType(t.ret) : UNIT);
@@ -1441,7 +1445,11 @@ export class Checker {
           const outType = t => (t && t.k === 'ref' && t.inner && t.inner.k === 'prim' && t.inner.name === 'int64') ? 'out:i64' : null;
           const badRef = sg.params.find(p => p.ty && p.ty.k === 'ref' && !outType(p.ty));
           if (badRef) this.err('E0901', `extern "C" parameter '${badRef.name ?? ''}' is a borrow of a type that cannot cross: only &int64 crosses, as a C int64_t* the C side may write through`, it);
-          const params = sg.params.map(p => outType(p.ty) ?? cName(p.ty) ?? cbType(p.ty) ?? cStruct(p.ty)), ret = cName(sg.ret) ?? cStruct(sg.ret);
+          // A `cstr` parameter is one NUL-terminated pointer: the C side's own string shape, with no
+          // byte length beside it. The ABI token is `zstr`, because `cstr` already names a borrowed
+          // string RETURN below and one token with two meanings is a bug waiting to be written.
+          const zstr = t => (t && t.k === 'prim' && t.cstr) ? 'zstr' : null;
+          const params = sg.params.map(p => outType(p.ty) ?? zstr(p.ty) ?? cName(p.ty) ?? cbType(p.ty) ?? cStruct(p.ty)), ret = cName(sg.ret) ?? cStruct(sg.ret);
           // A buffer return with its length: `-> owned bytes(len)` or `-> borrowed bytes(len)`,
           // where `len` names an &int64 parameter of this declaration that the library writes the
           // byte count into. The copy takes exactly that length, never strlen.
@@ -1457,7 +1465,7 @@ export class Checker {
             // The length is carried by the parameter's POSITION, not its name.
             cRet = 'bytes:' + sg.params.indexOf(lenParam) + ':' + it.retOwn;
           } else if (ret === 'string' && it.retOwn === 'borrowed') cRet = 'cstr';
-          const badP = params.findIndex(t => !(cScalar.has(t) || t === 'string' || t === 'bytes' || t === 'out:i64' || (t && (t.startsWith('callback:') || t.startsWith('struct:')))));
+          const badP = params.findIndex(t => !(cScalar.has(t) || t === 'string' || t === 'bytes' || t === 'zstr' || t === 'out:i64' || (t && (t.startsWith('callback:') || t.startsWith('struct:')))));
           if (badP >= 0) this.err('E0901', `extern "C" parameter '${sg.params[badP].name ?? badP + 1}' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer and a byte length), bytes (the same, without a NUL requirement), &mut int64 (a C int64_t* the C side writes through), a callback fn with scalar-or-string parameters and a scalar or unit result, or a struct with only scalar fields (passed by value)`, it);
           else if (ret === 'string' && it.retOwn !== 'owned' && it.retOwn !== 'borrowed') this.err('E0901', `extern "C" fn '${it.name}' returns a string, so the declaration must say which side owns it: '-> owned string' when the C side allocated it with the C allocator and Ruu frees it, or '-> borrowed string' when the C side keeps it - a static buffer, a literal, a pointer into a library's own memory - and Ruu copies the bytes instead. There is no default because guessing it is heap corruption with no diagnostic: a borrowed pointer freed by us aborts the program in the allocator, which is what every C getter (sqlite3_errmsg, strerror, getenv) does.`, it);
           else if (!(cRet === 'unit' || cScalar.has(cRet) || cRet === 'string' || cRet === 'cstr' || (cRet && (cRet.startsWith('struct:') || cRet.startsWith('bytes:'))))) this.err('E0901', 'extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, owned string or borrowed string (see docs/FFI.md: owned is a NUL-terminated pointer the C side allocated with the C library\'s own allocator, borrowed is one the C side keeps and Ruu copies), bytes(len) (a C buffer whose length the library wrote through the named parameter), or a struct with only scalar fields (returned by value)', it);
