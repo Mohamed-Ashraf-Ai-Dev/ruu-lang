@@ -42,3 +42,11 @@ examples/android-lifecycle/runs.txt
 # The leak gate writes its captured log beside the tool it read (tools/leak-gate.mjs --log defaults
 # to leak-gate-<backend>.json at the repo root). It is evidence for one run, not part of the tree.
 leak-gate-*.json
+
+# The docs' own transcripts build into the tree: docs/INSTALL.md and docs/QUICKSTART.md run
+# `ruu build ... --out=native` and `--out=wasm` from the repo root, and tests/docs_transcripts.test.js
+# replays those sessions for real. It removes the top-level entries a session created when the run
+# finishes, so these only survive an interrupted run - a Ctrl-C, or a test timeout - and then the next
+# `git add -A` sweeps a compiled binary into a commit. Nothing is tracked under either directory.
+/native/
+/wasm/
