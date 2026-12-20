@@ -30,7 +30,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // 50107004851 lane 3 is that shape: ten of thirteen gl_wasm tests red on
 // `webgl2:denied,webgl:false,experimental-webgl:false`, on a tree that had run the same file green
 // forty minutes earlier on a box that had a context.
-const GL_ARGS = ['--headless=new', '--no-sandbox', '--disable-gpu-sandbox', '--use-gl=angle',
+export const GL_ARGS = ['--headless=new', '--no-sandbox', '--disable-gpu-sandbox', '--use-gl=angle',
   '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
 async function launchChrome(args = GL_ARGS) {
   const profile = mkdtempSync(join(tmpdir(), 'ruu-cdp-'));
@@ -114,13 +114,13 @@ const FATAL_BOOT = /window-error|unhandled-rejection|compile-failed|run-error/;
  *   html is always the serialized document, including when the deadline expired, so a caller can
  *   report what was actually on the page instead of nothing.
  */
-export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 25, quietMs = 250, screenshotPath = null } = {}) {
+export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 25, quietMs = 250, screenshotPath = null, args = GL_ARGS } = {}) {
   const result = { html: '', ready: false, settled: false, timedOut: false, boot: null, pending: null, error: null, elapsedMs: 0, cleanupError: null, screenshot: null };
   const started = Date.now();
   let launched;
   let cdp;
   try {
-    launched = await launchChrome();
+    launched = await launchChrome(args);
     cdp = await connectRetry(launched.wsUrl);
     const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
