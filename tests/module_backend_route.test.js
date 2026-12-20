@@ -34,6 +34,11 @@ test('a wasm build that imports gfx is told where the web route is', skip, () =>
   assert.match(out, /the route to drawing and to real type is the canvas module/,
     `the note names the module the build cannot use and not the one that works on the web:\n${out.slice(0, 600)}`);
   assert.match(out, /fill_text/, 'the note does not name the call that draws the text');
+  // Order matters: a wasm build must be offered the web route BEFORE the flag that abandons it.
+  const routeAt = out.indexOf('the route to drawing and to real type');
+  const flagAt = out.indexOf('pass --backend=llvm');
+  assert.ok(routeAt >= 0 && flagAt >= 0 && routeAt < flagAt,
+    `the note offers --backend=llvm before the web route, which reads as advice to abandon the web:\n${out.slice(0, 600)}`);
 });
 
 test('a build that resolves its own implementation is not told about another module', skip, () => {
