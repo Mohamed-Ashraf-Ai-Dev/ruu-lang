@@ -4996,7 +4996,19 @@ function textStackNote(target, probe = vendorArchive) {
 // vendored archives are linked for this target (requireVendor has already refused a program
 // that needs a feature whose archive the target lacks).
 function vendorDefines(target, ll, probe = vendorArchive) {
-  return (stbLink(target).length ? '#define RUU_VENDOR_STB 1\n' : '') + (textLink(target, ll, probe).length ? '#define RUU_VENDOR_TEXT 1\n' : '');
+  // RUU_VENDOR_STB says an stb archive is linked for this target; RUU_IMG says THIS PROGRAM uses
+  // img:: at all. They are separate because the runtime's img glue references stbi_* symbols, and
+  // a program with no image code must not carry that dependency: the probe in
+  // tests/string_second_store.test.js links the runtime object on its own, and it failed to link
+  // with "undefined symbol: stbi_write_png_to_func" the moment img::encode_png entered the
+  // runtime unconditionally. A feature a program does not use should not be a link dependency of
+  // the object every program carries.
+  // A call, not a declaration: the IR declares every std native up front, so a bare symbol match
+  // is true for every program. Same shape as the usesNative() check that gates requireVendor.
+  const usesImg = /(^|\n)\s*(?:%[^\n=]+=\s*)?call[^\n]*@ruu_std_img_/.test(ll ?? '');
+  return (stbLink(target).length ? '#define RUU_VENDOR_STB 1\n' : '')
+    + (usesImg ? '#define RUU_IMG 1\n' : '')
+    + (textLink(target, ll, probe).length ? '#define RUU_VENDOR_TEXT 1\n' : '');
 }
 // Vendored SQLite (sql:: database): one amalgamation, one archive per target in
 // compiler/backend/vendor/sqlite (build.sh). Linked only when the program names sql::, and a
@@ -22022,10 +22034,11 @@ int64_t ruu_std_net_ws_close(int64_t fdv) {
 #endif
 
 // ---- img:: image decode (vendored stb_image; PNG + JPEG from bytes) ----
-// Compiled only when a stb archive is linked for this target (RUU_VENDOR_STB): without the
-// archive these wrappers would be undefined-symbol references, and requireVendor has already
-// refused a program that calls img:: on such a target.
-#ifdef RUU_VENDOR_STB
+// Compiled only when a stb archive is linked for this target (RUU_VENDOR_STB) AND this program
+// uses img:: (RUU_IMG): without the archive these wrappers would be undefined-symbol references,
+// and requireVendor has already refused a program that calls img:: on such a target; without the
+// program using img:: they are a dependency every other program would carry for nothing.
+#if defined(RUU_VENDOR_STB) && defined(RUU_IMG)
 unsigned char* stbi_load_from_memory(const unsigned char*, int, int*, int*, int*, int);
 void stbi_image_free(void*);
 #define RUU_IMG_MAX 64
@@ -23075,7 +23088,7 @@ static void ruu_handles_cleanup(void) {
   for (int i = 1; i < RUU_SQL_MAX_STMT; i++) if (g_sql_stmt[i]) { sqlite3_finalize(g_sql_stmt[i]); g_sql_stmt[i] = NULL; }
   for (int i = 1; i < RUU_SQL_MAX_DB; i++) if (g_sql_db[i]) { sqlite3_close_v2(g_sql_db[i]); g_sql_db[i] = NULL; }
 #endif
-#ifdef RUU_VENDOR_STB
+#if defined(RUU_VENDOR_STB) && defined(RUU_IMG)
   for (int i = 1; i < RUU_IMG_MAX; i++) if (g_img[i].px) { stbi_image_free(g_img[i].px); g_img[i].px = NULL; g_img[i].w = g_img[i].h = 0; }
 #endif
 #ifdef RUU_VENDOR_TEXT
