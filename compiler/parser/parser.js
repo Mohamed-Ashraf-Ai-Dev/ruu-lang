@@ -462,6 +462,18 @@ class Parser {
       do args.push(this.type()); while (this.eatOp(','));
       this.expectGt();
     }
+    // `bytes(len)`: a C buffer return whose length the library writes through a named
+    // `&mut int64` parameter. Only an extern "C" return may carry it, where the checker refuses
+    // it anywhere else; a bare `bytes` return is refused too, because a char* carries no length.
+    // `cstr`: one NUL-terminated `const char*` parameter, the C side's own string shape. Only an
+    // extern "C" parameter may be one; the checker refuses it anywhere else, so it never becomes
+    // something a program can hold.
+    if (name === 'cstr') return node('CStrType', t, {});
+    if (name === 'bytes' && this.eatOp('(')) {
+      const len = this.ident().value;
+      this.expectOp(')');
+      return node('CBytesType', t, { len });
+    }
     return node('NamedType', t, { name, args });
   }
 
