@@ -75,3 +75,17 @@ test('measuring with a face is silent, counts nothing, and measures differently'
   assert.notEqual(w(noFace.stdout), w(r.stdout),
     `the bitmap and the face measured the same width, so the layout difference this row is about did not happen:\n${noFace.stdout}\n${r.stdout}`);
 });
+
+test('a bitmap chosen on purpose is silent and counts nothing, and draws the same table', { skip }, () => {
+  const r = buildAndRun('bitmap_on_purpose');
+  assert.equal(r.status, 0, `the program itself failed: ${r.stderr}`);
+  assert.match(r.stdout, /measures=0 draws=0 total=0/,
+    `a program that chose the bitmap was counted as a fallback, so the gate would fail a program that did what it said:\n${r.stdout}`);
+  assert.equal(/fell back to the 5x7 bitmap/.test(r.stderr), false,
+    `a program that chose the bitmap was told about it, which is the machine repeating what the program wrote down:\n${r.stderr}`);
+  // Same table as the accidental path: the statement is what differs, not the pixels.
+  const accidental = buildAndRun('no_face_measure');
+  const w = (out) => Number(/w=(\d+)/.exec(out)[1]);
+  assert.equal(w(r.stdout), w(accidental.stdout),
+    `the chosen bitmap and the accidental one measured differently, so they are not the same table:\n${r.stdout}\n${accidental.stdout}`);
+});
