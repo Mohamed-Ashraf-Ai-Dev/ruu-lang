@@ -12,7 +12,20 @@ import { launch, haveChrome, sleep } from '../../tools/webharness/driver.mjs';
 import { encode } from '../../tools/webharness/png.mjs';
 
 const out = process.argv[2] ?? '/downloads';
-const dpr = Number(process.argv[4] ?? '1');
+// The ratio is required. A harness that silently picks 1 sends the person the desktop best case,
+// which is exactly what happened on the night this app was first shown: four captures at DPR 1
+// while the phone that would see them is at 3.
+if (process.argv[4] === undefined) {
+  console.error('page: the device pixel ratio is required: node apps/focus/page.mjs <outDir> <url> <dpr>');
+  console.error('page: 3 is what a phone shows; 1 is a desktop browser and is a weaker check.');
+  process.exit(2);
+}
+const dpr = Number(process.argv[4]);
+if (!Number.isFinite(dpr) || dpr < 1) {
+  console.error(`page: dpr must be a number >= 1, got ${JSON.stringify(process.argv[4])}`);
+  process.exit(2);
+}
+if (dpr === 1) console.log('page: capturing at DPR 1 - a desktop browser, NOT what a phone shows. Say so when you send it.');
 const page_url = process.argv[3] ?? 'file:///tmp/focus-out/program.html';
 if (!haveChrome) {
   console.error('page: no chrome on this machine');

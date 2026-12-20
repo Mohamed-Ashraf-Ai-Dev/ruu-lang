@@ -26,9 +26,9 @@ lets two seconds of real time pass, screenshots a third time, clicks pause, scre
 
 | step | changed pixels at DPR 1 | at DPR 3 |
 |---|---|---|
-| ready → running | 9739 | 86336 |
-| running → after 2 s | 2260 (the clock went 25:00 → 24:58) | 16806 |
-| after 2 s → paused | 9571 | 92747 |
+| ready → running | 9739 | 86337 |
+| running → after 2 s | 2260 (the clock went 25:00 → 24:58) | 16774 |
+| after 2 s → paused | 9571 | 92748 |
 
 `node apps/focus/page.mjs /downloads <url> 3` captures at DPR 3, which is what a phone shows;
 the DPR 1 capture is what a desktop browser draws.
@@ -59,6 +59,22 @@ The progress ring's track was `#232b44`: **1.31:1** against the `#0f1420` backgr
 decoration nobody can read. It is now `#55659a`, measured from the rendered pixels at **3.25:1**
 (rgb 85,101,154 against rgb 15,20,32), and the secondary text went from `#7b87a8` (5.15:1) to
 `#8b97b8` (6.32:1).
+
+The `+5` and `reset` button surfaces were `#2a3350` - **1.48:1**, which the gate below found on its
+first run, not a person. They are `#5b6aa3` now, 3.54:1.
+
+## The gate
+
+`sh apps/tools/gate.sh` runs the three measurements, each with a case that goes red:
+
+- the capture harness **refuses to pick a device pixel ratio** (`page.mjs` exits 2 without one, and a
+  DPR 1 capture prints that it is a desktop browser, not a phone);
+- **contrast**: the colour census of a real capture, the dominant colour is the surface, and every
+  colour over 0.3% of the frame must clear 4.5:1 as text or 3:1 as a graphic the program names
+  (`--graphics=#hex`), with every ratio and margin printed. A generated low-contrast picture is
+  refused; this app's capture passes;
+- **text path**: a program that calls the bitmap fallback without a `// bitmap: <why>` marker on the
+  line or the line before is refused. A fixture with an undeclared call fails; the five apps pass.
 
 ## The failure mode
 

@@ -24,7 +24,7 @@ const TRACK: string = "#55659a";
 const ACCENT: string = "#ff8a3d";
 const GO: string = "#2f6df6";
 const STOP: string = "#b4552a";
-const PANEL: string = "#2a3350";
+const PANEL: string = "#5b6aa3";
 const BG: string = "#0f1420";
 
 // The state a page keeps between frames.
