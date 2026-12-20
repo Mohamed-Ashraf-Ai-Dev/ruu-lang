@@ -113,14 +113,34 @@ pub fn face(f: &Font, weight: int64) -> ttf::Font {
 // line to stderr naming the call, the reason and the two ways out, and the count stays readable:
 // font::bitmap_fallbacks() is 0 when every draw used the face.
 var bitmap_fallbacks_seen: int64 = 0;
+var bitmap_draws_seen: int64 = 0;
+var bitmap_measures_seen: int64 = 0;
 
+// Every fallback, of either kind. This is the number a gate asserts is zero.
 pub fn bitmap_fallbacks() -> int64 { return bitmap_fallbacks_seen; }
+// The two kinds apart, because they fail differently: a bitmap draw is wrong ink, a bitmap measure
+// is a layout computed for a 5x7 table that will not match text drawn with a face. A layout bug
+// looks like a drawing bug, so a run that says which one it was saves the night.
+pub fn bitmap_draws() -> int64 { return bitmap_draws_seen; }
+pub fn bitmap_measures() -> int64 { return bitmap_measures_seen; }
 
 fn note_bitmap_fallback(why: string) {
   bitmap_fallbacks_seen += 1;
-  if bitmap_fallbacks_seen == 1 {
+  bitmap_draws_seen += 1;
+  if bitmap_draws_seen == 1 {
     io::eprint_line("font: draw fell back to the 5x7 bitmap - " + why +
       "; load a face with font::load, font::from_asset or font::from_bytes, or call gfx::draw_text_bitmap yourself to say the bitmap is what you want");
+  }
+}
+
+// The measure family's half of the same silence: line_h, ascent, descent, cap, measure,
+// measure_right, wrap and wrap_right all answer from the bitmap when the face is not loaded, and a
+// layout built on those advances is laid out for a 5x7 table. One line per process, and a count.
+fn note_bitmap_measure(what: string) {
+  bitmap_fallbacks_seen += 1;
+  bitmap_measures_seen += 1;
+  if bitmap_measures_seen == 1 {
+    io::eprint_line("font: " + what + " fell back to the 5x7 bitmap metrics - the Font is not loaded; a layout computed from these advances will not match text drawn with a face");
   }
 }
 
@@ -133,23 +153,23 @@ fn bitmap_scale(px: int64) -> int32 {
 
 // The face's line height at this size, in pixels: ascent - descent + line gap.
 pub fn line_h(f: &Font, px: int64) -> int64 {
-  if !f.ok { return 7 * (bitmap_scale(px) as int64); }
+  if !f.ok { note_bitmap_measure("line_h"); return 7 * (bitmap_scale(px) as int64); }
   return ttf::line_px(&face(f, REGULAR), px);
 }
 
 pub fn ascent(f: &Font, px: int64) -> int64 {
-  if !f.ok { return 7 * (bitmap_scale(px) as int64); }
+  if !f.ok { note_bitmap_measure("ascent"); return 7 * (bitmap_scale(px) as int64); }
   return ttf::ascent_px(&face(f, REGULAR), px);
 }
 
 pub fn descent(f: &Font, px: int64) -> int64 {
-  if !f.ok { return 0; }
+  if !f.ok { note_bitmap_measure("descent"); return 0; }
   return ttf::descent_px(&face(f, REGULAR), px);
 }
 
 // Cap height: the height of "H", which is what a caller aligns a row of chrome text to.
 pub fn cap(f: &Font, px: int64) -> int64 {
-  if !f.ok { return 5 * (bitmap_scale(px) as int64); }
+  if !f.ok { note_bitmap_measure("cap"); return 5 * (bitmap_scale(px) as int64); }
   return ttf::cap_px(&face(f, REGULAR), px);
 }
 
@@ -161,7 +181,7 @@ pub fn cap(f: &Font, px: int64) -> int64 {
 // whenever the shaped width has a half-pixel in it. Measure ink with this; measure a box with that.
 // tests/width_rounding.test.js holds both to it at the boundary.
 pub fn measure(f: &Font, s: string, px: int64, weight: int64) -> int64 {
-  if !f.ok { return gfx::text_width(s, bitmap_scale(px)) as int64; }
+  if !f.ok { note_bitmap_measure("measure"); return gfx::text_width(s, bitmap_scale(px)) as int64; }
   if weight == BOLD && f.has_bold { return measure_face(&f.bold, s, px); }
   return measure_face(&f.reg, s, px);
 }
@@ -169,21 +189,21 @@ pub fn measure(f: &Font, s: string, px: int64, weight: int64) -> int64 {
 // The width of a right-to-left line in pixels: the width draw_right places, which is not the same
 // number as measure() whenever the line is not symmetric.
 pub fn measure_right(f: &Font, s: string, px: int64, weight: int64) -> int64 {
-  if !f.ok { return gfx::text_width(s, bitmap_scale(px)) as int64; }
+  if !f.ok { note_bitmap_measure("measure_right"); return gfx::text_width(s, bitmap_scale(px)) as int64; }
   if weight == BOLD && f.has_bold { return measure_face_right(&f.bold, s, px); }
   return measure_face_right(&f.reg, s, px);
 }
 
 // `s` broken into lines that each measure at most max_w pixels, splitting on spaces.
 pub fn wrap(f: &Font, s: string, px: int64, max_w: int64, weight: int64) -> Vec<string> {
-  if !f.ok { return wrap_bitmap(s, px, max_w); }
+  if !f.ok { note_bitmap_measure("wrap"); return wrap_bitmap(s, px, max_w); }
   if weight == BOLD && f.has_bold { return wrap_face(&f.bold, s, px, max_w); }
   return wrap_face(&f.reg, s, px, max_w);
 }
 
 // Right-to-left wrapping, for a caller that draws with draw_right.
 pub fn wrap_right(f: &Font, s: string, px: int64, max_w: int64) -> Vec<string> {
-  if !f.ok { return wrap_bitmap(s, px, max_w); }
+  if !f.ok { note_bitmap_measure("wrap_right"); return wrap_bitmap(s, px, max_w); }
   return shape::wrap_rtl_px(&f.reg, s, px, max_w);
 }
 
