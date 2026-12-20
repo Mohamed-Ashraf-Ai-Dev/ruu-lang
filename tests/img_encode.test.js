@@ -32,15 +32,19 @@ test('img::encode_png: two real images round-trip with every pixel identical', {
   const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', cwd: root });
   assert.equal(r.status, 0, r.stderr);
   const lines = r.stdout.trim().split('\n');
-  assert.equal(lines.length, 2, r.stdout);
-  for (const line of lines) {
-    const m = /^(\S+) (\d+)x(\d+) png=(\d+) mismatches=(\d+)$/.exec(line);
-    assert.ok(m, line);
-    assert.ok(Number(m[4]) > 0, `no bytes came back: ${line}`);
-    assert.equal(m[5], '0', `pixels changed: ${line}`);
-  }
+  // The byte counts are asserted EXACTLY, not just "mismatches=0". The defect this program found
+  // was a stride of 139,908,559,667,488 against a true 288: it produced a valid PNG whose content
+  // was wrong, and a check on the mismatch count alone would have passed any stride that happened
+  // to be plausible. The program embeds its two images as hex so that the SAME file runs on the
+  // host and on an Android device - a device test with its own program proves nothing about this
+  // one.
+  assert.deepEqual(lines, [
+    'imgrt coin.png 72x72 png=814 mismatches=0',
+    'imgrt ui-demo-canvas.png 644x404 png=15507 mismatches=0',
+    'RUU-IMG-ROUNDTRIP-PASS',
+  ], r.stdout);
   // The big one is the control: a solid colour round-trips through almost any bug.
-  assert.match(lines[1], /^tools\/webharness\/baselines\/ui-demo-canvas\.png 644x404 /);
+  assert.match(lines[1], /^imgrt ui-demo-canvas\.png 644x404 png=15507 mismatches=0$/);
 });
 
 test('img::encode_png: the interpreter and the js backend trap, and wasm refuses at build', () => {
