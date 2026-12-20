@@ -245,26 +245,42 @@ fn main() {
 
 It prints `1` and `a`, and exits 0: four bytes in, one byte out, nothing said.
 
-**What to do:** a `-> string` result is a NUL-terminated read by contract, so keep binary data off
-that path. This is the direction in which the defect bites hardest, because it is silent by
-construction: a C function that writes `a`, NUL, `b` and returns the pointer gives Ruu the string
-`a`, and a program can round-trip a NUL-carrying buffer through C and get a shorter string back with
-no error anywhere. The length-carrying return is the only shape in which C can hand Ruu bytes that
-contain a NUL, which is why every binding that returns compressed data, a hash or an image is either
-truncating today or splitting the length into a separate out-parameter and hoping the caller keeps
-the two in step. At this base there is no length-carrying return to use instead: an extern result is unit,
-a bool, a fixed-width integer, `float32` or `float64`, a `string`, or a struct with only scalar
-fields, and a struct of `{p: int64, n: int64}` gives Ruu a pointer it has no way to read. A buffer
-that may contain a NUL has to be split on the C side into NUL-free pieces, or kept on the C side and
-fetched one piece at a time.
+**What to do:** return `owned bytes(len)` instead, with the length written through a named `&mut
+int64` parameter. The same three bytes through that shape:
 
-**Status:** not a defect in the compiler: it is what a NUL-terminated read means, and the silence is
-the hazard rather than the cut. It was tracked as `todo-01M9QMJCXYGCQVYBGGGD4P7SQV`, and that item
-closed against a length-carrying return, `extern "C" fn f(len: &mut int64) -> owned bytes(len)`. That
-shape is not in this tree: `ruu check` refuses `owned bytes(len)` with `E0400`, and refuses
-`&mut int64` as an extern parameter with `E0901`. `tests/ffi_traps_documented.test.js` holds both
-refusals, so the day the shape lands this page and that test go red together. Until then this
-section describes the language as it is.
+```c
+char* with_nul_len(long* n) {
+  char* p = malloc(3);
+  p[0] = 'a'; p[1] = 0; p[2] = 'b';
+  *n = 3;
+  return p;
+}
+```
+
+```ruu check
+extern "C" fn with_nul_len(len: &mut int64) -> owned bytes(len);
+
+fn main() {
+  unsafe {
+    var n: int64 = 0;
+    let b = with_nul_len(n);
+    print(to_string(binary::len(b)));
+  }
+}
+```
+
+It prints `3`: the whole buffer, the NUL included. The two shapes are not interchangeable and the
+difference is silent, so this is a rule about the C side's declaration rather than a habit: measured
+on this tree, the same three bytes come back as `byte_len=1` through `owned string` and
+`binary::len=3` through `owned bytes(len)`. A binding that returns compressed data, a hash, an image
+or any other binary payload must use the second. A `string` result stays right for text, where a NUL
+is not data but a mistake.
+
+**Status:** the silent cut in a `string` result is by contract and stays - a NUL-terminated read is
+what the C side declared. The hole was that there was no other shape, and that is fixed: an extern
+result may be `owned bytes(len)`, a C buffer whose length the library wrote through the named
+parameter, and `tests/ffi_traps_documented.test.js` proves the two shapes side by side on one C
+library - one byte out of the `string`, all three out of the `bytes`.
 
 ### 3. `binary::to_utf8` traps on one backend and not the other
 
