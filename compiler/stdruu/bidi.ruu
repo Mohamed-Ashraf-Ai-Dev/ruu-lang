@@ -47,25 +47,6 @@ fn byte_at(b: bytes, i: int64) -> int64 {
   }
 }
 
-fn codepoints(s: string) -> Vec<int64> {
-  let b = binary::from_utf8(s);
-  var out: Vec<int64> = Vec::new();
-  var i: int64 = 0;
-  let n = binary::len(b) as int64;
-  while i < n {
-    let b0 = byte_at(b, i);
-    if b0 < 128 {
-      out.push(b0); i += 1;
-    } else if b0 < 224 {
-      out.push((b0 - 192) * 64 + byte_at(b, i + 1) - 128); i += 2;
-    } else if b0 < 240 {
-      out.push((b0 - 224) * 4096 + (byte_at(b, i + 1) - 128) * 64 + byte_at(b, i + 2) - 128); i += 3;
-    } else {
-      out.push((b0 - 240) * 262144 + (byte_at(b, i + 1) - 128) * 4096 + (byte_at(b, i + 2) - 128) * 64 + byte_at(b, i + 3) - 128); i += 4;
-    }
-  }
-  return out;
-}
 
 // ---- Bidi: paragraph direction, mirroring, default-ignorable hiding ----
 // One implementation for every backend (llvm, wasm, video): every kit text path and the
