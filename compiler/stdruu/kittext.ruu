@@ -26,6 +26,8 @@
 // unmute() puts it back, so the real renderer draws the text instead of the bitmap font.
 
 import fontmetrics;
+import font;
+import gfx;
 import kit;
 import bidi;
 import ttf;
@@ -68,6 +70,71 @@ var zero_face: ttf::Font = ttf::parse(binary::zero(0));
 
 pub fn bitmap_metrics(line_h: int64) -> Metrics {
   return Metrics { f: zero_face, fr: zero_face, rtl_ok: false, bitmap: true, px: 0, px_title: 0, line_h: line_h, line_h_title: line_h, titles: Vec::new() };
+}
+
+// ---- the table the DEFAULT draw path uses ------------------------------------------------
+// An app that lays out a label has already chosen the face and the size: kit::layout traps on a
+// hug text leaf that arrives with no metrics at all, so apply()/layout() are on the path of every
+// app that draws text. kitdraw::draw had no way to ask which table that was, and drew every label
+// with the 5x7 bitmap font - the app measured with a real face and the screen showed a terminal.
+// The last table applied is kept here, and draw_label() draws a box's text with it, so the
+// ordinary path (apply, layout, kitdraw::draw) draws real glyphs without the app passing anything
+// new to kitdraw.
+var cur_m: Metrics = bitmap_metrics(20);
+var cur_set: bool = false;
+
+pub fn set_current(m: &Metrics) {
+  cur_m = Metrics { f: m.f, fr: m.fr, rtl_ok: m.rtl_ok, bitmap: m.bitmap, px: m.px, px_title: m.px_title,
+    line_h: m.line_h, line_h_title: m.line_h_title, titles: m.titles };
+  cur_set = true;
+}
+
+pub fn has_current() -> bool { return cur_set; }
+
+fn cur_is_title(s: string) -> bool {
+  var i: uint64 = 0;
+  while i < cur_m.titles.len() {
+    if cur_m.titles[i] == s { return true; }
+    i += 1;
+  }
+  return false;
+}
+
+// Draw one label inside its own padded rect, the way the app laid it out: the table's faces, the
+// table's size, the box's line. False when there is no table or the table is the bitmap font, and
+// then the caller draws the bitmap exactly as it did before - a missing face must not turn into a
+// blank label.
+//   x0, x1: the padded rect's left and right edges. y0 and inner_h: its top and height.
+//   align:  the box's text_align; "center" centres the shaped width on the rect.
+// A right-to-left string is drawn right-anchored at x1, which is where a label starts in an RTL
+// tree, and it is SHAPED - joined, in reading order - which the bitmap font never was.
+pub fn draw_label(c: &mut gfx::Canvas, s: string, x0: int64, x1: int64, y0: int64, inner_h: int64, align: string, color: uint32) -> bool {
+  if !cur_set || cur_m.bitmap { return false; }
+  let rtl = bidi::is_rtl(s) && cur_m.rtl_ok;
+  let f = if rtl { cur_m.fr } else { cur_m.f };
+  if !f.ok { return false; }
+  var px = cur_m.px;
+  if cur_is_title(s) && cur_m.px_title > 0 { px = cur_m.px_title; }
+  if px <= 0 { return false; }
+  let asc = ttf::ascent_px(&f, px);
+  let desc = ttf::descent_px(&f, px);
+  var line = asc + desc;
+  if line <= 0 { line = px; }
+  let base = y0 + (inner_h - line) / 2 + asc;
+  if align == "center" {
+    // A centred right-to-left line is centred as a SHAPED line: drawn from its right edge, which
+    // is where its first letter sits. Centring the left edge instead put the glyphs in the order
+    // the shaper produced them, left to right, and an Arabic button read backwards - which is what
+    // the first render of this change showed.
+    let w = if rtl { font::measure_face_right(&f, s, px) } else { font::measure_face(&f, s, px) };
+    let left = x0 + ((x1 - x0) - w) / 2;
+    if rtl { font::draw_face_right(c, &f, s, left + w, base, px, color); }
+    else { font::draw_face(c, &f, s, left, base, px, color); }
+    return true;
+  }
+  if rtl { font::draw_face_right(c, &f, s, x1, base, px, color); }
+  else { font::draw_face(c, &f, s, x0, base, px, color); }
+  return true;
 }
 
 // Titles are drawn larger than body text; the kit measures each one at its own size.
@@ -314,6 +381,8 @@ fn is_text_leaf(b: &kit::Box) -> bool {
 
 // Rewrites hug text leaves under `b` to fixed sizes measured with `m` (see the header).
 pub fn apply(b: &mut kit::Box, m: &Metrics) {
+  // The table the app laid out with is the table the default draw path draws with (draw_label).
+  set_current(m);
   // No early-out for the default table: kit::layout now traps on a hug text leaf it reaches with
   // no metrics at all, so a caller that explicitly pins the default (a test asserting the old
   // 8px/char numbers) must still have its leaves rewritten to fixed sizes here.

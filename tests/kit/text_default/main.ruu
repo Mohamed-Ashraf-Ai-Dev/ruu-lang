@@ -1,0 +1,112 @@
+// text_default: the screen an ORDINARY app gets - kit::tokens, themed widgets, kittext metrics,
+// kit::layout, kitdraw::draw and nothing else - drawn many times so its per-frame cost can be
+// subtracted, and dumped once so the picture can be looked at.
+//
+// The point of the probe is the DEFAULT path: this program never calls font::, kitfont:: or
+// gfxtext::. Whatever it renders is what an app that follows the guide renders.
+import kit;
+import kittext;
+import kitdraw;
+import gfx;
+import comp;
+import ttf;
+import font_data;
+import font_plex;
+
+// tests/text_default.test.js substitutes this line, the way tests/frame_alloc.test.js does.
+var ITERS: int64 = 1;
+const W: int64 = 1080;
+const H: int64 = 2400;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+
+fn face(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+// The tokens at phone density: the default 15/22 scale is dp, and this canvas is pixels.
+fn tokens() -> kit::Tokens {
+  return kit::Tokens {
+    sp1: 12, sp2: 24, sp3: 36, sp4: 48, sp5: 72, sp6: 96,
+    ty_title: 54, ty_body: 42,
+    lh_title: 72, lh_body: 60,
+    r_card: 48, r_btn: 36,
+    ev_card: 48, ev_btn: 24,
+    appbar_h: 168, btn_h: 138, btn_padx: 54, btn_min_w: 264, card_pad: 48, row_gap: 30 };
+}
+
+fn screen(t: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
+  var root = kit::box_col(tk.sp4, kit::pad(tk.sp4));
+  root.main_size = kit::fill(1);
+  root.cross_size = kit::fill(1);
+  root.bg = t.bg;
+  root.rtl = false;
+  kit::add(&mut root, kit::tapp_bar(t, tk, "مصروفي"));
+
+  var balcol = kit::box_col(tk.sp2, kit::pad(tk.card_pad));
+  balcol.cross_size = kit::fill(1);
+  var bal = kit::tcard(t, tk, balcol);
+  bal.cross_size = kit::fill(1);
+  kit::add(&mut bal, kit::tmuted_leaf(t, tk, "الرصيد الحالي"));
+  kit::add(&mut bal, kit::tbody_leaf(t, tk, "٤٬٣٥٠٫٧٥ ج.م"));
+  kit::add(&mut bal, kit::tmuted_leaf(t, tk, "آخر تحديث اليوم"));
+  kit::add(&mut root, bal);
+
+  var rowscol = kit::box_col(tk.row_gap, kit::pad(tk.card_pad));
+  rowscol.cross_size = kit::fill(1);
+  var rows = kit::tcard(t, tk, rowscol);
+  rows.cross_size = kit::fill(1);
+  kit::add(&mut rows, kit::tlist_row(t, tk, "قهوة", "٤٥٫٠٠", 10));
+  kit::add(&mut rows, kit::tlist_row(t, tk, "مواصلات", "١٢٠٫٠٠", 11));
+  kit::add(&mut rows, kit::tlist_row(t, tk, "سوبر ماركت", "٨٧٥٫٥٠", 12));
+  kit::add(&mut rows, kit::tlist_row(t, tk, "إنترنت", "٢٥٠٫٠٠", 13));
+  kit::add(&mut root, rows);
+
+  var btns = kit::box_row(tk.sp3, kit::pad(0));
+  btns.main_size = kit::fixed(tk.btn_h);
+  btns.cross_size = kit::fill(1);
+  kit::add(&mut btns, kit::tbutton(t, tk, "إضافة", 21));
+  kit::add(&mut btns, kit::tbutton(t, tk, "تقرير", 22));
+  kit::add(&mut root, btns);
+
+  var foot = kit::box_row(tk.sp2, kit::pad2(tk.sp4, tk.sp2));
+  foot.main_size = kit::fixed(tk.btn_h);
+  foot.cross_size = kit::fill(1);
+  kit::add(&mut foot, kit::tmuted_leaf(t, tk, "مصروفي ٤٣٠"));
+  kit::add(&mut root, foot);
+  return root;
+}
+
+fn main() {
+  let t = kit::dark();
+  let tk = tokens();
+  let plex = face(font_plex::font_b64());
+  let amiri = face(font_data::font_b64());
+  var m = kittext::shaped_metrics(plex, amiri, tk.ty_body, tk.lh_body);
+  var titles: Vec<string> = Vec::new();
+  titles.push("مصروفي");
+  kittext::set_title_size(&mut m, tk.ty_title, tk.lh_title, &titles);
+  var root = screen(&t, &tk);
+  kittext::apply(&mut root, &m);
+  kit::layout(&mut root, W, H);
+  var c = gfx::new_canvas(W as int32, H as int32);
+  var imgs: Vec<comp::Img> = Vec::new();
+  var i: int64 = 0;
+  while i < ITERS {
+    gfx::clear(&mut c, gfx::rgb(18, 18, 18));
+    kitdraw::draw(&root, &mut c, &imgs);
+    i += 1;
+  }
+  print("frames " + to_string(ITERS) + " leaves " + to_string(root.children.len()) + " face_ok " + to_string(amiri.ok));
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+  }
+}
