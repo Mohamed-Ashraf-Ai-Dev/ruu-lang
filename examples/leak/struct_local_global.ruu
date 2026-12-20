@@ -1,0 +1,25 @@
+// A STRUCT LOCAL COPIED FROM A MODULE GLOBAL - the shape the font kit's per-frame face uses.
+// The global is a struct with one owned field; each iteration copies it into a local, reads one
+// field and lets the local go out of scope. Nothing is returned and nothing is pushed.
+struct Face { data: string }
+var M0: Face = Face { data: "gxxxxxxxxxxxxxxxxxxxxxxx" };
+fn copy_global() -> Face { return M0; }
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    {
+      var f: Face = M0;
+      acc = acc + (len(f.data) as int64);
+    }
+    {
+      var g: Face = copy_global();
+      acc = acc + (len(g.data) as int64);
+    }
+    i += 1;
+  }
+  print("done struct-local-global " + to_string(n) + " acc {acc}");
+  return core::ok(());
+}
