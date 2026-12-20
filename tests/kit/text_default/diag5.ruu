@@ -3,10 +3,12 @@ import ttf;
 import font_data;
 
 struct P { pub n: int32, pub m: int32 }
+struct S { pub data: string }
+var GS: S = S { data: "abcdefghij" };
 
 var G: ttf::Font = ttf::parse(binary::zero(0));
-var N: int64 = 9;
-var MODE: int64 = 4;
+var N: int64 = 3;
+var MODE: int64 = 1;
 
 fn face(chunks: Vec<string>) -> ttf::Font {
   var s = "";
@@ -19,6 +21,8 @@ fn face(chunks: Vec<string>) -> ttf::Font {
 }
 
 fn from_global() -> ttf::Font { let f = G; return f; }
+fn from_global_s() -> S { let f = GS; return f; }
+fn use_ref(f: &ttf::Font) -> int64 { return f.identity; }
 
 fn main() {
   G = face(font_data::font_b64());
@@ -34,9 +38,18 @@ fn main() {
     } else if MODE == 3 {
       let p = P { n: 1, m: 2 };
       acc = acc + (p.n as int64) + (p.m as int64);
-    } else {
+    } else if MODE == 4 {
       let q = if true { G } else { G };
       acc = acc + q.identity;
+    } else if MODE == 5 {
+      let a = GS;
+      acc = acc + (string::char_len(a.data) as int64);
+    } else if MODE == 6 {
+      let b = from_global_s();
+      acc = acc + (string::char_len(b.data) as int64);
+    } else {
+      let f = G;
+      acc = acc + use_ref(&f);
     }
     i += 1;
   }
