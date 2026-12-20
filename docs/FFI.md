@@ -114,9 +114,20 @@ adopted and freed.
   scalars. `Vec`, `Result`, `secret`, raw pointers, generics and nested aggregates are refused with
   `E0901`.
 - **`string` in.** Crosses as `(const char* ptr, int64_t len)` (`int32_t` on 32-bit targets). A
-  string reaching C holds no NUL: the native backends refuse a string literal containing `\0` with
-  `E-BACKEND` (docs/SPEC.md S2.7), so C may also read the pointer as a terminated string. C must
-  not keep the pointer after the call returns.
+  string reaching C holds no NUL, so C may also read the pointer as a terminated string. That is
+  enforced rather than assumed, and enforced at whichever place can enforce it (docs/SPEC.md S2.7):
+  `llvm` refuses every door that would put a NUL in a string - a literal containing `\0` at build
+  time with `E-BACKEND`, `binary::to_utf8` and `fs::read_text` at run time with a located `[std]`
+  error - and the interpreter and `js`, which do hold a NUL in a string, cannot reach this boundary
+  at all: the interpreter traps at the call (`extern "C" functions need the native llvm backend`)
+  and `js` refuses the build (`E-BACKEND`). Measured on all three: the interpreter reports
+  `byte_len=3` for `"a\0b"` and then traps at the call, `js` never builds, and `llvm` never builds
+  the string. So no backend silently hands C a short buffer. A channel is the one door that carries a
+  value rather than building one, and it does not need its own check: on `llvm` a string cannot hold a
+  NUL because every door above refuses one, so what a channel delivers there is NUL-free by
+  construction; on the interpreter a NUL string does survive a channel, which is the property that
+  test exists to prove, and it still cannot reach C, because the interpreter cannot make the call.
+  C must not keep the pointer after the call returns.
 - **`string` out.** C returns a NUL-terminated `char*` it allocated; Ruu adopts the buffer and frees
   it with `free()`. Return an allocated empty string for an empty result: a NULL return is a located
   `[extern]` trap. The terminator is searched for with a cap (`RUU_C_STRLEN_CAP`, 64 MB by default),
@@ -238,20 +249,42 @@ fn main() {
 
 It prints `1` and `a`, and exits 0: four bytes in, one byte out, nothing said.
 
-**What to do:** a `-> string` result is a NUL-terminated read by contract, so keep binary data off
-that path. At this base there is no length-carrying return to use instead: an extern result is unit,
-a bool, a fixed-width integer, `float32` or `float64`, a `string`, or a struct with only scalar
-fields, and a struct of `{p: int64, n: int64}` gives Ruu a pointer it has no way to read. A buffer
-that may contain a NUL has to be split on the C side into NUL-free pieces, or kept on the C side and
-fetched one piece at a time.
+**What to do:** return `owned bytes(len)` instead, with the length written through a named `&mut
+int64` parameter. The same three bytes through that shape:
 
-**Status:** not a defect in the compiler: it is what a NUL-terminated read means, and the silence is
-the hazard rather than the cut. It was tracked as `todo-01M9QMJCXYGCQVYBGGGD4P7SQV`, and that item
-closed against a length-carrying return, `extern "C" fn f(len: &mut int64) -> owned bytes(len)`. That
-shape is not in this tree: `ruu check` refuses `owned bytes(len)` with `E0400`, and refuses
-`&mut int64` as an extern parameter with `E0901`. `tests/ffi_traps_documented.test.js` holds both
-refusals, so the day the shape lands this page and that test go red together. Until then this
-section describes the language as it is.
+```c
+char* with_nul_len(long* n) {
+  char* p = malloc(3);
+  p[0] = 'a'; p[1] = 0; p[2] = 'b';
+  *n = 3;
+  return p;
+}
+```
+
+```ruu check
+extern "C" fn with_nul_len(len: &mut int64) -> owned bytes(len);
+
+fn main() {
+  unsafe {
+    var n: int64 = 0;
+    let b = with_nul_len(n);
+    print(to_string(binary::len(b)));
+  }
+}
+```
+
+It prints `3`: the whole buffer, the NUL included. The two shapes are not interchangeable and the
+difference is silent, so this is a rule about the C side's declaration rather than a habit: measured
+on this tree, the same three bytes come back as `byte_len=1` through `owned string` and
+`binary::len=3` through `owned bytes(len)`. A binding that returns compressed data, a hash, an image
+or any other binary payload must use the second. A `string` result stays right for text, where a NUL
+is not data but a mistake.
+
+**Status:** the silent cut in a `string` result is by contract and stays - a NUL-terminated read is
+what the C side declared. The hole was that there was no other shape, and that is fixed: an extern
+result may be `owned bytes(len)`, a C buffer whose length the library wrote through the named
+parameter, and `tests/ffi_traps_documented.test.js` proves the two shapes side by side on one C
+library - one byte out of the `string`, all three out of the `bytes`.
 
 ### 3. `binary::to_utf8` traps on one backend and not the other
 
