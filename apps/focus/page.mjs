@@ -25,15 +25,15 @@ try {
   await page.setViewport({ width: 420, height: 760, dpr: 1 });
   await page.goto(page_url);
   await sleep(600);
-  const box = await page.box('#screen');
+  const box = await page.box('canvas');
   if (!box) {
-    console.error('page: no #screen canvas');
+    console.error('page: no canvas');
     process.exit(1);
   }
   console.log(`canvas at ${Math.round(box.left)},${Math.round(box.top)} ${Math.round(box.w)}x${Math.round(box.h)}`);
 
   const shot = async (name) => {
-    const img = await page.screenshot({ selector: '#screen' });
+    const img = await page.screenshot({ selector: 'canvas' });
     writeFileSync(join(out, name), encode(img));
     return img;
   };

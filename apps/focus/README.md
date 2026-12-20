@@ -1,76 +1,60 @@
 # focus
 
-A pomodoro timer that runs in a browser page. Ruu draws every pixel into the wasm framebuffer; the
-page only copies that buffer to a canvas and forwards the mouse. Tap **start**, the ring fills one
-tick per minute, the clock counts down from 25:00, and the session count goes up when a session
-finishes.
+A pomodoro timer in a browser page. Tap **start**, the ring fills as the session runs, the clock
+counts down from 25:00, and a finished session goes on the count.
 
 ```sh
-node bin/ruu.js build apps/focus/focus.ruu --backend=wasm --target=html \
-  --module-root=examples/gfx --cap=args --out=out
+node bin/ruu.js build apps/focus/focus.ruu --backend=js --target=html --out=out
 open out/program.html
 ```
 
-`--module-root=examples/gfx` is what resolves `import gfx_fb;` (the rasterizer in
-`examples/gfx/gfx_fb.ruu`: shapes, rings, a bitmap font, buttons). `--cap=args` is needed because
-`main` reads `os::args` to offer the replay below; without it the page prints `os::denied` and exits.
+Drawing is Canvas 2D through the `canvas` module; the page, the events and the animation frame are
+the `web` module. **The type is the browser's own** - `system-ui` at real sizes, set with
+`canvas::set_font` - because text a person reads is a real face.
+
+The first version of this app drew with `gfx_fb::draw_text_bitmap`, the 5x7 fallback font, and it
+looked like one. The rasterizer that has the real shaper is `font::`, and `font::` draws into
+`gfx::Canvas` (`compiler/stdruu/font.ruu:215`), which is `engine/gpu/gfx.llvm.ruu` - llvm only, so a
+page cannot use it and the page's real-text path is `canvas`. That is why this file imports `canvas`
+and not `gfx_fb`.
 
 ## What is proved, and by what
 
-**In the browser, by a real mouse and four pictures** (`node apps/focus/page.mjs /downloads`): the
-page loads in headless Chrome, the canvas is screenshotted, the start button is clicked at its own
-framebuffer coordinates (106,572 → the canvas' scaled position), the page is screenshotted again,
-two seconds of real time pass, a third screenshot, then a click on pause and a fourth.
+**A real mouse, four pictures** (`node apps/focus/page.mjs /downloads`): headless Chrome loads the
+page, screenshots the canvas, clicks the start button at its own coordinates, screenshots again,
+lets two seconds of real time pass, screenshots a third time, clicks pause, screenshots a fourth.
 
 | step | changed pixels |
 |---|---|
-| ready → running | 10900 |
-| running → after 2 s | 2424 (the clock went 25:00 → 24:58) |
-| after 2 s → paused | 11027 |
+| ready → running | 9741 |
+| running → after 2 s | 2262 (the clock went 25:00 → 24:58) |
+| after 2 s → paused | 9580 |
 
-The four PNGs are `focus-1-ready.png` … `focus-4-paused.png`. I looked at all four before this
-claim: the ready shot says `25:00 / ready / start` with the ring empty, the running shot says `25:00 /
-running / pause` in the accent colour, the third says `24:58 / running` (two seconds of the session
-gone; the ring's first tick fills at 25 s, one tick per 25 s, so it is still empty there), and the
-fourth says `24:58 / paused / start`. The middle of the first version of this app was blank - `draw_ui` fills
-the canvas with the theme background, so it has to be drawn first and the ring and clock on top of
-it; drawn the other way round the widgets' fill covered them, and the timer looked frozen because
-nothing on screen represented time.
+I looked at all four before claiming this: ready reads `25:00 / ready / start` with an empty ring;
+running reads `25:00 / running / pause` in the accent colour; the third reads `24:58 / running` with
+a dot of the progress arc at the top of the ring; the fourth reads `24:58 / paused / start`.
 
-**On the interpreter, by the same event script** (`ruu run apps/focus/focus.ruu --module-root=examples/gfx --cap=args -- replay`):
-
-```
-cp0 remaining 1500000      (25:00, ready)
-cp1 running 1              (the start click)
-cp2 remaining 1440000      (after advance(60000), 24:00)
-cp3 remaining 1140000      (after advance(300000), 19:00)
-cp4 running 0              (the second click pauses)
-```
-
-`replay` calls the same `pointer_down` / `pointer_up` / `advance` the page calls, so the state
-machine is the same code in both runs. `advance` is an export the page never calls; the page drives
-`frame(ms)` from its own clock, which is why the browser leg is measured in real seconds and this
-one in fixed milliseconds.
+**The arithmetic, by `ruu test`** (4 tests, no page): `clock` rounds up (1500000 → `25:00`,
+1499000 → `24:59`, 61000 → `01:01`), `status_of` reads the four states, `progress` is bounded to
+0.0..1.0 and half at half time, and the three buttons' hit rectangles contain their centres and not
+their neighbours.
 
 ## The failure mode
 
-If a click stopped reaching the app, or the ring and the clock stopped being drawn over the
-widgets' background, the running shot would stop differing from the ready shot in the clock, the
-ring and the status line - the 2424-pixel middle diff is the one that carries "it is counting", and
-the 10900-pixel first diff is the one that carries "the click landed".
+If a click stopped reaching the app, or the clock stopped being redrawn, the running shot would stop
+differing from the ready shot in the clock and the status line - the 2262-pixel middle diff is the
+only thing carrying "it is counting", and the 9741-pixel first diff is the only thing carrying "the
+click landed". A green first diff with a zero middle diff is exactly what the bitmap version showed
+before its draw order was fixed.
 
 ## Limits, stated
 
-- **wasm + html only.** `export fn` is the wasm backend's alone: llvm refuses to build a file that
-  has one, and the js backend refuses it too. This app is therefore one backend, and the proof is
-  that backend plus the interpreter, which runs the same functions.
-- No persistence: the session count lives in the page and is lost on reload. There is no filesystem
-  in the page, so a saved count needs another path (an `extern "js"` call into localStorage, which
-  this program does not have).
-- The clock is the page's `requestAnimationFrame` clock. A tab in the background gets frames at a
-  lower rate, so a long backgrounded session loses time: the timer counts frames it sees, not wall
-  time.
-- Text is the rasterizer's 5x7 bitmap font, so it is crisp and legible but not a real typeface. A
-  browser page could draw real text through `canvas`; this app keeps every pixel in Ruu so the same
-  code can be replayed outside a browser.
-- One session length (25 minutes), no break timer, no notification when a session ends.
+- **A page, not a framebuffer.** The state lives in the page and is lost on reload; there is no
+  localStorage in this app yet. The same program cannot be replayed on the interpreter, because
+  `canvas` calls are `extern "js"` and `ruu run` stops at the first one - so the state machine is
+  tested through the pure functions above rather than replayed end to end.
+- One session length (25 minutes), no break timer, no sound, no notification when a session ends.
+- The clock is `requestAnimationFrame`: a backgrounded tab gets fewer frames, so a long backgrounded
+  session loses the time it did not see.
+- The font is whatever `system-ui` resolves to on the machine, so the same page looks different on
+  a Mac, on Windows and on a phone. That is the browser's normal behaviour, not a fallback.
