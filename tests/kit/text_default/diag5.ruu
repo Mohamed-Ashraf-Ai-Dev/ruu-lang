@@ -1,9 +1,12 @@
-// scratch: does a struct local that owns heap get freed at the end of its scope?
+// scratch fixture: which struct locals are never dropped?
 import ttf;
 import font_data;
 
+struct P { pub n: int32, pub m: int32 }
+
 var G: ttf::Font = ttf::parse(binary::zero(0));
 var N: int64 = 9;
+var MODE: int64 = 4;
 
 fn face(chunks: Vec<string>) -> ttf::Font {
   var s = "";
@@ -15,18 +18,27 @@ fn face(chunks: Vec<string>) -> ttf::Font {
   }
 }
 
-fn copy_face() -> ttf::Font { let f = G; return f; }
+fn from_global() -> ttf::Font { let f = G; return f; }
 
 fn main() {
   G = face(font_data::font_b64());
   var i: int64 = 0;
   var acc: int64 = 0;
   while i < N {
-    let a = G;
-    acc = acc + a.identity;
-    let b = copy_face();
-    acc = acc + b.identity;
+    if MODE == 1 {
+      let a = G;
+      acc = acc + a.identity;
+    } else if MODE == 2 {
+      let b = from_global();
+      acc = acc + b.identity;
+    } else if MODE == 3 {
+      let p = P { n: 1, m: 2 };
+      acc = acc + (p.n as int64) + (p.m as int64);
+    } else {
+      let q = if true { G } else { G };
+      acc = acc + q.identity;
+    }
     i += 1;
   }
-  print("iters " + to_string(N) + " acc " + to_string(acc));
+  print("mode " + to_string(MODE) + " iters " + to_string(N) + " acc " + to_string(acc));
 }
