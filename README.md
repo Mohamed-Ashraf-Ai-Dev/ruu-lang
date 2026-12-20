@@ -29,6 +29,14 @@ is the installation page**: all three paths, the zig setup that `--backend=llvm`
     $ ruu-lang-<version>-linux-x64/bin/ruu --version
     ruu <version> (build <version>-<short sha>)
 
+The battery runs Node.js 22, which is what every CI job pins. Node.js 20 is supported and was
+measured working for `check`, `run`, `test` and `--backend=js` (20.19.5), but no job runs it, so a
+regression there would not be caught before a release.
+
+The battery runs Node.js 22, which is what every CI job pins. Node.js 20 is supported and was
+measured working for `check`, `run`, `test` and `--backend=js` (20.19.5), but no job runs it, so a
+regression there would not be caught before a release.
+
 On a machine that already has Node.js 20 or newer, the package tarball works too. Build it with
 `npm pack` and install it into a prefix you own: `npm i -g` without `--prefix` writes to the system
 prefix and fails with `EACCES` unless you are root.

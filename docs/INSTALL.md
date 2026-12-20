@@ -13,13 +13,17 @@ versions and paths in them are that machine's.
 | check, run, test and build `--backend=js` | Node.js 20 or newer, or nothing at all if you use the standalone distribution |
 | build `--backend=llvm` or `--backend=wasm` | the same, plus a zig distribution (0.17.1), see [Native and WebAssembly builds](#native-and-webassembly-builds) |
 | build an APK | the same as native, plus the vendored C archives (docs/ANDROID_PLATFORM.md) |
-| use `sql::` (SQLite) | the same as `--backend=js`, plus the SQLite archive: `compiler/backend/vendor/sqlite/build.sh` builds it with `zig cc` |
+| build a program that uses `sql::` | the same as native, plus that archive built once: `sh compiler/backend/vendor/sqlite/build.sh` (a build without it refuses and names the script) |
 
 There is no package manager to configure, no build step and no network access at compile time. The
 compiler is JavaScript, and `bin/ruu.js` is the whole command line.
 
 What was checked here: Linux x86_64, Node.js 22.23.5, zig 0.17.1. macOS and Windows are untested
 in this tree (docs/STABILITY.md says why, and what would have to change).
+
+Node.js 20 is supported and was measured working on this page's commands (20.19.5: `--version`,
+`run`, `test`, `--backend=js`), but the battery runs 22 only, so nothing in CI would catch a
+regression on 20.
 
 ## Path 1: the standalone distribution (no Node.js needed)
 
