@@ -13,6 +13,7 @@
 
 import kit;
 import kittext;
+import ttf;
 import gfx;
 import comp;
 
@@ -20,7 +21,7 @@ fn pack(rgb: int64, a: int64) -> uint32 {
   return gfx::rgba(((rgb / 65536) % 256) as uint32, ((rgb / 256) % 256) as uint32, (rgb % 256) as uint32, a as uint32);
 }
 
-fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>) {
+fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>, fl: &ttf::Font, fr: &ttf::Font) {
   let x = b.rect.x as int32; let y = b.rect.y as int32;
   let w = b.rect.w as int32; let h = b.rect.h as int32;
   // A box whose rect is entirely outside the canvas clip paints nothing. Its children are tested
@@ -49,7 +50,7 @@ fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>) {
     // draw_label draws this box's text with it. It answers false when there is no table or the
     // table is the bitmap font, and only then is the 5x7 bitmap drawn - a face that is not there
     // must not turn into a blank label.
-    let drew = kittext::draw_label(c, b.text, (x as int64) + (l as int64), (x as int64) + (w as int64) - (b.pad.r as int64),
+    let drew = kittext::draw_label_with(fl, fr, c, b.text, (x as int64) + (l as int64), (x as int64) + (w as int64) - (b.pad.r as int64),
       (y as int64) + (t as int64), ih as int64, b.text_align, pack(b.fg, 255));
     if !drew {
       gfx::draw_text_bitmap(c, b.text, x + l, y + t + (ih - gfx::text_height(2)) / 2, 2, pack(b.fg, 255));
@@ -58,12 +59,16 @@ fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>) {
   }
   var i: uint64 = 0;
   while i < b.children.len() {
-    draw_into(&b.children[i], c, imgs);
+    draw_into(&b.children[i], c, imgs, fl, fr);
     i += 1;
   }
 }
 
 // Draws the laid-out tree. `imgs` is the image table that Box.img indexes.
 pub fn draw(root: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>) {
-  draw_into(root, c, imgs);
+  // The app's two faces, copied once for the frame and borrowed down the tree: a face copied per
+  // label is a deep clone of its tables per label.
+  let fl = kittext::ltr_face();
+  let fr = kittext::rtl_face();
+  draw_into(root, c, imgs, &fl, &fr);
 }
