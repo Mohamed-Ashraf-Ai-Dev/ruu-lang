@@ -1,0 +1,130 @@
+// WHERE GLYPHS LAND. The shaper decides which pixels a glyph covers; this is the thing it draws
+// them into. Before this module the decision and the surface were the same type - `&mut gfx::Canvas`
+// in every draw function - and gfx resolves only to the llvm implementation, so `font::` could not
+// be built for wasm at all and no browser program could reach the real shaper.
+//
+// The seam is five primitives, because that is all the shaper uses: a coverage-weighted pixel, a
+// horizontal run, a vertical run, a filled rectangle, and the surface's size. A sink is generic in
+// the hot loop (a vtable call per pixel would cost more than the seam saves) and `dyn` at the
+// public boundary (so a caller passes its canvas and does not learn a new type).
+//
+// Implementations live with the surface they draw into: gfx::Canvas in engine/gpu/gfx.llvm.ruu, the
+// browser canvas in compiler/stdruu/canvas.ruu, and a recording sink in the tests, which is how the
+// same shaped output is proved to reach two different surfaces unchanged.
+pub trait PixelSink {
+  fn plot(&mut self, x: int32, y: int32, color: uint32, cover: uint32);
+  fn hline(&mut self, x: int32, y: int32, len: int32, color: uint32);
+  fn vline(&mut self, x: int32, y: int32, len: int32, color: uint32);
+  fn fill_rect(&mut self, x: int32, y: int32, w: int32, h: int32, color: uint32);
+  // The rasteriser's two: one opaque row between two x corners, and one alpha-blended run of len.
+  fn span_opaque(&mut self, x0: int32, y: int32, x1: int32, color: uint32);
+  fn blend_span(&mut self, x: int32, y: int32, len: int32, color: uint32);
+  fn width(&self) -> int32;
+  fn height(&self) -> int32;
+  // The clip rectangle. The rasteriser confines its coverage work to it, so a sink that draws
+  // inside a smaller area than its surface says so here rather than having the caller guess.
+  fn clip_x0(&self) -> int32;
+  fn clip_y0(&self) -> int32;
+  fn clip_x1(&self) -> int32;
+  fn clip_y1(&self) -> int32;
+}
+
+// The two colour helpers the rasteriser uses. They are arithmetic on a uint32, not surface
+// behaviour, so they live here rather than being reimplemented per backend.
+pub fn rgba(r: uint32, g: uint32, b: uint32, a: uint32) -> uint32 {
+  return ((r & 255) << 24) | ((g & 255) << 16) | ((b & 255) << 8) | (a & 255);
+}
+
+pub fn alpha(c: uint32) -> uint32 { return c & 255; }
+
+// ---- the 5x7 bitmap, moved here from gfx.llvm.ruu -----------------------------------------------
+// It lived in the llvm canvas, which made the fallback an llvm privilege: a wasm build could not
+// draw it because it could not import the module that owned the data. The data is the same; what
+// changed is that it draws through any sink.
+
+// The characters of the font in order, ASCII 32 to 126. A character's glyph is at its
+// position in this string.
+pub fn charset() -> string {
+  return " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{{|}}~";
+}
+
+// 95 glyphs, 5 columns by 7 rows each, packed into one uint64: bit (row * 5 + column) is set
+// where the pixel is lit.
+pub fn glyph_bits() -> Vec<uint64> {
+  return Vec::from([
+    0, 134353028, 10570, 368409920, 491197888,
+    277942561, 340857920, 4228, 136382532, 71438466,
+    340201792, 139432064, 2294284288, 491520, 207618048,
+    1118464, 145041732, 474091716, 505553190, 211032335,
+    138908868, 211033135, 211065894, 69341455, 211065126,
+    210183462, 207624384, 1147148480, 272699648, 15744000,
+    71569472, 134357316, 202814758, 311928102, 244620583,
+    210797862, 244622631, 504405039, 34642991, 479626534,
+    311737641, 474091662, 211034376, 307334313, 504398881,
+    588830577, 589092465, 211068198, 34841895, 8803099942,
+    307471655, 210897190, 138547342, 211068201, 207922473,
+    599442993, 311630121, 138553674, 504434959, 471926862,
+    8521760, 478421262, 324, 503316480, 130,
+    1016379392, 244620321, 202414080, 479508744, 477149184,
+    69437764, 6921959424, 311729185, 474093572, 4639170568,
+    307336225, 474091654, 727362560, 311729152, 211064832,
+    1318362112, 9069443072, 34905088, 247576576, 404823106,
+    479503360, 145041408, 928564224, 308487168, 2292491264,
+    505560064, 272767112, 138547332, 71446658, 170,
+  ]);
+}
+
+// One glyph, `scale` pixels per font pixel, top left at (x, y). The cell is 5 wide and 7 tall.
+pub fn draw_glyph<S: PixelSink>(s: &mut S, bits: uint64, x: int32, y: int32, scale: int32, color: uint32) {
+  var row: int32 = 0;
+  while row < 7 {
+    var col: int32 = 0;
+    while col < 5 {
+      let bit = (row * 5 + col) as uint64;
+      if ((bits >> bit) & 1) == 1 {
+        s.fill_rect(x + col * scale, y + row * scale, scale, scale, color);
+      }
+      col += 1;
+    }
+    row += 1;
+  }
+}
+
+// Bitmap text with the top left at (x, y). A character outside ASCII 32..126 draws as a hollow box.
+// Monospaced, one weight, no antialiasing, integer scale only.
+pub fn draw_text_bitmap<S: PixelSink>(s: &mut S, text: string, x: int32, y: int32, scale: int32, color: uint32) {
+  let glyphs = glyph_bits();
+  let set = charset();
+  let chars = string::chars(text);
+  var i: uint64 = 0;
+  var cx = x;
+  while i < chars.len() {
+    let at = string::find(set, chars[i]);
+    if at == none {
+      stroke_box(s, cx, y, 5 * scale, 7 * scale, scale, color);
+    } else {
+      draw_glyph(s, glyphs[at ?? 0], cx, y, scale, color);
+    }
+    cx += 6 * scale;
+    i += 1;
+  }
+}
+
+// The hollow box a character outside the set draws as: four one-pixel runs at the given scale.
+fn stroke_box<S: PixelSink>(s: &mut S, x: int32, y: int32, w: int32, h: int32, scale: int32, color: uint32) {
+  s.fill_rect(x, y, w, scale, color);
+  s.fill_rect(x, y + h - scale, w, scale, color);
+  s.fill_rect(x, y, scale, h, color);
+  s.fill_rect(x + w - scale, y, scale, h, color);
+}
+
+// The width in pixels draw_text_bitmap uses: 6 per character at scale 1, minus the gap after the last.
+pub fn text_width(text: string, scale: int32) -> int32 {
+  let n = string::char_len(text) as int32;
+  if n == 0 { return 0; }
+  return (6 * n - 1) * scale;
+}
+
+pub fn text_height(scale: int32) -> int32 {
+  return 7 * scale;
+}

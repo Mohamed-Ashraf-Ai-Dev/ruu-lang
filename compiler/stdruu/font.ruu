@@ -20,7 +20,7 @@
 // still draws words instead of nothing.
 import asset;
 import fontmetrics;
-import gfx;
+import pixelsink;
 import ttf;
 import shape;
 import shapedraw;
@@ -194,7 +194,7 @@ pub fn cap(f: &Font, px: int64) -> int64 {
 // whenever the shaped width has a half-pixel in it. Measure ink with this; measure a box with that.
 // tests/width_rounding.test.js holds both to it at the boundary.
 pub fn measure(f: &Font, s: string, px: int64, weight: int64) -> int64 {
-  if !f.ok { if !f.chosen { note_bitmap_measure("measure"); } return gfx::text_width(s, bitmap_scale(px)) as int64; }
+  if !f.ok { if !f.chosen { note_bitmap_measure("measure"); } return pixelsink::text_width(s, bitmap_scale(px)) as int64; }
   if weight == BOLD && f.has_bold { return measure_face(&f.bold, s, px); }
   return measure_face(&f.reg, s, px);
 }
@@ -202,7 +202,7 @@ pub fn measure(f: &Font, s: string, px: int64, weight: int64) -> int64 {
 // The width of a right-to-left line in pixels: the width draw_right places, which is not the same
 // number as measure() whenever the line is not symmetric.
 pub fn measure_right(f: &Font, s: string, px: int64, weight: int64) -> int64 {
-  if !f.ok { if !f.chosen { note_bitmap_measure("measure_right"); } return gfx::text_width(s, bitmap_scale(px)) as int64; }
+  if !f.ok { if !f.chosen { note_bitmap_measure("measure_right"); } return pixelsink::text_width(s, bitmap_scale(px)) as int64; }
   if weight == BOLD && f.has_bold { return measure_face_right(&f.bold, s, px); }
   return measure_face_right(&f.reg, s, px);
 }
@@ -230,7 +230,7 @@ fn wrap_bitmap(s: string, px: int64, max_w: int64) -> Vec<string> {
   while i < words.len() {
     var cand = words[i];
     if len(cur) > 0 { cand = cur + " " + words[i]; }
-    if len(cur) > 0 && (gfx::text_width(cand, sc) as int64) > max_w {
+    if len(cur) > 0 && (pixelsink::text_width(cand, sc) as int64) > max_w {
       lines.push(cur);
       cur = words[i];
     } else {
@@ -263,12 +263,12 @@ pub fn wrap_face(f: &ttf::Font, s: string, px: int64, max_w: int64) -> Vec<strin
 }
 
 // Left edge at x, baseline at y_base.
-pub fn draw_face(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x: int64, y_base: int64, px: int64, color: uint32) {
+pub fn draw_face<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x: int64, y_base: int64, px: int64, color: uint32) {
   shapedraw::draw_ltr_px(c, f, s, x, y_base, px, color);
 }
 
 // Right edge at x_right, baseline at y_base: a right-to-left line.
-pub fn draw_face_right(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
+pub fn draw_face_right<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
   shapedraw::draw_rtl_px(c, f, s, x_right, y_base, px, color);
 }
 
@@ -280,24 +280,24 @@ pub fn draw_face_right(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: i
 pub fn measure_face_fp(f: &ttf::Font, s: string, px: int64) -> int64 { return fontmetrics::measure_ltr_fp(f, s, px); }
 pub fn measure_face_right_fp(f: &ttf::Font, s: string, px: int64) -> int64 { return fontmetrics::measure_rtl_fp(f, s, px); }
 pub fn wrap_face_fp(f: &ttf::Font, s: string, px: int64, max_w_fp: int64) -> Vec<string> { return fontmetrics::wrap_ltr_fp(f, s, px, max_w_fp); }
-pub fn draw_face_fp(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
+pub fn draw_face_fp<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
   shapedraw::draw_ltr(c, f, s, x_fp, y_base_fp, px, color);
 }
-pub fn draw_face_right_fp(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
+pub fn draw_face_right_fp<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_right_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
   shapedraw::draw_rtl(c, f, s, x_right_fp, y_base_fp, px, color);
 }
 
 // A wrapped paragraph over a bare face, first baseline at y_base, each line line_h later.
-pub fn draw_paragraph_face(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x: int64, y_base: int64, max_w: int64, px: int64, line_h: int64, color: uint32) {
+pub fn draw_paragraph_face<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x: int64, y_base: int64, max_w: int64, px: int64, line_h: int64, color: uint32) {
   shapedraw::draw_paragraph_ltr_px(c, f, s, x, y_base, max_w, px, line_h, color);
 }
 
 // Draw `s` with its left edge at x and its baseline at y_base.
-pub fn draw(c: &mut gfx::Canvas, f: &Font, s: string, x: int64, y_base: int64, px: int64, weight: int64, color: uint32) {
+pub fn draw<S: pixelsink::PixelSink>(c: &mut S, f: &Font, s: string, x: int64, y_base: int64, px: int64, weight: int64, color: uint32) {
   if !f.ok {
     if !f.chosen { note_bitmap_fallback("the Font is not loaded"); }
     let sc = bitmap_scale(px);
-    gfx::draw_text_bitmap(c, s, x as int32, (y_base - 7 * (sc as int64)) as int32, sc, color);
+    pixelsink::draw_text_bitmap(c, s, x as int32, (y_base - 7 * (sc as int64)) as int32, sc, color);
     return;
   }
   if weight == BOLD && f.has_bold {
@@ -308,11 +308,11 @@ pub fn draw(c: &mut gfx::Canvas, f: &Font, s: string, x: int64, y_base: int64, p
 }
 
 // Draw with the RIGHT edge at x_right, which is what a right-to-left line is anchored to.
-pub fn draw_right(c: &mut gfx::Canvas, f: &Font, s: string, x_right: int64, y_base: int64, px: int64, weight: int64, color: uint32) {
+pub fn draw_right<S: pixelsink::PixelSink>(c: &mut S, f: &Font, s: string, x_right: int64, y_base: int64, px: int64, weight: int64, color: uint32) {
   if !f.ok {
     if !f.chosen { note_bitmap_fallback("the Font is not loaded"); }
     let sc = bitmap_scale(px);
-    gfx::draw_text_bitmap(c, s, (x_right - (gfx::text_width(s, sc) as int64)) as int32, (y_base - 7 * (sc as int64)) as int32, sc, color);
+    pixelsink::draw_text_bitmap(c, s, (x_right - (pixelsink::text_width(s, sc) as int64)) as int32, (y_base - 7 * (sc as int64)) as int32, sc, color);
     return;
   }
   if weight == BOLD && f.has_bold {
@@ -323,13 +323,13 @@ pub fn draw_right(c: &mut gfx::Canvas, f: &Font, s: string, x_right: int64, y_ba
 }
 
 // Draw `s` centred on cx.
-pub fn draw_center(c: &mut gfx::Canvas, f: &Font, s: string, cx: int64, y_base: int64, px: int64, weight: int64, color: uint32) {
+pub fn draw_center<S: pixelsink::PixelSink>(c: &mut S, f: &Font, s: string, cx: int64, y_base: int64, px: int64, weight: int64, color: uint32) {
   draw(c, f, s, cx - measure(f, s, px, weight) / 2, y_base, px, weight, color);
 }
 
 // Draw a wrapped paragraph: the first baseline at y_base, each line line_h later, each at most
 // max_w pixels wide. Wrapping and drawing use the same measurement, so a line never overflows.
-pub fn draw_paragraph(c: &mut gfx::Canvas, f: &Font, s: string, x: int64, y_base: int64, max_w: int64, px: int64, line_h: int64, weight: int64, color: uint32) {
+pub fn draw_paragraph<S: pixelsink::PixelSink>(c: &mut S, f: &Font, s: string, x: int64, y_base: int64, max_w: int64, px: int64, line_h: int64, weight: int64, color: uint32) {
   let lines = wrap(f, s, px, max_w, weight);
   var i: int64 = 0;
   while i < lines.len() as int64 {

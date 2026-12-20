@@ -1,3 +1,5 @@
+import pixelsink;
+
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // Android seam: gfx_fb.ruu with the pixel seam on the GLES framebuffer externs.
 extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
@@ -643,6 +645,26 @@ pub fn fill_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, color: 
     blend_span(c, x, yy, w, color);
     yy += 1;
   }
+}
+
+// ---- the pixel sink ------------------------------------------------------------------------------
+// The shaper draws through pixelsink::PixelSink, which is how the same glyph run can land on a
+// browser canvas. This is the canvas's implementation: every method is the module function of the
+// same name, so the seam adds no behaviour to the llvm path at all - it only names what was already
+// happening.
+impl pixelsink::PixelSink for Canvas {
+  fn plot(&mut self, x: int32, y: int32, color: uint32, cover: uint32) { gfx::plot(self, x, y, color, cover); }
+  fn hline(&mut self, x: int32, y: int32, len: int32, color: uint32) { gfx::hline(self, x, y, len, color); }
+  fn vline(&mut self, x: int32, y: int32, len: int32, color: uint32) { gfx::vline(self, x, y, len, color); }
+  fn fill_rect(&mut self, x: int32, y: int32, w: int32, h: int32, color: uint32) { gfx::fill_rect(self, x, y, w, h, color); }
+  fn span_opaque(&mut self, x0: int32, y: int32, x1: int32, color: uint32) { gfx::px_fill_rect(self, x0, y, x1, y + 1, color); }
+  fn blend_span(&mut self, x: int32, y: int32, len: int32, color: uint32) { gfx::blend_span(self, x, y, len, color); }
+  fn width(&self) -> int32 { return self.w; }
+  fn height(&self) -> int32 { return self.h; }
+  fn clip_x0(&self) -> int32 { return self.cx0; }
+  fn clip_y0(&self) -> int32 { return self.cy0; }
+  fn clip_x1(&self) -> int32 { return self.cx1; }
+  fn clip_y1(&self) -> int32 { return self.cy1; }
 }
 
 pub fn hline(c: &mut Canvas, x: int32, y: int32, len: int32, color: uint32) {
