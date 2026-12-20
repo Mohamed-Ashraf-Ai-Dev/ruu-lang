@@ -1983,8 +1983,16 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
     }
     // A string field the block itself filled: one predicate decides both the veto above and this
     // free, so a field can never be freed by a rule that would not have allowed the write.
-    if (String(typeName(field.ty) ?? field.ty?.name ?? '') === 'string'
-      && assignedOwnedStringField(g, tyName, name, field.name, nodes)) out.push({ index, kind: 'string' });
+    if (String(typeName(field.ty) ?? field.ty?.name ?? '') === 'string') {
+      if (assignedOwnedStringField(g, tyName, name, field.name, nodes)) { out.push({ index, kind: 'string' }); return; }
+      // A string field whose value is a PATH the callee's own proof cleared: `return P { a: s }` with
+      // `s` built in the callee. The return proof (freshFieldValue) has already answered this exact
+      // question for this exact node, so it is asked again rather than reimplemented - and only for a
+      // PATH, because a StringLit field points at the program's static bytes and freeing one is a
+      // crash, not a leak fix.
+      if (process.env.RUU_DBG_FPATH) process.stderr.write(`fld ${tyName}.${field.name} proof=${proofBacked} src=${src?.type} fv=${src ? freshFieldValue(g, src, 0) : 'n/a'}\n`);
+      if (proofBacked && src && src.type === 'Path' && freshFieldValue(g, src, 0)) out.push({ index, kind: 'proofstring' });
+    }
   });
   return out;
 }
@@ -2842,7 +2850,25 @@ function freshStructReturn0(g, fnDecl, depth = 0) {
     // never handed out (proveReturnedLocal), and a call to a callee this same proof clears.
     if (r && r.type === 'Path' && r.segments?.length === 1) {
       const pr = proveReturnedLocal(g, fnDecl, r.segments[0], depth);
-      if (!pr) return null;
+      if (!pr) {
+        // A MODULE GLOBAL IS NOT A LOCAL, AND `return G;` STILL HANDS THE CALLER A FRESH BLOCK. The
+        // return path clones any aliased aggregate on the way out (the same rule that makes every
+        // returned tuple fresh), so the global keeps its own block and the caller owns the copy.
+        // Without this the caller cloned the copy a second time and neither block was ever freed:
+        // measured 2.00 blocks / 16.00 B a call for a struct with a literal string field, 2.00 / 32.00
+        // for a primitive one, the two blocks being the callee's return value and the caller's clone.
+        // Read from gv.ty and NOT from gv.ruuTy: typeName() returns null for a named struct, so the
+        // first version of this clause asked a field that is always null and never fired.
+        // A STRUCT only: a Vec global stays refused, because the binding that owns a Vec's block is
+        // the one that cloned it and Site 2 deliberately frees no Vec.
+        const gv = g.globalVars?.get(r.segments[0]);
+        const gty = gv?.ty;
+        if (!(gty && gty.k === 'named' && gty.kind === 'struct' && gty.name)) return null;
+        if (ty === null) ty = gty.name;
+        else if (ty !== gty.name) return null;
+        litFields = null; names = null; sawNonLiteral = true;
+        continue;
+      }
       if (ty === null) ty = pr.tyName;
       else if (ty !== pr.tyName) return null;
       litFields = null; names = null; sawNonLiteral = true;
@@ -2989,6 +3015,82 @@ function freshFieldValue(g, v, depth) {
       // A local Vec of scalars bound once to Vec::new() in this same body: the field gets either the
       // block itself (last use, moved) or a copy of it; both are private to the new struct.
       if (!v.segments || v.segments.length !== 1) return false;
+      // A MODULE GLOBAL of struct type stored into a field: the literal copies it, the same way a
+      // return of a global does, so the new struct owns its own block and the global keeps its own.
+      // Without this a struct whose field is a face copied from a module global - the kit's Metrics -
+      // was refused by the return proof, so the caller kept every frame's block: measured 5.00
+      // blocks / 392.00 B per call on the kit's shape, unchanged by the whole-return clause.
+      {
+        const gv1 = g.globalVars?.get(v.segments[0]);
+        const g1 = gv1?.ty;
+        if (g1 && g1.k === 'named' && g1.kind === 'struct' && g1.name) return true;
+      }
+      // A STRING local this body built: the field receives a string whose block nothing else can
+      // reach - the local's own appends are the only other mentions, which is the proof
+      // freshStringValue already asks for. Without this a struct literal returning `P { a: s }` with
+      // `s` built in the callee was refused, so the caller kept the field's block forever: measured
+      // 3.00 blocks / 48.00 B a call. A string local bound to a PARAMETER, a global or a field read
+      // is refused by that same predicate, which is what keeps vec_string_field_borrowed at its
+      // declared 2.00 / 2,072.00.
+      if (String(typeName(v.ty) ?? v.ty?.name ?? '') === 'string') {
+        const ctx0 = g._ctx?.[g._ctx.length - 1];
+        const fd0 = ctx0 ? g.fnByName?.get(ctx0) : null;
+        if (fd0) {
+          const nm = v.segments[0];
+          const decl0 = (fd0.body?.stmts ?? []).find((x) => x.type === 'Let' && !x.pattern && x.name === nm && x.init);
+          // The local must be DECLARED here with a string this body built, and every other mention of
+          // it must be either this very node (the field being proved) or the target of an assignment
+          // whose value is fresh. freshStringValue alone is not enough: it allows the RETURN ITSELF as
+          // a mention, and a struct literal's field is a mention it refuses, so the same local that is
+          // a fresh return is refused as a fresh FIELD. This asks the same question with the one
+          // mention that matters here allowed.
+          if (decl0 && freshStringValue(g, fd0, decl0.init, depth + 1)) {
+            // The append form `s = s + "..."` mentions s on BOTH sides: the target is handled below,
+            // and the right-hand mention is allowed by building the set of nodes that live inside an
+            // assignment to s whose value is itself fresh.
+            const allowed = new Set();
+            const collect = (n) => {
+              if (!n || typeof n !== 'object' || allowed.has(n)) return;
+              allowed.add(n);
+              if (Array.isArray(n)) { for (const y of n) collect(y); return; }
+              for (const [k, x] of Object.entries(n)) {
+                if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+                if (x && typeof x === 'object') collect(x);
+              }
+            };
+            const scanAsg = (n) => {
+              if (!n || typeof n !== 'object') return;
+              if (Array.isArray(n)) { for (const y of n) scanAsg(y); return; }
+              if (n.type === 'Assign' && n.target?.type === 'Path' && n.target.segments?.length === 1 && n.target.segments[0] === nm
+                && freshStringValue(g, fd0, n.value, depth + 1)) collect(n.value);
+              for (const [k, x] of Object.entries(n)) {
+                if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+                if (x && typeof x === 'object') scanAsg(x);
+              }
+            };
+            scanAsg(fd0.body);
+            let ok0 = true;
+            const seen0 = new Set();
+            const walk0 = (n, parent) => {
+              if (!n || typeof n !== 'object' || seen0.has(n) || !ok0) return;
+              seen0.add(n);
+              if (Array.isArray(n)) { for (const y of n) walk0(y, n); return; }
+              if (n.type === 'Closure' || n.type === 'Fn') { if (mentionsName(nm, n)) ok0 = false; return; }
+              if (n.type === 'Path' && n.segments?.length === 1 && n.segments[0] === nm) {
+                if (n === v || allowed.has(n)) return;
+                if (parent && parent.type === 'Assign' && parent.target === n && freshStringValue(g, fd0, parent.value, depth + 1)) return;
+                ok0 = false; return;
+              }
+              for (const [k, x] of Object.entries(n)) {
+                if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+                if (x && typeof x === 'object') walk0(x, n);
+              }
+            };
+            walk0(fd0.body, null);
+            if (ok0) return true;
+          }
+        }
+      }
       const ctx = g._ctx?.[g._ctx.length - 1];
       const fd = ctx ? g.fnByName?.get(ctx) : null;
       if (!fd || !fd.body) return false;
@@ -7919,6 +8021,7 @@ class FnGen {
           const okReads = onlyFieldReadsOrDroppedArg(this.g, st.name, scope2, bc2, proofTy);
           const movedF = movedFieldLocal(this.g, this.curFn, st.name);
           const takeFree = (!!proof || !!pt || !!builtinRow) && !movedF && okReads;
+          if (process.env.RUU_DBG_SITE2) process.stderr.write(`site2 ${this.curFn?.name} ${st.name} proof=${proof ? proof.tyName : 'none'} lit=${proof ? !!proof.litFields : 'n/a'} fields=${JSON.stringify((proof && proof.litFields) ? proof.litFields.map((f) => f.name + ':' + (f.value?.type ?? '?')) : null)}\n`);
           if (FIELD_DBG) FIELD_DBG(this.curFn?.name ?? '?', st.name, proof ? proof.tyName : '-', 'free=' + takeFree,
             'veto=' + (takeFree ? 'none' : (!proof ? 'no-fresh-return' : (movedF ? 'field-moved' : (FIELD_VETO ?? 'field-reads')))));
           if (takeFree) {
@@ -7926,8 +8029,14 @@ class FnGen {
             st.freeStructBorrowCleared = true;
             // The proof's literal fields when every return was a literal; otherwise the struct
             // definition's, which the returned-local proof has already shown are all owned.
+            // THE FIELD WALK RUNS IN THE CALLEE'S CONTEXT. Its nodes are the callee's literal and the
+            // callee's locals, and a proof that asks "did this body build that string?" by looking up
+            // the CURRENT function's body answers about the caller - which never declared the name -
+            // and refuses. That is what left exactly one 32-byte block an iteration after the field
+            // free was registered: the walk was reading main's body for a local of mk.
+            const inCallee = (f) => (proof && callee?.name ? withCtx(this.g, callee.name, f) : f());
             st.freeStructFields = proof && proof.litFields
-              ? ownedStructFieldFrees(this.g, proof.tyName, proof.litFields, st.name, scope2, bc2, true)
+              ? inCallee(() => ownedStructFieldFrees(this.g, proof.tyName, proof.litFields, st.name, scope2, bc2, true))
               : ownedStructFieldFreesFromType(this.g, proofTy ?? st.init.ty.name, st.name, scope2, bc2);
             // Every borrow of this local was just proven non-retaining, so the exit-free emitters'
             // borrowedLocals skip no longer applies to it.
@@ -8118,6 +8227,12 @@ class FnGen {
       // that reaches the block's end is guaranteed to have run that assignment. An early exit may
       // still see the string the struct was built with, and a literal is static bytes: freeing
       // those is a crash, not a leak, so this field is left alone on every early exit.
+      // 'string' is the ASSIGNMENT-based grant: the field is this block's because a store into it
+      // ran inside the block, so an early exit may still see the string the struct was built with,
+      // and a literal's static bytes must never be freed. 'proofstring' is the PROOF-based grant: the
+      // value came from the callee's own literal and was proved fresh there, so it is this block's on
+      // every path and skipping it on the exit path left exactly one 32-byte block an iteration
+      // (measured: 1.00 / 32.00 after the field free was registered and never emitted).
       if (f.kind === 'string' && exitPath) continue;
       const a = this.reg();
       this.ins(`  ${a} = getelementptr i8, ptr ${blockReg}, i64 ${f.index * 8}`);
@@ -8139,7 +8254,7 @@ class FnGen {
         // unread. Only the environment is released here: a closure freed through a field carries no
         // kind table yet, so the cells it captured are still leaked and stay an open item.
         this.ins(`  call void @ruu_rt_closure_free(ptr ${p})`);
-      } else if (f.kind === 'string') {
+      } else if (f.kind === 'string' || f.kind === 'proofstring') {
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
       } else if (f.kind === 'vecelemstrings') {
         // The element strings, then the buffer and the header: ruu_rt_vec_free_elems walks the slots
