@@ -70,6 +70,15 @@ emu_stage() {                      # emu_stage <name> <command...>
   local st=0
   "$@" || st=$?
   RAN_STAGES="$RAN_STAGES $name"
+  # A stage that returns non-zero has failed, and the contract block below already says so ("a failed
+  # stage sets FAILED=1 and this is the status the job sees"). Until this line existed it did not: the
+  # status only reached FAILED_STAGES, the exit code was decided by FAILED alone, and a stage that
+  # returned 1 without setting FAILED=1 itself was recorded as failed and the run still exited 0.
+  # Every stage but one set FAILED=1 at each failure site, which is why the gap survived; app_stage
+  # sets it nowhere, so all seven of its failure paths were non-fatal, including the two the
+  # app_entry comment in android-emulator.yml exists to prevent. This makes a non-zero return fatal
+  # for every stage, which is what the contract always claimed.
+  if [ "$st" -ne 0 ]; then FAILED=1; fi
   if [ "$st" -ne 0 ] || [ "$FAILED" != "$before" ]; then
     FAILED_STAGES="$FAILED_STAGES $name"
   fi
