@@ -457,7 +457,12 @@ parent still reads 41 on the interpreter and on `js`.
 **S10.1** `extern "C"` declares a function in a C library linked at build time. The allowed
 parameter and return types are `bool`, `int8`..`int64`, `uint8`..`uint64`, `float32`, `float64`,
 `string`, unit (return only), a callback, and a struct whose every field is a scalar; everything else
-is `E0901` (`Vec`, `Result`, secrets, raw pointers, generics, nested aggregates).
+is `E0901` (`Vec`, `Result`, secrets, raw pointers, generics, nested aggregates). Three shapes widen
+that list for the C side's own conventions: `cstr`, a parameter that crosses as one NUL-terminated
+`const char*` instead of pointer plus length; `bytes(len)`, a parameter that crosses as one pointer
+whose count the C side reads from the named integer parameter beside it; and `owned bytes(len)`, a
+return that hands Ruu a C buffer together with the length the library wrote through a `&mut int64`
+out-parameter, which is the only shape that carries bytes containing a NUL (S10.4).
 
 **S10.2** A `string` parameter crosses as two C arguments, `const char* ptr` and a byte length
 (`int64_t` on 64-bit targets, `int32_t` on 32-bit ones). A `string` result is a NUL-terminated
