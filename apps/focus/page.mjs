@@ -12,6 +12,7 @@ import { launch, haveChrome, sleep } from '../../tools/webharness/driver.mjs';
 import { encode } from '../../tools/webharness/png.mjs';
 
 const out = process.argv[2] ?? '/downloads';
+const dpr = Number(process.argv[4] ?? '1');
 const page_url = process.argv[3] ?? 'file:///tmp/focus-out/program.html';
 if (!haveChrome) {
   console.error('page: no chrome on this machine');
@@ -22,7 +23,7 @@ mkdirSync(out, { recursive: true });
 const browser = await launch();
 const page = await browser.page();
 try {
-  await page.setViewport({ width: 420, height: 760, dpr: 1 });
+  await page.setViewport({ width: 420, height: 760, dpr });
   await page.goto(page_url);
   await sleep(600);
   const box = await page.box('canvas');
@@ -30,11 +31,13 @@ try {
     console.error('page: no canvas');
     process.exit(1);
   }
-  console.log(`canvas at ${Math.round(box.left)},${Math.round(box.top)} ${Math.round(box.w)}x${Math.round(box.h)}`);
+  console.log(`dpr ${dpr}: canvas at ${Math.round(box.left)},${Math.round(box.top)} ${Math.round(box.w)}x${Math.round(box.h)} css`);
 
+  const suffix = dpr === 1 ? '' : `-dpr${dpr}`;
   const shot = async (name) => {
     const img = await page.screenshot({ selector: 'canvas' });
-    writeFileSync(join(out, name), encode(img));
+    writeFileSync(join(out, name.replace('.png', `${suffix}.png`)), encode(img));
+    console.log(`  ${name.replace('.png', `${suffix}.png`)} ${img.width}x${img.height} device px`);
     return img;
   };
   const diff = (a, b) => {

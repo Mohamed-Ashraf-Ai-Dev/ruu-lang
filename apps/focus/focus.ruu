@@ -19,8 +19,8 @@ const H: int32 = 640;
 const TOTAL: int64 = 25 * 60 * 1000;
 
 const INK: string = "#e8eefc";
-const MUTED: string = "#7b87a8";
-const TRACK: string = "#232b44";
+const MUTED: string = "#8b97b8";
+const TRACK: string = "#55659a";
 const ACCENT: string = "#ff8a3d";
 const GO: string = "#2f6df6";
 const STOP: string = "#b4552a";
@@ -33,6 +33,10 @@ var running: bool = false;
 var last_ms: float64 = 0.0;
 var sessions: int64 = 0;
 var cvs: int32 = 0;
+// The device pixel ratio this page was set up at. The canvas' backing store is
+// W*dpr by H*dpr device pixels while its CSS box stays W by H, so on a phone at 3x every
+// stroke is drawn at the screen's own resolution instead of being stretched three ways.
+var dpr: float64 = 1.0;
 
 fn pad2(n: int64) -> string {
   if n < 10 {
@@ -105,6 +109,7 @@ fn ring() {
 
 fn draw() {
   canvas::reset(cvs);
+  canvas::scale(cvs, dpr, dpr);
   canvas::set_fill(cvs, BG);
   canvas::fill_rect(cvs, 0.0, 0.0, W as float64, H as float64);
   text_at("focus", 28.0, 58.0, 30, "700", INK, "left");
@@ -165,7 +170,12 @@ fn tick(now: float64) {
 }
 
 fn main() {
-  cvs = canvas::create(W, H);
+  dpr = canvas::device_pixel_ratio();
+  if dpr < 1.0 { dpr = 1.0; }
+  cvs = canvas::create((W as float64 * dpr) as int32, (H as float64 * dpr) as int32);
+  // The CSS box is the layout size; the backing store above is the device size.
+  canvas::style(cvs, "width", to_string(W) + "px");
+  canvas::style(cvs, "height", to_string(H) + "px");
   canvas::mount(cvs);
   let node = match web::query("canvas") {
     some(n) => { n }
@@ -174,7 +184,7 @@ fn main() {
   node.on("pointerdown", on_pointer);
   draw();
   web::request_animation_frame(tick);
-  print("focus: " + clock(remaining) + ", sessions " + to_string(sessions));
+  print("focus: " + clock(remaining) + ", sessions " + to_string(sessions) + ", dpr " + to_string(dpr));
 }
 
 // ---------------------------------------------------------------------------------------------
