@@ -1,0 +1,7 @@
+{
+  "name": "text_default",
+  "version": "0.1.0",
+  "entry": "main.ruu",
+  "modules": ["../../../engine/gpu", "../../../examples/kit-demo-ar"],
+  "dependencies": {}
+}
