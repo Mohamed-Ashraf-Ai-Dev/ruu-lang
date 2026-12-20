@@ -119,6 +119,14 @@ word is still a valid name after `::` (`testing::require`), because a path segme
 character in the string: the interpreter and the `js` backend hold it, and the native backends refuse
 a string literal containing one (`E-BACKEND`), because a C string cannot carry it.
 
+The invariant a `string` carries is therefore stated per backend, because it is per backend: **a
+`string` is UTF-8 bytes and never contains a NUL, where anything can hand it to C: a backend must
+refuse a NUL at the door that would admit it, and a backend that cannot enforce that must not offer
+the C boundary.** `llvm` refuses the door - the literal at build time, `binary::to_utf8` and
+`fs::read_text` at run time, each a located error - and the interpreter and `js`, which do permit a
+NUL in a string, refuse the C boundary instead. Both halves are measured, not asserted:
+`tests/ffi_traps_documented.test.js` and the NUL door runs behind it.
+
 **S2.8** A `{expr}` inside a string literal is an interpolation hole; the expression is evaluated and
 its `to_string` is inserted. `{{` and `}}` write a literal brace. A hole holds any expression,
 including a call: `"n is {n}, doubled {n * 2}"`.

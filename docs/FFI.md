@@ -114,9 +114,16 @@ adopted and freed.
   scalars. `Vec`, `Result`, `secret`, raw pointers, generics and nested aggregates are refused with
   `E0901`.
 - **`string` in.** Crosses as `(const char* ptr, int64_t len)` (`int32_t` on 32-bit targets). A
-  string reaching C holds no NUL: the native backends refuse a string literal containing `\0` with
-  `E-BACKEND` (docs/SPEC.md S2.7), so C may also read the pointer as a terminated string. C must
-  not keep the pointer after the call returns.
+  string reaching C holds no NUL, so C may also read the pointer as a terminated string. That is
+  enforced rather than assumed, and enforced at whichever place can enforce it (docs/SPEC.md S2.7):
+  `llvm` refuses every door that would put a NUL in a string - a literal containing `\0` at build
+  time with `E-BACKEND`, `binary::to_utf8` and `fs::read_text` at run time with a located `[std]`
+  error - and the interpreter and `js`, which do hold a NUL in a string, cannot reach this boundary
+  at all: the interpreter traps at the call (`extern "C" functions need the native llvm backend`)
+  and `js` refuses the build (`E-BACKEND`). Measured on all three: the interpreter reports
+  `byte_len=3` for `"a\0b"` and then traps at the call, `js` never builds, and `llvm` never builds
+  the string. So no backend silently hands C a short buffer. C must not keep the pointer after the
+  call returns.
 - **`string` out.** C returns a NUL-terminated `char*` it allocated; Ruu adopts the buffer and frees
   it with `free()`. Return an allocated empty string for an empty result: a NULL return is a located
   `[extern]` trap. The terminator is searched for with a cap (`RUU_C_STRLEN_CAP`, 64 MB by default),
@@ -239,7 +246,13 @@ fn main() {
 It prints `1` and `a`, and exits 0: four bytes in, one byte out, nothing said.
 
 **What to do:** a `-> string` result is a NUL-terminated read by contract, so keep binary data off
-that path. At this base there is no length-carrying return to use instead: an extern result is unit,
+that path. This is the direction in which the defect bites hardest, because it is silent by
+construction: a C function that writes `a`, NUL, `b` and returns the pointer gives Ruu the string
+`a`, and a program can round-trip a NUL-carrying buffer through C and get a shorter string back with
+no error anywhere. The length-carrying return is the only shape in which C can hand Ruu bytes that
+contain a NUL, which is why every binding that returns compressed data, a hash or an image is either
+truncating today or splitting the length into a separate out-parameter and hoping the caller keeps
+the two in step. At this base there is no length-carrying return to use instead: an extern result is unit,
 a bool, a fixed-width integer, `float32` or `float64`, a `string`, or a struct with only scalar
 fields, and a struct of `{p: int64, n: int64}` gives Ruu a pointer it has no way to read. A buffer
 that may contain a NUL has to be split on the C side into NUL-free pieces, or kept on the C side and
