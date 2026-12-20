@@ -8,9 +8,11 @@
 //   kitdraw::draw(&root, &mut canvas, &images);
 //
 // Per box, in order: drop shadow (blurred round-rect), background (round-rect), image
-// (bilinear scaled to the box), text (gfx bitmap font, scale 2, in fg).
+// (bilinear scaled to the box), text (the app's own faces through kittext::draw_label, or the gfx
+// bitmap font at scale 2 when the app laid out with the bitmap table or with no table at all).
 
 import kit;
+import kittext;
 import gfx;
 import comp;
 
@@ -42,7 +44,16 @@ fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>) {
     let l = b.pad.l as int32; let t = b.pad.t as int32;
     var ih = h - t - (b.pad.b as int32);
     if ih < 0 { ih = 0; }
-    gfx::draw_text_bitmap(c, b.text, x + l, y + t + (ih - gfx::text_height(2)) / 2, 2, pack(b.fg, 255));
+    // THE TEXT IS DRAWN WITH THE FACES THE APP LAID OUT WITH, at the size it chose: kittext keeps
+    // the last table it was given (kit::layout cannot lay out a hug label without one), and
+    // draw_label draws this box's text with it. It answers false when there is no table or the
+    // table is the bitmap font, and only then is the 5x7 bitmap drawn - a face that is not there
+    // must not turn into a blank label.
+    let drew = kittext::draw_label(c, b.text, (x as int64) + (l as int64), (x as int64) + (w as int64) - (b.pad.r as int64),
+      (y as int64) + (t as int64), ih as int64, b.text_align, pack(b.fg, 255));
+    if !drew {
+      gfx::draw_text_bitmap(c, b.text, x + l, y + t + (ih - gfx::text_height(2)) / 2, 2, pack(b.fg, 255));
+    }
   }
   }
   var i: uint64 = 0;
