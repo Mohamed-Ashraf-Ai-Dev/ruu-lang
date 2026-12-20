@@ -611,6 +611,20 @@ export class Checker {
     switch (t.type) {
       case 'OptionalType': return ty.opt(this.resolveType(t.inner));
       case 'RefType': return ty.ref(t.mut, this.resolveType(t.inner));
+      // `bytes(len)`: a C buffer return whose length the library writes through a named parameter.
+      case 'CBytesType': return { k: 'prim', name: 'bytes', clen: t.len };
+      // A `cstr` parameter IS a string as far as the language is concerned - any Ruu string can be
+      // passed, and the `cstr` flag is what tells the C ABI to cross it as one pointer instead of
+      // pointer plus length. One pointer is enough because the string holds no NUL, and that is true
+      // of every string this boundary can see, not of every string in the language: a `cstr` exists
+      // only in an `extern "C"` declaration, only the llvm backend can call one, and llvm refuses a
+      // NUL at every door that would admit one - a literal at build time, binary::to_utf8 and
+      // fs::read_text at run time, each a located error. The interpreter and js do let a string hold
+      // a NUL (measured, byte_len reports the full length) and they are also the backends that
+      // refuse the C boundary outright. So this comment must not say "every Ruu string is NUL-free":
+      // that is false on two of four backends, and a claim in the compiler is the one a person reads
+      // at the moment they hit the error.
+      case 'CStrType': return { k: 'prim', name: 'string', cstr: true };
       case 'ArrayType': return ty.array(this.resolveType(t.elem), t.len);
       case 'TupleType': return t.elems.length ? ty.tuple(t.elems.map((e) => this.resolveType(e))) : UNIT;
       case 'FnType': return ty.fnType(t.params.map((p) => this.resolveType(p)), t.ret ? this.resolveType(t.ret) : UNIT);
@@ -1434,12 +1448,56 @@ export class Checker {
           };
           if (it.body || it.isAsync || it.requires.length || it.ensures.length) this.err('E0901', 'extern functions must have a semicolon, no body, async marker or contracts', it);
           if (it.name === 'main') this.err('E0901', 'main cannot be an extern function', it);
-          const params = sg.params.map(p => cName(p.ty) ?? cbType(p.ty) ?? cStruct(p.ty)), ret = cName(sg.ret) ?? cStruct(sg.ret);
-          const badP = params.findIndex(t => !(cScalar.has(t) || t === 'string' || (t && (t.startsWith('callback:') || t.startsWith('struct:')))));
-          if (badP >= 0) this.err('E0901', `extern "C" parameter '${sg.params[badP].name ?? badP + 1}' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer and a byte length), a callback fn with scalar-or-string parameters and a scalar or unit result, or a struct with only scalar fields (passed by value)`, it);
+          // An out parameter: `&mut int64` (or `&int64`) crosses as a C `int64_t*`. The C side
+          // writes through it and the local the caller passed is updated from it after the call.
+          const outType = t => (t && t.k === 'ref' && t.inner && t.inner.k === 'prim' && t.inner.name === 'int64') ? 'out:i64' : null;
+          const badRef = sg.params.find(p => p.ty && p.ty.k === 'ref' && !outType(p.ty));
+          if (badRef) this.err('E0901', `extern "C" parameter '${badRef.name ?? ''}' is a borrow of a type that cannot cross: only &int64 crosses, as a C int64_t* the C side may write through`, it);
+          // A `cstr` parameter is one NUL-terminated pointer: the C side's own string shape, with no
+          // byte length beside it. The ABI token is `zstr`, because `cstr` already names a borrowed
+          // string RETURN below and one token with two meanings is a bug waiting to be written.
+          const zstr = t => (t && t.k === 'prim' && t.cstr) ? 'zstr' : null;
+          // `dest: bytes(destLen)`: ONE pointer, with the count living in the parameter named
+          // destLen - the mirror of `-> owned bytes(len)` on the other side of the arrow, so
+          // `bytes(len)` means one thing in both positions: the count is the parameter named len.
+          // A bare `bytes` parameter is two C arguments (pointer and length), which is what a C
+          // function taking `(char *p, size_t n)` wants; a C function taking `(char *p, ...)` with
+          // its length in an argument of its own - zlib's compress and uncompress, read, write -
+          // wants this.
+          const bufptr = t => (t && t.k === 'prim' && t.name === 'bytes' && t.clen) ? 'bytesptr' : null;
+          // The named parameter has to be in this declaration and has to be an int64: `&mut int64`
+          // when the C side writes the count (compress's destLen), a plain `int64` when it only
+          // reads one (compress's sourceLen). Both are one pointer from the ABI's side.
+          for (const p of sg.params) {
+            if (!bufptr(p.ty)) continue;
+            const named = sg.params.find(q => (q.name ?? '') === p.ty.clen);
+            const namedTy = named && named.ty;
+            const isInt = namedTy && ((namedTy.k === 'prim' && namedTy.name === 'int64')
+              || (namedTy.k === 'ref' && namedTy.mut && namedTy.inner && namedTy.inner.k === 'prim' && namedTy.inner.name === 'int64'));
+            if (!named) this.err('E0901', `extern "C" parameter '${p.name ?? ''}' is bytes(${p.ty.clen}), so the count lives in the parameter named '${p.ty.clen}' - and this declaration has no such parameter. Declare it in the same signature, as \`&mut int64\` if the C side writes the count or \`int64\` if it only reads one`, it);
+            if (!isInt) this.err('E0901', `extern "C" parameter '${p.name ?? ''}' is bytes(${p.ty.clen}) and '${p.ty.clen}' is not an int64 parameter of this declaration: the count has to be an \`&mut int64\` the C side writes or an \`int64\` it reads, because a bytes(${p.ty.clen}) parameter crosses as ONE pointer and carries no length of its own`, it);
+          }
+          const params = sg.params.map(p => outType(p.ty) ?? zstr(p.ty) ?? bufptr(p.ty) ?? cName(p.ty) ?? cbType(p.ty) ?? cStruct(p.ty)), ret = cName(sg.ret) ?? cStruct(sg.ret);
+          // A buffer return with its length: `-> owned bytes(len)` or `-> borrowed bytes(len)`,
+          // where `len` names an &int64 parameter of this declaration that the library writes the
+          // byte count into. The copy takes exactly that length, never strlen.
+          const bytesLen = sg.ret && sg.ret.k === 'prim' && sg.ret.name === 'bytes' ? (sg.ret.clen ?? null) : null;
+          if (sg.ret && sg.ret.k === 'prim' && sg.ret.name === 'bytes' && !bytesLen) this.err('E0901', 'extern "C" return of bytes must carry its length: write `-> owned bytes(len)` or `-> borrowed bytes(len)`, where `len` is an &int64 parameter of this declaration. A char* carries no length, so a bare bytes return cannot know where the buffer ends - and unlike string it cannot fall back on a NUL terminator', it);
+          let cRet = ret;
+          if (bytesLen) {
+            const lenParam = sg.params.find(p => p.name === bytesLen);
+            const lp = lenParam ? params[sg.params.indexOf(lenParam)] : null;
+            if (!lenParam) this.err('E0901', `extern "C" return bytes(${bytesLen}) names '${bytesLen}', which is not a parameter of this declaration; the length must come from an &int64 parameter the library writes`, it);
+            else if (lp !== 'out:i64') this.err('E0901', `extern "C" return bytes(${bytesLen}) names parameter '${bytesLen}', whose type is '${lenParam.ty && lenParam.ty.k === 'ref' ? '&' + (lenParam.ty.inner?.name ?? '?') : cName(lenParam.ty) ?? 'not a scalar'}': the length must come from an &int64 parameter the library writes`, it);
+            if (it.retOwn !== 'owned' && it.retOwn !== 'borrowed') this.err('E0901', 'extern "C" return of bytes must say who owns the pointer, exactly like a string return: `-> owned bytes(len)` when the C side allocated it and Ruu may free it, or `-> borrowed bytes(len)` when the library owns it and Ruu only copies it', it);
+            // The length is carried by the parameter's POSITION, not its name.
+            cRet = 'bytes:' + sg.params.indexOf(lenParam) + ':' + it.retOwn;
+          } else if (ret === 'string' && it.retOwn === 'borrowed') cRet = 'cstr';
+          const badP = params.findIndex(t => !(cScalar.has(t) || t === 'string' || t === 'bytes' || t === 'bytesptr' || t === 'zstr' || t === 'out:i64' || (t && (t.startsWith('callback:') || t.startsWith('struct:')))));
+          if (badP >= 0) this.err('E0901', `extern "C" parameter '${sg.params[badP].name ?? badP + 1}' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer and a byte length), bytes (the same, without a NUL requirement), &mut int64 (a C int64_t* the C side writes through), a callback fn with scalar-or-string parameters and a scalar or unit result, or a struct with only scalar fields (passed by value)`, it);
           else if (ret === 'string' && it.retOwn !== 'owned' && it.retOwn !== 'borrowed') this.err('E0901', `extern "C" fn '${it.name}' returns a string, so the declaration must say which side owns it: '-> owned string' when the C side allocated it with the C allocator and Ruu frees it, or '-> borrowed string' when the C side keeps it - a static buffer, a literal, a pointer into a library's own memory - and Ruu copies the bytes instead. There is no default because guessing it is heap corruption with no diagnostic: a borrowed pointer freed by us aborts the program in the allocator, which is what every C getter (sqlite3_errmsg, strerror, getenv) does.`, it);
-          else if (!(ret === 'unit' || cScalar.has(ret) || ret === 'string' || (ret && ret.startsWith('struct:')))) this.err('E0901', 'extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, owned string or borrowed string (see docs/FFI.md: owned is a NUL-terminated pointer the C side allocated with the C library\'s own allocator, borrowed is one the C side keeps and Ruu copies), or a struct with only scalar fields (returned by value)', it);
-          else it.extern = {...it.extern, params, ret, retOwn: ret === 'string' ? it.retOwn : null};
+          else if (!(cRet === 'unit' || cScalar.has(cRet) || cRet === 'string' || cRet === 'cstr' || (cRet && (cRet.startsWith('struct:') || cRet.startsWith('bytes:'))))) this.err('E0901', 'extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, owned string or borrowed string (see docs/FFI.md: owned is a NUL-terminated pointer the C side allocated with the C library\'s own allocator, borrowed is one the C side keeps and Ruu copies), bytes(len) (a C buffer whose length the library wrote through the named parameter), or a struct with only scalar fields (returned by value)', it);
+          else it.extern = {...it.extern, params, ret: cRet, retOwn: cRet === 'string' ? it.retOwn : null};
           (this.externC ??= new Set()).add(it.name);
         } else if (it.extern) {
           const allowed = new Set(['bool','string','bytes','int32','uint32','int64','float64']);
