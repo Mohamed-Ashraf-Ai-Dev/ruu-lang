@@ -614,8 +614,16 @@ export class Checker {
       // `bytes(len)`: a C buffer return whose length the library writes through a named parameter.
       case 'CBytesType': return { k: 'prim', name: 'bytes', clen: t.len };
       // A `cstr` parameter IS a string as far as the language is concerned - any Ruu string can be
-      // passed, because every Ruu string is NUL-terminated and NUL-free - and the `cstr` flag is
-      // what tells the C ABI to cross it as one pointer instead of pointer plus length.
+      // passed, and the `cstr` flag is what tells the C ABI to cross it as one pointer instead of
+      // pointer plus length. One pointer is enough because the string holds no NUL, and that is true
+      // of every string this boundary can see, not of every string in the language: a `cstr` exists
+      // only in an `extern "C"` declaration, only the llvm backend can call one, and llvm refuses a
+      // NUL at every door that would admit one - a literal at build time, binary::to_utf8 and
+      // fs::read_text at run time, each a located error. The interpreter and js do let a string hold
+      // a NUL (measured, byte_len reports the full length) and they are also the backends that
+      // refuse the C boundary outright. So this comment must not say "every Ruu string is NUL-free":
+      // that is false on two of four backends, and a claim in the compiler is the one a person reads
+      // at the moment they hit the error.
       case 'CStrType': return { k: 'prim', name: 'string', cstr: true };
       case 'ArrayType': return ty.array(this.resolveType(t.elem), t.len);
       case 'TupleType': return t.elems.length ? ty.tuple(t.elems.map((e) => this.resolveType(e))) : UNIT;
