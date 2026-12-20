@@ -565,8 +565,14 @@ imgrt_stage() {
   if wait_for_log dev.ruu.imgrt "RUU-IMG-ROUNDTRIP-PASS" 120; then
     dump=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'imgrt ' | tail -20)
     printf '%s\n' "$dump" | tee -a "$SHOTS/taps.txt"
-    if printf '%s\n' "$dump" | grep -qx 'imgrt coin.png 72x72 png=814 mismatches=0' \
-       && printf '%s\n' "$dump" | grep -qx 'imgrt ui-demo-canvas.png 644x404 png=15507 mismatches=0'; then
+    # The dump is raw logcat, so every line carries "MM-DD HH:MM:SS.mmm  pid  tid I ruu     : " and an
+    # anchored pattern can never match it. The arabic stage strips exactly this prefix before its
+    # assertions, for exactly this reason (the comment above `fails=$(arabic_assertions ...)` says so,
+    # and says why loosening the patterns instead would let a substring in a crash dump pass as a
+    # value). Same expression, same order, and the two patterns below stay anchored and unchanged.
+    stripped=$(printf '%s\n' "$dump" | sed -E 's/^[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}[ ]+[0-9]+[ ]+[0-9]+ [A-Z] [^:]*: //')
+    if printf '%s\n' "$stripped" | grep -qx 'imgrt coin.png 72x72 png=814 mismatches=0' \
+       && printf '%s\n' "$stripped" | grep -qx 'imgrt ui-demo-canvas.png 644x404 png=15507 mismatches=0'; then
       echo "img: both images encode to the host's byte counts with every pixel identical on the device" | tee -a "$SHOTS/taps.txt"
     else
       echo "::error::the device's img round-trip did not print the host's two lines (814/0 and 15507/0); see above" | tee -a "$SHOTS/taps.txt"
