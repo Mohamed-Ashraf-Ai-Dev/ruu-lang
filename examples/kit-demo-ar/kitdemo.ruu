@@ -1,4 +1,7 @@
-// kit-demo: the kit design page on Android, from the same design tokens and the same real
+// kit-demo: the LATIN kit demo - IBM Plex, English strings. The Arabic screen is masrofy.ruu,
+// beside this file; the directory name is about the faces both demos carry, not about this one.
+//
+// The kit design page on Android, from the same design tokens and the same real
 // outline text as the web demo (examples/demo/kitweb): a kit widget tree laid out by kit,
 // every metric from kit::tokens() (spacing grid, type scale, radii, elevation), text drawn
 // by kitfont from the embedded IBM Plex Sans (LTR) and Amiri (RTL) subsets with analytic

@@ -1247,7 +1247,49 @@ fn inside_round_rect(px: float64, py: float64, x: int32, y: int32, w: int32, h: 
 
 // The rounded rect's coverage into a buffer, 4x4 supersampled (the same sampling
 // the path filler uses). Buffer index is py * w + px; alpha carries the coverage.
-fn fill_round_rect_buf(v: &mut Vec<uint32>, w: int32, h: int32, x: int32, y: int32, bw: int32, bh: int32, r: int32, color: uint32) {
+// SHADOW BUFFERS ARE OWNED HERE AND REFILLED IN PLACE. A shadow needs three buffers - the
+// silhouette, the horizontal blur scratch, and the blurred result that gets composited. They live as
+// module state, are grown to the largest shadow drawn so far, and are reused. Before this every
+// rebuild allocated three fresh buffers, dropped the old ones, and overwrote the previous
+// SHADOW_BUF without anything freeing it; two cards of different sizes alternate through the single
+// cache entry, so they rebuilt every frame and the process grew by three buffers a frame
+// (tests/kit/text_default/shadow_repro.ruu: 20,008 KB for one card against 1,006,836 KB for two at
+// 200 frames, about 4.9 MB a frame). Ownership is this module's for all three, so nothing is dropped
+// and nothing needs a free.
+var SHADOW_SIL: Vec<uint32> = Vec::new();
+var SHADOW_TMP: Vec<uint32> = Vec::new();
+// The nine tap offsets, their fractional parts, weights and inverses depend only on the tap index.
+var SHADOW_KOFF: Vec<int64> = Vec::new();
+var SHADOW_KFR: Vec<int64> = Vec::new();
+var SHADOW_KWT: Vec<int64> = Vec::new();
+var SHADOW_KINV: Vec<int64> = Vec::new();
+
+// Grow-or-zero a module buffer to n elements: no allocation once it is already that big.
+fn shadow_zero(which: int64, n: int64) {
+  var q: int64 = 0;
+  while q < n {
+    if which == 0 {
+      if (q as uint64) < SHADOW_SIL.len() { SHADOW_SIL[q as uint64] = 0; } else { SHADOW_SIL.push(0); }
+    } else if which == 1 {
+      if (q as uint64) < SHADOW_TMP.len() { SHADOW_TMP[q as uint64] = 0; } else { SHADOW_TMP.push(0); }
+    } else {
+      if (q as uint64) < SHADOW_BUF.len() { SHADOW_BUF[q as uint64] = 0; } else { SHADOW_BUF.push(0); }
+    }
+    q += 1;
+  }
+}
+
+fn shadow_kernel_put(k: int64, off: int64, fr: int64, wt: int64, inv: int64) {
+  if (k as uint64) < SHADOW_KOFF.len() {
+    SHADOW_KOFF[k as uint64] = off; SHADOW_KFR[k as uint64] = fr;
+    SHADOW_KWT[k as uint64] = wt; SHADOW_KINV[k as uint64] = inv;
+  } else {
+    SHADOW_KOFF.push(off); SHADOW_KFR.push(fr); SHADOW_KWT.push(wt); SHADOW_KINV.push(inv);
+  }
+}
+
+// The silhouette, written into SHADOW_SIL in place.
+fn fill_shadow_sil(w: int32, h: int32, x: int32, y: int32, bw: int32, bh: int32, r: int32, color: uint32) {
   let rr = imin(r, imin(bw, bh) / 2);
   let cr = red(color);
   let cg = green(color);
@@ -1271,7 +1313,7 @@ fn fill_round_rect_buf(v: &mut Vec<uint32>, w: int32, h: int32, x: int32, y: int
       }
       if cov > 0 {
         let a = ((ca * cov + 8) / 16) as uint32;
-        v[(py * w + px) as uint64] = rgba(cr, cg, cb, a);
+        SHADOW_SIL[(py * w + px) as uint64] = rgba(cr, cg, cb, a);
       }
       px += 1;
     }
@@ -1279,40 +1321,31 @@ fn fill_round_rect_buf(v: &mut Vec<uint32>, w: int32, h: int32, x: int32, y: int
   }
 }
 
-// The same 9-tap gaussian blur_region runs, over a buffer instead of a canvas.
-fn blur_buf(src: &Vec<uint32>, w: int32, h: int32, radius: int32) -> Vec<uint32> {
-  var out: Vec<uint32> = Vec::new();
-  var tmp: Vec<uint32> = Vec::new();
+// The same 9-tap gaussian blur_region runs, over SHADOW_SIL into SHADOW_BUF with SHADOW_TMP as the
+// horizontal scratch. The three buffers are already this module's; nothing here allocates once they
+// have been grown to w*h.
+fn blur_shadow(w: int32, h: int32, radius: int32) {
   let n = (w as int64) * (h as int64);
-  var q: int64 = 0;
-  while q < n { out.push(0); tmp.push(0); q += 1; }
   if radius <= 0 {
-    q = 0;
-    while q < n { out[q as uint64] = src[q as uint64]; q += 1; }
-    return out;
+    var q0: int64 = 0;
+    while q0 < n { SHADOW_BUF[q0 as uint64] = SHADOW_SIL[q0 as uint64]; q0 += 1; }
+    return;
   }
   let sp = ((radius as int64) * 65536) / 4;
   // The nine tap offsets, their fractional parts and the weights depend only on the tap index, so
   // they are computed once here instead of per tap per pixel: two divisions, a modulo, a sign fixup
   // and a blur_wt() call per tap per pixel were most of what the blur pass cost. Integer
   // accumulation, so hoisting changes no pixel.
-  var koff: Vec<int64> = Vec::new();
-  var kfr: Vec<int64> = Vec::new();
-  var kwt: Vec<int64> = Vec::new();
-  var kinv: Vec<int64> = Vec::new();
   var kk0: int32 = 0 - 4;
   while kk0 <= 4 {
     let off0 = (kk0 as int64) * sp;
     var i00 = off0 / 65536;
     if off0 < 0 && off0 % 65536 != 0 { i00 -= 1; }
     let fr0 = off0 - i00 * 65536;
-    koff.push(i00);
-    kfr.push(fr0);
-    kwt.push(blur_wt(kk0));
-    kinv.push(65536 - fr0);
+    shadow_kernel_put((kk0 + 4) as int64, i00, fr0, blur_wt(kk0), 65536 - fr0);
     kk0 += 1;
   }
-  // Pass 1: horizontal, src -> tmp.
+  // Pass 1: horizontal, SHADOW_SIL -> SHADOW_TMP.
   var yy: int32 = 0;
   while yy < h {
     var xx: int32 = 0;
@@ -1321,26 +1354,26 @@ fn blur_buf(src: &Vec<uint32>, w: int32, h: int32, radius: int32) -> Vec<uint32>
       var k: int32 = 0 - 4;
       while k <= 4 {
         let kk = (k + 4) as uint64;
-        let i0 = koff[kk];
-        let fr = kfr[kk];
+        let i0 = SHADOW_KOFF[kk];
+        let fr = SHADOW_KFR[kk];
         let sx0 = imin(imax(xx + i0 as int32, 0), w - 1);
         let sx1 = imin(imax(xx + i0 as int32 + 1, 0), w - 1);
-        let v0 = src[(yy * w + sx0) as uint64];
-        let v1 = src[(yy * w + sx1) as uint64];
-        let wt = kwt[kk];
-        let inv = kinv[kk];
+        let v0 = SHADOW_SIL[(yy * w + sx0) as uint64];
+        let v1 = SHADOW_SIL[(yy * w + sx1) as uint64];
+        let wt = SHADOW_KWT[kk];
+        let inv = SHADOW_KINV[kk];
         ar += wt * (red(v0) as int64 * inv + red(v1) as int64 * fr);
         ag += wt * (green(v0) as int64 * inv + green(v1) as int64 * fr);
         ab += wt * (blue(v0) as int64 * inv + blue(v1) as int64 * fr);
         aa += wt * (alpha(v0) as int64 * inv + alpha(v1) as int64 * fr);
         k += 1;
       }
-      tmp[(yy * w + xx) as uint64] = rgba(blur_clamp_fp(ar), blur_clamp_fp(ag), blur_clamp_fp(ab), blur_clamp_fp(aa));
+      SHADOW_TMP[(yy * w + xx) as uint64] = rgba(blur_clamp_fp(ar), blur_clamp_fp(ag), blur_clamp_fp(ab), blur_clamp_fp(aa));
       xx += 1;
     }
     yy += 1;
   }
-  // Pass 2: vertical, tmp -> out.
+  // Pass 2: vertical, SHADOW_TMP -> SHADOW_BUF.
   yy = 0;
   while yy < h {
     var xx: int32 = 0;
@@ -1349,26 +1382,25 @@ fn blur_buf(src: &Vec<uint32>, w: int32, h: int32, radius: int32) -> Vec<uint32>
       var k: int32 = 0 - 4;
       while k <= 4 {
         let kk = (k + 4) as uint64;
-        let i0 = koff[kk];
-        let fr = kfr[kk];
+        let i0 = SHADOW_KOFF[kk];
+        let fr = SHADOW_KFR[kk];
         let sy0 = imin(imax(yy + i0 as int32, 0), h - 1);
         let sy1 = imin(imax(yy + i0 as int32 + 1, 0), h - 1);
-        let v0 = tmp[(sy0 * w + xx) as uint64];
-        let v1 = tmp[(sy1 * w + xx) as uint64];
-        let wt = kwt[kk];
-        let inv = kinv[kk];
+        let v0 = SHADOW_TMP[(sy0 * w + xx) as uint64];
+        let v1 = SHADOW_TMP[(sy1 * w + xx) as uint64];
+        let wt = SHADOW_KWT[kk];
+        let inv = SHADOW_KINV[kk];
         ar += wt * (red(v0) as int64 * inv + red(v1) as int64 * fr);
         ag += wt * (green(v0) as int64 * inv + green(v1) as int64 * fr);
         ab += wt * (blue(v0) as int64 * inv + blue(v1) as int64 * fr);
         aa += wt * (alpha(v0) as int64 * inv + alpha(v1) as int64 * fr);
         k += 1;
       }
-      out[(yy * w + xx) as uint64] = rgba(blur_clamp_fp(ar), blur_clamp_fp(ag), blur_clamp_fp(ab), blur_clamp_fp(aa));
+      SHADOW_BUF[(yy * w + xx) as uint64] = rgba(blur_clamp_fp(ar), blur_clamp_fp(ag), blur_clamp_fp(ab), blur_clamp_fp(aa));
       xx += 1;
     }
     yy += 1;
   }
-  return out;
 }
 
 // Rounded-rect drop shadow, generated from the box's own silhouette: the round
@@ -1381,7 +1413,8 @@ fn blur_buf(src: &Vec<uint32>, w: int32, h: int32, radius: int32) -> Vec<uint32>
 // finished buffer is 16 ms. One entry is cached, keyed on the five numbers that decide the pixels.
 // A second shadow of a different shape rebuilds it (a rotation, a resize, a theme switch), which is
 // why the blur underneath was made cheaper in the same change: a rebuild happens while someone is
-// looking at the screen.
+// looking at the screen. A rebuild now refills the three module buffers instead of allocating new
+// ones, so it costs time and no memory.
 var SHADOW_W: int32 = 0;
 var SHADOW_H: int32 = 0;
 var SHADOW_R: int32 = 0;
@@ -1391,13 +1424,12 @@ var SHADOW_OK: bool = false;
 var SHADOW_BUF: Vec<uint32> = Vec::new();
 
 fn shadow_build(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int32, sw: int32, sh: int32) {
-  var sil: Vec<uint32> = Vec::new();
   let n = (sw as int64) * (sh as int64);
-  var q: int64 = 0;
-  while q < n { sil.push(0); q += 1; }
-  fill_round_rect_buf(&mut sil, sw, sh, e, e, w, h, r, color);
-  let bl = blur_buf(&sil, sw, sh, blur);
-  SHADOW_BUF = bl;
+  shadow_zero(0, n);
+  shadow_zero(1, n);
+  shadow_zero(2, n);
+  fill_shadow_sil(sw, sh, e, e, w, h, r, color);
+  blur_shadow(sw, sh, blur);
   SHADOW_W = w; SHADOW_H = h; SHADOW_R = r; SHADOW_BLUR = blur; SHADOW_COLOR = color;
   SHADOW_OK = true;
 }
