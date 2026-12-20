@@ -49,3 +49,29 @@ test('a draw with a face is silent and counts nothing', { skip }, () => {
   assert.equal(/fell back to the 5x7 bitmap/.test(r.stderr), false,
     `a draw with a face printed the fallback diagnostic:\n${r.stderr}`);
 });
+
+test('measuring with no face says so, and counts as a measure rather than a draw', { skip }, () => {
+  const r = buildAndRun('no_face_measure');
+  assert.equal(r.status, 0, `the program itself failed: ${r.stderr}`);
+  assert.match(r.stderr, /font: measure fell back to the 5x7 bitmap metrics/,
+    `a layout computed with no face was silent, so nothing says the advances are a 5x7 table:\n${r.stderr}`);
+  assert.match(r.stderr, /will not match text drawn with a face/, 'the line does not say what goes wrong');
+  assert.match(r.stdout, /measures=5 draws=0 total=5/,
+    `the measure family should count five fallbacks (measure, line_h, ascent, cap, wrap) and no draws:\n${r.stdout}`);
+  assert.equal(r.stderr.split('\n').filter((l) => /fell back to the 5x7 bitmap metrics/.test(l)).length, 1,
+    `the measure diagnostic repeated itself:\n${r.stderr}`);
+});
+
+test('measuring with a face is silent, counts nothing, and measures differently', { skip }, () => {
+  const r = buildAndRun('with_face_measure');
+  assert.equal(r.status, 0, `the program itself failed: ${r.stderr}`);
+  assert.match(r.stdout, /loaded=true/, `the face did not load, so this is not the control it says it is:\n${r.stdout}`);
+  assert.match(r.stdout, /measures=0 draws=0 total=0/, `a measurement with a face counted a fallback:\n${r.stdout}`);
+  assert.equal(/fell back to the 5x7 bitmap/.test(r.stderr), false, `a measurement with a face printed the diagnostic:\n${r.stderr}`);
+  // The two fixtures measure the same string and must not agree: that disagreement is the bug the
+  // counter exists to surface, and a control that produced the same width would prove nothing.
+  const noFace = buildAndRun('no_face_measure');
+  const w = (out) => Number(/w=(\d+)/.exec(out)[1]);
+  assert.notEqual(w(noFace.stdout), w(r.stdout),
+    `the bitmap and the face measured the same width, so the layout difference this row is about did not happen:\n${noFace.stdout}\n${r.stdout}`);
+});
