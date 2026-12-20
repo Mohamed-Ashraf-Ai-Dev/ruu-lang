@@ -1,0 +1,119 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// tally: a counter you keep in your pocket. Tap the big panel to add one, the left panel to take
+// one back, and the count is saved to the app's own file, so closing the app does not lose it.
+//
+// This is the Android application: Ruu draws every pixel into the surface, takes touches from the
+// wrapper, and persists through fs:: inside the app's private directory.
+import gfx;
+import screen;
+import touch;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+fn bg() -> uint32 { return gfx::rgb(14, 18, 30); }
+fn ink() -> uint32 { return gfx::rgb(236, 241, 252); }
+fn muted() -> uint32 { return gfx::rgb(124, 136, 168); }
+fn up() -> uint32 { return gfx::rgb(47, 140, 96); }
+fn down() -> uint32 { return gfx::rgb(150, 64, 64); }
+fn panel() -> uint32 { return gfx::rgb(34, 42, 64); }
+
+fn load(path: string) -> int64 {
+  match fs::read_text(path) {
+    Ok(t) => { return core::unwrap_or(string::parse_int(string::trim(t)), 0); }
+    Err(e) => { return 0; }
+  }
+}
+
+fn save(path: string, n: int64) {
+  match fs::write_text(path, to_string(n) + "\n") {
+    Ok(u) => {}
+    Err(e) => { print("tally: cannot save: " + e.message); }
+  }
+}
+
+fn draw(n: int64, w: int32, h: int32) {
+  var c = gfx::new_canvas(w, h);
+  gfx::clear(&mut c, bg());
+  gfx::draw_text_bitmap(&mut c, "tally", 48, 64, 6, ink());
+  gfx::draw_text_bitmap(&mut c, "tap the panels", 48, 132, 2, muted());
+
+  // The count, as large as the width allows: the digits are 6 px wide per scale step.
+  let text = to_string(n);
+  let scale: int32 = if w < 900 { 14 } else { 20 };
+  gfx::draw_text_centered(&mut c, text, 0, (h / 2) - 120, w, 200, scale, ink());
+  gfx::draw_text_centered(&mut c, "saved to tally.txt", 0, (h / 2) + 90, w, 40, 2, muted());
+
+  // Two panels: minus on the left, plus on the right.
+  let pad: int32 = 40;
+  let panel_h: int32 = h / 6;
+  let panel_y: int32 = h - panel_h - pad;
+  let panel_w: int32 = (w - pad * 3) / 2;
+  gfx::fill_round_rect(&mut c, pad, panel_y, panel_w, panel_h, 28, down());
+  gfx::draw_text_centered(&mut c, "-1", pad, panel_y, panel_w, panel_h, 8, ink());
+  gfx::fill_round_rect(&mut c, pad * 2 + panel_w, panel_y, panel_w, panel_h, 28, up());
+  gfx::draw_text_centered(&mut c, "+1", pad * 2 + panel_w, panel_y, panel_w, panel_h, 8, ink());
+
+  // Reset, small, in the corner, so a wrong tap is recoverable but not easy to hit by accident.
+  let reset_w: int32 = 220;
+  gfx::fill_round_rect(&mut c, w - reset_w - 40, 40, reset_w, 96, 20, panel());
+  gfx::draw_text_centered(&mut c, "reset", w - reset_w - 40, 40, reset_w, 96, 2, muted());
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+  }
+}
+
+fn inside(x: int64, y: int64, rx: int32, ry: int32, rw: int32, rh: int32) -> bool {
+  return x >= (rx as int64) && y >= (ry as int64) && x < (rx as int64) + (rw as int64) && y < (ry as int64) + (rh as int64);
+}
+
+fn main() {
+  let area = screen::area();
+  var w: int32 = area.w as int32;
+  var h: int32 = area.h as int32;
+  if w <= 0 || h <= 0 {
+    w = 1080;
+    h = 2400;
+  }
+  let path = "tally.txt";
+  var count = load(path);
+  draw(count, w, h);
+
+  let pad: int32 = 40;
+  let panel_h: int32 = h / 6;
+  let panel_y: int32 = h - panel_h - pad;
+  let panel_w: int32 = (w - pad * 3) / 2;
+  let reset_w: int32 = 220;
+
+  loop {
+    let events = touch::poll();
+    var i: uint64 = 0;
+    var changed = false;
+    while i < events.len() {
+      let e = events[i];
+      if touch::is_tap(e, 32) {
+        if inside(e.x, e.y, pad, panel_y, panel_w, panel_h) {
+          count -= 1;
+          changed = true;
+        } else if inside(e.x, e.y, pad * 2 + panel_w, panel_y, panel_w, panel_h) {
+          count += 1;
+          changed = true;
+        } else if inside(e.x, e.y, w - reset_w - 40, 40, reset_w, 96) {
+          count = 0;
+          changed = true;
+        }
+      }
+      i += 1;
+    }
+    if changed {
+      save(path, count);
+      draw(count, w, h);
+    }
+    unsafe {
+      ruu_gfx_sleep(16);
+    }
+  }
+}

@@ -25,13 +25,14 @@ two seconds of real time pass, a third screenshot, then a click on pause and a f
 | step | changed pixels |
 |---|---|
 | ready → running | 10900 |
-| running → after 2 s | 2424 (the clock went 25:00 → 24:58 and the first ticks filled) |
+| running → after 2 s | 2424 (the clock went 25:00 → 24:58) |
 | after 2 s → paused | 11027 |
 
 The four PNGs are `focus-1-ready.png` … `focus-4-paused.png`. I looked at all four before this
-claim: the ready shot says `25:00 / ready / start`, the running shot says `25:00 / running /
-pause`, the third says `24:58 / running` with the ring's first ticks in orange, and the fourth says
-`24:58 / paused / start`. The middle of the first version of this app was blank - `draw_ui` fills
+claim: the ready shot says `25:00 / ready / start` with the ring empty, the running shot says `25:00 /
+running / pause` in the accent colour, the third says `24:58 / running` (two seconds of the session
+gone; the ring's first tick fills at 25 s, one tick per 25 s, so it is still empty there), and the
+fourth says `24:58 / paused / start`. The middle of the first version of this app was blank - `draw_ui` fills
 the canvas with the theme background, so it has to be drawn first and the ring and clock on top of
 it; drawn the other way round the widgets' fill covered them, and the timer looked frozen because
 nothing on screen represented time.
