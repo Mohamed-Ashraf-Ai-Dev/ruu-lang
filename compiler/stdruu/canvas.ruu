@@ -572,6 +572,14 @@ impl pixelsink::PixelSink for BufferSink {
   // One upload, of the rectangle that changed. Nothing drawn since the last flush, nothing sent.
   fn flush(&mut self) {
     if self.dx1 <= self.dx0 || self.dy1 <= self.dy0 { return; }
+    // OPEN DEFECT, and the reason this is the whole surface rather than the dirty rectangle it
+    // tracks: through c2d_put_image_data_dirty the blit lands at twice the offset - text drawn at
+    // (16,39) appears at (32,78) - identically on js and on wasm, and clamping the rectangle inside
+    // the image does not change it. The generated page passes (c, d, x, y, sx, sy, sw, sh) to the
+    // host in that order and canvas_host.js forwards them in that order to putImageData, so the
+    // argument path reads correct and the doubling is not yet explained. Until it is, the proved
+    // path ships: 0 of 57600 pixels differ from the reference sink on both backends, where the
+    // dirty-rect version differs on 3888.
     c2d_put_image_data(self.c, self.buf, 0, 0);
     self.dx0 = self.w;
     self.dy0 = self.h;
