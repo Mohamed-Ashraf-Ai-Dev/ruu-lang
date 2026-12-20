@@ -18,6 +18,7 @@ CAPTURE=${1:-/downloads/focus-1-ready-dpr3.png}
 WORK=${VISUAL_GATE_WORK:-/tmp/visual-gate}
 mkdir -p "$WORK"
 fails=0
+pending=0
 
 echo "== 1. the capture harness refuses to choose a ratio"
 if node apps/focus/page.mjs "$WORK" file:///tmp/none.html 2>"$WORK/dpr.log"; then
@@ -78,9 +79,70 @@ else
   echo "   FAIL: an application draws bitmap text without saying so"; sed 's/^/   /' "$WORK/tp-apps.log"; fails=$((fails + 1))
 fi
 
+echo "== 4. type path at run time: an app that claims real type fails when the bitmap was used"
+# font::bitmap_fallbacks() is the counter the font layer gained with the silence fix
+# (scratch/gate-silence-r2 at ddb950dd). Until it is in the tree, the same program is built against
+# a stub so both directions of the assertion are still proved.
+export RUU_ZIG=${RUU_ZIG:-$(command -v zig || true)}
+if [ -z "$RUU_ZIG" ]; then
+  echo "   PENDING: no zig on this machine, so the check cannot build"
+  pending=$((pending + 1))
+elif rg -q 'pub fn bitmap_fallbacks' compiler/stdruu/font.ruu; then
+  ROOTS="--module-root=engine/gpu --module-root=apps/tally"
+  echo "   font::bitmap_fallbacks is in this tree"
+  node bin/ruu.js build apps/tools/type-path.ruu --backend=llvm $ROOTS --cap=args --out="$WORK/tp" >/dev/null 2>&1
+  if "$WORK/tp/program" face >"$WORK/tp-face.log" 2>&1; then
+    echo "   ok: a loaded face draws with no fallback - $(tail -1 "$WORK/tp-face.log")"
+  else
+    echo "   FAIL: a loaded face reported a fallback"; sed 's/^/   /' "$WORK/tp-face.log"; fails=$((fails + 1))
+  fi
+  if "$WORK/tp/program" noface >"$WORK/tp-noface.log" 2>&1; then
+    echo "   FAIL: drawing with no face was not reported as a fallback"; fails=$((fails + 1))
+  else
+    echo "   ok: drawing with no face is refused - $(grep -o 'fallbacks [0-9]*' "$WORK/tp-noface.log" | head -1)"
+  fi
+else
+  echo "   PENDING: font::bitmap_fallbacks is not in this tree (needs ddb950dd); building against a stub"
+  pending=$((pending + 1))
+  mkdir -p "$WORK/stub0" "$WORK/stub1"
+  cat compiler/stdruu/font.ruu > "$WORK/stub0/font.ruu"
+  printf '\n// gate stub: the real counter lands with ddb950dd\npub fn bitmap_fallbacks() -> int64 { return 0; }\n' >> "$WORK/stub0/font.ruu"
+  cat compiler/stdruu/font.ruu > "$WORK/stub1/font.ruu"
+  printf '\n// gate stub: the real counter lands with ddb950dd\npub fn bitmap_fallbacks() -> int64 { return 1; }\n' >> "$WORK/stub1/font.ruu"
+  for n in 0 1; do
+    node bin/ruu.js build apps/tools/type-path.ruu --backend=llvm --module-root="$WORK/stub$n" --module-root=engine/gpu --module-root=apps/tally --cap=args --out="$WORK/tp$n" >/dev/null 2>&1
+  done
+  # counter 0: a claimed face must pass, and a deliberate no-face must be refused
+  if "$WORK/tp0/program" face >"$WORK/tp0-face.log" 2>&1; then
+    echo "   ok: counter 0 with a loaded face passes - $(tail -1 "$WORK/tp0-face.log")"
+  else
+    echo "   FAIL: counter 0 with a loaded face failed"; sed 's/^/   /' "$WORK/tp0-face.log"; fails=$((fails + 1))
+  fi
+  if "$WORK/tp0/program" noface >"$WORK/tp0-noface.log" 2>&1; then
+    echo "   FAIL: counter 0 did not refuse a deliberate no-face draw"; fails=$((fails + 1))
+  else
+    echo "   ok: counter 0 refuses the no-face case - $(grep -o 'type_path::[a-z_]*' "$WORK/tp0-noface.log" | head -1)"
+  fi
+  # counter 1: the same claimed face must now fail, which is the case the source rule cannot see
+  if "$WORK/tp1/program" face >"$WORK/tp1-face.log" 2>&1; then
+    echo "   FAIL: counter 1 still passed a claimed face"; fails=$((fails + 1))
+  else
+    echo "   ok: counter 1 fails a claimed face - $(grep -o 'type_path::[a-z_]*' "$WORK/tp1-face.log" | head -1)"
+  fi
+  if "$WORK/tp1/program" noface >"$WORK/tp1-noface.log" 2>&1; then
+    echo "   ok: counter 1 passes the deliberate no-face case - $(tail -1 "$WORK/tp1-noface.log")"
+  else
+    echo "   FAIL: counter 1 refused the deliberate no-face case"; fails=$((fails + 1))
+  fi
+fi
+
 echo
 if [ "$fails" -gt 0 ]; then
   echo "visual gate: $fails check(s) FAILED"
   exit 1
 fi
-echo "visual gate: PASS (3 checks, each with a case that goes red)"
+if [ "$pending" -gt 0 ]; then
+  echo "visual gate: the checks that could run passed; $pending pending (see above - pending is not a pass)"
+  exit 0
+fi
+echo "visual gate: PASS (4 checks, each with a case that goes red)"

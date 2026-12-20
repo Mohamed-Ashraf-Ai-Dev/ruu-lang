@@ -25,8 +25,15 @@ case that goes red:
   colour over 0.3% of the frame must clear 4.5:1 as text, or 3:1 as a graphic the program names,
   with every ratio and its margin printed. It found the ring at 1.31:1 and the secondary buttons at
   1.48:1 in this set;
-- **text path** - a program that calls the bitmap fallback without a `// bitmap: <why>` marker is
-  refused. It found `tally` drawing its whole screen in the 5x7 table, which is now real type.
+- **text path in the source** - a program that calls the bitmap fallback without a `// bitmap: <why>`
+  marker is refused. It found `tally` drawing its whole screen in the 5x7 table, which is now real
+  type;
+- **text path at run time** - `apps/tools/type-path.ruu` draws and then requires
+  `font::bitmap_fallbacks() == 0` for an app that claims real type, and above zero for a program
+  that draws with no face on purpose. This is the case the source rule cannot see: the call says
+  `font::draw`, the face never loaded, and the bitmap appears anyway. Until the counter lands in the
+  tree (scratch/gate-silence-r2 at ddb950dd) the check builds the same program against a stub and
+  proves both directions of the assertion; the gate reports it as pending, not as a pass.
 
 ## What would have to break
 
