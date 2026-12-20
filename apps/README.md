@@ -1,0 +1,43 @@
+# Real Ruu applications
+
+Five applications, each doing a job a person would run, each with a proof that fails if the thing it
+claims stops being true. They are on this branch only; nothing here touches the compiler.
+
+| app | what it does | what it proves | how it is proved |
+|---|---|---|---|
+| [`zpack`](zpack/) | packs a directory into one archive, lists, verifies, unpacks | the C ABI's out-parameter stack does real work: `owned bytes(out_len)` with `&mut int64` over miniz, on binary payloads a string return would truncate | llvm host run + node's own zlib/sha256 reading the archive independently |
+| [`logstat`](logstat/) | an access-log report: per-route counts, 5xx, p50/p95, skipped lines | one program, four backends, the same bytes out | interpreter, js, llvm and wasm runs, `cmp` on both report files |
+| [`probe`](probe/) | checks a list of HTTP endpoints and exits nonzero when one fails | the network client against a real server and a real TLS host | llvm and js runs; the https body digest equals `curl`'s |
+| [`focus`](focus/) | a pomodoro timer in a browser page | drawing and interaction in a page, with the browser's own type | headless Chrome, a real mouse press, four screenshots inspected |
+| [`tally`](tally/) | an Android counter that saves its count | the APK/AAB path: manifest, resources, dex, v2 signature, two ABIs, no Gradle/SDK | **built, not run** - no KVM, no SDK, no adb, no arm64 device |
+
+Every app has a `proof.sh` (or, for focus, `page.mjs`) that runs the whole thing and exits nonzero
+on the first failure, and a README that says what is proved, what is not, and why.
+
+## What would have to break
+
+- **zpack**: the archive stops verifying - unpack's own re-read-and-hash, or node's independent
+  inflate, disagreeing with the header.
+- **logstat**: the four backends disagreeing on one byte of one report.
+- **probe**: the body digest drifting from `curl`'s.
+- **focus**: the click stops reaching the app, or the clock stops being redrawn - then the running
+  shot stops differing from the ready shot in the clock and the status line.
+- **tally**: the surface the app blits into is not the one the phone shows, or a touch arrives with
+  coordinates the app does not hit-test. A build cannot see that, which is why the claim stops at
+  "built".
+
+## The gap this set makes visible
+
+A page cannot use Ruu's own shaper. `font::draw_face(c: &mut gfx::Canvas, ...)`
+(`compiler/stdruu/font.ruu:215`) draws into `gfx::Canvas`, and `gfx` resolves only to
+`engine/gpu/gfx.llvm.ruu`. On the wasm and js backends that import does not build, so a program in a
+page has no way to reach `font::` - the documented text API is the one that cannot work on the web.
+The workaround is a different module the author has to know about (`canvas`, Canvas 2D over
+`extern "js"`), and text drawn that way is shaped by the browser's font stack, not by the language:
+Arabic in a page comes from the browser, not from Ruu's shaper. This belongs beside "wasm has no
+sockets" in the stdlib gap list, and it is why `focus` draws with `canvas` and not with the
+rasterizer.
+
+Smaller gaps the set hit, in the same list: no streaming deflate through the C ABI (`mz_deflate`
+takes a struct by pointer); `probe` has no concurrency, redirects or auth; `logstat` reads whole
+files; the page has no filesystem, so `focus` cannot persist.
