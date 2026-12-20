@@ -20,8 +20,21 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CI = join(root, '.github/workflows/ci.yml');
 
-// The job ids whose results the verdict must read. A job listed here has to be in the gate's needs.
-const MUST_BE_READ = ['std-differential'];
+// WHICH JOBS THE VERDICT MUST READ IS DERIVED, NOT LISTED. A job that runs the test runner is a
+// lane, and a lane whose result the verdict job does not read is a lane whose red cannot fail the
+// gate. The old version of this test named one lane - std-differential - so trimming any other lane
+// out of `needs` left it green: a hand-written list standing in for a set the file already contains.
+//
+// The four jobs below run tests and are deliberately NOT in the verdict job's `needs`: each gates
+// as its own required check, and each says so in its own header. An entry here is a claim, so the
+// test fails if one of them stops running tests - the same way the skip allowlist fails on an entry
+// whose capability has arrived.
+const GATES_ON_ITS_OWN = new Map([
+  ['smoke', 'the packed tarball smoke test, not a lane over tests/, and it does not depend on the verdict job'],
+  ['bridge', 'the JVM bridge harness: its header says a skip in this job is a failure, so it gates on its own'],
+  ['android-tests', 'the Android surface job, which the file names "(push)"'],
+  ['arabic-gate', 'the Arabic positioning gate, whose four exit codes make a refusal red rather than a pass'],
+]);
 
 // Every job id the workflow declares: two spaces of indent, an identifier, a colon, nothing else.
 function jobIds(text) {
@@ -60,34 +73,58 @@ function needsOf(text, jobId) {
   return null;
 }
 
-// The check itself, over a workflow text, so the control can run it on a mutated copy.
-function unreadLanes(text) {
+// Every job whose steps run the test runner: a lane, whatever it is called.
+function lanes(text) {
+  const lines = text.split('\n');
   const ids = jobIds(text);
-  const needs = needsOf(text, 'test');
-  if (needs === null) throw new Error('the verdict job (test) declares no needs list');
-  return MUST_BE_READ.filter((id) => ids.includes(id) && !needs.includes(id));
+  const out = [];
+  for (let i = 0; i < ids.length; i++) {
+    const start = lines.findIndex((l) => l === `  ${ids[i]}:`);
+    const next = ids.slice(i + 1).map((id) => lines.findIndex((l) => l === `  ${id}:`)).filter((n) => n > start);
+    const end = next.length ? Math.min(...next) : lines.length;
+    const body = lines.slice(start, end).join('\n');
+    if (/tests\/run-tests\.mjs|node --test/.test(body)) out.push(ids[i]);
+  }
+  return out;
 }
 
-test('the verdict job reads every lane this file says it must read', () => {
+// The check itself, over a workflow text, so the controls can run it on a mutated copy.
+function unreadLanes(text) {
+  const needs = needsOf(text, 'test');
+  if (needs === null) throw new Error('the verdict job (test) declares no needs list');
+  return lanes(text).filter((id) => id !== 'test' && !needs.includes(id) && !GATES_ON_ITS_OWN.has(id));
+}
+
+test('the verdict job reads every lane in this file', () => {
   const text = readFileSync(CI, 'utf8');
-  const ids = jobIds(text);
-  const missing = MUST_BE_READ.filter((id) => !ids.includes(id));
-  assert.deepEqual(missing, [], `ci.yml no longer declares ${JSON.stringify(missing)}; if it was renamed, rename it here and say why in the commit`);
-  assert.deepEqual(unreadLanes(text), [],
-    'the verdict job does not read a lane it must read; a lane that runs but is not in needs is a lane whose red cannot fail the gate');
+  const found = unreadLanes(text);
+  assert.deepEqual(found, [],
+    'the verdict job does not read these lanes, so their red cannot fail the gate: ' + found.join(', '));
+  // Say the denominator: a parser that found no lanes would pass this test having checked nothing.
+  assert.ok(lanes(text).length >= 5, `only ${lanes(text).length} lanes were found in ci.yml, which cannot be right`);
   assert.ok(needsOf(text, 'test').length >= 2, 'the verdict job needs at least two lanes, or this test is reading nothing');
+  // An exclusion that no longer runs tests is an exclusion that outlived its claim.
+  const running = new Set(lanes(text));
+  for (const [id, why] of GATES_ON_ITS_OWN) {
+    assert.ok(running.has(id), `${id} is listed as gating on its own (${why}) and no longer runs tests; delete the entry`);
+  }
 });
 
-test('control: the same check fails when the lane is removed from needs', () => {
+test('control: dropping a lane from needs has to fail it, whichever lane', () => {
   const text = readFileSync(CI, 'utf8');
-  const needs = needsOf(text, 'test');
-  const mutated = text.replace(
-    /^( {4}needs: \[)(.*)(\]\s*)$/m,
-    (whole, head, body, tail) => `${head}${body.split(',').map((s) => s.trim()).filter((s) => s && s !== 'std-differential').join(', ')}${tail}`,
-  );
-  assert.notEqual(mutated, text, 'the mutation changed nothing, so this control proves nothing');
-  assert.equal(needsOf(mutated, 'test').includes('std-differential'), false, 'the control did not actually remove the entry');
-  assert.deepEqual(unreadLanes(mutated), ['std-differential'],
-    'the check did not notice the lane being removed from needs, so it cannot catch a future trim');
-  assert.ok(needs.length > needsOf(mutated, 'test').length, 'the control removed no entry from the needs list');
+  for (const lane of ['std-differential', 'kitfont-device', 'sdl3', 'test-lanes']) {
+    const needs = needsOf(text, 'test');
+    const trimmed = needs.filter((id) => id !== lane);
+    const mutated = text.replace(/^( {4}needs: \[)(.*)(\]\s*)$/m, `$1${trimmed.join(', ')}$3`);
+    assert.notEqual(mutated, text, `the mutation for ${lane} changed nothing`);
+    assert.equal(needsOf(mutated, 'test').includes(lane), false, `the control did not remove ${lane}`);
+    assert.ok(unreadLanes(mutated).includes(lane), `removing ${lane} from needs was not noticed, so this check cannot catch a trim`);
+  }
+});
+
+test('control: a new lane outside needs has to fail it', () => {
+  const text = readFileSync(CI, 'utf8');
+  const grown = `${text}\n  newlane:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --test tests/whatever.test.js\n`;
+  assert.ok(lanes(grown).includes('newlane'), 'the control did not add a lane');
+  assert.deepEqual(unreadLanes(grown), ['newlane'], 'a new lane that nothing reads was not reported');
 });
