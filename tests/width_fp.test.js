@@ -50,6 +50,14 @@ const SAMPLES = Math.ceil(CORPUS_N / 8);
 // not turn a correct value into a failure. The probe takes about 10 s here and about 20 s on the
 // slowest runner this has been seen on; ten minutes is the point at which something is stuck rather
 // than slow, and the message says so.
+//
+// THE 600 s HERE IS A HANG GUARD, NOT A BUDGET: it is where something is stuck, not where something
+// is slow. The per-string cost this test pays is the INTERPRETER, not the shaper. Measured on this
+// fixture: about 0.37 ms per fresh string built natively (--backend=llvm) against about 169 ms
+// interpreted, roughly 450x, with identical counts from both builds (n=46 off=46 shift=46 hits=136
+// bad=0). A second probe over a different corpus measured 0.75 ms and 260 ms, about 350x - the ratio
+// is the point, not the absolute. The two builds must print the same counts, which is what makes
+// this the same work at two speeds rather than two different programs.
 const HANG_GUARD_MS = 600000;
 
 function fields(line) {

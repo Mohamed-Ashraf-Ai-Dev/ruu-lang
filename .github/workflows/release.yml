@@ -211,6 +211,40 @@ jobs:
           ls -l "$RUNNER_TEMP/shim/libshimenv.a"
           echo "RUU_SHIMENV=$RUNNER_TEMP/shim/libshimenv.a" >> "$GITHUB_ENV"
 
+      # TWO FILES IN THE REST LANE NEED AN ARTEFACT, NOT A FLAG, and this job built neither. On the
+      # 1.1.0 tag the lane gate stopped the release with `the skips lane did not pass (outcome:
+      # failure)`: tests/kitfont_device.test.js reads an APK (RUU_APK) and tests/sdl.test.js links
+      # libSDL3-host.a, this job handed over neither, and both skipped with a reason
+      # tests/skip-allowlist.txt does not carry. That is the gate working on a gap that was ours.
+      # ci.yml gives each of those files its own job; here they stay in the rest lane, because a
+      # release gate must cover at least what the gate that went green covered - so this job builds
+      # what they need instead of narrowing what it runs.
+      - uses: ./.github/actions/android-toolchain
+
+      - name: Build the APK the kitfont suite reads
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/kitfont-device-apk"
+          mkdir -p "$out"
+          node bin/ruu.js build android examples/physlab/main.ruu --package=com.moashraf.physlab \
+            --name=PhysLab --type=debug-apk --out="$out"
+          apk=$(find "$out" -maxdepth 1 -type f -name '*.apk' | sort | sed -n '1p')
+          if [ -z "$apk" ]; then
+            echo "::error::the build reported success but wrote no APK, so this suite would read nothing"
+            exit 1
+          fi
+          echo "built $apk ($(stat -c %s "$apk") bytes)"
+          echo "RUU_APK=$apk" >> "$GITHUB_ENV"
+
+      - name: Build the SDL3 archive the sdl suite links
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -euo pipefail
+          sh compiler/backend/vendor/sdl3/build.sh
+          test -f compiler/backend/vendor/sdl3/libSDL3-host.a
+          ls -l compiler/backend/vendor/sdl3/libSDL3-host.a
+
       # tests/arabic_wide_asset.test.js runs tools/arabic_wide_audit.py, which imports uharfbuzz and
       # fontTools, and this workflow installed neither: on 48136663127 the three wide-subset cases
       # died at the import line (tools/arabic_wide_audit.py:23, ModuleNotFoundError: No module named
