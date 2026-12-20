@@ -67,6 +67,11 @@ const PER_FILE = {
     'fill_rect', 'round_rect_dist', 'fill_round_rect', 'stroke_round_rect',
     'charset', 'font', 'blur_region', 'shadow_round_rect',
     'rr_scan', 'inside_round_rect', 'fill_round_rect_buf', 'blur_buf', 'shadow_build',
+    // the shadow build, after it stopped allocating per rebuild: the same deliberate difference as
+    // blur_buf and shadow_build above - engine/gpu keeps its own shadow implementation, and this is
+    // that implementation's own set of functions (refill in place, and the silhouette fill, the
+    // blur pass and the tap-table fill it is split into).
+    'shadow_zero', 'shadow_kernel_put', 'fill_shadow_sil', 'blur_shadow',
   ]),
   'examples/demo/kitweb/gfx.canvas.ruu': new Set(['blur_region', 'shadow_round_rect']),
   'examples/gfx/gfx_fb.ruu': new Set(['draw_ui']),

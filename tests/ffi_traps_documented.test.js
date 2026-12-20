@@ -37,6 +37,14 @@ const char* with_nul(void) {
   p[0] = 'a'; p[1] = 0; p[2] = 'b'; p[3] = 0;
   return p;
 }
+
+/* The same payload through the length-carrying return: the count is what makes the NUL survive. */
+char* with_nul_len(long* n) {
+  char* p = malloc(3);
+  p[0] = 'a'; p[1] = 0; p[2] = 'b';
+  *n = 3;
+  return p;
+}
 `;
 
 function sh(cmd, args, opts = {}) {
@@ -73,20 +81,32 @@ test('section 2: a buffer with NUL bytes comes back truncated to the first one',
   assert.equal(r.stdout, '1\na\n', 'the page documents four bytes in and one byte out');
 });
 
-test('section 2: the length-carrying return the item closed against is not in this tree', () => {
-  // Section 2 says the shape is refused, with these two codes. A failure here means the shape
-  // landed: rewrite section 2 of docs/FFI.md to use it, and delete this test.
-  const owned = join(dir, 'owned.ruu');
-  writeFileSync(owned, 'extern "C" fn f(len: &mut int64) -> owned bytes(len);\n\nfn main() { }\n');
-  const a = sh(process.execPath, [cli, 'check', owned], { cwd: root });
-  assert.notEqual(a.status, 0, 'owned bytes(len) parsed, so the length-carrying return landed');
-  assert.match(a.stderr, /error\[E0400\]/, a.stderr);
-
-  const mut = join(dir, 'mutparam.ruu');
-  writeFileSync(mut, 'extern "C" fn f(len: &mut int64) -> int64;\n\nfn main() { }\n');
-  const b = sh(process.execPath, [cli, 'check', mut], { cwd: root });
-  assert.notEqual(b.status, 0, '&mut int64 became an extern parameter');
-  assert.match(b.stderr, /error\[E0901\]/, b.stderr);
+test('section 2: the same NUL-carrying buffer arrives cut through owned string and whole through owned bytes(len)', { skip }, () => {
+  // The page says a `string` result is a NUL-terminated read and that `owned bytes(len)` is the
+  // shape that carries the whole buffer. Both halves are asserted on one C library and one program,
+  // because the claim that matters is the DIFFERENCE: a reader has to be able to see that the two
+  // declarations are not interchangeable, and a run where only the bytes side worked would leave the
+  // page's warning untested.
+  const lib = buildLib();
+  const src = [
+    'extern "C" fn with_nul() -> owned string;',
+    'extern "C" fn with_nul_len(len: &mut int64) -> owned bytes(len);',
+    '',
+    'fn main() {',
+    '  unsafe {',
+    '    let s = with_nul();',
+    '    print(to_string(string::byte_len(s)));',
+    '    var n: int64 = 0;',
+    '    let b = with_nul_len(n);',
+    '    print(to_string(binary::len(b)));',
+    '    print(to_string(n));',
+    '  }',
+    '}',
+    '',
+  ].join('\n');
+  const r = buildAndRun(src, 'nulret', lib);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, '1\n3\n3\n', 'the page documents one byte out of the string result and all three out of bytes(len), with the out-parameter written');
 });
 
 const TO_UTF8 = 'fn main() {\n  let b = binary::concat(binary::from_utf8("a"), binary::zero(1));\n  match binary::to_utf8(b) {\n    Ok(s) => { print("ok, " + to_string(string::byte_len(s)) + " byte(s)"); }\n    Err(e) => { print("err " + e.code); }\n  }\n}\n';
