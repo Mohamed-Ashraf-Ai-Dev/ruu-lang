@@ -3007,6 +3007,16 @@ function freshFieldValue(g, v, depth) {
       // A local Vec of scalars bound once to Vec::new() in this same body: the field gets either the
       // block itself (last use, moved) or a copy of it; both are private to the new struct.
       if (!v.segments || v.segments.length !== 1) return false;
+      // A MODULE GLOBAL of struct type stored into a field: the literal copies it, the same way a
+      // return of a global does, so the new struct owns its own block and the global keeps its own.
+      // Without this a struct whose field is a face copied from a module global - the kit's Metrics -
+      // was refused by the return proof, so the caller kept every frame's block: measured 5.00
+      // blocks / 392.00 B per call on the kit's shape, unchanged by the whole-return clause.
+      {
+        const gv1 = g.globalVars?.get(v.segments[0]);
+        const g1 = gv1?.ty;
+        if (g1 && g1.k === 'named' && g1.kind === 'struct' && g1.name) return true;
+      }
       const ctx = g._ctx?.[g._ctx.length - 1];
       const fd = ctx ? g.fnByName?.get(ctx) : null;
       if (!fd || !fd.body) return false;
