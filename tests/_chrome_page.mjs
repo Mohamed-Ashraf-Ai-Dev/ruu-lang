@@ -33,6 +33,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const GL_ARGS = ['--headless=new', '--no-sandbox', '--disable-gpu-sandbox', '--use-gl=angle',
   '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
 async function launchChrome(args = GL_ARGS) {
+  const startedAt = Date.now();
   const profile = mkdtempSync(join(tmpdir(), 'ruu-cdp-'));
   const child = spawn('google-chrome', [
     ...args,
@@ -44,7 +45,9 @@ async function launchChrome(args = GL_ARGS) {
   child.on('exit', (code, signal) => { exited = signal ?? code; });
   const wsUrl = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      reject(new Error(`chrome printed no DevTools endpoint within 15s (exit ${exited}); stderr: ${JSON.stringify(stderr.slice(-400))}`));
+      reject(new ChromeLaunchError(
+        `chrome printed no DevTools endpoint within 15000 ms (exit ${exited})`,
+        { waitedMs: Date.now() - startedAt, exit: exited, stderr }));
     }, 15000);
     child.stderr.on('data', (d) => {
       stderr += d.toString();
@@ -53,7 +56,9 @@ async function launchChrome(args = GL_ARGS) {
     });
     child.on('exit', () => {
       clearTimeout(timer);
-      reject(new Error(`chrome exited (${exited}) before its DevTools endpoint was up; stderr: ${JSON.stringify(stderr.slice(-400))}`));
+      reject(new ChromeLaunchError(
+        `chrome exited (${exited}) before its DevTools endpoint was up`,
+        { waitedMs: Date.now() - startedAt, exit: exited, stderr }));
     });
   });
   return { child, wsUrl, profile };
@@ -115,13 +120,17 @@ const FATAL_BOOT = /window-error|unhandled-rejection|compile-failed|run-error/;
  *   report what was actually on the page instead of nothing.
  */
 export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 25, quietMs = 250, screenshotPath = null, args = GL_ARGS } = {}) {
-  const result = { html: '', ready: false, settled: false, timedOut: false, boot: null, pending: null, error: null, elapsedMs: 0, cleanupError: null, screenshot: null };
+  const result = { html: '', ready: false, settled: false, timedOut: false, boot: null, pending: null, error: null, elapsedMs: 0, cleanupError: null, screenshot: null, chromeVersion: null, launchError: null };
   const started = Date.now();
   let launched;
   let cdp;
   try {
     launched = await launchChrome(args);
     cdp = await connectRetry(launched.wsUrl);
+    // WHICH BROWSER, ASKED OF THE BROWSER. A dump that produced nothing is worth nothing to the next
+    // reader without the version of the thing that produced it, and the version is also how a
+    // "worked yesterday" claim gets checked against the runner that failed.
+    try { const v = await cdp.send('Browser.getVersion'); result.chromeVersion = v?.product ?? null; } catch { result.chromeVersion = null; }
     const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
     await cdp.send('Page.enable', {}, sessionId);
@@ -197,6 +206,12 @@ export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 
     result.html = (await evaluate('document.documentElement.outerHTML')) ?? '';
   } catch (e) {
     result.error = String((e && e.message) || e);
+    // A LAUNCH FAILURE AND A PAGE FAILURE ARE NOT THE SAME FACT, and collapsing both into `error`
+    // is how a browser that never started reads as a page that misbehaved. The launch keeps its own
+    // named outcome here so the precondition below can say which one it was.
+    if (e instanceof ChromeLaunchError) {
+      result.launchError = { name: e.name, outcome: e.outcome, message: e.message, stderr: e.stderr ?? '', waitedMs: e.waitedMs ?? null };
+    }
   } finally {
     cdp?.close();
     if (launched) {
@@ -328,10 +343,14 @@ export class ChromeLaunchError extends Error {
   }
 }
 
-export async function launchChromeOnPort(extraArgs = [], { bin = 'google-chrome', deadlineMs = 20000 } = {}) {
+export async function launchChromeOnPort(extraArgs = [], { bin = 'google-chrome', deadlineMs = 20000, spawnFn = spawn } = {}) {
   const profile = mkdtempSync(join(tmpdir(), 'ruu-port-'));
   const started = Date.now();
-  const child = spawn(bin, [...extraArgs, '--remote-debugging-port=0', `--user-data-dir=${profile}`],
+  // THE CALLER MAY OWN THE SPAWN. tests/browser_group.mjs spawns detached and records the process
+  // group, and a browser that is not spawned there cannot be torn down by stopBrowser() - so a file
+  // that already launches through spawnBrowser() passes it here rather than losing that ownership to
+  // get an OS-chosen port. One launcher, two spawn policies, no second port.
+  const child = spawnFn(bin, [...extraArgs, '--remote-debugging-port=0', `--user-data-dir=${profile}`],
     { stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';
   let exited = null;
@@ -343,14 +362,21 @@ export async function launchChromeOnPort(extraArgs = [], { bin = 'google-chrome'
     child.on('error', (e) => reject(new ChromeLaunchError(
       `chrome could not be spawned (${bin}): ${e.message}`, { waitedMs: Date.now() - started, stderr })));
   });
-  const port = await Promise.race([spawnFailure, new Promise((resolve, reject) => {
+  const reported = await Promise.race([spawnFailure, new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new ChromeLaunchError(
       `chrome printed no DevTools endpoint within ${deadlineMs} ms (port was the OS's to choose; exit ${exited})`,
       { waitedMs: Date.now() - started, exit: exited, stderr })), deadlineMs);
     child.stderr.on('data', (d) => {
       stderr += d.toString();
-      const m = /DevTools listening on ws:\/\/[^:]+:(\d+)\//.exec(stderr);
-      if (m) { clearTimeout(timer); resolve(Number(m[1])); }
+      // The whole url, not only the port: a caller that already has its own careful endpoint
+      // resolution (tests/backend-html.test.js does) can use the line as the line instead of
+      // re-parsing stderr for it.
+      const m = /DevTools listening on (wss?:\/\/\S+)/.exec(stderr);
+      if (m) {
+        const p = /:(\d+)\//.exec(m[1]);
+        clearTimeout(timer);
+        resolve({ wsUrl: m[1], port: Number(p ? p[1] : NaN) });
+      }
     });
     child.on('exit', () => {
       if (exited === null) return;
@@ -359,5 +385,76 @@ export async function launchChromeOnPort(extraArgs = [], { bin = 'google-chrome'
         `chrome exited (${exited}) before its DevTools endpoint was up`, { waitedMs: Date.now() - started, exit: exited, stderr }));
     });
   })]);
-  return { child, port, profile, stderrTail: () => stderr.slice(-400) };
+  return { child, port: reported.port, wsUrl: reported.wsUrl, profile, stderrTail: () => stderr.slice(-400) };
+}
+
+// ---- An empty dump is a precondition, not a verdict -------------------------------------------
+//
+// Run 50257314102 reported tests/canvas_host.test.js's js variant as "the page produced no output
+// (dump 0 bytes, no <pre id="out"> in it); ok lines 0 of 93 expected" - 93 failed assertions about
+// the canvas program, on a run where the wasm variant of the same check passed in 8,953 ms. Nothing
+// about the program had been observed; the harness had a dump that contained nothing and turned it
+// into a product verdict. Same shape as a missing emulator read as a device red.
+//
+// So the condition has a name and its own class, and it asserts nothing about the program. The line
+// a reader sees is the deliverable: it says this is the instrument, names the browser's own state,
+// and leaves the failure dump on disk so the next person does not have to reproduce it.
+//
+// IT IS NARROW ON PURPOSE. It fires only when the page produced NO output at all. A page that
+// printed 50 of 93 checks and never signalled ready is a program that did not finish, and that stays
+// a product failure with the assertions below it - a precondition that swallowed that case would
+// make a red go away by making the gate blind.
+export class PageUnavailableError extends Error {
+  constructor(message, { outcome, dumpBytes = null, preOutBytes = null, ready = false, elapsedMs = null,
+    deadlineMs = null, boot = null, pageError = null, launchError = null, chromeVersion = null,
+    launchStderr = '', dumpPath = null } = {}) {
+    super(message);
+    this.name = 'PageUnavailableError';
+    this.outcome = outcome;
+    this.dumpBytes = dumpBytes;
+    this.preOutBytes = preOutBytes;
+    this.ready = ready;
+    this.elapsedMs = elapsedMs;
+    this.deadlineMs = deadlineMs;
+    this.boot = boot;
+    this.pageError = pageError;
+    this.launchError = launchError;
+    this.chromeVersion = chromeVersion;
+    this.launchStderr = launchStderr;
+    this.dumpPath = dumpPath;
+  }
+}
+
+/**
+ * Assert that the browser produced something to judge, and throw a NAMED PageUnavailableError when
+ * it did not. Returns the page unchanged when there is output.
+ */
+export function requirePageOutput(page, { dumpPath = null, deadlineMs = null, launchStderr = '' } = {}) {
+  const html = page?.html ?? '';
+  const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(html);
+  const preOutBytes = m ? m[1].length : null;
+  if (m && m[1].length > 0) return page; // the program said something; judge it on what it said
+  const launchError = page?.launchError ?? null;
+  const outcome = launchError ? 'page-never-launched' : 'page-produced-nothing';
+  let wrote = null;
+  if (dumpPath) {
+    try { writeFileSync(dumpPath, html); wrote = dumpPath; } catch (e) { wrote = `could not write ${dumpPath}: ${(e && e.message) || e}`; }
+  }
+  const stderrTail = launchStderr || launchError?.stderr || '';
+  const message =
+    `the browser produced nothing, so this is the instrument and not the program under test - ` +
+    `no assertion about the program has run: ` +
+    `dump ${html.length} bytes, ${m ? 'an empty <pre id="out">' : 'no <pre id="out"> in it'}; ` +
+    `the page ${page?.ready ? `signalled ready after ${page.elapsedMs} ms` : `never signalled ready (deadline ${deadlineMs ?? 'unknown'} ms, waited ${page?.elapsedMs ?? 'unknown'} ms)`}` +
+    `; boot record ${JSON.stringify(page?.boot ?? null)}` +
+    `; page error ${JSON.stringify(page?.error ?? null)}` +
+    `; browser version ${page?.chromeVersion ?? 'not reported'}` +
+    `; launch ${launchError ? `FAILED (${launchError.outcome}): ${launchError.message}` : 'ok'}` +
+    (stderrTail ? `; chrome stderr tail ${JSON.stringify(String(stderrTail).slice(-300))}` : '') +
+    `; failure dump ${wrote ?? 'not written'}`;
+  throw new PageUnavailableError(message, {
+    outcome, dumpBytes: html.length, preOutBytes, ready: !!page?.ready, elapsedMs: page?.elapsedMs ?? null,
+    deadlineMs, boot: page?.boot ?? null, pageError: page?.error ?? null, launchError,
+    chromeVersion: page?.chromeVersion ?? null, launchStderr: stderrTail, dumpPath: wrote,
+  });
 }

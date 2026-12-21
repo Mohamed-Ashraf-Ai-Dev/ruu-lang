@@ -7,16 +7,18 @@
 // were not in it. The value now carries its own ownership, and the binding frees what the
 // emitter actually copied.
 //
-// The check is retention, not allocation: peak RSS read from /proc while the program runs, at
-// 200,000 and at 1,000,000 iterations on the same binary, so the comparison is 800,000 extra
-// copies. 800,000 of the smallest leak here (32 bytes) is 25 MB, far over the bound. The same run also checks the arithmetic, because
-// a free of a block somebody still holds shows up as a wrong answer or a crash, not as a number.
+// The check is the allocation count, not retention-as-a-peak: tools/leak/mtrack_live.c counts the
+// blocks and bytes outstanding at exit, at 1,000,000 and at 2,000,000 iterations on the same
+// binary. This test used to read peak RSS from /proc at 200,000 and 1,000,000 and assert the growth
+// stayed under 3000 kB; a peak is a high-water mark, and 32 bytes a copy is one block a copy that a
+// peak cannot count. The same run also checks the arithmetic against the interpreter, because a
+// free of a block somebody still holds shows up as a wrong answer or a crash, not as a number.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-ownedcopy-'));
@@ -97,18 +99,20 @@ fn main() -> Result<()> {
 const file = join(dir, 'owned_copy.ruu');
 writeFileSync(file, SRC);
 
-const peakRssKb = (bin, shape, arg) => new Promise((resolve, reject) => {
-  const p = spawn(bin, [shape, arg], { stdio: 'ignore' });
-  let peak = 0;
-  const tick = setInterval(() => {
-    try {
-      const m = /VmHWM:\s+(\d+) kB/.exec(readFileSync(`/proc/${p.pid}/status`, 'utf8'));
-      if (m) peak = Math.max(peak, Number(m[1]));
-    } catch { /* the process is gone, or /proc is not this kind of system */ }
-  }, 2);
-  p.on('error', (e) => { clearInterval(tick); reject(e); });
-  p.on('exit', (code) => { clearInterval(tick); resolve({ code, peak }); });
-});
+// Blocks outstanding at exit, from tools/leak/mtrack_live.c.
+const shim = () => {
+  const so = join(dir, 'mtrack_live.so');
+  const r = spawnSync('cc', ['-shared', '-fPIC', '-O2', '-o', so, join(process.cwd(), 'tools/leak/mtrack_live.c'), '-ldl'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `the allocation counter must build: ${r.stdout}${r.stderr}`);
+  return so;
+};
+const live = (bin, shape, arg, so) => {
+  const r = spawnSync(bin, [shape, arg], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so } });
+  assert.equal(r.status, 0, `crashed: ${r.stdout}${r.stderr}`);
+  const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
+  assert.ok(m, `the counter printed no exit line: ${r.stderr}`);
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout };
+};
 
 test('llvm: a struct copy handed out of a block, an if, a call or a nested field is released', async (t) => {
   const a = getBackend('llvm').available();
@@ -128,16 +132,21 @@ test('llvm: a struct copy handed out of a block, an if, a call or a nested field
     assert.equal(run.stdout.trim(), ref.stdout.trim(), `${shape} computes the same answer on llvm and the interpreter`);
   }
 
+  const so = shim();
   for (const shape of ['block', 'if', 'call', 'nested']) {
-    const few = await peakRssKb(bin, shape, '200000');
-    const many = await peakRssKb(bin, shape, '1000000');
-    assert.equal(few.code, 0, `${shape}: the 200,000-iteration run finished`);
-    assert.equal(many.code, 0, `${shape}: the 1,000,000-iteration run finished`);
-    // Both runs are on the same binary and differ only in 800,000 more copies. The smallest leak
-    // measured here was 32 bytes a copy, so a leak is at least 25 MB of growth between the two;
-    // the bound is a fraction of that, and a run that frees what it copies grows only by the
-    // allocator's own slack.
-    const grew = many.peak - few.peak;
-    assert.ok(grew < 3000, `${shape}: 800,000 further copies retained ${grew} kB (${few.peak} -> ${many.peak})`);
+    // Both counts carry seven-digit arguments, so the parsed argument strings are the same size and
+    // the byte totals are comparable as well as the block counts.
+    const few = live(bin, shape, '1000000', so);
+    const many = live(bin, shape, '2000000', so);
+    // Both runs are on the same binary and differ only in 1,000,000 more copies. The smallest leak
+    // measured here was 32 bytes a copy - one block a copy - so a leak is 1,000,000 more blocks
+    // outstanding between the two; a run that frees what it copies leaves the same count.
+    for (const [r, n] of [[few, '1000000'], [many, '2000000']]) {
+      assert.match(r.out, new RegExp(`^done ${shape} ${n} -?\\d+(\\.\\d+)?\\n$`), `${shape}: the ${n}-iteration loop must actually run`);
+      assert.notEqual(r.out.trim(), `done ${shape} ${n} 0`, `${shape}: the ${n}-iteration loop must add something up`);
+    }
+    console.log(`${shape}: blocks ${few.blocks} at 1000000, ${many.blocks} at 2000000 (${((many.blocks - few.blocks) / 1000000).toFixed(3)} per copy); bytes ${few.bytes} -> ${many.bytes}`);
+    assert.equal(many.blocks, few.blocks, `${shape}: 2,000,000 copies left ${many.blocks} blocks outstanding at exit, 1,000,000 left ${few.blocks}`);
+    assert.equal(many.bytes, few.bytes, `${shape}: 2,000,000 copies left ${many.bytes} B outstanding at exit, 1,000,000 left ${few.bytes} B`);
   }
 });

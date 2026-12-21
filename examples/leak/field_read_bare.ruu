@@ -1,0 +1,31 @@
+// A STRING FIELD READ INTO A BINDING THAT OUTLIVES THE CONTAINER, form: bare.
+// The value is a run-time heap string (to_string + concat), so there is a block to own. The container's
+// block ends before the binding is read, so a shared block would print garbage under MALLOC_PERTURB.
+// THE COUNT IS NOW ZERO: the element-fields walk frees the element's string field and the binding
+// frees its own copy, so this row reads 0.00 blocks / 0.00 B per iteration. It read 1.00 / 32.00 until
+// that walk was granted, which needed a per-field freshness proof - the field is filled by a local
+// this body built, not by a literal and not by a local mentioned elsewhere.
+// THIS ROW IS A VALUE-AND-COUNT PAIR: the program prints what it read on the first iteration and the
+// length it read on every one, and the row pins both.
+struct Tag { n: int32, s: string }
+fn one(i: int64) -> int64 {
+  var kept: string = "";
+  {
+    var xs: Vec<Tag> = Vec::new();
+    var s: string = to_string(1000 + i);
+    s = s + "xxxxxxxxxxxxxxxx";
+    xs.push(Tag { n: 1, s: s });
+    kept = xs[0].s;
+  }
+  if i == 0 { print(kept); }
+  return len(kept) as int64;
+}
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n { acc = acc + one(i); i += 1; }
+  print("done field-read-bare " + to_string(n) + " acc {acc}");
+  return core::ok(());
+}
