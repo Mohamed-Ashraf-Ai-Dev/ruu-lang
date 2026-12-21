@@ -185,7 +185,16 @@ function counts() {
   }
   const files = readFileSync(filesFile, 'utf8').split('\n').map((s) => s.trim()).filter(Boolean);
   const c = tapCounts(tap);
-  const record = { lane, lanes: n, files, tests: c.tests, pass: c.pass, fail: c.fail, skipped: c.skipped, complete: c.complete, why: c.why };
+  // Per-file case counts, so the record the union job reads is enough to hold every file to the
+  // number of cases it registered last time. Without this the artifact carries the file LIST and the
+  // lane's aggregate, and a file that lost cases is invisible to anything downstream - the count
+  // reconciles against the lane and says nothing about the file.
+  const perFile = {};
+  for (const line of readFileSync(tap, 'utf8').split('\n')) {
+    const m = line.match(/RUU-RUN: ok (\S+) - (\d+) tests?,/);
+    if (m) perFile[m[1]] = Number(m[2]);
+  }
+  const record = { lane, lanes: n, files, tests: c.tests, pass: c.pass, fail: c.fail, skipped: c.skipped, complete: c.complete, why: c.why, per_file: perFile };
   writeFileSync(out, `${JSON.stringify(record, null, 1)}\n`);
   console.log(`lane ${lane}: ${files.length} files, tests ${c.tests}, pass ${c.pass}, fail ${c.fail}, skipped ${c.skipped}, complete ${c.complete}`);
   if (c.why) console.log(`lane ${lane}: ${c.why}`);
@@ -266,11 +275,20 @@ function check() {
   // cases were not counted, and a dynamic count cannot be pinned to the test. 99.5% of the recorded
   // baseline is the bar; the number and the reason live in tools/test-lane-weights.json.
   const floor = typeof w.count_floor?.value === 'number' ? w.count_floor.value : Math.floor(baseline * 0.995);
-  console.log('| lane | files | tests | pass | fail | complete |');
-  console.log('| --- | --- | --- | --- | --- | --- |');
+  // Every lane row has to add up. A row reading "893 tests, 891 pass, 0 fail" left two cases
+  // unaccounted for and the table had no column that could have said so - a number that reconciles
+  // against nothing is the same defect as a count that cannot tell "passed" from "did not run".
+  console.log('| lane | files | tests | pass | fail | skip | complete |');
+  console.log('| --- | --- | --- | --- | --- | --- | --- |');
   for (let lane = 0; lane < n; lane++) {
     const r = byLane.get(lane) || {};
-    console.log(`| ${lane} | ${(r.files || []).length} | ${r.tests} | ${r.pass} | ${r.fail} | ${r.complete} |`);
+    console.log(`| ${lane} | ${(r.files || []).length} | ${r.tests} | ${r.pass} | ${r.fail} | ${r.skipped} | ${r.complete} |`);
+    const parts = [r.pass, r.fail, r.skipped];
+    if (parts.some((x) => typeof x !== 'number')) {
+      errors.push(`lane ${lane} does not say how many of its ${r.tests} cases passed, failed and skipped (pass ${r.pass}, fail ${r.fail}, skip ${r.skipped}), so its row reconciles against nothing`);
+    } else if (r.pass + r.fail + r.skipped !== r.tests) {
+      errors.push(`lane ${lane} reports ${r.tests} tests but ${r.pass} passed, ${r.fail} failed and ${r.skipped} were skipped: ${r.tests - (r.pass + r.fail + r.skipped)} case(s) are in no column, which is a case that ran and was not counted or a count that ran over a case that did not`);
+    }
   }
   console.log('');
   console.log(`union: ${ran.size} of ${files.length} files in this tree's pool, ${sum} tests in total, floor ${floor} against a recorded ${baseline}`);
@@ -283,7 +301,13 @@ function check() {
   for (const error of errors) console.log(`::error::${error}`);
   if (errors.length) {
     console.log(`test-lanes: ${errors.length} problem(s) with the lane union`);
-    process.exit(1);
+    // exitCode, not exit(): on a pipe process.exit() drops whatever has not been flushed, and with
+    // ~670 per-file errors the last of them - the ones a reader most needs, because they are the
+    // specific defect rather than the file list - were cut off at the buffer boundary. A gate whose
+    // final errors are invisible is a gate that reports "675 problems" and names none of the ones
+    // that matter.
+    process.exitCode = 1;
+    return;
   }
   console.log('test-lanes: the union of the lanes is this tree exactly once');
 }
