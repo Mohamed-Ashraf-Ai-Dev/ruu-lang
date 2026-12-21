@@ -93,12 +93,19 @@ program_died() { # program_died <logcat file the program writes to> [marker the 
 # it closed everything is the leak, and an empty list is the witness the lost line was standing in
 # for.
 #
-# Prints the number of entries for that PID. Exit 2 when the section is not in the dump at all: an
-# instrument that cannot see is never a pass.
+# Prints the number of entries for that PID. An instrument that cannot see is never a pass, so it
+# refuses - and it refuses with a DIFFERENT code for each way it can fail, because a caller that
+# collapses them cannot say what went wrong:
+#   2  the dump file is not readable
+#   3  the dump has no "Active Camera Clients:" section
+#   4  the client section could not be read (no "]"/"[]" terminator, or longer than any real list)
+# The device loop only tests success, so the distinct codes cost it nothing; the host test that
+# drives this function is where they matter, because a red that cannot name its own cause is how a
+# real defect gets read as a flake.
 camera_service_clients_for_pid() { # camera_service_clients_for_pid <dumpsys file> <pid>
   local dump=$1 pid=$2 section n
   [ -r "$dump" ] || return 2
-  tr -d '\r' < "$dump" | grep -q '^Active Camera Clients:' || return 2
+  tr -d '\r' < "$dump" | grep -q '^Active Camera Clients:' || return 3
   # The list is "[", one line per client, "]" - and the single line "[]" when nothing is open. Ending
   # the section on a line that is exactly "]" alone ran to the end of the dump on an empty list: it
   # swallowed the event log and the per-camera sections below, and matched a stale "Client PID:" line
@@ -109,7 +116,7 @@ camera_service_clients_for_pid() { # camera_service_clients_for_pid <dumpsys fil
     seen && ($0 == "]" || $0 == "[]") { done = 1; exit }
     seen { if (++n > 200) exit 9; print }
     END { if (!done) exit 9 }
-  ') || return 2
+  ') || return 4
   # An entry is "(Camera ID: 10, Cost: 100, PID: 11511, ...)". The "Client PID:" lines further down
   # the dump belong to a cached previous session and never start with "(".
   n=$(printf '%s\n' "$section" | grep -cE "^\(.*PID: ${pid}([^0-9]|$)" || true)
