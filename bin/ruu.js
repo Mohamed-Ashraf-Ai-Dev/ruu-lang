@@ -676,6 +676,7 @@ try {
         const r = await buildProjectZip({
           zipPath: appFile, type: flagValue('--type'), outDir: flagValue('--out') ?? 'build',
           keystorePath: flagValue('--keystore'), keyAlias: flagValue('--key-alias'), passFile: flagValue('--keystore-pass-file'),
+          lto: flags.has('--lto'),
           links: listFlags('--links'), queries: listFlags('--queries'),
           compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed'), log: (m) => console.log(m),
         });
@@ -709,6 +710,7 @@ try {
         orientation: bm?.orientation, minSdk: bm?.minSdk, targetSdk: bm?.targetSdk,
         type: flagValue('--type') ?? bm?.type ?? undefined, fullscreen: argv.includes('--no-fullscreen') ? false : (bm?.fullscreen ?? true), keystorePath: flagValue('--keystore') ?? (bm?.keystore ? join(bdir, bm.keystore) : undefined), keyAlias: flagValue('--key-alias') ?? bm?.keyAlias ?? undefined,
         passFile: flagValue('--keystore-pass-file') ?? (bm?.keystorePassFile ? join(bdir, bm.keystorePassFile) : undefined), outDir: flagValue('--out') ?? undefined,
+        lto: flags.has('--lto'),
         links: [...(bm?.links ?? []), ...listFlags('--links')], queries: [...(bm?.queries ?? []), ...listFlags('--queries')],
         // android:allowBackup and android:largeHeap are opt-in and android:windowSoftInputMode is a
         // value, so each flag only sets what it names; the manifest keeps the platform default otherwise.
