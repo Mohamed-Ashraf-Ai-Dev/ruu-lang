@@ -222,21 +222,26 @@ console.log(`defined outside RUU_RT_C (${derived.otherChunk.size}): ${[...derive
 console.log(`UNPROVEN RETURN PATHS (${derived.odd.length}) - never belong in either table:`);
 for (const o of derived.odd) console.log(`    ${o.name}${o.anyReadable ? '  (mixed)' : ''}: ${o.bad.map((x) => x.why).join(' | ')}`);
 
-// --write IS DISABLED, and the reason is NOT the 28. Those were entries no native mapped to, deleted in
-// dcba8b2f ("delete the 28 entries no native maps to") - the comment here used to say they were
-// helper-returning entries this rule cannot see, which was never true of the table it sat above: the
-// table's own comment in llvm.js has the history right. The real reason --write is off is that the
-// tables and this rule have not been reconciled yet: 59 natives are proven and unmarked, and writing
-// from here would add them in one commit nobody can review. The rule that under-approximates is the
-// safe direction only while it is not writing.
+// --write REWRITES BOTH TABLES FROM THE SOURCE, and it refuses rather than subtracts: if the tables
+// name an entry this rule cannot prove, writing would delete the mark, and a table rewritten from a
+// rule that under-approximates turns a leak into nothing at all. The generator was once disabled here
+// on the stated ground that 28 entries returned helpers it could not see; those 28 were entries no
+// native mapped to, deleted in dcba8b2f, and the ground was never true of the table above. What makes
+// --write safe now is not a comment: it is that the resolver proves every marked entry and the tables
+// agree with it in both directions, which the test beside this file checks.
 if (process.argv.includes('--write')) {
+  const bad0 = (r.dangerous || []).length + (b.dangerous || []).length + (r.dead || []).length + (b.dead || []).length;
+  if (bad0) {
+    console.log(`REFUSED: ${bad0} table entries this rule cannot prove; fix them, never write them away`);
+    process.exit(2);
+  }
   const emit = (name, set) => `const ${name} = new Set([\n${[...set].sort().map((n) => `  '${n}',`).join('\n')}\n]);`;
   let out = src;
   if (handResult) out = out.replace(/const FRESH_RESULT_NATIVES = new Set\(\[[\s\S]*?\]\);/, emit('FRESH_RESULT_NATIVES', derived.result));
   if (handBytes) out = out.replace(/const FRESH_BYTES_NATIVES = new Set\(\[[\s\S]*?\]\);/, emit('FRESH_BYTES_NATIVES', derived.bytes));
-  console.log('REFUSED: --write stays off until the tables and the resolver are reconciled; see the comment above');
-  process.exit(2);
   writeFileSync(file, out);
+  console.log(`WROTE ${file}: FRESH_RESULT_NATIVES ${derived.result.size}, FRESH_BYTES_NATIVES ${derived.bytes.size}`);
+  process.exit(0);
 }
 
 // A dead entry is not dangerous, but it is a false claim in a table that exists to be evidence, and
