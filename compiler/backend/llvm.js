@@ -5488,7 +5488,7 @@ function keepIrOnFailure(dir) {
 }
 
 function crossEmit(zig, ll, target, opts, prof) {
-  if (prof.lto && (target.kind === 'android' || target.windows || target.macos)) throw new UnsupportedByBackend('llvm', null, `--lto is not supported for the ${target.name} target yet`);
+  if (prof.lto && (target.windows || target.macos)) throw new UnsupportedByBackend('llvm', null, `--lto is not supported for the ${target.name} target yet`);
   const dir = mkdtempSync(join(tmpdir(), 'ruu-cross-'));
   const run = (args, maxLines = 12) => {
     try {
@@ -5580,7 +5580,9 @@ function crossEmit(zig, ll, target, opts, prof) {
     const rtDirX = rtCacheDir(zig, ['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrcX, includeRoots(target.kind === 'android' ? ANDROID_RUNTIME_INCLUDE_ROOTS : RUNTIME_INCLUDE_ROOTS));
     const rtObjX = join(rtDirX, 'ruu_rt.o');
     const rtTmpX = join(rtDirX, `ruu_rt.${process.pid}.o`);
-    run(['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, '-c', join(rtDirX, 'ruu_rt.c'), '-o', rtTmpX]);
+    // --lto compiles the runtime to bitcode as well, so the linker optimizes the program and the
+    // runtime together: on Android the .so is the whole of the app's code, so that is where LTO pays.
+    run(['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, ...(prof.lto ? ['-flto'] : []), '-c', join(rtDirX, 'ruu_rt.c'), '-o', rtTmpX]);
     renameSync(rtTmpX, rtObjX);
     try { unlinkSync(join(rtDirX, `claim.${process.pid}`)); } catch {}
     let outName, files;
@@ -5619,7 +5621,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       // names text:: does not carry FreeType and HarfBuzz.
       const textLibs = textLink(target, ll);
       try {
-        run([textLibs.length ? 'c++' : 'cc', '-target', target.triple, '-ffreestanding', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-fPIC', 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibs, ...sqlLibs, ...minizLibs, ...pcre2Libs, '-Wl,--no-as-needed', ...androidLibs, // by path: `-lc` would make zig look for a libc it lacks
+        run([textLibs.length ? 'c++' : 'cc', '-target', target.triple, '-ffreestanding', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-fPIC', ...(prof.lto ? ['-flto'] : []), 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibs, ...sqlLibs, ...minizLibs, ...pcre2Libs, '-Wl,--no-as-needed', ...androidLibs, // by path: `-lc` would make zig look for a libc it lacks
           // with real NDK stubs every reference must resolve at link time; --no-undefined makes
           // an unexported bionic symbol a build error instead of a dlopen failure on the phone
           ...(strictLink ? ['-Wl,--no-undefined'] : []),
