@@ -93,9 +93,14 @@ test('scope-exit shapes: what each costs per iteration, at a size the counter ca
     assert.equal(b.status, 0, `${name}: ${b.stdout}${b.stderr}`);
     const r = spawnSync(join(out, 'program'), [String(k)], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so, MALLOC_CHECK_: '3', MALLOC_PERTURB_: '165' } });
     assert.equal(r.status, 0, `${name} at n=${k} exited ${r.status} - a free of a block the tail points into shows up here: ${r.stdout}${r.stderr}`);
-    assert.ok(!/LIVE SATURATED/.test(r.stderr), `${name} at n=${k}: the counter saturated, so this row is void: ${r.stderr}`);
-    const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
+    const m = /LIVE total=(\d+) bytes=(\d+) allocs=(\d+)/.exec(r.stderr);
     assert.ok(m, `${name} at n=${k}: no counter line: ${r.stderr}`);
+    // THE NUMBER'S HEALTH, on a counter that has no table to fill. This assertion used to read "the
+    // counter did not saturate", and a counter with no capacity can never saturate, so kept as it was
+    // it would have been a green that cannot fail. What can still go wrong is the shape allocating
+    // nothing at all - a vanished allocation reports the same flat pair a clean shape does - so the
+    // row now asserts that the counter saw allocation calls, which is strictly stronger.
+    assert.ok(Number(m[3]) > 0, `${name} at n=${k}: the counter saw no allocation call at all, so this row would be a verdict on nothing: ${r.stderr}`);
     return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout.trim() };
   };
   // The count and the reasons the header talks about, derived from ROWS instead of restated in a
