@@ -1709,6 +1709,12 @@ const ELEM_FIELD_METHODS = new Set(['push', 'len', 'is_empty']);
 // leak when freed. Everything that could put a string in by another route refuses: an index store into
 // the field, an assignment to the field itself, and any closure in the block, which could capture the
 // field and push later.
+// THE GENERAL FORM, WHICH OUTLIVES THIS BUG AND APPLIES TO THE WALKER BELOW TOO: a walker that answers
+// "nothing here does X" is only sound if it has also established that nothing REACHABLE from here can
+// do X - and a call is exactly what breaks the second half. "No push in this block" does not mean "the
+// elements are not built here" when a callee can push, and reading that silence as proof is what
+// produced a shipped abort in a valid program (munmap_chunk(): invalid pointer, exit 134, at
+// e6477ddf). Any new field*ElementsBuiltHere walker owes the same answer: name what a call can hide.
 function fieldStringElementsBuiltHere(g, name, field, nodes) {
   let ok = true;
   const seen = new Set();
@@ -1735,8 +1741,18 @@ function fieldStringElementsBuiltHere(g, name, field, nodes) {
     // static literal: `add(&mut b, "k")` aborted with "munmap_chunk(): invalid pointer", exit 134,
     // on e6477ddf. Silence is not proof here, which is the same lesson as a predicate that reads the
     // wrong field name.
+    // A WALKER THAT ANSWERS "nothing here does X" IS ONLY SOUND IF IT HAS ALSO ESTABLISHED THAT
+    // NOTHING REACHABLE FROM HERE CAN DO X, and a call is exactly what breaks the second half.
     if (n.type === 'Call' && Array.isArray(n.args)
       && n.args.some((a) => isP(a) || (a && a.type === 'Borrow' && isP(a.operand)))) { ok = false; return; }
+    // A METHOD CALL HANDS THE STRUCT BY &mut TOO, and a method's receiver is not a Borrow node, so the
+    // rule above does not see it: `b.add("k")` with `fn add(&mut self, s: string) { self.xs.push(s); }`
+    // put a static literal in the field and aborted on e6477ddf with exit 134. The receiver is the
+    // hand-over. The by-value half of the rule above is DEFENSIVE, not necessary: a by-value struct
+    // parameter cannot push at all - `fn add(b: B, s: string) { b.xs.push(s); }` is refused at build
+    // time with E0300 because 'b' is not mutable and `var` is not available for a parameter.
+    if ((n.type === 'MethodCall' && isP(n.object))
+      || (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isP(n.callee.object))) { ok = false; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
       if (v && typeof v === 'object') walk(v);
