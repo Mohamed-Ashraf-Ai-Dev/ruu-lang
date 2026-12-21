@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
-import { dumpPageWhenReady } from './_chrome_page.mjs';
+import { dumpPageWhenReady, GL_ARGS } from './_chrome_page.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const cli = join(root, 'bin', 'ruu.js');
@@ -42,11 +42,27 @@ const decode = (png) => {
 };
 
 
-const scene = async (backend) => {
+// The ratio is not decoration: the host composes it into the context, so a canvas has a logical size
+// and a backing store that is that size times the ratio. The reference sink draws in logical
+// coordinates and the browser scales; the batching sink owns device pixels and has to do that
+// multiplication itself. At ratio 1 the two agree whether or not it does - which is why the ratio-2
+// run is the one that means something, and why the suite was missing the case that matters.
+// Build once per backend, then run the same page at each ratio: the ratio is a property of the
+// screen, not of the build, so building it again would only make the test slower.
+const built = new Map();
+const build = (backend) => {
+  if (built.has(backend)) return built.get(backend);
   const out = mkdtempSync(join(tmpdir(), 'ruu-sink-'));
   const b = spawnSync(process.execPath, [cli, 'build', join(root, 'tests/canvas_sink/two_sinks.ruu'), `--backend=${backend}`, '--target=html', `--out=${out}`], { encoding: 'utf8' });
   assert.equal(b.status, 0, b.stderr + b.stdout);
-  const r = await dumpPageWhenReady('file://' + join(out, 'program.html'), { deadlineMs: 30000 });
+  built.set(backend, out);
+  return out;
+};
+
+const scene = async (backend, dpr) => {
+  const out = build(backend);
+  const args = dpr === 1 ? GL_ARGS : [...GL_ARGS, `--force-device-scale-factor=${dpr}`];
+  const r = await dumpPageWhenReady('file://' + join(out, 'program.html'), { deadlineMs: 30000, args });
   const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(r.html);
   const text = (m ? m[1] : '').replace(/<[^>]+>/g, '');
   const grab = (k) => {
@@ -55,7 +71,9 @@ const scene = async (backend) => {
       `${r.boot ? `, boot "${r.boot}"` : ''}${r.error ? `, error ${r.error}` : ''}`);
     return decode(Buffer.from(u[1], 'base64'));
   };
-  return { A: grab('PNG_A'), B: grab('PNG_B') };
+  const simple = /simple=(\d+)/.exec(text);
+  assert.ok(simple, `${backend} at ratio ${dpr}: the counter is missing: ${text.slice(0, 300)}`);
+  return { A: grab('PNG_A'), B: grab('PNG_B'), simple: Number(simple[1]) };
 };
 
 // How many pixels of `b` disagree with `a`, and how far apart the worst channel is. A count, not a
@@ -74,15 +92,42 @@ const diff = (a, b) => {
   return { n, worst, ink };
 };
 
-for (const backend of ['js', 'wasm']) {
-  test(`canvas sink: the batching sink draws what the fillRect sink draws (${backend})`, { skip: !(zig && chrome), timeout: 120000 }, async () => {
-    const { A, B } = await scene(backend);
+for (const backend of ['js', 'wasm']) for (const dpr of [1, 2, 3]) {
+  test(`canvas sink: the batching sink draws what the fillRect sink draws (${backend}, ratio ${dpr})`, { skip: !(zig && chrome), timeout: 120000 }, async () => {
+    const { A, B, simple } = await scene(backend, dpr);
     const d = diff(A, B);
     // The scene has to have drawn something, or "identical" would be two blank canvases.
     assert.ok(d.ink > 1500, `the scene looks blank: ${d.ink} non-background pixels`);
-    assert.equal(d.n, 0, `${d.n} of ${A.w * A.h} pixels differ, worst channel ${d.worst}`);
+    // At ratio 2 the backing store is four times the pixels, so a comparison that silently ran at
+    // ratio 1 would still say "0 of 57600" and mean nothing about the case it claims to cover.
+    assert.equal(A.w * A.h, 480 * 120 * dpr * dpr, `the page did not run at ratio ${dpr}: ${A.w}x${A.h}`);
+    assert.equal(simple, 0, `the sink drew through the reference path at a whole-number ratio ${dpr}`);
+    // A whole-number ratio batches exactly. The remaining difference is the browser's premultiplied
+    // 8-bit compositing against plain integer arithmetic on PARTIALLY covered pixels, and it is one
+    // unit: a sink that dropped coverage would be 190 out on the ramp, which this catches.
+    assert.ok(d.worst <= 1, `${d.n} of ${A.w * A.h} pixels differ, worst channel ${d.worst}`);
+    // And coverage travels: along the ramp the pixel at cover 200 must sit far closer to the ink
+    // colour than the pixel at cover 20. A sink that ignored cover would draw them the same.
+    const at = (I, x, y) => { const i = (y * I.w + x) * I.ch; return [I.px[i], I.px[i + 1], I.px[i + 2]]; };
+    const ink = [250, 245, 235], bg = [59, 111, 212];
+    const dist = (p, q) => Math.abs(p[0] - q[0]) + Math.abs(p[1] - q[1]) + Math.abs(p[2] - q[2]);
+    const hi = at(B, (16 + 200) * dpr, 96 * dpr), lo = at(B, (16 + 20) * dpr, 96 * dpr);
+    assert.ok(dist(hi, ink) < dist(lo, ink) - 100, `coverage did not travel: cover 200 is ${dist(hi, ink)} from the ink colour and cover 20 is ${dist(lo, ink)}`);
+    assert.ok(dist(lo, bg) < dist(lo, ink), 'cover 20 is closer to the ink colour than to the background, so the low end of the ramp is wrong');
   });
 }
+
+// The ratio a Windows display or a zoomed browser reports is not a whole number. The sink does not
+// batch there - a logical pixel covers a fractional device area and a block cannot antialias - it
+// draws through the reference path and says so. This asserts both halves: the pictures are equal
+// (trivially, they are the same code) and the counter names it, so a caller can see the speed change.
+test('canvas sink: a fractional ratio draws through the reference path and says so', { skip: !(zig && chrome), timeout: 120000 }, async () => {
+  const { A, B, simple } = await scene('js', 1.5);
+  assert.equal(A.w * A.h, 480 * 120 * 1.5 * 1.5, `the page did not run at ratio 1.5: ${A.w}x${A.h}`);
+  assert.equal(simple, 1, 'a fractional ratio did not report that it drew through the reference path');
+  const d = diff(A, B);
+  assert.equal(d.n, 0, `${d.n} of ${A.w * A.h} pixels differ through the reference path, worst channel ${d.worst}`);
+});
 
 // A comparison that cannot go red is not a comparison, so this proves it can: one position, one
 // unit, and the diff has to see it. It proves the COMPARATOR - that a single pixel a single unit
