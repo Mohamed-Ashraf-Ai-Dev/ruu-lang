@@ -50,6 +50,10 @@ export function installCanvasHost(host, doc) {
   const pathOf = (h) => { const o = el(h); return typeof Path2D !== 'undefined' && o instanceof Path2D ? o : ctx(h); };
   const grad = (h) => of(h, CanvasGradient, 'a gradient');
   const idata = (h) => of(h, ImageData, 'image data');
+  // Every ImageData this host makes, counted. A UI frame that creates one per frame is the
+  // allocation that matters here and no Ruu-side instrument can see it, so the count is the
+  // measurement: a program asks for it and prints it.
+  let idataAllocs = 0;
   const NUM = new Set(['globalAlpha', 'lineWidth', 'miterLimit', 'lineDashOffset', 'shadowBlur', 'shadowOffsetX', 'shadowOffsetY']);
   const STR = new Set(['globalCompositeOperation', 'lineCap', 'lineJoin', 'font', 'textAlign', 'textBaseline', 'direction', 'letterSpacing', 'wordSpacing', 'fontKerning', 'fontStretch', 'fontVariantCaps', 'textRendering', 'imageSmoothingQuality', 'filter', 'shadowColor', 'fillStyle', 'strokeStyle']);
   const BOOL = new Set(['imageSmoothingEnabled']);
@@ -191,8 +195,12 @@ export function installCanvasHost(host, doc) {
     c2d_draw_image_sub: (c, s, sx, sy, sw, sh, dx, dy, dw, dh) => { ctx(c).drawImage(el(s), sx, sy, sw, sh, dx, dy, dw, dh); },
     c2d_to_data_url: (c, type, q) => cv(c).toDataURL(type, q),
     // pixels
-    c2d_get_image_data: (c, x, y, w, h) => keep(ctx(c).getImageData(x, y, w, h)),
-    c2d_image_data_new: (w, h) => keep(new ImageData(w, h)),
+    c2d_get_image_data: (c, x, y, w, h) => { idataAllocs += 1; return keep(ctx(c).getImageData(x, y, w, h)); },
+    c2d_image_data_new: (w, h) => { idataAllocs += 1; return keep(new ImageData(w, h)); },
+    // Refill an ImageData that already exists from the canvas. Same pixels as getImageData and no
+    // new object, which is what lets a sink hold one buffer across frames.
+    c2d_get_image_data_into: (c, d, x, y) => { const img = idata(d); const cur = ctx(c).getImageData(x, y, img.width, img.height); img.data.set(cur.data); },
+    c2d_image_data_allocs: () => idataAllocs,
     c2d_image_data_width: (d) => idata(d).width,
     c2d_image_data_height: (d) => idata(d).height,
     c2d_pixel: (d, x, y) => { const m = idata(d); if (x < 0 || y < 0 || x >= m.width || y >= m.height) bad('pixel out of range'); const i = (y * m.width + x) * 4, p = m.data; return ((p[i] * 16777216) + (p[i + 1] << 16) + (p[i + 2] << 8) + p[i + 3]) >>> 0; },

@@ -32,6 +32,7 @@ function tap(dir, name, kind) {
   const file = join(dir, `lane-${kind}.tap`);
   const line = kind === 'todo' ? `not ok 1 - ${name} # TODO canvases have no handles yet`
     : kind === 'skip' ? `ok 1 - ${name} # SKIP some reason`
+    : kind === 'skip-noreason' ? `ok 1 - ${name} # SKIP`
     : `ok 1 - ${name}`;
   writeFileSync(file, `${line}\n1..1\n`);
   return file;
@@ -96,6 +97,33 @@ test('a TODO the allowlist does not name fails the gate', () => {
     assert.equal(r.status, 1, 'a todo with no entry must fail the lane, not pass quietly');
     assert.match(r.stderr, /these tests are TODO/);
     assert.match(r.stderr, /a test nobody owns/);
+  });
+});
+
+// A SKIP THAT GIVES NO REASON IS THE SHAPE MOST OF THE SUITE TAKES when a capability goes missing:
+// `{ skip: !(zig && chrome) }` prints as `ok 12 - name # SKIP` with nothing after it. The first
+// parser wrote the marker as an optional tail on the match, so the non-greedy test name ate it, the
+// reason group stayed undefined, and the gate printed "every skip is accounted for" while the test
+// ran nothing. Found on #475, whose canvas tests skip exactly that way on a missing zig or chrome -
+// a green over an absence, in the gate that exists to prevent one.
+test('a skip that gives no reason fails the gate instead of passing as an accounted skip', () => {
+  withAllowlist('', (file, dir) => {
+    const lane = tap(dir, 'a test that decided not to run', 'skip-noreason');
+    const r = gateWith([lane], { RUU_SKIP_ALLOWLIST: file });
+    assert.equal(r.status, 1, `a reasonless skip must fail the lane, not pass quietly: ${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /1 skip across 1 lane file\(s\), 0 allowed/);
+    assert.match(r.stderr, /\(skip with no reason given\)/);
+    assert.match(r.stderr, /a test that decided not to run/);
+  });
+});
+
+test('a skip that gives a reason is still judged by the allowlist, not by the shape of the line', () => {
+  withAllowlist('', (file, dir) => {
+    const lane = tap(dir, 'a test with a reason', 'skip');
+    const r = gateWith([lane], { RUU_SKIP_ALLOWLIST: file });
+    assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /some reason/);
+    assert.doesNotMatch(r.stderr, /\(skip with no reason given\)/);
   });
 });
 
