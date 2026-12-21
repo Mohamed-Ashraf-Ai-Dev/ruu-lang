@@ -426,6 +426,17 @@ fn pixels() {
   check("image_data_set_bytes", canvas::pixel(d, 3, 3) == 270545151);
   canvas::put_image_data_part(c, d, 50, 50, 1, 1, 2, 2);
   check("put_image_data_part", px(c, 51, 51) == 270545151 && px(c, 53, 53) == 0);
+  // The check above cannot tell WHERE the block landed: every pixel of that image carries the same
+  // value, so any placement satisfies it. This second image has one pixel no other pixel has, at a
+  // known offset, and it asserts both halves - the pixel lands where it belongs, and its neighbours
+  // do not carry it. The dirty rectangle is a clip, not a source origin: each copied pixel keeps its
+  // own offset, so source (1,1) of an image blitted at (50,50) lands at (51,51). A placement that
+  // added the clip origin again would put it at (52,52), and the neighbour check is what catches that.
+  let e = canvas::image_data_new(4, 4);
+  canvas::set_pixel(e, 1, 1, 4278190335);
+  canvas::put_image_data_part(c, e, 50, 50, 1, 1, 2, 2);
+  check("put_image_data_part lands the source pixel at its own offset",
+    px(c, 51, 51) == 4278190335 && px(c, 50, 50) != 4278190335 && px(c, 52, 52) != 4278190335);
   let url = canvas::to_data_url(c);
   check("to_data_url png", string::starts_with(url, "data:image/png;base64,"));
   let jpg = canvas::to_data_url_as(c, "image/jpeg", 0.8);

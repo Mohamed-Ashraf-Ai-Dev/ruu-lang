@@ -30,7 +30,7 @@ function build(dir) {
   assert.equal(cc.status, 0, cc.stderr);
   const ar = spawnSync('ar', ['rcs', o, c], { encoding: 'utf8' });
   assert.equal(ar.status, 0, ar.stderr);
-  const b = spawnSync(process.execPath, [join(repo, 'bin/ruu.js'), 'build', 'prog.ruu', '--backend=llvm', `--link=${o}`, '--fs-open', '-o', join(dir, 'p')], { encoding: 'utf8', cwd: dir, timeout: 180000 });
+  const b = spawnSync(process.execPath, [join(repo, 'bin/ruu.js'), 'build', 'prog.ruu', '--backend=llvm', '--fs-open', '-o', join(dir, 'p')], { encoding: 'utf8', cwd: dir, timeout: 180000 });
   assert.equal(b.status, 0, b.stderr);
   const r = spawnSync(join(dir, 'p', 'program'), [], { encoding: 'utf8', cwd: dir, timeout: 60000 });
   assert.equal(r.status, 0, r.stderr);

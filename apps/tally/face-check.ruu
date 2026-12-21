@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// face-check: prove the face the Android app ships actually parses, and that text drawn with it is
+// the shaped face and not the 5x7 bitmap fallback. `font::draw` falls back to the bitmap when the
+// face is not loaded (compiler/stdruu/font.ruu:245), silently, so "I called font::draw" is not
+// evidence that real text was drawn. This program compares the two.
+//
+//   node bin/ruu.js build apps/tally/face-check.ruu --backend=llvm --module-root=engine/gpu --out=out
+//   out/program
+import font;
+import font_plex;
+import gfx;
+
+fn signature(c: &gfx::Canvas) -> int64 {
+  var h: int64 = 0;
+  var y: int32 = 0;
+  while y < c.h {
+    var x: int32 = 0;
+    while x < c.w {
+      h = (h * 131 + (gfx::px_get(c, x, y) as int64)) % 1000000007;
+      x += 1;
+    }
+    y += 1;
+  }
+  return h;
+}
+
+fn draw_with(f: &font::Font, s: string, px: int64) -> int64 {
+  var c = gfx::new_canvas(240, 120);
+  gfx::clear(&mut c, gfx::rgb(14, 18, 30));
+  font::draw(&mut c, f, s, 8, 90, px, font::BOLD, gfx::rgb(236, 241, 252));
+  return signature(&c);
+}
+
+fn main() -> Result<()> {
+  let b64 = string::join(font_plex::font_b64(), "");
+  let bytes = binary::base64_decode(b64)?;
+  print("font bytes " + to_string(binary::len(bytes) as int64));
+  let face = font::from_bytes(bytes)?;
+  print("loaded " + to_string(font::loaded(&face)));
+  let real_w = font::measure(&face, "tally 0123", 64, font::BOLD);
+  let bare = font::empty();
+  let bitmap_w = font::measure(&bare, "tally 0123", 64, font::BOLD);
+  print("measure with the face " + to_string(real_w) + ", with no face " + to_string(bitmap_w));
+  if !font::loaded(&face) { return core::err("face_check::not_loaded", "the shipped face did not parse"); }
+  if real_w == bitmap_w { return core::err("face_check::fallback", "the face measures like the bitmap fallback"); }
+  let a = draw_with(&face, "tally 0123", 64);
+  let b = draw_with(&bare, "tally 0123", 64);
+  print("picture with the face " + to_string(a) + ", with no face " + to_string(b));
+  if a == b { return core::err("face_check::same_picture", "the face and the fallback drew the same pixels"); }
+  print("ok: the shipped face is a real face and draws differently from the fallback");
+  return core::ok(());
+}

@@ -49,10 +49,17 @@ case "$1" in
       "getprop ro.build.flavor") echo sdk_gphone64_x86_64-userdebug ;;
       dumpsys\\ package*) echo "    primaryCpuAbi=x86_64" ;;
       pidof*) if [ -n "\${FAKE_PID:-}" ]; then echo "$FAKE_PID"; else cat "$state.live" 2>/dev/null; fi ;;
-      am\\ force-stop*) rm -f "$state.live"; exit 0 ;;
+      am\\ force-stop*)
+        # A stop that leaves the process alive is the condition android-startup run 50684510056 died
+        # on. FAKE_STICKY_STOPS=N makes the first N stops of a launch leave the process running, so
+        # the driver's retry has something real to recover from.
+        stops=$(cat "$state.stops" 2>/dev/null || echo 0); stops=$((stops + 1)); echo $stops > "$state.stops"
+        if [ "$stops" -le "\${FAKE_STICKY_STOPS:-0}" ]; then exit 0; fi
+        rm -f "$state.live"; exit 0 ;;
       am\\ start\\ -W*)
         n=$(cat "$state" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$state"
         echo $((4000 + n)) > "$state.live"
+        rm -f "$state.stops"
         [ "\${FAKE_NOCLEAR:-0}" = "1" ] || echo $n > "$state.bufn"
         echo "TotalTime: $((base + gap))"
         echo "WaitTime: $((base + 80))"
@@ -107,7 +114,10 @@ chmodSync(join(sdk, 'platform-tools', 'adb'), 0o755);
 
 function drive(env = {}, runs = 5) {
   const shots = mkdtempSync(join(dir, 'shots-'));
-  rmSync(join(dir, 'state'), { force: true });
+  // The launch counter and the new per-launch stop counter are cleared together. state.bufn is left
+  // exactly as the file has always left it: the clear-that-does-not-clear case depends on what the
+  // previous case left in the buffer, and changing that would change a different test's fixture.
+  for (const f of ['state', 'state.stops']) rmSync(join(dir, f), { force: true });
   const r = spawnSync('bash', [join(root, 'tools/emu-startup.sh'), apk], {
     encoding: 'utf8',
     cwd: root,
@@ -146,7 +156,7 @@ test('a device that reports a cold start inside the bar passes, and the record n
   assert.doesNotMatch(r.text, /cross_bound_ms=\d/);
   // The evidence a reader needs to believe the five runs were five launches, on the log and not only
   // in the code: each run's own pid beside its start_ticks, and the distinct counts.
-  assert.match(r.text, /startup run=0 .*start_ticks=1001 pid=4001 live_pid=4001/);
+  assert.match(r.text, /startup run=0 force_stop_tries=1 .*start_ticks=1001 pid=4001 live_pid=4001/, 'a clean stop still reports its count');
   assert.match(r.text, /startup launches start_ticks=1001 1002 1003 1004 1005 pids=4001 4002 4003 4004 4005 distinct_start_ticks=5 distinct_pids=5/);
 });
 
@@ -211,10 +221,24 @@ test('a window that appears to begin after main() is reported, not failed', () =
   assert.match(r.text, /startup two_clocks values_ms=.* spread_ms=/);
 });
 
-test('a launch that was not cold fails the run', () => {
-  const r = drive({ FAKE_PID: '4242' });
+// THE STOP IS RETRIED, AND THE COUNT IS THE EVIDENCE. A force-stop that leaves the process alive is
+// an adb or emulator condition: the right answer is to stop it again, not to lose the job. android-
+// startup run 50684510056 (job 156397387809) lost a run that had already measured 2087 ms cleanly,
+// because run 1 found pid 3273 still there and the driver refused it on the first look. These two
+// tests pin both halves: a second stop is taken and recorded, and a process that survives every
+// attempt still fails - by name, with the number of attempts it survived, so a warm start cannot
+// pass as a slow stop.
+test('a force-stop that leaves the process is stopped again, and the run line says how many it took', () => {
+  const r = drive({ FAKE_STICKY_STOPS: '1', STOP_POLL_TRIES: '2' });
+  assert.equal(r.status, 0, r.text);
+  assert.match(r.text, /startup warning: run 1 needed 2 force-stops/);
+  assert.match(r.text, /startup run=1 force_stop_tries=2 /);
+});
+
+test('a launch that was not cold fails the run, and the failure says how many stops it survived', () => {
+  const r = drive({ FAKE_PID: '4242', STOP_POLL_TRIES: '2', STOP_ATTEMPTS: '3' });
   assert.equal(r.status, 1, r.text);
-  assert.match(r.text, /still had pid 4242 after force-stop/);
+  assert.match(r.text, /still had pid 4242 after force-stop, 3 times in a row/);
 });
 
 test('a number under the floor fails the run: it is not a cold start or it was not read', () => {

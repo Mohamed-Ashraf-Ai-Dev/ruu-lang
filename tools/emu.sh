@@ -70,6 +70,15 @@ emu_stage() {                      # emu_stage <name> <command...>
   local st=0
   "$@" || st=$?
   RAN_STAGES="$RAN_STAGES $name"
+  # A stage that returns non-zero has failed, and the contract block below already says so ("a failed
+  # stage sets FAILED=1 and this is the status the job sees"). Until this line existed it did not: the
+  # status only reached FAILED_STAGES, the exit code was decided by FAILED alone, and a stage that
+  # returned 1 without setting FAILED=1 itself was recorded as failed and the run still exited 0.
+  # Every stage but one set FAILED=1 at each failure site, which is why the gap survived; app_stage
+  # sets it nowhere, so all seven of its failure paths were non-fatal, including the two the
+  # app_entry comment in android-emulator.yml exists to prevent. This makes a non-zero return fatal
+  # for every stage, which is what the contract always claimed.
+  if [ "$st" -ne 0 ]; then FAILED=1; fi
   if [ "$st" -ne 0 ] || [ "$FAILED" != "$before" ]; then
     FAILED_STAGES="$FAILED_STAGES $name"
   fi
@@ -527,7 +536,69 @@ sqlite_stage() {
   adb shell am force-stop dev.ruu.sqlite >/dev/null 2>&1 || true
 }
 
+# THE IMG ENCODER, ON THE DEVICE. The row this exists for is a heap corruption that was a
+# DECLARATION: stbi_write_png_to_func's seventh argument is ptrdiff_t and the glue declared it int,
+# so it travelled on the stack with the upper half of its slot uninitialised and stb read a stride of
+# 139,908,559,667,488 where the true one is 288. On the host that looked like heap corruption and it
+# took a guard-page allocator to name it. It has never run on arm64, and a binding that can corrupt
+# the heap on a normal call has to be run on the target it ships to.
+#
+# THE ASSERTION IS ON THE TWO NUMBERS, not on a line having appeared. 814 and 15507 are the byte
+# counts the host build produces for these two images, and a valid PNG of the wrong size is exactly
+# what a plausible-but-wrong stride produces - a check on "mismatches=0" alone would have passed the
+# original defect if stb had read a stride that happened to be reasonable.
+#
+# THE PROGRAM IS THE SAME FILE the host test runs (tests/img/roundtrip.ruu, images embedded as hex),
+# so a green here and a green there are the same assertion compiled twice, not two programs that
+# happen to agree.
+#
+# NOT COVERED, and said here rather than left to be assumed: img::encode_jpg. A JPEG round trip is
+# lossy, so a pixel comparison cannot assert anything about it and this stage does not run it.
+imgrt_stage() {
+  local apk dump
+  apk=$(apk_for dev.ruu.imgrt || true)
+  if [ -z "$apk" ] && command -v node >/dev/null 2>&1; then
+    echo "== build the img round-trip" | tee -a "$SHOTS/taps.txt"
+    node bin/ruu.js build android tests/img/roundtrip.ruu --package=dev.ruu.imgrt \
+      --name="Ruu Img Roundtrip" --version-code=1 --out=out >>"$SHOTS/imgrt-build.txt" 2>&1 || true
+    apk=$(apk_for dev.ruu.imgrt || true)
+  fi
+  if [ -z "$apk" ]; then
+    echo "::error::no imgrt APK in out/ and it could not be built: the device img round-trip did not run" | tee -a "$SHOTS/taps.txt"
+    { echo "out/ holds:"; ls -l out 2>/dev/null | sed 's/^/  /'; } | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+    return 1
+  fi
+  install_strict "$apk" dev.ruu.imgrt
+  launch dev.ruu.imgrt program
+  if wait_for_log dev.ruu.imgrt "RUU-IMG-ROUNDTRIP-PASS" 120; then
+    dump=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'imgrt ' | tail -20)
+    printf '%s\n' "$dump" | tee -a "$SHOTS/taps.txt"
+    # The dump is raw logcat, so every line carries "MM-DD HH:MM:SS.mmm  pid  tid I ruu     : " and an
+    # anchored pattern can never match it. The arabic stage strips exactly this prefix before its
+    # assertions, for exactly this reason (the comment above `fails=$(arabic_assertions ...)` says so,
+    # and says why loosening the patterns instead would let a substring in a crash dump pass as a
+    # value). Same expression, same order, and the two patterns below stay anchored and unchanged.
+    stripped=$(printf '%s\n' "$dump" | sed -E 's/^[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}[ ]+[0-9]+[ ]+[0-9]+ [A-Z] [^:]*: //')
+    if printf '%s\n' "$stripped" | grep -qx 'imgrt coin.png 72x72 png=814 mismatches=0' \
+       && printf '%s\n' "$stripped" | grep -qx 'imgrt ui-demo-canvas.png 644x404 png=15507 mismatches=0'; then
+      echo "img: both images encode to the host's byte counts with every pixel identical on the device" | tee -a "$SHOTS/taps.txt"
+    else
+      echo "::error::the device's img round-trip did not print the host's two lines (814/0 and 15507/0); see above" | tee -a "$SHOTS/taps.txt"
+      FAILED=1
+    fi
+    echo "img: img::encode_jpg is NOT covered here - a JPEG round trip is lossy and cannot be asserted on pixels" | tee -a "$SHOTS/taps.txt"
+  else
+    echo "::error::the img round-trip did not report RUU-IMG-ROUNDTRIP-PASS on the device" | tee -a "$SHOTS/taps.txt"
+    dump_state dev.ruu.imgrt imgrt-fail
+    FAILED=1
+    return 1
+  fi
+  adb shell am force-stop dev.ruu.imgrt >/dev/null 2>&1 || true
+}
+
 emu_stage sqlite sqlite_stage
+emu_stage imgrt imgrt_stage
 
 # SYSTEM FONT ACCESS, ON THE DEVICE. The CJK fallback plan reads /system/fonts instead of bundling
 # an 18.7 MB collection, which rests on one claim: an app uid may stat and read those files. The
