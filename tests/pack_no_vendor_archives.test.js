@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { packagePathIncluded } from '../tools/dist.mjs';
 
 test('a vendored archive is not copied into a standalone tarball', () => {
@@ -56,5 +57,31 @@ test('npm itself drops a planted archive from a package whose files list carries
     assert.equal(files.filter((f) => f.endsWith('.a')).length, 0, 'and the planted archive does not');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The size is the proof, and it is the number the defect was measured in: on tag v1.1.0 a clean tree
+// packed to 13,893,773 B and the same tree after the documented sqlite remedy packed to 21,530,836 B,
+// because three archives had appeared under compiler/backend/vendor/sqlite. A tarball whose size
+// depends on whether the build machine ever ran a sqlite program is a tarball whose contents depend
+// on the machine. This packs the real tree twice, with and without a planted 2 MiB archive, and
+// requires the same file count and the same size both times - so removing the negation from
+// package.json makes it red by exactly the size of the planted archive.
+const packSummary = (root) => {
+  const out = execFileSync('npm', ['pack', '--dry-run', '--json', '--silent'], { cwd: root, encoding: 'utf8' });
+  const e = JSON.parse(out)[0];
+  return { files: e.files.length, size: e.size, unpackedSize: e.unpackedSize };
+};
+
+test('a tarball is the same size on a machine that ran a sqlite program as on a clean tree', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const probe = join(root, 'compiler', 'backend', 'vendor', 'sqlite', 'libsize-probe.a');
+  const clean = packSummary(root);
+  writeFileSync(probe, Buffer.alloc(2 * 1024 * 1024, 0x41));
+  try {
+    assert.deepEqual(packSummary(root), clean,
+      'a planted archive changed the package: the negation in package.json is not doing its job');
+  } finally {
+    rmSync(probe, { force: true });
   }
 });
