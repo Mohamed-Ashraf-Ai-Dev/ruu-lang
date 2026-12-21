@@ -1,0 +1,7 @@
+// A check that never answers. The build must refuse it BY NAME with the budget in the sentence, not
+// hang and not pass.
+import slowcheck;
+fn main() {
+  let n = slowcheck::count("x");
+  print(to_string(n));
+}

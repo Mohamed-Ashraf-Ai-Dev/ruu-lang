@@ -1,0 +1,9 @@
+pub fn count(s: string) -> int64 { return len(s) as int64; }
+
+// No return on any path that matters: the loop never ends, so the check can only be stopped by the
+// budget. This is the case the budget exists for.
+pub fn count_check(s: string) -> string {
+  var i: int64 = 0;
+  while i >= 0 { i += 1; }
+  return "";
+}

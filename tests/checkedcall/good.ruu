@@ -1,0 +1,5 @@
+// A literal the check accepts: the build must go through.
+import checks;
+fn main() {
+  print(to_string(checks::words("two words")));
+}

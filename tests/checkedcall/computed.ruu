@@ -1,0 +1,9 @@
+// A computed argument is not checked - it takes the run-time path, which is why the check has to be
+// an addition on top of that path and not a replacement for it.
+import checks;
+fn main() {
+  var s = "";
+  if len(get_arg_count_placeholder()) > 100 { s = "x"; }
+  print(to_string(checks::words(s)));
+}
+fn get_arg_count_placeholder() -> string { return ""; }

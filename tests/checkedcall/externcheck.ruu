@@ -1,0 +1,9 @@
+extern "js" fn c2d_now() -> float64;
+
+pub fn size(s: string) -> int64 { return len(s) as int64; }
+
+pub fn size_check(s: string) -> string {
+  let t = c2d_now();
+  if t < 0.0 { return "time went backwards"; }
+  return "";
+}

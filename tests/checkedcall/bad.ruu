@@ -1,0 +1,6 @@
+// A literal the check refuses: the build must stop, with the check's own sentence.
+import checks;
+fn main() {
+  let n = checks::words("");
+  print(to_string(n));
+}

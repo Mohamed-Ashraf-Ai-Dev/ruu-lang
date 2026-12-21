@@ -146,6 +146,29 @@ const CHECKER_MENTIONS_KINDS = new Set(['ArrayType', 'FnType', 'NamedType', 'Opt
 // purpose rather than by falling out of the switch.
 const CHECKER_SIGNATURE_KINDS = new Set(['Const', 'Enum', 'Fn', 'GlobalVar', 'Impl', 'Import', 'Module', 'Struct', 'Trait', 'TypeAlias']);
 
+// The first extern name a body references, or null. Direct references only: a check that reaches an
+// extern through a helper would need a call graph, and a `_check` function that needs one is already
+// too big to be a check.
+function externNameIn(node, externC) {
+  if (!node || !externC || !externC.size || typeof node !== 'object') return null;
+  if (Array.isArray(node)) {
+    for (const n of node) { const r = externNameIn(n, externC); if (r) return r; }
+    return null;
+  }
+  if (node.type === 'Path' && Array.isArray(node.segments) && node.segments.length === 1 && externC.has(node.segments[0])) {
+    return node.segments[0];
+  }
+  if (node.type === 'Path' && Array.isArray(node.segments) && externC.has(node.segments.join('::'))) {
+    return node.segments.join('::');
+  }
+  for (const k of Object.keys(node)) {
+    if (k === 'ty' || k === 'parent') continue;
+    const r = externNameIn(node[k], externC);
+    if (r) return r;
+  }
+  return null;
+}
+
 export class Checker {
   constructor(opts = {}) {
     this.file = opts.file ?? null;
@@ -162,6 +185,10 @@ export class Checker {
     this.enums = new Map();
     this.aliases = new Map();
     this.fns = new Map();
+    // Calls to a function the library marks as compile-time checked: a `_check` sibling takes the
+    // same string literals and returns "" for accepted or the diagnostic. Recorded here and run by
+    // the loader, so this file never imports the interpreter.
+    this.checkedCalls = [];
     this.consts = new Map();
     this.globals=new Map();
     this.traits = new Map();
@@ -191,6 +218,17 @@ export class Checker {
     this.diags.push({ severity, code, message, line: n?.line ?? 0, col: n?.col ?? 0, ...(file ? { file } : {}) });
   }
   err(code, message, n) { this.report('error', code, message, n); return ERR; }
+
+  // A module function's key carries the package prefix ('undefined::checks::words'), and a program
+  // that has no package has no prefix to write, so the lookup is by suffix: exact first, then any key
+  // that ends with '::' + the name asked for.
+  findFnSuffix(name) {
+    if (this.fns.has(name)) return name;
+    for (const k of this.fns.keys()) {
+      if (k.endsWith('::' + name)) return k;
+    }
+    return null;
+  }
 
   // An arity refusal used to say how many were wanted and how many arrived, which is a fact about
   // the call and not an action. A call has to match the declaration, and for the builtins that take
@@ -482,10 +520,30 @@ export class Checker {
         this.diags.push(w);
       }
     }
+    // A `_check` function that reaches an extern cannot be a compile-time check: a check runs in the
+    // interpreter at build time, where there is no host. Refused at the module, once, rather than on
+    // the first build that happens to call the marked function.
+    // The extern names come from the declarations themselves: `this.externC` is read at path() but
+    // never assigned anywhere in this file, so a check that relied on it would never fire.
+    const externNames = new Set();
+    for (const [k, sig] of this.fns) {
+      if (!sig?.node?.extern) continue;
+      externNames.add(sig.node.name ?? k.split('::').pop());
+      externNames.add(k);
+    }
+    for (const [key, sig] of this.fns) {
+      if (!key.endsWith('_check') || !sig?.node?.body) continue;
+      const ext = externNameIn(sig.node.body, externNames);
+      if (ext) {
+        const short = (n) => n.split('::').slice(-2).join('::');
+        this.err('E0218', `'${short(key)}' touches an extern ('${short(ext)}'), so it cannot be a compile-time check: a check runs in the interpreter at build time, where there is no host`, sig.node);
+      }
+    }
     return {
       diagnostics: this.diags,
       ok: !this.diags.some((d) => d.severity === 'error'),
       env,
+      checkedCalls: this.checkedCalls,
     };
   }
 
@@ -2631,6 +2689,24 @@ export class Checker {
     if (ct.k !== 'fn') {
       e.args.forEach((a) => this.expr(a, null));
       return this.err('E0217', `${ty.show(ct)} is not callable`, e);
+    }
+    // A call whose arguments are ALL string literals, to a function with a `_check` sibling in the
+    // same module, is a compile-time-checked call. The convention is the marker: no new syntax, and
+    // removing the rule is removing one function from a module.
+    if (c.type === 'Path' && c.segments.length >= 1) {
+      // The name as written, split on '::': the loader mangles a module call into one segment
+      // ('undefined::checks::words'), so the module is the segment before the last and the function
+      // is the last, whether the call was written qualified or not.
+      const parts = c.segments.join('::').split('::').filter(Boolean);
+      if (parts.length >= 2) {
+        const fnName = parts[parts.length - 1];
+        const mod = parts[parts.length - 2];
+        const key = `${mod}::${fnName}`;
+        const check = this.findFnSuffix(key + '_check');
+        if (check && e.args.length > 0 && e.args.every((a) => a.type === 'StringLit')) {
+          this.checkedCalls.push({ fn: key, check, args: e.args.map((a) => a.value), line: e.line ?? 0, col: e.col ?? 0 });
+        }
+      }
     }
     if (c.type === 'Path' && c.segments.length >= 2 && STD[c.segments.join('::')] &&
         (ct.params.some((p) => this.hasTvar(p)) || this.hasTvar(ct.ret))) {

@@ -1019,10 +1019,60 @@ export class Interp {
   }
 }
 
+// THE BUDGET FOR A COMPILE-TIME CHECK. A check that can loop forever is worse than no check, so the
+// interpreter's own step counter bounds it: 50,000 steps and 250 ms for one check, 40 checks and one
+// second in total for a build. Exhaustion is a refusal by name, never a hang and never a pass.
+export const CHECK_STEPS = 50000;
+export const CHECK_MS = 250;
+export const CHECK_MAX_CALLS = 40;
+export const CHECK_TOTAL_MS = 1000;
+
+// Off for the red-before in tests: a check that cannot be turned off cannot be shown to be the thing
+// that refused. Not reachable from the command line, so a build cannot silently lose its checks.
+let compileChecks = true;
+export function setCompileChecks(on) { compileChecks = on; }
+
+// Runs the compile-time checks the checker recorded: a call to `m::f` with literal string arguments,
+// where `m::f_check` exists, is evaluated here and its answer becomes a located error.
+function runCompileTimeChecks(program, res) {
+  const calls = res.checkedCalls ?? [];
+  const diags = [];
+  const deadline = Date.now() + CHECK_TOTAL_MS;
+  let ran = 0;
+  for (const c of calls) {
+    if (ran >= CHECK_MAX_CALLS || Date.now() > deadline) {
+      diags.push({ severity: 'error', code: 'E0219', message: `the build ran ${ran} compile-time check(s) and stopped at its budget of ${CHECK_MAX_CALLS} checks / ${CHECK_TOTAL_MS} ms, so '${c.fn}' was not checked`, line: c.line, col: c.col });
+      break;
+    }
+    const sig = res.env.fns.get(c.check);
+    if (!sig) continue;
+    ran += 1;
+    const interp = new Interp(program, res.env, () => {});
+    interp.testBudget = { steps: CHECK_STEPS, deadline: Date.now() + CHECK_MS };
+    let answer;
+    try { answer = interp.callFn(sig, c.args); }
+    catch (e) {
+      if (e instanceof Trap) {
+        diags.push({ severity: 'error', code: 'E0219', message: `the compile-time check for ${c.fn} did not finish within ${CHECK_STEPS} steps (${CHECK_MS} ms): ${e.message}`, line: c.line, col: c.col });
+        continue;
+      }
+      throw e;
+    }
+    if (typeof answer === 'string' && answer.length) {
+      diags.push({ severity: 'error', code: 'E0220', message: `${c.fn}: ${answer}`, line: c.line, col: c.col });
+    }
+  }
+  return diags;
+}
+
 export function load(src) {
   const program = withPrelude(parse(src));
   const res = check(program);
   if (!res.ok) throw new CheckFailed(res.diagnostics);
+  if (compileChecks && res.ok) {
+    const diags = runCompileTimeChecks(program, res);
+    if (diags.length) throw new CheckFailed([...res.diagnostics, ...diags]);
+  }
   return { program, env: res.env, diagnostics: res.diagnostics };
 }
 
@@ -1038,6 +1088,12 @@ export function loadFile(path, opts = {}) {
   const hidden = loaded.diagnostics.filter(d => d.code === 'E0404');
   const diagnostics = [...loaded.diagnostics, ...res.diagnostics.filter(d =>
     !(d.code === 'E0100' && hidden.some(h => h.file === d.file && h.line === d.line && h.col === d.col)))];
+  // The compile-time checks run here too, not only in load(): a file with imports goes through this
+  // function, and a rule that only applied to a single-file program would be missing exactly where
+  // the libraries live.
+  // Only when the program itself checked clean: a program with an error has no business running a
+  // checking function, and a check that could not be registered must not be run as if it had been.
+  if (compileChecks && res.ok) diagnostics.push(...runCompileTimeChecks(loaded.program, res));
   return {
     program: loaded.program, env: res.env, diagnostics, modules: loaded.modules, cycles: loaded.cycles,
     notes: loaded.notes ?? [],

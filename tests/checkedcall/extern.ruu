@@ -1,0 +1,8 @@
+// A checking function that touches an extern. It cannot be a compile-time check, because a check runs
+// in the interpreter at build time, where there is no host - and the refusal happens when the module
+// is checked, once, rather than on the first build that calls the marked function.
+import externcheck;
+fn main() {
+  let n = externcheck::size("abc");
+  print(to_string(n));
+}

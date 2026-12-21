@@ -1,0 +1,12 @@
+// A module that marks one of its functions as compile-time checked, by having a `_check` sibling.
+// The convention IS the marker: no attribute, no new syntax. `words_check` takes the same string
+// arguments and answers "" when the literal is acceptable, or the diagnostic to print.
+pub fn words(s: string) -> int64 {
+  return len(s) as int64;
+}
+
+pub fn words_check(s: string) -> string {
+  if len(s) == 0 { return "the text is empty, so there is no word to count"; }
+  if string::starts_with(s, " ") { return "the text starts with a space, so it would count a word that is not there"; }
+  return "";
+}
