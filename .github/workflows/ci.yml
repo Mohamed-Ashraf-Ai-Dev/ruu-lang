@@ -1590,6 +1590,20 @@ jobs:
   # the declared entry. Anything else needs its own job, or an entry that imports it. Until there is
   # a per-directory check, read this job as covering the 24 declared entries and nothing more.
   #
+  # WHAT CHANGED, and it is the two things that sentence was missing. The glob now reads TWO depths
+  # (examples/*/ruu.json and examples/*/*/ruu.json), because a project is not always one level down:
+  # examples/demo/kitweb is a browser app with its own ruu.json and the one-level glob could not see
+  # it however good that file was. And a project now DECLARES ITS TARGET, in an optional "target"
+  # field that defaults to android - so the 26 projects that say nothing build exactly what they
+  # built before, and a browser example can be built as what it is instead of being invisible or
+  # being forced through an APK it was never meant to produce. Measured at the head that added it:
+  # 27 projects, 26 android and one js/html (examples/demo/kitweb).
+  #
+  # The job's NAME still says "every example compiles for android" and that is deliberate rather
+  # than an oversight: it is a required status check, and renaming it would edit branch protection
+  # in the same breath as a workflow. The name is now narrower than the job. Renaming it is its own
+  # change, made with the protection edit, and it should not ride in on this one.
+  #
   # The android surface - manifest writers, APK and AAB builders, the package rule, the lifecycle
   # and surface suites - runs on every push here, because the only job that carried it is `test`,
   # which is gated on workflow_dispatch and schedule. That left a regression introduced at 08:00
@@ -1654,7 +1668,7 @@ jobs:
 
       - uses: ./.github/actions/android-toolchain
 
-      - name: Compile every example for android
+      - name: Compile every example project at the target it declares
         run: |
           set -uo pipefail
           out="$RUNNER_TEMP/apks"
@@ -1663,7 +1677,12 @@ jobs:
           : > "$summary"
           fail=0
           count=0
-          for cfg in examples/*/ruu.json; do
+          # TWO DEPTHS, because a project is not always one level down: examples/demo/kitweb is a
+          # browser app with its own ruu.json, and a one-level glob cannot see it however good that
+          # file is. An unmatched glob stays literal in bash, so the -f test is what keeps "no
+          # nested projects" from becoming a phantom iteration.
+          for cfg in examples/*/ruu.json examples/*/*/ruu.json; do
+            [ -f "$cfg" ] || continue
             dir=$(dirname "$cfg")
             count=$((count + 1))
             if ! entry=$(node -e 'const c=require(process.argv[1]); if(!c.entry){process.exit(3)} console.log(c.entry)' "$PWD/$cfg"); then
@@ -1671,15 +1690,41 @@ jobs:
               fail=$((fail + 1))
               continue
             fi
-            echo "== $dir ($entry)"
-            if node bin/ruu.js build android "$dir/$entry" --type=debug-apk --out="$out/$count" > "$RUNNER_TEMP/$count.log" 2>&1; then
-              apk=$(find "$out/$count" -maxdepth 1 -type f -name "*.apk" 2>/dev/null | sort | sed -n "1p")
-              if [ -z "$apk" ]; then
-                echo "FAIL $dir: the build reported success but wrote no APK" | tee -a "$summary"
+            # THE TARGET IS THE PROJECT'S TO DECLARE, and it is optional: the projects that say
+            # nothing mean android, which is what they built before this line existed. A declared
+            # target this job cannot build is a FAIL by name, never a skip - a project that quietly
+            # drops out of the loop is the defect this loop exists to prevent.
+            if ! target=$(node -e 'const c=require(process.argv[1]); console.log(c.target ?? "android")' "$PWD/$cfg"); then
+              echo "FAIL $dir: ruu.json could not be read for \"target\"" | tee -a "$summary"
+              fail=$((fail + 1))
+              continue
+            fi
+            case "$target" in
+              android)
+                build=(node bin/ruu.js build android "$dir/$entry" --type=debug-apk --out="$out/$count")
+                artifact='*.apk'
+                what="an APK"
+                ;;
+              js/html)
+                build=(node bin/ruu.js build "$dir/$entry" --backend=js --target=html --out="$out/$count")
+                artifact='program.html'
+                what="program.html"
+                ;;
+              *)
+                echo "FAIL $dir: target '$target' is not one this job builds (android, js/html)" | tee -a "$summary"
+                fail=$((fail + 1))
+                continue
+                ;;
+            esac
+            echo "== $dir ($entry, target $target)"
+            if "${build[@]}" > "$RUNNER_TEMP/$count.log" 2>&1; then
+              found=$(find "$out/$count" -maxdepth 1 -type f -name "$artifact" 2>/dev/null | sort | sed -n "1p")
+              if [ -z "$found" ]; then
+                echo "FAIL $dir: the build reported success but wrote no $what" | tee -a "$summary"
                 fail=$((fail + 1))
                 continue
               fi
-              echo "PASS $dir -> $(basename "$apk") $(stat -c %s "$apk") bytes" | tee -a "$summary"
+              echo "PASS $dir -> $(basename "$found") $(stat -c %s "$found") bytes" | tee -a "$summary"
             else
               echo "FAIL $dir: the build exited non-zero" | tee -a "$summary"
               # The diagnostics are the point of this job, so they go into the run log verbatim
@@ -1693,14 +1738,14 @@ jobs:
           cat "$summary"
           echo
           if [ "$count" -eq 0 ]; then
-            echo "::error::no examples/*/ruu.json found: the loop matched nothing, so this job proved nothing"
+            echo "::error::no examples/*/ruu.json or examples/*/*/ruu.json found: the loop matched nothing, so this job proved nothing"
             exit 1
           fi
           if [ "$fail" -ne 0 ]; then
-            echo "::error::$fail of $count example projects do not compile for Android; see the FAIL lines above"
+            echo "::error::$fail of $count example projects do not build at the target they declare; see the FAIL lines above"
             exit 1
           fi
-          echo "all $count example projects compile for the aarch64-linux-android target"
+          echo "all $count example projects build at the target each declares"
 
       - uses: actions/upload-artifact@v4
         if: always()
