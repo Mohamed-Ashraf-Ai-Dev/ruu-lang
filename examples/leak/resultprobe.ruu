@@ -14,6 +14,14 @@ fn main() -> Result<()> {
       match rand::pick(10) { Ok(x) => { acc += x; }, Err(e) => { acc += 0; } }
     } else if mode == "str-insert" {
       match string::insert(s, 1, "z") { Ok(v) => { acc += string::char_len(v) as int64; }, Err(e) => { acc += 0; } }
+    } else if mode == "bound-match" {
+      // THE NEGATIVE CASE FOR THE FRESH MARK: the Result is bound to a local first, so the match
+      // scrutinee is a Path and not a call. Nothing marks the block, nothing frees it, and the
+      // leak is three blocks a call: the Result block, the string it carries, and the binding's
+      // own record. Registered as a DECLARED LEAK rather than fixed, because the fix is widening
+      // isFreshResultCall to a shape it was never written for, and that is not this chain's.
+      let r = string::insert(s, 1, "z");
+      match r { Ok(v) => { acc += string::char_len(v) as int64; }, Err(e) => { acc += 0; } }
     } else if mode == "str-remove" {
       match string::remove(s, 1, 2) { Ok(v) => { acc += string::char_len(v) as int64; }, Err(e) => { acc += 0; } }
     } else {
