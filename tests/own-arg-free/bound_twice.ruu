@@ -1,0 +1,20 @@
+// The same binding passed twice to a callee that owns its parameters. The second read is the
+// binding's last use, so the ownership pass marks it `$owned` and the call site hands over the
+// binding's own block; the callee frees both parameters, and the binding frees its block at the
+// end of the same iteration. That is one block freed twice, and the program aborts in free()
+// before it prints anything. The call site deep-copies an argument it cannot prove private, and a
+// binding that still carries its own free is not private, so this one must be a copy.
+struct Proxy { pub minx: float64, pub maxx: float64, pub miny: float64, pub maxy: float64, pub id: int64 }
+fn less(a: Proxy, b: Proxy) -> bool { return a.minx < b.minx; }
+fn main() {
+  var v: Vec<Proxy> = Vec::new();
+  v.push(Proxy { minx: 1.0, maxx: 2.0, miny: 1.0, maxy: 2.0, id: 3 });
+  var i = 0;
+  var acc = 0;
+  while (i < 2000) {
+    let pa = v[0];
+    if less(pa, pa) { acc = acc + 1; } else { acc = acc + 2; }
+    i = i + 1;
+  }
+  print("{acc}");
+}
