@@ -129,10 +129,13 @@ test('a struct field built by the callee costs what the record says per iteratio
     // reads 0.00 the leak was fixed, and the row has to be replaced with the reason rather than
     // quietly deleted.
     vec_nested_owned: { blocks: 4, bytes: 112 },
-    // The same shape with a string field built at runtime: the element's string buffer, which the
-    // element walk does not free. Whether the element or the local owns that buffer is the ownership
-    // question share.ruu keeps open, so this is a pin and not a target.
-    vec_string_field: { blocks: 1, bytes: 32 },
+    // The same shape with a string field built at runtime. This was 1.00 block / 32.00 B, the
+    // element's string buffer, because the element walk did not free it; it is 0.00 now that the walk
+    // frees a string field the frame built (06cda3c3). The move is a leak fixed, not a measurement
+    // loosened, and the evidence is in the two places the number could have been faked: the program's
+    // answer is identical on this branch and on main ("acc 36000"), and the counter moves exactly at
+    // that commit - LIVE total=2001 at n=2000 and 4001 at n=4000 before it, total=1 at both n after.
+    vec_string_field: { blocks: 0, bytes: 0 },
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
