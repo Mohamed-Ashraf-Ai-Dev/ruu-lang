@@ -106,9 +106,17 @@ void *calloc(size_t a, size_t b) {
   if (!ready) init();
   size_t n = a * b;
   if (b && n / b != a) return NULL; /* overflow: same answer the C library gives */
-  char *p = (char *)malloc(n);
-  if (p) memset(p, 0, n); /* the header is ours and is already written; only the program's bytes zero */
-  return p;
+  /* DELEGATE TO THE REAL calloc, and never build it out of malloc + memset. gcc folds that pair
+     straight back into a call to calloc, which is this function: the counter then tail-calls itself
+     for ever with no stack growth and every program it is preloaded into hangs. PR #151 exists
+     because that happened in the field, so the pair is not a style choice here. */
+  char *base = (char *)rcalloc(1, n + HDR);
+  if (!base) return NULL;
+  hdr *h = (hdr *)base;
+  h->magic = MAGIC_LIVE; h->cls = class_of(n); h->req = (uint64_t)n;
+  allocs_total++;
+  account_add(n);
+  return base + HDR;
 }
 
 void free(void *p) {
