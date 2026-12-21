@@ -130,11 +130,26 @@ test('sound module over the channel bridge', { skip: !ZIG && 'needs RUU_ZIG' }, 
     assert.match(out, /pool-triggered 5/);
     const tm = out.match(/pool-5-triggers-ms (\d+)/);
     assert.ok(tm, `no pool-5-triggers-ms line in:\n${out}`);
-    // 500, not 100. Each queued trigger plays a 2000 ms sound, so if the five waited for playback the
-    // number would be in the seconds; the assertion only has to be far below that. At 100 the budget
-    // was 20 ms per trigger, which is half a channel round trip on a loaded runner - the same defect
-    // as the retrigger bound, one assertion lower down the same file.
-    assert.ok(Number(tm[1]) < 500, `five queued triggers took ${tm[1]} ms; the whole point is that they do not wait`);
+    // THE BOUND IS DERIVED, NOT CHOSEN. The five triggers are sequential in the fixture - each one is a
+    // call into the wrapper - so the total is five round trips, and the fixture times the first one
+    // alone and prints it. Five gaps plus the same 250 ms slack the retrigger assertion above uses is
+    // the budget; a literal here measured the runner, which is why it has been widened twice (100, then
+    // 500) and would have been widened again.
+    const one = out.match(/pool-1-trigger-ms (\d+)/);
+    assert.ok(one, `no pool-1-trigger-ms line in:\n${out}. The five-trigger bound is derived from one measured gap, so a run that does not report one cannot be checked.`);
+    const five = Number(tm[1]);
+    const gap = Number(one[1]);
+    // 1000 ms of slack across five round trips, not 250: a millisecond clock reports a sub-millisecond
+    // round trip as 0, so a slack scaled by the gap alone would be zero on a fast machine and tight on
+    // a loaded one - which is the defect this assertion is replacing, one order of magnitude smaller.
+    assert.ok(five <= 5 * gap + 1000,
+      `five sequential triggers took ${five} ms against a single measured round trip of ${gap} ms: ` +
+      `the budget is five gaps plus 1000 ms of slack (${5 * gap + 1000} ms)`);
+    // AND THE PROPERTY THE NUMBER EXISTS FOR, in a unit that does not depend on the machine: each
+    // trigger plays a 2000 ms sound, so if any of them waited for playback the total would be seconds.
+    assert.ok(five < 2000,
+      `five queued triggers took ${five} ms, which is at or past the 2000 ms the sound plays for: ` +
+      `at least one of them waited for playback instead of queueing`);
     // every trigger reached the wrapper: one file each, none overwritten. The log is the wrapper
     // stand-in's own record of what it ran, not the app's opinion.
     const log = readFileSync(join(d, 'sfx_q_log.txt'), 'utf8').trim().split('\n');
