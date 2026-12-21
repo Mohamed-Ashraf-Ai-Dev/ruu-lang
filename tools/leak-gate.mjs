@@ -224,9 +224,15 @@ if (doc) {
     // itself: either it stopped seeing something real or it stopped interposing. It must not red - it
     // would be a row with two judges - but it is printed on every run as a count, so the day it stops
     // being zero the run says so in a sentence instead of in a red somebody deletes.
+    // A RATE IS PRINTED ONLY WHERE ITS NOISE FLOOR IS UNDER THE BAR. The peak-RSS band was measured on
+    // this tree at ~200 kB whatever n is (deltas of +96/-4/-160/+132 kB across 50,000..800,000 on
+    // vecstring), so below n = band/BAR the band divided by n is itself bigger than the bar and a
+    // "witness" would fire on page watermark. Above it, the rate means something and is printed.
+    const RSS_BAND_BYTES = 200 * 1024;
+    const witnessRateMeaningful = (r) => (r.rowN || n) * BAR >= RSS_BAND_BYTES;
     const witnesses = nativeRows.filter((r) => typeof r.blocksPer === 'number' && typeof r.perIter === 'number'
-      && r.bytesPer <= r.blocksPer * 0 && r.perIter > r.bytesPer + BAR);
-    console.log(`witness: ${witnesses.length} row${witnesses.length === 1 ? '' : 's'} where peak RSS grew more than the row's own bytes plus the ${BAR} B noise bar while the exact counter read flat${witnesses.length ? ` (${witnesses.map((r) => `${r.shape} +${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} counted`).join('; ')})` : ''}`);
+      && witnessRateMeaningful(r) && r.bytesPer <= r.blocksPer * 0 && r.perIter > r.bytesPer + BAR);
+    console.log(`witness: ${witnesses.length} row${witnesses.length === 1 ? '' : 's'} where peak RSS grew more than the row's own bytes plus the ${BAR} B noise bar while the exact counter read flat${witnesses.length ? ` (${witnesses.map((r) => `${r.shape} +${r.perIter.toFixed(1)} B/iteration at n=${r.rowN || n} against ${r.bytesPer.toFixed(2)} counted, band ${(RSS_BAND_BYTES / 1024).toFixed(0)} kB`).join('; ')})` : ''}`);
   }
 }
 
