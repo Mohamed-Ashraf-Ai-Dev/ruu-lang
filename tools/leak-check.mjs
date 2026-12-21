@@ -86,6 +86,15 @@ const unknownRows = onlyRows.filter((x) => !SHAPES.some((s) => s.shape === x));
 if (unknownRows.length) { console.error(`leak check: no row named ${unknownRows.join(', ')}`); process.exit(2); }
 const TABLE = onlyRows.length ? SHAPES.filter((s) => onlyRows.includes(s.shape)) : SHAPES;
 const threshold = 8; // RSS backstop, bytes per iteration a freed shape may still show
+// THE BAND, MEASURED 17 Dec on this tree: peak-RSS deltas across n=50,000..800,000 were +96, -4, -160,
+// +132 kB on vecstring and +36, +4, -12, -8 kB on result-rand-int-in - signs both ways, no trend, a
+// fixed ~200 kB of page watermark and heap steady state that does not scale with n. A RATE IS ONLY
+// PRINTED WHERE ITS NOISE FLOOR IS SMALLER THAN THE THRESHOLD IT IS COMPARED AGAINST: below that,
+// band/n is bigger than the bar and the figure is the band divided by n, not a measurement. At the
+// default n=20,000 one 0.1 MB display step is already 5.24 B/iteration, which is how "10.6 B/iteration"
+// was printed for a program whose live count was identical at every size.
+const RSS_BAND_BYTES = 200 * 1024;
+const rateMeaningful = (rowN) => rowN * threshold >= RSS_BAND_BYTES;
 // The exact counter's assertion is EQUALITY, not a bar: identical [blocks, bytes] at n and 2n. There
 // is no noise to clear and no threshold for anyone to move, which is the whole reason it is the
 // sensitive measure. A declared-leak row asserts its measured slope instead (floor, floorBlocks).
@@ -338,7 +347,10 @@ if (json) {
     // did NOT measure the same shape, where the figure is.
     const missOn = (skippedBackendsByShape.get(r.shape) || []).filter((b) => b !== r.backend);
     const onNote = missOn.length ? ` [measured on ${r.backend}; ${missOn.join(', ')} skipped]` : '';
-    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)}  ${result}${onNote}`);
+    // The RSS column is a RATE only where the band divided by n is under the bar; otherwise it says so
+    // and the absolute delta travels with the witness note, where a reader can see the band beside it.
+    const rssCol = rateMeaningful(r.rowN || n) ? r.perIter.toFixed(1).padStart(8) : '   n/a  ';
+    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${rssCol}  ${ex(r.blocksPer)} ${ex(r.bytesPer)}  ${result}${onNote}`);
   }
 }
 // THE SUBSET ANNOUNCES ITSELF, after the table and before any verdict count, so a partial run cannot
@@ -374,8 +386,10 @@ const instrumentRed = [];
 // the line because a shape's own counted bytes should account for most of the process's growth; an
 // order of magnitude between them is the two instruments describing different programs.
 const WITNESS_RATIO = 10;
+// A witness row has to be able to fire on a measurement rather than on the band: the rate must be one
+// whose noise floor is under the bar, which is what rateMeaningful asks.
 const rssWitness = native.filter((r) => !r.exactErr && typeof r.bytesPer === 'number' && typeof r.perIter === 'number'
-  && r.perIter > WITNESS_RATIO * Math.max(r.bytesPer, 0) && r.perIter > threshold);
+  && rateMeaningful(r.rowN || n) && r.perIter > WITNESS_RATIO * Math.max(r.bytesPer, 0) && r.perIter > threshold);
 // The other direction of vacuity: a shape declared to leak (or to retain) that stopped showing its
 // number. Without this, the fixture can quietly stop exercising what it was written for and every
 // line still reads green.
@@ -404,7 +418,8 @@ const measuredRows = rows.length - skipped.length;
 // every other filter and the tool exited 0 on a number it had already called void.
 const refused = rows.filter((r) => r.backend === 'llvm' && !r.error && r.exactErr);
 for (const r of rssWitness) {
-  const note = `${r.shape}: peak RSS grew ${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} B counted - more than ${WITNESS_RATIO}x, so the two instruments describe different programs; the counter is the verdict for this row`;
+  const deltaKb = ((r.peak2N - r.peakN) / 1024).toFixed(0);
+  const note = `${r.shape}: peak RSS grew ${deltaKb} kB from n=${r.rowN || n} to n=${2 * (r.rowN || n)} (${r.perIter.toFixed(1)} B/iteration, band ${(RSS_BAND_BYTES / 1024).toFixed(0)} kB, so the rate is above its own noise floor here) against ${r.bytesPer.toFixed(2)} B counted - more than ${WITNESS_RATIO}x, so the two instruments describe different programs; the counter is the verdict for this row`;
   if (json) console.error(`note: ${note}`); else console.log(`note: ${note}`);
 }
 const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped${skippedNote} - ${measuredRows} of ${rows.length} rows measured`;
