@@ -18,6 +18,16 @@ fn main() {
   canvas::fill_rect(c1, 8.0, 8.0, 464.0, 104.0);
   var a = canvas::sink(c1);
   font::draw(&mut a, &f, text, 16, 60, 24, 400, col);
+  // A coverage ramp and a translucent run, because full-cover text cannot tell whether the sink
+  // carries COVERAGE into the pixels: at device ratio 1 a 1x1 rectangle is one pixel and a wrong
+  // block still looks right, so these two lines are what make the ratio-2 comparison mean something.
+  var i = 0;
+  while i < 256 {
+    a.plot(16 + i, 96, col, i as uint32);
+    i += 1;
+  }
+  a.blend_span(16, 104, 200, pixelsink::rgba(250, 245, 235, 128));
+  canvas::sink_flush(&mut a);
   print("PNG_A " + canvas::to_data_url(c1));
 
   let c2 = canvas::create(480, 120);
@@ -26,5 +36,15 @@ fn main() {
   canvas::fill_rect(c2, 8.0, 8.0, 464.0, 104.0);
   var b = canvas::buffer_sink(c2);
   font::draw(&mut b, &f, text, 16, 60, 24, 400, col);
+  var j = 0;
+  while j < 256 {
+    b.plot(16 + j, 96, col, j as uint32);
+    j += 1;
+  }
+  b.blend_span(16, 104, 200, pixelsink::rgba(250, 245, 235, 128));
+  canvas::sink_flush(&mut b);
   print("PNG_B " + canvas::to_data_url(c2));
+  // The counter goes out with the pictures: a run that drew through the reference path says so here,
+  // so a ratio the sink cannot batch is visible in the output and not only in a stderr line.
+  print("simple=" + to_string(canvas::buffer_sink_simple()));
 }
