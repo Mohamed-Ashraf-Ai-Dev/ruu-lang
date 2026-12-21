@@ -96,10 +96,14 @@ elif rg -q 'pub fn bitmap_fallbacks' compiler/stdruu/font.ruu; then
   else
     echo "   FAIL: a loaded face reported a fallback"; sed 's/^/   /' "$WORK/tp-face.log"; fails=$((fails + 1))
   fi
+  # The program is its own assertion: it exits 0 when the fallback WAS reported, and non-zero when
+  # the counter stayed at zero. The stub branch below has this the other way round on purpose,
+  # because a stub that always answers 0 makes the program's own check fail - which is the case
+  # this line would be blind to if it only ever looked at the exit code.
   if "$WORK/tp/program" noface >"$WORK/tp-noface.log" 2>&1; then
-    echo "   FAIL: drawing with no face was not reported as a fallback"; fails=$((fails + 1))
+    echo "   ok: drawing with no face is reported - $(grep -o 'fallbacks [0-9]*' "$WORK/tp-noface.log" | head -1)"
   else
-    echo "   ok: drawing with no face is refused - $(grep -o 'fallbacks [0-9]*' "$WORK/tp-noface.log" | head -1)"
+    echo "   FAIL: drawing with no face was not reported as a fallback"; sed 's/^/   /' "$WORK/tp-noface.log"; fails=$((fails + 1))
   fi
 else
   echo "   PENDING: font::bitmap_fallbacks is not in this tree (needs ddb950dd); building against a stub"
