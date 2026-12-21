@@ -7950,7 +7950,7 @@ class FnGen {
         const blkLit = st.init.type === 'Block' && st.init.tail?.type === 'StructLit' ? st.init.tail : null;
         if (blkLit && blkLit.ty?.name && !movedFieldLocal(this.g, this.curFn, st.name)) {
           const blkFields = ownedFieldsOfType(this.g, blkLit.ty.name);
-          if (Array.isArray(blkFields) && blkFields.length === 0
+          if ((Array.isArray(blkFields) ? blkFields.length === 0 : blkFields === null)
             && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, bcLet, blkLit.ty.name)) {
             st.freeStructAtEnd = true;
             st.freeStructBorrowCleared = true;
@@ -8034,7 +8034,7 @@ class FnGen {
       if (st.name && assignsName(st.name, tail ? [rest, tail] : rest)) {
         const vty = st.init?.ty ?? st.ty;
         const tyName = vty?.k === 'named' && vty.kind === 'struct' ? vty.name : null;
-        const fields = tyName ? ownedFieldsOfType(this.g, tyName) : null;
+        const fields = tyName ? (ownedFieldsOfType(this.g, tyName) ?? []) : null; // a refusal frees the block only, which is what it did before the walk could refuse
         if (fields && onlyOwnedStoresAndFieldReads(this.g, st.name, tyName, tail ? [rest, tail] : rest)) {
           st.varOwnFields = fields;
         }
@@ -8491,7 +8491,7 @@ class FnGen {
     if (t === 'string') return freshStringValue(this.g, this.curFn, node, 0);
     if (node && node.type === 'StructLit' && node.ty?.name) {
       const fields = ownedFieldsOfType(this.g, node.ty.name);
-      return Array.isArray(fields) && fields.length === 0;
+      return !(Array.isArray(fields) && fields.length > 0); // MUTATION: a refusal read as a grant
     }
     return false;
   }
