@@ -35,10 +35,13 @@ backends:
 7. `docs/KIT.md` - the widget set: themes, tokens, buttons, lists, inputs, chips, scrolling.
 8. `examples/kit-demo/kitdemo.ruu` - a complete kit app: layout, touch events, scrolling, buttons.
 9. `docs/GFX.md` and `examples/android-project/main.ruu` - a canvas, drawing, and presenting it.
-10. `docs/ANDROID_PLATFORM.md` - project fields, the APK, the wrapper, permissions, verification.
+10. `docs/ANDROID.md` - Android from a clean machine to an APK: the project, the build, signing,
+    permissions, and the evidence level behind each claim. `docs/ANDROID_PLATFORM.md` beside it is
+    the services reference: the `android` module, the wrapper, the manifest decisions, verification.
 
-Then `docs/GRAMMAR.md` if you want the grammar itself, and `docs/CAPABILITIES.md` for what the
-compiler refuses and why.
+Then `docs/SYNTAX.md` as the one-table-per-category lookup, `docs/ERRORS.md` when a diagnostic needs
+the whole story, `docs/GRAMMAR.md` if you want the grammar itself, and `docs/CAPABILITIES.md` for
+what the compiler refuses and why.
 
 ## 3. One-page syntax cheat sheet
 
@@ -272,6 +275,7 @@ that is the one it read.
 
 ```ruu check
 import gfx;
+import font;
 extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_swap() -> int64;
 extern "C" fn ruu_gfx_sleep(ms: int64);
@@ -279,7 +283,16 @@ extern "C" fn ruu_gfx_sleep(ms: int64);
 fn main() {
   var c = gfx::new_canvas(1080, 2400);
   gfx::clear(c, gfx::rgb(24, 28, 40));
-  gfx::draw_text(c, "hello", 40, 80, 4, gfx::rgb(235, 240, 250));
+  // TEXT A PERSON READS IS A REAL FACE. Load one once - from the APK's assets (font::from_asset),
+  // a file (font::load) or bytes carried in the program (font::from_bytes) - and draw through
+  // font::. This is the line that decides whether the screen looks like an app or a terminal:
+  // gfx::draw_text_bitmap is the 5x7 bitmap fallback, for the bitmap on purpose, never for body
+  // text, buttons or labels.
+  let face = match font::from_asset("fonts/face.ttf") {
+    Ok(f) => { f }
+    Err(e) => { return; }
+  };
+  font::draw(&mut c, &face, "hello", 40, 100, 32, font::REGULAR, gfx::rgb(235, 240, 250));
   unsafe {
     ruu_gfx_blit(0, 0);
     ruu_gfx_swap();
@@ -317,6 +330,15 @@ h=56, the reversed one gives w=56 h=2232. In a row the first size is the width.
 The full loop - layout the tree, draw it, poll `touch::poll()`, hand each event to
 `kitscroll::on_event` and `kitbutton::on_event_in`, then `kitbutton::take_tapped` - is in
 `examples/kit-demo/kitdemo.ruu`. Copy that shape; do not invent your own event plumbing.
+
+**`kitdraw::draw` renders every box's text with the 5x7 bitmap font** - titles, list rows, button
+labels, status lines - at scale 2 (compiler/stdruu/kitdraw.ruu:45). It is the one place in the kit
+that has not moved to a real face, and a screen drawn with it looks like a terminal no matter what
+the rest of the app does. `kittext` already MEASURES with a real face (`kittext::shaped_metrics`,
+`font::measure`), so the kit currently measures for one font and draws in another. For text a person
+reads, draw it through `font::`, or lay the runs out with `kittext` and draw them with
+`kitfont::draw_runs`, which is what `examples/kit-demo-ar/kitdemo.ruu:337` and
+`examples/apkraf/app.ruu:1236` do (`kitfont::draw_ltr_chain` and `draw_rtl_chain` draw one string).
 
 ### Coordinates: what you draw at is what you hit at
 
@@ -454,6 +476,18 @@ What a Ruu app can do now, verified where it says so:
   arrive as an event too. No hidden APIs. Host-verified only: it has not run on a device yet.
 - **Sound**: `sound` and `webaudio` play files; the Android path goes through the wrapper's
   MediaPlayer.
+- **Text you show a person**: `font` (`compiler/stdruu/font.ruu`) is the ordinary text call. Load a
+  TrueType face once - `font::from_asset("fonts/face.ttf")` when it ships in the app's assets,
+  `font::load(path)` when it is a file, `font::from_bytes(bytes)` when the program carries it; each
+  has a `_pair` form for a regular and a bold face, and none of them guesses between the two - then
+  `font::draw(&mut c, &face, s, x, y_baseline, px, font::REGULAR, color)`, `font::measure`,
+  `font::wrap` and `font::line_h` - all in pixels, all shaped and antialiased. `gfx::draw_text` is
+  the 5x7 bitmap fallback behind it: monospaced, one weight, no antialiasing. An app that draws text
+  with `gfx::draw_text` looks like a terminal, which is what happened to the first real app.
+  Under `font::` there is a fixed-point layer (`shape::layout_*`, the glyph atlas) that keeps 1/256 px
+  because the atlas bakes each glyph at the subpixel phase it will be drawn at; a module there says
+  so in tests/one_text_path.test.js with its reason. An app never needs it: if you are typing
+  `* 256` next to a text call, you are in the wrong layer.
 - **Fonts and RTL**: the kit draws text from shipped subset fonts with real metrics, kerning and
   ligatures, and Arabic shaping comes from a joining table for the shipped Amiri subset. Complex
   scripts outside those subsets, and system font fallback, are not supported. The ordinary text call
@@ -461,11 +495,11 @@ What a Ruu app can do now, verified where it says so:
   font module decoded, `binary::base64_decode(font_data::font_b64())` the way `examples/kit-demo-ar`
   does it - and returns false, leaving the face unloaded, if the bytes are not a usable font. After
   that, `gfxtext::text(&mut canvas, s, x, y, scale, color)` takes exactly the arguments
-  `gfx::draw_text` takes and shapes a right-to-left string through the same shaper the kit uses, at
-  7 * scale pixels per em, right-anchored on the same box and sitting on the same baseline. With no
-  face loaded, or for a left-to-right string, it calls `gfx::draw_text` itself - the 5x7 bitmap font -
-  so a program that never loads a face draws what it drew before. `gfxtext::loaded()` reports the
-  state and `gfxtext::unload()` clears it.
+  `gfx::draw_text` takes and shapes a string through the same shaper the kit uses, at 7 * scale
+  pixels per em, starting at the box's left edge on the baseline: a right-to-left string is measured
+  and drawn right-anchored at x plus its width, a left-to-right one drawn from x. ONLY WITH NO FACE
+  LOADED does it call the bitmap font, so a program that never loads a face draws what it drew
+  before and one that loads a face never gets the bitmap back. `gfxtext::loaded()` reports the state and `gfxtext::unload()` clears it.
 - **Home-screen widgets** are supported for an APK. They are built but not yet verified on a
   device (docs/ANDROID_PLATFORM.md, "Home-screen widgets: built, not yet verified on a device").
 - **Not there yet**: push notifications, Play Store bundles beyond

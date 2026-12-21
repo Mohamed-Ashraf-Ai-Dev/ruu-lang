@@ -72,7 +72,7 @@ function run() {
   const d = mkdtempSync(join(tmpdir(), 'ruu-curschain-'));
   try {
     for (const [src, dst] of [['compiler/stdruu/ttf.ruu', 'ttf.ruu'],
-      ['engine/gpu/paths.ruu', 'paths.ruu'], ['engine/gpu/gfx.llvm.ruu', 'gfx.llvm.ruu'],
+      ['compiler/stdruu/paths.ruu', 'paths.ruu'], ['engine/gpu/gfx.llvm.ruu', 'gfx.llvm.ruu'],
       ['tests/arabic_hb/cursive_chain.ttf', 'cursive_chain.ttf'],
       ['tests/arabic_hb/cursive_chain_nortl.ttf', 'cursive_chain_nortl.ttf']])
       copyFileSync(join(root, src), join(d, dst));

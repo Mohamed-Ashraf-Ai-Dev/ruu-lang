@@ -2,6 +2,45 @@
 
 All notable changes to Ruu are recorded here. Releases carry a version number (`0.7.0` is the first public one); each build also has a build id, printed by `ruu --version`.
 
+## 1.1.0
+
+Minor release. New surface plus the memory-safety chain. `docs/RELEASE-NOTES-1.1.0.md` is the reviewed
+document; this section is the record for someone with existing code.
+
+**Added, and it will not break anything you have written**
+
+- `asset::` - the files packaged with the app: `read`, `read_range`, `exists`, `size`,
+  `left_behind_count`, `left_behind_path`.
+- `duration::` - a millisecond count with units that round-trip through `parse`: 22 functions from
+  `from_seconds` to `to_compact`. Overflow is a run-time error, not a wrapped number.
+- `font::` - the ordinary text call draws a shaped, antialiased face, measured and wrapped in pixels.
+  `gfx::draw_text` is now `gfx::draw_text_bitmap` and the old name is refused by name, which is the
+  one source change this release asks of anyone.
+- `paths::` - polylines, quadratic and cubic curves, fill and widened strokes in integer fixed point.
+- `fontmetrics::` - measuring a face without importing `gfx`.
+- `os::cwd`, `os::home_dir`, `os::cpu_count`, `os::monotonic_ms`.
+- An `extern "C"` string return must say `owned` or `borrowed`; a declaration that does not say is
+  refused. Code that declares a C string return needs the annotation added.
+- Diagnostic `E0236`: a condition fixed by the source, so the body never runs or always runs.
+- Time zones generated from tzdata pinned in the repository.
+
+**Fixed**
+
+- A binding passed twice to a callee is copied for both arguments (the double free).
+- A block expression drops its own `let`s when the tail cannot point into them; a `Vec<string>`
+  field of a struct local frees its element strings.
+- The element walk recurses into a nested struct: `vec_nested_owned` 4.00 / 112.00 to 0.00.
+- The device stage compares the frame its poll saw, and skips honestly when the dialog offers no
+  `Save` node instead of reporting a product failure.
+- The startup gate reports the two clocks instead of failing a run over their difference.
+- The leak gate counts and names every skipped row, and a figure names the backends it came from.
+
+**Measured, and where**
+
+- Device battery on an API 34 emulator in CI: 8 scripts, `checks=1444 pass=1425 fail=0 skip=5
+  unproven=14`. Nothing in this release was measured on a physical phone.
+- Leak figures are host x86_64 measurements with the exact counter at two sizes.
+
 ## Unreleased (build 53)
 
 - **`os::` answers the four questions a program could not ask.** `os::cwd()` gives the directory

@@ -19,7 +19,7 @@ const REAL = '/tmp/realfont/NotoSansCJK-Regular.ttc';
 
 function build(dir) {
   for (const f of ['ttf.ruu', 'paths.ruu', 'gfx.llvm.ruu']) {
-    const from = f === 'ttf.ruu' ? join(repo, 'compiler/stdruu', f) : join(repo, 'engine/gpu', f);
+    const from = f === 'gfx.llvm.ruu' ? join(repo, 'engine/gpu', f) : join(repo, 'compiler/stdruu', f);
     copyFileSync(from, join(dir, f));
   }
   copyFileSync(join(repo, 'compiler/stdruu/sysfont.ruu'), join(dir, 'sysfont.ruu'));
@@ -30,7 +30,7 @@ function build(dir) {
   assert.equal(cc.status, 0, cc.stderr);
   const ar = spawnSync('ar', ['rcs', o, c], { encoding: 'utf8' });
   assert.equal(ar.status, 0, ar.stderr);
-  const b = spawnSync(process.execPath, [join(repo, 'bin/ruu.js'), 'build', 'prog.ruu', '--backend=llvm', `--link=${o}`, '--fs-open', '-o', join(dir, 'p')], { encoding: 'utf8', cwd: dir, timeout: 180000 });
+  const b = spawnSync(process.execPath, [join(repo, 'bin/ruu.js'), 'build', 'prog.ruu', '--backend=llvm', '--fs-open', '-o', join(dir, 'p')], { encoding: 'utf8', cwd: dir, timeout: 180000 });
   assert.equal(b.status, 0, b.stderr);
   const r = spawnSync(join(dir, 'p', 'program'), [], { encoding: 'utf8', cwd: dir, timeout: 60000 });
   assert.equal(r.status, 0, r.stderr);

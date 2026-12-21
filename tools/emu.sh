@@ -70,6 +70,15 @@ emu_stage() {                      # emu_stage <name> <command...>
   local st=0
   "$@" || st=$?
   RAN_STAGES="$RAN_STAGES $name"
+  # A stage that returns non-zero has failed, and the contract block below already says so ("a failed
+  # stage sets FAILED=1 and this is the status the job sees"). Until this line existed it did not: the
+  # status only reached FAILED_STAGES, the exit code was decided by FAILED alone, and a stage that
+  # returned 1 without setting FAILED=1 itself was recorded as failed and the run still exited 0.
+  # Every stage but one set FAILED=1 at each failure site, which is why the gap survived; app_stage
+  # sets it nowhere, so all seven of its failure paths were non-fatal, including the two the
+  # app_entry comment in android-emulator.yml exists to prevent. This makes a non-zero return fatal
+  # for every stage, which is what the contract always claimed.
+  if [ "$st" -ne 0 ]; then FAILED=1; fi
   if [ "$st" -ne 0 ] || [ "$FAILED" != "$before" ]; then
     FAILED_STAGES="$FAILED_STAGES $name"
   fi
@@ -294,11 +303,22 @@ dump_state() {
 }
 
 # shoot <package> <png> <seconds-to-draw>
+#
+# A picture that is missing, empty, unreadable or a solid frame is a FAILURE of the stage that asked
+# for it, not a note. This used to be `adb exec-out screencap -p > ... || true` with the only checks
+# on app.png and arabic.png, so image.png, sound.png and the three menu/tap stages could produce no
+# picture at all and leave their stage green - the same defect that let a blank device row pass for a
+# week, narrowed instead of closed. The check lives in this helper, on every picture, so a caller
+# cannot forget it and a stage that draws nothing cannot look like a stage that passed.
 shoot() {
   local pkg=$1
   local png=$2
   local wait_s=$3
   adb exec-out screencap -p > "$SHOTS/$png" || true
+  if ! python3 tools/png_ok.py "$SHOTS/$png"; then
+    echo "::error::no usable screenshot of $pkg for '$png': $SHOTS/$png is missing, empty, unreadable or a solid frame, so this stage has no picture to show for itself" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+  fi
   adb logcat -d > "$SHOTS/logcat-$pkg-$png.txt" 2>&1 || true
   # The runtime prints its own breadcrumbs under the "ruu" tag, which survives even when the
   # app-private files cannot be pulled.
@@ -516,7 +536,69 @@ sqlite_stage() {
   adb shell am force-stop dev.ruu.sqlite >/dev/null 2>&1 || true
 }
 
+# THE IMG ENCODER, ON THE DEVICE. The row this exists for is a heap corruption that was a
+# DECLARATION: stbi_write_png_to_func's seventh argument is ptrdiff_t and the glue declared it int,
+# so it travelled on the stack with the upper half of its slot uninitialised and stb read a stride of
+# 139,908,559,667,488 where the true one is 288. On the host that looked like heap corruption and it
+# took a guard-page allocator to name it. It has never run on arm64, and a binding that can corrupt
+# the heap on a normal call has to be run on the target it ships to.
+#
+# THE ASSERTION IS ON THE TWO NUMBERS, not on a line having appeared. 814 and 15507 are the byte
+# counts the host build produces for these two images, and a valid PNG of the wrong size is exactly
+# what a plausible-but-wrong stride produces - a check on "mismatches=0" alone would have passed the
+# original defect if stb had read a stride that happened to be reasonable.
+#
+# THE PROGRAM IS THE SAME FILE the host test runs (tests/img/roundtrip.ruu, images embedded as hex),
+# so a green here and a green there are the same assertion compiled twice, not two programs that
+# happen to agree.
+#
+# NOT COVERED, and said here rather than left to be assumed: img::encode_jpg. A JPEG round trip is
+# lossy, so a pixel comparison cannot assert anything about it and this stage does not run it.
+imgrt_stage() {
+  local apk dump
+  apk=$(apk_for dev.ruu.imgrt || true)
+  if [ -z "$apk" ] && command -v node >/dev/null 2>&1; then
+    echo "== build the img round-trip" | tee -a "$SHOTS/taps.txt"
+    node bin/ruu.js build android tests/img/roundtrip.ruu --package=dev.ruu.imgrt \
+      --name="Ruu Img Roundtrip" --version-code=1 --out=out >>"$SHOTS/imgrt-build.txt" 2>&1 || true
+    apk=$(apk_for dev.ruu.imgrt || true)
+  fi
+  if [ -z "$apk" ]; then
+    echo "::error::no imgrt APK in out/ and it could not be built: the device img round-trip did not run" | tee -a "$SHOTS/taps.txt"
+    { echo "out/ holds:"; ls -l out 2>/dev/null | sed 's/^/  /'; } | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+    return 1
+  fi
+  install_strict "$apk" dev.ruu.imgrt
+  launch dev.ruu.imgrt program
+  if wait_for_log dev.ruu.imgrt "RUU-IMG-ROUNDTRIP-PASS" 120; then
+    dump=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'imgrt ' | tail -20)
+    printf '%s\n' "$dump" | tee -a "$SHOTS/taps.txt"
+    # The dump is raw logcat, so every line carries "MM-DD HH:MM:SS.mmm  pid  tid I ruu     : " and an
+    # anchored pattern can never match it. The arabic stage strips exactly this prefix before its
+    # assertions, for exactly this reason (the comment above `fails=$(arabic_assertions ...)` says so,
+    # and says why loosening the patterns instead would let a substring in a crash dump pass as a
+    # value). Same expression, same order, and the two patterns below stay anchored and unchanged.
+    stripped=$(printf '%s\n' "$dump" | sed -E 's/^[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}[ ]+[0-9]+[ ]+[0-9]+ [A-Z] [^:]*: //')
+    if printf '%s\n' "$stripped" | grep -qx 'imgrt coin.png 72x72 png=814 mismatches=0' \
+       && printf '%s\n' "$stripped" | grep -qx 'imgrt ui-demo-canvas.png 644x404 png=15507 mismatches=0'; then
+      echo "img: both images encode to the host's byte counts with every pixel identical on the device" | tee -a "$SHOTS/taps.txt"
+    else
+      echo "::error::the device's img round-trip did not print the host's two lines (814/0 and 15507/0); see above" | tee -a "$SHOTS/taps.txt"
+      FAILED=1
+    fi
+    echo "img: img::encode_jpg is NOT covered here - a JPEG round trip is lossy and cannot be asserted on pixels" | tee -a "$SHOTS/taps.txt"
+  else
+    echo "::error::the img round-trip did not report RUU-IMG-ROUNDTRIP-PASS on the device" | tee -a "$SHOTS/taps.txt"
+    dump_state dev.ruu.imgrt imgrt-fail
+    FAILED=1
+    return 1
+  fi
+  adb shell am force-stop dev.ruu.imgrt >/dev/null 2>&1 || true
+}
+
 emu_stage sqlite sqlite_stage
+emu_stage imgrt imgrt_stage
 
 # SYSTEM FONT ACCESS, ON THE DEVICE. The CJK fallback plan reads /system/fonts instead of bundling
 # an 18.7 MB collection, which rests on one claim: an app uid may stat and read those files. The
@@ -544,22 +626,31 @@ wrapper_log() { # <pkg>
 # SHAPED ARABIC ON THE DEVICE, THROUGH THE ORDINARY TEXT CALL. The shaped path has been proven on a
 # host and in pixels on the kit's own surface; nothing has proven it reaches a screen on a device
 # through the call an app actually makes. examples/android-arabic draws one word with gfxtext::text
-# (the same call an app that never loads a font makes) and prints eleven lines, frozen in its source
-# as a contract: the shaped and bitmap canvas checksums, whether they differ, the shaped checksum
-# again on a fresh canvas, whether gfxtext::text equals shapedraw::draw_rtl at the same box and
-# anchor, and the per-draw cost of each path as batch averages.
+# (the same call an app that never loads a font makes) and prints its lines, frozen in its source as
+# a contract: the shaped and bitmap canvas checksums, whether they differ, the shaped checksum again
+# on a fresh canvas, whether gfxtext::text equals font::draw_right at the same box and anchor, how far
+# that pixel anchor is from the fixed-point one (it is not zero, and the fraction is the point), and
+# the per-draw cost of each path as batch averages.
 #
-# This pass asserts the four things that would otherwise only be printed: both checksums are there,
-# they differ (or nothing was shaped and the run means nothing), the shaped checksum is stable across
-# two draws, and the dispatch is the shaper's own call. The timings are copied into the log rather
-# than asserted - they are a measurement, and a measurement is not a pass condition.
+# This pass asserts what would otherwise only be printed: both checksums are there, they differ (or
+# nothing was shaped and the run means nothing), the shaped checksum is stable across two draws, the
+# dispatch IS font::draw_right at the same box AND is not the left-anchored draw at that box (a pair,
+# because an equality alone cannot show that it could tell the two apart), and the pixel width is the
+# floor of the fixed-point width, which is a bracket that goes red on 1/256 px of drift in either
+# direction. It no longer asserts that the dispatch equals shapedraw::draw_rtl bit for bit:
+# font:: draws in pixels, so a line whose width carries a fraction lands on a different pixel by
+# design (255/256 px for this word at this size). The timings are copied into the log rather than
+# asserted - they are a measurement, and a measurement is not a pass condition.
 arabic_assertions() { # <assert log> - prints one line per assertion the capture fails
   local f=$1
   grep -qE '^shaped_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed shaped_checksum - nothing was shaped"
   grep -qE '^bitmap_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed bitmap_checksum - the comparison has no other side"
   grep -qx 'checksums_differ true' "$f" || echo "::error::arabic: the shaped canvas is the bitmap canvas, so the shaped path did not run"
   grep -qx 'checksum_stable true' "$f" || echo "::error::arabic: the shaped checksum moved between two draws of the same word"
-  grep -qx 'dispatch_equals_draw_rtl true' "$f" || echo "::error::arabic: gfxtext::text is not shapedraw::draw_rtl at the same box, anchor and px"
+  grep -qE '^draw_rtl_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed draw_rtl_checksum - the fixed-point reference draw is missing"
+  grep -qx 'dispatch_equals_font_draw_right true' "$f" || echo "::error::arabic: gfxtext::text is not font::draw_right at the same box, anchor and px - the dispatch is on another draw path, or bidi sent this word down the left-anchored branch"
+  grep -qx 'dispatch_control_differs true' "$f" || echo "::error::arabic: the left-anchored draw at the same box produced the dispatch's own pixels - the comparison cannot tell draw from draw_right, so the equality above proves nothing"
+  grep -qx 'dispatch_anchor_is_floor true' "$f" || echo "::error::arabic: the pixel width is not the floor of the fixed-point width - the rounding rule moved by at least 1/256 px"
   # The marks: the ayah ring and a U+0600 sign, each through the same call as the word.
   grep -qE '^ayah_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed ayah_checksum - the ayah string was not drawn"
   grep -qx 'ayah_checksums_differ true' "$f" || echo "::error::arabic: the ayah string's shaped canvas is its bitmap canvas, so it did not take the shaped path"
@@ -630,23 +721,48 @@ arabic_stage() {
     bad=1
   fi
   # NEGATIVE CONTROL: the reader must go red on a capture that lacks the line, or a green here would
-  # prove nothing. Two copies of the real assert log, each with one line deleted, through the same
-  # reader the stage just used, and the expected message is required from each.
+  # prove nothing. Five copies of the real assert log with one line deleted each, and two with a line
+  # present and FALSE, go through the same reader the stage just used, and the expected message is
+  # required from each.
+  #
+  # THE OUTPUT IS CAPTURED, NOT PIPED, and that is the fix for the first device run. This used to be
+  # `arabic_assertions file | grep -q message`: grep -q exits at the first match, the reader's next
+  # echo gets SIGPIPE, and with `set -o pipefail` the pipeline reports 141 even though the reader
+  # reported exactly the right thing - so both controls printed CONTROL FAILED while the instrument
+  # was working, and the stage said its own green meant nothing. A control that cannot pass is as
+  # useless as one that cannot fail.
+  control_check() { # <label> <mutated capture> <substring the reader must print>
+    local label=$1 file=$2 want=$3 out
+    out=$(arabic_assertions "$file")
+    case "$out" in
+      *"$want"*) echo "control ok: the reader reported $label" ;;
+      *) echo "CONTROL FAILED: the reader did not notice $label (expected '$want'); the reader said: ${out:-<nothing>}" ;;
+    esac
+  }
   grep -vE '^shaped_checksum [0-9]+' "$SHOTS/arabic.assert.log" > "$SHOTS/arabic-control-no-shaped.log"
   grep -vx 'checksums_differ true' "$SHOTS/arabic.assert.log" > "$SHOTS/arabic-control-no-differ.log"
+  grep -vx 'dispatch_equals_font_draw_right true' "$SHOTS/arabic.assert.log" > "$SHOTS/arabic-control-no-dispatch.log"
+  grep -vx 'dispatch_control_differs true' "$SHOTS/arabic.assert.log" > "$SHOTS/arabic-control-no-control.log"
+  grep -vx 'dispatch_anchor_is_floor true' "$SHOTS/arabic.assert.log" > "$SHOTS/arabic-control-no-floor.log"
+  # The value controls: the line present and FALSE. A reader that only checked for the line's existence
+  # would pass these, and that is the shape this whole item exists to remove.
+  sed 's/^dispatch_equals_font_draw_right true$/dispatch_equals_font_draw_right false/' "$SHOTS/arabic.assert.log" > "$SHOTS/arabic-control-dispatch-false.log"
+  sed 's/^dispatch_anchor_is_floor true$/dispatch_anchor_is_floor false/' "$SHOTS/arabic.assert.log" > "$SHOTS/arabic-control-floor-false.log"
   {
     echo "== control 1: the shaped_checksum line deleted from the capture"
-    if arabic_assertions "$SHOTS/arabic-control-no-shaped.log" | grep -q 'never printed shaped_checksum'; then
-      echo "control 1 ok: the reader reported the missing shaped_checksum"
-    else
-      echo "CONTROL FAILED: the reader did not notice a missing shaped_checksum"
-    fi
+    control_check "a missing shaped_checksum" "$SHOTS/arabic-control-no-shaped.log" 'never printed shaped_checksum'
     echo "== control 2: the checksums_differ true line deleted from the capture"
-    if arabic_assertions "$SHOTS/arabic-control-no-differ.log" | grep -q 'the shaped canvas is the bitmap canvas'; then
-      echo "control 2 ok: the reader reported the missing checksums_differ true"
-    else
-      echo "CONTROL FAILED: the reader did not notice a missing checksums_differ true"
-    fi
+    control_check "a missing checksums_differ true" "$SHOTS/arabic-control-no-differ.log" 'the shaped canvas is the bitmap canvas'
+    echo "== control 3: the dispatch_equals_font_draw_right line deleted from the capture"
+    control_check "a missing dispatch_equals_font_draw_right" "$SHOTS/arabic-control-no-dispatch.log" 'is not font::draw_right'
+    echo "== control 4: the dispatch_control_differs line deleted from the capture"
+    control_check "a missing dispatch_control_differs" "$SHOTS/arabic-control-no-control.log" 'cannot tell draw from draw_right'
+    echo "== control 5: the dispatch_anchor_is_floor line deleted from the capture"
+    control_check "a missing dispatch_anchor_is_floor" "$SHOTS/arabic-control-no-floor.log" 'is not the floor of the fixed-point width'
+    echo "== control 6: dispatch_equals_font_draw_right present and FALSE"
+    control_check "a false dispatch_equals_font_draw_right" "$SHOTS/arabic-control-dispatch-false.log" 'is not font::draw_right'
+    echo "== control 7: dispatch_anchor_is_floor present and FALSE"
+    control_check "a false dispatch_anchor_is_floor" "$SHOTS/arabic-control-floor-false.log" 'is not the floor of the fixed-point width'
   } > "$SHOTS/arabic-control.log" 2>&1
   tee -a "$SHOTS/taps.txt" < "$SHOTS/arabic-control.log"
   if grep -q 'CONTROL FAILED' "$SHOTS/arabic-control.log"; then

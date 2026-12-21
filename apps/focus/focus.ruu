@@ -1,0 +1,214 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// focus: a pomodoro timer in a browser page.
+//
+//   node bin/ruu.js build apps/focus/focus.ruu --backend=js --target=html --out=out
+//   open out/program.html
+//
+// The drawing is Canvas 2D through the `canvas` module and the events, the animation frame and the
+// page are the `web` module: the browser's own type is what puts words on the screen, at real
+// sizes with the system face, because text a person reads is a real face and not a 5x7 table.
+// (The first version of this app drew with `gfx_fb::draw_text_bitmap`; that is the fallback font
+// and it looked like one. The rasterizer that has the real shaper, `font::`, draws into the
+// llvm-only `gfx` canvas, so a page cannot use it - the page path is this one.)
+import canvas;
+import web;
+
+const W: int32 = 360;
+const H: int32 = 640;
+const TOTAL: int64 = 25 * 60 * 1000;
+
+const INK: string = "#e8eefc";
+const MUTED: string = "#8b97b8";
+const TRACK: string = "#55659a";
+const ACCENT: string = "#ff8a3d";
+const GO: string = "#2f6df6";
+const STOP: string = "#b4552a";
+const PANEL: string = "#5b6aa3";
+const BG: string = "#0f1420";
+
+// The state a page keeps between frames.
+var remaining: int64 = TOTAL;
+var running: bool = false;
+var last_ms: float64 = 0.0;
+var sessions: int64 = 0;
+var cvs: int32 = 0;
+
+fn pad2(n: int64) -> string {
+  if n < 10 {
+    return "0" + to_string(n);
+  }
+  return to_string(n);
+}
+
+// mm:ss, rounding up, so a fresh session reads 25:00 and not 24:59.
+fn clock(ms: int64) -> string {
+  var secs = ms / 1000;
+  if ms % 1000 != 0 { secs += 1; }
+  return pad2(secs / 60) + ":" + pad2(secs % 60);
+}
+
+fn status_of(is_running: bool, left: int64) -> string {
+  if left <= 0 { return "session done"; }
+  if is_running { return "running"; }
+  if left < TOTAL { return "paused"; }
+  return "ready";
+}
+
+// How much of the session is gone, 0.0 to 1.0.
+fn progress(left: int64) -> float64 {
+  if left <= 0 { return 1.0; }
+  if left >= TOTAL { return 0.0; }
+  return ((TOTAL - left) as float64) / (TOTAL as float64);
+}
+
+fn font(size: int32, weight: string) {
+  canvas::set_font(cvs, weight + " " + to_string(size) + "px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif");
+}
+
+fn text_at(s: string, x: float64, y: float64, size: int32, weight: string, colour: string, align: string) {
+  canvas::set_text_align(cvs, align);
+  canvas::set_text_baseline(cvs, "alphabetic");
+  font(size, weight);
+  canvas::set_fill(cvs, colour);
+  canvas::fill_text(cvs, s, x, y);
+}
+
+fn button(x: float64, y: float64, w: float64, h: float64, label: string, colour: string, size: int32) {
+  canvas::begin_path(cvs);
+  canvas::round_rect(cvs, x, y, w, h, 16.0);
+  canvas::set_fill(cvs, colour);
+  canvas::fill(cvs);
+  text_at(label, x + w / 2.0, y + h / 2.0 + (size as float64) / 3.0, size, "600", INK, "center");
+}
+
+fn ring() {
+  let cx = 180.0;
+  let cy = 300.0;
+  let r = 104.0;
+  canvas::begin_path(cvs);
+  canvas::arc(cvs, cx, cy, r, 0.0, 6.283185307179586);
+  canvas::set_line_width(cvs, 14.0);
+  canvas::set_line_cap(cvs, "round");
+  canvas::set_stroke(cvs, TRACK);
+  canvas::stroke(cvs);
+  let done = progress(remaining);
+  if done > 0.0 {
+    canvas::begin_path(cvs);
+    canvas::arc(cvs, cx, cy, r, -1.5707963267948966, -1.5707963267948966 + done * 6.283185307179586);
+    canvas::set_line_width(cvs, 14.0);
+    canvas::set_line_cap(cvs, "round");
+    canvas::set_stroke(cvs, ACCENT);
+    canvas::stroke(cvs);
+  }
+}
+
+fn draw() {
+  canvas::reset(cvs);
+  // NO RATIO HERE. The canvas host composes the device pixel ratio when it sizes the canvas, so
+  // this program draws in the W by H logical pixels it asked for and lands on the device's own
+  // pixels. Carrying the ratio here was the app doing the host's job, and an app that forgot it
+  // drew a soft, stretched picture - which is what the first version of this page shipped.
+  canvas::set_fill(cvs, BG);
+  canvas::fill_rect(cvs, 0.0, 0.0, W as float64, H as float64);
+  text_at("focus", 28.0, 58.0, 30, "700", INK, "left");
+  text_at("25 minutes at a time", 28.0, 84.0, 13, "400", MUTED, "left");
+  text_at("sessions " + to_string(sessions), 332.0, 58.0, 13, "400", MUTED, "right");
+  ring();
+  text_at(clock(remaining), 180.0, 316.0, 60, "600", INK, "center");
+  text_at(status_of(running, remaining), 180.0, 366.0, 16, "600", if running { ACCENT } else { MUTED }, "center");
+  text_at("tap start, then leave the tab open", 180.0, 604.0, 12, "400", MUTED, "center");
+  let label = if running { "pause" } else { "start" };
+  button(28.0, 528.0, 164.0, 56.0, label, if running { STOP } else { GO }, 18);
+  button(204.0, 528.0, 58.0, 56.0, "+5", PANEL, 15);
+  button(272.0, 528.0, 60.0, 56.0, "reset", PANEL, 11);
+}
+
+fn hit(x: float64, y: float64, bx: float64, by: float64, bw: float64, bh: float64) -> bool {
+  return x >= bx && y >= by && x < bx + bw && y < by + bh;
+}
+
+fn on_pointer(e: web::Event) {
+  let x = e.offset_x();
+  let y = e.offset_y();
+  if hit(x, y, 28.0, 528.0, 164.0, 56.0) {
+    if remaining > 0 {
+      running = !running;
+      last_ms = 0.0;
+    }
+  } else if hit(x, y, 204.0, 528.0, 58.0, 56.0) {
+    remaining = remaining + 5 * 60 * 1000;
+    if remaining > TOTAL { remaining = TOTAL; }
+  } else if hit(x, y, 272.0, 528.0, 60.0, 56.0) {
+    running = false;
+    remaining = TOTAL;
+    last_ms = 0.0;
+  }
+  draw();
+}
+
+// One animation frame. The page's clock is the only clock, and a backgrounded tab gets fewer
+// frames, so a long backgrounded session loses the time it did not see.
+fn tick(now: float64) {
+  if running {
+    if last_ms <= 0.0 {
+      last_ms = now;
+    } else {
+      let delta = (now - last_ms) as int64;
+      last_ms = now;
+      remaining = remaining - delta;
+      if remaining <= 0 {
+        remaining = 0;
+        running = false;
+        sessions = sessions + 1;
+      }
+      draw();
+    }
+  }
+  web::request_animation_frame(tick);
+}
+
+fn main() {
+  // W by H is the LOGICAL size: the host keeps the backing store at W*dpr by H*dpr and pins the
+  // CSS box to W by H, so nothing here has to know the ratio.
+  cvs = canvas::create(W, H);
+  canvas::mount(cvs);
+  let node = match web::query("canvas") {
+    some(n) => { n }
+    none => { return; }
+  };
+  node.on("pointerdown", on_pointer);
+  draw();
+  web::request_animation_frame(tick);
+  print("focus: " + clock(remaining) + ", sessions " + to_string(sessions) + ", dpr " + to_string(canvas::device_pixel_ratio()));
+}
+
+// ---------------------------------------------------------------------------------------------
+// tests: the arithmetic, with no page (`ruu test apps/focus/focus.ruu`)
+
+fn test_clock_rounds_up() -> Result<()> {
+  testing::eq_string(clock(1500000), "25:00", "a fresh session")?;
+  testing::eq_string(clock(1499000), "24:59", "one second gone")?;
+  testing::eq_string(clock(0), "00:00", "the end")?;
+  return testing::eq_string(clock(61000), "01:01", "a minute and a second");
+}
+
+fn test_status_reads_the_state() -> Result<()> {
+  testing::eq_string(status_of(false, TOTAL), "ready", "before the first start")?;
+  testing::eq_string(status_of(true, TOTAL), "running", "after it")?;
+  testing::eq_string(status_of(false, 1200000), "paused", "stopped part way")?;
+  return testing::eq_string(status_of(false, 0), "session done", "at zero");
+}
+
+fn test_progress_is_bounded() -> Result<()> {
+  testing::eq_bool(progress(TOTAL) == 0.0, true, "nothing done")?;
+  testing::eq_bool(progress(0) == 1.0, true, "all done")?;
+  testing::eq_bool(progress(750000) > 0.49 && progress(750000) < 0.51, true, "half way");
+  return testing::eq_bool(progress(9000000) == 0.0, true, "past the total is still 0");
+}
+
+fn test_hit_testing() -> Result<()> {
+  testing::eq_bool(hit(100.0, 550.0, 28.0, 528.0, 164.0, 56.0), true, "inside start")?;
+  testing::eq_bool(hit(20.0, 550.0, 28.0, 528.0, 164.0, 56.0), false, "left of start")?;
+  return testing::eq_bool(hit(230.0, 550.0, 204.0, 528.0, 58.0, 56.0), true, "inside +5");
+}

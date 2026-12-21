@@ -17,7 +17,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +26,17 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const GATE = join(ROOT, 'tools', 'skip-gate.mjs');
 const ALLOW = join(ROOT, 'tests', 'skip-allowlist.txt');
 const gate = (env = {}) => spawnSync(process.execPath, [GATE], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env } });
+const gateWith = (lanes, env = {}) => spawnSync(process.execPath, [GATE, ...lanes], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, ...env } });
+// One line of TAP, which is all the gate reads: a todo, a pass, or a skip.
+function tap(dir, name, kind) {
+  const file = join(dir, `lane-${kind}.tap`);
+  const line = kind === 'todo' ? `not ok 1 - ${name} # TODO canvases have no handles yet`
+    : kind === 'skip' ? `ok 1 - ${name} # SKIP some reason`
+    : kind === 'skip-noreason' ? `ok 1 - ${name} # SKIP`
+    : `ok 1 - ${name}`;
+  writeFileSync(file, `${line}\n1..1\n`);
+  return file;
+}
 
 // The two entries the tree used to carry, with their probes. They are no longer true of a hosted
 // runner, which is why they are not in the real file; as a temporary allowlist they are exactly what
@@ -52,15 +63,99 @@ function withAllowlist(text, fn) {
   });
 }
 
-test('the tree carries no allowlist entries, and the gate says so', () => {
-  const entries = readFileSync(ALLOW, 'utf8')
+test('the tree carries only the two release-procedure skip entries and no unnamed todo, and the gate says so', () => {
+  const lines = readFileSync(ALLOW, 'utf8')
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith('#'));
-  assert.deepEqual(entries, [], 'tests/skip-allowlist.txt excuses nothing: every entry that was there was proven false');
+  // Two classes now: a skip entry promises a missing capability and needs a probe, a todo entry names
+  // a known defect and needs the item that owns it. The skip class keeps exactly two, both release
+  // procedure on INSTALL.md: a hosted runner has no network and no cache, so the build cannot run
+  // there and the verification has nothing to check. Both are printed as exemptions on every run,
+  // which is what keeps them visible. The todo class is allowed but has to say what owns it, and the
+  // gate fails an entry that outlives its todo - the tests below pin that side.
+  const skips = lines.filter((line) => !line.startsWith('todo '));
+  assert.equal(skips.length, 2, `tests/skip-allowlist.txt carries ${skips.length} skip entries, and the tree keeps two: the release build and its verification`);
+  for (const line of skips) {
+    assert.match(line, /  # capability: .+; probe: [A-Za-z0-9-]+; ci-exempt: .+/, `an entry has to name a capability, a probe and why CI cannot have it: ${line}`);
+  }
+  for (const line of lines.filter((l) => l.startsWith('todo '))) {
+    const note = line.split('  #')[1]?.trim() ?? '';
+    assert.ok(note.length > 10, `a todo entry names the item that owns the defect: ${line}`);
+  }
   const r = gate();
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
   assert.match(r.stdout, /skip-gate: no TAP files given, so only the allowlist probes were checked/);
+});
+
+test('a TODO the allowlist does not name fails the gate', () => {
+  withTempDir((dir) => {
+    const lane = tap(dir, 'a test nobody owns', 'todo');
+    const empty = join(dir, 'empty-allow.txt');
+    writeFileSync(empty, '');
+    const r = gateWith([lane], { RUU_SKIP_ALLOWLIST: empty });
+    assert.equal(r.status, 1, 'a todo with no entry must fail the lane, not pass quietly');
+    assert.match(r.stderr, /these tests are TODO/);
+    assert.match(r.stderr, /a test nobody owns/);
+  });
+});
+
+// A SKIP THAT GIVES NO REASON IS THE SHAPE MOST OF THE SUITE TAKES when a capability goes missing:
+// `{ skip: !(zig && chrome) }` prints as `ok 12 - name # SKIP` with nothing after it. The first
+// parser wrote the marker as an optional tail on the match, so the non-greedy test name ate it, the
+// reason group stayed undefined, and the gate printed "every skip is accounted for" while the test
+// ran nothing. Found on #475, whose canvas tests skip exactly that way on a missing zig or chrome -
+// a green over an absence, in the gate that exists to prevent one.
+test('a skip that gives no reason fails the gate instead of passing as an accounted skip', () => {
+  withAllowlist('', (file, dir) => {
+    const lane = tap(dir, 'a test that decided not to run', 'skip-noreason');
+    const r = gateWith([lane], { RUU_SKIP_ALLOWLIST: file });
+    assert.equal(r.status, 1, `a reasonless skip must fail the lane, not pass quietly: ${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /1 skip across 1 lane file\(s\), 0 allowed/);
+    assert.match(r.stderr, /\(skip with no reason given\)/);
+    assert.match(r.stderr, /a test that decided not to run/);
+  });
+});
+
+test('a skip that gives a reason is still judged by the allowlist, not by the shape of the line', () => {
+  withAllowlist('', (file, dir) => {
+    const lane = tap(dir, 'a test with a reason', 'skip');
+    const r = gateWith([lane], { RUU_SKIP_ALLOWLIST: file });
+    assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /some reason/);
+    assert.doesNotMatch(r.stderr, /\(skip with no reason given\)/);
+  });
+});
+
+test('a todo the allowlist names passes the gate, and every entry in the tree names a test that exists', () => {
+  // The tree carries no todo entries today, so the mechanism is proved against a temporary allowlist:
+  // an entry naming the test, and the TAP for that test, and the gate lets it through. Then the
+  // tree's own entries (however many) are held to naming a test that exists, which is the half that
+  // catches a renamed test leaving its entry behind.
+  withAllowlist('todo a known-broken thing  # the item that owns it\n', (file, dir) => {
+    const lane = tap(dir, 'a known-broken thing', 'todo');
+    const r = gateWith([lane], { RUU_SKIP_ALLOWLIST: file });
+    assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /1 todo across 1 lane file\(s\), 1 named in tests\/skip-allowlist.txt/);
+    assert.match(r.stdout, /every todo is named there too, and no entry outlived its todo/);
+  });
+  const entries = readFileSync(ALLOW, 'utf8').split('\n').map((l) => l.trim())
+    .filter((l) => l.startsWith('todo ')).map((l) => l.slice(5).split('  #')[0].trim());
+  const sources = readdirSync(join(ROOT, 'tests')).filter((f) => f.endsWith('.test.js'))
+    .map((f) => readFileSync(join(ROOT, 'tests', f), 'utf8')).join('\n');
+  for (const entry of entries) {
+    assert.ok(sources.includes(`test('${entry}'`), `the entry names a test that exists: ${entry}`);
+  }
+});
+
+test('an entry that outlives its todo fails the gate', () => {
+  withAllowlist('todo a defect that got fixed  # the item that owned it\n', (file, dir) => {
+    const lane = tap(dir, 'a defect that got fixed', 'pass');
+    const r = gateWith([lane], { RUU_SKIP_ALLOWLIST: file });
+    assert.equal(r.status, 1, 'the defect is fixed and the entry stayed: that is a lie the gate must catch');
+    assert.match(r.stderr, /outlived their todo/);
+    assert.match(r.stderr, /a defect that got fixed/);
+  });
 });
 
 test('with the capability really absent the entry stands, and the proof is printed', () => {

@@ -66,21 +66,46 @@ jobs:
           # and this job only put zig on PATH.
           echo "RUU_ZIG=$RUNNER_TEMP/zig/zig" >> "$GITHUB_ENV"
 
-      - name: The tag matches package.json
+      # THE LOGIC IS IN tools/build-id.mjs, NOT HERE. This step used to hold the only copy of two
+      # facts - the tag equals `v` + package.json's version, and the build id starts with that
+      # version - inside a step gated on `github.ref_type == 'tag'`, so its first real execution was
+      # the tag itself. v1.1.0 shipped a release page whose build id had been typed by hand, and
+      # v1.0.1 through v1.0.3 shipped an id naming a 1.0.0 commit, because nothing computed the
+      # number anywhere a pull request could run it. tests/release_build_id.test.js now asserts that
+      # the id this tree claims is the id `ruu --version` prints, on every pull request.
+      # What is left here is the tag comparison, which cannot move: it needs a tag to compare to.
+      - name: Read the version and build id this tree claims
+        id: buildid
+        run: |
+          set -euo pipefail
+          version=$(node tools/build-id.mjs --field version)
+          build=$(node tools/build-id.mjs)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "this tree is version $version, build id $build"
+
+      - name: The tag matches package.json, and the build id was sealed for it
         if: github.ref_type == 'tag'
         run: |
           set -euo pipefail
-          version=$(node -p "require('./package.json').version")
+          version='${{ steps.buildid.outputs.version }}'
+          build='${{ steps.buildid.outputs.build }}'
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "tag $GITHUB_REF_NAME does not match package.json version $version" >&2
             exit 1
           fi
+          echo "tag $GITHUB_REF_NAME carries version $version and build id $build"
 
-      # Everything below is what ci.yml's test job sets up before it runs this same suite. This job
-      # ran it in a thinner environment and failed 25 tests at v1.0.0 for missing pieces rather than
-      # for anything wrong with the tree (release.yml run 47735242149, red on 4d199437, while ci.yml
-      # run 47726834909 was green on the same commit). A release gate that runs the suite somewhere
-      # else than the gate that passed is not the same gate, so the setup is mirrored here.
+      # A rehearsal has no tag, so the step above is skipped and a skipped step says nothing in the
+      # log. The lane gate does not read it either, and that is right - a rehearsal cannot check a
+      # seal it has no tag for - but it was invisible: a dispatch run read as a full green while the
+      # tag match and the sealed build id had not been looked at. This makes the rehearsal say what
+      # it did not prove, in its own log, rather than leaving that to be assumed.
+      - name: The tag check is skipped on a rehearsal, and says so
+        if: github.ref_type != 'tag'
+        run: |
+          echo "::notice::ref_type=${{ github.ref_type }} ref=${{ github.ref }}, so the tag check did not run: this run proves the suites, not that the tag matches package.json or that the build id was sealed for it"
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -157,6 +182,29 @@ jobs:
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
           ls -l ./*/*.a
 
+      # THE ARCHIVES EVERY LATER SUITE LINKS, checked where the check runs either way. The only
+      # assertion that the set was complete used to be the `ls -l` inside the step above, which a
+      # cache hit skips - so a hit asserted nothing at all, and a missing archive surfaced much later
+      # as a TLS test failure that named the test rather than the cache.
+      - name: The vendored archives are all present
+        run: |
+          set -euo pipefail
+          missing=0
+          for d in bearssl freetype harfbuzz sheenbidi text sqlite stb; do
+            # The glob and a test on its first expansion, rather than `ls | wc -l`: with `set -e`
+            # and `pipefail` an empty glob makes ls exit 2 and the loop dies before it can say
+            # WHICH directory is empty, and a counter that is not there at all reads as zero
+            # archives rather than as a failure. This form needs neither.
+            set -- compiler/backend/vendor/"$d"/*.a
+            if [ ! -e "$1" ]; then
+              echo "::error::no .a archive in compiler/backend/vendor/$d: the cache restored an incomplete set, or the build above did not produce it"
+              missing=1
+            else
+              echo "compiler/backend/vendor/$d: $# archive(s)"
+            fi
+          done
+          exit $missing
+
       - name: Build the sqlite device archive
         run: |
           set -euo pipefail
@@ -195,6 +243,40 @@ jobs:
           ar rcs "$RUNNER_TEMP/shim/libshimenv.a" "$RUNNER_TEMP/shim/shim_env.o"
           ls -l "$RUNNER_TEMP/shim/libshimenv.a"
           echo "RUU_SHIMENV=$RUNNER_TEMP/shim/libshimenv.a" >> "$GITHUB_ENV"
+
+      # TWO FILES IN THE REST LANE NEED AN ARTEFACT, NOT A FLAG, and this job built neither. On the
+      # 1.1.0 tag the lane gate stopped the release with `the skips lane did not pass (outcome:
+      # failure)`: tests/kitfont_device.test.js reads an APK (RUU_APK) and tests/sdl.test.js links
+      # libSDL3-host.a, this job handed over neither, and both skipped with a reason
+      # tests/skip-allowlist.txt does not carry. That is the gate working on a gap that was ours.
+      # ci.yml gives each of those files its own job; here they stay in the rest lane, because a
+      # release gate must cover at least what the gate that went green covered - so this job builds
+      # what they need instead of narrowing what it runs.
+      - uses: ./.github/actions/android-toolchain
+
+      - name: Build the APK the kitfont suite reads
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/kitfont-device-apk"
+          mkdir -p "$out"
+          node bin/ruu.js build android examples/physlab/main.ruu --package=com.moashraf.physlab \
+            --name=PhysLab --type=debug-apk --out="$out"
+          apk=$(find "$out" -maxdepth 1 -type f -name '*.apk' | sort | sed -n '1p')
+          if [ -z "$apk" ]; then
+            echo "::error::the build reported success but wrote no APK, so this suite would read nothing"
+            exit 1
+          fi
+          echo "built $apk ($(stat -c %s "$apk") bytes)"
+          echo "RUU_APK=$apk" >> "$GITHUB_ENV"
+
+      - name: Build the SDL3 archive the sdl suite links
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -euo pipefail
+          sh compiler/backend/vendor/sdl3/build.sh
+          test -f compiler/backend/vendor/sdl3/libSDL3-host.a
+          ls -l compiler/backend/vendor/sdl3/libSDL3-host.a
 
       # tests/arabic_wide_asset.test.js runs tools/arabic_wide_audit.py, which imports uharfbuzz and
       # fontTools, and this workflow installed neither: on 48136663127 the three wide-subset cases

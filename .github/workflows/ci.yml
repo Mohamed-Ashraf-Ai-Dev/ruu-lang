@@ -397,7 +397,7 @@ jobs:
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/stddiff.tap"
 
   test-lanes:
-    name: test lane ${{ matrix.lane }} of 2 (node ${{ matrix.node }})
+    name: test lane ${{ matrix.lane }} of 4 (node ${{ matrix.node }})
     # No event gate. This job was workflow_dispatch-and-schedule only, so a pull_request run skipped
     # it and reported green: on 47988704530 the job is completed/skipped while the PR read as
     # successful. test:rest is the only lane that runs tests/shape_split.test.js, tests/arabic_hb.test.js
@@ -425,10 +425,20 @@ jobs:
         # node 20 does not; node 20 is end-of-life, and six tests that cannot run there are
         # worse than an honest single-version matrix. The local battery runs node 22 too.
         node: [22]
-        # Two lanes, one per runner. The split is computed from measured per-file cost, never written
-        # here: tools/test-lanes.mjs partitions the pool and `test` below checks the union. Sharding
-        # wider is this list plus the same number in the two --lanes calls in the steps below.
-        lane: [0, 1]
+        # FOUR LANES, one per runner, and the number is arithmetic rather than taste. The split is
+        # computed from measured per-file cost, never written here: tools/test-lanes.mjs partitions the
+        # pool and `test` below checks the union. Measured on run 49729740064 (job 153192748123 and
+        # 153192748206 at 36568a0e): 149.8 min of test time in the pool, 74.9 min per lane at two
+        # lanes, and a fixed per-lane cost of 4.4 min (checkout, zig, the vendor archives at 3.4 min,
+        # the shim, the cold-cache row) that does not shrink when the work is divided. So the wall
+        # clock is 4.4 + 149.8/N: 79.3 min at N=2, 41.9 at N=4, 29.4 at N=6, 23.1 at N=8.
+        # Four is where the plan is still honest. 139 of the 622 files have no measured weight and are
+        # charged a 20 s guess, which is 46 min of the total; at four lanes that guess can skew a lane
+        # by about 11 min on a 42 min lane, and at six it is 15 min on a 29 min lane. Measure the 139
+        # and the next honest step is six. The hard floor is the largest single file,
+        # tests/conformance-sweep.test.js at 623 s (10.4 min), which no sharding can divide.
+        # Wider is this list plus the same number in every --lanes call below and in the union --check.
+        lane: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
 
@@ -673,14 +683,14 @@ jobs:
         id: lane
         run: |
           set -euo pipefail
-          node tools/test-lanes.mjs --lanes 2 --lane ${{ matrix.lane }} --list > "$RUNNER_TEMP/lane.files"
-          node tools/test-lanes.mjs --lanes 2 --summary
+          node tools/test-lanes.mjs --lanes 4 --lane ${{ matrix.lane }} --list > "$RUNNER_TEMP/lane.files"
+          node tools/test-lanes.mjs --lanes 4 --summary
           echo "lane ${{ matrix.lane }}: $(wc -l < "$RUNNER_TEMP/lane.files") files"
 
       # The lanes run at the same time on separate runners, and this is the step whose wall clock the
       # run costs. The wasm files are in the pool, not in a lane of their own, so the partition can put
       # a wasm file beside a cheap one instead of leaving one lane with four times the work.
-      - name: Test (lane ${{ matrix.lane }} of 2)
+      - name: Test (lane ${{ matrix.lane }} of 4)
         id: tests
         # Not continue-on-error. It was, and a lane whose tests failed reported this step's BADGE as
         # success while its outcome was failure: two states about one fact in one job, and the badge
@@ -694,14 +704,28 @@ jobs:
         run: |
           set -o pipefail
           mapfile -t lane_files < "$RUNNER_TEMP/lane.files"
-          node tests/run-tests.mjs "${lane_files[@]}" -- --test-reporter=tap 2>&1 | tee "$RUNNER_TEMP/lane.tap"
+          t0=$(date +%s)
+          # The status is carried out of the pipeline and re-raised at the end: the prints below would
+          # otherwise become this step's status, and a lane whose tests failed would then report its
+          # badge as success - the defect this file already carries two notes about.
+          rc=0
+          node tests/run-tests.mjs "${lane_files[@]}" -- --test-reporter=tap 2>&1 | tee "$RUNNER_TEMP/lane.tap" || rc=$?
+          t1=$(date +%s)
+          # PREDICTED AGAINST ACTUAL, every run. The plan is arithmetic over measured per-file seconds
+          # plus a 20 s guess for every file the weights table has not measured, so a lane that comes
+          # in well over its prediction is the PLAN drifting rather than the machine: on 49729740064
+          # lane 0 was predicted 74.9 min and took 88. Printing both puts that in the log instead of in
+          # an investigation.
+          pred=$(node tools/test-lanes.mjs --lanes 4 --summary | awk -v l='${{ matrix.lane }}' -F'|' '{gsub(/ /,"",$2); if ($2==l) {v=$4; gsub(/[^0-9.]/,"",v); if (v!="") print v}}' | head -1)
+          echo "lane ${{ matrix.lane }}: predicted ${pred:-unknown} min, actual $(( (t1 - t0) / 60 )) min ($(( t1 - t0 )) s)"
+          exit $rc
 
       # This lane's own pass and fail counts, read from its own TAP. A lane is never described by a
       # number another lane produced, and the record carries the file list it actually ran.
       - name: This lane's counts
         if: always()
         run: |
-          node tools/test-lanes.mjs --lanes 2 --lane ${{ matrix.lane }} \
+          node tools/test-lanes.mjs --lanes 4 --lane ${{ matrix.lane }} \
             --counts "$RUNNER_TEMP/lane.tap" --files "$RUNNER_TEMP/lane.files" \
             --out "$RUNNER_TEMP/lane.json"
 
@@ -762,18 +786,30 @@ jobs:
               skipped)
                 if [ "$name" = "skips" ]; then
                   echo "::error::the skip gate did not run, so this lane's skips were not audited"; bad=1
+                else
+                  # A lane whose tests never ran is not a lane that passed. This branch is unreachable
+                  # today because the test step has no `if:` - which is exactly why it is here: the
+                  # day someone adds one for a good reason, the lane has to go red instead of green.
+                  # release.yml's twin already says this; the two files say the same thing now.
+                  echo "::error::lane ${{ matrix.lane }} $name never ran (outcome: skipped), so this lane is not green"; bad=1
                 fi ;;
               *)
                 echo "::error::lane ${{ matrix.lane }} $name did not pass (outcome: $outcome)"; bad=1
                 # Name the file and the assertion. A red that says only "lane 1" gets re-litigated
                 # every time it happens; the TAP already carries both, so quote it.
+                #
+                # `awk 'NR<=20'`, not `head -20`. head exits after twenty lines, grep then gets EPIPE
+                # and dies of SIGPIPE, and under pipefail that 141 becomes the step's exit status: on a
+                # lane with more than about 64 KiB of failures the step dies instead of printing them,
+                # and the list is lost exactly when it is needed. awk reads to EOF and prints twenty, so
+                # the producer never sees a closed pipe and the step keeps its real status.
                 if [ "$name" = "tests" ] && [ -f "$RUNNER_TEMP/lane.tap" ]; then
                   while IFS= read -r f; do
                     [ -n "$f" ] && echo "::error::lane ${{ matrix.lane }}: $f"
-                  done <<< "$(grep -aE '^not ok ' "$RUNNER_TEMP/lane.tap" | sed -E 's/^not ok [0-9]+ - //' | head -20)"
+                  done <<< "$(grep -aE '^not ok ' "$RUNNER_TEMP/lane.tap" | sed -E 's/^not ok [0-9]+ - //' | awk 'NR<=20')"
                   while IFS= read -r a; do
                     [ -n "$a" ] && echo "::error::lane ${{ matrix.lane }} assertion: $a"
-                  done <<< "$(grep -aE '^ +not ok ' "$RUNNER_TEMP/lane.tap" | sed -E 's/^ +not ok [0-9]+ - //' | head -20)"
+                  done <<< "$(grep -aE '^ +not ok ' "$RUNNER_TEMP/lane.tap" | sed -E 's/^ +not ok [0-9]+ - //' | awk 'NR<=20')"
                 fi ;;
             esac
           done
@@ -1033,7 +1069,7 @@ jobs:
         run: |
           set -uo pipefail
           ls -lR "$RUNNER_TEMP/lanes" || true
-          node tools/test-lanes.mjs --lanes 2 --check --records "$RUNNER_TEMP/lanes"
+          node tools/test-lanes.mjs --lanes 4 --check --records "$RUNNER_TEMP/lanes"
 
       - name: Gate
         if: always()
@@ -1749,7 +1785,22 @@ jobs:
     # so it does not gate every push or pull request.
     if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # PROVISIONAL, and the number is not derived from anything: 60 is chosen so that ONE complete
+    # device run can happen and be measured. The battery measures 27:06 on its own; this job reached
+    # 30:08 - its whole ceiling - with the scripts still running, and nobody knows what a complete
+    # push run costs end to end (setup, toolchain, zig, APK build, KVM, acceleration, boot, install,
+    # launch, scripts, evidence upload).
+    #
+    # TWO PUSHES HAVE NOW LOST THIS JOB TO THE SAME WALL CLOCK: #404's post-merge push was cancelled
+    # at 30:05, and #441's - the certification of the only memory-safety fix in the tree - at 30:08.
+    # That is why the number changes now rather than after the release.
+    #
+    # THE ROW STAYS OPEN UNTIL THE CEILING IS DERIVED: after the first complete device run, read its
+    # actual duration and set this from that measurement plus margin, the way the per-file caps are
+    # supposed to work. If the derived number is near 60, the battery gets shortened or split instead.
+    # A constant that does not fit the thing it limits is the defect this night was about, and
+    # replacing a too-small one with a too-large one is not a fix.
+    timeout-minutes: 60
     env:
       # The android-examples job builds one APK per example. The bridge script drives the wrapper
       # through the channel, so the default is the bridge demo (dev.ruu.androidapi), overridable per

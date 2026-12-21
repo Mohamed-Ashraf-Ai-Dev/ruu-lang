@@ -8,48 +8,66 @@ through its own IR and an optimizer, and runs on a reference interpreter that en
 checked arithmetic, bounds, contracts and invariants. The compiler is written in JavaScript
 and runs on Node.js 20 or newer.
 
-New here? [Learn Ruu in twenty minutes](docs/TUTORIAL.md) - every program on that page was run
-to produce the output printed under it.
+New here? [Build a program in Ruu](docs/TUTORIAL.md) - one program from a printed line to a working
+report over a file, run on the interpreter and built with the native backend; every program on the
+page was run to produce the output printed under it, and `tests/tutorial_llvm.test.js` compares the
+interpreter and the native build on every step.
 
 ## Install
 
-Ruu is distributed from this repository's GitHub releases, not from the npm registry. The
-standalone tarball needs nothing installed: no Node.js, no npm. It carries its own Node.js
-runtime. Download `ruu-lang-1.0.0-<platform>.tar.gz`, unpack it anywhere and call its
-`bin/ruu` (or put that `bin/` on your PATH); `SHA256SUMS.txt` on the release covers every
-artifact. See docs/DISTRIBUTION.md for the layout and the zig setup that
-`--backend=llvm` and `--backend=wasm` need.
+Ruu is distributed from this repository, not from the npm registry. The standalone tarball needs
+nothing installed: no Node.js, no npm. It carries its own Node.js runtime. The
+[latest release](https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang/releases/latest) attaches one
+per platform - `ruu-lang-<version>-linux-x64.tar.gz`, `-linux-arm64`, `-darwin-x64`,
+`-darwin-arm64` and `-win-x64` - with `SHA256SUMS.txt` beside them, and `node
+tools/dist.mjs --platforms=linux-x64 --out=dist` builds the same tarball from a checkout. Unpack
+it anywhere and call its `bin/ruu`, or put that `bin/` on your PATH. **[docs/INSTALL.md](docs/INSTALL.md)
+is the installation page**: all three paths, the zig setup that `--backend=llvm` and
+`--backend=wasm` need, and the messages a broken install prints.
 
-    $ tar -xzf ruu-lang-1.0.0-linux-x64.tar.gz
-    $ ruu-lang-1.0.0-linux-x64/bin/ruu --version
-    ruu 1.0.0 (build 1.0.0-<short sha>)
+    $ tar -xzf ruu-lang-<version>-linux-x64.tar.gz
+    $ ruu-lang-<version>-linux-x64/bin/ruu --version
+    ruu <version> (build <version>-<short sha>)
 
-On a machine that already has Node.js 20 or newer, the package tarball works too:
-`npm i -g ./ruu-lang-1.0.0.tgz`. Either way `ruu` is the only executable, and it works
-from any directory once installed: the standard library, the examples and the docs are
-found relative to the installed package, not to your working directory. The package is
-marked `private`, so `npm publish` refuses to run on it.
+The battery runs Node.js 22, which is what every CI job pins. Node.js 20 is supported and was
+measured working for `check`, `run`, `test` and `--backend=js` (20.19.5), but no job runs it, so a
+regression there would not be caught before a release.
 
-From a release tarball, downloaded from the releases page:
+The battery runs Node.js 22, which is what every CI job pins. Node.js 20 is supported and was
+measured working for `check`, `run`, `test` and `--backend=js` (20.19.5), but no job runs it, so a
+regression there would not be caught before a release.
 
-    $ npm i -g ./ruu-lang-1.0.0.tgz
-    $ ruu --version
-    ruu 1.0.0 (build 1.0.0-<short sha>)
-
-From a checkout of this repository:
-
-    git clone https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang && cd ruu-lang
-    npm install -g .
-
-To build that tarball yourself and check it the way the release workflow does before it
-attaches one:
+On a machine that already has Node.js 20 or newer, the package tarball works too. Build it with
+`npm pack` and install it into a prefix you own: `npm i -g` without `--prefix` writes to the system
+prefix and fails with `EACCES` unless you are root.
 
     $ npm pack
-    ruu-lang-1.0.0.tgz
-    $ npm i -g --prefix /tmp/prefix ./ruu-lang-1.0.0.tgz
-    $ export PATH=/tmp/prefix/bin:$PATH
-    $ cd /tmp && ruu --version
-    ruu 1.0.0 (build 1.0.0-<short sha>)
+    $ npm i -g --prefix "$HOME/.local" ./ruu-lang-<version>.tgz
+    $ export PATH="$HOME/.local/bin:$PATH"
+    $ ruu --version
+    ruu <version> (build <version>-<short sha>)
+
+Either way `ruu` is the only executable, and it works from any directory once installed: the
+standard library, the examples and the docs are found relative to the installed package, not to
+your working directory. The package is marked `private`, so `npm publish` refuses to run on it.
+
+If `ruu` is not on your PATH after an install, the prefix is not on it either: `npm config get
+prefix` prints the prefix and `<prefix>/bin` is the directory to add - which is what the `export`
+line above does for `$HOME/.local`.
+
+From a checkout of this repository, with nothing installed at all and the same command the tests
+run:
+
+    $ git clone https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang && cd ruu-lang
+    $ node bin/ruu.js --version
+    ruu <version> (build <version>-<short sha>)
+
+To check the package tarball yourself the way the release workflow does before it attaches one:
+
+    $ npm pack
+    $ npm i -g --prefix /tmp/prefix ./ruu-lang-<version>.tgz
+    $ cd /tmp && PATH=/tmp/prefix/bin:$PATH ruu --version
+    ruu <version> (build <version>-<short sha>)
 
 What ships in the package is `bin/`, `compiler/`, `std/`, `crypto/`, `examples/`, `docs/`,
 `engine/`, `README.md`, `CONTRIBUTING.md`, `LICENSE` and `CHANGELOG.md`. `crypto/` is in there because `std/` imports it;
@@ -60,11 +78,12 @@ the examples are in there so `ruu run` has something to run on day one:
 
 `ruu build --backend=llvm` and `ruu build --backend=wasm` are the only commands that need
 more than node: both drive the `clang` inside a zig distribution, found through `$RUU_ZIG` or
-the `PATH`. `ruu backends` says whether each can run here. The `interpreted` and `js`
-backends need nothing but node.
-
-If `ruu` is not on your PATH after a global install, your npm prefix is not on it either:
-`npm config get prefix` prints the prefix, and `<prefix>/bin` is the directory to add.
+the `PATH`. The download is one archive from https://ziglang.org/download/ - 0.17.1, the version
+this tree is tested with, at `https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz`
+for Linux x86_64 and a matching archive beside it for the other platforms - and
+[docs/INSTALL.md](docs/INSTALL.md#native-and-webassembly-builds) walks the unpack and the
+`RUU_ZIG` setting. `ruu backends` says whether each backend can run here. The `interpreted` and
+`js` backends need nothing but node.
 
 ## Try it in five minutes
 
@@ -373,8 +392,16 @@ a regression. `ruu backends` reports the same thing.
 | Document | What it is |
 | --- | --- |
 | [docs/REFERENCE.md](docs/REFERENCE.md) | The reference for what this tree actually implements, from lexical structure to packages, the command line and what each backend refuses. Every program in it was run with `ruu run`, and `tests/reference.test.js` re-runs each one through the interpreter and the `js` backend on every test run, so a block that stops matching its output breaks the build. Where it disagrees with `GRAMMAR.md`, `TYPES.md`, `BACKENDS.md` or `STDLIB.md`, its last section says which one is wrong and why. |
-| [docs/TUTORIAL.md](docs/TUTORIAL.md) | Learn Ruu in twenty minutes; every program on the page was run to produce the output printed under it. |
+| [docs/TUTORIAL.md](docs/TUTORIAL.md) | One program built in six steps, from a printed line to a command-line report over a file of purchases: `money`, optionals, results, a `Vec`, a borrow and a capability. Every program on the page runs on the interpreter and on the `llvm` backend, and `tests/tutorial_llvm.test.js` fails if the two disagree. |
 | [docs/GRAMMAR.md](docs/GRAMMAR.md) | The syntax: tokens, statements, items, patterns. |
+| [docs/SYNTAX.md](docs/SYNTAX.md) | The syntax reference: every surface form in one table per category, each refused form with the diagnostic it really prints, and five programs that the docs test compiles and runs. |
+| [docs/SPEC.md](docs/SPEC.md) | The language specification: types, ownership and drop rules, modules, errors, concurrency, the FFI boundary. |
+| [docs/ERRORS.md](docs/ERRORS.md) | Every diagnostic, generated from the compiler's own message table by `tools/gen-errors.mjs` and checked by a test, so a code cannot drift from its message. |
+| [docs/INSTALL.md](docs/INSTALL.md) | From a clean machine: the tarball, npm, and the zig toolchain the native backends need. |
+| [docs/FFI.md](docs/FFI.md) | Calling C: `extern "C"`, `--link`, the size-header allocator, and what the boundary does and does not check. |
+| [docs/COMPILER.md](docs/COMPILER.md) | The compiler's architecture: front end, IR, and each backend with what it supports and what it refuses. |
+| [docs/SECURITY.md](docs/SECURITY.md) | The security model: what the runtime guarantees, what the capability policy and the sandbox do and do not protect. |
+| [docs/ANDROID.md](docs/ANDROID.md) | Android from a clean machine to an APK: the project, the build, signing, permissions, and which evidence level each claim has. |
 | [docs/TYPES.md](docs/TYPES.md) | The type system: inference, ownership, decimals and money, secrets. |
 | [docs/STDLIB.md](docs/STDLIB.md) | The standard library module by module, with error codes and rounding rules. |
 | [docs/BACKENDS.md](docs/BACKENDS.md) | Each backend: what it produces, what it refuses, cross targets, runtime limits. |

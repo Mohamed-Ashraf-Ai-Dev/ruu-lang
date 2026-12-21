@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { functions } from './_gfx_copies_parser.js';
 
 // The rasterizer exists once per pixel seam: the pixel buffer, the wasm framebuffer, the GLES
 // framebuffer an APK builds against, and the web canvas. They are meant to be the same drawing
@@ -10,6 +11,11 @@ import { join, relative } from 'node:path';
 // all. A test per copy cannot catch that, because three copies pass while the fourth is the one
 // the phone runs. This test compares the copies to each other.
 //
+// WHY THERE ARE FOUR COPIES, in one sentence, for whoever is about to add a fifth: the drawing code
+// writes into four different surfaces - a Ruu pixel buffer, the wasm framebuffer, the GLES surface an
+// APK draws into, and the HTML canvas - so the SEAM has to be written four times, but the drawing
+// code does not. The duplication of the drawing code is NOT the price of the four surfaces; it is the
+// price of not having generated the other three from the first yet. Do not assume it is structural.
 // Three lists, and every function in every copy has to be in one of them, so a new function in a
 // new copy has to be classified by a person instead of drifting in unnoticed.
 //
@@ -61,6 +67,11 @@ const PER_FILE = {
     'fill_rect', 'round_rect_dist', 'fill_round_rect', 'stroke_round_rect',
     'charset', 'font', 'blur_region', 'shadow_round_rect',
     'rr_scan', 'inside_round_rect', 'fill_round_rect_buf', 'blur_buf', 'shadow_build',
+    // the shadow build, after it stopped allocating per rebuild: the same deliberate difference as
+    // blur_buf and shadow_build above - engine/gpu keeps its own shadow implementation, and this is
+    // that implementation's own set of functions (refill in place, and the silhouette fill, the
+    // blur pass and the tap-table fill it is split into).
+    'shadow_zero', 'shadow_kernel_put', 'fill_shadow_sil', 'blur_shadow',
   ]),
   'examples/demo/kitweb/gfx.canvas.ruu': new Set(['blur_region', 'shadow_round_rect']),
   'examples/gfx/gfx_fb.ruu': new Set(['draw_ui']),
@@ -83,24 +94,6 @@ function canvasFiles(dir = ROOT, out = []) {
     if (readFileSync(p, 'utf8').includes('pub struct Canvas')) out.push(relative(ROOT, p));
   }
   return out.sort();
-}
-
-function functions(path) {
-  const out = new Map();
-  let cur = null;
-  let buf = [];
-  for (const line of readFileSync(join(ROOT, path), 'utf8').split('\n')) {
-    const m = /^(?:pub )?fn ([A-Za-z_0-9]+)/.exec(line);
-    if (m) {
-      if (cur) out.set(cur, buf.join('\n').replace(/\s+$/, ''));
-      cur = m[1];
-      buf = [line];
-    } else if (cur) {
-      buf.push(line);
-    }
-  }
-  if (cur) out.set(cur, buf.join('\n').replace(/\s+$/, ''));
-  return out;
 }
 
 const FILES = canvasFiles();

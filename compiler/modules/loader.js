@@ -28,6 +28,7 @@ import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { dirname, resolve, relative, join, sep, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse, editDistance } from '../parser/parser.js';
+import { RENAMED_STD } from '../semantic/renamed.js';
 
 // Modules written in Ruu that ship with the compiler. `import iter;` finds this file when no
 // module of that name sits next to the program or in a package, so a program's own `iter.ruu`
@@ -57,6 +58,16 @@ const CANDIDATES = (parts) => {
 // closed on purpose: `import gfx;` must not depend on a suffix nobody documented, and the
 // E0401 error names exactly these.
 export const VARIANT_SUFFIXES = ['canvas', 'llvm', 'wasm', 'js', 'interpreted'];
+
+// WHERE THE THING LIVES FOR THE BUILD THAT IS ASKING. A build that falls back to an implementation
+// it cannot use gets a note naming the one it read; for `gfx` that note is true and useless on its
+// own, because the module it names is llvm-only and the wasm build will die at codegen. The route
+// to drawing and to real type on the web is `canvas`, which is a different module rather than a
+// different suffix of this one, so the note says so. Only the fallback carries it: a build that
+// resolves its own implementation is not told about another module's.
+const BACKEND_ROUTE = new Map([
+  ['gfx', 'for a wasm build the route to drawing and to real type is the canvas module: set_font with a CSS font, fill_text to draw, font_load for a web font'],
+]);
 
 // The target surfaces that select a variant. A page target draws on a canvas.
 export const SURFACE_BY_TARGET = { html: 'canvas' };
@@ -196,7 +207,15 @@ class Loader {
             const [sfx, file] = [...avail.entries()][0];
             hit = { file, cls: sfx };
             const how = sfx === 'canvas' ? '--target=html' : `--backend=${sfx}`;
-            const note = `module '${parts.join('.')}' has only the ${sfx} implementation (${relative(this.entryDir, file)}), so that is what this build reads; pass ${how} to make the choice explicit`;
+            // The route comes FIRST and the "pass --backend" clause becomes the fallback, not the
+            // advice: a person who wants a page should not be told to abandon it, and a person who
+            // wants this module itself still needs the flag. Modules with no route keep the
+            // original sentence exactly.
+            const route = BACKEND_ROUTE.get(parts.join('.'));
+            const flag = route
+              ? `; if you need this module itself, pass ${how} to make the choice explicit`
+              : `; pass ${how} to make the choice explicit`;
+            const note = `module '${parts.join('.')}' has only the ${sfx} implementation (${relative(this.entryDir, file)}), so that is what this build reads${route ? `; ${route}` : ''}${flag}`;
             if (!this.notes.includes(note)) this.notes.push(note);
           } else {
             const files = [...avail.entries()].map(([sfx, f]) => `${relative(this.entryDir, f)} (${sfx})`);
@@ -344,6 +363,15 @@ class Loader {
       if (!imp) return segs;
       const head = segs[1];
       if (!imp.rec.exports.has(head)) {
+        // A name that was RENAMED says where it went and why, before the typo suggestion runs: an
+        // alias would keep the trap, and "did you mean" does not carry the reason. The table is in
+        // compiler/semantic/checker.js (RENAMED_STD) because that is where the rest of the standard
+        // library's names are resolved; this is the other place a module member is looked up.
+        const renamed = RENAMED_STD[`${segs[0]}::${head}`];
+        if (renamed) {
+          this.report('E0404', `'${segs[0]}::${head}' was renamed to '${renamed.to}': ${renamed.why}`, node, rec.file);
+          return segs;
+        }
         this.report('E0404', `'${head}' is not exported by module '${segs[0]}'` +
           (imp.rec.localNames.has(head) ? " (it exists but is not marked 'pub')" : didYouMeanExport(head, imp.rec.exports)), node, rec.file);
         return segs;

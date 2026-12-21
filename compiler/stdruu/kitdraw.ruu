@@ -8,17 +8,73 @@
 //   kitdraw::draw(&root, &mut canvas, &images);
 //
 // Per box, in order: drop shadow (blurred round-rect), background (round-rect), image
-// (bilinear scaled to the box), text (gfx bitmap font, scale 2, in fg).
+// (bilinear scaled to the box), text (the app's own faces through kittext::draw_label, or the gfx
+// bitmap font at scale 2 when the app laid out with the bitmap table or with no table at all).
 
 import kit;
+import kittext;
+import ttf;
 import gfx;
 import comp;
+import font;
+import bidi;
+
+// ---- text: the app's own faces ---------------------------------------------------------------
+// The label draw lives HERE and not in kittext, because drawing needs a canvas and kittext is a
+// metrics and shaper module: it has to build without gfx, on the js backend where there is no
+// native surface at all, and for a program that only measures text. kitdraw already imports gfx,
+// and it is the only caller of this function.
+//
+// Draw one label inside its own padded rect, the way the app laid it out: the table's faces, the
+// table's size, the box's line. False when there is no table or the table is the bitmap font, and
+// then the caller draws the bitmap exactly as it did before - a missing face must not turn into a
+// blank label.
+//   x0, x1: the padded rect's left and right edges. y0 and inner_h: its top and height.
+//   align:  the box's text_align; "center" centres the shaped width on the rect.
+// A right-to-left string is drawn right-anchored at x1, which is where a label starts in an RTL
+// tree, and it is SHAPED - joined, in reading order - which the bitmap font never was.
+// The numbers come from kittext as numbers: a Metrics carries two faces, and copying one per label
+// is a deep clone of the font tables per label, which is the cost the per-frame work removed.
+pub fn draw_label_with(fl: &ttf::Font, fr: &ttf::Font, c: &mut gfx::Canvas, s: string, x0: int64, x1: int64, y0: int64, inner_h: int64, align: string, color: uint32) -> bool {
+  if !kittext::current_ready() || kittext::current_bitmap() { return false; }
+  let rtl = bidi::is_rtl(s) && kittext::current_rtl_ok();
+  if rtl && !fr.ok { return false; }
+  if !rtl && !fl.ok { return false; }
+  var px = kittext::current_px();
+  if kittext::current_is_title(s) && kittext::current_px_title() > 0 { px = kittext::current_px_title(); }
+  if px <= 0 { return false; }
+  let asc = if rtl { ttf::ascent_px(fr, px) } else { ttf::ascent_px(fl, px) };
+  let desc = if rtl { ttf::descent_px(fr, px) } else { ttf::descent_px(fl, px) };
+  var line = asc + desc;
+  if line <= 0 { line = px; }
+  let base = y0 + (inner_h - line) / 2 + asc;
+  if align == "center" {
+    // A centred right-to-left line is centred as a SHAPED line: drawn from its right edge, which is
+    // where its first letter sits. Centring the left edge put the glyphs in the order the shaper
+    // produced them and an Arabic button read backwards.
+    let w = if rtl { font::measure_face_right(fr, s, px) } else { font::measure_face(fl, s, px) };
+    let left = x0 + ((x1 - x0) - w) / 2;
+    if rtl { font::draw_face_right(c, fr, s, left + w, base, px, color); }
+    else { font::draw_face(c, fl, s, left, base, px, color); }
+    return true;
+  }
+  if rtl { font::draw_face_right(c, fr, s, x1, base, px, color); }
+  else { font::draw_face(c, fl, s, x0, base, px, color); }
+  return true;
+}
+
+// The single-canvas form, for a caller that has not copied the faces itself.
+pub fn draw_label(c: &mut gfx::Canvas, s: string, x0: int64, x1: int64, y0: int64, inner_h: int64, align: string, color: uint32) -> bool {
+  let fl = kittext::ltr_face();
+  let fr = kittext::rtl_face();
+  return draw_label_with(&fl, &fr, c, s, x0, x1, y0, inner_h, align, color);
+}
 
 fn pack(rgb: int64, a: int64) -> uint32 {
   return gfx::rgba(((rgb / 65536) % 256) as uint32, ((rgb / 256) % 256) as uint32, (rgb % 256) as uint32, a as uint32);
 }
 
-fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>) {
+fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>, fl: &ttf::Font, fr: &ttf::Font) {
   let x = b.rect.x as int32; let y = b.rect.y as int32;
   let w = b.rect.w as int32; let h = b.rect.h as int32;
   // A box whose rect is entirely outside the canvas clip paints nothing. Its children are tested
@@ -42,17 +98,30 @@ fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>) {
     let l = b.pad.l as int32; let t = b.pad.t as int32;
     var ih = h - t - (b.pad.b as int32);
     if ih < 0 { ih = 0; }
-    gfx::draw_text(c, b.text, x + l, y + t + (ih - gfx::text_height(2)) / 2, 2, pack(b.fg, 255));
+    // THE TEXT IS DRAWN WITH THE FACES THE APP LAID OUT WITH, at the size it chose: kittext keeps
+    // the last table it was given (kit::layout cannot lay out a hug label without one), and
+    // draw_label draws this box's text with it. It answers false when there is no table or the
+    // table is the bitmap font, and only then is the 5x7 bitmap drawn - a face that is not there
+    // must not turn into a blank label.
+    let drew = draw_label_with(fl, fr, c, b.text, (x as int64) + (l as int64), (x as int64) + (w as int64) - (b.pad.r as int64),
+      (y as int64) + (t as int64), ih as int64, b.text_align, pack(b.fg, 255));
+    if !drew {
+      gfx::draw_text_bitmap(c, b.text, x + l, y + t + (ih - gfx::text_height(2)) / 2, 2, pack(b.fg, 255));
+    }
   }
   }
   var i: uint64 = 0;
   while i < b.children.len() {
-    draw_into(&b.children[i], c, imgs);
+    draw_into(&b.children[i], c, imgs, fl, fr);
     i += 1;
   }
 }
 
 // Draws the laid-out tree. `imgs` is the image table that Box.img indexes.
 pub fn draw(root: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>) {
-  draw_into(root, c, imgs);
+  // The app's two faces, copied once for the frame and borrowed down the tree: a face copied per
+  // label is a deep clone of its tables per label.
+  let fl = kittext::ltr_face();
+  let fr = kittext::rtl_face();
+  draw_into(root, c, imgs, &fl, &fr);
 }

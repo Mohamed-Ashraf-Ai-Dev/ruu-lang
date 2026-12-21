@@ -88,18 +88,18 @@ every conformance program the backend accepts; that is why they are slow.
 ## Packing
 
 ```sh
-npm pack                                    # -> ruu-lang-1.0.0.tgz
+npm pack                                    # -> ruu-lang-<version>.tgz
 find . -name '*.rej' -o -name '*.orig'      # must print nothing before packing
 ```
 
 The published tarball must contain `compiler/`, `std/`, `crypto/`, `bin/`, `docs/`,
 `examples/` and `package.json`, and must not contain `tests/`, `conformance/`, `.github/` or
-`tools/fuzz`. Check with `tar tzf ruu-lang-1.0.0.tgz | grep -E '^(tests|conformance|\.github|tools/fuzz)/'`.
+`tools/fuzz`. Check with `tar tzf ruu-lang-<version>.tgz | grep -E '^(tests|conformance|\.github|tools/fuzz)/'`.
 
 Clean-prefix install check:
 
 ```sh
-d=$(mktemp -d) && cd "$d" && npm init -y >/dev/null && npm i /path/to/ruu-lang-1.0.0.tgz
+d=$(mktemp -d) && cd "$d" && npm init -y >/dev/null && npm i /path/to/ruu-lang-<version>.tgz
 npx ruu --version
 npx ruu run /path/to/examples/fib.ruu
 ```

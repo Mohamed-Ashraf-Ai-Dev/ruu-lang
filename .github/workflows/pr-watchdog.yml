@@ -9,9 +9,12 @@ name: pr watchdog
 # job so it shows up red the one way this repository looks at.
 on:
   workflow_dispatch:
-  # Daily, at a quiet hour and off the hour so it does not queue behind the 03:00 nightly suite.
+  # Daily, at a quiet hour and off the hour so it does not queue behind the 03:00 nightly suite, and
+  # at :47 rather than the :17 it used to share with masrofy-canary.yml: two crons at the same minute
+  # are one cron that has to wait for the other, and this one is a reporter that should not be behind
+  # a build. Nothing reads its output before the morning either way.
   schedule:
-    - cron: '17 4 * * *'
+    - cron: '47 4 * * *'
 
 permissions:
   contents: read

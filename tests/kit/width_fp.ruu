@@ -1,0 +1,89 @@
+// width_fp: the exact fixed-point width and the rounded pixel width are the same measurement, and
+// neither depends on whether the cache answered or the shaper did.
+//
+// The strings are the 360-string Arabic corpus, not synthetic ones: a width that is an exact
+// multiple of 256 cannot show the difference between rounding up and truncating, and synthetic
+// strings almost never land off that boundary. Real text does.
+//
+// SAMPLED, NOT SWEPT, AND THE SAMPLE IS THE UNIT OF THIS FILE. Every 8th string of the corpus, 46 of
+// them, measured twice: the first pass fills the cache, the second reads it. Sweeping all 361 in the
+// interpreter took about 250 s on the machine this was written on and 300 s on a slower CI runner,
+// where it was killed mid-pass and reported as a failure - a verdict about the runner, not about the
+// width. The cost is per string and it is the shaping, so the sample is what keeps the assertions
+// cheap enough to be decided by their values instead of by a clock.
+//
+// Printed lines:
+//   cache|slots=<n>
+//   cold|i=<i>|px=<n>|fp=<fp>|w=<px>            one per sampled string, first pass
+//   warm|i=<i>|fp=<fp>|w=<px>                   the same strings again, second pass
+//   time|cold=<ms>|warm=<ms>                    the measure pair only, both passes
+//   count|n=<n>|off=<n>|shift=<n>
+// The assertions in tests/width_fp.test.js are: every warm value equals its cold value bit for bit;
+// w == (fp + 255) / 256 for every string; off, the number of strings whose width is not a multiple
+// of 256, is greater than zero; and shift, the number of strings where truncating fp / 256 gives a
+// different pixel than measure() does, is greater than zero - that set is the exposure, and it is
+// empty if the cache ever stores a rounded width instead of the exact one. The two times are the
+// perf row's, not the correctness row's: warm has to come in cheaper than cold, because it answers
+// from the cache instead of shaping, and a cache that stopped answering shows up there as warm
+// costing what cold costs.
+import ttf;
+import kittext;
+import shape;
+import font_data;
+import corpus_data;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn main() {
+  let amiri = load(font_data::font_b64());
+  let px: int64 = 45;
+  let m = kittext::shaped_metrics(amiri, amiri, px, 0);
+  let c = corpus_data::corpus();
+  kittext::width_cache_clear();
+  print("cache|slots=" + to_string(kittext::width_cache_slots()));
+  var off: int64 = 0;
+  var bad: int64 = 0;
+  var shift: int64 = 0;
+  var n: int64 = 0;
+  // The measured region is the measure pair and nothing else. The oracle call below is the cold
+  // pass's extra work by construction, so timing it would make the ratio say nothing.
+  var cold_ms: int64 = 0;
+  var i: uint64 = 0;
+  while i < c.len() {
+    let t0 = os::monotonic_ms();
+    let fp = kittext::measure_fp(&m, c[i]);
+    let w = kittext::measure(&m, c[i]);
+    cold_ms = cold_ms + (os::monotonic_ms() - t0);
+    // The oracle: the shaper's own width, called directly so no cache can answer for it. Without this
+    // a cache that stored a rounded value still prints a number, and fp % 256 != 0 is true for it by
+    // accident, because a pixel count is not usually a multiple of 256 either.
+    let o = shape::measure_rtl(&amiri, c[i], px);
+    if fp != o { bad += 1; }
+    if fp % 256 != 0 { off += 1; }
+    if fp / 256 != w { shift += 1; }
+    n += 1;
+    print("cold|i=" + to_string(i) + "|px=" + to_string(px) + "|fp=" + to_string(fp) + "|w=" + to_string(w));
+    i += 8;
+  }
+  var warm_ms: int64 = 0;
+  i = 0;
+  while i < c.len() {
+    let t0 = os::monotonic_ms();
+    let fp = kittext::measure_fp(&m, c[i]);
+    let w = kittext::measure(&m, c[i]);
+    warm_ms = warm_ms + (os::monotonic_ms() - t0);
+    print("warm|i=" + to_string(i) + "|fp=" + to_string(fp) + "|w=" + to_string(w));
+    i += 8;
+  }
+  print("time|cold=" + to_string(cold_ms) + "|warm=" + to_string(warm_ms));
+  print("count|n=" + to_string(n) + "|off=" + to_string(off) + "|shift=" + to_string(shift)
+    + "|hits=" + to_string(kittext::width_cache_hits()) + "|bad=" + to_string(bad));
+}

@@ -195,6 +195,8 @@ pub fn class_of(data: bytes, cd: int64, gid: int64) -> int64 {
 var CC_ID: int64 = 0;
 var CC_GDEF: int64 = 0;
 var CC_GLEN: int64 = 0;
+var CC_CDH: int64 = 0;
+var CC_FMT: int64 = 0;
 var CC_READY: bool = false;
 var CC_N: int64 = 0;
 var CC_V: Vec<int64> = Vec::new();
@@ -223,9 +225,18 @@ fn table_len(data: bytes, off: int64) -> int64 {
 }
 
 fn class_cache(data: bytes, gdef: int64) -> bool {
-  let id = ttf::face_identity(data, 0);
+  // The key is the table's own identity, not a face index: within one data buffer an offset and a
+  // length name exactly one table, and two faces in a TTC that share that offset share the table, so
+  // sharing the parsed class array between them is right. It used to start from
+  // ttf::face_identity(data, 0), which is always face 0 - a constant that distinguished nothing and
+  // cost up to 64 record reads on every call. What separates two tables is here: the buffer length,
+  // the table offset and length, and the two header fields that say where its ClassDef is and its format.
   let glen = table_len(data, gdef);
-  if CC_READY && CC_ID == id && CC_GDEF == gdef && CC_GLEN == glen { return true; }
+  let id = binary::len(data) as int64;
+  var cdh: int64 = 0;
+  var fmt0: int64 = 0;
+  if gdef != 0 { cdh = gdef + u16(data, gdef + 4); fmt0 = u16(data, cdh); }
+  if CC_READY && CC_ID == id && CC_GDEF == gdef && CC_GLEN == glen && CC_CDH == cdh && CC_FMT == fmt0 { return true; }
   CC_READY = false;
   CC_N = 0;
   if gdef == 0 { return false; }
@@ -271,6 +282,8 @@ fn class_cache(data: bytes, gdef: int64) -> bool {
   CC_ID = id;
   CC_GDEF = gdef;
   CC_GLEN = glen;
+  CC_CDH = cdh;
+  CC_FMT = fmt0;
   CC_READY = true;
   return true;
 }

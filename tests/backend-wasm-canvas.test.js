@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
+import { launchChromeOnPort } from './_chrome_page.mjs';
 import { getBackend } from '../compiler/backend/index.js';
 import { compileFileToIr } from '../compiler/ir/run.js';
 
@@ -44,8 +45,16 @@ test('canvas page: pixels reach the canvas and a pointer press calls pointer_dow
   const artifact = wasm.emit(compileFileToIr(src).optimized, { target: 'html' });
   const page = join(dir, 'program.html');
   writeFileSync(page, artifact.files[0].contents);
-  const port = 20000 + Math.floor(Math.random() * 20000);
-  const ch = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${join(dir, 'profile')}`, '--window-size=700,900', 'about:blank'], { stdio: 'ignore' });
+  // THE PORT IS THE OS'S TO PICK, AND THE LAUNCH IS THE LAUNCHER'S TO REPORT. This used to choose
+  // `20000 + random(0..20000)`, which two jobs on one runner can both choose, and then poll 100
+  // times at 200 ms and assert `Chrome started` - an assertion that cannot tell "Chrome never
+  // started" from "Chrome started and the endpoint never answered". It failed that way in CI on
+  // branches that change two workflow files, while the next test in this same file reached Chrome
+  // on the same runner. `launchChromeOnPort` passes `--remote-debugging-port=0`, learns the port
+  // from Chrome's own `DevTools listening on ws://127.0.0.1:PORT/` line, and throws a NAMED error
+  // carrying the port, the deadline and Chrome's stderr.
+  const { child: ch, port, stderrTail } = await launchChromeOnPort(
+    ['--headless=new', '--no-sandbox', '--disable-gpu', `--user-data-dir=${join(dir, 'profile')}`, '--window-size=700,900', 'about:blank']);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
     let tabs = null;
@@ -53,7 +62,7 @@ test('canvas page: pixels reach the canvas and a pointer press calls pointer_dow
       try { const t = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); if (t.find((x) => x.type === 'page')) tabs = t; } catch { /* not up yet */ }
       if (!tabs) await sleep(200);
     }
-    assert.ok(tabs, 'Chrome started');
+    assert.ok(tabs, `the DevTools page target never appeared on port ${port} (endpoint was up, so this is the target list and not the launch); chrome stderr: ${JSON.stringify(stderrTail())}`);
     const ws = new WebSocket(tabs.find((t) => t.type === 'page').webSocketDebuggerUrl);
     await new Promise((r) => { ws.onopen = r; });
     let id = 0;
@@ -96,8 +105,8 @@ test('gfx app page: taps on its buttons change the count and the canvas equals t
     const artifact = wasm.emit(compileFileToIr('examples/gfx/gfx_app.ruu').optimized, { target: 'html' });
   const page = join(dir, 'program.html');
   writeFileSync(page, artifact.files[0].contents);
-  const port = 20000 + Math.floor(Math.random() * 20000);
-  const ch = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${join(dir, 'profile')}`, '--window-size=700,900', 'about:blank'], { stdio: 'ignore' });
+  const { child: ch, port } = await launchChromeOnPort(
+    ['--headless=new', '--no-sandbox', '--disable-gpu', `--user-data-dir=${join(dir, 'profile')}`, '--window-size=700,900', 'about:blank']);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
     let tabs = null;
