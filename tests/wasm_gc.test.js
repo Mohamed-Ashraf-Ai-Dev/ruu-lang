@@ -76,7 +76,7 @@ fn main() {
   }
 }`;
 
-test('flag-built collector frees garbage and keeps callback, interned and static roots', opts, () => {
+test('flag-built collector frees garbage and keeps callback and static roots', opts, () => {
   const out = build('basic', program);
   const r = run(out);
   assert.equal(r.status, 0, r.stderr);
