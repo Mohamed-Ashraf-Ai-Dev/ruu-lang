@@ -81,7 +81,6 @@ jobs:
       STARTUP_BAR_MS: '2525'
       STARTUP_LANG_BAR_MS: '1175'
       STARTUP_FLOOR_MS: '100'
-      STARTUP_CROSS_MS: '600'
       RUNS: '5'
       PKG: dev.ruu.startup
     steps:

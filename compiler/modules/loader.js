@@ -59,6 +59,16 @@ const CANDIDATES = (parts) => {
 // E0401 error names exactly these.
 export const VARIANT_SUFFIXES = ['canvas', 'llvm', 'wasm', 'js', 'interpreted'];
 
+// WHERE THE THING LIVES FOR THE BUILD THAT IS ASKING. A build that falls back to an implementation
+// it cannot use gets a note naming the one it read; for `gfx` that note is true and useless on its
+// own, because the module it names is llvm-only and the wasm build will die at codegen. The route
+// to drawing and to real type on the web is `canvas`, which is a different module rather than a
+// different suffix of this one, so the note says so. Only the fallback carries it: a build that
+// resolves its own implementation is not told about another module's.
+const BACKEND_ROUTE = new Map([
+  ['gfx', 'for a wasm build the route to drawing and to real type is the canvas module: set_font with a CSS font, fill_text to draw, font_load for a web font'],
+]);
+
 // The target surfaces that select a variant. A page target draws on a canvas.
 export const SURFACE_BY_TARGET = { html: 'canvas' };
 
@@ -197,7 +207,15 @@ class Loader {
             const [sfx, file] = [...avail.entries()][0];
             hit = { file, cls: sfx };
             const how = sfx === 'canvas' ? '--target=html' : `--backend=${sfx}`;
-            const note = `module '${parts.join('.')}' has only the ${sfx} implementation (${relative(this.entryDir, file)}), so that is what this build reads; pass ${how} to make the choice explicit`;
+            // The route comes FIRST and the "pass --backend" clause becomes the fallback, not the
+            // advice: a person who wants a page should not be told to abandon it, and a person who
+            // wants this module itself still needs the flag. Modules with no route keep the
+            // original sentence exactly.
+            const route = BACKEND_ROUTE.get(parts.join('.'));
+            const flag = route
+              ? `; if you need this module itself, pass ${how} to make the choice explicit`
+              : `; pass ${how} to make the choice explicit`;
+            const note = `module '${parts.join('.')}' has only the ${sfx} implementation (${relative(this.entryDir, file)}), so that is what this build reads${route ? `; ${route}` : ''}${flag}`;
             if (!this.notes.includes(note)) this.notes.push(note);
           } else {
             const files = [...avail.entries()].map(([sfx, f]) => `${relative(this.entryDir, f)} (${sfx})`);

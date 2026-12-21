@@ -43,6 +43,32 @@ test('every declared leak row has a ceiling, because a floor alone certifies a r
   }
 });
 
+// THE CENSUS, AS ONE FACT. The loop above reports the first offending row; this states the whole
+// table's answer in a single assertion, so the sentence "zero declared-leak rows without a ceiling"
+// is something the suite holds rather than something a reader of a printout believes. It is written
+// as an equality against an empty list rather than a count, because a count beside the thing it
+// counts goes stale: the day a row is added the number is wrong, and the wrong number is then read
+// as the table having changed shape. An empty list cannot go stale.
+test('the census is zero declared-leak rows without a ceiling', () => {
+  const missing = SHAPES.filter((s) => s.expect === 'leak'
+    && !(typeof s.ceil === 'number' && typeof s.ceilBlocks === 'number'));
+  assert.deepEqual(missing.map((s) => s.shape), [],
+    'these declared-leak rows have a floor and no ceiling, so each of them passes at any leak above its floor');
+});
+
+// AND THE HOLE THE FILTER LEAVES. Every assertion above filters on `expect === 'leak'`, so a row can
+// escape the rule by being re-labelled `freed` - which is exactly the edit that would be made by
+// somebody whose row went red. A floor on a freed row is not a second, weaker statement: verdict.mjs
+// returns from the exact-pair comparison before it reads the floor at all, so the field is inert and
+// declaring it is the appearance of a bound that is not there. So the invariant is stated over EVERY
+// row: a floor requires a ceiling, whatever the row calls itself.
+test('no row carries a one-directional floor, whichever expectation it declares', () => {
+  const oneWay = SHAPES.filter((s) => (typeof s.floor === 'number' || typeof s.floorBlocks === 'number')
+    && !(typeof s.ceil === 'number' && typeof s.ceilBlocks === 'number'));
+  assert.deepEqual(oneWay.map((s) => s.shape), [],
+    'these rows carry a floor without a ceiling: a freed row is judged by its exact pair and does not need a floor, and a declared-leak row without a ceiling binds one way only');
+});
+
 test('each ceiling was pinned at the size its row actually runs at', () => {
   for (const s of SHAPES.filter((x) => typeof x.ceilBlocks === 'number')) {
     const ran = runSize(s);
