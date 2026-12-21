@@ -17,13 +17,26 @@ test('freed allocation shapes cost nothing per iteration on the native backend',
   assert.equal(r.status, 0, r.stdout + r.stderr);
   const { rows, threshold } = JSON.parse(r.stdout);
   const byShape = Object.fromEntries(rows.map((x) => [x.shape, x]));
-  for (const shape of ['vecint', 'vecgrow', 'string', 'vecstring', 'structstring', 'closurevec', 'movevec', 'stringarg', 'vecvec', 'veccallback']) {
+  for (const shape of FREED_SHAPES) {
     const row = byShape[shape];
     assert.ok(row && !row.error, `${shape}: ${row && row.error}`);
     assert.ok(row.perIter <= threshold, `${shape} added ${row.perIter.toFixed(1)} B per iteration, over the ${threshold} B allowance`);
   }
-  // Every shape must be zero now. The guard against a check that measures nothing is the shape
-  // count itself: seven shapes, each built and run twice at 100,000 and 200,000 iterations.
+  // THE DECLARED LEAKS ARE JUDGED HERE TOO, by the counter rather than by peak RSS: each must still
+  // be declared `expect: 'leak'` in tools/leak/shapes.mjs and must still count at least the bytes per
+  // iteration this file declares for it. When the defect is fixed the counted rate falls to zero and
+  // this goes red naming the todo that closed, which is the moment somebody moves the shape back to
+  // FREED_SHAPES. A shape deleted from the lists instead would have lost its coverage silently.
+  for (const d of DECLARED_LEAKS) {
+    const row = byShape[d.shape];
+    assert.ok(row && !row.error, `${d.shape}: ${row && row.error}`);
+    assert.equal(row.expect, 'leak', `${d.shape} is declared a leak in this file and expect '${row.expect}' in tools/leak/shapes.mjs: the two declarations disagree, and this file does not pick one`);
+    assert.ok(row.bytesPer >= d.minBytesPerIter,
+      `${d.shape} counted ${row.bytesPer} B per iteration against the ${d.minBytesPerIter} B declared here. ` +
+      `If the leak is fixed (${d.tracks}), delete this entry and add ${d.shape} to FREED_SHAPES; the zero claim then covers it.`);
+  }
+  // The guard against a check that measures nothing is the lists themselves: FREED_SHAPES.length shapes
+  // held to zero, DECLARED_LEAKS.length held to their declared number, each built and run twice.
 });
 
 // The threshold test above allows 8 B per iteration at n=100000, which is a loose bar and covers
@@ -31,9 +44,38 @@ test('freed allocation shapes cost nothing per iteration on the native backend',
 // iterations on the native AND the wasm backend, and the peak memory may not grow by more than
 // 1 MiB between them (a leak of even 1 byte per iteration would add 3 MiB). Peak RSS is read the
 // way tools/leak-check.mjs reads it. wasm runs under node, whose own baseline cancels in the subtraction.
+//
+// THE TWO SHAPES THAT ARE NOT IN THIS CLAIM WERE LISTED IN IT ONLY WHILE THEIR FIXTURES WERE VACUOUS.
+// structstring passed a literal and stringarg concatenated two literals, so neither allocated and
+// both showed zero growth at 1M against 4M - a green over nothing, which is the defect the fixtures
+// were rewritten to remove. Now that they build from runtime values they leak, and that is a finding,
+// not a regression: they are DECLARED LEAKS below, with the measured number and the todo that owns
+// each, so this file still tracks them and the day each is fixed its row goes RED and says so. This
+// change makes the zero claim true; it does not weaken it.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-const SHAPES0 = ['vecint', 'vecgrow', 'string', 'vecstring', 'structstring', 'closurevec', 'movevec', 'stringarg', 'vecvec', 'veccallback'];
+const FREED_SHAPES = ['vecint', 'vecgrow', 'string', 'vecstring', 'closurevec', 'movevec', 'vecvec', 'veccallback', 'stringarg', 'stringarg-fnvalue'];
+// The number in each entry is what tools/leak-check.mjs counted, at n=20000 on 0746e044, once the
+// fixture built the shape at run time. minBytesPerIter is the bar this file holds the shape to: well
+// under the counted number, because the peak-RSS measure below is a noisy witness and the counter is
+// the verdict, and comfortably above zero, because a shape that stops leaking has to be noticed.
+const DECLARED_LEAKS = [
+  {
+    shape: 'structstring',
+    minBytesPerIter: 5,
+    counted: '1.00 block / 10.00-11.00 B per iteration at n=20000 (tools/leak/shapes.mjs); 93,612 kB of peak RSS between 1M and 4M in CI run 49308483349',
+    tracks: 'todo-01M96JYQFA97BAPF52DBDJRZB4',
+    why: 'a struct holding a string built at run time: a string field matches no branch in ownedStructFieldFrees, so it is never freed',
+  },
+  {
+    shape: 'stringarg-fnvalue-noborrow',
+    minBytesPerIter: 2,
+    counted: '1.00 block / 6.00-7.00 B per iteration at n=20000 (tools/leak/shapes.mjs)',
+    tracks: 'todo-01M9HDAKN730R66FHEJ0TXE82N',
+    why: 'the control for stringarg-fnvalue: the same call through a fn value whose type says nothing about borrowing, so absence means keeps and the block is still stranded',
+  },
+
+];
 const RU = 'import resource,subprocess,sys\nr=subprocess.run(sys.argv[1:],capture_output=True)\nif r.returncode!=0: sys.exit(r.returncode)\nprint("maxrss",resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n';
 const rss = (cmd, args) => {
   const r = spawnSync('python3', ['-c', RU, cmd, ...args], { encoding: 'utf8' });
@@ -96,7 +138,7 @@ test('freed shapes show no growth between 1M and 4M iterations, native and wasm'
     // 4M against 16M so one-time warm-up cancels, exact bar.
     const [smallN, bigN, span] = be === 'wasm' ? ['4000000', '16000000', 12000000] : ['1000000', '4000000', 3000000];
     if (be === 'wasm') writeFileSync(join(out, 'mem.mjs'), MEM_HARNESS);
-    for (const shape of SHAPES0) {
+    for (const shape of FREED_SHAPES) {
       if (be === 'wasm') {
         const small = wasmMem(out, shape, smallN);
         const big = wasmMem(out, shape, bigN);
@@ -107,6 +149,29 @@ test('freed shapes show no growth between 1M and 4M iterations, native and wasm'
         const small = rss(cmd, [...pre, shape, smallN]);
         const big = rss(cmd, [...pre, shape, bigN]);
         assert.ok(big - small <= 1024, `${be} ${shape}: peak memory grew ${big - small} kB between ${smallN} and ${bigN} iterations (that is a leak of about ${((big - small) * 1024 / span).toFixed(2)} B per iteration)`);
+      }
+    }
+    // THE DECLARED LEAKS, held to a MINIMUM instead of a maximum: each must still grow by at least the
+    // bytes per iteration this file declares for it. When the defect behind one is fixed the growth
+    // collapses toward zero and this goes red naming the todo - which is the notice a deleted row would
+    // never give. It is the mirror of the loop above, on the same two backends and the same span.
+    for (const d of DECLARED_LEAKS) {
+      if (be === 'wasm') {
+        const small = wasmMem(out, d.shape, smallN);
+        const big = wasmMem(out, d.shape, bigN);
+        assert.ok(small.bytes !== null, `wasm ${d.shape} at ${smallN}: the run did not finish: ${small.why}`);
+        assert.ok(big.bytes !== null, `wasm ${d.shape} at ${bigN}: the run did not finish: ${big.why}`);
+        const perIter = (big.bytes - small.bytes) / span;
+        assert.ok(perIter >= d.minBytesPerIter,
+          `wasm ${d.shape} grew ${perIter.toFixed(2)} B per iteration, under the ${d.minBytesPerIter} B this file declares for it (${d.why}; counted ${d.counted}). ` +
+          `If the leak is fixed (${d.tracks}), move ${d.shape} to FREED_SHAPES and delete its entry from DECLARED_LEAKS.`);
+      } else {
+        const small = rss(cmd, [...pre, d.shape, smallN]);
+        const big = rss(cmd, [...pre, d.shape, bigN]);
+        const perIter = (big - small) * 1024 / span;
+        assert.ok(perIter >= d.minBytesPerIter,
+          `${be} ${d.shape} grew ${perIter.toFixed(2)} B per iteration, under the ${d.minBytesPerIter} B this file declares for it (${d.why}; counted ${d.counted}). ` +
+          `If the leak is fixed (${d.tracks}), move ${d.shape} to FREED_SHAPES and delete its entry from DECLARED_LEAKS.`);
       }
     }
   }

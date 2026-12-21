@@ -8,11 +8,13 @@ export const SHAPES = [
   { shape: 'vecgrow', expect: 'freed', what: 'Vec<int32> grown to 64, old buffers dropped' },
   { shape: 'string', expect: 'freed', what: 'concat string compared right away' },
   { shape: 'vecstring', expect: 'freed', what: 'Vec<string> with one push' },
-  { shape: 'structstring', expect: 'freed', what: 'struct holding a string' },
+  { shape: 'structstring', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 9, tracks: 'todo-01M96JYQFA97BAPF52DBDJRZB4', what: 'a struct holding a string built at run time: a string field matches no branch in ownedStructFieldFrees, so it is never freed whether the value is a literal or a path (measured by this gate at n=20000 on 0746e044: 1.00 block / 11.00 B per iteration, once the fixture stopped passing a literal)' },
   { shape: 'closurevec', expect: 'freed', what: 'closure capturing a Vec' },
   { shape: 'movevec', expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
-  { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
+  { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function: the caller built the block, the callee never keeps it (sig.borrowParams), so the call site frees it - it leaked 1.00 block / 6.00 B per iteration until that free existed' },
+  { shape: 'stringarg-fnvalue', expect: 'freed', what: 'the same fresh concat passed to a function reached through a FUNCTION VALUE, whose fn type says `borrow string`: the type carries the promise, the indirect call site reads it and frees the block. It leaked 1.00 block / 6.00 B per iteration on 35726e3c until the type could carry it, and before that the shape did not exist here at all' },
+  { shape: 'stringarg-fnvalue-noborrow', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 5, what: 'THE CONTROL for the row above: the same call through a fn value whose type says nothing about borrowing. Absence means keeps, so the block is still stranded (1.00 block / 6.00 B per iteration). If this ever reads 0.00 the annotation stopped being what decides and the row above is green for the wrong reason' },
   { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
   // A DECLARED LEAK HAS A KIND, because a floor on a per-iteration rate is a claim that the growth
   // is linear in iterations and nothing used to say which rows that is true of. Two kinds:
