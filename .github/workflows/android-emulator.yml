@@ -51,17 +51,19 @@ on:
         default: "30"
       app_entry:
         description: >-
-          Entry file of the app to run on the emulator, e.g. examples/physlab/main.ruu. The default is
-          the first entry of the demo set, which the build step below already builds, so a dispatch
-          with no inputs does exactly what it did before this input existed. Any other entry is built
-          here, installed, launched and screenshotted, and a missing entry, a failed build, an APK for
-          the wrong package or no usable screenshot FAILS the job.
-        default: examples/kit-demo/kitdemo.ruu
+          Entry file of the app to run on the emulator, e.g. examples/physlab/main.ruu. REQUIRED, and
+          there is deliberately no default: a dispatch that omits it used to fall back to the demo
+          entry, build and launch a different app, and report SUCCESS - run 50784933474 was dispatched
+          for the keyboard probe and measured the font probe that way. A run that cannot say which app
+          it measured is not evidence about any app, so an omitted input fails at validation instead.
+          The push and schedule paths take the default from the literals in env below, which they can
+          see and a dispatch cannot.
+        required: true
       app_package:
         description: >-
           Android package of app_entry. It is the package the app stage installs and launches, so it
-          has to be the one the APK was built with.
-        default: dev.ruu.kitdemo
+          has to be the one the APK was built with. REQUIRED for the same reason as app_entry.
+        required: true
       app_name:
         description: App label of the built APK (the launcher name, not the package).
         default: Ruu Kit
@@ -174,10 +176,11 @@ jobs:
           ls -l out out/nogate
           sha256sum out/*.apk out/nogate/*.apk
 
-      # THE REQUESTED APP. A dispatch that names any entry file and package builds it here; the app
-      # stage in tools/emu.sh then installs that APK, launches it and screenshots it. With no inputs
-      # this step does nothing, because app_entry/app_package default to the kit demo that the step
-      # above already built: a plain run is the run it was before this input existed.
+      # THE REQUESTED APP. A dispatch names an entry file and a package and they are REQUIRED, so this
+      # step always builds the app the dispatch asked for; the push and schedule paths fill the same two
+      # variables from the literals in env, which is the demo the step above already built. A dispatch
+      # that omits either input fails at validation rather than falling back to a default and measuring
+      # an app nobody asked for.
       #
       # Every way this can go wrong is a failure and none of them is a skip. A run that reports
       # success while the app it was asked about never got a picture is the defect this exists to
@@ -207,6 +210,10 @@ jobs:
             echo "::error::app_entry and app_package both have to be set: '$APP_ENTRY' / '$APP_PACKAGE'"
             exit 1
           fi
+          # SAY WHAT IS BEING MEASURED, before anything is built or launched. The input that names the
+          # app is the one thing a device run cannot infer from its own output, and a run that installs
+          # the wrong app and screenshots it reports success just as loudly as a right one.
+          echo "measuring app_entry=$APP_ENTRY package=$APP_PACKAGE name=$APP_NAME"
           if [ ! -f "$APP_ENTRY" ]; then
             echo "::error::app_entry '$APP_ENTRY' is not a file in this checkout, so there is nothing to build"
             exit 1
@@ -229,6 +236,14 @@ jobs:
             ls -l out/app || true
             exit 1
           fi
+          # THE ARTIFACT THIS RUN IS ABOUT, named with the app it was built from and the bytes it has.
+          # A run that cannot print all three is not evidence about any app.
+          for apk in out/app/*.apk; do
+            [ -f "$apk" ] || continue
+            if unzip -p "$apk" AndroidManifest.xml | strings | grep -qF "$APP_PACKAGE"; then
+              echo "measuring app_entry=$APP_ENTRY package=$APP_PACKAGE apk=$apk sha256=$(sha256sum "$apk" | cut -d' ' -f1)"
+            fi
+          done
           echo "requested=$APP_PACKAGE" >> "$GITHUB_OUTPUT"
 
       # The gate is opt-in, and that promise is checked here, where the APKs are actually made:
