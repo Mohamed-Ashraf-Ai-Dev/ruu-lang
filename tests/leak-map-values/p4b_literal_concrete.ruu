@@ -1,0 +1,21 @@
+// A LITERAL pushed through &mut into a Vec<string> field ABORTS on e6477ddf: "munmap_chunk():
+// invalid pointer", exit 134, with one iteration as well as with many. The same push written in main
+// (`xs.push("k")` with no call) is fine, and the generic Bag<T> probe beside this one is fine, so the
+// abort needs the concrete by-value string parameter.
+struct B {
+  xs: Vec<string>,
+}
+
+fn add(b: &mut B, s: string) {
+  b.xs.push(s);
+}
+
+fn main() {
+  var b = B { xs: Vec::new() };
+  var i: int32 = 0;
+  while i < 2 {
+    add(&mut b, "k");
+    i += 1;
+  }
+  print("n " + to_string(b.xs.len()));
+}
