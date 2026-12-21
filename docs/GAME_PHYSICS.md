@@ -233,11 +233,24 @@ change the 36-body cliff, so it is a positional-stability question and not a spe
 
 | boxes | 10/4 (default) | 16/8 |
 | --- | --- | --- |
-| 6 | settles, sleeps, slide 0.005 | settles, sleeps, slide 0.017 |
-| 10 | settles, sleeps, slide 0.025 | settles, sleeps, slide 0.032 |
-| 16 | topples: slide 12.8, angle 1.57 | holds, sleeps, slide 0.003 |
-| 20 | slide 2.56, never sleeps | not measured |
-| 24 | explodes: top body leaves the world | stands, slide 0.96, still awake |
+| 6 | settles, sleeps, slide 0.0115 | settles, sleeps, slide 0.0099 |
+| 10 | settles, sleeps, slide 0.0236 | settles, sleeps, slide 0.0178 |
+| 16 | settles, sleeps, slide 0.0670 (still awake at 600 steps, slide 0.0519) | holds, sleeps, slide 0.0227 |
+| 20 | settles, sleeps, slide 0.0643, 9.98 from the origin | settles, sleeps, slide 0.0290 |
+| 24 | settles, sleeps, slide 0.1355, 13.98 from the origin | settles, sleeps, slide 0.0667 |
+
+Those cells are not a separate measurement: they are the detail lines
+`tests/game/physics_stack.ruu` prints (`node bin/ruu.js build tests/game/physics_stack.ruu
+--backend=js`), eleven rows, `FAILS 0`, so this table and the fixture read the same run. Read on
+25113b9f, and the eleven lines are byte-identical on 20302468, on a0cca276 and on the island rewrite
+merged onto 25113b9f. An earlier version of this table
+said sixteen boxes topple at 10/4 (slide 12.8, angle 1.57), twenty slide 2.56 without sleeping, and
+twenty-four explode at 10/4 and stand at 16/8 (slide 0.96). The sixteen-box topple is real but it
+belongs to the tree before `d6057ecb` (adaptive velocity iterations per island): at `67bf09b6`, 900
+steps, 10/4 reads slide 12.841, angle 1.5686, the top box on the floor at y 9.0. The twenty- and
+twenty-four-box cells do not reproduce on any tree this repository builds: at `67bf09b6` both are
+thrown out of the world at both counts (20 boxes 65.0, tops at y 136.7; 24 boxes 57.8, tops at y
+86.0; 16/8 blows up as well), and from `7ee7631f` on they settle and sleep.
 
 Cost of 16/8 against 10/4 on the 100-body pile: 60 ms/step against 56, about 7%. So the default
 stays 10/4, and a game that builds towers taller than about ten boxes should call
@@ -258,6 +271,15 @@ The boundary is one iteration wide, measured the same way: at 600 steps and four
 sleep at 0.0247, 0.0238 and 0.0177. Eleven is the first budget that settles, not a recommendation: its
 slide is 1.1x inside the 0.05 the sixteen-box row holds at 16/4, so use 16/8 for towers and read eleven
 as where sleeping begins.
+
+That boundary is a step-count property, not a rounding one. At 600 steps and at 900 steps the
+sixteen-box slide is the same digits at every budget from eleven up - 0.045919 at 11/4, 0.024723 at
+12/4, 0.023845 at 13/4, 0.017711 at 14/4, 0.019667 at 16/4 - because the stack is asleep and its pose
+has stopped moving. At 10/4 the two step counts disagree, 0.0519 still awake at 600 against 0.0670
+asleep at 900, and that disagreement is not noise: perturbing the top box's starting x by 1e-9 moves
+the slide by 1.06e-10 at 10/4, 2.98e-10 at 11/4 and 1.05e-10 at 16/4. Ten is a stack that has not
+stopped, not a solver that cannot make up its mind. So do not hunt for this boundary by tightening a
+tolerance: step the same scene longer and read whether the number moved.
 
 What a stack does when it does not sleep, because that is what an author meets first: at 10/4 sixteen
 boxes are still awake at 600 steps and settle asleep by 900, sliding 0.067 on the way - past the 0.05
