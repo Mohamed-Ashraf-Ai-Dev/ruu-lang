@@ -266,8 +266,14 @@ obstruction_shown() { # obstruction_shown <reference.png> <picture.png>: 0 when 
 # evidence, and neither is a wait that gave up.
 OBSTRUCTION_POLLS=20
 OBSTRUCTION_POLL_SECONDS=1
-wait_for_obstruction() { # wait_for_obstruction <reference.png>: 0 when a poll differs, 1 when the bound runs out
-  local ref="$1" i=0
+# The frame the poll saw is the evidence, so the poll KEEPS it rather than reporting that it saw
+# something and then letting a later capture stand in for it. On run 50465271009 the poll succeeded at
+# poll 2 - the screen had changed - and the stage then took a fresh capture 0 s later, compared THAT
+# against the reference, found it identical and reported "nothing new was drawn". Both statements were
+# true of different moments, and the verdict named the wrong one. The compared image and the evidence
+# are now the same object.
+wait_for_obstruction() { # wait_for_obstruction <reference.png> <capture.png>: 0 when a poll differs (and <capture> holds that frame), 1 when the bound runs out
+  local ref="$1" out="${2:-}" i=0
   OBSTRUCTION_POLLS_USED=0
   mkdir -p "$OUT/ref"
   while [ "$i" -lt "$OBSTRUCTION_POLLS" ]; do
@@ -275,6 +281,7 @@ wait_for_obstruction() { # wait_for_obstruction <reference.png>: 0 when a poll d
     "$ADB" exec-out screencap -p > "$OUT/ref/.poll-$i.png" 2>/dev/null || true
     if obstruction_shown "$ref" "$OUT/ref/.poll-$i.png"; then
       OBSTRUCTION_POLLS_USED=$i
+      if [ -n "$out" ]; then cp -f "$OUT/ref/.poll-$i.png" "$out"; fi
       rm -f "$OUT"/ref/.poll-*.png
       return 0
     fi
@@ -783,13 +790,19 @@ if want_check save_document; then
   # The dialog is the system's to draw and it draws after the reply, so wait for it, bounded, before
   # photographing it. The count is carried into the verdict below, so an exhausted wait says how long
   # it waited instead of reading like a picture this stage simply could not see.
-  wait_for_obstruction "$save_ref" || true
-  # Plain shot(), not shot_when(), and the ordering is real: this picture is the input to the next
-  # assertion. The node lookup for Save runs on the dialog in this image, so the dialog has to be
-  # photographed while it is open and before anything is asserted about it. The compare against the
-  # previous file still applies, so a dialog that never appeared still shows up as a duplicate.
-  shot save-dialog
-  save_shot="$OUT/$(printf '%02d' "$SHOTS")-save-dialog.png"
+  # The poll's own frame is the photograph: it is the one moment at which the screen is known to have
+  # moved, and a capture taken afterwards is a photograph of a different moment. A run that polled
+  # successfully and then compared a later, identical frame reported "nothing new was drawn" about a
+  # screen it had already seen change - the wait succeeded and the picture disagreed with it.
+  save_shot="$OUT/$(printf '%02d' "$((SHOTS + 1))")-save-dialog.png"
+  if wait_for_obstruction "$save_ref" "$save_shot"; then
+    SHOTS=$((SHOTS + 1))
+  else
+    # The bound ran out: no frame ever differed. Take the ordinary capture so the verdict still
+    # carries a picture, and let the messages below say which of the two happened.
+    shot save-dialog
+    save_shot="$OUT/$(printf '%02d' "$SHOTS")-save-dialog.png"
+  fi
   # The dialog is DocumentsUI: type a name and press Save. If the button cannot be found the check
   # says what the dump contained instead of guessing a coordinate.
   tap_text "ruu-device-test.txt" >/dev/null 2>&1
@@ -817,7 +830,7 @@ if want_check save_document; then
       if obstruction_shown "$save_ref" "$save_shot"; then
         fail_no_screen "save_document: the dump names no picker window, yet $save_shot differs from our own screen at $save_ref, so something is on screen that this stage cannot name - the launch cannot be called a timeout on a screen it did not expect"
       else
-        skip "save_document: no SAF dialog on screen after the launch request (screenshot $save_shot, unchanged from our own screen at $save_ref): this emulator never presented the picker window, so there was nothing to tap"
+        skip "save_document: no SAF dialog on screen after the launch request: $save_shot is unchanged from our own screen at $save_ref, no frame differed across ${OBSTRUCTION_POLLS_USED} poll(s) over $((OBSTRUCTION_POLLS_USED * OBSTRUCTION_POLL_SECONDS)) s, and the activity dump named no picker window. This stage cannot tell a picker that never appeared from a save the app never asked for, so it says both of those and skips rather than asserting either"
       fi
     fi
     "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
@@ -1393,7 +1406,20 @@ if want_check ruu_side; then
         # when there was none to have. adb emu geo fix takes <longitude> <latitude>; a real device
         # refuses it, and then the fix really is absent and the gps answer stays unproven.
         gps_fix_sent=0
-        if "$ADB" emu geo fix 31.04 30.04 >/dev/null 2>&1; then gps_fix_sent=1; fi
+        # AN EXIT CODE FROM A TOOL THAT EXITS 0 WHEN IT DID NOTHING IS NOT EVIDENCE. `adb emu geo fix`
+        # exits 0 against a dead emulator, so this believed it had sent a fix and the honest
+        # "FAIL gps | unavailable" branch below became unreachable. The device has to say it is alive
+        # first: state 'device', and boot_completed 1.
+        alive=0
+        if [ "$("$ADB" devices 2>/dev/null | awk 'NR>1 && NF>1 {print $2; exit}')" = "device" ] \
+           && [ "$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+          alive=1
+        fi
+        if [ "$alive" = "1" ]; then
+          if "$ADB" emu geo fix 31.04 30.04 >/dev/null 2>&1; then gps_fix_sent=1; fi
+        else
+          say "ruu_side: gps fix not attempted - the device is not in state 'device' with boot_completed=1, so an exit 0 from adb emu would mean nothing"
+        fi
         say "ruu_side: gps fix sent=$gps_fix_sent"
         # What the platform says about location, recorded instead of inferred, and what the bridge's
         # own Java gps call answers after the same fix. The bridge is not the runtime: when both answer

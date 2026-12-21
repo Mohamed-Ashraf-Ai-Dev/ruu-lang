@@ -1,0 +1,299 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// probe: check a list of HTTP endpoints and report what came back. For each target it records the
+// status, the wall time, the body's size and its sha256, whether the status and the body were what
+// the target asked for, and it exits nonzero when any target failed, so a scheduler or a CI job can
+// use the exit code.
+//
+//   probe targets.json -o out
+//
+// targets.json:
+//   [{"name":"health","url":"http://127.0.0.1:8123/health","status":200,"contains":"ok"},
+//    {"name":"site","url":"https://example.com/","status":200,"contains":"Example Domain"}]
+//
+// This is the networked application: it is a real client against a real server, over plain HTTP
+// and over TLS, and it is the same program on the llvm host build and on the js backend. The
+// response object it reads is `http::`, so a 404 is a 404 with its headers and body, not a failure
+// that says "not 2xx".
+import http;
+import files;
+
+struct Target {
+  name: string,
+  url: string,
+  status: int64,
+  contains: string,
+}
+
+struct Check {
+  name: string,
+  url: string,
+  status: int64,
+  ok: bool,
+  reason: string,
+  ms: int64,
+  bytes: int64,
+  digest: string,
+}
+
+fn load_targets(text: string) -> Result<Vec<Target>> {
+  let doc = json::parse(text)?;
+  let n = json::array_len(&doc)?;
+  var out: Vec<Target> = Vec::new();
+  var i: uint64 = 0;
+  while i < n {
+    let item = match json::at(&doc, i) {
+      some(v) => { v }
+      none => { return core::err("probe::bad_target", "target " + to_string(i as int64) + " is missing"); }
+    };
+    let name = match json::get(&item, "name") {
+      some(v) => { json::as_string(v)? }
+      none => { return core::err("probe::bad_target", "a target has no name"); }
+    };
+    let url = match json::get(&item, "url") {
+      some(v) => { json::as_string(v)? }
+      none => { return core::err("probe::bad_target", name + " has no url"); }
+    };
+    let status = match json::get(&item, "status") {
+      some(v) => { json::as_int(v)? }
+      none => { 200 as int64 }
+    };
+    let contains = match json::get(&item, "contains") {
+      some(v) => { json::as_string(v)? }
+      none => { "" }
+    };
+    out.push(Target { name: name, url: url, status: status, contains: contains });
+    i += 1;
+  }
+  return core::ok(out);
+}
+
+fn check(t: &Target, wait_ms: int64) -> Check {
+  let started = time::now_millis();
+  match http::get_ms(t.url, wait_ms) {
+    Ok(r) => {
+      let elapsed = time::now_millis() - started;
+      let body = core::unwrap_or(http::body_text(&r), "");
+      var reason = "";
+      if r.status != t.status {
+        reason = "expected status " + to_string(t.status) + ", got " + to_string(r.status);
+      } else if t.contains != "" && !string::contains(body, t.contains) {
+        reason = "the body does not contain \"" + t.contains + "\"";
+      }
+      return Check {
+          name: t.name,
+          url: t.url,
+          status: r.status,
+          ok: reason == "",
+          reason: reason,
+          ms: elapsed,
+          bytes: binary::len(r.body) as int64,
+          digest: binary::hex_encode(crypto::sha256(r.body)),
+        };
+    }
+    Err(e) => {
+      let elapsed = time::now_millis() - started;
+      return Check {
+          name: t.name,
+          url: t.url,
+          status: 0,
+          ok: false,
+          reason: e.code + " " + e.message,
+          ms: elapsed,
+          bytes: 0,
+          digest: "",
+        };
+    }
+  }
+}
+
+fn text_report(checks: &Vec<Check>) -> string {
+  var out = "endpoint probe\n";
+  var i: uint64 = 0;
+  while i < checks.len() {
+    let c = checks[i];
+    let verdict = if c.ok { "ok  " } else { "FAIL" };
+    out = out + verdict + " " + c.name + "  " + to_string(c.status) + "  " + to_string(c.ms) + " ms  " + to_string(c.bytes) + " bytes  " + short_digest(c.digest) + "\n";
+    if !c.ok {
+      out = out + "     " + c.url + "\n     " + c.reason + "\n";
+    }
+    i += 1;
+  }
+  return out;
+}
+
+fn short_digest(d: string) -> string {
+  if string::byte_len(d) < 12 {
+    return d;
+  }
+  return core::unwrap_or(string::slice(d, 0, 12), d) + "…";
+}
+
+fn json_report(checks: &Vec<Check>) -> Result<string> {
+  var rows: Vec<JsonValue> = Vec::new();
+  var i: uint64 = 0;
+  while i < checks.len() {
+    let c = checks[i];
+    var keys: Vec<string> = Vec::new();
+    keys.push("name");
+    keys.push("url");
+    keys.push("status");
+    keys.push("ok");
+    keys.push("reason");
+    keys.push("ms");
+    keys.push("bytes");
+    keys.push("sha256");
+    var vals: Vec<JsonValue> = Vec::new();
+    vals.push(json::str(c.name));
+    vals.push(json::str(c.url));
+    vals.push(json::int(c.status));
+    vals.push(json::bool(c.ok));
+    vals.push(json::str(c.reason));
+    vals.push(json::int(c.ms));
+    vals.push(json::int(c.bytes));
+    vals.push(json::str(c.digest));
+    rows.push(json::obj(keys, vals));
+    i += 1;
+  }
+  var keys: Vec<string> = Vec::new();
+  keys.push("checks");
+  keys.push("failed");
+  var vals: Vec<JsonValue> = Vec::new();
+  vals.push(json::arr(rows));
+  vals.push(json::int(failures(checks)));
+  return json::stringify_pretty(json::obj(keys, vals), 2);
+}
+
+fn failures(checks: &Vec<Check>) -> int64 {
+  var n: int64 = 0;
+  var i: uint64 = 0;
+  while i < checks.len() {
+    if !checks[i].ok { n += 1; }
+    i += 1;
+  }
+  return n;
+}
+
+fn run(config: string, out_dir: string, wait_ms: int64) -> Result<()> {
+  let text = match fs::read_text(config) {
+    Ok(t) => { t }
+    Err(e) => { return core::err(e.code, "reading " + config + ": " + e.message); }
+  };
+  let targets = load_targets(text)?;
+  if targets.len() == 0 {
+    return core::err("probe::no_targets", config + " lists no targets");
+  }
+  var checks: Vec<Check> = Vec::new();
+  var i: uint64 = 0;
+  while i < targets.len() {
+    checks.push(check(&targets[i], wait_ms));
+    i += 1;
+  }
+  if !files::ensure_dir(out_dir) {
+    return core::err("probe::no_out", "cannot create " + out_dir);
+  }
+  match fs::write_text(fs::join(out_dir, "report.txt"), text_report(&checks)) {
+    Ok(u) => {}
+    Err(e) => { return core::err(e.code, "writing the text report: " + e.message); }
+  }
+  match fs::write_text(fs::join(out_dir, "report.json"), json_report(&checks)?) {
+    Ok(u) => {}
+    Err(e) => { return core::err(e.code, "writing the JSON report: " + e.message); }
+  }
+  print(text_report(&checks));
+  let bad = failures(&checks);
+  if bad > 0 {
+    return core::err("probe::failed", to_string(bad) + " of " + to_string(checks.len() as int64) + " targets failed");
+  }
+  print(to_string(checks.len() as int64) + " target(s), all as expected");
+  return core::ok(());
+}
+
+fn flag(args: &Vec<string>, name: string) -> ?string {
+  var i: uint64 = 0;
+  while i + 1 < args.len() {
+    if args[i] == name {
+      return args[i + 1];
+    }
+    i += 1;
+  }
+  return none;
+}
+
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 1 {
+    print("probe: check a list of HTTP endpoints");
+    print("  probe <targets.json> -o <dir> [--wait <ms>]");
+    return core::err("probe::usage", "no targets file");
+  }
+  let out = match flag(&args, "-o") {
+    some(v) => { v }
+    none => { return core::err("probe::usage", "probe needs -o <dir>"); }
+  };
+  var wait_ms: int64 = 5000;
+  match flag(&args, "--wait") {
+    some(v) => { wait_ms = core::unwrap_or(string::parse_int(v), 5000); }
+    none => {}
+  }
+  return run(args[0], out, wait_ms);
+}
+
+// ---------------------------------------------------------------------------------------------
+// tests: the target file and the verdict, without a socket
+
+// A target file built with the JSON writer, so the test cannot drift from the format.
+fn target_json(name: string, url: string, status: int64, contains: string) -> JsonValue {
+  var keys: Vec<string> = Vec::new();
+  keys.push("name");
+  keys.push("url");
+  keys.push("status");
+  keys.push("contains");
+  var vals: Vec<JsonValue> = Vec::new();
+  vals.push(json::str(name));
+  vals.push(json::str(url));
+  vals.push(json::int(status));
+  vals.push(json::str(contains));
+  return json::obj(keys, vals);
+}
+
+fn test_targets_parse() -> Result<()> {
+  var items: Vec<JsonValue> = Vec::new();
+  items.push(target_json("a", "http://h/a", 201, "x"));
+  var only: Vec<string> = Vec::new();
+  only.push("name");
+  only.push("url");
+  var only_vals: Vec<JsonValue> = Vec::new();
+  only_vals.push(json::str("b"));
+  only_vals.push(json::str("http://h/b"));
+  items.push(json::obj(only, only_vals));
+  let text = core::unwrap_or(json::stringify(json::arr(items)), "[]");
+  let t = load_targets(text)?;
+  testing::eq_int(t.len() as int64, 2, "two targets")?;
+  testing::eq_string(t[0].name, "a", "the first name")?;
+  testing::eq_int(t[0].status, 201, "the stated status")?;
+  testing::eq_string(t[1].contains, "", "a target with no contains expects nothing")?;
+  return testing::eq_int(t[1].status, 200, "and defaults to 200");
+}
+
+fn test_a_target_without_a_url_is_named() -> Result<()> {
+  var keys: Vec<string> = Vec::new();
+  keys.push("name");
+  var vals: Vec<JsonValue> = Vec::new();
+  vals.push(json::str("a"));
+  var items: Vec<JsonValue> = Vec::new();
+  items.push(json::obj(keys, vals));
+  let text = core::unwrap_or(json::stringify(json::arr(items)), "[]");
+  return testing::eq_string(core::error_code(load_targets(text)), "probe::bad_target", "the error names the target file");
+}
+
+fn test_the_verdict() -> Result<()> {
+  let t = Target { name: "n", url: "http://h/", status: 200, contains: "ok" };
+  let good = Check { name: "n", url: t.url, status: 200, ok: true, reason: "", ms: 1, bytes: 2, digest: "ab" };
+  let bad = Check { name: "n", url: t.url, status: 500, ok: false, reason: "expected status 200, got 500", ms: 1, bytes: 0, digest: "" };
+  let checks: Vec<Check> = Vec::from([good, bad]);
+  testing::eq_int(failures(&checks), 1, "one of the two failed")?;
+  let report = text_report(&checks);
+  testing::eq_bool(string::contains(report, "FAIL n"), true, "the report says which one")?;
+  return testing::eq_bool(string::contains(report, "ok   n"), true, "and which one passed");
+}

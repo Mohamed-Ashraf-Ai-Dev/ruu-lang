@@ -76,6 +76,15 @@ const argOf = (name, dflt) => {
 const json = process.argv.includes('--json');
 const n = Number(argOf('n', '100000'));
 const only = argOf('backend', '');
+// A NAMED SUBSET, so the one row a change just added can be measured in the tool that owns the
+// arithmetic without a 43-row run. It is a measuring flag and not a gate: leak-gate still derives its
+// expected set from the whole table and reds a log with rows missing. A partial run therefore SAYS it
+// is partial, with the count it left out and their names, because a subset that reports like the whole
+// table is how "0 red" comes to mean nothing.
+const onlyRows = (argOf('rows', '') || '').split(',').map((x) => x.trim()).filter(Boolean);
+const unknownRows = onlyRows.filter((x) => !SHAPES.some((s) => s.shape === x));
+if (unknownRows.length) { console.error(`leak check: no row named ${unknownRows.join(', ')}`); process.exit(2); }
+const TABLE = onlyRows.length ? SHAPES.filter((s) => onlyRows.includes(s.shape)) : SHAPES;
 const threshold = 8; // RSS backstop, bytes per iteration a freed shape may still show
 // The exact counter's assertion is EQUALITY, not a bar: identical [blocks, bytes] at n and 2n. There
 // is no noise to clear and no threshold for anyone to move, which is the whole reason it is the
@@ -196,7 +205,7 @@ function exact(cmd, args) {
 const rows = [];
 for (const b of BACKENDS) {
   if (only && b.name !== only) continue;
-  for (const s of SHAPES) {
+  for (const s of TABLE) {
     if (b.error) { rows.push({ backend: b.name, ...s, error: b.error }); continue; }
     // A row with its own fixture gets its own program; the ten shared shapes use the one built above.
     let cmd = b.cmd, pre = b.pre;
@@ -274,6 +283,13 @@ for (const b of BACKENDS) {
 }
 
 const mb = (b) => (b / 1048576).toFixed(1).padStart(7);
+// Every backend that could not measure a shape, gathered from the rows themselves so it covers all
+// three ways a row can fail to run (no backend, a build that failed, a run that failed).
+const skippedBackendsByShape = new Map();
+for (const r of rows) if (r.error) {
+  if (!skippedBackendsByShape.has(r.shape)) skippedBackendsByShape.set(r.shape, []);
+  skippedBackendsByShape.get(r.shape).push(r.backend);
+}
 if (json) {
   console.log(JSON.stringify({ n, threshold, rows }, null, 2));
 } else {
@@ -282,8 +298,8 @@ if (json) {
   console.log(`     it judges every llvm row; peak RSS ${threshold} B/iteration is printed beside it as a witness and judges nothing;`);
   console.log(`     a shape declared leak or retained must stay above its floor, or this tool exits 1;`);
   console.log(`     node-hosted rows are node's peak RSS, an upper bound, and never pass or fail`);
-  console.log(`shapes (${SHAPES.length}):`);
-  for (const s of SHAPES) console.log(`  ${s.shape.padEnd(14)} ${s.what}`);
+  console.log(`shapes (${TABLE.length}${onlyRows.length ? ` of ${SHAPES.length}` : ''}):`);
+  for (const s of TABLE) console.log(`  ${s.shape.padEnd(14)} ${s.what}`);
   console.log('');
   console.log('backend      shape          expect         n      live  load  instrument        peak(n)  peak(2n)  RSS B/it  blocks/it  B/it  result');
   for (const r of rows) {
@@ -316,8 +332,29 @@ if (json) {
     const ex = (v) => (v === null || v === undefined ? '       n/a' : v.toFixed(2).padStart(10));
     const live = typeof r.exactLive === 'number' ? String(r.exactLive) : '-';
     const load = typeof r.exactLoad === 'number' ? r.exactLoad.toFixed(3) : '-';
-    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)}  ${result}`);
+    // WHICH BACKENDS THE FIGURE CAME FROM, attached to the figure. A row measured on two backends of
+    // four and a row measured on all four printed the same number, so a reader could not tell a
+    // 2-of-4 measurement from a 4-of-4 one. The line names its own backend; this names the ones that
+    // did NOT measure the same shape, where the figure is.
+    const missOn = (skippedBackendsByShape.get(r.shape) || []).filter((b) => b !== r.backend);
+    const onNote = missOn.length ? ` [measured on ${r.backend}; ${missOn.join(', ')} skipped]` : '';
+    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)}  ${result}${onNote}`);
   }
+}
+// THE SUBSET ANNOUNCES ITSELF, after the table and before any verdict count, so a partial run cannot
+// be read as a clean one.
+if (onlyRows.length && !json) {
+  const excluded = SHAPES.map((s) => s.shape).filter((x) => !onlyRows.includes(x));
+  console.log(`PARTIAL RUN: ${TABLE.length} of ${SHAPES.length} rows, ${excluded.length} NOT MEASURED (${excluded.join(', ')}). The counts below judge only the rows above.`);
+  // ROWS ARE NOT BACKENDS. The line above counts rows; this one counts what each backend actually
+  // measured, because "2 of 4 rows" and "2 of 4 backends" are different facts and only one of them
+  // says whether a figure on this page covers the backends a reader assumes it covers.
+  const perBackend = BACKENDS.map((b) => {
+    const all = rows.filter((r) => r.backend === b.name).length;
+    const ran = rows.filter((r) => r.backend === b.name && !r.error).length;
+    return `${b.name} ${ran}/${all}`;
+  });
+  console.log(`BACKENDS: ${perBackend.join(', ')} rows measured - a figure above is a measurement on the backend named in its own line.`);
 }
 const native = rows.filter((r) => !r.error && r.backend === 'llvm');
 // One row belongs to one bucket: a declared-leak row that falls under its floor is counted as
@@ -350,7 +387,18 @@ const didNotRun = native.filter((r) => !r.exactErr && (r.ran === false
 // A row this gate could not measure is not a green: a missing toolchain, a broken build or a
 // missing fixture all read as "nothing to report" otherwise, which is how a gate measures nothing
 // and still passes. Node-hosted rows are exempt only because they are never judged.
-const skipped = rows.filter((r) => r.error && r.backend === 'llvm');
+// A SKIP IS A SKIP ON EVERY BACKEND. This counted llvm rows only, so a table that printed two
+// SKIPPED lines for js and wasm ended with "0 skipped" underneath them: the count measuring nothing,
+// in the one line a reader takes as the whole table's verdict. Every row the table printed as SKIPPED
+// is counted here and NAMED, and the summary states how many rows were actually measured, because a
+// summary is a claim about the rows above it and nothing else.
+const skipped = rows.filter((r) => r.error);
+// The exit code keeps the meaning it had: a row that could not run on the backend this tool judges
+// (llvm) fails the run. A js or wasm row that could not run is COUNTED and NAMED above and does not
+// set the code, because those two backends are measured for their numbers and gated elsewhere.
+const skippedFatal = skipped.filter((r) => r.backend === 'llvm');
+const skippedNote = skipped.length ? ` (${skipped.map((r) => `${r.backend}/${r.shape}`).join(', ')})` : '';
+const measuredRows = rows.length - skipped.length;
 // A row the counter refused to measure is neither a red nor a green: it is a run that proved
 // nothing, and it must fail. Without this bucket a saturated row on a declared-leak row fell through
 // every other filter and the tool exited 0 on a number it had already called void.
@@ -359,7 +407,7 @@ for (const r of rssWitness) {
   const note = `${r.shape}: peak RSS grew ${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} B counted - more than ${WITNESS_RATIO}x, so the two instruments describe different programs; the counter is the verdict for this row`;
   if (json) console.error(`note: ${note}`); else console.log(`note: ${note}`);
 }
-const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped`;
+const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped${skippedNote} - ${measuredRows} of ${rows.length} rows measured`;
 if (json) console.error(`summary: ${summary}`);
 else { console.log(''); console.log(`summary: ${summary}`); }
-process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skipped.length ? 1 : 0);
+process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skippedFatal.length ? 1 : 0);

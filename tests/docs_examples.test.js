@@ -59,6 +59,33 @@ test('every fence in every page says what it is', () => {
   assert.deepEqual(unlabelled, [], `fences with no language, which the test cannot check: ${unlabelled.join(', ')}`);
 });
 
+// A program that has loaded a face and still draws with the bitmap is the defect that made the first
+// real app look like a terminal: the face is there, the text goes past it, and nothing says so. The
+// bitmap is legal for a program with no face loaded - that is what every program did before the
+// real-face path existed - so this fires only when both appear in the same fence. Fences marked
+// ruu-fail are left out: those are printed because the language refuses them.
+const FACE_LOAD = /\bfont::(?:from_bytes|from_bytes_pair|from_asset|from_asset_pair|load)\s*\(|\bgfxtext::load\s*\(/;
+const BITMAP_DRAW = /\bgfx::draw_text(?:_bitmap)?\s*\(/;
+
+// Comments and string literals are blanked first. A page may name the bitmap call in a comment
+// telling the reader not to use it - the guide does - and that sentence is not a call.
+function stripCommentsAndStrings(src) {
+  return src
+    .replace(/"(?:\\.|[^"\\])*"/g, '""')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/\/\/[^\n]*/g, ' ');
+}
+
+test('a program that loads a face does not fall back to the bitmap font', () => {
+  const bad = [];
+  for (const c of cases) {
+    if (c.mode === 'refuse') continue;
+    const code = stripCommentsAndStrings(c.src);
+    if (FACE_LOAD.test(code) && BITMAP_DRAW.test(code)) bad.push(`${c.doc} fence ${c.i + 1}`);
+  }
+  assert.deepEqual(bad, [], `these programs load a face and still draw with the 5x7 bitmap font, so the face never reaches the screen - call font::draw, or lay the runs out with kittext and draw them with kitfont::draw_runs: ${bad.join(', ')}`);
+});
+
 test('no fence line sits inside a fence body', () => {
   const nested = [];
   for (const doc of docs) {

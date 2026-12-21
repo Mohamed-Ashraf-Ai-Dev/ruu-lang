@@ -13,6 +13,15 @@
 // Angles are radians; colors are CSS strings ("#336", "rgba(0,0,0,.5)", "hsl(200 80% 50%)").
 // Path functions take either a canvas (its current path) or a path handle from path_new().
 // `ruu run` has no page: the first c2d_ call stops with a located host error.
+//
+// Drawing text through font:: takes a sink (see the bottom of this file). A canvas::buffer_sink
+// batches into one upload per draw at a whole-number device ratio - 1, 2, 3, what a screen reports.
+// At a FRACTIONAL ratio (1.5 on a Windows display, or a zoomed browser) it draws through the
+// reference path instead and is SLOWER, by the difference between one upload per draw and one native
+// call per pixel: correct, and the price of not approximating a fractional pixel with a block. It
+// says so once on stderr and counts it, so the cost is visible where it is paid.
+
+import pixelsink;
 
 extern "js" fn c2d_create(w: int32, h: int32) -> int32;
 extern "js" fn c2d_create_ex(w: int32, h: int32, alpha: bool, will_read: bool) -> int32;
@@ -99,6 +108,8 @@ extern "js" fn c2d_pixel(d: int32, x: int32, y: int32) -> uint32;
 extern "js" fn c2d_set_pixel(d: int32, x: int32, y: int32, v: uint32);
 extern "js" fn c2d_image_data_bytes(d: int32) -> bytes;
 extern "js" fn c2d_image_data_set_bytes(d: int32, b: bytes);
+extern "js" fn c2d_get_image_data_into(c: int32, d: int32, x: int32, y: int32);
+extern "js" fn c2d_image_data_allocs() -> int32;
 extern "js" fn c2d_put_image_data(c: int32, d: int32, x: int32, y: int32);
 extern "js" fn c2d_put_image_data_dirty(c: int32, d: int32, x: int32, y: int32, sx: int32, sy: int32, sw: int32, sh: int32);
 extern "js" fn c2d_font_load(family: string, url: string) -> int32;
@@ -327,6 +338,11 @@ pub fn pixel(d: int32, x: int32, y: int32) -> uint32 { return c2d_pixel(d, x, y)
 pub fn set_pixel(d: int32, x: int32, y: int32, rgba: uint32) { c2d_set_pixel(d, x, y, rgba); }
 pub fn image_data_bytes(d: int32) -> bytes { return c2d_image_data_bytes(d); }
 pub fn image_data_set_bytes(d: int32, data: bytes) { c2d_image_data_set_bytes(d, data); }
+// How many ImageData objects the host has made in this program's life. A sink that holds its buffer
+// across frames makes this stay at one while the program draws thousands of frames; a sink that makes
+// one per frame makes it climb by one a frame, and no Ruu-side instrument can see that because the
+// object is the host's. That is why the number is here and not in the allocation table.
+pub fn image_data_allocs() -> int64 { return c2d_image_data_allocs() as int64; }
 pub fn put_image_data(c: int32, d: int32, x: int32, y: int32) { c2d_put_image_data(c, d, x, y); }
 pub fn put_image_data_part(c: int32, d: int32, x: int32, y: int32, sx: int32, sy: int32, sw: int32, sh: int32) { c2d_put_image_data_dirty(c, d, x, y, sx, sy, sw, sh); }
 
@@ -355,3 +371,361 @@ pub fn hsla(h: float64, s: float64, l: float64, a: float64) -> string { return "
 // ---- the page glue canvas needs (a subset of the ui_ host functions) ----
 extern "js" fn ui_append(parent: int32, child: int32);
 extern "js" fn ui_set_style(h: int32, name: string, value: string);
+
+// ---- the drawing seam: font:: and the shaper draw into a canvas through a PixelSink ------------
+//
+// A canvas is an int32 handle, so a sink is a value that carries it. Make one with sink(), confine
+// it with sink_clip() if the text should be cut to a rectangle, and pass it to font::draw or
+// font::draw_face. The shaper works in DEVICE pixels, so a sink draws with the canvas transform
+// untouched: a caller that wants text under a transform puts the transform in the coordinates.
+//
+// There are two implementations and both are kept on purpose.
+//   Sink       - one native fillRect per span and per pixel, with the browser doing the blending.
+//                It is the reference: the simplest thing that can be right.
+//   BufferSink - the one that ships. It owns an ImageData the size of the canvas, draws into its
+//                bytes, and blits the dirty rectangle once per draw in flush(), so hundreds of
+//                native calls per glyph become one upload per draw.
+// tests/canvas_sink_pixels.test.js builds one scene through both and compares the PNGs, so the
+// fast path is measured against the simple one rather than asserted equal to it.
+
+// A sink that cannot batch says so, once, naming the ratio it happened at: a program that drops to
+// the reference path at 1.5x is a program whose speed changed by an order of magnitude, and a count
+// nobody prints is a count nobody reads.
+var simple_sink_seen: int64 = 0;
+pub fn buffer_sink_simple() -> int64 { return simple_sink_seen; }
+
+fn note_simple_sink(r: float64) {
+  simple_sink_seen += 1;
+  if simple_sink_seen == 1 {
+    io::eprint_line("canvas: the buffering sink drew through the reference path - it batches only at a whole-number device ratio, and this screen's ratio is " + to_string(r));
+  }
+}
+
+pub struct Sink {
+  pub c: int32,
+  pub w: int32,
+  pub h: int32,
+  pub x0: int32,
+  pub y0: int32,
+  pub x1: int32,
+  pub y1: int32,
+}
+
+// A sink over the whole canvas, clipped to all of it.
+pub fn sink(c: int32) -> Sink {
+  let w = c2d_width(c);
+  let h = c2d_height(c);
+  return Sink { c: c, w: w, h: h, x0: 0, y0: 0, x1: w, y1: h };
+}
+
+// Confine later drawing to this rectangle, cut to the canvas, like set_clip does for shapes.
+// Make what a sink has drawn visible. font:: calls this at the end of every draw, so a caller that
+// draws through font:: never needs it; a caller that draws through the sink DIRECTLY does, and this
+// is the name for it. It exists because the first version of this module had no name for it and the
+// fixture that draws a coverage ramp forgot: the reference sink drew the ramp and the batching sink
+// kept it in its buffer, and the two canvases differed on 454 pixels. A sink that batches cannot make
+// that mistake impossible, so it makes it visible and names it.
+pub fn sink_flush<S: pixelsink::PixelSink>(s: &mut S) { s.flush(); }
+
+pub fn sink_clip(s: &mut Sink, x: int32, y: int32, w: int32, h: int32) {
+  var x0 = x;
+  var y0 = y;
+  var x1 = x + w;
+  var y1 = y + h;
+  if x0 < 0 { x0 = 0; }
+  if y0 < 0 { y0 = 0; }
+  if x1 > s.w { x1 = s.w; }
+  if y1 > s.h { y1 = s.h; }
+  s.x0 = x0;
+  s.y0 = y0;
+  s.x1 = x1;
+  s.y1 = y1;
+}
+
+// A PixelSink colour (r in the top byte, a in the low one) as the CSS string canvas takes, with
+// `a` as the alpha: the coverage the shaper computed, and the colour's own alpha multiplied in.
+fn css_of(color: uint32, a: uint32) -> string {
+  let r = ((color >> 24) & 255) as int32;
+  let g = ((color >> 16) & 255) as int32;
+  let b = ((color >> 8) & 255) as int32;
+  return rgba(r, g, b, (a as float64) / 255.0);
+}
+
+// One row of `len` pixels at `a` alpha, clipped to the sink's rectangle.
+fn row(s: &mut Sink, x: int32, y: int32, len: int32, color: uint32, a: uint32) {
+  if len <= 0 || a == 0 { return; }
+  if y < s.y0 || y >= s.y1 { return; }
+  var xa = x;
+  var xb = x + len;
+  if xa < s.x0 { xa = s.x0; }
+  if xb > s.x1 { xb = s.x1; }
+  if xb <= xa { return; }
+  c2d_set_str(s.c, "fillStyle", css_of(color, a));
+  c2d_fill_rect(s.c, (xa) as float64, (y) as float64, ((xb - xa)) as float64, 1.0);
+}
+
+// One logical pixel at `cover`, drawn the way the browser draws it: a one-pixel rectangle in the
+// colour at that alpha, which the host's device transform scales to the ratio. The coverage is in
+// the alpha, so it travels to every device pixel the rectangle covers.
+fn s_plot(s: &mut Sink, x: int32, y: int32, color: uint32, cover: uint32) {
+  if cover == 0 { return; }
+  if x < s.x0 || y < s.y0 || x >= s.x1 || y >= s.y1 { return; }
+  let a = (pixelsink::alpha(color) * cover + 127) / 255;
+  if a == 0 { return; }
+  c2d_set_str(s.c, "fillStyle", css_of(color, a));
+  c2d_fill_rect(s.c, (x) as float64, (y) as float64, 1.0, 1.0);
+}
+
+impl pixelsink::PixelSink for Sink {
+  fn plot(&mut self, x: int32, y: int32, color: uint32, cover: uint32) { s_plot(self, x, y, color, cover); }
+  fn hline(&mut self, x: int32, y: int32, len: int32, color: uint32) { row(self, x, y, len, color, 255); }
+  fn vline(&mut self, x: int32, y: int32, len: int32, color: uint32) {
+    var i = 0;
+    while i < len { self.plot(x, y + i, color, 255); i += 1; }
+  }
+  fn fill_rect(&mut self, x: int32, y: int32, w: int32, h: int32, color: uint32) {
+    var i = 0;
+    while i < h { row(self, x, y + i, w, color, 255); i += 1; }
+  }
+  fn span_opaque(&mut self, x0: int32, y: int32, x1: int32, color: uint32) { row(self, x0, y, x1 - x0, color, 255); }
+  fn blend_span(&mut self, x: int32, y: int32, len: int32, color: uint32) { row(self, x, y, len, color, pixelsink::alpha(color)); }
+  fn width(&self) -> int32 { return self.w; }
+  fn height(&self) -> int32 { return self.h; }
+  fn clip_x0(&self) -> int32 { return self.x0; }
+  fn clip_y0(&self) -> int32 { return self.y0; }
+  fn clip_x1(&self) -> int32 { return self.x1; }
+  fn clip_y1(&self) -> int32 { return self.y1; }
+  // Every span above already went to the canvas.
+  fn flush(&mut self) {}
+}
+
+// `src` at `a` (0..255) over `dst`, per channel, in the encoded values the canvas stores. The
+// result is opaque: this sink writes opaque pixels, which is what a canvas with a background is.
+fn over(dst: uint32, src: uint32, a: uint32) -> uint32 {
+  if a >= 255 { return src | 255; }
+  if a == 0 { return dst; }
+  // The browser composites in premultiplied 8-bit and this composites in plain integers, so a
+  // partially covered pixel can land one unit away from what the browser draws. That is the whole
+  // of the difference: measured with a 256-step coverage ramp, the worst channel is 1 and the
+  // pixels that differ are the ones whose alpha lands between two 8-bit values. The alternative -
+  // reproducing Skia's rounding bit for bit - is a different piece of work; what matters here is
+  // that COVERAGE TRAVELS, which the ramp proves: a sink that ignored cover would be 190 out.
+  let ia = 255 - a;
+  let dr = (dst >> 24) & 255;
+  let dg = (dst >> 16) & 255;
+  let db = (dst >> 8) & 255;
+  let sr = (src >> 24) & 255;
+  let sg = (src >> 16) & 255;
+  let sb = (src >> 8) & 255;
+  return pixelsink::rgba((sr * a + dr * ia + 127) / 255, (sg * a + dg * ia + 127) / 255, (sb * a + db * ia + 127) / 255, 255);
+}
+
+pub struct BufferSink {
+  pub c: int32,
+  pub w: int32,
+  pub h: int32,
+  pub x0: int32,
+  pub y0: int32,
+  pub x1: int32,
+  pub y1: int32,
+  // THE DEVICE RATIO. A canvas has a logical size, which is what a program lays out in, and a
+  // backing store that is that size times the ratio. The reference sink above draws in logical
+  // coordinates and lets the host's transform do the scaling; this one owns pixels, so it has to do
+  // that multiplication itself - getImageData and putImageData are in DEVICE pixels and no
+  // transform applies to them. Every coordinate below is converted through it.
+  pub r: float64,
+  // True when the ratio is not a whole number: the sink then draws through the reference path,
+  // because a logical pixel covers a fractional device area and a block cannot antialias where the
+  // browser does. The picture is exactly the reference's, the speed is the reference's, and the note
+  // above says which ratio caused it.
+  pub simple: bool,
+  pub inner: Sink,
+  // The canvas's pixels, owned here from the moment the sink is made, at device size.
+  pub buf: int32,
+  // What has changed since the last flush: the rectangle an upload has to carry.
+  pub dx0: int32,
+  pub dy0: int32,
+  pub dx1: int32,
+  pub dy1: int32,
+}
+
+// A sink that batches. It takes a copy of the canvas as it is now and draws into that copy; the
+// canvas shows the result at the next flush, which font:: calls at the end of every draw.
+//
+// LIMITATION, and a caller can see it: the copy is taken here, so a canvas operation that draws
+// between two draws through this sink is not in the copy and the next flush overwrites it. Draw
+// with the sink, flush, then draw with the canvas, or keep one sink for a run of text.
+// A logical coordinate or length as a device pixel. Truncating at the left edge and rounding at the
+// right edge tiles the backing store with no gaps and no overlap at any ratio, and at an integer
+// ratio it is exactly that many device pixels wide - which is why a ratio of 1 reduces to the plain
+// case and a ratio of 2 puts four device pixels under every logical one.
+fn dlo(v: int32, r: float64) -> int32 { return (v as float64 * r) as int32; }
+fn dhi(v: int32, r: float64) -> int32 { return (v as float64 * r + 0.5) as int32; }
+
+// ONE BUFFER PER CANVAS, KEPT ACROSS SINKS. The natural way to write a UI frame is to make what the
+// frame needs - a sink, a mask, a layout - and if that is the expensive way then every app is
+// expensive and nobody knows why. A sink made per frame used to ask the host for a new ImageData per
+// frame, which no Ruu-side allocation instrument can see because the object is the host's.
+// So the buffer belongs to the canvas, not to the sink: a new sink over the same canvas and the same
+// size and ratio refills the buffer that already exists (c2d_get_image_data_into) and allocates
+// nothing. The count is exposed in buffer_sink_allocs(), so a program can prove it.
+var SINK_C: Vec<int32> = Vec::new();
+var SINK_BUF: Vec<int32> = Vec::new();
+var SINK_W: Vec<int32> = Vec::new();
+var SINK_H: Vec<int32> = Vec::new();
+var SINK_R: Vec<int64> = Vec::new();
+var sink_allocs_seen: int64 = 0;
+
+// How many buffers this module has asked the host for. One per canvas, for the life of the program.
+pub fn buffer_sink_allocs() -> int64 { return sink_allocs_seen; }
+
+fn buffer_for(c: int32, dw: int32, dh: int32, r: float64) -> int32 {
+  let rk = (r * 1000.0 + 0.5) as int64;
+  var i: uint64 = 0;
+  while i < SINK_C.len() {
+    if SINK_C[i] == c && SINK_W[i] == dw && SINK_H[i] == dh && SINK_R[i] == rk {
+      c2d_get_image_data_into(c, SINK_BUF[i], 0, 0);
+      return SINK_BUF[i];
+    }
+    i += 1;
+  }
+  let d = c2d_get_image_data(c, 0, 0, dw, dh);
+  sink_allocs_seen += 1;
+  SINK_C.push(c);
+  SINK_BUF.push(d);
+  SINK_W.push(dw);
+  SINK_H.push(dh);
+  SINK_R.push(rk);
+  return d;
+}
+
+pub fn buffer_sink(c: int32) -> BufferSink {
+  let w = c2d_width(c);
+  let h = c2d_height(c);
+  let r = c2d_dpr();
+  let ri = (r + 0.5) as int32;
+  // A whole-number ratio (1, 2, 3 - what a screen actually reports) batches exactly. Anything else
+  // is the reference path, counted and named, rather than a block that cannot match the browser.
+  if ri < 1 || (r - (ri as float64)) > 0.001 || ((ri as float64) - r) > 0.001 {
+    note_simple_sink(r);
+    return BufferSink { c: c, w: w, h: h, x0: 0, y0: 0, x1: w, y1: h, r: 1.0, simple: true, inner: sink(c), buf: 0, dx0: w, dy0: h, dx1: 0, dy1: 0 };
+  }
+  let dw = dhi(w, r);
+  let dh = dhi(h, r);
+  let d = buffer_for(c, dw, dh, r);
+  return BufferSink { c: c, w: w, h: h, x0: 0, y0: 0, x1: w, y1: h, r: r, simple: false, inner: sink(c), buf: d, dx0: w, dy0: h, dx1: 0, dy1: 0 };
+}
+
+pub fn buffer_sink_clip(s: &mut BufferSink, x: int32, y: int32, w: int32, h: int32) {
+  var x0 = x;
+  var y0 = y;
+  var x1 = x + w;
+  var y1 = y + h;
+  if x0 < 0 { x0 = 0; }
+  if y0 < 0 { y0 = 0; }
+  if x1 > s.w { x1 = s.w; }
+  if y1 > s.h { y1 = s.h; }
+  s.x0 = x0;
+  s.y0 = y0;
+  s.x1 = x1;
+  s.y1 = y1;
+}
+
+fn touch(s: &mut BufferSink, x: int32, y: int32, len: int32) {
+  if x < s.dx0 { s.dx0 = x; }
+  if x + len > s.dx1 { s.dx1 = x + len; }
+  if y < s.dy0 { s.dy0 = y; }
+  if y + 1 > s.dy1 { s.dy1 = y + 1; }
+}
+
+// One row of `len` LOGICAL pixels at `a` alpha, blended into the copy at device scale: the run
+// covers every device column the logical run covers, and every device row its single logical row
+// covers.
+fn brow(s: &mut BufferSink, x: int32, y: int32, len: int32, color: uint32, a: uint32) {
+  if len <= 0 || a == 0 { return; }
+  if y < s.y0 || y >= s.y1 { return; }
+  var xa = x;
+  var xb = x + len;
+  if xa < s.x0 { xa = s.x0; }
+  if xb > s.x1 { xb = s.x1; }
+  if xb <= xa { return; }
+  let dya = dlo(y, s.r);
+  var dyb = dlo(y + 1, s.r);
+  if dyb <= dya { dyb = dya + 1; }
+  let dxa = dlo(xa, s.r);
+  let dxb = dlo(xb, s.r);
+  var dy = dya;
+  while dy < dyb {
+    var dx = dxa;
+    while dx < dxb {
+      c2d_set_pixel(s.buf, dx, dy, over(c2d_pixel(s.buf, dx, dy), color, a));
+      dx += 1;
+    }
+    dy += 1;
+  }
+  touch(s, xa, y, xb - xa);
+}
+
+impl pixelsink::PixelSink for BufferSink {
+  fn plot(&mut self, x: int32, y: int32, color: uint32, cover: uint32) {
+    if self.simple { s_plot(&mut self.inner, x, y, color, cover); return; }
+    if cover == 0 { return; }
+    if x < self.x0 || y < self.y0 || x >= self.x1 || y >= self.y1 { return; }
+    let a = (pixelsink::alpha(color) * cover + 127) / 255;
+    if a == 0 { return; }
+    brow(self, x, y, 1, color, a);
+  }
+  fn hline(&mut self, x: int32, y: int32, len: int32, color: uint32) {
+    if self.simple { row(&mut self.inner, x, y, len, color, 255); return; }
+    brow(self, x, y, len, color, 255);
+  }
+  fn vline(&mut self, x: int32, y: int32, len: int32, color: uint32) {
+    var i = 0;
+    while i < len { self.plot(x, y + i, color, 255); i += 1; }
+  }
+  fn fill_rect(&mut self, x: int32, y: int32, w: int32, h: int32, color: uint32) {
+    var i = 0;
+    while i < h {
+      if self.simple { row(&mut self.inner, x, y + i, w, color, 255); } else { brow(self, x, y + i, w, color, 255); }
+      i += 1;
+    }
+  }
+  fn span_opaque(&mut self, x0: int32, y: int32, x1: int32, color: uint32) {
+    if self.simple { row(&mut self.inner, x0, y, x1 - x0, color, 255); return; }
+    brow(self, x0, y, x1 - x0, color, 255);
+  }
+  fn blend_span(&mut self, x: int32, y: int32, len: int32, color: uint32) {
+    if self.simple { row(&mut self.inner, x, y, len, color, pixelsink::alpha(color)); return; }
+    brow(self, x, y, len, color, pixelsink::alpha(color));
+  }
+  fn width(&self) -> int32 { return self.w; }
+  fn height(&self) -> int32 { return self.h; }
+  fn clip_x0(&self) -> int32 { return self.x0; }
+  fn clip_y0(&self) -> int32 { return self.y0; }
+  fn clip_x1(&self) -> int32 { return self.x1; }
+  fn clip_y1(&self) -> int32 { return self.y1; }
+  // One upload, of the rectangle that changed. Nothing drawn since the last flush, nothing sent.
+  fn flush(&mut self) {
+    if self.simple { return; }
+    if self.dx1 <= self.dx0 || self.dy1 <= self.dy0 { return; }
+    // The dirty rectangle is a CLIP, not a source origin: each copied pixel lands at
+    // (dx + sx, dy + sy), so a region blitted where it already is needs dx and dy of ZERO.
+    // Passing the region's own origin as the destination doubles it - the text drawn at (16,39)
+    // appeared at (32,78) - and that is what putImageData does, measured in raw Chrome with no
+    // Ruu involved: image_data with one pixel at (1,1), putImageData(d, 10, 10, 1, 1, 2, 2), and
+    // the 2x2 block lands at (11,11), not at (10,10). So the destination is the image's origin.
+    var x1 = self.dx1;
+    var y1 = self.dy1;
+    if x1 > self.w { x1 = self.w; }
+    if y1 > self.h { y1 = self.h; }
+    let dxa = dlo(self.dx0, self.r);
+    let dya = dlo(self.dy0, self.r);
+    let dxb = dhi(x1, self.r);
+    let dyb = dhi(y1, self.r);
+    c2d_put_image_data_dirty(self.c, self.buf, 0, 0, dxa, dya, dxb - dxa, dyb - dya);
+    self.dx0 = self.w;
+    self.dy0 = self.h;
+    self.dx1 = 0;
+    self.dy1 = 0;
+  }
+}

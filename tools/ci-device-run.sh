@@ -82,6 +82,11 @@ finish() { # finish: the one place a run that got to the end becomes a verdict
   # and it says which names it was given.
   # Same rule one level in: scripts that ran but reported no checks at all are a wiring failure, not
   # a pass. A green whose total is zero is how "checks=155" covered one script for months.
+  if [ -n "${nosummary:-}" ]; then
+    echo "::error::no summary line from:${nosummary} - those scripts ran and measured nothing, so this run's total is not the battery's"
+    write_verdict PRECONDITION "no summary line from:${nosummary}"
+    exit 2
+  fi
   if [ "${ran:-0}" -gt 0 ] && [ "${agg_checks:-0}" -eq 0 ]; then
     echo "::error::${ran} device script(s) ran and reported no checks at all, so nothing was measured"
     write_verdict PRECONDITION "${ran} device script(s) ran and reported no checks"
@@ -234,9 +239,37 @@ invalid_run() { # invalid_run <what>: nothing here can be read as a product verd
   "$adb" exec-out screencap -p > "$out/screenshots/invalid-run.png" 2>/dev/null || true
 }
 
-"$adb" wait-for-device
+# A DEVICE THAT NEVER APPEARS IS THE HARNESS, NOT THE PRODUCT. These were bare `wait-for-device`
+# calls with no failure path: at e69d1c94 the job could not install an emulator at all - no emulator
+# binary, adb offline - and the gate went on to print "RED: the product was measured and failed" over
+# a screenshot byte-identical to the app's own screen, because the screen it compared against was
+# captured from the same dead display. Nothing was measured and the machinery said the product failed.
+#
+# Bounded, and the elapsed time is printed: an unbounded wait is how a job sits until its wall clock
+# and reports the clock as the product's fault.
+device_state() { "$adb" devices 2>/dev/null | awk 'NR>1 && NF>1 {print $2; exit}'; }
+wait_for_device() { # wait_for_device <what>
+  local t0 limit="${ADB_WAIT_S:-180}" st
+  t0=$(date +%s)
+  while :; do
+    st=$(device_state)
+    if [ "$st" = "device" ]; then
+      echo "== $1: adb reports a device after $(( $(date +%s) - t0 ))s"
+      return 0
+    fi
+    if [ $(( $(date +%s) - t0 )) -ge "$limit" ]; then
+      invalid_run "no emulator device appeared within ${limit}s (adb devices last said '${st:-nothing}'), so nothing below was measured"
+      return 1
+    fi
+    sleep 2
+  done
+}
+if ! command -v "$adb" >/dev/null 2>&1; then
+  invalid_run "adb ('$adb') is not on this runner, so no device can be driven and nothing was measured"
+fi
+wait_for_device "before root" || true
 "$adb" root >/dev/null 2>&1 || true
-"$adb" wait-for-device
+wait_for_device "after root" || true
 
 # Before the install, and before anything is asserted: a modal that is not our app is already the
 # whole story, and it costs one dumpsys to find out.
@@ -502,9 +535,24 @@ for s in $battery; do
   if [ -n "$summary" ]; then
     scounts=$(printf '%s' "$summary" | sed -E 's/.* ([0-9]+) assertions, ([0-9]+) failed, ([0-9]+) skipped, ([0-9]+) unproven.*/\1 \2 \3 \4/')
   else
+    # THREE FORMATS, NOT TWO. device-tests-splash.sh closes with a bare "N passed, M failed, K skipped"
+    # - no "==", no "unproven" - so a parser that insisted on the "== " prefix scored it as a script
+    # with no summary line: one unproven row and no checks, inside a healthy total of 1437. That is
+    # how a script can assert nothing for months while the battery reads green.
+    # AND THE BARE FORM ARRIVES WITH A TIMESTAMP IN FRONT OF IT. The device scripts write through a
+    # logger that prefixes every line with HH:MM:SS, so splash's closing line is
+    # "14:53:07 7 passed, 0 failed, 0 skipped" - and the anchored pattern below matched nothing,
+    # which is how the first main push after this parser landed (run 50316694624) reported
+    # "no summary line from: device-tests-splash" for a script that had in fact reported 7 passed,
+    # 0 failed, 0 skipped. The prefix is optional here rather than stripped first, so the anchored
+    # form still matches when a script writes straight to stdout.
     summary=$(grep -aE '(^| )== (result: )?[0-9]+ passed, [0-9]+ failed, [0-9]+ skipped' "$slog" 2>/dev/null | tail -1)
+    if [ -z "$summary" ]; then
+      summary=$(grep -aE '^([0-9]{2}:[0-9]{2}:[0-9]{2} )?[0-9]+ passed, [0-9]+ failed, [0-9]+ skipped' "$slog" 2>/dev/null | tail -1)
+    fi
     if [ -n "$summary" ]; then
       p_n=$(printf '%s' "$summary" | sed -nE 's/.*== (result: )?([0-9]+) passed.*/\2/p')
+      [ -n "$p_n" ] || p_n=$(printf '%s' "$summary" | sed -nE 's/^([0-9]{2}:[0-9]{2}:[0-9]{2} )?([0-9]+) passed.*/\2/p')
       f_n=$(printf '%s' "$summary" | sed -nE 's/.* ([0-9]+) failed.*/\1/p')
       k_n=$(printf '%s' "$summary" | sed -nE 's/.* ([0-9]+) skipped.*/\1/p')
       u_n=$(printf '%s' "$summary" | sed -nE 's/.* ([0-9]+) unproven.*/\1/p'); [ -n "$u_n" ] || u_n=0
@@ -530,8 +578,12 @@ for s in $battery; do
     sunp=$(grep -a 'UNPROVEN ' "$slog" 2>/dev/null | sed -E 's/^[0-9:]+ +UNPROVEN +//' | cut -c1-60 | tr '\n' ';')
     [ -n "$sunp" ] && printf '%s unproven: %s\n' "$(basename "$s" .sh)" "$sunp" >> "$out/scripts-counts.txt"
   else
-    agg_unproven=$((agg_unproven + 1))
-    agg_unproven_names="$agg_unproven_names $(basename "$s" .sh):no-summary-line"
+    # A SCRIPT THAT RAN AND REPORTED NOTHING IS A PRECONDITION, NOT AN UNPROVEN ROW. The run-level
+    # check cannot see this one: device-tests-splash.sh reported no summary line for months inside a
+    # battery that read "checks=1437 pass=1417", contributing zero of those checks. A battery is only
+    # as real as its smallest contributor, so the run fails and names the script.
+    echo "::error::$s ran and reported no summary line, so its checks are not in this run's total; a script that measures nothing is a precondition failure, not an unproven row"
+    nosummary="${nosummary:-} $(basename "$s" .sh)"
     printf '%s 0 0 0 1\n' "$(basename "$s" .sh)" >> "$out/scripts-counts.txt"
   fi
   unames=$(grep -a 'UNPROVEN ' "$slog" 2>/dev/null | sed -E 's/^[0-9:]+ +UNPROVEN +//' | head -3 | tr '\n' ';')
