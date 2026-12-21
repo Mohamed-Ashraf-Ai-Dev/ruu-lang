@@ -139,3 +139,39 @@ the same head can report first, and pushing on those cancels the same group. Wor
 #438 at `5e0928bdc` had four runs queued and `android-startup` reported success first; a push
 then would have cancelled the `CI` run, which was the required gate, along with the arabic device
 stage and the device bridge, all still queued at that head.
+
+### Check that the batch is the union of its members
+
+Concurrency is about not destroying a gate; this is about not trusting one.
+
+A batch pull request carries several changes, each as its own merge commit. The gate tests the
+tree, and a merge resolution that quietly kept one side produces a tree that tests fine and ships
+someone else's intent. The batch's own shape is the only thing that can catch that. It is the
+failure mode batching has and a single-item pull request does not.
+
+So before the gate, measure the shape. `git diff --stat main <batch>` must list exactly the union
+of the members' own file sets, with each member's set computed against ITS OWN merge-base with
+main so no rebase noise enters:
+
+```
+for m in <member1> <member2> <member3>; do
+  git diff --name-only "$(git merge-base main "$m")" "$m"
+done | sort -u > /tmp/union
+
+git diff --name-only main <batch> | sort > /tmp/batch
+
+comm -23 /tmp/batch /tmp/union   # must be empty: nothing in the batch that no member changes
+comm -13 /tmp/batch /tmp/union   # must be empty: nothing a member changes that the batch dropped
+```
+
+Both directions must be empty, and both are worth running separately: the first catches a file
+swept in from someone else's working tree, the second catches a member whose change was half
+resolved away and whose other half still compiles.
+
+Worked example, batch 3 on 18 December: 13 files in the diff, 13 in the union, `comm` empty in
+both directions.
+
+Each member stays its own merge commit - no squashing. Attribution is what batching costs, and
+keeping the members separate is how most of it is bought back: `git diff <batch> <one-of-them>`
+still answers exactly what the other members added, which is the question you ask when one of them
+turns out to be wrong.
