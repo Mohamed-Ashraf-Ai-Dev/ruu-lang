@@ -102,24 +102,36 @@ program_died() { # program_died <logcat file the program writes to> [marker the 
 # The device loop only tests success, so the distinct codes cost it nothing; the host test that
 # drives this function is where they matter, because a red that cannot name its own cause is how a
 # real defect gets read as a flake.
+#
+# ONE PARSER, ONE PASS, NO PIPE. This used to be `tr -d '\r' < "$dump" | grep -q ...` followed by
+# `tr -d '\r' < "$dump" | awk ...`, and both are wrong under `set -o pipefail`, which the host test
+# sets: `grep -q` and awk's `exit` both stop reading as soon as they have their answer, so `tr` is
+# killed by SIGPIPE (141) and pipefail turns a successful read into a failed pipeline. Measured: the
+# same header match is status 0 without pipefail and 141 with it. Whether tr has finished writing
+# before the reader exits is a race, which is why release run 50774305580 went red on this function
+# with code 2 and every local run of the same dump was green. awk now reads the file itself, strips
+# the CR, finds the section, counts the entries and exits with the code that names its failure - no
+# pipe for a signal to travel down, and no second tool whose version is part of the verdict.
 camera_service_clients_for_pid() { # camera_service_clients_for_pid <dumpsys file> <pid>
-  local dump=$1 pid=$2 section n
+  local dump=$1 pid=$2 n rc
   [ -r "$dump" ] || return 2
-  tr -d '\r' < "$dump" | grep -q '^Active Camera Clients:' || return 3
   # The list is "[", one line per client, "]" - and the single line "[]" when nothing is open. Ending
   # the section on a line that is exactly "]" alone ran to the end of the dump on an empty list: it
   # swallowed the event log and the per-camera sections below, and matched a stale "Client PID:" line
   # from a cached previous open session (run 48036396873 accused a client in 20 of 20 rounds that
   # way). No terminator, or a section longer than any real client list, is unreadable, not zero.
-  section=$(tr -d '\r' < "$dump" | awk '
+  #
+  # An entry is "(Camera ID: 10, Cost: 100, PID: 11511, ...)". The "Client PID:" lines further down
+  # the dump belong to a cached previous session and never start with "(", so the count is anchored
+  # on that - and the PID must end at a non-digit, or 22924 would match 229240.
+  n=$(awk -v pid="$pid" '
+    { sub(/\r$/, "") }
     /^Active Camera Clients:/ { seen = 1; next }
     seen && ($0 == "]" || $0 == "[]") { done = 1; exit }
-    seen { if (++n > 200) exit 9; print }
-    END { if (!done) exit 9 }
-  ') || return 4
-  # An entry is "(Camera ID: 10, Cost: 100, PID: 11511, ...)". The "Client PID:" lines further down
-  # the dump belong to a cached previous session and never start with "(".
-  n=$(printf '%s\n' "$section" | grep -cE "^\(.*PID: ${pid}([^0-9]|$)" || true)
+    seen { if (++n > 200) exit 4; if ($0 ~ /^\(/ && $0 ~ ("PID: " pid "([^0-9]|$)")) c++ }
+    END { if (!done) exit (seen ? 4 : 3); printf "%d\n", c + 0 }
+  ' "$dump"); rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
   printf '%s\n' "${n:-0}"
   return 0
 }
