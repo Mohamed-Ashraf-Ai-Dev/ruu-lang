@@ -50,17 +50,18 @@ const decode = (png) => {
 // Build once per backend, then run the same page at each ratio: the ratio is a property of the
 // screen, not of the build, so building it again would only make the test slower.
 const built = new Map();
-const build = (backend) => {
-  if (built.has(backend)) return built.get(backend);
+const build = (backend, fixture = 'tests/canvas_sink/two_sinks.ruu') => {
+  const key = backend + '|' + fixture;
+  if (built.has(key)) return built.get(key);
   const out = mkdtempSync(join(tmpdir(), 'ruu-sink-'));
-  const b = spawnSync(process.execPath, [cli, 'build', join(root, 'tests/canvas_sink/two_sinks.ruu'), `--backend=${backend}`, '--target=html', `--out=${out}`], { encoding: 'utf8' });
+  const b = spawnSync(process.execPath, [cli, 'build', join(root, fixture), `--backend=${backend}`, '--target=html', `--out=${out}`], { encoding: 'utf8' });
   assert.equal(b.status, 0, b.stderr + b.stdout);
-  built.set(backend, out);
+  built.set(key, out);
   return out;
 };
 
-const scene = async (backend, dpr) => {
-  const out = build(backend);
+const scene = async (backend, dpr, fixture) => {
+  const out = build(backend, fixture);
   const args = dpr === 1 ? GL_ARGS : [...GL_ARGS, `--force-device-scale-factor=${dpr}`];
   const r = await dumpPageWhenReady('file://' + join(out, 'program.html'), { deadlineMs: 30000, args });
   const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(r.html);
@@ -142,4 +143,16 @@ test('canvas sink: the comparison counts one pixel one unit out', () => {
   const d = diff(a, b);
   assert.equal(d.n, 1, 'one pixel one unit out must count as one');
   assert.equal(d.worst, 1, 'and the worst channel must be one');
+});
+
+// THE FLUSH IS NOT OPTIONAL, AND THIS IS THE CASE THAT SAYS SO. two_sinks_no_flush.ruu is the scene
+// above with the two sink_flush calls removed: the reference sink draws as it goes, the batching sink
+// holds its pixels, and the ramp and the translucent span never reach the canvas. This test requires
+// that difference to still be there, so a future change that makes the sink flush itself shows up as
+// this test failing rather than as a comment nobody reads - and so nobody "tidies away" the flush.
+test('canvas sink: without the flush the batching sink keeps its pixels, and it shows', { skip: !(zig && chrome), timeout: 120000 }, async () => {
+  const { A, B } = await scene('js', 1, 'tests/canvas_sink/two_sinks_no_flush.ruu');
+  const d = diff(A, B);
+  assert.ok(d.n >= 400, `the missing flush cost only ${d.n} pixels, so this case no longer records what it was written for`);
+  assert.ok(d.worst >= 100, `the missing flush cost at most ${d.worst} on a channel, which is not the ramp going missing`);
 });
