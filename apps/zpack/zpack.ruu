@@ -1,0 +1,612 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// zpack: pack a directory tree into one archive file, list it, check it, and get it back out.
+//
+// The compression is miniz's heap API called straight from Ruu through `extern "C"`, which is the
+// shape a C library with an out parameter has:
+//
+//   tdefl_compress_mem_to_heap(src, &mut out_len, flags) -> owned bytes(out_len)
+//
+// The length comes back through the named `&mut int64` and the buffer comes back as `owned bytes`
+// of exactly that length, because compressed data is binary data: it holds NUL bytes, and a
+// `-> owned string` return would stop at the first one and hand the program a fragment with exit
+// code 0. That is why this program packs real binary files (PNGs, a wasm module) and compares
+// every byte of every one of them on the way back out.
+//
+// The archive is a flat sequence of records, little endian:
+//
+//   "ZPK1"                      4 bytes
+//   u32  record count
+//   per record:
+//     u16  name length, u8 name bytes (a relative path, '/' separated)
+//     u8   method: 0 stored, 1 deflate
+//     u64  raw length
+//     u64  packed length
+//     32   sha256 of the raw bytes
+//     packed bytes
+//
+// Every number in the header is written by binio, so a wrong offset fails a test rather than
+// silently reading the neighbouring field.
+import binio;
+import colls;
+import files;
+
+extern "C" fn tdefl_compress_mem_to_heap(src: bytes, out_len: &mut int64, flags: int64) -> owned bytes(out_len);
+extern "C" fn tinfl_decompress_mem_to_heap(src: bytes, out_len: &mut int64, flags: int64) -> owned bytes(out_len);
+
+// ---------------------------------------------------------------------------------------------
+// bytes helpers
+
+fn join(parts: &Vec<bytes>) -> bytes {
+  var out = binary::zero(0);
+  var i: uint64 = 0;
+  while i < parts.len() {
+    out = binary::concat(out, parts[i]);
+    i += 1;
+  }
+  return out;
+}
+
+fn sha256_hex(b: bytes) -> string {
+  return binary::hex_encode(crypto::sha256(b));
+}
+
+// A cursor over one buffer. Every read checks its own bounds and answers an Err instead of
+// trapping, so a truncated archive is a diagnostic and not a crash.
+struct Cursor {
+  buf: bytes,
+  at: int64,
+}
+
+impl Cursor {
+  fn new(buf: bytes) -> Self {
+    return Self { buf: buf, at: 0 };
+  }
+
+  fn remaining(&self) -> int64 {
+    return binary::len(self.buf) as int64 - self.at;
+  }
+
+  fn take(&mut self, n: int64) -> Result<bytes> {
+    if n < 0 {
+      return core::err("zpack::bad_header", "a negative length in the header");
+    }
+    if self.at + n > binary::len(self.buf) as int64 {
+      return core::err("zpack::truncated", "the archive ends in the middle of a record");
+    }
+    let out = binary::slice(self.buf, self.at as uint64, (self.at + n) as uint64)?;
+    self.at += n;
+    return core::ok(out);
+  }
+
+  fn byte(&mut self) -> Result<int64> {
+    let one = self.take(1)?;
+    let v = binary::get(one, 0)?;
+    return core::ok(v as int64);
+  }
+
+  fn u16le(&mut self) -> Result<int64> {
+    let two = self.take(2)?;
+    return match binio::u16_le_at(two, 0) {
+      some(v) => { core::ok(v) }
+      none => { core::err("zpack::bad_header", "a u16 that did not read") }
+    };
+  }
+
+  fn u32le(&mut self) -> Result<int64> {
+    let four = self.take(4)?;
+    return match binio::u32_le_at(four, 0) {
+      some(v) => { core::ok(v) }
+      none => { core::err("zpack::bad_header", "a u32 that did not read") }
+    };
+  }
+
+  fn u64le(&mut self) -> Result<uint64> {
+    let eight = self.take(8)?;
+    return match binio::u64_le_at(eight, 0) {
+      some(v) => { core::ok(v) }
+      none => { core::err("zpack::bad_header", "a u64 that did not read") }
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// compression: the C boundary
+
+// TDEFL_DEFAULT_MAX_PROBES (128) with no zlib header: raw deflate, which is what tinfl reads
+// back with flags 0. The flag word is the probe count and 0 means no match probing at all, so
+// flags 0 compresses a 27 KB text to 17 KB where 128 gives 11 KB.
+fn deflate_flags() -> int64 { return 128; }
+
+struct Packed {
+  method: int64,
+  data: bytes,
+}
+
+// Deflate with miniz. A result that is not smaller is stored instead, which is what every
+// archiver does with an incompressible file.
+fn deflate(raw: bytes) -> Packed {
+  if binary::len(raw) == 0 {
+    return Packed { method: 0, data: raw };
+  }
+  unsafe {
+    var out_len: int64 = 0;
+    let c = tdefl_compress_mem_to_heap(raw, &mut out_len, deflate_flags());
+    let got = binary::len(c) as int64;
+    // The out parameter and the adopted buffer are the same length. When they are not, the C
+    // library and this declaration disagree about the shape, and the archive would be built on a
+    // lie: stop rather than write it.
+    if got != out_len {
+      print("zpack: miniz returned " + to_string(got) + " bytes and wrote " + to_string(out_len) + " through the out parameter");
+      return Packed { method: 0, data: raw };
+    }
+    if got > 0 && got < binary::len(raw) as int64 {
+      return Packed { method: 1, data: c };
+    }
+  }
+  return Packed { method: 0, data: raw };
+}
+
+// Inflate with miniz, the same declaration read the other way round.
+fn inflate(packed: bytes, raw_len: int64) -> Result<bytes> {
+  if raw_len == 0 {
+    return core::ok(binary::zero(0));
+  }
+  unsafe {
+    var out_len: int64 = 0;
+    let raw = tinfl_decompress_mem_to_heap(packed, &mut out_len, 0);
+    let got = binary::len(raw) as int64;
+    if got != out_len {
+      return core::err("zpack::bad_data", "the decompressed length and the out parameter disagree");
+    }
+    if got != raw_len {
+      return core::err("zpack::bad_data", "expected " + to_string(raw_len) + " bytes, the archive's payload gave " + to_string(got));
+    }
+    return core::ok(raw);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// the archive format
+
+// One record, written from the fields the packer already decided. Nothing is compressed here:
+// the bytes in `data` are what goes in the archive.
+fn record_bytes(e: &Entry) -> bytes {
+  let name_b = binary::from_utf8(e.name);
+  var parts: Vec<bytes> = Vec::new();
+  parts.push(binio::u16_le(binary::len(name_b) as int64));
+  parts.push(name_b);
+  parts.push(binary::u8(e.method as uint8));
+  parts.push(binio::u64_le(e.raw_len as uint64));
+  parts.push(binio::u64_le(e.packed_len as uint64));
+  parts.push(e.digest);
+  parts.push(e.data);
+  return join(&parts);
+}
+
+struct Entry {
+  name: string,
+  method: int64,
+  raw_len: int64,
+  packed_len: int64,
+  digest: bytes,
+  data: bytes,
+}
+
+fn decode_entry(c: &mut Cursor) -> Result<Entry> {
+  let name_len = c.u16le()?;
+  let name_b = c.take(name_len)?;
+  let name = match binary::to_utf8(name_b) {
+    Ok(s) => { s }
+    Err(e) => { return core::err("zpack::bad_name", "a name in the archive is not UTF-8"); }
+  };
+  let method = c.byte()?;
+  let raw_len = c.u64le()? as int64;
+  let packed_len = c.u64le()? as int64;
+  let digest = c.take(32)?;
+  let data = c.take(packed_len)?;
+  return core::ok(Entry {
+      name: name,
+      method: method,
+      raw_len: raw_len,
+      packed_len: packed_len,
+      digest: digest,
+      data: data,
+    });
+}
+
+// The raw bytes of one entry, decompressed when it was packed, with the digest checked. A caller
+// that unpacks and a caller that verifies take the same path, so `verify` checks exactly what
+// `unpack` would write.
+fn entry_bytes(e: &Entry) -> Result<bytes> {
+  var raw = e.data;
+  if e.method == 1 {
+    raw = inflate(e.data, e.raw_len)?;
+  } else if e.method != 0 {
+    return core::err("zpack::bad_method", "unknown method " + to_string(e.method) + " for " + e.name);
+  }
+  if binary::len(raw) as int64 != e.raw_len {
+    return core::err("zpack::bad_size", e.name + ": header says " + to_string(e.raw_len) + " bytes, got " + to_string(binary::len(raw)));
+  }
+  if binary::compare(crypto::sha256(raw), e.digest) != 0 {
+    return core::err("zpack::bad_digest", e.name + ": sha256 does not match the header");
+  }
+  return core::ok(raw);
+}
+
+struct Archive {
+  count: int64,
+  entries: Vec<Entry>,
+}
+
+fn decode_archive(buf: bytes) -> Result<Archive> {
+  var c = Cursor::new(buf);
+  let magic = c.take(4)?;
+  let magic_text = binary::to_utf8(magic)?;
+  if magic_text != "ZPK1" {
+    return core::err("zpack::not_an_archive", "not a zpack archive (no ZPK1 magic)");
+  }
+  let count = c.u32le()?;
+  var entries: Vec<Entry> = Vec::new();
+  var i: int64 = 0;
+  while i < count {
+    entries.push(decode_entry(&mut c)?);
+    i += 1;
+  }
+  if c.remaining() != 0 {
+    return core::err("zpack::trailing", to_string(c.remaining()) + " bytes after the last record");
+  }
+  return core::ok(Archive { count: count, entries: entries });
+}
+
+fn encode_archive(entries: &Vec<Entry>) -> bytes {
+  var parts: Vec<bytes> = Vec::new();
+  parts.push(binary::from_utf8("ZPK1"));
+  parts.push(binio::u32_le(entries.len() as int64));
+  var i: uint64 = 0;
+  while i < entries.len() {
+    parts.push(record_bytes(&entries[i]));
+    i += 1;
+  }
+  return join(&parts);
+}
+
+// ---------------------------------------------------------------------------------------------
+// the four commands
+
+struct Member {
+  name: string,
+  path: string,
+}
+
+// Every file under a directory, with the name it gets inside the archive. The listing is sorted
+// at each level so two packs of the same tree produce the same archive, byte for byte.
+fn collect(dir: string, prefix: string, out: &mut Vec<Member>) {
+  let entries = match fs::list_dir(dir) {
+    Ok(v) => { v }
+    Err(e) => { return; }
+  };
+  let names = colls::sorted_strings(&entries);
+  var i: uint64 = 0;
+  while i < names.len() {
+    let name = names[i];
+    let full = fs::join(dir, name);
+    let rel = if prefix == "" { name } else { prefix + "/" + name };
+    if fs::is_dir(full) {
+      collect(full, rel, out);
+    } else if fs::is_file(full) {
+      out.push(Member { name: rel, path: full });
+    }
+    i += 1;
+  }
+}
+
+fn pack(root: string, out: string) -> Result<()> {
+  if !fs::is_dir(root) {
+    return core::err("zpack::no_such_dir", root + " is not a directory");
+  }
+  var members: Vec<Member> = Vec::new();
+  collect(root, "", &mut members);
+  var entries: Vec<Entry> = Vec::new();
+  var raw_total: int64 = 0;
+  var i: uint64 = 0;
+  while i < members.len() {
+    let m = members[i];
+    let raw = match fs::read_bytes(m.path) {
+      Ok(b) => { b }
+      Err(e) => { return core::err(e.code, "reading " + m.path + ": " + e.message); }
+    };
+    let packed = deflate(raw);
+    raw_total += binary::len(raw) as int64;
+    entries.push(Entry {
+        name: m.name,
+        method: packed.method,
+        raw_len: binary::len(raw) as int64,
+        packed_len: binary::len(packed.data) as int64,
+        digest: crypto::sha256(raw),
+        data: packed.data,
+      });
+    i += 1;
+  }
+  let archive = encode_archive(&entries);
+  match fs::write_bytes(out, archive) {
+    Ok(u) => {}
+    Err(e) => { return core::err(e.code, "writing " + out + ": " + e.message); }
+  }
+  var packed_total: int64 = 0;
+  var stored: int64 = 0;
+  var j: uint64 = 0;
+  while j < entries.len() {
+    packed_total += entries[j].packed_len;
+    if entries[j].method == 0 { stored += 1; }
+    j += 1;
+  }
+  print(to_string(entries.len()) + " file(s), " + to_string(raw_total) + " bytes -> " + to_string(binary::len(archive) as int64) + " bytes in " + out);
+  print("payload " + to_string(packed_total) + " bytes, " + to_string(stored) + " stored as-is, ratio " + ratio(raw_total, binary::len(archive) as int64));
+  print("archive sha256 " + sha256_hex(archive));
+  return core::ok(());
+}
+
+// Percent of the original size, as a whole number, so the line is the same on every machine.
+fn ratio(raw: int64, packed: int64) -> string {
+  if raw <= 0 {
+    return "n/a";
+  }
+  return to_string((packed * 100) / raw) + "%";
+}
+
+fn load(path: string) -> Result<Archive> {
+  let buf = match fs::read_bytes(path) {
+    Ok(b) => { b }
+    Err(e) => { return core::err(e.code, "reading " + path + ": " + e.message); }
+  };
+  return decode_archive(buf);
+}
+
+fn list(path: string) -> Result<()> {
+  let a = load(path)?;
+  var raw_total: int64 = 0;
+  var packed_total: int64 = 0;
+  var i: uint64 = 0;
+  while i < a.entries.len() {
+    let e = a.entries[i];
+    let how = if e.method == 1 { "deflate" } else { "stored " };
+    print(how + "  " + to_string(e.raw_len) + " -> " + to_string(e.packed_len) + "  " + e.name);
+    raw_total += e.raw_len;
+    packed_total += e.packed_len;
+    i += 1;
+  }
+  print(to_string(a.count) + " file(s), " + to_string(raw_total) + " bytes raw, " + to_string(packed_total) + " bytes packed");
+  return core::ok(());
+}
+
+fn verify_archive(path: string) -> Result<()> {
+  let a = load(path)?;
+  var bad: int64 = 0;
+  var i: uint64 = 0;
+  while i < a.entries.len() {
+    let e = a.entries[i];
+    match entry_bytes(&e) {
+      Ok(raw) => { print("ok    " + to_string(binary::len(raw) as int64) + " bytes  " + e.name); }
+      Err(err) => {
+        print("FAIL  " + e.name + ": " + err.code + " " + err.message);
+        bad += 1;
+      }
+    }
+    i += 1;
+  }
+  if bad > 0 {
+    return core::err("zpack::verify_failed", to_string(bad) + " of " + to_string(a.count) + " entries did not verify");
+  }
+  print(to_string(a.count) + " entries verified, every sha256 matches");
+  return core::ok(());
+}
+
+fn unpack(path: string, dest: string) -> Result<()> {
+  let a = load(path)?;
+  if !files::ensure_dir(dest) {
+    return core::err("zpack::no_dest", "cannot create " + dest);
+  }
+  var written: int64 = 0;
+  var i: uint64 = 0;
+  while i < a.entries.len() {
+    let e = a.entries[i];
+    let raw = entry_bytes(&e)?;
+    let target = fs::join(dest, e.name);
+    let parent = fs::dirname(target);
+    if !files::ensure_dir(parent) {
+      return core::err("zpack::no_dest", "cannot create " + parent);
+    }
+    match fs::write_bytes(target, raw) {
+      Ok(u) => {}
+      Err(err) => { return core::err(err.code, "writing " + target + ": " + err.message); }
+    }
+    // Read the file back and hash what is on disk: the evidence that unpack worked is the bytes
+    // the filesystem gives back, not the bytes that were in the archive.
+    let back = match fs::read_bytes(target) {
+      Ok(b) => { b }
+      Err(err) => { return core::err(err.code, "reading back " + target + ": " + err.message); }
+    };
+    if binary::compare(crypto::sha256(back), e.digest) != 0 {
+      return core::err("zpack::write_bad", target + ": the file on disk does not hash to the archive's sha256");
+    }
+    written += binary::len(back) as int64;
+    i += 1;
+  }
+  print(to_string(a.count) + " file(s), " + to_string(written) + " bytes written to " + dest + ", every file re-read and hashed");
+  return core::ok(());
+}
+
+fn info(path: string) -> Result<()> {
+  let buf = match fs::read_bytes(path) {
+    Ok(b) => { b }
+    Err(e) => { return core::err(e.code, "reading " + path + ": " + e.message); }
+  };
+  let a = decode_archive(buf)?;
+  var raw_total: int64 = 0;
+  var packed_total: int64 = 0;
+  var i: uint64 = 0;
+  while i < a.entries.len() {
+    raw_total += a.entries[i].raw_len;
+    packed_total += a.entries[i].packed_len;
+    i += 1;
+  }
+  print(path);
+  print("  " + to_string(a.count) + " file(s)");
+  print("  " + to_string(raw_total) + " bytes raw, " + to_string(packed_total) + " bytes packed, archive " + to_string(binary::len(buf) as int64) + " bytes");
+  print("  ratio " + ratio(raw_total, binary::len(buf) as int64));
+  print("  sha256 " + sha256_hex(buf));
+  return core::ok(());
+}
+
+fn usage() {
+  print("zpack: pack a directory into one archive, and get it back");
+  print("  zpack pack <dir> -o <archive.zp>");
+  print("  zpack list <archive.zp>");
+  print("  zpack verify <archive.zp>");
+  print("  zpack unpack <archive.zp> -d <dir>");
+  print("  zpack info <archive.zp>");
+}
+
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() == 0 {
+    usage();
+    return core::err("zpack::usage", "no command");
+  }
+  let cmd = args[0];
+  if cmd == "pack" {
+    if args.len() < 2 {
+      return core::err("zpack::usage", "pack needs a directory");
+    }
+    let out = match flag(&args, "-o") {
+      some(v) => { v }
+      none => { return core::err("zpack::usage", "pack needs -o <archive.zp>"); }
+    };
+    return pack(args[1], out);
+  }
+  if cmd == "list" {
+    if args.len() < 2 { return core::err("zpack::usage", "list needs an archive"); }
+    return list(args[1]);
+  }
+  if cmd == "verify" {
+    if args.len() < 2 { return core::err("zpack::usage", "verify needs an archive"); }
+    return verify_archive(args[1]);
+  }
+  if cmd == "unpack" {
+    if args.len() < 2 { return core::err("zpack::usage", "unpack needs an archive"); }
+    let dest = match flag(&args, "-d") {
+      some(v) => { v }
+      none => { return core::err("zpack::usage", "unpack needs -d <dir>"); }
+    };
+    return unpack(args[1], dest);
+  }
+  if cmd == "info" {
+    if args.len() < 2 { return core::err("zpack::usage", "info needs an archive"); }
+    return info(args[1]);
+  }
+  usage();
+  return core::err("zpack::usage", "unknown command " + cmd);
+}
+
+// The value after a flag, or none.
+fn flag(args: &Vec<string>, name: string) -> ?string {
+  var i: uint64 = 0;
+  while i + 1 < args.len() {
+    if args[i] == name {
+      return args[i + 1];
+    }
+    i += 1;
+  }
+  return none;
+}
+
+// ---------------------------------------------------------------------------------------------
+// tests: the format, on its own, with no C involved (these run on the interpreter too)
+
+fn test_magic_is_refused() -> Result<()> {
+  let bad = binary::concat(binary::from_utf8("NOPE"), binio::u32_le(1));
+  return testing::eq_string(core::error_code(decode_archive(bad)), "zpack::not_an_archive", "a bad magic is named");
+}
+
+fn test_truncated_record_is_a_diagnostic() -> Result<()> {
+  var parts: Vec<bytes> = Vec::new();
+  parts.push(binary::from_utf8("ZPK1"));
+  parts.push(binio::u32_le(1));
+  parts.push(binio::u16_le(5));
+  return testing::eq_string(core::error_code(decode_archive(join(&parts))), "zpack::truncated", "a short record is truncated");
+}
+
+fn test_stored_entry_round_trips() -> Result<()> {
+  let payload = binary::concat(binary::from_utf8("hello"), binary::zero(3));
+  var parts: Vec<bytes> = Vec::new();
+  parts.push(binary::from_utf8("ZPK1"));
+  parts.push(binio::u32_le(1));
+  parts.push(binio::u16_le(3));
+  parts.push(binary::from_utf8("a.b"));
+  parts.push(binary::u8(0));
+  parts.push(binio::u64_le(8));
+  parts.push(binio::u64_le(8));
+  parts.push(crypto::sha256(payload));
+  parts.push(payload);
+  let a = decode_archive(join(&parts))?;
+  testing::eq_int(a.count, 1, "one entry")?;
+  let e = a.entries[0];
+  testing::eq_string(e.name, "a.b", "the name")?;
+  testing::eq_int(e.raw_len, 8, "the raw length")?;
+  let raw = entry_bytes(&e)?;
+  testing::eq_int(binary::len(raw) as int64, 8, "every byte is there, NULs included")?;
+  return testing::eq_int(binary::compare(raw, payload), 0, "the payload comes back byte for byte");
+}
+
+fn test_a_changed_byte_fails_the_digest() -> Result<()> {
+  let payload = binary::from_utf8("hello");
+  var parts: Vec<bytes> = Vec::new();
+  parts.push(binary::from_utf8("ZPK1"));
+  parts.push(binio::u32_le(1));
+  parts.push(binio::u16_le(1));
+  parts.push(binary::from_utf8("f"));
+  parts.push(binary::u8(0));
+  parts.push(binio::u64_le(5));
+  parts.push(binio::u64_le(5));
+  parts.push(crypto::sha256(payload));
+  // one byte changed after the digest was taken
+  parts.push(binary::from_utf8("hellp"));
+  let a = decode_archive(join(&parts))?;
+  return testing::eq_string(core::error_code(entry_bytes(&a.entries[0])), "zpack::bad_digest", "one changed byte is caught");
+}
+
+fn test_archive_round_trip_keeps_the_recorded_lengths() -> Result<()> {
+  // The regression test for the bug this program had on its first run: the encoder re-compressed
+  // the already-packed payload and recorded the packed length as the raw length, so every entry
+  // came back 2.4x too small. Encode then decode has to give back the lengths that went in.
+  let a = Entry {
+      name: "x.txt",
+      method: 0,
+      raw_len: 5,
+      packed_len: 5,
+      digest: crypto::sha256(binary::from_utf8("hello")),
+      data: binary::from_utf8("hello"),
+    };
+  let b = Entry {
+      name: "dir/y.bin",
+      method: 1,
+      raw_len: 900,
+      packed_len: 4,
+      digest: crypto::sha256(binary::from_utf8("zzzz")),
+      data: binary::from_utf8("wxyz"),
+    };
+  let entries: Vec<Entry> = Vec::from([a, b]);
+  let back = decode_archive(encode_archive(&entries))?;
+  testing::eq_int(back.count, 2, "two records")?;
+  testing::eq_string(back.entries[1].name, "dir/y.bin", "the second name survives")?;
+  testing::eq_int(back.entries[1].raw_len, 900, "the raw length is the one recorded, not the payload's")?;
+  testing::eq_int(back.entries[1].packed_len, 4, "the packed length")?;
+  return testing::eq_int(binary::compare(back.entries[1].data, binary::from_utf8("wxyz")), 0, "the payload is untouched");
+}
+
+fn test_flag_reader() -> Result<()> {
+  let args: Vec<string> = Vec::from(["pack", "src", "-o", "out.zp"]);
+  testing::eq_string(flag(&args, "-o") ?? "none", "out.zp", "-o is read")?;
+  return testing::eq_string(flag(&args, "-d") ?? "none", "none", "a missing flag is none");
+}

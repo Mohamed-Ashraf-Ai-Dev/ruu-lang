@@ -1,0 +1,405 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// logstat: read an access log (one JSON object per line), and write the report an operator reads:
+// per-route counts, errors, p50/p95/max latency, the slowest routes, and the lines that would not
+// parse. It writes two files, report.json and report.txt, and prints the text one.
+//
+//   logstat events.jsonl -o out
+//
+// Why it is here: it is one program that does the same work on all four backends. It uses only
+// json, string, colls and fs - no C, no graphics, no threads - so the interpreter, the js backend,
+// the native llvm binary and the wasm module all build it, and `apps/logstat/proof.sh` runs all
+// four on one log and compares the two report files byte for byte. A program that is only ever run
+// on one backend is only known to work on that backend.
+import colls;
+import files;
+
+struct Event {
+  ts: string,
+  route: string,
+  status: int64,
+  ms: int64,
+}
+
+struct Stat {
+  route: string,
+  count: int64,
+  errors: int64,
+  total_ms: int64,
+  max_ms: int64,
+  latencies: Vec<int64>,
+}
+
+fn empty_stat(route: string) -> Stat {
+  return Stat {
+      route: route,
+      count: 0,
+      errors: 0,
+      total_ms: 0,
+      max_ms: 0,
+      latencies: Vec::new(),
+    };
+}
+
+fn find_or_add(stats: &mut Vec<Stat>, route: string) -> uint64 {
+  var i: uint64 = 0;
+  while i < stats.len() {
+    if stats[i].route == route {
+      return i;
+    }
+    i += 1;
+  }
+  stats.push(empty_stat(route));
+  return stats.len() - 1;
+}
+
+fn record(stats: &mut Vec<Stat>, e: &Event) {
+  let i = find_or_add(stats, e.route);
+  stats[i].count += 1;
+  stats[i].total_ms += e.ms;
+  stats[i].latencies.push(e.ms);
+  if e.ms > stats[i].max_ms {
+    stats[i].max_ms = e.ms;
+  }
+  if e.status >= 500 {
+    stats[i].errors += 1;
+  }
+}
+
+// One line of the log, or the reason it is not one. A bad line is reported and skipped: a log
+// with one broken line is still a log worth reading.
+fn parse_line(line: string) -> Result<Event> {
+  let doc = json::parse(line)?;
+  let ts = match json::get(&doc, "ts") {
+    some(v) => { json::as_string(v)? }
+    none => { return core::err("logstat::no_ts", "the line has no ts"); }
+  };
+  let route = match json::get(&doc, "route") {
+    some(v) => { json::as_string(v)? }
+    none => { return core::err("logstat::no_route", "the line has no route"); }
+  };
+  let status = match json::get(&doc, "status") {
+    some(v) => { json::as_int(v)? }
+    none => { return core::err("logstat::no_status", "the line has no status"); }
+  };
+  let ms = match json::get(&doc, "ms") {
+    some(v) => { json::as_int(v)? }
+    none => { return core::err("logstat::no_ms", "the line has no ms"); }
+  };
+  if ms < 0 {
+    return core::err("logstat::negative_ms", "ms cannot be negative");
+  }
+  return core::ok(Event { ts: ts, route: route, status: status, ms: ms });
+}
+
+// Nearest-rank percentile: the smallest value at or above p% of the sorted sample.
+fn percentile(sorted: &Vec<int64>, p: int64) -> int64 {
+  if sorted.len() == 0 {
+    return 0;
+  }
+  let n = sorted.len() as int64;
+  var rank = (n * p + 99) / 100;
+  if rank < 1 { rank = 1; }
+  if rank > n { rank = n; }
+  return sorted[(rank - 1) as uint64];
+}
+
+struct Report {
+  lines: int64,
+  bad: Vec<string>,
+  first_ts: string,
+  last_ts: string,
+  stats: Vec<Stat>,
+}
+
+fn analyse(text: string) -> Report {
+  var stats: Vec<Stat> = Vec::new();
+  var bad: Vec<string> = Vec::new();
+  var lines = string::split(text, "\n");
+  var seen: int64 = 0;
+  var first = "";
+  var last = "";
+  var i: uint64 = 0;
+  while i < lines.len() {
+    let line = string::trim(lines[i]);
+    if line != "" {
+      seen += 1;
+      match parse_line(line) {
+        Ok(e) => {
+          record(&mut stats, &e);
+          if first == "" || string::compare(e.ts, first) < 0 { first = e.ts; }
+          if last == "" || string::compare(e.ts, last) > 0 { last = e.ts; }
+        }
+        Err(err) => {
+          bad.push("line " + to_string(seen) + ": " + err.code + " " + err.message);
+        }
+      }
+    }
+    i += 1;
+  }
+  return Report { lines: seen, bad: bad, first_ts: first, last_ts: last, stats: stats };
+}
+
+fn stat_at(stats: &Vec<Stat>, route: string) -> Stat {
+  var i: uint64 = 0;
+  while i < stats.len() {
+    if stats[i].route == route {
+      return stats[i];
+    }
+    i += 1;
+  }
+  return empty_stat(route);
+}
+
+fn route_names(stats: &Vec<Stat>) -> Vec<string> {
+  var names: Vec<string> = Vec::new();
+  var i: uint64 = 0;
+  while i < stats.len() {
+    names.push(stats[i].route);
+    i += 1;
+  }
+  return colls::sorted_strings(&names);
+}
+
+fn total_errors(stats: &Vec<Stat>) -> int64 {
+  var n: int64 = 0;
+  var i: uint64 = 0;
+  while i < stats.len() {
+    n += stats[i].errors;
+    i += 1;
+  }
+  return n;
+}
+
+fn total_count(stats: &Vec<Stat>) -> int64 {
+  var n: int64 = 0;
+  var i: uint64 = 0;
+  while i < stats.len() {
+    n += stats[i].count;
+    i += 1;
+  }
+  return n;
+}
+
+// Percent as a whole number with one decimal written by hand, so no float rounding decides the
+// bytes of the report.
+fn percent(part: int64, whole: int64) -> string {
+  if whole == 0 {
+    return "0.0";
+  }
+  let tenths = (part * 1000) / whole;
+  return to_string(tenths / 10) + "." + to_string(tenths % 10);
+}
+
+fn pad(s: string, width: int64) -> string {
+  let n = string::byte_len(s) as int64;
+  if n >= width {
+    return s;
+  }
+  return s + string::repeat(" ", (width - n) as uint32);
+}
+
+fn pad_left(s: string, width: int64) -> string {
+  let n = string::byte_len(s) as int64;
+  if n >= width {
+    return s;
+  }
+  return string::repeat(" ", (width - n) as uint32) + s;
+}
+
+fn text_report(r: &Report) -> string {
+  let names = route_names(&r.stats);
+  var out = "access log report\n";
+  out = out + "  lines " + to_string(r.lines) + ", parsed " + to_string(total_count(&r.stats)) + ", skipped " + to_string(r.bad.len() as int64) + "\n";
+  out = out + "  from " + r.first_ts + " to " + r.last_ts + "\n";
+  out = out + "  5xx " + to_string(total_errors(&r.stats)) + " of " + to_string(total_count(&r.stats)) + " (" + percent(total_errors(&r.stats), total_count(&r.stats)) + "%)\n";
+  out = out + "\n";
+  out = out + pad("route", 28) + pad_left("count", 8) + pad_left("5xx", 6) + pad_left("p50", 7) + pad_left("p95", 7) + pad_left("max", 7) + pad_left("mean", 8) + "\n";
+  var i: uint64 = 0;
+  while i < names.len() {
+    let s = stat_at(&r.stats, names[i]);
+    let sorted = colls::sorted_ints(&s.latencies);
+    let mean: int64 = if s.count > 0 { s.total_ms / s.count } else { 0 as int64 };
+    out = out + pad(s.route, 28) + pad_left(to_string(s.count), 8) + pad_left(to_string(s.errors), 6);
+    out = out + pad_left(to_string(percentile(&sorted, 50)), 7) + pad_left(to_string(percentile(&sorted, 95)), 7);
+    out = out + pad_left(to_string(s.max_ms), 7) + pad_left(to_string(mean), 8) + "\n";
+    i += 1;
+  }
+  if r.bad.len() > 0 {
+    out = out + "\nskipped lines\n";
+    var j: uint64 = 0;
+    while j < r.bad.len() {
+      out = out + "  " + r.bad[j] + "\n";
+      j += 1;
+    }
+  }
+  return out;
+}
+
+fn json_report(r: &Report) -> Result<string> {
+  let names = route_names(&r.stats);
+  var rows: Vec<JsonValue> = Vec::new();
+  var i: uint64 = 0;
+  while i < names.len() {
+    let s = stat_at(&r.stats, names[i]);
+    let sorted = colls::sorted_ints(&s.latencies);
+    let mean: int64 = if s.count > 0 { s.total_ms / s.count } else { 0 as int64 };
+    var keys: Vec<string> = Vec::new();
+    keys.push("route");
+    keys.push("count");
+    keys.push("errors");
+    keys.push("p50_ms");
+    keys.push("p95_ms");
+    keys.push("max_ms");
+    keys.push("mean_ms");
+    var vals: Vec<JsonValue> = Vec::new();
+    vals.push(json::str(s.route));
+    vals.push(json::int(s.count));
+    vals.push(json::int(s.errors));
+    vals.push(json::int(percentile(&sorted, 50)));
+    vals.push(json::int(percentile(&sorted, 95)));
+    vals.push(json::int(s.max_ms));
+    vals.push(json::int(mean));
+    rows.push(json::obj(keys, vals));
+    i += 1;
+  }
+  var skipped: Vec<JsonValue> = Vec::new();
+  var j: uint64 = 0;
+  while j < r.bad.len() {
+    skipped.push(json::str(r.bad[j]));
+    j += 1;
+  }
+  var keys: Vec<string> = Vec::new();
+  keys.push("lines");
+  keys.push("parsed");
+  keys.push("skipped");
+  keys.push("first_ts");
+  keys.push("last_ts");
+  keys.push("errors_5xx");
+  keys.push("error_rate_pct");
+  keys.push("routes");
+  keys.push("skipped_lines");
+  var vals: Vec<JsonValue> = Vec::new();
+  vals.push(json::int(r.lines));
+  vals.push(json::int(total_count(&r.stats)));
+  vals.push(json::int(r.bad.len() as int64));
+  vals.push(json::str(r.first_ts));
+  vals.push(json::str(r.last_ts));
+  vals.push(json::int(total_errors(&r.stats)));
+  vals.push(json::str(percent(total_errors(&r.stats), total_count(&r.stats))));
+  vals.push(json::arr(rows));
+  vals.push(json::arr(skipped));
+  return json::stringify_pretty(json::obj(keys, vals), 2);
+}
+
+fn write(path: string, text: string) -> Result<()> {
+  match fs::write_text(path, text) {
+    Ok(u) => { return core::ok(()); }
+    Err(e) => { return core::err(e.code, "writing " + path + ": " + e.message); }
+  }
+}
+
+fn run(input: string, out_dir: string) -> Result<()> {
+  let text = match fs::read_text(input) {
+    Ok(t) => { t }
+    Err(e) => { return core::err(e.code, "reading " + input + ": " + e.message); }
+  };
+  if !files::ensure_dir(out_dir) {
+    return core::err("logstat::no_out", "cannot create " + out_dir);
+  }
+  let report = analyse(text);
+  write(fs::join(out_dir, "report.txt"), text_report(&report))?;
+  write(fs::join(out_dir, "report.json"), json_report(&report)?)?;
+  print(text_report(&report));
+  print("wrote " + fs::join(out_dir, "report.txt") + " and " + fs::join(out_dir, "report.json"));
+  return core::ok(());
+}
+
+fn usage() {
+  print("logstat: per-route counts, errors and latency percentiles from a JSON-lines access log");
+  print("  logstat <events.jsonl> -o <dir>");
+}
+
+fn flag(args: &Vec<string>, name: string) -> ?string {
+  var i: uint64 = 0;
+  while i + 1 < args.len() {
+    if args[i] == name {
+      return args[i + 1];
+    }
+    i += 1;
+  }
+  return none;
+}
+
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 1 {
+    usage();
+    return core::err("logstat::usage", "no input");
+  }
+  let out = match flag(&args, "-o") {
+    some(v) => { v }
+    none => { return core::err("logstat::usage", "logstat needs -o <dir>"); }
+  };
+  return run(args[0], out);
+}
+
+// ---------------------------------------------------------------------------------------------
+// tests
+
+fn test_percentiles_are_nearest_rank() -> Result<()> {
+  let v: Vec<int64> = Vec::from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  testing::eq_int(percentile(&v, 50), 5, "p50 of 1..10 is 5")?;
+  testing::eq_int(percentile(&v, 95), 10, "p95 of 1..10 is 10")?;
+  let one: Vec<int64> = Vec::from([42]);
+  testing::eq_int(percentile(&one, 95), 42, "p95 of one sample is that sample")?;
+  let empty: Vec<int64> = Vec::new();
+  return testing::eq_int(percentile(&empty, 95), 0, "p95 of no samples is 0");
+}
+
+// One log line, built with the JSON writer rather than typed out, so the test cannot drift from
+// the format it is testing.
+fn event_line(ts: string, route: string, status: int64, ms: int64) -> string {
+  var keys: Vec<string> = Vec::new();
+  keys.push("ts");
+  keys.push("route");
+  keys.push("status");
+  keys.push("ms");
+  var vals: Vec<JsonValue> = Vec::new();
+  vals.push(json::str(ts));
+  vals.push(json::str(route));
+  vals.push(json::int(status));
+  vals.push(json::int(ms));
+  return core::unwrap_or(json::stringify(json::obj(keys, vals)), "");
+}
+
+fn test_a_bad_line_is_skipped_not_fatal() -> Result<()> {
+  let text = event_line("2026-12-20T10:00:00Z", "/a", 200, 10) + "\nnot json\n" + event_line("2026-12-20T10:00:01Z", "/a", 503, 30) + "\n";
+  let r = analyse(text);
+  testing::eq_int(r.lines, 3, "three lines were read")?;
+  testing::eq_int(total_count(&r.stats), 2, "two of them parsed")?;
+  testing::eq_int(r.bad.len() as int64, 1, "one was reported")?;
+  testing::eq_int(total_errors(&r.stats), 1, "the 503 is counted as an error")?;
+  return testing::eq_string(r.first_ts, "2026-12-20T10:00:00Z", "the first timestamp");
+}
+
+fn test_routes_are_grouped_and_sorted() -> Result<()> {
+  let text = event_line("t1", "/b", 200, 5) + "\n" + event_line("t2", "/a", 200, 7) + "\n" + event_line("t3", "/b", 200, 9) + "\n";
+  let r = analyse(text);
+  let names = route_names(&r.stats);
+  testing::eq_int(names.len() as int64, 2, "two routes")?;
+  testing::eq_string(names[0], "/a", "sorted, /a first")?;
+  let b = stat_at(&r.stats, "/b");
+  testing::eq_int(b.count, 2, "/b has two hits")?;
+  return testing::eq_int(b.max_ms, 9, "and a max of 9");
+}
+
+fn test_percent_never_divides_by_zero() -> Result<()> {
+  testing::eq_string(percent(1, 3), "33.3", "one in three")?;
+  return testing::eq_string(percent(0, 0), "0.0", "nothing in nothing");
+}
+
+fn test_a_missing_field_names_the_line() -> Result<()> {
+  let r = parse_line(event_line("t", "", 200, 1));
+  return testing::eq_string(core::error_code(r), "logstat::no_route", "a line with no route is named");
+}

@@ -30,7 +30,10 @@ anything is attached.
    `no docs/RELEASE-NOTES-1.0.1.md in the tree at v1.0.1: the release notes are a reviewed file and
    this step will not publish generated ones instead`. That gate is right and this step is the one
    the process was missing: a release body assembled from commit messages is what it exists to
-   prevent.
+   prevent. The notes must also say what was run, in the body and not only in
+   `docs/COMPATIBILITY.md`: "attached: five standalone tarballs; only linux-x64 is executed by this
+   workflow; macOS and Windows are built and checksummed, never run". Whoever downloads the
+   darwin-arm64 tarball reads that page and nothing else.
 3. Run the suite and the conformance matrix locally if you can:
 
        npm test
@@ -103,7 +106,7 @@ Both are in the README's Install section, which is the copy that has to stay tru
 
 ## Version numbers
 
-`1.0.0` is the current release; `0.7.0` was the first public one. A major bump is what may break
+The current release is the `version` in `package.json`; `0.7.0` was the first public one. A major bump is what may break
 source compatibility, a minor bump adds without breaking. Every bump gets a `CHANGELOG.md` section
 saying what changed for someone with existing code, not only what was added.
 

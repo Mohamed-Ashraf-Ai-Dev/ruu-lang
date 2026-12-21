@@ -923,8 +923,16 @@ Emitted from: `compiler/semantic/checker.js`
 
 Messages:
 
-- `extern "C" parameter '...' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer and a byte length), a callback fn with scalar-or-string parameters and a scalar or unit result, or a struct with only scalar fields (passed by value)`
-- `extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, string (an owned, NUL-terminated pointer the C side allocated with the C library\'s own allocator) or a struct with only scalar fields (returned by value)`
+- `extern "C" fn '...' returns a string, so the declaration must say which side owns it: '-> owned string' when the C side allocated it with the C allocator and Ruu frees it, or '-> borrowed string' when the C side keeps it - a static buffer, a literal, a pointer into a library's own memory - and Ruu copies the bytes instead. There is no default because guessing it is heap corruption with no diagnostic: a borrowed pointer freed by us aborts the program in the allocator, which is what every C getter (sqlite3_errmsg, strerror, getenv) does.`
+- `extern "C" parameter '...' is a borrow of a type that cannot cross: only &int64 crosses, as a C int64_t* the C side may write through`
+- `extern "C" parameter '...' is bytes(...) and '...' is not an int64 parameter of this declaration: the count has to be an \`&mut int64\` the C side writes or an \`int64\` it reads, because a bytes(...) parameter crosses as ONE pointer and carries no length of its own`
+- `extern "C" parameter '...' is bytes(...), so the count lives in the parameter named '...' - and this declaration has no such parameter. Declare it in the same signature, as \`&mut int64\` if the C side writes the count or \`int64\` if it only reads one`
+- `extern "C" parameter '...' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer and a byte length), bytes (the same, without a NUL requirement), &mut int64 (a C int64_t* the C side writes through), a callback fn with scalar-or-string parameters and a scalar or unit result, or a struct with only scalar fields (passed by value)`
+- `extern "C" return bytes(...) names '...', which is not a parameter of this declaration; the length must come from an &int64 parameter the library writes`
+- `extern "C" return bytes(...) names parameter '...', whose type is '...': the length must come from an &int64 parameter the library writes`
+- `extern "C" return of bytes must carry its length: write `-> owned bytes(len)` or `-> borrowed bytes(len)`, where `len` is an &int64 parameter of this declaration. A char* carries no length, so a bare bytes return cannot know where the buffer ends - and unlike string it cannot fall back on a NUL terminator`
+- `extern "C" return of bytes must say who owns the pointer, exactly like a string return: `-> owned bytes(len)` when the C side allocated it and Ruu may free it, or `-> borrowed bytes(len)` when the library owns it and Ruu only copies it`
+- `extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, owned string or borrowed string (see docs/FFI.md: owned is a NUL-terminated pointer the C side allocated with the C library\'s own allocator, borrowed is one the C side keeps and Ruu copies), bytes(len) (a C buffer whose length the library wrote through the named parameter), or a struct with only scalar fields (returned by value)`
 - `extern functions cannot be generic`
 - `extern functions must have a semicolon, no body, async marker or contracts`
 - `extern JS functions must be called directly, not used as values`
@@ -1221,6 +1229,7 @@ Messages:
 
 - `a C callback passed a bad string pointer or length`
 - `a C callback string contains a NUL byte`
+- `a C function returned a null pointer with a non-zero length`
 - `a C function returned a null string pointer`
 - `extern "C" functions need the native llvm backend; build with --backend=llvm --link=<library>`
 - `extern JS functions require the JS backend; build with --backend=js`

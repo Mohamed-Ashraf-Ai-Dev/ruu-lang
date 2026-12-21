@@ -182,7 +182,7 @@ function shimLib() {
 
 test('the llvm backend draws the same charstring', { skip: !zig ? 'set RUU_ZIG to the zig binary' : false }, () => {
   const out = join(dir, 'llvm');
-  const b = spawnSync(process.execPath, [join(process.cwd(), 'bin/ruu.js'), 'build', 'prog.ruu', '--backend=llvm', `--link=${shimLib()}`, `--out=${out}`], { encoding: 'utf8', cwd: dir, timeout: 180000 });
+  const b = spawnSync(process.execPath, [join(process.cwd(), 'bin/ruu.js'), 'build', 'prog.ruu', '--backend=llvm', `--out=${out}`], { encoding: 'utf8', cwd: dir, timeout: 180000 });
   assert.equal(b.status, 0, b.stderr);
   const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', cwd: dir, timeout: 30000 });
   assert.equal(r.status, 0, r.stderr);
