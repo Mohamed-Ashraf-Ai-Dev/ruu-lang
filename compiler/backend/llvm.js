@@ -3542,6 +3542,19 @@ const FRESH_BYTES_NATIVES = new Set([
   'ruu_std_bin_u32_be',
   'ruu_std_bin_u64_be',
   'ruu_std_bin_u8',
+  // Bytes batch 1: bin through bin_new, the crypto family through crypto_block. copy_block allocates crypto_block(n) and returns it; the rest fill that block and return it.
+  'ruu_std_bin_concat',
+  'ruu_std_bin_repeat',
+  'ruu_std_bin_zero',
+  'ruu_std_crypto_aead_seal',
+  'ruu_std_crypto_aes_gcm_seal',
+  'ruu_std_crypto_argon2id',
+  'ruu_std_crypto_blake2b',
+  'ruu_std_crypto_copy_block',
+  'ruu_std_crypto_ed25519_generate',
+  'ruu_std_crypto_ed25519_public',
+  'ruu_std_crypto_ed25519_sign',
+  'ruu_std_crypto_from_hex',
 ]);
 
 const STD_NATIVES = {
