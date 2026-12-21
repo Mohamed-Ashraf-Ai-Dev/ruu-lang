@@ -8,16 +8,17 @@
 // the same branch with a closure capturing that Vec, so the fix is measured on the shape that made
 // the leak visible and on the shape that carries a capture cell out of the same scope.
 //
-// The check is retention, not allocation: the program is run at 0 and at 200,000 evaluations, and
-// peak RSS is read from /proc while it runs. One leaked 100-element Vec is 1,048 bytes, so the
-// unfixed build grows about 209 MB over 200,000 evaluations; the fixed build allocates nothing per
-// evaluation, and the bound below sits a tenth of the way into the leak.
+// The check is the allocation count, not retention: the program is run at 200,000 and at 400,000
+// evaluations under tools/leak/mtrack_live.c, and the blocks and bytes outstanding at exit must be
+// identical. One leaked 100-element Vec is 1,048 bytes, so an unfixed build would leave 200,000 more
+// blocks outstanding at the larger count. This used to assert peak RSS grew by less than 20000 kB,
+// which is a high-water mark and cannot see a one-block-per-evaluation leak at all.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-ifexprfree-'));
@@ -60,18 +61,20 @@ const CAPTURED = `fn pickc(c: bool) -> int64 {
 }
 ` + LOOP.replace('PICK', 'pickc');
 
-const peakRssKb = (bin, arg) => new Promise((resolve, reject) => {
-  const p = spawn(bin, [arg], { stdio: 'ignore' });
-  let peak = 0;
-  const tick = setInterval(() => {
-    try {
-      const m = /VmHWM:\s+(\d+) kB/.exec(readFileSync(`/proc/${p.pid}/status`, 'utf8'));
-      if (m) peak = Math.max(peak, Number(m[1]));
-    } catch { /* the process is gone, or /proc is not this kind of system */ }
-  }, 2);
-  p.on('error', (e) => { clearInterval(tick); reject(e); });
-  p.on('exit', (code) => { clearInterval(tick); resolve({ code, peak }); });
-});
+// Blocks outstanding at exit, from tools/leak/mtrack_live.c.
+const shim = () => {
+  const so = join(dir, 'mtrack_live.so');
+  const r = spawnSync('cc', ['-shared', '-fPIC', '-O2', '-o', so, join(process.cwd(), 'tools/leak/mtrack_live.c'), '-ldl'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `the allocation counter must build: ${r.stdout}${r.stderr}`);
+  return so;
+};
+const live = (bin, arg, so) => {
+  const r = spawnSync(bin, [arg], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so, MALLOC_CHECK_: '3', MALLOC_PERTURB_: '165' } });
+  assert.equal(r.status, 0, `crashed: ${r.stdout}${r.stderr}`);
+  const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
+  assert.ok(m, `the counter printed no exit line: ${r.stderr}`);
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout };
+};
 
 for (const [name, file0, src] of [['a Vec local in the branch', 'plain.ruu', PLAIN], ['a closure capturing the branch local', 'captured.ruu', CAPTURED]]) {
   test(`llvm: ${name} is released at the end of an if-expression branch`, async (t) => {
@@ -93,9 +96,15 @@ for (const [name, file0, src] of [['a Vec local in the branch', 'plain.ruu', PLA
       assert.equal(run.stdout.trim(), want);
     }
 
-    const base = await peakRssKb(bin, '0');
-    const many = await peakRssKb(bin, '200000');
-    assert.equal(many.code, 0, 'the 200,000-evaluation run finished');
-    assert.ok(many.peak - base.peak < 20000, `200,000 evaluations retained ${many.peak - base.peak} kB over the 0-evaluation run`);
+    const so = shim();
+    // Six-digit arguments in both runs, so the parsed argument strings are the same size and the
+    // byte totals are comparable as well as the block counts.
+    const few = live(bin, '200000', so);
+    const many = live(bin, '400000', so);
+    assert.equal(few.out, 'acc=20000000\n', 'the 200,000-evaluation loop must actually run');
+    assert.equal(many.out, 'acc=40000000\n', 'the 400,000-evaluation loop must actually run');
+    console.log(`blocks: ${few.blocks} at 200000, ${many.blocks} at 400000 (${((many.blocks - few.blocks) / 200000).toFixed(3)} per evaluation); bytes: ${few.bytes} -> ${many.bytes}`);
+    assert.equal(many.blocks, few.blocks, `400,000 evaluations left ${many.blocks} blocks outstanding at exit, 200,000 left ${few.blocks}`);
+    assert.equal(many.bytes, few.bytes, `400,000 evaluations left ${many.bytes} B outstanding at exit, 200,000 left ${few.bytes} B`);
   });
 }
