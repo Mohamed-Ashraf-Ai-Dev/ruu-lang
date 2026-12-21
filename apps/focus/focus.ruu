@@ -33,10 +33,6 @@ var running: bool = false;
 var last_ms: float64 = 0.0;
 var sessions: int64 = 0;
 var cvs: int32 = 0;
-// The device pixel ratio this page was set up at. The canvas' backing store is
-// W*dpr by H*dpr device pixels while its CSS box stays W by H, so on a phone at 3x every
-// stroke is drawn at the screen's own resolution instead of being stretched three ways.
-var dpr: float64 = 1.0;
 
 fn pad2(n: int64) -> string {
   if n < 10 {
@@ -109,7 +105,10 @@ fn ring() {
 
 fn draw() {
   canvas::reset(cvs);
-  canvas::scale(cvs, dpr, dpr);
+  // NO RATIO HERE. The canvas host composes the device pixel ratio when it sizes the canvas, so
+  // this program draws in the W by H logical pixels it asked for and lands on the device's own
+  // pixels. Carrying the ratio here was the app doing the host's job, and an app that forgot it
+  // drew a soft, stretched picture - which is what the first version of this page shipped.
   canvas::set_fill(cvs, BG);
   canvas::fill_rect(cvs, 0.0, 0.0, W as float64, H as float64);
   text_at("focus", 28.0, 58.0, 30, "700", INK, "left");
@@ -170,12 +169,9 @@ fn tick(now: float64) {
 }
 
 fn main() {
-  dpr = canvas::device_pixel_ratio();
-  if dpr < 1.0 { dpr = 1.0; }
-  cvs = canvas::create((W as float64 * dpr) as int32, (H as float64 * dpr) as int32);
-  // The CSS box is the layout size; the backing store above is the device size.
-  canvas::style(cvs, "width", to_string(W) + "px");
-  canvas::style(cvs, "height", to_string(H) + "px");
+  // W by H is the LOGICAL size: the host keeps the backing store at W*dpr by H*dpr and pins the
+  // CSS box to W by H, so nothing here has to know the ratio.
+  cvs = canvas::create(W, H);
   canvas::mount(cvs);
   let node = match web::query("canvas") {
     some(n) => { n }
@@ -184,7 +180,7 @@ fn main() {
   node.on("pointerdown", on_pointer);
   draw();
   web::request_animation_frame(tick);
-  print("focus: " + clock(remaining) + ", sessions " + to_string(sessions) + ", dpr " + to_string(dpr));
+  print("focus: " + clock(remaining) + ", sessions " + to_string(sessions) + ", dpr " + to_string(canvas::device_pixel_ratio()));
 }
 
 // ---------------------------------------------------------------------------------------------
