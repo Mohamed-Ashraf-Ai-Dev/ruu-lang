@@ -1663,7 +1663,7 @@ jobs:
 
       - uses: ./.github/actions/android-toolchain
 
-      - name: Compile every example project at the target it declares
+      - name: Compile every example project that targets android
         run: |
           set -uo pipefail
           out="$RUNNER_TEMP/apks"
@@ -1679,7 +1679,6 @@ jobs:
           for cfg in examples/*/ruu.json examples/*/*/ruu.json; do
             [ -f "$cfg" ] || continue
             dir=$(dirname "$cfg")
-            count=$((count + 1))
             if ! entry=$(node -e 'const c=require(process.argv[1]); if(!c.entry){process.exit(3)} console.log(c.entry)' "$PWD/$cfg"); then
               echo "FAIL $dir: ruu.json has no \"entry\"" | tee -a "$summary"
               fail=$((fail + 1))
@@ -1694,23 +1693,17 @@ jobs:
               fail=$((fail + 1))
               continue
             fi
-            case "$target" in
-              android)
-                build=(node bin/ruu.js build android "$dir/$entry" --type=debug-apk --out="$out/$count")
-                artifact='*.apk'
-                what="an APK"
-                ;;
-              js/html)
-                build=(node bin/ruu.js build "$dir/$entry" --backend=js --target=html --out="$out/$count")
-                artifact='program.html'
-                what="program.html"
-                ;;
-              *)
-                echo "FAIL $dir: target '$target' is not one this job builds (android, js/html)" | tee -a "$summary"
-                fail=$((fail + 1))
-                continue
-                ;;
-            esac
+            # ONE JOB, ONE SHAPE. A project that declares another target is built by the job that
+            # owns that shape - "every example builds at its declared non-android target" - and is
+            # named here so a reader of this job's table can see it was not forgotten.
+            if [ "$target" != "android" ]; then
+              echo "SKIP $dir: target $target, built by the non-android job" | tee -a "$summary"
+              continue
+            fi
+            count=$((count + 1))
+            build=(node bin/ruu.js build android "$dir/$entry" --type=debug-apk --out="$out/$count")
+            artifact='*.apk'
+            what="an APK"
             echo "== $dir ($entry, target $target)"
             if "${build[@]}" > "$RUNNER_TEMP/$count.log" 2>&1; then
               found=$(find "$out/$count" -maxdepth 1 -type f -name "$artifact" 2>/dev/null | sort | sed -n "1p")
@@ -1740,7 +1733,7 @@ jobs:
             echo "::error::$fail of $count example projects do not build at the target they declare; see the FAIL lines above"
             exit 1
           fi
-          echo "all $count example projects build at the target each declares"
+          echo "all $count android example projects compile to an APK"
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -1749,6 +1742,114 @@ jobs:
           path: |
             ${{ runner.temp }}/apks
             ${{ runner.temp }}/examples.txt
+          if-no-files-found: warn
+
+  # THE OTHER HALF OF THE SAME LOOP, and it is a separate job for two reasons that are both about
+  # being able to say what a red means. The android check above is a required status check whose
+  # name is "every example compiles for android"; making it also build a browser program would make
+  # its name narrower than what it does, and renaming it would edit branch protection. And one job
+  # covering two build shapes has two required artifacts, so a failure needs a sentence to explain
+  # which shape it came from - a job with one shape and one artifact needs none.
+  #
+  # WHAT IT COVERS: every example project whose ruu.json declares a target other than android. The
+  # set is derived the same way - both globs, one and two levels - and the target is optional, so a
+  # project that says nothing is the android job's. Today that set is one project,
+  # examples/demo/kitweb, which declares js/html.
+  #
+  # IT FAILS ON THREE THINGS and none of them is a skip: a build that exits non-zero; a build that
+  # reports success without writing the artifact its target requires (program.html for js/html); and
+  # a declared target this job does not build, named by project. A project that quietly drops out of
+  # a loop is the defect both halves exist to prevent, so "unknown target" is red rather than
+  # ignored.
+  #
+  # AND IT FAILS WHEN IT MATCHES NOTHING, deliberately: a loop that matched no project has proved
+  # nothing, and a job whose whole claim is "every one of these builds" is worthless in exactly the
+  # case where the set silently became empty. If the tree ever has no non-android project, this job
+  # says so by name and asks for its deletion rather than passing green.
+  example-targets:
+    name: every example builds at its declared non-android target
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Compile every example project whose declared target is not android
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/targets"
+          mkdir -p "$out"
+          summary="$RUNNER_TEMP/example-targets.txt"
+          : > "$summary"
+          fail=0
+          count=0
+          for cfg in examples/*/ruu.json examples/*/*/ruu.json; do
+            [ -f "$cfg" ] || continue
+            dir=$(dirname "$cfg")
+            if ! entry=$(node -e 'const c=require(process.argv[1]); if(!c.entry){process.exit(3)} console.log(c.entry)' "$PWD/$cfg"); then
+              echo "FAIL $dir: ruu.json has no \"entry\"" | tee -a "$summary"
+              fail=$((fail + 1))
+              continue
+            fi
+            if ! target=$(node -e 'const c=require(process.argv[1]); console.log(c.target ?? "android")' "$PWD/$cfg"); then
+              echo "FAIL $dir: ruu.json could not be read for \"target\"" | tee -a "$summary"
+              fail=$((fail + 1))
+              continue
+            fi
+            # android belongs to the other job, and saying so here is what keeps the two sets
+            # provably one partition rather than two loops that happen to overlap.
+            if [ "$target" = "android" ]; then continue; fi
+            count=$((count + 1))
+            case "$target" in
+              js/html)
+                build=(node bin/ruu.js build "$dir/$entry" --backend=js --target=html --out="$out/$count")
+                artifact='program.html'
+                ;;
+              *)
+                echo "FAIL $dir: target '$target' is not one this job builds (js/html)" | tee -a "$summary"
+                fail=$((fail + 1))
+                continue
+                ;;
+            esac
+            echo "== $dir ($entry, target $target)"
+            if "${build[@]}" > "$RUNNER_TEMP/target-$count.log" 2>&1; then
+              found=$(find "$out/$count" -maxdepth 1 -type f -name "$artifact" 2>/dev/null | sort | sed -n "1p")
+              if [ -z "$found" ]; then
+                echo "FAIL $dir: the build reported success but wrote no $artifact" | tee -a "$summary"
+                fail=$((fail + 1))
+                continue
+              fi
+              echo "PASS $dir -> $(basename "$found") $(stat -c %s "$found") bytes" | tee -a "$summary"
+            else
+              echo "FAIL $dir: the build exited non-zero" | tee -a "$summary"
+              sed -n '1,40p' "$RUNNER_TEMP/target-$count.log" | sed 's/^/    /'
+              fail=$((fail + 1))
+            fi
+          done
+          echo
+          echo "== example projects declaring a non-android target ($count found)"
+          cat "$summary"
+          echo
+          if [ "$count" -eq 0 ]; then
+            echo "::error::no example project declares a non-android target, so this job proved nothing; if the last one was removed, remove this job with it"
+            exit 1
+          fi
+          if [ "$fail" -ne 0 ]; then
+            echo "::error::$fail of $count non-android example projects do not build at the target they declare; see the FAIL lines above"
+            exit 1
+          fi
+          echo "all $count non-android example projects build at the target each declares"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: example-target-artifacts
+          path: |
+            ${{ runner.temp }}/targets
+            ${{ runner.temp }}/example-targets.txt
           if-no-files-found: warn
 
   # The APK the user tests with. examples/game has no ruu.json - it is a set of .ruu files that
