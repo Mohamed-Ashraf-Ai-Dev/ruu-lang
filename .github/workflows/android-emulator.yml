@@ -135,14 +135,31 @@ jobs:
 
       # When the persistent device key exists as a secret, sign with it instead of the cached
       # debug key, so device builds install over each other. See docs/DEVICE-BUILDS.md.
+      #
+      # AND WHEN IT DOES NOT EXIST, REFUSE BY NAME. The guard had no else: a run without the secret
+      # fell through to the cached debug key and, when that cache missed too, to a key generated for
+      # that run - so the APK could not install over the copy on the phone, and nothing said so. The
+      # only thing that ever caught it was a cert assertion three steps later. A build that quietly
+      # invents a signing identity is the worst shape of this defect, because it succeeds.
+      #
+      # The secret arrives through env rather than interpolated into the script text, so the value
+      # is never part of the shell command line and the block below can be run by a test.
       - name: Use the persistent signing key when present
+        env:
+          RUU_KEYSTORE_JSON: ${{ secrets.RUU_KEYSTORE_JSON }}
         run: |
-          if [ -n "${{ secrets.RUU_KEYSTORE_JSON }}" ]; then
-            mkdir -p ~/.ruu/keystore
-            printf '%s' '${{ secrets.RUU_KEYSTORE_JSON }}' > ~/.ruu/keystore/debug.json
-            chmod 600 ~/.ruu/keystore/debug.json
-            echo "signing with the persistent device key"
+          set -euo pipefail
+          # SIGNING STEP BEGIN - tests/android_signing_step.test.js runs this block, so the refusal
+          # it proves is the refusal that ships.
+          if [ -z "${RUU_KEYSTORE_JSON:-}" ]; then
+            echo "::error::the delivery signing keystore is missing: secrets.RUU_KEYSTORE_JSON is not set for this run, so this build would sign with a throwaway debug key and its APK could not install over the copy on the phone. Refusing to produce it. Set the secret, or dispatch from masrofy-app, where the keystore cache is scoped."
+            exit 1
           fi
+          mkdir -p "$HOME/.ruu/keystore"
+          printf '%s' "$RUU_KEYSTORE_JSON" > "$HOME/.ruu/keystore/debug.json"
+          chmod 600 "$HOME/.ruu/keystore/debug.json"
+          echo "signing with the persistent device key"
+          # SIGNING STEP END
 
       - name: Build the demo APKs
         run: |
