@@ -30,10 +30,33 @@ export const exactFreed = (r) => r.blocksPer === 0 && r.bytesPer === 0;
 
 // floors: {floor, floorBlocks} for a declared row. leak-check carries them on the row from the table;
 // leak-gate looks them up in the same table. Either way there is one comparison, here.
+// A FLAT PAIR IS NOT EVIDENCE UNLESS THE SHAPE BUILT SOMETHING. A freed row reads zero when the pair
+// at n and 2n is identical, and a fixture that constructs a static literal allocates nothing at all -
+// so it reads the same zero as a shape that allocates and frees correctly. The leak side has had the
+// counterpart of this guard since the rebind_push near-miss (baselineBlocks < rowN/2 -> THE SHAPE DID
+// NOT RUN); the freed side never got one, and main's structstring row has been green on a body that
+// cannot allocate since the day it was written.
+//
+// The signal is the counter's allocs= line: how many times the program asked for memory. A shape
+// that builds its value per iteration asks at least once per iteration, so anything under half a
+// request per iteration did not build anything worth measuring. Half rather than one because a shape
+// may build once per two iterations and still be real; the guard is for ZERO, not for arithmetic.
+export const ALLOCS_PER_MIN = 0.5;
+export const allocatedSomething = (r) =>
+  typeof r.allocsPer === 'number' && r.allocsPer >= ALLOCS_PER_MIN;
+
 export function judge(r, floors = {}) {
   const floor = floors.floor ?? r.floor ?? 0;
   const floorBlocks = floors.floorBlocks ?? r.floorBlocks ?? 0;
-  if (r.expect === 'freed') return exactFreed(r) ? 'zero' : `LEAK (exact counter): ${pairResidual(r)}`;
+  if (r.expect === 'freed') {
+    if (!exactFreed(r)) return `LEAK (exact counter): ${pairResidual(r)}`;
+    // Only when the counter could report allocations at all: an older counter prints no allocs= and
+    // a null here means "not measured", which must not be read as "allocated nothing".
+    if (typeof r.allocsPer === 'number' && !allocatedSomething(r)) {
+      return `ALLOCATED NOTHING (${exactNum(r.allocsPer)} allocations per iteration at n=${r.rowN}: the fixture builds no value at run time, so a flat pair proves nothing)`;
+    }
+    return 'zero';
+  }
   if (r.kind === 'bounded') {
     return typeof r.boundedBytes === 'number' && r.boundedBytes <= r.capBytes
       ? `bounded, declared (${r.boundedBytes} B at n=${r.boundedAt}, cap ${r.capBytes} B)`
