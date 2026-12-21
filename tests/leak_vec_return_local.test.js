@@ -87,7 +87,7 @@ test('a Vec local that is reassigned and returned hands the caller a header nobo
     r1_shape_d: { blocks: 0, bytes: 0, out: ['1999000', '7998000'] },        // the shape itself
     r2_direct_return: { blocks: 0, bytes: 0, out: ['1999000', '7998000'] },  // control: no rebinding
     r3_scalar_control: { blocks: 0, bytes: 0, out: ['1999000', '7998000'] }, // control: int64, owns nothing
-    // THE BUFFER ROW, and the one thing that measures it. Before 1f6eded0 the two shapes read 4.00
+    // THE BUFFER ROW, and the one thing that measures it. Before 50b5812c the two shapes read 4.00
     // blocks / 136.00 B (r1) and 5.00 blocks / 200.00 B (r4) per iteration. The 16-byte class was
     // identical in both at 6,001 blocks at n=2,000 - three per iteration plus the Result cell, each
     // counting 24 bytes, 3 x 24 = 72 - and the rest was 64-byte buffers: one per iteration in r1, two
@@ -113,7 +113,7 @@ test('a Vec local that is reassigned and returned hands the caller a header nobo
 test('the histogram names the classes: no 64-byte buffer survives, and nothing grows with n', { timeout: 900000 }, () => {
   requireToolchain();
   const so = shim();
-  // Measured on the base before 1f6eded0, at n=2,000 -> 4,000, and quoted only in messages below.
+  // Measured on main 81f5611f, the base before 50b5812c, at n=2,000 -> 4,000, and quoted only in messages below.
   const before = {
     r1_shape_d: { '16': [6001, 12001], '64': [2000, 4000] },
     r4_ops_rebuffer: { '16': [6001, 12001], '64': [4000, 8000] },
@@ -122,12 +122,12 @@ test('the histogram names the classes: no 64-byte buffer survives, and nothing g
     const got = perIteration(name, so);
     // The 16-byte class is the Result cell alone, and it does not grow with the loop: one block at
     // both n. Before the fix this class held 6,001 blocks at n=2,000 (3 per iteration plus the cell).
-    assert.equal(got.sizes[0]['16'], 1, `${name}: 16-byte class ${got.sizes[0]['16']} at n=2000, want 1 (the Result cell); before 1f6eded0 it was ${before[name]?.['16']?.[0] ?? 'n/a'}`);
+    assert.equal(got.sizes[0]['16'], 1, `${name}: 16-byte class ${got.sizes[0]['16']} at n=2000, want 1 (the Result cell); before 50b5812c it was ${before[name]?.['16']?.[0] ?? 'n/a'}`);
     assert.equal(got.sizes[1]['16'], 1, `${name}: 16-byte class ${got.sizes[1]['16']} at n=4000, want 1 - a class that grows with n is a header still leaking`);
     // NO 64-BYTE BUFFER SURVIVES. Before the fix this was 2,000 in r1 and 4,000 in r4 at n=2,000,
     // doubling at n=4,000. A header-only fix leaves this class exactly as it was while the block
     // totals read zero, and this is the assertion that reds.
-    assert.equal(got.sizes[0]['64'] ?? 0, 0, `${name}: 64-byte class ${got.sizes[0]['64'] ?? 0} at n=2000, want 0; before 1f6eded0 r1 read ${before[name]?.['64']?.[0] ?? 0} and r4 ${before[name]?.['64']?.[0] ?? 0} - a surviving buffer is the second row of this hand-off`);
+    assert.equal(got.sizes[0]['64'] ?? 0, 0, `${name}: 64-byte class ${got.sizes[0]['64'] ?? 0} at n=2000, want 0; before 50b5812c r1 read ${before[name]?.['64']?.[0] ?? 0} and r4 ${before[name]?.['64']?.[0] ?? 0} - a surviving buffer is the second row of this hand-off`);
     assert.equal(got.sizes[1]['64'] ?? 0, 0, `${name}: 64-byte class ${got.sizes[1]['64'] ?? 0} at n=4000, want 0`);
     assert.ok(existsSync(got.histogram[0]) && readFileSync(got.histogram[0], 'utf8').includes('LIVE size='), `${name}: no histogram written at ${got.histogram[0]}`);
   }
