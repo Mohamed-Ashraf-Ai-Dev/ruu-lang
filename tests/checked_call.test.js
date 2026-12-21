@@ -6,7 +6,7 @@
 // disabled proves nothing, so both halves are asserted here and neither is a copy of the other.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync } from 'node:fs';
+import { readFileSync, mkdtempSync, writeFileSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -87,3 +87,46 @@ test('a check that touches an extern is refused at the module', () => {
   assert.match(text, /'externcheck::size_check' touches an extern \('externcheck::c2d_now'\)/, text);
   assert.match(text, /E0218/, text);
 });
+
+// ---- a real library, not a test module: fmt::format ----------------------------------------------
+// The template is one argument of two - the second is a Vec<Arg> built at run time - so the rule is
+// scoped by what the check takes: a one-parameter `_check` reads the template and never touches the
+// Vec. What it refuses is the template's own syntax; the VERB COUNT cannot be checked at build time,
+// because the arguments' number lives in that Vec.
+
+const buildIn = (fixture, roots) => {
+  const out = mkdtempSync(join(tmpdir(), 'ruu-fmt-'));
+  const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(dir, fixture), '--backend=llvm',
+    ...roots.map((r) => `--module-root=${r}`), `--out=${out}`], { encoding: 'utf8', cwd: root });
+  return { status: b.status, text: (b.stdout ?? '') + (b.stderr ?? ''), bin: join(out, 'program') };
+};
+
+test('fmt::format: a bad literal template is refused at build, at the call', () => {
+  const r = buildIn('fmt_bad.ruu', [join(root, 'compiler/stdruu'), dir]);
+  assert.notEqual(r.status, 0, `the build succeeded, so nothing checked the template:\n${r.text}`);
+  assert.match(r.text, /E0220\]: fmt::format: a '%' at 13 has no conversion letter/, r.text);
+  assert.match(r.text, /fmt_bad\.ruu:6:22/, `the diagnostic is not at the call's line and column: ${r.text}`);
+});
+
+test('fmt::format: a good literal template builds and runs', () => {
+  const r = buildIn('fmt_good.ruu', [join(root, 'compiler/stdruu'), dir]);
+  assert.equal(r.status, 0, r.text);
+  const run = spawnSync(r.bin, [], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /value 7 ok/, run.stdout);
+});
+
+test('fmt::format: a computed template is not checked and takes the run-time path', () => {
+  const r = buildIn('fmt_computed.ruu', [join(root, 'compiler/stdruu'), dir]);
+  assert.equal(r.status, 0, `a computed template was refused at build, which it must not be:\n${r.text}`);
+  const run = spawnSync(r.bin, [], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /runtime fmt::bad_template/, run.stdout);
+});
+
+// THE RED-WHEN-REMOVED FOR THE FMT MARKER IS A MEASURED MUTATION, not a test case, because the
+// compiler refuses two copies of a module across roots ("module 'fmt' is defined more than once"), so
+// a test cannot shadow the stdlib's fmt.ruu. Measured by hand on this tree: renaming
+// `format_check` to `format_check_disabled` in compiler/stdruu/fmt.ruu and rebuilding fmt_bad.ruu
+// SUCCEEDS, and the file was restored byte for byte (cmp). The rule's own red-before, with the rule
+// off, is the setCompileChecks case above.

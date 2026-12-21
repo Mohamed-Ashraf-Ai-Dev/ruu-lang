@@ -132,6 +132,40 @@ fn render(a: &Arg, spec: string) -> Result<string> {
   return core::ok(pad(body, width, left, zero && !left));
 }
 
+// THE COMPILE-TIME CHECK. A `_check` sibling is what makes a call to `format` with a literal
+// template a compile-time-checked call: the build scans the template and refuses a '%' with no
+// conversion letter, or one this formatter does not have, at the line and column of the call -
+// instead of the program running and answering fmt::bad_spec from inside a frame loop.
+//
+// WHAT IT CANNOT CHECK, and why it is not here: the VERB COUNT against the arguments. The arguments
+// arrive as a Vec<Arg> built at run time, so their number is not a property of the call site and no
+// build-time check can see it. That stays the run-time answer it has always been (fmt::missing).
+// This function's one parameter is deliberate: the rule checks the arguments the check takes, so a
+// one-parameter check reads the template and never touches the Vec.
+pub fn format_check(template: string) -> string {
+  let cs = string::chars(template);
+  let n = string::char_len(template);
+  var i: uint64 = 0;
+  while i < n {
+    let ch = cs[i];
+    if ch != "%" { i = i + 1; }
+    else if i + 1 < n && cs[i + 1] == "%" { i = i + 2; }
+    else {
+      var j = i + 1;
+      var scanning = true;
+      while j < n && scanning {
+        let c = cs[j];
+        if c == "-" || c == "0" || string::is_digit(c) || c == "." { j = j + 1; } else { scanning = false; }
+      }
+      if j >= n { return "a '%' at " + to_string(i as int64) + " has no conversion letter (use d, f or s)"; }
+      let conv = cs[j];
+      if conv != "d" && conv != "f" && conv != "s" { return "unknown conversion '" + conv + "' at " + to_string(j as int64) + " (use d, f or s)"; }
+      i = j + 1;
+    }
+  }
+  return "";
+}
+
 pub fn format(template: string, args: Vec<Arg>) -> Result<string> {
   let cs = string::chars(template);
   let n = string::char_len(template);

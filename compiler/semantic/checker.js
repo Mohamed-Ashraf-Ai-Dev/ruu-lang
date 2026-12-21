@@ -2706,8 +2706,15 @@ export class Checker {
         const mod = parts[parts.length - 2];
         const key = `${mod}::${fnName}`;
         const check = this.findFnSuffix(key + '_check');
-        if (check && e.args.length > 0 && e.args.every((a) => a.type === 'StringLit')) {
-          this.checkedCalls.push({ fn: key, check, args: e.args.map((a) => a.value), line: e.line ?? 0, col: e.col ?? 0 });
+        // The check's OWN ARITY decides how much of the call it sees. A marked function can take
+        // values the check has no business in - fmt::format takes a Vec<Arg> after its template, and
+        // that Vec is built at run time - so the rule is "the arguments the check takes must be
+        // literals", not "every argument must be a literal". With a one-parameter check on a
+        // two-parameter function, the template is checked and the Vec is left alone.
+        const sig = check ? this.fns.get(check) : null;
+        const n = sig?.params?.length ?? 0;
+        if (check && n > 0 && e.args.length >= n && e.args.slice(0, n).every((a) => a.type === 'StringLit')) {
+          this.checkedCalls.push({ fn: key, check, args: e.args.slice(0, n).map((a) => a.value), line: e.line ?? 0, col: e.col ?? 0 });
         }
       }
     }

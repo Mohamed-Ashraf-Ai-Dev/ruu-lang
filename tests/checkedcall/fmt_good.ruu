@@ -1,0 +1,9 @@
+// A literal template the check accepts, and the same call runs.
+import fmt;
+fn main() -> Result<()> {
+  var args: Vec<fmt::Arg> = Vec::new();
+  args.push(fmt::int(7));
+  let s = fmt::format("value %d ok", args)?;
+  print(s);
+  return core::ok(());
+}

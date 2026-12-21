@@ -1,0 +1,9 @@
+// A literal template the check refuses: a '%' with no conversion letter.
+import fmt;
+fn main() -> Result<()> {
+  var args: Vec<fmt::Arg> = Vec::new();
+  args.push(fmt::int(1));
+  let s = fmt::format("value %d and %", args)?;
+  print(s);
+  return core::ok(());
+}

@@ -1,0 +1,14 @@
+// A COMPUTED template is not checked - the rule only sees literals - so this builds and the run-time
+// path answers, which is the behaviour the check has to leave alone.
+import fmt;
+fn main() -> Result<()> {
+  var t = "value %";
+  if len(t) > 99 { t = "x"; }
+  var args: Vec<fmt::Arg> = Vec::new();
+  let r = fmt::format(t, args);
+  match r {
+    Ok(s) => { print("built " + s); }
+    Err(e) => { print("runtime " + e.code); }
+  }
+  return core::ok(());
+}
