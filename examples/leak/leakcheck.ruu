@@ -46,7 +46,11 @@ fn vecstring(n: int32) {
 
 // Leaks: a struct holding a string.
 fn structstring(n: int32) {
-  let p = Point { label: "hello", n: 1 };
+  // The label is built at run time so the struct's owned field is a heap string the drop has to
+  // release. A literal label made this row a fixture that could not fail: the field was static, so
+  // no allocation existed for the drop to miss.
+  let label: string = "k" + to_string(n);
+  let p = Point { label: label, n: 1 };
   if p.n == 0 { print("never"); }
 }
 
