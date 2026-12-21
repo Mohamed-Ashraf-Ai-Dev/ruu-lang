@@ -80,8 +80,61 @@ node OUT/program.mjs 100 60 20 10 4
 ```
 
 100 bodies, 60 steps, js backend: 56 ms/step at the default solver settings. 200 bodies: 103
-ms/step. The cost is dominated by the runtime's struct copies in this backend, not by the physics
-math, so these numbers say more about the js backend than about the solver.
+ms/step. Those two rows were taken on another machine and are not comparable with the rows below.
+Within one machine, two costs stack: the per-iteration solve, which is the backend's cost (struct
+copies, as the next section measures), and the adaptive top-up, which at these sizes costs more than
+the solve it adds to.
+
+### The adaptive top-up's own cost
+
+The adaptive loop from d6057ec is not free. Every step it builds the islands, rescans each island's
+residual, and re-enters the contact solve once per island per ten-iteration block, so an island that
+reaches the cap costs more than the same iteration count solved flat over the whole world. This
+scene reaches the cap on most islands on every step (69 islands at 100 bodies, 147 at 200), which is
+the worst case for the loop.
+
+`physics_bench`'s scene, 60 steps, 20 columns, on 1c71a15 with the island body-list fix. Its sixth
+arg is the adaptive cap, so the identical scene can be run with the top-up off (`<vel_iters>` equal
+to the cap) or on:
+
+```sh
+node OUT/program.mjs 100 60 20 10 4 50   # top-up on: 10 base iterations, cap 50
+node OUT/program.mjs 100 60 20 50 4 50   # top-up off: 50 iterations
+```
+
+ms/step, min of five runs on llvm and three on js, spread in brackets:
+
+| tree | bodies | 10 iters, loop off | 10 iters, top-up to 50 | 50 iters, loop off |
+| --- | --- | --- | --- | --- |
+| llvm | 100 | 1.17 [1.16-1.18] | 1.58 [1.58-1.63] | 1.37 [1.37-1.41] |
+| llvm | 200 | 2.46 [2.45-2.48] | 4.05 [4.05-4.24] | 2.81 [2.81-2.88] |
+| js | 100 | 55.05 [55.05-62.75] | 91.70 [91.70-93.72] | 72.99 [72.99-78.23] |
+| js | 200 | 102.06 [102.06-107.24] | 245.32 [245.32-249.85] | 131.50 [131.50-132.33] |
+
+Against a 16.67 ms frame, llvm at the default settings is 1.58 ms/step at 100 bodies and 4.05
+ms/step at 200. The middle column is the default, and in this scene it runs the cap's iteration
+count and then pays the loop on top of it, so the gap between it and the right column is the loop's
+own cost: 0.21 ms/step at 100 bodies, 1.24 at 200, and 18.71 and 113.82 on js. In a scene that pins the cap the top-up is pure
+cost, and the flat cap is cheaper. It is not removable on that basis alone: d6057ec added it because
+a 10-deep stack does not converge in the default ten iterations (its own measurement, 4x10 on js:
+worst top-row speed 0.18732 at ten iterations, 0.02597 at twenty, exactly 0.0 at fifty), and the
+pass is what lets the tall grids sleep at all.
+
+The island body-list fix (each island's members in `isl_head`/`isl_next`/`isl_roots`, built once a
+step, instead of walking every body in the world to find the island's own) cut the loop's cost and
+changed no result. Default settings, same harness and run counts, before and after:
+
+| tree | bodies | before | after |
+| --- | --- | --- | --- |
+| llvm | 100 | 1.81 [1.81-1.83] | 1.58 [1.58-1.63] |
+| llvm | 200 | 5.16 [5.16-5.21] | 4.05 [4.05-4.24] |
+| js | 100 | 111.95 [111.95-115.41] | 91.70 [91.70-93.72] |
+| js | 200 | 331.87 [331.87-346.80] | 245.32 [245.32-249.85] |
+
+Every checksum in both tables is the one that setting had before the fix, and the flat path, which
+the fix does not touch, moved within its own spread on llvm (1.39 to 1.37 at 100 bodies, 2.76 to
+2.81 at 200) and by 3% on js (70.46 to 72.99, 127.79 to 131.50), which reads as drift between the
+two js runs rather than as cost.
 
 **Those two figures are machine-dependent, so treat them as an upper bound rather than a constant.**
 Re-measured 2026-12-08 on a second host, same commit, same bench source, same args, minimum of three
@@ -180,11 +233,24 @@ change the 36-body cliff, so it is a positional-stability question and not a spe
 
 | boxes | 10/4 (default) | 16/8 |
 | --- | --- | --- |
-| 6 | settles, sleeps, slide 0.005 | settles, sleeps, slide 0.017 |
-| 10 | settles, sleeps, slide 0.025 | settles, sleeps, slide 0.032 |
-| 16 | topples: slide 12.8, angle 1.57 | holds, sleeps, slide 0.003 |
-| 20 | slide 2.56, never sleeps | not measured |
-| 24 | explodes: top body leaves the world | stands, slide 0.96, still awake |
+| 6 | settles, sleeps, slide 0.0115 | settles, sleeps, slide 0.0099 |
+| 10 | settles, sleeps, slide 0.0236 | settles, sleeps, slide 0.0178 |
+| 16 | settles, sleeps, slide 0.0670 (still awake at 600 steps, slide 0.0519) | holds, sleeps, slide 0.0227 |
+| 20 | settles, sleeps, slide 0.0643, 9.98 from the origin | settles, sleeps, slide 0.0290 |
+| 24 | settles, sleeps, slide 0.1355, 13.98 from the origin | settles, sleeps, slide 0.0667 |
+
+Those cells are not a separate measurement: they are the detail lines
+`tests/game/physics_stack.ruu` prints (`node bin/ruu.js build tests/game/physics_stack.ruu
+--backend=js`), eleven rows, `FAILS 0`, so this table and the fixture read the same run. Read on
+25113b9f, and the eleven lines are byte-identical on 20302468, on a0cca276 and on the island rewrite
+merged onto 25113b9f. An earlier version of this table
+said sixteen boxes topple at 10/4 (slide 12.8, angle 1.57), twenty slide 2.56 without sleeping, and
+twenty-four explode at 10/4 and stand at 16/8 (slide 0.96). The sixteen-box topple is real but it
+belongs to the tree before `d6057ecb` (adaptive velocity iterations per island): at `67bf09b6`, 900
+steps, 10/4 reads slide 12.841, angle 1.5686, the top box on the floor at y 9.0. The twenty- and
+twenty-four-box cells do not reproduce on any tree this repository builds: at `67bf09b6` both are
+thrown out of the world at both counts (20 boxes 65.0, tops at y 136.7; 24 boxes 57.8, tops at y
+86.0; 16/8 blows up as well), and from `7ee7631f` on they settle and sleep.
 
 Cost of 16/8 against 10/4 on the 100-body pile: 60 ms/step against 56, about 7%. So the default
 stays 10/4, and a game that builds towers taller than about ten boxes should call
@@ -205,6 +271,15 @@ The boundary is one iteration wide, measured the same way: at 600 steps and four
 sleep at 0.0247, 0.0238 and 0.0177. Eleven is the first budget that settles, not a recommendation: its
 slide is 1.1x inside the 0.05 the sixteen-box row holds at 16/4, so use 16/8 for towers and read eleven
 as where sleeping begins.
+
+That boundary is a step-count property, not a rounding one. At 600 steps and at 900 steps the
+sixteen-box slide is the same digits at every budget from eleven up - 0.045919 at 11/4, 0.024723 at
+12/4, 0.023845 at 13/4, 0.017711 at 14/4, 0.019667 at 16/4 - because the stack is asleep and its pose
+has stopped moving. At 10/4 the two step counts disagree, 0.0519 still awake at 600 against 0.0670
+asleep at 900, and that disagreement is not noise: perturbing the top box's starting x by 1e-9 moves
+the slide by 1.06e-10 at 10/4, 2.98e-10 at 11/4 and 1.05e-10 at 16/4. Ten is a stack that has not
+stopped, not a solver that cannot make up its mind. So do not hunt for this boundary by tightening a
+tolerance: step the same scene longer and read whether the number moved.
 
 What a stack does when it does not sleep, because that is what an author meets first: at 10/4 sixteen
 boxes are still awake at 600 steps and settle asleep by 900, sliding 0.067 on the way - past the 0.05
