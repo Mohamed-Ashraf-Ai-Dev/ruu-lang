@@ -1219,6 +1219,75 @@ function droppedStructArg(g, callNode, i) {
   return !!(sig && sig.dropStructParams && sig.dropStructParams.has(i));
 }
 
+// A by-value string or bytes parameter is BORROWED: Ruu's own rule, and the reason the caller's owning
+// record survives a call. Copying a read into such a parameter is pure cost - in the Arabic shaping
+// path it duplicated a 312 KB font once per glyph lookup, ~500 times per corpus string, which is the
+// 160 MB per string that made that program OOM at the twelfth string.
+//
+// The proof is not the signature alone. The callee's body must not put the parameter anywhere that
+// outlives the call: a field store, a container push, a struct literal, a return, or a hand-off to
+// another call. The last one is refused ON PURPOSE rather than followed through a chain of borrowing
+// calls: that needs a proof this function does not have, and a copy is the safe direction. A callee
+// with no body here (extern, native, or not compiled in this pass) is refused for the same reason.
+function paramBorrowedBody(g, fnName, idx, seen = new Set(), depth = 0) {
+  const key = `${fnName}#${idx}`;
+  if (depth > 6 || seen.has(key)) return false;
+  seen.add(key);
+  const fd = g.fnByName?.get(fnName);
+  if (!fd || !fd.body) return early('no body');
+  const pm = (fd.params ?? [])[idx];
+  if (!pm || !pm.name) return early('no param name');
+  const name = pm.name;
+  // THE VALUE ITSELF, not anything that mentions it: `return d[i]` returns an element, not the buffer,
+  // and refusing that refused every accessor in the font reader - which is how this rule first read as
+  // "never borrow" and left the copies in place.
+  const isTheValue = (n) => {
+    let x = n;
+    while (x && (x.type === 'Paren' || x.type === 'Borrow')) x = x.operand ?? x.expr ?? x.value;
+    return !!x && x.type === 'Path' && Array.isArray(x.segments) && x.segments.length === 1 && x.segments[0] === name;
+  };
+  let ok = true;
+  const walk = (n, d) => {
+    if (!ok || !n || typeof n !== 'object' || d > 400) return;
+    if (Array.isArray(n)) { for (const x of n) walk(x, d + 1); return; }
+    const t = n.type;
+    if (t === 'Assign') {
+      const tg = n.target;
+      if (tg && (tg.type === 'Field' || tg.type === 'Index') && isTheValue(n.value)) { ok = false; return; }
+    } else if (t === 'Return') {
+      if (isTheValue(n.value)) { ok = false; return; }
+    } else if (t === 'StructLit') {
+      if ((n.fields ?? []).some((f) => isTheValue(f.value))) { ok = false; return; }
+    } else if (t === 'Call') {
+      // Handing the value to another call is allowed only when that call's parameter borrows too: the
+      // chain is followed one level deeper, and a callee that frees or keeps it stops the chain.
+      const args = n.args ?? [];
+      for (let j = 0; j < args.length; j++) {
+        if (!isTheValue(args[j])) continue;
+        const cp = n.callee;
+        if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) { ok = false; return; }
+        // The checker already resolved this call: `target.fn` is the qualified name, and qkey on the
+        // written segments cannot resolve an unqualified call inside its own module - which is why the
+        // chain stopped at the first `gb(d, o)` and every accessor in the font reader read as a keeper.
+        const q = n.target && n.target.fn ? n.target.fn : qkey(g, cp.segments);
+        const sig2 = g.fnTypes?.get(q);
+        const drops = !!(sig2 && (sig2.dropParams?.has(j) || sig2.dropStructParams?.has(j)));
+        // A std NATIVE has no body to read, and it borrows: a C function is handed the pointer, reads or
+        // copies what it keeps, and cannot hold a caller's block past the call. This is the same
+        // assumption the emitter already makes at every other place it hands a local's buffer to one.
+        // A Ruu function with no body (extern, or not compiled here) is still refused below.
+        if (!g.fnByName?.get(q) && !drops) continue;
+        if (drops || !paramBorrowedBody(g, q, j, new Set(seen), depth + 1)) { ok = false; return; }
+      }
+    } else if (t === 'MethodCall') {
+      if ((n.args ?? []).some((a) => isTheValue(a))) { ok = false; return; }
+    }
+    for (const k of Object.keys(n)) { if (k === 'ty' || k === 'parent') continue; walk(n[k], d + 1); }
+  };
+  walk(fd.body, 0);
+  return ok;
+}
+
 
 // The local a Borrow roots at, through parentheses, fields and indices (`&p`, `&p.xs[0]` both
 // root at `p`). Null when the borrow does not root at a single-segment path.
@@ -12026,7 +12095,13 @@ FnGen.prototype.call = function (e) {
       if (v.owned && argName && e.args.some((o, j) => j !== i && mentionsName(argName, o))) {
         v = new V(v.lty, v.text, v.ruuTy, v.ty);
       }
-      v = this.maybeClone(v); // by-value arguments are copies
+      // A by-value string or bytes argument the callee neither frees nor stores is borrowed, so the
+      // read is passed as it is: no copy, no leak, and no 312 KB duplication per glyph lookup. Every
+      // case paramBorrowedBody refuses still copies. The double-binding rule above runs first and
+      // clears `aliased`, so a binding passed twice is copied and never borrowed.
+      const borrowedBlock = !!v.aliased && !!v.ty && isBlockOwnerTy(v.ty) && !isVecTy(v.ty)
+        && !sig.dropParams?.has(i) && paramBorrowedBody(this.g, t.fn, i);
+      if (!borrowedBlock) v = this.maybeClone(v); // by-value arguments are copies
       if (sig.dropParams?.has(i) && !aliasedArg && isVecTy(v.ty)) {
         // The callee frees this Vec. Pass the block itself only when it is provably ours and this is the
         // only use: a Vec::new()/from() expression, or a local made by one (or by an S0 copy) that is never
