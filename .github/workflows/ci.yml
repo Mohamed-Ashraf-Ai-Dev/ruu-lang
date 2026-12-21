@@ -2504,18 +2504,17 @@ jobs:
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
       # THE PAIR MOVED FROM 1M/2M TO 500k/1M FOR HEADROOM, NOT BECAUSE ANYTHING WAS MEASURED WRONG.
-      # The counter's side table is 2^21 = 2,097,152 blocks and it refuses loudly when it fills
-      # (leak-check.mjs turns a saturated or truncated read into "COUNTER SATURATED ... every number
-      # here is void"), so a full table was never a silent green. What was tight is capacity, and the
-      # row that uses it is stringarg: it is a declared leak with no n of its own, so it runs at the
-      # run's n, and its live set is about one block per iteration - 1,000,000 at the bottom of the
-      # pair and 2,000,000 at the top, i.e. load 0.954 at n = 2,000,000, and outright saturation at
-      # n = 4,000,000. Every other leak row is pinned to its own n by leak-check.mjs (rowN =
-      # min(run n, row n): structstring 100k, the five holder rows 200k), and the freed rows hold a
-      # handful of blocks at any n, so stringarg is the one that decides this pair. At 500k against
-      # 1M its top of pair is 0.477 - a factor of two of headroom, the same slope resolution, and a
-      # leak over 500k to 1M is as real as one over 1M to 2M. The peak-RSS leg has no table and stays
-      # where it was, at the n where its page noise is smallest.
+      # That headroom was for the old counter's side table: 2^21 = 2,097,152 blocks, which filled and
+      # was refused loudly rather than read as a silent green. The counter has no table now - it keeps
+      # its accounting in a header on each block - so there is no capacity to run out of and no
+      # saturation to refuse. THE PAIR IS DELIBERATELY UNCHANGED by that swap: 500k against 1M is the
+      # slope resolution this lane has been judged at, and retuning it belongs to its own change with
+      # its own numbers, not to the one that removed the ceiling. What the pair still does is give
+      # stringarg - a declared leak with no n of its own, so it runs at the run's n - a top of pair at
+      # 0.477 blocks per iteration rather than the 0.954 it read at n = 2,000,000. Every other leak row
+      # is pinned to its own n by leak-check.mjs (rowN = min(run n, row n): structstring 100k, the five
+      # holder rows 200k), and the freed rows hold a handful of blocks at any n. The peak-RSS leg never
+      # had a table and stays where it was, at the n where its page noise is smallest.
       - name: "Leak check, nightly: llvm at n = 500,000, pair 500k/1M (the verdict)"
         env:
           RUU_ZIG: ${{ runner.temp }}/zig/zig

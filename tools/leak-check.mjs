@@ -174,7 +174,8 @@ const mtrackBuild = (() => {
 function exact(cmd, args) {
   if (mtrackBuild) return { err: mtrackBuild };
   const r = spawnSync(cmd, args, { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: mtrackSo } });
-  const m = /LIVE total=(\d+) bytes=(\d+) load=([\d.]+) lost_insert=(\d+) lost_chain=(\d+) allocs=(\d+)/.exec(r.stderr || '');
+  const m = /LIVE total=(\d+) bytes=(\d+) allocs=(\d+)/.exec(r.stderr || '');
+  const d = /LIVE unknown_free=(\d+) double_free=(\d+)/.exec(r.stderr || '');
   if (r.status !== 0 || !m) {
     const why = ((r.stderr || '') + (r.stdout || '')).trim().split('\n').slice(-2).join(' | ');
     return { err: `exit ${r.status} under the counter: ${why}` };
@@ -184,7 +185,7 @@ function exact(cmd, args) {
   // testing lane hit exactly that with rebind_push and a mode argument it does not take. Every
   // fixture prints "done ... <n> ..." as its last line, so the row proves it iterated: the run is
   // counted only if the program reached its own end and echoed the n it was given.
-  const allocs = Number(m[6]);
+  const allocs = Number(m[3]);
   const out = r.stdout || '';
   // The runner pads numeric arguments to a constant width (see argsFor), so the echo is compared
   // against the VALUE the fixture parsed, not against the text that carried it: `000000500000` is
@@ -192,13 +193,15 @@ function exact(cmd, args) {
   const lastArgRaw = String(args[args.length - 1]);
   const lastArg = /^\d+$/.test(lastArgRaw) ? String(Number(lastArgRaw)) : lastArgRaw;
   const ran = /(^|\n)done /.test(out) && out.includes(lastArg);
-  // THE NUMBER'S HEALTH, not only the number. The counter counts the insertions it dropped and the
-  // probe chains it truncated, so a saturated reading is a fact rather than a plausible figure: at
-  // its ceiling it used to report 0.10 blocks per iteration for a shape that produces 2.00.
-  const lostInsert = Number(m[4]), lostChain = Number(m[5]);
-  const saturated = /LIVE SATURATED/.test(r.stderr || '');
+  // THE NUMBER'S HEALTH, not only the number. The counter keeps no table, so it has no capacity to
+  // drop insertions into and no probe chain to truncate - the two ways a reading used to be
+  // plausible and wrong, which the old counter reported as load/lost_insert/lost_chain and this one
+  // cannot have. What it can still see is a program that allocated nothing at all, which is what a
+  // vanished allocation looks like from outside, and the allocator's own corner cases: a free of a
+  // pointer it does not own, and a second free of a block it already freed.
+  const unknown = d ? Number(d[1]) : null, doubleFree = d ? Number(d[2]) : null;
   return {
-    blocks: Number(m[1]), bytes: Number(m[2]), load: Number(m[3]), lostInsert, lostChain, saturated, allocs,
+    blocks: Number(m[1]), bytes: Number(m[2]), allocs, unknown, doubleFree,
     ran, out: out.trim().split('\n').slice(-1)[0] || '',
   };
 }
@@ -248,25 +251,26 @@ for (const b of BACKENDS) {
     // print the residual rather than the two-decimal quotient: a row that prints 0.00 and is called a
     // leak tells a reader nothing.
     let exactDeltaBlocks = null, exactDeltaBytes = null;
-    let boundedBytes = null, boundedAt = null, exactLoad = null, exactLive = null, allocsPer = null;
+    let boundedBytes = null, boundedAt = null, exactLive = null, allocsPer = null;
     if (b.name === 'llvm' && s.kind === 'bounded') {
       // A bounded row is not a rate: it asserts a total at a named n, because its per-iteration
       // rate falls with n and a rate floor would be a claim about n that nobody made.
       const atN = s.atN || rowN;
       const e = exact(cmd, [...pre, ...argsFor(atN)]);
       if (e.err) exactErr = e.err;
-      else if (e.saturated || e.lostInsert || e.lostChain) exactErr = `COUNTER SATURATED at n=${atN}: every number here is void`;
-      else { boundedBytes = e.bytes; boundedAt = atN; ran = e.ran; tail = e.out; exactLoad = e.load; exactLive = e.blocks; }
+      else if (e.allocs === 0) exactErr = `NO ALLOCATIONS at n=${atN}: the counter saw no allocation call at all, so a zero here would be a verdict on nothing`;
+      else { boundedBytes = e.bytes; boundedAt = atN; ran = e.ran; tail = e.out; exactLive = e.blocks; }
     }
     if (b.name === 'llvm') {
       const e1 = exact(cmd, [...pre, ...argsFor(rowN)]);
       const e2 = exact(cmd, [...pre, ...argsFor(rowN * 2)]);
       if (e1.err || e2.err) exactErr = e1.err || e2.err;
-      else if (e1.saturated || e2.saturated || e1.lostInsert || e2.lostInsert || e1.lostChain || e2.lostChain) {
-        // NOT A MEASUREMENT. The counter knows it lost blocks, so the number is void and the tool
-        // refuses rather than printing a figure somebody could compare against a floor.
-        exactErr = `COUNTER SATURATED at n=${rowN} (load ${e1.load}, lost_insert ${e1.lostInsert}, lost_chain ${e1.lostChain}) or n=${rowN * 2} (load ${e2.load}, lost_insert ${e2.lostInsert}, lost_chain ${e2.lostChain}): this row's live set is above the counter's capacity, so every number here is void`;
-        exactLoad = e1.load;
+      else if (e1.allocs === 0 || e2.allocs === 0) {
+        // NOT A MEASUREMENT. A fixture whose allocation did not happen reports the same flat pair a
+        // clean shape does, so the tool refuses by name rather than printing a figure somebody could
+        // compare against a floor. The counter counts allocation calls itself, which is the only
+        // thing that can tell a shape that freed everything from a shape that built nothing.
+        exactErr = `NO ALLOCATIONS at n=${rowN} (allocs ${e1.allocs}) or n=${rowN * 2} (allocs ${e2.allocs}): the shape did not build anything to measure, so every number here would be a verdict on nothing`;
       } else {
         blocksPer = (e2.blocks - e1.blocks) / rowN; bytesPer = (e2.bytes - e1.bytes) / rowN;
         // HOW MANY TIMES THE SHAPE ASKED FOR MEMORY, per iteration. A freed row's flat pair is
@@ -275,7 +279,7 @@ for (const b of BACKENDS) {
         allocsPer = (e2.allocs - e1.allocs) / rowN;
         exactDeltaBlocks = e2.blocks - e1.blocks; exactDeltaBytes = e2.bytes - e1.bytes;
         baselineBlocks = e1.blocks; ran = e1.ran && e2.ran; tail = e1.out;
-        exactLoad = e1.load; exactLive = e1.blocks;
+        exactLive = e1.blocks;
       }
     }
     // ONE ROW, ONE INSTRUMENT. The exact counter judges every row it can reach, which is every llvm
@@ -283,7 +287,7 @@ for (const b of BACKENDS) {
     // row the counter cannot reach (the node-hosted ones, where it counts node's heap and is an upper
     // bound). Which instrument judged a row is in the log, per row, so nobody has to infer it.
     const instrument = b.name !== 'llvm' ? 'peak RSS (node heap)' : exactErr ? 'none' : 'exact counter';
-    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, allocsPer, ran, tail });
+    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, allocsPer, ran, tail });
   }
 }
 
@@ -306,10 +310,10 @@ if (json) {
   console.log(`shapes (${TABLE.length}${onlyRows.length ? ` of ${SHAPES.length}` : ''}):`);
   for (const s of TABLE) console.log(`  ${s.shape.padEnd(14)} ${s.what}`);
   console.log('');
-  console.log('backend      shape          expect         n      live  load  instrument        peak(n)  peak(2n)  RSS B/it  blocks/it  B/it  result');
+  console.log('backend      shape          expect         n      live  instrument        peak(n)  peak(2n)  RSS B/it  blocks/it  B/it  result');
   for (const r of rows) {
     if (r.error) {
-      console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${''.padStart(9)} ${''.padStart(5)} ${'none'.padEnd(17)} ${''.padStart(7)}  ${''.padStart(8)}  ${''.padStart(8)}  ${''.padStart(9)} ${''.padStart(6)}  SKIPPED: ${r.error}`);
+      console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${''.padStart(9)} ${'none'.padEnd(17)} ${''.padStart(7)}  ${''.padStart(8)}  ${''.padStart(8)}  ${''.padStart(9)} ${''.padStart(6)}  SKIPPED: ${r.error}`);
       continue;
     }
     // Only the native backend measures the program's own allocator; on node the number belongs to
@@ -336,14 +340,13 @@ if (json) {
       : judge(r);
     const ex = (v) => (v === null || v === undefined ? '       n/a' : v.toFixed(2).padStart(10));
     const live = typeof r.exactLive === 'number' ? String(r.exactLive) : '-';
-    const load = typeof r.exactLoad === 'number' ? r.exactLoad.toFixed(3) : '-';
     // WHICH BACKENDS THE FIGURE CAME FROM, attached to the figure. A row measured on two backends of
     // four and a row measured on all four printed the same number, so a reader could not tell a
     // 2-of-4 measurement from a 4-of-4 one. The line names its own backend; this names the ones that
     // did NOT measure the same shape, where the figure is.
     const missOn = (skippedBackendsByShape.get(r.shape) || []).filter((b) => b !== r.backend);
     const onNote = missOn.length ? ` [measured on ${r.backend}; ${missOn.join(', ')} skipped]` : '';
-    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)}  ${result}${onNote}`);
+    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)}  ${result}${onNote}`);
   }
 }
 // THE SUBSET ANNOUNCES ITSELF, after the table and before any verdict count, so a partial run cannot
@@ -405,7 +408,7 @@ const skippedFatal = skipped.filter((r) => r.backend === 'llvm');
 const skippedNote = skipped.length ? ` (${skipped.map((r) => `${r.backend}/${r.shape}`).join(', ')})` : '';
 const measuredRows = rows.length - skipped.length;
 // A row the counter refused to measure is neither a red nor a green: it is a run that proved
-// nothing, and it must fail. Without this bucket a saturated row on a declared-leak row fell through
+// nothing, and it must fail. Without this bucket a refused row on a declared-leak row fell through
 // every other filter and the tool exited 0 on a number it had already called void.
 const refused = rows.filter((r) => r.backend === 'llvm' && !r.error && r.exactErr);
 for (const r of rssWitness) {
