@@ -1,0 +1,64 @@
+# Time the suites whose recorded weight is known to be wrong, to completion, uncapped.
+#
+# tools/test-lane-weights.json traces to one run that failed, and for a suite that builds before it
+# runs that run can record a fraction of the real cost: std_llvm is recorded at 12.6 s and does not
+# finish inside 100 s, stdruu_ext at 3.7 s and does not finish inside 105 s, game_collide at 146.3 s
+# and does not finish inside 110 s. A cap of 3x a wrong weight kills a healthy suite and reports it as
+# hung, so the caps need a measured number rather than the table.
+#
+# This job gates nothing. It writes the measured seconds into tools/test-lane-weights.json with the
+# run id and date beside them, and uploads the result as an artifact: a bot committing to main from a
+# measurement job is a bigger decision than this needs.
+name: time suites
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: 'which suite to time'
+        type: choice
+        default: std_llvm
+        options: [std_llvm, stdruu_ext, game_collide, conformance-sweep, all]
+
+permissions:
+  contents: read
+
+env:
+  ZIG_VERSION: 0.17.1
+  ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+
+jobs:
+  time:
+    name: time ${{ inputs.suite }}
+    runs-on: ubuntu-latest
+    # Generous on purpose: this job exists to find out how long a suite takes, so it must not be the
+    # thing that ends the measurement.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: zig
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          echo "RUU_ZIG=$RUNNER_TEMP/zig-x86_64-linux-$ZIG_VERSION/zig" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/zig-x86_64-linux-$ZIG_VERSION/zig" version
+      - name: time
+        run: |
+          set -uo pipefail
+          case "${{ inputs.suite }}" in
+            all) files="tests/std_llvm.test.js tests/stdruu_ext.test.js tests/game_collide.test.js tests/conformance-sweep.test.js" ;;
+            *)   files="tests/${{ inputs.suite }}.test.js" ;;
+          esac
+          echo "timing: $files"
+          node tools/time-suite.mjs $files | tee timing.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: weights-timed-${{ inputs.suite }}
+          path: |
+            tools/test-lane-weights.json
+            timing.jsonl
