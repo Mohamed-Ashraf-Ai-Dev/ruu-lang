@@ -21,8 +21,14 @@ const makeHost = () => {
 
 const makeEl = () => {
   const listeners = [];
+  // A canvas element always answers getContext, and the host now composes the device pixel ratio
+  // onto that context right after it assigns width and height (the assignment resets the matrix).
+  // A fake without one is not a canvas: it is a node the host would have to special-case, and a
+  // host that special-cased it would skip the composition in exactly the case this is for.
+  const ctx = { transforms: [], setTransform(...a) { this.transforms.push(a); } };
   return {
     width: 100, height: 100, style: {},
+    getContext: () => ctx,
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
     addEventListener: (name, fn) => listeners.push([name, fn]),
     removeEventListener: (name, fn) => {

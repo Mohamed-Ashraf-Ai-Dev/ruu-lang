@@ -119,11 +119,39 @@ test('every seam function is defined on the Android twin, so nothing links undef
     'these seam functions are declared and not defined on the Android twin, so every app that calls them fails to link');
 });
 
-test('the guard names a seam function that is declared and not defined', { skip }, () => {
-  // The apk still BUILDS: a shared object is allowed to carry undefined symbols, which is exactly why
-  // this guard reads the artifact instead of the exit code. The proof that it bites is that it names
-  // the function nothing defines.
+// WHICH LINK MODE THIS RUN IS IN, and it is not the same in every environment. The compiler adds
+// -Wl,--no-undefined to the Android link only when it has a real NDK sysroot (llvm.js:5482 ndkDir
+// from RUU_NDK, :5495 strictLink, :5499-5506 the flag), so in a job that installs the NDK - the
+// release job does, release.yml:222 - a shared object may NOT carry an undefined symbol: the link
+// refuses the program and no apk is written. Without an NDK the same program links, and the symbol
+// sits in the artifact as UND. Both are correct for their environment, and what this row pins is
+// the same in both: the guard NAMES the function nothing defines. So it reads whichever shape the
+// environment produces and says which one it read.
+function androidLinkMode() {
+  const ndk = process.env.RUU_NDK ?? '';
+  const api = process.env.RUU_NDK_API || '24';
+  const sysroot = ndk ? join(ndk, 'toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android', api) : '';
+  const libc = sysroot ? join(sysroot, 'libc.so') : '';
+  return { ndk, sysroot, libc, strict: !!(libc && existsSync(libc)) };
+}
+
+test('the guard names a seam function that is declared and not defined', { skip }, (t) => {
+  const mode = androidLinkMode();
   const b = buildApk(MISSING, 'seammissing');
+  // Said out loud rather than assumed: a green has to show which half it exercised, and a red has
+  // to show which environment produced it. A row that silently takes a different path in two
+  // environments can be green in both for the wrong reason.
+  t.diagnostic(`android link mode strictLink=${mode.strict} (RUU_NDK=${mode.ndk || 'unset'}, sysroot=${mode.sysroot || 'none'}, libc.so=${mode.libc ? (existsSync(mode.libc) ? 'present' : 'absent') : 'none'}): ${mode.strict ? '-Wl,--no-undefined is in force, so the link must refuse and name the symbol' : 'no --no-undefined, so the build must write an apk that carries the symbol as UND'}`);
+  if (mode.strict) {
+    // The proof that the guard bites is that the refusal NAMES the function nothing defines, not
+    // that it failed: under --no-undefined a missing bionic stub or a bad flag would fail too, and
+    // the name is what tells those apart.
+    assert.notEqual(b.status, 0, `under -Wl,--no-undefined the link must refuse this program, and it exited 0:\n${b.out}`);
+    assert.equal(b.apk, '', `the refused build wrote no apk:\n${b.out}`);
+    assert.match(b.out, /ruu_gfx_fb_missing_probe/,
+      `the refusal names the function nothing defines, and not some other undefined symbol:\n${b.out}`);
+    return;
+  }
   assert.ok(b.apk, `the build wrote an apk even with the symbol undefined, which is the point:\n${b.out}`);
   const so = join(dir, 'seammissing.so');
   const un = spawnSync('sh', ['-c', `unzip -p ${b.apk} lib/arm64-v8a/libprogram.so > ${so}`], { encoding: 'utf8' });
