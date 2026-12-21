@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { dumpPageWhenReady } from './_chrome_page.mjs';
+import { dumpPageWhenReady, requirePageOutput } from './_chrome_page.mjs';
 import { classifyCanvasFailure, captureCanvasDump } from './_canvas_failure.mjs';
 import { mkdtempSync, copyFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -157,7 +157,17 @@ for (const backend of ['js', 'wasm']) {
     // and this goes red with what was actually on it. A virtual-time budget was the wrong signal:
     // it expired while the page was still compiling or running, and the dump landed mid-run.
     const page = await dumpPageWhenReady('file://' + join(out, 'program.html'), { deadlineMs: 30000 });
-    const r = { stdout: page.html, status: page.ready ? 0 : -1, stderr: page.error ?? '' };
+    // AN EMPTY DUMP IS A PRECONDITION, NOT A VERDICT. The line that used to sit here was
+    // `status: page.ready ? 0 : -1`: a shell exit code, computed and then asserted by nobody, which
+    // folded the instrument's state into the shape of a program result and dropped it. Run
+    // 50257314102 is what that costs - "the page produced no output (dump 0 bytes); ok lines 0 of 93
+    // expected" is 93 failed assertions about the canvas program on a run where the wasm twin
+    // passed in 8,953 ms. Either the browser produced output and the assertions below judge it, or
+    // this throws a named PageUnavailableError saying the browser produced nothing and no assertion
+    // about the program has run. There is no `status` field any more, because there was never a
+    // program status to report: it was the harness's own ready flag wearing one.
+    requirePageOutput(page, { dumpPath: join(out, 'page-unavailable.html'), deadlineMs: 30000 });
+    const r = { stdout: page.html, stderr: page.error ?? '' };
     const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(r.stdout);
     const text = (m ? m[1] : '').replace(/<[^>]+>/g, '');
     // Every assertion below fails with the same account of what arrived, because the old message
@@ -170,18 +180,11 @@ for (const backend of ['js', 'wasm']) {
     // observed names against EXPECTED_CHECKS and the message carries the difference.
     const okLines = (text.match(/^ok /gm) ?? []).length;
     const notOk = text.split('\n').filter((l) => l.trim() && !/^ok /.test(l)).slice(0, 6);
-    // Say which of the two defects this is in words, and give the number that separates them.
-    // Measured on this box: a page that writes nothing dumps 2,165 bytes with an empty <pre
-    // id="out">, and the api_check page dumps 210,206 bytes with 2,015 bytes of output. So the
-    // dump length alone tells "the page never produced output" from "the page ran short", and the
-    // sentence below is what a human reads instead of `error: ''`.
-    const pre = m ? m[1] : null;
-    const shape =
-      pre === null
-        ? `the page produced no output (dump ${r.stdout.length} bytes, no <pre id="out"> in it)`
-        : pre.length === 0
-          ? `the page produced no output (dump ${r.stdout.length} bytes, pre#out 0 bytes)`
-          : `the page produced ${pre.length} bytes of output in a dump of ${r.stdout.length} bytes`;
+    // The "no output at all" branches that used to live here are gone with the precondition: a page
+    // that produced nothing has already thrown above, so what reaches this line produced something
+    // and the only question left is how much. That is the one a human reads instead of `error: ''`.
+    const pre = m[1];
+    const shape = `the page produced ${pre.length} bytes of output in a dump of ${r.stdout.length} bytes`;
     // A count says how far off the page was; a word says which defect it is, because "0 of 90" is
     // four different bugs with four different owners: no output element at all, a page that
     // signalled ready and wrote nothing, a page that never signalled ready, or one that ran short.
