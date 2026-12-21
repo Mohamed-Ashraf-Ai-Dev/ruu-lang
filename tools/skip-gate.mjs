@@ -260,10 +260,21 @@ for (const lane of lanes) {
       if (!todoStale.has(name)) todoStale.set(name, []);
       todoStale.get(name).push(`${basename(lane)}: ${name}`);
     }
-    const m = /^\s*ok \d+ - (.*?)(?: # SKIP(?: (.*))?)?\s*$/.exec(line);
-    if (!m || m[2] === undefined) continue;
+    // A SKIP IS FOUND BY ITS MARKER, NOT BY AN OPTIONAL GROUP INSIDE THE MATCH. The first version
+    // wrote the marker as an optional tail, `(.*?)(?: # SKIP(?: (.*))?)?`, and with a skip that gives
+    // no reason the non-greedy test name ate the marker instead: the reason group stayed undefined,
+    // the line hit the `continue` below, and a test that had decided not to run was invisible to the
+    // gate whose whole job is to catch that. Node prints a reasonless skip as `ok 12 - name # SKIP`
+    // with no trailing space, so this was not a corner case: it was every `{ skip: true }` in the
+    // suite. Found on #475, whose canvas tests skip on a missing zig or chrome and reported green
+    // through this gate while they ran nothing.
+    const skipAt = line.indexOf(' # SKIP');
+    if (skipAt === -1) continue;
+    const head = /^\s*ok \d+ - /.exec(line);
+    if (!head) continue;
     total++;
-    const reason = (m[2] ?? '').trim();
+    const name = line.slice(head[0].length, skipAt).trim();
+    const reason = line.slice(skipAt + ' # SKIP'.length).trim();
     // A test can be skipped for more than one missing thing at once, and a chain of `||` in a skip
     // condition reports only the first it reaches - which hides the others, and a hidden reason is
     // how a skip stops being true (the sqlite cross-target test reported "run build.sh first" on a
@@ -274,7 +285,7 @@ for (const lane of lanes) {
     if (!parts.length) {
       const key = '(skip with no reason given)';
       if (!offenders.has(key)) offenders.set(key, []);
-      offenders.get(key).push(`${basename(lane)}: ${m[1].trim()}`);
+      offenders.get(key).push(`${basename(lane)}: ${name}`);
       continue;
     }
     let clean = true;
@@ -282,7 +293,7 @@ for (const lane of lanes) {
       const entry = allow.get(part);
       if (IN_CI && namesAnEnvironmentVariable(part) && !(entry && entry.ciExempt)) {
         if (!envOffenders.has(part)) envOffenders.set(part, []);
-        envOffenders.get(part).push(`${basename(lane)}: ${m[1].trim()}`);
+        envOffenders.get(part).push(`${basename(lane)}: ${name}`);
         clean = false;
         continue;
       }
@@ -291,7 +302,7 @@ for (const lane of lanes) {
         continue;
       }
       if (!offenders.has(part)) offenders.set(part, []);
-      offenders.get(part).push(`${basename(lane)}: ${m[1].trim()}`);
+      offenders.get(part).push(`${basename(lane)}: ${name}`);
       clean = false;
     }
     if (clean) allowed++;
