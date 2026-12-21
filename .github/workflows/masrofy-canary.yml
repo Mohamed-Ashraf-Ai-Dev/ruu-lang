@@ -108,10 +108,13 @@ jobs:
           run_id=""
           for i in $(seq 1 30); do
             sleep 10
+            # gh's --jq takes ONE expression and nothing else: passing --argjson to it made "before" a
+            # positional argument, so this step died with 'unknown command "before" for "gh run list"'
+            # on every run since the canary was written. The filter goes to jq as its own process.
             # shellcheck disable=SC2016  # $before here is a jq variable, not a shell one
             run_id=$(gh run list --workflow=masrofy.yml --branch=masrofy-app --event=workflow_dispatch \
               --limit=20 --json databaseId \
-              --jq --argjson before "$before" '[.[].databaseId] - $before | .[0] // empty')
+              | jq -r --argjson before "$before" '[.[].databaseId] - $before | .[0] // empty')
             if [ -n "$run_id" ]; then break; fi
             echo "poll $i of 30: the dispatch has produced no run yet"
           done
