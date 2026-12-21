@@ -84,16 +84,29 @@ function buildApk(source, name) {
   return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`, apk };
 }
 
-function build(source, name, extra) {
+function build(source, name, extra, backend = 'llvm') {
   const src = join(dir, `${name}.ruu`);
   writeFileSync(src, source);
+  return buildFile(src, name, extra, backend);
+}
+
+// The same, for a program that already lives in the tree (the wasm canvas apps do).
+function buildFile(file, name, extra, backend = 'llvm') {
   const out = join(dir, name);
-  const r = spawnSync(process.execPath, [ruu, 'build', src, '--backend=llvm',
+  const r = spawnSync(process.execPath, [ruu, 'build', file, `--backend=${backend}`,
     `--module-root=${join(root, 'compiler/stdruu')}`, `--module-root=${join(root, 'engine/gpu')}`,
+    `--module-root=${join(root, 'examples/gfx')}`,
     `--out=${out}`, ...extra], {
     encoding: 'utf8', timeout: 300000, cwd: root, env: { ...process.env, RUU_ZIG: ZIG },
   });
   return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`, dir: out };
+}
+
+// Every ruu_* name in an artifact, read as bytes: a wasm module keeps its function names in the
+// name section and an ELF keeps them in .symtab, and in both the name is the bytes.
+function ruuNamesIn(file) {
+  const text = readFileSync(file).toString('latin1');
+  return [...new Set([...text.matchAll(/ruu_[A-Za-z0-9_]+/g)].map((m) => m[0]))];
 }
 
 // Undefined ruu_gfx_fb_* in an ELF shared object, read out of the symbol table: Ndx == UND.
@@ -160,13 +173,46 @@ test('the guard names a seam function that is declared and not defined', { skip 
     'the guard finds the undefined seam function and names it');
 });
 
-test('the wasm target links no ruu_gfx_fb_ seam at all, because its canvas module is a different one', { skip }, () => {
-  const b = build(EVERY_SEAM, 'seam_wasm', ['--target=wasm32-wasi']);
-  if (b.status !== 0) return; // a target this build does not carry: nothing claimed either way
-  const wasm = ['program.wasm', 'app.wasm', 'main.wasm']
-    .map((f) => join(b.dir, f)).find((f) => existsSync(f));
-  if (!wasm) return;
-  const bytes = readFileSync(wasm);
-  assert.equal(bytes.includes(Buffer.from('ruu_gfx_fb_')), false,
-    'the wasm artifact imports no host-shim seam function: on wasm the canvas is gfx_fb.ruu over wasm::fb_*');
+// THE WASM HALF, and it is a different claim from the other two. The canvas a wasm program draws on
+// is not the host seam: it is the `wasm` module (std/wasm.js), whose framebuffer the C runtime owns
+// and exports as ruu_fb_ptr / ruu_fb_width / ruu_fb_height. A wasm program cannot even name a gfx::
+// function - the module has only the llvm implementation, and the refusal says so in those words -
+// so what this case pins is not "the seam is not referenced" but "the seam is not in the module".
+//
+// THE INSTRUMENT IS A DEBUG BUILD, and that is the whole of it. In the default release mode the name
+// section is stripped: the artifact then carries 7 ruu_ names, all of them export names, so "no seam
+// name" and "no names at all" print the same thing and the assertion would pass on a module that had
+// linked the seam. In debug the same program names 56 runtime functions - ruu_rt_trap among them - so
+// the artifact is one where a linked seam function WOULD be named, and the case asserts that it is
+// not. Absent, not unreferenced.
+//
+// THE RED DIRECTION IS A REAL ARTIFACT FROM THIS TREE, not a synthetic buffer: the host build of
+// EVERY_SEAM, whose object file carries the ruu_gfx_fb_ names. The same scan that returns nothing for
+// the wasm module returns them for that one, so an empty result here is a measurement.
+const SEAM_PREFIX = 'ruu_gfx_fb_';
+
+test('a wasm canvas program builds, and the module names no ruu_gfx_fb_ seam at all', { skip, timeout: 300000 }, () => {
+  // A REAL wasm canvas program, and its own header documents this command:
+  // examples/gfx/pad_wasm.ruu: "ruu build examples/gfx/pad_wasm.ruu --backend=wasm --target=html".
+  // It draws its paper, its swatches and its labels through the wasm module, which is the only way a
+  // Ruu program reaches real type in a browser.
+  const b = buildFile(join(root, 'examples/gfx/pad_wasm.ruu'), 'seamwasm', ['--mode=debug'], 'wasm');
+  assert.equal(b.status, 0, `the wasm build of examples/gfx/pad_wasm.ruu:\n${b.out}`);
+  const wasm = join(b.dir, 'program.wasm');
+  assert.ok(existsSync(wasm), `the build wrote program.wasm:\n${b.out}`);
+  const names = ruuNamesIn(wasm);
+  // The instrument first: a module whose names were stripped cannot answer this question, and would
+  // answer it the same way either way.
+  assert.ok(names.includes('ruu_rt_trap'),
+    `the debug module names its own runtime functions, so a linked seam function would be named too; it carries ${names.length} ruu_ names and not ruu_rt_trap: ${names.slice(0, 40).join(' ')}`);
+  assert.ok(readFileSync(wasm).includes(Buffer.from('pointer_down')),
+    'the artifact is the drawing pad with its canvas event surface, not a program that draws nothing');
+  assert.deepEqual(names.filter((n) => n.startsWith(SEAM_PREFIX)), [],
+    "the wasm module carries no host-shim seam function at all: on wasm the canvas is the wasm module over the C runtime's own framebuffer (ruu_fb_ptr / ruu_fb_width / ruu_fb_height)");
+  // The same scan, on the artifact of a program that does call every seam function on the host.
+  const host = build(EVERY_SEAM, 'seamhostscan', [], 'llvm');
+  assert.equal(host.status, 0, `the host build of the program that calls every seam function:\n${host.out}`);
+  const hostSeam = ruuNamesIn(join(host.dir, 'program.o')).filter((n) => n.startsWith(SEAM_PREFIX));
+  assert.notDeepEqual(hostSeam, [],
+    'the same scan finds the seam names in the host object file, so the empty result on the wasm module is a measurement and not a broken scan');
 });
