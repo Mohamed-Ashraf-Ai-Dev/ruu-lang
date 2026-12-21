@@ -17,47 +17,27 @@ export function ruuWasmImports(manifest, host, getExports) {
   const dec = new TextDecoder('utf-8'), enc = new TextEncoder();
   const mem = () => new Uint8Array(getExports().memory.buffer);
   const cstr = (p) => { const m = mem(); let e = p; while (m[e] !== 0) e++; return dec.decode(m.subarray(p, e)); };
-  // Strings and bytes the host hands to the program are interned: the same content gets the
-  // same block every time, so a host that answers with the same few texts (event names,
-  // status words, constant labels, small buffers) costs the program memory once, not once per
-  // call. This is safe because the program never changes a string or bytes value in place
-  // (an append works on a copy it owns) and never frees one. The table is a recently-used cache
-  // (at most 1024 values and 256 KiB; values over 256 bytes are not kept): a stream of
-  // different texts pushes old entries out instead of blocking new ones, and a text that is
-  // used again before it falls out costs nothing. A value that is not in the cache gets a fresh
-  // block, which is the program's own cost for a value it will never free.
-  const interned = new Map();
-  let internedBytes = 0;
-  const intern = (key, size, make) => {
-    const hit = interned.get(key);
-    if (hit !== undefined) { interned.delete(key); interned.set(key, hit); return hit.p; }
-    const p = make();
-    if (size <= 256) {
-      interned.set(key, { p, size });
-      internedBytes += size;
-      while (interned.size > 1024 || internedBytes > 262144) {
-        const [k, v] = interned.entries().next().value;
-        interned.delete(k); internedBytes -= v.size;
-      }
-    }
-    return p;
-  };
+  // Every string and bytes value the host hands the program is a FRESH block from the program's own
+  // allocator, every time - never one shared by content.
+  //
+  // This used to intern: identical content got the same block back, so a host answering with the
+  // same few texts (event names, status words, constant labels, small buffers) cost the program
+  // memory once. The reasoning was that the program "never frees" a host value. That is false. A
+  // string or bytes value the host returns is an ordinary owned value: the program may free it,
+  // and once it does, an interned pointer is a block that two live values both call theirs and
+  // that a later read gets back after it was freed. Nothing caught it - no leak counter sees a
+  // double free it causes, no gate reds, and the interpreter, llvm and js have no such cache - so
+  // the saving was invisible right up until a program freed a host string it had every right to
+  // free. The host may not keep a block it gave away, so the cache is gone rather than guarded.
   const putStr = (s) => {
     const b = enc.encode(s);
-    return intern('s' + s, b.length + 1, () => {
-      const p = getExports().ruu_alloc(b.length + 1);
-      const m = mem(); m.set(b, p); m[p + b.length] = 0; return p;
-    });
+    const p = getExports().ruu_alloc(b.length + 1);
+    const m = mem(); m.set(b, p); m[p + b.length] = 0; return p;
   };
   const putBytes = (u) => {
-    let key = null;
-    if (u.length <= 256) { key = 'b'; for (let i = 0; i < u.length; i++) key += String.fromCharCode(u[i]); }
-    const make = () => {
-      const p = getExports().ruu_alloc(u.length + 9), m = mem();
-      new DataView(m.buffer).setBigUint64(p, BigInt(u.length), true);
-      m.set(u, p + 8); m[p + 8 + u.length] = 0; return p;
-    };
-    return key === null ? make() : intern(key, u.length + 9, make);
+    const p = getExports().ruu_alloc(u.length + 9), m = mem();
+    new DataView(m.buffer).setBigUint64(p, BigInt(u.length), true);
+    m.set(u, p + 8); m[p + 8 + u.length] = 0; return p;
   };
   const getBytes = (p) => {
     const n = Number(new DataView(getExports().memory.buffer).getBigUint64(p, true));
@@ -74,7 +54,8 @@ export function ruuWasmImports(manifest, host, getExports) {
   let gcTimer = 0, gcRunning = false, gcHostTest = 0;
   const rootValues = () => {
     const roots = [];
-    if (!(gcHostTest & 8)) for (const it of interned.values()) roots.push(it.p >>> 0);
+    // No host-owned hand-out blocks to root: every one the host gives the program is the
+    // program's, and the program's own collector sees it or does not.
     if (!(gcHostTest & 4)) for (const ent of cbReg) {
       if (ent.ref.deref() === undefined) cbReg.delete(ent);
       else roots.push(ent.v >>> 0);
