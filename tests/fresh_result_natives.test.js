@@ -70,3 +70,26 @@ test('dup_range stays out of the bytes table', () => {
   assert.ok(!/'dup_range'/.test(table), 'dup_range in FRESH_BYTES_NATIVES: its block is not a bin block');
   assert.ok(!/^\s+dup_range\b/m.test(r.stdout.split('FRESH_BYTES_NATIVES')[1] || ''), 'the generator proves dup_range into the bytes table');
 });
+
+test('--write reproduces the tables it is given, and never subtracts', () => {
+  // The writer is only safe while its output IS the table. Run it on a copy and require the same names
+  // back: a write that dropped a mark would be a leak turned into nothing, which is the direction this
+  // whole file exists to prevent.
+  const src = readFileSync(llvm, 'utf8');
+  const dir = mkdtempSync(join(tmpdir(), 'ruu-freshwrite-'));
+  const copy = join(dir, 'llvm.js');
+  writeFileSync(copy, src);
+  const w = run(['--llvm', copy, '--write']);
+  assert.equal(w.status, 0, `${w.stdout}${w.stderr}`);
+  const names = (text, t) => {
+    const m = new RegExp(`const ${t} = new Set\\(\\[([\\s\\S]*?)\\]\\);`).exec(text);
+    return [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]).filter((n) => /^ruu_std_/.test(n)).sort();
+  };
+  const after = readFileSync(copy, 'utf8');
+  for (const t of ['FRESH_RESULT_NATIVES', 'FRESH_BYTES_NATIVES']) {
+    assert.deepEqual(names(after, t), names(src, t), `--write changed the ${t} set`);
+  }
+  const again = run(['--llvm', copy]);
+  assert.equal(again.status, 0, `${again.stdout}${again.stderr}`);
+  assert.match(again.stdout.split('FRESH_BYTES_NATIVES')[0], /FRESH BUT UNMARKED \(0\)/);
+});
