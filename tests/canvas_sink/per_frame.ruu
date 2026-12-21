@@ -1,0 +1,25 @@
+// A frame loop that makes its sink per frame, which is how a UI frame is naturally written. The
+// point of the file is the two counters at the end: a buffer per canvas means they stay at one while
+// the loop draws ITERS frames, and a buffer per sink would make them climb by one a frame.
+import canvas;
+import font;
+import pixelsink;
+
+var ITERS: int64 = 100;
+
+fn main() {
+  let f = font::bitmap_face();
+  let c = canvas::create(320, 80);
+  canvas::fill_all(c, "#f4efe6");
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < ITERS {
+    var s = canvas::buffer_sink(c);
+    font::draw(&mut s, &f, "frame", 8, 48, 24, 400, pixelsink::rgba(30, 30, 40, 255));
+    acc = acc + (canvas::width(c) as int64);
+    i += 1;
+  }
+  print("frames " + to_string(ITERS) + " acc " + to_string(acc));
+  print("buffers " + to_string(canvas::buffer_sink_allocs()));
+  print("imagedata " + to_string(canvas::image_data_allocs()));
+}

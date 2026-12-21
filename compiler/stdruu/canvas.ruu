@@ -108,6 +108,8 @@ extern "js" fn c2d_pixel(d: int32, x: int32, y: int32) -> uint32;
 extern "js" fn c2d_set_pixel(d: int32, x: int32, y: int32, v: uint32);
 extern "js" fn c2d_image_data_bytes(d: int32) -> bytes;
 extern "js" fn c2d_image_data_set_bytes(d: int32, b: bytes);
+extern "js" fn c2d_get_image_data_into(c: int32, d: int32, x: int32, y: int32);
+extern "js" fn c2d_image_data_allocs() -> int32;
 extern "js" fn c2d_put_image_data(c: int32, d: int32, x: int32, y: int32);
 extern "js" fn c2d_put_image_data_dirty(c: int32, d: int32, x: int32, y: int32, sx: int32, sy: int32, sw: int32, sh: int32);
 extern "js" fn c2d_font_load(family: string, url: string) -> int32;
@@ -336,6 +338,11 @@ pub fn pixel(d: int32, x: int32, y: int32) -> uint32 { return c2d_pixel(d, x, y)
 pub fn set_pixel(d: int32, x: int32, y: int32, rgba: uint32) { c2d_set_pixel(d, x, y, rgba); }
 pub fn image_data_bytes(d: int32) -> bytes { return c2d_image_data_bytes(d); }
 pub fn image_data_set_bytes(d: int32, data: bytes) { c2d_image_data_set_bytes(d, data); }
+// How many ImageData objects the host has made in this program's life. A sink that holds its buffer
+// across frames makes this stay at one while the program draws thousands of frames; a sink that makes
+// one per frame makes it climb by one a frame, and no Ruu-side instrument can see that because the
+// object is the host's. That is why the number is here and not in the allocation table.
+pub fn image_data_allocs() -> int64 { return c2d_image_data_allocs() as int64; }
 pub fn put_image_data(c: int32, d: int32, x: int32, y: int32) { c2d_put_image_data(c, d, x, y); }
 pub fn put_image_data_part(c: int32, d: int32, x: int32, y: int32, sx: int32, sy: int32, sw: int32, sh: int32) { c2d_put_image_data_dirty(c, d, x, y, sx, sy, sw, sh); }
 
@@ -555,6 +562,43 @@ pub struct BufferSink {
 fn dlo(v: int32, r: float64) -> int32 { return (v as float64 * r) as int32; }
 fn dhi(v: int32, r: float64) -> int32 { return (v as float64 * r + 0.5) as int32; }
 
+// ONE BUFFER PER CANVAS, KEPT ACROSS SINKS. The natural way to write a UI frame is to make what the
+// frame needs - a sink, a mask, a layout - and if that is the expensive way then every app is
+// expensive and nobody knows why. A sink made per frame used to ask the host for a new ImageData per
+// frame, which no Ruu-side allocation instrument can see because the object is the host's.
+// So the buffer belongs to the canvas, not to the sink: a new sink over the same canvas and the same
+// size and ratio refills the buffer that already exists (c2d_get_image_data_into) and allocates
+// nothing. The count is exposed in buffer_sink_allocs(), so a program can prove it.
+var SINK_C: Vec<int32> = Vec::new();
+var SINK_BUF: Vec<int32> = Vec::new();
+var SINK_W: Vec<int32> = Vec::new();
+var SINK_H: Vec<int32> = Vec::new();
+var SINK_R: Vec<int64> = Vec::new();
+var sink_allocs_seen: int64 = 0;
+
+// How many buffers this module has asked the host for. One per canvas, for the life of the program.
+pub fn buffer_sink_allocs() -> int64 { return sink_allocs_seen; }
+
+fn buffer_for(c: int32, dw: int32, dh: int32, r: float64) -> int32 {
+  let rk = (r * 1000.0 + 0.5) as int64;
+  var i: uint64 = 0;
+  while i < SINK_C.len() {
+    if SINK_C[i] == c && SINK_W[i] == dw && SINK_H[i] == dh && SINK_R[i] == rk {
+      c2d_get_image_data_into(c, SINK_BUF[i], 0, 0);
+      return SINK_BUF[i];
+    }
+    i += 1;
+  }
+  let d = c2d_get_image_data(c, 0, 0, dw, dh);
+  sink_allocs_seen += 1;
+  SINK_C.push(c);
+  SINK_BUF.push(d);
+  SINK_W.push(dw);
+  SINK_H.push(dh);
+  SINK_R.push(rk);
+  return d;
+}
+
 pub fn buffer_sink(c: int32) -> BufferSink {
   let w = c2d_width(c);
   let h = c2d_height(c);
@@ -568,7 +612,7 @@ pub fn buffer_sink(c: int32) -> BufferSink {
   }
   let dw = dhi(w, r);
   let dh = dhi(h, r);
-  let d = c2d_get_image_data(c, 0, 0, dw, dh);
+  let d = buffer_for(c, dw, dh, r);
   return BufferSink { c: c, w: w, h: h, x0: 0, y0: 0, x1: w, y1: h, r: r, simple: false, inner: sink(c), buf: d, dx0: w, dy0: h, dx1: 0, dy1: 0 };
 }
 
