@@ -2711,6 +2711,12 @@ export class Checker {
         // that Vec is built at run time - so the rule is "the arguments the check takes must be
         // literals", not "every argument must be a literal". With a one-parameter check on a
         // two-parameter function, the template is checked and the Vec is left alone.
+        //
+        // THE NARROWER ALTERNATIVE, considered and not taken: require EVERY argument to be a string
+        // literal. It is strictly less powerful and it cannot mark the function this rule was built
+        // for - fmt::format's second argument is never a literal - so it would have shipped a rule
+        // that only ever fires on the test module. Written down so it is not re-litigated: the
+        // arity-scoped version is the rule, and the strict version is what it was chosen over.
         const sig = check ? this.fns.get(check) : null;
         const n = sig?.params?.length ?? 0;
         if (check && n > 0 && e.args.length >= n && e.args.slice(0, n).every((a) => a.type === 'StringLit')) {
