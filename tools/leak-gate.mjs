@@ -65,6 +65,8 @@ const EXPECT_OF = new Map(SHAPES.map((s) => [s.shape, s.expect]));
 // forget. A floor is a measurement, not a budget, and it is never widened to make a row green.
 const ROW_OF = new Map(SHAPES.map((s) => [s.shape, s]));
 const BAR = 8;
+// One page of peak-RSS swing: the witness's resolution at a row's n is this divided by n.
+const PAGE_SWING_BYTES = Math.round(0.31 * 1024 * 1024);
 
 const argOf = (name, dflt) => {
   const hit = process.argv.find((a) => a.startsWith(`--${name}=`));
@@ -224,9 +226,29 @@ if (doc) {
     // itself: either it stopped seeing something real or it stopped interposing. It must not red - it
     // would be a row with two judges - but it is printed on every run as a count, so the day it stops
     // being zero the run says so in a sentence instead of in a red somebody deletes.
-    const witnesses = nativeRows.filter((r) => typeof r.blocksPer === 'number' && typeof r.perIter === 'number'
+    // A COUNT IS ONLY EVIDENCE WHERE THE INSTRUMENT CAN RESOLVE IT. The RSS witness rides on a
+    // 0.31 MB swing in peak RSS, so its resolution at a row's own n is PAGE_SWING_BYTES / n. Three
+    // rows are measured at n=2,000, where that is 162.5 B/iteration - twenty times the 8 B bar - so
+    // on those rows the witness is a coin flip and the count it produced was read as a finding.
+    // It was: three runs of the same three rows on e6477ddf gave -6.1 / +41.0 / -14.3, then
+    // +63.5 / -4.1 / -30.7, then +6.1 / -100.4 / +20.5 B/iteration, with the exact counter at
+    // 0.00 / 0.00 on all nine. The whole observed range fits inside a single page.
+    //
+    // So the count is over the rows that can decide, and the rows that cannot are named with the
+    // number that says why. Suppressing them would hide that the instrument cannot see there; a
+    // count that includes them says something the instrument does not know.
+    const resolutionOf = (r) => {
+      const n = Number((ROW_OF.get(r.shape) || {}).n ?? r.n ?? 0);
+      return n > 0 ? PAGE_SWING_BYTES / n : null;
+    };
+    const undecidable = nativeRows.filter((r) => { const res = resolutionOf(r); return res !== null && res >= BAR; });
+    const decidable = nativeRows.filter((r) => !undecidable.includes(r));
+    const witnesses = decidable.filter((r) => typeof r.blocksPer === 'number' && typeof r.perIter === 'number'
       && r.bytesPer <= r.blocksPer * 0 && r.perIter > r.bytesPer + BAR);
     console.log(`witness: ${witnesses.length} row${witnesses.length === 1 ? '' : 's'} where peak RSS grew more than the row's own bytes plus the ${BAR} B noise bar while the exact counter read flat${witnesses.length ? ` (${witnesses.map((r) => `${r.shape} +${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} counted`).join('; ')})` : ''}`);
+    if (undecidable.length) {
+      console.log(`witness: ${undecidable.length} row${undecidable.length === 1 ? '' : 's'} are measured at an n where ONE PAGE SWING exceeds the ${BAR} B bar, so peak RSS cannot decide anything on them and they are NOT counted above: ${undecidable.map((r) => `${r.shape} (n=${(ROW_OF.get(r.shape) || {}).n ?? r.n}, ${resolutionOf(r).toFixed(1)} B/iteration of page granularity)`).join('; ')} - their counter verdict stands and their RSS is not evidence either way`); 
+    }
   }
 }
 
