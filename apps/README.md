@@ -14,6 +14,11 @@ claims stops being true. They are on this branch only; nothing here touches the 
 Every app has a `proof.sh` (or, for focus, `page.mjs`) that runs the whole thing and exits nonzero
 on the first failure, and a README that says what is proved, what is not, and why.
 
+The honest limit, in one place: **`tally` is built and not run.** It has an APK, an AAB, a
+zipalign'd archive and a v2 signature, and no launch on a device. `zpack`, `logstat` and `probe` are
+proved on their own terms against independent readers, `focus` is proved by pixel diffs at two
+device ratios, and `tally`'s claim stops at "built".
+
 ## The visual gate
 
 `sh apps/tools/gate.sh` measures a picture before it goes in front of a person, and each check has a
@@ -31,9 +36,15 @@ case that goes red:
 - **text path at run time** - `apps/tools/type-path.ruu` draws and then requires
   `font::bitmap_fallbacks() == 0` for an app that claims real type, and above zero for a program
   that draws with no face on purpose. This is the case the source rule cannot see: the call says
-  `font::draw`, the face never loaded, and the bitmap appears anyway. Until the counter lands in the
-  tree (scratch/gate-silence-r2 at ddb950dd) the check builds the same program against a stub and
-  proves both directions of the assertion; the gate reports it as pending, not as a pass.
+  `font::draw`, the face never loaded, and the bitmap appears anyway. The counter is in the tree
+  now, so this check runs live: on a tree that carries `font::bitmap_fallbacks()` it builds the real
+  program, and on one that does not it builds the same program against a counter stubbed to 0 and
+  to 1, so both directions of the assertion are proved either way and the stub case is reported as
+  pending rather than as a pass.
+
+Every one of those four has been seen to fail rather than assumed to: the contrast fixture at
+1.31:1, a capture invocation with no ratio, an undeclared bitmap call, and the no-face program
+against a counter that answers 0. A check nobody has watched go red is not a check.
 
 ## What would have to break
 
