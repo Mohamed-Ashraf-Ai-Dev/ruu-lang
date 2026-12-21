@@ -3475,6 +3475,17 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_vec_get',
   'ruu_std_vec_slice',
   'ruu_std_vec_sum_int',
+  // Listed after the generator named them FRESH BUT UNMARKED, each on its own return paths: every
+  // return in these eight bodies is std_err or std_ok_*, so the block a call gets back belongs to the
+  // caller. No apostrophes in a comment inside these tables: the reader scans between quotes.
+  'ruu_std_os_cwd',
+  'ruu_std_rx_compile',
+  'ruu_std_rx_match',
+  'ruu_std_zip_add',
+  'ruu_std_zip_create',
+  'ruu_std_zip_finish',
+  'ruu_std_zip_open',
+  'ruu_std_zip_read',
 ]);
 // The same rule for a bytes block: a `char*` native whose EVERY return builds a new bin block
 // (bin_from / bin_new / crypto_block) hands its caller a block nobody else holds, so the caller's
