@@ -43,7 +43,7 @@ on:
   # NOTHING HERE WEAKENS THE LANDING RULE. These stages are not required status checks on main, so a
   # skipped run cannot block a merge, and merge_group still runs this job unfiltered against the
   # merged result.
-    paths:
+    paths: &device_paths
       - 'compiler/**'
       - 'engine/**'
       - 'runtime/**'
@@ -54,6 +54,15 @@ on:
       - 'tools/emu.sh'
       - '.github/actions/**'
       - '.github/workflows/arabic-device.yml'
+  # THE POST-MERGE RUN, AND WHY IT IS FILTERED TOO. Before this line the stage had no push trigger at
+  # all, so it never ran on a main push and never certified a landing. The landing rule is that the
+  # post-merge push runs everything a landing could have MOVED, not that it runs every workflow
+  # unconditionally: a push that touches docs or tools cannot move this stage, and a push that touches
+  # the text stack, the fonts, the android wrapper or the arabic example runs it and certifies it. The
+  # paths are the same list as the pull_request trigger, by anchor, so the two cannot drift apart.
+  push:
+    branches: [main]
+    paths: *device_paths
   # The escape hatch's door: device-stages-on-label.yml dispatches this workflow when a PR carries
   # the run-device-stages label.
   workflow_dispatch:

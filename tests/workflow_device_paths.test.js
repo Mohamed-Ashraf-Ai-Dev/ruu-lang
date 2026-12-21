@@ -44,34 +44,40 @@ function globToRegExp(glob) {
   return new RegExp('^' + re + '$');
 }
 
-// The `paths:` list under `pull_request:` in one workflow file, as written.
-function pullRequestPaths(text, file) {
+// The `paths:` list under one trigger of one workflow file, as written. `paths: &name` defines an
+// anchor and `paths: *name` refers to it; the referred list is resolved from the same file, so a push
+// trigger that says `*device_paths` is checked against the pull_request list rather than trusted.
+function pathsFor(text, file, trigger) {
   const lines = text.split('\n');
   const on = lines.findIndex((l) => /^on:/.test(l));
   assert.notEqual(on, -1, `${file}: no on: block`);
-  let i = on + 1;
-  // find pull_request:
-  while (i < lines.length && !/^  pull_request:/.test(lines[i])) {
-    if (/^[a-z]/.test(lines[i])) break; // left the on: block
-    i++;
-  }
-  assert.ok(i < lines.length && /^  pull_request:/.test(lines[i]), `${file}: no pull_request: trigger`);
-  const start = i;
-  i++;
-  let paths = null;
+  const start = lines.findIndex((l, i) => i > on && new RegExp(`^ {2}${trigger}:`).test(l));
+  assert.notEqual(start, -1, `${file}: no ${trigger}: trigger`);
+  let i = start + 1;
+  let anchor = null;
+  let alias = null;
   while (i < lines.length && !/^  [a-z_]+:/.test(lines[i]) && !/^[a-z]/.test(lines[i])) {
-    if (/^    paths:/.test(lines[i])) {
-      paths = [];
+    const m = lines[i].match(/^    paths:\s*(?:&([a-z_]+))?\s*$/);
+    if (m) {
+      anchor = m[1] || null;
       i++;
+      const out = [];
       while (i < lines.length && /^      - /.test(lines[i])) {
-        paths.push(lines[i].replace(/^      - /, '').replace(/^'|'$/g, ''));
+        out.push(lines[i].replace(/^      - /, '').replace(/^'|'$/g, ''));
         i++;
       }
-      break;
+      return { paths: out, anchor };
     }
+    const a = lines[i].match(/^    paths:\s*\*([a-z_]+)\s*$/);
+    if (a) { alias = a[1]; break; }
     i++;
   }
-  return { paths, block: lines.slice(start, i).join('\n') };
+  if (alias) {
+    const def = pathsFor(text, file, 'pull_request');
+    assert.equal(def.anchor, alias, `${file}: paths: *${alias} refers to an anchor that is not defined on pull_request`);
+    return { paths: def.paths, anchor: alias, viaAlias: true };
+  }
+  return { paths: null, anchor: null };
 }
 
 const STAGES = [
@@ -81,7 +87,7 @@ const STAGES = [
 
 test('each device stage filters its pull_request trigger, and the filter is the stage\'s own paths', () => {
   for (const s of STAGES) {
-    const { paths } = pullRequestPaths(read(s.file), s.file);
+    const { paths } = pathsFor(read(s.file), s.file, 'pull_request');
     assert.ok(paths && paths.length > 0, `${s.file}: pull_request has no paths filter`);
     assert.ok(!paths.includes('**'), `${s.file}: a '**' paths entry matches every diff, which is no filter at all`);
     for (const m of s.must) {
@@ -100,7 +106,7 @@ test('the filter excludes a docs-only and a tests-only diff, by evaluation rathe
   const startup = ['examples/android-startup/main.ruu'];
 
   for (const s of STAGES) {
-    const { paths } = pullRequestPaths(read(s.file), s.file);
+    const { paths } = pathsFor(read(s.file), s.file, 'pull_request');
     const res = paths.map(globToRegExp);
     const matches = (p) => res.some((r) => r.test(p));
 
@@ -126,6 +132,18 @@ test('the escape hatch is a label that dispatches both stages', () => {
     assert.match(hatch, new RegExp(`gh workflow run ${s.file.replace('.', '\\.')}`),
       `the hatch does not dispatch ${s.file}`);
   }
+});
+
+test('arabic-device certifies a main push that could have moved it, through the same paths list', () => {
+  const text = read('arabic-device.yml');
+  const pr = pathsFor(text, 'arabic-device.yml', 'pull_request');
+  const push = pathsFor(text, 'arabic-device.yml', 'push');
+  assert.ok(push.paths && push.paths.length > 0,
+    'arabic-device.yml has no paths filter on its push trigger: a main push that could move the stage would not certify it');
+  assert.equal(push.viaAlias, true,
+    'the push paths are written out again rather than anchored to the pull_request list, so the two can drift apart');
+  assert.deepEqual(push.paths, pr.paths, 'the push and pull_request path lists disagree');
+  assert.match(text, /^ {2}push:\n {4}branches: \[main\]/m, 'the push trigger is not restricted to main');
 });
 
 test('a push to main still runs startup unfiltered, because that is what certifies', () => {
