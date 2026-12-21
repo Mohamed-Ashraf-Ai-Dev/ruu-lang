@@ -1,0 +1,23 @@
+# What this probe has to say before a run of it counts as evidence.
+#
+# Read by tools/app_expect.mjs from the app stage: every line here must appear on a line printed by
+# the app's own pid, and `program stopped: code 0` is required on top of them. The stage prints
+# "probe keys: N of M" either way, so a run that answers two of these is a red rather than a
+# screenshot somebody has to interpret.
+#
+# It does NOT replace tools/device-tests-keyboard.sh, which is what types into the field. This file
+# says what the program must have said; that script is what makes it able to say it.
+probe=password
+transport=
+secret_err=
+secret=[
+text_in_file=[
+file_has_secret=
+after_hide_file_has_secret=
+probe=caret
+sel_first=
+waited_sel_ms=
+sel_before=
+ready_caret=1
+after=[
+sel_after=

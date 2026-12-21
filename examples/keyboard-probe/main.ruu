@@ -54,12 +54,22 @@ fn main() {
   print("applied=" + to_string(android::keyboard_type("password")));
   print("show=" + to_string(android::keyboard_show()));
   print("ready_password=1");
+  // A WAIT THAT SAYS NOTHING IS INDISTINGUISHABLE FROM A HANG. Run 50796155725 screenshotted this
+  // program 12 seconds in, while it sat inside this loop, and every capture from that run reads as
+  // "printed five lines and stopped" - which is what a block looks like and is not what happened. So
+  // the ceiling and what is being waited for are printed BEFORE the loop, the loop says how long it
+  // has been waiting every two seconds, and the outcome is printed after it whether or not it got
+  // what it wanted. A reader with one capture can now tell "waiting", "timed out" and "arrived".
+  print("waiting_for=secret ceiling_ms=20000");
   var waited: int64 = 0;
   var secret = "";
   var last_err = "";
   while string::char_len(secret) == 0 && waited < 20000 {
     os::sleep(100);
     waited = waited + 100;
+    if waited % 2000 == 0 {
+      print("waiting_ms=" + to_string(waited));
+    }
     match android::keyboard_secret() {
       Ok(s) => { secret = s; }
       // Keep the error instead of discarding it: "the wrapper said no" and "nothing arrived yet"
@@ -69,6 +79,9 @@ fn main() {
       Err(e) => { last_err = e.code; }
     }
   }
+  var secret_result = "timeout";
+  if string::char_len(secret) > 0 { secret_result = "got"; }
+  print("wait_result=" + secret_result);
   print("secret_err=" + last_err);
   print("waited_ms=" + to_string(waited));
   print("secret=[" + secret + "]");
@@ -105,6 +118,7 @@ fn main() {
     Err(e) => { sel_first = "ERR " + e.code; }
   }
   print("sel_first=" + sel_first);
+  print("waiting_for=selection ceiling_ms=5000");
   var waited_s: int64 = 0;
   var sel_now = sel_first;
   while sel_now != "2,2" && waited_s < 5000 {
@@ -115,6 +129,9 @@ fn main() {
       Err(e) => { sel_now = "ERR " + e.code; }
     }
   }
+  var sel_result = "timeout";
+  if sel_now == "2,2" { sel_result = "got"; }
+  print("wait_result_sel=" + sel_result);
   print("waited_sel_ms=" + to_string(waited_s));
   match android::keyboard_sel() {
     Ok(s) => { print("sel_before=" + to_string(s.start) + "," + to_string(s.end) + " seq=" + to_string(s.seq)); }
@@ -122,12 +139,19 @@ fn main() {
   }
   print("ready_caret=1");
   var text = android::keyboard_text();
+  print("waiting_for=typed_text ceiling_ms=20000");
   var waited_b: int64 = 0;
   while text == "abcd" && waited_b < 20000 {
     os::sleep(100);
     waited_b = waited_b + 100;
+    if waited_b % 2000 == 0 {
+      print("waiting_ms_b=" + to_string(waited_b));
+    }
     text = android::keyboard_text();
   }
+  var text_result = "timeout";
+  if text != "abcd" { text_result = "got"; }
+  print("wait_result_text=" + text_result);
   print("waited_ms_b=" + to_string(waited_b));
   print("after=[" + text + "]");
   match android::keyboard_sel() {
