@@ -1,0 +1,14 @@
+struct S { n: int64, s: string }
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let t = {
+      let q: int64 = i;
+      S { n: q, s: to_string(q) }
+    };
+    acc = acc + t.n;
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}
