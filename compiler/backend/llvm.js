@@ -3902,6 +3902,21 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_zip_finish',
   'ruu_std_zip_open',
   'ruu_std_zip_read',
+  // Batch 1: the division, remainder, parse and json families, each proven through the helper it
+  // returns (std_div_q, std_res, js_stringify) whose own returns are all std_err or std_ok_*.
+  'ruu_std_div_floor',
+  'ruu_std_div_ceil',
+  'ruu_std_div_trunc',
+  'ruu_std_div_euclid',
+  'ruu_std_rem_trunc',
+  'ruu_std_rem_euclid',
+  'ruu_std_str_parse_int',
+  'ruu_std_str_parse_float',
+  'ruu_std_dec_parse',
+  'ruu_std_json_as_decimal',
+  'ruu_std_json_as_float',
+  'ruu_std_json_stringify',
+  'ruu_std_json_stringify_pretty',
 ]);
 // The same rule for a bytes block: a `char*` native whose EVERY return builds a new bin block
 // (bin_from / bin_new / crypto_block) hands its caller a block nobody else holds, so the caller's
