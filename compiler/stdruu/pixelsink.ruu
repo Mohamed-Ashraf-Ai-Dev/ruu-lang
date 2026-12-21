@@ -6,10 +6,14 @@
 // The seam is six primitives, because that is all the shaper uses: a coverage-weighted pixel, a
 // horizontal run, a vertical run, a filled rectangle, the surface's size and its clip, and a flush.
 //
-// A sink is reached through a generic parameter at every boundary, never as `&mut dyn PixelSink`:
-// passing a `&mut dyn PixelSink` into a function generic over `S: PixelSink` does not typecheck
-// (E0230, "type dyn pixelsink::PixelSink does not implement trait 'pixelsink::PixelSink'"), so dyn
-// does not survive the boundary. That is a limitation this seam hit, not a shape chosen over it.
+// A sink is reached through a generic parameter at EVERY boundary, never as `&mut dyn PixelSink`.
+// Two things put it there. Passing a `&mut dyn PixelSink` into a function generic over
+// `S: PixelSink` does not typecheck (E0230, "type dyn pixelsink::PixelSink does not implement trait
+// 'pixelsink::PixelSink'"), so dyn does not survive the boundary at all. And a `&mut dyn` parameter
+// costs an allocation per call: the first version of this seam kept dyn on the entry points, and
+// tests/frame_alloc.test.js caught two allocation sites at exactly 1.000 a frame - one per
+// draw_ltr and draw_rtl call, from the coercion, not from anything the sink did. With every
+// parameter generic those sites are gone and the frame loop allocates nothing.
 // The generic parameter is inferred at the call, so a caller that passes its canvas does not learn
 // a new type.
 //
@@ -48,6 +52,36 @@ pub fn rgba(r: uint32, g: uint32, b: uint32, a: uint32) -> uint32 {
 }
 
 pub fn alpha(c: uint32) -> uint32 { return c & 255; }
+
+// A sink that draws nothing. It exists for a function that rasterises into a MASK: the scan is the
+// same scan that plots, so it takes a sink and redirects every emit into the mask instead of calling
+// one. Handing that function a canvas would be a parameter that exists to satisfy a signature - and
+// the documented example of it would need a surface to do something that never touches one - so the
+// function makes this instead, and its signature says what it actually needs.
+pub struct NullSink {
+  pub w: int32,
+  pub h: int32,
+}
+
+pub fn null_sink(w: int32, h: int32) -> NullSink {
+  return NullSink { w: w, h: h };
+}
+
+impl PixelSink for NullSink {
+  fn plot(&mut self, x: int32, y: int32, color: uint32, cover: uint32) {}
+  fn hline(&mut self, x: int32, y: int32, len: int32, color: uint32) {}
+  fn vline(&mut self, x: int32, y: int32, len: int32, color: uint32) {}
+  fn fill_rect(&mut self, x: int32, y: int32, w: int32, h: int32, color: uint32) {}
+  fn span_opaque(&mut self, x0: int32, y: int32, x1: int32, color: uint32) {}
+  fn blend_span(&mut self, x: int32, y: int32, len: int32, color: uint32) {}
+  fn width(&self) -> int32 { return self.w; }
+  fn height(&self) -> int32 { return self.h; }
+  fn clip_x0(&self) -> int32 { return 0; }
+  fn clip_y0(&self) -> int32 { return 0; }
+  fn clip_x1(&self) -> int32 { return self.w; }
+  fn clip_y1(&self) -> int32 { return self.h; }
+  fn flush(&mut self) {}
+}
 
 // ---- the 5x7 bitmap, moved here from gfx.llvm.ruu -----------------------------------------------
 // It lived in the llvm canvas, which made the fallback an llvm privilege: a wasm build could not

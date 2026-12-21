@@ -127,7 +127,7 @@ fn isqrt(v: int64) -> int64 {
 // in a reusable buffer of subpixel spans, then plotted with cover = count * 255 / 16.
 // Full-cover span [x0, x1) on row y: a rect set for opaque colors, a span blend
 // otherwise; per pixel this is exactly blend(dst, color, 255) both ways.
-fn fill_span(c: &mut dyn pixelsink::PixelSink, x0: int32, y: int32, x1: int32, color: uint32) {
+fn fill_span<S: pixelsink::PixelSink>(c: &mut S, x0: int32, y: int32, x1: int32, color: uint32) {
   if x1 <= x0 { return; }
   if pixelsink::alpha(color) == 255 { c.span_opaque(x0, y, x1, color | 255); }
   else { c.blend_span(x0, y, x1 - x0, color); }
@@ -141,13 +141,13 @@ pub fn set_fill_aet(on: bool) { AET_ON = on; }
 
 pub fn fill_aet_enabled() -> bool { return AET_ON; }
 
-pub fn fill(c: &mut dyn pixelsink::PixelSink, p: &Path, color: uint32) {
+pub fn fill<S: pixelsink::PixelSink>(c: &mut S, p: &Path, color: uint32) {
   var nul: Vec<int64> = Vec::new();
   fill_rule(c, p, color, true, &mut nul, 0, 0, 0, 0, false);
 }
 
 // Same fill with the nonzero winding rule (TrueType convention: overlapping contours add).
-pub fn fill_nonzero(c: &mut dyn pixelsink::PixelSink, p: &Path, color: uint32) {
+pub fn fill_nonzero<S: pixelsink::PixelSink>(c: &mut S, p: &Path, color: uint32) {
   var nul: Vec<int64> = Vec::new();
   fill_rule(c, p, color, false, &mut nul, 0, 0, 0, 0, false);
 }
@@ -169,7 +169,7 @@ fn mask_set(mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, x
 }
 
 // A run of fully covered pixels: one fill_span on a canvas, one write per pixel into a mask.
-fn emit_full(c: &mut dyn pixelsink::PixelSink, mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, is_mask: bool, x0: int64, y: int64, x1: int64, color: uint32) {
+fn emit_full<S: pixelsink::PixelSink>(c: &mut S, mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, is_mask: bool, x0: int64, y: int64, x1: int64, color: uint32) {
   if is_mask {
     var x = x0;
     while x < x1 { mask_set(mask, mw, mh, mx, my, x, y, 255); x += 1; }
@@ -179,7 +179,7 @@ fn emit_full(c: &mut dyn pixelsink::PixelSink, mask: &mut Vec<int64>, mw: int64,
 }
 
 // One partially covered pixel: gfx::plot on a canvas, one write into a mask.
-fn emit_cov(c: &mut dyn pixelsink::PixelSink, mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, is_mask: bool, x: int64, y: int64, color: uint32, cov: int64) {
+fn emit_cov<S: pixelsink::PixelSink>(c: &mut S, mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, is_mask: bool, x: int64, y: int64, color: uint32, cov: int64) {
   if is_mask { mask_set(mask, mw, mh, mx, my, x, y, cov); return; }
   c.plot(x as int32, y as int32, color, cov as uint32);
 }
@@ -188,10 +188,14 @@ fn emit_cov(c: &mut dyn pixelsink::PixelSink, mask: &mut Vec<int64>, mw: int64, 
 // of a surface whose origin is the path's own coordinate origin. The caller places the path where it
 // wants it and reads the mask back in the same frame of reference. Cover is what a fill plots, so a
 // mask replayed through gfx::plot with cover 255 matches fill_span for an opaque colour exactly.
-// The probe is the caller's: this rasterises into a mask and draws nothing, so any sink of the
-// right size will do, and taking one keeps a surface constructor out of a portable module.
-pub fn coverage_nonzero(probe: &mut dyn pixelsink::PixelSink, p: &Path, out: &mut Vec<int64>, mw: int64, mh: int64) {
-  fill_rule(probe, p, pixelsink::rgba(255, 255, 255, 255), false, out, mw, mh, 0, 0, true);
+// It takes NO sink, because it draws nothing: every emit below is redirected into the mask when
+// is_mask is set, so the sink it passes down is never called. The null sink it makes here is the
+// honest way to say that - the alternative was a sink parameter the caller had to supply and the
+// function would never touch, which made a documented example construct a canvas to rasterise into a
+// mask that never reaches one.
+pub fn coverage_nonzero(p: &Path, out: &mut Vec<int64>, mw: int64, mh: int64) {
+  var probe = pixelsink::null_sink(mw as int32, mh as int32);
+  fill_rule(&mut probe, p, pixelsink::rgba(255, 255, 255, 255), false, out, mw, mh, 0, 0, true);
 }
 
 // One cover row for every fill in the process, grown on demand and never shrunk. A fill returns it
@@ -229,7 +233,7 @@ fn cover_assert_clean(n: int64) {
   }
 }
 
-fn fill_rule(c: &mut dyn pixelsink::PixelSink, p: &Path, color: uint32, even_odd: bool, mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, is_mask: bool) {
+fn fill_rule<S: pixelsink::PixelSink>(c: &mut S, p: &Path, color: uint32, even_odd: bool, mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, is_mask: bool) {
   let n = p.xs.len();
   if n == 0 { return; }
   // Bounds in pixels.
@@ -510,7 +514,7 @@ fn fill_rule(c: &mut dyn pixelsink::PixelSink, p: &Path, color: uint32, even_odd
 // share one color and blending a color over itself is idempotent. Every piece is a simple
 // convex polygon, so the even-odd fill handles each exactly, and no averaged-normal offset
 // polygon (which bowties on zigzags) is ever built. Caps: butt. Joins: bevel.
-fn quad(c: &mut dyn pixelsink::PixelSink, ax: int64, ay: int64, bx: int64, by: int64, cx2: int64, cy2: int64, dx: int64, dy: int64, color: uint32) {
+fn quad<S: pixelsink::PixelSink>(c: &mut S, ax: int64, ay: int64, bx: int64, by: int64, cx2: int64, cy2: int64, dx: int64, dy: int64, color: uint32) {
   var q = new();
   move_to(&mut q, i2f(ax), i2f(ay));
   line_to(&mut q, i2f(bx), i2f(by));
@@ -520,7 +524,7 @@ fn quad(c: &mut dyn pixelsink::PixelSink, ax: int64, ay: int64, bx: int64, by: i
   fill(c, &q, color);
 }
 
-fn tri(c: &mut dyn pixelsink::PixelSink, ax: int64, ay: int64, bx: int64, by: int64, cx2: int64, cy2: int64, color: uint32) {
+fn tri<S: pixelsink::PixelSink>(c: &mut S, ax: int64, ay: int64, bx: int64, by: int64, cx2: int64, cy2: int64, color: uint32) {
   var q = new();
   move_to(&mut q, i2f(ax), i2f(ay));
   line_to(&mut q, i2f(bx), i2f(by));
@@ -541,7 +545,7 @@ fn seg_normal(p: &Path, j: int64, j2: int64, half: int64) -> Vec<int64> {
   return out;
 }
 
-pub fn stroke(c: &mut dyn pixelsink::PixelSink, p: &Path, width: float64, color: uint32) {
+pub fn stroke<S: pixelsink::PixelSink>(c: &mut S, p: &Path, width: float64, color: uint32) {
   let half = f2i(width) / 2;
   if half <= 0 { return; }
   var si: uint64 = 0;
