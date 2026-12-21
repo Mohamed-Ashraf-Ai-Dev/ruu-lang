@@ -2,6 +2,23 @@
  "_source": "per-file cost measured from the TAP of one full run; see measured.*",
  "measured": {
   "run_id": 48270267218,
+  "overrides": {
+   "tests/std_llvm.test.js": {
+    "seconds": 280.0,
+    "run_id": 49836582379,
+    "job_id": 153558540949,
+    "head_sha": "9534615145ca3ca6e2262b503cedf224b0f1826a",
+    "why": "the suite walk killed this file at its 300s cap in 5 of the 8 walks before this change (runs 48912400064, 48965459139, 49414016924, 49692144347, 49841569717), while the same runner class ran it to completion in 280.0s in the run named here, 225 tests 0 fail. The 12.6 in seconds came from run 48270267218 on 9 December and is 22x low for the file as it is now: 280s under a 300s cap is a twenty-second margin."
+   },
+   "tests/width_fp.test.js": {
+    "seconds": 260.3,
+    "run_id": 49995752959,
+    "job_id": 154109872880,
+    "head_sha": "7d8b8fe266828a24ea13ed5152790ae74c9fb15f",
+    "detail": "RUU-RUN: ok tests/width_fp.test.js - 1 tests, 0 fail, 260.3s in CI run 49995752959, job 154109872880 (test lane 2 of 4, node 22) at head 7d8b8fe2. It replaced a local 167.7 s taken on the same tree: the runner was SLOWER on this file by 92.6 s, the opposite of tests/std_all_differential.test.js, where this box takes 113 s and CI took 78 s and 66 s in jobs 150559140214 and 150604100789. Box-versus-runner is per file, not per box, and the first number here was local.",
+    "why": "a new test file with no weight takes the 300 s floor, and 260.3 s under a 300 s floor is a forty-second margin - the std_llvm shape exactly. The cap this produces is 651 s."
+   }
+  },
   "job_id": 148186031222,
   "head_sha": "fee420a5f4deb2be78610751e3885284764d5bfd",
   "event": "pull_request",
@@ -914,7 +931,8 @@
   "tests/std_binary_u8.test.js": 0.7,
   "tests/std_case_shape.test.js": 1.3,
   "tests/std_error_helpers.test.js": 0.8,
-  "tests/std_llvm.test.js": 12.6,
+  "tests/std_llvm.test.js": 280.0,
+  "tests/width_fp.test.js": 260.3,
   "tests/stdcrypto.test.js": 22.4,
   "tests/stdlib_registry.test.js": 109.2,
   "tests/std_plain_return.test.js": 7.4,
@@ -1013,5 +1031,6 @@
   "baseline": 3734,
   "value": 3715,
   "why": "the file-union check proves every file ran, not that its tests were counted. A sum at or below 99.5% of the 3734 tests recorded here means a lane lost cases it should have reported, while a handful of tests of ordinary churn stays above the floor and only warns. 99.5% of 3734 is 3715.33, so the floor is 3715 and a sum of 3715 or less is red."
- }
+ },
+ "_shape": "Measured 21 Dec against the recorded figures: the ordinary body of this table is accurate to about 1.3x either way (conformance 9.0 recorded / 7.6 measured, dist 28.0 / 29, font_coverage 3.9 / 5, backend_target_natives 1.5 / 2, biometric 0.5 / 0). The error is concentrated in the heavy compiling tail, where the single cached source run recorded the build as free: std_llvm 12.6 recorded and not finished inside 100 s, stdruu_ext 3.7 and not finished inside 105 s, conformance-sweep 34 and not finished inside 50 s. So lane estimates built on this table are sound for the ordinary 400 and optimistic exactly for the suites a cap would kill - which means the caps for the compiling suites were never usable, and a killed run there is indistinguishable from a caught one. Re-time one with tools/time-suite.mjs and commit the number it writes; a recorded number is replaced only when the suite completed."
 }
