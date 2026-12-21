@@ -1,0 +1,42 @@
+name: device stages on label
+
+# THE ESCAPE HATCH FOR THE PATH FILTERS ON THE DEVICE STAGES.
+#
+# arabic-device.yml and android-startup.yml no longer start on every pull request: they start when the
+# diff touches something that can move what they build or measure. A path filter is a guess, and the
+# guess will be wrong sometimes - a change under tests/ that really does move startup, a refactor that
+# looks local and is not.
+#
+# The hatch is a label rather than a wider filter, because a wider filter is wrong every day and a
+# label is wrong never: put `run-device-stages` on the PR and this workflow dispatches both stages
+# against that head. The dispatch shows up as checks on the same commit, so the PR sees them.
+#
+# It is a separate workflow because a `labeled` event on the filtered workflows would still be subject
+# to their path filter - GitHub evaluates paths against the pull request's diff, not against the
+# event - so a label could not reopen a door the filter had closed.
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  dispatch:
+    if: github.event.label.name == 'run-device-stages'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Dispatch both device stages for this head
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          echo "label run-device-stages on #${{ github.event.pull_request.number }}: dispatching both stages for $HEAD_REF at $HEAD_SHA"
+          gh workflow run arabic-device.yml --ref "$HEAD_REF"
+          gh workflow run android-startup.yml --ref "$HEAD_REF"
+          echo "dispatched; the runs appear as checks on $HEAD_SHA"
