@@ -135,8 +135,9 @@ if (doc) {
     if (r.error) return `SKIPPED: ${String(r.error).slice(0, 160)}`;
     if (r.backend !== 'llvm') return 'upper bound (node GC), not a verdict';
     if (r.instrument !== 'exact counter' || typeof r.blocksPer !== 'number') {
-      // A saturated counter is not a missing measurement, it is a measurement that says it is void.
-      // The tool refuses it; this line repeats the reason rather than calling it "no measurement".
+      // A counter that refused a row is not a missing measurement, it is a measurement that says it is
+      // void (no allocation call at all, or a free the counter could not account for). The tool refuses
+      // it; this line repeats the reason rather than calling it "no measurement".
       return r.exactErr ? `NOT JUDGED: ${String(r.exactErr).slice(0, 200)}` : 'NOT JUDGED: no exact measurement';
     }
     // THE VERDICT IS THE SHARED ONE (tools/leak/verdict.mjs). This file judges the same rows as
