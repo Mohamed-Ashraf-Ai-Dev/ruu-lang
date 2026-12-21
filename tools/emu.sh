@@ -359,6 +359,59 @@ launch() {
   sleep 5
 }
 
+# COLD-START TIMING. `am start -W` prints TotalTime and WaitTime for one launch, on a real Android
+# image, in the job that already installs and launches the app - so startup time stops being the one
+# axis with no number at all. Two rules make the number comparable rather than decorative: it is a
+# COLD start (force-stop before every launch, never a warm page cache), and it names what it measured
+# (the APK, its sha256, and the head). Two launches are recorded, because first-launch-after-install
+# and second-launch-after-force-stop are different quantities and the difference is most of what
+# "cold" means. If the image's am prints no TotalTime, that is recorded as what it printed instead of
+# being dropped - an unusable instrument named is worth more than a missing line.
+startup_record() { # <label> <package> <am start output>
+  local label="$1" pkg="$2" out="$3" total wait status
+  total=$(printf '%s\n' "$out" | tr -d '\r' | awk -F': ' '/^ *TotalTime:/{print $2; exit}')
+  wait=$(printf '%s\n' "$out" | tr -d '\r' | awk -F': ' '/^ *WaitTime:/{print $2; exit}')
+  status=$(printf '%s\n' "$out" | tr -d '\r' | awk -F': ' '/^ *Status:/{print $2; exit}')
+  if [ -z "$total" ]; then
+    printf 'startup %s package=%s am-start-printed-no-total: %s\n' "$label" "$pkg" \
+      "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)" | tee -a "$SHOTS/startup.txt" "$SHOTS/taps.txt"
+    return 0
+  fi
+  printf 'startup %s package=%s TotalTime=%s WaitTime=%s Status=%s\n' \
+    "$label" "$pkg" "$total" "${wait:-?}" "${status:-?}" | tee -a "$SHOTS/startup.txt" "$SHOTS/taps.txt"
+}
+
+launch_timed() { # <package> - two cold launches, app left running, both numbers recorded
+  local pkg="$1" comp out round apk_path apk_sha
+  comp="$pkg/dev.ruu.app0.MainActivity"
+  apk_path=$(find out/nogate -maxdepth 1 -type f -name '*.apk' 2>/dev/null | sort | sed -n '1p')
+  apk_sha=$([ -n "$apk_path" ] && sha256sum "$apk_path" | cut -d' ' -f1 || echo unknown)
+  printf 'startup head=%s apk=%s sha256=%s package=%s component=%s abilist=%s api=%s cold=force-stop-before-each-launch\n' \
+    "${GITHUB_SHA:-unknown}" "${apk_path:-unknown}" "$apk_sha" "$pkg" "$comp" \
+    "$(adb shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r')" \
+    "$(adb shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r')" | tee -a "$SHOTS/startup.txt"
+  for round in first-after-install second-after-force-stop; do
+    adb logcat -c >/dev/null 2>&1 || true
+    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+    sleep 1
+    out=$(adb shell am start -W -n "$comp" 2>&1)
+    startup_record "$round" "$pkg" "$out"
+    sleep 1
+  done
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    {
+      echo
+      echo "### Cold start (x86_64 emulator, not the phone)"
+      echo
+      echo '```'
+      cat "$SHOTS/startup.txt"
+      echo '```'
+      echo
+      echo "Force-stopped before each launch, so this is a cold start; the APK and the head are in the block above because a number without them cannot be compared to the next one."
+    } >> "$GITHUB_STEP_SUMMARY"
+  fi
+}
+
 # run_app <package> <prefix> <seconds-to-draw>
 run_app() {
   local pkg=$1
@@ -917,7 +970,7 @@ app_stage() {
   local apk
   apk=$(apk_or_fail app "$pkg") || return 1
   install_strict "$apk" "$pkg" || return 1
-  launch "$pkg"
+  launch_timed "$pkg"
   local pid
   pid=$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')
   if [ -z "$pid" ]; then
@@ -953,6 +1006,25 @@ app_stage() {
       *) echo "::error::$pkg resolved no device face ($kitline): this image ships faces, so a fallback here is a failed run" | tee -a "$SHOTS/taps.txt"
          return 1 ;;
     esac
+  fi
+
+  # DID THE APP COMPUTE THE THING THIS RUN EXISTS TO CHECK? The three checks above say the app is
+  # running, that the frame has pixels in it and that the kit built a device font chain. None of them
+  # says a label was LAID OUT rather than collapsed: a label whose every glyph lands at one pen
+  # position draws a perfectly usable frame and resolves a face, so the picture looks right and the
+  # job is green. RUU_APP_EXPECT is a regex the app's own log line has to match, and the line must not
+  # say ok=false - the same convention the kitface line uses, because the app knows whether its own
+  # number is right and a host guessing from pixels does not.
+  if [ -n "${RUU_APP_EXPECT:-}" ]; then
+    adb logcat -d -s ruu:I > "$SHOTS/app-logcat.txt" 2>/dev/null || true
+    expect_out=$(python3 tools/app_expect.py "$SHOTS/app-logcat.txt" "$RUU_APP_EXPECT" 2>&1)
+    expect_rc=$?
+    printf '%s\n' "$expect_out" | tee -a "$SHOTS/taps.txt"
+    if [ "$expect_rc" -ne 0 ]; then
+      echo "::error::$pkg did not print a line matching '$RUU_APP_EXPECT' with ok other than false: the checker's own output is in taps.txt, the device log is app-logcat.txt and the frame is app.png" | tee -a "$SHOTS/taps.txt"
+      dump_state "$pkg" app-expect-fail
+      return 1
+    fi
   fi
   return 0
 }

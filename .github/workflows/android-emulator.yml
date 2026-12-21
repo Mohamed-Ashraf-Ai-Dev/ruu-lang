@@ -65,6 +65,20 @@ on:
       app_name:
         description: App label of the built APK (the launcher name, not the package).
         default: Ruu Kit
+      module_root:
+        description: >-
+          Module root the requested app builds against, passed to the build as --module-root. Empty
+          keeps the default. An app that draws through engine/gpu needs "engine/gpu", or every gfx::
+          name is unknown and the build fails before the emulator starts.
+        default: ""
+      app_expect:
+        description: >-
+          Optional regex that a line of the app's own device log has to match, for a run whose point
+          is a number the app prints rather than a picture. The app stage fails when no line matches,
+          and when the matching line says ok=false. Empty means the app stage checks only that the
+          app ran and drew a usable frame. Example:
+          "labelwidth glyphs=[0-9]+ width=[0-9]+ one=[0-9]+ ok=(true|false)".
+        default: ""
       require_kitface:
         description: >-
           "true" makes the app stage require that the app built a device font chain and that it
@@ -191,6 +205,7 @@ jobs:
           APP_ENTRY: ${{ inputs.app_entry }}
           APP_PACKAGE: ${{ inputs.app_package }}
           APP_NAME: ${{ inputs.app_name }}
+          APP_MODULE_ROOT: ${{ inputs.module_root }}
         run: |
           set -euo pipefail
           # A scheduled event cannot see `inputs`, so all three arrive empty there and the step used to
@@ -212,8 +227,11 @@ jobs:
             exit 1
           fi
           mkdir -p out/app
+          # set -e: a bare `[ -n ... ] && ...` would exit the step when the input is empty.
+          root_args=()
+          if [ -n "$APP_MODULE_ROOT" ]; then root_args=(--module-root="$APP_MODULE_ROOT"); fi
           node bin/ruu.js build android "$APP_ENTRY" --package="$APP_PACKAGE" --name="$APP_NAME" \
-            --version-code=51 --type=debug-apk --out=out/app
+            --version-code=51 --type=debug-apk --out=out/app ${root_args[@]+"${root_args[@]}"}
           # The APK that has to exist is the one for THIS package. A build that reports success and
           # leaves an APK for something else installs the wrong app and screenshots it as if it were
           # the answer, so the package is read out of the artifact's manifest, not out of its name.
@@ -372,6 +390,8 @@ jobs:
           # they always did. Set, it is the package the app stage installs and screenshots.
           RUU_APP_PACKAGE: ${{ steps.app.outputs.requested }}
           RUU_REQUIRE_KITFACE: ${{ inputs.require_kitface }}
+          # The line the app has to print for this run to pass. Empty keeps the stage as it was.
+          RUU_APP_EXPECT: ${{ inputs.app_expect }}
           # Seconds between launch and capture. The app stage fails if no usable PNG comes back.
           RUU_APP_WAIT: "8"
         run: |
@@ -408,6 +428,32 @@ jobs:
             sed -n 1,40p /tmp/abi-install.txt
             exit 1
           fi
+
+      # The summary is what gets screenshotted and forwarded, so what this evidence IS belongs in it
+      # rather than in a message someone has to remember.
+      - name: Say in the summary what this run is evidence of
+        if: always()
+        env:
+          APP_ENTRY: ${{ inputs.app_entry }}
+          APP_PACKAGE: ${{ inputs.app_package }}
+          APP_EXPECT: ${{ inputs.app_expect }}
+          IMAGE: ${{ inputs.system_image }}
+          API: ${{ inputs.api_level }}
+        run: |
+          {
+            echo "## What this run is evidence of"
+            echo
+            echo "**Emulator-confirmed, never device-confirmed.** This ran on an x86_64 system image"
+            echo "(\`$IMAGE\`, API \`$API\`) under SwiftShader: it is not the phone's architecture and it is"
+            echo "not a phone. It is still worth having for a defect that is only reachable through a real"
+            echo "/system/fonts face, which this image has and no host render does."
+            echo
+            echo "Requested app: \`$APP_ENTRY\` as \`$APP_PACKAGE\`."
+            if [ -n "$APP_EXPECT" ]; then
+              echo
+              echo "Required line: \`$APP_EXPECT\` - the run fails when the app does not print it, or prints it with \`ok=false\`."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         if: always()
