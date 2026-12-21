@@ -1729,6 +1729,14 @@ function fieldStringElementsBuiltHere(g, name, field, nodes) {
     // this proof did not see built.
     if (n.type === 'Assign' && n.target && n.target.type === 'Index' && isF(n.target.object)) { ok = false; return; }
     if (n.type === 'Assign' && isF(n.target)) { ok = false; return; }
+    // A CALL THAT IS HANDED THE STRUCT CAN PUSH INTO THE FIELD, and this walk cannot see inside the
+    // callee. Without this veto a block whose only push happens in a callee contains no push at all,
+    // the grant fires on that silence, and the drop frees whatever the callee put in - including a
+    // static literal: `add(&mut b, "k")` aborted with "munmap_chunk(): invalid pointer", exit 134,
+    // on e6477ddf. Silence is not proof here, which is the same lesson as a predicate that reads the
+    // wrong field name.
+    if (n.type === 'Call' && Array.isArray(n.args)
+      && n.args.some((a) => isP(a) || (a && a.type === 'Borrow' && isP(a.operand)))) { ok = false; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
       if (v && typeof v === 'object') walk(v);
