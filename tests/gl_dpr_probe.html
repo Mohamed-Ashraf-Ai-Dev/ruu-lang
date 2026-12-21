@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>glprobe</title>
+<body><pre id="out">running</pre></body>
+<script type="module">
+import { installGlHost } from '../compiler/backend/gl_host.js';
+
+const out = (s) => { document.getElementById('out').textContent = s; document.title = s; };
+
+const canvas = document.createElement('canvas');
+const host = {
+  err: (m) => console.log('host.err ' + m),
+  ui_create: (kind) => 1,
+  $el: (hd) => canvas,
+};
+installGlHost(host, document);
+
+const W = 360, H = 640;
+const hd = host.gl_canvas(W, H);
+const id = host.gl_create(hd, false);
+host.gl_use(id);
+// The host's own resize entry point, called the way an app calls it.
+host.gl_resize(W, H);
+
+// A scene with a hard edge, so a scaled-up surface and a real one differ in pixels:
+// clear to black, then scissor a 180x320 rect and clear it white. A 1:1 surface puts the
+// rect at pixels 0..179 x 0..319; a surface that is really 3x with a 1x viewport puts it
+// in the same logical place but with 1/9 the pixels changed.
+const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+host.gl_viewport(0, 0, W, H);
+host.gl_clear_color(0, 0, 0, 1);
+host.gl_clear(0x4000);
+host.gl_enable(0x0C11); // SCISSOR_TEST
+host.gl_scissor(0, 0, W / 2, H / 2);
+host.gl_clear_color(1, 1, 1, 1);
+host.gl_clear(0x4000);
+host.gl_disable(0x0C11);
+host.gl_scissor(0, 0, W, H);
+
+// Read the whole backing store back and count the white pixels.
+// The backing store, straight from the context: gl_canvas_w/h report LOGICAL size now, which is
+// what a program draws in, so the buffer size is asked for where it lives.
+const bw = gl.drawingBufferWidth, bh = gl.drawingBufferHeight;
+const px = new Uint8Array(bw * bh * 4);
+gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, px);
+let white = 0;
+for (let i = 0; i < px.length; i += 4) if (px[i] > 200 && px[i + 1] > 200 && px[i + 2] > 200) white++;
+
+out(JSON.stringify({
+  dpr: host.gl_dpr(),
+  canvas_width: canvas.width, canvas_height: canvas.height,
+  logical_w: host.gl_canvas_w(), logical_h: host.gl_canvas_h(),
+  drawing_buffer_w: bw, drawing_buffer_h: bh,
+  white_px: white,
+  total_px: bw * bh,
+}));
+// The completion signal the chrome helper waits for. A page that never sets it is reported as a
+// timeout rather than as a pass with no output.
+document.body.dataset.ready = '1';
+</script>

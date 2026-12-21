@@ -27,6 +27,9 @@ DEFS="-DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_DEPRECATE
 
 one() { # <out.a> <extra zig cc flags...>
   out=$1; shift
+  # A build of all three archives takes about a minute, most of it one C file compiled three times.
+  # Silence for that long reads as a hang, so each target says what it is doing.
+  echo "sqlite: building $out${1:+ ($1)}" >&2
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   "$Z" cc -O2 -fPIC -ffunction-sections -fdata-sections $DEFS "$@" -c "$DIR/sqlite3.c" -o "$tmp/sqlite3.o"

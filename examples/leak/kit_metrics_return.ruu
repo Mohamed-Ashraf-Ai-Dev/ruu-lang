@@ -1,0 +1,21 @@
+import ttf;
+// THE KIT'S PER-FRAME SHAPE: a struct holding a face (and a Vec beside it) returned by value from a
+// call, once per frame. The face is a copy of a module global, which is what the kit's two face
+// functions do. Nothing is drawn: this measures the return, not the draw.
+struct M2 { f: ttf::Font, titles: Vec<string> }
+var F0: ttf::Font = ttf::parse(binary::zero(0));
+fn face_metrics() -> M2 { return M2 { f: F0, titles: Vec::new() }; }
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0; var acc: int64 = 0;
+  while i < n {
+    {
+      var m: M2 = face_metrics();
+      acc = acc + (m.titles.len() as int64);
+    }
+    i += 1;
+  }
+  print("done kit-metrics-return " + to_string(n) + " acc {acc}");
+  return core::ok(());
+}

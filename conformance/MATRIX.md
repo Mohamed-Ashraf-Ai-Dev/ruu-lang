@@ -3,8 +3,8 @@
 Reference: `interpreted` (`ruu run`). Programs: 231 (the 18 in `examples/` and the 213 in
 `conformance/programs/` when this run was recorded). Backends compared: js, llvm, wasm.
 
-This file is the record of one run and it predates the current program set: the tree now holds 242
-programs (18 examples and 224 conformance programs), so the 11 conformance programs added since
+This file is the record of one run and it predates the current program set: the tree now holds 244
+programs (20 examples and 224 conformance programs), so the 11 conformance programs added since
 this run are not measured here. `node conformance/run.js` regenerates this file over the whole
 set; the counts below are what that run measured, not a claim about the programs it did not run.
 
