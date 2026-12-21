@@ -93,3 +93,31 @@ request; the documentation is part of the change.
 files that belong to a branch you are not on. That has contaminated two pull requests here. Stage the
 paths you changed, and read `git status` before you commit. An unexpected untracked file is a
 question about where it came from, not something to sweep into the commit.
+
+### Attribute a red by swapping one file
+
+When a job goes red on a branch that changes more than one thing, do not guess which change did it
+and do not bisect with a rebuild per commit. Swap one file for its version at an older commit,
+rerun the suite that was red, and see whether the red clears.
+
+Worked example, 21 December 2026: #438's CI run 50776699495 had seven jobs red - smoke, all four
+test lanes, `kitfont device artifact` and `arabic positioning against the font`. Replacing
+`compiler/backend/llvm.js` with its version at `5b90647f`, and touching nothing else, turned every
+one of them green:
+
+| suite | at the head | with `llvm.js` at `5b90647f` |
+| --- | --- | --- |
+| `tests/arabic_hb.test.js` | 2 fail | 2 pass |
+| `tests/kitfont_device.test.js` | 1 fail | 1 pass |
+| `tests/network.test.js` | 1 fail | 12 pass |
+| `tests/leak_struct_fields.test.js` | 1 fail | 0 fail |
+| `tests/ttf_cmap12.test.js` | 1 fail | 0 fail |
+
+Seven jobs, one file, one commit. Bisecting the branch's twenty-five commits with a full CI run
+each would have cost seven runs from a shared runner pool that was at that moment starving main's
+own post-merge certification.
+
+Two rules make the swap mean something: change exactly one file, and rerun the suite that was red
+rather than one you chose. If the red clears, that file holds the defect and the next question is
+where inside it. If it does not, the swap has excluded that file, and that is a result too - it
+costs one local run instead of one CI run to learn.
