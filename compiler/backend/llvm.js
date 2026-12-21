@@ -1210,6 +1210,7 @@ function withCtx(g, name, f) {
 function nonRetainingBorrowParam(g, fnName, paramIdx, depth, seen, onlyField = null) {
   return withCtx(g, fnName, () => nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField));
 }
+const KEEPS_NOTHING_STRING_BUILTINS = new Set(['len', 'byte_len', 'char_len', 'print']);
 function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = null) {
   if (depth > 4) return false;
   const fnDecl = g.fnByName?.get(fnName);
@@ -1217,10 +1218,16 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
   if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
   const sig = g.fnTypes?.get(fnName);
   const pty = sig?.params?.[paramIdx]?.ty;
-  if (!pty || pty.k !== 'ref' || !pty.inner || pty.inner.k !== 'named') return false;
+  // A BY-VALUE STRING PARAMETER IS ASKED THE SAME QUESTION. The walk below is type-agnostic - it asks
+  // whether the parameter is stored, returned or handed to something that could keep it - and the
+  // `ref` gate in front of it was about which parameters the rule had been asked about, not about
+  // what the walk can answer. A string parameter the callee only reads or copies keeps nothing, so a
+  // temporary the caller built for that argument can be freed at the call site.
+  const byValueString = !!pty && String(typeName(pty) ?? pty.name ?? '') === 'string';
+  if (!byValueString && (!pty || pty.k !== 'ref' || !pty.inner || pty.inner.k !== 'named')) return false;
   // A struct parameter or a Vec parameter. The rest of this walk is type-agnostic: it asks whether
   // the parameter is stored, returned or handed to something that could keep it.
-  const innerOk = pty.inner.kind === 'struct' || pty.inner.name === 'Vec';
+  const innerOk = byValueString || pty.inner.kind === 'struct' || pty.inner.name === 'Vec';
   if (!innerOk) return false;
   const pm = fnDecl.params[paramIdx];
   if (!pm || !pm.name) return false;
@@ -1234,7 +1241,7 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
   // one 24-byte Vec block per redraw on the kitweb page.
   if (seen.has(key)) return true;
   seen.add(key);
-  const isMut = !!pty.mut;
+  const isMut = byValueString ? false : !!pty.mut;
   const name = pm.name;
   let ok = true;
   const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
@@ -1269,6 +1276,29 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
     if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && rootsAtP(n.callee.object) && VEC_METHODS.has(n.callee.name)) {
       for (const a of n.args ?? []) walk(a);
       return;
+    }
+    // OPERATIONS THAT KEEP NOTHING OF A STRING ARGUMENT. len walks the bytes and returns a count;
+    // print copies into stdout's buffer; a push into a Vec<string> copies the string into the
+    // vector's slot, which is why the caller's block is orphaned rather than owned by the vector
+    // (measured: the vector's drop frees its own copy). The list is closed on purpose - an operation
+    // not named here still vetoes, so a callee this proof cannot answer for keeps its pin.
+    if (byValueString) {
+      const isPush = (n.type === 'MethodCall' && n.name === 'push')
+        || (n.type === 'Call' && n.callee && n.callee.type === 'Field' && n.callee.name === 'push');
+      if (isPush) {
+        const recv = n.object ?? n.callee.object;
+        // A `&mut Vec<string>` receiver renders with its reference, so the element test is made on the
+        // type behind it: the push copies the string either way.
+        const rt = String(typeName(recv?.ty) ?? recv?.ty?.name ?? '').replace(/^&(mut )?/, '');
+        const args = n.args ?? [];
+        // The receiver's type is often unresolved in this pass, so an empty render is not a refusal:
+        // the pushed value is the by-value string parameter itself, and a Vec whose element is not a
+        // string cannot be handed one.
+        if ((rt === '' || /^Vec<string>$/.test(rt)) && args.length === 1 && isP(args[0])) return;
+      }
+      if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+        && n.callee.segments.length === 1 && KEEPS_NOTHING_STRING_BUILTINS.has(n.callee.segments[0])
+        && (n.args ?? []).some((a) => isP(a) || (a && a.type === 'Borrow' && isP(a.operand)))) return;
     }
     if (n.type === 'Call' && Array.isArray(n.args)) {
       const cp = n.callee;
@@ -2483,6 +2513,11 @@ function freshStringValue(g, fnDecl, n, depth) {
         if (v && typeof v === 'object') walk(v, x, k);
       }
     };
+    // A CALLER WITH NO FUNCTION TO ASK ABOUT gets "no": the answer is a fact about a body, and a null
+    // here used to be dereferenced (`Cannot read properties of null (reading 'body')`) by the first
+    // caller that passed one - the argument-temporary free, which asks about an expression that is
+    // not a Path at all and only reached this branch when the path check missed.
+    if (!fnDecl?.body) return false;
     walk(fnDecl.body, null, null);
     if (decls.length !== 1 || !decls[0].init) return false;
     for (const m of mentions) {
@@ -11894,6 +11929,7 @@ FnGen.prototype.call = function (e) {
       throw new UnsupportedByBackend('llvm', e, `no function is compiled for '${t.fn}' (a Vec constructor or a std call this backend does not handle)`);
     }
     if (sig.cabi) return this.cCall(sig, e);
+    const pendingFrees = [];
     const args = sig.params.map((p, i) => {
       let v = this.expr(e.args[i]);
       // Passing a plain value where the parameter is ?T wraps it as some; a concrete
@@ -11941,14 +11977,25 @@ FnGen.prototype.call = function (e) {
           v = new V('ptr', c, v.ruuTy, v.ty);
         }
       }
+      // A string built in this argument position and consumed by a callee proven to keep no reference
+      // to the pointer: nothing else can free the buffer, so the call site does. The proof is
+      // nonRetainingBorrowParam, the same walk that keeps a local's scope-end free alive, extended to
+      // a by-value string parameter and to the operations that copy instead of keeping (len, print,
+      // a push into a Vec<string>). A callee it cannot answer for simply does not get the free.
+      if (p.lty === 'ptr' && typeName(p.ty) === 'string'
+        && freshStringValue(this.g, null, e.args[i], 0)
+        && nonRetainingBorrowParam(this.g, t.fn, i, 0, new Set())) pendingFrees.push(v.text);
       return `${p.lty} ${v.text}`;
     }).join(', ');
+    const freeTemps = () => { for (const f of pendingFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`); };
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
+      freeTemps();
       return new V('void', 'void', null, null);
     }
     const r = this.reg();
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
+    freeTemps();
     const rv = new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
     // A string this callee built belongs to the caller: every return in its body hands out a block
     // the callee built and nobody else holds (freshStringReturn), so the consumers that keep no
