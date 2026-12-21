@@ -121,3 +121,21 @@ Two rules make the swap mean something: change exactly one file, and rerun the s
 rather than one you chose. If the red clears, that file holds the defect and the next question is
 where inside it. If it does not, the swap has excluded that file, and that is a result too - it
 costs one local run instead of one CI run to learn.
+
+### A push to a pull request branch cancels the runs already queued on it
+
+`ci.yml`'s concurrency group is `ci-<event>-<ref>` with `cancel-in-progress` true for
+`pull_request`. A second push to the same branch is a new event in the same group, so it cancels
+the run in flight and every run still queued at the previous head.
+
+That is what makes "one head per PR while a run is queued" a rule about keeping evidence alive
+rather than a preference. If a gate is queued at head A and you push head B, the run that would
+have reported on A is cancelled, and a cancelled run measured nothing: the green you were waiting
+for never arrives and the red you would have had to read is never printed.
+
+So wait for the queued run to report, or for every run at that head to report, before re-heading.
+When the queued run is the required one, wait for that one specifically - the other workflows at
+the same head can report first, and pushing on those cancels the same group. Worked example:
+#438 at `5e0928bdc` had four runs queued and `android-startup` reported success first; a push
+then would have cancelled the `CI` run, which was the required gate, along with the arabic device
+stage and the device bridge, all still queued at that head.
