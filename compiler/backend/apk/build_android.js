@@ -360,6 +360,9 @@ export function androidBuildArgs(raw) {
     keyAlias: raw.keyAlias,
     passFile: raw.passFile,
     netAllow: raw.netAllow ?? [],
+    // --lto reaches the llvm emit: on Android the .so is all of the app's code, so it is where
+    // link-time optimization has the most to give (see the android branch of crossEmit).
+    lto: !!raw.lto,
     gate: !!raw.gate,
     fullBleed: !!raw.fullBleed,
     link: raw.link ?? [],
@@ -619,7 +622,7 @@ export const ANDROID_ABIS = [
 export async function buildAndroid(opts) {
   const {
     appFile, pkg, label, iconPath, permissions, versionCode = 1, versionName = '1.0',
-    type = 'debug-apk', fullscreen = true, orientation = null, minSdk, targetSdk, keystorePath, keyAlias, passFile, outDir,
+    type = 'debug-apk', lto = false, fullscreen = true, orientation = null, minSdk, targetSdk, keystorePath, keyAlias, passFile, outDir,
     compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow = [], link = [], gate = false, fullBleed = false, log,
     links = [], queries = [], allowBackup, largeHeap, windowSoftInputMode, splash = null,
     services: projectServices = [], receivers: projectReceivers = [],
@@ -652,7 +655,7 @@ export async function buildAndroid(opts) {
         link, target, jniClass: `${WRAPPER_PKG}.Program`,
         ...androidEmitPolicy(capList(), netAllow),
         // Android: the OS app sandbox is the boundary, so os::env/os::args and absolute app-data paths work by default
-        mode: 'release', lto: false, title: pkg,
+        mode: 'release', lto, title: pkg,
       });
     } catch (e) {
       // A checkout that has the arm64 vendored archives but not the x86_64 ones keeps building the

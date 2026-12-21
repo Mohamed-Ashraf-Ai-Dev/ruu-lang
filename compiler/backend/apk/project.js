@@ -266,6 +266,9 @@ export async function buildProjectZip(opts) {
     compileFileToIr: opts.compileFileToIr, getBackend: opts.getBackend, projectFor: opts.projectFor,
     capabilityErrors: opts.capabilityErrors, loadFile: opts.loadFile,
     netAllow: opts.netAllow ?? [], link: opts.link ?? [], gate: !!opts.gate, fullBleed: !!(opts.fullBleed || m.fullBleed),
+    // --lto is the llvm emit's flag and applies to a zip project the same way (see crossEmit's
+    // android branch): the .so carries all of the app's code, so it is where LTO pays on Android.
+    lto: !!opts.lto,
     links: (opts.links && opts.links.length ? opts.links : m.links), queries: (opts.queries && opts.queries.length ? opts.queries : m.queries),
     allowBackup: m.allowBackup, largeHeap: m.largeHeap, windowSoftInputMode: m.windowSoftInputMode,
     services: m.services, receivers: m.receivers,
