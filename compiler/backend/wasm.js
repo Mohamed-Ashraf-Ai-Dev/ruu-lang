@@ -15,7 +15,7 @@ import { writeFileSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { UnsupportedByBackend } from './errors.js';
+import { UnsupportedByBackend, BackendEnvironmentRefusal } from './errors.js';
 import { pipeGone } from './pipe_gone.js';
 import { llvmInternals } from './llvm.js';
 import { sourceDir as sourceDirOf } from './js.js';
@@ -342,10 +342,10 @@ export default {
 
   emit(unit, opts = {}) {
     if (opts.target && opts.target !== 'host' && opts.target !== 'wasm32-wasi' && opts.target !== 'html') {
-      throw new UnsupportedByBackend('wasm', null, `the wasm backend only builds wasm32-wasi; --target '${opts.target}' belongs to --backend=llvm`);
+      throw new BackendEnvironmentRefusal('wasm', `the wasm backend only builds wasm32-wasi; --target '${opts.target}' belongs to --backend=llvm`);
     }
     const zig = findZig();
-    if (!zig) throw new UnsupportedByBackend('wasm', null, 'zig cc toolchain not found on this machine');
+    if (!zig) throw new BackendEnvironmentRefusal('wasm', 'zig cc toolchain not found on this machine');
     opts = { ...opts, srcDir: opts.srcDir ?? sourceDirOf(unit.program) };
     let ll, gen;
     // The collector is a build flag (RUU_WASM_GC=1, or opts.gc), off by default. It needs a page build (host
@@ -395,9 +395,9 @@ export default {
       const cc = (args) => {
         try { return execFileSync(zig, ['cc', '-target', 'wasm32-wasi', ...args], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) {
           const step = args.includes('-c') ? `compiling ${args[args.indexOf('-c') + 1]}` : 'linking program.wasm';
-          if (e.signal || e.status === null) throw new UnsupportedByBackend('wasm', null, `the wasm build failed while ${step}: the C compiler was killed by ${e.signal ?? 'a signal'}. This is usually the machine running out of memory: wasm code generation needs far more memory than native for a function with thousands of locals. Split the function, or build with --backend=llvm`);
+          if (e.signal || e.status === null) throw new BackendEnvironmentRefusal('wasm', `the wasm build failed while ${step}: the C compiler was killed by ${e.signal ?? 'a signal'}. This is usually the machine running out of memory: wasm code generation needs far more memory than native for a function with thousands of locals. Split the function, or build with --backend=llvm`);
           const err = String(e.stderr ?? e.message).split('\n').filter((l) => l.trim()).slice(0, 8).join('\n');
-          throw new UnsupportedByBackend('wasm', null, `the wasm build failed while ${step} (compiler exit ${e.status}):\n${err}`);
+          throw new BackendEnvironmentRefusal('wasm', `the wasm build failed while ${step} (compiler exit ${e.status}):\n${err}`);
         }
       };
       // -Os on both compiles: a game-sized module is 24% smaller than at -O1 (131468 to 99816 bytes) and

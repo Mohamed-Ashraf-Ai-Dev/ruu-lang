@@ -12,6 +12,7 @@ import { LexError } from '../compiler/lexer/lexer.js';
 import { ParseError } from '../compiler/parser/parser.js';
 import { describeInternalError, installCrashHandlers, writeCrashReport, exitAfterDrain } from '../compiler/tools/internal-error.js';
 import { getBackend, listBackends, BackendError } from '../compiler/backend/index.js';
+import { BackendEnvironmentRefusal } from '../compiler/backend/errors.js';
 import { SURFACE_BY_TARGET } from '../compiler/modules/loader.js';
 import { PackageError, renderPackageError } from '../compiler/package/errors.js';
 import { addDependency, findProjectRoot, importChecker, prepareEntry, removeDependency, relock, verifyProject, renderTree } from '../compiler/package/project.js';
@@ -322,6 +323,13 @@ function fail(file, e) {
     // file, instead of reporting a compiler bug.
     console.error(`${file}: error[E-MAIN]: ${e.message}`);
     console.error('  a program needs fn main() before it can be run or built');
+  } else if (e instanceof BackendEnvironmentRefusal) {
+    // A refusal about the MACHINE, not about the program: the toolchain, a flag or a target is
+    // missing, and there is no line in the program to point at. It carries its own code so the
+    // reader can tell it from a refusal about his code without reading the sentence - the two call
+    // for opposite actions. No position is printed, because inventing one would send him to a line
+    // that has nothing wrong with it.
+    console.error(`${file}: error[E-BACKEND-ENV]: ${e.message}`);
   } else if (e instanceof BackendError) {
     const where = e.line ? `${e.line}:${e.col}: ` : '';
     console.error(`${file}:${where}error[E-BACKEND]: ${e.message}`);
