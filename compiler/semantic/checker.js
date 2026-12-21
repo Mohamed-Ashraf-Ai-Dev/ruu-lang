@@ -523,8 +523,11 @@ export class Checker {
     // A `_check` function that reaches an extern cannot be a compile-time check: a check runs in the
     // interpreter at build time, where there is no host. Refused at the module, once, rather than on
     // the first build that happens to call the marked function.
-    // The extern names come from the declarations themselves: `this.externC` is read at path() but
-    // never assigned anywhere in this file, so a check that relied on it would never fire.
+    // The extern names come from the declarations themselves rather than from `this.externC`, which
+    // is populated only in the `extern "C"` branch (checker.js, resolveSignature) and therefore does
+    // not hold the `extern "js"` names this guard has to catch. A checking function that calls a js
+    // host function is exactly the case that matters, so the set is built here from every extern
+    // declaration whatever its ABI.
     const externNames = new Set();
     for (const [k, sig] of this.fns) {
       if (!sig?.node?.extern) continue;
