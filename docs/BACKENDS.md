@@ -516,12 +516,12 @@ portable dispatch against Node's SHA-256 on padding and block boundaries.
 
 The baseline in every mode: PIE, full RELRO (`-z relro -z now`), non-executable stack, `-fstack-protector-strong` and `_FORTIFY_SOURCE=2` on the C runtime.
 
-`--lto` adds `-flto` to the compile and link steps. It is refused with `--mode=debug`, and on the Android and Windows targets. With `--lto` the `program.o` written next to the binary is LLVM bitcode, not a linkable object; use `program` and `program.ll`.
+`--lto` adds `-flto` to the compile and link steps, and it applies to an Android build: the `.so` is all of the app's code, so that is where it saves the most (a hello-world APK measured 1,448,914 bytes without it and 744,426 with, and its x86_64 library 628,064 to 267,640; the same library still runs and its JNI entry points are unchanged). It is refused with `--mode=debug`, and on the Windows and macOS targets. With `--lto` the `program.o` written next to the binary is LLVM bitcode, not a linkable object; use `program` and `program.ll`.
 
 Limits, stated plainly:
 - The generated Ruu functions get no stack canaries. The protections above apply to the C runtime and to what the C compiler adds; adding `sspstrong` to the generated IR is a lowering change.
 - `-fcf-protection` leaves no `.note.gnu.property` in the final file (the linker drops it because `program.o` is built from IR), so the kernel will not enforce CET for the process. The landing pads are present in the code.
-- On the Android `.so` and the Windows `.exe` only the optimization level, `-g` and symbol stripping of a mode apply. The js backend ignores `--mode` and `--lto` and says so. The wasm backend takes `--mode=debug` (keep the debug sections and the name section) against every other mode (strip them), still applies none of a mode's other flags, and says so for `--lto` and for modes other than `debug` and `release`. The `audit` gate still runs for both.
+- On the Android `.so` only the optimization level, `-g`, symbol stripping and `--lto` of a mode apply; on the Windows `.exe`, the optimization level, `-g` and stripping. The js backend ignores `--mode` and `--lto` and says so. The wasm backend takes `--mode=debug` (keep the debug sections and the name section) against every other mode (strip them), still applies none of a mode's other flags, and says so for `--lto` and for modes other than `debug` and `release`. The `audit` gate still runs for both.
 - Hardening makes exploitation harder. It does not stop someone reverse engineering a binary: a stripped native Ruu program can still be disassembled, and its strings are readable.
 
 ### What `__wasi__` excludes, and what that cost
