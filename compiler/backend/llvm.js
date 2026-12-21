@@ -3917,6 +3917,21 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_json_as_float',
   'ruu_std_json_stringify',
   'ruu_std_json_stringify_pretty',
+  // Batch 2: the testing family (through tst_ok and tst_fail) and the four zip compressors (through
+  // zip_compress, zip_decompress and zip_gzip); every return of each helper is std_err or std_ok.
+  'ruu_std_testing_check',
+  'ruu_std_testing_eq_bool',
+  'ruu_std_testing_eq_bytes',
+  'ruu_std_testing_eq_decimal',
+  'ruu_std_testing_eq_int',
+  'ruu_std_testing_eq_string',
+  'ruu_std_testing_fail3',
+  'ruu_std_testing_ok',
+  'ruu_std_zip_deflate',
+  'ruu_std_zip_gunzip',
+  'ruu_std_zip_gzip',
+  'ruu_std_zip_inflate',
+  'ruu_std_zip_zlib',
 ]);
 // The same rule for a bytes block: a `char*` native whose EVERY return builds a new bin block
 // (bin_from / bin_new / crypto_block) hands its caller a block nobody else holds, so the caller's
