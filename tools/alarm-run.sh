@@ -162,6 +162,15 @@ printf '%s\n' "$notif" | tee -a "$LOG"
 # --- 4. a restart re-arms what was stored -----------------------------------
 # B was set ten minutes out and has not fired, so it is the one a restart must not lose.
 say "== reboot: B must come back armed"
+# THE KEYGUARD IS THE MACHINE, NOT THE APP, AND THIS STAGE WAS READING IT AS THE APP. BootReceiver
+# handles BOOT_COMPLETED and not LOCKED_BOOT_COMPLETED on purpose, because the alarm store is
+# credential-protected - and BOOT_COMPLETED reaches a non-direct-boot-aware receiver only AFTER the
+# user unlocks. So an emulator that comes back to a lock screen gives a correct app no boot line at
+# all, and the stage reported exactly "the boot receiver never ran" from that state (android-emulator
+# run 50616177575, job 156183404045). The keyguard is therefore disabled before the reboot and
+# dismissed after it, the lock state is READ rather than assumed, and a missing line is reported
+# with that reading beside it so the next red says which of the two happened.
+adb shell locksettings set-disabled true >/dev/null 2>&1 || say "warning: locksettings set-disabled failed; the lock state is read after boot rather than assumed"
 adb reboot >/dev/null 2>&1 || fail "adb reboot failed"
 adb wait-for-device >/dev/null 2>&1 || fail "the device never came back on adb"
 i=0
@@ -172,10 +181,27 @@ while [ "$i" -lt "$BOOT_WAIT" ]; do
   i=$((i + 5))
 done
 [ "$booted" = "1" ] || fail "the device did not report sys.boot_completed=1 within ${BOOT_WAIT}s after the reboot"
-# The boot receiver runs at boot; give it a moment to write its line before reading.
-sleep 20
-boot_line=$(app_log | grep -E 'boot android.intent.action.BOOT_COMPLETED' | tail -1)
-[ -n "$boot_line" ] || fail "the boot receiver never ran: no boot line in the app's alarm log, so nothing was re-armed"
+# The broadcast waits for the unlock, so the unlock happens here and its result is recorded.
+adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
+sleep 3
+lock_state=""
+for probe in "dumpsys window policy" "dumpsys window" "dumpsys trust"; do
+  out=$(adb shell $probe 2>/dev/null | tr -d '\r' | grep -iE 'keyguard|showing|screenState|deviceLocked' | head -4)
+  if [ -n "$out" ]; then lock_state="$probe: $(printf '%s' "$out" | tr '\n' '; ')"; break; fi
+done
+say "lock state after boot: ${lock_state:-unreadable}"
+# The boot receiver runs at boot, but its line can only arrive once the device is unlocked, and the
+# unlock above is asynchronous. So the read is a bounded wait for the line rather than one sleep and
+# one grep: a single read is what turned an unlock race into "the receiver never ran".
+i=0
+boot_line=""
+while [ "$i" -lt 60 ]; do
+  boot_line=$(app_log | grep -E 'boot android.intent.action.BOOT_COMPLETED' | tail -1)
+  [ -n "$boot_line" ] && break
+  sleep 5
+  i=$((i + 5))
+done
+[ -n "$boot_line" ] || fail "the boot receiver never ran: no boot line in the app's alarm log after 60 s, so nothing was re-armed. Lock state when the log was read: ${lock_state:-unreadable}. If the device was still locked, BOOT_COMPLETED is not delivered to this receiver and the cause is the machine, not the app"
 say "boot: $boot_line"
 case "$boot_line" in
   *rearm=1/1*) ;;
