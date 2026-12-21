@@ -32,8 +32,11 @@ test('js host: default limit leaves normal use untouched', () => {
 test('canvas host: key events give finite coordinates; pointer events keep theirs', () => {
   const nodes = [null];
   const listeners = {};
+  // A canvas answers getContext; the host composes the device ratio onto it after sizing.
+  const transforms = [];
   const canvas = {
     width: 200, height: 100, style: {},
+    getContext: () => ({ setTransform: (...a) => transforms.push(a) }),
     getBoundingClientRect: () => ({ left: 10, top: 20, width: 100, height: 50 }),
     addEventListener: (name, f) => { listeners[name] = f; },
   };
@@ -41,6 +44,8 @@ test('canvas host: key events give finite coordinates; pointer events keep their
   const host = { err() {}, $nodes: nodes, $keep: (n) => nodes.push(n) - 1, $el: (h) => nodes[h] };
   installCanvasHost(host, doc);
   const c = host.c2d_create(200, 100);
+  // The ratio is composed at creation, once, at 1 here because node has no devicePixelRatio.
+  assert.deepEqual(transforms, [[1, 0, 0, 1, 0, 0]]);
   let fired = 0;
   host.c2d_on(c, 'keydown', () => { fired++; });
   host.c2d_on(c, 'mousemove', () => { fired++; });

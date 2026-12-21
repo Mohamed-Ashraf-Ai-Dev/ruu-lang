@@ -1,0 +1,15 @@
+// The control: the same measurements with a face loaded. Nothing on stderr, every counter zero.
+import font;
+import gfx;
+fn main() -> Result<()> {
+  var c = gfx::new_canvas(64, 32);
+  let f = font::load("examples/kit-demo/amiri_subset.ttf")?;
+  let w = font::measure(&f, "Balance", 16, 400);
+  let h = font::line_h(&f, 16);
+  let a = font::ascent(&f, 16);
+  let cp = font::cap(&f, 16);
+  let lines = font::wrap(&f, "one two three", 16, 40, 400);
+  print("loaded=" + to_string(font::loaded(&f)) + " w=" + to_string(w) + " h=" + to_string(h) + " a=" + to_string(a) + " cap=" + to_string(cp) + " lines=" + to_string(lines.len() as int64));
+  print("measures=" + to_string(font::bitmap_measures()) + " draws=" + to_string(font::bitmap_draws()) + " total=" + to_string(font::bitmap_fallbacks()));
+  return core::ok(());
+}

@@ -139,7 +139,10 @@ test('extern "C": bad values from C are located traps, and callback strings are 
   // A returned string is adopted only after its terminator is found within RUU_C_STRLEN_CAP
   // (default 64 MB): past the cap is a located trap, and the override is honored.
   const capf = join(dir, 'cap.ruu');
-  writeFileSync(capf, 'extern "C" fn str_nocap() -> string;\nextern "C" fn str_fits() -> string;\nfn main() { unsafe { print(str_fits()); print(str_nocap()); } }\n');
+  // THE RETURN SAYS WHICH SIDE OWNS IT, and both of these are owned: the C side allocates with
+  // malloc and Ruu frees. This fixture is written as a STRING inside a JS test, which is why the
+  // migration sweep over .ruu and .md files did not see it.
+  writeFileSync(capf, 'extern "C" fn str_nocap() -> owned string;\nextern "C" fn str_fits() -> owned string;\nfn main() { unsafe { print(str_fits()); print(str_nocap()); } }\n');
   const capOut = join(dir, 'o-cap');
   assert.equal(ruu('build', capf, '--backend=llvm', `--link=${a}`, `--out=${capOut}`).status, 0);
   const tight = run(join(capOut, 'program'), [], { env: { ...process.env, RUU_C_STRLEN_CAP: '16' } });
@@ -213,3 +216,66 @@ for (const target of ['aarch64-linux-android', 'aarch64-linux']) {
     assert.match(b.stdout, /linked C libraries/);
   });
 }
+
+test('extern "C": a cstr parameter is ONE NUL-terminated pointer, and nothing else', opts, () => {
+  // A C function whose string interface is a single `const char*`: sqlite3_complete, sqlite3_open,
+  // strcmp, every "give me the text" API. A `string` parameter would push a pointer AND a byte
+  // length, which shifts every argument after it; `cstr` pushes the one pointer the callee reads,
+  // with no copy and no scan, because a Ruu string is already NUL-terminated and NUL-free.
+  const f = join(dir, 'cstr.ruu');
+  writeFileSync(f, `extern "C" fn mylib_strlen(s: cstr) -> int64;
+fn main() {
+  let a = unsafe { mylib_strlen("hello") };
+  let b = unsafe { mylib_strlen("") };
+  print("{a} {b}");
+}
+`);
+  const out = join(dir, 'cstr');
+  const b = ruu('build', f, '--backend=llvm', `--link=${lib('mylib')}`, `--out=${out}`);
+  assert.equal(b.status, 0, b.stderr);
+  const r = run(join(out, 'program'), []);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '5 0');
+  // NOT YET: a `cstr` outside an extern "C" parameter list still compiles as a plain string here.
+  // The refusal (E0901, "cstr is a parameter shape of an extern C declaration") is its own commit,
+  // and this test grows that half when it lands rather than asserting a rule that does not exist.
+});
+
+test('extern "C": bytes(len) passes the count ONCE, whatever position the buffer is in', opts, () => {
+  // A C function that takes the buffer and its count as SEPARATE arguments - zlib's compress and
+  // uncompress, read, write - needs one pointer, not pointer plus length. `bytes(len)` is that
+  // shape: the count lives in the parameter named len, on either side of the arrow. Without it the
+  // declaration pushes an extra argument, every later argument shifts, the last one is dropped, and
+  // a trailing &mut int64 receives the length as a pointer and dereferences it.
+  const c = join(dir, 'pos.c');
+  writeFileSync(c, '#include <stdint.h>\n' +
+    'int64_t pos3(const char *row, int64_t n, int64_t k) { (void)row; return n * 100 + k; }\n' +
+    'int64_t pos4(const char *row, int64_t n, int64_t k, int64_t j) { (void)row; return n * 1000000 + k * 1000 + j; }\n' +
+    'int64_t posb(int64_t n, const char *row, int64_t k) { (void)row; return n * 100 + k; }\n' +
+    'int64_t posout(const char *row, int64_t n, int64_t *out) { (void)row; *out = n; return 0; }\n');
+  const o = join(dir, 'pos.o'), a = join(dir, 'libpos.a');
+  assert.equal(run(zigPath, ['cc', '-fno-sanitize=undefined', '-c', c, '-o', o]).status, 0);
+  assert.equal(run(zigPath, ['ar', 'rcs', a, o]).status, 0);
+  const f = join(dir, 'pos.ruu');
+  writeFileSync(f, `extern "C" fn pos3(row: bytes(n), n: int64, k: int64) -> int64;
+extern "C" fn pos4(row: bytes(n), n: int64, k: int64, j: int64) -> int64;
+extern "C" fn posb(n: int64, row: bytes(n), k: int64) -> int64;
+extern "C" fn posout(row: bytes(n), n: int64, out: &mut int64) -> int64;
+fn main() {
+  let row = binary::zero(4);
+  let a = unsafe { pos3(row, 4, 9) };
+  let b = unsafe { pos4(row, 4, 9, 3) };
+  let c = unsafe { posb(4, row, 9) };
+  var out: int64 = 0;
+  let rc = unsafe { posout(row, 4, &mut out) };
+  print("{a} {b} {c} {rc} {out}");
+}
+`);
+  const out = join(dir, 'pos');
+  const b = ruu('build', f, '--backend=llvm', `--link=${a}`, `--out=${out}`);
+  assert.equal(b.status, 0, b.stderr);
+  const r = run(join(out, 'program'), []);
+  assert.equal(r.status, 0, r.stderr);
+  // 409 = C saw (n=4, k=9); 404 would be (4, 4). 4009003 = (4, 9, 3); 4004009 would be (4, 4, 9).
+  assert.equal(r.stdout.trim(), '409 4009003 409 0 4');
+});

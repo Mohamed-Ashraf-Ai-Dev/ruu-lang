@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // paths: vector paths on top of any gfx seam - polylines, quadratic curves, polygon fill
-// and widened strokes, anti-aliased by 4x4 supersampling. Pure fixed-point integer math
-// (1/256 subpixel units), so every backend produces byte-identical pixels.
+// and widened strokes, anti-aliased by 4 vertical subscanlines and 16 horizontal subpixel
+// columns per pixel (SUB and SUBX below; the axes are separate on purpose, see the constants).
+// Pure fixed-point integer math (1/256 subpixel units), so every backend produces
+// byte-identical pixels.
 //
 //   var p = paths::new();
 //   paths::move_to(&mut p, 10.0, 10.0);  ... paths::quad_to(...); paths::close(&mut p);
@@ -9,12 +11,26 @@
 //   paths::stroke(c, &p, 4.0, gfx::rgb(0, 0, 0));
 //
 // Fill rule: even-odd over all subpaths. Stroke: butt caps, bevel joins (v1).
-import gfx;
+import pixelsink;
 
-// Fixed point: FS units per pixel, FS/SUB per subpixel.
+// Fixed point: FS units per pixel, and one subpixel unit per axis.
+//
+// THE TWO AXES ARE SEPARATE, because they are asked for different things. Vertical supersampling is
+// what a fill pays for on every row and nothing has asked for more of it; horizontal resolution is
+// what a glyph origin landing between pixels needs, since the shaper hands the drawer 1/256 px in x.
+// An earlier attempt raised both together (SUB 4 -> 16) and made every path fill about three times
+// dearer: the measured price was entirely the 4x in subscanline count, with the per-subscanline cost
+// identical at both resolutions (69 ns against 65 ns, tests/fillcost/main.ruu). That attempt also
+// split the constants and drew NOTHING at pen phase 0, because the vertical scan position was still
+// computed with the horizontal unit (yf = sy * SFP + SFP / 2 with SFP = 16 while a row holds 4
+// subscanlines of 64 units). Both units are named here so that mistake cannot be made by accident.
 const FP: int64 = 256;          // units per pixel in stored points
-const SUB: int64 = 4;           // supersample factor per axis
-const SFP: int64 = 64;          // units per subpixel (FP / SUB)
+const SUB: int64 = 4;           // VERTICAL supersample factor: subscanlines per pixel row
+const SUBX: int64 = 16;         // HORIZONTAL subpixel columns per pixel (tests/text_subpixel.test.js)
+const SFPY: int64 = 64;         // vertical units per subscanline, MUST equal FP / SUB (the
+                                // llvm backend takes literal consts only, so this cannot be written
+                                // as the division: change it with SUB or the scan is misplaced)
+const SFPX: int64 = 16;         // horizontal units per subpixel column, MUST equal FP / SUBX
 
 pub struct Path {
   pub xs: Vec<int64>,   // flattened vertices, fixed point
@@ -111,10 +127,10 @@ fn isqrt(v: int64) -> int64 {
 // in a reusable buffer of subpixel spans, then plotted with cover = count * 255 / 16.
 // Full-cover span [x0, x1) on row y: a rect set for opaque colors, a span blend
 // otherwise; per pixel this is exactly blend(dst, color, 255) both ways.
-fn fill_span(c: &mut gfx::Canvas, x0: int32, y: int32, x1: int32, color: uint32) {
+fn fill_span<S: pixelsink::PixelSink>(c: &mut S, x0: int32, y: int32, x1: int32, color: uint32) {
   if x1 <= x0 { return; }
-  if gfx::alpha(color) == 255 { gfx::px_fill_rect(c, x0, y, x1, y + 1, color | 255); }
-  else { gfx::blend_span(c, x0, y, x1 - x0, color); }
+  if pixelsink::alpha(color) == 255 { c.span_opaque(x0, y, x1, color | 255); }
+  else { c.blend_span(x0, y, x1 - x0, color); }
 }
 
 // Which scanline gather fill_rule uses. On by default; off runs the full scan, so a caller can diff
@@ -125,13 +141,13 @@ pub fn set_fill_aet(on: bool) { AET_ON = on; }
 
 pub fn fill_aet_enabled() -> bool { return AET_ON; }
 
-pub fn fill(c: &mut gfx::Canvas, p: &Path, color: uint32) {
+pub fn fill<S: pixelsink::PixelSink>(c: &mut S, p: &Path, color: uint32) {
   var nul: Vec<int64> = Vec::new();
   fill_rule(c, p, color, true, &mut nul, 0, 0, 0, 0, false);
 }
 
 // Same fill with the nonzero winding rule (TrueType convention: overlapping contours add).
-pub fn fill_nonzero(c: &mut gfx::Canvas, p: &Path, color: uint32) {
+pub fn fill_nonzero<S: pixelsink::PixelSink>(c: &mut S, p: &Path, color: uint32) {
   var nul: Vec<int64> = Vec::new();
   fill_rule(c, p, color, false, &mut nul, 0, 0, 0, 0, false);
 }
@@ -153,7 +169,7 @@ fn mask_set(mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, x
 }
 
 // A run of fully covered pixels: one fill_span on a canvas, one write per pixel into a mask.
-fn emit_full(c: &mut gfx::Canvas, mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, is_mask: bool, x0: int64, y: int64, x1: int64, color: uint32) {
+fn emit_full<S: pixelsink::PixelSink>(c: &mut S, mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, is_mask: bool, x0: int64, y: int64, x1: int64, color: uint32) {
   if is_mask {
     var x = x0;
     while x < x1 { mask_set(mask, mw, mh, mx, my, x, y, 255); x += 1; }
@@ -163,21 +179,61 @@ fn emit_full(c: &mut gfx::Canvas, mask: &mut Vec<int64>, mw: int64, mh: int64, m
 }
 
 // One partially covered pixel: gfx::plot on a canvas, one write into a mask.
-fn emit_cov(c: &mut gfx::Canvas, mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, is_mask: bool, x: int64, y: int64, color: uint32, cov: int64) {
+fn emit_cov<S: pixelsink::PixelSink>(c: &mut S, mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, is_mask: bool, x: int64, y: int64, color: uint32, cov: int64) {
   if is_mask { mask_set(mask, mw, mh, mx, my, x, y, cov); return; }
-  gfx::plot(c, x as int32, y as int32, color, cov as uint32);
+  c.plot(x as int32, y as int32, color, cov as uint32);
 }
 
 // Rasterise p into a mw x mh coverage mask: cell (i, j) is the cover value for the pixel at (i, j)
 // of a surface whose origin is the path's own coordinate origin. The caller places the path where it
 // wants it and reads the mask back in the same frame of reference. Cover is what a fill plots, so a
 // mask replayed through gfx::plot with cover 255 matches fill_span for an opaque colour exactly.
+// It takes NO sink, because it draws nothing: every emit below is redirected into the mask when
+// is_mask is set, so the sink it passes down is never called. The null sink it makes here is the
+// honest way to say that - the alternative was a sink parameter the caller had to supply and the
+// function would never touch, which made a documented example construct a canvas to rasterise into a
+// mask that never reaches one.
 pub fn coverage_nonzero(p: &Path, out: &mut Vec<int64>, mw: int64, mh: int64) {
-  var probe = gfx::surface_probe(8192, 8192);
-  fill_rule(&mut probe, p, gfx::rgba(255, 255, 255, 255), false, out, mw, mh, 0, 0, true);
+  var probe = pixelsink::null_sink(mw as int32, mh as int32);
+  fill_rule(&mut probe, p, pixelsink::rgba(255, 255, 255, 255), false, out, mw, mh, 0, 0, true);
 }
 
-fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool, mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, is_mask: bool) {
+// One cover row for every fill in the process, grown on demand and never shrunk. A fill returns it
+// all-zero because the flush zeroes the columns it touched; nothing else may write it.
+//
+// THAT INVARIANT IS ASSERTED RATHER THAN INFERRED. "Every row flushes, so every touched column is
+// zeroed" is a claim about an exit path, and a pixel test cannot see a residue that is re-zeroed before
+// the next read. With the check on, every fill that returns scans the row it used and counts any column
+// it left non-zero, so removing the flush's zeroing turns a passing suite red instead of leaving it
+// green. Off by default: a gate for tests, not a per-fill cost for programs.
+var COVER: Vec<int64> = Vec::new();
+var COVER_CHECK: bool = false;
+var COVER_LEAKS: int64 = 0;
+
+pub fn set_cover_check(on: bool) { COVER_CHECK = on; }
+
+pub fn cover_leaks() -> int64 { return COVER_LEAKS; }
+
+fn cover_ensure(n: int64) {
+  while (COVER.len() as int64) < n { COVER.push(0); }
+}
+
+// Count the columns a fill left dirty, and name the first one. Only called when the check is on.
+fn cover_assert_clean(n: int64) {
+  var i: int64 = 0;
+  var first: int64 = -1;
+  var n_leaks: int64 = 0;
+  while i < n {
+    if COVER[i as uint64] != 0 { n_leaks += 1; if first < 0 { first = i; } }
+    i += 1;
+  }
+  if n_leaks > 0 {
+    COVER_LEAKS += n_leaks;
+    print("cover_leak first=" + to_string(first) + " count=" + to_string(n_leaks) + " value=" + to_string(COVER[first as uint64]));
+  }
+}
+
+fn fill_rule<S: pixelsink::PixelSink>(c: &mut S, p: &Path, color: uint32, even_odd: bool, mask: &mut Vec<int64>, mw: int64, mh: int64, mx: int64, my: int64, is_mask: bool) {
   let n = p.xs.len();
   if n == 0 { return; }
   // Bounds in pixels.
@@ -190,22 +246,28 @@ fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool, mask:
   }
   // Coverage work is confined to the clip rect too: painting outside it is already
   // a no-op (plot/px_fill_rect/blend_span clip), so clamping changes no pixels.
-  let py0 = imax64(imax64(0, y0 / FP - 1), c.cy0 as int64);
-  let py1 = imin64(imin64(c.h as int64 - 1, y1 / FP + 1), c.cy1 as int64 - 1);
+  let py0 = imax64(imax64(0, y0 / FP - 1), c.clip_y0() as int64);
+  let py1 = imin64(imin64(c.height() as int64 - 1, y1 / FP + 1), c.clip_y1() as int64 - 1);
   if py1 < py0 { return; }
-  let w = c.w as int64;
+  let w = c.width() as int64;
   // The cover array spans only the path's x-bounds (clamped to the canvas), not
   // the whole canvas width: per-row flush and zeroing then cost the path size,
   // not the screen size. Pixels outside the path bounds are never plotted
   // either way, so the output is identical.
-  let px_lo = imax64(imax64(0, x0 / FP - 1), c.cx0 as int64);
-  let px_hi = imin64(imin64(w, x1 / FP + 2), c.cx1 as int64);
+  let px_lo = imax64(imax64(0, x0 / FP - 1), c.clip_x0() as int64);
+  let px_hi = imin64(imin64(w, x1 / FP + 2), c.clip_x1() as int64);
   if px_hi <= px_lo { return; }
-  let clo = px_lo * SUB;
-  let cw_sub = (px_hi - px_lo) * SUB;
-  var cover: Vec<int64> = Vec::new();
-  var k: int64 = 0;
-  while k < cw_sub { cover.push(0); k += 1; }
+  // `cover` counts SUBSCANLINES per subpixel column, so its scale is the VERTICAL factor (SUB);
+  // the per-pixel total across the row is the product SUB * SUBX. Confusing the two is what
+  // made the first split draw a glyph with the wrong coverage.
+  let clo = px_lo * SUBX;
+  let cw_sub = (px_hi - px_lo) * SUBX;
+  // THE COVER ROW IS REUSED, NOT REBUILT. Zero-initialising it here one push at a time was 4.55 us of
+  // a 23 us fill at SUBX=16 (1.25 us at SUBX=4): 82 ns of the 175 ns a pixel row costs after the
+  // subpixel split, and it was the largest single term in the fill - none of it drawing. The buffer
+  // only grows, and it comes back all-zero because the flush below zeroes exactly the columns it
+  // touched, so a reused row starts clean without being cleared wholesale.
+  cover_ensure(cw_sub);
   var xs: Vec<int64> = Vec::new(); // crossing buffer, reused per subscanline
   var ds: Vec<int64> = Vec::new(); // crossing directions (+1/-1), same order as xs
   var touched: Vec<int64> = Vec::new(); // delta columns written this row, for cheap reset
@@ -292,7 +354,7 @@ fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool, mask:
   var sy: int64 = py0 * SUB;
   while sy <= py1 * SUB + (SUB - 1) {
     // y at subscanline center, in fixed units
-    let yf = sy * SFP + SFP / 2;
+    let yf = sy * SFPY + SFPY / 2;
     // gather crossings
     if AET_ON {
       // Insert every segment whose lower end is in a row the scan has reached.
@@ -355,8 +417,8 @@ fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool, mask:
     var q: uint64 = 0;
     var wind: int64 = 0;
     while q + 1 < xs.len() {
-      var sa = (xs[q] + SFP / 2) / SFP;      // first covered subpixel column
-      var sb = (xs[q + 1] + SFP / 2) / SFP;  // one past the last
+      var sa = (xs[q] + SFPX / 2) / SFPX;      // first covered subpixel column
+      var sb = (xs[q + 1] + SFPX / 2) / SFPX;  // one past the last
       var inside = true;
       if even_odd {
         q += 2;
@@ -375,10 +437,10 @@ fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool, mask:
         // spans starting past the cover window; they paint nothing, so skip them
         // instead of writing past the array.
         if ca < sb && ca < clo + cw_sub {
-          cover[(ca - clo) as uint64] = cover[(ca - clo) as uint64] + 1;
+          COVER[(ca - clo) as uint64] = COVER[(ca - clo) as uint64] + 1;
           touched.push(ca - clo);
           if sb < clo + cw_sub {
-            cover[(sb - clo) as uint64] = cover[(sb - clo) as uint64] - 1;
+            COVER[(sb - clo) as uint64] = COVER[(sb - clo) as uint64] - 1;
             touched.push(sb - clo);
           }
         }
@@ -404,7 +466,7 @@ fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool, mask:
       var ti: uint64 = 0;
       while ti < touched.len() {
         let ev = touched[ti];
-        let ev_px = px_lo + ev / SUB;
+        let ev_px = px_lo + ev / SUBX;
         if run == SUB {
           emit_full(c, mask, mw, mh, mx, my, is_mask, px, py as int64, ev_px, color);
         } else {
@@ -416,15 +478,15 @@ fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool, mask:
         px = ev_px;
         var tot: int64 = 0;
         var s2: int64 = 0;
-        while s2 < SUB {
-          let ci = (px - px_lo) * SUB + s2;
-          run += cover[ci as uint64];
+        while s2 < SUBX {
+          let ci = (px - px_lo) * SUBX + s2;
+          run += COVER[ci as uint64];
           while ti < touched.len() && touched[ti] == ci { ti += 1; }
           tot += run;
           s2 += 1;
         }
-        if tot == SUB * SUB { emit_full(c, mask, mw, mh, mx, my, is_mask, px, py as int64, px + 1, color); }
-        else { if tot > 0 { emit_cov(c, mask, mw, mh, mx, my, is_mask, px, py as int64, color, tot * 255 / (SUB * SUB)); } }
+        if tot == SUBX * SUB { emit_full(c, mask, mw, mh, mx, my, is_mask, px, py as int64, px + 1, color); }
+        else { if tot > 0 { emit_cov(c, mask, mw, mh, mx, my, is_mask, px, py as int64, color, tot * 255 / (SUBX * SUB)); } }
         px += 1;
       }
       if run == SUB {
@@ -436,11 +498,12 @@ fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool, mask:
         }
       }
       var z: uint64 = 0;
-      while z < touched.len() { cover[touched[z] as uint64] = 0; z += 1; }
+      while z < touched.len() { COVER[touched[z] as uint64] = 0; z += 1; }
       touched.clear();
     }
     sy += 1;
   }
+  if COVER_CHECK { cover_assert_clean(cw_sub); }
 }
 
 // ---- stroke ----
@@ -451,7 +514,7 @@ fn fill_rule(c: &mut gfx::Canvas, p: &Path, color: uint32, even_odd: bool, mask:
 // share one color and blending a color over itself is idempotent. Every piece is a simple
 // convex polygon, so the even-odd fill handles each exactly, and no averaged-normal offset
 // polygon (which bowties on zigzags) is ever built. Caps: butt. Joins: bevel.
-fn quad(c: &mut gfx::Canvas, ax: int64, ay: int64, bx: int64, by: int64, cx2: int64, cy2: int64, dx: int64, dy: int64, color: uint32) {
+fn quad<S: pixelsink::PixelSink>(c: &mut S, ax: int64, ay: int64, bx: int64, by: int64, cx2: int64, cy2: int64, dx: int64, dy: int64, color: uint32) {
   var q = new();
   move_to(&mut q, i2f(ax), i2f(ay));
   line_to(&mut q, i2f(bx), i2f(by));
@@ -461,7 +524,7 @@ fn quad(c: &mut gfx::Canvas, ax: int64, ay: int64, bx: int64, by: int64, cx2: in
   fill(c, &q, color);
 }
 
-fn tri(c: &mut gfx::Canvas, ax: int64, ay: int64, bx: int64, by: int64, cx2: int64, cy2: int64, color: uint32) {
+fn tri<S: pixelsink::PixelSink>(c: &mut S, ax: int64, ay: int64, bx: int64, by: int64, cx2: int64, cy2: int64, color: uint32) {
   var q = new();
   move_to(&mut q, i2f(ax), i2f(ay));
   line_to(&mut q, i2f(bx), i2f(by));
@@ -482,7 +545,7 @@ fn seg_normal(p: &Path, j: int64, j2: int64, half: int64) -> Vec<int64> {
   return out;
 }
 
-pub fn stroke(c: &mut gfx::Canvas, p: &Path, width: float64, color: uint32) {
+pub fn stroke<S: pixelsink::PixelSink>(c: &mut S, p: &Path, width: float64, color: uint32) {
   let half = f2i(width) / 2;
   if half <= 0 { return; }
   var si: uint64 = 0;

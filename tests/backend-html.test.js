@@ -106,9 +106,22 @@ async function resolvePageEndpoint({ getErr, getListen, isDead, pollJson, connec
     line = readLine();
   }
   if (line) {
-    let browser;
-    try { browser = await connectBrowser(line.wsUrl); } catch (e) {
-      throw new Error(`chrome reported its DevTools endpoint at ${line.wsUrl} but the websocket to it failed: ${e && e.message}`);
+    // A BROWSER THAT HAS PRINTED ITS ENDPOINT CAN STILL REFUSE THE SOCKET FOR A MOMENT. The port is
+    // bound but the listener is not accepting yet, and a single refusal is not a browser defect -
+    // tests/_chrome_page.mjs:98-113 retries for exactly this reason and says so. This launcher had
+    // no retry, and one refused socket cost a gate run (50731905397), where nine of the ten tests in
+    // this file passed, including one that also drove Chrome. The count is in the message so that a
+    // browser which is genuinely broken does not read as a single failed connect.
+    const tries = 5;
+    let browser = null, lastErr = null;
+    for (let attempt = 1; attempt <= tries && !browser; attempt++) {
+      try { browser = await connectBrowser(line.wsUrl); } catch (e) {
+        lastErr = e;
+        if (attempt < tries) await sleepFn(100 * attempt);
+      }
+    }
+    if (!browser) {
+      throw new Error(`chrome reported its DevTools endpoint at ${line.wsUrl} but the websocket to it failed ${tries} times over ${tries} tries, so this is not a single refused socket: ${lastErr && lastErr.message}`);
     }
     const infos = ((await browser.send('Target.getTargets')).result || {}).targetInfos || [];
     const page = infos.find((t) => t.type === 'page');
@@ -258,6 +271,43 @@ test('the probe drives the page from the endpoint chrome reports, even when /jso
   assert.equal(connectedTo, 'ws://127.0.0.1:10080/devtools/browser/c98de46d-3063-490c-8e35-936c5f2cf8d5');
   assert.equal(found.pageWsUrl, 'ws://127.0.0.1:10080/devtools/page/PAGE1');
   assert.equal(polled, 0, 'the reported endpoint is used, so the guessed /json poll is not needed at all');
+});
+
+test('the probe retries a refused socket, and the failure names how many tries it made', async () => {
+  const page = {
+    send: async (method) => method === 'Target.getTargets'
+      ? { result: { targetInfos: [{ type: 'page', targetId: 'PAGE1' }] } }
+      : { result: { targetId: 'CREATED' } },
+    close() {},
+  };
+  // Two refusals, then the socket the browser had already announced.
+  let attempts = 0;
+  const sleeps = [];
+  const found = await resolvePageEndpoint({
+    getErr: () => 'DevTools listening on ws://127.0.0.1:10082/devtools/browser/abc\n',
+    pollJson: async () => { throw new Error('must not be used'); },
+    connectBrowser: async () => { attempts++; if (attempts < 3) throw new Error('websocket refused'); return page; },
+    budgetMs: 500,
+    sleepFn: async (ms) => { sleeps.push(ms); },
+  });
+  assert.equal(found.via, 'line');
+  assert.equal(attempts, 3, 'the third attempt is the one that connected');
+  assert.deepEqual(sleeps, [100, 200], 'the backoff runs between attempts and not after the last one');
+
+  // And when every attempt is refused, the message says so rather than reading like one connect.
+  attempts = 0;
+  await assert.rejects(
+    resolvePageEndpoint({
+      getErr: () => 'DevTools listening on ws://127.0.0.1:10083/devtools/browser/def\n',
+      pollJson: async () => { throw new Error('must not be used'); },
+      connectBrowser: async () => { attempts++; throw new Error('websocket refused'); },
+      budgetMs: 500,
+      sleepFn: async () => {},
+    }),
+    (e) => /failed 5 times over 5 tries/.test(e.message) && /websocket refused/.test(e.message),
+    'a browser that refuses every attempt has to say how many it made',
+  );
+  assert.equal(attempts, 5, 'five tries, not one');
 });
 
 test('the probe creates a page target when the reported endpoint has none', async () => {

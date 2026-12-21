@@ -119,6 +119,14 @@ word is still a valid name after `::` (`testing::require`), because a path segme
 character in the string: the interpreter and the `js` backend hold it, and the native backends refuse
 a string literal containing one (`E-BACKEND`), because a C string cannot carry it.
 
+The invariant a `string` carries is therefore stated per backend, because it is per backend: **a
+`string` is UTF-8 bytes and never contains a NUL, where anything can hand it to C: a backend must
+refuse a NUL at the door that would admit it, and a backend that cannot enforce that must not offer
+the C boundary.** `llvm` refuses the door - the literal at build time, `binary::to_utf8` and
+`fs::read_text` at run time, each a located error - and the interpreter and `js`, which do permit a
+NUL in a string, refuse the C boundary instead. Both halves are measured, not asserted:
+`tests/ffi_traps_documented.test.js` and the NUL door runs behind it.
+
 **S2.8** A `{expr}` inside a string literal is an interpolation hole; the expression is evaluated and
 its `to_string` is inserted. `{{` and `}}` write a literal brace. A hole holds any expression,
 including a call: `"n is {n}, doubled {n * 2}"`.
@@ -449,7 +457,12 @@ parent still reads 41 on the interpreter and on `js`.
 **S10.1** `extern "C"` declares a function in a C library linked at build time. The allowed
 parameter and return types are `bool`, `int8`..`int64`, `uint8`..`uint64`, `float32`, `float64`,
 `string`, unit (return only), a callback, and a struct whose every field is a scalar; everything else
-is `E0901` (`Vec`, `Result`, secrets, raw pointers, generics, nested aggregates).
+is `E0901` (`Vec`, `Result`, secrets, raw pointers, generics, nested aggregates). Three shapes widen
+that list for the C side's own conventions: `cstr`, a parameter that crosses as one NUL-terminated
+`const char*` instead of pointer plus length; `bytes(len)`, a parameter that crosses as one pointer
+whose count the C side reads from the named integer parameter beside it; and `owned bytes(len)`, a
+return that hands Ruu a C buffer together with the length the library wrote through a `&mut int64`
+out-parameter, which is the only shape that carries bytes containing a NUL (S10.4).
 
 **S10.2** A `string` parameter crosses as two C arguments, `const char* ptr` and a byte length
 (`int64_t` on 64-bit targets, `int32_t` on 32-bit ones). A `string` result is a NUL-terminated
@@ -623,6 +636,7 @@ stops matching, so a code cannot exist in the compiler and be missing here.
 | `E0233` | too many generic instantiations (a generic type may be instantiating itself) | A generic is instantiating itself without end: break the cycle with a concrete type at one level. |
 | `E0234` | impl with type parameters must target a generic struct or enum | An impl with type parameters has to target a generic struct or enum: drop the parameters, or make the target generic. |
 | `E0235` | a Result value is thrown away, so its failure would be silent | A `Result` is being dropped, so a failure would be silent: handle it with `?`, `match`, or say it is deliberate with `let _ = ...`. |
+| `E0236` | a condition is fixed by the source, so the body never runs or always runs | The condition cannot change, so one arm is dead: delete the branch, or say in a comment why it is there; a value that came back from a call, a parameter and a mutable binding never reach this check. |
 | `E0300` | cannot mutate or borrow through a shared reference | A `&T` cannot be mutated through: take `&mut T`, or make the binding a mutable place with `var`. |
 | `E0301` | values containing 'secret' cannot be compared with '==' | `secret` values are compared with `crypto::secret_eq`, not `==`, so the comparison takes the same time whatever the values are. |
 | `E0303` | values containing 'secret' cannot be converted to a string | A `secret` cannot become a string: keep it a `secret`, and reveal it only inside `unsafe` with `crypto::reveal` when that is the point. |
