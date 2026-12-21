@@ -44,6 +44,10 @@ test('miniz-ffi: 22 KB with 64 NUL bytes compress, inflate and compare byte for 
   assert.equal(comp[1], comp[2], 'the block length and the out parameter must agree');
   assert.equal(comp[3], '22064', 'the input is the text twice around 64 NUL bytes');
   assert.ok(Number(comp[1]) < 22064, 'compression has to have compressed');
+  // The probe count, not just compression. miniz's flags word is the match-probe count, so
+  // flags=0 disables match probing and this fixture then comes out at 13681 bytes instead of
+  // 147 - while still round-tripping, which is why the earlier assertion cannot see it.
+  assert.ok(Number(comp[1]) < 2000, `the compressor has to be probing matches: ${comp[1]} bytes is what a probe count of 0 gives for this fixture`);
   assert.match(lines[1], /^input holds 64 NUL bytes, the compressed payload holds \d+$/);
   const inf = /^inflated (\d+) bytes, out parameter says (\d+)$/.exec(lines[2]);
   assert.ok(inf, r.stdout);
