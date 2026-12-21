@@ -74,6 +74,11 @@ Every failure is a `StdError` with a stable code, never an empty value:
 `exists` turns every one of those into `false`, which is what makes it a test of "present and
 readable" rather than "listed".
 
+A name that is not packaged is `asset::not_found` with the name in the message
+(`no asset named 'dictionary.json'`), not an empty result and not a `false`; a range that starts
+past the end is `asset::short`, not a short answer. The two are different questions - "is this asset
+here" and "are these bytes here" - and a program that asks the second gets told which part failed.
+
 ## What the wrapper does not do for you
 
 - **`read_range` seeks in the asset itself.** A 20 MB data file can be read 200 bytes at a time and
@@ -85,6 +90,19 @@ readable" rather than "listed".
   there the error is the whole outcome.
 - **A failed call sweeps.** If the wrapper wrote a file before the call failed, anything under its
   temp prefix is removed then and there, so a failure does not leave storage behind.
+
+## What `left_behind_count` and `left_behind_path` are for
+
+They are diagnostics, not part of the read path. On a device where deletion works both stay at zero
+and `""`, and nothing in this module reads them back or acts on them; no call succeeds or fails
+because of them. They exist for the one case the module cannot fix by itself: the read succeeded,
+the caller has its bytes, and the temp file the wrapper wrote cannot be deleted - a directory with no
+write permission, or a file something else has open. That is not a reason to fail a read that
+worked, and it is not something to swallow either, because one undetected leftover per read fills a
+device's storage. So the read returns its bytes and the leftover is counted and named, and a program
+that cares can put it in a log, show it, or try to remove it itself. `tests/android_asset.test.js`
+holds both halves: a healthy read leaves no file behind, and a read whose delete fails still returns
+its bytes with `left_behind=1` and the path.
 
 ## Example: the first call outside the wrapper
 

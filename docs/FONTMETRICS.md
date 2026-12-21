@@ -68,6 +68,21 @@ them. The failure a caller has to handle is getting the face, which is `font::`'
 (`font::load(path)`, `font::from_bytes(b)`, `font::from_asset(name)`), and `ttf::`'s for a face read
 directly from a font file.
 
+## Which face it measures against
+
+Nothing here chooses one. Every measuring call takes the `&ttf::Font` it measures against, so there
+is no default face, no fallback chain and no system font to fall back to: the answer to "which face"
+is always the one the caller passed, and a call that leaves it out does not compile (`E0216`,
+`expected 3 argument(s), found 0`) rather than measuring something else. A caller that has no face
+yet gets one from `font::` - `load` for a file,
+`from_bytes` for bytes it already holds, `from_asset` for a face the app ships - or from `ttf::` when
+it is reading the face itself.
+
+That split is the reason this module exists. A face chain or a glyph atlas carries its own faces and
+needs to measure each candidate; with the measuring here and the drawing in `font::`, such a module
+measures without importing `gfx`, and there is still one implementation of "how wide is this
+string".
+
 ## Example: the four numbers of a line box
 
 A layout needs the width and the three vertical numbers together, which is a tuple and one call
