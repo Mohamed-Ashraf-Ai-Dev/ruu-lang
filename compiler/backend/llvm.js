@@ -29,7 +29,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve as resolvePath, relative, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { UnsupportedByBackend, BackendRefusal } from './errors.js';
+import { UnsupportedByBackend, BackendRefusal, BackendEnvironmentRefusal } from './errors.js';
 import { UNICODE_CASE_C } from './unicode_case.js';
 import { sourceDir as sourceDirOf } from './js.js';
 import { show as showType } from '../types/types.js';
@@ -4313,17 +4313,17 @@ export default {
   // the CLI can mark it executable.
   emit(unit, opts = {}) {
     const zig = findZig();
-    if (!zig) throw new UnsupportedByBackend('llvm', null, 'zig cc toolchain not found on this machine');
+    if (!zig) throw new BackendEnvironmentRefusal('llvm', 'zig cc toolchain not found on this machine');
     const target = resolveTarget(opts.target);
     opts = { ...opts, srcDir: opts.srcDir ?? sourceDirOf(unit.program) };
     const gen = new Generator(unit.env, { android: !!target && target.kind === 'android' });
     const ll = gen.program(unit.program);
     opts = { ...opts, cExterns: gen.cExterns, link: (opts.link ?? []).map((l) => resolvePath(l)) };
-    for (const l of opts.link) if (!existsSync(l)) throw new UnsupportedByBackend('llvm', null, `--link library not found: ${l}`);
-    if (opts.link.length && !gen.cExterns.length) throw new UnsupportedByBackend('llvm', null, '--link was given but the program declares no extern "C" function to use it');
+    for (const l of opts.link) if (!existsSync(l)) throw new BackendEnvironmentRefusal('llvm', `--link library not found: ${l}`);
+    if (opts.link.length && !gen.cExterns.length) throw new BackendEnvironmentRefusal('llvm', '--link was given but the program declares no extern "C" function to use it');
     let prof;
     try { prof = profile(opts.mode, { lto: !!opts.lto, arch: target ? ({ 'aarch64-linux': 'aarch64', 'aarch64-linux-android': 'aarch64', 'aarch64-macos': 'aarch64', 'armv7-linux': 'arm', 'x86_64-linux-android': 'x86_64' }[target.name] ?? 'x86_64') : 'x86_64' }); } catch (e) {
-      if (e instanceof ModeError) throw new UnsupportedByBackend('llvm', null, e.message);
+      if (e instanceof ModeError) throw new BackendEnvironmentRefusal('llvm', e.message);
       throw e;
     }
 
@@ -4749,7 +4749,7 @@ function auditFreestanding(zig, rt, dir) {
             : e.status === 137
               ? 'zig cc was killed (exit 137, the out-of-memory killer)'
               : `zig cc exited ${e.status}`;
-          throw new UnsupportedByBackend('llvm', null, `building with --mode=${prof.mode}${prof.lto ? ' --lto' : ''} failed: ${how}${tail ? `; last output:\n${tail}` : ' with no output'}${keepIrOnFailure(dir)}`);
+          throw new BackendEnvironmentRefusal('llvm', `building with --mode=${prof.mode}${prof.lto ? ' --lto' : ''} failed: ${how}${tail ? `; last output:\n${tail}` : ' with no output'}${keepIrOnFailure(dir)}`);
         }
       };
       run(['cc', ...prof.irFlags, '-c', 'program.ll', '-o', 'program.o']);
@@ -4868,7 +4868,7 @@ function resolveTarget(name) {
   if (!name || name === 'host' || name === 'native') return null;
   const key = TARGET_ALIASES[name] ?? name;
   const t = TARGETS[key];
-  if (!t) throw new UnsupportedByBackend('llvm', null, `unknown --target '${name}'; known targets: host, ${Object.keys(TARGETS).join(', ')}`);
+  if (!t) throw new BackendEnvironmentRefusal('llvm', `unknown --target '${name}'; known targets: host, ${Object.keys(TARGETS).join(', ')}`);
   return { name: key, ...t };
 }
 
@@ -5139,7 +5139,7 @@ function sanitizerLinkError(e, opts, target) {
   const undef = [...text.matchAll(/undefined symbol: (\S+)/g)].map((m) => m[1]);
   if (!undef.length || undef.some((s) => !/^__(?:ubsan|asan|tsan|msan|lsan|hwasan|sanitizer|sancov)_/.test(s))) return null;
   const libs = (opts.link ?? []).length ? (opts.link).join(', ') : 'the C library';
-  return new UnsupportedByBackend('llvm', null, `the C library ${libs} carries sanitizer instrumentation (${[...new Set(undef)].slice(0, 3).join(', ')}) and no UBSan runtime exists for ${target.triple}: rebuild it with -fno-sanitize=undefined, then link again`);
+  return new BackendEnvironmentRefusal('llvm', `the C library ${libs} carries sanitizer instrumentation (${[...new Set(undef)].slice(0, 3).join(', ')}) and no UBSan runtime exists for ${target.triple}: rebuild it with -fno-sanitize=undefined, then link again`);
 }
 function linkError(e, opts, target) {
   const text = String(e.stderr ?? e.message);
@@ -5780,7 +5780,7 @@ function keepIrOnFailure(dir) {
 }
 
 function crossEmit(zig, ll, target, opts, prof) {
-  if (prof.lto && (target.windows || target.macos)) throw new UnsupportedByBackend('llvm', null, `--lto is not supported for the ${target.name} target yet`);
+  if (prof.lto && (target.windows || target.macos)) throw new BackendEnvironmentRefusal('llvm', `--lto is not supported for the ${target.name} target yet`);
   const dir = mkdtempSync(join(tmpdir(), 'ruu-cross-'));
   const run = (args, maxLines = 12) => {
     try {
@@ -5789,7 +5789,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       const le = linkError(e, opts, target);
       if (le !== e) throw le;
       const err = String(e.stderr ?? e.message).split('\n').filter((l) => !/overriding the module target triple|warning generated/.test(l)).slice(0, maxLines).join('\n');
-      throw new UnsupportedByBackend('llvm', null, `cross-compiling for ${target.triple} failed: ${err.trim()}${keepIrOnFailure(dir)}`);
+      throw new BackendEnvironmentRefusal('llvm', `cross-compiling for ${target.triple} failed: ${err.trim()}${keepIrOnFailure(dir)}`);
     }
   };
   try {
@@ -5802,7 +5802,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     let rt = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(target, ll) + RUU_RT_C;
     if (target.kind === 'android') {
       const cls = opts.jniClass ?? 'dev.ruu.Program';
-      if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(cls)) throw new UnsupportedByBackend('llvm', null, `--jni-class '${cls}' is not a Java class name`);
+      if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(cls)) throw new BackendEnvironmentRefusal('llvm', `--jni-class '${cls}' is not a Java class name`);
       // The bridge goes in before the JNI entries: JNI_OnLoad is what caches the JavaVM and the
       // wrapper class, and androidapi needs it whether or not the program draws anything.
       rt += "\n" + ANDROID_BRIDGE_C;
@@ -5830,7 +5830,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       writeFileSync(join(dir, 'exports.map'), `{ global: ${exported} local: *; };\n`);
       target.jni = { cls, sym };
     } else if (opts.androidGfx) {
-      throw new UnsupportedByBackend('llvm', null, '--android-gfx only applies to an Android target (--target=aarch64-linux-android or x86_64-linux-android)');
+      throw new BackendEnvironmentRefusal('llvm', '--android-gfx only applies to an Android target (--target=aarch64-linux-android or x86_64-linux-android)');
     }
     const rtSrcX = Buffer.from(rt, 'utf8');
     // 32-bit targets have no __int128, and the runtime's checked arithmetic and decimals
