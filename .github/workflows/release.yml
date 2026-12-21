@@ -96,6 +96,22 @@ jobs:
           fi
           echo "tag $GITHUB_REF_NAME carries version $version and build id $build"
 
+      # The notes are checked here as well as where they are used, because there they are checked one
+      # line above the step that publishes - after every suite and both tarball smokes. A tag missing
+      # docs/RELEASE-NOTES-<version>.md would spend the whole hour and then publish nothing, and the
+      # first time this runs is a real tag push. Same check, one second, before the hour is spent.
+      - name: The release notes for this version exist
+        if: github.ref_type == 'tag'
+        run: |
+          set -euo pipefail
+          version='${{ steps.buildid.outputs.version }}'
+          notes="docs/RELEASE-NOTES-$version.md"
+          if [ ! -f "$notes" ]; then
+            echo "no $notes in the tree at $GITHUB_REF_NAME: the notes are a reviewed file and the last step refuses to publish without them" >&2
+            exit 1
+          fi
+          echo "$notes is present"
+
       # A rehearsal has no tag, so the step above is skipped and a skipped step says nothing in the
       # log. The lane gate does not read it either, and that is right - a rehearsal cannot check a
       # seal it has no tag for - but it was invisible: a dispatch run read as a full green while the
@@ -356,6 +372,23 @@ jobs:
         continue-on-error: true
         if: always()
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/wasm.tap" "$RUNNER_TEMP/rest.tap" "$RUNNER_TEMP/stddiff.tap"
+
+      # A red in this job cannot be diagnosed from outside it: the job log needs admin rights, the
+      # run publishes no artifacts, and the check run carries no summary, so three readings of the
+      # 1.1.0 and 21 Dec rehearsals named a different blocker each time. The three lane TAPs are the
+      # evidence, and they are small. This keeps them whether the lanes passed or failed, so the next
+      # red names its own test instead of costing a dispatch to guess at.
+      - name: Keep the lane TAPs, so a red can be read from outside this job
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-lane-taps
+          path: |
+            ${{ runner.temp }}/wasm.tap
+            ${{ runner.temp }}/rest.tap
+            ${{ runner.temp }}/stddiff.tap
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Conformance
         id: conformance
