@@ -133,6 +133,23 @@ test('a struct field built by the callee costs what the record says per iteratio
     // element walk does not free. Whether the element or the local owns that buffer is the ownership
     // question share.ruu keeps open, so this is a pin and not a target.
     vec_string_field: { blocks: 1, bytes: 32 },
+    // A struct whose ONLY owned field is a string, reached through the two callers that read an
+    // ownedFieldsOfType refusal. f21656e9 made that walk return null for this shape instead of [],
+    // which is right for tailHoldsNoBlockPointer and wrong here: these two callers ask only WHICH
+    // FIELD BLOCKS to free, so a refusal means "no field blocks", not "no block". Read as a
+    // refusal they stop freeing the struct's own block, and each shape costs exactly one more
+    // 16-byte block an iteration: measured at 2000, 2001 blocks / 12,986 B with the callers fixed
+    // against 4001 / 44,986 on f21656e9 alone. Both rows are that pin. What is left is the string
+    // field's own block, which no rule frees yet - the same open question share.ruu records.
+    blk_string_field: { blocks: 1, bytes: 5 },
+    var_string_field: { blocks: 1, bytes: 5 },
+    // The two shapes built for tailHoldsNoBlockPointer: a block expression whose tail is a struct
+    // literal holding a string the block built. THEY DO NOT YET REACH IT - mutating that site to
+    // read a refusal as a grant leaves both printing the same answer - so these rows are a place to
+    // start rather than a guard, and their numbers are a pin, not a target. See the row above for
+    // why the 1.00 / 13.00 is the string field's block.
+    tail_string_ptr: { blocks: 1, bytes: 13 },
+    tail_string_reuse: { blocks: 1, bytes: 13 },
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
