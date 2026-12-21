@@ -1272,10 +1272,12 @@ function paramBorrowedBody(g, fnName, idx, seen = new Set(), depth = 0) {
         const q = n.target && n.target.fn ? n.target.fn : qkey(g, cp.segments);
         const sig2 = g.fnTypes?.get(q);
         const drops = !!(sig2 && (sig2.dropParams?.has(j) || sig2.dropStructParams?.has(j)));
-        // A std NATIVE has no body to read, and it borrows: a C function is handed the pointer, reads or
-        // copies what it keeps, and cannot hold a caller's block past the call. This is the same
-        // assumption the emitter already makes at every other place it hands a local's buffer to one.
-        // A Ruu function with no body (extern, or not compiled here) is still refused below.
+        // A std NATIVE has no body to read, and it borrows. THAT IS AN ASSUMPTION ABOUT OUR OWN NATIVES,
+        // NOT A PROPERTY OF C: a native that stashed the pointer in a static would hold the caller's
+        // block past the call, and it would have to be added to this refusal list by name. It is the
+        // same assumption the emitter already makes wherever else it hands a local's buffer to a native,
+        // so this change is consistent with it rather than new - but a native that keeps a pointer is
+        // the case that breaks it, and this comment is where the next person will look.
         if (!g.fnByName?.get(q) && !drops) continue;
         if (drops || !paramBorrowedBody(g, q, j, new Set(seen), depth + 1)) { ok = false; return; }
       }
