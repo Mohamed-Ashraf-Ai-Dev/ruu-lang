@@ -3849,6 +3849,15 @@ export function parseShownType(name, isStruct = () => false, isEnum = () => fals
 // compiler/backend/fresh-result-natives.mjs; the 28 names that failed the first half - helpers and
 // macros like std_err, std_ok_ptr and fs_getcwd, which no native maps to - were removed rather than
 // left in as claims nothing could ever consult.
+  // Listed after the generator named them FRESH BUT UNMARKED, each on its own return paths: every
+  // return in these eight bodies is std_err or std_ok_*, so the block a call gets back belongs to the
+  // caller. No apostrophes in a comment inside these tables: the reader scans between quotes.
+  // Batch 1: the division, remainder, parse and json families, each proven through the helper it
+  // returns (std_div_q, std_res, js_stringify) whose own returns are all std_err or std_ok_*.
+  // Batch 2: the testing family (through tst_ok and tst_fail) and the four zip compressors (through
+  // zip_compress, zip_decompress and zip_gzip); every return of each helper is std_err or std_ok.
+  // Batch 3, the last nine: ffi through ffi_err2, img through img_encode, net and sql through std_err,
+  // time through t_bad_format. Each helper read: std_err on every path, std_ok_ptr on the built block.
 const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_abs_int',
   'ruu_std_bin_b64_decode',
@@ -3891,9 +3900,6 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_vec_get',
   'ruu_std_vec_slice',
   'ruu_std_vec_sum_int',
-  // Listed after the generator named them FRESH BUT UNMARKED, each on its own return paths: every
-  // return in these eight bodies is std_err or std_ok_*, so the block a call gets back belongs to the
-  // caller. No apostrophes in a comment inside these tables: the reader scans between quotes.
   'ruu_std_os_cwd',
   'ruu_std_rx_compile',
   'ruu_std_rx_match',
@@ -3902,8 +3908,6 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_zip_finish',
   'ruu_std_zip_open',
   'ruu_std_zip_read',
-  // Batch 1: the division, remainder, parse and json families, each proven through the helper it
-  // returns (std_div_q, std_res, js_stringify) whose own returns are all std_err or std_ok_*.
   'ruu_std_div_floor',
   'ruu_std_div_ceil',
   'ruu_std_div_trunc',
@@ -3917,8 +3921,6 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_json_as_float',
   'ruu_std_json_stringify',
   'ruu_std_json_stringify_pretty',
-  // Batch 2: the testing family (through tst_ok and tst_fail) and the four zip compressors (through
-  // zip_compress, zip_decompress and zip_gzip); every return of each helper is std_err or std_ok.
   'ruu_std_testing_check',
   'ruu_std_testing_eq_bool',
   'ruu_std_testing_eq_bytes',
@@ -3932,8 +3934,6 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_zip_gzip',
   'ruu_std_zip_inflate',
   'ruu_std_zip_zlib',
-  // Batch 3, the last nine: ffi through ffi_err2, img through img_encode, net and sql through std_err,
-  // time through t_bad_format. Each helper read: std_err on every path, std_ok_ptr on the built block.
   'ruu_std_ffi_close',
   'ruu_std_ffi_open',
   'ruu_std_ffi_sym',
@@ -3953,12 +3953,13 @@ const FRESH_RESULT_NATIVES = new Set([
 // marked one is freed twice. The natives outside it are bin_concat, bin_copy, bin_xor, hex_encode,
 // base64_encode and base64_decode: each builds its block in a local and returns the local, which the
 // derivation cannot see. They stay leaks until a helper-return rule exists.
+  // Bytes batch 1: bin through bin_new, the crypto family through crypto_block. copy_block allocates crypto_block(n) and returns it; the rest fill that block and return it.
+  // Bytes batch 2, the last twelve: reveal and secret_copy delegate to copy_block, random_secret and ed25519 to random_bytes, sql_column_bytes allocates crypto_block(n) itself.
 const FRESH_BYTES_NATIVES = new Set([
   'ruu_std_bin_from_utf8',
   'ruu_std_bin_u32_be',
   'ruu_std_bin_u64_be',
   'ruu_std_bin_u8',
-  // Bytes batch 1: bin through bin_new, the crypto family through crypto_block. copy_block allocates crypto_block(n) and returns it; the rest fill that block and return it.
   'ruu_std_bin_concat',
   'ruu_std_bin_repeat',
   'ruu_std_bin_zero',
@@ -3971,7 +3972,6 @@ const FRESH_BYTES_NATIVES = new Set([
   'ruu_std_crypto_ed25519_public',
   'ruu_std_crypto_ed25519_sign',
   'ruu_std_crypto_from_hex',
-  // Bytes batch 2, the last twelve: reveal and secret_copy delegate to copy_block, random_secret and ed25519 to random_bytes, sql_column_bytes allocates crypto_block(n) itself.
   'ruu_std_crypto_hkdf_sha256',
   'ruu_std_crypto_hmac_sha256',
   'ruu_std_crypto_prove',
