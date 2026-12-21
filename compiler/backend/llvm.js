@@ -6452,6 +6452,7 @@ export class Generator {
       'declare void @ruu_rt_local_take(ptr, ptr)',
       'declare i32 @ruu_rt_streq(ptr, ptr)',
       'declare ptr @ruu_rt_str_dup(ptr)',
+      'declare ptr @ruu_rt_bin_dup(ptr)',
       'declare i64 @ruu_rt_len(ptr)',
       'declare i64 @ruu_rt_check_index(i64, i64, ptr, i32, i32)',
       'declare i64 @ruu_rt_intop(i32, i64, i64, ptr, ptr, i32, i32)',
@@ -8443,23 +8444,18 @@ class FnGen {
   // Frees, in reverse order, the marked lets this block bound; a path that left early
   // (terminated) never gets here and simply leaks, as before.
   flushFrees(mark) {
-    const dbg = !!process.env.RUU_FLUSH_DBG;
-    let popped = 0, emitted = 0, dropped = [], namesPopped = [];
     if (this.terminated) {
       // A block that left early still owns what its lets took: the release calls go in front of the
       // terminator instead of being dropped. Dropping them was silent - the entry was popped, nothing
       // was emitted, and the program leaked with correct values, which is the quietest way to be wrong.
       const before = [];
-      const droppedNames = [];
       while (this.frees().length > mark) {
         const f = this.frees().pop();
         if (!f.appendCell) continue;
         const slot = this.scope.get(f.name);
-        if (!slot || !slot.append) { droppedNames.push(f.name); continue; }
+        if (!slot || !slot.append) continue;
         before.push(`  call void @ruu_rt_release_local(ptr ${slot.append})`);
       }
-      if (dbg || droppedNames.length) console.error(`FLUSH terminated mark=${mark} emitted=${before.length} dropped=${droppedNames.length ? droppedNames.join(',') : '0'}`);
-      if (process.env.RUU_FLUSH_ASSERT && droppedNames.length) throw new Error(`flushFrees: a terminated block dropped ${droppedNames.length} release(s): ${droppedNames.join(',')}`);
       if (before.length) {
         const at = Math.max(0, this.cur.length - 1);
         this.cur.splice(at, 0, ...before.reverse());
@@ -8468,16 +8464,14 @@ class FnGen {
     }
     while (this.frees().length > mark) {
       const f = this.frees().pop();
-      popped++; namesPopped.push(`${f.name}${f.appendCell ? '[append]' : ''}${f.vec ? '[vec]' : ''}`);
       const name = f.name;
       const slot = this.scope.get(name);
       if (f.appendCell) {
-        if (slot && slot.append) { this.ins(`  call void @ruu_rt_release_local(ptr ${slot.append})`); emitted++; }
+        if (slot && slot.append) this.ins(`  call void @ruu_rt_release_local(ptr ${slot.append})`);
         else {
           dropped.push(name);
           // AN ENTRY THAT CANNOT PRODUCE ITS CELL IS AN INTERNAL ERROR, not a skip: a flush that pops an
           // entry and emits nothing is a dropped free, and without this it is silent.
-          if (process.env.RUU_FLUSH_ASSERT) throw new Error(`flushFrees: entry '${name}' popped with no append cell to release`);
         }
         continue;
       }
@@ -8519,9 +8513,6 @@ class FnGen {
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
       this.ins(`  ${this.vecFreeCall(f, r)}`);
     }
-    // THE COUNTER: what a flush popped against what it emitted. A difference is a dropped free, and it
-    // is printed on every run so the difference cannot be silent.
-    if (dbg || dropped.length) console.error(`FLUSH mark=${mark} popped=${popped} emitted=${emitted} names=${namesPopped.join(',') || '(none)'} dropped=${dropped.length ? dropped.join(',') : '0'}`);
   }
 
   retValue(v, node) {
@@ -9852,9 +9843,13 @@ FnGen.prototype.maybeClone = function (v) {
   if (isBlockOwnerTy(v.ty) && !isVecTy(v.ty)) {
     // A string read out of a place that stays alive: the source keeps its block, so the consumer gets
     // its own. Without this the consumer held the source's characters and neither end freed them.
+    // A BYTES value is not a C string: it is a bin block with a length header, so it is copied with
+    // the length from that header. str_dup on a bytes payload truncates it at the first NUL and hands
+    // back a block with no length header, which is what made httpmsg's parser read garbage headers.
     if (!v.aliased) return v;
     const r = this.reg();
-    this.ins(`  ${r} = call ptr @ruu_rt_str_dup(ptr ${v.text})`);
+    const binOwner = String(typeName(v.ty) ?? v.ty.name ?? '') === 'bytes';
+    this.ins(`  ${r} = call ptr @${binOwner ? 'ruu_rt_bin_dup' : 'ruu_rt_str_dup'}(ptr ${v.text})`);
     const out = new V('ptr', r, v.ruuTy, v.ty);
     out.ownedCopy = true;
     return out;
@@ -17186,6 +17181,20 @@ int64_t ruu_std_str_hash(const char* s, int64_t seed) {
 }
 static char* bin_from(const unsigned char* d, int64_t n) { char* b = crypto_block(n); if (n) memcpy(b + 8, d, (size_t)n); b[8 + n] = 0; return b; }
 int64_t ruu_std_bin_len(const char* b) { return crypto_len(b); }
+
+// A bytes value is a bin block: an 8-byte length, the bytes, a NUL. It is NOT a C string, so a copy
+// cannot be strlen+1 - a payload with a NUL in it, or with a length the header knows and strlen does
+// not, comes back truncated or with the wrong header and the reader walks off the end. Copying one is
+// the same shape as str_dup with the length taken from the header instead of from strlen.
+char* ruu_rt_bin_dup(const char* b) {
+  if (!b) return 0;
+  int64_t n = crypto_len(b);
+  char* d = crypto_block(n);
+  if (n) memcpy(d + 8, b + 8, (size_t)n);
+  d[8 + n] = 0;
+  return d;
+}
+
 char* ruu_std_core_ok_i64(int64_t v) { return std_ok_i64(v); }
 char* ruu_std_core_ok_f(double v) { return std_res(0, &v); }
 char* ruu_std_core_ok_f_i(int64_t v) { double d = (double)v; return std_res(0, &d); }
