@@ -151,14 +151,26 @@ jobs:
           set -euo pipefail
           # SIGNING STEP BEGIN - tests/android_signing_step.test.js runs this block, so the refusal
           # it proves is the refusal that ships.
-          if [ -z "${RUU_KEYSTORE_JSON:-}" ]; then
-            echo "::error::the delivery signing keystore is missing: secrets.RUU_KEYSTORE_JSON is not set for this run, so this build would sign with a throwaway debug key and its APK could not install over the copy on the phone. Refusing to produce it. Set the secret, or dispatch from masrofy-app, where the keystore cache is scoped."
+          if [ -n "${RUU_KEYSTORE_JSON:-}" ]; then
+            mkdir -p "$HOME/.ruu/keystore"
+            printf '%s' "$RUU_KEYSTORE_JSON" > "$HOME/.ruu/keystore/debug.json"
+            chmod 600 "$HOME/.ruu/keystore/debug.json"
+            echo "signing with the persistent device key"
+          elif [ -s "$HOME/.ruu/keystore/debug.json" ]; then
+            # THE CACHED KEY IS A STABLE IDENTITY, NOT A THROWAWAY ONE. The step above restores
+            # ruu-debug-keystore-v1, so every run on this repository signs with the same key and
+            # installs over the last one; that is what the cache step exists for. Run 50770848515
+            # proved the point the hard way: the first version of this guard tested only the secret,
+            # refused a run whose cached keystore had just been restored, and would have redded the
+            # nightly battery over a key that was not missing.
+            echo "signing with the cached debug key: no delivery secret on this repository, and the cache holds a key, so this run signs with a stable identity rather than inventing one"
+          else
+            # NEITHER A SECRET NOR A CACHED KEY: this build would generate a key of its own, and the
+            # APK it produced could not install over the copy on the phone. That is the case the row
+            # exists for, so it refuses by name instead of succeeding quietly.
+            echo "::error::no signing keystore is available for this run: secrets.RUU_KEYSTORE_JSON is not set and the ruu-debug-keystore-v1 cache did not restore, so this build would generate a throwaway key and its APK could not install over the copy on the phone. Refusing to produce it. Set the secret, restore the cache, or dispatch from masrofy-app, where the keystore cache is scoped."
             exit 1
           fi
-          mkdir -p "$HOME/.ruu/keystore"
-          printf '%s' "$RUU_KEYSTORE_JSON" > "$HOME/.ruu/keystore/debug.json"
-          chmod 600 "$HOME/.ruu/keystore/debug.json"
-          echo "signing with the persistent device key"
           # SIGNING STEP END
 
       - name: Build the demo APKs

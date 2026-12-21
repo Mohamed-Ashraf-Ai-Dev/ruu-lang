@@ -13,7 +13,7 @@
 // the keystore at mode 600.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, rmSync, statSync, existsSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync, statSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -45,14 +45,31 @@ function withHome(fn) {
   try { return fn(home); } finally { rmSync(home, { recursive: true, force: true }); }
 }
 
-test('a run without the delivery keystore refuses by name instead of signing with a throwaway key', () => {
+test('a run with neither a secret nor a cached key refuses by name instead of inventing a key', () => {
   withHome((home) => {
     const r = run({}, home);
     assert.equal(r.status, 1, `the step has to fail rather than fall through: ${r.stdout}${r.stderr}`);
-    assert.match(r.stdout, /the delivery signing keystore is missing/);
-    assert.match(r.stdout, /secrets\.RUU_KEYSTORE_JSON is not set/);
+    assert.match(r.stdout, /no signing keystore is available for this run/);
+    assert.match(r.stdout, /secrets\.RUU_KEYSTORE_JSON is not set and the ruu-debug-keystore-v1 cache did not restore/);
     assert.match(r.stdout, /could not install over the copy on the phone/);
     assert.equal(existsSync(join(home, '.ruu', 'keystore', 'debug.json')), false, 'nothing may be written when it refuses');
+  });
+});
+
+// THE MIDDLE CASE, AND IT IS THE ONE A REAL RUN FOUND. The first version of this guard tested only
+// the secret, so it refused a dispatch whose cached keystore had just been restored (run 50770848515)
+// and would have redded the nightly battery over a key that was not missing. The cached key is a
+// stable identity - the same one every run of this repository signs with - so the step uses it and
+// says which key it used.
+test('a run with a cached key and no secret signs with the cached key and says so', () => {
+  withHome((home) => {
+    const cached = join(home, '.ruu', 'keystore', 'debug.json');
+    mkdirSync(join(home, '.ruu', 'keystore'), { recursive: true });
+    writeFileSync(cached, '{"key":"from-the-cache"}');
+    const r = run({}, home);
+    assert.equal(r.status, 0, `the cached key is a stable identity and must not be refused: ${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /signing with the cached debug key/);
+    assert.equal(readFileSync(cached, 'utf8'), '{"key":"from-the-cache"}', 'the cached key is left as it is');
   });
 });
 
