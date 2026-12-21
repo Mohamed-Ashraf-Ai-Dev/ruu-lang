@@ -46,9 +46,16 @@ their neighbours.
 
 The canvas' backing store is **`W*dpr` by `H*dpr` device pixels** and its CSS box is **`W` by `H`**
 (360x640), so on a phone at 3x every stroke is drawn at the screen's own resolution instead of being
-stretched three ways. `canvas::device_pixel_ratio()` supplies the ratio; `canvas::style(cvs,
-"width", "360px")` pins the CSS box; `canvas::scale(cvs, dpr, dpr)` after each `canvas::reset` keeps
-the drawing code in logical coordinates.
+stretched three ways.
+
+**The app does none of that itself any more.** `canvas::create(360, 640)` now means 360x640 logical:
+the canvas host keeps the backing store at `W*dpr` by `H*dpr`, pins the CSS box to `W` by `H`, and
+composes the ratio onto the context after every `canvas::reset`. This app used to read
+`canvas::device_pixel_ratio()`, create a `W*dpr` canvas, pin the CSS box and call `canvas::scale` in
+every frame - correct, but it was every app's job, and the first app to forget it drew a soft,
+stretched picture. That is now the host's job and this app carries no ratio at all: the capture below
+is at DPR 3 with an app that never mentions the ratio, 1080x1920 device pixels behind a 360x640 CSS
+box.
 
 The first version of this app had neither: `canvas::create(360, 640)` gave a 360x640 backing store
 *and* a 360x640 CSS box, no ratio was read, and on a 1080-wide phone every pixel was tripled. That is
