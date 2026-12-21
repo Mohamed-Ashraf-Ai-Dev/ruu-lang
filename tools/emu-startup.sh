@@ -118,14 +118,38 @@ field() { # field <line> <name> -> value, or empty
 # fail with nothing on the log to say why.
 RUN_TOTAL=""
 RUN_WAIT=""
+RUN_FST=""
 
 run_cold() { # run_cold <index>: writes the measurement line to $SHOTS/cold-<i>.line
   local i=$1
-  "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
-  # A process that survived the force-stop would make this a warm start and the number a lie.
-  local left
-  left=$("$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r')
-  [ -z "$left" ] || die "the app still had pid $left after force-stop, so run $i would not have been a cold start"
+  # A FORCE-STOP THAT LEAVES THE PROCESS ALIVE IS AN ADB CONDITION, NOT A WARM START, AND THE ANSWER
+  # IS TO STOP IT AGAIN. android-startup run 50684510056 (job 156397387809) lost its whole job to one
+  # stale pid: run 0 had already measured cleanly (cold_start_ms=2087 against a 2525 ms bar) and run 1
+  # was refused because pid 3273 was still there, so a run whose only product is a timing number ended
+  # with nothing. The guard is right and stays: a process that is really running would make the next
+  # start warm and the number a lie. What was wrong was the response - one refusal, one dead job, and
+  # the only recovery a new push, which teaches people to re-run until green. So the stop is retried a
+  # bounded number of times, with a bounded wait for the pid after each one, and the count is printed
+  # on the run's own line: a clean cold start and one that needed a second stop are told apart in the
+  # output, not guessed at. A process that survives every attempt still fails, by name and with the
+  # number of attempts it survived.
+  local stop_tries=0 left="" polls
+  local max_stops=${STOP_ATTEMPTS:-3} poll_tries=${STOP_POLL_TRIES:-25}
+  while [ "$stop_tries" -lt "$max_stops" ]; do
+    stop_tries=$((stop_tries + 1))
+    "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
+    polls=0
+    while [ "$polls" -lt "$poll_tries" ]; do
+      left=$("$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r')
+      [ -n "$left" ] || break
+      sleep 0.2
+      polls=$((polls + 1))
+    done
+    [ -n "$left" ] || break
+  done
+  [ -z "$left" ] || die "the app still had pid $left after force-stop, $stop_tries times in a row with $poll_tries poll(s) of 0.2 s each, so run $i would not have been a cold start. That is adb or the emulator not stopping the process rather than a warm launch, and the run is refused instead of timed"
+  RUN_FST="$stop_tries"
+  [ "$stop_tries" -eq 1 ] || say "startup warning: run $i needed $stop_tries force-stops before the process was gone; the start is still cold, and force_stop_tries on the run line is how this is told apart from a clean stop"
   # A CLEAR THAT IS NOT PROVED IS NOT A CLEAR. Run 2 of this instrument printed run 1's line digit for
   # digit - same start_ticks, same sub-marks to the millisecond - because `logcat -c` had returned
   # without emptying the buffer and `head -1` handed back the earlier launch's line. A "median of
@@ -297,11 +321,11 @@ while [ "$i" -lt "$RUNS" ]; do
   # pre_activity_ms has to sit between -CROSS_MS and pre_main_ms + CROSS_MS. A clock scaled wrong by
   # even a factor of 1.5 leaves that window; a real run on this image sits well inside it.
   if [ "$total" = "none" ]; then
-    say "startup run=$i cold_start_ms=$cold am_start_total_ms=none pre_main_ms=$pre_main app_ms=$app wait_ms=$waitms draw_ms=$draw blit_ms=$blitms swap_ms=$swapms"
+    say "startup run=$i force_stop_tries=$RUN_FST cold_start_ms=$cold am_start_total_ms=none pre_main_ms=$pre_main app_ms=$app wait_ms=$waitms draw_ms=$draw blit_ms=$blitms swap_ms=$swapms"
     say "startup warning: the platform printed no TotalTime for run $i, so the two clocks could not be reconciled"
   else
     pre_activity=$((cold - total))
-    say "startup run=$i cold_start_ms=$cold am_start_total_ms=$total am_start_wait_ms=$wait pre_activity_ms=$pre_activity pre_main_ms=$pre_main app_ms=$app wait_ms=$waitms draw_ms=$draw blit_ms=$blitms swap_ms=$swapms start_ticks=$start_ticks pid=$RUN_LINEPID live_pid=$RUN_LIVE resolution_ms=$res"
+    say "startup run=$i force_stop_tries=$RUN_FST cold_start_ms=$cold am_start_total_ms=$total am_start_wait_ms=$wait pre_activity_ms=$pre_activity pre_main_ms=$pre_main app_ms=$app wait_ms=$waitms draw_ms=$draw blit_ms=$blitms swap_ms=$swapms start_ticks=$start_ticks pid=$RUN_LINEPID live_pid=$RUN_LIVE resolution_ms=$res"
     # REPORTED, NOT JUDGED. The two numbers are printed side by side and their difference is kept
     # because it is worth looking at, but it is not compared against a bound any more. The reason is
     # measured rather than argued: `pre_activity_ms = cold_start_ms - am_start_total_ms` is only a
