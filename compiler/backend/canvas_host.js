@@ -18,7 +18,34 @@ export function installCanvasHost(host, doc) {
     try { return f(...a); } catch (e) { host.err(`error: canvas handler: ${e && e.message ? e.message : e}\n`); return undefined; }
   };
   const cv = (h) => { const c = el(h); if (!(c && c.getContext)) bad(`handle ${h} is not a canvas`); return c; };
-  const ctx = (h) => { const c = cv(h); return c.$ctx ?? (c.$ctx = c.getContext('2d')); };
+  const ctxOf = (c) => c.$ctx ?? (c.$ctx = c.getContext('2d'));
+  const ctx = (h) => ctxOf(cv(h));
+  // THE DEVICE PIXEL RATIO, APPLIED BY THE HOST SO NO PROGRAM HAS TO KNOW IT. A canvas has two
+  // sizes: its backing store (width/height - the pixels the browser rasterizes into) and its CSS box
+  // (style.width/height - the space it occupies on the page). Setting only the backing store is what
+  // this host used to do, so a 360-pixel canvas on a 3x phone was stretched to 1080 and every stroke
+  // came out soft; making each app carry the ratio itself is a rule every future app forgets. Here
+  // both are set, and the context is composed with the same ratio, so a program that draws at 360
+  // logical pixels lands on 1080 device pixels with its coordinates unchanged.
+  const ratio = () => { const d = globalThis.devicePixelRatio; return Number.isFinite(d) && d > 0 ? d : 1; };
+  const deviceTransform = (k, r) => k.setTransform(r, 0, 0, r, 0, 0);
+  const dprOf = (c) => c.$c2dpr ?? ratio();
+  const sizeCanvas = (c, w, h) => {
+    const r = ratio();
+    // $c2w/$c2h, NOT $w/$h: the ui host keeps a node's handle index in `$h` (ui_host.js:48), so a
+    // canvas that stored its logical height there would report the handle number instead - which is
+    // exactly what a first cut of this did, and it read as `height=1` on the fixture.
+    c.$c2w = w; c.$c2h = h; c.$c2dpr = r;
+    c.width = Math.max(1, Math.round(w * r));
+    c.height = Math.max(1, Math.round(h * r));
+    c.style.width = w + 'px';
+    c.style.height = h + 'px';
+    c.style.maxWidth = '100%';
+    // Assigning width or height resets the context to the identity matrix, so the device scale is
+    // composed AFTER the assignment; doing it before would be erased by the resize itself.
+    deviceTransform(ctxOf(c), r);
+    return c;
+  };
   const of = (h, K, what) => { const o = el(h); if (!(o instanceof K)) bad(`handle ${h} is not ${what}`); return o; };
   const pathOf = (h) => { const o = el(h); return typeof Path2D !== 'undefined' && o instanceof Path2D ? o : ctx(h); };
   const grad = (h) => of(h, CanvasGradient, 'a gradient');
@@ -56,11 +83,11 @@ export function installCanvasHost(host, doc) {
         if (typeof FontFace !== 'undefined' && o instanceof FontFace && doc.fonts && doc.fonts.delete) { try { doc.fonts.delete(o); } catch { /* not in the set */ } }
       }
     },
-    c2d_create: (w, h) => { const c = doc.createElement('canvas'); c.width = w; c.height = h; c.style.maxWidth = '100%'; return keep(c); },
+    c2d_create: (w, h) => keep(sizeCanvas(doc.createElement('canvas'), w, h)),
     c2d_create_ex: (w, h, alpha, willRead) => {
-      const c = doc.createElement('canvas'); c.width = w; c.height = h; c.style.maxWidth = '100%';
+      const c = doc.createElement('canvas');
       c.$ctx = c.getContext('2d', { alpha: !!alpha, willReadFrequently: !!willRead });
-      return keep(c);
+      return keep(sizeCanvas(c, w, h));
     },
     // Drops a handle. Also returns what the handle held: a blob URL made by
     // c2d_image_from_bytes is revoked (each one pins its Blob in memory until then), a font face
@@ -74,21 +101,27 @@ export function installCanvasHost(host, doc) {
       evs.delete(h);
       host.$nodes[h] = null;
     },
-    c2d_width: (c) => cv(c).width,
-    c2d_height: (c) => cv(c).height,
-    c2d_resize: (c, w, h) => { const n = cv(c); n.width = w; n.height = h; },
+    // The LOGICAL size, which is what a program means when it lays something out. The backing store
+    // is that number times the ratio, and a program that asked for 360 must get 360 back.
+    c2d_width: (c) => { const n = cv(c); return n.$c2w ?? n.width; },
+    c2d_height: (c) => { const n = cv(c); return n.$c2h ?? n.height; },
+    c2d_resize: (c, w, h) => { sizeCanvas(cv(c), w, h); },
     c2d_dpr: () => globalThis.devicePixelRatio || 1,
     // state and transforms
     c2d_save: (c) => { ctx(c).save(); },
     c2d_restore: (c) => { ctx(c).restore(); },
-    c2d_reset: (c) => { ctx(c).reset(); },
+    // reset() clears the canvas AND returns the context to its initial state, transform included -
+    // so the device scale has to be composed again or the first reset in any app unsharpens it.
+    c2d_reset: (c) => { const k = ctx(c); k.reset(); deviceTransform(k, dprOf(cv(c))); },
     c2d_scale: (c, x, y) => { ctx(c).scale(x, y); },
     c2d_rotate: (c, a) => { ctx(c).rotate(a); },
     c2d_translate: (c, x, y) => { ctx(c).translate(x, y); },
     c2d_transform: (c, a, b, cc, d, e, f) => { ctx(c).transform(a, b, cc, d, e, f); },
-    c2d_set_transform: (c, a, b, cc, d, e, f) => { ctx(c).setTransform(a, b, cc, d, e, f); },
-    c2d_reset_transform: (c) => { ctx(c).resetTransform(); },
-    c2d_get_transform: (c, i) => { const m = ctx(c).getTransform(); return [m.a, m.b, m.c, m.d, m.e, m.f][i] ?? bad('transform index 0..5'); },
+    // The three absolute transform setters take LOGICAL coordinates and compose the device scale, so
+    // set_transform(get_transform()) is an identity round trip rather than a square of the ratio.
+    c2d_set_transform: (c, a, b, cc, d, e, f) => { const r = dprOf(cv(c)); ctx(c).setTransform(a * r, b * r, cc * r, d * r, e * r, f * r); },
+    c2d_reset_transform: (c) => { deviceTransform(ctx(c), dprOf(cv(c))); },
+    c2d_get_transform: (c, i) => { const m = ctx(c).getTransform(); const r = dprOf(cv(c)); return [m.a / r, m.b / r, m.c / r, m.d / r, m.e / r, m.f / r][i] ?? bad('transform index 0..5'); },
     // properties
     c2d_set_num: (c, p, v) => { ctx(c)[okp(NUM, p)] = v; },
     c2d_get_num: (c, p) => ctx(c)[okp(NUM, p)],

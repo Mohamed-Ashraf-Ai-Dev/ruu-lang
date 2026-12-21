@@ -7,8 +7,9 @@
 // runs the same programs, and asserts the behaviour the page documents. A failure here means
 // "update the FFI page", never "the fix is wrong".
 //
-// The four sections are 1 (a borrowed string), 2 (a NUL in a buffer), 3 (binary::to_utf8 on a NUL)
-// and 4 (no bionic headers for the Android target). Without zig neither the C library nor the llvm
+// The three sections are 2 (a NUL in a buffer), 3 (binary::to_utf8 on a NUL) and 4 (no bionic
+// headers for the Android target). Section 1, a borrowed string, is no longer a trap: the C ABI now
+// makes the declaration say who owns a string result and copies a borrowed one - tests/ffi_borrowed_return.test.js. Without zig neither the C library nor the llvm
 // build exists, and the test skips with that reason rather than passing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -31,11 +32,17 @@ const MYLIB = `
 #include <stdlib.h>
 #include <string.h>
 
-const char* borrowed(void) { static char buf[16]; strcpy(buf, "borrowed"); return buf; }
-
 const char* with_nul(void) {
   char* p = malloc(4);
   p[0] = 'a'; p[1] = 0; p[2] = 'b'; p[3] = 0;
+  return p;
+}
+
+/* The same payload through the length-carrying return: the count is what makes the NUL survive. */
+char* with_nul_len(long* n) {
+  char* p = malloc(3);
+  p[0] = 'a'; p[1] = 0; p[2] = 'b';
+  *n = 3;
   return p;
 }
 `;
@@ -65,43 +72,41 @@ function buildAndRun(source, name, link) {
   return sh(join(out, 'program'), [], { cwd: dir, timeout: 20000 });
 }
 
-test('section 1: a C function returning a borrowed string dies at the free', { skip }, () => {
-  // A failure here means the defect is fixed: delete section 1 of docs/FFI.md and this test.
-  const lib = buildLib();
-  const r = buildAndRun('extern "C" fn borrowed() -> string;\n\nfn main() {\n  unsafe {\n    print(borrowed());\n    print("after the call");\n  }\n}\n', 'borrow', lib);
-  // 134 in a shell is 128 + SIGABRT; node reports the signal instead of the status.
-  assert.ok(r.status === 134 || r.signal === 'SIGABRT', `expected the documented abort, got status ${r.status} signal ${r.signal}: ${r.stdout}${r.stderr}`);
-  // The wording is glibc's, and which word it prints depends on what it finds in the block header:
-  // `free(): invalid pointer` and `free(): invalid size` are the same event, so the family is what
-  // is asserted and the actual line is carried into the failure. The abort above is what keeps this
-  // from passing on a program that exits cleanly.
-  const output = `${r.stdout}${r.stderr}`;
-  assert.match(output, /free\(\): /, `expected glibc to report the bad free, and it printed: ${JSON.stringify(output)}`);
-});
-
 test('section 2: a buffer with NUL bytes comes back truncated to the first one', { skip }, () => {
   // Section 2 says a `-> string` result is a NUL-terminated read, which is a contract rather than a
   // defect. A failure here means that changed: update section 2 of docs/FFI.md.
   const lib = buildLib();
-  const r = buildAndRun('extern "C" fn with_nul() -> string;\n\nfn main() {\n  unsafe {\n    let s = with_nul();\n    print(to_string(string::byte_len(s)));\n    print(s);\n  }\n}\n', 'nul', lib);
+  const r = buildAndRun('extern "C" fn with_nul() -> owned string;\n\nfn main() {\n  unsafe {\n    let s = with_nul();\n    print(to_string(string::byte_len(s)));\n    print(s);\n  }\n}\n', 'nul', lib);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, '1\na\n', 'the page documents four bytes in and one byte out');
 });
 
-test('section 2: the length-carrying return the item closed against is not in this tree', () => {
-  // Section 2 says the shape is refused, with these two codes. A failure here means the shape
-  // landed: rewrite section 2 of docs/FFI.md to use it, and delete this test.
-  const owned = join(dir, 'owned.ruu');
-  writeFileSync(owned, 'extern "C" fn f(len: &mut int64) -> owned bytes(len);\n\nfn main() { }\n');
-  const a = sh(process.execPath, [cli, 'check', owned], { cwd: root });
-  assert.notEqual(a.status, 0, 'owned bytes(len) parsed, so the length-carrying return landed');
-  assert.match(a.stderr, /error\[E0400\]/, a.stderr);
-
-  const mut = join(dir, 'mutparam.ruu');
-  writeFileSync(mut, 'extern "C" fn f(len: &mut int64) -> int64;\n\nfn main() { }\n');
-  const b = sh(process.execPath, [cli, 'check', mut], { cwd: root });
-  assert.notEqual(b.status, 0, '&mut int64 became an extern parameter');
-  assert.match(b.stderr, /error\[E0901\]/, b.stderr);
+test('section 2: the same NUL-carrying buffer arrives cut through owned string and whole through owned bytes(len)', { skip }, () => {
+  // The page says a `string` result is a NUL-terminated read and that `owned bytes(len)` is the
+  // shape that carries the whole buffer. Both halves are asserted on one C library and one program,
+  // because the claim that matters is the DIFFERENCE: a reader has to be able to see that the two
+  // declarations are not interchangeable, and a run where only the bytes side worked would leave the
+  // page's warning untested.
+  const lib = buildLib();
+  const src = [
+    'extern "C" fn with_nul() -> owned string;',
+    'extern "C" fn with_nul_len(len: &mut int64) -> owned bytes(len);',
+    '',
+    'fn main() {',
+    '  unsafe {',
+    '    let s = with_nul();',
+    '    print(to_string(string::byte_len(s)));',
+    '    var n: int64 = 0;',
+    '    let b = with_nul_len(n);',
+    '    print(to_string(binary::len(b)));',
+    '    print(to_string(n));',
+    '  }',
+    '}',
+    '',
+  ].join('\n');
+  const r = buildAndRun(src, 'nulret', lib);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, '1\n3\n3\n', 'the page documents one byte out of the string result and all three out of bytes(len), with the out-parameter written');
 });
 
 const TO_UTF8 = 'fn main() {\n  let b = binary::concat(binary::from_utf8("a"), binary::zero(1));\n  match binary::to_utf8(b) {\n    Ok(s) => { print("ok, " + to_string(string::byte_len(s)) + " byte(s)"); }\n    Err(e) => { print("err " + e.code); }\n  }\n}\n';

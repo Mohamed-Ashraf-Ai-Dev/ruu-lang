@@ -10,6 +10,13 @@ Ruu reaches foreign code through three boundaries, and they are not interchangea
 | A JavaScript host | `extern "js" fn ...;` | `js`, `wasm` (and the page) | scalars, `string`, `bytes`, scalar callbacks |
 | A library chosen while the program runs | `ffi::open` / `ffi::sym` / `ffi::call_i64` | native `llvm` targets | `int64` or `float64`, up to six arguments |
 
+`extern "C"` is llvm only, and the other three refuse it by name. Measured on 7f040489:
+`ruu build --backend=js` gives `E-BACKEND` at `1:1` - "extern \"C\" function 'mylib_add' needs the
+native llvm backend (--backend=llvm --link=<library>); JavaScript cannot call C libraries" - and
+`--backend=wasm` refuses the same declaration at `1:1`. The interpreter does not build, so it traps
+when the call is reached: `5:30: runtime error [extern] extern "C" functions need the native llvm
+backend`. No backend silently ignores the declaration.
+
 Everything below was run on this page's machine: Linux x86_64, zig 0.17.1, `ruu 1.0.0`.
 
 ## A C library, end to end
@@ -62,7 +69,7 @@ extern "C" fn mylib_add(a: int32, b: int32) -> int32;
 extern "C" fn mylib_scale(x: float64, k: float64) -> float64;
 extern "C" fn mylib_dot(p: Point, q: Point) -> int32;
 extern "C" fn mylib_apply(f: fn(int32) -> int32, v: int32) -> int32;
-extern "C" fn mylib_greet(name: string, len: int64) -> string;
+extern "C" fn mylib_greet(name: string, len: int64) -> owned string;
 
 fn twice(v: int32) -> int32 { return v * 2; }
 
@@ -107,9 +114,20 @@ adopted and freed.
   scalars. `Vec`, `Result`, `secret`, raw pointers, generics and nested aggregates are refused with
   `E0901`.
 - **`string` in.** Crosses as `(const char* ptr, int64_t len)` (`int32_t` on 32-bit targets). A
-  string reaching C holds no NUL: the native backends refuse a string literal containing `\0` with
-  `E-BACKEND` (docs/SPEC.md S2.7), so C may also read the pointer as a terminated string. C must
-  not keep the pointer after the call returns.
+  string reaching C holds no NUL, so C may also read the pointer as a terminated string. That is
+  enforced rather than assumed, and enforced at whichever place can enforce it (docs/SPEC.md S2.7):
+  `llvm` refuses every door that would put a NUL in a string - a literal containing `\0` at build
+  time with `E-BACKEND`, `binary::to_utf8` and `fs::read_text` at run time with a located `[std]`
+  error - and the interpreter and `js`, which do hold a NUL in a string, cannot reach this boundary
+  at all: the interpreter traps at the call (`extern "C" functions need the native llvm backend`)
+  and `js` refuses the build (`E-BACKEND`). Measured on all three: the interpreter reports
+  `byte_len=3` for `"a\0b"` and then traps at the call, `js` never builds, and `llvm` never builds
+  the string. So no backend silently hands C a short buffer. A channel is the one door that carries a
+  value rather than building one, and it does not need its own check: on `llvm` a string cannot hold a
+  NUL because every door above refuses one, so what a channel delivers there is NUL-free by
+  construction; on the interpreter a NUL string does survive a channel, which is the property that
+  test exists to prove, and it still cannot reach C, because the interpreter cannot make the call.
+  C must not keep the pointer after the call returns.
 - **`string` out.** C returns a NUL-terminated `char*` it allocated; Ruu adopts the buffer and frees
   it with `free()`. Return an allocated empty string for an empty result: a NULL return is a located
   `[extern]` trap. The terminator is searched for with a cap (`RUU_C_STRLEN_CAP`, 64 MB by default),
@@ -163,7 +181,7 @@ On native targets the runtime allocates through libc, so a buffer a C library al
 with `free()` normally, and a C library built with the same toolchain shares one allocator with the
 program.
 
-## Four traps, and what actually happens
+## Three traps, and what actually happens
 
 The boundary is `unsafe` for a reason: the compiler checks the shape of the declaration and nothing
 about what the C side does with it. These four are the ones a person hits, each run on this tree,
@@ -175,42 +193,34 @@ all four: it builds the C library, runs the programs and asserts what this page 
 drift gate, not a specification - when a defect is fixed it goes red, and the paragraph it covers is
 deleted rather than kept as history.
 
-### 1. A C function that returns a borrowed string
+### 1. A string result says who owns it (this one is fixed)
 
-A `string` result is a `char*` that C allocated and Ruu adopts, and Ruu frees it with `free()`. A C
-function that returns a pointer it does not own - a static buffer, a literal, a pointer into
-something else - is freed anyway:
-
-```c
-const char* borrowed(void) { static char buf[16]; strcpy(buf, "borrowed"); return buf; }
-```
+A `string` result used to mean "Ruu adopts and frees the pointer", so a C function returning a static
+buffer - `sqlite3_errmsg`, `strerror`, `getenv`, `zlibVersion`, every getter in every C library - was
+freed by us and the program died in the allocator with `free(): invalid pointer` and exit 134, from a
+declaration that typechecked. The declaration now says which side owns it, and there is no default:
 
 ```ruu check
-extern "C" fn borrowed() -> string;
-
-fn main() {
-  unsafe {
-    print(borrowed());
-    print("after the call");
-  }
-}
+extern "C" fn sqlite3_libversion() -> borrowed string;
+extern "C" fn make_name() -> owned string;
 ```
 
-Built and run on the `llvm` backend with that library linked, the program dies at the free:
+- `-> owned string` - the C side allocated it with the C library's own allocator; Ruu adopts the
+  pointer and frees it at scope end. This is what a function returning `strdup`/`malloc` memory means.
+- `-> borrowed string` - the C side keeps the pointer (a static buffer, a literal, a pointer into its
+  own memory); Ruu **copies the bytes** into a string it owns and never frees the pointer. The copy is
+  one `strlen` and one allocation per call, and it is the price of not putting a lifetime into the type
+  system for one interop case.
+- neither word - **refused at build** with E0901, naming both, because guessing is what corrupted the
+  heap.
 
-```text
-free(): invalid pointer
-```
+A NULL from either is a located trap at the call (`a C function returned a null string pointer`), so a
+SQL NULL column or an unset variable is a diagnostic rather than a `strlen` on address zero. A NULL is
+not turned into an empty string: "no value" and "empty value" must not become the same value.
 
-```text
-exit status 134
-```
-
-There is no diagnostic and no build warning: the declaration is well formed and the C side did what
-it was written to do. **What to do:** return memory from `malloc` (or `strdup`) when the result is a
-`string`, or return a length out-parameter and copy the bytes on the Ruu side.
-
-**Status:** open defect, tracked as `todo-01M9QM3AKQ83T8GHVQXR7HE499`.
+**Status:** fixed. `tests/ffi_borrowed_return.test.js` proves all of it, including the control that
+distinguishes a copy from an alias: the C side overwrites its static buffer after the borrowed call
+returns, and the Ruu string must still read the original bytes.
 
 ### 2. A buffer with NUL bytes comes back truncated
 
@@ -226,7 +236,7 @@ const char* with_nul(void) {
 ```
 
 ```ruu check
-extern "C" fn with_nul() -> string;
+extern "C" fn with_nul() -> owned string;
 
 fn main() {
   unsafe {
@@ -239,20 +249,42 @@ fn main() {
 
 It prints `1` and `a`, and exits 0: four bytes in, one byte out, nothing said.
 
-**What to do:** a `-> string` result is a NUL-terminated read by contract, so keep binary data off
-that path. At this base there is no length-carrying return to use instead: an extern result is unit,
-a bool, a fixed-width integer, `float32` or `float64`, a `string`, or a struct with only scalar
-fields, and a struct of `{p: int64, n: int64}` gives Ruu a pointer it has no way to read. A buffer
-that may contain a NUL has to be split on the C side into NUL-free pieces, or kept on the C side and
-fetched one piece at a time.
+**What to do:** return `owned bytes(len)` instead, with the length written through a named `&mut
+int64` parameter. The same three bytes through that shape:
 
-**Status:** not a defect in the compiler: it is what a NUL-terminated read means, and the silence is
-the hazard rather than the cut. It was tracked as `todo-01M9QMJCXYGCQVYBGGGD4P7SQV`, and that item
-closed against a length-carrying return, `extern "C" fn f(len: &mut int64) -> owned bytes(len)`. That
-shape is not in this tree: `ruu check` refuses `owned bytes(len)` with `E0400`, and refuses
-`&mut int64` as an extern parameter with `E0901`. `tests/ffi_traps_documented.test.js` holds both
-refusals, so the day the shape lands this page and that test go red together. Until then this
-section describes the language as it is.
+```c
+char* with_nul_len(long* n) {
+  char* p = malloc(3);
+  p[0] = 'a'; p[1] = 0; p[2] = 'b';
+  *n = 3;
+  return p;
+}
+```
+
+```ruu check
+extern "C" fn with_nul_len(len: &mut int64) -> owned bytes(len);
+
+fn main() {
+  unsafe {
+    var n: int64 = 0;
+    let b = with_nul_len(n);
+    print(to_string(binary::len(b)));
+  }
+}
+```
+
+It prints `3`: the whole buffer, the NUL included. The two shapes are not interchangeable and the
+difference is silent, so this is a rule about the C side's declaration rather than a habit: measured
+on this tree, the same three bytes come back as `byte_len=1` through `owned string` and
+`binary::len=3` through `owned bytes(len)`. A binding that returns compressed data, a hash, an image
+or any other binary payload must use the second. A `string` result stays right for text, where a NUL
+is not data but a mistake.
+
+**Status:** the silent cut in a `string` result is by contract and stays - a NUL-terminated read is
+what the C side declared. The hole was that there was no other shape, and that is fixed: an extern
+result may be `owned bytes(len)`, a C buffer whose length the library wrote through the named
+parameter, and `tests/ffi_traps_documented.test.js` proves the two shapes side by side on one C
+library - one byte out of the `string`, all three out of the `bytes`.
 
 ### 3. `binary::to_utf8` traps on one backend and not the other
 
