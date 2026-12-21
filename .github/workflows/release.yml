@@ -357,6 +357,23 @@ jobs:
         if: always()
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/wasm.tap" "$RUNNER_TEMP/rest.tap" "$RUNNER_TEMP/stddiff.tap"
 
+      # A red in this job cannot be diagnosed from outside it: the job log needs admin rights, the
+      # run publishes no artifacts, and the check run carries no summary, so three readings of the
+      # 1.1.0 and 21 Dec rehearsals named a different blocker each time. The three lane TAPs are the
+      # evidence, and they are small. This keeps them whether the lanes passed or failed, so the next
+      # red names its own test instead of costing a dispatch to guess at.
+      - name: Keep the lane TAPs, so a red can be read from outside this job
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-lane-taps
+          path: |
+            ${{ runner.temp }}/wasm.tap
+            ${{ runner.temp }}/rest.tap
+            ${{ runner.temp }}/stddiff.tap
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Conformance
         id: conformance
         continue-on-error: true
