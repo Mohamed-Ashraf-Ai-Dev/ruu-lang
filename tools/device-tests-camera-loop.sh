@@ -141,10 +141,16 @@ camera_service_clients_for_pid() { # camera_service_clients_for_pid <dumpsys fil
 # disconnects for one PID, which is exactly 150 events and nothing older. Exit 0 when the log was
 # truncated, 1 when it was not, 2 when there is no event log at all.
 camera_service_event_log_truncated() { # camera_service_event_log_truncated <dumpsys file>
-  local dump=$1
+  local dump=$1 text
   [ -r "$dump" ] || return 2
-  tr -d '\r' < "$dump" | grep -q 'Camera service events log' || return 2
-  tr -d '\r' < "$dump" | grep -q '^  \.\.\.$' && return 0
+  # THE SAME DEFECT AS THE READER BELOW, AND IT WAS STILL HERE. `tr ... | grep -q` under
+  # `set -o pipefail` reports failure on a dump that matches: grep -q exits at the first match, tr is
+  # still writing and takes SIGPIPE, and pipefail turns that into 141, so this returned 2 - "there is
+  # no event log" - on a dump that had one. Read the dump once and match it with a here-string, which
+  # is not a pipe at all, so there is no signal for pipefail to read.
+  text=$(tr -d '\r' < "$dump")
+  grep -q 'Camera service events log' <<<"$text" || return 2
+  grep -q '^  \.\.\.$' <<<"$text" && return 0
   return 1
 }
 
