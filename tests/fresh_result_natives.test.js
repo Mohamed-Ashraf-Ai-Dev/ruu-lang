@@ -25,6 +25,10 @@ test('the tables agree with the runtime source', () => {
   const out = `${r.stdout}${r.stderr}`;
   assert.equal(r.status, 0, out);
   assert.match(out, /MARKED BUT NOT FRESH \(0\)/, 'a marked native the source does not prove');
+  // The Result table's debt is cleared: every native the resolver proves is marked. The bytes table is
+  // still being worked off, so this is asserted per table rather than over the whole output.
+  const resultSection = out.split('FRESH_BYTES_NATIVES')[0];
+  assert.match(resultSection, /FRESH BUT UNMARKED \(0\)/, 'a Result native the table could free and does not');
   // The debt direction is asserted as a number that matches the table, not as zero yet: 35 natives are
   // proven and unmarked while the marks are landing in batches, and the commit that clears the last
   // batch tightens this to FRESH BUT UNMARKED (0). Until then the printed drift is the record.
