@@ -10,13 +10,18 @@
 // this. So this test asserts the retention that the refusal produces.
 //
 // It is written to fail if borrowClearedAt is ever made to answer true unconditionally: the block
-// is then freed each iteration, the run stops growing, and the growth assertion goes red.
+// is then freed each iteration, the run stops retaining, and the growth assertion goes red.
+//
+// The measurement is the allocation count, not retention-as-a-peak: tools/leak/mtrack_live.c counts
+// the blocks outstanding at exit, so the retention this control exists for is one block of 32 bytes
+// per iteration and can be stated exactly. It used to assert peak RSS grew by more than 4096 kB over
+// 400,000 bindings; a high-water mark cannot say how many blocks are outstanding.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-aggaliasborrowkept-'));
@@ -46,18 +51,20 @@ fn main() {
 const file = join(dir, 'agg_alias_borrow_kept.ruu');
 writeFileSync(file, SRC);
 
-const peakRssKb = (bin, arg) => new Promise((resolve, reject) => {
-  const p = spawn(bin, [arg], { stdio: 'ignore' });
-  let peak = 0;
-  const tick = setInterval(() => {
-    try {
-      const m = /VmHWM:\s+(\d+) kB/.exec(readFileSync(`/proc/${p.pid}/status`, 'utf8'));
-      if (m) peak = Math.max(peak, Number(m[1]));
-    } catch { /* the process is gone, or /proc is not this kind of system */ }
-  }, 2);
-  p.on('error', (e) => { clearInterval(tick); reject(e); });
-  p.on('exit', (code) => { clearInterval(tick); resolve({ code, peak }); });
-});
+// Blocks outstanding at exit, from tools/leak/mtrack_live.c.
+const shim = () => {
+  const so = join(dir, 'mtrack_live.so');
+  const r = spawnSync('cc', ['-shared', '-fPIC', '-O2', '-o', so, join(process.cwd(), 'tools/leak/mtrack_live.c'), '-ldl'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `the allocation counter must build: ${r.stdout}${r.stderr}`);
+  return so;
+};
+const live = (bin, arg, so) => {
+  const r = spawnSync(bin, [arg], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so, MALLOC_CHECK_: '3', MALLOC_PERTURB_: '165' } });
+  assert.equal(r.status, 0, `crashed: ${r.stdout}${r.stderr}`);
+  const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
+  assert.ok(m, `the counter printed no exit line: ${r.stderr}`);
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout };
+};
 
 test('llvm: a callee that keeps the borrow keeps the binding alive', async (t) => {
   const a = getBackend('llvm').available();
@@ -72,11 +79,18 @@ test('llvm: a callee that keeps the borrow keeps the binding alive', async (t) =
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.stdout.trim(), 'acc 420000');
 
-  const base = await peakRssKb(bin, '0');
-  const many = await peakRssKb(bin, '400000');
-  assert.equal(many.code, 0, 'the 400,000-iteration run finished without a use-after-free');
-  // 400,000 retained bindings at 32 bytes is 12.8 MB, so growth is the EXPECTED answer here. The
-  // refusal is the safe direction: the binding keeps its block because the callee can still reach
-  // it after the block ends. Freeing it would be the bug this test exists to catch.
-  assert.ok(many.peak - base.peak > 4096, `the copy was freed under a callee that keeps the borrow: only ${many.peak - base.peak} kB retained over 400,000 bindings`);
+  const so = shim();
+  // Both counts carry six-digit arguments, so the argument strings the program parses are the same
+  // size in both runs and the byte totals are comparable as well as the block counts.
+  const few = live(bin, '200000', so);
+  const many = live(bin, '400000', so);
+  assert.equal(few.out, 'acc 2100000\n', 'the 200,000-binding loop must actually run');
+  assert.equal(many.out, 'acc 4200000\n', 'the 400,000-binding loop must actually run');
+  // The refusal is the safe direction: the binding keeps its copy because the callee can still reach
+  // it after the block ends. 200,000 further bindings is 200,000 more 32-byte blocks outstanding,
+  // and a run that frees the copy under the callee reads zero growth here - which is the bug this
+  // test exists to catch, so the growth is asserted, not merely bounded.
+  console.log(`blocks: ${few.blocks} at 200000, ${many.blocks} at 400000 (${((many.blocks - few.blocks) / 200000).toFixed(3)} per iteration); bytes: ${few.bytes} -> ${many.bytes}`);
+  assert.equal(many.blocks - few.blocks, 200000, `200,000 further bindings retained ${many.blocks - few.blocks} blocks, not one 32-byte copy each`);
+  assert.equal(many.bytes - few.bytes, 200000 * 32, `200,000 further bindings retained ${many.bytes - few.bytes} B, not ${200000 * 32}`);
 });

@@ -1038,7 +1038,7 @@ jobs:
   # and a lane that silently skipped a file is named by file.
   test:
     name: test (node ${{ matrix.node }})
-    needs: [test-lanes, workflows, leak-gate, kitfont-device, physlab, sdl3, std-differential]
+    needs: [test-lanes, workflows, leak-gate, kitfont-device, physlab, sdl3, std-differential, site]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1083,6 +1083,7 @@ jobs:
           phys='${{ needs['physlab'].result }}'
           sdl='${{ needs['sdl3'].result }}'
           stddiff='${{ needs['std-differential'].result }}'
+          site='${{ needs['site'].result }}'
           {
             echo "| what | outcome |"
             echo "| --- | --- |"
@@ -1094,8 +1095,9 @@ jobs:
             echo "| physlab example | $phys |"
             echo "| sdl3 archive | $sdl |"
             echo "| std differential | $stddiff |"
+            echo "| site suite | $site |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit physlab=$phys sdl=$sdl stddiff=$stddiff"
+          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit physlab=$phys sdl=$sdl stddiff=$stddiff site=$site"
           bad=0
           if [ "$lanes" != success ]; then
             echo "::error::a lane job did not succeed (needs.test-lanes = $lanes), so this is not a pass"
@@ -1131,6 +1133,15 @@ jobs:
           # is exempt.
           if [ "$stddiff" != success ]; then
             echo "::error::the std differential did not succeed (needs.std-differential = $stddiff), so this is not a pass"
+            bad=1
+          fi
+          # The site suite is in this gate for the same reason the std differential is: nothing ran
+          # it. It was gated to workflow_dispatch, schedule and tags, and it was not in this needs
+          # list, so tests/site/*.test.js - selector, reactive, routing, prerender, wasm boot and the
+          # fake DOM, twelve files - had a gate that never fired on a pull request or a push. The
+          # measured cost is 52 s of suite (34 tests), against lanes that run 55 to 91 minutes.
+          if [ "$site" != success ]; then
+            echo "::error::the site suite did not succeed (needs.site = $site), so this is not a pass"
             bad=1
           fi
           exit $bad
@@ -1317,10 +1328,11 @@ jobs:
   # files, and no script or workflow mentioned tests/site, so a whole subsystem (selector, reactive,
   # routing, prerender, wasm boot, the fake DOM) had no gate and its local passes had never been
   # repeated by CI. Its own job, because it needs neither the vendored archives nor the wasm lane,
-  # and blocking, because a suite nobody runs is not a suite.
+  # and blocking - which it now actually is: it was gated to workflow_dispatch, schedule and tags and
+  # absent from the aggregate needs, so for as long as it existed a pull request never ran it. It is
+  # in the needs list above and the gate step names it, so a skipped or failed site suite is red.
   site:
     name: site (node 22)
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -1785,22 +1797,24 @@ jobs:
     # so it does not gate every push or pull request.
     if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
-    # PROVISIONAL, and the number is not derived from anything: 60 is chosen so that ONE complete
-    # device run can happen and be measured. The battery measures 27:06 on its own; this job reached
-    # 30:08 - its whole ceiling - with the scripts still running, and nobody knows what a complete
-    # push run costs end to end (setup, toolchain, zig, APK build, KVM, acceleration, boot, install,
-    # launch, scripts, evidence upload).
+    # 45 minutes, DERIVED FROM THE MEASUREMENTS THE 60 WAS WAITING FOR rather than from a round
+    # number. The 60 was provisional on purpose: it existed so that one complete device run could
+    # happen and be measured at all, after #404's post-merge push was cancelled at 30:05 and #441's
+    # at 30:08 - two pushes that lost this job to the same wall clock.
     #
-    # TWO PUSHES HAVE NOW LOST THIS JOB TO THE SAME WALL CLOCK: #404's post-merge push was cancelled
-    # at 30:05, and #441's - the certification of the only memory-safety fix in the tree - at 30:08.
-    # That is why the number changes now rather than after the release.
+    # THE MEASUREMENTS IT WAS WAITING FOR. The battery alone is 27:06. The run that died at 30:05
+    # (50195916026 at cccab188) spent 584 s downloading zig and 1,207 s on boot, install, scripts and
+    # their per-script builds. The last eight contended main pushes - each one running the full gate,
+    # so each one contended - read 18:03, 19:01, 19:26, 20:05, 20:13, 21:19, 21:27 and 30:03 (runs
+    # 50747161191, 50756368737, 50668566958, 50710494952, 50716749008, 50698527826, 50692633484,
+    # 50675122640). Six of the eight sit under 21:30 and one took 30:03: the distribution has a
+    # tail, and a ceiling set at the middle of it is a ceiling that will be hit.
     #
-    # THE ROW STAYS OPEN UNTIL THE CEILING IS DERIVED: after the first complete device run, read its
-    # actual duration and set this from that measurement plus margin, the way the per-file caps are
-    # supposed to work. If the derived number is near 60, the battery gets shortened or split instead.
-    # A constant that does not fit the thing it limits is the defect this night was about, and
-    # replacing a too-small one with a too-large one is not a fix.
-    timeout-minutes: 60
+    # With the tarball cached the job lands near 22 minutes, so 45 is sized to the night the cache
+    # misses. IF THIS JOB EVER RUNS NEAR 45 MINUTES WITH THE CACHE WORKING, INVESTIGATE - do not
+    # raise it again. A ceiling raised every time it is touched is the same defect as a leak row
+    # with no ceiling.
+    timeout-minutes: 45
     env:
       # The android-examples job builds one APK per example. The bridge script drives the wrapper
       # through the channel, so the default is the bridge demo (dev.ruu.androidapi), overridable per
@@ -1849,12 +1863,27 @@ jobs:
       # bridge is exercised by a real program and not only by the Java. That build needs the
       # compiler backend, which needs zig: without it the assertion fails with "backend 'llvm' is
       # not available here: zig cc not found", which says nothing about the product.
+      # The tarball download is this job's only variable cost, and it is not small: 353 s on the
+      # green main push at 31d9a0b8 and 584 s on the run that died at cccab188, i.e. up to a fifth
+      # of the budget spent before the emulator exists. The key is ZIG_VERSION, the same value the
+      # install step's own check enforces on the unpacked binary, so a stale archive cannot pass as
+      # a newer version - it would be rejected there.
+      - name: Cache the zig tarball
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig-cache
+          key: zig-tarball-${{ env.ZIG_VERSION }}-${{ runner.os }}-${{ runner.arch }}-v1
+
       - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          mkdir -p "$RUNNER_TEMP/zig" "$RUNNER_TEMP/zig-cache"
+          if [ ! -s "$RUNNER_TEMP/zig-cache/zig.tar.xz" ]; then
+            curl -fsSL -o "$RUNNER_TEMP/zig-cache/zig.tar.xz" "$ZIG_URL"
+          else
+            echo "the zig $ZIG_VERSION tarball came from the cache, so this step does not download it"
+          fi
+          tar -xf "$RUNNER_TEMP/zig-cache/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
           v="$("$RUNNER_TEMP/zig/zig" version)"
           if [ "$v" != "$ZIG_VERSION" ]; then
             echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
