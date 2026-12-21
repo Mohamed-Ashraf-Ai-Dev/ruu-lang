@@ -190,3 +190,25 @@ Each member stays its own merge commit - no squashing. Attribution is what batch
 keeping the members separate is how most of it is bought back: `git diff <batch> <one-of-them>`
 still answers exactly what the other members added, which is the question you ask when one of them
 turns out to be wrong.
+
+### A skipped job is not a passing job
+
+Paths filters save the pool by not starting jobs a change cannot affect. The cost is that a skipped
+job and a job that passed look the same on the run summary: both leave the check green. If a filter
+is narrower than the diff, the run reports success over work it never did, and nothing on the
+summary distinguishes that from success over work it did.
+
+So read the job list, not the conclusion. For every required context, confirm it RAN. A `skipped`
+conclusion on a context the diff reaches is a red whatever the run says. This repository has nine
+required contexts - smoke (node 22), bridge harness (jvm), pack and install from the tarball,
+android surface (push), every example compiles for android, game bench debug APK from this head,
+docs examples and reference, arabic positioning against the font, test (node 22) - and a change to
+`compiler/`, `tests/`, `tools/`, `.github/workflows/`, `docs/` or `examples/` has a claim on all
+nine. The device stages are not required; a skip there is expected and is not what this is about.
+
+The run summary cannot show the difference between a skip and a pass. The job list is the only
+place it shows.
+
+Worked example: the 21 December batch (#505) carries the paths-filtered `ci.yml` it will itself be
+judged by, so its gate is the first run under the new filters - the run deciding whether the filters
+are right. A green there is only worth something after its job list has been read.
