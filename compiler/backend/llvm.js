@@ -10031,6 +10031,32 @@ function placeRead(v) {
 // The interpreter copies aggregate values at well-defined points (let/var init,
 // assignment, call arguments, literal elements, pattern and loop bindings). Decimals it
 // shares, because they are immutable. maybeClone applies exactly that rule.
+// A struct value built in this expression and named nowhere else: a literal, an if or match whose
+// every arm builds one, a block whose tail builds one, or a call whose callee provably builds the
+// value it returns. Such an argument is the statement's temporary - the call is its last use - so it
+// is handed to the callee instead of being cloned first. Without this the original was cloned for
+// the by-value parameter and the original was never freed: rd(if i > -1 { mk() } else { mk() })
+// read 1.00 block / 24.00 B per call at e6477ddf, the 24 B being P itself.
+//
+// The else-arm is `otherwise`. A predicate that reads `else` does not fail, it answers "no fresh
+// struct here" and the whole rule silently does nothing - which is how the first version of this
+// measured exactly the base numbers and looked like a measurement.
+function freshStructExpr(g, n, depth = 0) {
+  if (!n || depth > 4) return false;
+  if (n.type === 'StructLit') return true;
+  if (n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
+    return !!freshStructReturn(g, g.fnByName?.get(qkey(g, n.callee.segments)), 0);
+  }
+  if (n.type === 'If') {
+    return !!n.then && !!n.otherwise && freshStructExpr(g, n.then, depth + 1) && freshStructExpr(g, n.otherwise, depth + 1);
+  }
+  if (n.type === 'Match' && Array.isArray(n.arms)) {
+    return n.arms.length > 0 && n.arms.every((a) => freshStructExpr(g, a.body, depth + 1));
+  }
+  if (n.type === 'Block') return freshStructExpr(g, n.tail, depth + 1);
+  return false;
+}
+
 FnGen.prototype.maybeClone = function (v) {
   // A read the IR marked `$owned` is the last use of its local, so this consumer may take
   // the value itself: nothing can read or write it through the source again
@@ -11873,6 +11899,13 @@ FnGen.prototype.call = function (e) {
       // Passing a plain value where the parameter is ?T wraps it as some; a concrete
       // value where the parameter is a trait object becomes a fat block.
       v = this.coerceForTarget(v, p.ty, e.args[i]);
+      // THE STATEMENT'S OWN TEMPORARY. A struct built in the argument position and named nowhere
+      // else is the call's last use, so it is handed over instead of cloned. maybeClone copies every
+      // aggregate for a by-value parameter, and the original had no binding to free it: this is the
+      // block rd(if i > -1 { mk() } else { mk() }) leaked, 1.00 block / 24.00 B per call at e6477ddf.
+      // Marked `owned`, which is the same claim the IR's takes pass makes for a local's last read, so
+      // there is one rule for "the consumer may take this" and not two.
+      if (isAggType(v.ty) && freshStructExpr(this.g, e.args[i], 0)) v.owned = true;
       const aliasedArg = !!v.aliased;
       // A BINDING PASSED TWICE. The last read of a local is marked $owned and moves its block into
       // the callee, which frees it as an owned parameter - but the binding's own scope-end free
