@@ -1,0 +1,35 @@
+// The source slot is re-pointed to a Vec that then takes a buffer: after the hand-off, ops owns the
+// new header AND its buffer, so the end-free must release both. A header-only free here leaks the
+// buffer, which is a different size and a different row - see vec_return_local.ruu for the row that
+// a header-only fix takes to zero.
+//
+// THE ARITHMETIC, so nobody has to redo it: the 16-byte class is identical to vec_return_local's at
+// 6,001 blocks at n=2,000 (three per iteration plus the Result cell), so every extra block here is a
+// 64-byte buffer - one more per iteration. size=64 count is 2,000 there and 4,000 here at n=2,000,
+// and 4,000 there against 8,000 here at n=4,000. The rates differ by exactly one block and 64.00 B:
+// 200.00 - 136.00 = 64.00, which is the signature a header-only fix leaves behind.
+//
+// WHAT IT READ WHEN THE ROW WAS PINNED (main 81f5611f, at n=2,000 -> 4,000): 5.00 blocks / 200.00 B
+// per iteration, answers correct at both.
+fn pick(n: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  var ops: Vec<int64> = Vec::new();
+  ops.push(n);
+  out = ops;
+  ops = Vec::new();
+  ops.push(n + 1);
+  return out;
+}
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    let g = pick(i);
+    acc = acc + g[0];
+    i += 1;
+  }
+  print("done vec-return-rebuffer " + to_string(n) + " acc {acc}");
+  return core::ok(());
+}
