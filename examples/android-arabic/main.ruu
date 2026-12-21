@@ -261,16 +261,16 @@ fn main() {
   // A control that passed here would mean the test cannot see the thing it exists to see.
   let num = "١٢٣";
   let wnum = shape::measure_rtl(&f, num, px);
-  var cc = gfx::new_canvas(1080, 400);
-  gfx::clear(&mut cc, gfx::rgb(0, 0, 0));
-  shapedraw::draw_rtl(&mut cc, &f, num, ((ring_x + ring_w) * 256) + wnum, mbase, px, ink);
+  var ctl = gfx::new_canvas(1080, 400);
+  gfx::clear(&mut ctl, gfx::rgb(0, 0, 0));
+  shapedraw::draw_rtl(&mut ctl, &f, num, ((ring_x + ring_w) * 256) + wnum, mbase, px, ink);
   var clo: int32 = 20000;
   var chi: int32 = -1;
   var cy: int32 = band_lo;
   while cy < band_hi {
     var cx: int32 = 0;
     while cx < 1080 {
-      if gfx::px_get(&cc, cx, cy) != bg {
+      if gfx::px_get(&ctl, cx, cy) != bg {
         if cx < clo { clo = cx; }
         if cx > chi { chi = cx; }
       }
