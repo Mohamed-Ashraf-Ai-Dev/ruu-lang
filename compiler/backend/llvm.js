@@ -1402,6 +1402,36 @@ function borrowClearedAt(g, callNode, i) {
 // A field assigned a fresh Vec keeps the veto as well: the Vec free path is its own rule (anchored
 // on a Vec::new() in the literal), and folding the two together is how a Vec field would end up
 // freed by the wrong one.
+// A string a LOCAL of the function being emitted built itself, for the handover rule below. The
+// local must be declared exactly once in this body with a value built here - a concatenation, an
+// interpolation, to_string, or a callee whose own return is fresh - and it must not be a parameter,
+// because a parameter's buffer belongs to the caller and may be a static literal the callee must
+// never free. freshStringValue answers the "built here" half and its Path branch answers a different
+// question (does this local escape), so the declaration is found here and the initialiser is handed
+// to freshStringValue, which sees a non-Path node and never reaches that branch.
+function freshStringLocal(g, localName) {
+  const fnName = g._ctx?.[g._ctx.length - 1];
+  const fnDecl = fnName ? g.fnByName?.get(fnName) : null;
+  if (!fnDecl || !localName) return false;
+  if ((fnDecl.params ?? []).some((p) => p.name === localName)) return false;
+  const decls = [];
+  const seen = new Set();
+  const walk = (x) => {
+    if (!x || typeof x !== 'object' || seen.has(x)) return;
+    seen.add(x);
+    if (Array.isArray(x)) { for (const y of x) walk(y); return; }
+    if (x.type === 'Closure' || x.type === 'Fn') return;
+    if (x.type === 'Let' && x.name === localName && !x.pattern) decls.push(x);
+    for (const [k, v] of Object.entries(x)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  if (decls.length !== 1 || !decls[0].init) return false;
+  return freshStringValue(g, null, decls[0].init, 0);
+}
+
 function assignedOwnedStringField(g, tyName, name, field, nodes) {
   if (!tyName) return false;
   let info = null;
@@ -1992,6 +2022,18 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       // crash, not a leak fix.
       if (process.env.RUU_DBG_FPATH) process.stderr.write(`fld ${tyName}.${field.name} proof=${proofBacked} src=${src?.type} fv=${src ? freshFieldValue(g, src, 0) : 'n/a'}\n`);
       if (proofBacked && src && src.type === 'Path' && freshFieldValue(g, src, 0)) out.push({ index, kind: 'proofstring' });
+      // A string field the LITERAL filled from a local this block built and handed over:
+      // `let label = "k" + to_string(n); let p = Point { label: label, n: 1 };`. The binding built
+      // the buffer, the literal took it, and the move removed the local's own drop - so nothing
+      // frees the field and the row leaks one block a call (measured: 1.00 blocks / 7.00 B an
+      // iteration, where the same body without the struct reads flat). This is the string form of
+      // the Vec branch's movedIn rule above, with one addition the Vec case does not need: the
+      // source must be a local this body built, because a string can be a static literal and
+      // freeing one of those is a crash. A Path that survives the move is a checker error (E0700),
+      // so the field is the only owner left. Kind 'litstring', not 'string': the 'string' grant is
+      // skipped on an exit path because a literal may still hold static bytes, and this field holds
+      // a heap block from the moment the struct is bound.
+      if (!proofBacked && src && src.type === 'Path' && src.segments?.length === 1 && freshStringLocal(g, src.segments[0])) out.push({ index, kind: 'litstring' });
     }
   });
   return out;
@@ -8519,7 +8561,7 @@ class FnGen {
         // unread. Only the environment is released here: a closure freed through a field carries no
         // kind table yet, so the cells it captured are still leaked and stay an open item.
         this.ins(`  call void @ruu_rt_closure_free(ptr ${p})`);
-      } else if (f.kind === 'string' || f.kind === 'proofstring') {
+      } else if (f.kind === 'string' || f.kind === 'proofstring' || f.kind === 'litstring') {
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
       } else if (f.kind === 'vecelemstrings') {
         // The element strings, then the buffer and the header: ruu_rt_vec_free_elems walks the slots

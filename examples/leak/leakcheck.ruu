@@ -25,8 +25,10 @@ fn vecint(n: int32) {
 
 // Freed: a string built by a concat and compared right away.
 fn string(n: int32) {
-  let s = "left" + "right";
-  if s == "leftright" { }
+  // Built from the iteration number, not folded: `"left" + "right"` is a compile-time constant, so
+  // the row allocated nothing and could not fail. Measured before the change: allocs 0 per call.
+  let s = "left" + to_string(n);
+  if s == "never" { print("never"); }
 }
 
 // Freed: the old buffer each time a Vec<int32> grows.
@@ -86,7 +88,13 @@ fn takes_string(s: string) -> int32 {
 }
 
 fn stringarg(n: int32) {
-  if takes_string("a" + "b") == 0 { print("never"); }
+  // Same fold as `string`: a constant concat allocates nothing at run time, so the row proved
+  // nothing about a string handed to a callee (measured before the change: allocs 0 per call). The
+  // value is bound first, which is the shape this row is about - a string the caller still owns and
+  // a callee that does not keep it. Passing the concat straight in is a different row: the
+  // temporary has no binding to free it and leaks 1.00 blocks / 7.00 B a call, measured.
+  let s = "a" + to_string(n);
+  if takes_string(s) == 0 { print("never"); }
 }
 
 // Unmeasured: a Vec passed to a callback.
