@@ -24,6 +24,8 @@
 // Checked integer arithmetic applies (an overflow traps), so the code keeps every
 // intermediate in range: a canvas is at most 8192 x 8192.
 
+import pixelsink;
+
 pub struct Canvas {
   pub w: int32,
   pub h: int32,
@@ -1115,4 +1117,28 @@ pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
     }
     j += 1;
   }
+}
+
+// ---- the pixel sink ------------------------------------------------------------------------------
+// The shaper draws through pixelsink::PixelSink, which is how one glyph run lands on this canvas and
+// on the engine's. Every method is the module function of the same name, so the seam adds no
+// behaviour: it names what was already happening. This lived in examples/demo/kitweb/gfx.canvas.ruu
+// as a copy with no impl at all, so kitdraw and kitfont refused its Canvas (E0230) - the copy had
+// drifted from the stdlib it draws for. It belongs here, with the surface it draws into, which is
+// where pixelsink.ruu says implementations live.
+impl pixelsink::PixelSink for Canvas {
+  fn plot(&mut self, x: int32, y: int32, color: uint32, cover: uint32) { plot(self, x, y, color, cover); }
+  fn hline(&mut self, x: int32, y: int32, len: int32, color: uint32) { hline(self, x, y, len, color); }
+  fn vline(&mut self, x: int32, y: int32, len: int32, color: uint32) { vline(self, x, y, len, color); }
+  fn fill_rect(&mut self, x: int32, y: int32, w: int32, h: int32, color: uint32) { fill_rect(self, x, y, w, h, color); }
+  fn span_opaque(&mut self, x0: int32, y: int32, x1: int32, color: uint32) { px_fill_rect(self, x0, y, x1, y + 1, color); }
+  fn blend_span(&mut self, x: int32, y: int32, len: int32, color: uint32) { blend_span(self, x, y, len, color); }
+  fn width(&self) -> int32 { return self.w; }
+  fn height(&self) -> int32 { return self.h; }
+  fn clip_x0(&self) -> int32 { return self.cx0; }
+  fn clip_y0(&self) -> int32 { return self.cy0; }
+  fn clip_x1(&self) -> int32 { return self.cx1; }
+  fn clip_y1(&self) -> int32 { return self.cy1; }
+  // The pixel buffer IS the surface: every span above already wrote its pixels.
+  fn flush(&mut self) {}
 }
