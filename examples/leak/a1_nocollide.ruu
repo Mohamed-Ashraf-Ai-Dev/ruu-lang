@@ -1,0 +1,21 @@
+// The control for /tmp/a1_local.ruu: the same shape with the local named `str` and the field still
+// `s`. Same field, same read, same block - only the local's name differs from the field's, so the
+// pair isolates the name collision as the thing that decides whether the scope-end free fires.
+struct Holder { s: string, }
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])?;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  var bad: int64 = 0;
+  while i < n {
+    let txt = to_string(i) + "-owned";
+    let h = Holder { s: txt };
+    acc += len(h.s) as int64;
+    if len(h.s) < 1 { bad += 1; }
+    i += 1;
+  }
+  print("acc {acc} bad {bad}");
+  print("done {n}");
+  return core::ok(());
+}

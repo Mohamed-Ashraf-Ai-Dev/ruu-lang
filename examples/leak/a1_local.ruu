@@ -1,0 +1,20 @@
+// A1: a struct literal built in the loop, read through its fields, and dropped in the same block -
+// never moved into a callee and never returned. usage: a1_local <n>
+struct Holder { s: string, }
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])?;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  var bad: int64 = 0;
+  while i < n {
+    let s = to_string(i) + "-owned";
+    let h = Holder { s: s };
+    acc += len(h.s) as int64;
+    if len(h.s) < 1 { bad += 1; }
+    i += 1;
+  }
+  print("acc {acc} bad {bad}");
+  print("done {n}");
+  return core::ok(());
+}
