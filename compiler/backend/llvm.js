@@ -3932,6 +3932,17 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_zip_gzip',
   'ruu_std_zip_inflate',
   'ruu_std_zip_zlib',
+  // Batch 3, the last nine: ffi through ffi_err2, img through img_encode, net and sql through std_err,
+  // time through t_bad_format. Each helper read: std_err on every path, std_ok_ptr on the built block.
+  'ruu_std_ffi_close',
+  'ruu_std_ffi_open',
+  'ruu_std_ffi_sym',
+  'ruu_std_img_encode_jpg',
+  'ruu_std_img_encode_png',
+  'ruu_std_net_dns_resolve',
+  'ruu_std_net_ws_connect',
+  'ruu_std_sql_exec',
+  'ruu_std_time_parse_iso',
 ]);
 // The same rule for a bytes block: a `char*` native whose EVERY return builds a new bin block
 // (bin_from / bin_new / crypto_block) hands its caller a block nobody else holds, so the caller's
