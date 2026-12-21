@@ -173,14 +173,45 @@ jobs:
       - name: Create the AVD
         run: |
           set -euo pipefail
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "system-images;android-30;google_apis;arm64-v8a" >/dev/null
+          # The SDK root is not the same on every runner image: the Linux image keeps it at
+          # /usr/local/lib/android/sdk, the macOS image under $HOME/Library/Android/sdk. This step
+          # hardcoded the Linux path while running on macos-14, so every run since 6 Dec died at
+          # this line with "sdkmanager: No such file or directory" (exit 127) - a path defect that
+          # looked like an ABI problem and denied us every arm64 measurement in the meantime.
+          # Resolve the tools instead of assuming either platform, and export the root the rest of
+          # the job (emu-boot.sh, tools/emu.sh) reads.
+          find_sdk_root() {
+            for root in "${ANDROID_SDK_ROOT:-}" "${ANDROID_HOME:-}" \
+                        "$HOME/Library/Android/sdk" "$HOME/Android/sdk" \
+                        /usr/local/lib/android/sdk /opt/android-sdk; do
+              [ -n "$root" ] || continue
+              if [ -x "$root/cmdline-tools/latest/bin/sdkmanager" ]; then echo "$root"; return 0; fi
+              alt=$(ls -d "$root"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)
+              if [ -n "$alt" ]; then echo "$root"; return 0; fi
+            done
+            return 1
+          }
+          SDKROOT="$(find_sdk_root)" || SDKROOT=""
+          if [ -z "$SDKROOT" ]; then
+            echo "::error::no Android SDK with cmdline-tools found: ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset} ANDROID_HOME=${ANDROID_HOME:-unset} HOME=$HOME; looked under both env roots, \$HOME/Library/Android/sdk, \$HOME/Android/sdk, /usr/local/lib/android/sdk and /opt/android-sdk"
+            exit 1
+          fi
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          [ -n "$SDKMANAGER" ] || SDKMANAGER="$(ls -d "$SDKROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)"
+          AVDMANAGER="$(command -v avdmanager || true)"
+          [ -n "$AVDMANAGER" ] || AVDMANAGER="$(ls -d "$SDKROOT"/cmdline-tools/*/bin/avdmanager 2>/dev/null | head -1)"
+          echo "sdk root: $SDKROOT"
+          echo "sdkmanager: $SDKMANAGER"
+          echo "avdmanager: $AVDMANAGER"
+          echo "ANDROID_HOME=$SDKROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDKROOT" >> "$GITHUB_ENV"
+          yes | "$SDKMANAGER" "system-images;android-30;google_apis;arm64-v8a" >/dev/null
           mkdir -p "$HOME/.android/avd"
           export ANDROID_AVD_HOME="$HOME/.android/avd"
-          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n emu -k "system-images;android-30;google_apis;arm64-v8a" --device pixel_5 --force
+          echo no | "$AVDMANAGER" create avd -n emu -k "system-images;android-30;google_apis;arm64-v8a" --device pixel_5 --force
           # Same check as the x86_64 workflow: ask the emulator, not avdmanager, whether the AVD it is
-          # about to boot exists. This workflow is parked (no arm64 runner with KVM), and a parked
-          # workflow that comes back with the same defect is worse than one that is deleted.
-          EMULATOR="$ANDROID_HOME/emulator/emulator"
+          # about to boot exists.
+          EMULATOR="$SDKROOT/emulator/emulator"
           [ -x "$EMULATOR" ] || EMULATOR="$(command -v emulator || true)"
           _pf=$("$EMULATOR" -list-avds 2>/dev/null  || true)
           if ! grep -qx emu <<<"$_pf"; then
