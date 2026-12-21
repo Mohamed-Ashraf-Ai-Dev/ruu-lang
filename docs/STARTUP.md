@@ -133,7 +133,7 @@ page is built against, so the run refuses to report one unless every one of thes
 | --- | --- |
 | `swap=1`, `blit=1`, `ready=1`, `surface=WxH`, `fb=1` | the frame was never presented, or there was no surface, or the software framebuffer was never allocated and the frame was drawn into nothing. The second emulator run of this instrument printed `blit=0, swap=1` for exactly that reason: a swap that presents an empty buffer is a green that measured nothing |
 | `startup selftest pass=10 fail=0` on every launch | the parser reading the wrong field. The known answers include a command name with a space and a closing parenthesis, a truncated line, an empty line, and an uptime fraction that is not two digits |
-| no pid after `am force-stop` | a warm start reported as a cold one |
+| no pid after `am force-stop`, retried up to three times with a bounded wait after each | a warm start reported as a cold one. The retry is there because a stop that leaves the process alive is an adb or emulator condition, not a warm launch: `force_stop_tries` on each run's line says how many stops that run needed, and a process that survives every attempt still fails |
 | `cold_start_ms` at or above the floor (100 ms) | a process that was not cold, or a start that was not read |
 | `pre_main_ms >= 0` | the ticks-per-second scale: the clock at entry cannot be earlier than the process start |
 | nothing, on `pre_activity_ms` | it is printed with its distribution and asserted on by nothing: its run-to-run spread (840 ms over five healthy runs) is larger than the 600 ms bound it used to be judged against, so a bound there reports noise rather than a wrong clock |
@@ -503,5 +503,9 @@ host default confines `fs::` to a root directory) and `--cap=env` is what `START
 - **Not a required check yet.** The job fails on a regression and does not block a merge, because a
   required status check needs repository admin rights this lane does not have. See "It is not a
   required check" above.
-- **One process per run.** A run whose process survived `am force-stop` fails rather than being
-  reported as cold.
+- **One process per run, and the stop is retried.** A force-stop that leaves the process alive is
+  an adb or emulator condition, so the driver stops it again: up to three attempts, each followed by
+  a bounded wait for the pid, and `force_stop_tries` on the run's line says how many that run took.
+  A process that survives every attempt still fails rather than being reported as cold, and the
+  failure names the count. Run 50684510056 lost a job to a single stale pid after run 0 had already
+  measured cleanly, which is a gate people learn to re-run rather than read.
