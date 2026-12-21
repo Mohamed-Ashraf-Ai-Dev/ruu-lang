@@ -3971,6 +3971,19 @@ const FRESH_BYTES_NATIVES = new Set([
   'ruu_std_crypto_ed25519_public',
   'ruu_std_crypto_ed25519_sign',
   'ruu_std_crypto_from_hex',
+  // Bytes batch 2, the last twelve: reveal and secret_copy delegate to copy_block, random_secret and ed25519 to random_bytes, sql_column_bytes allocates crypto_block(n) itself.
+  'ruu_std_crypto_hkdf_sha256',
+  'ruu_std_crypto_hmac_sha256',
+  'ruu_std_crypto_prove',
+  'ruu_std_crypto_random_bytes',
+  'ruu_std_crypto_random_secret',
+  'ruu_std_crypto_reveal',
+  'ruu_std_crypto_secret_copy',
+  'ruu_std_crypto_sha256',
+  'ruu_std_crypto_sha3_256',
+  'ruu_std_crypto_sha512',
+  'ruu_std_crypto_utf8',
+  'ruu_std_sql_column_bytes',
 ]);
 
 const STD_NATIVES = {
