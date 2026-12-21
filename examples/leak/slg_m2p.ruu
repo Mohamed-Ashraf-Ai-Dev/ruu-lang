@@ -1,0 +1,11 @@
+struct P3 { n: int32, m: int32 }
+var G3: P3 = P3 { n: 7, m: 9 };
+fn from_prim() -> P3 { return G3; }
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0; var acc: int64 = 0;
+  while i < n { { var p: P3 = from_prim(); acc = acc + (p.n as int64) + (p.m as int64); } i += 1; }
+  print("done slg-m2p " + to_string(n) + " acc {acc}");
+  return core::ok(());
+}

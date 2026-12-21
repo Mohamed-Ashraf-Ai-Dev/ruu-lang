@@ -539,13 +539,20 @@ for s in $battery; do
     # - no "==", no "unproven" - so a parser that insisted on the "== " prefix scored it as a script
     # with no summary line: one unproven row and no checks, inside a healthy total of 1437. That is
     # how a script can assert nothing for months while the battery reads green.
+    # AND THE BARE FORM ARRIVES WITH A TIMESTAMP IN FRONT OF IT. The device scripts write through a
+    # logger that prefixes every line with HH:MM:SS, so splash's closing line is
+    # "14:53:07 7 passed, 0 failed, 0 skipped" - and the anchored pattern below matched nothing,
+    # which is how the first main push after this parser landed (run 50316694624) reported
+    # "no summary line from: device-tests-splash" for a script that had in fact reported 7 passed,
+    # 0 failed, 0 skipped. The prefix is optional here rather than stripped first, so the anchored
+    # form still matches when a script writes straight to stdout.
     summary=$(grep -aE '(^| )== (result: )?[0-9]+ passed, [0-9]+ failed, [0-9]+ skipped' "$slog" 2>/dev/null | tail -1)
     if [ -z "$summary" ]; then
-      summary=$(grep -aE '^[0-9]+ passed, [0-9]+ failed, [0-9]+ skipped' "$slog" 2>/dev/null | tail -1)
+      summary=$(grep -aE '^([0-9]{2}:[0-9]{2}:[0-9]{2} )?[0-9]+ passed, [0-9]+ failed, [0-9]+ skipped' "$slog" 2>/dev/null | tail -1)
     fi
     if [ -n "$summary" ]; then
       p_n=$(printf '%s' "$summary" | sed -nE 's/.*== (result: )?([0-9]+) passed.*/\2/p')
-      [ -n "$p_n" ] || p_n=$(printf '%s' "$summary" | sed -nE 's/^([0-9]+) passed.*/\1/p')
+      [ -n "$p_n" ] || p_n=$(printf '%s' "$summary" | sed -nE 's/^([0-9]{2}:[0-9]{2}:[0-9]{2} )?([0-9]+) passed.*/\2/p')
       f_n=$(printf '%s' "$summary" | sed -nE 's/.* ([0-9]+) failed.*/\1/p')
       k_n=$(printf '%s' "$summary" | sed -nE 's/.* ([0-9]+) skipped.*/\1/p')
       u_n=$(printf '%s' "$summary" | sed -nE 's/.* ([0-9]+) unproven.*/\1/p'); [ -n "$u_n" ] || u_n=0

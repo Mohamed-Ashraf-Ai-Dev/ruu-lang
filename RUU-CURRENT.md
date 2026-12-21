@@ -1,6 +1,6 @@
 # Ruu - current state of this tree
 
-Version `1.0.0`. `ruu --version` prints the version and the build id; that command is the only
+Version `1.1.0`. `ruu --version` prints the version and the build id; that command is the only
 place a build id is stated. This page says what this tree is, how to run it, and what has
 actually been verified. Where something is a record of another agent's run rather than a check
 made here, it says so.
@@ -17,8 +17,9 @@ made here, it says so.
   `channel`, `touch`, `android`, `sqlite`.
 - `engine/` (`gpu`), `fb/` - the native GPU work and the host framebuffer shim
   (`fb/shim_env.c`) the gfx and surface tests build against.
-- `examples/`, `conformance/`, `tests/` - 18 top-level example programs, 224 conformance
-  programs, 384 test files (372 at the top level, 12 under `tests/site/`).
+- `examples/`, `conformance/`, `tests/` - 20 top-level example programs, 224 conformance
+  programs, 665 test files (651 at the top level, 14 in subdirectories, 12 of them under
+  `tests/site/`).
 
 The vendored C/C++ sources **are** in this tree and in the package `npm pack` builds from it,
 under `compiler/backend/vendor/`: `bearssl`, `freetype`, `harfbuzz`, `sheenbidi`, `sqlite`, `stb`
@@ -145,8 +146,8 @@ Checked in this environment (no zig, no vendor archives, node 22.23.5):
   for the 231 programs in `conformance/MATRIX.md` comes from that file.
 - All 231 programs in `conformance/MATRIX.md` (18 examples and the 213 conformance programs the
   tree held when it was generated) pass through the llvm/wasm code generator without a refusal.
-  That is a lowering check only; it does not assemble or run anything. The tree holds 242 programs
-  (18 examples and 224 conformance programs), so the 11 conformance programs added since that run
+  That is a lowering check only; it does not assemble or run anything. The tree holds 244 programs
+  (20 examples and 224 conformance programs), so the 11 conformance programs added since that run
   are not in the matrix.
 
 Recorded from a run with zig, not re-verified here (this environment has no zig):

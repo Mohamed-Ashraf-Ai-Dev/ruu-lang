@@ -130,6 +130,7 @@ const EXPECTED_CHECKS = [
   'image_data_bytes length',
   'image_data_set_bytes',
   'put_image_data_part',
+  'put_image_data_part lands the source pixel at its own offset',
   'to_data_url png',
   'to_data_url jpeg',
   'draw_image canvas',
