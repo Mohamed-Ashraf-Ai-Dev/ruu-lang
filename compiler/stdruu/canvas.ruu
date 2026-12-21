@@ -13,6 +13,13 @@
 // Angles are radians; colors are CSS strings ("#336", "rgba(0,0,0,.5)", "hsl(200 80% 50%)").
 // Path functions take either a canvas (its current path) or a path handle from path_new().
 // `ruu run` has no page: the first c2d_ call stops with a located host error.
+//
+// Drawing text through font:: takes a sink (see the bottom of this file). A canvas::buffer_sink
+// batches into one upload per draw at a whole-number device ratio - 1, 2, 3, what a screen reports.
+// At a FRACTIONAL ratio (1.5 on a Windows display, or a zoomed browser) it draws through the
+// reference path instead and is SLOWER, by the difference between one upload per draw and one native
+// call per pixel: correct, and the price of not approximating a fractional pixel with a block. It
+// says so once on stderr and counts it, so the cost is visible where it is paid.
 
 import pixelsink;
 
