@@ -93,3 +93,18 @@ request; the documentation is part of the change.
 files that belong to a branch you are not on. That has contaminated two pull requests here. Stage the
 paths you changed, and read `git status` before you commit. An unexpected untracked file is a
 question about where it came from, not something to sweep into the commit.
+
+### Build the file you unioned
+
+When a merge conflicts in a `.ruu` file and the resolution is a union - both sides' blocks kept, side
+by side in one scope - the file must be BUILT as part of resolving it, before the merge is pushed.
+
+The suites that cover the modules the file uses are not enough. On #274 the merge of current main
+into the Arabic block work passed four suites: `arabic_classes` 4/4, `gsub_tags` 2/2, the kitfont
+sentinel derived and discriminating, `arabic_hb` 0 of 361 strings different. None of them builds
+`examples/android-arabic/main.ruu`, and that file did not compile - the union put main's canvas block
+and the branch's control block in one function, both opening with `var cc = gfx::new_canvas(1080,
+400)`, and the compiler answered `E0102: 'cc' is already declared in this scope` at main.ruu:264.
+
+A union is exactly where two blocks that each compiled end up in one scope, so it is where a green
+over the suites is most likely to be green over an absence. Build the file.
