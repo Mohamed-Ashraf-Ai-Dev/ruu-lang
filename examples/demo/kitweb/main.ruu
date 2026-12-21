@@ -17,9 +17,6 @@
 //
 // No JavaScript is written by hand. Build:
 //   ruu build examples/demo/kitweb/main.ruu --backend=js --target=html --out=kitweb
-// (gfx and comp are the engine's, reached through "modules" in ruu.json next to this file; this
-//  directory used to carry its own copies of both, and the gfx copy had drifted far enough that
-//  kitdraw and kitfont refused its Canvas.)
 //   cp examples/site/lab/assets/chart.umd.js kitweb/chart.umd.js
 //   open kitweb/program.html
 import kit;

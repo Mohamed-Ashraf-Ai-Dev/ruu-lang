@@ -3,8 +3,5 @@
   "package": "dev.ruu.kitweb",
   "version": "1.0.0",
   "entry": "main.ruu",
-  "modules": [
-    "../../../engine/gpu"
-  ],
   "target": "js/html"
 }
