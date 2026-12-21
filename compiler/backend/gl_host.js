@@ -22,6 +22,39 @@ export function installGlHost(host, doc) {
   let loopFn = null, loopOn = false, frames = 0, t0 = 0;
   const bad = (m) => { throw new Error('gl: ' + m); };
   const G = () => (cur ? cur.gl : bad('no current context (call gl_create then gl_use)'));
+  // THE DEVICE PIXEL RATIO, THE SAME RULE THE CANVAS HOST USES. A canvas has a backing store
+  // (canvas.width/height - the pixels the browser rasterizes into) and a CSS box (style.width and
+  // style.height - the space it takes on the page). The host keeps the backing store at device
+  // resolution and pins the CSS box to the logical size, so a program draws in logical pixels and
+  // lands on real device pixels without knowing the ratio.
+  //
+  // EVERY COORDINATE AN APP PASSES IS LOGICAL and is converted here: viewport, scissor and
+  // read_pixels. The two exceptions are named where they live: gl_canvas_w/h report the LOGICAL
+  // size (so gl2d/gl3d's `gl_viewport(0, 0, gl_canvas_w(), gl_canvas_h())` fills the screen),
+  // and gl_buffer_w/h report the backing store.
+  //
+  // The conversion applies only to a canvas this host sized, or one the canvas host sized: a
+  // canvas that came from somewhere else keeps its own convention rather than being scaled twice.
+  const deviceRatio = () => { const d = globalThis.devicePixelRatio; return Number.isFinite(d) && d > 0 ? d : 1; };
+  const ratioOf = (c) => c.$glr ?? c.$c2dpr ?? 1;
+  const px = (c, n) => Math.round(n * ratioOf(c));
+  const sizeCanvas = (c, w, h) => {
+    const r = deviceRatio();
+    c.$glw = w; c.$glh = h; c.$glr = r;
+    c.width = Math.max(1, Math.round(w * r));
+    c.height = Math.max(1, Math.round(h * r));
+    c.style.width = w + 'px';
+    c.style.height = h + 'px';
+    c.style.maxWidth = '100%';
+    c.style.display = 'block';
+    return c;
+  };
+  const logicalW = (c) => (c.$glw !== undefined ? c.$glw : c.$c2w !== undefined ? c.$c2w : c.width);
+  const logicalH = (c) => (c.$glh !== undefined ? c.$glh : c.$c2h !== undefined ? c.$c2h : c.height);
+  // A viewport and a scissor are in the units of the framebuffer that is bound. The default
+  // framebuffer is the canvas, which is device-sized behind a logical API; a framebuffer object
+  // was created by the app at a size it chose, so its pixels are already the app's units.
+  let onDefaultFb = true;
   const owner = [null];         // handle -> the ctx record that made it (gl_destroy frees them with it)
   let loopCtx = null;
   const keep = (o) => { if (!o) return 0; objs.push(o); owner.push(cur); return objs.length - 1; };
@@ -36,10 +69,13 @@ export function installGlHost(host, doc) {
     const ls = [];
     const on = (name, fn, opt) => { canvas.addEventListener(name, fn, opt); ls.push([name, fn]); };
     hookListeners.set(canvas, ls);
+    // Logical pixels, like everything else an app sees. The CSS box is the logical size, so on an
+    // unstretched canvas this is the distance from the corner; a box narrowed by maxWidth:100%
+    // still reports the logical position under the pointer rather than a buffer pixel.
     const pos = (ev) => {
       const r = canvas.getBoundingClientRect();
-      input.mx = (ev.clientX - r.left) * (canvas.width / r.width);
-      input.my = (ev.clientY - r.top) * (canvas.height / r.height);
+      input.mx = (ev.clientX - r.left) * (logicalW(canvas) / r.width);
+      input.my = (ev.clientY - r.top) * (logicalH(canvas) / r.height);
     };
     on('pointermove', (ev) => pos(ev));
     on('pointerdown', (ev) => { pos(ev); input.down = true; input.pdown = true; input.buttons = ev.buttons; });
@@ -84,7 +120,7 @@ export function installGlHost(host, doc) {
     // gl_canvas(w, h) -> element handle of a new canvas (use it with ui_append, or gl_mount).
     gl_canvas: (w, h) => {
       const hd = host.ui_create('canvas'); const c = host.$el(hd);
-      c.width = w; c.height = h; c.style.maxWidth = '100%'; c.style.display = 'block';
+      sizeCanvas(c, w, h);
       return hd;
     },
     gl_mount: (hd) => { host.ui_append(0, hd); },
@@ -100,9 +136,19 @@ export function installGlHost(host, doc) {
     gl_ext: (name) => !!G().getExtension(name),
     gl_param_int: (p) => { const v = G().getParameter(p); return typeof v === 'number' ? v | 0 : 0; },
     gl_param_string: (p) => String(G().getParameter(p)),
-    gl_canvas_w: () => G().drawingBufferWidth,
-    gl_canvas_h: () => G().drawingBufferHeight,
-    gl_resize: (w, h) => { cur.canvas.width = w; cur.canvas.height = h; },
+    // Logical, like the coordinates an app passes: gl2d and gl3d fill the screen with
+    // gl_viewport(0, 0, gl_canvas_w(), gl_canvas_h()) and that has to keep working.
+    gl_canvas_w: () => logicalW(cur.canvas),
+    gl_canvas_h: () => logicalH(cur.canvas),
+    // The backing store, for framebuffer and texture math that is in device pixels.
+    gl_buffer_w: () => G().drawingBufferWidth,
+    gl_buffer_h: () => G().drawingBufferHeight,
+    gl_resize: (w, h) => {
+      const c = sizeCanvas(cur.canvas, w, h);
+      // Assigning width or height resizes the drawing buffer, and the viewport is set back to the
+      // full buffer here rather than left to whatever the browser does with it.
+      cur.gl.viewport(0, 0, c.width, c.height);
+    },
 
     // ---- shaders and programs ----
     gl_shader: (type, src) => {
@@ -204,8 +250,16 @@ export function installGlHost(host, doc) {
     },
 
     // ---- state ----
-    gl_viewport: (x, y, w, h) => { G().viewport(x, y, w, h); },
-    gl_scissor: (x, y, w, h) => { G().scissor(x, y, w, h); },
+    gl_viewport: (x, y, w, h) => {
+      const c = cur.canvas;
+      if (onDefaultFb) G().viewport(px(c, x), px(c, y), px(c, w), px(c, h));
+      else G().viewport(x, y, w, h);
+    },
+    gl_scissor: (x, y, w, h) => {
+      const c = cur.canvas;
+      if (onDefaultFb) G().scissor(px(c, x), px(c, y), px(c, w), px(c, h));
+      else G().scissor(x, y, w, h);
+    },
     gl_clear_color: (r, g, b, a) => { G().clearColor(r, g, b, a); },
     gl_clear_depth: (d) => { G().clearDepth(d); },
     gl_clear: (mask) => { G().clear(mask); },
@@ -315,16 +369,22 @@ export function installGlHost(host, doc) {
 
     // ---- framebuffers ----
     gl_framebuffer: () => keep(G().createFramebuffer()),
-    gl_bind_framebuffer: (h) => { G().bindFramebuffer(G().FRAMEBUFFER, get(h)); },
+    gl_bind_framebuffer: (h) => { G().bindFramebuffer(G().FRAMEBUFFER, get(h)); onDefaultFb = !h; },
     gl_fb_texture: (attachment, tex) => { const g = G(); g.framebufferTexture2D(g.FRAMEBUFFER, attachment, g.TEXTURE_2D, get(tex), 0); },
     gl_renderbuffer: () => keep(G().createRenderbuffer()),
     gl_rb_storage: (rb, format, w, h) => { const g = G(); g.bindRenderbuffer(g.RENDERBUFFER, get(rb)); g.renderbufferStorage(g.RENDERBUFFER, format, w, h); },
     gl_fb_renderbuffer: (attachment, rb) => { const g = G(); g.framebufferRenderbuffer(g.FRAMEBUFFER, attachment, g.RENDERBUFFER, get(rb)); },
     gl_fb_status: () => { const g = G(); return g.checkFramebufferStatus(g.FRAMEBUFFER); },
     // Reads RGBA8 pixels from the bound framebuffer; read them back with gl_pixel(i).
+    // LOGICAL x, y, w, h on the canvas; the data that comes back is the backing store under that
+    // rectangle, so a 1x1 logical read is ratio x ratio pixels and gl_pixel indexes them in buffer
+    // order. gl.ruu says so where a caller reads it.
     gl_read_pixels: (x, y, w, h) => {
-      const g = G(); readback = new Uint8Array(w * h * 4);
-      g.readPixels(x, y, w, h, g.RGBA, g.UNSIGNED_BYTE, readback);
+      const g = G(), c = cur.canvas;
+      const bx = onDefaultFb ? px(c, x) : x, by = onDefaultFb ? px(c, y) : y;
+      const bw = onDefaultFb ? px(c, w) : w, bh = onDefaultFb ? px(c, h) : h;
+      readback = new Uint8Array(bw * bh * 4);
+      g.readPixels(bx, by, bw, bh, g.RGBA, g.UNSIGNED_BYTE, readback);
     },
     gl_pixel: (i) => readback[i] ?? bad('gl_pixel index out of range'),
 

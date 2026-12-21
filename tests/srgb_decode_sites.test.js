@@ -28,6 +28,11 @@ const MARKERS = ['0.04045', '12.92', 'ruu_lin_of', 'lin_of['];
 
 // The declared set, with what each member is. Adding a line here is a decision; that is the point.
 const DECLARED = [
+  // The visual gate's luminance: WCAG relative luminance, which evaluates the FORWARD curve to get
+  // from a byte to linear light. It composites nothing, so there is no blend rule to keep in parity
+  // - it joins the set because it is a copy of the curve, the same way tests/scale_filter.test.js
+  // does, and a change to the curve has to reach it.
+  'apps/tools/visual-gate.mjs',
   'compiler/backend/fbrow/blend_row.h',
   'compiler/backend/vendor/sdl3/src/video/SDL_pixels.c',
   'engine/gpu/gfx.llvm.ruu',
