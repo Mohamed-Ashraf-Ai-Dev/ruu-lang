@@ -1,0 +1,23 @@
+// The shape the exit path got wrong: a string local declared from a literal and then given the
+// caller's parameter. This block builds nothing the slot holds at the return, so the slot owns
+// nothing there and the exit-free must ask before it frees - otherwise the callee frees the
+// caller's block and the caller is left with a dangling string. On a tree without the check this
+// aborts with "free(): invalid pointer"; where the allocator does not catch it, the same free
+// prints a wrong number a long way from where the free happened, which is why this row asserts the
+// value and not only that the program survived.
+fn f(p: string) -> int64 {
+  var s: string = "abc";
+  s = p;
+  return 1;
+}
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 2000 {
+    let k = f("hello from the caller");
+    acc = acc + k;
+    i += 1;
+  }
+  print("{acc}");
+  return core::ok(());
+}
