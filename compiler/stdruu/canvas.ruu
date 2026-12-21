@@ -572,15 +572,17 @@ impl pixelsink::PixelSink for BufferSink {
   // One upload, of the rectangle that changed. Nothing drawn since the last flush, nothing sent.
   fn flush(&mut self) {
     if self.dx1 <= self.dx0 || self.dy1 <= self.dy0 { return; }
-    // OPEN DEFECT, and the reason this is the whole surface rather than the dirty rectangle it
-    // tracks: through c2d_put_image_data_dirty the blit lands at twice the offset - text drawn at
-    // (16,39) appears at (32,78) - identically on js and on wasm, and clamping the rectangle inside
-    // the image does not change it. The generated page passes (c, d, x, y, sx, sy, sw, sh) to the
-    // host in that order and canvas_host.js forwards them in that order to putImageData, so the
-    // argument path reads correct and the doubling is not yet explained. Until it is, the proved
-    // path ships: 0 of 57600 pixels differ from the reference sink on both backends, where the
-    // dirty-rect version differs on 3888.
-    c2d_put_image_data(self.c, self.buf, 0, 0);
+    // The dirty rectangle is a CLIP, not a source origin: each copied pixel lands at
+    // (dx + sx, dy + sy), so a region blitted where it already is needs dx and dy of ZERO.
+    // Passing the region's own origin as the destination doubles it - the text drawn at (16,39)
+    // appeared at (32,78) - and that is what putImageData does, measured in raw Chrome with no
+    // Ruu involved: image_data with one pixel at (1,1), putImageData(d, 10, 10, 1, 1, 2, 2), and
+    // the 2x2 block lands at (11,11), not at (10,10). So the destination is the image's origin.
+    var x1 = self.dx1;
+    var y1 = self.dy1;
+    if x1 > self.w { x1 = self.w; }
+    if y1 > self.h { y1 = self.h; }
+    c2d_put_image_data_dirty(self.c, self.buf, 0, 0, self.dx0, self.dy0, x1 - self.dx0, y1 - self.dy0);
     self.dx0 = self.w;
     self.dy0 = self.h;
     self.dx1 = 0;
