@@ -766,6 +766,22 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
     // call, so the local still owns its buffer and can be freed at the block's end. A borrow the
     // callee could keep vetoes, exactly as any other escape does.
     if (g && n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
+      // A by-value Vec argument the callee does NOT hand back - it frees it - when that argument is
+      // itself a PASSTHROUGH call on this local: the passthrough gave the caller's own pointer straight
+      // on, so the block the local still holds is the block this callee frees. "Nothing left the
+      // caller" is true of the passthrough and false one call later, and believing it here freed one
+      // block twice - `show(cps_of(x))` in a loop aborts with "free(): double free detected in tcache 2".
+      // Both levels are decided from the callees' own bodies (passthroughArg), not from a dropParams
+      // set: that set is empty when this analysis runs, and the callee's IR still frees the parameter.
+      for (let i = 0; i < (n.args ?? []).length; i++) {
+        const a = n.args[i];
+        if (!a || a.type !== 'Call' || a.callee?.type !== 'Path' || !Array.isArray(a.callee.segments)) continue;
+        if (passthroughArg(g, n, i)) continue;   // the outer callee hands it back too: still ours
+        const inner = a.args ?? [];
+        for (let j = 0; j < inner.length; j++) {
+          if (isV(inner[j]) && passthroughArg(g, a, j)) { ok = false; return; }
+        }
+      }
       let borrowsName = false, retaining = false;
       (n.args ?? []).forEach((a, i) => {
         if (a && a.type === 'Borrow' && isV(a.operand)) {
