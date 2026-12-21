@@ -161,7 +161,15 @@ test('each escape shape is pinned: a returned Vec transfers to the caller, a by-
   // The fifth is the struct literal's Vec field, freed with the struct since dfe30bd: a field whose
   // value is a path to a local this body bound once to Vec::new() owns that block, and the reads
   // alone used to be the only path that freed it.
-  assert.equal(vecFreesIn(text, 'main'), 5);
+  // Seven at 3849b606, up from five. Both new frees are on the reassigned local's slot (%t137 in
+  // this IR, the `g = Vec::new()` shape): one releases the buffer the assignment replaces, before
+  // the slot is re-armed, and one releases the buffer the slot holds at exit. Base 990369fe had no
+  // free on that slot at all. Measured, not inferred: the reassigned-slot fixture retains 4.00
+  // blocks and 136 B per call at base and 0 at this tree, at 2000 and 4000 iterations, with the
+  // program's answer identical on both trees, and glibc's own double-free check
+  // (MALLOC_CHECK_=3 MALLOC_PERTURB_=165) is silent at both. The counter test below is the
+  // measurement; this number is only the tripwire that says the shape moved.
+  assert.equal(vecFreesIn(text, 'main'), 7);
 });
 
 test('the escape program prints the same thing on the interpreter, wasm and llvm', () => {
@@ -181,4 +189,40 @@ test('the escape program prints the same thing on the interpreter, wasm and llvm
     assert.equal(run.status, 0, `${backend} exited ${run.status}: ${run.stderr}`);
     assert.equal(run.stdout, expected, `${backend} prints the interpreter's lines`);
   }
+});
+
+// The measurement behind the pinned seven. A free count can only say the shape changed; it cannot
+// say the change released memory that used to be retained. So the reassigned-slot shape and its
+// control are run at two iteration counts in the live-block counter: a shape that frees what it
+// allocates has the same outstanding count at both, a shape that retains one buffer per call adds
+// that buffer's blocks for every extra call. Base 990369fe measured 4.00 blocks and 136 B per call
+// here; this tree measures 0 at both counts.
+const mtrackShim = () => {
+  const so = join(tempDir(), 'mtrack_live.so');
+  const r = spawnSync('cc', ['-shared', '-fPIC', '-O2', '-o', so, join(process.cwd(), 'tools/leak/mtrack_live.c'), '-ldl'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `the allocation counter must build: ${r.stdout}${r.stderr}`);
+  return so;
+};
+const runFixture = (so, name) => {
+  const src = join(new URL('.', import.meta.url).pathname, 'vec-reassigned', `${name}.ruu`);
+  const out = join(tempDir(), name);
+  const b = ruu('build', src, '--backend=llvm', `--out=${out}`);
+  assert.equal(b.status, 0, b.stderr);
+  const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so, MALLOC_CHECK_: '3', MALLOC_PERTURB_: '165' } });
+  assert.equal(r.status, 0, `crashed: ${r.stdout}${r.stderr}`);
+  const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
+  assert.ok(m, `the counter printed no exit line: ${r.stderr}`);
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout.trim() };
+};
+test('the reassigned-slot shape retains nothing per call at two iteration counts', skipLlvm, () => {
+  const so = mtrackShim();
+  const a = runFixture(so, 'reassigned_2000');
+  const b = runFixture(so, 'reassigned_4000');
+  assert.equal(a.out, '1999000', 'the 2000-iteration run prints its own answer');
+  assert.equal(b.out, '7998000', 'the 4000-iteration run prints its own answer');
+  assert.equal(b.blocks - a.blocks, 0, `the reassigned slot added ${b.blocks - a.blocks} blocks over 2000 extra calls (${a.blocks} -> ${b.blocks})`);
+  assert.equal(b.bytes - a.bytes, 0, `the reassigned slot added ${b.bytes - a.bytes} B over 2000 extra calls (${a.bytes} -> ${b.bytes})`);
+  const c = runFixture(so, 'control_2000');
+  const d = runFixture(so, 'control_4000');
+  assert.equal(d.blocks - c.blocks, 0, `the control (no rebinding) moved: ${c.blocks} -> ${d.blocks}`);
 });
