@@ -19,7 +19,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -60,12 +60,21 @@ function build(name, iterations, so) {
   assert.equal(r.status, 0, `${name} exited ${r.status}: a free released a block something else still holds: ${r.stdout}${r.stderr}`);
   const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
   assert.ok(m, `${name}: no counter line: ${r.stderr}`);
-  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout.trim() };
+  // THE HISTOGRAM IS HALF THE ROW AND IT USED TO BE THROWN AWAY. mtrack_live.c prints one line per
+  // size class; the totals alone cannot say whether a block is a header or a buffer. r1 and r4
+  // differ by exactly one 64-byte buffer per iteration while their 16-byte class is identical, so a
+  // header-only fix leaves a shape that reads 0.00 blocks and still leaks 64.00 B - the totals catch
+  // that, and the class counts say WHY. The lines are kept beside the run instead of being dropped.
+  const sizes = {};
+  for (const h of r.stderr.matchAll(/LIVE size=(\d+) count=(\d+) bytes=(\d+)/g)) sizes[h[1]] = Number(h[2]);
+  const histogram = join(d, 'histogram.txt');
+  writeFileSync(histogram, r.stderr.split('\n').filter((l) => l.startsWith('LIVE ')).join('\n') + '\n');
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout.trim(), sizes, histogram };
 }
 
 function perIteration(name, so) {
   const a = build(name, 2000, so), b = build(name, 4000, so);
-  return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000, out: [a.out, b.out] };
+  return { blocks: (b.blocks - a.blocks) / 2000, bytes: (b.bytes - a.bytes) / 2000, out: [a.out, b.out], sizes: [a.sizes, b.sizes], histogram: [a.histogram, b.histogram] };
 }
 
 test('a Vec local that is reassigned and returned hands the caller a header nobody else holds', { timeout: 900000 }, () => {
@@ -78,6 +87,14 @@ test('a Vec local that is reassigned and returned hands the caller a header nobo
     r1_shape_d: { blocks: 0, bytes: 0, out: ['1999000', '7998000'] },        // the shape itself
     r2_direct_return: { blocks: 0, bytes: 0, out: ['1999000', '7998000'] },  // control: no rebinding
     r3_scalar_control: { blocks: 0, bytes: 0, out: ['1999000', '7998000'] }, // control: int64, owns nothing
+    // THE BUFFER ROW, and the one thing that measures it. On the base this was written against, the
+    // two shapes read 4.00 blocks / 136.00 B (r1) and 5.00 blocks / 200.00 B (r4) per iteration. The
+    // 16-byte class is identical in both at 6,001 blocks at n=2,000 - three per iteration plus the
+    // Result cell, each counting 24 bytes, 3 x 24 = 72 - and the rest is 64-byte buffers: one per
+    // iteration in r1, two in r4. 72 + 64 = 136.00 and 72 + 128 = 200.00, so the difference is exactly
+    // one block and 64.00 B, and the histogram agrees: size=64 count 2,000 in r1 against 4,000 in r4
+    // at n=2,000 (4,000 against 8,000 at n=4,000). A header-only fix takes r1 to zero and leaves r4
+    // at 1.00 / 64.00, which is why the two are separate entries.
     r4_ops_rebuffer: { blocks: 0, bytes: 0, out: ['1999000', '7998000'] },   // source re-pointed to a Vec that takes a buffer
   };
   for (const [name, want] of Object.entries(expected)) {
@@ -85,5 +102,33 @@ test('a Vec local that is reassigned and returned hands the caller a header nobo
     assert.equal(got.blocks.toFixed(2), want.blocks.toFixed(2), `${name}: blocks per iteration ${got.blocks} want ${want.blocks}`);
     assert.equal(got.bytes.toFixed(2), want.bytes.toFixed(2), `${name}: bytes per iteration ${got.bytes} want ${want.bytes}`);
     assert.deepEqual(got.out, want.out, `${name}: printed ${JSON.stringify(got.out)} want ${JSON.stringify(want.out)} - a free of the wrong block shows up here first`);
+  }
+});
+
+// THE HISTOGRAM, ASSERTED RATHER THAN QUOTED. The totals above say nothing leaked; this says which
+// classes the blocks were in, and it is the assertion a header-only fix cannot pass: it would leave a
+// size=64 class growing by one per iteration while the totals row read 0.00 blocks and 0.00 B, and
+// every run writes its LIVE lines to histogram.txt beside its output so the numbers can be read
+// after the fact instead of re-derived from a message.
+test('the histogram names the classes: no 64-byte buffer survives, and nothing grows with n', { timeout: 900000 }, () => {
+  requireToolchain();
+  const so = shim();
+  const before = { // measured on 80fb5a79's base, before the fix, at n=2,000 -> 4,000
+    r1_shape_d: { '16': [6001, 12001], '64': [2000, 4000] },
+    r4_ops_rebuffer: { '16': [6001, 12001], '64': [4000, 8000] },
+  };
+  for (const name of ['r0_control_clean', 'r1_shape_d', 'r2_direct_return', 'r3_scalar_control', 'r4_ops_rebuffer']) {
+    const got = perIteration(name, so);
+    // The 16-byte class is the Result cell alone, and it does not grow with the loop: one block at
+    // both n. Before the fix this class held 6,001 blocks at n=2,000 (3 per iteration plus the cell).
+    assert.equal(got.sizes[0]['16'], 1, `${name}: 16-byte class ${got.sizes[0]['16']} at n=2000, want 1 (the Result cell); before the fix it was ${before[name]?.['16']?.[0] ?? 'n/a'}`);
+    assert.equal(got.sizes[1]['16'], 1, `${name}: 16-byte class ${got.sizes[1]['16']} at n=4000, want 1 - a class that grows with n is a header still leaking`);
+    // NO 64-BYTE BUFFER SURVIVES. Before the fix this was 2,000 in r1 and 4,000 in r4 at n=2,000,
+    // doubling at n=4,000: one buffer per iteration in r1, two in r4. A header-only fix leaves this
+    // class exactly as it was while the block totals read zero, and this is the assertion that reds.
+    assert.equal(got.sizes[0]['64'] ?? 0, 0, `${name}: 64-byte class ${got.sizes[0]['64'] ?? 0} at n=2000, want 0; before the fix r1 read ${before[name]?.['64']?.[0] ?? 0} and r4 ${before[name]?.['64']?.[0] ?? 0} - a surviving buffer is the second row of this hand-off`);
+    assert.equal(got.sizes[1]['64'] ?? 0, 0, `${name}: 64-byte class ${got.sizes[1]['64'] ?? 0} at n=4000, want 0`);
+    // The artifact exists and carries the lines the numbers came from.
+    assert.ok(existsSync(got.histogram[0]) && readFileSync(got.histogram[0], 'utf8').includes('LIVE size='), `${name}: no histogram written at ${got.histogram[0]}`);
   }
 });

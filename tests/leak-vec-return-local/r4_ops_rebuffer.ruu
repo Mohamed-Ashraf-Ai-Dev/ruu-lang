@@ -1,6 +1,13 @@
 // The source slot is re-pointed to a Vec that then takes a buffer: after the handoff, ops owns the
 // new header AND its buffer, so the end-free must release both. A header-only free here would leak
 // the buffer, which is a different size and a different row.
+//
+// THE ARITHMETIC, so nobody has to redo it. Against r1_shape_d on the base before the fix: the
+// 16-byte class is identical in both at 6,001 blocks at n=2,000 - three per iteration plus the
+// Result cell, each counting 24 bytes, 3 x 24 = 72 - so every extra block here is a 64-byte buffer,
+// one more per iteration. size=64 count is 2,000 there and 4,000 here at n=2,000, and 4,000 against
+// 8,000 at n=4,000. The rates differ by exactly one block and 64.00 B: 200.00 - 136.00 = 64.00, which
+// is the signature a header-only fix leaves behind - r1 at zero and this row at 1.00 / 64.00.
 fn pick(n: int64) -> Vec<int64> {
   var out: Vec<int64> = Vec::new();
   var ops: Vec<int64> = Vec::new();
