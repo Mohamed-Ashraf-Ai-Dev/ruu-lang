@@ -1,0 +1,42 @@
+// is_rtl: one line per literal, "i|0" or "i|1", so tests/bidi_is_rtl.test.js can hold the table.
+//
+// The literals are the cases a hand-rolled UTF-8 decoder gets wrong, not a sample of Arabic: an empty
+// string, one letter in each direction, a digit and a punctuation mark before any letter, a combining
+// mark on its own, a bidi control character, an Arabic presentation form (the range a naive decoder
+// forgets), Hebrew (which sits inside the Arabic block's own numbers), a 4-byte character on its own and
+// a 4-byte character followed by Arabic (so the step past the surrogate pair is exercised).
+//
+// A MALFORMED SEQUENCE IS NOT HERE BECAUSE THE LANGUAGE CANNOT BUILD ONE: a Ruu string is valid UTF-8 by
+// construction, so the only way a stray continuation byte reaches is_rtl is a string built from bytes
+// read outside the language (files::read_lines and friends). A test here would look like it covered that
+// and could not.
+import bidi;
+
+fn main() {
+  var v: Vec<string> = Vec::new();
+  v.push("");
+  v.push("ا");
+  v.push("a");
+  v.push("1");
+  v.push("1ا");
+  v.push("،ا");
+  v.push("ّ");
+  v.push("‏");
+  v.push("ﺍ");
+  v.push("א");
+  v.push("é");
+  v.push("office");
+  v.push("abc العربية");
+  v.push("مرحبا 123");
+  v.push("😀");
+  v.push("😀ا");
+  v.push("123");
+  v.push("...");
+  var i: uint64 = 0;
+  while i < v.len() {
+    var b = "0";
+    if bidi::is_rtl(v[i]) { b = "1"; }
+    print(to_string(i) + "|" + b);
+    i += 1;
+  }
+}

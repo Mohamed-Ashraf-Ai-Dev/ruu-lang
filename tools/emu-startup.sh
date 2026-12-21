@@ -46,7 +46,10 @@ RUNS=${RUNS:-5}
 BAR_MS=$STARTUP_BAR_MS
 LANG_BAR_MS=$STARTUP_LANG_BAR_MS
 FLOOR_MS=${STARTUP_FLOOR_MS:-100}
-CROSS_MS=${STARTUP_CROSS_MS:-600}
+# The bound that used to judge pre_activity_ms. It is a constant and not a setting: nothing reads it
+# any more, it is named by the comments at the run loop that explain why the bound is gone, and an
+# environment variable for it would be a knob a reader believes changes a verdict.
+CROSS_MS=600
 LOG="$SHOTS/startup.txt"
 mkdir -p "$SHOTS"
 : > "$LOG"
@@ -115,14 +118,38 @@ field() { # field <line> <name> -> value, or empty
 # fail with nothing on the log to say why.
 RUN_TOTAL=""
 RUN_WAIT=""
+RUN_FST=""
 
 run_cold() { # run_cold <index>: writes the measurement line to $SHOTS/cold-<i>.line
   local i=$1
-  "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
-  # A process that survived the force-stop would make this a warm start and the number a lie.
-  local left
-  left=$("$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r')
-  [ -z "$left" ] || die "the app still had pid $left after force-stop, so run $i would not have been a cold start"
+  # A FORCE-STOP THAT LEAVES THE PROCESS ALIVE IS AN ADB CONDITION, NOT A WARM START, AND THE ANSWER
+  # IS TO STOP IT AGAIN. android-startup run 50684510056 (job 156397387809) lost its whole job to one
+  # stale pid: run 0 had already measured cleanly (cold_start_ms=2087 against a 2525 ms bar) and run 1
+  # was refused because pid 3273 was still there, so a run whose only product is a timing number ended
+  # with nothing. The guard is right and stays: a process that is really running would make the next
+  # start warm and the number a lie. What was wrong was the response - one refusal, one dead job, and
+  # the only recovery a new push, which teaches people to re-run until green. So the stop is retried a
+  # bounded number of times, with a bounded wait for the pid after each one, and the count is printed
+  # on the run's own line: a clean cold start and one that needed a second stop are told apart in the
+  # output, not guessed at. A process that survives every attempt still fails, by name and with the
+  # number of attempts it survived.
+  local stop_tries=0 left="" polls
+  local max_stops=${STOP_ATTEMPTS:-3} poll_tries=${STOP_POLL_TRIES:-25}
+  while [ "$stop_tries" -lt "$max_stops" ]; do
+    stop_tries=$((stop_tries + 1))
+    "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
+    polls=0
+    while [ "$polls" -lt "$poll_tries" ]; do
+      left=$("$ADB" shell pidof "$PKG" 2>/dev/null | tr -d '\r')
+      [ -n "$left" ] || break
+      sleep 0.2
+      polls=$((polls + 1))
+    done
+    [ -n "$left" ] || break
+  done
+  [ -z "$left" ] || die "the app still had pid $left after force-stop, $stop_tries times in a row with $poll_tries poll(s) of 0.2 s each, so run $i would not have been a cold start. That is adb or the emulator not stopping the process rather than a warm launch, and the run is refused instead of timed"
+  RUN_FST="$stop_tries"
+  [ "$stop_tries" -eq 1 ] || say "startup warning: run $i needed $stop_tries force-stops before the process was gone; the start is still cold, and force_stop_tries on the run line is how this is told apart from a clean stop"
   # A CLEAR THAT IS NOT PROVED IS NOT A CLEAR. Run 2 of this instrument printed run 1's line digit for
   # digit - same start_ticks, same sub-marks to the millisecond - because `logcat -c` had returned
   # without emptying the buffer and `head -1` handed back the earlier launch's line. A "median of
@@ -210,6 +237,7 @@ run_cold() { # run_cold <index>: writes the measurement line to $SHOTS/cold-<i>.
 medians=""
 langs=""
 steadies=""
+pres=""
 ocs=""
 lps=""
 lpos=""
@@ -293,17 +321,25 @@ while [ "$i" -lt "$RUNS" ]; do
   # pre_activity_ms has to sit between -CROSS_MS and pre_main_ms + CROSS_MS. A clock scaled wrong by
   # even a factor of 1.5 leaves that window; a real run on this image sits well inside it.
   if [ "$total" = "none" ]; then
-    say "startup run=$i cold_start_ms=$cold am_start_total_ms=none pre_main_ms=$pre_main app_ms=$app wait_ms=$waitms draw_ms=$draw blit_ms=$blitms swap_ms=$swapms"
+    say "startup run=$i force_stop_tries=$RUN_FST cold_start_ms=$cold am_start_total_ms=none pre_main_ms=$pre_main app_ms=$app wait_ms=$waitms draw_ms=$draw blit_ms=$blitms swap_ms=$swapms"
     say "startup warning: the platform printed no TotalTime for run $i, so the two clocks could not be reconciled"
   else
     pre_activity=$((cold - total))
-    say "startup run=$i cold_start_ms=$cold am_start_total_ms=$total am_start_wait_ms=$wait pre_activity_ms=$pre_activity pre_main_ms=$pre_main app_ms=$app wait_ms=$waitms draw_ms=$draw blit_ms=$blitms swap_ms=$swapms start_ticks=$start_ticks pid=$RUN_LINEPID live_pid=$RUN_LIVE resolution_ms=$res"
-    if [ "$pre_activity" -lt "-$CROSS_MS" ]; then
-      die "run $i: the platform's TotalTime ($total ms) is more than $CROSS_MS ms longer than this process's whole life ($cold ms). A launch can precede the fork by a little, not by that much, so one of the two clocks is scaled wrong"
-    fi
-    if [ "$pre_activity" -gt "$((pre_main + CROSS_MS))" ]; then
-      die "run $i: the platform's window begins $pre_activity ms into this process's life, but main() was reached after $pre_main ms and the activity is launched before main runs. The two clocks cannot be reconciled, so one of them is wrong"
-    fi
+    say "startup run=$i force_stop_tries=$RUN_FST cold_start_ms=$cold am_start_total_ms=$total am_start_wait_ms=$wait pre_activity_ms=$pre_activity pre_main_ms=$pre_main app_ms=$app wait_ms=$waitms draw_ms=$draw blit_ms=$blitms swap_ms=$swapms start_ticks=$start_ticks pid=$RUN_LINEPID live_pid=$RUN_LIVE resolution_ms=$res"
+    # REPORTED, NOT JUDGED. The two numbers are printed side by side and their difference is kept
+    # because it is worth looking at, but it is not compared against a bound any more. The reason is
+    # measured rather than argued: `pre_activity_ms = cold_start_ms - am_start_total_ms` is only a
+    # window offset if both intervals END at the same instant, and they do not - cold_start_ms ends
+    # after ruu_gfx_swap() returned, TotalTime ends when the platform considers the activity drawn.
+    # A probe (branch probe/startup-total-vs-cold, run 50302131655) inserted a known 400 ms AFTER the
+    # frame was handed over and moved the median pre_activity_ms by +423 ms while TotalTime moved
+    # 206 ms inside its own spread, so the difference carries post-frame work one for one.
+    # AND THE QUANTITY'S OWN NOISE IS LARGER THAN THE TOLERANCE IT USED TO BE JUDGED AGAINST: on one
+    # commit and one image, five healthy unprobed runs (50290104948) read 307, 623, 671, -169, 529 -
+    # an 840 ms spread against CROSS_MS=600, and a sign that is not even stable. A bound inside its
+    # own noise does not detect a wrong clock; it reports which side of the noise a run landed on.
+    # So the difference is reported with its distribution below and asserted on by nothing.
+    pres="$pres $pre_activity"
   fi
   if [ "$cold" -lt "$FLOOR_MS" ]; then
     die "run $i: cold_start_ms=$cold is below the $FLOOR_MS ms floor, so the process was not cold or the start was not read"
@@ -360,7 +396,10 @@ lang_hi=$(printf '%s\n' $langs | sort -n | tail -1)
 say "startup launches start_ticks=$(echo $seen_ticks | sed 's/^ //') pids=$(echo $seen_pids | sed 's/^ //') distinct_start_ticks=$(echo $seen_ticks | tr ' ' '\n' | sort -u | wc -l | tr -d ' ') distinct_pids=$(echo $seen_pids | tr ' ' '\n' | sort -u | wc -l | tr -d ' ')"
 say "startup runs=$RUNS values_ms=$(echo $medians | sed 's/^ //') min_ms=$lo median_ms=$median max_ms=$hi api_level=${api_level:-unknown} abilist=${abilist:-unknown}"
 say "startup lang_values_ms=$(echo $langs | sed 's/^ //') lang_min_ms=$lang_lo lang_median_ms=$lang_median lang_max_ms=$lang_hi"
-say "startup bars total_ms=$BAR_MS language_ms=$LANG_BAR_MS floor_ms=$FLOOR_MS cross_bound_ms=$CROSS_MS"
+# cross_bound_ms=none, not 600: the field is kept so a reader comparing this line with an older run
+# sees the same shape, but nothing is judged against a cross bound any more (the reason is at the run
+# loop). Printing the constant here would report a bound that cannot fail as though it were in force.
+say "startup bars total_ms=$BAR_MS language_ms=$LANG_BAR_MS floor_ms=$FLOOR_MS cross_bound_ms=none"
 
 # TWO BARS, because one number here is two things. The total is mostly the emulator's software
 # rasteriser (wait + blit + swap), so a tight bar on it would go red on SwiftShader's variance and a
@@ -379,6 +418,15 @@ if [ "$fail" -ne 0 ]; then
   die "startup regressed: total median ${median} ms against a ${BAR_MS} ms ceiling (min $lo, max $hi), language share median ${lang_median} ms against a ${LANG_BAR_MS} ms bar (min $lang_lo, max $lang_hi). Both bars move only with a recorded run id and a reason, in docs/STARTUP.md"
 fi
 say "startup verdict=PASS total_median_ms=$median total_bar_ms=$BAR_MS lang_median_ms=$lang_median lang_bar_ms=$LANG_BAR_MS api_level=${api_level:-unknown} abilist=${abilist:-unknown}"
+
+# The two clocks, with the distribution rather than a verdict. A single value judged against a
+# constant cannot be told apart from that constant's own noise; the spread across the runs can.
+if [ -n "${pres// /}" ]; then
+  pre_lo=$(printf '%s\n' $pres | sort -n | head -1)
+  pre_hi=$(printf '%s\n' $pres | sort -n | tail -1)
+  pre_med=$(median_of "$pres")
+  say "startup two_clocks values_ms=$(echo $pres | sed 's/^ //') min_ms=$pre_lo median_ms=$pre_med max_ms=$pre_hi spread_ms=$((pre_hi - pre_lo)) reported_not_judged=1 (a bound inside this spread would report which side of the noise a run landed on, not a wrong clock; see the note in the run loop and docs/STARTUP.md)"
+fi
 
 # --- 3a. what pre_main_ms is made of ---------------------------------------------------------
 # pre_main_ms is the largest part of the language's share of a cold start, and until now it was one

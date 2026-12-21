@@ -38,10 +38,10 @@ does not pay SwiftShader's cost. This measurement bounds the emulator: it says w
 our own work looks like on a machine whose graphics path is software, and it does not predict a
 phone's first frame. A phone number needs a phone, and the same instrument.
 
-The 340 ms swing between two medians of one tree is unresolved and bounded by that: the graphics
-phase moves more than the language share does, so the swing is the machine, not one phase of ours.
-Recorded as an open question rather than chased further, because a quieter runner is not something
-this repository can arrange.
+The 340 ms swing between two medians of one tree is unresolved. The largest spread in the recorded
+set is in the graphics phase, which is not ours, but that does not attribute the swing in the
+language share: it is unattributed, and "The 340 ms swing on `4d8e5429`" below says exactly why the
+runs cannot settle it and what would.
 
 ## The two ends, exactly
 
@@ -88,11 +88,30 @@ life - which is where the activity is launched, after ART init and before `main(
 `pre_main_ms` was 516). A window inside the process's life is not an error, so the check no longer
 subtracts and judges a sign.
 
-What it does instead: it prints both numbers and `pre_activity_ms = cold_start_ms - am_total_ms`, the
-offset of the platform's window from the fork, positive when the window began inside this process's
-life and negative when it began before the fork. It fails only when that offset is outside
-`-600 .. pre_main_ms + 600`, which a clock scaled wrong by 1.5 or more cannot survive and a real run
-on this image sits well inside.
+What it did next was print both numbers and `pre_activity_ms = cold_start_ms - am_total_ms`, the
+offset of the platform's window from the fork, and fail when it fell outside
+`-600 .. pre_main_ms + 600`. **That bound is gone, and the reason is measured rather than argued.**
+
+The difference is only a window offset if both intervals END at the same instant, and they do not:
+`cold_start_ms` ends after `ruu_gfx_swap()` returned, `TotalTime` ends when the platform considers the
+activity drawn. A probe (branch `probe/startup-total-vs-cold`, run `50302131655`) inserted a known
+400 ms AFTER the frame was handed over and BEFORE the app read its clock, which grows `cold_start_ms`
+by exactly 400 ms and cannot grow `TotalTime`. The median `pre_activity_ms` moved **+423 ms**, and
+`TotalTime` moved 206 ms inside a spread that already spans 1023-1608 on unprobed runs: the
+difference carries post-frame work one for one.
+
+Worse, the quantity's own noise is larger than the bound it was judged against. On one commit and one
+image, five healthy unprobed runs (run `50290104948`) read **307, 623, 671, -169, 529** - an 840 ms
+spread against `CROSS_MS = 600`, with a sign that is not stable either (`-169` means the platform's
+window appeared to begin before the fork on a healthy run). A bound inside its own noise does not
+detect a wrong clock; it reports which side of the noise the run landed on. That is what the red at
+`3be4f185` was: a small-ish `pre_main_ms` meeting a large-ish `pre_activity_ms` from that spread.
+
+So the two numbers are still printed per run, and the difference is printed once per job with its
+distribution (`startup two_clocks values_ms=... min_ms=... median_ms=... max_ms=... spread_ms=...
+reported_not_judged=1`). Nothing is asserted on it. What the instrument still proves, it still
+asserts: the marks are ordered and inside the process's life, `cold_start_ms` is above the floor,
+`pre_main_ms >= 0`, and every field is present and a number.
 
 ## What is in the frame, and what is not
 
@@ -114,10 +133,10 @@ page is built against, so the run refuses to report one unless every one of thes
 | --- | --- |
 | `swap=1`, `blit=1`, `ready=1`, `surface=WxH`, `fb=1` | the frame was never presented, or there was no surface, or the software framebuffer was never allocated and the frame was drawn into nothing. The second emulator run of this instrument printed `blit=0, swap=1` for exactly that reason: a swap that presents an empty buffer is a green that measured nothing |
 | `startup selftest pass=10 fail=0` on every launch | the parser reading the wrong field. The known answers include a command name with a space and a closing parenthesis, a truncated line, an empty line, and an uptime fraction that is not two digits |
-| no pid after `am force-stop` | a warm start reported as a cold one |
+| no pid after `am force-stop`, retried up to three times with a bounded wait after each | a warm start reported as a cold one. The retry is there because a stop that leaves the process alive is an adb or emulator condition, not a warm launch: `force_stop_tries` on each run's line says how many stops that run needed, and a process that survives every attempt still fails |
 | `cold_start_ms` at or above the floor (100 ms) | a process that was not cold, or a start that was not read |
 | `pre_main_ms >= 0` | the ticks-per-second scale: the clock at entry cannot be earlier than the process start |
-| `pre_activity_ms` inside `-600 .. pre_main_ms + 600` | a clock scaled wrong, or the two clocks not measuring the same thing. The offset is printed, not subtracted into a "gap" |
+| nothing, on `pre_activity_ms` | it is printed with its distribution and asserted on by nothing: its run-to-run spread (840 ms over five healthy runs) is larger than the 600 ms bound it used to be judged against, so a bound there reports noise rather than a wrong clock |
 | the line's `pid=` equals the process `pidof` reports | a line read from an earlier launch. Run 2 of this instrument printed run 1's line digit for digit after a `logcat -c` that did not empty the buffer, and a median of five such runs is one run counted five times |
 | a distinct `start_ticks` in every run | the same launch counted twice, checked beside the order guard so a repeat is refused for what it is |
 | the logcat buffer proved empty before each launch | the clear above: the driver reads the buffer back and does not launch until it holds nothing |
@@ -173,17 +192,71 @@ The run before it reported 757 ms for `lang_ms` and failed the bar, and that sam
 stale-line defect inflated. Neither bar was re-derived from it, which is why the language bar is
 still the provisional 650 ms rather than a number fitted to a measurement that could not be trusted.
 
-**The same head then failed the same bar.** Run 49266221869 (`a9663912`, the same tree plus the pid
-printing) reported a `lang_ms` median of 679 ms against the 650 ms bar, with a per-run value at
-843 ms, and five distinct launches again. Two runs of one tree, medians 565 and 679 ms, one green and
+**The same head then failed the same bar.** Run 49265304053 (the same base `4d8e5429`) reported a
+`lang_ms` median of 679 ms against the 650 ms bar, with a per-run value at 843 ms, and five distinct
+launches again. Two runs of one tree, medians 565 and 679 ms, one green and
 one red: the instrument is sound and the bar is the thing that is wrong. That is why the derivation
 rule above changed to the maximum per-run value.
 
-**What causes the swing is open.** 340 ms between two medians of the same code on the same image is
-not noise anyone should wave at. The split from the pre_main marks is the cheap way to find it: if
-`platform_ms` moves by roughly the swing while `library_load_ms` stays flat, the time is ART starting
-under whatever load the runner has, and not the language; if `library_load_ms` moves, it is ours and
-it is a real regression to chase. That comparison is the next thing to read, not a new instrument.
+### The 340 ms swing on `4d8e5429` is unattributed, and the runs cannot settle it
+
+Two runs, one tree: 49264274147 and 49265304053, both base `4d8e5429`, five launches each with
+distinct `start_ticks` and `pid`. Their `lang_ms` medians are 565 ms and 679 ms, and the second
+carried a single launch at 843 ms. The bar these were judged against was 650 ms, so one run passed and
+the next failed on the same code. That is what made the bar wrong, and the bar is now derived above
+the largest observation (1175 ms), so a swing this size no longer decides a verdict.
+
+It is still unattributed. Three causes are possible - the machine under load, a first-launch effect,
+or something in the measure path - and the data these two runs collected cannot separate them. The
+reasons are about what was recorded, not about how hard the question is:
+
+- **The part that moved was recorded as one number.** `lang_ms` is `pre_main_ms` + `draw_ms`, and on
+  the run where both are printed, 516 of 517 ms of `lang_ms` was `pre_main_ms`. On these runs
+  `pre_main_ms` is a single figure: the wrapper marks that split it into `platform_ms` (zygote, ART),
+  `library_load_ms` (`dlopen`, relocations, `JNI_OnLoad`), `surface_ms` and `handoff_ms` arrived after
+  them, which is why the run table below has no split column for any of the five. The one comparison that
+  would say "ART under load" against "our own load path" does not exist for the tree these numbers
+  belong to.
+- **Nothing about the machine was recorded.** A launch line carries the clocks, the phase fields,
+  `start_ticks`, `pid` and the resolution. It carries no host or guest load, no emulator boot age, no
+  page-cache or dexopt state of the installed APK, and no count of what else was running on the
+  runner. "Emulator load" is not a variable in these runs: it is a hypothesis with no column, and no
+  number of repetitions of an instrument turns a hypothesis into a measurement of something the
+  instrument does not record.
+- **A first-launch effect is the one that can be read, and it does not fit.** The five per-launch
+  values are printed in order, so a warm-up shows as the first launch being the outlier. In the
+  language share it is the smallest of the five in the first run (367, against 680 760 417 565) and
+  the second largest in the second (777, against 843 641 679 559). That does not rule a cache effect out,
+  because it would vary, but it is not the shape a first-launch effect makes.
+- **The swing is the width of the distribution, not an event.** Inside one run the five `lang_ms`
+  values span 393 ms (first run) and 284 ms (second). The 340 ms between the two medians is the size
+  of the spread those medians are drawn from, so they are two samples of a wide distribution rather
+  than two regimes. What needs a cause is the width, and the width is in `pre_main_ms`.
+
+**What would attribute it, so this is not a dead end.** Two changes, either of which makes the
+question answerable and neither of which needs a new instrument:
+
+1. Read the split the driver now records. `platform_ms` against `library_load_ms` on two runs of one
+   tree is exactly the comparison above, and the marks exist today; a run that carries them separates
+   "ART under load" from "our own load path" without a new measurement technique.
+2. Record the machine beside the number. One line per launch carrying the host's load average (or the
+   guest's `/proc/loadavg`) sampled at launch time gives the load hypothesis a column, and then the
+   correlation is something a reader can check instead of a story about a runner.
+
+Neither can be applied to `4d8e5429`. The two runs predate the marks, and the commit is no longer an
+object in this repository - `git fetch origin 4d8e5429` answers `couldn't find remote ref` and
+`git cat-file -t` says it is not a valid object name - so a re-run measures a different tree and its
+numbers belong to a different row. That is why this is written as unattributed and not as
+"environmental noise": noise is the name of the gap, and naming a gap is not the same as explaining
+it.
+
+**This is not the two-clocks defect.** The row `todo-01MA32GVCDN19NSJSY29C8N4WR` records that
+`pre_activity_ms` - the app's cold start minus the platform's `am start -W` TotalTime - was judged
+against a 600 ms band while its own five-launch spread measured 840 ms, and that the quantity carries
+whatever the process does after its frame is handed over. That is a real instrument defect and it is
+being fixed separately, but it is a different quantity: `lang_ms` is `pre_main_ms` + `draw_ms`, and
+neither term is `pre_activity_ms`, so that defect does not move these medians and fixing it will not
+explain this swing.
 
 ### What `lang_ms` is not
 
@@ -283,10 +356,11 @@ exactly `wait_ms + blit_ms + swap_ms`, the emulator's graphics bring-up, because
 | 49266221869 | 767 937 631 725 634 | 306 | 813 956 1019 1157 959 | 344 |
 
 The largest single swing in the whole set is the emulator's graphics bring-up inside run
-49264274147 - 917 ms between its own five runs - and that is SwiftShader, not the language. So the
-340 ms between medians is the machine moving, not one phase of ours: the hypothesis worth one cheap
-test is runner CPU contention, and the split's `platform_ms` and `library_load_ms` would say how much
-of it reaches `pre_main`. This is recorded as evidence, not as a conclusion, and it does not change
+49264274147 - 917 ms between its own five runs - and that is SwiftShader, not the language. That puts
+most of the total's variance in a phase that is not ours; it does not attribute the 340 ms between the
+two language medians, which is the question in "The 340 ms swing on `4d8e5429`" above, and the
+hypothesis worth one cheap test there is runner CPU contention read through the split's `platform_ms`
+and `library_load_ms`. This is recorded as evidence, not as a conclusion, and it does not change
 either bar: the bars are set from the maximum per-run value, which is what a noisy machine requires.
 **The derived value is a baseline, not a formula that recomputes.** A later run over 2525 ms or
 1175 ms is a red that has to be explained - what changed, in which commit, on which backend - and it
@@ -429,5 +503,9 @@ host default confines `fs::` to a root directory) and `--cap=env` is what `START
 - **Not a required check yet.** The job fails on a regression and does not block a merge, because a
   required status check needs repository admin rights this lane does not have. See "It is not a
   required check" above.
-- **One process per run.** A run whose process survived `am force-stop` fails rather than being
-  reported as cold.
+- **One process per run, and the stop is retried.** A force-stop that leaves the process alive is
+  an adb or emulator condition, so the driver stops it again: up to three attempts, each followed by
+  a bounded wait for the pid, and `force_stop_tries` on the run's line says how many that run took.
+  A process that survives every attempt still fails rather than being reported as cold, and the
+  failure names the count. Run 50684510056 lost a job to a single stale pid after run 0 had already
+  measured cleanly, which is a gate people learn to re-run rather than read.

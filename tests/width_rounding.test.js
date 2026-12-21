@@ -21,7 +21,10 @@ test('layout widths round up, drawing measurements round to nearest', { skip: (!
   const src = new URL('./kit/width_rounding.ruu', import.meta.url).pathname;
   const gpu = new URL('../engine/gpu', import.meta.url).pathname;
   const fonts = new URL('./fonts', import.meta.url).pathname;
-  const b = spawnSync('node', [ruu, 'build', src, '-o', join(d, 'p'), '--backend=llvm', `--link=${SHIM}`,
+  // No --link: the program reaches font:: through the PixelSink seam, which removed the transitive
+  // extern "C" declaration this flag used to have something to link. The compiler refuses a --link
+  // with nothing to link, and it is right to.
+  const b = spawnSync('node', [ruu, 'build', src, '-o', join(d, 'p'), '--backend=llvm',
     `--module-root=${gpu}`, `--module-root=${fonts}`], { env: { ...process.env, RUU_ZIG: ZIG } });
   assert.equal(b.status, 0, String(b.stdout) + String(b.stderr));
   const out = String(spawnSync(join(d, 'p', 'program'), [], { env: { ...process.env, GFX_DIR: d } }).stdout);
