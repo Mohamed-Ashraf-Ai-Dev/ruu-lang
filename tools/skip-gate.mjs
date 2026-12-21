@@ -216,141 +216,150 @@ const lanes = process.argv.slice(2);
 
 const { allow, todos } = readAllowlist();
 const probeFailures = checkAllowlistProbes(allow);
-if (!lanes.length) {
-  if (probeFailures) process.exit(1);
-  console.log('skip-gate: no TAP files given, so only the allowlist probes were checked');
-  process.exit(0);
-}
-const offenders = new Map();
-const envOffenders = new Map();
-const exempted = new Set();
-// A TODO is a red the lane does not report, so it is held to the same standard as a skip: named in
-// the allowlist by its exact test name, or the gate is red. And an entry that outlives its todo - the
-// test passes now - is the same lie as a skip whose capability arrived.
-const todoOffenders = new Map();
-const todoStale = new Map();
-let total = 0;
-let allowed = 0;
-let todosSeen = 0;
-let todosNamed = 0;
-
-for (const lane of lanes) {
-  if (!existsSync(lane)) {
-    console.error(`skip-gate: ${lane} does not exist, so that lane cannot be audited`);
-    process.exit(2);
+// A GATE THAT KNOWS AND CANNOT SAY. process.exit() does not flush what is already written when
+// stdout is a pipe: the lane union gate ended with process.exit(1) and, with 671 per-file errors, its
+// list was cut at 17,638 bytes - the run printed "675 problems with the lane union" and named none of
+// them, so the reader got a count and no causes. Naming WHICH tests skipped and WHY is this gate's
+// entire job, so every path below sets an exit code and returns, and Node ends the process itself and
+// flushes on the way out. Nothing here may call process.exit().
+function main() {
+  if (!lanes.length) {
+    if (probeFailures) return 1;
+    console.log('skip-gate: no TAP files given, so only the allowlist probes were checked');
+    return 0;
   }
-  const text = readFileSync(lane, 'utf8');
-  for (const line of text.split('\n')) {
-    // A TODO, before the skip branch: `not ok 1 - name # TODO reason`. The marker is required, so a
-    // plain failure is not mistaken for one.
-    const td = /^\s*not ok \d+ - (.*?) # TODO(?: (.*))?\s*$/.exec(line);
-    if (td) {
-      const name = td[1].trim();
-      todosSeen++;
-      if (todos.has(name)) { todosNamed++; continue; }
-      if (!todoOffenders.has(name)) todoOffenders.set(name, []);
-      todoOffenders.get(name).push(`${basename(lane)}: ${name}`);
-      continue;
+  const offenders = new Map();
+  const envOffenders = new Map();
+  const exempted = new Set();
+  // A TODO is a red the lane does not report, so it is held to the same standard as a skip: named in
+  // the allowlist by its exact test name, or the gate is red. And an entry that outlives its todo - the
+  // test passes now - is the same lie as a skip whose capability arrived.
+  const todoOffenders = new Map();
+  const todoStale = new Map();
+  let total = 0;
+  let allowed = 0;
+  let todosSeen = 0;
+  let todosNamed = 0;
+
+  for (const lane of lanes) {
+    if (!existsSync(lane)) {
+      console.error(`skip-gate: ${lane} does not exist, so that lane cannot be audited`);
+      return 2;
     }
-    // A test that used to be a todo and now passes: the entry outlived its defect. Only a bare `ok`
-    // counts - a skip is not a pass, and a TODO is handled above.
-    const pass = /^\s*ok \d+ - ([^#]+?)\s*$/.exec(line);
-    if (pass && todos.has(pass[1].trim())) {
-      const name = pass[1].trim();
-      if (!todoStale.has(name)) todoStale.set(name, []);
-      todoStale.get(name).push(`${basename(lane)}: ${name}`);
-    }
-    const m = /^\s*ok \d+ - (.*?)(?: # SKIP(?: (.*))?)?\s*$/.exec(line);
-    if (!m || m[2] === undefined) continue;
-    total++;
-    const reason = (m[2] ?? '').trim();
-    // A test can be skipped for more than one missing thing at once, and a chain of `||` in a skip
-    // condition reports only the first it reaches - which hides the others, and a hidden reason is
-    // how a skip stops being true (the sqlite cross-target test reported "run build.sh first" on a
-    // runner that also had no Android SDK). So a reason may be several parts separated by "; ",
-    // each judged on its own: the skip is allowed only when every part is allowed, and every part
-    // that is not gets printed under its own heading.
-    const parts = reason ? reason.split('; ').map((s) => s.trim()).filter(Boolean) : [];
-    if (!parts.length) {
-      const key = '(skip with no reason given)';
-      if (!offenders.has(key)) offenders.set(key, []);
-      offenders.get(key).push(`${basename(lane)}: ${m[1].trim()}`);
-      continue;
-    }
-    let clean = true;
-    for (const part of parts) {
-      const entry = allow.get(part);
-      if (IN_CI && namesAnEnvironmentVariable(part) && !(entry && entry.ciExempt)) {
-        if (!envOffenders.has(part)) envOffenders.set(part, []);
-        envOffenders.get(part).push(`${basename(lane)}: ${m[1].trim()}`);
+    const text = readFileSync(lane, 'utf8');
+    for (const line of text.split('\n')) {
+      // A TODO, before the skip branch: `not ok 1 - name # TODO reason`. The marker is required, so a
+      // plain failure is not mistaken for one.
+      const td = /^\s*not ok \d+ - (.*?) # TODO(?: (.*))?\s*$/.exec(line);
+      if (td) {
+        const name = td[1].trim();
+        todosSeen++;
+        if (todos.has(name)) { todosNamed++; continue; }
+        if (!todoOffenders.has(name)) todoOffenders.set(name, []);
+        todoOffenders.get(name).push(`${basename(lane)}: ${name}`);
+        continue;
+      }
+      // A test that used to be a todo and now passes: the entry outlived its defect. Only a bare `ok`
+      // counts - a skip is not a pass, and a TODO is handled above.
+      const pass = /^\s*ok \d+ - ([^#]+?)\s*$/.exec(line);
+      if (pass && todos.has(pass[1].trim())) {
+        const name = pass[1].trim();
+        if (!todoStale.has(name)) todoStale.set(name, []);
+        todoStale.get(name).push(`${basename(lane)}: ${name}`);
+      }
+      const m = /^\s*ok \d+ - (.*?)(?: # SKIP(?: (.*))?)?\s*$/.exec(line);
+      if (!m || m[2] === undefined) continue;
+      total++;
+      const reason = (m[2] ?? '').trim();
+      // A test can be skipped for more than one missing thing at once, and a chain of `||` in a skip
+      // condition reports only the first it reaches - which hides the others, and a hidden reason is
+      // how a skip stops being true (the sqlite cross-target test reported "run build.sh first" on a
+      // runner that also had no Android SDK). So a reason may be several parts separated by "; ",
+      // each judged on its own: the skip is allowed only when every part is allowed, and every part
+      // that is not gets printed under its own heading.
+      const parts = reason ? reason.split('; ').map((s) => s.trim()).filter(Boolean) : [];
+      if (!parts.length) {
+        const key = '(skip with no reason given)';
+        if (!offenders.has(key)) offenders.set(key, []);
+        offenders.get(key).push(`${basename(lane)}: ${m[1].trim()}`);
+        continue;
+      }
+      let clean = true;
+      for (const part of parts) {
+        const entry = allow.get(part);
+        if (IN_CI && namesAnEnvironmentVariable(part) && !(entry && entry.ciExempt)) {
+          if (!envOffenders.has(part)) envOffenders.set(part, []);
+          envOffenders.get(part).push(`${basename(lane)}: ${m[1].trim()}`);
+          clean = false;
+          continue;
+        }
+        if (entry) {
+          if (entry.ciExempt) exempted.add(part);
+          continue;
+        }
+        if (!offenders.has(part)) offenders.set(part, []);
+        offenders.get(part).push(`${basename(lane)}: ${m[1].trim()}`);
         clean = false;
-        continue;
       }
-      if (entry) {
-        if (entry.ciExempt) exempted.add(part);
-        continue;
-      }
-      if (!offenders.has(part)) offenders.set(part, []);
-      offenders.get(part).push(`${basename(lane)}: ${m[1].trim()}`);
-      clean = false;
+      if (clean) allowed++;
     }
-    if (clean) allowed++;
   }
-}
 
-if (total) {
-  console.log(`skip-gate: ${total} skip${total === 1 ? '' : 's'} across ${lanes.length} lane file(s), ${allowed} allowed`);
-}
-if (todosSeen) {
-  console.log(`skip-gate: ${todosSeen} todo${todosSeen === 1 ? '' : 's'} across ${lanes.length} lane file(s), ${todosNamed} named in tests/skip-allowlist.txt`);
-}
-if (todoOffenders.size) {
-  console.error('skip-gate: these tests are TODO, so they fail without failing the lane, and the allowlist');
-  console.error('does not name them. A TODO is a skip with an extra step: name it in tests/skip-allowlist.txt');
-  console.error('as `todo <exact test name>  # <the item that owns the defect>`, or fix the defect.');
-  for (const [name, where] of todoOffenders) {
-    console.error(`  - ${name}`);
-    for (const w of where.slice(0, 5)) console.error(`      ${w}`);
-    if (where.length > 5) console.error(`      ... and ${where.length - 5} more`);
+  if (total) {
+    console.log(`skip-gate: ${total} skip${total === 1 ? '' : 's'} across ${lanes.length} lane file(s), ${allowed} allowed`);
   }
-}
-if (todoStale.size) {
-  console.error('skip-gate: these allowlist todo entries outlived their todo - the test passes now, so the');
-  console.error('entry is a lie and the defect it described is fixed. Delete the line.');
-  for (const [name, where] of todoStale) {
-    console.error(`  - ${name}`);
-    for (const w of where.slice(0, 5)) console.error(`      ${w}`);
+  if (todosSeen) {
+    console.log(`skip-gate: ${todosSeen} todo${todosSeen === 1 ? '' : 's'} across ${lanes.length} lane file(s), ${todosNamed} named in tests/skip-allowlist.txt`);
   }
-}
-if (exempted.size) {
-  console.log(`skip-gate: ${exempted.size} reason(s) exempt in CI by tests/skip-allowlist.txt: ${[...exempted].map((r) => `"${r}"`).join(', ')}`);
-}
-if (envOffenders.size) {
-  console.error('skip-gate: in CI a skip that names an unset environment variable is a failure, not a skip.');
-  console.error('The workflow exports the variables the suite reads, so a skip like this means the');
-  console.error('export was lost, or this lane is running without the capability it is meant to have.');
-  console.error('Fix the workflow. This reason cannot be allowed in tests/skip-allowlist.txt; if what is');
-  console.error('really missing is something a hosted runner cannot have, say that instead, and mark the');
-  console.error('line `# ci-exempt: <why>` so the exemption is printed on every run that uses it.');
-  for (const [reason, where] of envOffenders) {
-    console.error(`  - ${reason}`);
-    for (const w of where.slice(0, 5)) console.error(`      ${w}`);
-    if (where.length > 5) console.error(`      ... and ${where.length - 5} more`);
+  if (todoOffenders.size) {
+    console.error('skip-gate: these tests are TODO, so they fail without failing the lane, and the allowlist');
+    console.error('does not name them. A TODO is a skip with an extra step: name it in tests/skip-allowlist.txt');
+    console.error('as `todo <exact test name>  # <the item that owns the defect>`, or fix the defect.');
+    for (const [name, where] of todoOffenders) {
+      console.error(`  - ${name}`);
+      for (const w of where.slice(0, 5)) console.error(`      ${w}`);
+      if (where.length > 5) console.error(`      ... and ${where.length - 5} more`);
+    }
   }
-}
-if (offenders.size) {
-  console.error('skip-gate: these tests skipped for a reason tests/skip-allowlist.txt does not carry.');
-  console.error('A lane that skips is not a lane that passed: install the missing capability, or add');
-  console.error('the reason to the allowlist with the flag it stands for, in the same change.');
-  for (const [reason, where] of offenders) {
-    console.error(`  - ${reason}`);
-    for (const w of where.slice(0, 5)) console.error(`      ${w}`);
-    if (where.length > 5) console.error(`      ... and ${where.length - 5} more`);
+  if (todoStale.size) {
+    console.error('skip-gate: these allowlist todo entries outlived their todo - the test passes now, so the');
+    console.error('entry is a lie and the defect it described is fixed. Delete the line.');
+    for (const [name, where] of todoStale) {
+      console.error(`  - ${name}`);
+      for (const w of where.slice(0, 5)) console.error(`      ${w}`);
+    }
   }
+  if (exempted.size) {
+    console.log(`skip-gate: ${exempted.size} reason(s) exempt in CI by tests/skip-allowlist.txt: ${[...exempted].map((r) => `"${r}"`).join(', ')}`);
+  }
+  if (envOffenders.size) {
+    console.error('skip-gate: in CI a skip that names an unset environment variable is a failure, not a skip.');
+    console.error('The workflow exports the variables the suite reads, so a skip like this means the');
+    console.error('export was lost, or this lane is running without the capability it is meant to have.');
+    console.error('Fix the workflow. This reason cannot be allowed in tests/skip-allowlist.txt; if what is');
+    console.error('really missing is something a hosted runner cannot have, say that instead, and mark the');
+    console.error('line `# ci-exempt: <why>` so the exemption is printed on every run that uses it.');
+    for (const [reason, where] of envOffenders) {
+      console.error(`  - ${reason}`);
+      for (const w of where.slice(0, 5)) console.error(`      ${w}`);
+      if (where.length > 5) console.error(`      ... and ${where.length - 5} more`);
+    }
+  }
+  if (offenders.size) {
+    console.error('skip-gate: these tests skipped for a reason tests/skip-allowlist.txt does not carry.');
+    console.error('A lane that skips is not a lane that passed: install the missing capability, or add');
+    console.error('the reason to the allowlist with the flag it stands for, in the same change.');
+    for (const [reason, where] of offenders) {
+      console.error(`  - ${reason}`);
+      for (const w of where.slice(0, 5)) console.error(`      ${w}`);
+      if (where.length > 5) console.error(`      ... and ${where.length - 5} more`);
+    }
+  }
+  if (!offenders.size && !envOffenders.size && !probeFailures && !todoOffenders.size && !todoStale.size) {
+    console.log('skip-gate: every skip is accounted for in tests/skip-allowlist.txt, and every entry there proves its own absence');
+    if (todosSeen) console.log('skip-gate: every todo is named there too, and no entry outlived its todo');
+    return 0;
+  }
+  return 1;
 }
-if (!offenders.size && !envOffenders.size && !probeFailures && !todoOffenders.size && !todoStale.size) {
-  console.log('skip-gate: every skip is accounted for in tests/skip-allowlist.txt, and every entry there proves its own absence');
-  if (todosSeen) console.log('skip-gate: every todo is named there too, and no entry outlived its todo');
-  process.exit(0);
-}
-process.exit(1);
+process.exitCode = main();

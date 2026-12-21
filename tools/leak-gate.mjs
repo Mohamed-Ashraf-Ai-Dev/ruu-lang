@@ -230,9 +230,14 @@ if (doc) {
   }
 }
 
+// exitCode, not exit(): process.exit() drops what has not been flushed when stdout is a pipe, and the
+// rows above are the evidence this gate exists to deliver. The lane union gate cut 671 errors at
+// 17,638 bytes that way and printed a count with no causes. The informational path used to exit(0)
+// here for the same reason and is now the same assignment, so nothing leaves before its output does.
 if (informational) {
   console.log('LEAK GATE: informational run, not part of the verdict');
-  process.exit(0);
+  process.exitCode = 0;
+} else {
+  console.log(failures.length === 0 ? 'LEAK GATE PASSED' : `LEAK GATE FAILED: ${failures.length} check${failures.length === 1 ? '' : 's'}`);
+  process.exitCode = failures.length === 0 ? 0 : 1;
 }
-console.log(failures.length === 0 ? 'LEAK GATE PASSED' : `LEAK GATE FAILED: ${failures.length} check${failures.length === 1 ? '' : 's'}`);
-process.exit(failures.length === 0 ? 0 : 1);
