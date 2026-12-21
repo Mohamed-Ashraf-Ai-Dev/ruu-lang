@@ -2203,6 +2203,9 @@ function proveReturnedLocal0(g, fnDecl, name, depth) {
       const rendered = String(typeName(ft) ?? ft?.name ?? '');
       const scalar = !!ft && ((ft.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || ft.k === 'enum');
       if (scalar) continue;
+      // A string field that owns nothing is not a freshness question. The callee still built exactly
+      // one block - the struct - so the caller may take that block instead of cloning it.
+      if (rendered === 'string' && staticStringValue(g, null, f.value)) continue;
       if (!freshFieldValue(g, f.value, depth)) return null;
     }
   } else if (init.type === 'Call' && init.callee?.type === 'Path' && Array.isArray(init.callee.segments)) {
@@ -2953,6 +2956,9 @@ function freshStructReturn0(g, fnDecl, depth = 0) {
       const rendered = String(typeName(ft) ?? ft?.name ?? '');
       const scalar = !!ft && ((ft.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || ft.k === 'enum');
       if (scalar) continue;
+      // A string field that owns nothing is not a freshness question. The callee still built exactly
+      // one block - the struct - so the caller may take that block instead of cloning it.
+      if (rendered === 'string' && staticStringValue(g, null, f.value)) continue;
       if (!freshFieldValue(g, f.value, depth)) return null;
     }
   }
@@ -3036,6 +3042,44 @@ function freshVecLocal(g, fnDecl, name) {
     return null;
   }
   return ty;
+}
+
+// A string value that owns no block: a literal, a concatenation of literals the checker folds, or a
+// local this body bound once to one of those. The program's own data is never freed, so a field
+// holding it is no reason to refuse the callee's fresh struct block. Refusing it cost the callee's
+// block AND the caller's clone: str_path read 2.00 blocks / 48.00 B an iteration at ffec6fd4, and
+// 48 B is two 24 B S blocks, not a string buffer - the field held no heap block at all, which is why
+// the answer is "accept the return", not "free the field".
+function staticStringValue(g, fnDecl, v, depth = 0) {
+  if (!fnDecl) {
+    const n = g._ctx?.[g._ctx.length - 1];
+    fnDecl = n ? g.fnByName?.get(n) : null;
+  }
+  if (!v || depth > 4) return false;
+  if (v.type === 'StringLit') return true;
+  if (v.type === 'Binary' && v.op === '+') {
+    return staticStringValue(g, fnDecl, v.left, depth + 1) && staticStringValue(g, fnDecl, v.right, depth + 1);
+  }
+  if (v.type === 'Path' && v.segments?.length === 1 && fnDecl?.body) {
+    const name = v.segments[0];
+    const decls = [];
+    const seen = new Set();
+    const walk = (x) => {
+      if (!x || typeof x !== 'object' || seen.has(x)) return;
+      seen.add(x);
+      if (Array.isArray(x)) { for (const y of x) walk(y); return; }
+      if (x.type === 'Closure' || x.type === 'Fn') return;
+      if (x.type === 'Let' && x.name === name && !x.pattern) decls.push(x);
+      for (const [k, val] of Object.entries(x)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (val && typeof val === 'object') walk(val);
+      }
+    };
+    walk(fnDecl.body);
+    if (decls.length !== 1 || !decls[0].init) return false;
+    return staticStringValue(g, fnDecl, decls[0].init, depth + 1);
+  }
+  return false;
 }
 
 function freshFieldValue(g, v, depth) {
