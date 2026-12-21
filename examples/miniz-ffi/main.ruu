@@ -25,14 +25,25 @@ fn main() -> Result<()> {
   // fragment and report success.
   let src = binary::concat(binary::concat(crypto::utf8(text), binary::zero(64)), crypto::utf8(text));
   let srclen = binary::len(src) as int64;
+  // MINIZ'S FLAGS WORD IS THE MATCH-PROBE COUNT, NOT A BIT SET. 0 means no match probing at all:
+  // the round trip below still passes, the payload still inflates byte for byte, and the only thing
+  // that changes is the size - so an assertion that cannot see the size cannot tell a working
+  // compressor from a disabled one. TDEFL_DEFAULT_MAX_PROBES is miniz.h's own default, and the
+  // bound further down is what fails if this number goes back to 0.
+  let probes: int64 = 128;
   unsafe {
     var clen: int64 = 0;
-    let packed = tdefl_compress_mem_to_heap(src, &mut clen, 0);
+    let packed = tdefl_compress_mem_to_heap(src, &mut clen, probes);
     let got = binary::len(packed) as int64;
     print("compressed {got} bytes, out parameter says {clen}, input {srclen}");
     if got != clen { print("FAIL the returned length and the out parameter disagree"); failures = failures + 1; }
     if got == 0 { print("FAIL nothing came back"); failures = failures + 1; }
     if got >= srclen { print("FAIL compression did not compress"); failures = failures + 1; }
+    // THE ASSERTION THAT TELLS A WORKING COMPRESSOR FROM A DISABLED ONE. With the probe count at 0
+    // this fixture comes out at 13681 bytes; at 128 it comes out at 147. Both round-trip, both
+    // inflate byte for byte, and the check above passes on either - so the size is the only thing
+    // here that goes red when the flag goes back to 0.
+    if got > 2000 { print("FAIL the compressor is not probing: {got} bytes for a {srclen}-byte fixture, which is what a probe count of 0 gives"); failures = failures + 1; }
 
     // Count the NUL bytes in the compressed payload: they are the reason a string return cannot
     // carry this, and the count is printed rather than asserted, so the evidence is in the output.

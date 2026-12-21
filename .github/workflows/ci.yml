@@ -786,6 +786,12 @@ jobs:
               skipped)
                 if [ "$name" = "skips" ]; then
                   echo "::error::the skip gate did not run, so this lane's skips were not audited"; bad=1
+                else
+                  # A lane whose tests never ran is not a lane that passed. This branch is unreachable
+                  # today because the test step has no `if:` - which is exactly why it is here: the
+                  # day someone adds one for a good reason, the lane has to go red instead of green.
+                  # release.yml's twin already says this; the two files say the same thing now.
+                  echo "::error::lane ${{ matrix.lane }} $name never ran (outcome: skipped), so this lane is not green"; bad=1
                 fi ;;
               *)
                 echo "::error::lane ${{ matrix.lane }} $name did not pass (outcome: $outcome)"; bad=1
