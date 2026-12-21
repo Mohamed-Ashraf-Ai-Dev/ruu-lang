@@ -44,6 +44,8 @@ const GOOD = lines([
   'clear=true',
   'seeded',
   'set=true',
+  'sel_first=4,4',
+  'waited_sel_ms=100',
   'sel_before=2,2 seq=3',
   'ready_caret=1',
   'waited_ms_b=200',
@@ -71,7 +73,9 @@ const EMPTY = lines([
   'hide_again=true',
   'probe=caret',
   'seeded',
-  'sel_before=2,2 seq=3',
+  'sel_first=4,4',
+  'waited_sel_ms=5000',
+  'sel_before=4,4 seq=1',
   'ready_caret=1',
   'after=[abcd]',
   'sel_after=2,2 seq=3',
@@ -126,6 +130,7 @@ test('the device log shape is parsed: prefixed lines give the values, eight asse
   assert.match(r.stdout, /PASS: the characters came back from the wrapper's memory is Secret123/);
   assert.match(r.stdout, /PASS: keyboard_text\(\) is empty for a password field is /);
   assert.match(r.stdout, /PASS: the caret was at 2 when X was typed, so the text is abXcd is abXcd/);
+  assert.match(r.stdout, /PASS: the platform reported the selection the program asked for \(2,2\) before any typing/);
   assert.match(r.stdout, /PASS: kbd_text\.txt read through run-as holds the text field's edited text/);
   assert.match(r.stdout, /== 8 assertions, 0 failed, 0 skipped, 0 unproven/);
 });
@@ -135,6 +140,8 @@ test('a run where the wrapper answered nothing is a FAIL naming the empty secret
   assert.notEqual(r.code, 0, r.stdout);
   assert.match(r.stdout, /FAIL: the characters came back from the wrapper's memory is '', expected 'Secret123'/);
   assert.match(r.stdout, /FAIL: the caret was at 2 when X was typed, so the text is abXcd is 'abcd'/);
+  // The numbers the platform reported, in the message, not rounded to what the wrapper asked for.
+  assert.match(r.stdout, /FAIL: the platform reported selection '4,4' where the program asked for 2,2/);
   assert.match(r.stdout, /transport=file/, 'the transport the program printed is reported with the four values');
   // The error the wrapper actually gave, kept instead of discarded: this is the line that tells
   // "the wrapper refused" apart from "nothing arrived yet", which are the same shape otherwise.

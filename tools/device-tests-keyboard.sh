@@ -67,7 +67,7 @@ assert_is() {
 # payload: the program's own lines, from logcat. A program that crashed leaves its last lines in
 # files/crashlog.txt, which is where the wrapper puts them, so both are read.
 payload() {
-  { "$ADB" logcat -d -s ruu:I 2>/dev/null | grep -a 'probe=\|applied=\|secret_err=\|secret=\|text_in_file=\|file_has_secret=\|after_hide_file_has_secret=\|ready_\|sel_\|after=\|seed\|waited_ms\|transport='; } || true
+  { "$ADB" logcat -d -s ruu:I 2>/dev/null | grep -a 'probe=\|applied=\|secret_err=\|secret=\|sel_first=\|waited_sel_ms=\|text_in_file=\|file_has_secret=\|after_hide_file_has_secret=\|ready_\|sel_\|after=\|seed\|waited_ms\|transport='; } || true
 }
 
 # field <key> <payload>: the text after "key=" on the last line that carries it, WHATEVER PREFIX the
@@ -192,13 +192,21 @@ if ! wait_for "after=[" "$WAIT_S"; then
 fi
 p="$(payload)"
 after=$(field_bracket after "$p")
-sel_before=$(field sel_before "$p")
-sel_after=$(field sel_after "$p")
-say "   after=[$after] sel_before=$sel_before sel_after=$sel_after"
+# The pair only: the probe prints "start,end seq=<n>", and a gate that compared the seq too would
+# fail on a wrapper that republished the same selection - the numbers are the assertion, the seq is
+# evidence about which publication they came from.
+sel_before=$(field sel_before "$p" | sed -E 's/ seq=.*$//')
+sel_after=$(field sel_after "$p" | sed -E 's/ seq=.*$//')
+sel_first=$(field sel_first "$p")
+waited_sel=$(field waited_sel_ms "$p")
+say "   after=[$after] sel_first=$sel_first sel_before=$sel_before sel_after=$sel_after waited_sel_ms=$waited_sel"
 assert_is "the caret was at 2 when X was typed, so the text is abXcd" "abXcd" "$after"
+# THE CARET GATE: the platform reporting the pair the program asked for, read before anything was
+# typed. This is the assertion that separates "the wrapper recorded a request" from "the platform's
+# selection moved", and it is reported with what the platform actually said, not what was asked.
 case "$sel_before" in
-  2,2*) pass "the program published selection 2,2 before the edit" ;;
-  *)    fail "the program published selection '$sel_before', expected 2,2" ;;
+  2,2*) pass "the platform reported the selection the program asked for (2,2) before any typing" ;;
+  *)    fail "the platform reported selection '$sel_before' where the program asked for 2,2 (first read after the set: '$sel_first', waited ${waited_sel:-?} ms)" ;;
 esac
 
 # And the text field's own file, read from outside: a password is not written, an ordinary text

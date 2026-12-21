@@ -16,7 +16,8 @@
 //   2. wait for after_hide_file_has_secret=, which is the end of phase A
 //   3. wait for ready_caret=1, then `adb shell input text 'X'`
 // PASS means: secret=[Secret123], text_in_file=[], file_has_secret=false,
-// after_hide_file_has_secret=false, and after=[abXcd].
+// after_hide_file_has_secret=false, sel_before=2,2 (the platform reporting the pair the program
+// asked for, before any typing), and after=[abXcd] (the edit landing there).
 //
 // Every value below is printed by this program, not by the script around it: the characters come
 // from keyboard_secret(), the file's text from keyboard_text(), and the two file checks read
@@ -93,6 +94,28 @@ fn main() {
     Err(e) => { print("seed=ERR " + e.code); }
   }
   print("set=" + to_string(android::keyboard_set_sel(2, 2)));
+  // THE CARET GATE, on its own and before anything is typed: the platform has to REPORT the pair the
+  // program asked for. The first read is taken immediately and the settled read is polled, because
+  // the set travels to the wrapper as a request - a first read of 4,4 that settles to 2,2 is "not
+  // applied yet", and a settled read of anything but 2,2 is "never applied". Those are different
+  // findings and a single reading cannot tell them apart.
+  var sel_first = "";
+  match android::keyboard_sel() {
+    Ok(s) => { sel_first = to_string(s.start) + "," + to_string(s.end); }
+    Err(e) => { sel_first = "ERR " + e.code; }
+  }
+  print("sel_first=" + sel_first);
+  var waited_s: int64 = 0;
+  var sel_now = sel_first;
+  while sel_now != "2,2" && waited_s < 5000 {
+    os::sleep(100);
+    waited_s = waited_s + 100;
+    match android::keyboard_sel() {
+      Ok(s) => { sel_now = to_string(s.start) + "," + to_string(s.end); }
+      Err(e) => { sel_now = "ERR " + e.code; }
+    }
+  }
+  print("waited_sel_ms=" + to_string(waited_s));
   match android::keyboard_sel() {
     Ok(s) => { print("sel_before=" + to_string(s.start) + "," + to_string(s.end) + " seq=" + to_string(s.seq)); }
     Err(e) => { print("sel_before=ERR " + e.code); }
