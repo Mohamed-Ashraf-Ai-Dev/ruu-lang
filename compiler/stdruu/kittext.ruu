@@ -70,6 +70,51 @@ pub fn bitmap_metrics(line_h: int64) -> Metrics {
   return Metrics { f: zero_face, fr: zero_face, rtl_ok: false, bitmap: true, px: 0, px_title: 0, line_h: line_h, line_h_title: line_h, titles: Vec::new() };
 }
 
+// ---- the table the DEFAULT draw path uses ------------------------------------------------
+// An app that lays out a label has already chosen the face and the size: kit::layout traps on a
+// hug text leaf that arrives with no metrics at all, so apply()/layout() are on the path of every
+// app that draws text. kitdraw::draw had no way to ask which table that was, and drew every label
+// with the 5x7 bitmap font - the app measured with a real face and the screen showed a terminal.
+// The last table applied is kept here, and draw_label() draws a box's text with it, so the
+// ordinary path (apply, layout, kitdraw::draw) draws real glyphs without the app passing anything
+// new to kitdraw.
+var cur_m: Metrics = bitmap_metrics(20);
+var cur_set: bool = false;
+
+pub fn set_current(m: &Metrics) {
+  cur_m = Metrics { f: m.f, fr: m.fr, rtl_ok: m.rtl_ok, bitmap: m.bitmap, px: m.px, px_title: m.px_title,
+    line_h: m.line_h, line_h_title: m.line_h_title, titles: m.titles };
+  cur_set = true;
+}
+
+pub fn has_current() -> bool { return cur_set; }
+
+// The two faces as values, for a renderer that draws a whole frame: it copies them ONCE and passes
+// them down by reference. A borrow of the module table is refused (E0703), and copying a face per
+// label is a deep clone of its tables per label - twelve of them a frame on a twelve-label screen.
+// Copying to a local and returning the local is a move of a local, which the language allows.
+pub fn ltr_face() -> ttf::Font { let f = cur_m.f; return f; }
+pub fn rtl_face() -> ttf::Font { let f = cur_m.fr; return f; }
+
+fn cur_is_title(s: string) -> bool {
+  var i: uint64 = 0;
+  while i < cur_m.titles.len() {
+    if cur_m.titles[i] == s { return true; }
+    i += 1;
+  }
+  return false;
+}
+
+// The numbers the renderer needs, without handing it a Metrics: a Metrics carries two faces, and
+// copying one per label is a deep clone of the font tables per label - the cost the per-frame work
+// removed. kitdraw draws; kittext says how big and which face.
+pub fn current_ready() -> bool { return cur_set; }
+pub fn current_bitmap() -> bool { return cur_m.bitmap; }
+pub fn current_rtl_ok() -> bool { return cur_m.rtl_ok; }
+pub fn current_px() -> int64 { return cur_m.px; }
+pub fn current_px_title() -> int64 { return cur_m.px_title; }
+pub fn current_is_title(s: string) -> bool { return cur_is_title(s); }
+
 // Titles are drawn larger than body text; the kit measures each one at its own size.
 pub fn set_title_size(m: &mut Metrics, px_title: int64, line_h_title: int64, titles: &Vec<string>) {
   m.px_title = px_title;
@@ -272,8 +317,10 @@ pub fn measure_fp(m: &Metrics, t: string) -> int64 {
   let px = px_of(m, t);
   let rtl = bidi::is_rtl(t) && m.rtl_ok;
   var id: int64 = 0;
-  if rtl { id = ttf::face_identity(m.fr.data, m.fr.face); }
-  else { id = ttf::face_identity(m.f.data, m.f.face); }
+  // The identity is a field on the parsed face now, computed once at parse: face_identity walks the
+  // whole table directory, and calling it per measure made the Arabic corpus three times slower.
+  if rtl { id = m.fr.identity; }
+  else { id = m.f.identity; }
   wc_ready();
   // One key per call: both folds and the byte length are computed here, then handed to the slot fold
   // and to the comparison, so a measure never hashes the same text twice.
@@ -312,6 +359,8 @@ fn is_text_leaf(b: &kit::Box) -> bool {
 
 // Rewrites hug text leaves under `b` to fixed sizes measured with `m` (see the header).
 pub fn apply(b: &mut kit::Box, m: &Metrics) {
+  // The table the app laid out with is the table the default draw path draws with (draw_label).
+  set_current(m);
   // No early-out for the default table: kit::layout now traps on a hug text leaf it reaches with
   // no metrics at all, so a caller that explicitly pins the default (a test asserting the old
   // 8px/char numbers) must still have its leaves rewritten to fixed sizes here.

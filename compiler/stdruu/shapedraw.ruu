@@ -19,7 +19,7 @@
 import ttf;
 import ttfpath;
 import paths;
-import gfx;
+import pixelsink;
 import shape;
 
 // Translate a fixed-point path by (dx, dy) in place.
@@ -120,8 +120,17 @@ fn mask_find(bucket: int64, key: int64) -> int64 {
 // number, so it maps an identity to 1..n and it is the only face table in the file.
 var face_ids: Vec<int64> = Vec::new();
 
+// WHAT THE OLD KEY WOULD HAVE DONE HERE, and why this caller is the worst of the four: face_id
+// interns the identity into a small number, and mask_key packs that number into the top bits of
+// every glyph-mask key. Two faces sharing an identity therefore share ATLAS SLOTS: the second
+// face's glyphs are drawn from the first face's masks. Nothing about that looks like a cache
+// failure - it is a glyph in the wrong shape on screen, which reads as a rendering bug and sends
+// whoever sees it into the rasteriser.
+// NO TEST DISTINGUISHES THIS: fontdraw_atlas and fontdraw_cache check that the atlas is
+// consistent with itself, and a wrong-face glyph is perfectly consistent with itself. There is no
+// fixture that draws the same string under two faces and compares the masks.
 fn face_id(f: &ttf::Font) -> int64 {
-  let id = ttf::face_identity(f.data, f.face);
+  let id = f.identity;
   var i: uint64 = 0;
   while i < face_ids.len() {
     if face_ids[i] == id { return (i as int64) + 1; }
@@ -184,7 +193,7 @@ fn mask_insert(m: Mask, gid: int64, px: int64, phx: int64) {
 // arithmetic as the direct path, not an approximation of it. Anyone tempted to "fix" this back to
 // opaque-only should measure first: it costs a re-outline of every glyph of every translucent label
 // on every frame.
-fn mask_bake(f: &ttf::Font, gid: int64, px: int64, phx: int64, phy: int64, key: int64, p: &paths::Path) -> Mask {
+fn mask_bake<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, gid: int64, px: int64, phx: int64, phy: int64, key: int64, p: &paths::Path) -> Mask {
   let n = p.xs.len();
   var x0 = p.xs[0]; var x1 = p.xs[0]; var y0 = p.ys[0]; var y1 = p.ys[0];
   var i: uint64 = 1;
@@ -220,7 +229,7 @@ fn mask_bake(f: &ttf::Font, gid: int64, px: int64, phx: int64, phy: int64, key: 
 
 // Replays mask idx through gfx::plot. Indexed, not borrowed: a borrow of a module-level Vec is only
 // allowed in a leaf function, and this one draws.
-fn mask_replay(c: &mut gfx::Canvas, idx: int64, x_fp: int64, y_base_fp: int64, color: uint32) {
+fn mask_replay<S: pixelsink::PixelSink>(c: &mut S, idx: int64, x_fp: int64, y_base_fp: int64, color: uint32) {
   let mw = masks[idx as uint64].w;
   let mh = masks[idx as uint64].h;
   // The mask was baked at the pen's fractional phase, so the whole-pixel offset is what is left
@@ -233,7 +242,7 @@ fn mask_replay(c: &mut gfx::Canvas, idx: int64, x_fp: int64, y_base_fp: int64, c
     var i: int64 = 0;
     while i < mw {
       let cov = masks[idx as uint64].cov[(j * mw + i) as uint64];
-      if cov > 0 { gfx::plot(c, (ox + i) as int32, (oy + j) as int32, color, cov as uint32); }
+      if cov > 0 { c.plot((ox + i) as int32, (oy + j) as int32, color, cov as uint32); }
       i += 1;
     }
     j += 1;
@@ -319,7 +328,7 @@ pub fn mask_stats() -> string {
   return "glyph_masks=" + to_string(masks.len()) + " cells=" + to_string(mask_cells) + " lookups=" + to_string(mask_lookups) + " hits=" + to_string(mask_hits) + " bakes=" + to_string(mask_bakes);
 }
 
-fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
+fn draw_gid_at<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, gid: int64, x_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
   // The coverage mask is the glyph's ink, not the glyph's colour: it is baked from the outline at a
   // pen phase, and mask_replay paints any colour through it (the opaque case is the one that skips
   // the blend). The cache used to be consulted only when alpha was 255, so every translucent label
@@ -353,10 +362,10 @@ fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_ba
     let w = (ttf::advance_fp(f, 0, px) / 256) as int32;
     let h = ttf::cap_px(f, px) as int32;
     if w > 2 && h > 2 {
-      gfx::hline(c, x + 1, yb - h, w - 2, color);
-      gfx::hline(c, x + 1, yb - 1, w - 2, color);
-      gfx::vline(c, x + 1, yb - h, h - 1, color);
-      gfx::vline(c, x + w - 2, yb - h, h - 1, color);
+      c.hline(x + 1, yb - h, w - 2, color);
+      c.hline(x + 1, yb - 1, w - 2, color);
+      c.vline(x + 1, yb - h, h - 1, color);
+      c.vline(x + w - 2, yb - h, h - 1, color);
     }
     return;
   }
@@ -374,7 +383,7 @@ fn draw_gid_at(c: &mut gfx::Canvas, f: &ttf::Font, gid: int64, x_fp: int64, y_ba
     let phx = pmod(x_fp, 256);
     let phy = pmod(y_base_fp, 256);
     let key = mask_key(face_id(f), gid, px, phx, phy);
-    let m = mask_bake(f, gid, px, phx, phy, key, &p);
+    let m = mask_bake(c, f, gid, px, phx, phy, key, &p);
     mask_bakes = mask_bakes + 1;
     mask_insert(m, gid, px, phx);
     let hit2 = mask_find(bucket, key);
@@ -445,7 +454,7 @@ fn lay_put(face: int64, px: int64, rtl: bool, s: string, lay: &Vec<int64>) {
   lays.push(LayDraw { face: face, px: px, rtl: rtl, text: s, gids: g, dxs: dx, dys: dy });
 }
 
-fn draw_lay(c: &mut gfx::Canvas, f: &ttf::Font, idx: int64, ox: int64, oy: int64, px: int64, color: uint32) {
+fn draw_lay<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, idx: int64, ox: int64, oy: int64, px: int64, color: uint32) {
   var i: uint64 = 0;
   while i < lays[idx as uint64].gids.len() {
     draw_gid_at(c, f, lays[idx as uint64].gids[i], ox + lays[idx as uint64].dxs[i], oy + lays[idx as uint64].dys[i], px, color);
@@ -458,7 +467,7 @@ pub fn set_lay_cap(n: int64) { lay_cap = n; }
 pub fn lay_clear() { lays = Vec::new(); }
 
 // Draw a right-anchored RTL line: the cached layout plus the CPU glyph draw.
-pub fn draw_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
+pub fn draw_rtl<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
   let fid = face_id(f);
   let idx = lay_find(fid, px, true, s);
   if idx >= 0 { draw_lay(c, f, idx, x_right, y_base, px, color); return; }
@@ -473,7 +482,7 @@ pub fn draw_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y
 
 // Draw a left-anchored LTR line: layout_ltr + the CPU glyph draw.
 // Draw a left-anchored LTR line: the cached layout plus the CPU glyph draw.
-pub fn draw_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: int64, color: uint32) {
+pub fn draw_ltr<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: int64, color: uint32) {
   let fid = face_id(f);
   let idx = lay_find(fid, px, false, s);
   if idx >= 0 { draw_lay(c, f, idx, x_left, y_base, px, color); return; }
@@ -487,7 +496,7 @@ pub fn draw_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_
 }
 
 // Draw a word-wrapped LTR paragraph, left-anchored; y_base is the first baseline.
-pub fn draw_paragraph_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_base: int64, max_w: int64, px: int64, line_h: int64, color: uint32) {
+pub fn draw_paragraph_ltr<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_left: int64, y_base: int64, max_w: int64, px: int64, line_h: int64, color: uint32) {
   let lines = shape::wrap_ltr(f, s, px, max_w);
   var i: int64 = 0;
   while i < lines.len() as int64 {
@@ -497,7 +506,7 @@ pub fn draw_paragraph_ltr(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left:
 }
 
 // Draw a word-wrapped RTL paragraph, right-anchored; y_base is the first baseline.
-pub fn draw_paragraph_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, max_w: int64, px: int64, line_h: int64, color: uint32) {
+pub fn draw_paragraph_rtl<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_right: int64, y_base: int64, max_w: int64, px: int64, line_h: int64, color: uint32) {
   let lines = shape::wrap_rtl(f, s, px, max_w);
   var i: int64 = 0;
   while i < lines.len() as int64 {
@@ -510,16 +519,16 @@ pub fn draw_paragraph_rtl(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right
 // The draw functions above take fixed-point (1/256 px) coordinates, because that is what the
 // layout returns and a glyph origin is fractional. These take pixels and convert once, here, so a
 // caller never multiplies by 256 by hand and never forgets to.
-pub fn draw_ltr_px(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: int64, color: uint32) {
+pub fn draw_ltr_px<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: int64, color: uint32) {
   draw_ltr(c, f, s, shape::px_to_fp(x_left), shape::px_to_fp(y_base), px, color);
 }
 
-pub fn draw_rtl_px(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
+pub fn draw_rtl_px<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
   draw_rtl(c, f, s, shape::px_to_fp(x_right), shape::px_to_fp(y_base), px, color);
 }
 
 // A wrapped LTR paragraph, with the line budget and the baseline in pixels.
-pub fn draw_paragraph_ltr_px(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_left: int64, y_base: int64, max_w_px: int64, px: int64, line_h: int64, color: uint32) {
+pub fn draw_paragraph_ltr_px<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_left: int64, y_base: int64, max_w_px: int64, px: int64, line_h: int64, color: uint32) {
   let lines = shape::wrap_ltr_px(f, s, px, max_w_px);
   var i: int64 = 0;
   while i < lines.len() as int64 {
@@ -528,7 +537,7 @@ pub fn draw_paragraph_ltr_px(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_le
   }
 }
 
-pub fn draw_paragraph_rtl_px(c: &mut gfx::Canvas, f: &ttf::Font, s: string, x_right: int64, y_base: int64, max_w_px: int64, px: int64, line_h: int64, color: uint32) {
+pub fn draw_paragraph_rtl_px<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_right: int64, y_base: int64, max_w_px: int64, px: int64, line_h: int64, color: uint32) {
   let lines = shape::wrap_rtl_px(f, s, px, max_w_px);
   var i: int64 = 0;
   while i < lines.len() as int64 {

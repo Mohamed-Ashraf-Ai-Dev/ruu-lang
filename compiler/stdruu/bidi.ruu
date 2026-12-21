@@ -7,16 +7,34 @@
 
 // True when the text has a strong right-to-left letter (Hebrew, Arabic blocks and the Arabic
 // presentation forms): such runs are drawn right-anchored through the RTL shaper.
+// THE SAME ANSWER WITHOUT THE VECTOR. This decoded the whole string into a Vec and walked it, so
+// every call allocated - and the kit asks it once per label per frame, which measured 186
+// allocations a frame on a twelve-label screen. The ranges are unchanged; the decode is inline, so
+// asking a string its direction allocates nothing.
 pub fn is_rtl(t: string) -> bool {
-  let cps = codepoints(t);
-  var i: uint64 = 0;
-  while i < cps.len() {
-    let c = cps[i];
+  let b = binary::from_utf8(t);
+  var i: int64 = 0;
+  let n = binary::len(b) as int64;
+  while i < n {
+    let b0 = byte_at(b, i);
+    var c: int64 = 0;
+    var step: int64 = 1;
+    if b0 < 128 { c = b0; }
+    else if b0 < 224 {
+      c = ((b0 - 192) * 64) + (byte_at(b, i + 1) - 128);
+      step = 2;
+    } else if b0 < 240 {
+      c = ((b0 - 224) * 4096) + ((byte_at(b, i + 1) - 128) * 64) + (byte_at(b, i + 2) - 128);
+      step = 3;
+    } else {
+      c = ((b0 - 240) * 262144) + ((byte_at(b, i + 1) - 128) * 4096) + ((byte_at(b, i + 2) - 128) * 64) + (byte_at(b, i + 3) - 128);
+      step = 4;
+    }
     if c >= 1424 && c <= 1983 { return true; }
     if c >= 1872 && c <= 1919 { return true; }
     if c >= 64336 && c <= 65023 { return true; }
     if c >= 65136 && c <= 65279 { return true; }
-    i += 1;
+    i += step;
   }
   return false;
 }
@@ -29,25 +47,6 @@ fn byte_at(b: bytes, i: int64) -> int64 {
   }
 }
 
-fn codepoints(s: string) -> Vec<int64> {
-  let b = binary::from_utf8(s);
-  var out: Vec<int64> = Vec::new();
-  var i: int64 = 0;
-  let n = binary::len(b) as int64;
-  while i < n {
-    let b0 = byte_at(b, i);
-    if b0 < 128 {
-      out.push(b0); i += 1;
-    } else if b0 < 224 {
-      out.push((b0 - 192) * 64 + byte_at(b, i + 1) - 128); i += 2;
-    } else if b0 < 240 {
-      out.push((b0 - 224) * 4096 + (byte_at(b, i + 1) - 128) * 64 + byte_at(b, i + 2) - 128); i += 3;
-    } else {
-      out.push((b0 - 240) * 262144 + (byte_at(b, i + 1) - 128) * 4096 + (byte_at(b, i + 2) - 128) * 64 + byte_at(b, i + 3) - 128); i += 4;
-    }
-  }
-  return out;
-}
 
 // ---- Bidi: paragraph direction, mirroring, default-ignorable hiding ----
 // One implementation for every backend (llvm, wasm, video): every kit text path and the

@@ -1,0 +1,136 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// tally: a counter you keep in your pocket. Tap the big panel to add one, the left panel to take
+// one back, and the count is saved to the app's own file, so closing the app does not lose it.
+//
+// This is the Android application: Ruu draws every pixel into the surface, takes touches from the
+// wrapper, and persists through fs:: inside the app's private directory.
+import font;
+import font_plex;
+import gfx;
+import screen;
+import touch;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+fn bg() -> uint32 { return gfx::rgb(14, 18, 30); }
+fn ink() -> uint32 { return gfx::rgb(236, 241, 252); }
+fn muted() -> uint32 { return gfx::rgb(124, 136, 168); }
+fn up() -> uint32 { return gfx::rgb(47, 140, 96); }
+fn down() -> uint32 { return gfx::rgb(150, 64, 64); }
+fn panel() -> uint32 { return gfx::rgb(34, 42, 64); }
+
+fn load(path: string) -> int64 {
+  match fs::read_text(path) {
+    Ok(t) => { return core::unwrap_or(string::parse_int(string::trim(t)), 0); }
+    Err(e) => { return 0; }
+  }
+}
+
+fn save(path: string, n: int64) {
+  match fs::write_text(path, to_string(n) + "\n") {
+    Ok(u) => {}
+    Err(e) => { print("tally: cannot save: " + e.message); }
+  }
+}
+
+// Text is a real face: IBM Plex Sans, shipped with the app as base64 in font_plex.ruu, parsed by
+// Ruu's own TrueType reader and shaped by Ruu's own shaper. Not the 5x7 bitmap fallback.
+fn load_face() -> font::Font {
+  let b64 = string::join(font_plex::font_b64(), "");
+  let bytes = core::unwrap_or(binary::base64_decode(b64), binary::zero(0));
+  return core::unwrap_or(font::from_bytes(bytes), font::empty());
+}
+
+fn text(c: &mut gfx::Canvas, f: &font::Font, s: string, x: int64, y_base: int64, px: int64, weight: int64, colour: uint32) {
+  font::draw(c, f, s, x, y_base, px, weight, colour);
+}
+
+fn text_center(c: &mut gfx::Canvas, f: &font::Font, s: string, cx: int64, y_base: int64, px: int64, weight: int64, colour: uint32) {
+  let wdt = font::measure(f, s, px, weight);
+  font::draw(c, f, s, cx - wdt / 2, y_base, px, weight, colour);
+}
+
+fn draw(n: int64, w: int32, h: int32, f: &font::Font) {
+  var c = gfx::new_canvas(w, h);
+  gfx::clear(&mut c, bg());
+  text(&mut c, f, "tally", 48, 118, 64, font::BOLD, ink());
+  text(&mut c, f, "tap the panels", 48, 168, 28, font::REGULAR, muted());
+
+  let text_now = to_string(n);
+  let px: int64 = if w < 900 { 220 } else { 300 };
+  text_center(&mut c, f, text_now, (w / 2) as int64, (h / 2) as int64 + px / 3, px, font::BOLD, ink());
+  text_center(&mut c, f, "saved to tally.txt", (w / 2) as int64, (h / 2) as int64 + 150, 30, font::REGULAR, muted());
+
+  let pad: int32 = 40;
+  let panel_h: int32 = h / 6;
+  let panel_y: int32 = h - panel_h - pad;
+  let panel_w: int32 = (w - pad * 3) / 2;
+  gfx::fill_round_rect(&mut c, pad, panel_y, panel_w, panel_h, 28, down());
+  text_center(&mut c, f, "-1", (pad + panel_w / 2) as int64, (panel_y + panel_h / 2) as int64 + 26, 76, font::BOLD, ink());
+  gfx::fill_round_rect(&mut c, pad * 2 + panel_w, panel_y, panel_w, panel_h, 28, up());
+  text_center(&mut c, f, "+1", (pad * 2 + panel_w + panel_w / 2) as int64, (panel_y + panel_h / 2) as int64 + 26, 76, font::BOLD, ink());
+
+  let reset_w: int32 = 240;
+  gfx::fill_round_rect(&mut c, w - reset_w - 40, 40, reset_w, 110, 24, panel());
+  text_center(&mut c, f, "reset", (w - reset_w - 40 + reset_w / 2) as int64, 40 + 110 / 2 + 12, 32, font::REGULAR, ink());
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+  }
+}
+
+fn inside(x: int64, y: int64, rx: int32, ry: int32, rw: int32, rh: int32) -> bool {
+  return x >= (rx as int64) && y >= (ry as int64) && x < (rx as int64) + (rw as int64) && y < (ry as int64) + (rh as int64);
+}
+
+fn main() {
+  let area = screen::area();
+  var w: int32 = area.w as int32;
+  var h: int32 = area.h as int32;
+  if w <= 0 || h <= 0 {
+    w = 1080;
+    h = 2400;
+  }
+  let path = "tally.txt";
+  let face = load_face();
+  var count = load(path);
+  draw(count, w, h, &face);
+
+  let pad: int32 = 40;
+  let panel_h: int32 = h / 6;
+  let panel_y: int32 = h - panel_h - pad;
+  let panel_w: int32 = (w - pad * 3) / 2;
+  let reset_w: int32 = 240;
+
+  loop {
+    let events = touch::poll();
+    var i: uint64 = 0;
+    var changed = false;
+    while i < events.len() {
+      let e = events[i];
+      if touch::is_tap(e, 32) {
+        if inside(e.x, e.y, pad, panel_y, panel_w, panel_h) {
+          count -= 1;
+          changed = true;
+        } else if inside(e.x, e.y, pad * 2 + panel_w, panel_y, panel_w, panel_h) {
+          count += 1;
+          changed = true;
+        } else if inside(e.x, e.y, w - reset_w - 40, 40, reset_w, 110) {
+          count = 0;
+          changed = true;
+        }
+      }
+      i += 1;
+    }
+    if changed {
+      save(path, count);
+      draw(count, w, h, &face);
+    }
+    unsafe {
+      ruu_gfx_sleep(16);
+    }
+  }
+}
