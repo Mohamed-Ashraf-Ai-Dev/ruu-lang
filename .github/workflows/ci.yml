@@ -1599,11 +1599,6 @@ jobs:
   # being forced through an APK it was never meant to produce. Measured at the head that added it:
   # 27 projects, 26 android and one js/html (examples/demo/kitweb).
   #
-  # The job's NAME still says "every example compiles for android" and that is deliberate rather
-  # than an oversight: it is a required status check, and renaming it would edit branch protection
-  # in the same breath as a workflow. The name is now narrower than the job. Renaming it is its own
-  # change, made with the protection edit, and it should not ride in on this one.
-  #
   # The android surface - manifest writers, APK and AAB builders, the package rule, the lifecycle
   # and surface suites - runs on every push here, because the only job that carried it is `test`,
   # which is gated on workflow_dispatch and schedule. That left a regression introduced at 08:00
