@@ -27,8 +27,14 @@ name: arabic device stage
 # boot step and the stage step print different sentences and only the boot is retried (once).
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+  # NOT ON A PULL REQUEST: this workflow carries none of the nine required contexts, so a run here
+  # cannot stop a landing and it was one of the three extra runs every push created. A push to main,
+  # the nightly, a tag and a dispatch still run it, so a red here is still loud.
+  push:
+    branches: [main]
+    tags: ['v*']
+  schedule:
+    - cron: '50 3 * * *'   # nightly, after ci.yml's 03:00 suite and off the hour so it does not queue behind it
   # A merge queue creates a merge_group event and runs the same jobs against the merged result,
   # so the branch that lands is the branch that was tested without anybody re-cutting by hand. It is
   # inert until branch protection's merge queue is switched on: an event nothing fires cannot run.
