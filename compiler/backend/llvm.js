@@ -1446,7 +1446,13 @@ function byValueAggArg(g, callNode, i) {
   const cp = callNode && callNode.callee;
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
   const sig = g.fnTypes?.get(qkey(g, cp.segments));
-  const t = sig?.params?.[i]?.ty;
+  // NO SIGNATURE IS ITS OWN ANSWER. A callee this backend holds no signature for - a std native,
+  // a builtin - is not a callee whose parameter is not an aggregate; the two used to return the
+  // same false, so a proof that never had the information read exactly like a proof that looked
+  // and said no. Counted under its own reason, and null rather than false so a caller can tell
+  // them apart; every caller takes an ownership decision only on `=== true`.
+  if (!sig) { summaryDeny(g, 'noSig'); return null; }
+  const t = sig.params?.[i]?.ty;
   if (!t) return false;
   if (t.k === 'named' && t.kind === 'struct') return true;
   if (t.k === 'array' || t.k === 'tuple') return true;
@@ -1484,9 +1490,12 @@ function passthroughArg(g, callNode, i) {
 //   noDecl        the callee was never found in fnByName, so the walk never ran at all: an absence,
 //                 not a refusal. Counted separately so a program whose proofs never reached their
 //                 subject is visible in the gate output instead of reading as "walked and refused".
-const SUMMARY_DENY_REASONS = ['noBody', 'ambiguous', 'fieldCallable', 'retains', 'noDecl'];
+//   noSig         the callee is not a user function this backend holds a signature for - a std
+//                 native, a builtin - so the proof has no parameter table to ask about. Distinct
+//                 from a refusal: the answer is "I have no information", not "it keeps nothing".
+const SUMMARY_DENY_REASONS = ['noBody', 'ambiguous', 'fieldCallable', 'retains', 'noDecl', 'noSig'];
 function summaryDeny(g, reason) {
-  (g._summaryDeny ??= { noBody: 0, ambiguous: 0, fieldCallable: 0, retains: 0, noDecl: 0 })[reason] += 1;
+  (g._summaryDeny ??= { noBody: 0, ambiguous: 0, fieldCallable: 0, retains: 0, noDecl: 0, noSig: 0 })[reason] += 1;
 }
 // One line, printed only when RUU_DBG_SUMMARY is set. A summary that denies everywhere and a
 // summary that works look identical from the outside without this, and only a leak number would
@@ -1714,7 +1723,7 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
         // A dropped argument is a transfer the callee frees, and a by-value aggregate argument is a
         // copy the call site made, so neither hands the caller's block out. An $owned argument is a
         // move, and that one still vetoes: the caller must not free a block it handed over.
-        if (isP(n.args[i]) && !n.args[i].$owned && (droppedStructArg(g, n, i) || byValueAggArg(g, n, i))) { mentions++; allowed++; took = true; continue; }
+        if (isP(n.args[i]) && !n.args[i].$owned && (droppedStructArg(g, n, i) || byValueAggArg(g, n, i) === true)) { mentions++; allowed++; took = true; continue; }
         // A passthrough callee gives the block back unchanged and never frees the parameter, so the
         // $owned annotation on this argument is not a transfer the caller has to account for.
         if (isP(n.args[i]) && passthroughArg(g, n, i)) { mentions++; allowed++; took = true; continue; }
