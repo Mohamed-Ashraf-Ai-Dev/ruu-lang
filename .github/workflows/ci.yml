@@ -425,7 +425,7 @@ jobs:
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/stddiff.tap"
 
   test-lanes:
-    name: test lane ${{ matrix.lane }} of 4 (node ${{ matrix.node }})
+    name: test lane ${{ matrix.lane }} of 6 (node ${{ matrix.node }})
     # No event gate. This job was workflow_dispatch-and-schedule only, so a pull_request run skipped
     # it and reported green: on 47988704530 the job is completed/skipped while the PR read as
     # successful. test:rest is the only lane that runs tests/shape_split.test.js, tests/arabic_hb.test.js
@@ -466,7 +466,7 @@ jobs:
         # and the next honest step is six. The hard floor is the largest single file,
         # tests/conformance-sweep.test.js at 623 s (10.4 min), which no sharding can divide.
         # Wider is this list plus the same number in every --lanes call below and in the union --check.
-        lane: [0, 1, 2, 3]
+        lane: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
 
@@ -725,14 +725,14 @@ jobs:
         id: lane
         run: |
           set -euo pipefail
-          node tools/test-lanes.mjs --lanes 4 --lane ${{ matrix.lane }} --list > "$RUNNER_TEMP/lane.files"
-          node tools/test-lanes.mjs --lanes 4 --summary
+          node tools/test-lanes.mjs --lanes 6 --lane ${{ matrix.lane }} --list > "$RUNNER_TEMP/lane.files"
+          node tools/test-lanes.mjs --lanes 6 --summary
           echo "lane ${{ matrix.lane }}: $(wc -l < "$RUNNER_TEMP/lane.files") files"
 
       # The lanes run at the same time on separate runners, and this is the step whose wall clock the
       # run costs. The wasm files are in the pool, not in a lane of their own, so the partition can put
       # a wasm file beside a cheap one instead of leaving one lane with four times the work.
-      - name: Test (lane ${{ matrix.lane }} of 4)
+      - name: Test (lane ${{ matrix.lane }} of 6)
         id: tests
         # Not continue-on-error. It was, and a lane whose tests failed reported this step's BADGE as
         # success while its outcome was failure: two states about one fact in one job, and the badge
@@ -758,7 +758,7 @@ jobs:
           # in well over its prediction is the PLAN drifting rather than the machine: on 49729740064
           # lane 0 was predicted 74.9 min and took 88. Printing both puts that in the log instead of in
           # an investigation.
-          pred=$(node tools/test-lanes.mjs --lanes 4 --summary | awk -v l='${{ matrix.lane }}' -F'|' '{gsub(/ /,"",$2); if ($2==l) {v=$4; gsub(/[^0-9.]/,"",v); if (v!="") print v}}' | head -1)
+          pred=$(node tools/test-lanes.mjs --lanes 6 --summary | awk -v l='${{ matrix.lane }}' -F'|' '{gsub(/ /,"",$2); if ($2==l) {v=$4; gsub(/[^0-9.]/,"",v); if (v!="") print v}}' | head -1)
           echo "lane ${{ matrix.lane }}: predicted ${pred:-unknown} min, actual $(( (t1 - t0) / 60 )) min ($(( t1 - t0 )) s)"
           exit $rc
 
@@ -767,7 +767,7 @@ jobs:
       - name: This lane's counts
         if: always()
         run: |
-          node tools/test-lanes.mjs --lanes 4 --lane ${{ matrix.lane }} \
+          node tools/test-lanes.mjs --lanes 6 --lane ${{ matrix.lane }} \
             --counts "$RUNNER_TEMP/lane.tap" --files "$RUNNER_TEMP/lane.files" \
             --out "$RUNNER_TEMP/lane.json"
 
@@ -867,6 +867,10 @@ jobs:
   # context the landing gate reads.
   kitfont-device:
     name: kitfont device artifact (node 22)
+    # Not on a pull request: this is a device/artifact job that cannot block a landing (it is not one
+    # of the nine required contexts), and it holds a slot that a sixth test lane needs. It still runs on
+    # a push to main, on the nightly, on a tag and on a dispatch, so a red here is still loud.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -943,6 +947,10 @@ jobs:
   # runs, on every pull request, and it is in `test`'s needs.
   physlab:
     name: physlab builds and its tests pass (node 22)
+    # Not on a pull request: this is a device/artifact job that cannot block a landing (it is not one
+    # of the nine required contexts), and it holds a slot that a sixth test lane needs. It still runs on
+    # a push to main, on the nightly, on a tag and on a dispatch, so a red here is still loud.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1019,6 +1027,10 @@ jobs:
   # rather than skip, or the hole has moved instead of closed.
   sdl3:
     name: sdl3 archive (node 22)
+    # Not on a pull request: this is a device/artifact job that cannot block a landing (it is not one
+    # of the nine required contexts), and it holds a slot that a sixth test lane needs. It still runs on
+    # a push to main, on the nightly, on a tag and on a dispatch, so a red here is still loud.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -1108,7 +1120,7 @@ jobs:
   # and a lane that silently skipped a file is named by file.
   test:
     name: test (node ${{ matrix.node }})
-    needs: [test-lanes, workflows, leak-gate, kitfont-device, physlab, sdl3, std-differential]
+    needs: [test-lanes, workflows, leak-gate, std-differential]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1139,7 +1151,7 @@ jobs:
         run: |
           set -uo pipefail
           ls -lR "$RUNNER_TEMP/lanes" || true
-          node tools/test-lanes.mjs --lanes 4 --check --records "$RUNNER_TEMP/lanes"
+          node tools/test-lanes.mjs --lanes 6 --check --records "$RUNNER_TEMP/lanes"
 
       - name: Gate
         if: always()
