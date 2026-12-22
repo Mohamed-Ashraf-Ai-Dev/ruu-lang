@@ -31,6 +31,31 @@ name: android-startup
 
 on:
   pull_request:
+  # A PR THAT CANNOT MOVE THE DEVICE STAGE DOES NOT GET ONE. This workflow used to start on every
+  # pull request; across the 100 open PRs at the time it was added it ran 95 times, and 46 of those
+  # diffs touched nothing outside docs/, tests/, tools/ or other examples. Its median run is 19.1
+  # minutes, so the waste was real runner time and, worse, queue: every docs PR sat ahead of a device
+  # run it did not need. The paths below are the ones that can change what this workflow builds or
+  # what it measures.
+  #
+  # THE ESCAPE HATCH IS A LABEL, NOT A WIDER FILTER: add `run-device-stages` to the PR and
+  # device-stages-on-label.yml dispatches this workflow for that head. A path filter that guesses
+  # wrong once should cost a label, not a silent skip.
+  #
+  # NOTHING HERE WEAKENS THE LANDING RULE. These stages are not required status checks on main, so a
+  # skipped run cannot block a merge, and merge_group still runs this job unfiltered against the
+  # merged result.
+    paths:
+      - 'compiler/**'
+      - 'engine/**'
+      - 'runtime/**'
+      - 'std/**'
+      - 'third_party/**'
+      - 'examples/android-startup/**'
+      - 'bin/ruu.js'
+      - '.github/actions/**'
+      - '.github/workflows/android-startup.yml'
+  # A push to main is not filtered: the post-merge run is what certifies, and it runs everything.
   push:
     branches: [main]
   workflow_dispatch:

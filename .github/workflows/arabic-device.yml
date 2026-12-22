@@ -29,6 +29,43 @@ name: arabic device stage
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  # A PR THAT CANNOT MOVE THE DEVICE STAGE DOES NOT GET ONE. This workflow used to start on every
+  # pull request; across the 100 open PRs at the time it was added it ran 98 times, and 46 of those
+  # diffs touched nothing outside docs/, tests/, tools/ or other examples. Its median run is 23.8
+  # minutes, so the waste was real runner time and, worse, queue: every docs PR sat ahead of a device
+  # run it did not need. The paths below are the ones that can change what this workflow builds or
+  # what it measures.
+  #
+  # THE ESCAPE HATCH IS A LABEL, NOT A WIDER FILTER: add `run-device-stages` to the PR and
+  # device-stages-on-label.yml dispatches this workflow for that head. A path filter that guesses
+  # wrong once should cost a label, not a silent skip.
+  #
+  # NOTHING HERE WEAKENS THE LANDING RULE. These stages are not required status checks on main, so a
+  # skipped run cannot block a merge, and merge_group still runs this job unfiltered against the
+  # merged result.
+    paths: &device_paths
+      - 'compiler/**'
+      - 'engine/**'
+      - 'runtime/**'
+      - 'std/**'
+      - 'third_party/**'
+      - 'examples/android-arabic/**'
+      - 'bin/ruu.js'
+      - 'tools/emu.sh'
+      - '.github/actions/**'
+      - '.github/workflows/arabic-device.yml'
+  # THE POST-MERGE RUN, AND WHY IT IS FILTERED TOO. Before this line the stage had no push trigger at
+  # all, so it never ran on a main push and never certified a landing. The landing rule is that the
+  # post-merge push runs everything a landing could have MOVED, not that it runs every workflow
+  # unconditionally: a push that touches docs or tools cannot move this stage, and a push that touches
+  # the text stack, the fonts, the android wrapper or the arabic example runs it and certifies it. The
+  # paths are the same list as the pull_request trigger, by anchor, so the two cannot drift apart.
+  push:
+    branches: [main]
+    paths: *device_paths
+  # The escape hatch's door: device-stages-on-label.yml dispatches this workflow when a PR carries
+  # the run-device-stages label.
+  workflow_dispatch:
   # A merge queue creates a merge_group event and runs the same jobs against the merged result,
   # so the branch that lands is the branch that was tested without anybody re-cutting by hand. It is
   # inert until branch protection's merge queue is switched on: an event nothing fires cannot run.
