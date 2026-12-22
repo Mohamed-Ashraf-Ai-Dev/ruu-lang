@@ -1922,12 +1922,30 @@ jobs:
     # at 30:05, and #441's - the certification of the only memory-safety fix in the tree - at 30:08.
     # That is why the number changes now rather than after the release.
     #
-    # THE ROW STAYS OPEN UNTIL THE CEILING IS DERIVED: after the first complete device run, read its
-    # actual duration and set this from that measurement plus margin, the way the per-file caps are
-    # supposed to work. If the derived number is near 60, the battery gets shortened or split instead.
-    # A constant that does not fit the thing it limits is the defect this night was about, and
-    # replacing a too-small one with a too-large one is not a fix.
-    timeout-minutes: 60
+    # 45 MINUTES, DERIVED FROM THE MEASUREMENTS THE 60 WAS WAITING FOR rather than from a round
+    # number. The 60 was provisional on purpose: it existed so that one complete device run could
+    # happen and be measured, after #404's post-merge push was cancelled at 30:05 and #441's - the
+    # certification of the only memory-safety fix in the tree - at 30:08.
+    #
+    # THE MEASUREMENTS. The battery alone is 27:06. The run that died at 30:05 (50195916026 at
+    # cccab188) spent 584 s downloading zig and 1,207 s on boot, install, scripts and their builds.
+    # The last eight contended main pushes read 18:03, 19:01, 19:26, 20:05, 20:13, 21:19, 21:27 and
+    # 30:03; the twelve since 21 Dec read 18:47 to 25:15, and eight of those twelve are at or above
+    # 20:00. The distribution has a tail, and a ceiling set at the middle of it is a ceiling that
+    # will be hit.
+    #
+    # THE DOWNLOAD BELOW IS GONE IN THIS CHANGE, so the same runs land six to ten minutes lower:
+    # 353 s on the green push at 31d9a0b8 and 584 s on the run that died were spent before the
+    # emulator existed, and the shared android-toolchain action already installs a cached zig for
+    # every workflow that builds an APK. 45 is the worst observed (25:15, with the download still
+    # in it) plus about half again - sized to the night the boot is slow, not to the middle of the
+    # distribution. If this job ever runs near 45 minutes, investigate; do not raise it again. A
+    # ceiling raised every time it is touched is the same defect as a leak row with no ceiling.
+    #
+    # CONTENTION DELAYS A JOB'S START, NOT ITS DURATION: eleven runs queued for forty minutes on
+    # 22 Dec with nothing wrong with them, which costs an hour without any job looking slow. Only
+    # work removed from inside the job shortens the job.
+    timeout-minutes: 45
     env:
       # The android-examples job builds one APK per example. The bridge script drives the wrapper
       # through the channel, so the default is the bridge demo (dev.ruu.androidapi), overridable per
@@ -1976,33 +1994,12 @@ jobs:
       # bridge is exercised by a real program and not only by the Java. That build needs the
       # compiler backend, which needs zig: without it the assertion fails with "backend 'llvm' is
       # not available here: zig cc not found", which says nothing about the product.
-      # ZIG IS THE SAME ARCHIVE EVERY RUN AND THE RUNNER DOWNLOADS IT EVERY TIME. Thirteen jobs
-      # install it, and on a loaded runner that download and unpack is minutes of a lane that is
-      # already the critical path. The key is the version the env block pins, so a version bump is
-      # a cache miss rather than a stale toolchain - and the version check in the install step below
-      # still runs on a hit, because a cache that restores the wrong zig is exactly the failure this
-      # file already warns about for the vendored archives.
-      - name: Cache zig ${{ env.ZIG_VERSION }}
-        id: zig-cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/zig
-          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
-      - name: Install zig ${{ env.ZIG_VERSION }}
-        run: |
-          set -euo pipefail
-          if [ "${{ steps.zig-cache.outputs.cache-hit }}" != "true" ]; then
-            mkdir -p "$RUNNER_TEMP/zig"
-            curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
-            tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
-          fi
-          v="$("$RUNNER_TEMP/zig/zig" version)"
-          if [ "$v" != "$ZIG_VERSION" ]; then
-            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
-            exit 1
-          fi
-          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
-
+      # THE DOWNLOAD THAT USED TO BE HERE IS GONE. This job installed zig itself into
+      # $RUNNER_TEMP/zig and then called the shared action below, which restored the same version
+      # into ~/zig from its own cache - so the job downloaded a tarball it already had, every run,
+      # at 353 s on the green push at 31d9a0b8 and 584 s on the run that died at cccab188. The
+      # action is the one source for the toolchain: it verifies `zig version` on both the hit and
+      # the miss path and exports RUU_ZIG and PATH, and nothing in this job read $RUNNER_TEMP/zig.
       - uses: ./.github/actions/android-toolchain
 
       # Build the one APK this job installs, from this head. It used to come from the android-examples
