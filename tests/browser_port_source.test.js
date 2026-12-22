@@ -13,13 +13,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
-import { mkdtempSync, writeFileSync, chmodSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { launchChromeOnPort, ChromeLaunchError } from './_chrome_page.mjs';
 import { withPage, chromeBin } from './chrome_driver.mjs';
 import { launch as cdpLaunch } from './web/cdp.mjs';
+import { spawnBrowser, groupAlive } from './browser_group.mjs';
 
 const have = (cmd, args) => { try { execFileSync(cmd, args, { stdio: 'ignore' }); return true; } catch { return false; } };
 const chrome = have('google-chrome', ['--version']);
@@ -125,4 +126,39 @@ test('withPage still drives a real page through the OS-chosen port', { skip: !ch
   let seen = null;
   await withPage('file://' + pageFile, async (page) => { seen = await page.ev('document.title + ":" + document.getElementById("out").textContent'); });
   assert.equal(seen, 'port-source:ready');
+});
+
+// 6. A LAUNCH THAT FAILS REAPS WHAT IT STARTED. The wait for the DevTools line happens before the
+// caller's try/finally, so without this the browser a failed launch spawned would outlive the attempt
+// and its temp profile would stay on the box: the runner's ledger reap kills the group at file exit,
+// but nothing removes the directory, and a lane that runs browser suites accumulates one per failure.
+// Both halves are measured here - the group is gone by the same probe the teardown uses, and the
+// directory the launcher chose is gone - and the error is still the named one, not a teardown error.
+test('a launch that fails reaps the browser it started and its temp profile', { timeout: 60000 }, async () => {
+  const argFile = join(dir, 'failed-launch-args.txt');
+  const pidFile = join(dir, 'failed-launch-pid.txt');
+  const fake = join(dir, 'never-ready-chrome.sh');
+  writeFileSync(fake, `#!/bin/sh\necho $$ > ${pidFile}\necho "$@" > ${argFile}\nsleep 30\n`);
+  chmodSync(fake, 0o755);
+  let err = null;
+  const started = Date.now();
+  try {
+    // spawnBrowser, not the default spawn: this is the shape chrome_driver.mjs uses, detached, so the
+    // browser is its own group and the reap has to reach the group rather than the one process.
+    await launchChromeOnPort([], { bin: fake, deadlineMs: 1500, spawnFn: spawnBrowser });
+  } catch (e) {
+    err = e;
+  }
+  const ms = Date.now() - started;
+  assert.ok(err instanceof ChromeLaunchError, `expected ChromeLaunchError, got ${err?.name}: ${err?.message}`);
+  assert.equal(err.name, 'ChromeLaunchError', 'a teardown failure replaced the launch failure');
+  assert.match(err.message, /no DevTools endpoint/, `the message does not name the wait that failed: ${err.message}`);
+  assert.ok(ms < 20000, `the failed launch took ${ms} ms to settle and reap`);
+  assert.ok(existsSync(argFile), 'the fake browser never ran, so nothing was spawned to reap');
+  const profileDir = /--user-data-dir=(\S+)/.exec(readFileSync(argFile, 'utf8'))?.[1];
+  assert.ok(profileDir, `the fake browser was not given a profile dir: ${readFileSync(argFile, 'utf8')}`);
+  assert.equal(existsSync(profileDir), false, `the temp profile ${profileDir} of a failed launch was left behind`);
+  const pid = Number(readFileSync(pidFile, 'utf8').trim());
+  assert.ok(Number.isInteger(pid) && pid > 0, `the fake browser recorded no pid (${pid})`);
+  assert.equal(groupAlive(pid), false, `the browser group ${pid} outlived the failed launch`);
 });
