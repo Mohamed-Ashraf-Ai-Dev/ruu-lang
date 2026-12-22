@@ -14,7 +14,13 @@ name: device bridge
 # boot: the llvm codegen, the C bridge, the wrapper, the stdruu surface the bridge example calls, the
 # example itself, and the harness that runs it.
 on:
-  pull_request:
+  # NOT ON A PULL REQUEST: this workflow carries none of the nine required contexts, so a run here
+  # cannot stop a landing and it was one of the three extra runs every push created. The same paths
+  # now select it on a push to main instead, so a change to the bridge still gets a device run - it
+  # gets it after the landing rather than before it.
+  push:
+    branches: [main]
+    tags: ['v*']
     paths:
       - 'compiler/backend/llvm.js'
       - 'compiler/backend/android_bridge.c'
@@ -24,6 +30,8 @@ on:
       - 'tools/device-tests-bridge.sh'
       - 'tools/ci-device-run.sh'
       - '.github/workflows/device-bridge.yml'
+  schedule:
+    - cron: '55 3 * * *'   # nightly, so the bridge device path is exercised even in a quiet week
   workflow_dispatch:
     inputs:
       # Declared so the env below may read it: actionlint types `inputs` as {} when nothing is

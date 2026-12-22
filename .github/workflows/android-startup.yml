@@ -30,9 +30,12 @@ name: android-startup
 # logcats, install.txt, a screenshot of the first frame).
 
 on:
-  pull_request:
+  # NOT ON A PULL REQUEST, for the reason recorded on the job below: this workflow carries none of the
+  # nine required contexts, so a run here cannot stop a landing, and it was one of the three extra runs
+  # every push created. A push to main, a tag and a dispatch still run it.
   push:
     branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
