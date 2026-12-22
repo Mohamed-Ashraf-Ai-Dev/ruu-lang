@@ -1468,7 +1468,7 @@ function byValueAggArg(g, callNode, i) {
 function passthroughArg(g, callNode, i) {
   const cp = callNode && callNode.callee;
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
-  const pt = passthroughParamReturn(g, declOrCount(g, qkey(g, cp.segments)));
+  const pt = passthroughParamReturn(g, declOrCount(g, qkey(g, cp.segments), 'passthroughParamReturn'));
   return !!pt && pt.index === i;
 }
 
@@ -1510,9 +1510,9 @@ function summaryDeny(g, reason, subject) {
 // proofs receive the declaration and cannot name it, so the caller - which holds the name - records
 // the subject. One count per miss, with the name attached, which is what turns "242 noDecl" into
 // "these thirty names account for most of it".
-function declOrCount(g, name) {
+function declOrCount(g, name, site) {
   const d = name == null ? undefined : g.fnByName?.get(name);
-  if (!d) summaryDeny(g, 'noDecl', name ?? null);
+  if (!d) summaryDeny(g, 'noDecl', site ? `${name ?? '(none)'} @${site}` : (name ?? null));
   return d;
 }
 function summaryDenyLine(g) {
@@ -2327,7 +2327,7 @@ function onlyOwnedStoresAndFieldReads(g, name, tyName, nodes) {
     if (v.type === 'StructLit' && v.ty?.name === tyName) return true;
     if (v.type === 'Call' && v.callee?.type === 'Path' && Array.isArray(v.callee.segments)) {
       const nm = v.callee.segments.join('::');
-      if (v.callee.segments.length === 1 && freshStructReturn(g, declOrCount(g, nm))) return true;
+      if (v.callee.segments.length === 1 && freshStructReturn(g, declOrCount(g, nm, 'freshStructReturn/nm'))) return true;
       // The AST call node carries no resolved type at this pass, so the row is judged against the
       // type of the local being stored into - which is an owning aggregate by construction here.
       if (ownedAggReturn(nm, { k: 'named', kind: 'struct', name: tyName }, isAggType)) return true;
@@ -2440,7 +2440,7 @@ function proveReturnedLocal0(g, fnDecl, name, depth) {
       if (!freshFieldValue(g, f.value, depth)) return null;
     }
   } else if (init.type === 'Call' && init.callee?.type === 'Path' && Array.isArray(init.callee.segments)) {
-    const sub = freshStructReturn(g, declOrCount(g, qkey(g, init.callee.segments)), depth + 1);
+    const sub = freshStructReturn(g, declOrCount(g, qkey(g, init.callee.segments), 'freshStructReturn/init'), depth + 1);
     if (!sub) return null;
     tyName = sub.tyName;
   } else return null;
@@ -2522,7 +2522,7 @@ function proveReturnedField0(g, fnDecl, sname, fname, depth) {
     if (!sub) return null;
     sty = sub.tyName;
   } else if (init.type === 'Call' && init.callee?.type === 'Path' && Array.isArray(init.callee.segments)) {
-    const sub = freshStructReturn(g, declOrCount(g, qkey(g, init.callee.segments)), depth + 1);
+    const sub = freshStructReturn(g, declOrCount(g, qkey(g, init.callee.segments), 'freshStructReturn/init'), depth + 1);
     if (!sub) return null;
     sty = sub.tyName;
   } else return null;
@@ -3167,7 +3167,7 @@ function freshStructReturn0(g, fnDecl, depth = 0) {
       continue;
     }
     if (r && r.type === 'Call' && r.callee?.type === 'Path' && Array.isArray(r.callee.segments)) {
-      const sub = freshStructReturn(g, declOrCount(g, qkey(g, r.callee.segments)), depth + 1);
+      const sub = freshStructReturn(g, declOrCount(g, qkey(g, r.callee.segments), 'freshStructReturn/ret'), depth + 1);
       if (!sub) return null;
       if (ty === null) ty = sub.tyName;
       else if (ty !== sub.tyName) return null;
@@ -3347,7 +3347,7 @@ function freshFieldValue(g, v, depth) {
     }
     case 'Call': {
       if (v.callee?.type !== 'Path' || !Array.isArray(v.callee.segments)) return false;
-      return !!freshStructReturn(g, declOrCount(g, qkey(g, v.callee.segments)), depth + 1);
+      return !!freshStructReturn(g, declOrCount(g, qkey(g, v.callee.segments), 'freshStructReturn/vec'), depth + 1);
     }
     case 'Path': {
       // A local Vec of scalars bound once to Vec::new() in this same body: the field gets either the
@@ -9283,7 +9283,7 @@ class FnGen {
           const callName = s.init.type === 'Call' && s.init.callee?.type === 'Path' && Array.isArray(s.init.callee.segments)
             ? s.init.callee.segments.join('::') : null;
           const freshStructCall = !!callName && (
-            (s.init.callee.segments.length === 1 && !!freshStructReturn(this.g, declOrCount(this.g, callName)))
+            (s.init.callee.segments.length === 1 && !!freshStructReturn(this.g, declOrCount(this.g, callName, 'freshStructReturn/emit')))
             || !!ownedAggReturn(callName, v0.ty, isAggType)
             // A callee that hands back a tuple block it built itself: the binding takes that block,
             // because cloning it orphans the callee's and that orphan is half of the tuple leak.
@@ -10010,7 +10010,7 @@ class FnGen {
       // and the same reason - the owned-return table is the only thing that can say a builtin is
       // fresh.
       const freshCall = value.type === 'Call' && value.callee?.type === 'Path' && Array.isArray(value.callee.segments)
-        && ((value.callee.segments.length === 1 && !!freshStructReturn(this.g, declOrCount(this.g, value.callee.segments.join('::'))))
+        && ((value.callee.segments.length === 1 && !!freshStructReturn(this.g, declOrCount(this.g, value.callee.segments.join('::'), 'freshStructReturn/value')))
           || !!ownedAggReturn(value.callee.segments.join('::'), v.ty, isAggType));
       v = freshCall ? v : this.maybeClone(v);
       // A Vec field whose replaced value this block owns: released before the store, in commit 4's
@@ -10450,7 +10450,7 @@ function freshStructExpr(g, n, depth = 0) {
   if (!n || depth > 4) return false;
   if (n.type === 'StructLit') return true;
   if (n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
-    return !!freshStructReturn(g, declOrCount(g, qkey(g, n.callee.segments)), 0);
+    return !!freshStructReturn(g, declOrCount(g, qkey(g, n.callee.segments), 'freshStructReturn/n'), 0);
   }
   if (n.type === 'If') {
     return !!n.then && !!n.otherwise && freshStructExpr(g, n.then, depth + 1) && freshStructExpr(g, n.otherwise, depth + 1);
