@@ -1161,9 +1161,10 @@ jobs:
           lint='${{ needs['workflows'].result }}'
           leaks='${{ needs['leak-gate'].result }}'
           union='${{ steps.union.outcome }}'
-          kit='${{ needs['kitfont-device'].result }}'
-          phys='${{ needs['physlab'].result }}'
-          sdl='${{ needs['sdl3'].result }}'
+          # kitfont-device, physlab and sdl3 are NOT read here: they are off the pull_request path
+          # (their own `if:` admits only a main push, the nightly, a tag or a dispatch), so on this
+          # event they are skipped and reading a skipped job's result would fail the gate for a job
+          # that was never meant to run. They still report on main, and a red there is loud.
           stddiff='${{ needs['std-differential'].result }}'
           {
             echo "| what | outcome |"
@@ -1172,12 +1173,12 @@ jobs:
             echo "| workflow lint | $lint |"
             echo "| leak gate | $leaks |"
             echo "| lane union check | $union |"
-            echo "| kitfont device artifact | $kit |"
-            echo "| physlab example | $phys |"
-            echo "| sdl3 archive | $sdl |"
+            echo "| kitfont device artifact | not on this event |"
+            echo "| physlab example | not on this event |"
+            echo "| sdl3 archive | not on this event |"
             echo "| std differential | $stddiff |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit physlab=$phys sdl=$sdl stddiff=$stddiff"
+          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union stddiff=$stddiff"
           bad=0
           if [ "$lanes" != success ]; then
             echo "::error::a lane job did not succeed (needs.test-lanes = $lanes), so this is not a pass"
@@ -1193,18 +1194,6 @@ jobs:
           fi
           if [ "$union" != success ]; then
             echo "::error::the lane union check did not pass; the step above names what it found"
-            bad=1
-          fi
-          if [ "$kit" != success ]; then
-            echo "::error::the kitfont device artifact job did not succeed (needs.kitfont-device = $kit), so this is not a pass"
-            bad=1
-          fi
-          if [ "$phys" != success ]; then
-            echo "::error::the physlab example job did not succeed (needs.physlab = $phys), so this is not a pass"
-            bad=1
-          fi
-          if [ "$sdl" != success ]; then
-            echo "::error::the sdl3 archive job did not succeed (needs.sdl3 = $sdl), so this is not a pass"
             bad=1
           fi
           # The std differential is in this gate because nothing read it for as long as it existed.
