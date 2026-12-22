@@ -766,6 +766,22 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
     // call, so the local still owns its buffer and can be freed at the block's end. A borrow the
     // callee could keep vetoes, exactly as any other escape does.
     if (g && n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
+      // A by-value Vec argument the callee does NOT hand back - it frees it - when that argument is
+      // itself a PASSTHROUGH call on this local: the passthrough gave the caller's own pointer straight
+      // on, so the block the local still holds is the block this callee frees. "Nothing left the
+      // caller" is true of the passthrough and false one call later, and believing it here freed one
+      // block twice - `show(cps_of(x))` in a loop aborts with "free(): double free detected in tcache 2".
+      // Both levels are decided from the callees' own bodies (passthroughArg), not from a dropParams
+      // set: that set is empty when this analysis runs, and the callee's IR still frees the parameter.
+      for (let i = 0; i < (n.args ?? []).length; i++) {
+        const a = n.args[i];
+        if (!a || a.type !== 'Call' || a.callee?.type !== 'Path' || !Array.isArray(a.callee.segments)) continue;
+        if (passthroughArg(g, n, i)) continue;   // the outer callee hands it back too: still ours
+        const inner = a.args ?? [];
+        for (let j = 0; j < inner.length; j++) {
+          if (isV(inner[j]) && passthroughArg(g, a, j)) { ok = false; return; }
+        }
+      }
       let borrowsName = false, retaining = false;
       (n.args ?? []).forEach((a, i) => {
         if (a && a.type === 'Borrow' && isV(a.operand)) {
@@ -1432,6 +1448,36 @@ function borrowClearedAt(g, callNode, i) {
 // A field assigned a fresh Vec keeps the veto as well: the Vec free path is its own rule (anchored
 // on a Vec::new() in the literal), and folding the two together is how a Vec field would end up
 // freed by the wrong one.
+// A string a LOCAL of the function being emitted built itself, for the handover rule below. The
+// local must be declared exactly once in this body with a value built here - a concatenation, an
+// interpolation, to_string, or a callee whose own return is fresh - and it must not be a parameter,
+// because a parameter's buffer belongs to the caller and may be a static literal the callee must
+// never free. freshStringValue answers the "built here" half and its Path branch answers a different
+// question (does this local escape), so the declaration is found here and the initialiser is handed
+// to freshStringValue, which sees a non-Path node and never reaches that branch.
+function freshStringLocal(g, localName) {
+  const fnName = g._ctx?.[g._ctx.length - 1];
+  const fnDecl = fnName ? g.fnByName?.get(fnName) : null;
+  if (!fnDecl || !localName) return false;
+  if ((fnDecl.params ?? []).some((p) => p.name === localName)) return false;
+  const decls = [];
+  const seen = new Set();
+  const walk = (x) => {
+    if (!x || typeof x !== 'object' || seen.has(x)) return;
+    seen.add(x);
+    if (Array.isArray(x)) { for (const y of x) walk(y); return; }
+    if (x.type === 'Closure' || x.type === 'Fn') return;
+    if (x.type === 'Let' && x.name === localName && !x.pattern) decls.push(x);
+    for (const [k, v] of Object.entries(x)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  if (decls.length !== 1 || !decls[0].init) return false;
+  return freshStringValue(g, null, decls[0].init, 0);
+}
+
 function assignedOwnedStringField(g, tyName, name, field, nodes) {
   if (!tyName) return false;
   let info = null;
@@ -1739,6 +1785,12 @@ const ELEM_FIELD_METHODS = new Set(['push', 'len', 'is_empty']);
 // leak when freed. Everything that could put a string in by another route refuses: an index store into
 // the field, an assignment to the field itself, and any closure in the block, which could capture the
 // field and push later.
+// THE GENERAL FORM, WHICH OUTLIVES THIS BUG AND APPLIES TO THE WALKER BELOW TOO: a walker that answers
+// "nothing here does X" is only sound if it has also established that nothing REACHABLE from here can
+// do X - and a call is exactly what breaks the second half. "No push in this block" does not mean "the
+// elements are not built here" when a callee can push, and reading that silence as proof is what
+// produced a shipped abort in a valid program (munmap_chunk(): invalid pointer, exit 134, at
+// e6477ddf). Any new field*ElementsBuiltHere walker owes the same answer: name what a call can hide.
 function fieldStringElementsBuiltHere(g, name, field, nodes) {
   let ok = true;
   const seen = new Set();
@@ -1759,6 +1811,24 @@ function fieldStringElementsBuiltHere(g, name, field, nodes) {
     // this proof did not see built.
     if (n.type === 'Assign' && n.target && n.target.type === 'Index' && isF(n.target.object)) { ok = false; return; }
     if (n.type === 'Assign' && isF(n.target)) { ok = false; return; }
+    // A CALL THAT IS HANDED THE STRUCT CAN PUSH INTO THE FIELD, and this walk cannot see inside the
+    // callee. Without this veto a block whose only push happens in a callee contains no push at all,
+    // the grant fires on that silence, and the drop frees whatever the callee put in - including a
+    // static literal: `add(&mut b, "k")` aborted with "munmap_chunk(): invalid pointer", exit 134,
+    // on e6477ddf. Silence is not proof here, which is the same lesson as a predicate that reads the
+    // wrong field name.
+    // A WALKER THAT ANSWERS "nothing here does X" IS ONLY SOUND IF IT HAS ALSO ESTABLISHED THAT
+    // NOTHING REACHABLE FROM HERE CAN DO X, and a call is exactly what breaks the second half.
+    if (n.type === 'Call' && Array.isArray(n.args)
+      && n.args.some((a) => isP(a) || (a && a.type === 'Borrow' && isP(a.operand)))) { ok = false; return; }
+    // A METHOD CALL HANDS THE STRUCT BY &mut TOO, and a method's receiver is not a Borrow node, so the
+    // rule above does not see it: `b.add("k")` with `fn add(&mut self, s: string) { self.xs.push(s); }`
+    // put a static literal in the field and aborted on e6477ddf with exit 134. The receiver is the
+    // hand-over. The by-value half of the rule above is DEFENSIVE, not necessary: a by-value struct
+    // parameter cannot push at all - `fn add(b: B, s: string) { b.xs.push(s); }` is refused at build
+    // time with E0300 because 'b' is not mutable and `var` is not available for a parameter.
+    if ((n.type === 'MethodCall' && isP(n.object))
+      || (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isP(n.callee.object))) { ok = false; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
       if (v && typeof v === 'object') walk(v);
@@ -2022,6 +2092,18 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       // crash, not a leak fix.
       if (process.env.RUU_DBG_FPATH) process.stderr.write(`fld ${tyName}.${field.name} proof=${proofBacked} src=${src?.type} fv=${src ? freshFieldValue(g, src, 0) : 'n/a'}\n`);
       if (proofBacked && src && src.type === 'Path' && freshFieldValue(g, src, 0)) out.push({ index, kind: 'proofstring' });
+      // A string field the LITERAL filled from a local this block built and handed over:
+      // `let label = "k" + to_string(n); let p = Point { label: label, n: 1 };`. The binding built
+      // the buffer, the literal took it, and the move removed the local's own drop - so nothing
+      // frees the field and the row leaks one block a call (measured: 1.00 blocks / 7.00 B an
+      // iteration, where the same body without the struct reads flat). This is the string form of
+      // the Vec branch's movedIn rule above, with one addition the Vec case does not need: the
+      // source must be a local this body built, because a string can be a static literal and
+      // freeing one of those is a crash. A Path that survives the move is a checker error (E0700),
+      // so the field is the only owner left. Kind 'litstring', not 'string': the 'string' grant is
+      // skipped on an exit path because a literal may still hold static bytes, and this field holds
+      // a heap block from the moment the struct is bound.
+      if (!proofBacked && src && src.type === 'Path' && src.segments?.length === 1 && freshStringLocal(g, src.segments[0])) out.push({ index, kind: 'litstring' });
     }
   });
   return out;
@@ -2191,6 +2273,9 @@ function proveReturnedLocal0(g, fnDecl, name, depth) {
       const rendered = String(typeName(ft) ?? ft?.name ?? '');
       const scalar = !!ft && ((ft.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || ft.k === 'enum');
       if (scalar) continue;
+      // A string field that owns nothing is not a freshness question. The callee still built exactly
+      // one block - the struct - so the caller may take that block instead of cloning it.
+      if (rendered === 'string' && staticStringValue(g, null, f.value)) continue;
       if (!freshFieldValue(g, f.value, depth)) return null;
     }
   } else if (init.type === 'Call' && init.callee?.type === 'Path' && Array.isArray(init.callee.segments)) {
@@ -2946,6 +3031,9 @@ function freshStructReturn0(g, fnDecl, depth = 0) {
       const rendered = String(typeName(ft) ?? ft?.name ?? '');
       const scalar = !!ft && ((ft.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || ft.k === 'enum');
       if (scalar) continue;
+      // A string field that owns nothing is not a freshness question. The callee still built exactly
+      // one block - the struct - so the caller may take that block instead of cloning it.
+      if (rendered === 'string' && staticStringValue(g, null, f.value)) continue;
       if (!freshFieldValue(g, f.value, depth)) return null;
     }
   }
@@ -3029,6 +3117,44 @@ function freshVecLocal(g, fnDecl, name) {
     return null;
   }
   return ty;
+}
+
+// A string value that owns no block: a literal, a concatenation of literals the checker folds, or a
+// local this body bound once to one of those. The program's own data is never freed, so a field
+// holding it is no reason to refuse the callee's fresh struct block. Refusing it cost the callee's
+// block AND the caller's clone: str_path read 2.00 blocks / 48.00 B an iteration at ffec6fd4, and
+// 48 B is two 24 B S blocks, not a string buffer - the field held no heap block at all, which is why
+// the answer is "accept the return", not "free the field".
+function staticStringValue(g, fnDecl, v, depth = 0) {
+  if (!fnDecl) {
+    const n = g._ctx?.[g._ctx.length - 1];
+    fnDecl = n ? g.fnByName?.get(n) : null;
+  }
+  if (!v || depth > 4) return false;
+  if (v.type === 'StringLit') return true;
+  if (v.type === 'Binary' && v.op === '+') {
+    return staticStringValue(g, fnDecl, v.left, depth + 1) && staticStringValue(g, fnDecl, v.right, depth + 1);
+  }
+  if (v.type === 'Path' && v.segments?.length === 1 && fnDecl?.body) {
+    const name = v.segments[0];
+    const decls = [];
+    const seen = new Set();
+    const walk = (x) => {
+      if (!x || typeof x !== 'object' || seen.has(x)) return;
+      seen.add(x);
+      if (Array.isArray(x)) { for (const y of x) walk(y); return; }
+      if (x.type === 'Closure' || x.type === 'Fn') return;
+      if (x.type === 'Let' && x.name === name && !x.pattern) decls.push(x);
+      for (const [k, val] of Object.entries(x)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (val && typeof val === 'object') walk(val);
+      }
+    };
+    walk(fnDecl.body);
+    if (decls.length !== 1 || !decls[0].init) return false;
+    return staticStringValue(g, fnDecl, decls[0].init, depth + 1);
+  }
+  return false;
 }
 
 function freshFieldValue(g, v, depth) {
@@ -8554,7 +8680,7 @@ class FnGen {
         // unread. Only the environment is released here: a closure freed through a field carries no
         // kind table yet, so the cells it captured are still leaked and stay an open item.
         this.ins(`  call void @ruu_rt_closure_free(ptr ${p})`);
-      } else if (f.kind === 'string' || f.kind === 'proofstring') {
+      } else if (f.kind === 'string' || f.kind === 'proofstring' || f.kind === 'litstring') {
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
       } else if (f.kind === 'vecelemstrings') {
         // The element strings, then the buffer and the header: ruu_rt_vec_free_elems walks the slots
