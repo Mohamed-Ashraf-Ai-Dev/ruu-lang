@@ -30,6 +30,11 @@ for (const b of ['interp', 'js', 'llvm', 'wasm']) {
   test(`tensor operations and reverse-mode gradients on ${b}`, { skip }, () => {
     assert.equal(run(b, 'ops', 'tests/stdruu/tensor_ops.ruu'), 'TENSOR PASS');
   });
+  // Shapes and strides: a wrong stride, a wrong axis, or an elementwise op that accepts mismatched
+  // shapes reddens this. Every check in the program names itself in its failure line.
+  test(`tensor shapes and strides on ${b}`, { skip }, () => {
+    assert.equal(run(b, 'shapes', 'tests/stdruu/tensor_shapes.ruu'), 'SHAPES PASS');
+  });
   test(`a two-layer model learns on ${b}`, { skip }, () => {
     const lines = run(b, 'train', 'examples/tensor/train.ruu').split('\n');
     assert.equal(lines.length, 17);

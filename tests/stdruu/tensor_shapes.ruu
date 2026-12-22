@@ -1,0 +1,154 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Shape and stride cases that go red on a real mistake: a wrong stride, a wrong axis, or an
+// elementwise op that quietly accepts mismatched shapes. Every check names itself, so a failure
+// says which one broke rather than "tensor broken".
+import tensor;
+
+fn shape2(a: uint64, b: uint64) -> Vec<uint64> {
+  var v: Vec<uint64> = Vec::new();
+  v.push(a); v.push(b);
+  return v;
+}
+
+fn shape3(a: uint64, b: uint64, c: uint64) -> Vec<uint64> {
+  var v: Vec<uint64> = Vec::new();
+  v.push(a); v.push(b); v.push(c);
+  return v;
+}
+
+fn run1(n: uint64) -> Vec<float64> {
+  var v: Vec<float64> = Vec::new();
+  for i in 0..n { v.push((i + 1) as float64); }
+  return v;
+}
+
+fn idx2(a: uint64, b: uint64) -> Vec<uint64> { return shape2(a, b); }
+fn idx3(a: uint64, b: uint64, c: uint64) -> Vec<uint64> { return shape3(a, b, c); }
+
+fn near(a: float64, b: float64) -> bool {
+  var d = a - b;
+  if d < 0.0 { d = 0.0 - d; }
+  return d < 1.0e-12;
+}
+
+fn check(ok: bool, what: string, fails: &mut Vec<int64>) {
+  if !ok { print("FAIL " + what); fails.push(1); }
+}
+
+fn main() {
+  var fails: Vec<int64> = Vec::new();
+
+  // Row major, two axes: [2,3] holds 1 2 3 / 4 5 6.
+  match tensor::from(shape2(2, 3), run1(6)) {
+    Ok(t) => {
+      check((tensor::at(&t, &idx2(0, 0)) ?? -1.0) == 1.0, "[2,3] at 0,0", &mut fails);
+      check((tensor::at(&t, &idx2(0, 2)) ?? -1.0) == 3.0, "[2,3] at 0,2", &mut fails);
+      check((tensor::at(&t, &idx2(1, 0)) ?? -1.0) == 4.0, "[2,3] at 1,0 (stride of axis 0)", &mut fails);
+      check((tensor::at(&t, &idx2(1, 2)) ?? -1.0) == 6.0, "[2,3] at 1,2", &mut fails);
+      check((tensor::flat_at(&t, 4) ?? -1.0) == 5.0, "[2,3] flat 4", &mut fails);
+      // reshape moves the elements without reordering them: [3,2] holds 1 2 / 3 4 / 5 6.
+      match tensor::reshape(t, shape2(3, 2)) {
+        Ok(r) => {
+          check((tensor::at(&r, &idx2(0, 1)) ?? -1.0) == 2.0, "reshape [3,2] at 0,1", &mut fails);
+          check((tensor::at(&r, &idx2(1, 0)) ?? -1.0) == 3.0, "reshape [3,2] at 1,0", &mut fails);
+          check((tensor::at(&r, &idx2(2, 1)) ?? -1.0) == 6.0, "reshape [3,2] at 2,1", &mut fails);
+        },
+        Err(e) => check(false, "reshape [2,3] to [3,2] failed: " + e.code, &mut fails)
+      }
+    },
+    Err(e) => check(false, "from [2,3] failed: " + e.code, &mut fails)
+  }
+
+  // Three axes: [2,3,2] holds 1..12, so index (a,b,c) is a*6 + b*2 + c + 1.
+  match tensor::from(shape3(2, 3, 2), run1(12)) {
+    Ok(t) => {
+      check((tensor::at(&t, &idx3(0, 0, 0)) ?? -1.0) == 1.0, "[2,3,2] at 0,0,0", &mut fails);
+      check((tensor::at(&t, &idx3(0, 2, 1)) ?? -1.0) == 6.0, "[2,3,2] at 0,2,1", &mut fails);
+      check((tensor::at(&t, &idx3(1, 0, 0)) ?? -1.0) == 7.0, "[2,3,2] at 1,0,0 (stride of axis 0)", &mut fails);
+      check((tensor::at(&t, &idx3(1, 2, 1)) ?? -1.0) == 12.0, "[2,3,2] at 1,2,1", &mut fails);
+    },
+    Err(e) => check(false, "from [2,3,2] failed: " + e.code, &mut fails)
+  }
+
+  // Non-square matmul, every element checked: [2,3] = 1..6 times [3,2] = 1..6 gives
+  // [[22,28],[49,64]].
+  match tensor::from(shape2(2, 3), run1(6)) {
+    Ok(a) => {
+      match tensor::from(shape2(3, 2), run1(6)) {
+        Ok(b) => {
+          match tensor::matmul(&a, &b) {
+            Ok(c) => {
+              check(near((tensor::at(&c, &idx2(0, 0)) ?? -1.0), 22.0), "matmul at 0,0", &mut fails);
+              check(near((tensor::at(&c, &idx2(0, 1)) ?? -1.0), 28.0), "matmul at 0,1", &mut fails);
+              check(near((tensor::at(&c, &idx2(1, 0)) ?? -1.0), 49.0), "matmul at 1,0", &mut fails);
+              check(near((tensor::at(&c, &idx2(1, 1)) ?? -1.0), 64.0), "matmul at 1,1", &mut fails);
+              check((tensor::dim(&c, 0) ?? 0) == 2, "matmul shape axis 0 is 2", &mut fails);
+              check((tensor::dim(&c, 1) ?? 0) == 2, "matmul shape axis 1 is 2", &mut fails);
+            },
+            Err(e) => check(false, "matmul failed: " + e.code, &mut fails)
+          }
+        },
+        Err(e) => check(false, "from B failed: " + e.code, &mut fails)
+      }
+    },
+    Err(e) => check(false, "from A failed: " + e.code, &mut fails)
+  }
+
+  // Per-row softmax and layernorm on a non-square tensor: an axis mistake changes the numbers.
+  match tensor::from(shape2(2, 3), run1(6)) {
+    Ok(t) => {
+      match tensor::softmax(&t) {
+        Ok(s) => {
+          check(near((tensor::at(&s, &idx2(0, 0)) ?? 0.0) + (tensor::at(&s, &idx2(0, 1)) ?? 0.0) + (tensor::at(&s, &idx2(0, 2)) ?? 0.0), 1.0), "softmax row 0 sums to 1", &mut fails);
+          check(near((tensor::at(&s, &idx2(1, 0)) ?? 0.0) + (tensor::at(&s, &idx2(1, 1)) ?? 0.0) + (tensor::at(&s, &idx2(1, 2)) ?? 0.0), 1.0), "softmax row 1 sums to 1", &mut fails);
+          check((tensor::at(&s, &idx2(0, 2)) ?? 0.0) > (tensor::at(&s, &idx2(0, 1)) ?? 0.0) && (tensor::at(&s, &idx2(0, 1)) ?? 0.0) > (tensor::at(&s, &idx2(0, 0)) ?? 0.0), "softmax keeps the order inside row 0", &mut fails);
+        },
+        Err(e) => check(false, "softmax failed: " + e.code, &mut fails)
+      }
+      match tensor::layernorm(&t, 1.0e-5) {
+        Ok(l) => {
+          var r: uint64 = 0;
+          while r < 2 {
+            var mean = 0.0;
+            for c in 0..(3 as uint64) { mean += tensor::at(&l, &idx2(r, c)) ?? 0.0; }
+            mean /= 3.0;
+            var var_ = 0.0;
+            for c in 0..(3 as uint64) { let d = (tensor::at(&l, &idx2(r, c)) ?? 0.0) - mean; var_ += d * d; }
+            var_ /= 3.0;
+            check(near(mean, 0.0), "layernorm row mean is 0", &mut fails);
+            check(var_ > 0.9999 && var_ < 1.0001, "layernorm row variance is 1 (to the epsilon)", &mut fails);
+            r += 1;
+          }
+        },
+        Err(e) => check(false, "layernorm failed: " + e.code, &mut fails)
+      }
+    },
+    Err(e) => check(false, "from [2,3] failed: " + e.code, &mut fails)
+  }
+
+  // Mismatched shapes must be an Err, not a plausible tensor.
+  match tensor::from(shape2(2, 3), run1(6)) {
+    Ok(a) => {
+      match tensor::from(shape2(3, 2), run1(6)) {
+        Ok(b) => {
+          match tensor::add(&a, &b) {
+            Ok(c) => check(false, "add of [2,3] and [3,2] returned a tensor", &mut fails),
+            Err(e) => check(true, "add mismatch is Err", &mut fails)
+          }
+          match tensor::sub(&a, &b) {
+            Ok(c) => check(false, "sub of [2,3] and [3,2] returned a tensor", &mut fails),
+            Err(e) => check(true, "sub mismatch is Err", &mut fails)
+          }
+          match tensor::mul(&a, &b) {
+            Ok(c) => check(false, "mul of [2,3] and [3,2] returned a tensor", &mut fails),
+            Err(e) => check(true, "mul mismatch is Err", &mut fails)
+          }
+        },
+        Err(e) => check(false, "from B failed: " + e.code, &mut fails)
+      }
+    },
+    Err(e) => check(false, "from A failed: " + e.code, &mut fails)
+  }
+
+  if fails.len() == 0 { print("SHAPES PASS"); } else { print("SHAPES FAIL " + to_string(fails.len())); }
+}
