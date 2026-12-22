@@ -7,9 +7,10 @@
 //    build and then dies inside its own runtime is worse than one that refuses: the refusal is a
 //    compile error the author sees before shipping, the run-time death is a crash after it.
 //
-// 2. A `move` closure that assigns to its capture. The interpreter, llvm and wasm print `11` then
-//    `12`; js builds the program and then dies with the raw JavaScript error `Assignment to constant
-//    variable.` - no `runtime error [code]`, no position, no Ruu framing at all.
+// 2. A `move` closure that assigns to its capture. The interpreter, llvm and wasm printed `11` then
+//    `12`; js built the program and then died with the raw JavaScript error `Assignment to constant
+//    variable.` - no `runtime error [code]`, no position, no Ruu framing at all. FIXED 2026-12-18: js
+//    prints the interpreter's answer now (the pin below moved with the fix).
 //
 // Each divergence is pinned twice: a PROPERTY that stays true after the fix (a backend may not print
 // an answer the interpreter did not print, and may not print a prefix of one and then fail), and the
@@ -75,18 +76,22 @@ test('a move closure that mutates its capture: js never prints an answer the int
   assert.notEqual(js.out, '11\n', 'js may not print a partial answer and then fail');
 });
 
-test('the raw JavaScript error js gives today is pinned, so a fix turns this over', () => {
-  // Measured 2026-12-11: js builds this program, prints nothing, exits 1, and its whole diagnostic is
-  // the raw JavaScript message below - no `runtime error [code]`, no position. When js is fixed this
-  // assertion fails on purpose and is updated with the fix.
+test('a move closure that assigns to its capture: js prints the interpreter\'s answer, not a raw JS error', () => {
+  // THIS PIN MOVED WITH THE FIX. It used to record the measured state of 2026-12-11: js built this
+  // program and then died with the raw JavaScript message `Assignment to constant variable.` - no
+  // `runtime error [code]`, no position, no Ruu framing at all. FIXED 2026-12-18: the js emitter
+  // declared a name `const` that the generated code later assigns, and the check in
+  // tools/js_const_assign.mjs reads the generated code rather than the strings the program prints, so
+  // the demotion is decided by what the emitter wrote. js now exits 0 and prints `11` then `12`, the
+  // interpreter's answer. The assertion moved rather than being deleted, so the day js diverges again
+  // it goes red - and the property above it (js may never print an answer the interpreter did not)
+  // still stands on its own.
   const js = built(MOVE, 'js', dir);
   if (js.buildFailed) {
-    assert.match(firstLine(js), /E-BACKEND/);
+    assert.match(firstLine(js), /E-BACKEND/, `js refused at build: ${firstLine(js)}`);
     return;
   }
-  assert.equal(js.status, 1);
-  assert.equal(js.out, '');
-  assert.equal(firstLine(js), 'Assignment to constant variable.',
-    'the measured diagnostic; it carries no Ruu framing at all');
+  assert.equal(js.status, 0, `js exited ${js.status}: ${firstLine(js)}`);
+  assert.equal(js.out, '11\n12\n', 'js prints the interpreter\'s answer');
   assert.equal(jsTrap(js.err), false, 'and it is not a Ruu trap');
 });
