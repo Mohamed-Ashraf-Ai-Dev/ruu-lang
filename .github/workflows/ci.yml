@@ -2094,6 +2094,21 @@ jobs:
             exit 1
           fi
 
+
+      # THE TWO ARCHIVES THE DEVICE SCRIPTS' APPS LINK, BUILT HERE RATHER THAN ON FIRST USE.
+      # device-tests-zip.sh builds examples/android-zip (miniz) and device-tests-regex.sh builds
+      # examples/android-regex (PCRE2). The compiler can build either archive on first use, but a
+      # failure inside that path is reported as "no prebuilt archive", so the battery used to fail
+      # three steps later with a sentence about an archive and nothing about the cause. Building
+      # them here keeps the suites independent of that path and puts a failure in this step.
+      - name: Build the Android miniz and PCRE2 archives the device scripts link
+        run: |
+          set -euo pipefail
+          zig="${RUU_ZIG:-zig}"
+          "$zig" version
+          ( cd compiler/backend/vendor/miniz && RUU_ZIG="$zig" sh build.sh "$zig" aarch64-linux-android libminiz-android.a && RUU_ZIG="$zig" sh build.sh "$zig" x86_64-linux-android libminiz-android-x86_64.a )
+          ( cd compiler/backend/vendor/pcre2 && RUU_ZIG="$zig" sh build.sh "$zig" aarch64-linux-android libpcre2-android.a && RUU_ZIG="$zig" sh build.sh "$zig" x86_64-linux-android libpcre2-android-x86_64.a )
+          ls -l compiler/backend/vendor/miniz/*.a compiler/backend/vendor/pcre2/*.a
       - name: Boot the emulator, install, launch, run the device scripts
         id: device
         # This step does not decide the job. tools/ci-device-run.sh exits 0, 1, 2 or 3 with four
@@ -2144,7 +2159,11 @@ jobs:
           DEVICE_APK: ${{ steps.apk.outputs.apk }}
           DEVICE_PKG: ${{ steps.apk.outputs.pkg }}
           OUT: ${{ runner.temp }}/device
-          RUU_ZIG: ${{ runner.temp }}/zig/zig
+          # RUU_ZIG IS NOT SET HERE. The toolchain action above exports it for the whole job
+          # ($HOME/zig/zig) and this step used to override that with ${{ runner.temp }}/zig/zig, the
+          # path of an install this job no longer performs: the override pointed every device
+          # script, and the compiler inside them, at a zig that does not exist. A step-level env
+          # wins over the action's export, so naming the toolchain here is how it broke.
 
       # The device gate: the only thing that turns what happened into a job result. The script above
       # writes one word to verdict.txt and exits 0, 1, 2 or 3, and the four words mean four things:
