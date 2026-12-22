@@ -27,17 +27,18 @@ function censusOne(file) {
   try {
     const r = spawnSync(process.execPath, [cli, 'build', '--backend=llvm', `--out=${join(dir, 'o')}`, file], {
       encoding: 'utf8',
-      env: { ...process.env, RUU_DBG_SUMMARY: '1' },
+      env: { ...process.env, RUU_DBG_SUMMARY: '1', RUU_DBG_SUMMARY_SUBJECTS: '1' },
     });
     const out = r.stdout + r.stderr;
+    const subjects = [...out.matchAll(/^summary-subject (\S+) (.+)$/gm)].map((x) => `${x[1]} ${x[2]}`);
     const m = /summary-deny ([^\n]*)/.exec(out);
-    if (!m) return { file, line: null, counts: null, failed: r.status !== 0 };
+    if (!m) return { file, line: null, counts: null, subjects, failed: r.status !== 0 };
     const counts = {};
     for (const c of COLS) {
       const mm = new RegExp(`${c}=(\\d+)`).exec(m[1]);
       counts[c] = mm ? Number(mm[1]) : 0;
     }
-    return { file, line: `summary-deny ${m[1]}`, counts, failed: r.status !== 0 };
+    return { file, line: `summary-deny ${m[1]}`, counts, subjects, failed: r.status !== 0 };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -71,6 +72,17 @@ for (const f of files) {
   if (!r.line) { void_ += 1; console.log(`${basename(f)}  NO SUMMARY LINE${r.failed ? ' (the build failed)' : ''}`); continue; }
   rows.push(r);
   console.log(`${basename(f)}  ${r.line}`);
+}
+// 3. WHO the declines were about. A count says how often a proof declined; the name says whether
+// the emitter had no information about a std native (a correct absence a table could cover) or
+// failed to resolve a user function (a bug). Printed as a table because the second list is the one
+// that names a defect.
+const perName = new Map();
+for (const r of rows) for (const sub of r.subjects ?? []) perName.set(sub, (perName.get(sub) ?? 0) + 1);
+if (perName.size) {
+  const sorted = [...perName.entries()].sort((a, b) => b[1] - a[1]);
+  console.log(`SUBJECTS: ${sorted.length} distinct, ${sorted.reduce((a, [, n]) => a + n, 0)} decline(s)`);
+  for (const [k, n] of sorted) console.log(`  ${n}\t${k}`);
 }
 const totals = {};
 for (const c of COLS) totals[c] = rows.reduce((a, r) => a + r.counts[c], 0);

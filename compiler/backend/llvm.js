@@ -1261,7 +1261,7 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
   // and every method in every program was silently refused as though its body had been walked. It is
   // counted under its own reason, so it appears in the gate's summary-deny line, and it returns null
   // rather than false so a caller can tell the two apart. Every caller arms a free only on `=== true`.
-  if (!fnDecl) { summaryDeny(g, 'noDecl'); return null; }
+  if (!fnDecl) { summaryDeny(g, 'noDecl', fnName); return null; }
   // A declaration that EXISTS but has no Ruu body - an extern, an async fn, a native - is a refusal,
   // not a miss, and its accounting stays where it was: the caller counts it. Only the absence has a
   // new answer, because only the absence was indistinguishable from a walked refusal.
@@ -1451,7 +1451,7 @@ function byValueAggArg(g, callNode, i) {
   // same false, so a proof that never had the information read exactly like a proof that looked
   // and said no. Counted under its own reason, and null rather than false so a caller can tell
   // them apart; every caller takes an ownership decision only on `=== true`.
-  if (!sig) { summaryDeny(g, 'noSig'); return null; }
+  if (!sig) { summaryDeny(g, 'noSig', qkey(g, cp.segments)); return null; }
   const t = sig.params?.[i]?.ty;
   if (!t) return false;
   if (t.k === 'named' && t.kind === 'struct') return true;
@@ -1468,7 +1468,7 @@ function byValueAggArg(g, callNode, i) {
 function passthroughArg(g, callNode, i) {
   const cp = callNode && callNode.callee;
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
-  const pt = passthroughParamReturn(g, g.fnByName?.get(qkey(g, cp.segments)));
+  const pt = passthroughParamReturn(g, declOrCount(g, qkey(g, cp.segments)));
   return !!pt && pt.index === i;
 }
 
@@ -1494,12 +1494,27 @@ function passthroughArg(g, callNode, i) {
 //                 native, a builtin - so the proof has no parameter table to ask about. Distinct
 //                 from a refusal: the answer is "I have no information", not "it keeps nothing".
 const SUMMARY_DENY_REASONS = ['noBody', 'ambiguous', 'fieldCallable', 'retains', 'noDecl', 'noSig'];
-function summaryDeny(g, reason) {
+function summaryDeny(g, reason, subject) {
   (g._summaryDeny ??= { noBody: 0, ambiguous: 0, fieldCallable: 0, retains: 0, noDecl: 0, noSig: 0 })[reason] += 1;
+  // THE SUBJECT OF THE DENY, when the caller knows it. A count says how often a proof declined; the
+  // NAME says whether it declined about a std native - a correct absence a table could cover - or
+  // about a user function, which would be a bug. Its own switch, so a shipping build pays nothing.
+  if (subject != null && process.env.RUU_DBG_SUMMARY_SUBJECTS) {
+    process.stderr.write(`summary-subject ${reason} ${subject}\n`);
+  }
 }
 // One line, printed only when RUU_DBG_SUMMARY is set. A summary that denies everywhere and a
 // summary that works look identical from the outside without this, and only a leak number would
 // ever tell them apart.
+// THE DECLARATION A CALLER IS ABOUT TO HAND A PROOF, counted at the lookup that missed it. The
+// proofs receive the declaration and cannot name it, so the caller - which holds the name - records
+// the subject. One count per miss, with the name attached, which is what turns "242 noDecl" into
+// "these thirty names account for most of it".
+function declOrCount(g, name) {
+  const d = name == null ? undefined : g.fnByName?.get(name);
+  if (!d) summaryDeny(g, 'noDecl', name ?? null);
+  return d;
+}
 function summaryDenyLine(g) {
   const c = g._summaryDeny;
   return 'summary-deny ' + SUMMARY_DENY_REASONS.map((r) => r + '=' + (c?.[r] ?? 0)).join(' ');
@@ -1604,7 +1619,7 @@ function freshStringLocal(g, localName) {
   // absence, and the two returned the same false. Counted, and null, so a caller can tell them
   // apart; every boolean caller decides only on `=== true`.
   if (!localName) return false;
-  if (!fnDecl) { summaryDeny(g, 'noDecl'); return null; }
+  if (!fnDecl) { summaryDeny(g, 'noDecl', fnName); return null; }
   if ((fnDecl.params ?? []).some((p) => p.name === localName)) return false;
   const decls = [];
   const seen = new Set();
@@ -2312,7 +2327,7 @@ function onlyOwnedStoresAndFieldReads(g, name, tyName, nodes) {
     if (v.type === 'StructLit' && v.ty?.name === tyName) return true;
     if (v.type === 'Call' && v.callee?.type === 'Path' && Array.isArray(v.callee.segments)) {
       const nm = v.callee.segments.join('::');
-      if (v.callee.segments.length === 1 && freshStructReturn(g, g.fnByName?.get(nm))) return true;
+      if (v.callee.segments.length === 1 && freshStructReturn(g, declOrCount(g, nm))) return true;
       // The AST call node carries no resolved type at this pass, so the row is judged against the
       // type of the local being stored into - which is an owning aggregate by construction here.
       if (ownedAggReturn(nm, { k: 'named', kind: 'struct', name: tyName }, isAggType)) return true;
@@ -2425,7 +2440,7 @@ function proveReturnedLocal0(g, fnDecl, name, depth) {
       if (!freshFieldValue(g, f.value, depth)) return null;
     }
   } else if (init.type === 'Call' && init.callee?.type === 'Path' && Array.isArray(init.callee.segments)) {
-    const sub = freshStructReturn(g, g.fnByName?.get(qkey(g, init.callee.segments)), depth + 1);
+    const sub = freshStructReturn(g, declOrCount(g, qkey(g, init.callee.segments)), depth + 1);
     if (!sub) return null;
     tyName = sub.tyName;
   } else return null;
@@ -2507,7 +2522,7 @@ function proveReturnedField0(g, fnDecl, sname, fname, depth) {
     if (!sub) return null;
     sty = sub.tyName;
   } else if (init.type === 'Call' && init.callee?.type === 'Path' && Array.isArray(init.callee.segments)) {
-    const sub = freshStructReturn(g, g.fnByName?.get(qkey(g, init.callee.segments)), depth + 1);
+    const sub = freshStructReturn(g, declOrCount(g, qkey(g, init.callee.segments)), depth + 1);
     if (!sub) return null;
     sty = sub.tyName;
   } else return null;
@@ -2934,12 +2949,12 @@ function clonedAggReturn(g, fnDecl) {
 function passthroughParamReturn(g, fnDecl) {
   // The declaration is handed in by the caller; a miss there is an absence, not a callee that
   // returns something other than a parameter. Counted under its own reason.
-  if (!fnDecl) { summaryDeny(g, 'noDecl'); return null; }
+  if (!fnDecl) return null; // the caller counted it, with the name
   if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return null;
   if (!fnDecl.body || fnDecl.body.type !== 'Block') return null;
   if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return null;
   const sig = g.fnTypes?.get(fnDecl.name);
-  if (!sig) { summaryDeny(g, 'noSig'); return null; }
+  if (!sig) { summaryDeny(g, 'noSig', fnDecl.name); return null; }
   const rets = [];
   const collect = (n) => {
     if (!n || typeof n !== 'object') return;
@@ -3085,7 +3100,7 @@ function freshTupleReturn(g, fnDecl, depth = 0) {
 }
 
 function freshStructReturn(g, fnDecl, depth = 0) {
-  if (!fnDecl) { summaryDeny(g, 'noDecl'); return null; }
+  if (!fnDecl) return null; // the caller counted it, with the name
   const r = withCtx(g, fnDecl.name, () => freshStructReturn0(g, fnDecl, depth));
   return r;
 }
@@ -3152,7 +3167,7 @@ function freshStructReturn0(g, fnDecl, depth = 0) {
       continue;
     }
     if (r && r.type === 'Call' && r.callee?.type === 'Path' && Array.isArray(r.callee.segments)) {
-      const sub = freshStructReturn(g, g.fnByName?.get(qkey(g, r.callee.segments)), depth + 1);
+      const sub = freshStructReturn(g, declOrCount(g, qkey(g, r.callee.segments)), depth + 1);
       if (!sub) return null;
       if (ty === null) ty = sub.tyName;
       else if (ty !== sub.tyName) return null;
@@ -3332,7 +3347,7 @@ function freshFieldValue(g, v, depth) {
     }
     case 'Call': {
       if (v.callee?.type !== 'Path' || !Array.isArray(v.callee.segments)) return false;
-      return !!freshStructReturn(g, g.fnByName?.get(qkey(g, v.callee.segments)), depth + 1);
+      return !!freshStructReturn(g, declOrCount(g, qkey(g, v.callee.segments)), depth + 1);
     }
     case 'Path': {
       // A local Vec of scalars bound once to Vec::new() in this same body: the field gets either the
@@ -3417,7 +3432,7 @@ function freshFieldValue(g, v, depth) {
       const ctx = g._ctx?.[g._ctx.length - 1];
       const fd = ctx ? g.fnByName?.get(ctx) : null;
       // No declaration is an absence, not a body that keeps the pointer; counted, and null.
-      if (!fd) { summaryDeny(g, 'noDecl'); return null; }
+      if (!fd) { summaryDeny(g, 'noDecl', ctx); return null; }
       if (!fd.body) return false;
       if ((fd.params ?? []).some((pm) => pm.name === v.segments[0])) return false;
       const rendered = String(typeName(v.ty) ?? v.ty?.name ?? '');
@@ -3462,7 +3477,7 @@ function freshFieldValue(g, v, depth) {
       if (!v.object || v.object.type !== 'Path' || !Array.isArray(v.object.segments) || v.object.segments.length !== 1) return false;
       const ctx = g._ctx?.[g._ctx.length - 1];
       const fd = ctx ? g.fnByName?.get(ctx) : null;
-      if (!fd) { summaryDeny(g, 'noDecl'); return null; }
+      if (!fd) { summaryDeny(g, 'noDecl', ctx); return null; }
       if (!(fd.params ?? []).some((pm) => pm.name === v.object.segments[0])) return false;
       // The Field node does not always carry its resolved type, so fall back to the struct's own
       // field table: the literal emitter reads the same table, so the two cannot disagree.
@@ -3537,12 +3552,12 @@ function isFreshResultCall(g, n, depth = 0) {
   const nat = STD_NATIVES[key];
   if (nat) return FRESH_RESULT_NATIVES.has(nat.c);
   const fd = cp.segments.length === 1 ? g.fnByName?.get(cp.segments[0]) : null;
-  if (!fd) { summaryDeny(g, 'noDecl'); return null; }
+  if (!fd) { summaryDeny(g, 'noDecl', cp.segments[0] ?? null); return null; }
   return resultReturnsFresh(g, fd, depth + 1);
 }
 
 function resultReturnsFresh(g, fnDecl, depth = 0) {
-  if (!fnDecl) { summaryDeny(g, 'noDecl'); return null; }
+  if (!fnDecl) return null; // the caller counted it, with the name
   if (depth > 6 || fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
   if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
   let seen = 0, ok = true;
@@ -9268,7 +9283,7 @@ class FnGen {
           const callName = s.init.type === 'Call' && s.init.callee?.type === 'Path' && Array.isArray(s.init.callee.segments)
             ? s.init.callee.segments.join('::') : null;
           const freshStructCall = !!callName && (
-            (s.init.callee.segments.length === 1 && !!freshStructReturn(this.g, this.g.fnByName?.get(callName)))
+            (s.init.callee.segments.length === 1 && !!freshStructReturn(this.g, declOrCount(this.g, callName)))
             || !!ownedAggReturn(callName, v0.ty, isAggType)
             // A callee that hands back a tuple block it built itself: the binding takes that block,
             // because cloning it orphans the callee's and that orphan is half of the tuple leak.
@@ -9995,7 +10010,7 @@ class FnGen {
       // and the same reason - the owned-return table is the only thing that can say a builtin is
       // fresh.
       const freshCall = value.type === 'Call' && value.callee?.type === 'Path' && Array.isArray(value.callee.segments)
-        && ((value.callee.segments.length === 1 && !!freshStructReturn(this.g, this.g.fnByName?.get(value.callee.segments.join('::'))))
+        && ((value.callee.segments.length === 1 && !!freshStructReturn(this.g, declOrCount(this.g, value.callee.segments.join('::'))))
           || !!ownedAggReturn(value.callee.segments.join('::'), v.ty, isAggType));
       v = freshCall ? v : this.maybeClone(v);
       // A Vec field whose replaced value this block owns: released before the store, in commit 4's
@@ -10435,7 +10450,7 @@ function freshStructExpr(g, n, depth = 0) {
   if (!n || depth > 4) return false;
   if (n.type === 'StructLit') return true;
   if (n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
-    return !!freshStructReturn(g, g.fnByName?.get(qkey(g, n.callee.segments)), 0);
+    return !!freshStructReturn(g, declOrCount(g, qkey(g, n.callee.segments)), 0);
   }
   if (n.type === 'If') {
     return !!n.then && !!n.otherwise && freshStructExpr(g, n.then, depth + 1) && freshStructExpr(g, n.otherwise, depth + 1);
