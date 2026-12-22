@@ -46,6 +46,22 @@ const RUNTIME = RUNTIME_SRC.replace(
 );
 
 // The directory of the file the program came from, for the fs:: sandbox.
+// THE WORKER A CONCURRENCY CALL NAMES, resolved or refused. Every concurrent call names one, so a
+// miss is not "no worker" - and stringifying the miss into the artifact used to write the literal
+// "undefined" into `spawnInt64(import.meta.url,"undefined",...)` and into the module's export list.
+// That compiles, runs, and fails three frames away in the user's program with no mention of the
+// worker that was never compiled. A miss in emission costs a wrong program and shows up as nothing;
+// a miss in a proof costs a leak and shows up as a number. This one is a refusal at the call site,
+// and it names the worker.
+export function workerFnName(fnNames, callNode, worker) {
+  const name = worker == null ? null : fnNames.get(worker);
+  if (!name) {
+    const op = callNode?.callee?.segments?.[1] ?? '?';
+    throw new UnsupportedByBackend('js', callNode, `concurrent::${op} names worker '${worker ?? '(none)'}', which is not a function this program compiles`);
+  }
+  return name;
+}
+
 export function sourceDir(program) {
   if (program.file) return dirname(resolve(program.file));
   const walk = (v) => {
@@ -1285,12 +1301,13 @@ class Generator {
       if(this.names.html)throw new UnsupportedByBackend('js',e,'concurrent workers require Node worker_threads; browser workers are not implemented');
       this.names.hasConcurrency=true;
       if(e.callee.segments[1].startsWith('spawn_')){
-        const worker=e.concurrentWorker??e.args[0].segments[0];
+        const worker=e.concurrentWorker??e.args[0]?.segments?.[0];
+        const workerName=workerFnName(this.fnNames,e,worker);
         (this.names.workerEntries??=new Set()).add(worker);
-        return `spawnInt64(import.meta.url,${JSON.stringify(this.fnNames.get(worker))},${this.expr(e.args[1])},null,${JSON.stringify(({spawn_sender_int64:'sender',spawn_receiver_int64:'receiver',spawn_atomic_int64:'atomic',spawn_mutex_int64:'mutex',spawn_atomic_bool:'atomicbool',spawn_string:'string',spawn_bytes:'bytes',spawn_sender_string:'sender',spawn_receiver_string:'receiver',spawn_sender_bytes:'sender',spawn_receiver_bytes:'receiver'})[e.callee.segments[1]]??'int64')})`;
+        return `spawnInt64(import.meta.url,${JSON.stringify(workerName)},${this.expr(e.args[1])},null,${JSON.stringify(({spawn_sender_int64:'sender',spawn_receiver_int64:'receiver',spawn_atomic_int64:'atomic',spawn_mutex_int64:'mutex',spawn_atomic_bool:'atomicbool',spawn_string:'string',spawn_bytes:'bytes',spawn_sender_string:'sender',spawn_receiver_string:'receiver',spawn_sender_bytes:'sender',spawn_receiver_bytes:'receiver'})[e.callee.segments[1]]??'int64')})`;
       }
       const op={atomic_bool:'atomicBool',clone_atomic_bool:'cloneAtomicBool',atomic_load_bool:'atomicLoadBool',atomic_store_bool:'atomicStoreBool',atomic_swap_bool:'atomicSwapBool',atomic_compare_swap_bool:'atomicCompareSwapBool',mutex_try_update:'mutexTryUpdate',channel_string:'channelString',send_string:'sendString',recv_string:'recvString',try_send_string:'trySendString',try_recv_string:'tryRecvString',clone_sender_string:'cloneSenderString',close_sender_string:'closeSenderString',close_receiver_string:'closeReceiverString',channel_bytes:'channelBytes',send_bytes:'sendBytes',recv_bytes:'recvBytes',try_send_bytes:'trySendBytes',try_recv_bytes:'tryRecvBytes',clone_sender_bytes:'cloneSenderBytes',close_sender_bytes:'closeSenderBytes',close_receiver_bytes:'closeReceiverBytes',clone_sender:'cloneSender',try_send_int64:'trySendInt64',try_recv_int64:'tryRecvInt64',start_int64:'startInt64',task_result:'taskResult',cancel_task:'cancelTask',sleep_int64:'sleepInt64',atomic_int64:'atomicInt64',clone_atomic:'cloneAtomic',atomic_load:'atomicLoad',atomic_store:'atomicStore',atomic_add:'atomicAdd',mutex_int64:'mutexInt64',clone_mutex:'cloneMutex',mutex_update:'mutexUpdate',join_int64:'joinInt64',channel_int64:'channelInt64',send_int64:'sendInt64',recv_int64:'recvInt64',close_sender:'closeSender',close_receiver:'closeReceiver'}[e.callee.segments[1]];
-      const args=(e.callee.segments[1]==='mutex_update'||e.callee.segments[1]==='mutex_try_update')?`R.deref(${this.expr(e.args[0])}),${this.fnNames.get(e.concurrentWorker)}`:e.args.map(a=>`R.deref(${this.expr(a)})`).join(',');
+      const args=(e.callee.segments[1]==='mutex_update'||e.callee.segments[1]==='mutex_try_update')?`R.deref(${this.expr(e.args[0])}),${workerFnName(this.fnNames,e,e.concurrentWorker)}`:e.args.map(a=>`R.deref(${this.expr(a)})`).join(',');
       return `(() => {try{return ${op}(${args});}catch(error){R.trap('concurrency',error.message,${this.where(e)});}})()`;
     }
     if (e.optional) {
