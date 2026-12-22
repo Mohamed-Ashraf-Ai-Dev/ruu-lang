@@ -1496,7 +1496,15 @@ function escapeSummary(g, callNode, i, onlyField = null, ctx = null) {
   const key = qkey(g, segs);
   // One count per site, from the resolver rather than from a second look at the name table: qkey
   // sets this when a bare name has two owners, and the site that asked is the one that denied.
-  if (g._qkeyAmbiguous) { g._qkeyAmbiguous = false; summaryDeny(g, 'ambiguous'); }
+  if (g._qkeyAmbiguous) {
+    g._qkeyAmbiguous = false;
+    summaryDeny(g, 'ambiguous');
+    // The site, not just the count: a bare name with two owners means the old guess decided which
+    // body was read, so every program that prints this line is a program whose compilation the guess
+    // was silently in charge of. One pass over the corpus answers "which programs depended on it"
+    // without building each of them twice.
+    if (process.env.RUU_DBG_SUMMARY) process.stderr.write(`summary-ambiguous ${g._srcFile ?? '?'} ${g._ctx?.[g._ctx.length - 1] ?? '?'} ${key}\n`);
+  }
   // A builtin has no Ruu body to read, so it can clear the veto only through the non-retaining
   // table, which states the emitter fact instead. The default stays deny: no row, no clearing.
   if (!g.fnByName?.get(key)) { summaryDeny(g, 'noBody'); return { ok: !!nonRetainingCallee(key), reason: 'noBody' }; }
@@ -4433,6 +4441,7 @@ export default {
     const target = resolveTarget(opts.target);
     opts = { ...opts, srcDir: opts.srcDir ?? sourceDirOf(unit.program) };
     const gen = new Generator(unit.env, { android: !!target && target.kind === 'android' });
+    gen._srcFile = unit.program?.file ?? opts.srcFile ?? '?';
     const ll = gen.program(unit.program);
     if (process.env.RUU_DBG_SUMMARY) process.stderr.write(summaryDenyLine(gen) + '\n');
     opts = { ...opts, cExterns: gen.cExterns, link: (opts.link ?? []).map((l) => resolvePath(l)) };
