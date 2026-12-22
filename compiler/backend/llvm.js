@@ -1242,29 +1242,58 @@ function withCtx(g, name, f) {
   (g._ctx ??= []).push(name);
   try { return f(); } finally { g._ctx.pop(); }
 }
-function nonRetainingBorrowParam(g, fnName, paramIdx, depth, seen, onlyField = null) {
-  return withCtx(g, fnName, () => nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField));
+function nonRetainingBorrowParam(g, fnName, paramIdx, depth, seen, onlyField = null, decl) {
+  return withCtx(g, fnName, () => nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField, decl));
 }
 const KEEPS_NOTHING_STRING_BUILTINS = new Set(['len', 'byte_len', 'char_len', 'print']);
-function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = null) {
+function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = null, decl) {
   if (depth > 4) return false;
-  const fnDecl = g.fnByName?.get(fnName);
-  if (!fnDecl || fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method' || !fnDecl.body) return false;
+  // THE CALLER'S OWN VIEW OF THE DECLARATION, when it has one. The emitter has already resolved the
+  // callee it is about to call, so looking the same name up again here is a second, weaker answer to a
+  // question already answered: fnByName is keyed by the BARE name while fnTypes is keyed by Owner::name,
+  // and a lookup done here can miss for reasons that have nothing to do with the callee. When the
+  // caller passes what it holds, the proof answers about the callee it was asked about. `undefined`
+  // means "I was given none" and the lookup below still runs for every other caller; `null` means
+  // "I was given one and there is none".
+  const fnDecl = decl !== undefined ? decl : g.fnByName?.get(fnName);
+  // NO DECLARATION IS ITS OWN ANSWER. A miss used to return false, which is the same value the walk
+  // returns when it read the body and found a store - so an absence wore the clothes of a judgement,
+  // and every method in every program was silently refused as though its body had been walked. It is
+  // counted under its own reason, so it appears in the gate's summary-deny line, and it returns null
+  // rather than false so a caller can tell the two apart. Every caller arms a free only on `=== true`.
+  if (!fnDecl) { summaryDeny(g, 'noDecl'); return null; }
+  // A declaration that EXISTS but has no Ruu body - an extern, an async fn, a native - is a refusal,
+  // not a miss, and its accounting stays where it was: the caller counts it. Only the absence has a
+  // new answer, because only the absence was indistinguishable from a walked refusal.
+  if (fnDecl.extern || fnDecl.isAsync || !fnDecl.body) return false;
   if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
   const sig = g.fnTypes?.get(fnName);
-  const pty = sig?.params?.[paramIdx]?.ty;
+  // A METHOD'S PARAMETERS ARE THE RECEIVER'S AND THEN THE ARGUMENTS. fnTypes is keyed Owner::name and
+  // its params[0] is `self`, while the caller counts arguments from zero, so the signature index is
+  // the argument index plus one. fnDecl.params carries the same self first (declParams=self,s), so one
+  // offset serves both. A plain function is unchanged.
+  const compound = fnName.includes('::');
+  const declIdx = compound ? paramIdx + 1 : paramIdx;
+  const ptyRaw = sig?.params?.[declIdx]?.ty;
+  // CLASSIFICATION LOOKS THROUGH THE REFERENCE; AUTHORISATION DOES NOT. A method's `s: string` arrives
+  // in the signature as `ref string` - the callee borrows it - so the type test has to see the string
+  // behind the ref, or every method is classified as not-a-string-parameter. That answers only "what
+  // type is this". The question "may the caller free it" is answered by the walk below, which asks
+  // whether the callee stores, returns or hands on the pointer; a callee that keeps nothing is the
+  // only one that authorises a free. tests/method_arg_veto.test.js is what keeps the two apart.
+  const pty = ptyRaw && ptyRaw.k === 'ref' ? ptyRaw.inner : ptyRaw;
   // A BY-VALUE STRING PARAMETER IS ASKED THE SAME QUESTION. The walk below is type-agnostic - it asks
   // whether the parameter is stored, returned or handed to something that could keep it - and the
   // `ref` gate in front of it was about which parameters the rule had been asked about, not about
   // what the walk can answer. A string parameter the callee only reads or copies keeps nothing, so a
   // temporary the caller built for that argument can be freed at the call site.
   const byValueString = !!pty && String(typeName(pty) ?? pty.name ?? '') === 'string';
-  if (!byValueString && (!pty || pty.k !== 'ref' || !pty.inner || pty.inner.k !== 'named')) return false;
+  if (!byValueString && (!ptyRaw || ptyRaw.k !== 'ref' || !ptyRaw.inner || ptyRaw.inner.k !== 'named')) return false;
   // A struct parameter or a Vec parameter. The rest of this walk is type-agnostic: it asks whether
   // the parameter is stored, returned or handed to something that could keep it.
-  const innerOk = byValueString || pty.inner.kind === 'struct' || pty.inner.name === 'Vec';
+  const innerOk = byValueString || pty.kind === 'struct' || pty.name === 'Vec';
   if (!innerOk) return false;
-  const pm = fnDecl.params[paramIdx];
+  const pm = fnDecl.params[declIdx];
   if (!pm || !pm.name) return false;
   const key = fnName + ':' + paramIdx;
   // A call cycle assumes itself. The question is whether ANY path out of the callee stores or
@@ -1276,7 +1305,7 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
   // one 24-byte Vec block per redraw on the kitweb page.
   if (seen.has(key)) return true;
   seen.add(key);
-  const isMut = byValueString ? false : !!pty.mut;
+  const isMut = byValueString ? false : !!ptyRaw.mut;
   const name = pm.name;
   let ok = true;
   const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
@@ -1295,7 +1324,7 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
       if (x && x.type === 'Index') { walk(n.value); return; }
       if (x && x.type === 'Field' && isP(x.object)) {
         let info = null;
-        try { info = g.structInfo(pty.inner.name); } catch { info = null; }
+        try { info = g.structInfo(pty.name); } catch { info = null; }
         const fty = info?.fields?.find((f) => f.name === x.name)?.ty;
         const rendered = String(typeName(fty) ?? fty?.name ?? '');
         const scalar = !!fty && ((fty.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || fty.k === 'enum');
@@ -1452,9 +1481,12 @@ function passthroughArg(g, callNode, i) {
 //                 guess about which body is emitted
 //   fieldCallable the callable is a value stored in a field - `(m.hash)(k)` - not a function name,
 //                 so there is no body to key a summary to at all
-const SUMMARY_DENY_REASONS = ['noBody', 'ambiguous', 'fieldCallable', 'retains'];
+//   noDecl        the callee was never found in fnByName, so the walk never ran at all: an absence,
+//                 not a refusal. Counted separately so a program whose proofs never reached their
+//                 subject is visible in the gate output instead of reading as "walked and refused".
+const SUMMARY_DENY_REASONS = ['noBody', 'ambiguous', 'fieldCallable', 'retains', 'noDecl'];
 function summaryDeny(g, reason) {
-  (g._summaryDeny ??= { noBody: 0, ambiguous: 0, fieldCallable: 0, retains: 0 })[reason] += 1;
+  (g._summaryDeny ??= { noBody: 0, ambiguous: 0, fieldCallable: 0, retains: 0, noDecl: 0 })[reason] += 1;
 }
 // One line, printed only when RUU_DBG_SUMMARY is set. A summary that denies everywhere and a
 // summary that works look identical from the outside without this, and only a leak number would
@@ -1513,8 +1545,10 @@ function escapeSummary(g, callNode, i, onlyField = null, ctx = null) {
   // from the emitter has no context and goes through the cache at depth 0.
   if (ctx) {
     const ok = nonRetainingBorrowParam(g, key, i, ctx.depth + 1, ctx.seen, onlyField);
-    if (!ok) summaryDeny(g, 'retains');
-    return { ok, reason: ok ? 'walk' : 'retains' };
+    // `null` is "there is no declaration to read", which is not the walk saying no: counting it as a
+    // refusal here is what made an absence look like a judgement one level up from where it happened.
+    if (ok === false) summaryDeny(g, 'retains');
+    return { ok: !!ok, reason: ok === null ? 'noDecl' : (ok ? 'walk' : 'retains') };
   }
   g._nonRetainCache ??= new Map();
   const ck = key + ':' + i + (onlyField ? ':' + onlyField : '');
@@ -12093,19 +12127,35 @@ FnGen.prototype.call = function (e) {
     } else {
       recv = this.maybeClone(this.expr(e.callee.object)).text; // by-value self is a copy
     }
+    // A STRING BUILT IN A METHOD'S ARGUMENT POSITION, and consumed by a callee proven to keep no
+    // reference to the pointer. The free-function path below has armed this since #511; a method call
+    // does not go through that loop, so its temporary was never pushed and no proof could authorise a
+    // free here. Measured: a method that only reads its argument costs 1.00 block / 20.44 B per call.
+    // The declaration is resolved once, here, and handed to the proof: that is the view the emitter
+    // has, rather than a second lookup of a name it already holds.
+    const pendingFrees = [];
+    const mkey = `${t.owner}::${t.name}`;
+    const mdecl = this.g.fnByName?.get(t.name) ?? this.g.fnByName?.get(mkey) ?? null;
     const rest = sig.params.slice(1).map((p, i) => {
       let v = this.expr(e.args[i]);
       v = this.coerceForTarget(v, p.ty, e.args[i]);
       v = this.maybeClone(v);
+      if (p.lty === 'ptr' && typeName(p.ty) === 'string'
+        && freshStringValue(this.g, null, e.args[i], 0)) {
+        if (nonRetainingBorrowParam(this.g, mkey, i, 0, new Set(), null, mdecl) === true) pendingFrees.push(v.text);
+      }
       return `${p.lty} ${v.text}`;
     });
+    const freeTemps = () => { for (const f of pendingFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`); };
     const args = [`${selfP.lty} ${recv}`, ...rest].join(', ');
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
+      freeTemps();
       return new V('void', 'void', null, null);
     }
     const r = this.reg();
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
+    freeTemps();
     return new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
   }
   if (t.fn && (t.fn.startsWith('core::') || t.fn.startsWith('reflect::')) && !this.g.fnTypes.get(t.fn) && CORE_LOWERED.has(t.fn)) return this.coreCall(e, t.fn);
@@ -12253,7 +12303,7 @@ FnGen.prototype.call = function (e) {
       // a push into a Vec<string>). A callee it cannot answer for simply does not get the free.
       if (p.lty === 'ptr' && typeName(p.ty) === 'string'
         && freshStringValue(this.g, null, e.args[i], 0)
-        && nonRetainingBorrowParam(this.g, t.fn, i, 0, new Set())) pendingFrees.push(v.text);
+        && nonRetainingBorrowParam(this.g, t.fn, i, 0, new Set(), null, this.g.fnByName?.get(t.fn) ?? null) === true) pendingFrees.push(v.text);
       return `${p.lty} ${v.text}`;
     }).join(', ');
     const freeTemps = () => { for (const f of pendingFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`); };
