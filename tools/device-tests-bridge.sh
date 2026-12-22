@@ -202,6 +202,27 @@ section() { # section <what>: the header, plus which window is in front before a
   esac
 }
 
+# THE DIALOG'S OWN TREE, KEPT RATHER THAN PARSED AND DROPPED. tap_text() dumps /sdcard/ui.xml,
+# reads it, and throws it away. When the save stage skipped on "carries no node labelled Save", the
+# dump that said what the dialog DOES carry went with it, so the question could not be answered from
+# the run's own artefacts afterwards - it had to be asked again, on another day, from nothing. This
+# keeps the file beside the picture and prints every label in it, so the next run answers "is there a
+# Save node under another name" by itself. It is a diagnostic: it never fails a stage.
+keep_ui_dump() { # keep_ui_dump <name>
+  local name="$1" file labels
+  file="$OUT/$name.xml"
+  "$ADB" shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+  "$ADB" shell cat /sdcard/ui.xml > "$file" 2>/dev/null || true
+  if [ ! -s "$file" ]; then
+    say "   ui dump $name: uiautomator wrote nothing, so there is no tree to keep"
+    return 0
+  fi
+  labels="$OUT/$name-labels.txt"
+  grep -o 'text="[^"]*"\|content-desc="[^"]*"\|resource-id="[^"]*"' "$file" 2>/dev/null | sort -u > "$labels" || true
+  say "   ui dump $name: $(wc -c < "$file" | tr -d ' ') bytes at $file, $(wc -l < "$labels" | tr -d ' ') distinct labels at $labels"
+  sed 's/^/     /' "$labels" 2>/dev/null | head -60
+}
+
 shot() { # shot <name>
   SHOTS=$((SHOTS+1))
   local file prev
@@ -801,6 +822,11 @@ if want_check save_document; then
     # The bound ran out: no frame ever differed. Take the ordinary capture so the verdict still
     # carries a picture, and let the messages below say which of the two happened.
     shot save-dialog
+    # THE TREE BESIDE THE PICTURE, ON EVERY PATH. Taken while the dialog is in front and
+    # before anything is tapped, so a pass and a skip are answered by the same artefact: a
+    # pass keeps the dialog it pressed Save in, and a skip keeps the dialog it could not find
+    # Save in. Preserving it only on failure would leave the good case with no record.
+    keep_ui_dump save-dialog
     save_shot="$OUT/$(printf '%02d' "$SHOTS")-save-dialog.png"
   fi
   # The dialog is DocumentsUI: type a name and press Save. If the button cannot be found the check
