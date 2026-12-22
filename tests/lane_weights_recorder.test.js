@@ -64,3 +64,26 @@ test('a run that re-derived nothing is a failure, because a table written from i
   assert.equal(r.status, 2, 'nothing usable must exit 2: the artifact is wrong or the whole lane skipped');
   assert.match(r.stdout, /0 file\(s\) re-derived, 1 not re-derived/);
 });
+
+test('the output says how many files the walk saw against how many the table holds', () => {
+  // The row's own complaint: 484 weights, no per-file record, and one known-wrong number (std_llvm at
+  // 12.6 s against a measured 280 s). A table that covers part of the pool is not a wrong table, but a
+  // reader must be told which part - so the pair is printed on every run, and the count is the
+  // artifact's, not a constant.
+  const three = artifact([
+    { file: 'tests/a.test.js', secs: 11, complete: true, skipped: 0, verdict: 'RUU-RUN: COMPLETE - ok' },
+    { file: 'tests/b.test.js', secs: 9, complete: true, skipped: 2, verdict: 'RUU-RUN: COMPLETE - ok skipped=2' },
+    { file: 'tests/c.test.js', secs: 300, complete: false, skipped: 0, verdict: 'RUU-RUN: NOT JUDGED - killed at its cap' },
+  ]);
+  const r3 = run(['--from', three.path, '--run', '1']);
+  three.done();
+  assert.equal(r3.status, 0, r3.stderr);
+  assert.match(r3.stdout, /files seen in the artifact\(s\): 3; the weight table holds \d+; \d+ seen file\(s\) have no weight and \d+ weighted file\(s\) were not in this run/,
+    'the coverage pair is not printed, so a reader cannot tell what the table covers');
+
+  const one = artifact([{ file: 'tests/a.test.js', secs: 11, complete: true, skipped: 0, verdict: 'RUU-RUN: COMPLETE - ok' }]);
+  const r1 = run(['--from', one.path, '--run', '1']);
+  one.done();
+  assert.equal(r1.status, 0, r1.stderr);
+  assert.match(r1.stdout, /files seen in the artifact\(s\): 1;/, 'the count is the artifact\'s, not a constant: one file in, one file seen');
+});

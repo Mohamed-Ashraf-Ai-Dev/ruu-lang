@@ -37,6 +37,12 @@ if (!runId) {
 
 const usable = [];
 const refused = [];
+// THE TABLE AS IT STANDS, read before anything is written: the line below compares what the walk
+// SAW with what the table HOLDS, and that pair is the sentence this row is missing - a table of 484
+// weights against a pool of 657 files is a fact about coverage, and nothing printed it.
+const tablePath = join(root, 'tools', 'test-lane-weights.json');
+const tableBefore = JSON.parse(readFileSync(tablePath, 'utf8'));
+const seenFiles = new Set();
 for (const f of froms) {
   let art;
   try {
@@ -46,6 +52,7 @@ for (const f of froms) {
     process.exit(2);
   }
   for (const r of art.files ?? []) {
+    if (r && r.file) seenFiles.add(r.file);
     // THE REFUSAL. A file killed at its cap produced no verdict, and a file that skipped its cases did
     // not do the work; neither is a measurement of anything.
     if (!r.complete) { refused.push({ ...r, why: `verdict is not COMPLETE (${String(r.verdict).slice(0, 90)})` }); continue; }
@@ -63,6 +70,12 @@ for (const f of froms) {
 for (const r of refused) console.log(`NOT RE-DERIVED ${r.file}: ${r.why} - its old weight is kept`);
 console.log(`\n${usable.length} file(s) re-derived, ${refused.length} not re-derived (old weight kept), from ${froms.length} artifact(s), run ${runId}${jobId ? ` job ${jobId}` : ''}`);
 for (const r of usable) console.log(`  RE-DERIVED ${r.file} ${r.secs}s`);
+const tableFiles = Object.keys(tableBefore.seconds ?? {});
+const weighted = new Set(tableFiles);
+const seenNoWeight = [...seenFiles].filter((f) => !weighted.has(f));
+const weightNotSeen = tableFiles.filter((f) => !seenFiles.has(f));
+console.log(`files seen in the artifact(s): ${seenFiles.size}; the weight table holds ${weighted.size}; `
+  + `${seenNoWeight.length} seen file(s) have no weight and ${weightNotSeen.length} weighted file(s) were not in this run`);
 
 if (has('write') && usable.length) {
   const p = join(root, 'tools', 'test-lane-weights.json');
