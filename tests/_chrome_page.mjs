@@ -18,6 +18,8 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+// The teardown pair the callers already use, so a failed launch is reaped the same way a finished one is.
+import { stopBrowser, removeDir } from './browser_group.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -347,28 +349,54 @@ export async function launchChromeOnPort(extraArgs = [], { bin = 'google-chrome'
     child.on('error', (e) => reject(new ChromeLaunchError(
       `chrome could not be spawned (${bin}): ${e.message}`, { waitedMs: Date.now() - started, stderr })));
   });
-  const reported = await Promise.race([spawnFailure, new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new ChromeLaunchError(
-      `chrome printed no DevTools endpoint within ${deadlineMs} ms (port was the OS's to choose; exit ${exited})`,
-      { waitedMs: Date.now() - started, exit: exited, stderr })), deadlineMs);
-    child.stderr.on('data', (d) => {
-      stderr += d.toString();
-      // The whole url, not only the port: a caller that already resolves the endpoint from the line
-      // (tests/chrome_driver.mjs and tests/web/cdp.mjs both poll /json on the port) can use the line
-      // as the line instead of re-parsing stderr for it.
-      const m = /DevTools listening on (wss?:\/\/\S+)/.exec(stderr);
-      if (m) {
-        const p = /:(\d+)\//.exec(m[1]);
+  let reported;
+  try {
+    reported = await Promise.race([spawnFailure, new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new ChromeLaunchError(
+        `chrome printed no DevTools endpoint within ${deadlineMs} ms (port was the OS's to choose; exit ${exited})`,
+        { waitedMs: Date.now() - started, exit: exited, stderr })), deadlineMs);
+      child.stderr.on('data', (d) => {
+        stderr += d.toString();
+        // The whole url, not only the port: a caller that already resolves the endpoint from the line
+        // (tests/chrome_driver.mjs and tests/web/cdp.mjs both poll /json on the port) can use the line
+        // as the line instead of re-parsing stderr for it.
+        const m = /DevTools listening on (wss?:\/\/\S+)/.exec(stderr);
+        if (m) {
+          const p = /:(\d+)\//.exec(m[1]);
+          clearTimeout(timer);
+          resolve({ wsUrl: m[1], port: Number(p ? p[1] : NaN) });
+        }
+      });
+      child.on('exit', () => {
+        if (exited === null) return;
         clearTimeout(timer);
-        resolve({ wsUrl: m[1], port: Number(p ? p[1] : NaN) });
-      }
-    });
-    child.on('exit', () => {
-      if (exited === null) return;
-      clearTimeout(timer);
-      reject(new ChromeLaunchError(
-        `chrome exited (${exited}) before its DevTools endpoint was up`, { waitedMs: Date.now() - started, exit: exited, stderr }));
-    });
-  })]);
+        reject(new ChromeLaunchError(
+          `chrome exited (${exited}) before its DevTools endpoint was up`, { waitedMs: Date.now() - started, exit: exited, stderr }));
+      });
+    })]);
+  } catch (err) {
+    // A LAUNCH THAT THROWS STILL OWNS WHAT IT SPAWNED, AND IT HAS TO SAY SO HERE RATHER THAN LEAVE IT TO
+    // THE RUNNER. When the port became the OS's to choose, this wait moved ahead of the caller's
+    // try/finally: chrome_driver.mjs used to spawn and then poll /json INSIDE its try, so a browser that
+    // never answered was still reaped by stopBrowser() and its profile removed by removeDir(). Now the
+    // wait is here, before that try, so a launch that fails skips both calls. The runner's ledger reap
+    // (tests/run-tests.mjs, RUU_BROWSER_GROUPS) kills the group at file exit, but nothing removes the
+    // directory - and a lane box that runs browser suites repeatedly accumulates one temp profile per
+    // failed launch. So the same two calls the finally already makes run on this path too.
+    //
+    // NOT DEFENSIVE TIDYING: delete this and the cleanup of a failed launch depends on a contract with a
+    // different file that does not cover the directory. The error that propagates is still the named
+    // ChromeLaunchError; a reap that fails is appended to it rather than replacing it, so the caller
+    // still reads "the instrument failed", now with the teardown's own complaint beside it.
+    const notes = [];
+    // No pid means the binary could not be spawned at all (ENOENT arrives as 'error', not 'exit'), so
+    // there is no process to stop - but the profile directory was created before the spawn and is ours.
+    if (child.pid) {
+      try { await stopBrowser(child); } catch (e2) { notes.push(`stopBrowser: ${e2.message}`); }
+    }
+    try { await removeDir(profile); } catch (e2) { notes.push(`removeDir: ${e2.message}`); }
+    if (notes.length) err.message += ` (reaping the failed launch also failed: ${notes.join('; ')})`;
+    throw err;
+  }
   return { child, port: reported.port, wsUrl: reported.wsUrl, profile, stderrTail: () => stderr.slice(-400) };
 }
