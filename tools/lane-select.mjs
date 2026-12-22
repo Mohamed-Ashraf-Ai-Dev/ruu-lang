@@ -55,9 +55,29 @@ export function selectLanes({ changed, lanes, map }) {
   const wanted = new Set();
   const changedFull = new Set(changed);
   const changedBase = new Set(changed.map((c) => c.split('/').pop()));
+  // A LANE LIST MAY NAME ITS TESTS WITH THE DIRECTORY, and tools/test-lanes.mjs --lane N --list does:
+  // it prints `tests/foo.test.js`. The read-map is keyed on the bare filename because that is what
+  // readdirSync gives back. Without this normalisation every lookup missed, every change resolved to
+  // "nothing matched", and the selector answered EVERY LANE for everything - safe, useless, and the
+  // kind of failure that reads as "the map does not help" rather than as a bug. The case in
+  // tests/lane_selection.test.js that pins it is case 5.
+  const bare = (t) => (t.startsWith('tests/') ? t.slice('tests/'.length) : t);
+  // A CHANGE TO A TEST FILE IS A CHANGE THE LANE THAT RUNS IT HAS TO RUN. The read-map says which
+  // tests READ a path; it cannot say which lane RUNS the file that was changed. Without this, editing
+  // tests/ai_guide.test.js matched no reader and answered every lane - which is safe, and is most of
+  // what a test-only change would have cost us. Case 6 pins it.
+  const pool = new Set();
+  for (const lane of lanes) for (const t of lane) pool.add(bare(t));
+  for (const c of changed) {
+    const b = bare(c);
+    if (!pool.has(b)) continue;
+    for (let i = 0; i < lanes.length; i++) {
+      if (lanes[i].some((t) => bare(t) === b)) wanted.add(i);
+    }
+  }
   for (let i = 0; i < lanes.length; i++) {
     for (const test of lanes[i]) {
-      const reads = map.get(test);
+      const reads = map.get(bare(test));
       if (!reads) continue;
       for (const p of reads) {
         if (changedFull.has(p) || changedBase.has(p.split('/').pop())) { wanted.add(i); break; }

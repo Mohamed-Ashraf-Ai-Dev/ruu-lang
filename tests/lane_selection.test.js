@@ -56,6 +56,26 @@ test('case 3: a change nothing reads selects every lane, never none', () => {
   assert.deepEqual(selectLanes({ changed: [], lanes, map }), [0, 1, 2]);
 });
 
+test('case 5: a lane list written with the tests/ prefix gives the same answer as bare names', () => {
+  // tools/test-lanes.mjs --lane N --list prints `tests/foo.test.js`, while the read-map is keyed on
+  // the bare filename. Before the normalisation every lookup missed, so EVERY change answered every
+  // lane - a selector that never selects, which reads as "the map does not help" rather than as a
+  // bug. Mutation that reds this case: make `bare` the identity function.
+  const prefixed = lanes.map((l) => l.map((t) => `tests/${t}`));
+  assert.deepEqual(selectLanes({ changed: ['docs/GUIDE.md'], lanes: prefixed, map }), [0, 2]);
+  assert.deepEqual(selectLanes({ changed: ['compiler/backend/llvm.js'], lanes: prefixed, map }), [1]);
+});
+
+test('case 6: a change to a test file selects the lane that runs it', () => {
+  // The map knows which tests READ a path; it cannot know which lane RUNS the changed file. A change
+  // to gamma.test.js must select the lane holding it, and must not select a lane that does not.
+  // Mutation that reds this case: drop the "changed file is itself a test in the pool" loop.
+  assert.deepEqual(selectLanes({ changed: ['tests/gamma.test.js'], lanes, map }), [2]);
+  assert.deepEqual(selectLanes({ changed: ['gamma.test.js'], lanes, map }), [2]);
+  // And a changed test that is NOT in the pool is still an unknown change, so every lane runs.
+  assert.deepEqual(selectLanes({ changed: ['tests/not_in_the_pool.test.js'], lanes, map }), [0, 1, 2]);
+});
+
 test('the real tree: every lane that owns a test reading the changed file is selected', () => {
   // The map built from the tree, not from a fixture. docs/QUICKSTART.md is the docs file the most
   // tests name literally, so it is the case with more than one reader.
