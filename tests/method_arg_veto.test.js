@@ -6,12 +6,13 @@
 // field then points at the caller's buffer, so a call-site free would leave the struct holding
 // freed memory - a double free at drop, or a stale read in between.
 //
-// IT PASSES TODAY FOR THE RIGHT REASON, AND THE REASON IS IN THE COMPILER, NOT IN THIS FILE:
-// nonRetainingBorrowParam0 refuses every method outright (`fnDecl.kind === 'method'` in its first
-// guard), so the arming never asks about a method call at all and nothing is freed. This test is
-// the guard that keeps it passing once that refusal is lifted: it must stay green when the proof
-// starts admitting methods, because the walk sees the store and vetoes. If it goes red at that
-// step, the receiver offset is wrong or the store is not being walked.
+// IT PASSES FOR THE RIGHT REASON, AND THE REASON IS IN THE COMPILER, NOT IN THIS FILE: the walk
+// reads the callee's body, sees the store into self.s, and refuses. It used to pass for a weaker
+// reason - nonRetainingBorrowParam0 refused every method outright (`fnDecl.kind === 'method'` in
+// its first guard), so the proof never read a method body at all. That refusal is lifted: the
+// declaration is now handed in by the emitter, the signature index carries the receiver offset, and
+// a method's `ref string` parameter is classified through its reference. What keeps this case green
+// is the walk itself. If it goes red, the receiver offset is wrong or the store is not walked.
 //
 // The assertion is the VALUE and the EXIT CODE, not the block count: freeing the buffer would
 // corrupt what the field prints under a perturbing allocator, and a count that is non-zero today
@@ -64,11 +65,13 @@ test('a method that stores its string argument keeps the caller\'s buffer alive'
     assert.ok(live, `the counter did not report: ${r.stdout} ${r.stderr}`);
     // Recorded, not asserted as a standard: today the argument leaks because no method argument is
     // freed at all. The number belongs in the report for the base it was measured on.
-    console.log(`# veto: ${live[1]} blocks / ${live[2]} B live at n=200 (leak expected today)`);
+    // Unchanged by the unit, and that is the point: the callee keeps the pointer, so the caller
+    // must not free it. Same figure as the base this was measured on.
+    console.log(`# veto: ${live[1]} blocks / ${live[2]} B live at n=200 (the callee keeps it, so the caller must not free it)`);
   } finally { rmSync(d, { recursive: true, force: true }); }
 });
 
-test('the positive case the unit is for: a method that only READS its argument still leaks today', { timeout: 300000 }, () => {
+test('the positive case the unit is for: a method that only READS its argument frees the temporary at the call site', { timeout: 300000 }, () => {
   assert.ok(zigOk, 'zig is missing');
   assert.ok(have('cc'), 'a C compiler is missing');
   const d = mkdtempSync(join(tmpdir(), 'ruu-mpos-'));
@@ -93,10 +96,14 @@ fn main() {
     const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so } });
     const live = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr + r.stdout);
     assert.ok(live, r.stdout + r.stderr);
-    // RED AFTER THE FIX, GREEN NOW: this line is the red-proof's target. When the proof admits a
-    // method, this must read 1 block / 4,096 B, and this assertion must be flipped in the same
-    // commit that flips the behaviour - not before, and not silently.
-    console.log(`# positive: ${live[1]} blocks / ${live[2]} B live at n=2000 (1.00 block a call today)`);
+    console.log(`# positive: ${live[1]} blocks / ${live[2]} B live at n=2000 (1.00 block a call before the unit)`);
     assert.equal(r.status, 0, 'the program ran');
+    // THE RED-PROOF, FLIPPED IN THE COMMIT THAT FLIPS THE BEHAVIOUR. Before the unit this read
+    // 2,001 blocks / 44,986 B at n=2000 - 1.00 block and 20.44 B for every call. A method that only
+    // reads its argument keeps no pointer to it, so the caller's temporary is the call's last use.
+    // One block is the runtime's own 4 KiB block, the same figure the free-function control shows
+    // flat at every n.
+    assert.equal(live[1], '1', `one block live at n=2000, not one per call: ${live[1]} blocks`);
+    assert.equal(live[2], '4096', `4,096 B live at n=2000: ${live[2]} B`);
   } finally { rmSync(d, { recursive: true, force: true }); }
 });
