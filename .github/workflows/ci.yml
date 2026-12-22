@@ -352,6 +352,30 @@ jobs:
   # nobody runs is not a differential, and a gate that reads a lane the event never starts is the
   # same hole one level up: the verdict job now depends on this one (see its `needs`), so this job
   # has to run wherever that gate runs, which is every event.
+  # A TEST THAT OPENS A FIXTURE ITS OWN COMMIT DOES NOT CARRY IS A DEPENDENCY NOBODY WROTE DOWN.
+  # tests/enum_clone_string_payload.test.js read tests/json-str-alias/alias.ruu, which arrives with a
+  # different item: the commit ran on the branch it was written on and died with ENOENT the moment it
+  # was replayed onto main alone. A bisect finds one of these; this finds the class. It is a job
+  # rather than a step inside a lane because it needs the commit range, not the working tree, and it
+  # is in the test job's needs list so a borrowed fixture cannot reach a green gate.
+  fixture-deps:
+    name: test fixtures (no borrowed file)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The check walks commits, so a shallow checkout would have one commit and no base.
+          fetch-depth: 0
+
+      - name: Every test may read only what its own commit carries
+        run: |
+          set -euo pipefail
+          base="origin/${GITHUB_BASE_REF:-main}"
+          git rev-parse --verify "$base" >/dev/null
+          echo "base: $base at $(git rev-parse "$base")"
+          node tools/check-test-fixture-deps.mjs --base "$base"
+
   std-differential:
     name: std differential ${{ matrix.slice }} of ${{ strategy.job-total }}
     runs-on: ubuntu-latest
@@ -1038,7 +1062,7 @@ jobs:
   # and a lane that silently skipped a file is named by file.
   test:
     name: test (node ${{ matrix.node }})
-    needs: [test-lanes, workflows, leak-gate, kitfont-device, physlab, sdl3, std-differential]
+    needs: [test-lanes, workflows, leak-gate, fixture-deps, kitfont-device, physlab, sdl3, std-differential]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1083,6 +1107,7 @@ jobs:
           phys='${{ needs['physlab'].result }}'
           sdl='${{ needs['sdl3'].result }}'
           stddiff='${{ needs['std-differential'].result }}'
+          fixtures='${{ needs['fixture-deps'].result }}'
           {
             echo "| what | outcome |"
             echo "| --- | --- |"
@@ -1094,8 +1119,9 @@ jobs:
             echo "| physlab example | $phys |"
             echo "| sdl3 archive | $sdl |"
             echo "| std differential | $stddiff |"
+            echo "| test fixtures (no borrowed file) | $fixtures |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit physlab=$phys sdl=$sdl stddiff=$stddiff"
+          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union kit=$kit physlab=$phys sdl=$sdl stddiff=$stddiff fixtures=$fixtures"
           bad=0
           if [ "$lanes" != success ]; then
             echo "::error::a lane job did not succeed (needs.test-lanes = $lanes), so this is not a pass"
@@ -1131,6 +1157,12 @@ jobs:
           # is exempt.
           if [ "$stddiff" != success ]; then
             echo "::error::the std differential did not succeed (needs.std-differential = $stddiff), so this is not a pass"
+            bad=1
+          fi
+          # A borrowed fixture is not a flake: it is a commit that cannot stand on main alone, and it
+          # dies with ENOENT on a tree nobody touched. Red here for the same reason as the others.
+          if [ "$fixtures" != success ]; then
+            echo "::error::the fixture dependency check did not succeed (needs.fixture-deps = $fixtures), so this is not a pass"
             bad=1
           fi
           exit $bad
