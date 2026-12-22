@@ -412,6 +412,14 @@ for (const r of rssWitness) {
   const note = `${r.shape}: peak RSS grew ${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} B counted - more than ${WITNESS_RATIO}x, so the two instruments describe different programs; the counter is the verdict for this row`;
   if (json) console.error(`note: ${note}`); else console.log(`note: ${note}`);
 }
+// A VACUOUS ROW IS NAMED, ON ITS OWN LINE. The summary said how many and the exit code said
+// something was wrong, and neither said WHICH row - so the one fact needed to act on it was the one
+// fact withheld, and a run ended with a red it could not name. A gate that fails without naming its
+// failure is the same defect class as a green over a tree nothing ran.
+for (const r of vacuous) {
+  const line = `VACUOUS ${r.shape} on ${r.backend}: ${r.blocksPer.toFixed(2)} blocks/iteration against a floor of ${r.floorBlocks} - the declared leak this row pins stopped leaking (fixture: ${r.src ?? 'the shared leakcheck fixture'})`;
+  if (json) console.error(line); else console.log(line);
+}
 const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped${skippedNote} - ${measuredRows} of ${rows.length} rows measured`;
 if (json) console.error(`summary: ${summary}`);
 else { console.log(''); console.log(`summary: ${summary}`); }
