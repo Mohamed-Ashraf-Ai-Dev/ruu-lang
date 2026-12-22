@@ -312,6 +312,16 @@ code; the message says a string cannot carry a NUL byte and that `bytes` is the 
 program can branch on it, which is the point: bytes read from a file that happen to contain a NUL are
 a condition a program can recover from, not a reason to kill it.
 
+Validity is decided before the NUL question, on every backend. Bytes that are not UTF-8 are not text
+at all, so a buffer that is both NUL-bearing and undecodable answers `binary::bad_utf8` - there is no
+string to say anything about a NUL in. Only a buffer that decodes cleanly can answer
+`binary::nul_in_string`:
+
+```text
+ff after a NUL            ->  err binary::bad_utf8
+"a" followed by a NUL     ->  err binary::nul_in_string
+```
+
 **What to do:** treat a NUL-containing byte sequence as `bytes`, not as text, and handle the error if
 you call `to_utf8` on something that may contain one. Nothing has to differ per backend any more.
 

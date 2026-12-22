@@ -21,9 +21,11 @@ const tempDir = () => { const d = mkdtempSync(join(tmpdir(), 'ruu-utf8nul-')); d
 test.after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 const zigOk = (() => { try { execFileSync(process.env.RUU_ZIG || 'zig', ['version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 
-const WANT = 'err binary::nul_in_string\nok ab\n';
+// Three lines, and the third is the one that pins the order: a buffer that is not UTF-8 at all
+// answers binary::bad_utf8 even though it also holds a NUL.
+const WANT = 'err binary::nul_in_string\nok ab\nerr binary::bad_utf8\n';
 
-test('a NUL in to_utf8 is the same named error on all four backends', { timeout: 600000 }, () => {
+test('a NUL in to_utf8 is the same named error on all four backends, and validity decides first', { timeout: 600000 }, () => {
   assert.ok(zigOk, 'zig is missing: the llvm and wasm builds cannot run, and this test exists to compare all four');
   const d = tempDir();
 

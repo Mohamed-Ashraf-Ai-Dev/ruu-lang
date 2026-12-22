@@ -134,15 +134,17 @@ export function register(reg) {
   // Strict UTF-8: a byte sequence that is not valid UTF-8 is an error, not U+FFFD.
   reg.define('binary::to_utf8', 1, safe((b) => {
     const buf = bytesOf(b);
-    // A NUL is a valid codepoint a STRING cannot carry. Refused as a named error on every backend,
-    // rather than accepted here and refused on llvm: a program tested on the interpreter would
-    // otherwise die on the phone, or carry a string whose length lies at the next C boundary.
-    if (buf.includes(0)) throw new BadArg('binary::nul_in_string', 'a string cannot carry a NUL byte; use bytes');
+    // Validity decides first: bytes that are not UTF-8 at all are not text, and answering a NUL
+    // question about them says the wrong thing about the input. A NUL is a valid codepoint a STRING
+    // cannot carry, so it is the second refusal, and only a buffer that decoded cleanly gets it.
+    let s;
     try {
-      return ok(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf));
+      s = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf);
     } catch {
       throw new BadArg('binary::bad_utf8', 'the bytes are not valid UTF-8');
     }
+    if (buf.includes(0)) throw new BadArg('binary::nul_in_string', 'a string cannot carry a NUL byte; use bytes');
+    return ok(s);
   }));
   reg.define('binary::hex_encode', 1, safe((b) => hexEncode(bytesOf(b))));
   reg.define('binary::hex_decode', 1, safe((s) => ok(hexDecode(s))));

@@ -2511,12 +2511,16 @@ const bin = {
   // Strict UTF-8: a byte sequence that is not valid UTF-8 is an error, not U+FFFD.
   'binary::to_utf8': safeNative((b) => {
     const buf = bytesOf(b);
-    if (buf.includes(0)) throw new BadArg('binary::nul_in_string', 'a string cannot carry a NUL byte; use bytes');
+    // Same order as std/binary.js and ruu_std_bin_to_utf8: validity first, then the NUL refusal, so
+    // all four backends answer the same thing for a buffer that is both invalid and NUL-bearing.
+    let s;
     try {
-      return okRes(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf));
+      s = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf);
     } catch {
       throw new BadArg('binary::bad_utf8', 'the bytes are not valid UTF-8');
     }
+    if (buf.includes(0)) throw new BadArg('binary::nul_in_string', 'a string cannot carry a NUL byte; use bytes');
+    return okRes(s);
   }),
   'binary::hex_encode': safeNative((b) => hexEncode(bytesOf(b))),
   'binary::hex_decode': safeNative((s) => okRes(hexDecode(s))),

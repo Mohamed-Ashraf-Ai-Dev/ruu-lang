@@ -17886,6 +17886,7 @@ char* ruu_std_bin_to_utf8(const char* b, const char* file, int32_t line, int32_t
   int64_t n = crypto_len(b);
   const unsigned char* p = (const unsigned char*)b + 8;
   int64_t i = 0;
+  int saw_nul = 0;
   while (i < n) {
     unsigned c = p[i];
     int w = 0; uint32_t cp = 0, mn = 0;
@@ -17898,11 +17899,14 @@ char* ruu_std_bin_to_utf8(const char* b, const char* file, int32_t line, int32_t
     for (int k = 1; k < w; k++) { if ((p[i + k] & 0xc0) != 0x80) return std_err("binary::bad_utf8", "the bytes are not valid UTF-8"); cp = (cp << 6) | (p[i + k] & 63); }
     if (w > 1 && (cp < mn || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))) return std_err("binary::bad_utf8", "the bytes are not valid UTF-8");
     // A NUL is a valid codepoint the STRING representation cannot carry, so it is one more way the
-    // input is not acceptable to this fallible function - an Err, not a trap. The four backends agree
-    // on the value, and a program that reads bytes from a file can branch on it instead of dying.
-    if (cp == 0) return std_err("binary::nul_in_string", "a string cannot carry a NUL byte; use bytes");
+    // input is not acceptable to this fallible function - an Err, not a trap. It is decided AFTER the
+    // whole buffer validates: bytes that are not UTF-8 at all are not text, and reporting a NUL in
+    // them would name the wrong fault. Recording it and returning after the loop keeps this backend
+    // answering exactly what std/binary.js and the js runtime answer for the same bytes.
+    if (cp == 0) saw_nul = 1;
     i += w;
   }
+  if (saw_nul) return std_err("binary::nul_in_string", "a string cannot carry a NUL byte; use bytes");
   return std_ok_ptr(dup_range((const char*)p, n));
 }
 char* ruu_std_bin_hex_encode(const char* b) { return ruu_std_crypto_to_hex(b); }
