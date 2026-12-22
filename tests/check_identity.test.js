@@ -150,6 +150,29 @@ test('the push path sends a good branch and reads the ref back', () => {
   }
 });
 
+test('the push path refuses a branch that is not the commit checked out', () => {
+  // The hole this closes: a push named a branch whose local ref still pointed at the PREVIOUS head,
+  // the remote matched that stale ref, and the wrapper printed "the push is what was sent" while the
+  // new commit had not left the machine. The ref comparison was true and the claim was false.
+  const { dir, base, good } = fixture();
+  const remote = bareRemote(dir);
+  try {
+    git(dir, 'branch', 'feature-stale', base);
+    const r = spawnSync('sh', [join(ROOT, 'tools', 'push-branch.sh'), 'feature-stale', `--base=${base}`, `--remote=${remote}`], { cwd: dir, encoding: 'utf8' });
+    const out = `${r.stdout}${r.stderr}`;
+    assert.equal(r.status, 1, out);
+    assert.match(out, /NOT PUSHED - branch 'feature-stale' is at \w+ but HEAD is \w+/, out);
+    const listed = spawnSync('git', ['--git-dir', remote, 'for-each-ref'], { encoding: 'utf8' }).stdout.trim();
+    assert.equal(listed, '', `a stale branch name reached the remote: ${listed}`);
+    // and the branch the checkout IS on still goes
+    const ok = spawnSync('sh', [join(ROOT, 'tools', 'push-branch.sh'), 'master', `--base=${good}~1`, `--remote=${remote}`], { cwd: dir, encoding: 'utf8' });
+    assert.equal(ok.status, 0, `${ok.stdout}${ok.stderr}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(remote, { recursive: true, force: true });
+  }
+});
+
 test('the push path refuses to push a branch whose identity check fails', () => {
   const { dir, base, bad } = fixture();
   const remote = bareRemote(dir);
