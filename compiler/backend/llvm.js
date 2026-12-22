@@ -1600,7 +1600,11 @@ function borrowClearedAt(g, callNode, i) {
 function freshStringLocal(g, localName) {
   const fnName = g._ctx?.[g._ctx.length - 1];
   const fnDecl = fnName ? g.fnByName?.get(fnName) : null;
-  if (!fnDecl || !localName) return false;
+  // A MISS IS NOT A REFUSAL. No name to ask about is a refusal; no declaration to read is an
+  // absence, and the two returned the same false. Counted, and null, so a caller can tell them
+  // apart; every boolean caller decides only on `=== true`.
+  if (!localName) return false;
+  if (!fnDecl) { summaryDeny(g, 'noDecl'); return null; }
   if ((fnDecl.params ?? []).some((p) => p.name === localName)) return false;
   const decls = [];
   const seen = new Set();
@@ -2928,11 +2932,14 @@ function clonedAggReturn(g, fnDecl) {
 //     the parameter other than a field read, an index read, or the return itself.
 // A body that fails any of these returns null, and null keeps the leak - the safe direction.
 function passthroughParamReturn(g, fnDecl) {
-  if (!fnDecl || fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return null;
+  // The declaration is handed in by the caller; a miss there is an absence, not a callee that
+  // returns something other than a parameter. Counted under its own reason.
+  if (!fnDecl) { summaryDeny(g, 'noDecl'); return null; }
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return null;
   if (!fnDecl.body || fnDecl.body.type !== 'Block') return null;
   if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return null;
   const sig = g.fnTypes?.get(fnDecl.name);
-  if (!sig) return null;
+  if (!sig) { summaryDeny(g, 'noSig'); return null; }
   const rets = [];
   const collect = (n) => {
     if (!n || typeof n !== 'object') return;
@@ -3078,7 +3085,7 @@ function freshTupleReturn(g, fnDecl, depth = 0) {
 }
 
 function freshStructReturn(g, fnDecl, depth = 0) {
-  if (!fnDecl) return null;
+  if (!fnDecl) { summaryDeny(g, 'noDecl'); return null; }
   const r = withCtx(g, fnDecl.name, () => freshStructReturn0(g, fnDecl, depth));
   return r;
 }
@@ -3409,7 +3416,9 @@ function freshFieldValue(g, v, depth) {
       }
       const ctx = g._ctx?.[g._ctx.length - 1];
       const fd = ctx ? g.fnByName?.get(ctx) : null;
-      if (!fd || !fd.body) return false;
+      // No declaration is an absence, not a body that keeps the pointer; counted, and null.
+      if (!fd) { summaryDeny(g, 'noDecl'); return null; }
+      if (!fd.body) return false;
       if ((fd.params ?? []).some((pm) => pm.name === v.segments[0])) return false;
       const rendered = String(typeName(v.ty) ?? v.ty?.name ?? '');
       // A local this body binds once to a struct literal it builds: the block is fresh, so the
@@ -3453,7 +3462,8 @@ function freshFieldValue(g, v, depth) {
       if (!v.object || v.object.type !== 'Path' || !Array.isArray(v.object.segments) || v.object.segments.length !== 1) return false;
       const ctx = g._ctx?.[g._ctx.length - 1];
       const fd = ctx ? g.fnByName?.get(ctx) : null;
-      if (!fd || !(fd.params ?? []).some((pm) => pm.name === v.object.segments[0])) return false;
+      if (!fd) { summaryDeny(g, 'noDecl'); return null; }
+      if (!(fd.params ?? []).some((pm) => pm.name === v.object.segments[0])) return false;
       // The Field node does not always carry its resolved type, so fall back to the struct's own
       // field table: the literal emitter reads the same table, so the two cannot disagree.
       let t = v.ty;
@@ -3527,12 +3537,13 @@ function isFreshResultCall(g, n, depth = 0) {
   const nat = STD_NATIVES[key];
   if (nat) return FRESH_RESULT_NATIVES.has(nat.c);
   const fd = cp.segments.length === 1 ? g.fnByName?.get(cp.segments[0]) : null;
-  if (!fd) return false;
+  if (!fd) { summaryDeny(g, 'noDecl'); return null; }
   return resultReturnsFresh(g, fd, depth + 1);
 }
 
 function resultReturnsFresh(g, fnDecl, depth = 0) {
-  if (!fnDecl || depth > 6 || fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
+  if (!fnDecl) { summaryDeny(g, 'noDecl'); return null; }
+  if (depth > 6 || fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
   if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
   let seen = 0, ok = true;
   const walk = (n) => {
