@@ -6727,9 +6727,12 @@ export class Generator {
     return uniq.map((f) => {
       const ext = (n) => (n === 'bool' ? 'zeroext i8' : n === 'string' ? 'ptr' : n.startsWith('struct:') ? (this.cStructTypes.get(n.slice(7).replace(/[^A-Za-z0-9_]/g, '_')).size > 16 ? 'void' : this.cStructType(n.slice(7))) : /^u?int(8|16)$/.test(n) ? `${n.startsWith('u') ? 'zeroext' : 'signext'} i${n.replace(/\D/g, '')}` : /^u?int32$/.test(n) ? 'i32' : /^u?int64$/.test(n) ? 'i64' : n === 'float32' ? 'float' : 'double');
       const pext = (n) => { const e = ext(n); const m = /^(zeroext|signext) (i\d+)$/.exec(e); return m ? `${m[2]} ${m[1]}` : e; };
-      const sret = typeof f.extern.ret === 'string' && f.extern.ret.startsWith('struct:') && this.cStructTypes.get(f.extern.ret.slice(7).replace(/[^A-Za-z0-9_]/g, '_')).size > 16;
+      // The struct's layout is read ONCE: the sret test and the align in the emitted parameter text
+      // are the same lookup, and reading it twice let a miss reach the parameter list as "undefined".
+      const sretInfo = typeof f.extern.ret === 'string' && f.extern.ret.startsWith('struct:') ? this.cStructTypes.get(f.extern.ret.slice(7).replace(/[^A-Za-z0-9_]/g, '_')) : null;
+      const sret = !!sretInfo && sretInfo.size > 16;
       const params = f.extern.params.flatMap((n) => (n === 'string' ? ['ptr', this.ptr32 ? 'i32' : 'i64'] : n.startsWith('callback:') ? ['ptr'] : n.startsWith('struct:') ? [this.cStructParam(n.slice(7))] : [pext(n)]));
-      if (sret) params.unshift(`ptr sret(${this.cStructType(f.extern.ret.slice(7))}) align ${this.cStructTypes.get(f.extern.ret.slice(7).replace(/[^A-Za-z0-9_]/g, '_')).align}`);
+      if (sret) params.unshift(`ptr sret(${this.cStructType(f.extern.ret.slice(7))}) align ${sretInfo.align}`);
       return `declare ${f.extern.ret === 'unit' ? 'void' : ext(f.extern.ret)} @${this.cSym(f.name)}(${params.join(', ')})`;
     });
   }

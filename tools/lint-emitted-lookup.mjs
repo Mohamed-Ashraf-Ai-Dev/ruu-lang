@@ -5,6 +5,11 @@
 // the artifact, the artifact compiles, and it fails somewhere else with a message about something
 // nobody named. That is the whole reason this lint exists and the reason it is narrow.
 //
+// A NEAR-GUARD IS THE MOST CONVINCING KIND OF MISSING GUARD. `if (m.has(k)) return `v=${m.get(k)}``
+// reads as guarded and is. `if (globals.has(k)) return `v=${globals.get(k)},${ready.get(k)}`` is
+// guarded for one receiver and open for the other, and it looks exactly like the guard you wanted.
+// The two tables were filled in the same loop; that is a fact about the loop, not about this line.
+//
 // The rule: a `X.get(...)` (or `X?.get(...)`) whose result is interpolated into a template literal,
 // handed to JSON.stringify, or pushed into a line of output, without a guard in between, is a
 // finding. The lookup is not the problem - a table where "not there" is a fact about the PROGRAM
