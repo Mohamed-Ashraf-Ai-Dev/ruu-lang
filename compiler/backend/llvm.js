@@ -3407,14 +3407,7 @@ function resultReturnsFresh(g, fnDecl, depth = 0) {
   return ok && seen > 0;
 }
 
-// Natives that read a string and hand back a NUMBER: the block they read cannot leave the frame
-// through them, so a local read only through one of these may still be freed at scope end. This is a
-// list and not a wildcard on purpose - string::trim, string::to_upper, string::slice and their
-// relatives return a string, and freeing the source under one of them is a use-after-free waiting for
-// the day the result is a view rather than a copy. The two names here are the ones the same pass
-// already treats as reads at the READ_CALLS site, so the file does not hold two opinions about
-// string::byte_len.
-const STRING_VALUE_READS = new Set(['string::byte_len', 'string::char_len', 'binary::len', 'binary::byte_len']);
+// (STRING_VALUE_READS is derived below, after STD_NATIVES, because it reads that table.)
 
 function onlyPlainReads(name, nodes, argOk = null) {
   let mentions = 0, allowed = 0, ok = true;
@@ -3432,8 +3425,11 @@ function onlyPlainReads(name, nodes, argOk = null) {
       // still owns the block, so the mention is a plain read and the scope-end free stays.
       n.args.forEach((a, i) => { if (isS(a) && argOk(n.callee.segments[0], i)) allowed++; });
     }
+    // A NATIVE THAT READS AND KEEPS NOTHING MAY TAKE THE STRING AT ANY ARGUMENT POSITION. The single-arg
+    // form was all the four hand-written names needed; `string::contains(s, "1")` is a two-argument read
+    // and was refused for that reason alone, which is why its caller's block was stranded.
     else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
-      && STRING_VALUE_READS.has(n.callee.segments.join('::')) && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
+      && STRING_VALUE_READS.has(n.callee.segments.join('::')) && Array.isArray(n.args) && n.args.some((a) => isS(a))) allowed++;
     else if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) { if (isS(n.left)) allowed++; if (isS(n.right)) allowed++; }
     else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 2) {
       for (const p of n.parts) if (p.kind !== 'text' && isS(p.expr)) allowed++;
@@ -4287,6 +4283,43 @@ const STD_NATIVES = {
   'rand::bool': { c: 'ruu_std_rand_bool', args: [], ret: 'bool' },
   'rand::shuffle_int': { c: 'ruu_std_rand_shuffle_int', args: ['ptr'], ret: 'ptr' },
 };
+
+// Natives that read a string and hand back a VALUE - a number, a bool, or nothing at all - so the block
+// they read cannot leave the frame through them, and a local read only through one of them may still be
+// freed at scope end.
+//
+// THIS SET IS DERIVED, NOT LISTED. It was four hand-written names (string::byte_len, string::char_len,
+// binary::len, binary::byte_len) and that list was a symptom: a native missing from it stranded its
+// caller's block, and `string::contains` was missing, at 1.00 block / 5.00 B an iteration. A list that
+// must cover a tree and is maintained by hand is the vendor-guard defect one level down, so the fact it
+// was really trying to record now lives in the table: `retains: true` on a native that KEEPS a pointer
+// argument past the call, and this set is every native with a ptr argument that returns a value type and
+// is not marked.
+//
+// `void` IS IN THE RETURN LIST ON PURPOSE: a void native that takes a ptr is a WRITER - it stores what it
+// was given and hands nothing back - so the caller still owns the block and may free it. The retainer
+// list is the exception, not the rule.
+//
+// THE RETAINER LIST IS EMPTY TODAY, and that is a measurement rather than an omission. All seven
+// candidates were read: sql::bind_text and sql::bind_bytes pass SQLITE_TRANSIENT, so SQLite makes its own
+// private copy at bind time; img::decode decodes into a buffer stb allocated; text::font_load mallocs and
+// memcpys the face data before FreeType sees it; text::shape keeps glyph arrays it copied out of the
+// HarfBuzz buffers and no pointer into the caller's text; img::blit_rect and img::blit_rect_scaled read
+// rows out of the Vec and blend them into the framebuffer. None of the seven keeps the argument.
+//
+// THE FIELD IS NOT DECORATION EVEN SO. It is what a future native with a keeping body gets, and
+// tests/string_read_native.test.js proves the filter READS it by passing a synthetic entry both ways, so
+// the mechanism is exercised on a day when no native carries it.
+//
+// THE ASYMMETRY IS THE SAFETY RULE AND IT POINTS ONE WAY: marking a non-retainer as a retainer LEAKS - a
+// number on this board; marking a retainer as a non-retainer FREES A LIVE POINTER - a shipped crash. So
+// when a native's C body is NOT clear, the answer is `retains: true`. Only then: the rule is a tie-breaker
+// for ignorance, not a licence to keep an entry whose body you have read and can see copies.
+export const deriveStringValueReads = (table) => new Set(Object.entries(table)
+  .filter(([, v]) => !v.retains && Array.isArray(v.args) && v.args.includes('ptr')
+    && (v.ret === 'i64' || v.ret === 'bool' || v.ret === 'void'))
+  .map(([name]) => name));
+const STRING_VALUE_READS = deriveStringValueReads(STD_NATIVES);
 const stdNativeDecl = (n) => `declare ${n.ret === 'bool' ? 'i32' : n.ret} @${n.c}(${[...n.args.map((a) => (a === 'bool' ? 'i32' : a)), ...(n.loc ? ['ptr', 'i32', 'i32'] : [])].join(', ')})`;
 
 const isVecTy = (t) => !!t && t.k === 'named' && parseInstanceName(t.name).base === 'Vec';
@@ -25325,6 +25358,7 @@ char* ruu_std_sdl_error(void) {
 llvmInternals.assertBranchConditionsDefined = assertBranchConditionsDefined;
 llvmInternals.RUU_RT_C = RUU_RT_C;
 llvmInternals.STD_NATIVES = STD_NATIVES;
+llvmInternals.deriveStringValueReads = deriveStringValueReads;
 llvmInternals.requireVendor = requireVendor;
 llvmInternals.fsDefines = fsDefines;
 llvmInternals.textArchives = textArchives;
