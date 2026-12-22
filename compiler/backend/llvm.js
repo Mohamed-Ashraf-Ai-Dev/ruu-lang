@@ -9359,6 +9359,16 @@ class FnGen {
         if (s.pattern) return this.destructure(s);
         let v;
         if (s.init) {
+          // A CLOSURE BOUND TO A NAME AND PASSED ONLY TO A HOST CALLBACK is the common shape -
+          // `let cb = |s| ...; listen(cb)` is what examples/canvas/leak.ruu does - and the host still
+          // hands its string parameter over with nobody to free it. The body is generated here, so
+          // this is the last place that can decide it; the walk below proves the binding reaches
+          // nothing but callback parameters before anything is freed.
+          if (s.init.type === 'Closure' && !s.init.callbackOwnStrings
+            && this.closureOnlyAtCallbackArgs(s.name)) {
+            s.init.callbackOwnStrings = true;
+            (this.cbOwnLocals ??= new Set()).add(s.name); // so the call site does not warn about it
+          }
           const v0 = this.expr(s.init);
           // A call that provably hands back a wholly fresh struct has already allocated the block
           // the binding owns, so the binding takes it: copying it orphans the callee's block, which
@@ -12474,7 +12484,28 @@ FnGen.prototype.call = function (e) {
     if (sig.cabi) return this.cCall(sig, e);
     const pendingFrees = [];
     const args = sig.params.map((p, i) => {
+      // A CLOSURE WRITTEN INLINE AT A CALLBACK PARAMETER. The host allocates the string it hands such
+      // a callback (putStr, the program's heap) and keeps nothing, and there is no Ruu caller to own
+      // that temporary - so the closure's own body is the only place it can be freed. closureLit
+      // generates that body right here, so this is the one place that can say so; the flag rides the
+      // generator for exactly the length of this argument's evaluation.
+      const cbParam = p.lty === 'ptr' && p.ty?.k === 'fn';
+      const cbString = cbParam && (p.ty.params ?? []).some((t) => typeName(t) === 'string');
+      const cbInline = cbString && e.args[i]?.type === 'Closure';
+      if (cbInline) this.g.callbackOwnStrings = true;
       let v = this.expr(e.args[i]);
+      if (cbInline) this.g.callbackOwnStrings = false;
+      // A closure that reaches this parameter by any other route - a binding, a field, a call result -
+      // has a body nothing can see from here, so its string parameter keeps leaking. That is the
+      // common shape (`let cb = |s| ...; listen(cb)`) and it is NOT allowed to be silent: the warning
+      // names the call and the parameter, and the leak stays rather than becoming a free that the
+      // body's stores would turn into a use-after-free.
+      else if (cbString && !(e.args[i]?.type === 'Path' && e.args[i].segments?.length === 1
+        && this.cbOwnLocals?.has(e.args[i].segments[0]))) {
+        const where = e.line ? ` at line ${e.line}` : '';
+        const msg = `ruu: callback string kept alive: the closure passed to '${t.fn}' as parameter ${i + 1} is not written at the call${where}, so the string the host hands it is never freed (48 bytes a call). Write the closure inline at the call, e.g. ${t.fn}(|s| { ... }), to have it freed.`;
+        if (!(this.g.cbLeakWarned ??= new Set()).has(msg)) { this.g.cbLeakWarned.add(msg); process.emitWarning(msg); }
+      }
       // Passing a plain value where the parameter is ?T wraps it as some; a concrete
       // value where the parameter is a trait object becomes a fat block.
       v = this.coerceForTarget(v, p.ty, e.args[i]);
@@ -12867,6 +12898,39 @@ FnGen.prototype.patMatch = function (p, v, fail, recs) {
 // binding site, see collectCaptured), so writes through either side are shared, as the
 // interpreter's aliased bindings are. A move closure instead copies the current value
 // (cloned, like the interpreter) into a fresh cell of its own.
+// True when every use of `name` in the enclosing body is an argument to a parameter that is a HOST
+// callback - an extern "js" fn's `fn(...)` parameter - and there is at least one. A binding used
+// anywhere else (called, stored, passed to a Ruu function, captured by another closure) answers false
+// and the closure keeps its leak: the caller there owns the temporary, and freeing it would be a
+// double free at the call site that built it.
+FnGen.prototype.closureOnlyAtCallbackArgs = function (name) {
+  const body = this.curFn?.body;
+  if (!body) return false;
+  let uses = 0, ok = true;
+  const seen = new Set();
+  const walk = (n, parent) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { n.forEach((x) => walk(x, parent)); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return; // a nested body's uses are its own
+    if (n.type === 'Path' && n.segments?.length === 1 && n.segments[0] === name) {
+      uses += 1;
+      const idx = parent?.type === 'Call' && Array.isArray(parent.args) ? parent.args.indexOf(n) : -1;
+      const callee = parent?.type === 'Call' && parent.callee?.type === 'Path' && Array.isArray(parent.callee.segments)
+        ? parent.callee.segments.join('::') : null;
+      const decl = callee ? this.g.fnByName?.get(callee) : null;
+      const sig = callee ? this.g.fnTypes?.get(callee) : null;
+      if (idx < 0 || !decl?.extern || decl.extern.abi !== 'js' || !sig?.params?.[idx]) { ok = false; return; }
+      const pt = sig.params[idx].ty;
+      if (!pt || pt.k !== 'fn') { ok = false; return; }
+      return;
+    }
+    for (const [k, v] of Object.entries(n)) if (k !== 'ty' && k !== 'loc') walk(v, n);
+  };
+  walk(body, null);
+  return ok && uses > 0;
+};
+
 FnGen.prototype.closureLit = function (e) {
   const fnty = e.ty;
   if (!fnty || fnty.k !== 'fn') throw new UnsupportedByBackend('llvm', e, 'this closure has no resolved type here');
@@ -12959,6 +13023,26 @@ FnGen.prototype.closureLit = function (e) {
       sub.sig.dropParams = drop;
       for (const i of drop) sub.frees().push({ name: e.params[i].name, vec: true });
     }
+  }
+  // A HOST-HANDED STRING PARAMETER IS THIS CLOSURE'S TO FREE. When the closure is written inline at an
+  // extern "js" callback parameter the host allocated the block (putStr, the program's heap) and keeps
+  // nothing, and no Ruu caller owns that temporary, so nothing else will ever free it: 48 bytes a call
+  // for every crossing, which is what tests/wasm_leak.test.js's callback rows measured.
+  // It is freed on every exit ONLY when the body provably keeps nothing. onlyPlainReads is the same
+  // whitelist a scope-end free uses - print, len, a comparison, a concatenation, an interpolation -
+  // and a store into a field, a Vec or a global, a return, or a hand-off to a callee vetoes it. A veto
+  // leaves the leak, which is the safe direction: the value stays readable, and a free that the body's
+  // stores would have turned into a use-after-free is never emitted.
+  if (this.g.callbackOwnStrings || e.callbackOwnStrings) {
+    const own = [];
+    e.params.forEach((p, i) => {
+      const t = fnty.params[i];
+      if (!t || typeName(t) !== 'string') return;
+      if (sub.promote.has(p.name) || sub.borrowedLocals.has(p.name)) return;
+      if (!onlyPlainReads(p.name, [e.body])) return;
+      own.push(i);
+    });
+    for (const i of own) sub.frees().push({ name: e.params[i].name });
   }
   sub.enterCall(e);
   sub.body(e.body);
