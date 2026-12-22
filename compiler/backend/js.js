@@ -56,8 +56,11 @@ const RUNTIME = RUNTIME_SRC.replace(
 export function workerFnName(fnNames, callNode, worker) {
   const name = worker == null ? null : fnNames.get(worker);
   if (!name) {
-    const op = callNode?.callee?.segments?.[1] ?? '?';
-    throw new UnsupportedByBackend('js', callNode, `concurrent::${op} names worker '${worker ?? '(none)'}', which is not a function this program compiles`);
+    // `callNode` is null at the module's export list, the other place a worker name is pasted into
+    // the artifact and the reason a missed name must never reach workerEntries.
+    const op = callNode?.callee?.segments?.[1] ?? null;
+    const where = op ? `concurrent::${op}` : 'the worker export list';
+    throw new UnsupportedByBackend('js', callNode ?? { type: 'Module' }, `${where} names worker '${worker ?? '(none)'}', which is not a function this program compiles`);
   }
   return name;
 }
@@ -449,7 +452,10 @@ class Generator {
     if(globalInits.length){lines.push('function $initGlobals(){');for(const it of globalInits)lines.push(`${this.names.globals.get(it.name)}=R.clone(${this.expr(it.value)});${this.names.globalReady.get(it.name)}=true;`);lines.push('}');}
     if(this.names.hasConcurrency){
       lines.unshift("import {spawnInt64,atomicBool,cloneAtomicBool,atomicLoadBool,atomicStoreBool,atomicSwapBool,atomicCompareSwapBool,mutexTryUpdate,channelString,sendString,recvString,trySendString,tryRecvString,cloneSenderString,closeSenderString,closeReceiverString,channelBytes,sendBytes,recvBytes,trySendBytes,tryRecvBytes,cloneSenderBytes,closeSenderBytes,closeReceiverBytes,joinInt64,channelInt64,sendInt64,recvInt64,closeSender,closeReceiver,atomicInt64,cloneAtomic,atomicLoad,atomicStore,atomicAdd,mutexInt64,cloneMutex,mutexUpdate,lazyInt64,awaitInt64,sleepInt64,startInt64,taskResult,cancelTask,cloneSender,trySendInt64,tryRecvInt64} from './ruu-concurrency.mjs';", "import {workerData} from 'node:worker_threads';");
-      for(const name of this.names.workerEntries??[])lines.push(`export {${this.fnNames.get(name)} as ${this.fnNames.get(name)}};`);
+      // A WORKER NAME REACHES THE EXPORT LIST ONLY IF IT RESOLVES. This line pasted whatever the
+      // lookup returned, so a name that missed anywhere upstream became `export {undefined as
+      // undefined}` in the artifact - a module exporting nothing under a name nothing can refer to.
+      for(const name of this.names.workerEntries??[]){const workerName=workerFnName(this.fnNames,null,name);lines.push(`export {${workerName} as ${workerName}};`);}
     }
     lines.push(this.vtables());
     const main = this.names.get('f_', 'main');
