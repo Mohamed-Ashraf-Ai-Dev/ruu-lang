@@ -2750,6 +2750,18 @@ function freshStringReturn(g, fnDecl, depth = 0) {
 }
 
 // One return value: does this expression hand the caller a block built here?
+// True when `fnDecl` is an extern "js" fn whose result is a string or a bytes. THE HOST BUILDS THAT
+// BLOCK IN THE PROGRAM'S OWN HEAP and keeps nothing: putStr and putBytes allocate with the program's
+// allocator and write the content, and the host holds no pointer into the result. So the block belongs
+// to the expression that called it, exactly as an `owned` extern "C" result belongs to the caller (cCall
+// hands that one over at the C boundary). freshStringReturn cannot answer this question - it reads a
+// body, and an extern has none - so before this the result was never marked fresh and NOTHING freed it:
+// 48 bytes per crossing for `t_const()`, `let s = t_const()` and `len(t_const())` alike, and the same
+// for a bytes result, for as long as the wasm host's intern cache returned one shared block and hid it.
+function externJsBlockReturn(fnDecl) {
+  return !!fnDecl?.extern && fnDecl.extern.abi === 'js'
+    && (fnDecl.extern.ret === 'string' || fnDecl.extern.ret === 'bytes');
+}
 function freshStringValue(g, fnDecl, n, depth) {
   if (!n) return false;
   if (n.type === 'Interp') return true;
@@ -2758,6 +2770,7 @@ function freshStringValue(g, fnDecl, n, depth) {
     const segs = n.callee.segments;
     if (segs.length === 1 && segs[0] === 'to_string') return true;
     const sub = g.fnByName?.get(qkey(g, segs));
+    if (externJsBlockReturn(sub)) return true;
     return !!sub && freshStringReturn(g, sub, depth + 1);
   }
   if (n.type === 'Path' && n.segments?.length === 1) {
@@ -12272,6 +12285,10 @@ FnGen.prototype.call = function (e) {
       this.ins(`  ${addr} = getelementptr i8, ptr ${v.text}, i64 0`);
       const r0 = this.reg();
       this.ins(`  ${r0} = load i64, ptr ${addr}`);
+      // A bytes block built for this expression is nobody else's: len read its header and keeps no
+      // pointer, so the block goes the way a fresh string does below. Without this the block an
+      // extern "js" fn handed back grew 96 bytes a call through `len(t_bytes(b))`.
+      if (v.fresh) this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
       return new V('i64', r0, 'uint64', { k: 'prim', name: 'uint64' });
     }
     if (v.lty !== 'ptr' || typeName(v.ty) !== 'string') throw new UnsupportedByBackend('llvm', e, 'len is only supported on strings and fixed arrays by the llvm backend yet');
@@ -12375,6 +12392,7 @@ FnGen.prototype.call = function (e) {
       const hot = this.hotMathCall(e, t.fn);
       if (hot) return hot;
     }
+    const argFrees = [];
     const argv = e.args.map((a, i) => {
       // A shared borrow of a Vec is the Vec's own pointer; these natives only read it.
       // (Borrow in general is lowered elsewhere; this unwraps it only for a std native.)
@@ -12403,20 +12421,30 @@ FnGen.prototype.call = function (e) {
         const el = this.g.vecElemOf(v.ty);
         if (!el || isAggType(el) || el.k === 'opt') throw new UnsupportedByBackend('llvm', e, `'${t.fn}' over a Vec of this element type is not in the llvm backend yet`);
       }
+      // A NATIVE THAT ONLY READS ITS STRING OR BYTES ARGUMENT AND HANDS BACK A NUMBER cannot keep the
+      // block, so a block built for this argument is freed once the call returns. STRING_VALUE_READS
+      // is the list this file already uses for exactly that question - "the block they read cannot
+      // leave the frame through them" - and a block handed out by an extern "js" fn is the case that
+      // showed it: `binary::len(t_bytes(b))` grew 96 bytes a call.
+      if (v.fresh && STRING_VALUE_READS.has(t.fn)) argFrees.push(v.text);
       return `${v.lty} ${v.text}`;
     }).join(', ') + (n.loc ? `${e.args.length ? ', ' : ''}ptr ${this.loc(e.callee).replace(', i32 ', ', i32 ')}` : '');
+    const freeArgs = () => { for (const f of argFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`); };
     if (n.ret === 'void') {
       this.ins(`  call void @${n.c}(${argv})`);
+      freeArgs();
       return new V('void', 'void', 'unit', e.ty);
     }
     const r = this.reg();
     if (n.ret === 'bool') {
       this.ins(`  ${r} = call i32 @${n.c}(${argv})`);
+      freeArgs();
       const b = this.reg();
       this.ins(`  ${b} = icmp ne i32 ${r}, 0`);
       return new V('i1', b, 'bool', e.ty);
     }
     this.ins(`  ${r} = call ${n.ret} @${n.c}(${argv})`);
+    freeArgs();
     const rv = new V(n.ret, r, typeName(e.ty), e.ty);
     // A string the native built belongs to this expression: the consumers that keep no pointer
     // (concatenation, comparison, print, len, a let whose only uses are plain reads) release it.
@@ -12512,12 +12540,16 @@ FnGen.prototype.call = function (e) {
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
     freeTemps();
     const rv = new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
+    const decl = this.g.fnByName?.get(t.fn);
+    // AN extern "js" RESULT IS THE PROGRAM'S BLOCK, string or bytes. The host allocated it in the
+    // program's heap and kept nothing, so the consumers that keep no pointer release it - the same
+    // rule an `owned` extern "C" result already gets at the C boundary. See externJsBlockReturn.
+    if (sig.ret.lty === 'ptr' && externJsBlockReturn(decl)) return fresh(rv);
     // A string this callee built belongs to the caller: every return in its body hands out a block
     // the callee built and nobody else holds (freshStringReturn), so the consumers that keep no
     // pointer release it. A callee that can return a parameter or a field is handed on unmarked,
     // which leaks rather than frees - see the identity case in freshStringReturn.
     if (sig.ret.lty === 'ptr' && typeName(sig.ret.ty) === 'string') {
-      const decl = this.g.fnByName?.get(t.fn);
       if (freshStringReturn(this.g, decl)) return fresh(rv);
       // A function that returns one of its parameters unchanged gives the caller back the very block it
       // passed in (passthroughParam). When that argument is a block the caller built in this expression -
