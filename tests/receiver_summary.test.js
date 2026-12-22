@@ -17,6 +17,10 @@
 //     or "it moved" would mean nothing
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { llvmInternals } from '../compiler/backend/llvm.js';
 
 const { escapeSummary, summaryDenyLine, bareNameCount } = llvmInternals;
@@ -48,13 +52,31 @@ test('a bare name two modules both define is counted as ambiguous', () => {
   assert.match(summaryDenyLine(h), /ambiguous=0/);
 });
 
-test('a path callee that resolves to one body moves no deny counter', () => {
-  // A bare name only resolves through the module context (qkey), so the qualified call is the one
-  // that reaches a body at all; the bare form is the ambiguous case above, not this one.
+test('a path callee that resolves to one body and keeps the pointer counts retains, not noBody', () => {
+  // Step 2 added this reason for exactly this case: there IS a body, the walk read it and said no.
+  // Sharing a counter with noBody would make the number stop saying which wall a site hit.
   const g = gen([['a::solo', { name: 'solo', body: null, params: [] }]]);
   const s = escapeSummary(g, path('a', 'solo'), 0);
-  assert.equal(s.reason, 'walk');
-  assert.equal(summaryDenyLine(g), 'summary-deny noBody=0 ambiguous=0 fieldCallable=0');
+  assert.equal(s.ok, false);
+  assert.equal(s.reason, 'retains');
+  assert.match(summaryDenyLine(g), /retains=1/);
+  assert.match(summaryDenyLine(g), /noBody=0 ambiguous=0 fieldCallable=0/);
+});
+
+test('a forwarded parameter the walk clears moves no counter at all', () => {
+  // The other half: a counter that always moves says nothing. A real build of a struct borrow
+  // forwarded to a callee that only reads a scalar field, so the emitter asks the summary and the
+  // answer is yes.
+  const d = mkdtempSync(join(tmpdir(), 'ruu-summary-int-'));
+  try {
+    const file = join(d, 'fwd.ruu');
+    writeFileSync(file, 'struct S { a: int64 }\nfn reads(h: &S) -> int64 { return h.a; }\nfn forwards(h: &S) -> int64 { return reads(h); }\nfn main() {\n  let x = S { a: 7 };\n  print(to_string(forwards(&x)));\n}\n');
+    const r = spawnSync(process.execPath, [join(process.cwd(), 'bin', 'ruu.js'), 'build', file, '--backend=llvm', '--out=' + join(d, 'out')], {
+      encoding: 'utf8', env: { ...process.env, RUU_DBG_SUMMARY: '1' }, timeout: 180000,
+    });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stderr, /summary-deny noBody=0 ambiguous=0 fieldCallable=0 retains=0/);
+  } finally { rmSync(d, { recursive: true, force: true }); }
 });
 
 test('a builtin with no body is counted as noBody, and the table still decides', () => {
