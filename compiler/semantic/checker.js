@@ -1493,9 +1493,23 @@ export class Checker {
             // The length is carried by the parameter's POSITION, not its name.
             cRet = 'bytes:' + sg.params.indexOf(lenParam) + ':' + it.retOwn;
           } else if (ret === 'string' && it.retOwn === 'borrowed') cRet = 'cstr';
+          // OWNERSHIP APPLIES TO A POINTER RETURN AND TO NOTHING ELSE. `owned` and `borrowed` say
+          // which side frees the block that a string or a bytes(len) buffer points at. On any other
+          // return they are a word that reads as an ownership claim and decides nothing, and a
+          // declaration that says one of them got no diagnostic at all - the same class as every
+          // other absence that reads as an acceptance.
+          if (it.retOwn && !bytesLen && !(ret === 'string' && !sg.ret?.cstr)) this.err('E0901', `extern "C" fn '${it.name}' says '${it.retOwn}' on a return that is not a string: owned and borrowed apply to a string return only, because they say which side frees the pointer`, it);
+          // `cstr` IS THE BORROWED SPELLING, so a declaration that writes it as a return has already
+          // said which side owns the pointer. It is refused by its own name: "returns a string, so
+          // the declaration must say which side owns it" is the right instruction for a bare
+          // `-> string` and the wrong one for a return that already said it.
+          if (sg.ret && sg.ret.cstr) this.err('E0901', `extern "C" fn '${it.name}' returns cstr, which is the spelling a borrowed string takes on the way to the C ABI, not one a declaration writes: write '-> borrowed string' (the C side keeps the pointer and Ruu copies the bytes) or '-> owned string' (the C side allocated it and Ruu frees it)`, it);
           const badP = params.findIndex(t => !(cScalar.has(t) || t === 'string' || t === 'bytes' || t === 'bytesptr' || t === 'zstr' || t === 'out:i64' || (t && (t.startsWith('callback:') || t.startsWith('struct:')))));
           if (badP >= 0) this.err('E0901', `extern "C" parameter '${sg.params[badP].name ?? badP + 1}' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer and a byte length), bytes (the same, without a NUL requirement), &mut int64 (a C int64_t* the C side writes through), a callback fn with scalar-or-string parameters and a scalar or unit result, or a struct with only scalar fields (passed by value)`, it);
-          else if (ret === 'string' && it.retOwn !== 'owned' && it.retOwn !== 'borrowed') this.err('E0901', `extern "C" fn '${it.name}' returns a string, so the declaration must say which side owns it: '-> owned string' when the C side allocated it with the C allocator and Ruu frees it, or '-> borrowed string' when the C side keeps it - a static buffer, a literal, a pointer into a library's own memory - and Ruu copies the bytes instead. There is no default because guessing it is heap corruption with no diagnostic: a borrowed pointer freed by us aborts the program in the allocator, which is what every C getter (sqlite3_errmsg, strerror, getenv) does.`, it);
+          // A `cstr` return already said which side owns the pointer, and the cstr arm above has
+          // already refused it: asking it to say so again is a second diagnostic that names the
+          // wrong fact, which is worse than one.
+          else if (ret === 'string' && !sg.ret?.cstr && it.retOwn !== 'owned' && it.retOwn !== 'borrowed') this.err('E0901', `extern "C" fn '${it.name}' returns a string, so the declaration must say which side owns it: '-> owned string' when the C side allocated it with the C allocator and Ruu frees it, or '-> borrowed string' when the C side keeps it - a static buffer, a literal, a pointer into a library's own memory - and Ruu copies the bytes instead. There is no default because guessing it is heap corruption with no diagnostic: a borrowed pointer freed by us aborts the program in the allocator, which is what every C getter (sqlite3_errmsg, strerror, getenv) does.`, it);
           else if (!(cRet === 'unit' || cScalar.has(cRet) || cRet === 'string' || cRet === 'cstr' || (cRet && (cRet.startsWith('struct:') || cRet.startsWith('bytes:'))))) this.err('E0901', 'extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, owned string or borrowed string (see docs/FFI.md: owned is a NUL-terminated pointer the C side allocated with the C library\'s own allocator, borrowed is one the C side keeps and Ruu copies), bytes(len) (a C buffer whose length the library wrote through the named parameter), or a struct with only scalar fields (returned by value)', it);
           // `cstr` is the spelling a borrowed string result takes on the way to the C ABI, so it has
           // to keep the ownership the declaration stated. Dropping it here made a borrowed return
