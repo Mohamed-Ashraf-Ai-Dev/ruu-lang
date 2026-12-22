@@ -1324,8 +1324,11 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
         const a = n.args[i];
         const bare = a && a.type === 'Borrow' ? a.operand : a;
         if (isP(bare)) {
-          // The whole borrow handed onward: only to a parameter this proof clears, recursively.
-          if (!cn || !nonRetainingBorrowParam(g, cn, i, depth + 1, seen, onlyField)) { ok = false; return; }
+          // The whole borrow handed onward: only to a parameter this proof clears, recursively. The
+          // ask goes through the summary so that one counter sees every forwarded-parameter site -
+          // today the plain walk asks directly and the diagnostic is blind to all of them - and the
+          // walk's depth and cycle set travel with it, so the answer is the same one it gave before.
+          if (!escapeSummary(g, n, i, onlyField, { depth, seen }).ok) { ok = false; return; }
         } else if (onlyField !== null && a && a.type === 'Borrow' && a.operand && a.operand.type === 'Field' && isP(a.operand.object) && a.operand.name !== onlyField) {
           // a borrow of another field cannot touch the proven one
         } else if (onlyField !== null && a && a.type === 'Borrow' && a.operand && a.operand.type === 'Field' && isP(a.operand.object)) {
@@ -1430,9 +1433,9 @@ function passthroughArg(g, callNode, i) {
 //                 guess about which body is emitted
 //   fieldCallable the callable is a value stored in a field - `(m.hash)(k)` - not a function name,
 //                 so there is no body to key a summary to at all
-const SUMMARY_DENY_REASONS = ['noBody', 'ambiguous', 'fieldCallable'];
+const SUMMARY_DENY_REASONS = ['noBody', 'ambiguous', 'fieldCallable', 'retains'];
 function summaryDeny(g, reason) {
-  (g._summaryDeny ??= { noBody: 0, ambiguous: 0, fieldCallable: 0 })[reason] += 1;
+  (g._summaryDeny ??= { noBody: 0, ambiguous: 0, fieldCallable: 0, retains: 0 })[reason] += 1;
 }
 // One line, printed only when RUU_DBG_SUMMARY is set. A summary that denies everywhere and a
 // summary that works look identical from the outside without this, and only a leak number would
@@ -1466,7 +1469,7 @@ function calleeShape(callNode) {
 }
 // The summary for one (callee, slot). `ok` is today's answer from the existing walk, so a caller can
 // be moved onto this function without changing what the compiler emits.
-function escapeSummary(g, callNode, i, onlyField = null) {
+function escapeSummary(g, callNode, i, onlyField = null, ctx = null) {
   const shape = calleeShape(callNode);
   if (shape === 'field') { summaryDeny(g, 'fieldCallable'); return { ok: false, reason: 'fieldCallable' }; }
   if (shape !== 'path') { summaryDeny(g, 'noBody'); return { ok: false, reason: 'noBody' }; }
@@ -1476,10 +1479,20 @@ function escapeSummary(g, callNode, i, onlyField = null) {
   // A builtin has no Ruu body to read, so it can clear the veto only through the non-retaining
   // table, which states the emitter fact instead. The default stays deny: no row, no clearing.
   if (!g.fnByName?.get(key)) { summaryDeny(g, 'noBody'); return { ok: !!nonRetainingCallee(key), reason: 'noBody' }; }
+  // Inside the walk the ask carries the walk's own depth and cycle set, so the predicate and its
+  // limits are the same ones the direct recursive call used and the answer cannot move. A site asked
+  // from the emitter has no context and goes through the cache at depth 0.
+  if (ctx) {
+    const ok = nonRetainingBorrowParam(g, key, i, ctx.depth + 1, ctx.seen, onlyField);
+    if (!ok) summaryDeny(g, 'retains');
+    return { ok, reason: ok ? 'walk' : 'retains' };
+  }
   g._nonRetainCache ??= new Map();
   const ck = key + ':' + i + (onlyField ? ':' + onlyField : '');
   if (!g._nonRetainCache.has(ck)) g._nonRetainCache.set(ck, nonRetainingBorrowParam(g, key, i, 0, new Set(), onlyField));
-  return { ok: g._nonRetainCache.get(ck), reason: 'walk' };
+  const ok = g._nonRetainCache.get(ck);
+  if (!ok) summaryDeny(g, 'retains');
+  return { ok, reason: ok ? 'walk' : 'retains' };
 }
 function borrowClearedAt(g, callNode, i) {
   return escapeSummary(g, callNode, i).ok;

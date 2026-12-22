@@ -35,7 +35,7 @@ const PINNED = {
   bareNameCount: { params: ['g', 'bare'], length: 2 },
   calleeShape: { params: ['callNode'], length: 1 },
   capDefines: { params: ['opts'], length: 1 },
-  escapeSummary: { params: ['g', 'callNode', 'i', 'onlyField = null'], length: 3 },
+  escapeSummary: { params: ['g', 'callNode', 'i', 'onlyField = null', 'ctx = null'], length: 3 },
   findZig: { params: [], length: 0 },
   firstNodeWhere: { params: ['unit', 'pred'], length: 2 },
   firstUseOfModule: { params: ['unit', 'prefix'], length: 2 },
