@@ -3167,7 +3167,25 @@ function freshStructReturn0(g, fnDecl, depth = 0) {
       continue;
     }
     if (r && r.type === 'Call' && r.callee?.type === 'Path' && Array.isArray(r.callee.segments)) {
-      const sub = freshStructReturn(g, declOrCount(g, qkey(g, r.callee.segments), 'freshStructReturn/ret'), depth + 1);
+      const nm = qkey(g, r.callee.segments);
+      // THE MISS ASKS THE TABLE. A std native has no declaration in fnByName, so this proof never ran
+      // on it and answered the same null a walked body that keeps its argument returns - the caller's
+      // caller then owns nothing it should free, and the Result wrapper leaks. FRESH_RESULT_RETURNS
+      // is the table for natives whose Result body was read. It is asked ONLY at the miss, so a
+      // declaration that exists is still judged by its body and no row can override one.
+      //
+      // A table answer carries no TYPE: the AST call node has none at this pass, and the row is a
+      // claim about the wrapper, not about the payload. So it is accepted only where there is no
+      // type to agree with - a body whose single return is that call. A body with several returns
+      // must agree on a type, and this proof will not accept one it cannot type.
+      // ASKED BEFORE THE LOOKUP, not after it. declOrCount RECORDS the absence when it misses, so a
+      // table consult that runs after it leaves the census unchanged by construction - the count is
+      // of lookups, not of proofs. The table is asked first; the lookup (and its count) happens only
+      // when the table has nothing to say.
+      const fromTable = rets.length === 1 && freshResultReturn(nm);
+      const sub = fromTable
+        ? { tyName: null, litFields: null }
+        : freshStructReturn(g, declOrCount(g, nm, 'freshStructReturn/ret'), depth + 1);
       if (!sub) return null;
       if (ty === null) ty = sub.tyName;
       else if (ty !== sub.tyName) return null;
@@ -9390,6 +9408,15 @@ class FnGen {
         // never freed at all, so every fs::read_bytes in a loop leaked its payload.
         if (process.env.RUU_DBG_LET && s.name === 'b') console.error('DBG b freeAtEnd=' + s.freeAtEnd + ' freshLet=' + v.freshLet + ' fresh=' + v.fresh + ' ty=' + typeName(v.ty) + ' init=' + (s.init && s.init.type));
         if (s.freeAtEnd && s.init && v.freshLet && (typeName(v.ty) === 'string' || typeName(v.ty) === 'bytes') && !s.shield) this.frees().push({ name: s.name });
+        // AN AGGREGATE THE BINDING OWNS. A Result, enum or struct built by this expression is this
+        // binding's own block - nothing else holds it - and the reads-only proof behind freeAtEnd is
+        // what says no other name can reach it before the binding dies. Strings and bytes take the
+        // branch above and a Vec has its own release below, so this is the remaining shape: without
+        // it `let r = core::ok(x)` kept its wrapper on every call, 1 block of 16 bytes each, after
+        // the clone was already gone.
+        if (s.freeAtEnd && s.init && v.freshLet && v.lty === 'ptr' && !s.shield
+            && v.ty && isAggType(v.ty) && !isVecTy(v.ty)
+            && typeName(v.ty) !== 'string' && typeName(v.ty) !== 'bytes') this.frees().push({ name: s.name });
         // A reassigned string local owns the value it holds when the binding dies only if that
         // value was one this block built; the flag the assignment path maintains says which, so
         // the end-free is conditional on it rather than assumed.
@@ -10467,6 +10494,11 @@ FnGen.prototype.maybeClone = function (v) {
   // the value itself: nothing can read or write it through the source again
   // (compiler/ir/takes.js).
   if (v.owned) return v;
+  // A FRESH value is a temporary this expression built, so a consumer may take it exactly as it
+  // takes an $owned read: nobody else can reach the block, and cloning it would duplicate a value
+  // that has no other holder. Measured: `let r = core::ok(x)` allocated the wrapper AND a clone of
+  // it, 2 blocks of 16 bytes per call.
+  if (v.fresh) return v;
   if (isVecTy(v.ty)) {
     // A Vec read out of an element, a field or a dereference leaves its source alive, and the
     // checker does not call that a move, so the value must be copied here, as the interpreter
@@ -11828,7 +11860,12 @@ FnGen.prototype.coreCall = function (e, name) {
       this.ins(`  ${slot} = getelementptr i8, ptr ${blk}, i64 8`);
       this.ins(`  store ${a.lty} ${a.text}, ptr ${slot}`);
     }
-    return new V('ptr', blk, typeName(ty), ty);
+    // THE WRAPPER IS THIS EXPRESSION'S BLOCK. The alloc three lines up built it and nothing else
+    // holds it, so it is fresh in the sense the rest of this file uses: a let binding takes it
+    // instead of cloning it, and a value dropped at the end of a statement is freed instead of
+    // stranded. Measured on a loop calling core::ok: 1 block of 16 bytes per call dropped, 2 per
+    // call when let-bound, both before this line.
+    return fresh(new V('ptr', blk, typeName(ty), ty));
   }
   if (name === 'core::err') {
     const code = this.expr(e.args[0]);
