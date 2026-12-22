@@ -73,6 +73,20 @@ on:
           fall back). Set this for an app that draws with kitfont::build_device. Left "false" for the
           demos that never touch kitfont, which would have nothing to assert.
         default: "false"
+      require_log:
+        description: >-
+          Extended regular expression(s) the app's own output must match, or empty for no check.
+          Several are separated by ";;", and every one must match a line - a list that stopped at
+          its first hit would assert one line and look like it asserted all of them. The patterns are
+          matched with grep -E against `adb logcat -d -s ruu:I`, which is where print goes on Android
+          (an app has no stdout). Setting this also asserts that the wrapper reported
+          "program stopped: code 0" - an app that printed the right lines and then died has not
+          passed. Use it for a console example whose point is its printed output; a demo that never
+          returns leaves it empty. A value that is only whitespace is treated as empty and FAILS, because
+          grep -E would otherwise match the logcat line's own column padding and assert nothing.
+          Example for a console program that prints four lines:
+          words 18 distinct 12 capacity 16;;consistent true
+        default: ""
   # Nightly, alongside the rest of the battery: a 27/27 from a manual dispatch is a number from
   # a day nobody recorded. This is the ubuntu x86_64 run, which records the ABIs and whether the
   # arm64-only APK installs through translation.
@@ -372,6 +386,7 @@ jobs:
           # they always did. Set, it is the package the app stage installs and screenshots.
           RUU_APP_PACKAGE: ${{ steps.app.outputs.requested }}
           RUU_REQUIRE_KITFACE: ${{ inputs.require_kitface }}
+          RUU_REQUIRE_LOG: ${{ inputs.require_log }}
           # Seconds between launch and capture. The app stage fails if no usable PNG comes back.
           RUU_APP_WAIT: "8"
         run: |

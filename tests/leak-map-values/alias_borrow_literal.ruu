@@ -1,0 +1,9 @@
+struct B { xs: Vec<string> }
+fn add(b: &mut B, s: string) { b.xs.push(s); }
+fn main() {
+  var b = B { xs: Vec::new() };
+  var r = &mut b;
+  var i: int32 = 0;
+  while i < 5 { add(r, "k"); i += 1; }
+  print("n " + to_string(b.xs.len()));
+}
