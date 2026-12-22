@@ -5609,6 +5609,17 @@ function minizSourceHash() {
   return minizSources;
 }
 const minizBuildTried = new Map();
+// WHY the last attempt to produce a vendored archive failed, kept so the refusal can say it. An
+// archive that was never built and a build that was attempted and failed used to read identically -
+// both surfaced as "no prebuilt archive" - and on 22 Dec a device job died that way while the real
+// cause was RUU_ZIG naming a zig that no longer existed. The build's own stderr is kept for the same
+// reason: the script already says what went wrong, and the compiler was throwing it away.
+const vendorBuildNotes = new Map();
+const vendorNote = (lib) => vendorBuildNotes.get(lib) ?? '';
+function noteVendorFailure(lib, message) {
+  const tail = String(message ?? '').trim().split('\n').filter(Boolean).slice(-3).join(' | ');
+  vendorBuildNotes.set(lib, tail ? ` The attempt to build it failed: ${tail}` : ' The attempt to build it failed.');
+}
 // The triple that builds this target's archive. A host build uses the host's own triple, the same
 // one sqlite's build.sh names; an Android archive is per ABI, so it is the target's own triple.
 function minizTriple(target) {
@@ -5620,7 +5631,11 @@ function minizCachedArchive(target) {
   if (minizBuildTried.has(suf)) return minizBuildTried.get(suf);
   minizBuildTried.set(suf, null);
   let zig, zigVersion;
-  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); } catch { return null; }
+  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); }
+  catch (e) {
+    noteVendorFailure('miniz', `zig could not be run (RUU_ZIG=${process.env.RUU_ZIG ?? 'unset'}, resolved ${zig ?? 'nothing'}): ${e.message}`);
+    return null;
+  }
   const name = `libminiz-${suf}.a`;
   const dirName = `miniz-${zigVersion}-${minizSourceHash()}`;
   const places = stbCacheDirs().map((d) => join(d, 'vendor', dirName));
@@ -5637,7 +5652,8 @@ function minizCachedArchive(target) {
       renameSync(tmp, join(dir, name));
       minizBuildTried.set(suf, join(dir, name));
       return join(dir, name);
-    } catch {
+    } catch (e) {
+      noteVendorFailure('miniz', e.stderr ? String(e.stderr) : e.message);
       try { unlinkSync(tmp); } catch { /* nothing to clean */ }
     }
   }
@@ -5657,7 +5673,11 @@ function minizWasmArchive() {
   if (minizBuildTried.has(suf)) return minizBuildTried.get(suf);
   minizBuildTried.set(suf, null);
   let zig, zigVersion;
-  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); } catch { return null; }
+  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); }
+  catch (e) {
+    noteVendorFailure('miniz', `zig could not be run (RUU_ZIG=${process.env.RUU_ZIG ?? 'unset'}, resolved ${zig ?? 'nothing'}): ${e.message}`);
+    return null;
+  }
   const name = `libminiz-${suf}.a`;
   const packaged = join(fileURLToPath(MINIZ_DIR), name);
   if (existsSync(packaged)) { minizBuildTried.set(suf, packaged); return packaged; }
@@ -5692,7 +5712,11 @@ function pcre2CachedArchive(target) {
   if (pcre2BuildTried.has(suf)) return pcre2BuildTried.get(suf);
   pcre2BuildTried.set(suf, null);
   let zig, zigVersion;
-  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); } catch { return null; }
+  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); }
+  catch (e) {
+    noteVendorFailure('PCRE2', `zig could not be run (RUU_ZIG=${process.env.RUU_ZIG ?? 'unset'}, resolved ${zig ?? 'nothing'}): ${e.message}`);
+    return null;
+  }
   const name = `libpcre2-${suf}.a`;
   const dirName = `pcre2-${zigVersion}-${pcre2SourceHash()}`;
   const places = stbCacheDirs().map((d) => join(d, 'vendor', dirName));
@@ -5709,7 +5733,8 @@ function pcre2CachedArchive(target) {
       renameSync(tmp, join(dir, name));
       pcre2BuildTried.set(suf, join(dir, name));
       return join(dir, name);
-    } catch {
+    } catch (e) {
+      noteVendorFailure('PCRE2', e.stderr ? String(e.stderr) : e.message);
       try { unlinkSync(tmp); } catch { /* nothing to clean */ }
     }
   }
@@ -5749,7 +5774,11 @@ function pcre2WasmArchive() {
   if (pcre2BuildTried.has(suf)) return pcre2BuildTried.get(suf);
   pcre2BuildTried.set(suf, null);
   let zig, zigVersion;
-  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); } catch { return null; }
+  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); }
+  catch (e) {
+    noteVendorFailure('PCRE2', `zig could not be run (RUU_ZIG=${process.env.RUU_ZIG ?? 'unset'}, resolved ${zig ?? 'nothing'}): ${e.message}`);
+    return null;
+  }
   const name = `libpcre2-${suf}.a`;
   const packaged = join(fileURLToPath(PCRE2_DIR), name);
   if (existsSync(packaged)) { pcre2BuildTried.set(suf, packaged); return packaged; }
@@ -5802,8 +5831,8 @@ export function vendorRefusal(feature, libs, how, target) {
   const asked = target && (target.name ?? target.triple);
   const triple = target && target.triple && target.triple !== asked ? ` (zig triple ${target.triple})` : '';
   return target
-    ? `${feature} is not available for --target=${asked}${triple}: no prebuilt ${libs} archive for this target exists yet (build it with ${how}).${where} Or leave ${feature.split(' ')[0]} out.`
-    : `${feature} is not available on this machine: no ${libs} archive has been built for it (build it with ${how}).${where}`;
+    ? `${feature} is not available for --target=${asked}${triple}: no prebuilt ${libs} archive for this target exists yet (build it with ${how}).${where}${vendorNote(libs)} Or leave ${feature.split(' ')[0]} out.`
+    : `${feature} is not available on this machine: no ${libs} archive has been built for it (build it with ${how}).${where}${vendorNote(libs)}`;
 }
 // The host framebuffer shim (fb/shim_env.c), compiled once and cached on disk by the hash of its
 // source: a host build of a gfx program links it, and a person building one should not have to know
