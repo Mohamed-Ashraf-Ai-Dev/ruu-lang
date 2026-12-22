@@ -36,6 +36,38 @@ const GATES_ON_ITS_OWN = new Map([
   ['arabic-gate', 'the Arabic positioning gate, whose four exit codes make a refusal red rather than a pass'],
 ]);
 
+// AND THERE IS A THIRD KIND: a lane deliberately off the pull_request path. These jobs run tests and
+// are NOT in the verdict job's needs, because they cannot block a landing - none of them is one of the
+// nine required contexts - and they were moved off the PR path so a sixth test lane could have a slot.
+// An entry here is a claim that has to hold in BOTH directions: the job must not be read by the
+// verdict, and its own condition must keep it off a pull request. The test below fails if either
+// stops being true, so putting one of them back on the PR path without putting it back in needs is
+// still caught - which is the whole point of this file.
+const OFF_THE_PULL_REQUEST_PATH = new Map([
+  ['kitfont-device', 'a device artifact, not a required context: it runs on a main push, the nightly, a tag and a dispatch'],
+  ['sdl3', 'an archive build, not a required context: it runs on a main push, the nightly, a tag and a dispatch'],
+]);
+
+// A job is off the pull_request path when its own condition names pull_request and cannot be true on
+// one. Read from the text rather than trusted from the map above.
+function offThePullRequestPath(text, jobId) {
+  const lines = text.split('\n');
+  const start = lines.findIndex((l) => l === `  ${jobId}:`);
+  if (start === -1) return false;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^ {2}[A-Za-z0-9_-]+:\s*$/.test(lines[i])) break;
+    const m = /^ {4}if:\s*(.+)$/.exec(lines[i]);
+    if (!m) continue;
+    const c = m[1];
+    // It admits a pull request if it tests for that event name, by equality or by prefix.
+    if (/event_name\s*==\s*'pull_request'/.test(c)) return false;
+    if (/startsWith\(\s*github\.event_name/.test(c)) return false;
+    // Otherwise it has to name a trigger that is not a pull request, or it excuses nothing.
+    return /workflow_dispatch/.test(c) || /refs\/heads\/main/.test(c) || /refs\/tags\//.test(c);
+  }
+  return false;
+}
+
 // Every job id the workflow declares: two spaces of indent, an identifier, a colon, nothing else.
 function jobIds(text) {
   const ids = [];
@@ -92,7 +124,10 @@ function lanes(text) {
 function unreadLanes(text) {
   const needs = needsOf(text, 'test');
   if (needs === null) throw new Error('the verdict job (test) declares no needs list');
-  return lanes(text).filter((id) => id !== 'test' && !needs.includes(id) && !GATES_ON_ITS_OWN.has(id));
+  return lanes(text).filter((id) => id !== 'test'
+    && !needs.includes(id)
+    && !GATES_ON_ITS_OWN.has(id)
+    && !(OFF_THE_PULL_REQUEST_PATH.has(id) && offThePullRequestPath(text, id)));
 }
 
 test('the verdict job reads every lane in this file', () => {
@@ -112,7 +147,7 @@ test('the verdict job reads every lane in this file', () => {
 
 test('control: dropping a lane from needs has to fail it, whichever lane', () => {
   const text = readFileSync(CI, 'utf8');
-  for (const lane of ['std-differential', 'kitfont-device', 'sdl3', 'test-lanes']) {
+  for (const lane of ['std-differential', 'test-lanes']) {
     const needs = needsOf(text, 'test');
     const trimmed = needs.filter((id) => id !== lane);
     const mutated = text.replace(/^( {4}needs: \[)(.*)(\]\s*)$/m, `$1${trimmed.join(', ')}$3`);
@@ -127,4 +162,16 @@ test('control: a new lane outside needs has to fail it', () => {
   const grown = `${text}\n  newlane:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --test tests/whatever.test.js\n`;
   assert.ok(lanes(grown).includes('newlane'), 'the control did not add a lane');
   assert.deepEqual(unreadLanes(grown), ['newlane'], 'a new lane that nothing reads was not reported');
+});
+
+test('control: a job listed as off the pull_request path is only excused while its condition says so', () => {
+  const text = readFileSync(CI, 'utf8');
+  for (const [id, why] of OFF_THE_PULL_REQUEST_PATH) {
+    // The claim has two halves and both are checked: it is not read by the verdict, and its own
+    // condition is what keeps it off a pull request. If someone deletes that condition the job is
+    // back on the PR path with nothing reading it, and the first assertion here is what goes red.
+    assert.equal(needsOf(text, 'test').includes(id), false, `${id} is listed as off the PR path (${why}) and is still in the verdict job's needs`);
+    assert.ok(offThePullRequestPath(text, id), `${id} is listed as off the PR path (${why}) and its own condition no longer says so, so it is a lane on the pull_request path that nothing reads`);
+    assert.ok(lanes(text).includes(id), `${id} is listed as off the PR path (${why}) and no longer runs tests; delete the entry`);
+  }
 });
