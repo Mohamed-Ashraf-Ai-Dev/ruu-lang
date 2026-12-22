@@ -3452,17 +3452,14 @@ function vecHandoffSource(g, stmts, tail, assignNode, destName) {
 // the setup runs before anything is emitted - so the position has to come from the program itself.
 // Returns null when the program never calls the module, which is the one case where there is
 // genuinely no line to point at: the caller then refuses without a position rather than inventing one.
-function firstUseOfModule(unit, prefix) {
+function firstNodeWhere(unit, pred) {
   let hit = null;
   const seen = new Set();
   const walk = (n) => {
     if (hit || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
     if (Array.isArray(n)) { for (const x of n) walk(x); return; }
-    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)) {
-      const name = n.callee.segments.join('::');
-      if (name.startsWith(prefix)) { hit = n; return; }
-    }
+    if (pred(n)) { hit = n; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved') continue;
       if (v && typeof v === 'object') walk(v);
@@ -3471,7 +3468,9 @@ function firstUseOfModule(unit, prefix) {
   walk(unit);
   return hit;
 }
-
+function firstUseOfModule(unit, prefix) {
+  return firstNodeWhere(unit, (n) => n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments) && n.callee.segments.join('::').startsWith(prefix));
+}
 // A value handed around during emission: the LLVM type, the text of the SSA name or
 // constant, the Ruu type name where a runtime call needs it (checked arithmetic), and
 // the resolved IR type object when the value is an aggregate or decimal.
@@ -12981,7 +12980,7 @@ export function assertBranchConditionsDefined(header, body) {
   }
 }
 
-export const llvmInternals = { Generator, hostShimObject, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
+export const llvmInternals = { Generator, firstNodeWhere, firstUseOfModule, hostShimObject, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
 
 const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm backend.
 // Mirrors compiler/backend/runtime.js and the interpreter for the subset the backend
