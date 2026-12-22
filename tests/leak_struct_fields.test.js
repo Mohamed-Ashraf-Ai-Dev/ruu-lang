@@ -73,7 +73,14 @@ test('a struct field built by the callee costs what the record says per iteratio
     str_lit: { blocks: 0, bytes: 0 },   // a literal is read-only data; nothing to free, block freed
     vec_path: { blocks: 0, bytes: 0 },  // a Vec the callee bound once to Vec::new()
     nest: { blocks: 0, bytes: 0 },      // the inner struct's own block: freed once a move-type literal is owned
-    str_path: { blocks: 2, bytes: 48 }, // no rule: a concat folded to a static string
+    // Was 2.00 / 48.00, and the reason recorded here was "no rule: a concat folded to a static
+    // string". The fold is right and the leak was somewhere else: 48 B is two 24 B S blocks, the
+    // callee's return value and the caller's clone, and the field held no heap block at all. The
+    // return proof refused the whole callee because a string field was not a scalar, so the caller
+    // cloned a block it could have taken. A string value that owns nothing (a literal, a folded
+    // concatenation, or a local bound once to one of those) no longer refuses the return, and the
+    // row reads 0.00. Measured red at ffec6fd4 and green at the head that carries this line.
+    str_path: { blocks: 0, bytes: 0 },
     share: { blocks: 2, bytes: 48 },    // no rule: the field takes a parameter the caller owns
     // A string local whose own value is a fresh temporary and whose loop appends to it: the init
     // block is the local's, nobody else has seen it, and the first append copies it into the cell's
@@ -152,10 +159,12 @@ test('the free path is taken for a literal field and a Vec path, and refused for
     assert.equal(b.status, 0, `${name}: ${b.stdout}${b.stderr}`);
     return b.stderr.split('\n').filter((l) => l.startsWith('[structfree]')).join('\n');
   };
-  for (const name of ['str_lit', 'vec_path', 'nest', 'scalars']) {
+  // str_path joins this list with the return-proof fix: its string field owns nothing, so the callee
+  // built exactly one block and the caller takes it rather than cloning it. share stays below.
+  for (const name of ['str_lit', 'str_path', 'vec_path', 'nest', 'scalars']) {
     assert.match(decisions(name), /free=true/, `${name}: the struct free was not taken:\n${decisions(name)}`);
   }
-  for (const name of ['str_path', 'share']) {
+  for (const name of ['share']) {
     const d = decisions(name);
     assert.match(d, /free=false/, `${name}: the free must stay refused`);
     assert.doesNotMatch(d, /free=true/, `${name}: a free was taken where no rule exists`);
@@ -192,7 +201,10 @@ test('a proven-fresh call result is taken, not cloned', { timeout: 600000 }, () 
   for (const name of ['scalars', 'str_lit', 'vec_path']) {
     assert.doesNotMatch(main(name), /ruuh_clone_struct/, `${name}: the caller still clones the callee's block`);
   }
-  for (const name of ['str_path', 'share']) {
+  // str_path left this list with the return-proof fix: its field owns nothing, so the callee's block
+  // is the only block it built and the caller takes it. share stays: its field is a parameter the
+  // caller still owns, and the clone is what keeps the callee's block from being taken.
+  for (const name of ['share']) {
     assert.match(main(name), /ruuh_clone_struct/, `${name}: the clone must stay while the field has no rule`);
   }
 });

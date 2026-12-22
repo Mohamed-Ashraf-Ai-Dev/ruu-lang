@@ -1,0 +1,15 @@
+// A string built in the argument position and consumed by a callee that copies it: the buffer has no
+// binding to free it, and the callee keeps no reference, so the call site is the only place that can.
+fn takes_string(s: string) -> int32 {
+  return len(s) as int32;
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int32 = 0;
+  while i < 2000 {
+    acc = acc + (takes_string("a" + to_string(i)) as int64);
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}

@@ -174,7 +174,7 @@ const mtrackBuild = (() => {
 function exact(cmd, args) {
   if (mtrackBuild) return { err: mtrackBuild };
   const r = spawnSync(cmd, args, { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: mtrackSo } });
-  const m = /LIVE total=(\d+) bytes=(\d+) load=([\d.]+) lost_insert=(\d+) lost_chain=(\d+)/.exec(r.stderr || '');
+  const m = /LIVE total=(\d+) bytes=(\d+) load=([\d.]+) lost_insert=(\d+) lost_chain=(\d+) allocs=(\d+)/.exec(r.stderr || '');
   if (r.status !== 0 || !m) {
     const why = ((r.stderr || '') + (r.stdout || '')).trim().split('\n').slice(-2).join(' | ');
     return { err: `exit ${r.status} under the counter: ${why}` };
@@ -184,6 +184,7 @@ function exact(cmd, args) {
   // testing lane hit exactly that with rebind_push and a mode argument it does not take. Every
   // fixture prints "done ... <n> ..." as its last line, so the row proves it iterated: the run is
   // counted only if the program reached its own end and echoed the n it was given.
+  const allocs = Number(m[6]);
   const out = r.stdout || '';
   // The runner pads numeric arguments to a constant width (see argsFor), so the echo is compared
   // against the VALUE the fixture parsed, not against the text that carried it: `000000500000` is
@@ -197,7 +198,7 @@ function exact(cmd, args) {
   const lostInsert = Number(m[4]), lostChain = Number(m[5]);
   const saturated = /LIVE SATURATED/.test(r.stderr || '');
   return {
-    blocks: Number(m[1]), bytes: Number(m[2]), load: Number(m[3]), lostInsert, lostChain, saturated,
+    blocks: Number(m[1]), bytes: Number(m[2]), load: Number(m[3]), lostInsert, lostChain, saturated, allocs,
     ran, out: out.trim().split('\n').slice(-1)[0] || '',
   };
 }
@@ -247,7 +248,7 @@ for (const b of BACKENDS) {
     // print the residual rather than the two-decimal quotient: a row that prints 0.00 and is called a
     // leak tells a reader nothing.
     let exactDeltaBlocks = null, exactDeltaBytes = null;
-    let boundedBytes = null, boundedAt = null, exactLoad = null, exactLive = null;
+    let boundedBytes = null, boundedAt = null, exactLoad = null, exactLive = null, allocsPer = null;
     if (b.name === 'llvm' && s.kind === 'bounded') {
       // A bounded row is not a rate: it asserts a total at a named n, because its per-iteration
       // rate falls with n and a rate floor would be a claim about n that nobody made.
@@ -268,6 +269,10 @@ for (const b of BACKENDS) {
         exactLoad = e1.load;
       } else {
         blocksPer = (e2.blocks - e1.blocks) / rowN; bytesPer = (e2.bytes - e1.bytes) / rowN;
+        // HOW MANY TIMES THE SHAPE ASKED FOR MEMORY, per iteration. A freed row's flat pair is
+        // evidence only if the shape built something: a fixture that constructs a static literal
+        // allocates nothing at all, so its pair is flat for the same reason an empty loop's is.
+        allocsPer = (e2.allocs - e1.allocs) / rowN;
         exactDeltaBlocks = e2.blocks - e1.blocks; exactDeltaBytes = e2.bytes - e1.bytes;
         baselineBlocks = e1.blocks; ran = e1.ran && e2.ran; tail = e1.out;
         exactLoad = e1.load; exactLive = e1.blocks;
@@ -278,7 +283,7 @@ for (const b of BACKENDS) {
     // row the counter cannot reach (the node-hosted ones, where it counts node's heap and is an upper
     // bound). Which instrument judged a row is in the log, per row, so nobody has to infer it.
     const instrument = b.name !== 'llvm' ? 'peak RSS (node heap)' : exactErr ? 'none' : 'exact counter';
-    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, ran, tail });
+    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, allocsPer, ran, tail });
   }
 }
 
