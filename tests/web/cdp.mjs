@@ -1,24 +1,34 @@
 // Minimal Chrome DevTools Protocol driver (no npm): launches headless Chrome, opens a page,
 // evaluates expressions, takes screenshots and collects console output.
-import { spawn } from 'node:child_process';
+import { launchChromeOnPort } from '../_chrome_page.mjs';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function launch({ port = 9333 + Math.floor(Math.random() * 500), args = [] } = {}) {
+// THE PORT IS THE OS'S, NOT A NUMBER WE DREW. This defaulted to `9333 + Math.floor(Math.random() *
+// 500)`, which overlaps tests/chrome_driver.mjs's 9300..9899 range over five hundred ports - so the
+// two harnesses could collide with each other, not only with another job on the runner. launch()
+// now asks the OS (--remote-debugging-port=0) and learns the port from Chrome's own "DevTools
+// listening on" line. No caller passed a port, so there is none to keep compatible; a caller that
+// wants one gets the OS's and reads it back off the returned api.
+export async function launch({ args = [], bin = 'google-chrome' } = {}) {
   if (process.env.RUU_BROWSER) return (await import('./pwcdp.mjs')).launch();
-  const dir = mkdtempSync(join(tmpdir(), 'ruu-chrome-'));
-  const proc = spawn('google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
-    '--autoplay-policy=no-user-gesture-required', `--remote-debugging-port=${port}`, `--user-data-dir=${dir}`,
-    '--window-size=900,900', ...args, 'about:blank'], { stdio: 'ignore' });
+  const launched = await launchChromeOnPort(['--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
+    '--autoplay-policy=no-user-gesture-required', '--window-size=900,900', ...args, 'about:blank'],
+    { bin, deadlineMs: 15000 });
+  const port = launched.port;
+  const proc = launched.child;
   let targets = null;
   for (let i = 0; i < 100 && !targets; i++) {
     await sleep(100);
     try { targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); } catch { /* not up yet */ }
   }
-  if (!targets) { proc.kill(); throw new Error('chrome did not start'); }
+  if (!targets) {
+    proc.kill();
+    throw new Error(`the browser started on port ${port} but no page target answered within 10 s (chrome stderr tail ${JSON.stringify(launched.stderrTail())}) - a harness condition, not a failure of the page under test`);
+  }
   const page = targets.find((t) => t.type === 'page');
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
@@ -33,6 +43,9 @@ export async function launch({ port = 9333 + Math.floor(Math.random() * 500), ar
   const send = (method, params = {}) => new Promise((res, rej) => { const i = ++id; pending.set(i, { res, rej }); ws.send(JSON.stringify({ id: i, method, params })); });
   await send('Runtime.enable'); await send('Page.enable');
   const api = {
+    // WHICH PORT, so a caller can say it and a test can check it: the value is the one Chrome
+    // reported, not one this file chose.
+    port,
     send, logs, listeners,
     async goto(url) { await send('Page.navigate', { url }); await sleep(300); },
     async eval(expr) {

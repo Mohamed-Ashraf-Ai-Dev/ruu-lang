@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawnBrowser, stopBrowser, removeDir } from './browser_group.mjs';
+import { launchChromeOnPort } from './_chrome_page.mjs';
 import { join } from 'node:path';
 
 export const chromeBin = ['google-chrome', 'chromium', 'chromium-browser'].find((b) => spawnSync('which', [b]).status === 0);
@@ -21,9 +22,21 @@ const READY_POLL_MS = 200;
 
 // Opens file:// url at a phone-sized viewport, hands `use` a page object, always cleans up.
 export async function withPage(url, use, { width = 390, height = 800, dpr = 2, args = ['--disable-gpu'], readyMs = READY_MS } = {}) {
-  const prof = mkdtempSync(join(tmpdir(), 'ruu-chr-'));
-  const port = 9300 + Math.floor(Math.random() * 600);
-  const chrome = spawnBrowser(chromeBin, ['--headless=new', '--no-sandbox', ...args, `--remote-debugging-port=${port}`, `--user-data-dir=${prof}`, 'about:blank'], { stdio: 'ignore' });
+  // THE PORT IS THE OS'S, NOT A NUMBER WE DREW. This used to be `9300 + Math.floor(Math.random() *
+  // 600)` - six hundred ports shared by every job on the runner, and the same range family as
+  // tests/web/cdp.mjs, so two harnesses could collide with each other as well as with another job.
+  // That is the defect that cost #436 a gate: the browser could not be reached and the failure was
+  // reported as a failed canvas test, which is the wrong error and worse than the flake.
+  //
+  // launchChromeOnPort asks the OS for the port and learns it from Chrome's own "DevTools listening
+  // on" line. spawnBrowser is passed in because the process group is this file's to own - stopBrowser
+  // can only reap a group that was spawned detached here - and the launch failure is a named
+  // ChromeLaunchError rather than a poll that runs out.
+  const launched = await launchChromeOnPort(['--headless=new', '--no-sandbox', ...args, 'about:blank'],
+    { bin: chromeBin, spawnFn: spawnBrowser, deadlineMs: readyMs });
+  const port = launched.port;
+  const chrome = launched.child;
+  const prof = launched.profile;
   try {
     let target;
     const polls = Math.max(1, Math.ceil(readyMs / READY_POLL_MS));
@@ -40,7 +53,7 @@ export async function withPage(url, use, { width = 390, height = 800, dpr = 2, a
       throw new Error(
         `the browser did not start: no page target on port ${port} after ${Date.now() - started} ms ` +
         `(${polls} polls of ${READY_POLL_MS} ms, ceiling ${readyMs} ms, binary ${chromeBin ?? 'none found'}, ` +
-        `last poll: ${lastError}). A cold Chrome on a loaded runner is the usual cause; this is a ` +
+        `last poll: ${lastError}; chrome stderr tail ${JSON.stringify(launched.stderrTail())}). A cold Chrome on a loaded runner is the usual cause; this is a ` +
         `harness condition, not a failure of the program under test.`,
       );
     }

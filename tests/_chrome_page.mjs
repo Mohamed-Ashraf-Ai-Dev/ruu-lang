@@ -328,10 +328,14 @@ export class ChromeLaunchError extends Error {
   }
 }
 
-export async function launchChromeOnPort(extraArgs = [], { bin = 'google-chrome', deadlineMs = 20000 } = {}) {
+export async function launchChromeOnPort(extraArgs = [], { bin = 'google-chrome', deadlineMs = 20000, spawnFn = spawn } = {}) {
   const profile = mkdtempSync(join(tmpdir(), 'ruu-port-'));
   const started = Date.now();
-  const child = spawn(bin, [...extraArgs, '--remote-debugging-port=0', `--user-data-dir=${profile}`],
+  // THE CALLER MAY OWN THE SPAWN. tests/browser_group.mjs spawns detached and records the process
+  // group, and a browser not spawned there cannot be reaped by stopBrowser() - so a harness that
+  // already launches through spawnBrowser() passes it here instead of losing that ownership to get
+  // an OS-chosen port. One launcher, two spawn policies, no second port.
+  const child = spawnFn(bin, [...extraArgs, '--remote-debugging-port=0', `--user-data-dir=${profile}`],
     { stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';
   let exited = null;
@@ -343,14 +347,21 @@ export async function launchChromeOnPort(extraArgs = [], { bin = 'google-chrome'
     child.on('error', (e) => reject(new ChromeLaunchError(
       `chrome could not be spawned (${bin}): ${e.message}`, { waitedMs: Date.now() - started, stderr })));
   });
-  const port = await Promise.race([spawnFailure, new Promise((resolve, reject) => {
+  const reported = await Promise.race([spawnFailure, new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new ChromeLaunchError(
       `chrome printed no DevTools endpoint within ${deadlineMs} ms (port was the OS's to choose; exit ${exited})`,
       { waitedMs: Date.now() - started, exit: exited, stderr })), deadlineMs);
     child.stderr.on('data', (d) => {
       stderr += d.toString();
-      const m = /DevTools listening on ws:\/\/[^:]+:(\d+)\//.exec(stderr);
-      if (m) { clearTimeout(timer); resolve(Number(m[1])); }
+      // The whole url, not only the port: a caller that already resolves the endpoint from the line
+      // (tests/chrome_driver.mjs and tests/web/cdp.mjs both poll /json on the port) can use the line
+      // as the line instead of re-parsing stderr for it.
+      const m = /DevTools listening on (wss?:\/\/\S+)/.exec(stderr);
+      if (m) {
+        const p = /:(\d+)\//.exec(m[1]);
+        clearTimeout(timer);
+        resolve({ wsUrl: m[1], port: Number(p ? p[1] : NaN) });
+      }
     });
     child.on('exit', () => {
       if (exited === null) return;
@@ -359,5 +370,5 @@ export async function launchChromeOnPort(extraArgs = [], { bin = 'google-chrome'
         `chrome exited (${exited}) before its DevTools endpoint was up`, { waitedMs: Date.now() - started, exit: exited, stderr }));
     });
   })]);
-  return { child, port, profile, stderrTail: () => stderr.slice(-400) };
+  return { child, port: reported.port, wsUrl: reported.wsUrl, profile, stderrTail: () => stderr.slice(-400) };
 }
