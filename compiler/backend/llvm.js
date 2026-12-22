@@ -766,6 +766,22 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
     // call, so the local still owns its buffer and can be freed at the block's end. A borrow the
     // callee could keep vetoes, exactly as any other escape does.
     if (g && n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
+      // A by-value Vec argument the callee does NOT hand back - it frees it - when that argument is
+      // itself a PASSTHROUGH call on this local: the passthrough gave the caller's own pointer straight
+      // on, so the block the local still holds is the block this callee frees. "Nothing left the
+      // caller" is true of the passthrough and false one call later, and believing it here freed one
+      // block twice - `show(cps_of(x))` in a loop aborts with "free(): double free detected in tcache 2".
+      // Both levels are decided from the callees' own bodies (passthroughArg), not from a dropParams
+      // set: that set is empty when this analysis runs, and the callee's IR still frees the parameter.
+      for (let i = 0; i < (n.args ?? []).length; i++) {
+        const a = n.args[i];
+        if (!a || a.type !== 'Call' || a.callee?.type !== 'Path' || !Array.isArray(a.callee.segments)) continue;
+        if (passthroughArg(g, n, i)) continue;   // the outer callee hands it back too: still ours
+        const inner = a.args ?? [];
+        for (let j = 0; j < inner.length; j++) {
+          if (isV(inner[j]) && passthroughArg(g, a, j)) { ok = false; return; }
+        }
+      }
       let borrowsName = false, retaining = false;
       (n.args ?? []).forEach((a, i) => {
         if (a && a.type === 'Borrow' && isV(a.operand)) {
@@ -1739,6 +1755,12 @@ const ELEM_FIELD_METHODS = new Set(['push', 'len', 'is_empty']);
 // leak when freed. Everything that could put a string in by another route refuses: an index store into
 // the field, an assignment to the field itself, and any closure in the block, which could capture the
 // field and push later.
+// THE GENERAL FORM, WHICH OUTLIVES THIS BUG AND APPLIES TO THE WALKER BELOW TOO: a walker that answers
+// "nothing here does X" is only sound if it has also established that nothing REACHABLE from here can
+// do X - and a call is exactly what breaks the second half. "No push in this block" does not mean "the
+// elements are not built here" when a callee can push, and reading that silence as proof is what
+// produced a shipped abort in a valid program (munmap_chunk(): invalid pointer, exit 134, at
+// e6477ddf). Any new field*ElementsBuiltHere walker owes the same answer: name what a call can hide.
 function fieldStringElementsBuiltHere(g, name, field, nodes) {
   let ok = true;
   const seen = new Set();
@@ -1759,6 +1781,24 @@ function fieldStringElementsBuiltHere(g, name, field, nodes) {
     // this proof did not see built.
     if (n.type === 'Assign' && n.target && n.target.type === 'Index' && isF(n.target.object)) { ok = false; return; }
     if (n.type === 'Assign' && isF(n.target)) { ok = false; return; }
+    // A CALL THAT IS HANDED THE STRUCT CAN PUSH INTO THE FIELD, and this walk cannot see inside the
+    // callee. Without this veto a block whose only push happens in a callee contains no push at all,
+    // the grant fires on that silence, and the drop frees whatever the callee put in - including a
+    // static literal: `add(&mut b, "k")` aborted with "munmap_chunk(): invalid pointer", exit 134,
+    // on e6477ddf. Silence is not proof here, which is the same lesson as a predicate that reads the
+    // wrong field name.
+    // A WALKER THAT ANSWERS "nothing here does X" IS ONLY SOUND IF IT HAS ALSO ESTABLISHED THAT
+    // NOTHING REACHABLE FROM HERE CAN DO X, and a call is exactly what breaks the second half.
+    if (n.type === 'Call' && Array.isArray(n.args)
+      && n.args.some((a) => isP(a) || (a && a.type === 'Borrow' && isP(a.operand)))) { ok = false; return; }
+    // A METHOD CALL HANDS THE STRUCT BY &mut TOO, and a method's receiver is not a Borrow node, so the
+    // rule above does not see it: `b.add("k")` with `fn add(&mut self, s: string) { self.xs.push(s); }`
+    // put a static literal in the field and aborted on e6477ddf with exit 134. The receiver is the
+    // hand-over. The by-value half of the rule above is DEFENSIVE, not necessary: a by-value struct
+    // parameter cannot push at all - `fn add(b: B, s: string) { b.xs.push(s); }` is refused at build
+    // time with E0300 because 'b' is not mutable and `var` is not available for a parameter.
+    if ((n.type === 'MethodCall' && isP(n.object))
+      || (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isP(n.callee.object))) { ok = false; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
       if (v && typeof v === 'object') walk(v);
