@@ -10,7 +10,7 @@ name: android-startup
 # installs it, runs it cold five times, records the ABI and API level it ran on, and judges the
 # median.
 #
-# WHY IT RUNS ON EVERY PULL REQUEST. A startup regression that is found after the merge is a
+# WHY IT RUNS ON EVERY HEAD CI PASSES. A startup regression that is found after the merge is a
 # regression that shipped. This job costs an emulator boot (roughly 10-12 minutes with the cached
 # toolchain) and it gates a merge on a number, which is the whole point: the axis had no number at
 # all until this job existed, and a number nobody is allowed to regress is the only kind that stays
@@ -29,10 +29,30 @@ name: android-startup
 # Artifacts: android-startup (startup.txt with every run's line and the device facts, the per-run
 # logcats, install.txt, a screenshot of the first frame).
 
+# THIS RUNS AFTER CI ON THE SAME HEAD, NOT ALONGSIDE IT. A push used to create three runs at once -
+# CI, arabic device stage and this - and the four test lanes queued behind two emulator boots.
+# Measured on main's push run 50044472738 at 4f6e0a24: the lanes started at 12:03, 12:17, 12:26 and
+# 12:54, a 52-minute stagger, 88 minutes of wall clock for about 44 minutes of work. And the
+# comparison that proves the cause, run 50085951647: this workflow and arabic device stage had
+# already completed before the lanes were allocated, and the same four lanes started within four
+# seconds of each other.
+#
+# NOTHING WAITS ON IT: "startup (emulator)" is not in main's required-status-check list. The nine
+# required contexts are smoke (node 22), bridge harness (jvm), pack and install from the tarball,
+# android surface (push), every example compiles for android, game bench debug APK from this head,
+# docs examples and reference, arabic positioning against the font, and test (node 22). The number
+# still lands on every head that CI passes, and on a red head there is no number worth taking.
+#
+# WHY workflow_run RATHER THAN A SHARED CONCURRENCY GROUP: a group serialises but orders by QUEUE
+# TIME, and all three runs are created within seconds of a push, so an emulator can take the slot
+# ahead of the lanes. A guarantee cannot be built out of a race.
+#
+# THE COST, NAMED: a workflow_run run is associated with the default branch, so this result no
+# longer appears in the pull request's check list. The job prints the head sha it measured.
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -41,8 +61,9 @@ permissions:
 # A pull request supersedes its own earlier run: the head it measured is gone. Nothing else cancels
 # anything - a push to main and a dispatch are runs whose number somebody is waiting for.
 concurrency:
-  group: emu-startup-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Keyed on the head this run measures: a workflow_run for a newer head is a different group.
+  group: emu-startup-${{ github.event.workflow_run.head_sha || github.ref }}
+  cancel-in-progress: false
 
 env:
   ZIG_VERSION: 0.17.1
@@ -53,6 +74,7 @@ env:
 jobs:
   startup:
     name: startup (emulator)
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -84,7 +106,10 @@ jobs:
       RUNS: '5'
       PKG: dev.ruu.startup
     steps:
+      # The head CI just measured, not the default branch this workflow file lives on.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.ref }}
 
       - uses: actions/setup-node@v4
         with:
