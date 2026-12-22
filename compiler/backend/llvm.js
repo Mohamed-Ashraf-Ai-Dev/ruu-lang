@@ -6693,7 +6693,7 @@ export class Generator {
     // Strings are NUL-terminated C strings here, so a literal with an embedded NUL would be silently
     // cut short (and an fs path built from it would name a different file). Refuse it, as
     // io::read_line and fs::read_text already refuse NUL input.
-    if (s.includes('\0')) throw new UnsupportedByBackend('llvm', null, 'a string literal holds a NUL byte (\\u{0}), which a string cannot hold in the llvm and wasm backends');
+    if (s.includes('\0')) throw new BackendRefusal('a string literal holds a NUL byte (\\u{0}), which a string cannot hold in the llvm and wasm backends');
     const hit = this.strings.get(s);
     if (hit) return hit;
     const bytes = Buffer.from(s, 'utf8');
@@ -6780,7 +6780,7 @@ export class Generator {
       const subst = this.substFor(item, name);
       fields = item.fields.map((f) => ({ name: f.name, ty: this.resolveSyntax(f.ty, subst) }));
     } else {
-      throw new UnsupportedByBackend('llvm', null, `no struct named '${name}' is known to the llvm backend`);
+      throw new BackendRefusal(`no struct named '${name}' is known to the llvm backend`);
     }
     for (const f of fields) {
       if (!f.ty || !llvmType(f.ty)) throw new UnsupportedByBackend('llvm', item, `field '${f.name}' of '${name}' has a type this backend cannot represent (${describeType(f.ty)})`);
@@ -6806,7 +6806,7 @@ export class Generator {
       const subst = this.substFor(item, name);
       variants = item.variants.map((v) => ({ name: v.name, types: v.fields.map((f) => this.resolveSyntax(f, subst)) }));
     } else {
-      throw new UnsupportedByBackend('llvm', null, `no enum named '${name}' is known to the llvm backend`);
+      throw new BackendRefusal(`no enum named '${name}' is known to the llvm backend`);
     }
     for (const v of variants) {
       for (const t of v.types) {
@@ -6952,7 +6952,7 @@ export class Generator {
   dynCloneName(traitName) {
     return this.helper(`dynclone_${traitName}`, (fname) => {
       const methods = this.env?.traitSigs?.get?.(traitName);
-      if (!methods) throw new UnsupportedByBackend('llvm', null, `copying a '${traitName}' trait object is not in the llvm backend yet`);
+      if (!methods) throw new BackendRefusal(`copying a '${traitName}' trait object is not in the llvm backend yet`);
       const f = new LLFn(this);
       const vt = f.reg();
       f.ins(`  ${vt} = load ptr, ptr %v`);
@@ -8931,7 +8931,7 @@ class FnGen {
 
   wipeShield(name, keepText) {
     const b = this.scope.get(name);
-    if (!b || b.lty !== 'ptr') throw new UnsupportedByBackend('llvm', null, `shield binding '${name}' is not a secret this backend can wipe`);
+    if (!b || b.lty !== 'ptr') throw new BackendRefusal(`shield binding '${name}' is not a secret this backend can wipe`);
     const cur = this.reg();
     this.ins(`  ${cur} = load ptr, ptr ${b.ptr}`);
     if (keepText) {
