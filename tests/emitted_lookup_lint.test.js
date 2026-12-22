@@ -41,14 +41,14 @@ test('the tool runs its selftest and does not go vacuous', () => {
   assert.match(r.stderr + r.stdout, /^(?![\s\S]*SELFTEST)/, 'no selftest failure is reported');
 });
 
-test('the sites the lint landed on are still reported, and this case flips when they are fixed', () => {
+test('the lint is clean on this tree, and this case reds the moment a lookup reaches emitted text again', () => {
   const r = spawnSync(process.execPath, [cli], { encoding: 'utf8' });
   const out = r.stderr + r.stdout;
   assert.match(out, /selftest ok \(\d+ known-bad flagged/, `the selftest line is printed: ${out}`);
-  // Six sites were red when the lint landed. They are named, not counted, so a fix that removes
-  // one and adds another cannot pass as "the same number".
-  for (const site of ['compiler/backend/js.js', 'compiler/backend/llvm.js']) {
-    assert.match(out, new RegExp(`${site}:\\d+`), `the lint still reports ${site}: ${out}`);
-  }
-  assert.match(out, /reaches emitted text/, 'a finding says what reaches the artifact');
+  // Six sites were red when the lint landed: js.js consts, the two globals in $initGlobals, byName
+  // in the match chain, the near-guarded globalReady, and llvm.js cStructTypes. All six are fixed,
+  // so this asserts the tool is CLEAN - and it reds if any lookup result reaches emitted text again,
+  // which is the direction a check on a fixed tree should fail in.
+  assert.equal(r.status, 0, `the lint must be clean: ${out}`);
+  assert.match(out, /no lookup result reaches emitted code unresolved/);
 });

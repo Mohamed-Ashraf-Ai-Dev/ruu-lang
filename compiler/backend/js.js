@@ -438,8 +438,12 @@ class Generator {
         this.invariants.set(it.name, check);
         lines.push(this.invariantFn(it, check));
       } else if (it.type === 'Const') {
-        this.consts.set(it.name, this.names.get('c_', it.name));
-        lines.push(`const ${this.consts.get(it.name)} = ${this.expr(it.value)};`);
+        // Resolved ONCE and used from the local: the table was written on the line above and then
+        // read back inside the emitted text, which is two chances for the two to disagree and a
+        // lookup whose miss would have become `const undefined = ...` in the artifact.
+        const constName = this.names.get('c_', it.name);
+        this.consts.set(it.name, constName);
+        lines.push(`const ${constName} = ${this.expr(it.value)};`);
       }
     }
     for (const it of fns) {
@@ -449,7 +453,14 @@ class Generator {
     this.hasAtomic = program.items.some((it) => it.type === 'Fn' && hasAtomicBlock(it.body));
     for (const f of fns) lines.push(this.fn(f));
     const globalInits=program.items.filter(it=>it.type==='GlobalVar');
-    if(globalInits.length){lines.push('function $initGlobals(){');for(const it of globalInits)lines.push(`${this.names.globals.get(it.name)}=R.clone(${this.expr(it.value)});${this.names.globalReady.get(it.name)}=true;`);lines.push('}');}
+    if(globalInits.length){lines.push('function $initGlobals(){');for(const it of globalInits){
+      // A global reaches the artifact only if BOTH emitted names resolved. They are set together in
+      // the header loop, so a miss in one is a miss in the other - but that is a fact about the
+      // header loop, not about this line, and a miss here emits `undefined=R.clone(...)`.
+      const gid=this.names.globals.get(it.name),grid=this.names.globalReady.get(it.name);
+      if(!gid||!grid)throw new UnsupportedByBackend('js',it,`global '${it.name}' has no emitted name or ready flag`);
+      lines.push(`${gid}=R.clone(${this.expr(it.value)});${grid}=true;`);
+    }lines.push('}');}
     if(this.names.hasConcurrency){
       lines.unshift("import {spawnInt64,atomicBool,cloneAtomicBool,atomicLoadBool,atomicStoreBool,atomicSwapBool,atomicCompareSwapBool,mutexTryUpdate,channelString,sendString,recvString,trySendString,tryRecvString,cloneSenderString,closeSenderString,closeReceiverString,channelBytes,sendBytes,recvBytes,trySendBytes,tryRecvBytes,cloneSenderBytes,closeSenderBytes,closeReceiverBytes,joinInt64,channelInt64,sendInt64,recvInt64,closeSender,closeReceiver,atomicInt64,cloneAtomic,atomicLoad,atomicStore,atomicAdd,mutexInt64,cloneMutex,mutexUpdate,lazyInt64,awaitInt64,sleepInt64,startInt64,taskResult,cancelTask,cloneSender,trySendInt64,tryRecvInt64} from './ruu-concurrency.mjs';", "import {workerData} from 'node:worker_threads';");
       // A WORKER NAME REACHES THE EXPORT LIST ONLY IF IT RESOLVES. This line pasted whatever the
@@ -1009,13 +1020,28 @@ class Generator {
             const test = this.patternTest(a, subject, own);
             const ids = new Map(names(a).map((n) => [n, this.scope.get(n).id]));
             const rhs = new Map(own.map((b) => { const m = /^const (\S+) = ([\s\S]*);$/.exec(b); return [m[1], m[2]]; }));
-            return { test, byName: new Map([...ids].map(([n, id]) => [n, rhs.get(id)])) };
+            // Checked HERE, where the map is built, rather than where it is pasted into the match
+            // chain: a binding whose alternative produced no right-hand side would have reached the
+            // emitted text as the string "undefined", which is a program that compiles.
+            const byName = new Map();
+            for (const [n, id] of ids) {
+              const rhsText = rhs.get(id);
+              if (rhsText === undefined) throw new UnsupportedByBackend('js', a, `alternative '${n}' binds a name with no emitted value`);
+              byName.set(n, rhsText);
+            }
+            return { test, byName };
           });
           const last = perAlt[perAlt.length - 1];
           for (const [n] of last.byName) {
             const id = this.scope.get(n).id;
             let chain = 'undefined';
-            for (let i = perAlt.length - 1; i >= 0; i--) chain = i === perAlt.length - 1 ? perAlt[i].byName.get(n) : `(${perAlt[i].test}) ? ${perAlt[i].byName.get(n)} : ${chain}`;
+            for (let i = perAlt.length - 1; i >= 0; i--) {
+              // Bound before it is used, so the value in the chain is one this loop read and checked
+              // rather than a second lookup whose miss would paste "undefined" into the artifact.
+              const altRhs = perAlt[i].byName.get(n);
+              if (altRhs === undefined) throw new UnsupportedByBackend('js', m, `alternative binds '${n}' with no emitted value`);
+              chain = i === perAlt.length - 1 ? altRhs : `(${perAlt[i].test}) ? ${altRhs} : ${chain}`;
+            }
             binds.push(`const ${id} = ${chain};`);
           }
           return `(${perAlt.map((a) => a.test).join(' || ')})`;
@@ -1117,7 +1143,14 @@ class Generator {
       const name = e.segments[0];
       const local = this.scope.get(name);
       if (local) return local.num ? `BigInt(${local.id})` : local.id;
-      if(this.names.globals?.has(name))return `R.globalRead(${this.names.globals.get(name)},${JSON.stringify(name)},${this.where(e)},${this.names.globalReady.get(name)})`;
+      if(this.names.globals?.has(name)){
+        // THE NEAR-GUARD: `globals.has(name)` is not `globalReady.has(name)`. The two names are set
+        // together, so a miss in one is a miss in the other - but that is a fact about the header
+        // loop, not about this line, and the second lookup reached the artifact unguarded.
+        const gid=this.names.globals.get(name),grid=this.names.globalReady.get(name);
+        if(!grid)throw new UnsupportedByBackend('js',e,`global '${name}' has a value name but no ready flag`);
+        return `R.globalRead(${gid},${JSON.stringify(name)},${this.where(e)},${grid})`;
+      }
       if (this.consts.has(name)) return this.consts.get(name);
       // A named function used as a value: `apply(double, 21)`.
       const fn = this.fnNames.get(e.instance ?? name);
