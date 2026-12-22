@@ -1214,10 +1214,29 @@ function borrowRootName(n) {
 function qkey(g, segs) {
   const key = segs.join('::');
   if (segs.length !== 1 || g.fnByName?.has(key)) return key;
-  const ctx = g._ctx?.[g._ctx.length - 1];
-  const at = ctx ? ctx.lastIndexOf('::') : -1;
-  if (at > 0) { const q = ctx.slice(0, at) + '::' + key; if (g.fnByName?.has(q)) return q; }
+  // A bare name is a sibling in the module that DEFINES it, and only when exactly one module does.
+  // The rule before this guessed the caller's module from the context stack, which answers with a
+  // module that may not define the name at all, and picks one of two modules when both do - a key
+  // chosen by where the call sits rather than by what it names. Two owners deny: no body is read for
+  // a name that could be two bodies, and the counter records it rather than the refusal looking like
+  // a missing body.
+  const owners = bareOwners(g, key);
+  if (owners.length === 1) return owners[0];
+  if (owners.length > 1) { g._qkeyAmbiguous = true; return key; }
   return key;
+}
+// Every module-qualified key that carries this bare name, computed once per Generator.
+function bareOwners(g, bare) {
+  if (!g._bareOwners) {
+    g._bareOwners = new Map();
+    for (const k of g.fnByName?.keys() ?? []) {
+      const at = k.lastIndexOf('::');
+      const b = at >= 0 ? k.slice(at + 2) : k;
+      if (!g._bareOwners.has(b)) g._bareOwners.set(b, []);
+      g._bareOwners.get(b).push(k);
+    }
+  }
+  return g._bareOwners.get(bare) ?? [];
 }
 function withCtx(g, name, f) {
   (g._ctx ??= []).push(name);
@@ -1474,8 +1493,10 @@ function escapeSummary(g, callNode, i, onlyField = null, ctx = null) {
   if (shape === 'field') { summaryDeny(g, 'fieldCallable'); return { ok: false, reason: 'fieldCallable' }; }
   if (shape !== 'path') { summaryDeny(g, 'noBody'); return { ok: false, reason: 'noBody' }; }
   const segs = callNode.callee.segments;
-  if (segs.length === 1 && bareNameCount(g, segs[0]) > 1) summaryDeny(g, 'ambiguous');
   const key = qkey(g, segs);
+  // One count per site, from the resolver rather than from a second look at the name table: qkey
+  // sets this when a bare name has two owners, and the site that asked is the one that denied.
+  if (g._qkeyAmbiguous) { g._qkeyAmbiguous = false; summaryDeny(g, 'ambiguous'); }
   // A builtin has no Ruu body to read, so it can clear the veto only through the non-retaining
   // table, which states the emitter fact instead. The default stays deny: no row, no clearing.
   if (!g.fnByName?.get(key)) { summaryDeny(g, 'noBody'); return { ok: !!nonRetainingCallee(key), reason: 'noBody' }; }
