@@ -39,7 +39,19 @@ fi
 # pushing from a temp repo, where it looked for tools/check-identity.sh in that repo and found none.
 self=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 local_sha=$(git rev-parse "$branch^{commit}")
-echo "push-branch: $branch = $local_sha, base $base"
+# THE COMMIT I AM PUSHING IS THE COMMIT I BUILT. A branch NAME can resolve to a stale ref that has
+# nothing to do with the work in hand - on 22 Dec a push named a branch whose local ref still pointed
+# at the previous head, the remote matched that stale ref, and the wrapper printed "the push is what
+# was sent" while the new commit had not left the machine. The ref comparison below was true and the
+# claim was false, because it compared the remote to a name rather than to the work. So the tip must
+# be HEAD, or the caller must say which commit they mean.
+head_sha=$(git rev-parse HEAD)
+if [ "$local_sha" != "$head_sha" ]; then
+  echo "push-branch: NOT PUSHED - branch '$branch' is at $local_sha but HEAD is $head_sha." >&2
+  echo "push-branch: check out the branch you built, or push from the worktree that has it." >&2
+  exit 1
+fi
+echo "push-branch: $branch = $local_sha (HEAD), base $base"
 sh "$self/check-identity.sh" "$base..$branch" || {
   echo "push-branch: NOT PUSHED - the identity check failed above" >&2
   exit 1
@@ -57,7 +69,7 @@ else
 fi
 
 remote_sha=$(git ls-remote "$remote" "refs/heads/$branch" | awk '{print $1}')
-echo "push-branch: $remote refs/heads/$branch reads $remote_sha"
+echo "push-branch: $remote refs/heads/$branch reads $remote_sha (expected $local_sha)"
 if [ "$remote_sha" != "$local_sha" ]; then
   echo "push-branch: THE PUSH IS NOT WHAT WAS SENT - local $local_sha, remote $remote_sha" >&2
   exit 1
