@@ -33,6 +33,7 @@ const PINNED = {
   Generator: { params: ['env', 'gopts = {}'], length: 1 },
   assertBranchConditionsDefined: { params: ['header', 'body'], length: 2 },
   capDefines: { params: ['opts'], length: 1 },
+  elemFieldsWalkable: { params: ['g', 'elemTy'], length: 2 },
   findZig: { params: [], length: 0 },
   firstNodeWhere: { params: ['unit', 'pred'], length: 2 },
   firstUseOfModule: { params: ['unit', 'prefix'], length: 2 },

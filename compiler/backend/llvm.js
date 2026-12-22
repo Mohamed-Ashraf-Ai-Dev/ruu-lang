@@ -1838,7 +1838,42 @@ function fieldStringElementsBuiltHere(g, name, field, nodes) {
   return ok;
 }
 
-function fieldElementsBuiltHere(name, field, nodes) {
+// THE FORWARD GUARD for the walk below. `fieldElementsBuiltHere` proves that every element this Vec
+// field could hold was built in this block, and it proves it by finding no push - which is silence,
+// and silence is only evidence while the element type owns nothing the emitter cannot free in one
+// step. The emitter's own condition lives in elemStructWithArrayFields; this repeats it where the
+// walk decides to grant, so the walk refuses on its own evidence instead of relying on
+// ownedFieldsOfType plus the sibling predicates admitting only empty cases. Widen the admission one
+// day - a string element, a Vec element, a nested struct that owns a Vec - and this refuses and the
+// grant becomes a withheld free (a leak) instead of a free of a block nobody in this block built.
+// The hand-over shape is what makes that real: a Vec<Elem> field pushed only inside
+// `impl B { fn add(&mut self, e: Elem) { self.xs.push(e); } }` shows no push here at all, so this
+// walk's answer is "nothing was built" while a callee was doing the building.
+function elemFieldsWalkable(g, elemTy) {
+  // THE RAW FIELD LIST, not ownedFieldsOfType. That predicate answers "which fields own a block this
+  // backend can free", and it skips a `string` field because a string is a prim - so a guard built on
+  // it inherits exactly the blind spot it exists to cover. This asks the struct definition instead and
+  // refuses any field whose kind the element free cannot reason about.
+  let info;
+  try { info = g.structInfo(elemTy); } catch { return false; }
+  if (!info || !Array.isArray(info.fields) || info.fields.length === 0) return false;
+  for (const f of info.fields) {
+    const t = f && f.ty;
+    const rendered = String(typeName(t) ?? t?.name ?? '');
+    // A string field holds a block this list does not name, so the element free would leave it behind.
+    // The direction of that mistake is a LEAK, not a free of someone else's block - the const list
+    // simply never mentions the string - and it is still refused, because a walk that reads silence
+    // should not be the thing deciding which silent fields are safe.
+    if (rendered === 'string' || /^Vec</.test(rendered) || /^\[/.test(rendered)) return false;
+    // One block per field, one level: a named struct that owns nothing further.
+    if (!t || t.k !== 'named' || t.kind !== 'struct') return false;
+    const sub = ownedFieldsOfType(g, t.name);
+    if (!sub || sub.length) return false;
+  }
+  return true;
+}
+
+function fieldElementsBuiltHere(g, name, field, nodes, elemTy) {
   let ok = true;
   const seen = new Set();
   const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
@@ -1866,7 +1901,9 @@ function fieldElementsBuiltHere(name, field, nodes) {
     }
   };
   walk(nodes);
-  return ok;
+  // The grant is refused unless the element type is one the emitter can free in one step, and the
+  // walk asks that question itself rather than trusting its caller to have asked it.
+  return ok && elemFieldsWalkable(g, elemTy);
 }
 
 // A tuple binding owns its block; a struct field that received it by copy BORROWS the pointer; the
@@ -2006,7 +2043,7 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       })();
       if (elemOwn) {
         if (!onlyFieldInnerReads(name, field.name, nodes, ELEM_FIELD_METHODS, borrowCleared)) return;
-        if (!fieldElementsBuiltHere(name, field.name, nodes)) return;
+        if (!fieldElementsBuiltHere(g, name, field.name, nodes, inner)) return;
         out.push({ index, kind: 'elemfields', fields: elemOwn.fields });
         return;
       }
@@ -13151,7 +13188,7 @@ export function assertBranchConditionsDefined(header, body) {
   }
 }
 
-export const llvmInternals = { Generator, firstNodeWhere, firstUseOfModule, hostShimObject, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
+export const llvmInternals = { Generator, elemFieldsWalkable, firstNodeWhere, firstUseOfModule, hostShimObject, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
 
 const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm backend.
 // Mirrors compiler/backend/runtime.js and the interpreter for the subset the backend
