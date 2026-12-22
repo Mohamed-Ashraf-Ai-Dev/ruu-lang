@@ -306,10 +306,10 @@ if (json) {
   console.log(`shapes (${TABLE.length}${onlyRows.length ? ` of ${SHAPES.length}` : ''}):`);
   for (const s of TABLE) console.log(`  ${s.shape.padEnd(14)} ${s.what}`);
   console.log('');
-  console.log('backend      shape          expect         n      live  load  instrument        peak(n)  peak(2n)  RSS B/it  blocks/it  B/it  result');
+  console.log('backend      shape          expect         n      live  load  instrument        peak(n)  peak(2n)  RSS B/it  blocks/it  B/it  allocs/it  result');
   for (const r of rows) {
     if (r.error) {
-      console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${''.padStart(9)} ${''.padStart(5)} ${'none'.padEnd(17)} ${''.padStart(7)}  ${''.padStart(8)}  ${''.padStart(8)}  ${''.padStart(9)} ${''.padStart(6)}  SKIPPED: ${r.error}`);
+      console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${''.padStart(9)} ${''.padStart(5)} ${'none'.padEnd(17)} ${''.padStart(7)}  ${''.padStart(8)}  ${''.padStart(8)}  ${''.padStart(9)} ${''.padStart(6)} ${''.padStart(10)}  SKIPPED: ${r.error}`);
       continue;
     }
     // Only the native backend measures the program's own allocator; on node the number belongs to
@@ -343,7 +343,7 @@ if (json) {
     // did NOT measure the same shape, where the figure is.
     const missOn = (skippedBackendsByShape.get(r.shape) || []).filter((b) => b !== r.backend);
     const onNote = missOn.length ? ` [measured on ${r.backend}; ${missOn.join(', ')} skipped]` : '';
-    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)}  ${result}${onNote}`);
+    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)} ${ex(r.allocsPer)}  ${result}${onNote}`);
   }
 }
 // THE SUBSET ANNOUNCES ITSELF, after the table and before any verdict count, so a partial run cannot
