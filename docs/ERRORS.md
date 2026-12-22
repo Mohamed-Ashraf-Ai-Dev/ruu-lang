@@ -924,6 +924,8 @@ Emitted from: `compiler/semantic/checker.js`
 Messages:
 
 - `extern "C" fn '...' returns a string, so the declaration must say which side owns it: '-> owned string' when the C side allocated it with the C allocator and Ruu frees it, or '-> borrowed string' when the C side keeps it - a static buffer, a literal, a pointer into a library's own memory - and Ruu copies the bytes instead. There is no default because guessing it is heap corruption with no diagnostic: a borrowed pointer freed by us aborts the program in the allocator, which is what every C getter (sqlite3_errmsg, strerror, getenv) does.`
+- `extern "C" fn '...' returns cstr, which is the spelling a borrowed string takes on the way to the C ABI, not one a declaration writes: write '-> borrowed string' (the C side keeps the pointer and Ruu copies the bytes) or '-> owned string' (the C side allocated it and Ruu frees it)`
+- `extern "C" fn '...' says '...' on a return that is not a string: owned and borrowed apply to a string return only, because they say which side frees the pointer`
 - `extern "C" parameter '...' is a borrow of a type that cannot cross: only &int64 crosses, as a C int64_t* the C side may write through`
 - `extern "C" parameter '...' is bytes(...) and '...' is not an int64 parameter of this declaration: the count has to be an \`&mut int64\` the C side writes or an \`int64\` it reads, because a bytes(...) parameter crosses as ONE pointer and carries no length of its own`
 - `extern "C" parameter '...' is bytes(...), so the count lives in the parameter named '...' - and this declaration has no such parameter. Declare it in the same signature, as \`&mut int64\` if the C side writes the count or \`int64\` if it only reads one`
