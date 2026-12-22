@@ -53,6 +53,13 @@ env:
 jobs:
   startup:
     name: startup (emulator)
+    # NOT ON A PULL REQUEST. None of the nine required contexts lives in this workflow - every one of
+    # them is a job inside ci.yml - so a run here could never stop a landing. Every push used to fire
+    # four runs (ci, this one, arabic device stage, device bridge) and three of them took slots from
+    # the one that decides the landing. It still runs on a push to main, on the nightly, on a tag, on
+    # a dispatch and on a merge_group, so a red here is still loud; what is lost is EARLINESS, not
+    # protection.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
