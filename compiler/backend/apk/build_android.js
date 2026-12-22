@@ -416,13 +416,22 @@ function writeKeystoreTemp(out, body) {
 
 const keystoreCertSha256 = (certB64) => createHash('sha256').update(Buffer.from(certB64, 'base64')).digest('hex');
 
-export function keygen({ out, alias = 'debug', cn = 'Ruu Debug', passFile = null, force = false }) {
+export function keygen({ out, alias = 'debug', cn = 'Ruu Debug', passFile = null, force = false, join = false }) {
   // An app's signing key cannot be regenerated: a new key means the installed app can never be
   // updated. So a second keygen for an alias that already exists in this file is refused, and
   // the existing file is left byte for byte as it was, unless the caller passes force.
+  //
+  // join=true is for the build path, which needs a keystore only in order to sign. A build that
+  // found the default keystore absent and then found one here did not ask for a new key: another
+  // build won the race the two-build test in tests/android_keystore_race.test.js describes, and the
+  // right answer is to sign with the key that is already in the file rather than to refuse. The CLI
+  // keeps the refusal, because a person running keygen wants to be told the alias exists.
   if (!force && existsSync(out)) {
     const prev = JSON.parse(readFileSync(out, 'utf8'));
-    if (prev.keys && prev.keys[alias]) throw new Error(`keystore ${out} already has a key for alias '${alias}'; refusing to replace it (an app signed with the old key could no longer be updated). Use another --out or --alias, or pass --force to replace it on purpose.`);
+    if (prev.keys && prev.keys[alias]) {
+      if (join) return { out, alias, certSha256: keystoreCertSha256(prev.keys[alias].cert_b64) };
+      throw new Error(`keystore ${out} already has a key for alias '${alias}'; refusing to replace it (an app signed with the old key could no longer be updated). Use another --out or --alias, or pass --force to replace it on purpose.`);
+    }
   }
   const key = generateRsaKey();
   const cert = makeSelfSignedCert(key, cn);
@@ -804,7 +813,10 @@ export async function buildAndroid(opts) {
   if (!ksPath) {
     ksPath = keystoreDefaultPath();
     if (!existsSync(ksPath)) {
-      const k = keygen({ out: ksPath, alias: 'debug', cn: 'Ruu Debug' });
+      // join: another build may create this keystore between the check above and the call below,
+      // which is the race tests/android_keystore_race.test.js exists for. A build signs with the key
+      // that is there rather than refusing; only an explicit keygen refuses an existing alias.
+      const k = keygen({ out: ksPath, alias: 'debug', cn: 'Ruu Debug', join: true });
       log(`ruu keygen: generated debug key (${k.certSha256.slice(0, 16)}...) -> ${ksPath}`);
     }
   }
