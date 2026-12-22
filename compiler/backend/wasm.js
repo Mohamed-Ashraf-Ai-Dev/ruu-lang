@@ -364,7 +364,7 @@ export default {
     const dir = mkdtempSync(join(tmpdir(), 'ruu-wasm-'));
     try {
       writeFileSync(join(dir, 'program.ll'), ll);
-      if (gcWanted && gen.exportList.length) throw new UnsupportedByBackend('wasm', null, 'RUU_WASM_GC cannot be used in a program with export fn: the host would hold pointers the collector does not know about');
+      if (gcWanted && gen.exportList.length) throw new UnsupportedByBackend('wasm', llvmInternals.firstNodeWhere(unit, (n) => n.name === gen.exportList[0].name && (n.extern !== undefined || Array.isArray(n.body))) || llvmInternals.firstNodeWhere(unit, (n) => n.type === 'Fn' || n.type === 'FnDecl'), 'RUU_WASM_GC cannot be used in a program with export fn: the host would hold pointers the collector does not know about');
       const gcOn = gcWanted && gen.externList.length > 0; // a plain command-line program has no idle point to collect at
       // Memory sizing is an experiment knob, not a policy: the defaults are what ships. The 256 MiB
       // stack has to live inside the initial linear memory, which is why the initial memory is 512
@@ -379,14 +379,14 @@ export default {
       // true, see vendor/miniz/build.sh). A program that never names zip:: links nothing.
       const minizLib = minizUses(ll) ? minizWasmArchive() : null;
       if (minizUses(ll) && !minizLib) {
-        throw new UnsupportedByBackend('wasm', null, 'this program uses zip:: and the vendored miniz archive for wasm32-wasi could not be built or found: run compiler/backend/vendor/miniz/build.sh (it needs zig), or drop the zip:: calls');
+        throw new UnsupportedByBackend('wasm', llvmInternals.firstUseOfModule(unit, 'zip::'), 'this program uses zip:: and the vendored miniz archive for wasm32-wasi could not be built or found: run compiler/backend/vendor/miniz/build.sh (it needs zig), or drop the zip:: calls');
       }
       // PCRE2 is the second vendored archive the wasm backend links, and for the same reason: it is
       // portable C with no OS dependency, so the same sources that serve the host and the phone are
       // built for wasm32-wasi and a pattern compiles to the same behaviour on all three.
       const pcre2Lib = pcre2Uses(ll) ? pcre2WasmArchive() : null;
       if (pcre2Uses(ll) && !pcre2Lib) {
-        throw new UnsupportedByBackend('wasm', null, 'this program uses regex:: and the vendored PCRE2 archive for wasm32-wasi could not be built or found: run compiler/backend/vendor/pcre2/build.sh (it needs zig), or drop the regex:: calls');
+        throw new UnsupportedByBackend('wasm', llvmInternals.firstUseOfModule(unit, 'regex::'), 'this program uses regex:: and the vendored PCRE2 archive for wasm32-wasi could not be built or found: run compiler/backend/vendor/pcre2/build.sh (it needs zig), or drop the regex:: calls');
       }
       writeFileSync(join(dir, 'ruu_rt.c'), (gen.externList.length ? '#define RUU_WASM_HOST 1\n' : '') + gcDefs + fsDefines(opts) + fsRootDef(opts) + capDefines(opts) + (minizLib ? '#define RUU_MINIZ 1\n' : '') + (pcre2Lib ? '#define RUU_PCRE2 1\n' : '') + RUU_RT_C);
       // A compiler that dies (a signal, usually the out-of-memory kill on a function with very many
