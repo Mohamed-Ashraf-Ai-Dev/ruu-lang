@@ -2146,6 +2146,13 @@ function ownedFieldsOfType(g, tyName, depth = 0) {
       out.push({ index: i, kind: 'struct', sub });
       continue;
     }
+    // A string field IS a block of its own: the element slot holds a pointer to a character block
+    // this Vec built when it pushed the element. Classifying it with the scalars made the field list
+    // EMPTY for `struct P { name: string, n: int64 }`, and an empty list is refused by
+    // elemStructWithArrayFields, so a Vec of structs with a name - the most ordinary shape there is -
+    // had no descriptor at all and the field store freed nothing. kind 'struct' is the walker's k==0:
+    // one block at this offset, free it.
+    if (t && t.k === 'prim' && (t.name === 'string' || t.name === 'bytes')) { out.push({ index: i, kind: 'struct' }); continue; }
     if (t && (t.k === 'prim' || t.k === 'enum')) continue; // no block of its own
     return null;
   }
@@ -6645,6 +6652,7 @@ export class Generator {
       'declare void @ruu_rt_local_take(ptr, ptr)',
       'declare i32 @ruu_rt_streq(ptr, ptr)',
       'declare ptr @ruu_rt_str_dup(ptr)',
+      'declare void @ruu_rt_enum_free_payload(ptr, ptr, i64)',
       'declare i64 @ruu_rt_len(ptr)',
       'declare i64 @ruu_rt_check_index(i64, i64, ptr, i32, i32)',
       'declare i64 @ruu_rt_intop(i32, i64, i64, ptr, ptr, i32, i32)',
@@ -7486,6 +7494,12 @@ export class Generator {
   makeClone(fname, ty, deep = false) {
     const f = new LLFn(this);
     const copies = (t) => isAggType(t) && (deep || !isVecTy(t));
+    // A std block type is a pointer to a block the value owns, and isAggType does not include it -
+    // so an enum whose payload is a string had its POINTER copied and two values shared one block.
+    // The shape that makes this ordinary is Result<string>: every fs::read_text, string::trim and
+    // net::http_get result that is cloned shares its text. A clone must own its own block.
+    const blockPrim = (t) => !!t && t.k === 'prim' && (t.name === 'string' || t.name === 'bytes');
+    const ownsBlock = (t) => copies(t) || isWideTy(t) || blockPrim(t);
     if (deep && isVecTy(ty)) {
       const elem = this.vecElemOf(ty);
       if (elem && elem.k === 'opt' && (isAggType(elem.inner) || isVecTy(elem.inner))) throw new BackendRefusal('clone of a Vec of optionals holding aggregates is not in the llvm backend yet');
@@ -7501,7 +7515,11 @@ export class Generator {
       if (t.k === 'array') return Array(Number(t.len)).fill(t.elem);
       return null;
     };
-    const cloneSlot = (offset, slotTy) => {
+    // `enumPayload` is true only from the ENUM branch below. The string/bytes copy is for an enum
+    // payload; a STRUCT clone shares the block its field points at and the field's original owner
+    // frees it once - copying it there adds a block nobody owns, which showed up as +1.00 block /
+    // +11.0 B per iteration on six ownership rows.
+    const cloneSlot = (offset, slotTy, enumPayload = false) => {
       const lty = slotTy && slotTy.k === 'never' ? 'i64' : llvmType(slotTy); // a never slot holds the zero placeholder
       if (isWideTy(slotTy)) {
         const src = slotAddr(f, '%v', offset, slotTy);
@@ -7521,6 +7539,14 @@ export class Generator {
       f.ins(`  ${val} = load ${lty}, ptr ${addr}`);
       if (deep && slotTy.k === 'opt' && (isAggType(slotTy.inner) || isVecTy(slotTy.inner))) throw new BackendRefusal('clone of an optional holding an aggregate is not in the llvm backend yet');
       if (deep && slotTy.k === 'opt' && containsBareDyn(slotTy.inner)) throw new BackendRefusal('clone of an optional holding a trait object is not in the llvm backend yet');
+      if (enumPayload && blockPrim(slotTy)) {
+        const dup = f.reg();
+        f.ins(`  ${dup} = call ptr @ruu_rt_str_dup(ptr ${val})`);
+        const dupAddr = f.reg();
+        f.ins(`  ${dupAddr} = getelementptr i8, ptr %out, i64 ${offset * 8}`);
+        f.ins(`  store ptr ${dup}, ptr ${dupAddr}`);
+        return;
+      }
       const dynSlot = slotTy.k === 'dyn';
       const copied = copies(slotTy) || dynSlot ? f.reg() : val;
       if (copies(slotTy)) f.ins(`  ${copied} = call ptr @${this.cloneName(slotTy, deep)}(ptr ${val})`);
@@ -7557,14 +7583,14 @@ export class Generator {
       f.ins(`  ${tag} = load i64, ptr ${tagAddr}`);
       const endB = f.block('clone.end');
       info.variants.forEach((variant, k) => {
-        if (!variant.types.some((t) => isAggType(t) || isWideTy(t) || (deep && t.k === 'opt'))) return;
+        if (!variant.types.some((t) => ownsBlock(t) || (deep && t.k === 'opt'))) return;
         const c = f.reg();
         f.ins(`  ${c} = icmp eq i64 ${tag}, ${k}`);
         const thisB = f.block('clone.variant'), nextB = f.block('clone.next');
         f.ins(`  br i1 ${c}, label %${thisB}, label %${nextB}`);
         f.terminated = true;
         f.startBlock(thisB);
-        variant.types.forEach((pt, i) => { if (copies(pt) || isWideTy(pt) || (deep && pt.k === 'opt')) cloneSlot(1 + i, pt); });
+        variant.types.forEach((pt, i) => { if (ownsBlock(pt) || (deep && pt.k === 'opt')) cloneSlot(1 + i, pt, true); });
         f.br(endB);
         f.startBlock(nextB);
       });
@@ -8429,7 +8455,7 @@ class FnGen {
       }
       // THE BOX OF ANY ENUM LOCAL, not only a Result built by its constructor. The rule above is the
       // narrow case: it needs the initialiser to be Result::Ok(...) or Result::Err(...), so an enum
-      // bound to a call, to a clone or to another binding has no owner at all and its 16-byte box is
+      // bound to a call, a clone or another binding has no owner at all and its 16-byte box is
       // stranded. The same reads-only proof answers the ownership question for any enum: if every
       // mention is a match scrutinee or a field read, nothing can carry the box out of the block, so
       // the block's end frees it.
@@ -8442,6 +8468,20 @@ class FnGen {
           && onlyResultReads(st.name, tail ? [rest, tail] : rest)) {
         st.freeStructAtEnd = true;
         st.freeStructFields = [];
+        // The box is not the whole value: a variant whose payload is a block owns that block, so the
+        // drop frees the payload first. The tag is an i64 at offset 0 and the payload of variant i
+        // sits at 8*(1+i) - one slot per payload position, shared between variants that have one
+        // there. Only variants whose payload is a POINTER get an entry; anything else is a value in
+        // the slot and freeing it would be a free of something that was never allocated.
+        const tags = [];
+        try {
+          this.g.enumInfo(enumTy.name).variants.forEach((v, i) => {
+            (v.types ?? []).forEach((pt, j) => {
+              if (pt && pt.k === 'prim' && llvmType(pt) === 'ptr') tags.push(i, 8 * (1 + j));
+            });
+          });
+        } catch { tags.length = 0; }
+        if (tags.length) st.enumPayloadTags = tags;
       }
       // Site 2: the same free when the value arrives as a call result, behind the callee proof.
       // The fields come from the callee's literal, because that is where the blocks are allocated.
@@ -8658,6 +8698,19 @@ class FnGen {
     return `call void @ruu_rt_free(ptr ${v0})`;
   }
 
+  // The (tag, payload-offset) table for one enum's block payloads, emitted once per module.
+  enumPayloadConst(tags) {
+    const g = this.g;
+    g.enumPayloadConsts = g.enumPayloadConsts || new Map();
+    const key = tags.join(',');
+    const have = g.enumPayloadConsts.get(key);
+    if (have) return have;
+    const name = `@.enumpayload.${g.enumPayloadConsts.size}`;
+    g.globals.push(`${name} = private unnamed_addr constant [${tags.length} x i64] [${tags.map((v) => `i64 ${v}`).join(', ')}]`);
+    g.enumPayloadConsts.set(key, name);
+    return name;
+  }
+
   // The constant field-offset list for one element type, emitted once per module.
   elemFieldConst(fields) {
     const g = this.g;
@@ -8860,6 +8913,11 @@ class FnGen {
       const r = this.reg();
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
+      if (f.enumPayloadTags && f.enumPayloadTags.length) {
+        const c = this.elemFieldConst2 ? null : null;
+        const name = this.enumPayloadConst(f.enumPayloadTags);
+        this.ins(`  call void @ruu_rt_enum_free_payload(ptr ${r}, ptr ${name}, i64 ${f.enumPayloadTags.length / 2})`);
+      }
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
       this.ins(`  ${this.vecFreeCall(f, r)}`);
     }
@@ -9156,7 +9214,7 @@ class FnGen {
           const mv = isMoveInit && this.lastClosureEnv ? this.lastClosureEnv.map((n) => { const c = s.closureFree.caps.find((x) => x.name === n); return { vec: !!(c && c.vec) }; }) : null;
           this.frees().push({ name: s.name, closure: true, moveCaps: mv });
         }
-        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [], borrowCleared: !!s.freeStructBorrowCleared });
+        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [], enumPayloadTags: s.enumPayloadTags ?? null, borrowCleared: !!s.freeStructBorrowCleared });
         // The copy the initializer handed over is this binding's, so it is released where the
         // binding dies, under the reads-only proof markFreeLets already ran (s.freeOwnedCopy is that
         // proof's answer). The emitter's own mark is the second gate: no clone, no free.
@@ -14540,6 +14598,22 @@ int32_t ruu_rt_streq(const char* a, const char* b) { return strcmp(a, b) == 0; }
 // independently of the original. The allocation is exactly strlen+1 bytes: a Ruu string has no
 // header in front of its characters, which is why the number a caller measures is len+1 and not
 // len+1 plus a prefix.
+// An enum box is { i64 tag, i64 payload slots... }: the tag at offset 0, and one slot per payload
+// position, shared between the variants that have one there. A variant whose payload is a block OWNS
+// that block, so dropping the value frees the payload and then the box. The table is (tag, byte
+// offset) pairs for exactly the variants whose payload is a block; a tag with no entry is left alone,
+// which is why a missing entry is a leak and never a wrong free.
+void ruu_rt_enum_free_payload(char* b, const int64_t* tags, int64_t n) {
+  if (!b) return;
+  int64_t tag; memcpy(&tag, b, sizeof tag);
+  for (int64_t i = 0; i < n; i++) {
+    if (tags[2 * i] != tag) continue;
+    char* p; memcpy(&p, b + tags[2 * i + 1], sizeof p);
+    if (p) free(p);
+    return;
+  }
+}
+
 char* ruu_rt_str_dup(const char* s) {
   size_t n = strlen(s);
   char* d = (char*)ruu_rt_alloc((int64_t)(n + 1));
