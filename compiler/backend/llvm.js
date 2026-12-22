@@ -2176,8 +2176,27 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
     // that free belongs to the binding, and freeing it from both places is a double free.
     if (t && t.k === 'tuple') {
       if (!Array.isArray(t.elems) || !t.elems.length) return;
-      if (!t.elems.every((e) => e && (e.k === 'prim' || e.k === 'enum'))) return;
-      if (src.type === 'TupleLit') out.push({ index, kind: 'tuple' });
+      if (src.type !== 'TupleLit') return;
+      // A string ELEMENT is a pointer into a buffer, and the block free below does not reach it:
+      // measured on 138cc0b8, `H { p: (to_string(n) + "xxxx", 1) }` read 1.00 block / 20.44 B per
+      // call while the same tuple with scalar elements read flat, which is the element and not the
+      // block. Each such slot gets its own free, and only when the literal's value for that slot is
+      // fresh - the predicate the string-field branch asks - so a slot holding another owner's
+      // buffer is never freed here. An element that is not fresh does NOT cost the block its free:
+      // the block was built by this literal, so it is still this block's to free (the base leaks
+      // both, which is the shape the row records as 2.00 blocks a call).
+      const litElems = Array.isArray(src.elems) ? src.elems : [];
+      const slots = [];
+      for (let i = 0; i < t.elems.length; i++) {
+        const e = t.elems[i];
+        if (!e) return;
+        if (e.k === 'prim' || e.k === 'enum') {
+          if (String(typeName(e) ?? e.name ?? '') === 'string' && freshStringValue(g, null, litElems[i], 0)) slots.push(i);
+          continue;
+        }
+        return;
+      }
+      out.push(slots.length ? { index, kind: 'tuplestrings', slots } : { index, kind: 'tuple' });
       return;
     }
     // A string field the block itself filled: one predicate decides both the veto above and this
@@ -8804,7 +8823,20 @@ class FnGen {
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
       } else if (f.kind === 'tuple') {
         // A tuple field is one block, allocated where its literal was built, so the plain free is
-        // the whole of it.
+        // the whole of it - true for scalar elements only; a tuple with a string slot this block
+        // built registers 'tuplestrings' instead, because a pointer inside the block outlives it.
+        this.ins(`  call void @ruu_rt_free(ptr ${p})`);
+      } else if (f.kind === 'tuplestrings') {
+        // The element strings first, then the tuple block: the block's free does not reach a pointer
+        // it holds, and freeing the block first would leave these loads reading freed memory. Only
+        // slots the grant proved fresh are here, so no other owner's buffer is freed.
+        for (const i of f.slots) {
+          const a = this.reg();
+          this.ins(`  ${a} = getelementptr i8, ptr ${p}, i64 ${i * 8}`);
+          const q = this.reg();
+          this.ins(`  ${q} = load ptr, ptr ${a}`);
+          this.ins(`  call void @ruu_rt_free(ptr ${q})`);
+        }
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
       } else if (f.kind === 'closure') {
         // The environment is a block with a flags word, so the plain free would leave its header
