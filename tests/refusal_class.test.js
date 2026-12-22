@@ -63,11 +63,12 @@ test('a machine refusal carries no position by construction', () => {
   assert.ok(e instanceof Error);
 });
 
-// The snapshot, so a refusal that disappears is noticed as well as one that appears. These are the
-// counts on the tree this file was written against; the test above is what makes them a property.
-test('the census is the one the row records', () => {
-  const { program, machine } = census();
-  assert.equal(program.length + machine.length, 27,
-    `27 backend refusals were classified on 22 Dec; found ${program.length} program + ${machine.length} machine`);
-  assert.equal(machine.length, 15, `15 machine refusals on 22 Dec; found ${machine.length}`);
+// The machine half is pinned because it must not shrink: every one of those refusals is about a flag,
+// an environment or a toolchain, and one of them disappearing means a case that used to be reported
+// now crashes or passes silently. The PROGRAM count is deliberately not pinned - it is the number of
+// sites still to convert, and it goes to zero as the row finishes, so test 1 above is its gate rather
+// than a number here. 27 backend refusals were classified on 22 Dec: 12 program and 15 machine.
+test('the machine half does not shrink', () => {
+  const { machine } = census();
+  assert.equal(machine.length, 15, `15 machine refusals were classified on 22 Dec; found ${machine.length}`);
 });
