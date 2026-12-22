@@ -3567,6 +3567,32 @@ function vecHandoffSource(g, stmts, tail, assignNode, destName) {
   return src;
 }
 
+
+// The first place in the program that calls into a module, so a refusal about that module can point
+// at the line that asked for it. A refusal raised during link setup has no expression node in hand -
+// the setup runs before anything is emitted - so the position has to come from the program itself.
+// Returns null when the program never calls the module, which is the one case where there is
+// genuinely no line to point at: the caller then refuses without a position rather than inventing one.
+function firstUseOfModule(unit, prefix) {
+  let hit = null;
+  const seen = new Set();
+  const walk = (n) => {
+    if (hit || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)) {
+      const name = n.callee.segments.join('::');
+      if (name.startsWith(prefix)) { hit = n; return; }
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(unit);
+  return hit;
+}
+
 // A value handed around during emission: the LLVM type, the text of the SSA name or
 // constant, the Ruu type name where a runtime call needs it (checked arithmetic), and
 // the resolved IR type object when the value is an aggregate or decimal.
@@ -4726,8 +4752,8 @@ function auditFreestanding(zig, rt, dir) {
   auditCacheEvict(cacheDir);
 }
 
-    if (target) { requireVendor(ll, opts, target); return crossEmit(zig, ll, target, opts, prof); }
-    requireVendor(ll, opts, null);
+    if (target) { requireVendor(ll, opts, target, unit); return crossEmit(unit, zig, ll, target, opts, prof); }
+    requireVendor(ll, opts, null, unit);
     const dir = mkdtempSync(join(tmpdir(), 'ruu-llvm-'));
     try {
       const instrSites = !!process.env.RUU_SITE_INSTR;
@@ -4753,7 +4779,7 @@ function auditFreestanding(zig, rt, dir) {
         }
       };
       run(['cc', ...prof.irFlags, '-c', 'program.ll', '-o', 'program.o']);
-      const sqlLibs = sqliteLink(null, ll);
+      const sqlLibs = sqliteLink(unit, null, ll);
       const minizLibs = minizLink(null, ll);
       const pcre2Libs = pcre2Link(null, ll);
       const sdlLibs = sdl3Link(null, ll);
@@ -5445,7 +5471,7 @@ const ANDROID_RUNTIME_INCLUDES = [...RUNTIME_INCLUDES, '-I', BEARSSL_SHIM, '-I',
 // char*/const char* mismatch that is only a warning here is the same mismatch that reads the wrong
 // bytes on the phone. Fatal in the audit, one list, so the set has one home like the includes.
 const RUNTIME_FATAL_WARNINGS = ['-Werror=incompatible-pointer-types-discards-qualifiers', '-Werror=incompatible-pointer-types', '-Werror=int-conversion'];
-function sqliteLink(target, ll) {
+function sqliteLink(unit, target, ll) {
   // Call sites only: every native build declares all sql natives, so a bare name match
   // would link the archive into programs that never touch sql::.
   if (!/call\b[^\n]*@ruu_std_sql_/.test(ll)) return [];
@@ -5454,7 +5480,7 @@ function sqliteLink(target, ll) {
   const a = fileURLToPath(new URL(`./libsqlite-${name}.a`, SQLITE_DIR));
   if (!existsSync(a)) {
     const how = target ? ` ${name} ${target.triple}` : '';
-    throw new UnsupportedByBackend('llvm', null, `this program uses sql:: but the vendored SQLite archive is not built for the ${name} target: run compiler/backend/vendor/sqlite/build.sh${how} first`);
+    throw new UnsupportedByBackend('llvm', firstUseOfModule(unit, 'sql::'), `this program uses sql:: but the vendored SQLite archive is not built for the ${name} target: run compiler/backend/vendor/sqlite/build.sh${how} first`);
   }
   return [a];
 }
@@ -5703,7 +5729,7 @@ function hostShimObject() {
   return (SHIM_OBJ = obj);
 }
 
-function requireVendor(ll, opts, target) {
+function requireVendor(ll, opts, target, unit = null) {
   // Match call sites only: the module emits a `declare` line for every std native it imports,
   // so a bare `@name(` substring also matches programs that never call the native.
   const usesNative = (prefix) => Object.entries(STD_NATIVES).some(([k, v]) => k.startsWith(prefix) && new RegExp(`\\bcall\\s[^\\n]*@${v.c}\\(`).test(ll));
@@ -5714,16 +5740,21 @@ function requireVendor(ll, opts, target) {
   // right message, and let the build continue into the linker: a fresh checkout without the
   // archive got "ld.lld: error: undefined symbol: br_ssl_client_init_full" instead of the sentence
   // that says which script builds the archive. Every need() below was affected, BearSSL included.
-  const need = (feature, libs, how) => { throw new UnsupportedByBackend('llvm', null, vendorRefusal(feature, libs, how, target)); };
-  if (usesNative('rx::') && !pcre2Link(target, ll).length) need('regex:: (regular expressions)', 'PCRE2', 'compiler/backend/vendor/pcre2/build.sh');
-  if (usesNative('mz::') && !minizLink(target, ll).length) need('zip:: (gzip, zlib and zip archives)', 'miniz', 'compiler/backend/vendor/miniz/build.sh');
+  // A POSITION ONLY WHEN THE CALLER HAD A UNIT TO LOOK IN. requireVendor is also called from tests
+  // with the module text alone, and there is no syntax tree to search there; the refusal is still the
+  // same class with the same sentence, it simply carries no line. That was this function's behaviour
+  // before the position existed, so the third-party call shape keeps working.
+  const posOf = (prefix) => (unit ? firstUseOfModule(unit, prefix) : null);
+  const need = (feature, libs, how, prefix) => { throw new UnsupportedByBackend('llvm', posOf(prefix), vendorRefusal(feature, libs, how, target)); };
+  if (usesNative('rx::') && !pcre2Link(target, ll).length) need('regex:: (regular expressions)', 'PCRE2', 'compiler/backend/vendor/pcre2/build.sh', 'rx::');
+  if (usesNative('mz::') && !minizLink(target, ll).length) need('zip:: (gzip, zlib and zip archives)', 'miniz', 'compiler/backend/vendor/miniz/build.sh', 'mz::');
   if (usesNative('sdl3::') && !sdl3Link(target, ll).length) {
     // Host only, and the reason is the vendor's, not a missing archive: SDL3's browser target is
     // Emscripten rather than wasi and its Android build expects the NDK, so this tree has one
     // configuration and it is Linux. A cross target hears that instead of being told to run a
     // build.sh that would refuse the triple anyway.
-    if (target) throw new UnsupportedByBackend('llvm', null, `sdl:: is host-only: the vendored SDL3 has no ${target.triple} configuration (SDL3's browser target is Emscripten, not wasi, and its Android build expects the NDK - see compiler/backend/vendor/sdl3/README.md)`);
-    need('window and video (sdl::)', 'SDL3', 'compiler/backend/vendor/sdl3/build.sh');
+    if (target) throw new UnsupportedByBackend('llvm', posOf('sdl3::'), `sdl:: is host-only: the vendored SDL3 has no ${target.triple} configuration (SDL3's browser target is Emscripten, not wasi, and its Android build expects the NDK - see compiler/backend/vendor/sdl3/README.md)`);
+    need('window and video (sdl::)', 'SDL3', 'compiler/backend/vendor/sdl3/build.sh', 'sdl3::');
   }
   if (usesNative('img::') && !stbLink(target).length) need('img:: (image decoding)', 'stb_image', 'compiler/backend/vendor/stb/build.sh');
   if (usesNative('text::') && !textArchives(target).libs.length) {
@@ -5751,7 +5782,7 @@ function requireVendor(ll, opts, target) {
     try {
       opts.link = [hostShimObject()];
     } catch (e) {
-      throw new UnsupportedByBackend('llvm', null,
+      throw new UnsupportedByBackend('llvm', posOf('gfx::'),
         `this program draws through gfx::, and its framebuffer (fb/shim_env.c) could not be built here: ${e.message}. Build it yourself and pass --link=<libshimenv.a> (zig cc -O2 -mcpu=baseline -c fb/shim_env.c && ar rcs libshimenv.a shim_env.o). A program that does not touch gfx:: needs neither.`);
     }
   }
@@ -5779,7 +5810,7 @@ function keepIrOnFailure(dir) {
   return kept.length ? `; RUU_KEEP_IR kept the IR at ${kept[0]}` : `; RUU_KEEP_IR kept nothing: ${dir} held no program.ll`;
 }
 
-function crossEmit(zig, ll, target, opts, prof) {
+function crossEmit(unit, zig, ll, target, opts, prof) {
   if (prof.lto && (target.windows || target.macos)) throw new BackendEnvironmentRefusal('llvm', `--lto is not supported for the ${target.name} target yet`);
   const dir = mkdtempSync(join(tmpdir(), 'ruu-cross-'));
   const run = (args, maxLines = 12) => {
@@ -5836,7 +5867,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     // 32-bit targets have no __int128, and the runtime's checked arithmetic and decimals
     // use it. clang's _BitInt(128) is the same 128-bit integer on every target (C23), so
     // the runtime is compiled with __int128 spelled as that.
-    const sqlLibs = sqliteLink(target, ll);
+    const sqlLibs = sqliteLink(unit, target, ll);
     const minizLibs = minizLink(target, ll);
     const pcre2Libs = pcre2Link(target, ll);
     const defs = [
