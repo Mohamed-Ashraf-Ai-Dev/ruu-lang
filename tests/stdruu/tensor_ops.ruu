@@ -20,6 +20,24 @@ fn probe() -> Result<bool> {
   let minus = tensor::sub(&plus, &a)?;
   let times = tensor::mul(&minus, &a)?;
   if (tensor::flat_at(&times, 5) ?? -1.0) != 36.0 { return core::err("test", "elementwise"); }
+  // Division: exact quotients, a zero divisor refused with its own code, and the same shape rule
+  // the other elementwise ops follow.
+  let six = tensor::full(Vec::from([2, 3]), 6.0)?;
+  let four = tensor::full(Vec::from([2, 3]), 4.0)?;
+  let quotient = tensor::div(&six, &four)?;
+  if (tensor::flat_at(&quotient, 0) ?? -1.0) != 1.5 || (tensor::flat_at(&quotient, 5) ?? -1.0) != 1.5 {
+    return core::err("test", "elementwise division");
+  }
+  let ones = tensor::div(&a, &a)?;
+  for i in 0..(6 as uint64) {
+    if (tensor::flat_at(&ones, i) ?? 0.0) != 1.0 { return core::err("test", "tensor divided by itself is one"); }
+  }
+  let zeros = tensor::full(Vec::from([2, 3]), 0.0)?;
+  match tensor::div(&six, &zeros) {
+    Ok(_) => { return core::err("test", "division by zero allowed"); },
+    Err(e) => { if e.code != "tensor::zero_division" { return core::err("test", "wrong division error code"); } }
+  }
+  match tensor::div(&a, &b) { Ok(_) => { return core::err("test", "division of mismatched shapes allowed"); }, Err(_) => { } }
   let l = tensor::from(Vec::from([2, 1, 2]), Vec::from([1000.0, 1001.0, -1000.0, -1000.0]))?;
   let p = tensor::softmax(&l)?;
   if fmath::abs((tensor::flat_at(&p, 0) ?? -1.0) - 0.2689414213699951) > 1.0e-14 ||
@@ -50,6 +68,24 @@ fn probe() -> Result<bool> {
   let dy1 = tensor::backward(&mut g, y1)?;
   if (tensor::grad(&g, x) ?? -1.0) != 7.0 || (tensor::grad(&g, z) ?? -1.0) != 0.0 { return core::err("test", "backprop reset"); }
   match tensor::backward(&mut g, 999) { Ok(_) => { return core::err("test", "bad tape ID allowed"); }, Err(_) => { } }
+  // The quotient rule through the tape: s = p/r, sq = s*s, so d sq/d p = 2s/r = 4/3 and
+  // d sq/d r = -2s*p/r^2 = -8/3, and a zero divisor is refused before it becomes an infinity.
+  var qt = tensor::tape();
+  let num = tensor::scalar(&mut qt, 6.0);
+  let den = tensor::scalar(&mut qt, 3.0);
+  let quo = tensor::scalar_div(&mut qt, num, den)?;
+  let quo2 = tensor::scalar_mul(&mut qt, quo, quo)?;
+  let dquo = tensor::backward(&mut qt, quo2)?;
+  if (tensor::value(&qt, quo) ?? -1.0) != 2.0 || (tensor::value(&qt, quo2) ?? -1.0) != 4.0 {
+    return core::err("test", "quotient value");
+  }
+  if fmath::abs((tensor::grad(&qt, num) ?? -9.0) - 4.0 / 3.0) > 1.0e-15 { return core::err("test", "quotient numerator gradient"); }
+  if fmath::abs((tensor::grad(&qt, den) ?? 9.0) + 8.0 / 3.0) > 1.0e-15 { return core::err("test", "quotient denominator gradient"); }
+  let zero_node = tensor::scalar(&mut qt, 0.0);
+  match tensor::scalar_div(&mut qt, num, zero_node) {
+    Ok(_) => { return core::err("test", "tape division by zero allowed"); },
+    Err(e) => { if e.code != "tensor::zero_division" { return core::err("test", "wrong tape division error code"); } }
+  }
   return core::ok(true);
 }
 

@@ -73,13 +73,19 @@ fn elementwise(a: &Tensor, b: &Tensor, operation: int64) -> Result<Tensor> {
     let y = b.data[i];
     if operation == 0 { data.push(x + y); }
     else if operation == 1 { data.push(x - y); }
-    else { data.push(x * y); }
+    else if operation == 2 { data.push(x * y); }
+    else {
+      // A zero divisor is refused, not answered with an infinity that then spreads.
+      if y == 0.0 { return core::err("tensor::zero_division", "division by zero"); }
+      data.push(x / y);
+    }
   }
   return core::ok(Tensor { shape: copy_shape(a), data: data });
 }
 pub fn add(a: &Tensor, b: &Tensor) -> Result<Tensor> { return elementwise(a, b, 0); }
 pub fn sub(a: &Tensor, b: &Tensor) -> Result<Tensor> { return elementwise(a, b, 1); }
 pub fn mul(a: &Tensor, b: &Tensor) -> Result<Tensor> { return elementwise(a, b, 2); }
+pub fn div(a: &Tensor, b: &Tensor) -> Result<Tensor> { return elementwise(a, b, 3); }
 
 pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor> {
   if a.shape.len() != 2 || b.shape.len() != 2 || a.shape[1] != b.shape[0] {
@@ -190,12 +196,17 @@ fn scalar_op(t: &mut Tape, a: uint64, b: uint64, op: int64) -> Result<uint64> {
   var v = x * y;
   if op == 1 { v = x + y; }
   if op == 2 { v = x - y; }
+  if op == 4 {
+    if y == 0.0 { return core::err("tensor::zero_division", "division by zero"); }
+    v = x / y;
+  }
   return core::ok(node(t, v, op, a, b));
 }
 
 pub fn scalar_add(t: &mut Tape, a: uint64, b: uint64) -> Result<uint64> { return scalar_op(t, a, b, 1); }
 pub fn scalar_sub(t: &mut Tape, a: uint64, b: uint64) -> Result<uint64> { return scalar_op(t, a, b, 2); }
 pub fn scalar_mul(t: &mut Tape, a: uint64, b: uint64) -> Result<uint64> { return scalar_op(t, a, b, 3); }
+pub fn scalar_div(t: &mut Tape, a: uint64, b: uint64) -> Result<uint64> { return scalar_op(t, a, b, 4); }
 
 pub fn backward(t: &mut Tape, loss: uint64) -> Result<bool> {
   if loss >= t.value.len() { return core::err("tensor::node", "invalid loss index"); }
@@ -215,9 +226,14 @@ pub fn backward(t: &mut Tape, loss: uint64) -> Result<bool> {
       } else if t.op[i] == 2 {
         t.grad[a] = t.grad[a] + g;
         t.grad[b] = t.grad[b] - g;
-      } else {
+      } else if t.op[i] == 3 {
         t.grad[a] = t.grad[a] + g * t.value[b];
         t.grad[b] = t.grad[b] + g * t.value[a];
+      } else {
+        // d(x/y)/dx = 1/y and d(x/y)/dy = -x/y^2.
+        let y = t.value[b];
+        t.grad[a] = t.grad[a] + g / y;
+        t.grad[b] = t.grad[b] - (g * t.value[a]) / (y * y);
       }
     }
   }

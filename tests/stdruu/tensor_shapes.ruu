@@ -46,6 +46,10 @@ fn main() {
       check((tensor::at(&t, &idx2(1, 0)) ?? -1.0) == 4.0, "[2,3] at 1,0 (stride of axis 0)", &mut fails);
       check((tensor::at(&t, &idx2(1, 2)) ?? -1.0) == 6.0, "[2,3] at 1,2", &mut fails);
       check((tensor::flat_at(&t, 4) ?? -1.0) == 5.0, "[2,3] flat 4", &mut fails);
+      match tensor::div(&t, &t) {
+        Ok(q) => check(near((tensor::at(&q, &idx2(1, 2)) ?? 0.0), 1.0), "t/t at 1,2 is 1", &mut fails),
+        Err(e) => check(false, "div failed: " + e.code, &mut fails)
+      }
       // reshape moves the elements without reordering them: [3,2] holds 1 2 / 3 4 / 5 6.
       match tensor::reshape(t, shape2(3, 2)) {
         Ok(r) => {
@@ -142,6 +146,10 @@ fn main() {
           match tensor::mul(&a, &b) {
             Ok(c) => check(false, "mul of [2,3] and [3,2] returned a tensor", &mut fails),
             Err(e) => check(true, "mul mismatch is Err", &mut fails)
+          }
+          match tensor::div(&a, &b) {
+            Ok(c) => check(false, "div of [2,3] and [3,2] returned a tensor", &mut fails),
+            Err(e) => check(true, "div mismatch is Err", &mut fails)
           }
         },
         Err(e) => check(false, "from B failed: " + e.code, &mut fails)
