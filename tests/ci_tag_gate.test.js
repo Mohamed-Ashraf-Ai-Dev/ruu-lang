@@ -44,6 +44,9 @@ const GATED = {
   'device-tests': 'the emulator device tests',
   'physics-bench': 'the physics bench',
   'leak-gate-nightly': 'the nightly leak run, which a release tag carries as well as the nightly schedule',
+  'kitfont-device': 'the kitfont device artifact, off the pull_request path so a sixth test lane has a slot',
+  physlab: 'the physlab build and its tests, off the pull_request path so a sixth test lane has a slot',
+  sdl3: 'the sdl3 archive, off the pull_request path so a sixth test lane has a slot',
 };
 
 // ---- the job table, read from the workflow ------------------------------------------------
