@@ -105,12 +105,26 @@ jobs:
         with:
           node-version: 22
 
+      # ZIG IS THE SAME ARCHIVE EVERY RUN AND THE RUNNER DOWNLOADS IT EVERY TIME. Thirteen jobs
+      # install it, and on a loaded runner that download and unpack is minutes of a lane that is
+      # already the critical path. The key is the version the env block pins, so a version bump is
+      # a cache miss rather than a stale toolchain - and the version check in the install step below
+      # still runs on a hit, because a cache that restores the wrong zig is exactly the failure this
+      # file already warns about for the vendored archives.
+      - name: Cache zig ${{ env.ZIG_VERSION }}
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
       - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          if [ "${{ steps.zig-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p "$RUNNER_TEMP/zig"
+            curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+            tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          fi
           # ZIG_VERSION keys the vendored archive cache, so the zig that actually arrived has to
           # be that version: an archive built by a different zig is stale in the way that links
           # wrongly later instead of failing here.
@@ -367,12 +381,26 @@ jobs:
         with:
           node-version: 22
 
+      # ZIG IS THE SAME ARCHIVE EVERY RUN AND THE RUNNER DOWNLOADS IT EVERY TIME. Thirteen jobs
+      # install it, and on a loaded runner that download and unpack is minutes of a lane that is
+      # already the critical path. The key is the version the env block pins, so a version bump is
+      # a cache miss rather than a stale toolchain - and the version check in the install step below
+      # still runs on a hit, because a cache that restores the wrong zig is exactly the failure this
+      # file already warns about for the vendored archives.
+      - name: Cache zig ${{ env.ZIG_VERSION }}
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
       - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          if [ "${{ steps.zig-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p "$RUNNER_TEMP/zig"
+            curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+            tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          fi
           # The other nine copies of this step compare the version; this one did not. Verify the
           # artifact you got, not the one you asked for.
           v="$("$RUNNER_TEMP/zig/zig" version)"
@@ -485,12 +513,26 @@ jobs:
       # The llvm backend drives the clang inside a zig distribution. Without it two tests
       # fail and fourteen skip, so the job would be red for a missing toolchain rather than
       # for a real regression.
+      # ZIG IS THE SAME ARCHIVE EVERY RUN AND THE RUNNER DOWNLOADS IT EVERY TIME. Thirteen jobs
+      # install it, and on a loaded runner that download and unpack is minutes of a lane that is
+      # already the critical path. The key is the version the env block pins, so a version bump is
+      # a cache miss rather than a stale toolchain - and the version check in the install step below
+      # still runs on a hit, because a cache that restores the wrong zig is exactly the failure this
+      # file already warns about for the vendored archives.
+      - name: Cache zig ${{ env.ZIG_VERSION }}
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
       - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          if [ "${{ steps.zig-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p "$RUNNER_TEMP/zig"
+            curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+            tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          fi
           # ZIG_VERSION keys the vendored archive cache, so the zig that actually arrived has to
           # be that version: an archive built by a different zig is stale in the way that links
           # wrongly later instead of failing here.
@@ -910,12 +952,26 @@ jobs:
         with:
           node-version: 22
 
+      # ZIG IS THE SAME ARCHIVE EVERY RUN AND THE RUNNER DOWNLOADS IT EVERY TIME. Thirteen jobs
+      # install it, and on a loaded runner that download and unpack is minutes of a lane that is
+      # already the critical path. The key is the version the env block pins, so a version bump is
+      # a cache miss rather than a stale toolchain - and the version check in the install step below
+      # still runs on a hit, because a cache that restores the wrong zig is exactly the failure this
+      # file already warns about for the vendored archives.
+      - name: Cache zig ${{ env.ZIG_VERSION }}
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
       - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          if [ "${{ steps.zig-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p "$RUNNER_TEMP/zig"
+            curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+            tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          fi
           v="$("$RUNNER_TEMP/zig/zig" version)"
           if [ "$v" != "$ZIG_VERSION" ]; then
             echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
@@ -972,12 +1028,26 @@ jobs:
         with:
           node-version: 22
 
+      # ZIG IS THE SAME ARCHIVE EVERY RUN AND THE RUNNER DOWNLOADS IT EVERY TIME. Thirteen jobs
+      # install it, and on a loaded runner that download and unpack is minutes of a lane that is
+      # already the critical path. The key is the version the env block pins, so a version bump is
+      # a cache miss rather than a stale toolchain - and the version check in the install step below
+      # still runs on a hit, because a cache that restores the wrong zig is exactly the failure this
+      # file already warns about for the vendored archives.
+      - name: Cache zig ${{ env.ZIG_VERSION }}
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
       - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          if [ "${{ steps.zig-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p "$RUNNER_TEMP/zig"
+            curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+            tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          fi
           v="$("$RUNNER_TEMP/zig/zig" version)"
           if [ "$v" != "$ZIG_VERSION" ]; then
             echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
@@ -1212,12 +1282,26 @@ jobs:
 
       # The conformance suite compiles every program for every backend, and the llvm backend
       # links the vendored C archives, so this job needs the same toolchain the test job has.
+      # ZIG IS THE SAME ARCHIVE EVERY RUN AND THE RUNNER DOWNLOADS IT EVERY TIME. Thirteen jobs
+      # install it, and on a loaded runner that download and unpack is minutes of a lane that is
+      # already the critical path. The key is the version the env block pins, so a version bump is
+      # a cache miss rather than a stale toolchain - and the version check in the install step below
+      # still runs on a hit, because a cache that restores the wrong zig is exactly the failure this
+      # file already warns about for the vendored archives.
+      - name: Cache zig ${{ env.ZIG_VERSION }}
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
       - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          if [ "${{ steps.zig-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p "$RUNNER_TEMP/zig"
+            curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+            tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          fi
           # ZIG_VERSION keys the vendored archive cache, so the zig that actually arrived has to
           # be that version: an archive built by a different zig is stale in the way that links
           # wrongly later instead of failing here.
@@ -1330,12 +1414,26 @@ jobs:
         with:
           node-version: 22
 
+      # ZIG IS THE SAME ARCHIVE EVERY RUN AND THE RUNNER DOWNLOADS IT EVERY TIME. Thirteen jobs
+      # install it, and on a loaded runner that download and unpack is minutes of a lane that is
+      # already the critical path. The key is the version the env block pins, so a version bump is
+      # a cache miss rather than a stale toolchain - and the version check in the install step below
+      # still runs on a hit, because a cache that restores the wrong zig is exactly the failure this
+      # file already warns about for the vendored archives.
+      - name: Cache zig ${{ env.ZIG_VERSION }}
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
       - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          if [ "${{ steps.zig-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p "$RUNNER_TEMP/zig"
+            curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+            tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          fi
           # ZIG_VERSION keys the vendored archive cache, so the zig that actually arrived has to
           # be that version: an archive built by a different zig is stale in the way that links
           # wrongly later instead of failing here.
@@ -1378,12 +1476,26 @@ jobs:
         with:
           node-version: 22
 
+      # ZIG IS THE SAME ARCHIVE EVERY RUN AND THE RUNNER DOWNLOADS IT EVERY TIME. Thirteen jobs
+      # install it, and on a loaded runner that download and unpack is minutes of a lane that is
+      # already the critical path. The key is the version the env block pins, so a version bump is
+      # a cache miss rather than a stale toolchain - and the version check in the install step below
+      # still runs on a hit, because a cache that restores the wrong zig is exactly the failure this
+      # file already warns about for the vendored archives.
+      - name: Cache zig ${{ env.ZIG_VERSION }}
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
       - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          if [ "${{ steps.zig-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p "$RUNNER_TEMP/zig"
+            curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+            tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          fi
           # ZIG_VERSION keys the vendored archive cache, so the zig that actually arrived has to
           # be that version: an archive built by a different zig is stale in the way that links
           # wrongly later instead of failing here.
@@ -1495,12 +1607,26 @@ jobs:
         with:
           node-version: 22
 
+      # ZIG IS THE SAME ARCHIVE EVERY RUN AND THE RUNNER DOWNLOADS IT EVERY TIME. Thirteen jobs
+      # install it, and on a loaded runner that download and unpack is minutes of a lane that is
+      # already the critical path. The key is the version the env block pins, so a version bump is
+      # a cache miss rather than a stale toolchain - and the version check in the install step below
+      # still runs on a hit, because a cache that restores the wrong zig is exactly the failure this
+      # file already warns about for the vendored archives.
+      - name: Cache zig ${{ env.ZIG_VERSION }}
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
       - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          if [ "${{ steps.zig-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p "$RUNNER_TEMP/zig"
+            curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+            tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          fi
           # ZIG_VERSION keys the vendored archive cache, so the zig that actually arrived has to
           # be that version: an archive built by a different zig is stale in the way that links
           # wrongly later instead of failing here.
@@ -1849,12 +1975,26 @@ jobs:
       # bridge is exercised by a real program and not only by the Java. That build needs the
       # compiler backend, which needs zig: without it the assertion fails with "backend 'llvm' is
       # not available here: zig cc not found", which says nothing about the product.
+      # ZIG IS THE SAME ARCHIVE EVERY RUN AND THE RUNNER DOWNLOADS IT EVERY TIME. Thirteen jobs
+      # install it, and on a loaded runner that download and unpack is minutes of a lane that is
+      # already the critical path. The key is the version the env block pins, so a version bump is
+      # a cache miss rather than a stale toolchain - and the version check in the install step below
+      # still runs on a hit, because a cache that restores the wrong zig is exactly the failure this
+      # file already warns about for the vendored archives.
+      - name: Cache zig ${{ env.ZIG_VERSION }}
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
       - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          if [ "${{ steps.zig-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p "$RUNNER_TEMP/zig"
+            curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+            tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          fi
           v="$("$RUNNER_TEMP/zig/zig" version)"
           if [ "$v" != "$ZIG_VERSION" ]; then
             echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
@@ -2101,12 +2241,26 @@ jobs:
         with:
           node-version: 22
 
+      # ZIG IS THE SAME ARCHIVE EVERY RUN AND THE RUNNER DOWNLOADS IT EVERY TIME. Thirteen jobs
+      # install it, and on a loaded runner that download and unpack is minutes of a lane that is
+      # already the critical path. The key is the version the env block pins, so a version bump is
+      # a cache miss rather than a stale toolchain - and the version check in the install step below
+      # still runs on a hit, because a cache that restores the wrong zig is exactly the failure this
+      # file already warns about for the vendored archives.
+      - name: Cache zig ${{ env.ZIG_VERSION }}
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
       - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          if [ "${{ steps.zig-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p "$RUNNER_TEMP/zig"
+            curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+            tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          fi
           v="$("$RUNNER_TEMP/zig/zig" version)"
           if [ "$v" != "$ZIG_VERSION" ]; then
             echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
@@ -2247,12 +2401,26 @@ jobs:
       - name: Install fontTools
         run: pip install --quiet 'fonttools==4.65.0'
 
+      # ZIG IS THE SAME ARCHIVE EVERY RUN AND THE RUNNER DOWNLOADS IT EVERY TIME. Thirteen jobs
+      # install it, and on a loaded runner that download and unpack is minutes of a lane that is
+      # already the critical path. The key is the version the env block pins, so a version bump is
+      # a cache miss rather than a stale toolchain - and the version check in the install step below
+      # still runs on a hit, because a cache that restores the wrong zig is exactly the failure this
+      # file already warns about for the vendored archives.
+      - name: Cache zig ${{ env.ZIG_VERSION }}
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
       - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          if [ "${{ steps.zig-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p "$RUNNER_TEMP/zig"
+            curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+            tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          fi
           # The suites below build with this zig, so it has to be the version the rest of the run
           # uses: a second version here would shape with a different compiler than the test job.
           v="$("$RUNNER_TEMP/zig/zig" version)"
@@ -2420,12 +2588,26 @@ jobs:
         with:
           node-version: 22
 
+      # ZIG IS THE SAME ARCHIVE EVERY RUN AND THE RUNNER DOWNLOADS IT EVERY TIME. Thirteen jobs
+      # install it, and on a loaded runner that download and unpack is minutes of a lane that is
+      # already the critical path. The key is the version the env block pins, so a version bump is
+      # a cache miss rather than a stale toolchain - and the version check in the install step below
+      # still runs on a hit, because a cache that restores the wrong zig is exactly the failure this
+      # file already warns about for the vendored archives.
+      - name: Cache zig ${{ env.ZIG_VERSION }}
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
       - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          if [ "${{ steps.zig-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p "$RUNNER_TEMP/zig"
+            curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+            tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          fi
           # The shapes are built with this zig, so it has to be the version the rest of the run uses.
           v="$("$RUNNER_TEMP/zig/zig" version)"
           if [ "$v" != "$ZIG_VERSION" ]; then
@@ -2489,12 +2671,26 @@ jobs:
         with:
           node-version: 22
 
+      # ZIG IS THE SAME ARCHIVE EVERY RUN AND THE RUNNER DOWNLOADS IT EVERY TIME. Thirteen jobs
+      # install it, and on a loaded runner that download and unpack is minutes of a lane that is
+      # already the critical path. The key is the version the env block pins, so a version bump is
+      # a cache miss rather than a stale toolchain - and the version check in the install step below
+      # still runs on a hit, because a cache that restores the wrong zig is exactly the failure this
+      # file already warns about for the vendored archives.
+      - name: Cache zig ${{ env.ZIG_VERSION }}
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
       - name: Install zig ${{ env.ZIG_VERSION }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
-          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          if [ "${{ steps.zig-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p "$RUNNER_TEMP/zig"
+            curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+            tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          fi
           # The shapes are built with this zig, so it has to be the version the rest of the run uses.
           v="$("$RUNNER_TEMP/zig/zig" version)"
           if [ "$v" != "$ZIG_VERSION" ]; then
