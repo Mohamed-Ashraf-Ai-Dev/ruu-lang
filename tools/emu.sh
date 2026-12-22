@@ -623,6 +623,60 @@ wrapper_log() { # <pkg>
   adb logcat -d -s ruu:I 2>/dev/null
 }
 
+# DID THE PROGRAM PRINT WHAT IT WAS SUPPOSED TO? A screenshot cannot answer that: the app stage
+# installs, launches and photographs, so it is green with the expected output missing entirely, and
+# a console example whose whole point is its printed lines passes it having printed nothing. That is
+# the same defect as a lint that linted nothing, in the one place this repository had not closed it.
+#
+# RUU_REQUIRE_LOG is one or more extended regular expressions (grep -E) separated by ";;", each
+# matched against the ruu logcat tag, which is where print goes on Android: an app has no stdout, so
+# the runtime emits __android_log_write(4, "ruu", ...). EVERY pattern must match some line - a list
+# that stopped at its first hit would assert one line and look like it asserted all of them. Setting
+# it also asserts a THIRD thing: the wrapper reported "program stopped: code 0", because an app that
+# printed its lines and then died has not passed. A value that is only whitespace is NOT a pattern:
+# grep -E matches the logcat line's own column padding, so '   ' passes vacuously, which is the same
+# defect this exists to remove. Each piece is trimmed and a piece left empty is dropped, so '   ' hits
+# the "holds no pattern" failure below. UNSET (or empty) means no check at all, and that is on
+# purpose: an input nobody set must not fail every device job, which is a different thing from an
+# input that looks set and asserts nothing. The Map example is the case this exists for, four lines:
+#   'words 18 distinct 12 capacity 16;;the=5 fox=2 dog=2 cat=0;;consistent true;;first the quick brown fox'
+require_log() { # <pkg>
+  local pkg="$1" log hit stopped pat piece missing=""
+  local -a pats=()
+  log=$(adb logcat -d -s ruu:I 2>/dev/null || true)
+  while IFS= read -r piece; do
+    # Trim leading and trailing whitespace. Trimming cannot cost a match: grep -E matches anywhere
+    # on the line, so a pattern with padding around it matches the same lines without the padding.
+    piece="${piece#"${piece%%[![:space:]]*}"}"
+    piece="${piece%"${piece##*[![:space:]]}"}"
+    [ -n "$piece" ] && pats+=("$piece")
+  done < <(printf '%s\n' "$RUU_REQUIRE_LOG" | sed 's/;;/\n/g')
+  if [ "${#pats[@]}" -eq 0 ]; then
+    echo "::error::RUU_REQUIRE_LOG is set but holds no pattern, so it asserts nothing: give a regex or unset it" | tee -a "$SHOTS/taps.txt"
+    return 1
+  fi
+  for pat in "${pats[@]}"; do
+    hit=$(printf '%s\n' "$log" | grep -E -m1 -- "$pat" || true)
+    if [ -z "$hit" ]; then
+      missing="$missing /$pat/"
+    else
+      echo "required log: $hit" | tee -a "$SHOTS/taps.txt"
+    fi
+  done
+  if [ -n "$missing" ]; then
+    echo "::error::$pkg printed no line matching$missing on the ruu logcat tag, so its expected output is absent" | tee -a "$SHOTS/taps.txt"
+    printf '%s\n' "$log" | tail -20 | tee -a "$SHOTS/taps.txt"
+    return 1
+  fi
+  stopped=$(printf '%s\n' "$log" | grep -o 'program stopped: code [0-9][0-9]*' | tail -1)
+  if [ "$stopped" != "program stopped: code 0" ]; then
+    echo "::error::$pkg printed its required lines but did not finish cleanly (${stopped:-no 'program stopped' line on the ruu tag at all})" | tee -a "$SHOTS/taps.txt"
+    return 1
+  fi
+  echo "finished: $stopped" | tee -a "$SHOTS/taps.txt"
+  return 0
+}
+
 # SHAPED ARABIC ON THE DEVICE, THROUGH THE ORDINARY TEXT CALL. The shaped path has been proven on a
 # host and in pixels on the kit's own surface; nothing has proven it reaches a screen on a device
 # through the call an app actually makes. examples/android-arabic draws one word with gfxtext::text
@@ -953,6 +1007,13 @@ app_stage() {
       *) echo "::error::$pkg resolved no device face ($kitline): this image ships faces, so a fallback here is a failed run" | tee -a "$SHOTS/taps.txt"
          return 1 ;;
     esac
+  fi
+
+  # AND DID IT PRINT ITS LINES? The picture above proves the app drew; it says nothing about what
+  # the program printed, which for a console example is the whole of what it is for. The check runs
+  # after the capture so the log it reads is the one the picture was taken against.
+  if [ -n "${RUU_REQUIRE_LOG:-}" ]; then
+    require_log "$pkg" || return 1
   fi
   return 0
 }
