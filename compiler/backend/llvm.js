@@ -1415,17 +1415,74 @@ function passthroughArg(g, callNode, i) {
   return !!pt && pt.index === i;
 }
 
-function borrowClearedAt(g, callNode, i) {
-  const cp = callNode && callNode.callee;
-  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
-  const key = qkey(g, cp.segments);
+// STEP 1 OF THE RECEIVER DESIGN: the escape summary, recorded and counted but not yet consumed.
+// The proof that an argument cannot leave a callee is a body walk (nonRetainingBorrowParam). It is
+// asked today only for a free function named by a path. A method call and a call through a closure
+// stored in a field are never asked at all, so both are assumed retaining and the value leaks. The
+// summary is where that proof will be stored per callee, so every call shape can ask the same
+// question of the same body - and so a caller can report WHY a site fell back to deny instead of
+// denying silently. Nothing consumes it yet: borrowClearedAt returns exactly what it returned
+// before this block existed, and the counter is a diagnostic, not a rule.
+//
+// Three ways a summary can fail to exist, and each must deny once a call shape starts consuming it:
+//   noBody        no Ruu body to read (a builtin, a native) - the table is the only route
+//   ambiguous     the bare name resolves to more than one module's body, so a summary would be a
+//                 guess about which body is emitted
+//   fieldCallable the callable is a value stored in a field - `(m.hash)(k)` - not a function name,
+//                 so there is no body to key a summary to at all
+const SUMMARY_DENY_REASONS = ['noBody', 'ambiguous', 'fieldCallable'];
+function summaryDeny(g, reason) {
+  (g._summaryDeny ??= { noBody: 0, ambiguous: 0, fieldCallable: 0 })[reason] += 1;
+}
+// One line, printed only when RUU_DBG_SUMMARY is set. A summary that denies everywhere and a
+// summary that works look identical from the outside without this, and only a leak number would
+// ever tell them apart.
+function summaryDenyLine(g) {
+  const c = g._summaryDeny;
+  return 'summary-deny ' + SUMMARY_DENY_REASONS.map((r) => r + '=' + (c?.[r] ?? 0)).join(' ');
+}
+// How many distinct module-qualified bodies carry this bare name. A bare name two modules both
+// define is the case qkey guesses at; the summary must not inherit the guess.
+function bareNameCount(g, bare) {
+  if (!g._bareCount) {
+    g._bareCount = new Map();
+    for (const k of g.fnByName?.keys() ?? []) {
+      const b = k.includes('::') ? k.slice(k.lastIndexOf('::') + 2) : k;
+      g._bareCount.set(b, (g._bareCount.get(b) ?? 0) + 1);
+    }
+  }
+  return g._bareCount.get(bare) ?? 0;
+}
+// What a call's callee expression is, as far as a summary key is concerned. A method call is its own
+// node (MethodCall, with .object and .name) and is not one of these; a closure held in a field
+// arrives as a Call whose callee is a Field, which is the shape that has no name to key on.
+function calleeShape(callNode) {
+  let c = callNode && callNode.callee;
+  while (c && (c.type === 'Paren' || c.type === 'Group')) c = c.expr ?? c.expression ?? c.operand;
+  if (!c) return 'none';
+  if (c.type === 'Path' && Array.isArray(c.segments)) return 'path';
+  if (c.type === 'Field') return 'field';
+  return c.type;
+}
+// The summary for one (callee, slot). `ok` is today's answer from the existing walk, so a caller can
+// be moved onto this function without changing what the compiler emits.
+function escapeSummary(g, callNode, i, onlyField = null) {
+  const shape = calleeShape(callNode);
+  if (shape === 'field') { summaryDeny(g, 'fieldCallable'); return { ok: false, reason: 'fieldCallable' }; }
+  if (shape !== 'path') { summaryDeny(g, 'noBody'); return { ok: false, reason: 'noBody' }; }
+  const segs = callNode.callee.segments;
+  if (segs.length === 1 && bareNameCount(g, segs[0]) > 1) summaryDeny(g, 'ambiguous');
+  const key = qkey(g, segs);
   // A builtin has no Ruu body to read, so it can clear the veto only through the non-retaining
   // table, which states the emitter fact instead. The default stays deny: no row, no clearing.
-  if (!g.fnByName?.get(key)) return !!nonRetainingCallee(key);
+  if (!g.fnByName?.get(key)) { summaryDeny(g, 'noBody'); return { ok: !!nonRetainingCallee(key), reason: 'noBody' }; }
   g._nonRetainCache ??= new Map();
-  const ck = key + ':' + i;
-  if (!g._nonRetainCache.has(ck)) g._nonRetainCache.set(ck, nonRetainingBorrowParam(g, key, i, 0, new Set()));
-  return g._nonRetainCache.get(ck);
+  const ck = key + ':' + i + (onlyField ? ':' + onlyField : '');
+  if (!g._nonRetainCache.has(ck)) g._nonRetainCache.set(ck, nonRetainingBorrowParam(g, key, i, 0, new Set(), onlyField));
+  return { ok: g._nonRetainCache.get(ck), reason: 'walk' };
+}
+function borrowClearedAt(g, callNode, i) {
+  return escapeSummary(g, callNode, i).ok;
 }
 
 // One field of a struct this block built, written exactly once with a string this block built, and
@@ -4343,6 +4400,7 @@ export default {
     opts = { ...opts, srcDir: opts.srcDir ?? sourceDirOf(unit.program) };
     const gen = new Generator(unit.env, { android: !!target && target.kind === 'android' });
     const ll = gen.program(unit.program);
+    if (process.env.RUU_DBG_SUMMARY) process.stderr.write(summaryDenyLine(gen) + '\n');
     opts = { ...opts, cExterns: gen.cExterns, link: (opts.link ?? []).map((l) => resolvePath(l)) };
     for (const l of opts.link) if (!existsSync(l)) throw new BackendEnvironmentRefusal('llvm', `--link library not found: ${l}`);
     if (opts.link.length && !gen.cExterns.length) throw new BackendEnvironmentRefusal('llvm', '--link was given but the program declares no extern "C" function to use it');
@@ -13151,7 +13209,7 @@ export function assertBranchConditionsDefined(header, body) {
   }
 }
 
-export const llvmInternals = { Generator, firstNodeWhere, firstUseOfModule, hostShimObject, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
+export const llvmInternals = { Generator, escapeSummary, summaryDenyLine, bareNameCount, calleeShape, firstNodeWhere, firstUseOfModule, hostShimObject, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
 
 const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm backend.
 // Mirrors compiler/backend/runtime.js and the interpreter for the subset the backend

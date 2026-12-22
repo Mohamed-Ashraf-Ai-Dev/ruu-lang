@@ -32,7 +32,10 @@ import { llvmInternals } from '../compiler/backend/llvm.js';
 const PINNED = {
   Generator: { params: ['env', 'gopts = {}'], length: 1 },
   assertBranchConditionsDefined: { params: ['header', 'body'], length: 2 },
+  bareNameCount: { params: ['g', 'bare'], length: 2 },
+  calleeShape: { params: ['callNode'], length: 1 },
   capDefines: { params: ['opts'], length: 1 },
+  escapeSummary: { params: ['g', 'callNode', 'i', 'onlyField = null'], length: 3 },
   findZig: { params: [], length: 0 },
   firstNodeWhere: { params: ['unit', 'pred'], length: 2 },
   firstUseOfModule: { params: ['unit', 'prefix'], length: 2 },
@@ -50,6 +53,7 @@ const PINNED = {
   resolveTarget: { params: ['name'], length: 1 },
   sdl3Link: { params: ['target', 'll'], length: 2 },
   sdl3Uses: { params: ['ll'], length: 1 },
+  summaryDenyLine: { params: ['g'], length: 1 },
   textArchives: { params: ['target', 'probe = vendorArchive'], length: 1 },
   textLink: { params: ['target', 'll', 'probe = vendorArchive'], length: 2 },
   textStackNote: { params: ['target', 'probe = vendorArchive'], length: 1 },
