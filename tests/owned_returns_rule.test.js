@@ -157,13 +157,23 @@ fn main() {
 test('the fresh-Result table covers a real native and carries its evidence', () => {
   const isResult = (t) => !!t && t.k === 'named' && /^Result</.test(String(t.name ?? ''));
   const resultNatives = Object.entries(STD_TYPES).filter(([, s]) => isResult(s.ret)).map(([n]) => n);
+  // A POLYMORPHIC BUILTIN IS STILL A NATIVE. STD_TYPES lists the natives whose signature is fixed;
+  // core::ok takes any type, so it is lowered by name in the backend (CORE_LOWERED) and never
+  // appears there. The coverage rule is widened to that set rather than to the name, so a typo in
+  // the table still fails: the name has to be one this tree actually lowers.
+  const llvmSrc = readFileSync(new URL('../compiler/backend/llvm.js', import.meta.url), 'utf8');
+  const coreLowered = new Set((/const CORE_LOWERED = new Set\(\[([^\]]*)\]/.exec(llvmSrc)?.[1] ?? '')
+    .split(',').map((x) => x.trim().replace(/^'|'$/g, '')).filter(Boolean));
   for (const [n, row] of FRESH_RESULT_RETURNS) {
-    assert.ok(resultNatives.includes(n), `${n} is not a native that returns a Result in this tree (${resultNatives.join(', ')})`);
+    assert.ok(resultNatives.includes(n) || coreLowered.has(n), `${n} is not a native that returns a Result in this tree (${resultNatives.join(', ')}) nor one the backend lowers by name`);
     assert.ok(row.evidence, `${n} carries no evidence`);
     assert.ok(row.why, `${n} carries no reason`);
   }
   // The count is asserted so a row added without this test changing is a failure rather than a
   // silent widening of what the compiler may free.
-  assert.equal(FRESH_RESULT_RETURNS.size, 1, `the fresh-Result table has ${FRESH_RESULT_RETURNS.size} rows, not 1 - say why in the table, not here`);
+  // 2 since core::ok joined it: the row is a body read of std_res, and it moved the census's
+  // `3 noDecl core::ok @freshStructReturn/ret` to zero on the same 20 programs. A third row has to
+  // come through this line and say why, which is the point of pinning the count.
+  assert.equal(FRESH_RESULT_RETURNS.size, 2, `the fresh-Result table has ${FRESH_RESULT_RETURNS.size} rows, not 2 - say why in the table, not here`);
   console.log(`fresh-Result rows: ${[...FRESH_RESULT_RETURNS.keys()].join(', ')} of ${resultNatives.length} Result-returning natives`);
 });

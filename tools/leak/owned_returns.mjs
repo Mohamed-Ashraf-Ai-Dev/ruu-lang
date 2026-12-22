@@ -96,6 +96,11 @@ export const OWNED_AGG_RETURNS = new Map([
 // tables above: a row needs the emitter fact, and a native that hands back a block it was given (or
 // one it keeps in a static) must not appear here.
 export const FRESH_RESULT_RETURNS = new Map([
+  // core::ok builds the Result wrapper on every path: the i64 form is std_ok_i64 -> std_res, and the
+  // f64 forms call std_res directly, which allocates 16 bytes with ruu_rt_alloc and memcpys the tag
+  // and the payload word into it. The payload word may point at a value the caller passed, so this
+  // row claims the WRAPPER is fresh and says nothing about the payload.
+  ['core::ok', { evidence: 'body-read', why: 'ruu_std_core_ok_i64 is std_ok_i64 -> std_res(0,&v) and ruu_std_core_ok_f/_f_i/_f_u call std_res directly; std_res allocates the 16-byte Result block with ruu_rt_alloc and memcpys the tag and the payload word into it, so every path returns a block the callee built' }],
   ['fs::read_bytes', { evidence: 'body-read', why: 'ruu_std_fs_read_bytes allocates the payload with crypto_block(n) and wraps it with std_ok_ptr, which allocates the Result block; neither aliases an argument and the temp read buffer is libc memory freed before the return' }],
 ]);
 
