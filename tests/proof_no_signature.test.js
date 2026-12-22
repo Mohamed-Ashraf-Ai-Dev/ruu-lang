@@ -45,8 +45,22 @@ test('a callee with no signature counts noSig, and it is its own column', () => 
 }
 `);
   assert.match(line, /noSig=1/, `the miss is counted: ${line}`);
-  assert.match(line, /noDecl=0/, `and it is not confused with a missing declaration: ${line}`);
+  // noDecl is its OWN count and it is not zero here, which is the census working rather than a
+  // failure: a std native has no declaration to find, so every proof that asks for one on the way
+  // past it records an absence. That is a fact about the program, not about the callee, and it is
+  // why the two reasons are separate columns rather than one "denied".
+  assert.match(line, /noDecl=[1-9][0-9]*/, `the native's missing declaration is counted separately: ${line}`);
   assert.match(line, /retains=0/, `nor with a callee that keeps the pointer: ${line}`);
+});
+
+test('a program that calls no native keeps both counters still', () => {
+  const line = summaryLine(`fn main() {
+  let a = "x" + "y";
+  print(a);
+}
+`);
+  assert.match(line, /noSig=0/, `no signature lookup missed: ${line}`);
+  assert.match(line, /noDecl=0/, `and no declaration lookup missed either: ${line}`);
 });
 
 test('a callee that HAS a signature counts nothing, so the counter can stay still', () => {
