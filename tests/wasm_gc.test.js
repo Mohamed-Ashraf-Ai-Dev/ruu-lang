@@ -38,17 +38,27 @@ export default {
    if (freed < 512) throw new Error('collector freed only ' + freed);
  }
 };`;
+// THE GARBAGE THIS FIXTURE MAKES HAS TO BE GARBAGE THE COLLECTOR CAN SEE. It used to be a
+// `let fresh = blob(512)` whose block nobody freed, so the collector found it unreachable and
+// reclaimed it - the assertion below measured a leak. The emitter now frees a host-handed string at
+// the binding's scope end, so that block never reaches a collection and `freed >= 512` measured the
+// allocator instead of the collector. The callback now overwrites a global struct's string field
+// four times: each overwritten block is unreachable and nothing frees it at a scope end, so the
+// collection is what reclaims them and the number means what it says.
 const program = `extern "js" fn listen(cb: fn());
 extern "js" fn text(s: string) -> string;
 extern "js" fn blob(n: int32) -> string;
+struct Box { s: string }
 var keep: string = "static-" + "keep";
+var last: Box = Box { s: "" };
 fn main() {
   var n = 0;
   listen(|| {
     n += 1;
-    let fresh = blob(512);
+    var i = 0;
+    while i < 4 { last = Box { s: blob(512) }; i += 1; }
     let s = text("interned-value");
-    print(to_string(string::byte_len(fresh)) + ":" + s + ":" + keep + ":" + to_string(n));
+    print(to_string(string::byte_len(last.s)) + ":" + s + ":" + keep + ":" + to_string(n));
   });
 }`;
 const stressHost = `let listeners = [];
