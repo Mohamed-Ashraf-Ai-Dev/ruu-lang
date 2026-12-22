@@ -3602,6 +3602,11 @@ function resultReturnsFresh(g, fnDecl, depth = 0) {
 // string::byte_len.
 const STRING_VALUE_READS = new Set(['string::byte_len', 'string::char_len', 'binary::len', 'binary::byte_len']);
 
+// The builtins that read a tag and return a bool: they cannot keep the value they are handed and
+// cannot return a pointer into it. Used by onlyPlainReads, so a binding whose only use is one of
+// these is still the block's owner at the end of its block.
+const TAG_PREDICATES = new Set(['core::is_ok', 'core::is_err', 'core::is_none']);
+
 function onlyPlainReads(name, nodes, argOk = null) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
@@ -3620,6 +3625,14 @@ function onlyPlainReads(name, nodes, argOk = null) {
     }
     else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
       && STRING_VALUE_READS.has(n.callee.segments.join('::')) && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
+    // A TAG PREDICATE IS A READ, NOT A TRANSFER. core::is_ok / is_err / is_none read one slot of the
+    // value and return a bool; they cannot keep the block and cannot hand a pointer out of it, so a
+    // local whose only use is one of these is still the block's owner at the end of the block. The
+    // set is deliberately three names: anything that returns a pointer INTO the value (error_code,
+    // error_message, unwrap_or) is not here, because freeing the wrapper under that pointer is the
+    // corruption direction.
+    else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+      && TAG_PREDICATES.has(n.callee.segments.join('::')) && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
     else if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) { if (isS(n.left)) allowed++; if (isS(n.right)) allowed++; }
     else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 2) {
       for (const p of n.parts) if (p.kind !== 'text' && isS(p.expr)) allowed++;
