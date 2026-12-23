@@ -8535,7 +8535,11 @@ class FnGen {
           elemOwnNames = elemOwn.fields.map((f) => all[f.index]?.name).filter((x) => typeof x === 'string');
         } catch { elemOwnNames = null; }
       }
-      if (elemOwn && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)
+      // THE SAME PREDICATE AS THE ELEMENT WALK ABOVE, for the same reason: a Vec::from([...]) over an
+      // array literal owns the element blocks the literal cloned, so its elements' own fields are
+      // the binding's to free too. A nested struct field is one of those: the element block holds a
+      // pointer to it, so the walk has to free the block at that offset before the element block.
+      if (elemOwn && isFreshVecElemsInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)
         && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true, elemOwnNames, this).ok) {
         st.freeVecElemFieldsAtEnd = elemOwn.fields;
       }
