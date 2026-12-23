@@ -26,21 +26,62 @@ import { DECLARATION, MATRIX_MARKERS, RATIOS, FRACTIONAL_RATIOS } from './_rende
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
 
-// What makes a test file a RENDERING test: it gets pixels from a browser, or it installs the host
-// that composes the ratio. A test that merely builds HTML and reads the file it wrote is not here -
-// no canvas is measured - and neither is a compiler test that happens to say "canvas".
-const RENDERS = [
-  /from ['"]\.\/_chrome_page\.mjs['"]/,
-  /from ['"]\.\/chrome_driver\.mjs['"]/,
-  /from ['"]\.\.\/tests\/_chrome_page\.mjs['"]/,
+// WHAT MAKES A FILE A RENDERING TEST, and why this is not a list of imports.
+//
+// A fixed list of helper names goes quiet exactly when the tree grows: the file somebody adds next
+// month imports a wrapper nobody listed, launches a browser through it, and the scan waves it
+// through - which is the failure mode this whole file exists to prevent. So the test is a property
+// of the code a test can REACH: follow its relative imports (a wrapper that imports the driver that
+// spawns the browser is the same act as importing the driver), and ask whether anything in that
+// closure spawns a browser, drives the DevTools protocol, installs a canvas or GL host, or asks the
+// browser for a device scale factor.
+//
+// A test that merely builds HTML and reads the file it wrote is not here - no canvas is measured -
+// and neither is a compiler test that happens to say "canvas".
+const LAUNCHES_A_BROWSER = [
+  /--remote-debugging-port/,
+  /DevTools listening on/,
+  /--headless\b/,
+  /--dump-dom/,
+  /--virtual-time-budget/,
+  /--screenshot\b/,
+  /['"`](?:google-chrome|chromium|chromium-browser)['"`]/,
+  /Page\.navigate|Emulation\.setDeviceMetricsOverride/,
+  /deviceScaleFactor\s*:|force-device-scale-factor/,
+];
+const INSTALLS_A_HOST = [
+  /installCanvasHost\s*\(/,
+  /installGlHost\s*\(/,
   /dumpPageWhenReady\s*\(/,
   /\bwithPage\s*\(/,
   /launchChromeOnPort\s*\(/,
   /webglCapability\s*\(|\brequireWebGL\s*\(/,
-  /installCanvasHost\s*\(|installGlHost\s*\(/,
-  /deviceScaleFactor\s*:|force-device-scale-factor/,
-  /--screenshot=/,
 ];
+const RENDERS = [...LAUNCHES_A_BROWSER, ...INSTALLS_A_HOST];
+
+// The relative modules a file pulls in, resolved against the tests directory. A specifier that is
+// not relative is a package and not ours to follow.
+const IMPORT = /(?:from|import)\s*\(?\s*['"](\.[^'"]+)['"]/g;
+
+function closure(start, read) {
+  const seen = new Set();
+  const stack = [start];
+  while (stack.length) {
+    const f = stack.pop();
+    if (seen.has(f)) continue;
+    seen.add(f);
+    const text = read(f);
+    if (text === null) continue;
+    for (const m of text.matchAll(IMPORT)) {
+      const spec = m[1];
+      const base = new URL(spec, 'file://' + f).pathname;
+      for (const candidate of [base, base + '.mjs', base + '.js', base + '/index.mjs', base + '/index.js']) {
+        if (read(candidate) !== null) { stack.push(candidate); break; }
+      }
+    }
+  }
+  return [...seen];
+}
 
 // Files that are tests rather than helpers. The helpers are the instruments the tests share; they
 // have no ratio of their own to declare, they are handed one.
@@ -62,10 +103,16 @@ function walk(dir, out = []) {
  * files that are not in the tree. Returns `{rendering, matrix, declared, silent}` where `silent` is
  * the list that has to be empty: rendering tests that name no ratio and give no reason.
  */
-export function scan(sources) {
+export function scan(sources, { files } = {}) {
   const rendering = [], matrix = [], declared = [], silent = [];
+  const read = (p) => (files ? files(p) : null);
   for (const [path, text] of sources) {
-    if (!RENDERS.some((re) => re.test(text))) continue;
+    // The file itself, plus everything it can reach through a relative import.
+    // The closure starts at this file, so the reader has to answer for it too - otherwise the first
+    // import is never followed and the scan goes quiet, which is the bug this control caught.
+    const reachable = files ? closure('/' + path, (p) => (p === '/' + path ? text : read(p))) : [];
+    const sources_ = [text, ...reachable.filter((f) => '/' + path !== f).map((f) => read(f) ?? '')];
+    if (!sources_.some((t) => RENDERS.some((re) => re.test(t)))) continue;
     rendering.push(path);
     const m = DECLARATION.exec(text);
     const usesMatrix = MATRIX_MARKERS.some((k) => text.includes(k));
@@ -77,9 +124,11 @@ export function scan(sources) {
 }
 
 const sources = new Map(walk(here).map((p) => [relative(root, p).split(sep).join('/'), readFileSync(p, 'utf8')]));
+// The reader the closure follows imports with: absolute path in, source or null out.
+const files = (abs) => { try { return readFileSync(abs, 'utf8'); } catch { return null; } };
 
 test('every rendering test runs the ratio matrix or says why it cannot', () => {
-  const { rendering, matrix, declared, silent } = scan(sources);
+  const { rendering, matrix, declared, silent } = scan(sources, { files });
   assert.ok(rendering.length >= 15, `the scan found ${rendering.length} rendering tests, which is too few to be reading the tree`);
   assert.deepEqual(
     silent,
@@ -116,7 +165,7 @@ test('the tree covers the whole-number ratios and a fractional one', () => {
 test('the scan bites on a silent ratio-1 rendering test, and accepts the two honest shapes', () => {
   const silent = `import { dumpPageWhenReady } from './_chrome_page.mjs';\ntest('a page', async () => { await dumpPageWhenReady('file://x'); });\n`;
   const declared = `import { dumpPageWhenReady } from './_chrome_page.mjs';\n// RATIO-INDEPENDENT: the page draws no canvas; it asserts a JSON line the compiler printed.\ntest('a page', async () => { await dumpPageWhenReady('file://x'); });\n`;
-  const matrix = `import { dumpPageWhenReady } from './_chrome_page.mjs';\nimport { ratioCases } from './_render_ratios.mjs';\nfor (const { dpr, name } of ratioCases('a page')) test(name, () => { void dpr; void dumpPageWhenReady; });\n`;
+  const matrix = `import { dumpPageWhenReady } from './_chrome_page.mjs';\nimport { ratioCases } from './_render_ratios.mjs';\nfor (const { dpr, name } of ratioCases('a page')) test(name, () => { void dpr; void dumpPageWhenReady('file://x'); });\n`;
   const plain = `test('a compiler test', () => {});\n`;
 
   const bad = scan(new Map([['tests/silent.test.js', silent], ['tests/plain.test.js', plain]]));
@@ -131,4 +180,17 @@ test('the scan bites on a silent ratio-1 rendering test, and accepts the two hon
   assert.deepEqual(good.declared.map((d) => d.path), ['tests/declared.test.js']);
   assert.deepEqual(good.matrix, ['tests/matrix.test.js']);
   assert.deepEqual(scan(new Map([['tests/plain.test.js', plain]])).rendering, [], 'a test that renders nothing is not in scope');
+
+  // AND A BROWSER REACHED THROUGH A WRAPPER IS STILL A BROWSER. This is the file that will exist next
+  // month: it imports a helper this scan has never heard of, and the helper spawns Chrome. A scan that
+  // keys on a list of import names waves it through, which is the failure mode the scan exists to
+  // prevent - so it follows the relative imports and looks for the launch itself.
+  const viaWrapper = `import { openPage } from './_brand_new_helper.mjs';\ntest('a page', async () => { await openPage('file://x'); });\n`;
+  const wrapper = `import { spawn } from 'node:child_process';\nexport const openPage = (url) => spawn('google-chrome', ['--headless=new', '--remote-debugging-port=0', url]);\n`;
+  const wrapped = scan(
+    new Map([['tests/via_wrapper.test.js', viaWrapper]]),
+    { files: (abs) => (abs.endsWith('/tests/_brand_new_helper.mjs') ? wrapper : null) },
+  );
+  assert.deepEqual(wrapped.silent, ['tests/via_wrapper.test.js'],
+    'a test that launches a browser through an unlisted wrapper must be reported, not waved through');
 });

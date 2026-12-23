@@ -1,3 +1,7 @@
+// RATIO-GAP: it writes an html page and loads it in a browser to prove the SHAPE of the page - the
+// module, the boot record, the absence of a server - and reads the text the page printed. No canvas is
+// read back, so a ratio-dependent pixel defect is outside what it can see; the canvas paths carry the
+// ratio axis in tests/canvas_host.test.js and tests/canvas_sink_pixels.test.js.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
