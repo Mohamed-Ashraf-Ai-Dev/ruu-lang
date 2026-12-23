@@ -26,7 +26,7 @@
 import { spawn } from 'node:child_process';
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, basename } from 'node:path';
 import { groupAlive } from './browser_group.mjs';
 
 const argv = process.argv.slice(2);
@@ -171,8 +171,29 @@ function runOne(file) {
       if (tests) totalTests += Number(tests[1]);
       if (fails) totalFails += Number(fails[1]);
       const complete = code === 0 && tests !== null && fails !== null && fails[1] === '0';
-      if (complete) {
+      // A FILE THAT DECLARED NO TESTS IS NOT A FILE THAT PASSED. `# tests 0` with `# fail 0` and exit 0
+      // satisfies every other condition here, so it used to print "ok <file> - 0 tests, 0 fail" - a
+      // green over an absence, which is the same defect as a check that passes when its subject is
+      // missing. It is its own outcome because it needs its own sentence: the file is not broken and it
+      // did not time out, it simply has nothing in it to be green about.
+      // A FILE THAT DECLARED NO TESTS IS NOT A FILE THAT PASSED. Under `node --test <file>` the file
+      // itself is counted as one test, so an empty file reports "# tests 1" and "ok 1 - <path>": the
+      // count never reaches zero, and the absence shows up only as a top-level subtest named after the
+      // file. Checking tests === 0 would therefore never fire. What fires is that shape - exactly one
+      // top-level subtest, named the file - and the zero case is kept beside it because a runner that
+      // does report zero must not pass either.
+      const subtests = [...tail.matchAll(/^# Subtest: (.+)$/gm)].map((m) => m[1].trim());
+      const onlyTheFile = subtests.length === 1 && (subtests[0] === file || subtests[0] === basename(file));
+      const empty = complete && (tests[1] === '0' || onlyTheFile);
+      if (complete && !empty) {
         process.stdout.write(`RUU-RUN: ok ${file} - ${tests[1]} tests, 0 fail, ${secs}s\n`);
+      } else if (empty) {
+        incomplete.push(file);
+        process.stdout.write(
+          `RUU-RUN: EMPTY ${file} - this file declared no tests and reported none` +
+            `${onlyTheFile ? ` (its only subtest is the file itself: "${subtests[0]}")` : ''}, so there is ` +
+            `nothing here to be green about. Nothing above this line is a pass for that file.\n`,
+        );
       } else {
         incomplete.push(file);
         const why = signal ? `killed by ${signal}` : `exit ${code}`;
