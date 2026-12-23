@@ -136,10 +136,16 @@ test('a struct field built by the callee costs what the record says per iteratio
     // reads 0.00 the leak was fixed, and the row has to be replaced with the reason rather than
     // quietly deleted.
     vec_nested_owned: { blocks: 4, bytes: 112 },
-    // The same shape with a string field built at runtime: the element's string buffer, which the
-    // element walk does not free. Whether the element or the local owns that buffer is the ownership
-    // question share.ruu keeps open, so this is a pin and not a target.
-    vec_string_field: { blocks: 1, bytes: 32 },
+    // The same shape with a string field built at runtime, and it is now 0.00 / 0.00: the element's
+    // string buffer used to be left behind, 1.00 block / 32.00 B an iteration, because the element
+    // walk freed the header and not the buffer. Three things had to be true together and the leak
+    // outlived each of them alone - the string field had to be admitted to the element's field plan
+    // (its type is k:'prim', so the prim continue matched it before the string test could), the push
+    // proof had to stop treating the expression it is proving as an escape from itself, and the
+    // element-FIELD free had to beat the plain element free or the element blocks were freed and
+    // every buffer under them left behind. Totals on the tree that fixed it: 1 block / 4,096 B at
+    // both 2,000 and 4,000 iterations, the single block being the process's own constant.
+    vec_string_field: { blocks: 0, bytes: 0 },
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
