@@ -81,7 +81,11 @@ async function runExample(name, backend = 'wasm', { webgl1 = false, shot = false
   // --virtual-time-budget it replaces was a wall-clock guess: a page whose wasm compiles off-thread
   // can be dumped before it prints, which is how `texture_url on wasm` went red with an empty box.
   const shotPath = shot ? join(out, `shot-${dpr}.png`) : null;
-  const r = await dumpPageWhenReady(`file://${page}`, { deadlineMs: 30000, screenshotPath: shotPath, args: chromeArgsForRatio(dpr, GL_ARGS) });
+  // THE WINDOW IS SET HERE, NOT DISCOVERED. Without --window-size this launcher inherited the headless
+  // default, and a screenshot assertion then measured whatever that default happened to be on the day:
+  // 780 CSS wide at ratio 1 and 500 at ratio 2, which is not a model of anything. A test whose subject
+  // is a default it does not set moves the next time the default does.
+  const r = await dumpPageWhenReady(`file://${page}`, { deadlineMs: 30000, screenshotPath: shotPath, args: [...chromeArgsForRatio(dpr, GL_ARGS), '--window-size=600,500'] });
   // The shim records every context it handed out in data-ctx. A page that never called getContext
   // has no attribute at all, and that is a different condition from a context of the wrong kind:
   // keep the two apart so a missing attribute cannot read as a WebGL problem.
@@ -173,8 +177,13 @@ for (const dpr of RATIOS) {
   assert.equal(grid.length, 81, shape);
   const img = png();
   const D = (v) => v * dpr;
-  assert.equal(img.w, 600 * dpr, `the screenshot is the window times the ratio at ${dpr}`);
-  assert.equal(img.h, 500 * dpr);
+  // The width is the window this launcher asked for, times the ratio: 600, 1200, 1800. The height is
+  // the viewport, which is the window minus the browser's own chrome and is not a number this test
+  // chose - so it is asserted against the ratio-1 picture instead of against a guess, and what it
+  // says is that the picture scales rather than being cropped or letterboxed.
+  assert.equal(img.w, 600 * dpr, `the screenshot is the window width times the ratio at ${dpr}`);
+  const base = dpr === 1 ? img : (await runExample('offscreen', 'wasm', { shot: true, dpr: 1 })).png();
+  assert.equal(img.h, Math.round(base.h * dpr), `the screenshot height at ${dpr} is the ratio-1 height times the ratio`);
   // find the first sprite: its top-left pixel is the first one of the target's clear colour 51,0,77
   let ox = -1, oy = -1;
   for (let y = 0; y < img.h && ox < 0; y++) for (let x = 0; x < img.w; x++) { if (img.at(x, y).join() === '51,0,77') { ox = x - D(10); oy = y - D(10); break; } }
