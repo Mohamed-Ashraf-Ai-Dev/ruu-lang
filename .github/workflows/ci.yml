@@ -2717,6 +2717,16 @@ jobs:
       - name: Open or update the issue
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # THIS JOB HAS NO CHECKOUT, SO gh HAS NO REPOSITORY TO INFER. Without GH_REPO it runs
+          # `git` in an empty workspace and exits 1 with "fatal: not a git repository", and gh does
+          # not read GITHUB_REPOSITORY, so the run having that variable changes nothing. Both calls
+          # below would then fail, the step would red, and a red on a scheduled run is exactly the
+          # thing this job exists to make visible: the net would red in the invisible place it was
+          # built to cover. Measured, not reasoned - gh 2.108.0 in an empty directory, with
+          # GITHUB_REPOSITORY set and GH_REPO unset: "failed to run git: fatal: not a git
+          # repository (or any of the parent directories): .git", exit 1; the same command with
+          # GH_REPO set resolves the repository and reaches the API.
+          GH_REPO: ${{ github.repository }}
         run: |
           set -uo pipefail
           kit='${{ needs['kitfont-device'].result }}'
