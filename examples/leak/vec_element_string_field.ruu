@@ -1,0 +1,31 @@
+// A Vec<Tag> ELEMENT'S HEAP STRING FIELD IS NEVER FREED. This fixture is the bare container: a Vec
+// local, one push of a struct literal whose string field is a run-time string this block built, and a
+// read of that field inside the same block. There is NO binding that outlives the container.
+//
+// It exists to settle an attribution. examples/leak/field_read_binding.ruu declared 1.00 block / 32 B
+// per iteration as the cost of the FIELD-READ rule, and this program - the same shape with the read
+// binding removed - reads exactly the same 1.00 / 32 B at the same sizes. So the block that leaks is
+// not the read binding and not the read rule: the container leaks it with no read at all, and the row
+// was naming the wrong mechanism.
+//
+// THE CONTROL is holders.ruu's literal mode: the same struct pushed with a STATIC string field reads
+// 8 blocks / 4,234 B flat at both sizes, so nothing leaks when the string is not a heap block.
+struct Tag { n: int32, s: string }
+
+fn one(i: int64) -> int64 {
+  var xs: Vec<Tag> = Vec::new();
+  var s: string = to_string(1000 + i);
+  s = s + "xxxxxxxxxxxxxxxx";
+  xs.push(Tag { n: 1, s: s });
+  return len(xs[0].s) as int64;
+}
+
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n { acc = acc + one(i); i += 1; }
+  print("done vec-element-string-field " + to_string(n) + " acc {acc}");
+  return core::ok(());
+}
