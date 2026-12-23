@@ -56,6 +56,13 @@ export const SHAPES = [
   { shape: 'result-rand-pick', expect: 'freed', src: 'examples/leak/resultprobe.ruu', args: (k) => ['rand-pick', String(k)], what: 'rand::pick matched at the call site: the Result block is freed, nothing retained (was 1 block / 16 B per iteration)' },
   { shape: 'result-str-insert', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 6, src: 'examples/leak/resultprobe.ruu', args: (k) => ['str-insert', String(k)], what: 'string::insert matched at the call site: the RESULT block is freed; the returned string bytes are a separate allocation the freshness table does not cover (measured 1 block / 7 B per iteration, was 2 / 23)' },
   { shape: 'result-str-remove', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 3, src: 'examples/leak/resultprobe.ruu', args: (k) => ['str-remove', String(k)], what: 'string::remove matched at the call site: the RESULT block is freed; the returned string bytes are a separate allocation the freshness table does not cover (measured 1 block / 4 B per iteration, was 2 / 20)' },
+  // THE PRICE OF THE PUSH REFUSAL, PINNED RATHER THAN NOTED. A push of a VARIABLE gets no element
+  // free, because the fields inside the copy it stores are the caller's: tests/vec_param_string_push_free
+  // exits 134 on the head that deleted the refusal. What the refusal costs is two 16-byte element
+  // blocks an iteration, left live on purpose, and this row is where that number lives. A change that
+  // makes it three blocks reds here instead of being noticed by nobody; a change that makes it zero
+  // has to prove in its own commit what it established about the fields inside those copies.
+  { shape: 'vec-elem-pushed-variable', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 1.8, floor: 30, src: 'examples/leak/vec_elem_pushed_variable.ruu', args: (k) => [String(k)], what: 'a Vec that was pushed a variable keeps its element free refused: two 16-byte element blocks an iteration stay live (measured 2 blocks / 32 B per iteration), and that is the safe direction against the crash the free causes' },
   { shape: 'holders-literal', expect: 'freed', src: 'examples/leak/holders.ruu', args: (k) => ['literal', String(k)], what: 'the same fixture with a literal source: retains nothing, identical pair at n and 2n' },
 
   // ONE MECHANISM PER ROW: the struct's owned Vec field, the element clone, and the callee-local
