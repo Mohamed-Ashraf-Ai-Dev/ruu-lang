@@ -1,7 +1,17 @@
-// RATIO-GAP: the wasm twin of tests/gl.test.js, at the same default ratio 1, with the same limit: the
-// screenshot coordinates are device pixels of a fixed window and are not scaled by the ratio. The one
-// ratio-free claim it adds - the wasm build prints the same probe pixels as the js build - is worth
-// having at any ratio and is asserted at one.
+// RATIO-MATRIX for the screenshot, RATIO-GAP with an argument for the rest.
+//
+// The screenshot test below runs at ratios 1, 2 and 3: the picture is in DEVICE pixels, so every
+// coordinate it reads is multiplied by the ratio, and that is the half of the GL ratio contract a
+// wasm-only defect could break - a host that composes the ratio in one backend and not the other.
+//
+// The read-back tests and the cross-backend tests stay at ratio 1, and the reason is about what they
+// compare rather than about the toolchain: each one asserts that two runs AT THE SAME RATIO agree -
+// wasm against js, WebGL1 against WebGL2, a texture through two paths. The ratio axis for the scenes
+// themselves is tests/gl.test.js, which runs the SAME example sources through the js backend at 1, 2
+// and 3; a scene that drew at a third of its size would fail there. What this file adds is that the
+// second backend agrees, which is a claim that does not become truer by being made three times - and
+// the file already builds every example through zig, so a ratio loop here multiplies the slowest part
+// of the suite.
 // The gl examples built for the WASM backend (`--backend=wasm --target=html`, host calls through
 // the extern imports) and run in headless Chrome with software WebGL. Same checks as gl.test.js:
 // pixels read back from the framebuffer, a decoded screenshot compared against them, synthetic
@@ -10,7 +20,8 @@
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { dumpPageWhenReady, requireWebGL } from './_chrome_page.mjs';
+import { dumpPageWhenReady, requireWebGL, GL_ARGS } from './_chrome_page.mjs';
+import { RATIOS, ratioName, chromeArgsForRatio } from './_render_ratios.mjs';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { inflateSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
@@ -52,16 +63,25 @@ function shapeOf(r, text) {
     `; output box ${text.length} bytes` + (text.length ? `: ${JSON.stringify(text.slice(0, 200))}` : ': EMPTY');
 }
 
-async function runExample(name, backend = 'wasm', { webgl1 = false, shot = false } = {}) {
-  const out = mkdtempSync(join(tmpdir(), 'ruu-gl-'));
-  execFileSync('node', [ruu, 'build', new URL(`../examples/gl/${name}.ruu`, import.meta.url).pathname, `--backend=${backend}`, '--target=html', `--out=${out}`]);
+// One build per (example, backend): the ratio is a property of the screen, and rebuilding through zig
+// per ratio would make this file's slowest step three times slower for no new evidence.
+const built = new Map();
+async function runExample(name, backend = 'wasm', { webgl1 = false, shot = false, dpr = 1 } = {}) {
+  const key = `${name}|${backend}`;
+  let out = built.get(key);
+  if (!out) {
+    out = mkdtempSync(join(tmpdir(), 'ruu-gl-'));
+    execFileSync('node', [ruu, 'build', new URL(`../examples/gl/${name}.ruu`, import.meta.url).pathname, `--backend=${backend}`, '--target=html', `--out=${out}`]);
+    built.set(key, out);
+  }
   let page = join(out, 'program.html');
   { const h = readFileSync(page, 'utf8'); const k = h.indexOf('<head>') + 6; page = join(out, 'test.html'); writeFileSync(page, h.slice(0, k) + RAF_SHIM + (webgl1 ? WEBGL1_SHIM : '') + h.slice(k)); }
   // Wait for the page's own ready marker and for its output box to go quiet, then read the DOM -
   // and, when the caller needs the rendered canvas, the screenshot - from that same run. The fixed
   // --virtual-time-budget it replaces was a wall-clock guess: a page whose wasm compiles off-thread
   // can be dumped before it prints, which is how `texture_url on wasm` went red with an empty box.
-  const r = await dumpPageWhenReady(`file://${page}`, { deadlineMs: 30000, screenshotPath: shot ? join(out, 'shot.png') : null });
+  const shotPath = shot ? join(out, `shot-${dpr}.png`) : null;
+  const r = await dumpPageWhenReady(`file://${page}`, { deadlineMs: 30000, screenshotPath: shotPath, args: chromeArgsForRatio(dpr, GL_ARGS) });
   // The shim records every context it handed out in data-ctx. A page that never called getContext
   // has no attribute at all, and that is a different condition from a context of the wrong kind:
   // keep the two apart so a missing attribute cannot read as a WebGL problem.
@@ -83,7 +103,7 @@ async function runExample(name, backend = 'wasm', { webgl1 = false, shot = false
   // and a page that keeps printing runs the deadline out with settled false - so a red here names
   // that condition instead of reporting a page that was read too early.
   assert.ok(r.settled, `the page never went quiet, so its output may be incomplete: ${shape}`);
-  return { text, px, grid, ctx, hasCtx: Boolean(ctxMatch), ready: r.ready, settled: r.settled, shape, png: () => decodePng(readFileSync(join(out, 'shot.png'))) };
+  return { text, px, grid, ctx, hasCtx: Boolean(ctxMatch), ready: r.ready, settled: r.settled, shape, dpr, png: () => decodePng(readFileSync(shotPath)) };
 }
 
 // Minimal PNG reader (8-bit RGB/RGBA, no interlace): returns { w, h, at(x, y) -> [r,g,b] }.
@@ -143,38 +163,49 @@ test('offscreen: render target drawn into, then sampled as a sprite', { skip: !c
   assert.ok(!/gl: /.test(text), shape);
 });
 
-test('offscreen: the screenshot shows the target upright, a tinted copy and a mirrored copy', { skip: !chrome }, async () => {
-  const { text, grid, png, shape } = await runExample('offscreen', 'wasm', { shot: true });
+// THE SCREENSHOT IS IN DEVICE PIXELS, so every coordinate below is multiplied by the ratio before it
+// is read, and the file runs it at 1, 2 and 3. This is the one place a wasm-only ratio defect shows:
+// the read-back tests compare two runs at the same ratio, and a backend that forgot the ratio would
+// agree with itself there.
+for (const dpr of RATIOS) {
+  test(ratioName('offscreen: the screenshot shows the target upright, a tinted copy and a mirrored copy', dpr), { skip: !chrome }, async () => {
+  const { text, grid, png, shape } = await runExample('offscreen', 'wasm', { shot: true, dpr });
   assert.equal(grid.length, 81, shape);
   const img = png();
+  const D = (v) => v * dpr;
+  assert.equal(img.w, 600 * dpr, `the screenshot is the window times the ratio at ${dpr}`);
+  assert.equal(img.h, 500 * dpr);
   // find the first sprite: its top-left pixel is the first one of the target's clear colour 51,0,77
   let ox = -1, oy = -1;
-  for (let y = 0; y < img.h && ox < 0; y++) for (let x = 0; x < img.w; x++) { if (img.at(x, y).join() === '51,0,77') { ox = x - 10; oy = y - 10; break; } }
+  for (let y = 0; y < img.h && ox < 0; y++) for (let x = 0; x < img.w; x++) { if (img.at(x, y).join() === '51,0,77') { ox = x - D(10); oy = y - D(10); break; } }
   assert.ok(ox >= 0, 'no canvas found in the screenshot');
   if (process.env.GL_DEBUG) console.log('canvas origin', ox, oy, img.w, img.h);
   const near = (a, b, tol) => a.every((v, i) => Math.abs(v - b[i]) <= tol);
   // the 81 read-back pixels of the target (y from the bottom) match the first sprite (y from the top)
   let hits = 0;
-  for (const [gx, gy, r, g, b] of grid) if (near(img.at(ox + 10 + gx, oy + 10 + (127 - gy)), [r, g, b], 3)) hits++;
+  const mid = Math.floor(dpr / 2);
+  const tol = dpr === 1 ? 3 : 8;
+  for (const [gx, gy, r, g, b] of grid) if (near(img.at(ox + D(10 + gx) + mid, oy + D(10 + (127 - gy)) + mid), [r, g, b], tol)) hits++;
   assert.ok(hits >= 79, `target vs sprite: ${hits}/81 sample pixels match`);
   // the tinted copy is the first one with g and b halved; the third is its mirror image
   let tintBad = 0, mirrorBad = 0, cube = 0;
-  for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) {
-    const a = img.at(ox + 10 + x, oy + 10 + y), t = img.at(ox + 150 + x, oy + 10 + y), m = img.at(ox + 290 + 127 - x, oy + 10 + y);
+  for (let y = 0; y < D(128); y++) for (let x = 0; x < D(128); x++) {
+    const a = img.at(ox + D(10) + x, oy + D(10) + y), t = img.at(ox + D(150) + x, oy + D(10) + y), m = img.at(ox + D(290) + (D(128) - 1 - x), oy + D(10) + y);
     if (!near(t, [a[0], a[1] / 2, a[2] / 2], 3)) tintBad++;
     if (!near(m, a, 2)) mirrorBad++;
     if (a[2] > 100) cube++;
   }
   assert.ok(tintBad < 50, `tint differs on ${tintBad} pixels`);
   assert.ok(mirrorBad < 50, `mirror differs on ${mirrorBad} pixels`);
-  assert.ok(cube > 2000 && cube < 8000, `cube covers ${cube} pixels`);
+  assert.ok(cube > 2000 * dpr * dpr && cube < 8000 * dpr * dpr, `cube covers ${cube} pixels at ratio ${dpr}`);
   // upright: the lighter top face is above the darker front face (rows near the top of the cube are lighter)
-  const col = 10 + 64; let first = -1;
-  for (let y = 0; y < 128 && first < 0; y++) if (img.at(ox + col, oy + 10 + y)[2] > 100) first = y;
-  assert.ok(img.at(ox + col, oy + 10 + first + 4)[2] > img.at(ox + col, oy + 10 + first + 40)[2], 'top face should be brighter than the front face');
+  const col = D(10 + 64); let first = -1;
+  for (let y = 0; y < D(128) && first < 0; y++) if (img.at(ox + col, oy + D(10) + y)[2] > 100) first = y;
+  assert.ok(img.at(ox + col, oy + D(10) + first + D(4))[2] > img.at(ox + col, oy + D(10) + first + D(40))[2], 'top face should be brighter than the front face');
   // nothing is drawn below the sprites
-  for (let x = 0; x < 500; x += 7) assert.deepEqual(img.at(ox + x, oy + 200), [0, 0, 0]);
-});
+  for (let x = 0; x < 500; x += 7) assert.deepEqual(img.at(ox + D(x), oy + D(200)), [0, 0, 0]);
+  });
+}
 
 test('input: synthetic pointer and key events reach the Ruu loop', { skip: !chrome }, async () => {
   const out = mkdtempSync(join(tmpdir(), 'ruu-gl-'));
