@@ -20,7 +20,12 @@ const READY_MS = Number(process.env.RUU_CHROME_READY_MS || 30000);
 const READY_POLL_MS = 200;
 
 // Opens file:// url at a phone-sized viewport, hands `use` a page object, always cleans up.
-export async function withPage(url, use, { width = 390, height = 800, dpr = 2, args = ['--disable-gpu'], readyMs = READY_MS } = {}) {
+// `emulate: false` leaves the viewport and the ratio to the browser's own flags: this build takes a
+// WHOLE number for deviceScaleFactor, so a caller asking for 1.5 arrives at 2 and the run silently
+// measures the wrong ratio. A test that needs a fractional one passes chromeArgsForRatio(dpr) in
+// `args` (tests/_render_ratios.mjs) and asserts the ratio the page reports, which is how every other
+// ratio run in the tree does it.
+export async function withPage(url, use, { width = 390, height = 800, dpr = 2, args = ['--disable-gpu'], readyMs = READY_MS, emulate = true } = {}) {
   const prof = mkdtempSync(join(tmpdir(), 'ruu-chr-'));
   const port = 9300 + Math.floor(Math.random() * 600);
   const chrome = spawnBrowser(chromeBin, ['--headless=new', '--no-sandbox', ...args, `--remote-debugging-port=${port}`, `--user-data-dir=${prof}`, 'about:blank'], { stdio: 'ignore' });
@@ -56,7 +61,7 @@ export async function withPage(url, use, { width = 390, height = 800, dpr = 2, a
     });
     const send = (method, params = {}) => new Promise((r) => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
     await send('Runtime.enable');
-    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: dpr, mobile: true });
+    if (emulate) await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: dpr, mobile: true });
     await send('Page.navigate', { url });
     await sleep(800);
     const ev = async (expression) => {
