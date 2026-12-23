@@ -28,6 +28,12 @@ const WEIGHTS_FILE = join(ROOT, 'tools', 'test-lane-weights.json');
 // and sdl in `sdl3 archive (node 22)`, which builds the vendored SDL3 archive that suite links. Matching the exact name rather
 // than a substring is deliberate: a new file whose name merely contains one of these would run here
 // instead of being silently excluded from every job.
+// MEMBERSHIP MEANS "NO LANE COLLECTS THIS FILE, SO ITS OWN JOB MUST CARRY THE TRIGGER".
+// The set is exactly the list of suites nothing else can run - and for a while it read as the
+// opposite, a list of files that were handled. kitfont_device.test.js and sdl.test.js had jobs that
+// did not run on a pull request at all, so for a time the only runner for both was a nightly and a
+// main push. A file added here needs its own job to run on a pull request (path-filtered, via the
+// `changes` job in ci.yml) or the file is covered by nothing on the event that matters most.
 const OWN_JOB = new Set(['bridge_jvm.test.js', 'std_differential.test.js', 'kitfont_device.test.js', 'sdl.test.js']);
 
 function flag(name, fallback = undefined) {

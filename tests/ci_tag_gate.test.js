@@ -44,9 +44,20 @@ const GATED = {
   'device-tests': 'the emulator device tests',
   'physics-bench': 'the physics bench',
   'leak-gate-nightly': 'the nightly leak run, which a release tag carries as well as the nightly schedule',
+  'unowned-suite-issue': 'the issue a red nightly opens, which only a failed schedule can produce - a tag, a dispatch and a pull request have no nightly result to report',
   'kitfont-device': 'the kitfont device artifact, off the pull_request path so a sixth test lane has a slot',
   physlab: 'the physlab build and its tests, off the pull_request path so a sixth test lane has a slot',
   sdl3: 'the sdl3 archive, off the pull_request path so a sixth test lane has a slot',
+};
+
+// A JOB GATED ON THE EVENT NAME THAT IS NOT A SUITE, and must not run for a tag. GATED is the set of
+// jobs whose condition reads the event name, and the assertions below hold every one of them to "runs
+// for a tag, not for a branch push" - which is right for a suite and wrong for this one: it reports a
+// failed nightly, so a tag and a dispatch have no nightly result to report. Naming the exception with
+// its reason is the same mechanism as naming the set, and it is what stops a real suite being excused
+// by being written into this map instead of into GATED.
+const NOT_ON_TAG = {
+  'unowned-suite-issue': 'the issue a red nightly opens: it reports a failed schedule, so a tag, a dispatch and a pull request have no nightly result to report and it must not run for any of them',
 };
 
 // ---- the job table, read from the workflow ------------------------------------------------
@@ -87,7 +98,7 @@ function tokenize(src) {
       toks.push({ t: 'str', v: s }); i = j + 1; continue;
     }
     if (src.startsWith('||', i)) { toks.push({ t: 'or' }); i += 2; continue; }
-    if (src.startsWith('&&', i)) throw new Error(`&& is not supported by this evaluator, add it deliberately: ${src}`);
+    if (src.startsWith('&&', i)) { toks.push({ t: 'and' }); i += 2; continue; }
     if (src.startsWith('==', i)) { toks.push({ t: 'eq' }); i += 2; continue; }
     if (src.startsWith('!=', i)) { toks.push({ t: 'ne' }); i += 2; continue; }
     if (c === '(') { toks.push({ t: '(' }); i++; continue; }
@@ -120,8 +131,22 @@ function evaluate(expr, ctx) {
         take(')');
         return x.v === 'startsWith' ? String(a ?? '').startsWith(String(b ?? '')) : String(a ?? '').includes(String(b ?? ''));
       }
-      if (!x.v.startsWith('github.')) throw new Error(`unknown identifier ${x.v} in: ${expr}`);
-      return x.v.split('.').slice(1).reduce((o, k) => (o == null ? undefined : o[k]), ctx.github);
+      // failure() is the one call GitHub gives a job condition that reads the run's own state rather
+      // than the event. It is read from ctx.failure, which is false unless a case sets it, so a
+      // condition using it can be evaluated in both directions instead of assumed.
+      if (x.v === 'failure' || x.v === 'success' || x.v === 'cancelled') {
+        take('(');
+        take(')');
+        return x.v === 'failure' ? Boolean(ctx.failure) : !Boolean(ctx.failure);
+      }
+      // `needs.<job>.outputs.<name>` is the other namespace a job condition reads: a path filter's
+      // answer arrives there, so a condition that gates on a changed path cannot be evaluated without
+      // it. Both namespaces are resolved the same way, and an unknown one still throws.
+      const root = x.v.startsWith('github.') ? ctx.github
+        : x.v.startsWith('needs.') ? ctx.needs
+        : null;
+      if (!root) throw new Error(`unknown identifier ${x.v} in: ${expr}`);
+      return x.v.split('.').slice(1).reduce((o, k) => (o == null ? undefined : o[k]), root);
     }
     throw new Error(`unexpected token ${x.t} in: ${expr}`);
   }
@@ -136,9 +161,17 @@ function evaluate(expr, ctx) {
       left = x.t === 'eq' ? eq : !eq;
     }
   }
-  function orExpr() {
+  // && BINDS TIGHTER THAN ||, the way GitHub reads it. Written as its own level rather than folded
+  // into orExpr so that `a || b && c` is `a || (b && c)`: the opposite grouping would make a condition
+  // whose pull-request branch is guarded by a path filter fire on every event.
+  function andExpr() {
     let v = cmp();
-    while (peek() && peek().t === 'or') { p++; const r = cmp(); v = Boolean(v) || Boolean(r); }
+    while (peek() && peek().t === 'and') { p++; const r = cmp(); v = Boolean(v) && Boolean(r); }
+    return v;
+  }
+  function orExpr() {
+    let v = andExpr();
+    while (peek() && peek().t === 'or') { p++; const r = andExpr(); v = Boolean(v) || Boolean(r); }
     return v;
   }
   const v = orExpr();
@@ -146,9 +179,13 @@ function evaluate(expr, ctx) {
   return v;
 }
 
-const TAG = { github: { event_name: 'push', ref: 'refs/tags/v1.0.0', ref_type: 'tag', event: { head_commit: { message: 'release 1.0.0' } } } };
-const BRANCH = { github: { event_name: 'push', ref: 'refs/heads/topic', ref_type: 'branch', event: { head_commit: { message: 'work in progress' } } } };
-const MAIN = { github: { event_name: 'push', ref: 'refs/heads/main', ref_type: 'branch', event: { head_commit: { message: 'work in progress' } } } };
+// `needs.changes.outputs` is the changes job's answer for each path filter. It is 'false' in every
+// case here, so a condition that gates a job on a changed path is evaluated in the direction that
+// must NOT run it: a gated job that only fires when its path changed is not a job that runs for a tag.
+const NEEDS = { changes: { outputs: { kitfont: 'false', physlab: 'false', sdl3: 'false' } } };
+const TAG = { needs: NEEDS, github: { event_name: 'push', ref: 'refs/tags/v1.0.0', ref_type: 'tag', event: { head_commit: { message: 'release 1.0.0' } } } };
+const BRANCH = { needs: NEEDS, github: { event_name: 'push', ref: 'refs/heads/topic', ref_type: 'branch', event: { head_commit: { message: 'work in progress' } } } };
+const MAIN = { needs: NEEDS, github: { event_name: 'push', ref: 'refs/heads/main', ref_type: 'branch', event: { head_commit: { message: 'work in progress' } } } };
 
 const table = jobs(readFileSync(CI, 'utf8'));
 
@@ -161,6 +198,11 @@ test('every job that is gated on the event name runs for a tag ref and not for a
   for (const j of gated) {
     const tag = evaluate(j.cond.text, TAG);
     const branch = evaluate(j.cond.text, BRANCH);
+    if (NOT_ON_TAG[j.id]) {
+      assert.equal(branch, false, `ci.yml:${j.cond.line} ${j.id} (${NOT_ON_TAG[j.id]}) would run on a push to a branch`);
+      assert.equal(tag, false, `ci.yml:${j.cond.line} ${j.id} is named as not-a-suite, so it must not run for a tag: ${j.cond.text}`);
+      continue;
+    }
     assert.equal(tag, true, `ci.yml:${j.cond.line} ${j.id} (${GATED[j.id]}) would NOT run on a tag push: ${j.cond.text}`);
     assert.equal(branch, false, `ci.yml:${j.cond.line} ${j.id} (${GATED[j.id]}) would run on a push to a branch, which is the cost this gate exists to avoid: ${j.cond.text}`);
   }
@@ -173,21 +215,33 @@ test('the device tests keep running on a push to main as well as on a tag', () =
 });
 
 test('a dispatch and the nightly schedule still satisfy every gated job', () => {
-  const dispatch = { github: { event_name: 'workflow_dispatch', ref: 'refs/heads/main', ref_type: 'branch', event: { head_commit: { message: 'manual' } } } };
-  const schedule = { github: { event_name: 'schedule', ref: 'refs/heads/main', ref_type: 'branch', event: { head_commit: { message: '' } } } };
+  const dispatch = { needs: NEEDS, github: { event_name: 'workflow_dispatch', ref: 'refs/heads/main', ref_type: 'branch', event: { head_commit: { message: 'manual' } } } };
+  const schedule = { needs: NEEDS, github: { event_name: 'schedule', ref: 'refs/heads/main', ref_type: 'branch', event: { head_commit: { message: '' } } } };
   for (const id of Object.keys(GATED)) {
     const j = table.find((x) => x.id === id);
     assert.ok(j && j.cond, `${id} is missing from ci.yml or has no condition`);
+    if (NOT_ON_TAG[id]) continue;
     assert.equal(evaluate(j.cond.text, dispatch), true, `${id} would not run on a workflow_dispatch: ${j.cond.text}`);
     assert.equal(evaluate(j.cond.text, schedule), true, `${id} would not run on the nightly schedule: ${j.cond.text}`);
   }
+  // The exception is held to its own condition: it must run on a failed nightly and nowhere else.
+  const issue = table.find((x) => x.id === 'unowned-suite-issue');
+  assert.ok(issue && issue.cond, 'unowned-suite-issue is missing from ci.yml or has no condition');
+  const failedSchedule = { needs: NEEDS, failure: true, github: { event_name: 'schedule', ref: 'refs/heads/main', ref_type: 'branch', event: { head_commit: { message: '' } } } };
+  assert.equal(evaluate(issue.cond.text, failedSchedule), true, `unowned-suite-issue would not open an issue after a red nightly: ${issue.cond.text}`);
+  assert.equal(evaluate(issue.cond.text, schedule), false, `unowned-suite-issue would run on a green nightly, which is the cost this gate exists to avoid: ${issue.cond.text}`);
 });
 
 // The evaluator is the instrument this file is built on, so its refusal is tested rather than
 // assumed: a condition this file cannot read must throw, not return something falsy that makes the
 // assertions above look like they passed.
 test('the evaluator refuses a condition it cannot read instead of guessing', () => {
-  assert.throws(() => evaluate("github.event_name == 'push' && github.ref == 'refs/heads/main'", TAG), /&& is not supported/);
+  // && IS supported now, deliberately, because the workflow's path-filtered conditions use it. The
+  // refusal is still proved, on the operators this evaluator does not implement: a block scalar, a
+  // numeric comparison, and a bare function it has never been taught.
+  assert.throws(() => evaluate(">- github.event_name == 'push'", TAG), /does not understand/);
+  assert.throws(() => evaluate("github.event_name > 1", TAG), /does not understand/);
+  assert.throws(() => evaluate("hashFiles('x')", TAG), /unknown identifier hashFiles/);
   assert.throws(() => evaluate("someMacro(github.ref)", TAG), /unknown identifier someMacro/);
   assert.throws(() => evaluate("github.event_name ==", TAG), /unexpected end of condition/);
   // And it does evaluate the forms the workflow uses, in both directions, so the refusals above are
@@ -196,4 +250,14 @@ test('the evaluator refuses a condition it cannot read instead of guessing', () 
   assert.equal(evaluate("startsWith(github.ref, 'refs/tags/')", BRANCH), false);
   assert.equal(evaluate("contains(github.event.head_commit.message || '', '[bench]')", TAG), false);
   assert.equal(evaluate("github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'", MAIN), true);
+  // && BINDS TIGHTER THAN ||, which is the grouping the path-filtered conditions depend on: with the
+  // opposite grouping, a job would run on a pull request whose path did not change.
+  // The distinguishing case is a true left term and a false right term: `A || B && C` is true when
+  // A is true and C is false, and the opposite grouping would make it false.
+  assert.equal(evaluate("github.ref == 'refs/heads/main' || github.event_name == 'schedule' && github.ref == 'refs/heads/topic'", MAIN), true);
+  assert.equal(evaluate("github.event_name == 'schedule' || github.event_name == 'push' && github.ref == 'refs/heads/topic'", MAIN), false);
+  // failure() reads the run's own state, so it is evaluated in both directions rather than assumed.
+  assert.equal(evaluate("failure() && github.event_name == 'schedule'", { ...MAIN, github: { ...MAIN.github, event_name: 'schedule' }, failure: true }), true);
+  assert.equal(evaluate("failure() && github.event_name == 'schedule'", { ...MAIN, github: { ...MAIN.github, event_name: 'schedule' }, failure: false }), false);
+  assert.equal(evaluate("failure() && github.event_name == 'schedule'", TAG), false);
 });
