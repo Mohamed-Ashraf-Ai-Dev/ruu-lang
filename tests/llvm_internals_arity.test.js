@@ -46,6 +46,7 @@ const PINNED = {
   minizLink: { params: ['target', 'll'], length: 2 },
   minizUses: { params: ['ll'], length: 1 },
   minizWasmArchive: { params: [], length: 0 },
+  ownedFieldsOfType: { params: ['g', 'tyName', 'depth = 0'], length: 2 },
   pcre2Link: { params: ['target', 'll'], length: 2 },
   pcre2Uses: { params: ['ll'], length: 1 },
   pcre2WasmArchive: { params: [], length: 0 },
