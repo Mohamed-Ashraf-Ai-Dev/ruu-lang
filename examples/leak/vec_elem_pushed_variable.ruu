@@ -1,0 +1,38 @@
+// THE PRICE OF THE PUSH REFUSAL, AS A NUMBER.
+//
+// A Vec that was pushed a VARIABLE must not get an element free. The element block a push stores is
+// a fresh copy, so freeing that block alone would be safe, but the fields inside the copy point at
+// whatever the caller's block pointed at: freeing them frees the caller's string under it. That is
+// not a leak, it is a crash - tests/vec_param_string_push_free.test.js exits 134, "free(): invalid
+// pointer", on the first of 1,000 iterations when the fields walk fires on a pushed parameter.
+//
+// So the refusal stays, and what it costs is this: two 16-byte element blocks an iteration, one for
+// the parameter push and one for the local push, left live on purpose. The row that measures this
+// fixture exists so the cost has a floor. A change that makes it three blocks reds on the gate
+// instead of being noticed by nobody, and a change that makes it zero has to say, in its own
+// commit, what it proved about the fields inside those copies.
+struct P { a: int64, b: int64 }
+
+fn hold(p: P) -> int64 {
+  var v: Vec<P> = Vec::new();
+  v.push(p);
+  return v.len() as int64;
+}
+
+fn hold_lit(n: int64) -> int64 {
+  var v: Vec<P> = Vec::new();
+  let q = P { a: n, b: n };
+  v.push(q);
+  return (v.len() as int64) + q.a;
+}
+
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  let p = P { a: 7, b: 9 };
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n { acc = acc + hold(p) + hold_lit(i); i += 1; }
+  print("done vec-elem-pushed-variable " + to_string(n) + " acc {acc} p {p.a} {p.b}");
+  return core::ok(());
+}
