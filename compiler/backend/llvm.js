@@ -2318,6 +2318,27 @@ function ownedFieldsOfType(g, tyName, depth = 0) {
 // its fields. A bare read, a borrow, a return, a store into another aggregate, a closure capture or an
 // index into it all refuse: the old block may be visible somewhere else, and freeing a block somebody
 // else can still reach corrupts memory instead of leaking it.
+// A store of a WHOLE struct into the local, as opposed to a store into one of its fields. The
+// whole-struct path frees the old struct and the fields it holds, so the per-field fill flags must
+// not exist alongside it: the same block would be freed twice.
+function wholeStructStore(name, nodes) {
+  let found = false;
+  const seen = new Set();
+  const walk = (n) => {
+    if (found || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Assign' && n.target && n.target.type === 'Path'
+        && n.target.segments && n.target.segments.length === 1 && n.target.segments[0] === name) { found = true; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(nodes);
+  return found;
+}
+
 function onlyOwnedStoresAndFieldReads(g, name, tyName, nodes) {
   const seen = new Set();
   let ok = true;
@@ -8600,6 +8621,19 @@ class FnGen {
         if (fields && onlyOwnedStoresAndFieldReads(this.g, st.name, tyName, tail ? [rest, tail] : rest)) {
           st.varOwnFields = fields;
         }
+        // THE STRING FIELDS THIS BLOCK FILLS. A store into a string field replaces a block, and
+        // nothing freed the one it replaced: measured 1.00 block / 4.56 B per iteration on a loop
+        // storing into one local struct's field. The replaced block can only be freed when THIS
+        // block put it there, so each such field gets a flag that says it has been filled once.
+        if (tyName && !wholeStructStore(st.name, tail ? [rest, tail] : rest)) {
+          let info = null;
+          try { info = this.g.structInfo(tyName); } catch { info = null; }
+          if (info && Array.isArray(info.fields)) {
+            const strIdx = [];
+            info.fields.forEach((f, i) => { const n = String(typeName(f.ty) ?? ''); if (n === 'string' || n === 'bytes') strIdx.push(i); });
+            if (strIdx.length) st.fieldFillFlags = strIdx;
+          }
+        }
         // The same leak one type down: a string `var` reassigned in a block leaks the value it
         // replaced, because markFreeLets refuses a local that is assigned and nothing else frees
         // what the store overwrote. `var line = ""; while ... { line = line + x; }` is how anyone
@@ -9281,13 +9315,26 @@ class FnGen {
     // A string local that is reassigned in this block owns the block it holds after every store
     // this block makes, but not the one its declaration put there (a literal or a borrow). That is
     // a fact about the run, not about the code, so it lives in a frame flag next to the slot.
+    // One flag per string field this block fills: 0 until a store has put a copy of this block's
+    // own into that field, and from then on each store frees the copy it replaces. The frame slot
+    // is what makes the first store distinguishable from the second at run time.
+    let fieldFillFlags = null;
+    if (v.fieldFillFlags && v.fieldFillFlags.length) {
+      fieldFillFlags = new Map();
+      for (const idx of v.fieldFillFlags) {
+        const f = this.reg();
+        this.ins(`  ${f} = alloca i32`);
+        this.ins(`  store i32 0, ptr ${f}`);
+        fieldFillFlags.set(idx, f);
+      }
+    }
     let ownFlag = null;
     if (v.varOwnString || v.varOwnVec) {
       ownFlag = this.reg();
       this.ins(`  ${ownFlag} = alloca i32`);
       this.ins(`  store i32 ${(v.varOwnVec ? v.freshVecLet : v.fresh) ? 1 : 0}, ptr ${ownFlag}`);
     }
-    this.scope.set(name, { ptr, lty: v.lty, ruuTy: v.ruuTy, ty: v.ty, append, initFresh: !!v.fresh, readYet: false, varOwnFields: v.varOwnFields ?? null, varOwnString: !!v.varOwnString, varOwnVec: !!v.varOwnVec, ownFlag });
+    this.scope.set(name, { ptr, lty: v.lty, ruuTy: v.ruuTy, ty: v.ty, append, initFresh: !!v.fresh, readYet: false, varOwnFields: v.varOwnFields ?? null, varOwnString: !!v.varOwnString, varOwnVec: !!v.varOwnVec, ownFlag, fieldFillFlags });
   }
 
   stmt(s) {
@@ -9341,6 +9388,7 @@ class FnGen {
           v = (this.movedFieldLets?.has(s) || this.elemBorrowLets?.has(s)) ? v0
             : (freshStructCall || clonedCall || takesOwned ? v0 : this.maybeClone(v0));
           if (s.varOwnFields) v.varOwnFields = s.varOwnFields;
+          if (s.fieldFillFlags) v.fieldFillFlags = s.fieldFillFlags;
           if (s.varOwnString) v.varOwnString = s.varOwnString;
           if (s.varOwnVec) v.varOwnVec = s.varOwnVec;
           // A plain value stored into an optional binding wraps as some, like a return.
@@ -9808,7 +9856,7 @@ class FnGen {
       if (objectTy && objectTy.k === 'ref') { obj = this.derefV(obj, t.object); objectTy = objectTy.inner; }
       const { index, fieldTy, structName } = this.fieldSlot({ ...t.object, ty: objectTy }, t.name, obj);
       const addr = slotAddr(this, obj.text, index, fieldTy);
-      return { addr, lty: llvmType(fieldTy), ty: fieldTy, struct: structName ? { name: structName, ptr: obj.text } : null };
+      return { addr, lty: llvmType(fieldTy), ty: fieldTy, index, struct: structName ? { name: structName, ptr: obj.text } : null };
     }
     if (t.type === 'Index') {
       let obj = this.expr(t.object);
@@ -10122,7 +10170,38 @@ class FnGen {
         this.ins(`  call void @ruu_rt_free(ptr ${old})`);
       }
     }
+    // A STORE INTO A STRING FIELD REPLACES A BLOCK, and until now nothing freed the one it
+    // replaced. The flag on the field is what makes it safe: 0 means the field still holds what the
+    // declaration put there (possibly a static literal, which must never be freed), and 1 means a
+    // store in this block has already filled it with a copy of this block's own. A whole-struct
+    // store never reaches here with flags, because that path frees the old struct itself.
+    let fieldFlag = null;
+    if (!localTarget && target.type === 'Field' && target.object && target.object.type === 'Path'
+        && target.object.segments && target.object.segments.length === 1 && p.lty === 'ptr'
+        && (typeName(p.ty) === 'string' || typeName(p.ty) === 'bytes')) {
+      const owner = this.scope.get(target.object.segments[0]);
+      fieldFlag = owner && owner.fieldFillFlags ? (owner.fieldFillFlags.get(p.index) ?? null) : null;
+    }
+    if (fieldFlag) {
+      const filled = this.reg(), cond = this.reg(), doFree = this.block(), join = this.block();
+      this.ins(`  ${filled} = load i32, ptr ${fieldFlag}`);
+      this.ins(`  ${cond} = icmp ne i32 ${filled}, 0`);
+      this.ins(`  br i1 ${cond}, label %${doFree}, label %${join}`);
+      this.startBlock(doFree);
+      const old = this.reg();
+      this.ins(`  ${old} = load ptr, ptr ${p.addr}`);
+      this.ins(`  call void @ruu_rt_free(ptr ${old})`);
+      this.br(join);
+      this.startBlock(join);
+    }
     this.ins(`  store ${p.lty} ${v.text}, ptr ${p.addr}`);
+    // THE FLAG COMES FROM THE VALUE, NOT FROM THE ACT OF STORING. Setting it to 1 after any store
+    // made it a claim about nothing: a literal's bytes are static, so the next store freed them and
+    // the program died in munmap_chunk (measured: exit 134 on a six-line program that stores two
+    // literals into one string field, where the base compiler exits 0). valueFresh is the same mark
+    // the own-flag above uses for the same question - 1 when the value is a heap block this block
+    // owns (a call result, a built string), 0 when it is a literal or a path to something borrowed.
+    if (fieldFlag) this.ins(`  store i32 ${valueFresh ? 1 : 0}, ptr ${fieldFlag}`);
     if (p.struct) {
       const info = this.g.structInfo(p.struct.name);
       if (info.invariants.length) this.invariantCheck(p.struct.name, p.struct.ptr, node);
