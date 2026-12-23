@@ -2208,7 +2208,12 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       // binding gave the block up and the field is the only owner left. A Vec copied into the field
       // is a different block and stays out of this rule, which is what freshFieldValue decides.
       const movedIn = src.type === 'Path';
-      if (!isFreshVecNewInit(src) && !proofBacked && !movedIn && !(src.type === 'Path' && freshFieldValue(g, src, 0))) return;
+      // A Vec::from([...]) WRITTEN IN THE LITERAL is as fresh as a Vec::new(): the argument is an
+      // array literal, the literal clones the elements and vec_from copies the slots, so the field
+      // owns the header, the buffer and the element blocks. The narrow predicate here was the same
+      // one the element walk used to carry, and the cost was the same: `Item { xs: Vec::from([...]) }`
+      // leaked the header and the buffer every call - measured 2.00 blocks / 48 B per iteration.
+      if (!isFreshVecElemsInit(src) && !proofBacked && !movedIn && !(src.type === 'Path' && freshFieldValue(g, src, 0))) return;
       // A Vec of structs whose elements own array fields: the element block is not the whole value,
       // so the field needs the element-fields free. The proof has to be stronger than for a Vec of
       // scalars, because an element built somewhere else would have its fields freed here: the field
