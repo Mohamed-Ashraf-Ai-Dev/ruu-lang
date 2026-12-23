@@ -45,7 +45,12 @@
 #                    is what makes tests/zip.test.js able to compare host, wasm and Android output
 #                    byte for byte.
 set -e
-Z=${RUU_ZIG:-zig}
+# THE ZIG PATH THE CALLER PASSED IS THE ONE TO USE. The three-argument form documents a zig
+# argument and this line used to read only RUU_ZIG, so a caller that passed a zig path without
+# exporting it - which is what the compiler does - got a bare `zig` from PATH, or "zig: Permission
+# denied" when PATH held something that was not one. $1 is unset in the no-argument form, so that
+# path still falls back to RUU_ZIG and then to PATH.
+Z=${1:-${RUU_ZIG:-zig}}
 DIR=$(cd "$(dirname "$0")" && pwd)
 DEFS="-include $DIR/miniz_ruu_config.h"
 

@@ -5694,7 +5694,7 @@ function bearsslCachedArchive(target) {
     try {
       mkdirSync(dir, { recursive: true });
       process.stderr.write(`ruu: building the TLS archive for ${suf} once, cached at ${join(dir, name)}\n`);
-      execFileSync('sh', [script, zig, triple, tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+      runVendorBuild('BearSSL', ['sh', script, zig, triple, tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
       renameSync(tmp, join(dir, name));
       bearsslBuildTried.set(suf, join(dir, name));
       return join(dir, name);
@@ -5910,6 +5910,19 @@ const minizBuildTried = new Map();
 // reason: the script already says what went wrong, and the compiler was throwing it away.
 const vendorBuildNotes = new Map();
 const vendorNote = (lib) => vendorBuildNotes.get(lib) ?? '';
+// THE ONE WAY A VENDORED ARCHIVE BUILD IS RUN. miniz and pcre2 grew this note and BearSSL did not,
+// because the fix was copied catch by catch and the third call site was left as it was - a file that
+// does the same thing two ways makes the third invisible. So the exec and the note live here: every
+// call site is one line, and a vendor added by hand without this helper is the only build in this
+// file that does not record why it failed, which is visible instead of plausible.
+function runVendorBuild(lib, argv, opts) {
+  try {
+    return execFileSync(argv[0], argv.slice(1), opts);
+  } catch (e) {
+    noteVendorFailure(lib, e.stderr ? String(e.stderr) : e.message);
+    throw e;
+  }
+}
 function noteVendorFailure(lib, message) {
   const tail = String(message ?? '').trim().split('\n').filter(Boolean).slice(-3).join(' | ');
   vendorBuildNotes.set(lib, tail ? ` The attempt to build it failed: ${tail}` : ' The attempt to build it failed.');
@@ -5942,12 +5955,11 @@ function minizCachedArchive(target) {
     const tmp = join(dir, `.${name}.${process.pid}.tmp`);
     try {
       mkdirSync(dir, { recursive: true });
-      execFileSync('sh', [script, zig, minizTriple(target), tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+      runVendorBuild('miniz', ['sh', script, zig, minizTriple(target), tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
       renameSync(tmp, join(dir, name));
       minizBuildTried.set(suf, join(dir, name));
       return join(dir, name);
-    } catch (e) {
-      noteVendorFailure('miniz', e.stderr ? String(e.stderr) : e.message);
+    } catch {
       try { unlinkSync(tmp); } catch { /* nothing to clean */ }
     }
   }
@@ -6023,12 +6035,11 @@ function pcre2CachedArchive(target) {
     const tmp = join(dir, `.${name}.${process.pid}.tmp`);
     try {
       mkdirSync(dir, { recursive: true });
-      execFileSync('sh', [script, zig, minizTriple(target), tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+      runVendorBuild('PCRE2', ['sh', script, zig, minizTriple(target), tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
       renameSync(tmp, join(dir, name));
       pcre2BuildTried.set(suf, join(dir, name));
       return join(dir, name);
-    } catch (e) {
-      noteVendorFailure('PCRE2', e.stderr ? String(e.stderr) : e.message);
+    } catch {
       try { unlinkSync(tmp); } catch { /* nothing to clean */ }
     }
   }
