@@ -12483,13 +12483,23 @@ FnGen.prototype.call = function (e) {
     }
     if (sig.cabi) return this.cCall(sig, e);
     const pendingFrees = [];
+    // WHOSE STRING THE CALLBACK'S PARAMETER IS. Only an extern "js" callback is handed a block the
+    // program owns: the host allocates it in the program's heap and keeps nothing. A Ruu function
+    // taking `fn(string, string) -> bool` - iter::sorted_by over a Vec<string>, any comparator - hands
+    // its callback a string it BORROWS from the collection, and a free in the closure's body is then a
+    // free of a pointer the closure does not own. colls_iter2 on llvm and wasm read exactly that,
+    // `free(): invalid pointer`, because sorted_by's comparator freed the iterator's own elements. The
+    // binding path below (closureOnlyAtCallbackArgs) has always required extern "js"; this one did
+    // not, so the same ownership claim was made about a borrow.
+    const calleeDecl = this.g.fnByName?.get(t.fn);
+    const hostCallback = !!calleeDecl?.extern && calleeDecl.extern.abi === 'js';
     const args = sig.params.map((p, i) => {
-      // A CLOSURE WRITTEN INLINE AT A CALLBACK PARAMETER. The host allocates the string it hands such
-      // a callback (putStr, the program's heap) and keeps nothing, and there is no Ruu caller to own
-      // that temporary - so the closure's own body is the only place it can be freed. closureLit
+      // A CLOSURE WRITTEN INLINE AT A HOST CALLBACK PARAMETER. The host allocates the string it hands
+      // such a callback (putStr, the program's heap) and keeps nothing, and there is no Ruu caller to
+      // own that temporary - so the closure's own body is the only place it can be freed. closureLit
       // generates that body right here, so this is the one place that can say so; the flag rides the
       // generator for exactly the length of this argument's evaluation.
-      const cbParam = p.lty === 'ptr' && p.ty?.k === 'fn';
+      const cbParam = hostCallback && p.lty === 'ptr' && p.ty?.k === 'fn';
       const cbString = cbParam && (p.ty.params ?? []).some((t) => typeName(t) === 'string');
       const cbInline = cbString && e.args[i]?.type === 'Closure';
       if (cbInline) this.g.callbackOwnStrings = true;
@@ -12571,7 +12581,7 @@ FnGen.prototype.call = function (e) {
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
     freeTemps();
     const rv = new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
-    const decl = this.g.fnByName?.get(t.fn);
+    const decl = calleeDecl;
     // AN extern "js" RESULT IS THE PROGRAM'S BLOCK, string or bytes. The host allocated it in the
     // program's heap and kept nothing, so the consumers that keep no pointer release it - the same
     // rule an `owned` extern "C" result already gets at the C boundary. See externJsBlockReturn.
