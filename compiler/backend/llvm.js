@@ -1274,7 +1274,7 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
   // and every method in every program was silently refused as though its body had been walked. It is
   // counted under its own reason, so it appears in the gate's summary-deny line, and it returns null
   // rather than false so a caller can tell the two apart. Every caller arms a free only on `=== true`.
-  if (!fnDecl) { summaryDeny(g, 'noDecl', fnName); return null; }
+  if (!fnDecl) { summaryDeny(g, 'noDecl', `${fnName} @nonRetainingBorrowParam`); return null; }
   // A declaration that EXISTS but has no Ruu body - an extern, an async fn, a native - is a refusal,
   // not a miss, and its accounting stays where it was: the caller counts it. Only the absence has a
   // new answer, because only the absence was indistinguishable from a walked refusal.
@@ -1455,7 +1455,7 @@ function borrowClearedForField(g, callNode, i, field) {
 // which one is doing the work - force each off in turn and compare against your model of the
 // mechanism, and treat a result that stays clean when the model says it should not as the finding.
 // That mismatch is how a second free arm for the same block was caught here before it shipped.
-function byValueAggArg(g, callNode, i) {
+function byValueAggArg(g, callNode, i, site = null) {
   const cp = callNode && callNode.callee;
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
   const sig = g.fnTypes?.get(qkey(g, cp.segments));
@@ -1464,7 +1464,11 @@ function byValueAggArg(g, callNode, i) {
   // same false, so a proof that never had the information read exactly like a proof that looked
   // and said no. Counted under its own reason, and null rather than false so a caller can tell
   // them apart; every caller takes an ownership decision only on `=== true`.
-  if (!sig) { summaryDeny(g, 'noSig', qkey(g, cp.segments)); return null; }
+  // THE NAME AND THE SITE. A census row that names only the callee cannot say which proof
+  // declined, so every noSig row read as site-less while the noDecl rows named theirs - a split
+  // that looked complete and was structurally not. The site is the caller's label, passed in
+  // rather than looked up, because the caller is the only frame that knows which proof it is.
+  if (!sig) { summaryDeny(g, 'noSig', site ? `${qkey(g, cp.segments)} @${site}` : qkey(g, cp.segments)); return null; }
   const t = sig.params?.[i]?.ty;
   if (!t) return false;
   if (t.k === 'named' && t.kind === 'struct') return true;
@@ -1632,7 +1636,7 @@ function freshStringLocal(g, localName) {
   // absence, and the two returned the same false. Counted, and null, so a caller can tell them
   // apart; every boolean caller decides only on `=== true`.
   if (!localName) return false;
-  if (!fnDecl) { summaryDeny(g, 'noDecl', fnName); return null; }
+  if (!fnDecl) { summaryDeny(g, 'noDecl', `${fnName} @freshStringLocal`); return null; }
   if ((fnDecl.params ?? []).some((p) => p.name === localName)) return false;
   const decls = [];
   const seen = new Set();
@@ -1755,7 +1759,7 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
         // A dropped argument is a transfer the callee frees, and a by-value aggregate argument is a
         // copy the call site made, so neither hands the caller's block out. An $owned argument is a
         // move, and that one still vetoes: the caller must not free a block it handed over.
-        if (isP(n.args[i]) && !n.args[i].$owned && (droppedStructArg(g, n, i) || byValueAggArg(g, n, i) === true)) { mentions++; allowed++; took = true; continue; }
+        if (isP(n.args[i]) && !n.args[i].$owned && (droppedStructArg(g, n, i) || byValueAggArg(g, n, i, 'onlyFieldReadsOrDroppedArg/arg') === true)) { mentions++; allowed++; took = true; continue; }
         // A passthrough callee gives the block back unchanged and never frees the parameter, so the
         // $owned annotation on this argument is not a transfer the caller has to account for.
         if (isP(n.args[i]) && passthroughArg(g, n, i)) { mentions++; allowed++; took = true; continue; }
@@ -3497,7 +3501,7 @@ function freshFieldValue(g, v, depth) {
       const ctx = g._ctx?.[g._ctx.length - 1];
       const fd = ctx ? g.fnByName?.get(ctx) : null;
       // No declaration is an absence, not a body that keeps the pointer; counted, and null.
-      if (!fd) { summaryDeny(g, 'noDecl', ctx); return null; }
+      if (!fd) { summaryDeny(g, 'noDecl', `${ctx} @freshFieldValue/local`); return null; }
       if (!fd.body) return false;
       if ((fd.params ?? []).some((pm) => pm.name === v.segments[0])) return false;
       const rendered = String(typeName(v.ty) ?? v.ty?.name ?? '');
@@ -3542,7 +3546,7 @@ function freshFieldValue(g, v, depth) {
       if (!v.object || v.object.type !== 'Path' || !Array.isArray(v.object.segments) || v.object.segments.length !== 1) return false;
       const ctx = g._ctx?.[g._ctx.length - 1];
       const fd = ctx ? g.fnByName?.get(ctx) : null;
-      if (!fd) { summaryDeny(g, 'noDecl', ctx); return null; }
+      if (!fd) { summaryDeny(g, 'noDecl', `${ctx} @freshFieldValue/field`); return null; }
       if (!(fd.params ?? []).some((pm) => pm.name === v.object.segments[0])) return false;
       // The Field node does not always carry its resolved type, so fall back to the struct's own
       // field table: the literal emitter reads the same table, so the two cannot disagree.
@@ -3617,7 +3621,11 @@ function isFreshResultCall(g, n, depth = 0) {
   const nat = STD_NATIVES[key];
   if (nat) return FRESH_RESULT_NATIVES.has(nat.c);
   const fd = cp.segments.length === 1 ? g.fnByName?.get(cp.segments[0]) : null;
-  if (!fd) { summaryDeny(g, 'noDecl', cp.segments[0] ?? null); return null; }
+  // A TWO-SEGMENT CALLEE IS NOT ITS MODULE. Recording segments[0] wrote `core` where the callee was
+  // `core::X`, so the census named a module that is never a function and the row could not be
+  // traced back to a proof. The full name is what the lookup was about; the site says which proof
+  // asked.
+  if (!fd) { summaryDeny(g, 'noDecl', `${qkey(g, cp.segments)} @isFreshResultCall`); return null; }
   return resultReturnsFresh(g, fd, depth + 1);
 }
 
