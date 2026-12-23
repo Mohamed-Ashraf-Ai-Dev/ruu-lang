@@ -8791,7 +8791,15 @@ class FnGen {
       // The narrow Result rule: a local bound directly to Result::Ok(...) or Result::Err(...) owns
       // the 16-byte block the constructor allocated, and frees it at the end of the block when
       // nothing can carry it out. No fields: the block is the whole value.
-      if (isResultCtorCall(st.init) && onlyResultReads(st.name, tail ? [rest, tail] : rest)) {
+      // AND THE SAME BOX WHEN THE VALUE ARRIVES AS A CALL RESULT. The rule above needs the
+      // initialiser to be Result::Ok(...) or Result::Err(...), so `let r = rand::int_in(0, 10)`
+      // - a call whose every return path builds a fresh Result - had no owner at all: the box was
+      // stranded, 2.00 blocks / 32 B per iteration against a flat direct-match control at the same
+      // call. isFreshResultCall is the same freshness question the match at the call site asks, and
+      // onlyResultReads is the same ownership question, so this is the ctor rule asked about the
+      // other way a Result arrives rather than a new rule.
+      if ((isResultCtorCall(st.init) || isFreshResultCall(this.g, st.init) === true)
+          && onlyResultReads(st.name, tail ? [rest, tail] : rest)) {
         st.freeStructAtEnd = true;
         st.freeStructFields = [];
       }
@@ -9490,7 +9498,14 @@ class FnGen {
             // indirect call cannot name its callee, and without this the binding clones the block
             // the callee just built and orphans it - measured at 1 block / 16 B per call through a
             // function value, and 2 blocks per joint per solver iteration in the physics step.
-            || !!(v0.ty && v0.ty.k === 'tuple'));
+            || !!(v0.ty && v0.ty.k === 'tuple')
+            // A CALL WHOSE RESULT IS A FRESH RESULT. The same question the list above asks for a
+            // struct, a tuple and an owned aggregate, asked about a Result: every return path of
+            // the callee builds the 16-byte box, so the binding TAKES that block. Without it the
+            // binding cloned the box and the clone had no owner - 1.00 block / 16 B per iteration
+            // left over after the block-end free was armed for the call result, which is what
+            // turned 2.00 / 32 B into 1.00 / 16 B instead of zero.
+            || isFreshResultCall(this.g, s.init) === true);
           // A field moved out of a local struct this block owns: the binding takes the block. The
           // checker has already decided this is a move (a read of the field afterwards is E0700), and
           // cloning here would leave the struct owning a block nobody frees while the binding owns a
