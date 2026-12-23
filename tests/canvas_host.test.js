@@ -161,18 +161,15 @@ const EXPECTED_CHECKS = [
 // device-sized source bitmap, a shadow offset the transform does not scale), or a probe whose cause
 // is not established yet. Naming them is the point: 83 of the 94 checks do run at every ratio, and
 // the eleven that do not are a list a reader can act on instead of a silence.
+// FOUR LEFT THIS LIST when the canvas started handing out logical units: draw_image takes a logical
+// bitmap and the shadow offset is logical, so 'draw_image canvas', 'draw_image decoded', 'draw_image_sub'
+// and 'shadow drawn offset' now assert at every ratio. THE THREE PATTERN CHECKS STAY: a pattern made
+// from a canvas still paints a device-sized bitmap one pixel per user unit, so that gap is real and
+// this list is where it is named.
 const BLIND_AT_RATIO = [
-  'draw_image canvas',
-  'draw_image decoded',
-  'draw_image_sub',
-  'in_path',
-  'in_stroke on line',
-  'path_contains',
-  'path_in_stroke',
   'pattern repeats',
   'pattern tile 1',
   'pattern_transform scales tiles',
-  'shadow drawn offset',
 ];
 
 for (const backend of ['js', 'wasm']) for (const dpr of RATIOS) {
