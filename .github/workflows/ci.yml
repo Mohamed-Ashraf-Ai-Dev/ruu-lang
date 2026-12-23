@@ -857,20 +857,78 @@ jobs:
           done
           exit $bad
 
+  # WHICH OF THE THREE UNOWNED SUITES A PULL REQUEST CAN TOUCH.
+  # tests/kitfont_device.test.js, tests/sdl.test.js and the physlab .ruu suite are in
+  # tools/test-lanes.mjs's OWN_JOB, so no lane collects them and their own jobs are the only thing
+  # that can run them - and until this job existed those three jobs did not run on a pull request at
+  # all. A blanket pull_request trigger for three more jobs is not affordable (20 concurrent, a
+  # 39.6-minute gate), so each starts only when a pull request touches the paths it exercises.
+  # THE HONEST FILTER WOULD BE NEARLY BLANKET, and this is the deliberate narrower choice: all three
+  # compile ruu source with the compiler under test, so compiler/** can break any of them, and 200 of
+  # the last 200 commits touch compiler/**. So the split is stated rather than hidden - a path-local
+  # break is caught on the pull request that causes it, a compiler-caused break is caught by the
+  # 03:00 nightly, and the verdict table says which three suites this gate did not read.
+  changes:
+    name: which unowned suite's paths changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sdl3: ${{ steps.paths.outputs.sdl3 }}
+      physlab: ${{ steps.paths.outputs.physlab }}
+      kitfont: ${{ steps.paths.outputs.kitfont }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: paths
+        run: |
+          # FAIL-OPEN ON PURPOSE. If this job cannot work out which paths changed, the three suites
+          # RUN rather than skip: a filter that fails must not turn into a silent pass, because a
+          # skipped suite reads exactly like a passing one in a job list. And the echo below runs on
+          # every event, so the run says what it decided instead of leaving a reader to infer it.
+          set -uo pipefail
+          all_true() {
+            for k in sdl3 physlab kitfont; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
+            echo "changes: could not compute the path filter ($1), so all three suites run"
+          }
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            for k in sdl3 physlab kitfont; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
+            echo "changes: ${{ github.event_name }} is not a pull request, so all three suites run"
+            exit 0
+          fi
+          git fetch --no-tags --depth=200 origin "${{ github.base_ref }}" \
+            || { all_true "fetching ${{ github.base_ref }} failed"; exit 0; }
+          changed=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD") \
+            || { all_true "git diff failed"; exit 0; }
+          hit() { if printf '%s\n' "$changed" | grep -qE "$1"; then echo true; else echo false; fi; }
+          sdl3=$(hit '^compiler/backend/vendor/sdl3/|^tests/sdl\.test\.js$')
+          physlab=$(hit '^examples/physlab/')
+          kitfont=$(hit '^examples/physlab/|^tests/kitfont_device\.test\.js$|^examples/kit-demo/|^compiler/stdruu/kitfont')
+          { echo "sdl3=$sdl3"; echo "physlab=$physlab"; echo "kitfont=$kitfont"; } >> "$GITHUB_OUTPUT"
+          echo "changes: sdl3=$sdl3 physlab=$physlab kitfont=$kitfont on a pull request against ${{ github.base_ref }}, over $(printf '%s\n' "$changed" | wc -l) changed files"
+
   # tests/kitfont_device.test.js reads an APK: "the APK that ships carries no font bytes either" is a
   # claim about an artifact, and no host lane has one, so the suite skipped there. The skip gate
   # failed the lane for it and, worse, a skip reads like a check when it is a decision not to check.
   # So it has a job of its own, the way bridge_jvm and std_differential do: build physlab's APK (the
   # app that asks the phone for a face and ships none), hand it over in RUU_APK, and run the suite
   # against it. tests/kitfont_device.test.js is in tools/test-lanes.mjs's OWN_JOB, so the lanes do
-  # not run it a second time, and this job is in `test`'s needs, so a red here is a red on the
-  # context the landing gate reads.
+  # not run it a second time - which is why this job carries the trigger rather than the lanes. It is
+  # NOT in `test`'s needs since c54ba2a7 (that gate reads lanes, lint, leaks, the union and the
+  # differential), so a red here is loud on main and on the nightly and does not block a landing.
   kitfont-device:
     name: kitfont device artifact (node 22)
-    # Not on a pull request: this is a device/artifact job that cannot block a landing (it is not one
-    # of the nine required contexts), and it holds a slot that a sixth test lane needs. It still runs on
-    # a push to main, on the nightly, on a tag and on a dispatch, so a red here is still loud.
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    # On a pull request ONLY when its paths changed (the changes job above), because it cannot block a
+    # landing - it is not one of the required contexts - and it holds a slot a sixth test lane needs.
+    # It runs on a push to main, on the 03:00 nightly, on a tag and on a dispatch as it always did.
+    needs: [changes]
+    # On a pull request only when the APK or the kitfont sources changed: the paths are named in the changes job above.
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || github.event_name == 'schedule'
+      || github.ref == 'refs/heads/main'
+      || startsWith(github.ref, 'refs/tags/')
+      || (github.event_name == 'pull_request' && needs.changes.outputs.kitfont == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -950,7 +1008,14 @@ jobs:
     # Not on a pull request: this is a device/artifact job that cannot block a landing (it is not one
     # of the nine required contexts), and it holds a slot that a sixth test lane needs. It still runs on
     # a push to main, on the nightly, on a tag and on a dispatch, so a red here is still loud.
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    needs: [changes]
+    # On a pull request only when examples/physlab changed: the paths are named in the changes job above.
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || github.event_name == 'schedule'
+      || github.ref == 'refs/heads/main'
+      || startsWith(github.ref, 'refs/tags/')
+      || (github.event_name == 'pull_request' && needs.changes.outputs.physlab == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1030,7 +1095,14 @@ jobs:
     # Not on a pull request: this is a device/artifact job that cannot block a landing (it is not one
     # of the nine required contexts), and it holds a slot that a sixth test lane needs. It still runs on
     # a push to main, on the nightly, on a tag and on a dispatch, so a red here is still loud.
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    needs: [changes]
+    # On a pull request only when the vendored SDL3 tree or tests/sdl.test.js changed.
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || github.event_name == 'schedule'
+      || github.ref == 'refs/heads/main'
+      || startsWith(github.ref, 'refs/tags/')
+      || (github.event_name == 'pull_request' && needs.changes.outputs.sdl3 == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -1120,7 +1192,11 @@ jobs:
   # and a lane that silently skipped a file is named by file.
   test:
     name: test (node ${{ matrix.node }})
-    needs: [test-lanes, workflows, leak-gate, std-differential]
+    # kitfont-device, physlab and sdl3 are here because the change that gave them a path-filtered
+    # pull_request trigger is what makes the entries mean something: before it, nothing could put
+    # those jobs on a pull request, so c54ba2a7 removed them as dead reads. A red in one of them on
+    # a path-matching pull request now stops a merge; a skipped one does not, and the table says why.
+    needs: [test-lanes, workflows, leak-gate, std-differential, kitfont-device, physlab, sdl3]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1161,11 +1237,28 @@ jobs:
           lint='${{ needs['workflows'].result }}'
           leaks='${{ needs['leak-gate'].result }}'
           union='${{ steps.union.outcome }}'
-          # kitfont-device, physlab and sdl3 are NOT read here: they are off the pull_request path
-          # (their own `if:` admits only a main push, the nightly, a tag or a dispatch), so on this
-          # event they are skipped and reading a skipped job's result would fail the gate for a job
-          # that was never meant to run. They still report on main, and a red there is loud.
           stddiff='${{ needs['std-differential'].result }}'
+          # THE THREE SUITES NO LANE COLLECTS. Each is in tools/test-lanes.mjs OWN_JOB, so its own job
+          # is the only thing that runs it - and on a pull request that job starts only when the paths
+          # it exercises changed. Reading the result is what makes that a gate rather than a report:
+          # a green could otherwise be quoted over a red physlab on the very pull request that broke it.
+          kit='${{ needs['kitfont-device'].result }}'
+          phys='${{ needs['physlab'].result }}'
+          sdl='${{ needs['sdl3'].result }}'
+          # A READER HAS TO TELL "WE LOOKED AND IT WAS FINE" FROM "WE DID NOT LOOK", and a bare
+          # "skipped" does not say which. So each row names the answer the filter gave.
+          row() { # row <label> <result>
+            case "$2" in
+              success) echo "| $1 | ran and passed |" ;;
+              failure) echo "| $1 | RAN AND FAILED - this blocks the landing |" ;;
+              skipped) if [ "${{ github.event_name }}" = "pull_request" ]; then
+                         echo "| $1 | not run: its paths did not change in this pull request |"
+                       else
+                         echo "| $1 | not run: this event is not one it runs on |"
+                       fi ;;
+              *) echo "| $1 | $2 |" ;;
+            esac
+          }
           {
             echo "| what | outcome |"
             echo "| --- | --- |"
@@ -1173,12 +1266,12 @@ jobs:
             echo "| workflow lint | $lint |"
             echo "| leak gate | $leaks |"
             echo "| lane union check | $union |"
-            echo "| kitfont device artifact | not on this event |"
-            echo "| physlab example | not on this event |"
-            echo "| sdl3 archive | not on this event |"
+            row "kitfont device artifact" "$kit"
+            row "physlab example" "$phys"
+            row "sdl3 archive" "$sdl"
             echo "| std differential | $stddiff |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union stddiff=$stddiff"
+          echo "lanes=$lanes lint=$lint leaks=$leaks union=$union stddiff=$stddiff kitfont=$kit physlab=$phys sdl3=$sdl"
           bad=0
           if [ "$lanes" != success ]; then
             echo "::error::a lane job did not succeed (needs.test-lanes = $lanes), so this is not a pass"
@@ -1204,6 +1297,19 @@ jobs:
             echo "::error::the std differential did not succeed (needs.std-differential = $stddiff), so this is not a pass"
             bad=1
           fi
+          # RAN AND FAILED BLOCKS A LANDING; SKIPPED DOES NOT. A skipped job is one this event never
+          # scheduled or one whose paths did not change, and failing a gate for a job that was never
+          # meant to run is how a gate becomes something people route around. Anything else - a
+          # failure, a cancellation - is a red, because it means the suite was asked to run and did
+          # not finish cleanly.
+          for pair in "kitfont-device:$kit" "physlab:$phys" "sdl3:$sdl"; do
+            uname_job="${pair%%:*}"
+            ures="${pair##*:}"
+            case "$ures" in
+              success|skipped) ;;
+              *) echo "::error::$uname_job ran on this event and its result is '$ures': these suites are in tools/test-lanes.mjs OWN_JOB, so no lane collects them and this gate is the only thing that saw it"; bad=1 ;;
+            esac
+          done
           exit $bad
 
   # The conformance suite is its own job on purpose. It runs 231 programs through three backends
@@ -2594,6 +2700,45 @@ jobs:
   # missing zig, a broken llvm build or an absent shape would then be a green that measured nothing.
   # The reader fails on a SKIPPED row, on a shape or a whole backend that is missing, on a bar that
   # is not 8, and on a freed row above the bar.
+  # A RED NIGHTLY IS INVISIBLE; A RED ISSUE IS NOT. The three unowned suites run on the 03:00
+  # schedule because their pull_request coverage is path-filtered, so the nightly is the only place a
+  # compiler-caused break in them shows up. A scheduled run that reds is read by nobody, which is the
+  # same unread green this whole change exists to remove - so a failure here opens or updates ONE
+  # issue naming the suites and the sha, and comments on it rather than opening a second.
+  unowned-suite-issue:
+    name: nightly red on an unowned suite opens or updates an issue
+    runs-on: ubuntu-latest
+    needs: [kitfont-device, physlab, sdl3]
+    if: failure() && github.event_name == 'schedule'
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          kit='${{ needs['kitfont-device'].result }}'
+          phys='${{ needs['physlab'].result }}'
+          sdl='${{ needs['sdl3'].result }}'
+          failed=""
+          [ "$kit" = "success" ] || failed="$failed kitfont-device($kit)"
+          [ "$phys" = "success" ] || failed="$failed physlab($phys)"
+          [ "$sdl" = "success" ] || failed="$failed sdl3($sdl)"
+          title="nightly: an unowned suite did not pass"
+          body=$(printf '%s\n\n' \
+            "The 03:00 nightly failed for:$failed" \
+            "sha: $GITHUB_SHA" \
+            "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            "These three suites are in tools/test-lanes.mjs OWN_JOB, so no lane collects them and a pull request runs them only when it touches their paths. This issue is the only place a compiler-caused break in them shows up. The same title is reused, so a second red comments here instead of opening another.")
+          n=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
+
   leak-gate:
     name: leak gate
     runs-on: ubuntu-latest
