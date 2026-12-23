@@ -29,7 +29,16 @@ job has a `timeout-minutes`, so a hung job cannot hold a queue slot for an hour.
 
 ## Three rules a check has to obey
 
-Both of these came out of run
+ALL THREE ARE ONE SHAPE, and it is worth saying once rather than three times: a reader must be able to
+say "I could not determine this", and that answer must never share an exit code with success. A
+two-state reader will always collapse an unknown into one of its two states, and which one it picks is
+arbitrary - a merge verdict collapsed it into CLEAN when the tool was missing, a test runner into PASS
+when a file declared nothing, a CI reader into whatever the decider said before the run stopped. So
+each reader gets a third state with its own exit code: `NO VERDICT` for a run that was cancelled, in
+progress or skipped, `NO VERDICT` for a merge that could not be performed, `EMPTY` for a file that
+declared no tests. The three rules below are that one shape arriving in three places.
+
+The first two came out of run
 [47645804063](https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang/actions/runs/47645804063) - the Ruu
 push job - and both are cheap to state and expensive to learn:
 
