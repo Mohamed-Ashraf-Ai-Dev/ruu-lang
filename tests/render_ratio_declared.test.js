@@ -194,3 +194,20 @@ test('the scan bites on a silent ratio-1 rendering test, and accepts the two hon
   assert.deepEqual(wrapped.silent, ['tests/via_wrapper.test.js'],
     'a test that launches a browser through an unlisted wrapper must be reported, not waved through');
 });
+
+// THE PAGE AND THE TREE AGREE, OR THE PAGE IS A DOCUMENT THAT DRIFTED. docs/RATIO-GAPS.md is the
+// one-screen list of what this suite cannot see; a test that declares a gap and is missing from it is
+// a gap nobody will read, and a file listed there that no longer declares one is a page lying about
+// the tree. Both directions are checked.
+test('docs/RATIO-GAPS.md lists exactly the tests that declare a gap', () => {
+  const { declared, matrix } = scan(sources, { files });
+  const page = readFileSync(join(root, 'docs', 'RATIO-GAPS.md'), 'utf8');
+  // A file "appears" when its path is written on the page, with or without the tests/ prefix.
+  const names = new Set(declared.map((d) => d.path.replace(/^tests\//, '')));
+  const missing = [...names].filter((n) => !page.includes(n));
+  assert.deepEqual(missing, [], `declaring tests that docs/RATIO-GAPS.md does not mention: ${JSON.stringify(missing)}`);
+  const listed = [...page.matchAll(/tests\/[\w./-]+\.(?:test\.js|e2e\.mjs)/g)].map((m) => m[0]);
+  const declares = new Set([...declared.map((d) => d.path), ...matrix]);
+  const stale = [...new Set(listed)].filter((p) => !declares.has(p) && !p.endsWith('_render_ratios.mjs'));
+  assert.deepEqual(stale, [], `docs/RATIO-GAPS.md names tests that declare nothing: ${JSON.stringify(stale)}`);
+});

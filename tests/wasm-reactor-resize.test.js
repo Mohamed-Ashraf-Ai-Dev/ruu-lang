@@ -1,7 +1,7 @@
-// RATIO-GAP: it runs at the driver's default ratio 2 and asserts that a resize reaches the canvas and
-// that a throw is shown instead of stopping the loop. The framebuffer is compared with the canvas's
-// size, which is ratio-aware, but the file never runs at 3 or at a fractional ratio, so a defect that
-// only appears there is outside what it can see.
+// RATIO-MATRIX: the reactor page runs at ratios 1, 2 and 3. Its clicks are a FRACTION of the canvas's
+// CSS box, and the framebuffer is a fixed 100x60 (then 200x80) device surface whatever the screen does,
+// so the mapping from a tap to a framebuffer pixel is the thing a ratio can break and the thing this
+// file measures. Verified in CI only: the page needs the wasm backend, which needs zig.
 // The reactor page follows the framebuffer: a new fb_init size reaches the canvas, a program that
 // first calls fb_init from frame() still gets a canvas, and a draw that throws is shown in the
 // page's output instead of silently stopping the loop. Real headless Chrome; skipped without zig,
@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { getBackend } from '../compiler/backend/index.js';
 import { compileFileToIr } from '../compiler/ir/run.js';
 import { chromeBin, withPage, sleep } from './chrome_driver.mjs';
+import { RATIOS, ratioName } from './_render_ratios.mjs';
 
 const wasm = getBackend('wasm');
 const skip = !wasm.available().ok ? 'wasm backend unavailable (no zig)' : !chromeBin ? 'no Chrome found' : typeof WebSocket === 'undefined' ? 'no global WebSocket' : false;
@@ -38,7 +39,8 @@ const click = async (page, x, y) => {
   await sleep(300);
 };
 
-test('a new fb_init size reaches the canvas, and the pointer maps to the new size', { skip, timeout: 120000 }, async () => {
+for (const dpr of RATIOS) {
+  test(ratioName('a new fb_init size reaches the canvas, and the pointer maps to the new size', dpr), { skip, timeout: 120000 }, async () => {
   const url = pageFor('resize', `fn main() { wasm::fb_init(100, 60); wasm::fb_fill(0xff0000ff); }
 export fn pointer_down(x: int32, y: int32) {
   if wasm::fb_width() == 100 {
@@ -58,10 +60,12 @@ export fn pointer_down(x: int32, y: int32) {
     await click(page, 150, 70);
     assert.equal(await pixel(page, 150, 70), '0,255,0,255', 'a click at the right edge lands on that pixel, not a 100 px wide mapping');
     assert.deepEqual(page.errors, []);
-  }, { width: 700, height: 900 });
-});
+  }, { width: 700, height: 900, dpr });
+  });
+}
 
-test('a program that calls fb_init first from frame() still gets its canvas', { skip, timeout: 120000 }, async () => {
+for (const dpr of RATIOS) {
+  test(ratioName('a program that calls fb_init first from frame() still gets its canvas', dpr), { skip, timeout: 120000 }, async () => {
   const url = pageFor('late', `fn main() { print("started"); }
 export fn frame(ms: int32) {
   if wasm::fb_width() == 0 { wasm::fb_init(64, 48); wasm::fb_fill(0x336699ff); }
@@ -71,10 +75,12 @@ export fn frame(ms: int32) {
     assert.equal(await canvas(page, 's.hidden'), false);
     assert.equal(await canvas(page, 'c.width + "x" + c.height'), '64x48');
     assert.equal(await pixel(page, 3, 3), '51,102,153,255');
-  }, { width: 700, height: 900 });
-});
+  }, { width: 700, height: 900, dpr });
+  });
+}
 
-test('a failing draw is reported in the output and stops the loop', { skip, timeout: 120000 }, async () => {
+for (const dpr of RATIOS) {
+  test(ratioName('a failing draw is reported in the output and stops the loop', dpr), { skip, timeout: 120000 }, async () => {
   const url = pageFor('drawfail', `fn main() { wasm::fb_init(32, 32); wasm::fb_fill(0xffffffff); }
 export fn pointer_down(x: int32, y: int32) { wasm::fb_set(1, 1, 0x000000ff); }`);
   await withPage(url, async (page) => {
@@ -84,5 +90,6 @@ export fn pointer_down(x: int32, y: int32) { wasm::fb_set(1, 1, 0x000000ff); }`)
     await sleep(300);
     const out = await page.ev("document.getElementById('out').textContent");
     assert.match(out, /draw error: boom/);
-  }, { width: 700, height: 900 });
-});
+  }, { width: 700, height: 900, dpr });
+  });
+}
