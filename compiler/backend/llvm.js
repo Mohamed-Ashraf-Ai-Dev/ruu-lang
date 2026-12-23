@@ -260,6 +260,17 @@ function vecOfScalarStructName(g, ty) {
 // block with nothing under it, which is what ruu_rt_vec_free_elems_fields can free. Anything else -
 // a Vec field, a nested struct, a field type this backend cannot walk - returns null and keeps the
 // previous behaviour, a leak, rather than freeing a block it cannot account for.
+// The element's string fields by NAME, so the push proof can ask freshStringValue about the value the
+// literal put there. The field list carries indexes; the literal carries names.
+function elemStringFields(g, elemOwn) {
+  if (!elemOwn || !elemOwn.fields) return null;
+  const strs = elemOwn.fields.filter((f) => f.kind === 'string');
+  if (!strs.length) return null;
+  let all;
+  try { all = g.structInfo(elemOwn.name).fields ?? []; } catch { return null; }
+  return strs.map((f) => all[f.index]?.name).filter((x) => typeof x === 'string');
+}
+
 function elemStructWithArrayFields(g, ty) {
   if (!ty || ty.type !== 'NamedType' || ty.name !== 'Vec' || !Array.isArray(ty.args) || ty.args.length !== 1) return null;
   const e = ty.args[0];
@@ -269,7 +280,7 @@ function elemStructWithArrayFields(g, ty) {
   // A field this walker can free: one block of its own, or a Vec of scalars (its buffer and header).
   // A nested struct field with owned fields of its own is still refused, because the walker would
   // have to recurse and the const list describes one level.
-  for (const f of fields) if ((f.kind !== 'struct' && f.kind !== 'vec') || (f.sub && f.sub.length)) return null;
+  for (const f of fields) if ((f.kind !== 'struct' && f.kind !== 'vec' && f.kind !== 'string') || (f.sub && f.sub.length)) return null;
   return { name: e.name, fields };
 }
 // A Vec field store whose replaced value this block owns. Returns the element plan, or null when any
@@ -535,7 +546,7 @@ function onlyVecOwnedStringSafe(g, name, nodes) {
   return { ok: ok && mentions === allowed };
 }
 
-function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ownedElems = false, ownedNames = null, gen = null) {
+function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ownedElems = false, ownedNames = null, gen = null, ownedStringFields = null) {
   let mentions = 0, allowed = 0, ok = true;
   const pushed = [];
   const seen = new Set();
@@ -596,13 +607,26 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ow
           // Elements are structs of scalars. The only push that is provably a block nobody else
           // holds is the literal itself; a pushed variable could be a borrow of someone's block.
           // The literal's field expressions are walked so a mention of this Vec inside one still counts.
-          if (a && a.type === 'StructLit' && a.ty?.name === elemStruct) { walk(a); return; }
-          ok = false; return;
-        }
+          if (a && a.type === 'StructLit' && a.ty?.name === elemStruct) {
+            // THE STRING FIELDS OF THE PUSHED LITERAL MUST BE FRESH STRINGS THIS BLOCK BUILT. The
+            // element walk frees each one as a block, so a literal's static bytes would be freed
+            // here - add(&mut b, "k") exited 134 on e6477ddf for exactly that reason, when the
+            // walk fired on a block whose only push was inside a callee it could not read. A push
+            // whose string field is not proven fresh refuses the whole rule, which is the safe
+            // direction: a leak, not a crash.
+            if (ownedStringFields && ownedStringFields.length) {
+              const byName = new Map((a.fields ?? []).map((f) => [f.name, f.value]));
+              for (const fn of ownedStringFields) {
+                const val = byName.get(fn);
+                if (!val || !freshStringValue(gen, gen?.curFn ?? null, val, 0, val)) { ok = false; return; }
+              }
+            }
+            walk(a); return;
+          }
+            }
         if (a && a.type === 'Call' && isFreshVecNewInit(a)) return;
         if (a && a.type === 'Path' && a.segments && a.segments.length === 1) { pushed.push(a.segments[0]); return; }
-        ok = false; return;
-      }
+        }
       for (const x of n.args ?? []) walk(x);
       return;
     }
@@ -2380,6 +2404,16 @@ function ownedFieldsOfType(g, tyName, depth = 0) {
       out.push({ index: i, kind: 'struct', sub });
       continue;
     }
+    // A STRING FIELD IS ONE BLOCK the element owns when a store put a heap string there, and the
+    // element walk's plain free (kind 0) is exactly right for it. Whether the string IS the
+    // element's is the proof's question, not this table's: see ownedStringFields in
+    // onlyVecDeepSafe, which refuses every push whose string field is not a fresh string this
+    // block built. Without that half this entry would free a static literal - the abort recorded
+    // beside fieldStringElementsBuiltHere: add(&mut b, "k"), exit 134, on e6477ddf.
+    // IT IS TESTED BEFORE THE PRIM-CONTINUE because a string field's type is k:'prim' - the first
+    // cut put this branch after it, where it never ran, and the table reported "string fields are
+    // not owned" while in fact never having looked at one.
+    if (rendered === 'string') { out.push({ index: i, kind: 'string' }); continue; }
     if (t && (t.k === 'prim' || t.k === 'enum')) continue; // no block of its own
     return null;
   }
@@ -2835,7 +2869,7 @@ function externJsBlockReturn(fnDecl) {
   return !!fnDecl?.extern && fnDecl.extern.abi === 'js'
     && (fnDecl.extern.ret === 'string' || fnDecl.extern.ret === 'bytes');
 }
-function freshStringValue(g, fnDecl, n, depth) {
+function freshStringValue(g, fnDecl, n, depth, exempt = null) {
   if (!n) return false;
   if (n.type === 'Interp') return true;
   if (n.type === 'Binary' && n.op === '+' && typeName(n.ty) === 'string') return true;
@@ -2874,6 +2908,13 @@ function freshStringValue(g, fnDecl, n, depth) {
     walk(fnDecl.body, null, null);
     if (decls.length !== 1 || !decls[0].init) return false;
     for (const m of mentions) {
+      // THE EXPRESSION UNDER PROOF IS NOT AN ESCAPE FROM ITSELF. The caller asks this question about
+      // one expression - the string a push is about to put into an element - and that expression is
+      // a mention of the local inside the function body, so the walk found it and refused: `s` handed
+      // to the struct literal WAS the transfer being licensed, read as if it were a second escape.
+      // The exemption is by node identity, one node, the one the caller passed, so any OTHER mention
+      // of the same local still refuses.
+      if (exempt && m.node === exempt) continue;
       const p = m.parent;
       if (!p) return false;
       if (p.type === 'Return' && m.key === 'value') continue;
@@ -8596,7 +8637,7 @@ class FnGen {
       // the binding's to free too. A nested struct field is one of those: the element block holds a
       // pointer to it, so the walk has to free the block at that offset before the element block.
       if (elemOwn && isFreshVecElemsInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)
-        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true, elemOwnNames, this).ok) {
+        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true, elemOwnNames, this, elemStringFields(this.g, elemOwn)).ok) {
         st.freeVecElemFieldsAtEnd = elemOwn.fields;
       }
       // The same element-field free for a Vec COPIED out of a live place: the copy is private, so
@@ -9637,8 +9678,13 @@ class FnGen {
         // The element free also beats the shallow one, for the same reason as the deep one: a
         // Vec<S> that qualifies for the header-only free would leave every element block behind.
         else if (s.freeVecStringElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
-        else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
+        // The element-FIELD free beats the plain element free for the same reason deep beats
+        // shallow: a Vec<S> whose elements own a field qualifies for both, and the plain one frees
+        // the element blocks while every field under them becomes unreachable - one string block an
+        // element, which is the whole leak this branch exists for. The element plan is a superset:
+        // it frees the fields, then the elements, then the buffer and header.
         else if (s.freeVecElemFieldsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elemFields: s.freeVecElemFieldsAtEnd });
+        else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
         else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, borrowCleared: true });
         // An append local's buffer belongs to its cell, and the cell's own record is exact: a read
         // clears it, so the cell frees what it still holds at the binding's end and never a buffer

@@ -1,8 +1,9 @@
-// The same shape with a string field whose value is built at runtime. What is left is 1.00 block /
-// 32.00 B per iteration: the element's string buffer, because the element walk frees the header and
-// not the buffer. The string is read back through the element before the element is dropped, so this
-// row is a pin and not a target - whether the element or the local owns that buffer is the ownership
-// question share.ruu exists to keep open, and a free taken on a guess would be worse than the leak.
+// The same shape with a string field whose value is built at runtime. It used to leave 1.00 block /
+// 32.00 B per iteration - the element's string buffer - because the element walk freed the header
+// and not the buffer. It is flat now: 1 block / 4,096 B at both 2,000 and 4,000 iterations, the one
+// block being the process's own constant. The free is not a guess about ownership: the value pushed
+// is a string this block built and the container is the only thing that can reach it, which is what
+// the push proof establishes before the element walk is armed.
 struct Tag {
   n: int32,
   s: string,
