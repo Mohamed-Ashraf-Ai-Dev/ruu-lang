@@ -1,3 +1,7 @@
+// RATIO-GAP: it drives a reactive page at the driver's default ratio 2 and asserts the DOM and the
+// text the page produced. The canvas on that page is not read back, so what this file cannot see is
+// any ratio-dependent pixel behaviour; the drawing paths are measured at 1, 2, 3 in
+// tests/canvas_sink_pixels.test.js and tests/gl_dpr_probe.test.js.
 import test from'node:test';
 import assert from'node:assert/strict';
 import{spawnSync}from'node:child_process';

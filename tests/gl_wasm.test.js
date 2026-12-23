@@ -1,3 +1,7 @@
+// RATIO-GAP: the wasm twin of tests/gl.test.js, at the same default ratio 1, with the same limit: the
+// screenshot coordinates are device pixels of a fixed window and are not scaled by the ratio. The one
+// ratio-free claim it adds - the wasm build prints the same probe pixels as the js build - is worth
+// having at any ratio and is asserted at one.
 // The gl examples built for the WASM backend (`--backend=wasm --target=html`, host calls through
 // the extern imports) and run in headless Chrome with software WebGL. Same checks as gl.test.js:
 // pixels read back from the framebuffer, a decoded screenshot compared against them, synthetic

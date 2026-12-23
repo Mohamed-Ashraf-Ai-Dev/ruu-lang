@@ -1,3 +1,7 @@
+// RATIO-GAP: it runs at the driver's default ratio 2 and asserts that a resize reaches the canvas and
+// that a throw is shown instead of stopping the loop. The framebuffer is compared with the canvas's
+// size, which is ratio-aware, but the file never runs at 3 or at a fractional ratio, so a defect that
+// only appears there is outside what it can see.
 // The reactor page follows the framebuffer: a new fb_init size reaches the canvas, a program that
 // first calls fb_init from frame() still gets a canvas, and a draw that throws is shown in the
 // page's output instead of silently stopping the loop. Real headless Chrome; skipped without zig,

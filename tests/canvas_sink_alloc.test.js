@@ -1,3 +1,7 @@
+// RATIO-GAP: it runs at ratio 1. Its subject is the allocation counter - one buffer and one ImageData
+// for a hundred frames - and the buffer is DEVICE sized and keyed by the ratio, so a ratio-2 run is a
+// different buffer size and is the next case to add here. It cannot see a sink that reallocates only
+// when the ratio changes, because it never changes the ratio.
 // A frame loop that makes its sink per frame allocates no buffer per frame.
 //
 // This is the allocation the pixel tests cannot see and no Ruu-side instrument can see either: the

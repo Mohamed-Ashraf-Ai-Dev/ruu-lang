@@ -1,3 +1,6 @@
+// RATIO-INDEPENDENT: the same selectors against a real DOM in Chrome, comparing matches rather than
+// pixels. It runs at the driver's default ratio and would give the same answer at any ratio, because
+// what it reads is which elements matched.
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // The selector engine against headless Chrome: same DOM, same selectors, same matches.
 import test from 'node:test';

@@ -12,6 +12,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { dumpPageWhenReady, GL_ARGS } from './_chrome_page.mjs';
+import { RATIOS, FRACTIONAL_RATIOS, ratioName, chromeArgsForRatio } from './_render_ratios.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const cli = join(root, 'bin', 'ruu.js');
@@ -62,7 +63,7 @@ const build = (backend, fixture = 'tests/canvas_sink/two_sinks.ruu') => {
 
 const scene = async (backend, dpr, fixture) => {
   const out = build(backend, fixture);
-  const args = dpr === 1 ? GL_ARGS : [...GL_ARGS, `--force-device-scale-factor=${dpr}`];
+  const args = chromeArgsForRatio(dpr, GL_ARGS);
   const r = await dumpPageWhenReady('file://' + join(out, 'program.html'), { deadlineMs: 30000, args });
   const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(r.html);
   const text = (m ? m[1] : '').replace(/<[^>]+>/g, '');
@@ -93,8 +94,8 @@ const diff = (a, b) => {
   return { n, worst, ink };
 };
 
-for (const backend of ['js', 'wasm']) for (const dpr of [1, 2, 3]) {
-  test(`canvas sink: the batching sink draws what the fillRect sink draws (${backend}, ratio ${dpr})`, { skip: !(zig && chrome), timeout: 120000 }, async () => {
+for (const backend of ['js', 'wasm']) for (const dpr of RATIOS) {
+  test(ratioName(`canvas sink: the batching sink draws what the fillRect sink draws (${backend})`, dpr), { skip: !(zig && chrome), timeout: 120000 }, async () => {
     const { A, B, simple } = await scene(backend, dpr);
     const d = diff(A, B);
     // The scene has to have drawn something, or "identical" would be two blank canvases.
@@ -122,13 +123,15 @@ for (const backend of ['js', 'wasm']) for (const dpr of [1, 2, 3]) {
 // batch there - a logical pixel covers a fractional device area and a block cannot antialias - it
 // draws through the reference path and says so. This asserts both halves: the pictures are equal
 // (trivially, they are the same code) and the counter names it, so a caller can see the speed change.
-test('canvas sink: a fractional ratio draws through the reference path and says so', { skip: !(zig && chrome), timeout: 120000 }, async () => {
-  const { A, B, simple } = await scene('js', 1.5);
-  assert.equal(A.w * A.h, 480 * 120 * 1.5 * 1.5, `the page did not run at ratio 1.5: ${A.w}x${A.h}`);
-  assert.equal(simple, 1, 'a fractional ratio did not report that it drew through the reference path');
-  const d = diff(A, B);
-  assert.equal(d.n, 0, `${d.n} of ${A.w * A.h} pixels differ through the reference path, worst channel ${d.worst}`);
-});
+for (const dpr of FRACTIONAL_RATIOS) {
+  test(ratioName('canvas sink: a fractional ratio draws through the reference path and says so', dpr), { skip: !(zig && chrome), timeout: 120000 }, async () => {
+    const { A, B, simple } = await scene('js', dpr);
+    assert.equal(A.w * A.h, 480 * 120 * dpr * dpr, `the page did not run at ratio ${dpr}: ${A.w}x${A.h}`);
+    assert.equal(simple, 1, `ratio ${dpr} did not report that it drew through the reference path`);
+    const d = diff(A, B);
+    assert.equal(d.n, 0, `${d.n} of ${A.w * A.h} pixels differ through the reference path, worst channel ${d.worst}`);
+  });
+}
 
 // A comparison that cannot go red is not a comparison, so this proves it can: one position, one
 // unit, and the diff has to see it. It proves the COMPARATOR - that a single pixel a single unit
