@@ -8969,7 +8969,7 @@ class FnGen {
     return name;
   }
 
-  emitStructFieldFrees(blockReg, fields, exitPath = false) {
+  emitStructFieldFrees(blockReg, fields, exitPath = false, fillFlags = null) {
     for (const f of fields) {
       // A string field belongs to the block because of an assignment inside it, so only the path
       // that reaches the block's end is guaranteed to have run that assignment. An early exit may
@@ -8981,7 +8981,27 @@ class FnGen {
       // value came from the callee's own literal and was proved fresh there, so it is this block's on
       // every path and skipping it on the exit path left exactly one 32-byte block an iteration
       // (measured: 1.00 / 32.00 after the field free was registered and never emitted).
-      if (f.kind === 'string' && exitPath) continue;
+      if (f.kind === 'string' && exitPath) {
+        // THE FLAG IS THE PROOF THE STATIC GRANT CANNOT GIVE. 0 means the field still holds what the
+        // declaration or a later literal put there, 1 means a store put a heap block this block owns,
+        // so freeing under the flag frees a block and never static bytes. Without a flag the field is
+        // skipped, exactly as before.
+        const flag = fillFlags ? fillFlags.get(f.index) : null;
+        if (!flag) continue;
+        const filled = this.reg(), cond = this.reg(), doFree = this.block(), join = this.block();
+        this.ins(`  ${filled} = load i32, ptr ${flag}`);
+        this.ins(`  ${cond} = icmp ne i32 ${filled}, 0`);
+        this.ins(`  br i1 ${cond}, label %${doFree}, label %${join}`);
+        this.startBlock(doFree);
+        const ap = this.reg();
+        this.ins(`  ${ap} = getelementptr i8, ptr ${blockReg}, i64 ${f.index * 8}`);
+        const pv = this.reg();
+        this.ins(`  ${pv} = load ptr, ptr ${ap}`);
+        this.ins(`  call void @ruu_rt_free(ptr ${pv})`);
+        this.br(join);
+        this.startBlock(join);
+        continue;
+      }
       const a = this.reg();
       this.ins(`  ${a} = getelementptr i8, ptr ${blockReg}, i64 ${f.index * 8}`);
       const p = this.reg();
@@ -9095,7 +9115,7 @@ class FnGen {
       const r = this.reg();
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
-      if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields, true);
+      if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields, true, f.fillFlags ?? null);
       this.ins(`  ${this.vecFreeCall(f, r)}`);
     }
   }
@@ -9472,7 +9492,11 @@ class FnGen {
           const mv = isMoveInit && this.lastClosureEnv ? this.lastClosureEnv.map((n) => { const c = s.closureFree.caps.find((x) => x.name === n); return { vec: !!(c && c.vec) }; }) : null;
           this.frees().push({ name: s.name, closure: true, moveCaps: mv });
         }
-        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [], borrowCleared: !!s.freeStructBorrowCleared });
+        // THE FLAGS TRAVEL WITH THE ENTRY. A 'string' grant is refused on an exit path because a
+        // literal may still be in the field; the per-field flag is what answers that question at run
+        // time, so the exit free reads it instead of skipping the field. One entry, one free site,
+        // so the two paths cannot free the same block.
+        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [], borrowCleared: !!s.freeStructBorrowCleared, fillFlags: this.scope.get(s.name)?.fieldFillFlags ?? null });
         // The copy the initializer handed over is this binding's, so it is released where the
         // binding dies, under the reads-only proof markFreeLets already ran (s.freeOwnedCopy is that
         // proof's answer). The emitter's own mark is the second gate: no clone, no free.
