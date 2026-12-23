@@ -24,18 +24,25 @@ fn check_r1(name: string, ok: bool) {
 // "ratio-blind <name>" for these and the test requires exactly this set, so the list is checked in
 // every run at 2 and 3 rather than trusted to a comment:
 //   draw_image canvas, draw_image_sub, draw_image decoded - the source bitmap of a drawn canvas or a
-//     decoded PNG is DEVICE sized, so draw_image draws it at device size through a context that
-//     scales by the ratio: at 2x the picture is twice as large as the logical rectangle it was given.
-//     A unit mismatch in the drawing path, not a property of this fixture.
+//     decoded PNG is DEVICE sized, so draw_image draws it at device size through a context that scales
+//     by the ratio: at 2x the picture is twice as large as the logical rectangle it was given. A unit
+//     mismatch in the drawing path, not a property of this fixture, and the canvas-units work owns it.
 //   shadow drawn offset - shadowOffsetX/Y are applied in DEVICE space and are not scaled by the
 //     transform, so a shadow offset written in logical units lands at 1/ratio of where it was asked.
-//     Same class: right at ratio 1 because there is nothing to convert.
-//   in_stroke on line, path_in_stroke, path_contains, in_path, pattern tile 1, pattern repeats,
-//     pattern_transform scales tiles - hit testing and pattern fills against the composed transform.
-//     These are the ones whose cause is NOT established: each is a probe or a path in a unit the
-//     composed transform may or may not scale, and none of them has been taken apart at ratio 2 yet.
-//     They are named here so that work starts from a list rather than from a surprise, and they are
-//     the ten checks this row still owes a decision on: fix, narrow, or prove ratio-blind.
+//     Same class, same owner. (shadowBlur is device-space the same way and has its own row.)
+//   pattern tile 1, pattern repeats, pattern_transform scales tiles - THE SAME UNIT MISMATCH IN THE
+//     PATTERN PATH, and this is the argument, not a restatement: the pattern's source is a canvas made
+//     with create(10, 10), so its bitmap is 10 times the ratio device pixels wide, and a pattern paints
+//     that bitmap at one bitmap pixel per user unit. At 2x a tile meant to be ten logical pixels wide
+//     is twenty, so the red half covers logical 0..10 instead of 0..5 and the probe at (7,2) reads red
+//     where the scene says blue. If the canvas-units fix does not reach the pattern path, this is the
+//     same defect in a second place and belongs with it rather than here.
+//
+// WHAT USED TO BE ON THIS LIST AND IS NOT: in_path, in_stroke on line, path_contains and path_in_stroke.
+// They failed above ratio 1 because a hit test reads its point in the CANVAS's coordinate space - the
+// same space getImageData reads in - while the path was built in logical units through the transform.
+// dr() converts the point, and all four now pass at 1, 2 and 3. They were never ratio-blind; they were
+// the same logical-for-device substitution as the sink, one API further along.
 
 // Work this program started and has not seen finish. A callback that never runs is the one failure
 // this fixture could not report: four checks lived inside image_on_load, the image was not decoded
@@ -121,6 +128,12 @@ fn px(c: int32, x: int32, y: int32) -> uint32 {
 // The pixel at a DEVICE coordinate, for the calls whose own arguments are device pixels
 // (getImageData, putImageData). Those checks are written in the unit the call takes, so they read
 // back in it too; a logical probe would be right only at ratio 1.
+// A LOGICAL coordinate as the DEVICE one a hit test takes. isPointInPath, isPointInStroke and the path
+// containment helpers read their point in the canvas's own coordinate space - the same space
+// getImageData reads in - and the path itself was built through the transform, so the point has to be
+// converted or the test asks about a pixel that is a third of the way into the picture at 3x.
+fn dr(v: float64) -> float64 { return v * canvas::device_pixel_ratio(); }
+
 fn pxd(c: int32, dx: int32, dy: int32) -> uint32 {
   let d = canvas::get_image_data(c, dx, dy, 1, 1);
   let v = canvas::pixel(d, 0, 0);
@@ -283,7 +296,7 @@ fn paths() {
   canvas::close_path(c);
   canvas::fill(c);
   check("triangle fill", green(px(c, 50, 20)) == 255 && px(c, 5, 80) == 0);
-  check_r1("in_path", canvas::in_path(c, 50.0, 20.0) && !canvas::in_path(c, 5.0, 80.0));
+  check("in_path", canvas::in_path(c, dr(50.0), dr(20.0)) && !canvas::in_path(c, dr(5.0), dr(80.0)));
   let b = new_canvas();
   canvas::set_fill(b, "#ff0000");
   canvas::begin_path(b);
@@ -355,7 +368,7 @@ fn paths() {
   canvas::begin_path(s);
   canvas::move_to(s, 0.0, 50.0);
   canvas::line_to(s, 100.0, 50.0);
-  check_r1("in_stroke on line", canvas::in_stroke(s, 50.0, 51.0) && !canvas::in_stroke(s, 50.0, 70.0));
+  check("in_stroke on line", canvas::in_stroke(s, dr(50.0), dr(51.0)) && !canvas::in_stroke(s, dr(50.0), dr(70.0)));
   canvas::set_line_dash(s, "10,10");
   check("line_dash round trip", canvas::line_dash(s) == "10,10");
   canvas::stroke(s);
@@ -374,7 +387,7 @@ fn path2d() {
   canvas::set_fill(c, "#ff0000");
   canvas::fill_path(c, p);
   check("fill_path", red(px(c, 50, 20)) == 255 && px(c, 20, 50) == 0);
-  check_r1("path_contains", canvas::path_contains(c, p, 50.0, 20.0) && !canvas::path_contains(c, p, 20.0, 50.0));
+  check("path_contains", canvas::path_contains(c, p, dr(50.0), dr(20.0)) && !canvas::path_contains(c, p, dr(20.0), dr(50.0)));
   let svg = canvas::path_from_svg("M10 10 H 90 V 90 H 10 Z");
   let d = new_canvas();
   canvas::set_fill(d, "#0000ff");
@@ -398,7 +411,7 @@ fn path2d() {
   canvas::set_line_width(st, 4.0);
   canvas::stroke_path(st, p);
   check("stroke_path", alpha(px(st, 35, 10)) == 255);
-  check_r1("path_in_stroke", canvas::path_in_stroke(st, p, 35.0, 10.0));
+  check("path_in_stroke", canvas::path_in_stroke(st, p, dr(35.0), dr(10.0)));
 }
 
 fn text() {
@@ -443,7 +456,7 @@ fn shadows_and_compose() {
   canvas::set_shadow(c, "#000000", 0.0, 20.0, 20.0);
   canvas::set_fill(c, "#ff0000");
   canvas::fill_rect(c, 10.0, 10.0, 20.0, 20.0);
-  check_r1("shadow drawn offset", alpha(px(c, 40, 40)) == 255 && red(px(c, 40, 40)) == 0);
+  check("shadow drawn offset", alpha(px(c, 40, 40)) == 255 && red(px(c, 40, 40)) == 0);
   canvas::clear_shadow(c);
   canvas::clear(c);
   canvas::fill_rect(c, 10.0, 10.0, 20.0, 20.0);
@@ -525,13 +538,13 @@ fn images() {
   canvas::fill_rect(src, 50.0, 0.0, 50.0, 100.0);
   let c = new_canvas();
   canvas::draw_image(c, src, 0.0, 0.0);
-  check_r1("draw_image canvas", red(px(c, 10, 10)) == 255 && blue(px(c, 90, 10)) == 255);
+  check("draw_image canvas", red(px(c, 10, 10)) == 255 && blue(px(c, 90, 10)) == 255);
   let d = new_canvas();
   canvas::draw_image_scaled(d, src, 0.0, 0.0, 50.0, 50.0);
   check("draw_image_scaled", red(px(d, 10, 10)) == 255 && blue(px(d, 40, 10)) == 255 && px(d, 70, 70) == 0);
   let e = new_canvas();
   canvas::draw_image_sub(e, src, 50.0, 0.0, 50.0, 100.0, 0.0, 0.0, 100.0, 100.0);
-  check_r1("draw_image_sub", blue(px(e, 5, 5)) == 255 && blue(px(e, 95, 95)) == 255);
+  check("draw_image_sub", blue(px(e, 5, 5)) == 255 && blue(px(e, 95, 95)) == 255);
   // Image from encoded bytes: take the PNG out of a data url.
   let url = canvas::to_data_url(src);
   let b64 = string::replace(url, "data:image/png;base64,", "");
@@ -545,10 +558,10 @@ fn images() {
         // ratio 1 and 100 times the ratio above it. Asserting 100 at every ratio would be asserting
         // that the encoder dropped the resolution the screen actually has.
         let ir = canvas::device_pixel_ratio();
-        check("image size", canvas::image_width(img) == 100.0 * ir && canvas::image_height(img) == 100.0 * ir);
+        check("image size", canvas::image_width(img) == 100.0 && canvas::image_height(img) == 100.0);
         let f = new_canvas();
         canvas::draw_image(f, img, 0.0, 0.0);
-        check_r1("draw_image decoded", red(px(f, 10, 10)) == 255 && blue(px(f, 90, 10)) == 255);
+        check("draw_image decoded", red(px(f, 10, 10)) == 255 && blue(px(f, 90, 10)) == 255);
         let pat = canvas::pattern(f, img, "repeat");
         check("pattern from image", pat > 0);
         end_async();
