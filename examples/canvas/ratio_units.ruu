@@ -1,0 +1,156 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// THE CANVAS UNIT AT THE EDGE, measured at the ratios a real screen reports.
+//
+// A canvas has two coordinate systems and they are equal only at ratio 1: the program's LOGICAL
+// pixels, and the DEVICE pixels of the backing store. The host composes the ratio
+// (compiler/backend/canvas_host.js), so a program's numbers are logical everywhere - pointer in,
+// drawing in, image size out - and the conversion happens once, at the edge, in the host. This
+// program measures that edge; tests/canvas_ratio_units.test.js runs it at 1, 2 and 3 and at the
+// fractional ratios 1.5 and 1.25, and fails a run whose page did not get the ratio it asked for.
+//
+//   - draw_image, draw_image_sub and draw_image of a decoded image each draw at a LOGICAL size, so
+//     a picture is the size the program asked for at every ratio, and image_width/image_height
+//     report that size;
+//   - a shadow offset is logical, so an offset of 30 logical pixels lands 30 logical pixels away.
+//
+// Every check here was red with the defect reintroduced and green with it removed; the runs are
+// cited in the commit message. The pointer is asserted in the test too, where a canvas can be given
+// a device backing store and a CSS box whose scale is known.
+import canvas;
+import web;
+
+fn check(name: string, ok: bool) {
+  if ok { print("ok " + name); } else { print("FAIL " + name); }
+}
+
+// Work this program started and has not seen finish. A decoded image lands in a callback, and a page
+// that printed `done` over a check it never performed would report success for work it did not do.
+var PENDING: int32 = 0;
+
+fn begin_async() {
+  PENDING += 1;
+  web::body().set_attr("data-pending", "1");
+}
+
+// `done` is printed once, by whichever piece of work finishes last: the entry point when nothing was
+// started, or the decoded image's callback. A page that printed it early would report success for a
+// check it had not performed yet.
+fn end_async() {
+  PENDING -= 1;
+  if PENDING == 0 { web::body().set_attr("data-pending", "0"); print("done"); }
+}
+
+// THE PROBE IS LOGICAL. getImageData takes DEVICE pixels and no transform is applied to it, so a
+// logical probe converts: it reads the centre of the device block the logical pixel covers, which is
+// also what keeps an antialiased edge at a fractional ratio out of the answer. At ratio 1 this is
+// the single pixel it looks like.
+fn px(c: int32, x: float64, y: float64) -> uint32 {
+  let r = canvas::device_pixel_ratio();
+  let dx = ((x + 0.5) * r) as int32;
+  let dy = ((y + 0.5) * r) as int32;
+  let d = canvas::get_image_data(c, dx, dy, 1, 1);
+  let v = canvas::pixel(d, 0, 0);
+  canvas::release(d);
+  return v;
+}
+
+fn red(v: uint32) -> int32 { return (v / 16777216) as int32; }
+fn blue(v: uint32) -> int32 { return ((v / 256) % 256) as int32; }
+fn alpha(v: uint32) -> int32 { return (v % 256) as int32; }
+fn opaque(v: uint32) -> bool { return alpha(v) == 255; }
+
+// A solid canvas of w by h LOGICAL pixels. Its backing store is w*r by h*r, so it is the same
+// fixture at every ratio.
+fn solid(w: int32, h: int32, css: string) -> int32 {
+  let c = canvas::create_with(w, h, true, true);
+  canvas::set_fill(c, css);
+  canvas::fill_rect(c, 0.0, 0.0, w as float64, h as float64);
+  return c;
+}
+
+// draw_image of a canvas: a 40 by 32 picture drawn at (10, 10) covers logical 10..50 by 10..42. At
+// ratio 2 the defect drew it over 10..90 by 10..74, twice the picture, and at ratio 3 three times.
+// 40 and 32 are chosen so the backing store is a whole number of pixels at every ratio this runs at
+// (1, 1.25, 1.5, 2, 3): a bitmap that had to be rounded could not report its logical size back
+// exactly, and that rounding is not what this fixture is measuring.
+fn draw_image_is_logical() {
+  let src = solid(40, 32, "#ff0000");
+  let t = canvas::create_with(200, 200, true, true);
+  canvas::draw_image(t, src, 10.0, 10.0);
+  check("draw_image draws a canvas at its logical size", opaque(px(t, 30.0, 25.0)) && red(px(t, 30.0, 25.0)) == 255);
+  check("draw_image stops at its logical size", px(t, 55.0, 25.0) == 0 && px(t, 30.0, 45.0) == 0);
+  check("draw_image starts at its logical origin", px(t, 5.0, 5.0) == 0);
+  canvas::release(src);
+  canvas::release(t);
+}
+
+// draw_image_sub: the source rectangle is logical, so taking logical 50..100 of a red/blue canvas
+// takes the blue half. At ratio 2 the defect read DEVICE 50..100, which is the red half.
+fn draw_image_sub_is_logical() {
+  let src = canvas::create_with(100, 100, true, true);
+  canvas::set_fill(src, "#ff0000");
+  canvas::fill_rect(src, 0.0, 0.0, 50.0, 100.0);
+  canvas::set_fill(src, "#0000ff");
+  canvas::fill_rect(src, 50.0, 0.0, 50.0, 100.0);
+  let t = canvas::create_with(100, 100, true, true);
+  canvas::draw_image_sub(t, src, 50.0, 0.0, 50.0, 100.0, 0.0, 0.0, 100.0, 100.0);
+  check("draw_image_sub takes its source rectangle in logical units",
+    opaque(px(t, 10.0, 10.0)) && blue(px(t, 10.0, 10.0)) == 255 && red(px(t, 10.0, 10.0)) == 0
+      && blue(px(t, 90.0, 90.0)) == 255);
+  canvas::release(src);
+  canvas::release(t);
+}
+
+// A decoded image: the PNG a canvas encodes is its BACKING STORE, so the pixels are device pixels and
+// the image's logical size is the canvas's logical size at every ratio. The same picture that went
+// in comes back the same logical size, which is the whole rule in one round trip.
+fn decoded_image_is_logical() {
+  let src = solid(40, 32, "#ff0000");
+  let url = canvas::to_data_url(src);
+  let b64 = string::replace(url, "data:image/png;base64,", "");
+  match binary::base64_decode(b64) {
+    Ok(png) => {
+      let img = canvas::image_from_bytes(png, "image/png");
+      begin_async();
+      canvas::image_on_load(img, || {
+        check("image size is the logical size of the pixels",
+          canvas::image_width(img) == 40.0 && canvas::image_height(img) == 32.0);
+        let t = canvas::create_with(200, 200, true, true);
+        canvas::draw_image(t, img, 10.0, 10.0);
+        check("draw_image draws a decoded image at its logical size",
+          opaque(px(t, 30.0, 25.0)) && red(px(t, 30.0, 25.0)) == 255
+            && px(t, 55.0, 25.0) == 0 && px(t, 30.0, 45.0) == 0);
+        canvas::release(t);
+        end_async();
+      });
+    }
+    Err(err) => { check("base64 decode " + err.code, false); }
+  }
+  canvas::release(src);
+}
+
+// shadowOffsetX/Y are applied in the output bitmap's space and are NOT scaled by the transform, so
+// the host multiplies a logical offset by the ratio. A 20 by 20 red square at (10, 10) with an
+// offset of (30, 30) casts its shadow over logical 40..70: at ratio 2 the defect put that shadow
+// over 25..45, half as far away, and the red square's own edge was where the shadow should have been.
+fn shadow_offset_is_logical() {
+  let c = canvas::create_with(100, 100, true, true);
+  canvas::set_shadow(c, "#000000", 0.0, 30.0, 30.0);
+  canvas::set_fill(c, "#ff0000");
+  canvas::fill_rect(c, 10.0, 10.0, 20.0, 20.0);
+  check("shadow offset lands 30 logical pixels away", opaque(px(c, 55.0, 55.0)) && red(px(c, 55.0, 55.0)) == 0);
+  check("shadow offset is not shortened by the ratio", px(c, 35.0, 35.0) == 0);
+  check("shadow offset is not lengthened by the ratio", px(c, 75.0, 75.0) == 0);
+  canvas::release(c);
+}
+
+fn main() {
+  web::body().set_attr("data-pending", "0");
+  // The ratio the page ACTUALLY ran at, so a run cannot silently be at 1 and pass everything.
+  print("ratio " + to_string(canvas::device_pixel_ratio()));
+  draw_image_is_logical();
+  draw_image_sub_is_logical();
+  decoded_image_is_logical();
+  shadow_offset_is_logical();
+  if PENDING == 0 { print("done"); }
+}

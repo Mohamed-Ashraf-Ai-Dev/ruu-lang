@@ -185,6 +185,11 @@ pub fn set_miter_limit(c: int32, v: float64) { c2d_set_num(c, "miterLimit", v); 
 pub fn set_line_dash(c: int32, csv: string) { c2d_set_line_dash(c, csv); }
 pub fn line_dash(c: int32) -> string { return c2d_get_line_dash(c); }
 pub fn set_line_dash_offset(c: int32, v: float64) { c2d_set_num(c, "lineDashOffset", v); }
+// dx and dy are LOGICAL pixels: the browser applies a shadow offset in the output bitmap's space,
+// not through the transform, so the host scales them by the ratio. blur is NOT converted - Chrome
+// applies a blur in device space too, so a logical blur radius comes out at 1/ratio of its size
+// (measured: a blur of 10 at ratio 2 is 5 logical pixels of penumbra). That is the same class of
+// defect as the offset was, and it is left alone here: a logical blur is its own row.
 pub fn set_shadow(c: int32, css: string, blur: float64, dx: float64, dy: float64) {
   c2d_set_str(c, "shadowColor", css);
   c2d_set_num(c, "shadowBlur", blur);
@@ -313,6 +318,20 @@ pub fn pattern_transform(p: int32, a: float64, b: float64, cc: float64, d: float
 
 // ---- images ----
 // An image loads in the background: draw it from the callback, or check image_ready.
+//
+// A BITMAP'S PIXELS ARE DEVICE PIXELS, AND EVERY NUMBER IN THIS SECTION IS LOGICAL. The host composes
+// the screen's device pixel ratio onto each canvas, so a program draws in logical pixels; a bitmap (a
+// canvas's backing store, a PNG decoded from bytes, an image loaded from a url) is made of the pixels
+// the browser rasterizes, which are device pixels. Its LOGICAL size is therefore its pixel size over
+// the ratio: 300 pixels is 100 logical pixels wide on a 3x phone and 300 on a 1x screen, so the same
+// asset covers the same physical area on both. The conversion happens once, in the host
+// (compiler/backend/canvas_host.js), and never in this file:
+//   image_width / image_height   the logical size
+//   draw_image                   the whole bitmap at its logical size, at a logical (x, y)
+//   draw_image_scaled            into the logical rectangle you give it
+//   draw_image_sub               sx, sy, sw, sh are LOGICAL (they pick source pixels by multiplying
+//                                through the ratio); dx, dy, dw, dh are logical
+// A program that wants a fixed logical size regardless of the ratio says so with draw_image_scaled.
 
 pub fn image_load(url: string) -> int32 { return c2d_image_load(url); }
 // Decodes PNG/JPEG/GIF/WebP/SVG bytes; mime like "image/png".
