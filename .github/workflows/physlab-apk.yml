@@ -59,5 +59,19 @@ jobs:
           node bin/ruu.js build android examples/physlab/main.ruu \
             --package=com.moashraf.physlab --name=PhysLab --version-code=1 --out=out
           ls -la out
+
+      # The phone only accepts an update signed by the key that signed the last one, and the keystore
+      # above is a cache: when the cache is evicted the runner silently makes a new key, and every APK
+      # built after that refuses to install over the one already on the phone until it is uninstalled,
+      # which discards its data. This step reads the certificate out of the APK that was just built and
+      # compares it to the pin in tools/apk-fingerprint.mjs, so a new key cannot happen quietly.
+      #
+      # out/*.apk is left unquoted on purpose: if the build ever writes a differently named file the
+      # shell passes the pattern through and the tool fails on a missing path, which is the outcome
+      # wanted. A quoted pattern would hand the tool a literal and a glob that matched nothing would
+      # still look like it checked something.
+      - name: The APK is signed by the pinned PhysLab key
+        run: node tools/apk-fingerprint.mjs out/*.apk
+
       - uses: actions/upload-artifact@v4
         with: { name: PhysLab-apk, path: out/*.apk }
