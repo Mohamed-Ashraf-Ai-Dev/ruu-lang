@@ -40,21 +40,6 @@ export const KNOWN = [
     what: 'js accepts a trait object made from a primitive impl at build and traps [internal] in dynCall at run, because tagOf gives a primitive no tag; llvm and wasm refuse the same program at build with E-BACKEND. Fix is PR #80; note that c098f7b5 is a merge of main into fix/js-prim-trait-object and touches CI and device files, not the js backend, so it is not the fixing commit - name the real sha when the PR lands. Delete this entry when it merges.',
     since: '2026-12-09',
   },
-  {
-    id: 'llvm-wasm-enum-trait-object',
-    targets: ['llvm', 'wasm'],
-    units: ['traitenum'],
-    test: (detail) => /no struct named '/.test(detail ?? ''),
-    // Two defects wear this one diagnostic and they are held by two separate work items. The compile failure
-    // is the enum-backed trait object build failure on llvm and wasm. The missing
-    // line and column is a separate defect: every backend refusal should name its position,
-    // for which this message is the sharpest counterexample: it says "no struct named 'Sh0'" when Sh0
-    // is an enum, so the backend is describing the wrong object. This entry matches the compile
-    // failure only. If the fix makes the refusal positioned instead of compiling the program, the
-    // match text changes and the stale check says so.
-    what: 'llvm and wasm cannot compile a trait object whose impl is on an enum. The diagnostic is an E-BACKEND with no line and column ("llvm cannot compile this node: no struct named \'Sh0\' is known to the llvm backend", and wasm says "cannot compile null" before the same sentence), where every other backend refusal names a position. The interpreter and js run the same program and print the same three lines. Delete the entry when the backends compile it.',
-    since: '2026-12-09',
-  },
 ];
 
 // The entry that excuses this finding, or null. A finding is only excused when its target, the
