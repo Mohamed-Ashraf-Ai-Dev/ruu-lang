@@ -1,11 +1,10 @@
-// RATIO-GAP: it runs at ratio 1 - its launcher sets no device scale factor - and asserts framebuffer
-// pixels and pointer coordinates mapped through the canvas's rect. The mapping is ratio-free in
-// principle (it is expressed as a fraction of the CSS box) and unverified above 1, which is exactly
-// what this line is for: the conversion to 2 and 3 is the next case on this row, and until then a
-// ratio-dependent defect in the framebuffer path would pass here.
-// The html page of a program with export fn, in a real headless Chrome: the framebuffer reaches
-// the canvas, and a pointer press at a spot calls pointer_down there. Skipped when there is no
-// Chrome (set CHROME_BIN to point at one), no zig, or no global WebSocket (node 22+).
+// RATIO-MATRIX: the framebuffer test runs at ratios 1, 2 and 3. Its clicks are mapped through the
+// canvas's rect as a FRACTION of the CSS box, so they land on the same framebuffer pixel at any ratio,
+// and the framebuffer itself is a fixed 160x120 device-pixel surface whatever the screen does.
+// RATIO-GAP, and it is the second test in this file: "gfx app page" compares the canvas pixels with
+// the interpreter's 240x280 picture and the canvas is the backing store, which is the logical size
+// times the ratio - so above ratio 1 that comparison is between two different sizes, and it stays at
+// ratio 1 until it is rewritten to compare in logical units.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -13,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { launchChromeOnPort } from './_chrome_page.mjs';
+import { RATIOS, ratioName, chromeArgsForRatio } from './_render_ratios.mjs';
 import { getBackend } from '../compiler/backend/index.js';
 import { compileFileToIr } from '../compiler/ir/run.js';
 
@@ -43,7 +43,8 @@ fn main() {
 }
 `;
 
-test('canvas page: pixels reach the canvas and a pointer press calls pointer_down with framebuffer coordinates', { skip, timeout: 120000 }, async () => {
+for (const dpr of RATIOS) {
+  test(ratioName('canvas page: pixels reach the canvas and a pointer press calls pointer_down with framebuffer coordinates', dpr), { skip, timeout: 120000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ruu-canvas-'));
   const src = join(dir, 'main.ruu');
   writeFileSync(src, SRC);
@@ -59,7 +60,7 @@ test('canvas page: pixels reach the canvas and a pointer press calls pointer_dow
   // from Chrome's own `DevTools listening on ws://127.0.0.1:PORT/` line, and throws a NAMED error
   // carrying the port, the deadline and Chrome's stderr.
   const { child: ch, port, stderrTail } = await launchChromeOnPort(
-    ['--headless=new', '--no-sandbox', '--disable-gpu', `--user-data-dir=${join(dir, 'profile')}`, '--window-size=700,900', 'about:blank']);
+    ['--headless=new', '--no-sandbox', '--disable-gpu', `--user-data-dir=${join(dir, 'profile')}`, '--window-size=700,900', ...chromeArgsForRatio(dpr, []), 'about:blank']);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   try {
     let tabs = null;
@@ -103,7 +104,8 @@ test('canvas page: pixels reach the canvas and a pointer press calls pointer_dow
     await Promise.race([closed, sleep(3000)]);
     try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch { /* Chrome may still be flushing its profile; the temp dir is not part of the result */ }
   }
-});
+  });
+}
 
 test('gfx app page: taps on its buttons change the count and the canvas equals the interpreter picture', { skip, timeout: 120000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ruu-canvas-'));
