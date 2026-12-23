@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { spawnBrowser, stopBrowser, removeDir } from './browser_group.mjs';
+import { launchChromeOnPort } from './_chrome_page.mjs';
 import * as nc from 'node:crypto';
 import { browserCrypto as B, crypto as C } from '../compiler/backend/runtime.js';
 
@@ -152,36 +153,33 @@ async function resolvePageEndpoint({ getErr, getListen, isDead, pollJson, connec
 }
 
 async function drive(file, stdin, args) {
-  const port = 9800 + Math.floor(Math.random() * 400);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const launch = () => {
-    const chrome = spawnBrowser(chromeBin, ['--headless=new', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(dir, 'chr-'))}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
-    chrome.err = '';
-    chrome.raw = '';
-    chrome.listenUrl = '';
-    chrome.stderr.on('data', (d) => {
-      const chunk = String(d);
-      chrome.err = (chrome.err + chunk).slice(-4000);
-      // Search the whole stderr, not the chunk: chrome's line can arrive split across two reads,
-      // and matching a chunk at a time would miss it and silently fall back to the guessed port.
-      // The 4000-character tail above is for diagnostics only, so dbus noise cannot hide the line.
-      chrome.raw = (chrome.raw + chunk).slice(-200000);
-      if (!chrome.listenUrl) {
-        const m = /DevTools listening on (wss?:\/\/\S+)/.exec(chrome.raw);
-        if (m) chrome.listenUrl = m[1];
-      }
-    });
-    return chrome;
-  };
+  // THE PORT IS THE OS'S, AND THIS FILE NO LONGER HAS ONE OF ITS OWN. It used to be
+  // `9800 + Math.floor(Math.random() * 400)` - four hundred ports shared by every job on the
+  // runner, which is the same defect as the `20000 + random(0..20000)` that cost #436 a gate, one
+  // file over, and the reason a probe could poll a port another job was holding. The launch goes
+  // through launchChromeOnPort, so the port is learned from Chrome's own "DevTools listening on"
+  // line. spawnBrowser is passed in because the process group is this file's to own: stopBrowser()
+  // can only reap a group that was spawned detached here.
+  //
+  // The wait below stays. resolvePageEndpoint is the careful part of this file - it takes the
+  // reported endpoint first, retries a refused socket, and names both paths when it fails - so the
+  // launcher supplies the line and this keeps deciding what to do with it.
   let chrome;
+  let stderrTail = () => '';
+  let port = null;
   let browserSession = null;
   let cdp = null;
   try {
-    chrome = launch();
+    const launched = await launchChromeOnPort(['--headless=new', '--no-sandbox', '--disable-gpu', 'about:blank'],
+      { bin: chromeBin, spawnFn: spawnBrowser, deadlineMs: 30000 });
+    chrome = launched.child;
+    port = launched.port;
+    stderrTail = launched.stderrTail;
     browsers.add(chrome);
     const found = await resolvePageEndpoint({
-      getErr: () => chrome.err,
-      getListen: () => chrome.listenUrl,
+      getErr: () => stderrTail(),
+      getListen: () => launched.wsUrl,
       isDead: () => chrome.exitCode !== null || chrome.signalCode !== null,
       pollJson: async () => (await fetch(`http://127.0.0.1:${port}/json`)).json(),
       connectBrowser: connectCdp,
@@ -204,7 +202,7 @@ async function drive(file, stdin, args) {
     const elapsed = () => `${((Date.now() - t0) / 1000).toFixed(1)}s`;
     const diagnostics = (why) => {
       const console_tail = consoleLog.slice(-10).join(' | ') || '<none>';
-      throw new Error(`${why} after ${elapsed()} (port ${port}); page console: ${console_tail}; chrome stderr: ${chrome.err.trim().slice(-500) || '<empty>'}`);
+      throw new Error(`${why} after ${elapsed()} (port ${port}); page console: ${console_tail}; chrome stderr: ${stderrTail().trim().slice(-500) || '<empty>'}`);
     };
     const ev = async (expression) => (await send('Runtime.evaluate', { expression, returnByValue: true })).result.result.value;
     await send('Page.navigate', { url: `file://${file}` });
