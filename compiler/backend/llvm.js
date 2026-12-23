@@ -623,10 +623,21 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ow
             }
             walk(a); return;
           }
-            }
+          // A PUSHED VARIABLE IS REFUSED, AND THE REFUSAL IS MEASURED. The element block a push of a
+          // variable stores is a fresh copy, but its OWNED FIELDS are not: they point at whatever the
+          // caller's block pointed at. With this refusal deleted, a param push of a struct holding a
+          // string reached the element-FIELDS walk and freed the caller's string under it:
+          // tests/vec_param_string_push_free.test.js exits 134, "free(): invalid pointer", on the
+          // first iteration. What the refusal costs is an element block left live - 2 blocks an
+          // iteration in the shape tests/vec_elem_free.test.js pins - and a leak is the safe
+          // direction. Restoring it is not a revert of the string-field fix: that fix lives on the
+          // literal branch above, where the value pushed is the block itself.
+          ok = false; return;
+        }
         if (a && a.type === 'Call' && isFreshVecNewInit(a)) return;
         if (a && a.type === 'Path' && a.segments && a.segments.length === 1) { pushed.push(a.segments[0]); return; }
-        }
+        ok = false; return;
+      }
       for (const x of n.args ?? []) walk(x);
       return;
     }
@@ -2413,7 +2424,12 @@ function ownedFieldsOfType(g, tyName, depth = 0) {
     // IT IS TESTED BEFORE THE PRIM-CONTINUE because a string field's type is k:'prim' - the first
     // cut put this branch after it, where it never ran, and the table reported "string fields are
     // not owned" while in fact never having looked at one.
-    if (rendered === 'string') { out.push({ index: i, kind: 'string' }); continue; }
+    // ONLY AT THE TOP LEVEL OF THE ELEMENT. The walk frees the element's own fields and the block of
+    // a nested struct; it does not recurse into that block's fields, and the const list describes one
+    // level. A string entry at depth > 0 therefore both refused every plan containing a nested struct
+    // with a string field - tests/vec_nested_field_read_free.test.js, whose shape left 2 blocks a Vec
+    // live once this branch was reached - and claimed a free the walker would never make.
+    if (rendered === 'string') { if (depth === 0) out.push({ index: i, kind: 'string' }); continue; }
     if (t && (t.k === 'prim' || t.k === 'enum')) continue; // no block of its own
     return null;
   }
