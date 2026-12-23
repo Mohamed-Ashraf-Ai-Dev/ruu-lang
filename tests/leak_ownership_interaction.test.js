@@ -98,7 +98,16 @@ test('a return edge, not a neighbour, changes the shape\'s block count by one', 
   const mf = perIteration('match-fallthrough', so);
   assert.equal(mf.blocks, mr.blocks, `a match with no returning arm reads ${mf.blocks} against the returning one's ${mr.blocks}: if these ever differ, the returning arm DOES cost something and the row comments have to be rewritten`);
   assert.equal(nr.blocks, 2, `a return from inside a nested block reads ${nr.blocks} blocks a call: it must match the shape with no edge, because the edge that costs is the function-level return`);
-  assert.ok(q.blocks < qc.blocks, `the ? form reads ${q.blocks} blocks against its hand-unwrapped control's ${qc.blocks}: the ? edge must not be charged for the Result, and if the two swap the row comment is wrong`);
+  // THE ? FORM AGAINST ITS CONTROL, IN TWO PARTS, because one part can be satisfied by the wrong fix.
+  // This was a strict inequality and it was true while the control leaked the Result it only
+  // inspected: the ? form read 4 blocks and the hand-unwrapped control read 5. 88036257 ("a
+  // constructed Result is this expression's block, so it is freed instead of stranded") fixed
+  // exactly that, and the control now reads 4 as well - so `<` would fail on a control that got
+  // BETTER. `<=` alone would then also be satisfied by a ? form that got WORSE, which is the check
+  // that cannot fail. So the property is stated twice: the ? edge is never charged more than the
+  // hand-unwrapped form, and neither of them may rise above the 4 blocks the fix achieved.
+  assert.ok(q.blocks <= qc.blocks, `the ? form reads ${q.blocks} blocks against its hand-unwrapped control's ${qc.blocks}: the ? edge must never be charged more than writing the unwrap by hand`);
+  assert.ok(q.blocks <= 4 && qc.blocks <= 4, `the ? form reads ${q.blocks} blocks and its hand-unwrapped control ${qc.blocks}: both were 4 once 88036257 stopped the control leaking the Result it only inspects, and a change that raises either one is a regression this row exists to catch`);
   // THE NEGATIVES, which are what bound the defect: a conditional, a loop that ends on its own, a nested
   // block and a nested return all cost nothing, and the closure and nested-break edges cost what the
   // break edge costs.
