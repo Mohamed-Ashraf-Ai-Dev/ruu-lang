@@ -24,6 +24,7 @@ here rather than being worded more confidently.
 | `tests/web_ui.test.js` | the ui demo's taps, typing and canvas taps (see the note on `ui_host` below). |
 | `tests/reactive_web.test.js` | the DOM a reactive store writes, at three ratios. |
 | `tests/wasm-reactor-resize.test.js` | a resize reaching the canvas and a tap mapping to a framebuffer pixel. |
+| `tests/gl_wasm.test.js` | the offscreen scene's screenshot, in device pixels, at 1, 2 and 3 - the one place a wasm-only ratio defect shows. |
 
 ## Declared gaps
 
@@ -54,12 +55,13 @@ Each entry is one test file, the marker it carries, and what it cannot see.
 - **`tests/gfx_wasm_apps.test.js`** - GAP. Three apps run at the driver's default ratio 2 and are
   compared against the interpreter's picture, not against themselves at another ratio, so a defect
   that only appears at 3 or at a fractional ratio would pass.
-- **`tests/gl_wasm.test.js`** - GAP, and this is the thinnest reason on the page. It is
-  `gl.test.js`'s wasm twin at ratio 1. "The wasm build prints the same probe pixels as the js build"
-  is ratio-free, but a ratio defect that exists only on the wasm path - a host that composes the ratio
-  in one backend and not the other - would pass here and would be caught at 2. It needs the same
-  conversion `gl.test.js` had; the reason it has not had it is that the page needs zig, which is why
-  it cannot be run locally, not why it cannot assert a ratio.
+- **`tests/gl_wasm.test.js`** (read-back and cross-backend tests only) - GAP, and the reason is about
+  what those tests compare rather than about the toolchain: each asserts that two runs AT THE SAME
+  RATIO agree - wasm against js, WebGL1 against WebGL2, a texture through two paths. The ratio axis
+  for the scenes themselves is `tests/gl.test.js`, which runs the same example sources through the js
+  backend at 1, 2 and 3; this file adds that the second backend agrees, and that claim does not become
+  truer by being made three times. Its screenshot test - the half that reads device pixels - runs the
+  matrix, and that is the place a wasm-only ratio defect shows.
 - **`tests/gl_wasm_host_release.test.js`** - INDEPENDENT. GL host release paths on a fake context.
   Nothing is drawn.
 - **`tests/site/boot_wasm_wasi.test.js`** - GAP. It proves a wasm site's boot shim answers os::args,
