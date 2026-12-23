@@ -1,0 +1,31 @@
+// A RESULT'S HEAP STRING PAYLOAD IS NEVER FREED, READ OR NOT. 1.00 block / 5.00 B per call on
+// d7091f0e: the payload is `to_string(1000 + i)`, four to five characters, so the byte figure
+// follows the payload and the BLOCK COUNT is the assertion.
+//
+// THE FOUR PROBES, all on d7091f0e, host x86_64, llvm backend, mtrack_live under LD_PRELOAD:
+//   core::ok("x") read      n=200 7 blocks / 4,224 B; n=2000 7 / 4,226    -> 0.00 per call
+//   core::ok("x") never read n=200 7 / 4,224; n=2000 7 / 4,226           -> 0.00
+//   this shape, read        n=200 207 / 5,224; n=2000 2,007 / 14,226     -> 1.00 / 5.00
+//   this shape, never read  n=200 207 / 5,224; n=2000 2,007 / 14,226     -> 1.00 / 5.00
+// The first two are flat because a static literal allocates no block at all; the last two are
+// IDENTICAL, which is the fact that corrects this row's first explanation.
+//
+// THE CORRECTION, kept here because the wrong reason is the thing a reader would otherwise
+// re-derive: the row used to say the free is emitted only behind the reads-only proof, so the
+// moment anything reads the binding the free is pushed behind freeAtEnd and a read clears it. The
+// numbers refute that: an UNREAD runtime-payload Result leaks the same block per call, so reading
+// is not the cause and the reads-only proof is not the boundary. What is missing is the payload's
+// own free at the binding's end.
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    let r: Result<string> = core::ok(to_string(1000 + i));
+    if core::is_ok(r) { acc += 1; }
+    i += 1;
+  }
+  print("done result-ok-payload " + to_string(n) + " acc {acc}");
+  return core::ok(());
+}
