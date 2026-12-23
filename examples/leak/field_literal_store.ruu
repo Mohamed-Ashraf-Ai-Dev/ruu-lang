@@ -1,0 +1,30 @@
+// THE STRING-FIELD STORE MUST TAKE ITS OWNERSHIP MARK FROM THE VALUE, NOT FROM THE ACT OF STORING.
+// The store arm keeps one flag per string field of a local struct: 0 while the field holds what the
+// declaration or a literal put there, 1 once it holds a heap block this block owns. Setting that flag
+// to 1 after ANY store made it a claim about nothing, and a literal's bytes are the program's own
+// data: the store after the literal freed them and the program died. Measured on 410dad7e with this
+// fixture, exit 139, where the base compiler exits 0 with 8 blocks / 4,242 B.
+//
+// THE MIXTURE IS THE POINT. A literal, then a literal, then a BUILT string every other iteration:
+// the built string is a heap block the field owns, so the next literal store must free it and then
+// leave the flag at 0, or the store after that frees the literal. A fixture with only literals
+// allocates nothing and a flat pair over it would prove nothing, which the gate says in its own
+// words; this one allocates every iteration and stays flat only when the flag is honest.
+struct L { text: string, n: int64 }
+
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])?;
+  var l: L = L { text: "a", n: 0 };
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    l.text = "b";
+    l.text = "c";
+    if i % 2 == 0 { l.text = to_string(i); }
+    acc += 1;
+    i += 1;
+  }
+  print("done field-literal-store " + to_string(n) + " acc " + to_string(acc));
+  return core::ok(());
+}

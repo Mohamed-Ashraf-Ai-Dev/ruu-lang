@@ -18,12 +18,15 @@
 //   `return b` or by `let c: Box = b`, because the block must not free what it hands on. A leak
 //   count would never have caught these; they leak nothing today and would simply die.
 //
-//   not freeing costs BYTES: written twice (the first buffer is orphaned), read out through a let
+//   not freeing costs BYTES: written twice (the store frees the buffer it replaces, and the buffer
+//   the field still holds at the block end stays because the predicate vetoes the field's free when
+//   it is written more than once), read out through a let
 //   (another binding holds the pointer), assigned a borrowed value (not this block's buffer),
 //   assigned a fresh Vec (its own free path, anchored on a Vec::new() in the literal).
 //
 // The rows, then, in the order the comments above name them:
-//   * written twice: the first buffer is orphaned, and this record would not own it;
+//   * written twice: the replacing store frees the buffer it replaces, so the only blocks left are
+//     the 16 B struct and the 32 B buffer the field still holds at the block end;
 //   * read out through a let: the block cannot free a pointer somebody else now holds;
 //   * assigned a borrowed value: the buffer is not this block's to free;
 //   * assigned a fresh Vec: the Vec free path is its own rule, anchored on a Vec::new() in the
@@ -120,8 +123,12 @@ test('a field the block filled is freed at the block end, and the undecidable sh
   const expected = {
     // the fix: 32 B returned buffer and 16 B struct block, both freed, was 2.00 / 48.00
     once_len: { blocks: 0, bytes: 0, out: 'acc 6000\n' },
-    // written twice: the first buffer is orphaned. 16 B struct + 2 x 32 B buffers.
-    twice: { blocks: 3, bytes: 80, out: 'acc 6000\n' },
+    // written twice: the store that replaces the field frees the buffer it replaces, so the first
+    // buffer is no longer orphaned and the row drops by exactly that block. What is left is the
+    // 16 B struct block (the predicate still vetoes its free, because the field is written more
+    // than once) plus the 32 B buffer the field still holds at the block end. 3.00 / 80.00 before
+    // the replacing store learned to free what it replaces.
+    twice: { blocks: 2, bytes: 48, out: 'acc 6000\n' },
     // read out through a let: the block cannot free what another binding holds.
     read_out: { blocks: 2, bytes: 48, out: 'acc 6000\n' },
     // a borrowed value is not this block's buffer: 16 B struct + the 2 B to_string(7) local.
