@@ -43,13 +43,30 @@ const GATES_ON_ITS_OWN = new Map([
 // verdict, and its own condition must keep it off a pull request. The test below fails if either
 // stops being true, so putting one of them back on the PR path without putting it back in needs is
 // still caught - which is the whole point of this file.
-const OFF_THE_PULL_REQUEST_PATH = new Map([
-  ['kitfont-device', 'a device artifact, not a required context: it runs on a main push, the nightly, a tag and a dispatch'],
-  ['sdl3', 'an archive build, not a required context: it runs on a main push, the nightly, a tag and a dispatch'],
-]);
+// EMPTY, AND THE EMPTINESS IS THE CLAIM. The jobs that used to be excused here - kitfont-device, sdl3
+// and physlab - were moved ONTO the path-filtered pull request path and INTO the verdict job's needs
+// by the change that added them, so nothing is excused any more: a job that runs on a pull request
+// when its own paths change has to be read by the verdict, or its red lands silently. The map stays as
+// a map rather than being deleted, so the next job deliberately moved off the path has to come
+// through the test below, and the positive half of that test holds the three that left it to the
+// claim that replaced the excuse.
+const OFF_THE_PULL_REQUEST_PATH = new Map([]);
 
 // A job is off the pull_request path when its own condition names pull_request and cannot be true on
 // one. Read from the text rather than trusted from the map above.
+// The job's own `if:` condition text, addressed by job id. Returns '' when the job has none.
+function conditionOf(text, jobId) {
+  const lines = text.split('\n');
+  const start = lines.findIndex((l) => l === `  ${jobId}:`);
+  if (start === -1) throw new Error(`ci.yml has no job named ${jobId}`);
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^ {2}[A-Za-z0-9_-]+:\s*$/.test(lines[i])) break;
+    const m = /^ {4}if:\s*(.+)$/.exec(lines[i]);
+    if (m) return m[1];
+  }
+  return '';
+}
+
 function offThePullRequestPath(text, jobId) {
   const lines = text.split('\n');
   const start = lines.findIndex((l) => l === `  ${jobId}:`);
@@ -83,6 +100,24 @@ function jobIds(text) {
 
 // The `needs:` list of one job, in either the inline or the block form. Both are in use in this
 // file, and a parser that only understood one of them would pass by reading nothing.
+// Replace the VERDICT job's needs list, addressed by the job it belongs to rather than by position.
+// The control below used to take the first four-space `needs: [` line in the whole file, which is a
+// line that moves every time somebody adds a job above the verdict job - and this afternoon somebody
+// added three. A control whose subject is positional is a control that stops testing what it says.
+function withVerdictNeeds(text, list) {
+  const lines = text.split('\n');
+  const start = lines.findIndex((l) => l === '  test:');
+  if (start === -1) throw new Error('ci.yml has no verdict job named test');
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^ {2}[A-Za-z0-9_-]+:\s*$/.test(lines[i])) break; // next job
+    if (/^ {4}needs:\s*\[.*\]\s*$/.test(lines[i])) {
+      lines[i] = lines[i].replace(/^( {4}needs: \[)(.*)(\]\s*)$/, `$1${list}$3`);
+      return lines.join('\n');
+    }
+  }
+  throw new Error('the verdict job declares no inline needs list');
+}
+
 function needsOf(text, jobId) {
   const lines = text.split('\n');
   const start = lines.findIndex((l) => l === `  ${jobId}:`);
@@ -150,7 +185,7 @@ test('control: dropping a lane from needs has to fail it, whichever lane', () =>
   for (const lane of ['std-differential', 'test-lanes']) {
     const needs = needsOf(text, 'test');
     const trimmed = needs.filter((id) => id !== lane);
-    const mutated = text.replace(/^( {4}needs: \[)(.*)(\]\s*)$/m, `$1${trimmed.join(', ')}$3`);
+    const mutated = withVerdictNeeds(text, trimmed.join(', '));
     assert.notEqual(mutated, text, `the mutation for ${lane} changed nothing`);
     assert.equal(needsOf(mutated, 'test').includes(lane), false, `the control did not remove ${lane}`);
     assert.ok(unreadLanes(mutated).includes(lane), `removing ${lane} from needs was not noticed, so this check cannot catch a trim`);
@@ -166,6 +201,15 @@ test('control: a new lane outside needs has to fail it', () => {
 
 test('control: a job listed as off the pull_request path is only excused while its condition says so', () => {
   const text = readFileSync(CI, 'utf8');
+  // THE POSITIVE HALF, so this test is not a loop over an empty map. The three suites that left the
+  // excuse map are held to the claim that replaced it: the verdict job reads them, and their own
+  // condition is what keeps them off a pull request except when their own paths changed.
+  for (const id of ['kitfont-device', 'physlab', 'sdl3']) {
+    assert.ok(needsOf(text, 'test').includes(id), `${id} is no longer excused from the verdict job, so the verdict job must read it`);
+    const cond = conditionOf(text, id);
+    assert.match(cond, /github\.event_name == 'pull_request'/, `${id} no longer names a pull request at all, so this list is stale in the other direction`);
+    assert.match(cond, /needs\.changes\.outputs\./, `${id} admits a pull request without a path filter, so it would run on every one`);
+  }
   for (const [id, why] of OFF_THE_PULL_REQUEST_PATH) {
     // The claim has two halves and both are checked: it is not read by the verdict, and its own
     // condition is what keeps it off a pull request. If someone deletes that condition the job is
