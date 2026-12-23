@@ -1,3 +1,6 @@
+// RATIO-GAP: it runs a wasm site's boot shim in a browser to prove os::args, the clock and
+// crypto::random_bytes answer from the page - the assertions are on printed text, not on pixels. What
+// it cannot see is anything the drawing paths do differently at a ratio above 1.
 // A site built with --wasm gets a real WASI shim in boot.js: os::args is ["program"], the
 // clock reads the browser, and crypto::random_bytes works. Before this, the shim answered
 // NOSYS (52) for args/environ/clock/random and those calls misbehaved on a wasm site.
