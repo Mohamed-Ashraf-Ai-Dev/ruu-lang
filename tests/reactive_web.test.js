@@ -1,7 +1,7 @@
-// RATIO-GAP: it drives a reactive page at the driver's default ratio 2 and asserts the DOM and the
-// text the page produced. The canvas on that page is not read back, so what this file cannot see is
-// any ratio-dependent pixel behaviour; the drawing paths are measured at 1, 2, 3 in
-// tests/canvas_sink_pixels.test.js and tests/gl_dpr_probe.test.js.
+// RATIO-MATRIX: the reactive store page runs at ratios 1, 2 and 3. Its subject is the DOM the store
+// writes, which is ratio-free - and that is exactly why it is worth running at three ratios rather than
+// declaring: the claim "this page's DOM does not depend on the ratio" is only worth something if
+// somebody checks it at more than the driver's default.
 import test from'node:test';
 import assert from'node:assert/strict';
 import{spawnSync}from'node:child_process';
@@ -9,6 +9,7 @@ import{mkdtempSync}from'node:fs';
 import{join}from'node:path';
 import{tmpdir}from'node:os';
 import{withPage,sleep}from'./chrome_driver.mjs';
+import{RATIOS,ratioName}from'./_render_ratios.mjs';
 import{removeDir}from'./browser_group.mjs';
 // WHY THIS FILE NO LONGER DRIVES CHROME ITSELF. It used to spawn the browser with a raw spawn, poll
 // /json sixty times at 100 ms and assert the result, which is a 6 s ready ceiling of its own and a
@@ -22,7 +23,7 @@ import{removeDir}from'./browser_group.mjs';
 // assert, and RUU_CHROME_READY_MS moves the ceiling without editing either file.
 const dir=mkdtempSync(join(tmpdir(),'ruu-reactive-web-'));
 test.after(async()=>{await removeDir(dir);});
-for(const backend of ['js','wasm'])test(`reactive store page interactions on ${backend}`,{timeout:120000},async(t)=>{
+for(const backend of ['js','wasm'])for(const dpr of RATIOS)test(ratioName(`reactive store page interactions on ${backend}`,dpr),{timeout:120000},async(t)=>{
  const out=join(dir,backend),build=spawnSync(process.execPath,['bin/ruu.js','build','examples/web/reactive_store.ruu','--backend='+backend,'--target=html','--out='+out],{encoding:'utf8'});
  if(build.status!==0&&/not available here/.test(build.stderr))return t.skip(backend+' backend needs zig');
  assert.equal(build.status,0,build.stderr);
@@ -41,6 +42,6 @@ for(const backend of ['js','wasm'])test(`reactive store page interactions on ${b
  assert.equal(await page.ev('document.querySelector("#ui p").textContent'),'Counter: 1');
  await page.ev('document.querySelector("#ui input").value="Total";document.querySelector("#ui input").dispatchEvent(new Event("input",{bubbles:true}))');
  assert.equal(await page.ev('document.querySelector("#ui p").textContent'),'Total: 1');
- await page.shot(join(dir,'reactive-web-'+backend+'.png'));
- });
+ await page.shot(join(dir,'reactive-web-'+backend+'-'+dpr+'.png'));
+ },{dpr});
 });
