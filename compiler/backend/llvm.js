@@ -1656,6 +1656,47 @@ function freshStringLocal(g, localName) {
   return freshStringValue(g, null, decls[0].init, 0);
 }
 
+// A STRUCT local this body built and can hand over: declared exactly once, from a struct literal of
+// the type the field wants, never reassigned, and - the caller's half of the proof - never mentioned
+// again. That is the same question freshStringLocal answers for a string, asked about a struct, and
+// it is the one the nested-struct branch of ownedStructFieldFrees could not answer: it released a
+// nested block only when the CALLEE's return proof had cleared it, so `let i = In { .. };
+// let o = Out { i: i }` in one body leaked the In block every time round the loop (measured 1.00
+// block / 16 B per iteration against a flat inline-literal control).
+function freshStructLocal(g, localName, tyName) {
+  if (!localName) return false;
+  const fnName = g._ctx?.[g._ctx.length - 1];
+  const fnDecl = fnName ? g.fnByName?.get(fnName) : null;
+  if (!fnDecl) { summaryDeny(g, 'noDecl', `${fnName} @freshStructLocal`); return null; }
+  if ((fnDecl.params ?? []).some((p) => p.name === localName)) return false;
+  const decls = [];
+  let reassigned = false;
+  const seen = new Set();
+  const walk = (x) => {
+    if (!x || typeof x !== 'object' || seen.has(x)) return;
+    seen.add(x);
+    if (Array.isArray(x)) { for (const y of x) walk(y); return; }
+    if (x.type === 'Closure' || x.type === 'Fn') return;
+    if (x.type === 'Let' && x.name === localName && !x.pattern) decls.push(x);
+    const asg = x.type === 'Assign' ? x : (x.type === 'ExprStmt' && x.expr?.type === 'Assign' ? x.expr : null);
+    if (asg && asg.target?.type === 'Path' && asg.target.segments?.length === 1 && asg.target.segments[0] === localName) reassigned = true;
+    for (const [k, v] of Object.entries(x)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  if (decls.length !== 1 || !decls[0].init || reassigned) return false;
+  const init = decls[0].init;
+  // The block must be one this body BUILT, of the field's own type: a literal, or a call whose
+  // return proof already says the block is the caller's.
+  if (init.type === 'StructLit') {
+    const n = init.ty?.name ?? init.ty?.k === 'named' ? init.ty?.name : null;
+    return init.ty && init.ty.k === 'named' && init.ty.name === tyName;
+  }
+  return freshFieldValue(g, init, 0) && String(typeName(decls[0].ty) ?? decls[0].ty?.name ?? '') === tyName;
+}
+
 function assignedOwnedStringField(g, tyName, name, field, nodes) {
   if (!tyName) return false;
   let info = null;
@@ -2229,6 +2270,16 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       if (!onlyFieldInnerReads(name, field.name, nodes, VEC_METHODS, borrowCleared)) return;
       if (src.type === 'StructLit' && src.ty && src.ty.k === 'named') {
         out.push({ index, kind: 'struct', sub: ownedStructFieldFrees(g, src.ty.name, src.fields, name, nodes, borrowCleared, proofBacked) });
+        return;
+      }
+      // A local THIS BLOCK built and moved into the field: the block is the field's, and the fields
+      // under it come from the struct definition. The two halves of the proof are the closure
+      // branch's - a bare single-segment path nothing else mentions - plus freshStructLocal, which
+      // says the local was declared once from a literal of this type and never reassigned.
+      if (src.type === 'Path' && Array.isArray(src.segments) && src.segments.length === 1
+          && !usesNameAsPath(nodes, src.segments[0])
+          && freshStructLocal(g, src.segments[0], t.name) === true) {
+        out.push({ index, kind: 'struct', sub: ownedStructFieldFreesFromType(g, t.name, name, nodes, borrowCleared) });
         return;
       }
       // A path to a local the callee built and the proof cleared: the literal is not here to read,
