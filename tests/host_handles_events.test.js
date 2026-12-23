@@ -35,14 +35,12 @@ test('js host: default limit leaves normal use untouched', () => {
 // multiplies for the backing store. So the transform has to carry the ratio, and a coordinate the
 // program reads back has to be in the same unit it draws in.
 //
-// WHAT THIS CANNOT SEE ABOVE RATIO 1, and it is a defect rather than a property of the test: the
-// pointer position is computed as `(clientX - left) * (canvas.width / rect.width)`, and
-// `canvas.width` is the BACKING STORE, so the number the program reads is in device pixels while the
-// number it drew with was logical. At ratio 1 the two are equal and every assertion below passes; at
-// 2 a tap at logical 100 arrives as 200, and at 3 as 300. So the pointer assertion is made at ratio
-// 1 only, where it means what it says, and the ratio-2 and ratio-3 runs assert the parts that are
-// right (the transform, the key path, the finite-coordinate rule) while this comment names the part
-// that is not. Found by running this test at 2; reported, not fixed here.
+// WHAT THIS COULD NOT SEE ABOVE RATIO 1, and it was a defect rather than a property of the test: the
+// pointer position was computed as `(clientX - left) * (canvas.width / rect.width)` with
+// `canvas.width` the BACKING STORE, so the number the program read was in device pixels while the
+// number it drew with was logical - at ratio 2 a tap at logical 100 arrived as 200. Found by running
+// this test at 2. The canvas-units change fixed the hand-out, so the pointer assertion now runs at
+// every ratio instead of at ratio 1 only, and a regression turns this file red at 2 and 3.
 for (const dpr of RATIOS) {
   test(ratioName('canvas host: key events give finite coordinates; pointer events keep theirs', dpr), () => {
     const nodes = [null];
@@ -79,11 +77,12 @@ for (const dpr of RATIOS) {
     assert.equal(host.c2d_ev_num(c, 'y'), 0);
     assert.equal(host.c2d_ev_str(c, 'key'), 'a');
     listeners.mousemove({ clientX: 60, clientY: 45, button: 0 });
-    if (dpr === 1) {
-      // 50 CSS pixels into a canvas that is 200 backing pixels wide over a 100-pixel box: 100 in the
-      // unit the program drew with, which at ratio 1 is also the backing store's.
-      assert.equal(host.c2d_ev_num(c, 'x'), 100);
-      assert.equal(host.c2d_ev_num(c, 'y'), 50);
-    }
+    // 50 CSS pixels into a canvas whose box is 100 wide over a backing store of 200: the program drew
+    // in LOGICAL units, so it reads 100 and 50 at every ratio. This assertion used to run at ratio 1
+    // only, where device and logical are equal, because the pointer arrived in device pixels; the
+    // canvas-units change made the hand-out logical, so the assertion is now made at every ratio in
+    // the matrix rather than excused above 1.
+    assert.equal(host.c2d_ev_num(c, 'x'), 100, `the pointer x is logical at ratio ${dpr}`);
+    assert.equal(host.c2d_ev_num(c, 'y'), 50, `the pointer y is logical at ratio ${dpr}`);
   });
 }
