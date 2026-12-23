@@ -1,0 +1,1076 @@
+// snake: a complete little game in Ruu, and an example of what an app in this language is.
+//
+// Menus, eight levels with their own walls and speeds, a snake that speeds up as it eats, a high
+// score kept between launches, pause, game over and level clear, and a notification every five
+// minutes from the app's own foreground service.
+//
+//   ruu build android examples/snake --package=dev.ruu.snake --name=RuuSnake --type=debug-apk
+//   ruu build examples/snake/snake.ruu --backend=llvm --module-root=engine/gpu   (host, dumps PPM)
+//
+// The whole screen is drawn into a fixed 360x640 logical canvas and presented scaled to the real
+// surface, the same way examples/kit-demo presents, so one layout serves every screen size.
+import gfx;
+import font;
+import touch;
+import channel;
+import font_plex;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64) -> int64;
+
+// ---------------------------------------------------------------- screen and palette
+
+const LW: int64 = 360;
+const LH: int64 = 640;
+
+const C_BG: uint32 = 0x0E1220FF;
+const C_PANEL: uint32 = 0x18203399;
+const C_PANEL2: uint32 = 0x223055FF;
+const C_TEXT: uint32 = 0xF2F5FAFF;
+const C_MUTED: uint32 = 0x8A94A6FF;
+const C_ACCENT: uint32 = 0x39D98AFF;
+const C_ACCENT_D: uint32 = 0x1E8A57FF;
+const C_GOLD: uint32 = 0xFFC24BFF;
+const C_DANGER: uint32 = 0xFF5C6CFF;
+const C_WALL: uint32 = 0x2E3B5CFF;
+const C_BOARD: uint32 = 0x121A2CFF;
+
+// states
+const S_MENU: int64 = 0;
+const S_LEVELS: int64 = 1;
+const S_HOWTO: int64 = 2;
+const S_PLAY: int64 = 3;
+const S_PAUSE: int64 = 4;
+const S_OVER: int64 = 5;
+const S_WIN: int64 = 6;
+
+// directions
+const D_UP: int64 = 0;
+const D_RIGHT: int64 = 1;
+const D_DOWN: int64 = 2;
+const D_LEFT: int64 = 3;
+
+struct Rect { x: int64, y: int64, w: int64, h: int64 }
+
+struct Game {
+  state: int64,
+  level: int64,
+  cols: int64,
+  rows: int64,
+  target: int64,
+  tick0: int64,
+  min_tick: int64,
+  tick: int64,
+  wallid: int64,
+  lname: string,
+  snake: Vec<int64>,
+  walls: Vec<int64>,
+  dir: int64,
+  queue: Vec<int64>,
+  food: int64,
+  golden: bool,
+  score: int64,
+  eaten: int64,
+  acc: int64,
+  best: Vec<int64>,
+  unlocked: int64,
+  anim: int64,
+  flash: int64,
+  note_next: int64,
+  notify_on: bool,
+  say: string,
+}
+
+// ---------------------------------------------------------------- small drawing helpers
+
+fn fill(c: &mut gfx::Canvas, x: int64, y: int64, w: int64, h: int64, col: uint32) {
+  if w <= 0 || h <= 0 { return; }
+  gfx::fill_rect(c, x as int32, y as int32, w as int32, h as int32, col);
+}
+
+fn round_fill(c: &mut gfx::Canvas, x: int64, y: int64, w: int64, h: int64, rad: int64, col: uint32) {
+  if w <= 0 || h <= 0 { return; }
+  var r = rad;
+  if r > w / 2 { r = w / 2; }
+  if r > h / 2 { r = h / 2; }
+  if r <= 0 {
+    gfx::fill_rect(c, x as int32, y as int32, w as int32, h as int32, col);
+    return;
+  }
+  gfx::fill_round_rect(c, x as int32, y as int32, w as int32, h as int32, r as int32, col);
+}
+
+fn ring(c: &mut gfx::Canvas, cx: int64, cy: int64, rad: int64, t: int64, col: uint32) {
+  if rad <= 0 { return; }
+  gfx::ring(c, cx as int32, cy as int32, rad as int32, t as int32, col);
+}
+
+fn dot(c: &mut gfx::Canvas, cx: int64, cy: int64, rad: int64, col: uint32) {
+  if rad <= 0 { return; }
+  gfx::fill_circle(c, cx as int32, cy as int32, rad as int32, col);
+}
+
+fn label(c: &mut gfx::Canvas, f: &font::Font, s: string, x: int64, ybase: int64, px: int64, col: uint32) {
+  font::draw(c, f, s, x, ybase, px, font::REGULAR, col);
+}
+
+fn label_c(c: &mut gfx::Canvas, f: &font::Font, s: string, cx: int64, ybase: int64, px: int64, col: uint32) {
+  font::draw_center(c, f, s, cx, ybase, px, font::REGULAR, col);
+}
+
+fn width_of(f: &font::Font, s: string, px: int64) -> int64 {
+  return font::measure(f, s, px, font::REGULAR);
+}
+
+// a label centred in a box: baseline from the cap height, so the text sits in the middle
+fn label_in(c: &mut gfx::Canvas, f: &font::Font, s: string, b: Rect, px: int64, col: uint32) {
+  let cap = font::cap(f, px);
+  let yb = b.y + (b.h + cap) / 2;
+  label_c(c, f, s, b.x + b.w / 2, yb, px, col);
+}
+
+fn hit(b: Rect, x: int64, y: int64) -> bool {
+  if x < b.x || y < b.y { return false; }
+  if x >= b.x + b.w || y >= b.y + b.h { return false; }
+  return true;
+}
+
+fn button(c: &mut gfx::Canvas, f: &font::Font, b: Rect, text: string, bg: uint32, fg: uint32) {
+  round_fill(c, b.x, b.y, b.w, b.h, 10, bg);
+  label_in(c, f, text, b, 17, fg);
+}
+
+// ---------------------------------------------------------------- levels
+
+fn lv_name(i: int64) -> string {
+  if i == 0 { return "First Bite"; }
+  if i == 1 { return "Open Field"; }
+  if i == 2 { return "Pillars"; }
+  if i == 3 { return "The Cross"; }
+  if i == 4 { return "Corridors"; }
+  if i == 5 { return "Checkers"; }
+  if i == 6 { return "Stairs"; }
+  return "Ruu";
+}
+
+// cols, rows, start tick ms, fastest tick ms, food to win, wall pattern
+fn lv_nums(i: int64) -> Vec<int64> {
+  var v: Vec<int64> = Vec::new();
+  if i == 0 { v.push(15); v.push(15); v.push(230); v.push(150); v.push(6); v.push(0); return v; }
+  if i == 1 { v.push(17); v.push(17); v.push(210); v.push(135); v.push(8); v.push(0); return v; }
+  if i == 2 { v.push(17); v.push(17); v.push(200); v.push(125); v.push(10); v.push(1); return v; }
+  if i == 3 { v.push(19); v.push(19); v.push(190); v.push(120); v.push(12); v.push(2); return v; }
+  if i == 4 { v.push(19); v.push(19); v.push(180); v.push(110); v.push(14); v.push(3); return v; }
+  if i == 5 { v.push(21); v.push(21); v.push(170); v.push(100); v.push(16); v.push(4); return v; }
+  if i == 6 { v.push(21); v.push(21); v.push(160); v.push(95); v.push(18); v.push(5); return v; }
+  v.push(23); v.push(23); v.push(150); v.push(85); v.push(20); v.push(6);
+  return v;
+}
+
+fn cell(g: &Game, x: int64, y: int64) -> int64 { return y * g.cols + x; }
+fn cx_of(g: &Game, i: int64) -> int64 { return i % g.cols; }
+fn cy_of(g: &Game, i: int64) -> int64 { return i / g.cols; }
+
+fn in_list(v: &Vec<int64>, val: int64) -> bool {
+  var i: uint64 = 0;
+  while i < v.len() {
+    if v[i] == val { return true; }
+    i += 1;
+  }
+  return false;
+}
+
+fn add_wall(g: &mut Game, x: int64, y: int64) {
+  if x <= 0 || y <= 0 || x >= g.cols - 1 || y >= g.rows - 1 { return; }
+  let i = cell(g, x, y);
+  let already = in_list(&g.walls, i);
+  if !already { g.walls.push(i); }
+}
+
+fn build_walls(g: &mut Game) {
+  g.walls = Vec::new();
+  let mx = g.cols / 2;
+  let my = g.rows / 2;
+  if g.wallid == 1 {
+    var k: int64 = 3;
+    while k < g.cols - 3 {
+      var m: int64 = 3;
+      while m < g.rows - 3 {
+        add_wall(g, k, m);
+        add_wall(g, k + 1, m);
+        add_wall(g, k, m + 1);
+        add_wall(g, k + 1, m + 1);
+        m += 5;
+      }
+      k += 5;
+    }
+  } else if g.wallid == 2 {
+    var x: int64 = 3;
+    while x < g.cols - 3 {
+      if x < mx - 2 || x > mx + 2 { add_wall(g, x, my); }
+      x += 1;
+    }
+    var y: int64 = 3;
+    while y < g.rows - 3 {
+      if y < my - 2 || y > my + 2 { add_wall(g, mx, y); }
+      y += 1;
+    }
+  } else if g.wallid == 3 {
+    var x: int64 = 2;
+    while x < g.cols - 2 {
+      if x % 6 != 0 { add_wall(g, x, 4); add_wall(g, x, g.rows - 5); }
+      x += 1;
+    }
+    var y: int64 = 6;
+    while y < g.rows - 6 {
+      if y % 6 != 0 { add_wall(g, 4, y); add_wall(g, g.cols - 5, y); }
+      y += 1;
+    }
+  } else if g.wallid == 4 {
+    var x: int64 = 2;
+    while x < g.cols - 2 {
+      var y: int64 = 2;
+      while y < g.rows - 2 {
+        if (x + y) % 4 == 0 && (x % 2 == 0) { add_wall(g, x, y); }
+        y += 1;
+      }
+      x += 1;
+    }
+  } else if g.wallid == 5 {
+    var k: int64 = 0;
+    while k < 6 {
+      var j: int64 = 0;
+      while j < 6 - k {
+        add_wall(g, 3 + k + j, 3 + j);
+        add_wall(g, g.cols - 4 - k - j, g.rows - 4 - j);
+        j += 1;
+      }
+      k += 1;
+    }
+  } else if g.wallid == 6 {
+    var x: int64 = 2;
+    while x < g.cols - 2 {
+      if x % 5 == 0 { add_wall(g, x, g.rows / 3); add_wall(g, x, (g.rows * 2) / 3); }
+      x += 1;
+    }
+    var y: int64 = 2;
+    while y < g.rows - 2 {
+      if y % 5 == 0 { add_wall(g, g.cols / 3, y); add_wall(g, (g.cols * 2) / 3, y); }
+      y += 1;
+    }
+  }
+}
+
+// ---------------------------------------------------------------- game state
+
+fn new_game() -> Game {
+  var b: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < 8 { b.push(0); i += 1; }
+  return Game {
+    state: S_MENU, level: 0, cols: 15, rows: 15, target: 6, tick0: 230, min_tick: 150, tick: 230,
+    wallid: 0, lname: "First Bite", snake: Vec::new(), walls: Vec::new(), dir: D_RIGHT,
+    queue: Vec::new(), food: 0, golden: false, score: 0, eaten: 0, acc: 0, best: b, unlocked: 0,
+    anim: 0, flash: 0, note_next: 0, notify_on: false, say: "",
+  };
+}
+
+fn save_path() -> string {
+  let d = os::env("GFX_DIR") ?? "";
+  if string::char_len(d) == 0 { return ""; }
+  return d + "/snake_save.txt";
+}
+
+fn load_save(g: &mut Game) {
+  let p = save_path();
+  if string::char_len(p) == 0 { return; }
+  match fs::read_text(p) {
+    Ok(t) => {
+      let lines = string::split(t, "\n");
+      var i: uint64 = 0;
+      while i < lines.len() {
+        let parts = string::split(lines[i], " ");
+        if parts.len() >= 3 && parts[0] == "b" {
+          match string::parse_int(parts[1]) {
+            Ok(n) => {
+              if n >= 0 && n < 8 {
+                match string::parse_int(parts[2]) {
+                  Ok(sc) => { g.best[n as uint64] = sc; }
+                  Err(e) => { }
+                }
+              }
+            }
+            Err(e) => { }
+          }
+        }
+        if parts.len() >= 2 && parts[0] == "u" {
+          match string::parse_int(parts[1]) {
+            Ok(n) => { g.unlocked = n; }
+            Err(e) => { }
+          }
+        }
+        i += 1;
+      }
+    }
+    Err(e) => { }
+  }
+}
+
+fn save_save(g: &Game) {
+  let p = save_path();
+  if string::char_len(p) == 0 { return; }
+  var out = "";
+  var i: int64 = 0;
+  while i < 8 {
+    out = out + "b " + to_string(i) + " " + to_string(g.best[i as uint64]) + "\n";
+    i += 1;
+  }
+  out = out + "u " + to_string(g.unlocked) + "\n";
+  match fs::write_text(p, out) {
+    Ok(_) => { }
+    Err(e) => { }
+  }
+}
+
+fn rnd(g: &Game) -> int64 {
+  let t = time::now_millis() % 1000003;
+  let x = t * 1103515245 + g.eaten * 12345 + g.anim * 7919;
+  var v = x % 2147483647;
+  if v < 0 { v = -v; }
+  return v;
+}
+
+fn spawn_food(g: &mut Game) {
+  var tries: int64 = 0;
+  while tries < 400 {
+    let r = rnd(g) + tries * 7919;
+    let x = 1 + (r % (g.cols - 2));
+    let y = 1 + ((r / 97) % (g.rows - 2));
+    let i = cell(g, x, y);
+    let on_snake = in_list(&g.snake, i);
+    let on_wall = in_list(&g.walls, i);
+    if !on_snake && !on_wall {
+      g.food = i;
+      return;
+    }
+    tries += 1;
+  }
+  var y2: int64 = 1;
+  while y2 < g.rows - 1 {
+    var x2: int64 = 1;
+    while x2 < g.cols - 1 {
+      let i2 = cell(g, x2, y2);
+      let s2 = in_list(&g.snake, i2);
+      let w2 = in_list(&g.walls, i2);
+      if !s2 && !w2 { g.food = i2; return; }
+      x2 += 1;
+    }
+    y2 += 1;
+  }
+}
+
+fn start_level(g: &mut Game, i: int64) {
+  let n = lv_nums(i);
+  g.level = i;
+  g.cols = n[0];
+  g.rows = n[1];
+  g.tick0 = n[2];
+  g.min_tick = n[3];
+  g.tick = n[2];
+  g.target = n[4];
+  g.wallid = n[5];
+  g.lname = lv_name(i);
+  g.score = 0;
+  g.eaten = 0;
+  g.acc = 0;
+  g.dir = D_RIGHT;
+  g.queue = Vec::new();
+  g.golden = false;
+  g.say = "";
+  build_walls(g);
+  g.snake = Vec::new();
+  let sx = g.cols / 2;
+  let sy = g.rows / 2;
+  g.snake.push(cell(g, sx, sy));
+  g.snake.push(cell(g, sx - 1, sy));
+  g.snake.push(cell(g, sx - 2, sy));
+  spawn_food(g);
+  g.state = S_PLAY;
+}
+
+fn push_dir(g: &mut Game, d: int64) {
+  if g.queue.len() >= 2 { return; }
+  var last = g.dir;
+  if g.queue.len() > 0 { last = g.queue[g.queue.len() - 1]; }
+  if d == last { return; }
+  if (d + 2) % 4 == last { return; }
+  g.queue.push(d);
+}
+
+// The end of a run. The best score is written here, not only on a clear: most runs end this way,
+// and a high score that only remembers the runs you won is not a high score.
+fn die(g: &mut Game) {
+  g.state = S_OVER;
+  g.flash = 8;
+  if g.score > g.best[g.level as uint64] {
+    g.best[g.level as uint64] = g.score;
+    save_save(g);
+  }
+}
+
+fn advance(g: &mut Game) {
+  if g.queue.len() > 0 {
+    let d = g.queue[0];
+    g.queue.remove(0);
+    g.dir = d;
+  }
+  var dx: int64 = 0;
+  var dy: int64 = 0;
+  if g.dir == D_UP { dy = -1; }
+  if g.dir == D_RIGHT { dx = 1; }
+  if g.dir == D_DOWN { dy = 1; }
+  if g.dir == D_LEFT { dx = -1; }
+  let hx = cx_of(g, g.snake[0]) + dx;
+  let hy = cy_of(g, g.snake[0]) + dy;
+  g.anim += 1;
+  if hx <= 0 || hy <= 0 || hx >= g.cols - 1 || hy >= g.rows - 1 {
+    die(g);
+    return;
+  }
+  let ni = cell(g, hx, hy);
+  let wall_hit = in_list(&g.walls, ni);
+  if wall_hit {
+    die(g);
+    return;
+  }
+  // the tail cell is free this step unless the snake grows
+  let ate = ni == g.food;
+  var k: uint64 = 0;
+  while k < g.snake.len() {
+    if g.snake[k] == ni {
+      if !(k == g.snake.len() - 1 && !ate) {
+        die(g);
+        return;
+      }
+    }
+    k += 1;
+  }
+  g.snake.insert(0, ni);
+  if ate {
+    g.eaten += 1;
+    if g.golden { g.score += 30; } else { g.score += 10; }
+    g.golden = (g.eaten % 5) == 4;
+    g.tick = g.tick0 - g.eaten * 4;
+    if g.tick < g.min_tick { g.tick = g.min_tick; }
+    if g.eaten >= g.target {
+      g.state = S_WIN;
+      if g.level + 1 > g.unlocked { g.unlocked = g.level + 1; }
+      if g.unlocked > 7 { g.unlocked = 7; }
+      if g.score > g.best[g.level as uint64] { g.best[g.level as uint64] = g.score; }
+      save_save(g);
+      return;
+    }
+    spawn_food(g);
+  } else {
+    g.snake.pop();
+  }
+}
+
+// ---------------------------------------------------------------- layout
+
+fn header_rect() -> Rect { return Rect { x: 0, y: 0, w: LW, h: 56 }; }
+fn footer_rect() -> Rect { return Rect { x: 0, y: LH - 56, w: LW, h: 56 }; }
+
+fn board_area() -> Rect {
+  return Rect { x: 8, y: 64, w: LW - 16, h: LH - 64 - 64 };
+}
+
+struct Board { x: int64, y: int64, cs: int64, w: int64, h: int64 }
+
+fn board_of(g: &Game) -> Board {
+  let a = board_area();
+  var cs = a.w / g.cols;
+  let cy = a.h / g.rows;
+  if cy < cs { cs = cy; }
+  if cs < 4 { cs = 4; }
+  let w = cs * g.cols;
+  let h = cs * g.rows;
+  return Board { x: a.x + (a.w - w) / 2, y: a.y + (a.h - h) / 2, cs: cs, w: w, h: h };
+}
+
+// menu buttons
+fn menu_play() -> Rect { return Rect { x: 40, y: 330, w: 280, h: 56 }; }
+fn menu_levels() -> Rect { return Rect { x: 40, y: 398, w: 280, h: 52 }; }
+fn menu_howto() -> Rect { return Rect { x: 40, y: 462, w: 280, h: 52 }; }
+fn back_btn() -> Rect { return Rect { x: 20, y: LH - 76, w: 120, h: 48 }; }
+
+fn level_card(i: int64) -> Rect {
+  let col = i % 2;
+  let row = i / 2;
+  let x = 20 + col * 165;
+  let y = 96 + row * 92;
+  return Rect { x: x, y: y, w: 155, h: 80 };
+}
+
+fn pause_btn() -> Rect { return Rect { x: LW - 108, y: LH - 50, w: 96, h: 40 }; }
+fn resume_btn() -> Rect { return Rect { x: 70, y: 300, w: 220, h: 52 }; }
+fn restart_btn() -> Rect { return Rect { x: 70, y: 364, w: 220, h: 52 }; }
+fn menu_btn() -> Rect { return Rect { x: 70, y: 428, w: 220, h: 52 }; }
+fn retry_btn() -> Rect { return Rect { x: 70, y: 384, w: 220, h: 52 }; }
+fn next_btn() -> Rect { return Rect { x: 70, y: 384, w: 220, h: 52 }; }
+fn over_menu_btn() -> Rect { return Rect { x: 70, y: 448, w: 220, h: 52 }; }
+fn win_menu_btn() -> Rect { return Rect { x: 70, y: 448, w: 220, h: 52 }; }
+
+// ---------------------------------------------------------------- drawing screens
+
+fn draw_header(c: &mut gfx::Canvas, f: &font::Font, g: &Game) {
+  fill(c, 0, 0, LW, 56, C_PANEL2);
+  label(c, f, "SCORE " + to_string(g.score), 14, 34, 17, C_TEXT);
+  let b = g.best[g.level as uint64];
+  let s = "BEST " + to_string(b);
+  label(c, f, s, LW - 14 - width_of(f, s, 15), 34, 15, C_MUTED);
+  label_c(c, f, g.lname, LW / 2, 22, 13, C_ACCENT);
+}
+
+fn draw_board(c: &mut gfx::Canvas, f: &font::Font, g: &Game) {
+  let b = board_of(g);
+  fill(c, b.x - 4, b.y - 4, b.w + 8, b.h + 8, C_BOARD);
+  // grid
+  var y: int64 = 0;
+  while y < g.rows {
+    var x: int64 = 0;
+    while x < g.cols {
+      let i = cell(g, x, y);
+      let px = b.x + x * b.cs;
+      let py = b.y + y * b.cs;
+      if in_list(&g.walls, i) {
+        fill(c, px + 1, py + 1, b.cs - 2, b.cs - 2, C_WALL);
+      } else if (x + y) % 2 == 0 {
+        fill(c, px, py, b.cs, b.cs, 0x162034FF);
+      }
+      x += 1;
+    }
+    y += 1;
+  }
+  // food
+  let fx = b.x + cx_of(g, g.food) * b.cs + b.cs / 2;
+  let fy = b.y + cy_of(g, g.food) * b.cs + b.cs / 2;
+  let pulse = (g.anim % 20);
+  var fr = b.cs / 2 - 2 + pulse / 10;
+  if g.golden {
+    dot(c, fx, fy, fr + 1, C_GOLD);
+    ring(c, fx, fy, fr + 3, 2, 0xFFF3C4FF);
+  } else {
+    dot(c, fx, fy, fr, C_DANGER);
+  }
+  // snake, head first and brightest
+  var k: uint64 = 0;
+  while k < g.snake.len() {
+    let i = g.snake[k];
+    let px = b.x + cx_of(g, i) * b.cs;
+    let py = b.y + cy_of(g, i) * b.cs;
+    var col = C_ACCENT;
+    if k == 0 { col = 0x7CF7BEFF; } else if k % 2 == 1 { col = C_ACCENT_D; }
+    round_fill(c, px + 1, py + 1, b.cs - 2, b.cs - 2, b.cs / 3, col);
+    if k == 0 {
+      // eyes, so the head reads as a head
+      var ex1 = px + b.cs / 3;
+      var ex2 = px + (b.cs * 2) / 3;
+      var ey = py + b.cs / 3;
+      if g.dir == D_DOWN { ey = py + (b.cs * 2) / 3; }
+      if g.dir == D_LEFT { ex1 = px + b.cs / 4; ex2 = px + b.cs / 4; ey = py + b.cs / 3; }
+      if g.dir == D_RIGHT { ex1 = px + (b.cs * 3) / 4; ex2 = px + (b.cs * 3) / 4; ey = py + b.cs / 3; }
+      dot(c, ex1, ey, 2, C_BG);
+      dot(c, ex2, ey, 2, C_BG);
+    }
+    k += 1;
+  }
+}
+
+fn draw_footer(c: &mut gfx::Canvas, f: &font::Font, g: &Game) {
+  fill(c, 0, LH - 56, LW, 56, C_PANEL2);
+  label(c, f, "EAT " + to_string(g.eaten) + "/" + to_string(g.target), 14, LH - 22, 14, C_MUTED);
+  button(c, f, pause_btn(), "PAUSE", C_PANEL, C_TEXT);
+}
+
+fn draw_menu(c: &mut gfx::Canvas, f: &font::Font, g: &Game) {
+  fill(c, 0, 0, LW, LH, C_BG);
+  // a decorative snake behind the title
+  var k: int64 = 0;
+  while k < 7 {
+    let x = 120 + k * 20;
+    let y = 190 + (k % 2) * 10;
+    var col = C_ACCENT;
+    if k % 2 == 1 { col = C_ACCENT_D; }
+    round_fill(c, x, y, 18, 18, 6, col);
+    k += 1;
+  }
+  label_c(c, f, "SNAKE", LW / 2, 130, 52, C_TEXT);
+  label_c(c, f, "written in Ruu", LW / 2, 168, 16, C_MUTED);
+  let top = g.best[0 as uint64];
+  var i: int64 = 1;
+  while i < 8 {
+    if g.best[i as uint64] > top { }
+    i += 1;
+  }
+  button(c, f, menu_play(), "PLAY", C_ACCENT, C_BG);
+  button(c, f, menu_levels(), "LEVELS", C_PANEL2, C_TEXT);
+  button(c, f, menu_howto(), "HOW TO PLAY", C_PANEL2, C_TEXT);
+  let lv = g.level + 1;
+  label_c(c, f, "level " + to_string(lv) + " - " + lv_name(g.level), LW / 2, 552, 14, C_MUTED);
+  let b = g.best[g.level as uint64];
+  label_c(c, f, "best " + to_string(b), LW / 2, 578, 14, C_GOLD);
+  if g.notify_on {
+    label_c(c, f, "notifications on - every 5 minutes", LW / 2, 606, 12, C_MUTED);
+  } else {
+    label_c(c, f, "notifications off - allow them in system settings", LW / 2, 606, 11, C_DANGER);
+  }
+}
+
+fn draw_levels(c: &mut gfx::Canvas, f: &font::Font, g: &Game) {
+  fill(c, 0, 0, LW, LH, C_BG);
+  label_c(c, f, "LEVELS", LW / 2, 56, 28, C_TEXT);
+  var i: int64 = 0;
+  while i < 8 {
+    let r = level_card(i);
+    let locked = i > g.unlocked;
+    var bg = C_PANEL2;
+    var fg = C_TEXT;
+    if locked { bg = 0x1A2033FF; fg = 0x4A5470FF; }
+    if i == g.level { bg = 0x27406BFF; }
+    round_fill(c, r.x, r.y, r.w, r.h, 10, bg);
+    label(c, f, to_string(i + 1) + ". " + lv_name(i), r.x + 10, r.y + 26, 13, fg);
+    if locked {
+      label(c, f, "locked", r.x + 10, r.y + 50, 12, 0x4A5470FF);
+    } else {
+      label(c, f, "best " + to_string(g.best[i as uint64]), r.x + 10, r.y + 50, 12, C_GOLD);
+    }
+    i += 1;
+  }
+  button(c, f, back_btn(), "BACK", C_PANEL2, C_TEXT);
+}
+
+fn howto_lines() -> Vec<string> {
+  var v: Vec<string> = Vec::new();
+  v.push("Swipe anywhere to turn.");
+  v.push("Eat the red food to grow.");
+  v.push("Gold food is worth 30.");
+  v.push("The snake speeds up as it eats.");
+  v.push("Eat the target to clear a level.");
+  v.push("Walls and your own tail end the run.");
+  v.push("Your best score is kept.");
+  v.push("A notification comes every 5 minutes.");
+  return v;
+}
+
+fn draw_howto(c: &mut gfx::Canvas, f: &font::Font, g: &Game) {
+  fill(c, 0, 0, LW, LH, C_BG);
+  label_c(c, f, "HOW TO PLAY", LW / 2, 70, 24, C_TEXT);
+  var y: int64 = 130;
+  let lines = howto_lines();
+  var i: uint64 = 0;
+  while i < lines.len() {
+    label(c, f, lines[i], 26, y, 15, C_TEXT);
+    y += 34;
+    i += 1;
+  }
+  button(c, f, back_btn(), "BACK", C_PANEL2, C_TEXT);
+}
+
+fn panel(c: &mut gfx::Canvas, y: int64, h: int64) {
+  round_fill(c, 30, y, LW - 60, h, 16, 0x0B1120FF);
+  gfx::stroke_round_rect(c, 30 as int32, y as int32, (LW - 60) as int32, h as int32, 16 as int32, 2 as int32, 0x2E3B5CFF);
+}
+
+fn draw_pause(c: &mut gfx::Canvas, f: &font::Font, g: &Game) {
+  panel(c, 240, 260);
+  label_c(c, f, "PAUSED", LW / 2, 290, 30, C_TEXT);
+  label_c(c, f, "score " + to_string(g.score), LW / 2, 320, 15, C_MUTED);
+  button(c, f, resume_btn(), "RESUME", C_ACCENT, C_BG);
+  button(c, f, restart_btn(), "RESTART", C_PANEL2, C_TEXT);
+  button(c, f, menu_btn(), "MENU", C_PANEL2, C_TEXT);
+}
+
+fn draw_over(c: &mut gfx::Canvas, f: &font::Font, g: &Game) {
+  panel(c, 230, 290);
+  label_c(c, f, "GAME OVER", LW / 2, 285, 28, C_DANGER);
+  label_c(c, f, "score " + to_string(g.score), LW / 2, 322, 18, C_TEXT);
+  label_c(c, f, "best " + to_string(g.best[g.level as uint64]), LW / 2, 350, 15, C_GOLD);
+  button(c, f, retry_btn(), "RETRY", C_ACCENT, C_BG);
+  button(c, f, over_menu_btn(), "MENU", C_PANEL2, C_TEXT);
+}
+
+fn draw_win(c: &mut gfx::Canvas, f: &font::Font, g: &Game) {
+  panel(c, 230, 290);
+  label_c(c, f, "LEVEL CLEAR", LW / 2, 285, 26, C_ACCENT);
+  label_c(c, f, "score " + to_string(g.score), LW / 2, 322, 18, C_TEXT);
+  let last = g.level >= 7;
+  if last {
+    label_c(c, f, "all eight levels done", LW / 2, 350, 14, C_GOLD);
+  } else {
+    label_c(c, f, "next: " + lv_name(g.level + 1), LW / 2, 350, 14, C_MUTED);
+    button(c, f, next_btn(), "NEXT LEVEL", C_ACCENT, C_BG);
+  }
+  button(c, f, win_menu_btn(), "MENU", C_PANEL2, C_TEXT);
+}
+
+// ---------------------------------------------------------------- input
+
+fn tap(g: &mut Game, x: int64, y: int64) {
+  if g.state == S_MENU {
+    if hit(menu_play(), x, y) { start_level(g, g.level); return; }
+    if hit(menu_levels(), x, y) { g.state = S_LEVELS; return; }
+    if hit(menu_howto(), x, y) { g.state = S_HOWTO; return; }
+    return;
+  }
+  if g.state == S_LEVELS {
+    var i: int64 = 0;
+    while i < 8 {
+      if hit(level_card(i), x, y) {
+        if i <= g.unlocked { start_level(g, i); }
+        return;
+      }
+      i += 1;
+    }
+    if hit(back_btn(), x, y) { g.state = S_MENU; }
+    return;
+  }
+  if g.state == S_HOWTO {
+    if hit(back_btn(), x, y) { g.state = S_MENU; }
+    return;
+  }
+  if g.state == S_PLAY {
+    if hit(pause_btn(), x, y) { g.state = S_PAUSE; }
+    return;
+  }
+  if g.state == S_PAUSE {
+    if hit(resume_btn(), x, y) { g.state = S_PLAY; return; }
+    if hit(restart_btn(), x, y) { start_level(g, g.level); return; }
+    if hit(menu_btn(), x, y) { g.state = S_MENU; return; }
+    return;
+  }
+  if g.state == S_OVER {
+    if hit(retry_btn(), x, y) { start_level(g, g.level); return; }
+    if hit(over_menu_btn(), x, y) { g.state = S_MENU; return; }
+    return;
+  }
+  if g.state == S_WIN {
+    if !(g.level >= 7) && hit(next_btn(), x, y) { start_level(g, g.level + 1); return; }
+    if hit(win_menu_btn(), x, y) { g.state = S_MENU; return; }
+    return;
+  }
+}
+
+fn swipe(g: &mut Game, dx: int64, dy: int64) {
+  if g.state != S_PLAY { return; }
+  var ax = dx;
+  if ax < 0 { ax = -ax; }
+  var ay = dy;
+  if ay < 0 { ay = -ay; }
+  if ax == 0 && ay == 0 { return; }
+  if ax > ay {
+    if dx > 0 { push_dir(g, D_RIGHT); } else { push_dir(g, D_LEFT); }
+  } else {
+    if dy > 0 { push_dir(g, D_DOWN); } else { push_dir(g, D_UP); }
+  }
+}
+
+// ---------------------------------------------------------------- notifications
+
+fn notify(g: &mut Game, title: string, body: string) {
+  match channel::notify(title, body) {
+    Ok(r) => { g.notify_on = true; }
+    Err(e) => { }
+  }
+}
+
+fn setup_notifications(g: &mut Game) {
+  var granted = false;
+  match channel::perm_state("notify") {
+    Ok(s) => { if s == "granted" { granted = true; } }
+    Err(e) => { }
+  }
+  if !granted {
+    match channel::perm_request("notify") {
+      Ok(s) => { if s == "granted" { granted = true; } }
+      Err(e) => { }
+    }
+  }
+  g.notify_on = granted;
+  // the app's own foreground service keeps the process up so this thread keeps ticking
+  match channel::fsvc_start("Ruu Snake", "A notification every 5 minutes") {
+    Ok(_) => { }
+    Err(e) => { }
+  }
+  let b = g.best[g.level as uint64];
+  notify(g, "Ruu Snake", "Level " + to_string(g.level + 1) + " is waiting. Best " + to_string(b) + ".");
+  g.note_next = time::now_millis() + 300000;
+}
+
+fn five_minute_tick(g: &mut Game) {
+  if g.note_next == 0 { return; }
+  let now = time::now_millis();
+  if now < g.note_next { return; }
+  g.note_next = now + 300000;
+  let b = g.best[g.level as uint64];
+  var body = "Best " + to_string(b) + ". Swipe, eat, grow.";
+  if g.state == S_PLAY {
+    body = "You are on " + to_string(g.eaten) + "/" + to_string(g.target) + " in " + g.lname + ". Best " + to_string(b) + ".";
+  }
+  notify(g, "Ruu Snake", body);
+}
+
+// ---------------------------------------------------------------- frame loop
+
+fn draw(c: &mut gfx::Canvas, f: &font::Font, g: &Game) {
+  if g.state == S_MENU { draw_menu(c, f, g); return; }
+  if g.state == S_LEVELS { draw_levels(c, f, g); return; }
+  if g.state == S_HOWTO { draw_howto(c, f, g); return; }
+  fill(c, 0, 0, LW, LH, C_BG);
+  draw_header(c, f, g);
+  draw_board(c, f, g);
+  draw_footer(c, f, g);
+  if g.state == S_PAUSE { draw_pause(c, f, g); }
+  if g.state == S_OVER { draw_over(c, f, g); }
+  if g.state == S_WIN { draw_win(c, f, g); }
+}
+
+fn load_face() -> font::Font {
+  let chunks = font_plex::font_b64();
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => {
+      match font::from_bytes(d) {
+        Ok(f) => { return f; }
+        Err(e) => { return font::bitmap_face(); }
+      }
+    }
+    Err(e) => { return font::bitmap_face(); }
+  }
+}
+
+fn present(c: &gfx::Canvas, sw: int64, sh: int64) {
+  var w = sw;
+  var h = sh;
+  if w < LW { w = LW; }
+  if h < LH { h = LH; }
+  var k = w / LW;
+  let kh = h / LH;
+  if kh < k { k = kh; }
+  if k < 1 { k = 1; }
+  let dw = LW * k;
+  let dh = LH * k;
+  unsafe {
+    ruu_gfx_clear(14, 18, 32);
+    ruu_gfx_blit_rect((w - dw) / 2, (h - dh) / 2, dw, dh);
+    ruu_gfx_swap();
+  }
+}
+
+fn run() {
+  let shots_dir = os::env("SNAKE_SHOTS") ?? "";
+  if string::char_len(shots_dir) > 0 {
+    shots(shots_dir);
+    return;
+  }
+  var g = new_game();
+  load_save(&mut g);
+  let face = load_face();
+  var c = gfx::new_canvas(LW as int32, LH as int32);
+  // the surface has to be up before its size means anything
+  var up: int64 = 0;
+  var tries: int64 = 0;
+  while up == 0 && tries < 200 {
+    up = unsafe { ruu_gfx_ready() };
+    if up == 0 { unsafe { ruu_gfx_sleep(10); } }
+    tries += 1;
+  }
+  var sw: int64 = unsafe { ruu_gfx_width() };
+  var sh: int64 = unsafe { ruu_gfx_height() };
+  // One frame before anything that can block: asking for the notification permission puts a
+  // system dialog up and waits for the answer, and a black screen behind it reads as a broken app.
+  draw(&mut c, &face, &g);
+  present(&c, sw, sh);
+  setup_notifications(&mut g);
+  draw(&mut c, &face, &g);
+  present(&c, sw, sh);
+  var last = time::now_millis();
+  var prev_x: int64 = 0;
+  var prev_y: int64 = 0;
+  var down = false;
+  var frames: int64 = 0;
+  while true {
+    let now = time::now_millis();
+    var dt = now - last;
+    last = now;
+    if dt < 0 { dt = 0; }
+    if dt > 250 { dt = 250; }
+    // input
+    let evs = touch::poll();
+    var i: uint64 = 0;
+    while i < evs.len() {
+      let e = evs[i];
+      if e.kind == "down" {
+        down = true;
+        prev_x = e.x;
+        prev_y = e.y;
+      } else if e.kind == "move" {
+        if down {
+          let dx = e.x - prev_x;
+          let dy = e.y - prev_y;
+          if dx * dx + dy * dy > 900 {
+            swipe(&mut g, dx, dy);
+            prev_x = e.x;
+            prev_y = e.y;
+          }
+        }
+      } else if e.kind == "up" {
+        if down {
+          let dx = e.x - prev_x;
+          let dy = e.y - prev_y;
+          if dx * dx + dy * dy > 900 { swipe(&mut g, dx, dy); }
+          if touch::is_tap(e, 24) {
+            // events are in surface pixels; the screen is drawn in 360x640
+            var k = sw / LW;
+            if k < 1 { k = 1; }
+            let ox = (sw - LW * k) / 2;
+            let oy = (sh - LH * k) / 2;
+            tap(&mut g, (e.x - ox) / k, (e.y - oy) / k);
+          }
+        }
+        down = false;
+      } else if e.kind == "cancel" {
+        down = false;
+      }
+      i += 1;
+    }
+    // simulation
+    if g.state == S_PLAY {
+      g.acc += dt;
+      var guard: int64 = 0;
+      while g.acc >= g.tick && guard < 8 {
+        g.acc -= g.tick;
+        advance(&mut g);
+        guard += 1;
+      }
+      if g.flash > 0 { g.flash -= 1; }
+    } else {
+      g.anim += 1;
+    }
+    five_minute_tick(&mut g);
+    // draw
+    draw(&mut c, &face, &g);
+    present(&c, sw, sh);
+    unsafe { ruu_gfx_sleep(16); }
+    frames += 1;
+  }
+}
+
+
+// ---------------------------------------------------------------- screen capture (host only)
+//
+// SNAKE_SHOTS=<dir> draws every screen once into the canvas and writes it out as a PPM, then
+// exits. It is how the screens are looked at without a phone, and it is a check in its own right:
+// every state below is reached through the same functions the touch input calls.
+
+fn dump(c: &gfx::Canvas, dir: string, name: string) {
+  match fs::write_text(dir + "/" + name + ".ppm", gfx::ppm(c)) {
+    Ok(_) => { print("shot " + name); }
+    Err(e) => { print("shot failed " + name); }
+  }
+}
+
+fn shots(dir: string) {
+  let f = load_face();
+  var c = gfx::new_canvas(LW as int32, LH as int32);
+  var g = new_game();
+  draw(&mut c, &f, &g);
+  dump(&c, dir, "menu");
+  g.state = S_LEVELS;
+  g.unlocked = 3;
+  g.best[0 as uint64] = 120;
+  g.best[1 as uint64] = 90;
+  g.best[2 as uint64] = 40;
+  draw(&mut c, &f, &g);
+  dump(&c, dir, "levels");
+  g.state = S_HOWTO;
+  draw(&mut c, &f, &g);
+  dump(&c, dir, "howto");
+  start_level(&mut g, 2);
+  let c1 = cell(&g, 9, 9);
+  let c2 = cell(&g, 8, 9);
+  let c3 = cell(&g, 7, 9);
+  let c4 = cell(&g, 7, 8);
+  let c5 = cell(&g, 7, 7);
+  let cf = cell(&g, 12, 9);
+  g.snake = Vec::new();
+  g.snake.push(c1);
+  g.snake.push(c2);
+  g.snake.push(c3);
+  g.snake.push(c4);
+  g.snake.push(c5);
+  g.dir = D_RIGHT;
+  g.food = cf;
+  g.golden = true;
+  g.eaten = 3;
+  g.score = 60;
+  g.anim = 4;
+  draw(&mut c, &f, &g);
+  dump(&c, dir, "play");
+  g.state = S_PAUSE;
+  draw(&mut c, &f, &g);
+  dump(&c, dir, "pause");
+  g.state = S_OVER;
+  g.best[2 as uint64] = 140;
+  draw(&mut c, &f, &g);
+  dump(&c, dir, "over");
+  g.state = S_WIN;
+  draw(&mut c, &f, &g);
+  dump(&c, dir, "win");
+}
+
+
+fn sim_level(i: int64, max_ticks: int64) -> string {
+  var g = new_game();
+  start_level(&mut g, i);
+  var t: int64 = 0;
+  while t < max_ticks && g.state == S_PLAY {
+    let hx = cx_of(&g, g.snake[0]);
+    let hy = cy_of(&g, g.snake[0]);
+    let fx = cx_of(&g, g.food);
+    let fy = cy_of(&g, g.food);
+    var want = g.dir;
+    if fx > hx && g.dir != D_LEFT { want = D_RIGHT; }
+    else if fx < hx && g.dir != D_RIGHT { want = D_LEFT; }
+    else if fy > hy && g.dir != D_UP { want = D_DOWN; }
+    else if fy < hy && g.dir != D_DOWN { want = D_UP; }
+    push_dir(&mut g, want);
+    advance(&mut g);
+    t += 1;
+  }
+  return "level " + to_string(i + 1) + " ticks " + to_string(t) + " eaten " + to_string(g.eaten)
+    + "/" + to_string(g.target) + " score " + to_string(g.score) + " state " + to_string(g.state)
+    + " len " + to_string(g.snake.len());
+}
+
+fn sim() {
+  var i: int64 = 0;
+  while i < 8 {
+    print(sim_level(i, 4000));
+    i += 1;
+  }
+}
+
+fn main() {
+  print("ruu snake");
+  if string::char_len(os::env("SNAKE_SIM") ?? "") > 0 { sim(); return; }
+  run();
+}
