@@ -27,7 +27,7 @@ cases, which is where a compiler change usually shows up first. Everything else 
 All three workflows cancel a superseded run (`concurrency` with `cancel-in-progress`) and every
 job has a `timeout-minutes`, so a hung job cannot hold a queue slot for an hour.
 
-## Two rules a check has to obey
+## Three rules a check has to obey
 
 Both of these came out of run
 [47645804063](https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang/actions/runs/47645804063) - the Ruu
@@ -47,6 +47,18 @@ the real bound was up to seventy minutes, and the job's own 45-minute timeout wo
 before the `if: always()` evidence upload ran. Bounds are written in seconds of wall clock
 (`$SECONDS`), the job timeout sits above the loop bound so the upload always runs, and any loop
 that waits on a process also checks that the process is still alive.
+
+**A check must be able to say it could not check.** The box this repository is developed on has git
+2.34.1, where `merge-tree --write-tree` does not exist: it exits 128 and prints nothing. A merge
+verdict written against that flag read the empty output as "zero conflicts" and reported three
+branches as clean in one session without looking at any of them - the same defect as a check that
+passes when its subject is absent, one level down, because here the absent thing was the tool itself.
+`tools/mergecheck.sh` is what a merge verdict comes from now: a real `git merge --no-commit --no-ff`
+in a throwaway worktree, with three outcomes and no fourth - `CLEAN` (exit 0, with the summary and the
+file names), `CONFLICT` (exit 2, with the count and the files), and `NO VERDICT` (exit 3, when the
+merge could not be performed at all). `tests/mergecheck.test.js` proves all three, the two usage
+errors, and that no worktree is left behind. Any check whose instrument can be missing needs that
+third outcome: an absence of output must never print the same thing as success.
 
 `tools/ci-audit.sh` finds candidates for the first rule: it flags a step that downloads, extracts,
 installs, creates an AVD or backgrounds a process when nothing later in that step looks at the
