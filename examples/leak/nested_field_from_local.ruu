@@ -1,0 +1,25 @@
+// A NESTED STRUCT FIELD WHOSE VALUE IS A LOCAL THIS BLOCK BUILT, moved into the field:
+//   let inner: In = In { a: 2, b: 3 };
+//   let o: Out = Out { n: 1, i: inner };
+// The In block is the field's - the local was declared once from a literal and nothing else mentions
+// it - but ownedStructFieldFrees released a nested block only when the CALLEE's return proof had
+// cleared it, so this shape leaked the In block every call: measured 1.00 block / 16 B per iteration
+// against a flat inline-literal control at the same allocation counts (4,010 allocations at n=2,000
+// either way). The proof is freshStructLocal plus the closure branch's bare-path check.
+struct In { a: int64, b: int64 }
+struct Out { n: int64, i: In }
+
+fn f(k: int32) {
+  let inner: In = In { a: 2, b: 3 };
+  let o: Out = Out { n: 1, i: inner };
+  if o.n == 0 { print("never"); }
+}
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int32;
+  var i: int32 = 0;
+  while i < n { f(i); i += 1; }
+  print("done nested-field-from-local {n}");
+  return core::ok(());
+}
