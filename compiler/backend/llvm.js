@@ -428,6 +428,19 @@ function fieldVecStorePlan(g, stmts, idx, wName, asg, curFn) {
   if (assignsName(nm, stmts)) { return null; }                  // rebound somewhere: not a move
   return plan;
 }
+// A Vec whose ELEMENT BLOCKS this block owns from the first statement: Vec::new() with nothing
+// pushed yet, or Vec::from([...]) over an ARRAY LITERAL. The literal clones each element into its
+// own block (storeElemCopy) and vec_from copies the slots, so the Vec holds blocks the literal
+// made and nothing else can reach - the elements are owned. The argument must be an ARRAY LITERAL:
+// `Vec::from(v)` over an existing Vec shares that Vec's elements, and freeing them here would free
+// blocks another binding still holds.
+function isFreshVecElemsInit(init) {
+  if (isFreshVecNewInit(init)) return true;
+  if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return false;
+  const seg = init.callee.segments ?? [];
+  return seg.length === 2 && seg[0] === 'Vec' && seg[1] === 'from' && (init.args ?? []).length === 1
+    && init.args[0] && init.args[0].type === 'ArrayLit';
+}
 function isFreshVecNewInit(init) {
   if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return false;
   const seg = init.callee.segments ?? [];
@@ -8498,7 +8511,7 @@ class FnGen {
         st.freeVecStringElemsAtEnd = onlyVecOwnedStringSafe(this.g, st.name, tail ? [rest, tail] : rest).ok;
       }
       const elemName = vecOfScalarStructName(this.g, st.ty);
-      if (elemName && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
+      if (elemName && isFreshVecElemsInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
         st.freeVecElemsAtEnd = onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemName, true).ok;
       }
       // A Vec<S> whose element struct owns array fields: the element block is not the whole value
