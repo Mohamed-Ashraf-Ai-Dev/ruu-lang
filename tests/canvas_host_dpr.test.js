@@ -1,3 +1,7 @@
+// RATIO-MATRIX: this file IS the arithmetic of the ratio, one fakeDom(dpr) per case - 3, 1, 2 and 3
+// again - and every assertion is about what the host does with that number (backing store, CSS box,
+// composed transform, resize, reset). It cannot be collapsed to a single ratio because the ratio is
+// its subject; the pixel proof at 1, 2 and 3 is tests/canvas_host.test.js.
 // THE CANVAS HOST COMPOSES THE DEVICE PIXEL RATIO ITSELF, so no program has to. These are the
 // arithmetic checks for that, against a stub document: they run everywhere, in a second, and they
 // pin the three things that make a ratio-aware canvas correct - the backing store is the logical

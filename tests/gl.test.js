@@ -1,3 +1,8 @@
+// RATIO-GAP: it runs at the browser's default ratio 1 and reads the screenshot in the device pixels
+// of a fixed window, so a scene that drew at a third of its size would still pass it. The GL surface's
+// ratio contract is measured by tests/gl_dpr_probe.test.js at 1, 2, 3, 1.5 and 1.25; bringing these
+// example scenes to 2 and 3 means scaling every screenshot coordinate by the ratio, and is the work
+// this row still owes.
 // Browser tests for the gl libraries: build each example to html, load it in headless Chrome
 // with software WebGL, and check pixel values the program read back from the framebuffer
 // (gl::pixel_text). Skipped when no Chrome is found. Run: node --test tests/gl.test.js

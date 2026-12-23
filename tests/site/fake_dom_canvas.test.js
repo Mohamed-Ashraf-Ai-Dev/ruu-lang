@@ -1,3 +1,6 @@
+// RATIO-INDEPENDENT: this is the site PRERENDER, where a canvas is given a no-op 2d context on purpose
+// - drawing happens at runtime, the prerender is a snapshot. What it asserts is that the route ships
+// and boots with the c2d_ host functions installed. No pixels exist to depend on a ratio.
 // A site using the canvas library failed to build and to boot: the prerender had no c2d_ host
 // functions (the route shipped empty with a warning) and the browser boot did not install
 // ui_host/canvas_host either, so the page errored with "missing host function 'c2d_create'".

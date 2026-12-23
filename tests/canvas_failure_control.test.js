@@ -1,3 +1,6 @@
+// RATIO-INDEPENDENT: the pages this loads draw no canvas. Each one fails in a named way - no output
+// box, ready and silent, never ready, ran short - and the assertion is the classifier's verdict on the
+// dump. No pixel is measured, so there is no device pixel ratio for this file to be wrong about.
 // The canvas failure classifier has to bite on a page that fails, or it is a word in a message.
 //
 // The failure it was written for is real: two unrelated branches went red on 9 Dec (runs 48393289918

@@ -1,3 +1,8 @@
+// RATIO-GAP: it runs at ratio 1 - its launcher sets no device scale factor - and asserts framebuffer
+// pixels and pointer coordinates mapped through the canvas's rect. The mapping is ratio-free in
+// principle (it is expressed as a fraction of the CSS box) and unverified above 1, which is exactly
+// what this line is for: the conversion to 2 and 3 is the next case on this row, and until then a
+// ratio-dependent defect in the framebuffer path would pass here.
 // The html page of a program with export fn, in a real headless Chrome: the framebuffer reaches
 // the canvas, and a pointer press at a spot calls pointer_down there. Skipped when there is no
 // Chrome (set CHROME_BIN to point at one), no zig, or no global WebSocket (node 22+).

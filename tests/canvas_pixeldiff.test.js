@@ -1,3 +1,7 @@
+// RATIO-GAP: it runs at ratio 1. What it measures is that the js and wasm backends produce the same
+// PNG for the same scene, and the ratio is the axis the two are not compared on: a defect that both
+// backends share would pass here at any ratio. The scene it uses is run at 1, 2, 3 and 1.5 by
+// tests/canvas_sink_pixels.test.js, which is where the ratio is a dimension rather than a constant.
 // js vs wasm: the same canvas scene, built for both backends, run in headless Chrome, must
 // produce the same PNG (compared byte for byte) and not a blank one. Each scene prints its
 // canvas as a PNG data URL. Needs zig (RUU_ZIG) and google-chrome; skips when missing.

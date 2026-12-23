@@ -1,3 +1,6 @@
+// RATIO-INDEPENDENT: it launches a browser to prove the LAUNCHER's named failure - a binary that is
+// not there, an endpoint that never answers. It loads no page and reads no canvas, so a device pixel
+// ratio would change nothing it asserts.
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 //
 // THE CONTROL FOR THE LAUNCHER'S NAMED OUTCOME. `launchChromeOnPort` exists because two tests could
