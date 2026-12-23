@@ -1,0 +1,22 @@
+// A FRESH RESULT BOUND TO A LET, then matched:
+//   let r = rand::int_in(0, 10);
+//   match r { Ok(x) => .., Err(e) => .. }
+// Two blocks were stranded here, not one: the 16-byte box the callee built, and the clone the
+// binding made of it. The box had no owner because the Result free rule required the initialiser to
+// be Result::Ok(...)/Result::Err(...), and the clone existed because the binding did not know the
+// call's result was fresh. Measured 2.00 blocks / 32 B per iteration against a flat control that
+// matches the call directly at the same n (7 blocks / 4,226 B), with the same number of allocations
+// per iteration once both halves were fixed (2,015 at n=2,000 in both).
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])?;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    let r = rand::int_in(0, 10);
+    match r { Ok(x) => { acc += x; }, Err(e) => { acc += 0; } }
+    i += 1;
+  }
+  print("done result-let-binding " + to_string(n));
+  return core::ok(());
+}
