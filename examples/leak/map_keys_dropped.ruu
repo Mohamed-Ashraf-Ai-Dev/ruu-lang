@@ -1,0 +1,30 @@
+// THE MAP'S KEYS SURVIVE A DROPPED KEYS VEC. `collections::map_keys` hands back a Vec<string> whose
+// elements used to BE the map's own key blocks (pm_put2 copies a key once, when the map takes it).
+// That was safe only while the element drop was armed by a walk of the pushes, because the pushes
+// happen inside the runtime and no walk can see them. Once the drop is armed by the element TYPE,
+// dropping the result would free the map's keys behind the map's back and the map's own drop would
+// be a double free. So the runtime copies what it pushes, and this fixture is the assertion that
+// outlives the fix: the keys are still correct AFTER the Vec is dropped, and nothing is retained.
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  // The map is built ONCE, outside the loop: the assertion is about the keys Vec being dropped while
+  // the map lives on, and building the map inside would fold the map's own allocation into the rate.
+  var m = collections::map_new();
+  m = collections::map_set(m, "alpha", 1);
+  m = collections::map_set(m, "beta", 2);
+  while i < n {
+    {
+      var ks: Vec<string> = collections::map_keys(m);
+      acc += len(ks[0]) as int64;
+    };
+    var again: Vec<string> = collections::map_keys(m);
+    if again[0] == "alpha" { acc += 2; }
+    if again[1] == "beta" { acc += 4; }
+    i += 1;
+  }
+  print("done map-keys {n} {acc}");
+  return core::ok(());
+}
