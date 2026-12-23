@@ -3,10 +3,11 @@
 // scalars, so the local fell back to the header-only free and every element block was left behind -
 // 16 bytes per element pushed, and a Vec of structs with a name in it is an ordinary shape.
 //
-// The element walk is the right free for that type: it frees the element block and nothing else, so
-// a string field that points into constant data is not touched. The element-FIELDS walk stays
-// refused for this type, and that is the point of it: it frees the pointer at each offset, and
-// freeing a literal's constant bytes corrupts memory instead of leaking it.
+// The element walk is the right free for a string field that points into constant data: it frees the
+// element block and nothing else, so the literal's bytes are not touched. The element-FIELDS walk
+// frees the pointer at each offset, which is wrong for constant data and right for a heap string
+// this block built and handed to the element - the two cases the fourth test below separates, and
+// the push proof is what tells them apart.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
@@ -60,11 +61,22 @@ test('reading the scalar field does not change the free either', () => {
   assert.equal(r.elemFields, 0);
 });
 
-test('an element with a heap string is still freed by the element walk, and its string is not touched', () => {
+// THIS TEST'S OLD ANSWER WAS A LEAK, AND THE MEASUREMENT IS WHY IT MOVED.
+// It used to require the plain element walk and forbid the fields walk, on the reading that the
+// string belongs to the local `made`. It does not: the push hands the binding's buffer to the
+// element and marks the local's record shared (ruu_rt_share_local), so the local's own release
+// frees nothing and nobody else can reach the buffer. Measured with tools/leak/mtrack_live.c under
+// LD_PRELOAD on the tree before this unit, this program leaves one 5-byte block live - LIVE
+// total=2 bytes=4101, size=0 count=1 bytes=5, the other block the process's own 4,096-byte
+// constant. With the fields walk it reads LIVE total=1 bytes=4096, that constant alone. So the
+// element owns the string, the walk that frees it is the fields walk, and it is not freed twice.
+// The pin for a string the element does NOT own is tests/vec_param_string_push_free.test.js: there
+// the value arrives through a parameter and the caller's binding still owns it.
+test('an element with a heap string is freed by the element-fields walk, and the local that built it does not free it twice', () => {
   const r = build(`${HEAD}fn main() {\n  var v: Vec<P> = Vec::new();\n  var base: string = "ab";\n  var made: string = base + "cd";\n  v.push(P { name: made, a: 1 });\n  print("len={v.len()}");\n}\n`);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.elems, 1);
-  assert.equal(r.elemFields, 0, 'freeing the offset would free a string the element does not own here');
+  assert.equal(r.elemFields, 1, 'the fields walk frees the string buffer this block built and handed over');
+  assert.equal(r.elems, 0, 'the fields walk is the superset: fields first, then the element blocks');
 });
 
 // The nested-struct element moved out of this file with the commit that gave it the element-fields
