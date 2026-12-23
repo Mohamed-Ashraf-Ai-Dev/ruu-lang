@@ -396,6 +396,7 @@ a regression. `ruu backends` reports the same thing.
 | [docs/GRAMMAR.md](docs/GRAMMAR.md) | The syntax: tokens, statements, items, patterns. |
 | [docs/SYNTAX.md](docs/SYNTAX.md) | The syntax reference: every surface form in one table per category, each refused form with the diagnostic it really prints, and five programs that the docs test compiles and runs. |
 | [docs/SPEC.md](docs/SPEC.md) | The language specification: types, ownership and drop rules, modules, errors, concurrency, the FFI boundary. |
+| [docs/ownership-claims.md](docs/ownership-claims.md) | Where an ownership fact may come from: the rule, the register of every change that took it from the syntax that wrote it, and the two questions to ask before writing a new claim. |
 | [docs/ERRORS.md](docs/ERRORS.md) | Every diagnostic, generated from the compiler's own message table by `tools/gen-errors.mjs` and checked by a test, so a code cannot drift from its message. |
 | [docs/INSTALL.md](docs/INSTALL.md) | From a clean machine: the tarball, npm, and the zig toolchain the native backends need. |
 | [docs/FFI.md](docs/FFI.md) | Calling C: `extern "C"`, `--link`, the size-header allocator, and what the boundary does and does not check. |
