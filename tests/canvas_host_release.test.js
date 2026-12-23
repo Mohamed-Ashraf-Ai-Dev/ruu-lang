@@ -1,3 +1,7 @@
+// RATIO-INDEPENDENT: release semantics against a stub document - which listeners are removed, which
+// blob URL is revoked, which font face leaves the set. No pixel is read and no page is loaded. The one
+// ratio-sensitive line in this host (the transform composed at creation) is asserted at 1, 2 and 3 in
+// tests/canvas_host_dpr.test.js.
 // c2d_release returns what a handle held: the blob URL of c2d_image_from_bytes is revoked,
 // c2d_on listeners (key listeners live on the document) are removed, a loaded font face
 // leaves the document's set, and the last event record is dropped. Pure node with stubs; no

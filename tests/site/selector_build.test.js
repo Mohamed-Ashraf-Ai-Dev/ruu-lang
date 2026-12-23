@@ -1,3 +1,5 @@
+// RATIO-INDEPENDENT: the selector compiler against a fake document - which nodes a selector matches,
+// and what the build emits. There is no canvas and no browser, so no ratio applies.
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // Selectors used while prerendering a site: real results in the built html, loud failure otherwise.
 import test from 'node:test';

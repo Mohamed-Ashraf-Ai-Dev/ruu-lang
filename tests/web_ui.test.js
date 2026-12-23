@@ -1,3 +1,7 @@
+// RATIO-GAP: it drives the ui demo and the trap page at the driver's default ratio 2 and asserts the
+// DOM, the text and that the page did not error. It reads no canvas pixels, so a defect that only
+// appears at 3 or at a fractional ratio is outside what it can see; the canvas paths carry that axis
+// in tests/canvas_host.test.js and tests/canvas_sink_pixels.test.js.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';

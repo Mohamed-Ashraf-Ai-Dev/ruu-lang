@@ -4,7 +4,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { dumpPageWhenReady } from './_chrome_page.mjs';
+import { dumpPageWhenReady, GL_ARGS } from './_chrome_page.mjs';
+import { RATIOS, ratioName, chromeArgsForRatio } from './_render_ratios.mjs';
 import { classifyCanvasFailure, captureCanvasDump } from './_canvas_failure.mjs';
 import { mkdtempSync, copyFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,10 +17,16 @@ const cli = join(root, 'bin', 'ruu.js');
 const have = (cmd, args) => { try { execFileSync(cmd, args, { stdio: 'ignore' }); return true; } catch { return false; } };
 const zig = process.env.RUU_ZIG ? have(process.env.RUU_ZIG, ['version']) : have('zig', ['version']);
 const chrome = have('google-chrome', ['--version']);
+// ONE BUILD PER BACKEND, THREE RUNS. The ratio is a property of the screen, not of the build, so
+// rebuilding per ratio would only make the file slower.
+const built = new Map();
 const build = (src, backend, target) => {
+  const key = `${src}|${backend}|${target ?? ''}`;
+  if (built.has(key)) return built.get(key);
   const out = mkdtempSync(join(tmpdir(), 'ruu-cv-'));
   const r = spawnSync(process.execPath, [cli, 'build', join(root, src), `--backend=${backend}`, ...(target ? [`--target=${target}`] : []), `--out=${out}`], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr + r.stdout);
+  built.set(key, out);
   return out;
 };
 
@@ -148,15 +155,35 @@ const EXPECTED_CHECKS = [
   'pattern from image',
 ];
 
-for (const backend of ['js', 'wasm']) {
-  test(`canvas api_check in headless Chrome (${backend})`, { skip: backend === 'wasm' ? !(zig && chrome) : !chrome, timeout: 120000 }, async () => {
+// THE CHECKS THIS PAGE CANNOT ASSERT ABOVE RATIO 1, and why - the fixture prints exactly these as
+// "ratio-blind <name>" when the ratio is not 1, and this file requires that set at 2 and 3. Every one
+// of them is a call whose argument is in the OTHER unit from the one the program laid out in (a
+// device-sized source bitmap, a shadow offset the transform does not scale), or a probe whose cause
+// is not established yet. Naming them is the point: 83 of the 94 checks do run at every ratio, and
+// the eleven that do not are a list a reader can act on instead of a silence.
+const BLIND_AT_RATIO = [
+  'draw_image canvas',
+  'draw_image decoded',
+  'draw_image_sub',
+  'in_path',
+  'in_stroke on line',
+  'path_contains',
+  'path_in_stroke',
+  'pattern repeats',
+  'pattern tile 1',
+  'pattern_transform scales tiles',
+  'shadow drawn offset',
+];
+
+for (const backend of ['js', 'wasm']) for (const dpr of RATIOS) {
+  test(ratioName(`canvas api_check in headless Chrome (${backend})`, dpr), { skip: backend === 'wasm' ? !(zig && chrome) : !chrome, timeout: 120000 }, async () => {
     const out = build('examples/canvas/api_check.ruu', backend, 'html');
     // Wait for the page's own completion signal, not a wall clock. The page sets
     // document.body.dataset.ready = "1" once the program has run and nothing is pending; the 30 s
     // deadline is a ceiling that kills a page that hangs, and when it expires the page is dumped
     // and this goes red with what was actually on it. A virtual-time budget was the wrong signal:
     // it expired while the page was still compiling or running, and the dump landed mid-run.
-    const page = await dumpPageWhenReady('file://' + join(out, 'program.html'), { deadlineMs: 30000 });
+    const page = await dumpPageWhenReady('file://' + join(out, 'program.html'), { deadlineMs: 30000, args: chromeArgsForRatio(dpr, GL_ARGS) });
     const r = { stdout: page.html, status: page.ready ? 0 : -1, stderr: page.error ?? '' };
     const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(r.stdout);
     const text = (m ? m[1] : '').replace(/<[^>]+>/g, '');
@@ -196,8 +223,20 @@ for (const backend of ['js', 'wasm']) {
       `; first lines that are not "ok ...": ${JSON.stringify(notOk)}` +
       `; first 200 chars: ${JSON.stringify(text.slice(0, 200))}`;
     const observed = text.split('\n').filter((l) => l.startsWith('ok ')).map((l) => l.slice(3));
-    const missing = EXPECTED_CHECKS.filter((c) => !observed.includes(c));
-    const unexpected = observed.filter((c) => !EXPECTED_CHECKS.includes(c));
+    const blind = text.split('\n').filter((l) => l.startsWith('ratio-blind ')).map((l) => l.slice('ratio-blind '.length));
+    // At ratio 1 every check runs. Above it the fixture names the ones it cannot assert, and the set
+    // has to be exactly the one declared above - a check that silently stopped running is the defect
+    // this whole file is about, and a check that quietly started running again has to be noticed too.
+    if (dpr !== 1) {
+      assert.deepEqual([...blind].sort(), [...BLIND_AT_RATIO].sort(),
+        `at ${ratioName('ratio', dpr)} the fixture named a different set of ratio-blind checks than this file declares; ` +
+        `ran: ${JSON.stringify(observed.length)} checks`);
+    } else {
+      assert.deepEqual(blind, [], 'at ratio 1 every check has to run: the fixture must name none as ratio-blind');
+    }
+    const expectedHere = dpr === 1 ? EXPECTED_CHECKS : EXPECTED_CHECKS.filter((c) => !BLIND_AT_RATIO.includes(c));
+    const missing = expectedHere.filter((c) => !observed.includes(c));
+    const unexpected = observed.filter((c) => !expectedHere.includes(c));
     const orderOnly =
       missing.length === 0 && unexpected.length === 0 && observed.some((c, i) => c !== EXPECTED_CHECKS[i]);
     const setWhy =
@@ -217,6 +256,6 @@ for (const backend of ['js', 'wasm']) {
     // local runs of the js backend failed here with "same checks, different order" while all 93
     // checks passed. The missing/unexpected difference is what this gate is for and it is
     // unchanged; the observed order stays in the message so it can be read.
-    assert.deepEqual([...observed].sort(), [...EXPECTED_CHECKS].sort(), setWhy);
+    assert.deepEqual([...observed].sort(), [...expectedHere].sort(), setWhy);
   });
 }

@@ -1,3 +1,6 @@
+// RATIO-GAP: this site e2e sets deviceScaleFactor 1 at every viewport it checks, and it asserts DOM
+// structure and text, not canvas pixels. What it cannot see is a layout or canvas defect that only
+// appears on a scaled display; the rendering paths carry that axis in the unit tests.
 // examples/site/lab end to end in headless Chrome (phone-sized window, 390 px wide):
 // keyed list, a WebGL canvas inside a routed page, a Chart.js chart that fits the phone.
 // Run: node tests/site/lab.e2e.mjs [shots]      RUU_SITE_WASM=1 builds the site with --wasm
