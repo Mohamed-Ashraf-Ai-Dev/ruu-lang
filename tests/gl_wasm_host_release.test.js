@@ -1,3 +1,5 @@
+// RATIO-INDEPENDENT: GL host release semantics on a stub - which context is deleted, which handle is
+// invalidated. No canvas is drawn and no pixel is read, so there is no ratio for this file to see.
 // gl_host release paths with a fake GL: a WebGL1 vertex array (an OES_vertex_array_object
 // object, not a WebGLVertexArrayObject) must be deleted through the extension, a WebGL2 one
 // through the context, and gl_destroy must take its input listeners off the canvas.

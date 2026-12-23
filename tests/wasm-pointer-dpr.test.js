@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { getBackend } from '../compiler/backend/index.js';
 import { compileFileToIr } from '../compiler/ir/run.js';
 import { chromeBin, withPage, sleep } from './chrome_driver.mjs';
+import { RATIOS, ratioName } from './_render_ratios.mjs';
 
 const wasm = getBackend('wasm');
 const skip = !wasm.available().ok ? 'wasm backend unavailable (no zig)' : !chromeBin ? 'no Chrome found' : typeof WebSocket === 'undefined' ? 'no global WebSocket' : false;
@@ -35,8 +36,8 @@ const click = async (page, x, y, fw, fh) => {
 };
 const points = (w, h) => [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1], [Math.floor(w / 2), Math.floor(h / 2)], [7, 13], [w - 8, h - 14]];
 
-for (const dpr of [1, 2]) {
-  test(`fixed-size framebuffer: clicks hit the right pixel at dpr ${dpr}`, { skip, timeout: 120000 }, async () => {
+for (const dpr of RATIOS) {
+  test(ratioName('fixed-size framebuffer: clicks hit the right pixel', dpr), { skip, timeout: 120000 }, async () => {
     const url = pageFor(`fixed${dpr}`, `fn main() { wasm::fb_init(100, 60); wasm::fb_fill(0xff0000ff); }
 export fn pointer_down(x: int32, y: int32) { wasm::fb_set(x, y, 0x00ff00ff); }`);
     await withPage(url, async (page) => {
@@ -55,7 +56,7 @@ export fn pointer_down(x: int32, y: int32) { wasm::fb_set(x, y, 0x00ff00ff); }`)
       assert.deepEqual(page.errors, []);
     }, { width: 700, height: 900, dpr });
   });
-  test(`screen-sized framebuffer (resize export): clicks hit the right pixel at dpr ${dpr}`, { skip, timeout: 120000 }, async () => {
+  test(ratioName('screen-sized framebuffer (resize export): clicks hit the right pixel', dpr), { skip, timeout: 120000 }, async () => {
     const url = pageFor(`native${dpr}`, `export fn resize(w: int32, h: int32) { wasm::fb_init(w, h); wasm::fb_fill(0xff0000ff); }
 export fn pointer_down(x: int32, y: int32) { wasm::fb_set(x, y, 0x00ff00ff); }
 export fn frame(t: int32) { }
