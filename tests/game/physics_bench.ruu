@@ -7,6 +7,15 @@
 // on, and both run the identical scene.
 // Prints the work done and a checksum, so the harness can time it and compare backends.
 //
+// QUOTE THE PAIR, NEVER THE ABSOLUTE. Wall-clock ms/step from this file does not survive a machine
+// rebuild: measured across one, the same two trees read 153.9 and 101.9 ms/step before and 106.8 and
+// 71.0 after, about 30% faster on both sides, while the RATIO between them came back 1.51 and then
+// 1.50. So a claim about cost is two runs of this file taken back to back in one session on one
+// machine, with the command and the printed scene line beside them; a single number with a commit
+// hash on it is a reading of the machine it ran on, and the checksum is what says whether the work
+// was the same. The checksum and the work columns here are comparable across machines and sessions;
+// the wall clock is not.
+//
 // Three things this file refuses to do, because it printed a scene it did not run once and the only
 // reason anyone noticed was a checksum on another box that did not match:
 //   - a leading `--` is args[0] on this runtime, so a command that passes it shifts every argument by
