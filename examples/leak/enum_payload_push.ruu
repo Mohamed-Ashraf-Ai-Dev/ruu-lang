@@ -1,0 +1,15 @@
+enum V { A(int64), B }
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])?;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    var v: Vec<V> = Vec::new();
+    v.push(V::A(i));
+    acc += v.len() as int64;
+    i += 1;
+  }
+  print("done enum-push " + to_string(n) + " " + to_string(acc));
+  return core::ok(());
+}
