@@ -65,6 +65,15 @@ __attribute__((destructor)) static void report(void) {
     unsigned k = s < 4096 ? s / 16 : 256;
     cnt[k]++; byt[k] += s; tot++; totb += s;
   }
+  // THE ANSWER IS THE LAST LINE, AND IT IS PRINTED LAST ON PURPOSE. This counter used to print the
+  // total first and one line per size class after it, and on 24 Dec a reader took the last line of
+  // the output for the total and reported a leaking shape as flat: "LIVE size=99999 count=1
+  // bytes=4096" is one size class, not the program. The per-class lines are diagnostics and now come
+  // first; the total comes last, so tail -1 is the answer and `grep 'LIVE total='` is the same line.
+  // A reader who does not know which line is the answer will take whichever one is at the bottom, so
+  // the bottom one had better be it.
+  for (unsigned k = 0; k < 257; k++)
+    if (cnt[k]) fprintf(stderr, "LIVE size=%u count=%llu bytes=%llu\n", k == 256 ? 99999 : k*16, cnt[k], byt[k]);
   // THE NUMBER AND ITS HEALTH, on one line. Load factor is slots used over slots available, so a
   // reading at 0.95 is one whose insertions were competing for the last few slots even when nothing
   // was lost yet. lost_insert and lost_chain are exact: they count the probe budgets that ran out.
@@ -74,6 +83,4 @@ __attribute__((destructor)) static void report(void) {
     fprintf(stderr, "LIVE SATURATED: this counter dropped %llu insertion(s) and truncated %llu probe chain(s); every number on this line is void\n",
             lost_insert, lost_chain);
   }
-  for (unsigned k = 0; k < 257; k++)
-    if (cnt[k]) fprintf(stderr, "LIVE size=%u count=%llu bytes=%llu\n", k == 256 ? 99999 : k*16, cnt[k], byt[k]);
 }
