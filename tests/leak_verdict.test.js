@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { judge, capVerdict } from '../tools/leak/verdict.mjs';
+import { judge, capVerdict, rssResolution, rssUndecidable, PAGE_SWING_BYTES } from '../tools/leak/verdict.mjs';
 import { SHAPES } from '../tools/leak/shapes.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -111,4 +111,52 @@ test('the gate counts a freed row over its cap, not only a bounded one', () => {
   assert.equal(r.status, 1, `the gate must red a freed row over its cap; it exited ${r.status}\n${out}`);
   assert.match(out, /FAIL no row over the total it declares/, `the gate must fail its cap bucket\n${out}`);
   assert.match(out, /vecint 4350 B at n=10000 against cap 4262 B/, `the failure must name the row and its number\n${out}`);
+});
+
+// A ROW THAT DECLARES ONLY rowN IS STILL A ROW WITH AN n. The RSS witness's resolution is one page of
+// swing over that n, and the gate read the table's n and the record's n and nothing else: a row
+// carrying only rowN got null, null fell through the `res !== null` guard, and the row was classed
+// DECIDABLE. The four bytes rows carry rowN=100,000, where 3.25 B/iteration makes "decidable" right by
+// luck - the class was open and the instance was lucky. This is the class, at the size where the
+// gate's own rule says the witness cannot speak: n=2,000, 162.5 B/iteration, twenty times the 8 B bar.
+test('a row that declares only rowN is classed by the resolution its own n implies', () => {
+  assert.equal(PAGE_SWING_BYTES, Math.round(0.31 * 1024 * 1024));
+  assert.equal(rssResolution({}, { rowN: 2000 }), PAGE_SWING_BYTES / 2000);
+  assert.equal(rssResolution({}, { rowN: 100000 }), PAGE_SWING_BYTES / 100000);
+  // The table's n wins over the record's, because it is the row's own declaration.
+  assert.equal(rssResolution({ n: 2000 }, { rowN: 100000 }), PAGE_SWING_BYTES / 2000);
+  // Nothing declared is the one case with no resolution, and it stays null rather than becoming 0 -
+  // which is the value that made the missing field look like a decidable row.
+  assert.equal(rssResolution({}, {}), null);
+  assert.equal(rssUndecidable({}, { rowN: 2000 }, 8), true);
+  assert.equal(rssUndecidable({}, { rowN: 100000 }, 8), false);
+});
+
+test('the gate names a row that declares only rowN as undecidable, and does not count it', () => {
+  const n = 10000;
+  const rows = SHAPES.map((s) => {
+    const base = {
+      backend: 'llvm', shape: s.shape, expect: s.expect, instrument: 'exact counter',
+      rowN: n, blocksPer: 0, bytesPer: 0, allocsPer: 2, exactDeltaBlocks: 0, exactDeltaBytes: 0,
+    };
+    if (s.expect === 'leak') { base.blocksPer = s.floorBlocks ?? 1.8; base.bytesPer = s.floor ?? 30; }
+    if (typeof s.capBytes === 'number') { base.capBytes = s.capBytes; base.atN = s.atN; base.boundedBytes = s.capBytes; base.boundedAt = s.atN; }
+    if (s.kind === 'bounded') { base.boundedBytes = s.capBytes; base.boundedAt = s.atN; }
+    return base;
+  });
+  // `string` declares no n in the table, so its record's rowN is the only n it has - the shape a row
+  // gets when it is measured at its own size. At 2,000 the witness cannot decide on it.
+  const stringRow = rows.find((r) => r.shape === 'string');
+  stringRow.rowN = 2000;
+
+  const dir = mkdtempSync(join(tmpdir(), 'ruu-leak-gate-'));
+  const log = join(dir, 'captured.json');
+  writeFileSync(log, JSON.stringify({ n, threshold: 8, rows }));
+  const r = spawnSync(process.execPath, [join(root, 'tools/leak-gate.mjs'), `--check-only=${log}`, '--backend=llvm', `--n=${n}`], { encoding: 'utf8' });
+  rmSync(dir, { recursive: true, force: true });
+
+  const out = `${r.stdout || ''}${r.stderr || ''}`;
+  assert.equal(r.status, 0, `the gate must pass this tree; it exited ${r.status}\n${out}`);
+  assert.match(out, /string \(n=2000, 162\.5 B\/iteration of page granularity\)/,
+    `the gate must name the row that declares only rowN as one the witness cannot decide, with the resolution its own n implies\n${out}`);
 });

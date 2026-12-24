@@ -49,7 +49,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SHAPES } from './leak/shapes.mjs';
-import { judge, pairResidual } from './leak/verdict.mjs';
+import { judge, pairResidual, PAGE_SWING_BYTES, rssResolution, rssUndecidable } from './leak/verdict.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // The shapes that must never disappear from the tool's table. Presence only: this is what catches a
@@ -65,8 +65,8 @@ const EXPECT_OF = new Map(SHAPES.map((s) => [s.shape, s.expect]));
 // forget. A floor is a measurement, not a budget, and it is never widened to make a row green.
 const ROW_OF = new Map(SHAPES.map((s) => [s.shape, s]));
 const BAR = 8;
-// One page of peak-RSS swing: the witness's resolution at a row's n is this divided by n.
-const PAGE_SWING_BYTES = Math.round(0.31 * 1024 * 1024);
+// One page of peak-RSS swing, and the rule that turns it into a resolution at a row's n, live in
+// tools/leak/verdict.mjs: one definition, because a second copy is a second thing to forget.
 
 const argOf = (name, dflt) => {
   const hit = process.argv.find((a) => a.startsWith(`--${name}=`));
@@ -263,17 +263,16 @@ if (doc) {
     // So the count is over the rows that can decide, and the rows that cannot are named with the
     // number that says why. Suppressing them would hide that the instrument cannot see there; a
     // count that includes them says something the instrument does not know.
-    const resolutionOf = (r) => {
-      const n = Number((ROW_OF.get(r.shape) || {}).n ?? r.n ?? 0);
-      return n > 0 ? PAGE_SWING_BYTES / n : null;
-    };
-    const undecidable = nativeRows.filter((r) => { const res = resolutionOf(r); return res !== null && res >= BAR; });
+    // THE ROW'S OWN n, from whichever field it declares - the table's n, the record's n, or the
+    // record's rowN. Reading only the first two left every row that declares only rowN unclassified.
+    const resolutionOf = (r) => rssResolution(ROW_OF.get(r.shape), r);
+    const undecidable = nativeRows.filter((r) => rssUndecidable(ROW_OF.get(r.shape), r, BAR));
     const decidable = nativeRows.filter((r) => !undecidable.includes(r));
     const witnesses = decidable.filter((r) => typeof r.blocksPer === 'number' && typeof r.perIter === 'number'
       && r.bytesPer <= r.blocksPer * 0 && r.perIter > r.bytesPer + BAR);
     console.log(`witness: ${witnesses.length} row${witnesses.length === 1 ? '' : 's'} where peak RSS grew more than the row's own bytes plus the ${BAR} B noise bar while the exact counter read flat${witnesses.length ? ` (${witnesses.map((r) => `${r.shape} +${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} counted`).join('; ')})` : ''}`);
     if (undecidable.length) {
-      console.log(`witness: ${undecidable.length} row${undecidable.length === 1 ? '' : 's'} are measured at an n where ONE PAGE SWING exceeds the ${BAR} B bar, so peak RSS cannot decide anything on them and they are NOT counted above: ${undecidable.map((r) => `${r.shape} (n=${(ROW_OF.get(r.shape) || {}).n ?? r.n}, ${resolutionOf(r).toFixed(1)} B/iteration of page granularity)`).join('; ')} - their counter verdict stands and their RSS is not evidence either way`); 
+      console.log(`witness: ${undecidable.length} row${undecidable.length === 1 ? '' : 's'} are measured at an n where ONE PAGE SWING exceeds the ${BAR} B bar, so peak RSS cannot decide anything on them and they are NOT counted above: ${undecidable.map((r) => `${r.shape} (n=${(ROW_OF.get(r.shape) || {}).n ?? r.n ?? r.rowN}, ${resolutionOf(r).toFixed(1)} B/iteration of page granularity)`).join('; ')} - their counter verdict stands and their RSS is not evidence either way`); 
     }
   }
 }
