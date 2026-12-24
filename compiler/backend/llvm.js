@@ -7519,7 +7519,7 @@ export class Generator {
     sub.blocks.push(`${sub.curLabel}:`);
     sub.blocks.push(...sub.cur);
     const paramsText = ['ptr %p_self', ...rest.map((p, i) => `${paramLtys[i]} %p_${p.name}`)].join(', ');
-    this.helpers.push(`define ${retLty} @${fname}(${paramsText}) {\n${sub.blocks.join('\n')}\n}`);
+    this.helpers.push(`define ${retLty} @${fname}(${paramsText}) {\n${sub.finishText()}\n}`);
     return fname;
   }
 
@@ -8383,16 +8383,44 @@ class FnGen {
 
   // The address of a module var for the current thread. A module var is a thread-local global, so
   // every load or store written through the global's own address re-runs the TLS lookup; the
-  // address is resolved once per function (run() emits it in the entry block) and reused.
+  // address is resolved once per function and reused.
+  //
+  // PLACEMENT IS STRUCTURAL, NOT A LIST OF NAMES. The call is not emitted where the access happens:
+  // it goes into a pending list and body() splices the list into the function's ENTRY block, which
+  // dominates every use in the function. Two earlier versions tried to name the vars up front and
+  // resolve them in the entry block, and both were wrong in the same way - the list is a second
+  // account of what the body touches, and the two accounts disagree. A closure body is emitted by a
+  // FnGen that skips run(), so it was never in the list at all: the store in a loop body resolved
+  // there and a read after the loop used a value its block does not dominate ("Instruction does not
+  // dominate all uses!", zig cc, tests/modvar-tls-hoist/closure_store.ruu). A var the runtime inserts
+  // would have the same fate. Deferring the emission removes the question: whatever asks for an
+  // address, in whatever function, gets it in that function's entry block, once.
   tlsAddr(ptr) {
     if (!this.tlsCache) this.tlsCache = new Map();
     let a = this.tlsCache.get(ptr);
     if (!a) {
       a = this.reg();
-      this.ins(`  ${a} = call ptr @llvm.threadlocal.address.p0(ptr ${ptr})`);
+      (this.tlsPending ??= []).push(`  ${a} = call ptr @llvm.threadlocal.address.p0(ptr ${ptr})`);
       this.tlsCache.set(ptr, a);
     }
     return a;
+  }
+
+  // The function's text, with the deferred thread-local resolutions spliced into the entry block.
+  // Every assembly site goes through here, which is what makes the placement hold for a function
+  // body, an async body and a closure body alike. NOT called body(): FnGen.body(block) already
+  // emits a block's statements, and the first version of this method silently replaced it, which
+  // turned every function into a crash on the first statement it tried to emit.
+  finishText() {
+    if (this.tlsPending && this.tlsPending.length) {
+      // The first label in blocks is the entry block: startBlock() pushes the label it is leaving,
+      // and a FnGen starts on 'entry'. Splicing after it puts the calls before the entry block's
+      // terminator and therefore before every use.
+      const i = this.blocks.findIndex((l) => /^[A-Za-z0-9._$]+:$/.test(l));
+      this.blocks.splice(i < 0 ? 0 : i + 1, 0, ...this.tlsPending);
+      this.tlsPending = [];
+    }
+    return this.blocks.join('\n');
   }
 
   startBlock(label) {
@@ -8433,12 +8461,10 @@ class FnGen {
     // References can outlive a read of the binding. Keep their strings immutable.
     this.localAppend = true;
     this.borrowedLocals = new Set();
-    const tlsNames = new Set();
     const pending = [f.body];
     while (pending.length) {
       const n = pending.pop();
       if (!n || typeof n !== 'object') continue;
-      if (n.type === 'Path' && n.segments.length === 1 && this.g.globalVars.has(n.segments[0])) tlsNames.add(n.segments[0]);
       if (n.type === 'Borrow') {
         let root = n.operand;
         while (root && ['Paren', 'Field', 'Index'].includes(root.type)) root = root.expr ?? root.object;
@@ -8447,18 +8473,9 @@ class FnGen {
       }
       for (const [k, v] of Object.entries(n)) if (k !== 'ty') pending.push(v);
     }
-    // Module vars read or written anywhere in the body: resolve their thread-local addresses once,
-    // here in the entry block, so a loop body does not pay a TLS lookup per iteration.
+    // No name list and no eager pass: tlsAddr defers each resolution and body() splices them into
+    // this function's entry block, so a var the body walk never saw is placed correctly too.
     this.tlsCache = new Map();
-    for (const name of tlsNames) {
-      const v = this.g.globalVars.get(name);
-      this.tlsAddr(v.ptr);
-      // The initialization flag is read at every access, and its own address has to be resolved in
-      // the entry block too. Resolving it lazily put the call in whichever block saw the first
-      // access, so a loop body's store resolved it there and a read in a sibling block used it
-      // without being dominated by it ("Instruction does not dominate all uses!").
-      this.tlsAddr(v.ready);
-    }
     const params = f.params.map((p, i) => `${this.sig.params[i].lty} %p_${p.name}`).join(', ');
     f.params.forEach((p, i) => {
       const { lty, ty } = this.sig.params[i];
@@ -8517,7 +8534,7 @@ class FnGen {
     }
     this.blocks.push(`${this.curLabel}:`);
     this.blocks.push(...this.cur);
-    return `define ${this.sig.ret.lty} @${this.sig.name}(${params}) {\n${this.blocks.join('\n')}\n}`;
+    return `define ${this.sig.ret.lty} @${this.sig.name}(${params}) {\n${this.finishText()}\n}`;
   }
 
   // A generated helper body (invariant checks) that is not an IR function.
@@ -8530,7 +8547,7 @@ class FnGen {
     }
     this.blocks.push(`${this.curLabel}:`);
     this.blocks.push(...this.cur);
-    return `${header} {\n${this.blocks.join('\n')}\n}`;
+    return `${header} {\n${this.finishText()}\n}`;
   }
 
   body(block) {
@@ -13323,7 +13340,7 @@ FnGen.prototype.closureLit = function (e) {
   sub.blocks.push(`${sub.curLabel}:`);
   sub.blocks.push(...sub.cur);
   const paramsText = ['ptr %env', ...e.params.map((p, i) => `${paramLtys[i]} %p_${p.name}`)].join(', ');
-  this.g.helpers.push(`define ${retLty} @${name}(${paramsText}) {\n${sub.blocks.join('\n')}\n}`);
+  this.g.helpers.push(`define ${retLty} @${name}(${paramsText}) {\n${sub.finishText()}\n}`);
 
   const env = this.reg();
   this.ins(`  ${env} = call ptr @ruu_rt_alloc(i64 ${(3 + caps.length) * 8})`);
