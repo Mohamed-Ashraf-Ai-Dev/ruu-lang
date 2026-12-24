@@ -74,6 +74,17 @@ function launchOutcomeText(outcome, { ceilingMs, exit, stderr }) {
   return `the browser started and printed no DevTools endpoint within ${ceilingMs} ms (exit null: the process was alive and silent): ${tail}`;
 }
 
+// KILLING THE CHILD IS NOT ENOUGH. Chrome starts renderer and gpu children, and a shell wrapper in a
+// test starts its own; they inherit the stderr pipe, so a killed parent whose children still hold that
+// pipe keeps the node process alive. Measured on this change: a failed launch returned at 3.2 s and the
+// process exited at 21 s, held by the wrapper's `sleep`. So the browser is spawned as its own process
+// group and the GROUP is killed - which is also what makes the launch failure cost the ceiling and
+// nothing after it.
+function killTree(child) {
+  if (!child || !child.pid) return;
+  try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* already gone */ } }
+}
+
 function launchOnce(args, { bin, ceilingMs, attempt, attempts, tailArgs }) {
   return new Promise((resolve, reject) => {
     const profile = mkdtempSync(join(tmpdir(), 'ruu-cdp-'));
@@ -88,9 +99,9 @@ function launchOnce(args, { bin, ceilingMs, attempt, attempts, tailArgs }) {
       ...tailArgs,
       // stdout is IGNORED, not piped: nothing reads it, and an unread pipe blocks a child that writes
       // more than a buffer to it. Only stderr carries the endpoint line.
-    ], { stdio: ['ignore', 'ignore', 'pipe'] });
+    ], { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
     const discard = () => {
-      try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      killTree(child);
       try { rmSync(profile, { recursive: true, force: true }); } catch { /* the tmpdir reaper gets it */ }
     };
     const fail = (outcome) => {
@@ -298,7 +309,7 @@ export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 
   } finally {
     cdp?.close();
     if (launched) {
-      launched.child.kill('SIGKILL');
+      killTree(launched.child);
       if (launched.child.exitCode === null && launched.child.signalCode === null) {
         await new Promise((resolve) => launched.child.once('exit', resolve));
       }
@@ -375,7 +386,7 @@ export async function webglCapability({ args = GL_ARGS } = {}) {
     return { ok: Boolean(first), contexts, renderer: first ? first.renderer : null, state: boxState() };
   } finally {
     try { cdp?.close(); } catch { /* already closed */ }
-    try { launched.child.kill('SIGKILL'); } catch { /* already gone */ }
+    killTree(launched.child);
     try { rmSync(launched.profile, { recursive: true, force: true }); } catch { /* the tmpdir reaper gets it */ }
   }
 }
