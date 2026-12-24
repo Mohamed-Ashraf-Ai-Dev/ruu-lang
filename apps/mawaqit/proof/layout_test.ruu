@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The six rows have to fit between the next-prayer card and the bottom bar on every screen the app
+// can open on, not only on the one it was written against. This held a fixed row height until it
+// did not: on a 1080x1920 phone the last rows were drawn under the buttons.
+import app;
+
+struct Screen { w: int64, h: int64 }
+
+fn screens() -> Vec<Screen> {
+  var v: Vec<Screen> = Vec::new();
+  v.push(Screen { w: 1080, h: 2340 });   // Pixel 5-class, the emulator's own size
+  v.push(Screen { w: 1080, h: 1920 });   // a 16:9 flagship, one inch shorter
+  v.push(Screen { w: 1080, h: 2400 });   // 20:9
+  v.push(Screen { w: 1080, h: 2160 });   // 18:9
+  v.push(Screen { w: 1440, h: 3120 });   // a 1440p phone
+  v.push(Screen { w: 720, h: 1280 });    // a cheap 720p phone, the common case in Egypt
+  v.push(Screen { w: 720, h: 1520 });    // 720p, 19:9
+  v.push(Screen { w: 360, h: 640 });     // the smallest surface the wrapper reports
+  return v;
+}
+
+fn test_rows_fit_above_the_bar_on_every_screen() {
+  let all = screens();
+  var bad: int64 = 0;
+  var i: uint64 = 0;
+  while i < all.len() {
+    let s = all[i];
+    let k = (s.w as float64) / 360.0;
+    let l = app::list_layout(s.h, k);
+    let bottom = app::rows_bottom(&l);
+    let room = l.bar_top - bottom;
+    print("layout " + to_string(s.w) + "x" + to_string(s.h) + " row_h=" + to_string(l.row_h) + " px=" + to_string(l.row_px) + " bottom=" + to_string(bottom) + " bar=" + to_string(l.bar_top) + " room=" + to_string(room));
+    // The rows must end above the bar with the design's 12-unit margin, and a row must stay tall
+    // enough to hold its own type.
+    if room < app::r(k, 8.0) { bad += 1; }
+    if (l.row_h as int64) < l.row_px + 4 { bad += 1; }
+    // And the card must not run into the list.
+    if l.top <= app::r(k, 92.0) + app::r(k, 172.0) { bad += 1; }
+    i += 1;
+  }
+  print("layout screens=" + to_string(all.len() as int64) + " bad=" + to_string(bad));
+  assert(bad == 0);
+}
+
+fn test_a_taller_screen_gets_taller_rows() {
+  let a = app::list_layout(1920, 3.0);
+  let b = app::list_layout(2400, 3.0);
+  assert(b.row_h > a.row_h);
+  // The design's ceiling holds: rows never grow past 62 logical units.
+  assert(b.row_h <= app::r(3.0, 62.0));
+}

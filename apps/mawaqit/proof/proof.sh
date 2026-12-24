@@ -26,6 +26,9 @@ say "== 2+3. the fixture rows and the app's decisions"
 if ! node bin/ruu.js test apps/mawaqit/proof/fixture_test.ruu --module-root=apps/mawaqit --fs-root=apps/mawaqit/proof; then
   bad "the proof tests failed"
 fi
+if ! node bin/ruu.js test apps/mawaqit/proof/layout_test.ruu --module-root=apps/mawaqit; then
+  bad "the layout tests failed: the six rows do not fit some screen"
+fi
 if ! node bin/ruu.js run apps/mawaqit/proof/selftest.ruu --module-root=apps/mawaqit > /tmp/mawaqit-selftest.txt 2>&1; then
   bad "the host selftest did not run"
 fi
