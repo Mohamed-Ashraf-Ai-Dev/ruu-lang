@@ -11100,6 +11100,19 @@ FnGen.prototype.exprInner = function (e) {
       const addr = slotAddr(this, obj.text, index, fieldTy);
       const r = this.reg();
       this.ins(`  ${r} = load ${lty}, ptr ${addr}`);
+      // A FIELD READ TAKEN STRAIGHT OFF A CALL RESULT frees the block the callee returned: it is a
+      // temporary nothing else can reach, the read is its only use, and the proof that it is fresh is
+      // the same freshStructReturn the binding rule uses. Measured before this: `mkh(i).a` cost 1.00
+      // block / 24.0 B per iteration while `let h = mkh(i); h.a` and a struct literal were both flat,
+      // so the block was the call's and nobody freed it.
+      // Restricted to a SCALAR field on purpose: for an aggregate or a string the loaded value is a
+      // pointer whose ownership the field-read rule has yet to decide, and freeing the block under it
+      // would leave a stale read rather than a leak.
+      if (e.object.type === 'Call' && obj.lty === 'ptr' && !isAggType(fieldTy) && typeName(fieldTy) !== 'string'
+        && e.object.callee?.type === 'Path' && Array.isArray(e.object.callee.segments)
+        && freshStructReturn(this.g, this.g.fnByName?.get(e.object.callee.segments.join('::')))) {
+        this.ins(`  call void @ruu_rt_free(ptr ${obj.text})`);
+      }
       return placeRead(new V(lty, r, typeName(fieldTy), fieldTy));
     }
     case 'Index': {
