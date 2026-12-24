@@ -207,7 +207,12 @@ if (doc) {
     // is the shared judge's, in tools/leak/verdict.mjs, so this file cannot drift from the measurement.
     const answerMoved = nativeRows.filter((r) => String(verdictOf(r)).startsWith('THE ANSWER MOVED'));
     const answerDeclared = nativeRows.filter((r) => r.answerExpected != null);
-    const overCap = nativeRows.filter((r) => r.kind === 'bounded' && typeof r.boundedBytes === 'number' && r.boundedBytes > r.capBytes);
+    // BY THE DECLARATION, NOT BY THE KIND. This filtered on `kind === 'bounded'`, which agrees with a
+    // filter on capBytes for every row that existed before a freed row carried one - and disagrees on
+    // exactly the rows the caps exist for. A row that declares a total and was not measured is red
+    // too: silence is not a pass.
+    const overCap = nativeRows.filter((r) => typeof r.capBytes === 'number'
+      && (typeof r.boundedBytes !== 'number' || r.boundedBytes > r.capBytes));
     const staleDecl = nativeRows.filter((r) => r.expect === 'leak' && r.kind !== 'bounded' && typeof r.blocksPer === 'number' && (() => {
       const row = ROW_OF.get(r.shape) || {};
       return !(r.bytesPer >= (row.floor ?? 0) && r.blocksPer >= (row.floorBlocks ?? 0));
@@ -216,21 +221,23 @@ if (doc) {
     else fail('every row judged by the exact counter', `not judged: ${unjudged.map((r) => r.shape).join(', ')} - a row the counter could not measure is not a green`);
     if (!answerMoved.length) ok('every declared answer is the answer its fixture printed', `${answerDeclared.length} of ${nativeRows.length} llvm rows declare one; the other ${nativeRows.length - answerDeclared.length} make a count-only claim`);
     else fail('every declared answer is the answer its fixture printed', `the row and its fixture disagree: ${answerMoved.map((r) => `${r.shape}: printed "${r.answerActual}" at n=${r.rowN}, declares "${r.answerExpected}"`).join('; ')}`);
-    if (!overCap.length) ok('no bounded row over its cap', 'every bounded row is at or under the total it declares');
-    else fail('no bounded row over its cap', `over the total they declare: ${overCap.map((r) => `${r.shape} ${r.boundedBytes} B at n=${r.boundedAt} against cap ${r.capBytes} B`).join(', ')}`);
+    if (!overCap.length) ok('no row over the total it declares', 'every row that declares a cap is at or under it');
+    else fail('no row over the total it declares', `over the total they declare: ${overCap.map((r) => `${r.shape} ${r.boundedBytes ?? 'NOT MEASURED'} B at n=${r.boundedAt ?? r.atN} against cap ${r.capBytes} B`).join(', ')}`);
     if (!freedLeaks.length) ok('no program red', 'every row the table says frees reports the same [blocks, bytes] at n and 2n');
     else fail('no program red', `leaking where the table says freed: ${freedLeaks.map((r) => `${r.shape}: ${pairResidual(r)}`).join('; ')}`);
     // THE CEILING IS THE SHARED JUDGE'S VERDICT, not a second comparison here: after the verdict moved
     // into tools/leak/verdict.mjs, a rule about what a row's verdict is has exactly one home, and a
     // check that re-derived the comparison would be the drift that refactor removed.
     const ceilBreach = nativeRows.filter((r) => String(verdictOf(r)).startsWith('CEILING BREACHED'));
-    // COVERAGE, IN THE LINE ITSELF. A ceiling is a declaration a row makes, and only some rows make
-    // one: 7 of the 48 today. "0 ceiling breached" is then true of those 7 and silent about the other
-    // 41, which reads as a statement about the whole table - the same shape as every other number
-    // tonight that was true and covered a seventh of what it named. So the count of rows that
-    // actually carry a ceiling is printed beside it, and every quote of this line carries its own
-    // limit. The expensive half - a ceiling on every row that can fail upward - is the ceilings row,
-    // not this line: this only stops the green from overstating what was judged.
+    // COVERAGE, IN THE LINE ITSELF, AS A RULE RATHER THAN A COUNT. A ceiling here is a PER-ITERATION
+    // rate, only the rows that declare one are held to it, and no row's ceiling can see a one-time
+    // allocation: a constant allocated once reads the same at n and at 2n, so it cancels in the pair
+    // and sits under any rate. The mechanism that can see it is a declared TOTAL (`capBytes` at
+    // `atN`), judged for every row that carries one whatever its kind. This line prints the count of
+    // rows carrying a ceiling so a green cannot read as a statement about the whole table; the rule
+    // above is why that count is not the coverage it looks like. It carried the count 7 of 48 here
+    // once, which was wrong on both numbers within a week - a comment that carries a count will be
+    // wrong again, so it carries the rule.
     const ceilingRows = nativeRows.filter((r) => {
       const row = ROW_OF.get(r.shape) || {};
       return row.ceilBlocks != null || row.ceil != null;
