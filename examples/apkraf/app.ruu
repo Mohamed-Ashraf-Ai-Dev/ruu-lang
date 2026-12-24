@@ -377,17 +377,21 @@ fn txt(a: &App) -> Txt {
 // Contrast is a decision, not a default. The kit ships a muted grey that is a hint on a white
 // card and nearly invisible on a dark one; these are the pairs this app ships with:
 // light #4B5058 on #FFFFFF (8.9:1) and dark #C7CBD4 on #121212 (11.4:1).
+//
+// The border is the separator, and a separator has to be seen as a line rather than guessed at:
+// light #C0C5CF on #F7F8FA (1.63:1, was #DDDFE4 at 1.25:1), dark #45484E on #121212 (2.04:1,
+// was #3A3F49 at 1.77:1).
 fn theme(a: &App) -> kit::Theme {
   var t = kit::light();
   if a.dark { t = kit::dark(); }
   if a.dark {
     t.muted = 0xC7CBD4;
-    t.border = 0x3A3F49;
+    t.border = 0x45484E;
     t.card_bg = 0x1C1F24;
     t.bg = 0x121212;
   } else {
     t.muted = 0x4B5058;
-    t.border = 0xDDDFE4;
+    t.border = 0xC0C5CF;
     t.card_bg = 0xFFFFFF;
     t.bg = 0xF7F8FA;
   }
@@ -460,10 +464,33 @@ fn btn_style(a: &App) -> kitbutton::Style {
   return kitbutton::style(th.card_bg, th.card_fg, th.border, th.fg, th.border, th.muted, 12);
 }
 
+// The label that sits ON the accent is not the label that sits on a card. The accent is a deep
+// blue in the light theme and a light blue in the dark one, so white clears 5.57:1 on the light
+// accent and only 2.55:1 on the dark one - the same white that is right in one theme is the chip
+// that started this in the other. Measured on the 1080 device capture, not by eye.
+// A control's outline and a separator are two jobs and they cannot share one colour: a separator is
+// meant to be seen as a line at 1.6:1, and a radio ring at that weight disappears on the page. The
+// ring is a control, so it clears 3:1 against both surfaces it is drawn on.
+// light #747983 on #F7F8FA (4.11:1) and on #FFFFFF (4.37:1); dark #767D8A on #121212 (4.52:1) and
+// on #1C1F24 (3.99:1). The light ring is set for the state the detail sheet puts the list in: behind
+// the sheet the list is dimmed to #B4B5B6 and #8A8F99 fell to 2.88:1 there, which is the same ring
+// unreadable in the one state a person sees it in while the sheet is open.
+fn ring_colour(a: &App) -> int64 {
+  if a.dark { return 0x767D8A; }
+  return 0x747983;
+}
+
+fn on_accent(a: &App) -> int64 {
+  if a.dark { return 0x121212; } // 7.36:1 on #66A3FF
+  return 0xFFFFFF;               // 5.57:1 on #0066CC
+}
+
 // The one filled button on a screen: the action the screen exists for.
 fn primary_style(a: &App) -> kitbutton::Style {
   let th = theme(a);
-  return kitbutton::style(th.accent, 0xFFFFFF, th.fg, 0xFFFFFF, th.border, th.muted, 12);
+  // pressed inverts to the text colour, so the pressed label is the page colour, not white:
+  // white on the dark theme's #F5F5F5 is 1.09:1, and #121212 on it is 17.18:1.
+  return kitbutton::style(th.accent, on_accent(a), th.fg, th.bg, th.border, th.muted, 12);
 }
 
 fn chip(a: &App, label: string, id: int64, active: bool) -> kit::Box {
@@ -474,7 +501,7 @@ fn chip(a: &App, label: string, id: int64, active: bool) -> kit::Box {
   row.cross = "center";
   var l = kit::leaf(label, kit::hug(), kit::hug());
   l.fg = th.muted;
-  if active { l.fg = 0xFFFFFF; }
+  if active { l.fg = on_accent(a); }
   let lfg = l.fg;
   kit::add(&mut row, l);
   var o = kit::card(row, 10, 0);
@@ -724,7 +751,7 @@ fn build_row(a: &App, fk: &kitfont::FontKit, k: int64, ei: int64) -> kit::Box {
   ring.cross_size = SZ(22);
   ring.radius = S(11);
   ring.cross = "center";
-  ring.bg = th.border;
+  ring.bg = ring_colour(a);
   if selected {
     ring.bg = th.accent;
     ring.pad = P(7);

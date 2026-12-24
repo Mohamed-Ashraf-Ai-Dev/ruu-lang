@@ -3,11 +3,13 @@
 #
 #   sh apps/tools/gate.sh [capture.png]
 #
-# Three checks, each with a case that must fail:
+# Five checks, each with a case that must fail:
 #   1. the capture harness refuses to pick a device pixel ratio for you
 #   2. a picture with a low-contrast element is refused, and a picture without one passes
 #   3. a program that draws with the bitmap fallback without saying so is refused, and one that
 #      does not call it passes
+#   4. an app that claims real type fails when the font layer fell back to the bitmap
+#   5. a word on a filled pill is measured against the pill, not against the page
 #
 # With no argument it uses the focus captures already in /downloads.
 set -eu
@@ -140,6 +142,50 @@ else
   fi
 fi
 
+echo "== 5. label on fill: a word on a filled pill is measured against the pill, not the page"
+node apps/tools/make-chip-fixture.mjs "$WORK/chip-bad.png" "$WORK/chip-good.png" >/dev/null
+if node "$GATE" label-on-fill "$WORK/chip-good.png" >"$WORK/chip-good.log" 2>&1; then
+  echo "   ok: #121212 on #66A3FF passes - $(grep -o '#121212 on #66a3ff *[0-9.]*:1' "$WORK/chip-good.log" | head -1)"
+else
+  echo "   FAIL: the legible chip was refused"; sed 's/^/   /' "$WORK/chip-good.log"; fails=$((fails + 1))
+fi
+if node "$GATE" label-on-fill "$WORK/chip-bad.png" >"$WORK/chip-bad.log" 2>&1; then
+  echo "   FAIL: the illegible chip passed"; fails=$((fails + 1))
+else
+  echo "   ok: refused - $(grep -o '#ffffff on #66a3ff *[0-9.]*:1 *[0-9]* px, run [0-9]* px (mean [0-9.]*) *FAIL' "$WORK/chip-bad.log" | head -1)"
+fi
+echo "== 5b. label on fill: the device captures"
+for shot in list detail dark; do
+  f="${CAPTURES:-/downloads}/raf2-$shot-1080x2400.png"
+  [ -f "$f" ] || f="$WORK/$shot.png"
+  if [ ! -f "$f" ]; then echo "   PENDING: no raf2-$shot capture in ${CAPTURES:-/downloads}"; pending=$((pending + 1)); continue; fi
+  if node "$GATE" label-on-fill "$f" >"$WORK/lof-$shot.log" 2>&1; then
+    echo "   ok: $shot - $(tail -1 "$WORK/lof-$shot.log")"
+  else
+    echo "   FAIL: $shot - $(grep FAIL "$WORK/lof-$shot.log" | head -1)"; fails=$((fails + 1))
+  fi
+done
+
+echo "== 5c. separators: a line is measured against the page, at the floor a line has"
+node apps/tools/make-chip-fixture.mjs "$WORK/chip-bad.png" "$WORK/chip-good.png" "$WORK/sep-bad.png" >/dev/null
+if node "$GATE" separator "$WORK/sep-bad.png" --fg='#dddfe4' --bg='#f7f8fa' --floor=1.6 >"$WORK/sep-bad.log" 2>&1; then
+  echo "   FAIL: the old 1.25:1 line passed a 1.6 floor"; fails=$((fails + 1))
+else
+  echo "   ok: refused - $(sed -n '2p' "$WORK/sep-bad.log" | sed 's/^ *//')"
+fi
+for pair in "list:#c0c5cf:#f7f8fa:1.6" "dark:#45484e:#121212:2.0"; do
+  shot=${pair%%:*}; rest=${pair#*:}
+  fg=${rest%%:*}; rest=${rest#*:}
+  bg=${rest%%:*}; floor=${rest#*:}
+  f="${CAPTURES:-/downloads}/raf2-$shot-1080x2400.png"
+  if [ ! -f "$f" ]; then echo "   PENDING: no raf2-$shot capture in ${CAPTURES:-/downloads}"; pending=$((pending + 1)); continue; fi
+  if node "$GATE" separator "$f" --fg="$fg" --bg="$bg" --floor="$floor" >"$WORK/sep-$shot.log" 2>&1; then
+    echo "   ok: $shot - $(sed -n '2p' "$WORK/sep-$shot.log" | sed 's/^ *//')"
+  else
+    echo "   FAIL: $shot - $(sed -n '2p' "$WORK/sep-$shot.log" | sed 's/^ *//')"; fails=$((fails + 1))
+  fi
+done
+
 echo
 if [ "$fails" -gt 0 ]; then
   echo "visual gate: $fails check(s) FAILED"
@@ -149,4 +195,4 @@ if [ "$pending" -gt 0 ]; then
   echo "visual gate: the checks that could run passed; $pending pending (see above - pending is not a pass)"
   exit 0
 fi
-echo "visual gate: PASS (4 checks, each with a case that goes red)"
+echo "visual gate: PASS (5 checks, each with a case that goes red)"
