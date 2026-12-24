@@ -258,7 +258,10 @@ nested function declarations.
 
 **S5.2** A function is `fn name(params) -> T` with an optional body, optional contracts (S8.3) and
 an optional `async` (S9.4). Parameters are `name: T`; a parameter may be a reference (`&T`, `&mut
-T`). A function that can reach its end without returning a value is `E0204`.
+T`), or marked `borrowed`, which promises the callee does not keep it: the value belongs to the
+caller, and returning it, placing it in a struct literal or assigning it into a field or element is
+`E0708`. `borrowed` with `mut`, `borrowed` on a move type, and `borrowed` on an `extern` parameter
+are `E0709`. A function that can reach its end without returning a value is `E0204`.
 
 **S5.3** A struct is `struct Name { field: T, ..., invariant expr }`. The invariant is checked when
 a struct literal is built and after every assignment to one of its fields. A known divergence: when
@@ -672,6 +675,8 @@ stops matching, so a code cannot exist in the compiler and be missing here.
 | `E0705` | assigning to a borrowed place | A borrowed place cannot be assigned: end the borrow first, then assign. |
 | `E0706` | value may be read before it is assigned | The value may be read before it is assigned: give it an initial value at the declaration, or assign on every path. |
 | `E0707` | a reference outlives the value it borrows | The reference outlives the value it borrows: move the value out of the block with it, or keep the reference inside the block. |
+| `E0708` | a borrowed parameter is kept past the call | A borrowed parameter belongs to the caller, so it cannot be kept: take it by value if the function stores or returns it, or copy the bytes with a clone. |
+| `E0709` | borrowed is not allowed on this parameter | `borrowed` is a promise that the callee only reads the value: drop `mut`, pass a move type by value or as `&T`, and use it only on a Ruu function parameter (an extern parameter is already the caller's). |
 | `E0800` | concurrency handle misuse, or an unsupported construct in an async function | A concurrency handle is move-only and consumed once (`join`, `close`, `await`): pass it by value, do not clone or format it, and check the async gate in docs/CONCURRENCY.md. |
 | `E0801` | library collections cannot be built with a struct literal | A library collection is built with its constructor (`Vec::new()`, `Vec::from([...])`), not a struct literal. |
 | `E0900` | construct not supported by the checker yet | This version does not implement that construct: `docs/SPEC.md` S3.10 and S12.3 list what is refused, and each has a shape that works instead. |
