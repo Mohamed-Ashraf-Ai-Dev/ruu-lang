@@ -197,9 +197,13 @@ function exact(cmd, args) {
   // its ceiling it used to report 0.10 blocks per iteration for a shape that produces 2.00.
   const lostInsert = Number(m[4]), lostChain = Number(m[5]);
   const saturated = /LIVE SATURATED/.test(r.stderr || '');
+  // THE WHOLE OUTPUT, not only its last line: a row whose value is printed before its summary line
+  // could not be judged on that value at all, and two of the three rows that declare one print their
+  // answer first. Capped so a fixture that prints per iteration cannot make this the memory cost.
+  const lines = out.trim() === '' ? [] : out.trim().split('\n').slice(0, 64);
   return {
     blocks: Number(m[1]), bytes: Number(m[2]), load: Number(m[3]), lostInsert, lostChain, saturated, allocs,
-    ran, out: out.trim().split('\n').slice(-1)[0] || '',
+    ran, lines, out: lines.length ? lines[lines.length - 1] : '',
   };
 }
 
@@ -243,7 +247,7 @@ for (const b of BACKENDS) {
     }
     const perIter = (c - a) / rowN;
     // The exact pair, native rows only: on node it counts node's heap, which is not the program's.
-    let blocksPer = null, bytesPer = null, exactErr = null, baselineBlocks = null, ran = null, tail = '';
+    let blocksPer = null, bytesPer = null, exactErr = null, baselineBlocks = null, ran = null, tail = '', outputLines = null;
     // THE NUMBER THAT FAILED, undivided. The pair is judged on an exact zero, so the verdict has to
     // print the residual rather than the two-decimal quotient: a row that prints 0.00 and is called a
     // leak tells a reader nothing.
@@ -278,7 +282,7 @@ for (const b of BACKENDS) {
         // allocates nothing at all, so its pair is flat for the same reason an empty loop's is.
         allocsPer = (e2.allocs - e1.allocs) / rowN;
         exactDeltaBlocks = e2.blocks - e1.blocks; exactDeltaBytes = e2.bytes - e1.bytes;
-        baselineBlocks = e1.blocks; ran = e1.ran && e2.ran; tail = e1.out;
+        baselineBlocks = e1.blocks; ran = e1.ran && e2.ran; tail = e1.out; outputLines = e1.lines;
         exactLoad = e1.load; exactLive = e1.blocks;
       }
     }
@@ -294,10 +298,32 @@ for (const b of BACKENDS) {
     // the row ran at - is judged on that answer as well, so the value and the count fail together.
     // A row with no declared answer is not judged on one; this is not a rule that can be satisfied
     // by writing nothing, because the row that declares an answer is the row that can be caught.
-    const answerExpected = typeof s.ranAnswer === 'function' ? s.ranAnswer(rowN) : null;
-    const answerActual = tail === '' ? null : tail;
-    const answerWrong = answerExpected !== null && !exactErr && answerActual !== answerExpected;
-    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, allocsPer, ran, tail, answerExpected, answerActual, answerWrong });
+    // A ROW DECLARES EITHER ITS WHOLE PRINTED ANSWER (answerLines, in order from the first line) OR
+    // JUST ITS LAST LINE (ranAnswer). answerLines exists because two of the three rows that make a
+    // value claim print the value BEFORE their summary line, and a last-line check could not see it;
+    // the last-line form stays for the twelve rows that already use it.
+    let answerExpected = null, answerActual = null, answerWrong = false, answerWhy = null;
+    if (typeof s.answerLines === 'function') {
+      const want = s.answerLines(rowN);
+      const got = (outputLines || []).slice(0, want.length);
+      answerExpected = want.join(' | ');
+      answerActual = got.join(' | ');
+      if (!exactErr) {
+        for (let i = 0; i < want.length; i++) {
+          if (got[i] !== want[i]) {
+            answerWrong = true;
+            answerWhy = `line ${i + 1} of its output is "${got[i] ?? ''}", and the row declares "${want[i]}"`;
+            break;
+          }
+        }
+      }
+    } else if (typeof s.ranAnswer === 'function') {
+      answerExpected = s.ranAnswer(rowN);
+      answerActual = tail === '' ? null : tail;
+      answerWrong = !exactErr && answerActual !== answerExpected;
+      if (answerWrong) answerWhy = `the fixture printed "${answerActual}" at n=${rowN}, and the row declares "${answerExpected}"`;
+    }
+    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, allocsPer, ran, tail, answerExpected, answerActual, answerWrong, answerWhy });
   }
 }
 
