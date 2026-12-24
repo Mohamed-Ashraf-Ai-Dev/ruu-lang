@@ -113,6 +113,17 @@ reported_not_judged=1`). Nothing is asserted on it. What the instrument still pr
 asserts: the marks are ordered and inside the process's life, `cold_start_ms` is above the floor,
 `pre_main_ms >= 0`, and every field is present and a number.
 
+**WHAT IS JUDGED AND WHAT IS NOT, in one place.** `tools/startup_reconcile.js` judges the program's
+own numbers against each other, with no platform clock involved: `app_ms` must equal
+`wait + draw + blit + swap` exactly, and `cold_start_ms` must equal `pre_main_ms + app_ms` within the
+10 ms tick quantisation (12 ms). Those tolerances come from a mechanism, not from a spread, and a
+clock scaled wrong by 1.4 fails the second identity by 784 ms - which is what the removed bound was
+for, caught now by arithmetic instead of by a tolerance. The platform's `TotalTime` against the
+program's is **reported and not judged**: `platform-outlasts-process` and `end-instants-differ` both
+keep the run, name the numbers, and assert nothing, because the quantity is the same difference of
+two clocks that do not share an end instant whose spread (840 ms) is wider than the 600 ms tolerance.
+A launch of zero or less is still a failure: that is not a measurement, it is an absent one.
+
 ## What is in the frame, and what is not
 
 `examples/android-startup` draws a clear and four filled bars straight into the runtime's
