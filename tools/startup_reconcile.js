@@ -94,10 +94,17 @@ export function reconcile(f) {
       message: `the platform reported a launch of ${total} ms, which cannot be a duration` };
   }
   if (total > cold + CROSS_MS) {
-    return { ok: false, code: 'platform-outlasts-process',
-      message: `the platform's launch (${total} ms) is more than ${CROSS_MS} ms longer than this ` +
-        `process's whole life (${cold} ms). A launch can precede the fork by a little, not by that ` +
-        'much, so one of the two clocks is scaled wrong' };
+    // REPORTED, NOT JUDGED, for the reason that removed this bound from the shell in the first place:
+    // the quantity is cold - total, and five healthy readings on one commit and one image were 307,
+    // 623, 671, -169, 529 - an 840 ms spread against a ${CROSS_MS} ms tolerance. A tolerance smaller
+    // than the spread reports which side of the noise a run landed on, not a wrong clock. A wrong
+    // SCALE is caught by the program's own identity above, which is exact to the tick quantisation and
+    // involves no platform clock at all.
+    return { ok: true, code: 'platform-outlasts-process', preActivity: cold - total,
+      message: `REPORTED, NOT JUDGED: the platform's launch (${total} ms) is more than ${CROSS_MS} ms ` +
+        `longer than this process's whole life (${cold} ms). The program's own phases are consistent, ` +
+        'so this run\'s cold start does not rest on the platform clock; the difference is reported ' +
+        'because the tolerance it was once judged against is smaller than its measured spread' };
   }
   // The activity is launched in the process before main() runs, so if the platform's report ends at
   // this program's first frame its duration cannot be shorter than main-to-first-frame by more than
