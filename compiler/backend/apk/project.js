@@ -89,7 +89,7 @@ export function readZip(buf, limits = {}) {
   return files;
 }
 
-const KNOWN_KEYS = new Set(['name', 'package', 'version', 'versionCode', 'versionName', 'entry', 'icon', 'permissions', 'fullscreen', 'fullBleed', 'orientation', 'caps', 'minSdk', 'targetSdk', 'sign', 'keystore', 'keyAlias', 'keystorePassFile', 'type', 'links', 'queries', 'allowBackup', 'largeHeap', 'windowSoftInputMode', 'services', 'receivers', 'splash']);
+const KNOWN_KEYS = new Set(['name', 'package', 'version', 'versionCode', 'versionName', 'entry', 'icon', 'permissions', 'fullscreen', 'fullBleed', 'orientation', 'caps', 'minSdk', 'targetSdk', 'sign', 'keystore', 'keyAlias', 'keystorePassFile', 'type', 'links', 'queries', 'allowBackup', 'largeHeap', 'windowSoftInputMode', 'services', 'receivers', 'splash', 'label']);
 
 // The components a project may declare for itself. The wrapper's own (the job service, the alarm and
 // boot receivers, the foreground service) are generated from what the program calls; these are the
@@ -139,7 +139,9 @@ export function parseManifest(text, zipName) {
   if (typeof m !== 'object' || m === null || Array.isArray(m)) fail('manifest.not_object', 'ruu.json must be a JSON object');
   for (const k of Object.keys(m)) if (!KNOWN_KEYS.has(k)) fail('manifest.unknown_field', `unknown field "${k}" in ruu.json (known: ${[...KNOWN_KEYS].join(', ')})`);
   const out = {
-    label: m.name ?? zipName,
+    // The launcher label: "label" when the project gives one (any script, Arabic included), and
+    // "name" otherwise - "name" stays the package identifier it has always been.
+    label: m.label ?? m.name ?? zipName,
     pkg: m.package ?? 'dev.ruu.app0',
     versionCode: m.versionCode ?? 1,
     versionName: m.versionName ?? m.version ?? '1.0',
@@ -175,7 +177,7 @@ export function parseManifest(text, zipName) {
     // colour fails the build with the field named, not inside the resource writer.
     splash: splashOf(m.splash),
   };
-  if (typeof out.label !== 'string' || !out.label) fail('manifest.bad_name', '"name" must be a non-empty string');
+  if (typeof out.label !== 'string' || !out.label) fail('manifest.bad_label', '"label" (or "name", when no label is given) must be a non-empty string');
   // One rule, shared with the command-line build (manifest-attrs.js packageProblem): dot-separated
   // segments, each starting with a letter, at least two of them, at most Android's 255 characters.
   const pkgProblem = packageProblem(out.pkg);
