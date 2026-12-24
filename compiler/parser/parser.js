@@ -303,6 +303,14 @@ class Parser {
         if (!this.eatOp(',')) break;
         continue;
       }
+      // `borrowed name: T` - the callee may read the argument but may not keep it. The keyword is
+      // the one an extern result already uses for the same question (who owns this), and it is a
+      // modifier only when a parameter name follows it, so `fn f(borrowed: string)` still declares
+      // a parameter called `borrowed`.
+      const after = this.peekTok(1);
+      const borrowMod = (this.tok.kind === T.Ident || this.tok.kind === T.Keyword) && this.tok.value === 'borrowed'
+        && (after.kind === T.Ident || (after.kind === T.Keyword && after.value === 'mut'));
+      if (borrowMod) this.next();
       const mut = this.eatKw('mut');
       const pname = this.ident().value;
       // `self` may omit its type inside impl and trait bodies.
@@ -311,7 +319,9 @@ class Parser {
       // `name: T = literal` - a caller may leave this argument out. The value is checked in the
       // checker, which keeps it with the declaration rather than with any one call.
       const def = ty && this.eatOp('=') ? this.expr() : null;
-      params.push({ name: pname, mut, ty, def });
+      // `borrowed name: T` and `name: T = literal` are independent modifiers on one parameter, so the
+      // node carries both.
+      params.push({ name: pname, mut, ty, borrowed: borrowMod, def });
       if (!this.eatOp(',')) break;
     }
     this.expectOp(')');
