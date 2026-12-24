@@ -48,6 +48,9 @@ Each entry is one test file, the marker it carries, and what it cannot see.
 - **`tests/canvas_sink_alloc.test.js`** - GAP. It counts buffers and ImageData over 100 frames at
   ratio 1. The buffer is device sized and keyed by the ratio, so a sink that reallocated only when the
   ratio changed would pass. Adding ratio 2 is the next case here.
+- **`tests/chrome_launch_ceiling.test.js`** - INDEPENDENT. It proves the launcher's ceiling and its
+  retry by wrapping `google-chrome` in a script that is slow or that fails; the page it loads is a
+  static ready marker with no canvas and no pixels, so there is nothing for a ratio to change.
 - **`tests/chrome_launch_outcome.test.js`** - INDEPENDENT. It proves the launcher's named failure - a
   binary that is not there, an endpoint that never answers. It loads no page.
 - **`tests/game_physics.test.js`** - GAP. It compares physics numbers across backends. The browser
