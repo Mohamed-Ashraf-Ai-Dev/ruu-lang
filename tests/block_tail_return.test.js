@@ -17,11 +17,16 @@ import { fileURLToPath } from 'node:url';
 //   fixed     kw_*       the same body written with `return`: 0 blocks and 0 bytes per iteration
 //                        over 2,000 extra iterations, measured 2 blocks / 4,112 B at both sizes
 //                        (the runtime floor of 1 block / 4,096 B plus the 16 B Result cell).
-//   open      tail_*     the block tail: 1.00 block / 5.33 B per iteration, tail_only 2,002 blocks
-//                        at n=2,000 against kw_only's 2. The repro is in this directory; its count
-//                        test stays on the branch that carries it until the fix lands, because a
-//                        count test that asserts a non-zero number is a test that passes forever.
-//                        Owner: the compiler lane (the freshStringReturn body-tail proof).
+//   open      tail_*     THE CLAIM THAT THIS WAS OPEN IS CORRECTED, AND THE CORRECTION IS THE
+//                        MEASUREMENT. This header said from the day it was written that the block
+//                        tail read 1.00 block / 5.33 B per iteration and that its count test stayed
+//                        on the branch carrying the fix. Measured on a76eb528 - the base that
+//                        carried that sentence - and again on 79f86baa: tail_2000 and tail_4000
+//                        read 1 block / 4,096 B at BOTH sizes under the counter, which is the
+//                        runtime baseline and 0.00 per iteration. There is no commit to name
+//                        because no commit closed it: the number was never true of this fixture,
+//                        and the count test the header promised was never in the tree. The second
+//                        test below now measures it, so the claim cannot drift back.
 //   control   path_tail  a body whose tail is a PATH hands back memory the caller already owns, so
 //                        the caller must not free the result; the strings have to print under
 //                        perturbing glibc.
@@ -72,15 +77,22 @@ test('a string returned with the `return` keyword is owned by the caller: 0 bloc
   assert.equal(b.bytes - a.bytes, 0, `the returned strings added ${b.bytes - a.bytes} B over 2000 extra iterations (${a.bytes} -> ${b.bytes})`);
 });
 
-test('the block-tail body frees the strings it was handed, even though its own count is still open', () => {
+test('the block-tail body frees the strings it was handed, and its own count is flat at two sizes', () => {
   assert.ok(zigOk, 'zig is missing: this test is the only regression guard for the returned string and must not be skipped silently');
+  assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
   const out = build('tail_2000');
   const ir = readFileSync(join(out, 'program.ll'), 'utf8');
   const start = ir.indexOf('@ruuf_main(');
   const body = ir.slice(start, ir.indexOf('\n}', start));
-  // Two frees of the two received strings per iteration is what the loop body must hold; the count
-  // for the block-tail half is pinned by the branch that carries it, not here.
   assert.ok((body.match(/call void @ruu_rt_free\(/g) ?? []).length >= 2, 'main frees the strings it was handed');
+  // THE COUNT, which this file said it was waiting for and never measured: two sizes, and the
+  // difference over the extra 2,000 iterations is zero. Measured 2026-12-24 on a76eb528 and on
+  // 79f86baa: 1 block / 4,096 B at both n, the runtime baseline.
+  const so = shim();
+  const a = run(build('tail_2000'), so);
+  const b = run(build('tail_4000'), so);
+  assert.equal(b.blocks - a.blocks, 0, `the block-tail body added ${b.blocks - a.blocks} blocks over 2000 extra iterations (${a.blocks} -> ${b.blocks})`);
+  assert.equal(b.bytes - a.bytes, 0, `the block-tail body added ${b.bytes - a.bytes} B over 2000 extra iterations (${a.bytes} -> ${b.bytes})`);
 });
 
 test('a block-tail path is not claimed as fresh and its memory is not freed early', () => {
