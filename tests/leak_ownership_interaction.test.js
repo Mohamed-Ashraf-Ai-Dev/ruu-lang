@@ -17,6 +17,13 @@
 // two shapes read 21.0 and 29.0 at n=100000 against 200000, which is the size tools/leak/shapes.mjs
 // gates at. Blocks are the assertion here; bytes are asserted only to be larger with the neighbour.
 //
+// THE BREAK AND CONTINUE EDGES MOVED ON 24 DEC, at cca0c895, and the assertions below moved with them.
+// They read 3.00 / 27 B a call while FREE_DENY held Break and Continue, so a local whose block merely
+// CONTAINED a break was refused its block-end free. A break carries nothing, and the free is emitted at
+// the break's own site as well (emitExitFrees), so the refusal was one block an iteration for nothing.
+// They now read what the loop-exit control reads, which is a stronger property than the old one: the
+// assertions below say EQUAL to the control, not merely smaller than the return edge.
+//
 // The fixture prints `done <mode> <n> bad <bad>` and this test asserts it, because the leak tool
 // decides a shape ran from that line: a program that stops short of it is refused rather than read
 // as a clean row, and a test that only read the counter would pass on a fixture that never ran.
@@ -82,10 +89,15 @@ test('a return edge, not a neighbour, changes the shape\'s block count by one', 
   const brk = perIteration('break-edge', so);
   const cont = perIteration('continue-edge', so);
   const exit = perIteration('loop-exit', so);
-  assert.equal(brk.blocks, 3, `the break edge reads ${brk.blocks} blocks a call, not the 3.00 the table declares`);
-  assert.equal(cont.blocks, 3, `the continue edge reads ${cont.blocks} blocks a call, not the 3.00 the table declares`);
+  assert.equal(brk.blocks, 2, `the break edge reads ${brk.blocks} blocks a call, not the 2.00 the table declares since cca0c895: a break carries nothing out of the block, so it must not cost the block-end free`);
+  assert.equal(cont.blocks, 2, `the continue edge reads ${cont.blocks} blocks a call, not the 2.00 the table declares since cca0c895`);
   assert.equal(exit.blocks, 2, `the loop exit reads ${exit.blocks} blocks a call: a loop that ends by its condition must not move the number, and if it starts to, the two rows above are not measuring an edge`);
-  assert.ok(brk.bytes > early.bytes && cont.bytes > early.bytes, `break ${brk.bytes} and continue ${cont.bytes} B a call against the return edge's ${early.bytes}: the edge costs the same block count but not the same block size, and a row that only counted blocks would call them the same leak`);
+  // THE PROPERTY IS EQUALITY WITH THE CONTROL, which is falsifiable in both directions: a break that
+  // costs a block again, and a loop exit that starts to. The old assertion here was `brk.bytes >
+  // early.bytes` - the two loop edges were the 34 B class and the return edge the 29 B one - and it was
+  // true only while the free was refused.
+  assert.equal(brk.bytes, exit.bytes, `the break edge reads ${brk.bytes} B a call against the loop exit's ${exit.bytes}: a break must cost exactly what a loop that ends by its own condition costs`);
+  assert.equal(cont.bytes, exit.bytes, `the continue edge reads ${cont.bytes} B a call against the loop exit's ${exit.bytes}: a continue must cost exactly what a loop that ends by its own condition costs`);
   // ONE LAYER OUT: a match arm that returns, a return inside a nested block, and `?` with its control.
   const mr = perIteration('match-return', so);
   const nr = perIteration('nested-return', so);
@@ -118,7 +130,11 @@ test('a return edge, not a neighbour, changes the shape\'s block count by one', 
   assert.equal(ie.blocks, 2, `a plain if/else reads ${ie.blocks} blocks a call: a conditional is not an edge`);
   assert.equal(nby.blocks, 2, `a nested block that yields reads ${nby.blocks} blocks a call, the same as the nested one that returns`);
   assert.equal(cr.blocks, 3, `a return from inside a closure reads ${cr.blocks} blocks a call`);
-  assert.equal(lbn.blocks, 3, `a break out of a loop inside a nested block reads ${lbn.blocks} blocks a call`);
-  assert.equal(cr.bytes, lbn.bytes, `the closure return and the nested break read ${cr.bytes} and ${lbn.bytes} B: they are the 34 B class, and if they stop matching, one of them has moved to the other class`);
+  assert.equal(lbn.blocks, 2, `a break out of a loop inside a nested block reads ${lbn.blocks} blocks a call, the same as the break edge at the function's own level: nesting does not change the class`);
+  assert.equal(lbn.bytes, exit.bytes, `the nested break reads ${lbn.bytes} B a call against the loop exit's ${exit.bytes}: a break inside a nested block must cost what a loop that ends by its own condition costs`);
+  // THE CLOSURE IS NOW THE ONLY CONSTRUCT IN THE 34 B CLASS. This assertion used to be an equality
+  // between the closure return and the nested break, which held while both were refused a free; the
+  // nested break has moved and the closure has not, so the property is the separation itself.
+  assert.ok(cr.bytes > early.bytes && cr.bytes > lbn.bytes, `the closure return reads ${cr.bytes} B a call against the return edge's ${early.bytes} and the nested break's ${lbn.bytes}: a return from inside a closure is still the largest edge in the family, and if it stops being so, either it was fixed or a row that was fixed has regressed`);
   assert.ok(early.bytes > alone.bytes, `the early return reads ${early.bytes} B a call against ${alone.bytes}: the extra block is not being counted in bytes`);
 });
