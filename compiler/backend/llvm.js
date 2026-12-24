@@ -180,10 +180,10 @@ function collectCaptured(node, out) {
 
 // Scope-end free of a `let s = <fresh string>` (see FnGen.markFreeLets). The analysis is a
 // whitelist: s may only be read by print(s), len(s), a comparison, a concat (+) or an
-// interpolation with at least two parts, and the rest of the block must have no return,
-// break, continue, ?, closure or other construct that could leave early or keep s. Anything
-// else, and any other mention of the name (shadowing, assignment, borrow, call argument,
-// struct or Vec store), leaves the string to leak as before.
+// interpolation with at least two parts, and the rest of the block must have no return, ?, closure
+// or other construct that could leave early or keep s. Anything else, and any other mention of the
+// name (shadowing, assignment, borrow, call argument, struct or Vec store), leaves the string to
+// leak as before.
 // A return is deliberately not in this set. It can hand a local out of the frame only through the
 // value it returns, and the generic walk counts that mention and refuses when it is there: `return t`
 // is one mention with no allowance. Denying the node itself refused every local in a block that
@@ -191,7 +191,17 @@ function collectCaptured(node, out) {
 // `let t = to_string(n); let u = t + ":"; return u;` left t unfreed, 32 B a call, because the return
 // names u and never t. The free is emitted on the return path by emitExitFrees, not at the block's
 // end, so it runs before the ret.
-const FREE_DENY = new Set(['Break', 'Continue', 'Try', 'Closure', 'AtomicBlock', 'UnsafeBlock', 'Old', 'Pre']);
+// A break and a continue are not in this set either, for the same reason one step further out: they
+// carry nothing at all, and the free they could skip is emitted at their own site by
+// emitExitFrees(loop.freeMark) before the br. A block whose rest holds a break or a continue
+// therefore runs the free once on the exit path and once on the fall-through, and the two are
+// mutually exclusive. Refusing here cost one block an iteration and bought nothing: measured on
+// examples/leak/ownership_interaction.ruu, a function whose only difference from the loop-exit
+// control is a `break` inside the loop read 3.00 blocks / 34.00 B per iteration against the
+// control's 2.00 / 21.00, and the extra block was exactly the fresh string the block declared
+// (13.00 B at six digits, 50.00 B with the suffix lengthened by 37). The Vec rule and the
+// reassigned-local rule below already read a break this way; this is the string rule agreeing.
+const FREE_DENY = new Set(['Try', 'Closure', 'AtomicBlock', 'UnsafeBlock', 'Old', 'Pre']);
 const VEC_DENY = new Set(['Try', 'Closure', 'AtomicBlock', 'UnsafeBlock', 'Old', 'Pre']);
 
 // The owned-return rule, string half. A native whose body BUILDS the block hands it to the caller,
@@ -3793,6 +3803,11 @@ function onlyPlainReads(name, nodes, argOk = null) {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
     if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    // A break and a continue are walked, not refused: they name nothing, and the free this proof
+    // grants is emitted at their own site (emitExitFrees) as well as at the block's end, so a block
+    // that contains one runs the free once per path. The two siblings below already read them this
+    // way; only this proof refused, and the refusal was one block an iteration.
+    if (n.type === 'Break' || n.type === 'Continue') return;
     if (FREE_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
         (n.callee.segments[0] === 'print' || n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
