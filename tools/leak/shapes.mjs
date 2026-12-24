@@ -167,11 +167,17 @@ export const SHAPES = [
   //   continue edge   3.00 blocks / 34.0 B
   //   loop exit       2.00 blocks / 21.0 B   <- the control: a loop that ends by its condition does not
   //                                             move the number, so it is the EDGE and not the loop
-  // break and continue cost 34.0 B where the return edge costs 29.0, so they are not the same block:
-  // same count, different size. Nothing is fixed here; these rows record what is.
+  // break and continue cost 34.0 B where the return edge costs 29.0, so they were not the same block:
+  // same count, different size, and the SIZE is what named the cause. 34.0 - 21.0 = 13.0 was exactly
+  // the fresh string the block declared (50.0 B with the fixture's suffix lengthened by 37), and the
+  // proof that refused it was FREE_DENY holding Break and Continue, which its own two siblings in
+  // llvm.js never held. cca0c895 took them out of it: the three rows below read 2.00 / 21.0, the same
+  // as the loop-exit control, and the return edge is untouched at 29.0. The headroom on all three is
+  // the sibling rows' 2.2 / 23 because the n-vs-2n spread is zero - both readings give exactly
+  // 2.00 / 21.00 per iteration - so a tighter bar would be measuring nothing.
   // OWNER: todo-01M9MWKV09E4R3JGYZKMCZCC8H, with the return row above.
-  { shape: 'ownership-interaction-break-edge', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 2.7, floor: 31, tracks: 'todo-01M9MWKV09E4R3JGYZKMCZCC8H', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['break-edge', String(k)], what: 'the escaping store in a function whose loop is left by `break`: 3.00 blocks / 34.0 B per iteration against 2.00 / 21.0 for the same shape with a loop that ends by its condition' },
-  { shape: 'ownership-interaction-continue-edge', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 2.7, floor: 31, tracks: 'todo-01M9MWKV09E4R3JGYZKMCZCC8H', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['continue-edge', String(k)], what: 'the same shape in a function whose loop body is left early by `continue`: 3.00 blocks / 34.0 B per iteration, the same count and size as the break edge' },
+  { shape: 'ownership-interaction-break-edge', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 2.2, ceil: 23, floorBlocks: 1.8, floor: 19, tracks: 'todo-01M9MWKV09E4R3JGYZKMCZCC8H', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['break-edge', String(k)], what: 'the escaping store in a function whose loop is left by `break`: 2.00 blocks / 21.0 B per iteration, the same as the loop-exit control, because a break carries nothing and the block-end free stands (cca0c895). Was 3.00 / 34.0, and the extra block was exactly the fresh string the block declared' },
+  { shape: 'ownership-interaction-continue-edge', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 2.2, ceil: 23, floorBlocks: 1.8, floor: 19, tracks: 'todo-01M9MWKV09E4R3JGYZKMCZCC8H', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['continue-edge', String(k)], what: 'the same shape in a function whose loop body is left early by `continue`: 2.00 blocks / 21.0 B per iteration, the same as the break edge and the loop-exit control (cca0c895). Was 3.00 / 34.0, the same denied string' },
   { shape: 'ownership-interaction-loop-exit', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 2.2, ceil: 23, floorBlocks: 1.8, floor: 19, tracks: 'todo-01M9MWKV09E4R3JGYZKMCZCC8H', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['loop-exit', String(k)], what: 'THE CONTROL for the two rows above: the same shape in a function with a loop that ends by its own condition, no break and no continue. Reads 2.00 blocks / 21.0 B, the same as the shape with no loop at all, so the extra block belongs to the edge and not to having a loop' },
   // ONE LAYER OUT: a match arm that returns, a return from inside a nested block, and `?`. Measured
   // 2026-12-12 on main 425564d9, exact counter, llvm, n=100000 against 200000, same shape each time:
@@ -194,21 +200,21 @@ export const SHAPES = [
   // THE SURVEY, and it converged. Every construct below is the same escaping store with one construct
   // added, measured 2026-12-12 on main 425564d9, exact counter, llvm, n=100000 against 200000:
   //   2.00 blocks / 21.0 B - no cost: alone, with-neighbour, loop-exit, nested-return,
-  //                          nested-block-yield, if-else
+  //                          nested-block-yield, if-else, and since cca0c895 break-edge,
+  //                          continue-edge and loop-break-nested
   //   2.50 / 25.0          - a `match` in the function, whether or not an arm returns
   //   3.00 / 29.0          - a return at the function's own level
-  //   3.00 / 34.0          - break, continue, a return from inside a closure, a break inside a
-  //                          nested block
+  //   3.00 / 34.0          - a return from inside a closure, the only construct left in this class
   //   4.00 / 53.0 and 5.00 / 69.0 - the `?` pair, where the Result is the cost and the `?` is not
   // Two classes cost a block and they cost DIFFERENT sizes (29.0 against 34.0), so they are not one
-  // mechanism with one payload. The six constructs at 2.00 are what bound the defect: a conditional, a
-  // loop that ends on its own, a nested block, and a nested return are all free, so the cost is not
-  // "control flow" and not "a return anywhere".
+  // mechanism with one payload. The nine constructs at 2.00 are what bound the defect: a conditional,
+  // a loop that ends on its own, a nested block, a nested return, and - since cca0c895 - a break and a
+  // continue, which were the one place in llvm.js where a proof refused what its two siblings allowed.
   { shape: 'ownership-edge-match-fallthrough', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 2.25, floor: 22, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['match-fallthrough', String(k)], what: 'THE CONTROL THAT CORRECTED THE ROW ABOVE: the same match with no arm returning reads 2.50 blocks / 25.0 B, the same as the match whose arm returns, so the 2.50 belongs to the match and the returning arm costs nothing here' },
   { shape: 'ownership-edge-if-else', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 2.2, ceil: 23, floorBlocks: 1.8, floor: 19, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['if-else', String(k)], what: 'NEGATIVE: a plain if/else with both branches falling through reads 2.00 blocks / 21.0 B, the same as no control flow at all' },
   { shape: 'ownership-edge-nested-block-yield', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 2.2, ceil: 23, floorBlocks: 1.8, floor: 19, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['nested-block-yield', String(k)], what: 'NEGATIVE, and the control for the nested-return row: the same nested block yielding a value instead of returning reads 2.00 / 21.0, so the nested block itself costs nothing either way' },
-  { shape: 'ownership-edge-closure-return', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 2.7, floor: 31, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['closure-return', String(k)], what: 'a return from inside a closure: 3.00 blocks / 34.0 B per iteration, the same count AND size as the break and continue edges and a different size from the function-level return' },
-  { shape: 'ownership-edge-loop-break-nested', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 2.7, floor: 31, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['loop-break-nested', String(k)], what: 'a break out of a loop that sits inside a nested block: 3.00 blocks / 34.0 B, the same as the break edge at the function\'s own level, so nesting does not change the break class' },
+  { shape: 'ownership-edge-closure-return', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 2.7, floor: 31, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['closure-return', String(k)], what: 'a return from inside a closure: 3.00 blocks / 34.0 B per iteration, the largest edge in the family and a different size from the function-level return. It did NOT move with the break and continue rows in cca0c895: a closure is still refused by FREE_DENY, and the row reading 34.0 after that commit is the evidence' },
+  { shape: 'ownership-edge-loop-break-nested', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 2.2, ceil: 23, floorBlocks: 1.8, floor: 19, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['loop-break-nested', String(k)], what: 'a break out of a loop that sits inside a nested block: 2.00 blocks / 21.0 B since cca0c895, the same as the break edge at the function\'s own level, so nesting never changed the class. Was 3.00 / 34.0' },
   // ONE HAND-OFF, TWO ROWS, AND THEY MUST STAY TWO. A Vec local that is declared fresh, handed a Vec
   // this body built, re-pointed and returned. Both rows are FREED on 50b5812c, which is the commit
   // that made the returned header and its buffer the caller's to release. Before it they read 4.00
