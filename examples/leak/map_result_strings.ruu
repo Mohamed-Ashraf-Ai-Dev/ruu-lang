@@ -1,0 +1,18 @@
+// A Vec built by map, whose elements are strings the closure built. The result Vec is NOT armed: its
+// initializer is a call, not a Vec::new(), so the let that receives it cannot prove a slot walk and
+// its drop frees the buffer and the header only. Every element string is then nobody's to free.
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])?;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    var src: Vec<int64> = Vec::new();
+    src.push(i);
+    var out: Vec<string> = collections::map(&src, |x: int64| to_string(x));
+    acc += out.len() as int64;
+    i += 1;
+  }
+  print("done map-result-strings " + to_string(n));
+  return core::ok(());
+}
