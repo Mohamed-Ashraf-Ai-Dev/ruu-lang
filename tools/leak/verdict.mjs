@@ -50,6 +50,15 @@ export function judge(r, floors = {}) {
   const floorBlocks = floors.floorBlocks ?? r.floorBlocks ?? 0;
   if (r.expect === 'freed') {
     if (!exactFreed(r)) return `LEAK (exact counter): ${pairResidual(r)}`;
+    // A WRONG ANSWER IS A PROGRAM RED TOO, and the pair cannot see it: a free that lands on the wrong
+    // block, a load ordered before the store, a value dropped on the floor - every one of those leaves
+    // [blocks, bytes] flat at n and 2n. A row that declares the answer its fixture prints (ranAnswer in
+    // tools/leak/shapes.mjs) is judged on that answer HERE, because this is the one place both readers
+    // judge from: a rule the measurement applied and the gate did not would pass a row the tool reds,
+    // and the gate would then be the reader that says a wrong program is clean.
+    if (r.answerWrong) {
+      return `THE ANSWER MOVED: the fixture printed "${r.answerActual}" at n=${r.rowN}, and the row declares "${r.answerExpected}"`;
+    }
     // Only when the counter could report allocations at all: an older counter prints no allocs= and
     // a null here means "not measured", which must not be read as "allocated nothing".
     if (typeof r.allocsPer === 'number' && !allocatedSomething(r)) {
