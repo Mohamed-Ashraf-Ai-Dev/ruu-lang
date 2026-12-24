@@ -2865,6 +2865,12 @@ function freshStringReturn(g, fnDecl, depth = 0) {
     }
   };
   walk(fnDecl.body);
+  // A body whose last expression is the value is a way out exactly like `return` is, and the walk
+  // above collects Return nodes only, so the tail was never a return value here and
+  // `fn tail(n) -> string { to_string(n * 3) }` did not read as a fresh-string return: the caller
+  // did not take ownership and one string leaked per call, while the same body written with
+  // `return` was freed. freshClosureEnvReturn has read its tail since it was written.
+  if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
   let ok = rets.length > 0;
   for (const r of rets) { if (!freshStringValue(g, fnDecl, r, depth)) { ok = false; break; } }
   g._fsrBusy.delete(fnDecl);
