@@ -3279,12 +3279,23 @@ function freshTupleReturn(g, fnDecl, depth = 0) {
   return rets.every((r) => !!r && r.type === 'TupleLit');
 }
 
-function freshStructReturn(g, fnDecl, depth = 0) {
+function freshStructReturn(g, fnDecl, depth = 0, blockOnly = false) {
   if (!fnDecl) return null; // the caller counted it, with the name
-  const r = withCtx(g, fnDecl.name, () => freshStructReturn0(g, fnDecl, depth));
+  const r = withCtx(g, fnDecl.name, () => freshStructReturn0(g, fnDecl, depth, blockOnly));
   return r;
 }
-function freshStructReturn0(g, fnDecl, depth = 0) {
+// THE SAME PROOF ASKED ABOUT THE BLOCK ALONE, and it is a different question from the one above.
+// freshStructReturn answers "is this whole value the callee's to hand over", so a single field whose
+// value is the CALLER's string refuses it - and the caller then clones a block the callee had already
+// built, leaving the callee's block with no owner. 8.00 B a call, on every row that binds a call
+// returning a struct, measured. What a caller needs before it decides NOT TO CLONE is narrower: did
+// the callee build the block? A clone is a shallow copy, so cloning protects nothing about the
+// fields - the copy points at exactly the same buffers. This proof answers the block question and
+// leaves every field rule where it is: nothing that reads litFields ever sees a blockOnly result.
+function freshStructBlockReturn(g, fnDecl, depth = 0) {
+  return freshStructReturn(g, fnDecl, depth, true);
+}
+function freshStructReturn0(g, fnDecl, depth = 0, blockOnly = false) {
   if (!fnDecl || depth > 6) return null;
   if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return null;
   if (!fnDecl.body || fnDecl.body.type !== 'Block') return null;
@@ -3365,7 +3376,7 @@ function freshStructReturn0(g, fnDecl, depth = 0) {
       const fromTable = rets.length === 1 && freshResultReturn(nm);
       const sub = fromTable
         ? { tyName: null, litFields: null }
-        : freshStructReturn(g, declOrCount(g, nm, 'freshStructReturn/ret'), depth + 1);
+        : freshStructReturn(g, declOrCount(g, nm, 'freshStructReturn/ret'), depth + 1, blockOnly);
       if (!sub) return null;
       if (ty === null) ty = sub.tyName;
       else if (ty !== sub.tyName) return null;
@@ -3381,6 +3392,10 @@ function freshStructReturn0(g, fnDecl, depth = 0) {
     // the caller then frees fields from the struct definition, which covers every return path.
     if (sawNonLiteral) { litFields = null; continue; }
     if (names === null) { names = ns; litFields = fs; } else if (names !== ns) return null;
+    // THE BLOCK IS THE CALLEE'S WHATEVER ITS FIELDS POINT AT. A caller that only needs to know
+    // whether the BLOCK is safe to take asks this and nothing else; the field question is asked
+    // separately, by ownedStructFieldFrees, where the answer decides a free and not a clone.
+    if (blockOnly) { litFields = null; continue; }
     // Only an aggregate field can carry a block out of the callee. A scalar field is a copy of a
     // number, so it needs no freshness proof - requiring one rejected every literal whose fields
     // were computed values, which is most of them.
@@ -9662,6 +9677,11 @@ class FnGen {
             ? s.init.callee.segments.join('::') : null;
           const freshStructCall = !!callName && (
             (s.init.callee.segments.length === 1 && !!freshStructReturn(this.g, declOrCount(this.g, callName, 'freshStructReturn/emit')))
+            // THE BLOCK THE CALLEE BUILT IS TAKEN EVEN WHEN A FIELD IS NOT THE CALLEE'S. The clone
+            // this replaces was a shallow copy: it did not protect the field, it only orphaned the
+            // block. No free is registered here either - the block is freed where it is handed on,
+            // exactly as the clone was, and it is the same 8.00 B either way.
+            || (s.init.callee.segments.length === 1 && !!freshStructBlockReturn(this.g, this.g.fnByName?.get(callName)))
             || !!ownedAggReturn(callName, v0.ty, isAggType)
             // A callee that hands back a tuple block it built itself: the binding takes that block,
             // because cloning it orphans the callee's and that orphan is half of the tuple leak.
@@ -10416,6 +10436,9 @@ class FnGen {
       // fresh.
       const freshCall = value.type === 'Call' && value.callee?.type === 'Path' && Array.isArray(value.callee.segments)
         && ((value.callee.segments.length === 1 && !!freshStructReturn(this.g, declOrCount(this.g, value.callee.segments.join('::'), 'freshStructReturn/value')))
+          // The block question, the same one the Let site asks: an assignment takes the block the
+          // callee built instead of cloning it, and registers no free.
+          || (value.callee.segments.length === 1 && !!freshStructBlockReturn(this.g, this.g.fnByName?.get(value.callee.segments.join('::'))))
           || !!ownedAggReturn(value.callee.segments.join('::'), v.ty, isAggType));
       v = freshCall ? v : this.maybeClone(v);
       // A Vec field whose replaced value this block owns: released before the store, in commit 4's
