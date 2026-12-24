@@ -752,6 +752,27 @@ hello, Ruu
 9
 ```
 
+A parameter marked `borrowed` is the caller's value: the callee may read it, measure it and pass
+it on to another `borrowed` parameter, and may not keep it - returning it, putting it in a struct
+literal, or assigning it into a field or an element is E0708. The modifier says what the signature
+promises, so a caller can pass a value it still needs. It is the keyword an `extern "C"` result
+already uses to answer who owns a buffer. `borrowed` and `mut` cannot be combined (E0709), a move
+type such as `Vec<T>` cannot be lent yet and is refused by name (E0709), and a borrowed value is
+not tracked through a call into a function that keeps it.
+
+```ruu
+fn measure(borrowed s: string) -> int64 { return len(s) as int64; }
+
+fn main() {
+  let s = "hi" + "there";
+  print(to_string(measure(s)) + " " + s);
+}
+```
+
+```text
+7 hithere
+```
+
 A parameter of type `&T` borrows a value and a parameter of type `&mut T` borrows it for
 writing. Reading through a reference needs `*`, and writing needs `*place = value`. A call
 passes a reference with `&x` or `&mut x`, and `&mut` needs a `var` place. A reference is not

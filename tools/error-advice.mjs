@@ -90,6 +90,8 @@ export const ADVICE = {
   E0705: 'A borrowed place cannot be assigned: end the borrow first, then assign.',
   E0706: 'The value may be read before it is assigned: give it an initial value at the declaration, or assign on every path.',
   E0707: 'The reference outlives the value it borrows: move the value out of the block with it, or keep the reference inside the block.',
+  E0708: 'A borrowed parameter belongs to the caller, so it cannot be kept: take it by value if the function stores or returns it, or copy the bytes with a clone.',
+  E0709: '`borrowed` is a promise that the callee only reads the value: drop `mut`, pass a move type by value or as `&T`, and use it only on a Ruu function parameter (an extern parameter is already the caller\'s).',
 
   // concurrency and library collections
   E0800: 'A concurrency handle is move-only and consumed once (`join`, `close`, `await`): pass it by value, do not clone or format it, and check the async gate in docs/CONCURRENCY.md.',

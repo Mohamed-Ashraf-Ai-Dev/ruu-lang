@@ -2,6 +2,20 @@
 
 All notable changes to Ruu are recorded here. Releases carry a version number (`0.7.0` is the first public one); each build also has a build id, printed by `ruu --version`.
 
+## Unreleased
+
+- **A parameter can say `borrowed`, so a signature can promise it only looks at the value.** `fn
+  measure(borrowed s: string) -> int64` may read `s`, measure it, and pass it to another borrowed
+  parameter, and may not keep it: returning it, placing it in a struct literal, or assigning it into
+  a field or element is `E0708`, naming the parameter and the position. The caller keeps the value
+  and can use it after the call. The keyword is the one an `extern "C"` result already uses to
+  answer who owns a buffer. `borrowed` with `mut`, `borrowed` on a move type (a `Vec` or a struct
+  that holds one), and `borrowed` on an `extern` parameter are refused by name (`E0709`) rather
+  than accepted and quietly ignored. What it does not do yet: it does not track a borrowed value
+  through a call into a function that keeps it, and it does not lend a move type - both are rows,
+  not silent gaps. `tests/borrowed_param.test.js` covers the allowed shapes on all four backends
+  and every refusal, and 11 of its 12 cases go red when the feature is removed.
+
 ## 1.1.0
 
 Minor release. New surface plus the memory-safety chain. `docs/RELEASE-NOTES-1.1.0.md` is the reviewed

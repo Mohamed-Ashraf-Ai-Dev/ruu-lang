@@ -854,6 +854,26 @@ Message: `cannot store a reference in '...': it is reached through a reference, 
 
 **What to do:** The reference outlives the value it borrows: move the value out of the block with it, or keep the reference inside the block.
 
+#### `E0708` a borrowed parameter is kept past the call
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `'...' is a borrowed parameter, so it cannot be ...: the caller keeps it and frees it when the call returns; take it by value if this function keeps it, or copy the bytes with a clone`
+
+**What to do:** A borrowed parameter belongs to the caller, so it cannot be kept: take it by value if the function stores or returns it, or copy the bytes with a clone.
+
+#### `E0709` borrowed is not allowed on this parameter
+
+Emitted from: `compiler/semantic/checker.js`
+
+Messages:
+
+- `parameter '...' is borrowed and 'mut', which disagree: a borrowed value is the caller's, so the callee may not write it; drop 'mut', or take it by value if the function changes it`
+- `parameter '...' is borrowed but its type ... is a move type: lending a move type needs the rule that says the caller cannot free it during the call, which the language does not have yet; take '&...' or pass it by value`
+- `parameter '...' of extern function '...' cannot be borrowed: a parameter crossing the C ABI is already the caller's, and 'borrowed' on a declaration says who owns a RESULT`
+
+**What to do:** `borrowed` is a promise that the callee only reads the value: drop `mut`, pass a move type by value or as `&T`, and use it only on a Ruu function parameter (an extern parameter is already the caller's).
+
 ### E08xx: concurrency and library collections
 
 #### `E0800` concurrency handle misuse, or an unsupported construct in an async function

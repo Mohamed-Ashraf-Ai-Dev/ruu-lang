@@ -9,6 +9,7 @@ program    = item*
 item       = ['pub'] ( module | import | fn | struct | enum | trait | impl | alias | const )
 module     = 'module' path ';'            import = 'import' path ['as' ident] ';'
 fn         = ['async'] 'fn' ident [generics] '(' params ')' ['->' type]   (params may start with self, mut self, &self, &mut self inside impl/trait)
+param      = ['borrowed'] ['mut'] ident ':' type
              { 'require' expr | 'ensure' expr } ( block | ';' in traits )
 struct     = 'struct' ident [generics] '{' { field | 'invariant' expr } '}'
 enum       = 'enum' ident [generics] '{' variant { ',' variant } '}'

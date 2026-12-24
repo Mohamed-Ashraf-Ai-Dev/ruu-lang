@@ -303,12 +303,20 @@ class Parser {
         if (!this.eatOp(',')) break;
         continue;
       }
+      // `borrowed name: T` - the callee may read the argument but may not keep it. The keyword is
+      // the one an extern result already uses for the same question (who owns this), and it is a
+      // modifier only when a parameter name follows it, so `fn f(borrowed: string)` still declares
+      // a parameter called `borrowed`.
+      const after = this.peekTok(1);
+      const borrowMod = (this.tok.kind === T.Ident || this.tok.kind === T.Keyword) && this.tok.value === 'borrowed'
+        && (after.kind === T.Ident || (after.kind === T.Keyword && after.value === 'mut'));
+      if (borrowMod) this.next();
       const mut = this.eatKw('mut');
       const pname = this.ident().value;
       // `self` may omit its type inside impl and trait bodies.
       const ty = this.eatOp(':') ? this.type() : null;
       if (!ty && pname !== 'self') throw new ParseError(`parameter '${pname}' needs a type`, pt);
-      params.push({ name: pname, mut, ty });
+      params.push({ name: pname, mut, ty, borrowed: borrowMod });
       if (!this.eatOp(',')) break;
     }
     this.expectOp(')');
