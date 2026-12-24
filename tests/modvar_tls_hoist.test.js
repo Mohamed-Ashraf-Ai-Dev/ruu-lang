@@ -38,6 +38,31 @@ function runJs(name) {
 
 const count = (s, sub) => s.split(sub).length - 1;
 
+// WHERE the resolution sits, not how many there are. A count is satisfied by resolving at the first
+// access inside whatever block that happens to be, and that is the bug this file missed: on the head
+// that failed, closure.ruu counted 2 and passed while the same shape with a store in the loop and a
+// read after it did not compile. The entry block is blocks[0] of a function, so every thread-local
+// address call has to appear before the second block's label.
+function misplaced(ir) {
+  const bad = [];
+  const fns = ir.split(/^define /m).slice(1);
+  for (const fn of fns) {
+    const name = /@([\w.$]+)\(/.exec(fn)?.[1] ?? '?';
+    const lines = fn.split('\n');
+    // labels counts LABELS SEEN, so the entry block is 1 and not 0: the first version of this check
+    // compared against 0 and reported every correctly placed resolution as misplaced, which is a
+    // comparator failing in the direction of noise rather than of passing.
+    let labels = 0;
+    for (const line of lines) {
+      if (/^[A-Za-z0-9._$]+:$/.test(line)) { labels += 1; continue; }
+      if (line.includes('call ptr @llvm.threadlocal.address')) {
+        if (labels > 1) bad.push(`${name}: resolved in block ${labels} (${line.trim()})`);
+      }
+    }
+  }
+  return bad;
+}
+
 test('a module var is read through an address resolved once per function', { timeout: 900000 }, () => {
   // gcount.ruu: bump() and main() both touch gcount, so two resolutions and no load through the global.
   const a = buildLlvm('gcount');
@@ -79,4 +104,18 @@ test('a module var is read through an address resolved once per function', { tim
   assert.equal(d.out, runJs('loop_body'), 'loop_body.ruu: llvm and js disagree on the same source');
   assert.equal(d.out.trim(), '2000\n2000', 'loop_body.ruu: 2,000 increments from inside a loop body');
 
+  // closure_store.ruu: a module var stored inside a loop body and read after it, inside a closure.
+  // This is the fixture the count above could not replace: on 07ff986b the build fails outright, so
+  // reaching the next line is the red-before, and the placement check is what says the fix resolved
+  // in the entry block rather than inside the loop.
+  const e = buildLlvm('closure_store');
+  assert.equal(e.out, runJs('closure_store'), 'closure_store.ruu: llvm and js disagree on the same source');
+  assert.equal(e.out.trim(), '1:static-keep:1', 'closure_store.ruu: the module var read after the loop');
+  assert.deepEqual(misplaced(e.ir), [], 'closure_store.ruu: a resolution outside the entry block');
+
+  // Every fixture, not only the new one: the placement rule is what the previous proof lacked, so it
+  // is asserted over the whole set and cannot be satisfied by a count.
+  for (const name of ['gcount', 'read_only', 'closure', 'loop_body']) {
+    assert.deepEqual(misplaced(buildLlvm(name).ir), [], `${name}: a resolution outside the entry block`);
+  }
 });
