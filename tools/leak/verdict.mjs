@@ -110,7 +110,7 @@ export function judge(r, floors = {}) {
     // judge from: a rule the measurement applied and the gate did not would pass a row the tool reds,
     // and the gate would then be the reader that says a wrong program is clean.
     if (r.answerWrong) {
-      return `THE ANSWER MOVED: the fixture printed "${r.answerActual}" at n=${r.rowN}, and the row declares "${r.answerExpected}"`;
+      return `THE ANSWER MOVED: ${r.answerWhy ?? `the fixture printed "${r.answerActual}" at n=${r.rowN}, and the row declares "${r.answerExpected}"`}`;
     }
     // Only when the counter could report allocations at all: an older counter prints no allocs= and
     // a null here means "not measured", which must not be read as "allocated nothing".
