@@ -61,6 +61,31 @@ export function capVerdict(r, floors = {}) {
   return null;
 }
 
+// WHERE A ROW'S PEAK-RSS FIGURE CAN SPEAK AT ALL. One page of peak-RSS swing is the witness's
+// resolution, so at a row's own n it is PAGE_SWING_BYTES / n bytes per iteration; at or above the 8 B
+// bar the witness cannot decide anything on that row and its count is a coin flip. At n=2,000 that
+// resolution is 162.5 B/iteration, twenty times the bar, and the same three rows read
+// -6.1 / +41.0 / -14.3, then +63.5 / -4.1 / -30.7, then +6.1 / -100.4 / +20.5 with the exact counter at
+// 0.00 / 0.00 throughout - one page of swing, and one of those runs was read as a finding and retracted
+// six hours later with no field of any row changed. THE EXACT COUNTER IS THE ONLY READER THAT CAN SPEAK
+// AT THAT SIZE.
+//
+// WHICH n, READ OFF THE ROW RATHER THAN OFF ONE FIELD. This used the table's n and the record's n and
+// NOT the record's rowN, so a row that declared only rowN got null, fell through the `res !== null`
+// guard, and was classed DECIDABLE at whatever its own n implied. The four bytes rows survived that
+// only because their rowN is 100,000, where the answer is 3.25 B and "decidable" is right: the class
+// was open and the instance was lucky. Reading whichever field the row declares closes the class
+// without an exemption list.
+export const PAGE_SWING_BYTES = Math.round(0.31 * 1024 * 1024);
+export function rssResolution(row, rec) {
+  const n = Number(row?.n ?? rec?.n ?? rec?.rowN ?? 0);
+  return n > 0 ? PAGE_SWING_BYTES / n : null;
+}
+export const rssUndecidable = (row, rec, bar) => {
+  const res = rssResolution(row, rec);
+  return res !== null && res >= bar;
+};
+
 export function judge(r, floors = {}) {
   // A DECLARED TOTAL IS JUDGED FOR EVERY ROW THAT DECLARES ONE, BEFORE THE RATE, because the rate
   // cannot see a one-time allocation and the rows that most need a total are the ones the rate calls
