@@ -1,0 +1,14 @@
+{
+  "name": "mawaqit",
+  "package": "dev.ruu.mawaqit",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "entry": "main.ruu",
+  "minSdk": 24,
+  "targetSdk": 35,
+  "sign": "debug",
+  "fullscreen": false,
+  "orientation": "portrait",
+  "modules": ["../../engine/gpu"],
+  "permissions": ["android.permission.POST_NOTIFICATIONS", "android.permission.SCHEDULE_EXACT_ALARM"]
+}

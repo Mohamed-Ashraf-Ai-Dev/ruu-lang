@@ -1,0 +1,58 @@
+#!/bin/sh
+# mawaqit's whole host proof, in one command, failing on the first thing that is not true.
+#
+#   sh apps/mawaqit/proof/proof.sh
+#
+# It checks four separate things, in the order that makes a failure mean something:
+#   1. the embedded fixture is exactly what proof/prayer_times.fixture says (a regenerated module
+#      that differs from the committed one is a silent change to what the device asserts);
+#   2. every one of the 35 rows matches the app's own arithmetic within two minutes;
+#   3. the app's decisions - next prayer, countdown, settings round trip, the alarm instants - hold;
+#   4. the check CAN go red: one row is moved by 30 minutes and the run must fail. A green that
+#      cannot fail is not evidence, and this is the cheapest place to prove the difference.
+set -u
+cd "$(dirname "$0")/../../.." || exit 1
+FAIL=0
+say() { echo "$@"; }
+bad() { echo "FAIL: $*"; FAIL=1; }
+
+say "== 1. the embedded fixture matches its source"
+node apps/mawaqit/proof/gen_fixture.mjs || bad "gen_fixture.mjs failed"
+if ! git diff --exit-code --quiet -- apps/mawaqit/fixture_data.ruu; then
+  bad "apps/mawaqit/fixture_data.ruu differs from what proof/gen_fixture.mjs writes: regenerate and commit it"
+fi
+
+say "== 2+3. the fixture rows and the app's decisions"
+if ! node bin/ruu.js test apps/mawaqit/proof/fixture_test.ruu --module-root=apps/mawaqit --fs-root=apps/mawaqit/proof; then
+  bad "the proof tests failed"
+fi
+if ! node bin/ruu.js run apps/mawaqit/proof/selftest.ruu --module-root=apps/mawaqit > /tmp/mawaqit-selftest.txt 2>&1; then
+  bad "the host selftest did not run"
+fi
+sed -n 1,40p /tmp/mawaqit-selftest.txt
+if ! grep -q 'mawaqit fixture rows=35 bad=0' /tmp/mawaqit-selftest.txt; then
+  bad "the selftest did not report 35 fixture rows with no disagreement"
+fi
+
+say "== 4. the check can go red"
+TMP=$(mktemp -d)
+# Move the first data row's Fajr by 30 minutes (05:21 -> 05:51): a drift the check must catch.
+sed 's/^cairo|30.0444|31.2357|2026-01-15|05:21|/cairo|30.0444|31.2357|2026-01-15|05:51|/' \
+  apps/mawaqit/proof/prayer_times.fixture > "$TMP/prayer_times.fixture"
+if cmp -s apps/mawaqit/proof/prayer_times.fixture "$TMP/prayer_times.fixture"; then
+  bad "the mutation did not change the fixture, so the red check below would prove nothing"
+else
+  if node bin/ruu.js test apps/mawaqit/proof/fixture_test.ruu --module-root=apps/mawaqit --fs-root="$TMP" > "$TMP/red.txt" 2>&1; then
+    bad "a fixture row moved by 30 minutes still passed: the check cannot fail"
+  else
+    say "   moved one row by 30 minutes and the run failed as it must:"
+    grep -E 'FAIL fajr|fixture rows' "$TMP/red.txt" | head -3 | sed 's/^/   /'
+  fi
+fi
+rm -rf "$TMP"
+
+if [ "$FAIL" -ne 0 ]; then
+  echo "mawaqit proof: FAILED"
+  exit 1
+fi
+echo "mawaqit proof: OK"

@@ -1,0 +1,164 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Everything mawaqit decides before it draws: the settings file, the local clock, the date line, and
+// which alarms to arm and at what instant. None of it touches a canvas, so all of it runs on a host
+// under `ruu run` and `ruu test` - the part that can be wrong about a *time* is the part that gets
+// checked without an emulator.
+import tz;
+import prayer;
+
+pub const VERSION: string = "1.0.0";
+
+pub struct Settings {
+  pub city: int64,
+  pub method: int64,
+  pub notify: bool,
+  pub twelve: bool,
+}
+
+pub struct Now {
+  pub days: int64,
+  pub minute: int64,   // minutes past local midnight
+  pub y: int64,
+  pub m: int64,
+  pub d: int64,
+  pub wd: int64,
+}
+
+pub struct AlarmPlan {
+  pub slot: int64,
+  pub at_ms: int64,
+}
+
+pub fn settings_path() -> string { return "mawaqit.txt"; }
+
+pub fn default_settings() -> Settings {
+  return Settings { city: 2, method: 0, notify: true, twelve: false };   // المنصورة, الهيئة المصرية
+}
+
+pub fn encode_settings(s: &Settings) -> string {
+  return to_string(s.city) + " " + to_string(s.method) + " " + (if s.notify { "1" } else { "0" }) + " " + (if s.twelve { "1" } else { "0" });
+}
+
+fn num_or(s: string, d: int64) -> int64 {
+  match string::parse_int(s) { Ok(v) => { return v; }, Err(e) => { return d; } }
+}
+
+pub fn decode_settings(text: string) -> Settings {
+  var s = default_settings();
+  let f = string::split(string::trim(text), " ");
+  if f.len() >= 4 {
+    s.city = num_or(f[0], s.city);
+    s.method = num_or(f[1], s.method);
+    s.notify = num_or(f[2], 1) != 0;
+    s.twelve = num_or(f[3], 0) != 0;
+  }
+  if s.city < 0 { s.city = 0; }
+  if s.method < 0 { s.method = 0; }
+  return s;
+}
+
+pub fn save_settings(s: &Settings) -> bool {
+  match fs::write_text(settings_path(), encode_settings(s) + "\n") {
+    Ok(_) => { return true; }
+    Err(e) => { print("mawaqit save_error=" + e.code + " " + e.message); return false; }
+  }
+}
+
+pub fn load_settings() -> Settings {
+  match fs::read_text(settings_path()) {
+    Ok(t) => { return decode_settings(t); }
+    Err(e) => { return default_settings(); }
+  }
+}
+
+// The four methods the app offers, in the order the settings screen cycles them.
+pub fn method_at(i: int64) -> prayer::Method {
+  if i == 1 { return prayer::mwl(); }
+  if i == 2 { return prayer::umm_al_qura(); }
+  if i == 3 { return prayer::hanafi(); }
+  return prayer::egyptian();
+}
+
+pub fn method_count() -> int64 { return 4; }
+
+pub fn floor_div(a: int64, b: int64) -> int64 {
+  var q = a / b;
+  if a % b != 0 && (a < 0) != (b < 0) { q -= 1; }
+  return q;
+}
+
+// The wall clock in the app's zone at a UTC instant, in milliseconds since the epoch.
+pub fn now_at(utc_ms: int64) -> Now {
+  let utc = floor_div(utc_ms, 1000);
+  // The arm types have to agree: an unannotated `0` is int32, and the checker will not widen it to
+  // the int64 an offset is, so the default is written as one.
+  let off: int64 = match tz::offset_at(prayer::ZONE, utc) { some(o) => { o }, none => { 0 as int64 } };
+  let local = utc + off;
+  let days = floor_div(local, 86400);
+  let secs = local - days * 86400;
+  let (y, m, d) = prayer::civil_from_days(days);
+  return Now { days: days, minute: secs / 60, y: y, m: m, d: d, wd: prayer::weekday(days) };
+}
+
+pub fn now_local() -> Now { return now_at(time::now_millis()); }
+
+pub fn weekday_name(w: int64) -> string {
+  if w == 0 { return "الأحد"; }
+  if w == 1 { return "الاثنين"; }
+  if w == 2 { return "الثلاثاء"; }
+  if w == 3 { return "الأربعاء"; }
+  if w == 4 { return "الخميس"; }
+  if w == 5 { return "الجمعة"; }
+  return "السبت";
+}
+
+pub fn month_name(m: int64) -> string {
+  if m == 1 { return "يناير"; }
+  if m == 2 { return "فبراير"; }
+  if m == 3 { return "مارس"; }
+  if m == 4 { return "أبريل"; }
+  if m == 5 { return "مايو"; }
+  if m == 6 { return "يونيو"; }
+  if m == 7 { return "يوليو"; }
+  if m == 8 { return "أغسطس"; }
+  if m == 9 { return "سبتمبر"; }
+  if m == 10 { return "أكتوبر"; }
+  if m == 11 { return "نوفمبر"; }
+  return "ديسمبر";
+}
+
+pub fn date_text(n: &Now) -> string {
+  return weekday_name(n.wd) + " " + to_string(n.d) + " " + month_name(n.m) + " " + to_string(n.y);
+}
+
+// Every prayer still ahead today, as the instant the platform's alarm clock is set to. Sunrise is
+// not a prayer and is never armed; a slot the sun does not reach (-1) is skipped rather than armed
+// at midnight.
+pub fn plan_alarms(t: &prayer::Times, n: &Now) -> Vec<AlarmPlan> {
+  var out: Vec<AlarmPlan> = Vec::new();
+  var i: int64 = 0;
+  while i < prayer::PRAYERS {
+    let mins = prayer::slot_minutes(t, i);
+    if prayer::is_prayer(i) && mins > n.minute {
+      let local_epoch = n.days * 86400 + mins * 60;
+      match tz::to_utc(prayer::ZONE, local_epoch) {
+        Ok(utc) => { out.push(AlarmPlan { slot: i, at_ms: utc * 1000 }); }
+        Err(e) => { print("mawaqit plan_error slot=" + prayer::slot_key(i) + " " + e.code); }
+      }
+    }
+    i += 1;
+  }
+  return out;
+}
+
+// The alarm id for a slot: stable, ascii, one per prayer.
+pub fn alarm_id(i: int64) -> string { return "mawaqit_" + prayer::slot_key(i); }
+
+// What the notification says. Kept here so a test can hold the words still.
+pub fn alarm_title(i: int64, place_name: string) -> string {
+  return prayer::slot_name(i) + " · " + place_name;
+}
+
+pub fn alarm_body(i: int64) -> string {
+  return "حان الآن وقت صلاة " + prayer::slot_name(i);
+}

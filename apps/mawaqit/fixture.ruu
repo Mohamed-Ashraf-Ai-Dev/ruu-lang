@@ -1,0 +1,111 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The app's own check of its own numbers, in one place so the host run and the device run are the
+// same code: the rows an independent implementation answered (proof/prayer_times.fixture, carried
+// into the APK as fixture_data.ruu) against what prayer:: computes here, right now, on this device.
+//
+// A row that drifts by more than TOLERANCE minutes counts as bad and the caller prints the count.
+// The device run asserts that count is zero, which is why the APK's launch line is worth more than
+// "something drew".
+import prayer;
+import fixture_data;
+
+pub const TOLERANCE: int64 = 2;
+
+pub struct Row {
+  pub city: string,
+  pub lat: float64,
+  pub lon: float64,
+  pub y: int64,
+  pub m: int64,
+  pub d: int64,
+  pub fajr: int64,
+  pub sunrise: int64,
+  pub dhuhr: int64,
+  pub asr: int64,
+  pub maghrib: int64,
+  pub isha: int64,
+}
+
+pub struct Report {
+  pub rows: int64,
+  pub bad: int64,
+  pub worst: int64,      // the largest gap in minutes between this computation and the source
+  pub detail: string,    // the first bad row, empty when there is none
+}
+
+fn num(s: string) -> int64 {
+  match string::parse_int(s) { Ok(v) => { return v; }, Err(e) => { return -100000; } }
+}
+
+fn flt(s: string) -> float64 {
+  match string::parse_float(s) { Ok(v) => { return v; }, Err(e) => { return 0.0; } }
+}
+
+fn hm(s: string) -> int64 {
+  let parts = string::split(s, ":");
+  if parts.len() != 2 { return -100000; }
+  return num(parts[0]) * 60 + num(parts[1]);
+}
+
+fn date_parts(s: string) -> (int64, int64, int64) {
+  let p = string::split(s, "-");
+  if p.len() != 3 { return (0, 0, 0); }
+  return (num(p[0]), num(p[1]), num(p[2]));
+}
+
+pub fn parse_rows(lines: &Vec<string>) -> Vec<Row> {
+  var out: Vec<Row> = Vec::new();
+  var i: uint64 = 0;
+  while i < lines.len() {
+    let f = string::split(lines[i], "|");
+    if f.len() == 10 {
+      let (y, m, d) = date_parts(f[3]);
+      out.push(Row {
+        city: f[0], lat: flt(f[1]), lon: flt(f[2]), y: y, m: m, d: d,
+        fajr: hm(f[4]), sunrise: hm(f[5]), dhuhr: hm(f[6]), asr: hm(f[7]), maghrib: hm(f[8]), isha: hm(f[9]),
+      });
+    }
+    i += 1;
+  }
+  return out;
+}
+
+fn gap(a: int64, b: int64) -> int64 {
+  var d = a - b;
+  if d < 0 { d = -d; }
+  return d;
+}
+
+// Checks every row and returns the counts. `detail` is the first disagreement in a form a log line
+// can carry, so a red on a device names the row instead of only a number.
+pub fn check_all() -> Report {
+  let all = parse_rows(&fixture_data::lines());
+  let meth = prayer::egyptian();
+  var bad: int64 = 0;
+  var worst: int64 = 0;
+  var detail = "";
+  var i: uint64 = 0;
+  while i < all.len() {
+    let r = all[i];
+    let p = prayer::Place { key: r.city, name: r.city, lat: r.lat, lon: r.lon };
+    let t = prayer::times_for(&p, &meth, r.y, r.m, r.d);
+    let slots = [t.fajr, t.sunrise, t.dhuhr, t.asr, t.maghrib, t.isha];
+    let want = [r.fajr, r.sunrise, r.dhuhr, r.asr, r.maghrib, r.isha];
+    var j: int64 = 0;
+    var rowbad = false;
+    while j < 6 {
+      let g = gap(slots[j as uint64], want[j as uint64]);
+      if g > worst { worst = g; }
+      if g > TOLERANCE { rowbad = true; }
+      j += 1;
+    }
+    if rowbad {
+      bad += 1;
+      if string::byte_len(detail) == 0 {
+        detail = r.city + " " + to_string(r.y) + "-" + to_string(r.m) + "-" + to_string(r.d);
+      }
+    }
+    i += 1;
+  }
+  return Report { rows: all.len() as int64, bad: bad, worst: worst, detail: detail };
+}

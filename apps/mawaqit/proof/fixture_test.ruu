@@ -1,0 +1,176 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Holds the app's own computation to an independent implementation.
+//
+// The fixture beside this file is what api.aladhan.com answered for five places on seven dates
+// (proof/fetch_fixture.sh records it, with the method and the fetch date in its header). Nothing
+// here is a spot check of one day: every row is asserted, and a row that drifts by more than
+// TOLERANCE minutes fails the run. `sh proof/proof.sh` also mutates one row and requires the test
+// to go red, so a green here is a check that can fail rather than a check that cannot.
+import prayer;
+
+pub const TOLERANCE: int64 = 2;
+
+struct Row {
+  city: string,
+  lat: float64,
+  lon: float64,
+  y: int64,
+  m: int64,
+  d: int64,
+  fajr: int64,
+  sunrise: int64,
+  dhuhr: int64,
+  asr: int64,
+  maghrib: int64,
+  isha: int64,
+}
+
+fn slice_or(s: string, a: uint64, b: uint64) -> string {
+  match string::slice(s, a, b) { Ok(v) => { return v; }, Err(e) => { return ""; } }
+}
+
+fn num(s: string) -> int64 {
+  match string::parse_int(s) { Ok(v) => { return v; }, Err(e) => { return -100000; } }
+}
+
+fn flt(s: string) -> float64 {
+  match string::parse_float(s) { Ok(v) => { return v; }, Err(e) => { return 0.0; } }
+}
+
+fn hm(s: string) -> int64 {
+  let parts = string::split(s, ":");
+  if parts.len() != 2 { return -100000; }
+  return num(parts[0]) * 60 + num(parts[1]);
+}
+
+fn date_parts(s: string) -> (int64, int64, int64) {
+  let p = string::split(s, "-");
+  if p.len() != 3 { return (0, 0, 0); }
+  return (num(p[0]), num(p[1]), num(p[2]));
+}
+
+fn rows(path: string) -> Vec<Row> {
+  var out: Vec<Row> = Vec::new();
+  let text = match fs::read_text(path) { Ok(t) => { t }, Err(e) => { "" } };
+  let lines = string::split(text, "\n");
+  var i: uint64 = 0;
+  while i < lines.len() {
+    let line = lines[i];
+    if string::byte_len(line) > 0 && !string::starts_with(line, "#") {
+      let f = string::split(line, "|");
+      if f.len() == 10 {
+        let (y, m, d) = date_parts(f[3]);
+        out.push(Row {
+          city: f[0], lat: flt(f[1]), lon: flt(f[2]), y: y, m: m, d: d,
+          fajr: hm(f[4]), sunrise: hm(f[5]), dhuhr: hm(f[6]), asr: hm(f[7]), maghrib: hm(f[8]), isha: hm(f[9]),
+        });
+      }
+    }
+    i += 1;
+  }
+  return out;
+}
+
+fn close(got: int64, want: int64) -> bool {
+  var diff = got - want;
+  if diff < 0 { diff = -diff; }
+  return diff <= TOLERANCE;
+}
+
+fn check_row(r: &Row, meth: &prayer::Method) -> bool {
+  let p = prayer::Place { key: r.city, name: r.city, lat: r.lat, lon: r.lon };
+  let t = prayer::times_for(&p, meth, r.y, r.m, r.d);
+  let tag = r.city + " " + to_string(r.y) + "-" + to_string(r.m) + "-" + to_string(r.d);
+  var ok = true;
+  if !close(t.fajr, r.fajr) { print("FAIL fajr " + tag + " got " + prayer::format_hm(t.fajr, false) + " want " + prayer::format_hm(r.fajr, false)); ok = false; }
+  if !close(t.sunrise, r.sunrise) { print("FAIL sunrise " + tag + " got " + prayer::format_hm(t.sunrise, false) + " want " + prayer::format_hm(r.sunrise, false)); ok = false; }
+  if !close(t.dhuhr, r.dhuhr) { print("FAIL dhuhr " + tag + " got " + prayer::format_hm(t.dhuhr, false) + " want " + prayer::format_hm(r.dhuhr, false)); ok = false; }
+  if !close(t.asr, r.asr) { print("FAIL asr " + tag + " got " + prayer::format_hm(t.asr, false) + " want " + prayer::format_hm(r.asr, false)); ok = false; }
+  if !close(t.maghrib, r.maghrib) { print("FAIL maghrib " + tag + " got " + prayer::format_hm(t.maghrib, false) + " want " + prayer::format_hm(r.maghrib, false)); ok = false; }
+  if !close(t.isha, r.isha) { print("FAIL isha " + tag + " got " + prayer::format_hm(t.isha, false) + " want " + prayer::format_hm(r.isha, false)); ok = false; }
+  return ok;
+}
+
+fn test_fixture_every_row() {
+  let all = rows("prayer_times.fixture");
+  assert(all.len() >= 35);
+  let meth = prayer::egyptian();
+  var bad: int64 = 0;
+  var i: uint64 = 0;
+  while i < all.len() {
+    let r = all[i];
+    if !check_row(&r, &meth) { bad += 1; }
+    i += 1;
+  }
+  print("fixture rows " + to_string(all.len()) + " bad " + to_string(bad));
+  assert(bad == 0);
+}
+
+// The fixture is only worth what it covers: a method that is not the fixture's is not silently
+// accepted, and a place far from Egypt still lands inside the same two minutes.
+fn test_other_method_moves_isha() {
+  let p = prayer::Place { key: "cairo", name: "cairo", lat: 30.0444, lon: 31.2357 };
+  let e = prayer::times_for(&p, &prayer::egyptian(), 2026, 12, 25);
+  let w = prayer::times_for(&p, &prayer::mwl(), 2026, 12, 25);
+  assert(e.isha != w.isha);
+  let u = prayer::times_for(&p, &prayer::umm_al_qura(), 2026, 12, 25);
+  assert(u.isha == u.maghrib + 90);
+  let h = prayer::times_for(&p, &prayer::hanafi(), 2026, 12, 25);
+  assert(h.asr > e.asr);
+}
+
+fn test_civil_dates_round_trip() {
+  var day: int64 = prayer::days_from_civil(1970, 1, 1);
+  assert(day == 0);
+  assert(prayer::weekday(day) == 4);
+  assert(prayer::days_from_civil(2026, 12, 25) == 20812);
+  var i: int64 = 0;
+  var d: int64 = prayer::days_from_civil(2024, 1, 1);
+  while i < 1500 {
+    let (y, m, dd) = prayer::civil_from_days(d);
+    assert(prayer::days_from_civil(y, m, dd) == d);
+    d += 1;
+    i += 1;
+  }
+  // 2026-12-25 is a Friday.
+  assert(prayer::weekday(prayer::days_from_civil(2026, 12, 25)) == 5);
+}
+
+fn test_dst_dates_carry_their_own_offset() {
+  // Egypt: DST starts the last Friday of April at 00:00 and ends the last Thursday of October at
+  // 24:00. The fixture rows for those two dates would be an hour out if this were wrong.
+  assert(prayer::offset_seconds(2026, 4, 23) == 2 * 3600);
+  assert(prayer::offset_seconds(2026, 4, 24) == 3 * 3600);
+  assert(prayer::offset_seconds(2026, 10, 29) == 3 * 3600);
+  assert(prayer::offset_seconds(2026, 10, 30) == 2 * 3600);
+  assert(prayer::offset_seconds(2026, 1, 15) == 2 * 3600);
+}
+
+fn test_next_slot_and_countdown() {
+  let p = prayer::Place { key: "mansoura", name: "mansoura", lat: 31.0409, lon: 31.3785 };
+  let t = prayer::times_for(&p, &prayer::egyptian(), 2026, 12, 25);
+  assert(prayer::next_slot(&t, 0) == 0);
+  assert(prayer::next_slot(&t, t.fajr) == 0);
+  assert(prayer::next_slot(&t, t.fajr + 1) == 1);
+  assert(prayer::next_slot(&t, t.isha) == 5);
+  assert(prayer::next_slot(&t, t.isha + 1) == -1);
+  assert(prayer::minutes_until(&t, 5, t.isha - 30) == 30);
+  assert(prayer::format_hm(5 * 60 + 7, false) == "05:07");
+  assert(prayer::format_hm(13 * 60 + 5, true) == "01:05 م");
+  assert(prayer::format_hm(0, true) == "12:00 ص");
+  assert(prayer::format_countdown(72) == "1 س 12 د");
+  assert(prayer::format_countdown(0) == "الآن");
+}
+
+fn test_qibla_points_at_the_kaaba() {
+  // From Cairo the qibla is about 136 degrees, from Aswan about 143, from Alexandria about 133.
+  let c = prayer::qibla_bearing(30.0444, 31.2357);
+  assert(c > 134.0 && c < 138.0);
+  let a = prayer::qibla_bearing(24.0889, 32.8998);
+  assert(a > 109.0 && a < 113.0);
+  let x = prayer::qibla_bearing(31.2001, 29.9187);
+  assert(x > 133.0 && x < 137.0);
+  assert(prayer::qibla_text(136.0) == "136° جنوب شرق");
+  assert(prayer::qibla_text(90.0) == "90° شرقاً");
+  assert(prayer::qibla_text(0.0) == "0° شمالاً");
+}

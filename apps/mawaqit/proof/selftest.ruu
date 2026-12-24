@@ -1,0 +1,35 @@
+// The host half of mawaqit's proof: everything the app decides about a time, with no canvas.
+//   node bin/ruu.js run apps/mawaqit/proof/selftest.ruu --module-root=apps/mawaqit
+import prayer;
+import places;
+import fixture;
+import app;
+
+fn selftest() {
+  let pl = places::at(2);
+  let meth = prayer::egyptian();
+  let t = prayer::times_for(&pl, &meth, 2026, 12, 25);
+  print("mawaqit selftest place=" + pl.key + " date=2026-12-25");
+  var i: int64 = 0;
+  while i < prayer::PRAYERS {
+    print("mawaqit selftest " + prayer::slot_key(i) + "=" + prayer::format_hm(prayer::slot_minutes(t, i), false));
+    i += 1;
+  }
+  let rep = fixture::check_all();
+  print("mawaqit fixture rows=" + to_string(rep.rows) + " bad=" + to_string(rep.bad) + " worst=" + to_string(rep.worst) + " " + rep.detail);
+  print("mawaqit selftest next_at_600=" + to_string(prayer::next_slot(&t, 600)));
+  print("mawaqit selftest qibla=" + to_string((prayer::qibla_bearing(pl.lat, pl.lon) + 0.5) as int64));
+  print("mawaqit selftest settings_round_trip=" + to_string(app::encode_settings(&app::default_settings()) == "2 0 1 0"));
+  // The alarm plan for 03:00 local on that day: five prayers still ahead, each at the instant the
+  // platform's clock reads, derived from the same table the app reads on the phone.
+  let n = app::now_at(1798174800 * 1000);   // 2026-12-25T00:00:00Z = 02:00 in Cairo
+  let plans = app::plan_alarms(&t, &n);
+  print("mawaqit selftest alarms=" + to_string(plans.len() as int64));
+  var j: uint64 = 0;
+  while j < plans.len() {
+    print("mawaqit selftest alarm " + prayer::slot_key(plans[j].slot) + " at_ms=" + to_string(plans[j].at_ms));
+    j += 1;
+  }
+}
+
+fn main() { selftest(); }
