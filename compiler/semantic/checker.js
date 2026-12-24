@@ -6,7 +6,7 @@ import { RENAMED_STD } from './renamed.js';
 
 
 import { withPrelude, PRELUDE_PROBLEM } from './prelude.js';
-import { checkOwnership } from './ownership.js';
+import { checkOwnership, isCopyType } from './ownership.js';
 import { checkDefiniteAssignment } from './definite-assignment.js';
 
 const { UNIT, NEVER, ERR } = ty;
@@ -319,6 +319,20 @@ export class Checker {
   copyGuard(e) {
     for (const l of this.leaves(e)) {
       if (this.isShielded(l)) this.err('E0312', 'a shielded value cannot be copied; borrow it with & or pass it straight to a crypto function', l);
+    }
+  }
+  // A borrowed parameter is the caller's value. Reading it, comparing it, taking its length and
+  // passing it on are all fine; keeping it is not, because the caller frees it when the call
+  // returns. The positions below are the ones where a value is kept, and E0708 names the parameter
+  // and the position rather than only the rule.
+  borrowEscape(e, where) {
+    const borrowed = this.ctx?.borrowed;
+    if (!e || !borrowed || !borrowed.size) return;
+    for (const l of this.leaves(e)) {
+      if (l.type !== 'Path' || l.segments?.length !== 1) continue;
+      const name = l.segments[0];
+      if (!borrowed.has(name)) continue;
+      this.err('E0708', `'${name}' is a borrowed parameter, so it cannot be ${where}: the caller keeps it and frees it when the call returns; take it by value if this function keeps it, or copy the bytes with a clone`, l);
     }
   }
   // A function value, bare or inside a tuple, array, optional, reference, struct or enum.
@@ -712,7 +726,7 @@ export class Checker {
         }
         return { name: 'self', mut: p.mut, ty: p.ref ? ty.ref(!!p.refMut, this.selfType) : this.selfType, isSelf: true };
       }
-      return { name: p.name, mut: p.mut, ty: p.ty ? this.resolveType(p.ty) : ERR, def: p.def ?? null, node: p };
+      return { name: p.name, mut: p.mut, ty: p.ty ? this.resolveType(p.ty) : ERR, def: p.def ?? null, borrowed: !!p.borrowed, node: p };
     });
     return { params, ret: f.ret ? this.resolveType(f.ret) : UNIT, node: f };
   }
@@ -1477,6 +1491,15 @@ export class Checker {
         for (const p of sg.params) {
           if (p.def && !isConstDefault(p.def)) this.err('E0239', `the default for parameter '${p.name}' of '${it.name}' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the call is written`, p.def);
         }
+        // A borrowed parameter is a promise the checker enforces: the value belongs to the caller
+        // and the callee may not keep it. Three spellings cannot mean that, and each is refused by
+        // name rather than being accepted and quietly ignored.
+        for (const p of sg.params) {
+          if (!p.borrowed) continue;
+          if (p.mut) this.err('E0709', `parameter '${p.name}' is borrowed and 'mut', which disagree: a borrowed value is the caller's, so the callee may not write it; drop 'mut', or take it by value if the function changes it`, (p.node && p.node.ty) ?? it);
+          else if (it.extern) this.err('E0709', `parameter '${p.name}' of extern function '${it.name}' cannot be borrowed: a parameter crossing the C ABI is already the caller's, and 'borrowed' on a declaration says who owns a RESULT`, (p.node && p.node.ty) ?? it);
+          else if (p.ty.k !== 'err' && !isCopyType(p.ty, this)) this.err('E0709', `parameter '${p.name}' is borrowed but its type ${ty.show(p.ty)} is a move type: lending a move type needs the rule that says the caller cannot free it during the call, which the language does not have yet; take '&${ty.show(p.ty)}' or pass it by value`, (p.node && p.node.ty) ?? it);
+        }
         if(it.isAsync){
           if(it.name.startsWith('test_'))this.err('E0800','async test functions are not supported by the synchronous test runner',it);
           if(it.requires.length||it.ensures.length||sg.params.some(p=>!ty.isPrim(p.ty,'int64'))||(it.name==='main'?sg.ret.k!=='unit':!ty.isPrim(sg.ret,'int64')))this.err('E0800','async gate requires int64 parameters/results, unit main and no contracts',it);
@@ -1672,7 +1695,7 @@ export class Checker {
 
   checkBody(f, sig) {
     this.scopes = [new Map()];
-    this.ctx = { ret: sig.ret, loops: 0, inEnsure: false, unsafe: 0, fnName: f.name, isAsync:!!f.isAsync, inContract:false };
+    this.ctx = { ret: sig.ret, loops: 0, inEnsure: false, unsafe: 0, fnName: f.name, isAsync:!!f.isAsync, inContract:false, borrowed: new Set(sig.params.filter((p) => p.borrowed).map((p) => p.name)) };
     for (const p of sig.params) this.declare(p.name, p.ty, p.mut, f);
     this.ctx.inContract=true;
     for (const r of f.requires) this.expectBool(r);
@@ -1688,6 +1711,7 @@ export class Checker {
     if (!f.body) return;
     const bt = this.block(f.body, sig.ret);
     if (f.body.tail) {
+      this.borrowEscape(f.body.tail, 'returned');
       for (const l of this.leaves(f.body.tail)) {
         if (this.isShielded(l) && l.type !== 'Path') this.err('E0312', 'a shielded value cannot be copied out through a reference', l);
       }
@@ -1811,6 +1835,7 @@ export class Checker {
         const ret = this.ctx.ret;
         if (s.value) {
           const t = this.expr(s.value, ret);
+          this.borrowEscape(s.value, 'returned');
           if (this.ctx.returns) this.ctx.returns.push(t);
           if (!this.fits(t, ret)) this.mismatch(ret, t, s.value);
           for (const l of this.leaves(s.value)) {
@@ -2347,6 +2372,7 @@ export class Checker {
       const want = info.fields.get(f.name);
       const t = this.expr(f.value, want);
       this.copyGuard(f.value);
+      this.borrowEscape(f.value, `stored in a field of '${sname}'`);
       if (!this.fits(t, want)) this.mismatch(want, t, f.value);
     }
     const missing = [...info.fields.keys()].filter((k) => !seen.has(k));
@@ -2635,6 +2661,7 @@ export class Checker {
     this.requireMutablePlace(e.target, 'assign');
     const vt = this.expr(e.value, tt);
     if (e.op === '=') this.copyGuard(e.value);
+    if (e.target.type === 'Field' || e.target.type === 'Index') this.borrowEscape(e.value, 'stored in a field or an element');
     if (e.op === '=') {
       if (!this.fits(vt, tt)) this.mismatch(tt, vt, e.value);
     } else {
