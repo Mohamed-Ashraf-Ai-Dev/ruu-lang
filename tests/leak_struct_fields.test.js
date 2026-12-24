@@ -3,11 +3,18 @@
 // residuals is that directory's README.md.
 //
 // Why these numbers and not "zero": a string literal is a pointer into the program's own data
-// (`@.str`), so a string field owns no block and this backend must never free one. str_path and
-// share therefore stay at 2.00 blocks / 48.00 B per iteration and that is the correct answer, not a
-// missed case: str_path's value is a concat the compiler folds to a static string, and share's
-// value is a parameter that the caller also owns. Freeing either would be a free of read-only data
-// or a double free. Do not "fix" those two rows. nest moved from 1 block of 8 B to 0 on purpose:
+// (`@.str`), so a string field owns no block and this backend must never free one. Freeing either
+// would be a free of read-only data or a double free. Do not "fix" those two rows.
+//
+// WHAT DID MOVE, on 25 Dec, and what did not. str_path went to 0.00 when the return proof stopped
+// refusing a block whose string field owns nothing. share went to 1.00 block / 24.00 B: the caller
+// no longer CLONES the block the callee built, so the two blocks are one, and that one still leaks
+// because the field is a parameter the caller owns and no rule frees the block either. THE FIELD FREE
+// IS STILL REFUSED - the second test below asserts exactly that, and it is the assertion that keeps a
+// double free out - and the clone is gone because a shallow clone never protected the field: it only
+// orphaned the callee's block. share_heap.ruu is the heap-field sibling this fixture could not be:
+// share's field is `"ab" + "c"`, a folded static string, so a wrong field free here would free
+// read-only data and read the same count either way. nest moved from 1 block of 8 B to 0 on purpose:
 // the recursion into the nested field used to return an empty sub-list because the literal that
 // built the inner struct was a move type and the copy-type test alone let the consumer clone it;
 // the ownership mark in compiler/ir/takes.js covers move-type literals too, so the block is freed
@@ -81,7 +88,12 @@ test('a struct field built by the callee costs what the record says per iteratio
     // concatenation, or a local bound once to one of those) no longer refuses the return, and the
     // row reads 0.00. Measured red at ffec6fd4 and green at the head that carries this line.
     str_path: { blocks: 0, bytes: 0 },
-    share: { blocks: 2, bytes: 48 },    // no rule: the field takes a parameter the caller owns
+    // Was 2.00 / 48.00: two 24 B S blocks, the callee's return value and the caller's clone. The
+    // clone is gone - the caller takes the block the callee built, because a shallow clone never
+    // protected the field, it only orphaned the callee's block - so one block is left and it still
+    // leaks: no rule frees a struct block the binding never hands on, and the field is still refused.
+    // The refusal is what the second test asserts; this number is what is left under it.
+    share: { blocks: 1, bytes: 24 },
     // A string local whose own value is a fresh temporary and whose loop appends to it: the init
     // block is the local's, nobody else has seen it, and the first append copies it into the cell's
     // buffer, so the init block is freed there. One block per iteration is left, which is the append
@@ -208,10 +220,19 @@ test('a proven-fresh call result is taken, not cloned', { timeout: 600000 }, () 
     assert.doesNotMatch(main(name), /ruuh_clone_struct/, `${name}: the caller still clones the callee's block`);
   }
   // str_path left this list with the return-proof fix: its field owns nothing, so the callee's block
-  // is the only block it built and the caller takes it. share stays: its field is a parameter the
-  // caller still owns, and the clone is what keeps the callee's block from being taken.
+  // is the only block it built and the caller takes it. share left it on 25 Dec for the narrower
+  // reason: the block is the callee's whatever its fields point at, so the caller takes it too, and
+  // what keeps share safe is not the clone - a shallow clone points at the same buffers - but the
+  // REFUSED FIELD FREE, which the test above asserts. A clone here would be a second block with the
+  // same contents and no owner, which is the leak this row used to carry.
+  // RED-PROOF FOR THE FLIP, watched rather than argued: with compiler/backend/llvm.js taken back to
+  // e2c0d671 and these tests left alone, this assertion fails with "share: the caller must take the
+  // callee's block, not clone it" and the IR line `%t36 = call ptr @ruuh_clone_struct$3aS(ptr %t35)`,
+  // while the field-free assertion above it STAYS GREEN. So the polarity of this one moved because
+  // the clone went away, not because the guard was taught to agree with the code, and the two things
+  // it guards - the block and the field - are still separable.
   for (const name of ['share']) {
-    assert.match(main(name), /ruuh_clone_struct/, `${name}: the clone must stay while the field has no rule`);
+    assert.doesNotMatch(main(name), /ruuh_clone_struct/, `${name}: the caller must take the callee's block, not clone it: the field free is refused separately and the clone protected nothing`);
   }
 });
 
