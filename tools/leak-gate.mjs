@@ -201,6 +201,12 @@ if (doc) {
     const unjudged = nativeRows.filter((r) => r.instrument !== 'exact counter' || typeof r.blocksPer !== 'number');
     const freedLeaks = nativeRows.filter((r) => r.expect === 'freed' && typeof r.blocksPer === 'number'
       && !(r.blocksPer === 0 && r.bytesPer === 0));
+    // A MOVED ANSWER IS ITS OWN FAILURE, not a program red: a program red is a row leaking where the
+    // table says it frees, and this is a row whose VALUE is wrong while its count is perfect. The two
+    // get different lines because a reader who fixes one has not fixed the other. The comparison itself
+    // is the shared judge's, in tools/leak/verdict.mjs, so this file cannot drift from the measurement.
+    const answerMoved = nativeRows.filter((r) => String(verdictOf(r)).startsWith('THE ANSWER MOVED'));
+    const answerDeclared = nativeRows.filter((r) => r.answerExpected != null);
     const overCap = nativeRows.filter((r) => r.kind === 'bounded' && typeof r.boundedBytes === 'number' && r.boundedBytes > r.capBytes);
     const staleDecl = nativeRows.filter((r) => r.expect === 'leak' && r.kind !== 'bounded' && typeof r.blocksPer === 'number' && (() => {
       const row = ROW_OF.get(r.shape) || {};
@@ -208,6 +214,8 @@ if (doc) {
     })());
     if (!unjudged.length) ok('every row judged by the exact counter', `${nativeRows.length} llvm rows, one instrument each`);
     else fail('every row judged by the exact counter', `not judged: ${unjudged.map((r) => r.shape).join(', ')} - a row the counter could not measure is not a green`);
+    if (!answerMoved.length) ok('every declared answer is the answer its fixture printed', `${answerDeclared.length} of ${nativeRows.length} llvm rows declare one; the other ${nativeRows.length - answerDeclared.length} make a count-only claim`);
+    else fail('every declared answer is the answer its fixture printed', `the row and its fixture disagree: ${answerMoved.map((r) => `${r.shape}: printed "${r.answerActual}" at n=${r.rowN}, declares "${r.answerExpected}"`).join('; ')}`);
     if (!overCap.length) ok('no bounded row over its cap', 'every bounded row is at or under the total it declares');
     else fail('no bounded row over its cap', `over the total they declare: ${overCap.map((r) => `${r.shape} ${r.boundedBytes} B at n=${r.boundedAt} against cap ${r.capBytes} B`).join(', ')}`);
     if (!freedLeaks.length) ok('no program red', 'every row the table says frees reports the same [blocks, bytes] at n and 2n');
@@ -231,7 +239,7 @@ if (doc) {
     else fail('no ceiling breached', `over the ceiling they declare, so a construct measured clean has started leaking: ${ceilBreach.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against ceiling ${(ROW_OF.get(r.shape) || {}).ceilBlocks} blocks / ${(ROW_OF.get(r.shape) || {}).ceil} B`).join(', ')} - this is not a stale declaration: nothing about it is expected to move`);
     if (!staleDecl.length) ok('no stale declaration', 'every declared-leak row is at or above its floor');
     else fail('no stale declaration', `under its floor, so the leak it declares is gone: ${staleDecl.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against floor ${(ROW_OF.get(r.shape) || {}).floor} B`).join(', ')} - move the row in tools/leak/shapes.mjs with a reason that names the commit`);
-    console.log(`verdict: ${freedLeaks.length} program red, ${staleDecl.length} stale declaration, ${ceilBreach.length} ceiling breached (${ceilingRows.length} of ${nativeRows.length} rows carry a ceiling), ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
+    console.log(`verdict: ${freedLeaks.length} program red, ${answerMoved.length} answer moved (${answerDeclared.length} of ${nativeRows.length} rows declare an answer), ${staleDecl.length} stale declaration, ${ceilBreach.length} ceiling breached (${ceilingRows.length} of ${nativeRows.length} rows carry a ceiling), ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
     // NOT A VERDICT, AND NOT NOTHING. Peak RSS growing by more than the row's own bytes, over the same
     // window, while the exact counter read flat is the one thing the counter cannot report about
     // itself: either it stopped seeing something real or it stopped interposing. It must not red - it
