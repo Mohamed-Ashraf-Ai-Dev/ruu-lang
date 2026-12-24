@@ -65,7 +65,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SHAPES } from './leak/shapes.mjs';
-import { judge, exactFreed, sgn, exactNum } from './leak/verdict.mjs';
+import { judge, exactFreed, sgn, exactNum, capVerdict } from './leak/verdict.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const src = join(root, 'examples/leak/leakcheck.ruu');
@@ -249,7 +249,11 @@ for (const b of BACKENDS) {
     // leak tells a reader nothing.
     let exactDeltaBlocks = null, exactDeltaBytes = null;
     let boundedBytes = null, boundedAt = null, exactLoad = null, exactLive = null, allocsPer = null;
-    if (b.name === 'llvm' && s.kind === 'bounded') {
+    // A ROW THAT DECLARES A TOTAL IS MEASURED, whatever its kind. This ran only for `kind: 'bounded'`,
+    // so a freed row carrying capBytes had its total read nowhere - and then judged nowhere either,
+    // because the verdict took the freed branch first. Two holes with one shape: the cap was treated
+    // as a property of a kind rather than as a fact about the row.
+    if (b.name === 'llvm' && (s.kind === 'bounded' || typeof s.capBytes === 'number')) {
       // A bounded row is not a rate: it asserts a total at a named n, because its per-iteration
       // rate falls with n and a rate floor would be a claim about n that nobody made.
       const atN = s.atN || rowN;
@@ -333,7 +337,11 @@ if (json) {
     // counter at all, and shadowing the import made the shared judge unreachable at runtime.
     const pairIsZero = exact && exactFreed(r);
     const rssGrew = r.perIter > threshold;
-    const result = !exact ? (r.backend === 'llvm' ? `NOT A MEASUREMENT: ${String(r.exactErr || 'no exact reading').slice(0, 160)}` : 'upper bound (node GC)')
+    // THE CAP'S SENTENCE COMES FIRST AND FROM THE SHARED JUDGE, so a row over its declared total
+    // cannot print the same "zero" as a row under it. Without this the comparison existed in
+    // programRed (the exit code) and nowhere in the line a reader actually looks at.
+    const capSaid = capVerdict(r);
+    const result = capSaid ? capSaid : !exact ? (r.backend === 'llvm' ? `NOT A MEASUREMENT: ${String(r.exactErr || 'no exact reading').slice(0, 160)}` : 'upper bound (node GC)')
       : r.exactErr ? `COULD NOT MEASURE EXACTLY: ${r.exactErr}`
       : r.ran === false ? `THE SHAPE DID NOT RUN (its last line was "${r.tail}")`
       : (r.expect === 'leak' && r.kind !== 'bounded' && r.baselineBlocks !== null && r.baselineBlocks < (r.rowN || n) * 0.5)
@@ -374,9 +382,15 @@ if (onlyRows.length && !json) {
 const native = rows.filter((r) => !r.error && r.backend === 'llvm');
 // One row belongs to one bucket: a declared-leak row that falls under its floor is counted as
 // vacuous, not as both vacuous and a program red.
-const programRed = native.filter((r) => r.expect === 'freed'
+// A ROW OVER THE TOTAL IT DECLARES IS RED, WHATEVER ITS KIND. The kind used to decide whether the cap
+// was judged at all, which left a freed row's cap declared, measured and never compared; and a row
+// whose total was not read at all is not a pass either, because a cap nobody measured is a
+// declaration, not a check.
+const overCap = (r) => typeof r.capBytes === 'number'
+  && (typeof r.boundedBytes !== 'number' || r.boundedBytes > r.capBytes);
+const programRed = native.filter((r) => overCap(r) || (r.expect === 'freed'
   ? (r.exactErr || r.blocksPer === null || r.blocksPer !== 0 || r.bytesPer !== 0 || r.answerWrong)
-  : r.kind === 'bounded' ? (r.boundedBytes === null || r.boundedBytes > r.capBytes) : false);
+  : false));
 // A freed row whose exact pair is zero and whose peak RSS still grew is NOT a second verdict: peak
 // RSS is not the instrument for an llvm row, and turning it into one would give a row two judges.
 // It is printed as a note, because it is the only visible sign that the counter may have stopped
