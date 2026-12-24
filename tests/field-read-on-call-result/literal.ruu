@@ -1,0 +1,10 @@
+// CONTROL: a struct literal in the loop, no call at all.
+struct H { a: int32, b: int32, c: int32 }
+fn main() -> Result<()> {
+  let args = os::args(); let n = string::parse_int(args[0])? as int32;
+  var i: int32 = 0; var acc: int32 = 0;
+  while i < n { let h = H { a: i, b: i + 1, c: i + 2 }; acc += h.a; i = i + 1; }
+  if acc == 0 { print("never"); }
+  print("done literal {n} {acc}");
+  return core::ok(());
+}
