@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawnBrowser, stopBrowser, removeDir } from './browser_group.mjs';
+import { CHROME_LAUNCH_MS } from './_chrome_page.mjs';
 import { join } from 'node:path';
 
 export const chromeBin = ['google-chrome', 'chromium', 'chromium-browser'].find((b) => spawnSync('which', [b]).status === 0);
@@ -13,10 +14,12 @@ export { sleep };
 // HOW LONG A COLD CHROME GETS BEFORE WE CALL IT A FAILURE. It used to be 60 polls at 200 ms, a 12 s
 // ceiling that a shared runner exceeded: run 50058120237 lane 0 measured a 13.56 s cold start, and
 // the loop then dereferenced an undefined target and reported "Cannot read properties of undefined
-// (reading 'webSocketDebuggerUrl')" - a message that names neither the browser nor the wait. The
-// default is now 30 s, which is three times the slowest cold start on record here, and a lane can
-// tighten or widen it per file with RUU_CHROME_READY_MS without editing this file.
-const READY_MS = Number(process.env.RUU_CHROME_READY_MS || 30000);
+// (reading 'webSocketDebuggerUrl')" - a message that names neither the browser nor the wait.
+//
+// The default is now the ONE measured ceiling in the tree, imported rather than repeated:
+// tests/_chrome_page.mjs carries the samples it was derived from and the reason 30 s. A lane can
+// still tighten or widen it per file with RUU_CHROME_READY_MS without editing this file.
+const READY_MS = Number(process.env.RUU_CHROME_READY_MS || CHROME_LAUNCH_MS);
 const READY_POLL_MS = 200;
 
 // Opens file:// url at a phone-sized viewport, hands `use` a page object, always cleans up.
