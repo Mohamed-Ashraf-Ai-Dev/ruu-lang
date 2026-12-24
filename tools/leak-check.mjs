@@ -378,6 +378,12 @@ if (json) {
       : r.kind === 'bounded' && r.boundedBytes === null ? 'COULD NOT MEASURE EXACTLY'
       : r.expect === 'freed' && pairIsZero && rssGrew ? 'zero (RSS grew - witness only, see the note below)'
       : judge(r);
+    // THE VERDICT IS KEPT ON THE ROW, because the summary counts are derived from it below. Before
+    // this, the counts were computed from separate field tests and the verdict from judge(), so the
+    // two could disagree - and did: a run that printed CEILING BREACHED ended "0 program red",
+    // because the red counter only knew about caps and freed rows. A count that does not read the
+    // verdict is a second opinion about the same row, and the summary is what CI looks at.
+    r.verdict = result;
     const ex = (v) => (v === null || v === undefined ? '       n/a' : v.toFixed(2).padStart(10));
     const live = typeof r.exactLive === 'number' ? String(r.exactLive) : '-';
     const load = typeof r.exactLoad === 'number' ? r.exactLoad.toFixed(3) : '-';
@@ -414,9 +420,7 @@ const native = rows.filter((r) => !r.error && r.backend === 'llvm');
 // declaration, not a check.
 const overCap = (r) => typeof r.capBytes === 'number'
   && (typeof r.boundedBytes !== 'number' || r.boundedBytes > r.capBytes);
-const programRed = native.filter((r) => overCap(r) || (r.expect === 'freed'
-  ? (r.exactErr || r.blocksPer === null || r.blocksPer !== 0 || r.bytesPer !== 0 || r.answerWrong)
-  : false));
+// programRed is computed below, from the verdicts, once every bucket exists.
 // A freed row whose exact pair is zero and whose peak RSS still grew is NOT a second verdict: peak
 // RSS is not the instrument for an llvm row, and turning it into one would give a row two judges.
 // It is printed as a note, because it is the only visible sign that the counter may have stopped
@@ -434,7 +438,12 @@ const rssWitness = native.filter((r) => !r.exactErr && typeof r.bytesPer === 'nu
 // The other direction of vacuity: a shape declared to leak (or to retain) that stopped showing its
 // number. Without this, the fixture can quietly stop exercising what it was written for and every
 // line still reads green.
-const vacuous = native.filter((r) => (r.expect === 'leak' || r.expect === 'retained') && r.kind !== 'bounded' && r.blocksPer !== null && r.blocksPer < r.floorBlocks);
+// A DECLARED LEAK THAT STOPPED LEAKING has two verdict strings from judge() - "LEAK MISSING (under
+// its N floor)" for a leak row and "RETENTION LOST" for a retained one - plus the VACUOUS line this
+// file prints for the same fact. All three are one bucket: the row is not red, it is a fact to look
+// at, and it is named on its own line below.
+const VACUOUS_VERDICT = /^(VACUOUS|LEAK MISSING|RETENTION LOST)/;
+const vacuous = native.filter((r) => typeof r.verdict === 'string' && VACUOUS_VERDICT.test(r.verdict));
 // A row that did not run is neither a leak nor a clean shape: it is a fixture that stopped
 // exercising anything, and it is the one failure mode that looks exactly like a fix.
 const didNotRun = native.filter((r) => !r.exactErr && (r.ran === false
@@ -458,6 +467,14 @@ const measuredRows = rows.length - skipped.length;
 // nothing, and it must fail. Without this bucket a saturated row on a declared-leak row fell through
 // every other filter and the tool exited 0 on a number it had already called void.
 const refused = rows.filter((r) => r.backend === 'llvm' && !r.error && r.exactErr);
+// ONE DERIVATION, AND THE VERDICT IS THE SOURCE. A row is green only if its verdict says so; it is
+// vacuous only if the verdict says VACUOUS; refused and did-not-run keep their own buckets because
+// they are runs that proved nothing. Everything else is red - a ceiling breach, a cap over its
+// total, a freed row that is not zero, a wrong answer, a row this file has no name for. The buckets
+// do not suppress each other: a breach and a vacuous row in one run are one of each.
+const GREEN_VERDICT = /^(zero\b|bounded, declared|leak, declared|retained, declared|upper bound)/;
+const accounted = new Set([...vacuous, ...refused, ...didNotRun]);
+const programRed = native.filter((r) => !accounted.has(r) && !(typeof r.verdict === 'string' && GREEN_VERDICT.test(r.verdict)));
 for (const r of rssWitness) {
   const note = `${r.shape}: peak RSS grew ${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} B counted - more than ${WITNESS_RATIO}x, so the two instruments describe different programs; the counter is the verdict for this row`;
   if (json) console.error(`note: ${note}`); else console.log(`note: ${note}`);
@@ -469,6 +486,24 @@ for (const r of rssWitness) {
 for (const r of vacuous) {
   const line = `VACUOUS ${r.shape} on ${r.backend}: ${r.blocksPer.toFixed(2)} blocks/iteration against a floor of ${r.floorBlocks} - the declared leak this row pins stopped leaking (fixture: ${r.src ?? 'the shared leakcheck fixture'})`;
   if (json) console.error(line); else console.log(line);
+}
+// THE INVARIANT, CHECKED RATHER THAN ASSUMED. Every measured row is in exactly one bucket: red,
+// vacuous, refused or did-not-run, and a row in none of them or in two of them means the counts and
+// the verdicts have parted company again - which is the defect this commit fixes. A row counted
+// twice is suppression (the vacuous row that hid the breach); a row in no bucket is a verdict this
+// file has no name for, silently green. The check runs on the rows, not on the counters, so it
+// cannot agree with a counter that is wrong.
+const counted = new Map();
+for (const bucket of [programRed, vacuous, refused, didNotRun]) for (const r of bucket) counted.set(r, (counted.get(r) ?? 0) + 1);
+const twiceCounted = [...counted].filter(([, c]) => c > 1).map(([r]) => `${r.backend}/${r.shape}`);
+// A green verdict is the fifth category and not a bucket: those rows are the passes, and they are
+// counted here so "in no bucket" means a row this file has no name for rather than every clean row.
+const greenRows = native.filter((r) => typeof r.verdict === 'string' && GREEN_VERDICT.test(r.verdict));
+const inNoBucket = native.filter((r) => !counted.has(r) && !greenRows.includes(r)).map((r) => `${r.backend}/${r.shape} (verdict: ${r.verdict ?? 'none'})`);
+if (twiceCounted.length || inNoBucket.length) {
+  const line = `INSTRUMENT FAILURE: ${twiceCounted.length} row(s) counted in two buckets (${twiceCounted.join(', ') || 'none'}) and ${inNoBucket.length} row(s) in none (${inNoBucket.join(', ') || 'none'}) - the summary below would not describe the rows, so it is not printed`;
+  if (json) console.error(line); else { console.log(''); console.log(line); }
+  process.exit(2);
 }
 const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped${skippedNote} - ${measuredRows} of ${rows.length} rows measured`;
 if (json) console.error(`summary: ${summary}`);
