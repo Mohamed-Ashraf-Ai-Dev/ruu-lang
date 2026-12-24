@@ -89,7 +89,8 @@ overrides the file.
 | Key | What it does |
 |---|---|
 | `package` | the Android package name; also the APK's file name (`dev.ruu.hello-debug.apk`) |
-| `name` | the label under the icon |
+| `name` | the package name for the build: an identifier (letters, digits and `_`, starting with a letter or `_`), because it is also an import segment |
+| `label` | the text under the icon, in any script — `"label": "مواقيت"` is a launcher label in Arabic. Defaults to `name`, so a project without one keeps the label it had |
 | `entry` | the program the build compiles |
 | `version` / `versionCode` | `versionName` / `versionCode` in the manifest; the code must go up for every upload |
 | `permissions` | written into the manifest as `<uses-permission>` |

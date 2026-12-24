@@ -63,6 +63,30 @@ fn schedule_alarms(pl: &prayer::Place, t: &prayer::Times, n: &app::Now, enabled:
   return "armed=" + to_string(plans.len() as int64) + " kind=" + kind;
 }
 
+// ---- permissions: asked once, and reported ------------------------------------------------------
+
+// The app cannot post a notification without POST_NOTIFICATIONS on API 33+, and it cannot hold an
+// exact alarm without the user allowing "Alarms & reminders" on API 31+. Both are asked for here,
+// on launch, and both answers are printed: an app that silently posts nothing because a permission
+// was never requested is the failure this exists to prevent.
+fn ask_permissions() {
+  var notify = "unknown";
+  match channel::perm_state("notify") {
+    Ok(st) => {
+      notify = st;
+      if st == "denied" {
+        match channel::perm_request("notify") { Ok(after) => { notify = after; }, Err(e) => { notify = "request_failed"; } }
+      }
+    }
+    Err(e) => { notify = "no_wrapper"; }
+  }
+  print("mawaqit perm notify=" + notify);
+  match channel::perm_state("alarm") {
+    Ok(st) => { print("mawaqit perm alarm=" + st); }
+    Err(e) => { print("mawaqit perm alarm=unknown"); }
+  }
+}
+
 // ---- the device harness hook -------------------------------------------------------------------
 
 // `files/mawaqit_test.txt` holding the line "fire <minutes>" arms one throwaway alarm that far out,
@@ -304,6 +328,7 @@ fn run_ui() {
   var alarm_line = schedule_alarms(&pl, &t, &n, st.notify);
   print("mawaqit start city=" + pl.key + " method=" + meth.key + " date=" + to_string(n.y) + "-" + to_string(n.m) + "-" + to_string(n.d) + " minute=" + to_string(n.minute) + " next=" + to_string(next) + " alarm " + alarm_line);
 
+  ask_permissions();
   let hook = test_hook();
   if hook != "none" { print("mawaqit hook=" + hook); }
 

@@ -148,7 +148,7 @@ const FLAGS = {
     '--report-gate', '--full-bleed', '--force', '--warn', '--no-warn', '--allow-backup', '--no-allow-backup', '--large-heap'],
   // a value flag: written `--name=<value>`, and a bare `--name` is refused by name
   value: ['--backend', '--out', '--mode', '--target', '--jni-class', '--link', '--advisories', '--allow',
-    '--fs-root', '--cap', '--net-allow', '--module-root', '--registry', '--rev', '--name', '--port',
+    '--fs-root', '--cap', '--net-allow', '--module-root', '--registry', '--rev', '--name', '--label', '--port',
     '--package', '--icon', '--permission', '--type', '--keystore', '--key-alias', '--keystore-pass-file',
     '--version-code', '--version-name', '--cn', '--alias', '--test-steps', '--test-timeout-ms',
     '--links', '--queries', '--soft-input'],
@@ -279,7 +279,9 @@ flags: --emit-ir  print the optimized IR,  --emit-ir=raw  print it before optimi
        -- <args>  (run, test) everything after a bare -- is the program's os::args()
        --registry=<url>  (add) registry for <name>@<version> sources,
        --rev=<rev>  (add) exact revision for a git source,
-       --name=<name>  (add) the dependency name, when the source does not carry one
+       --name=<name>  (add) the dependency name, when the source does not carry one;
+                      (build android) the launcher label, the same thing --label sets
+       --label=<text>  (build android) the name under the icon, in any script (Arabic included)
 
 Tests: --include-dependencies includes dependency package tests (off by default).
        --test-steps=<n> caps each test (default 1000000 steps).
@@ -712,7 +714,7 @@ try {
       const { androidBuildArgs } = await import('../compiler/backend/apk/build_android.js');
       const r = await buildAndroid(androidBuildArgs({
         appFile, pkg: flagValue('--package') ?? bm?.pkg ?? undefined,
-        label: flagValue('--name') ?? (bm ? bm.label : undefined), iconPath: flagValue('--icon') ?? (bm?.icon ? join(bdir, bm.icon) : undefined), permissions: perms,
+        label: flagValue('--label') ?? flagValue('--name') ?? (bm ? bm.label : undefined), iconPath: flagValue('--icon') ?? (bm?.icon ? join(bdir, bm.icon) : undefined), permissions: perms,
         versionCode: flagValue('--version-code') ? Number(flagValue('--version-code')) : bm?.versionCode,
         versionName: flagValue('--version-name') ?? bm?.versionName ?? undefined,
         orientation: bm?.orientation, minSdk: bm?.minSdk, targetSdk: bm?.targetSdk,

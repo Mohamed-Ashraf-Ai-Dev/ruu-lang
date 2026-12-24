@@ -43,6 +43,14 @@ export function validateManifest(raw, where) {
   if (typeof raw.name !== 'string' || !NAME_RE.test(raw.name)) {
     throw bad(`"name" must be a package name (letters, digits and _, starting with a letter or _), got ${JSON.stringify(raw.name)}`);
   }
+  // THE NAME UNDER THE ICON IS ITS OWN FIELD. "name" is the package name: it is an import segment
+  // and a directory name, so it has to be an identifier. A launcher label is text a person reads,
+  // and an Arabic app with an ascii label on the home screen is a mismatch nobody should have to
+  // accept. "label" carries that text, in any script, and defaults to "name" when it is absent, so
+  // every project written before this field existed keeps the label it had.
+  if (raw.label !== undefined && (typeof raw.label !== 'string' || !raw.label)) {
+    throw bad(`"label" must be a non-empty string (the text under the icon, in any script), got ${JSON.stringify(raw.label)}`);
+  }
   if (typeof raw.version !== 'string' || !VERSION_RE.test(raw.version)) {
     throw bad(`"version" must be an exact version such as 1.0.0, got ${JSON.stringify(raw.version)}`);
   }
@@ -61,7 +69,7 @@ export function validateManifest(raw, where) {
   }
   const deps = raw.dependencies ?? {};
   if (!deps || typeof deps !== 'object' || Array.isArray(deps)) throw bad('"dependencies" must be an object');
-  const out = { name: raw.name, version: raw.version, entry: raw.entry, modules: mods, dependencies: {} };
+  const out = { name: raw.name, version: raw.version, entry: raw.entry, modules: mods, dependencies: {}, label: raw.label ?? null };
   for (const [name, spec] of Object.entries(deps)) {
     if (!NAME_RE.test(name)) throw bad(`dependency name ${JSON.stringify(name)} is not a package name`);
     out.dependencies[name] = validateSpec(spec, name, where);
