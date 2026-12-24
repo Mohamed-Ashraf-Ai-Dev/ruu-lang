@@ -1,0 +1,9 @@
+// ARMED: the destination is a Vec::new() local whose only uses are a push and a header read, so its
+// block end walks the slots. A literal in a slot is static bytes and freeing those is an abort, so
+// the store copies it and the walk frees the copy - one block in, one block out.
+fn main() -> Result<()> {
+  var v: Vec<string> = Vec::new();
+  v.push("hello");
+  print("n=" + to_string(v.len()));
+  return core::ok(());
+}

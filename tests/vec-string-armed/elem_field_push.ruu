@@ -1,0 +1,10 @@
+// THE ELEMENT-FIELDS PLAN, armed: a Vec<Tag> local whose only uses are a push and a header read, so
+// its block end frees each element's string field. The field here is a literal, which is static
+// bytes, so the store duplicates it and the element-field walk frees the copy.
+struct Tag { n: int32, s: string }
+fn main() -> Result<()> {
+  var v: Vec<Tag> = Vec::new();
+  v.push(Tag { n: 1, s: "hello" });
+  print("n=" + to_string(v.len()));
+  return core::ok(());
+}
