@@ -57,21 +57,28 @@ test('a cold start that takes 16 s, past the old 15 s ceiling, still loads the p
   } finally { w.restore(); }
 });
 
-test('a launch that runs past the ceiling is retried once, and the attempt count is printed', async (t) => {
+test('a launch that fails is retried, the second attempt starts the browser, and the attempt count is printed', async (t) => {
   if (!realChrome) return t.skip('no chrome on this box');
   const marker = join(mkdtempSync(join(tmpdir(), 'ruu-launch-marker-')), 'first-spawn-done');
-  // Slow on the FIRST spawn only, fast afterwards: that is a retry succeeding, not a re-run.
-  const w = withWrapper(`if [ ! -f "${marker}" ]; then : > "${marker}"; sleep 4; fi`);
+  // THE FIRST ATTEMPT FAILS BY EXIT, NOT BY RUNNING OUT OF TIME, and that is what makes this test
+  // load-insensitive. A first attempt that is slow only forces the retry if the ceiling is small, and
+  // a small ceiling is a bet on the box being idle - which is the defect this whole change exists to
+  // remove, one layer in. A browser that exits immediately on a bad flag or a locked profile is a
+  // real launch failure the launcher retries, it happens in milliseconds whatever the load, and the
+  // second attempt then gets the ordinary ceiling and a real cold start.
+  const w = withWrapper(`if [ ! -f "${marker}" ]; then : > "${marker}"; exit 9; fi`);
   const printed = [];
   const realError = console.error;
   console.error = (...a) => { printed.push(a.join(' ')); };
   try {
-    const r = await dumpPageWhenReady(pageIn(w.dir), { launchCeilingMs: 1200, launchAttempts: 2, deadlineMs: 30000 });
+    const r = await dumpPageWhenReady(pageIn(w.dir), { deadlineMs: 30000 });
     assert.equal(r.launchFailed, false, `the launch failed: ${r.error}`);
     assert.equal(r.ready, true, `the page never became ready: ${JSON.stringify({ error: r.error })}`);
     assert.equal(r.launchAttempts, 2, 'the second attempt should be the one that started the browser');
     assert.ok(printed.some((l) => /chrome launch: attempt 2 of 2/.test(l)),
       `the retry count was not printed; stderr was ${JSON.stringify(printed)}`);
+    assert.ok(printed.some((l) => /exited-before-endpoint/.test(l)),
+      `the printed line should say how the first attempt failed; stderr was ${JSON.stringify(printed)}`);
   } finally { console.error = realError; w.restore(); }
 });
 
