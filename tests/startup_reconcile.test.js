@@ -71,10 +71,28 @@ test('a platform report that ends before the app drew is reported for any such r
   assert.match(r.message, /1193 ms shorter/);
 });
 
-test('a platform launch longer than the process life is RED', () => {
+// REPORTED, NOT JUDGED. This case used to be RED, and the bound it exercised is the same one the
+// shell removed: the quantity is cold - total, whose five healthy readings on one commit and one image
+// were 307, 623, 671, -169, 529 - an 840 ms spread against CROSS_MS=600. A tolerance smaller than the
+// spread cannot judge it, so the run is kept and the difference is named. The scale error it was meant
+// to catch is caught by the program's own identity, which is the next test down.
+test('a platform launch longer than the process life is REPORTED, not failed', () => {
   const r = reconcile({ ...BASELINE, am_total_ms: BASELINE.cold_start_ms + CROSS_MS + 1 });
-  assert.equal(r.ok, false);
+  assert.equal(r.ok, true, r.message);
   assert.equal(r.code, 'platform-outlasts-process');
+  assert.match(r.message, /REPORTED, NOT JUDGED/);
+  assert.match(r.message, /2562 ms/, 'the platform launch is named');
+  assert.match(r.message, /1961 ms/, 'the process life it is compared against is named');
+  assert.equal(r.preActivity, BASELINE.cold_start_ms - (BASELINE.cold_start_ms + CROSS_MS + 1));
+});
+
+// AND THE THING THE BOUND WAS FOR IS STILL CAUGHT, by an identity rather than by a tolerance: a clock
+// scaled wrong by 1.4 leaves cold_start_ms at 2745 beside pre_main 516 + app 1445 = 1961.
+test('a clock scaled wrong is still RED, on the program\'s own identity', () => {
+  const r = reconcile({ ...BASELINE, cold_start_ms: 2745 });
+  assert.equal(r.ok, false);
+  assert.equal(r.code, 'cold-not-derivable');
+  assert.match(r.message, /gap of 784 ms against a 12 ms tick tolerance/);
 });
 
 test('a platform launch of zero is RED rather than read as absent', () => {
