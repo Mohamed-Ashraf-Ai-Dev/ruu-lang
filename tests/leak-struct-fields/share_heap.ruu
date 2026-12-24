@@ -1,0 +1,35 @@
+// THE FIXTURE share COULD NOT BE: the same ownership question, with a field that OWNS a block.
+//
+// share's field is a folded concatenation, which is static bytes, so a rule that wrongly freed it
+// would free read-only data and the counter would read the same number either way. This fixture puts
+// a HEAP string in the field and keeps the caller as its owner: `s` is a fresh local, the callee
+// stores it, the caller reads it again after the call, and the caller frees it where it dies. A rule
+// that frees the field as well frees the same block twice and this program aborts; a rule that leaves
+// the field alone leaves the block to its one owner.
+//
+// Expected: flat and alive. The block of the struct is the caller's now, so the count is 0.00 and the
+// answer is the same on every run - the answer is asserted as well as the count, because a
+// use-after-free can survive a block count and change what the program prints.
+struct S {
+  n: int32,
+  s: string,
+  m: int32,
+}
+
+fn make(t: string) -> S {
+  return S { n: 1, s: t, m: 0 };
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let s = to_string(i) + "-x";
+    let h = make(s);
+    acc = acc + (h.n as int64);
+    acc = acc + (len(h.s) as int64);
+    acc = acc + (len(s) as int64);
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}
