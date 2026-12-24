@@ -45,7 +45,35 @@ export const ALLOCS_PER_MIN = 0.5;
 export const allocatedSomething = (r) =>
   typeof r.allocsPer === 'number' && r.allocsPer >= ALLOCS_PER_MIN;
 
+// THE CAP'S SENTENCE, IN ONE PLACE, because two readers need it: judge() below, and the line
+// tools/leak-check.mjs prints for every row. A second copy of this comparison is how the two tools
+// drifted once already.
+export function capVerdict(r, floors = {}) {
+  const cap = floors.capBytes ?? r.capBytes;
+  if (typeof cap !== 'number') return null;
+  const atN = floors.atN ?? r.atN ?? r.rowN;
+  if (typeof r.boundedBytes !== 'number') {
+    return `CAP NOT MEASURED (the row declares ${cap} B at n=${atN} and no total was read: a cap nobody measured is not a pass)`;
+  }
+  if (r.boundedBytes > cap) {
+    return `LEAK OVER ITS CAP (${r.boundedBytes} B at n=${r.boundedAt ?? atN}, cap ${cap} B)`;
+  }
+  return null;
+}
+
 export function judge(r, floors = {}) {
+  // A DECLARED TOTAL IS JUDGED FOR EVERY ROW THAT DECLARES ONE, BEFORE THE RATE, because the rate
+  // cannot see a one-time allocation and the rows that most need a total are the ones the rate calls
+  // clean. A constant allocated once and never freed reads the same at n and at 2n, so it cancels in
+  // the pair, sits under any per-iteration ceiling, and clears any floor - every other judgement in
+  // this file is a rate judgement and every one of them is blind to it.
+  //
+  // This check used to live only inside the `kind: 'bounded'` branch below, which meant a row that
+  // declared a cap without also calling itself bounded was measured nowhere and judged nowhere: a
+  // declaration that could not fail. A cap is a fact about the row, not a property of one kind, so it
+  // is read off the row and judged first, and the branch below keeps only its message.
+  const capSaid = capVerdict(r, floors);
+  if (capSaid) return capSaid;
   const floor = floors.floor ?? r.floor ?? 0;
   const floorBlocks = floors.floorBlocks ?? r.floorBlocks ?? 0;
   if (r.expect === 'freed') {
