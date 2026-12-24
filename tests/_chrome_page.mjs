@@ -21,6 +21,34 @@ import { join } from 'node:path';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// HOW LONG A COLD CHROME GETS, MEASURED ON THIS BOX RATHER THAN PICKED.
+//
+// The number used to be 15 s in launchChrome below and 20 s in launchChromeOnPort, both picked, and a
+// cold Chrome on a loaded runner exceeds both: run 50058120237 measured a 13.56 s cold start, run
+// 50882534590 red on "chrome printed no DevTools endpoint within 15s", and run 51497451216 did the
+// same to all twelve subtests of tests/gl.test.js and then held that lane to its 1800 s ceiling. So
+// the samples, on the build the runner image ships (Chrome 157.0.8103.78), on a 1-vCPU box, timed
+// from spawn to the "DevTools listening on" line being readable:
+//
+//   idle, 12 spawns: 937 942 948 965 966 990 992 1052 1075 1103 1106 2337 ms
+//                    min 937, p50 992, p95 1106, max 2337
+//   4 at once, 16 spawns: 2280 2360 2376 2421 3397 3449 3468 3521 3604 3666 3699 3724 4020 4046
+//                         4088 4101 ms - min 2280, p50 3604, p95 4088, max 4101
+//
+// THIS BOX CANNOT REPRODUCE THE RUNNER'S CASE, and saying so is part of the number: even at four
+// concurrent spawns on one core the slowest start here is 4.1 s, so the ceiling is set from the
+// runner's own record with a margin rather than from these samples. 30 s is 2.2x the slowest cold
+// start recorded on the runner, 7x this box's loaded p95, and the number chrome_driver.mjs already
+// carried - so the tree has one launch ceiling instead of three (15 / 20 / 30), and
+// chrome_driver.mjs now imports this one instead of repeating it. RUU_CHROME_LAUNCH_MS overrides it.
+export const CHROME_LAUNCH_MS = Number(process.env.RUU_CHROME_LAUNCH_MS || 30000);
+
+// A BROWSER FAILING TO START IS NOT THE PROGRAM FAILING, so the launch gets a bounded retry - and
+// ONLY the launch. A page that fails its own assertions is never retried, because retrying that
+// would turn a real defect into a pass on the second try. Two attempts bound a launch at 60 s, where
+// one hook failure held a required lane for 1800 s on 24 Dec.
+export const CHROME_LAUNCH_ATTEMPTS = Math.max(1, Number(process.env.RUU_CHROME_LAUNCH_ATTEMPTS || 2));
+
 // Chrome prints "DevTools listening on ws://..." on stderr once the endpoint is up. Waiting for that
 // line is how we learn the port, because the port is 0 (the OS picks one).
 // THE TWO GL TWINS DID NOT LAUNCH THE SAME BROWSER. gl.test.js has passed these flags since before
@@ -32,31 +60,92 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // forty minutes earlier on a box that had a context.
 export const GL_ARGS = ['--headless=new', '--no-sandbox', '--disable-gpu-sandbox', '--use-gl=angle',
   '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
-async function launchChrome(args = GL_ARGS) {
-  const profile = mkdtempSync(join(tmpdir(), 'ruu-cdp-'));
-  const child = spawn('google-chrome', [
-    ...args,
-    '--remote-debugging-port=0', `--user-data-dir=${profile}`,
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
-  let stderr = '';
-  let exited = null;
-  child.on('exit', (code, signal) => { exited = signal ?? code; });
-  const wsUrl = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new Error(`chrome printed no DevTools endpoint within 15s (exit ${exited}); stderr: ${JSON.stringify(stderr.slice(-400))}`));
-    }, 15000);
+// THE THREE WAYS A LAUNCH FAILS ARE NOT THE SAME EVENT, and folding them into one sentence cost two
+// required contexts. Named, because a red has to be actionable without reading the log:
+//   spawn-failed            the binary is not there, or cannot be executed
+//   exited-before-endpoint  the process started and exited before it printed an endpoint
+//   no-endpoint             the process started, stayed alive and printed nothing - "exit null"
+// The third is what run 51497451216 reported inside a sentence about the page: the browser was up and
+// silent, and the message read as if the program under test had failed.
+function launchOutcomeText(outcome, { ceilingMs, exit, stderr }) {
+  const tail = `stderr: ${JSON.stringify(stderr.slice(-400))}`;
+  if (outcome === 'spawn-failed') return `the browser could not be spawned: ${tail}`;
+  if (outcome === 'exited-before-endpoint') return `the browser exited (${exit}) before it printed a DevTools endpoint: ${tail}`;
+  return `the browser started and printed no DevTools endpoint within ${ceilingMs} ms (exit null: the process was alive and silent): ${tail}`;
+}
+
+function launchOnce(args, { bin, ceilingMs, attempt, attempts, tailArgs }) {
+  return new Promise((resolve, reject) => {
+    const profile = mkdtempSync(join(tmpdir(), 'ruu-cdp-'));
+    const started = Date.now();
+    let stderr = '';
+    let exited = null;
+    let settled = false;
+    let timer;
+    const child = spawn(bin, [
+      ...args,
+      '--remote-debugging-port=0', `--user-data-dir=${profile}`,
+      ...tailArgs,
+      // stdout is IGNORED, not piped: nothing reads it, and an unread pipe blocks a child that writes
+      // more than a buffer to it. Only stderr carries the endpoint line.
+    ], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const discard = () => {
+      try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      try { rmSync(profile, { recursive: true, force: true }); } catch { /* the tmpdir reaper gets it */ }
+    };
+    const fail = (outcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      discard();
+      reject(new ChromeLaunchError(
+        `${launchOutcomeText(outcome, { ceilingMs, exit: exited, stderr })}. THIS IS THE LAUNCH AND NOT ` +
+        'THE PAGE: no assertion about the program under test has run.',
+        { waitedMs: Date.now() - started, exit: exited, stderr, launchOutcome: outcome, ceilingMs, attempt, attempts }));
+    };
+    timer = setTimeout(() => fail('no-endpoint'), ceilingMs);
+    child.on('error', (e) => { stderr += String(e.message); fail('spawn-failed'); });
     child.stderr.on('data', (d) => {
       stderr += d.toString();
+      if (settled) return;
       const m = /DevTools listening on (ws:\/\/\S+)/.exec(stderr);
-      if (m) { clearTimeout(timer); resolve(m[1]); }
-    });
-    child.on('exit', () => {
+      if (!m) return;
+      settled = true;
       clearTimeout(timer);
-      reject(new Error(`chrome exited (${exited}) before its DevTools endpoint was up; stderr: ${JSON.stringify(stderr.slice(-400))}`));
+      let port = null;
+      try { port = Number(new URL(m[1]).port) || null; } catch { /* the URL is Chrome's own */ }
+      resolve({ child, wsUrl: m[1], port, profile, stderr, waitedMs: Date.now() - started });
     });
+    child.on('exit', (code, signal) => { exited = signal ?? code; if (!settled) fail('exited-before-endpoint'); });
   });
-  return { child, wsUrl, profile };
+}
+
+// The retry lives here and nowhere else: it wraps the LAUNCH, so every caller of dumpPageWhenReady and
+// webglCapability gets it, and no caller can retry a page result into a pass.
+async function launchChrome(args = GL_ARGS, { bin = 'google-chrome', ceilingMs = CHROME_LAUNCH_MS, attempts = CHROME_LAUNCH_ATTEMPTS, tailArgs = ['about:blank'] } = {}) {
+  const tried = [];
+  let last;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const launched = await launchOnce(args, { bin, ceilingMs, attempt, attempts, tailArgs });
+      launched.attempts = attempt;
+      launched.attemptLog = tried;
+      if (attempt > 1) {
+        console.error(`chrome launch: attempt ${attempt} of ${attempts} started the browser after ${launched.waitedMs} ms; ${tried.join('; ')}`);
+      }
+      return launched;
+    } catch (e) {
+      last = e;
+      tried.push(`attempt ${attempt}: ${e.launchOutcome} after ${e.waitedMs} ms`);
+      // A missing binary is not a slow start: retrying it only makes the red later.
+      if (e.launchOutcome === 'spawn-failed') break;
+      if (attempt < attempts) await sleep(250 * attempt);
+    }
+  }
+  last.attempts = tried.length;
+  last.attemptLog = tried;
+  last.message = `${last.message} [${tried.length} of ${attempts} launch attempts: ${tried.join('; ')}]`;
+  throw last;
 }
 
 function connect(wsUrl) {
@@ -114,13 +203,17 @@ const FATAL_BOOT = /window-error|unhandled-rejection|compile-failed|run-error/;
  *   html is always the serialized document, including when the deadline expired, so a caller can
  *   report what was actually on the page instead of nothing.
  */
-export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 25, quietMs = 250, screenshotPath = null, args = GL_ARGS } = {}) {
-  const result = { html: '', ready: false, settled: false, timedOut: false, boot: null, pending: null, error: null, elapsedMs: 0, cleanupError: null, screenshot: null };
+export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 25, quietMs = 250, screenshotPath = null, args = GL_ARGS, launchCeilingMs = CHROME_LAUNCH_MS, launchAttempts = CHROME_LAUNCH_ATTEMPTS } = {}) {
+  const result = { html: '', ready: false, settled: false, timedOut: false, boot: null, pending: null, error: null, elapsedMs: 0, cleanupError: null, screenshot: null,
+    // A LAUNCH FAILURE IS NOT A PAGE RESULT, so a caller can say which happened without matching the
+    // message: launchFailed means the browser never came up and nothing about the program ran.
+    launchFailed: false, launchOutcome: null, launchAttempts: 0 };
   const started = Date.now();
   let launched;
   let cdp;
   try {
-    launched = await launchChrome(args);
+    launched = await launchChrome(args, { ceilingMs: launchCeilingMs, attempts: launchAttempts });
+    result.launchAttempts = launched.attempts ?? 0;
     cdp = await connectRetry(launched.wsUrl);
     const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
@@ -197,6 +290,11 @@ export async function dumpPageWhenReady(fileUrl, { deadlineMs = 30000, pollMs = 
     result.html = (await evaluate('document.documentElement.outerHTML')) ?? '';
   } catch (e) {
     result.error = String((e && e.message) || e);
+    if (e instanceof ChromeLaunchError) {
+      result.launchFailed = true;
+      result.launchOutcome = e.launchOutcome;
+      result.launchAttempts = e.attempts ?? 0;
+    }
   } finally {
     cdp?.close();
     if (launched) {
@@ -317,10 +415,16 @@ export async function requireWebGL({ args = GL_ARGS } = {}) {
 // port, how long it waited and Chrome's stderr. A caller that gets this error knows the instrument
 // failed, not the page - which is the distinction the old assertion could not make.
 export class ChromeLaunchError extends Error {
-  constructor(message, { port, waitedMs, exit, stderr } = {}) {
+  constructor(message, { port, waitedMs, exit, stderr, launchOutcome, ceilingMs, attempt, attempts } = {}) {
     super(message);
     this.name = 'ChromeLaunchError';
     this.outcome = 'chrome-launch-failed';
+    // WHICH launch failure, not only that it was one: spawn-failed, exited-before-endpoint or
+    // no-endpoint. A caller can branch on this without matching the prose.
+    this.launchOutcome = launchOutcome ?? null;
+    this.ceilingMs = ceilingMs ?? null;
+    this.attempt = attempt ?? null;
+    this.attempts = attempts ?? null;
     this.port = port ?? null;
     this.waitedMs = waitedMs ?? null;
     this.exit = exit ?? null;
@@ -328,36 +432,17 @@ export class ChromeLaunchError extends Error {
   }
 }
 
-export async function launchChromeOnPort(extraArgs = [], { bin = 'google-chrome', deadlineMs = 20000 } = {}) {
-  const profile = mkdtempSync(join(tmpdir(), 'ruu-port-'));
-  const started = Date.now();
-  const child = spawn(bin, [...extraArgs, '--remote-debugging-port=0', `--user-data-dir=${profile}`],
-    { stdio: ['ignore', 'ignore', 'pipe'] });
-  let stderr = '';
-  let exited = null;
-  child.on('exit', (code, signal) => { exited = signal ?? code; });
-  // A binary that is not there emits 'error', not 'exit'. Unhandled it is an uncaughtException, which
-  // reads as a broken test rather than a browser that could not be started - the exact confusion
-  // this launcher exists to remove.
-  const spawnFailure = new Promise((_, reject) => {
-    child.on('error', (e) => reject(new ChromeLaunchError(
-      `chrome could not be spawned (${bin}): ${e.message}`, { waitedMs: Date.now() - started, stderr })));
-  });
-  const port = await Promise.race([spawnFailure, new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new ChromeLaunchError(
-      `chrome printed no DevTools endpoint within ${deadlineMs} ms (port was the OS's to choose; exit ${exited})`,
-      { waitedMs: Date.now() - started, exit: exited, stderr })), deadlineMs);
-    child.stderr.on('data', (d) => {
-      stderr += d.toString();
-      const m = /DevTools listening on ws:\/\/[^:]+:(\d+)\//.exec(stderr);
-      if (m) { clearTimeout(timer); resolve(Number(m[1])); }
-    });
-    child.on('exit', () => {
-      if (exited === null) return;
-      clearTimeout(timer);
-      reject(new ChromeLaunchError(
-        `chrome exited (${exited}) before its DevTools endpoint was up`, { waitedMs: Date.now() - started, exit: exited, stderr }));
-    });
-  })]);
-  return { child, port, profile, stderrTail: () => stderr.slice(-400) };
+export async function launchChromeOnPort(extraArgs = [], { bin = 'google-chrome', deadlineMs = CHROME_LAUNCH_MS, attempts = CHROME_LAUNCH_ATTEMPTS } = {}) {
+  // SAME CEILING, SAME RETRY, SAME NAMED OUTCOMES AS dumpPageWhenReady. This launcher had its own
+  // 20 s, so a fix in one would have left the other reding on the same runner - the reason this now
+  // delegates instead of parsing stderr a second time. `tailArgs` is empty because a caller here
+  // navigates itself and a spare about:blank target would change the /json list it reads.
+  const launched = await launchChrome(extraArgs, { bin, ceilingMs: deadlineMs, attempts, tailArgs: [] });
+  return {
+    child: launched.child,
+    port: launched.port,
+    profile: launched.profile,
+    attempts: launched.attempts,
+    stderrTail: () => launched.stderr.slice(-400),
+  };
 }
