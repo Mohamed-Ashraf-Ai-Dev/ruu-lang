@@ -162,3 +162,42 @@ pub fn alarm_title(i: int64, place_name: string) -> string {
 pub fn alarm_body(i: int64) -> string {
   return "حان الآن وقت صلاة " + prayer::slot_name(i);
 }
+
+// ---- the layout arithmetic a test can hold ------------------------------------------------------
+
+// Rounds a logical unit to device pixels. The app draws at the surface's real size, so every size in
+// the drawing code is a logical unit times k = width/360.
+pub fn r(k: float64, v: float64) -> int32 {
+  if v * k >= 0.0 { return (((v * k) + 0.5) as int64) as int32; }
+  return (((v * k) - 0.5) as int64) as int32;
+}
+
+pub struct ListLayout {
+  pub top: int32,      // the first row's top edge
+  pub row_h: int32,    // one row's height
+  pub row_px: int64,   // the type size inside a row
+  pub gap: int32,      // between rows
+  pub bar_top: int32,  // the bottom bar's top edge
+}
+
+// THE SIX ROWS FIT BETWEEN THE CARD AND THE BAR. This was a fixed 62 logical units a row, which is
+// right on a 2340-pixel-tall phone and wrong on every shorter one: on a 1080x1920 screen the last
+// rows were drawn under the buttons, and on a 720-wide screen worse. The row height is now what is
+// left, divided by six, clamped to the design's range - and proof/layout_test.ruu holds it to that
+// on eight screen sizes, because a number that only fits one phone is not a layout.
+pub fn list_layout(sh: int64, k: float64) -> ListLayout {
+  let top = r(k, 282.0);
+  let bar_top = sh as int32 - r(k, 80.0);
+  let gap = r(k, 6.0);
+  var row_h = (bar_top - top - r(k, 12.0) - gap * 5) / 6;
+  if row_h > r(k, 62.0) { row_h = r(k, 62.0); }
+  if row_h < r(k, 34.0) { row_h = r(k, 34.0); }
+  var row_px: int64 = ((row_h as int64) * 20) / (r(k, 62.0) as int64);
+  if row_px < r(k, 14.0) as int64 { row_px = r(k, 14.0) as int64; }
+  return ListLayout { top: top, row_h: row_h, row_px: row_px, gap: gap, bar_top: bar_top };
+}
+
+// The last row's bottom edge, which is the number the layout has to keep above the bar.
+pub fn rows_bottom(l: &ListLayout) -> int32 {
+  return l.top + 6 * l.row_h + 5 * l.gap;
+}

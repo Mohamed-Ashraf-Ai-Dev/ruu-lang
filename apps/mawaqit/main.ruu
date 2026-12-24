@@ -118,14 +118,7 @@ fn test_hook() -> string {
 
 // ---- drawing ----------------------------------------------------------------------------------
 
-fn r(k: float64, v: float64) -> int32 {
-  return fround(v * k) as int32;
-}
-
-fn fround(v: float64) -> float64 {
-  if v >= 0.0 { return ((v + 0.5) as int64) as float64; }
-  return ((v - 0.5) as int64) as float64;
-}
+fn r(k: float64, v: float64) -> int32 { return app::r(k, v); }
 
 fn bg() -> uint32 { return gfx::rgb(10, 15, 24); }
 fn card() -> uint32 { return gfx::rgb(21, 29, 43); }
@@ -208,18 +201,25 @@ fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl:
   let status = if st.notify { alarm_line } else { "تنبيه الأذان مغلق" };
   text(c, fk, status, right - r(k, 18.0) as int64, (cy + r(k, 142.0)) as int64, r(k, 11.0) as int64, muted(), 1);
 
-  let list_top = r(k, 282.0) as int32;
-  let row_h = r(k, 62.0) as int32;
-  let gap = r(k, 6.0) as int32;
+  // THE LIST FITS THE SCREEN IT IS ON. The rows used to be a fixed 62 logical units each, which
+  // overflows into the bottom bar on anything shorter than 2340 device pixels at k=3 (a 1080x1920
+  // phone) and on every 720-wide screen: the last rows would be drawn under the buttons. The row
+  // height is now what is left between the card and the bar, divided by six, and it is never more
+  // than the design's 62 units.
+  let lay = app::list_layout(sh, k);
+  let list_top = lay.top;
+  let row_h = lay.row_h;
+  let row_px = lay.row_px;
+  let gap = lay.gap;
   var i: int64 = 0;
   while i < prayer::PRAYERS {
     let y = list_top + (row_h + gap) * (i as int32);
     let is_next = i == next;
     gfx::fill_round_rect(c, m, y, w - 2 * m, row_h, r(k, 14.0), if is_next { card_hi() } else { card() });
     let name_col = if prayer::is_prayer(i) { ink() } else { muted() };
-    let top = (y + r(k, 15.0)) as int64;
-    text(c, fk, prayer::slot_name(i), right - r(k, 18.0) as int64, top, r(k, 20.0) as int64, if is_next { gold() } else { name_col }, 1);
-    text(c, fk, prayer::format_hm(prayer::slot_minutes(t, i), st.twelve), left + r(k, 18.0) as int64, top, r(k, 20.0) as int64, name_col, 0);
+    let top = (y as int64) + ((row_h as int64) - row_px) / 2 - (r(k, 4.0) as int64);
+    text(c, fk, prayer::slot_name(i), right - r(k, 18.0) as int64, top, row_px, if is_next { gold() } else { name_col }, 1);
+    text(c, fk, prayer::format_hm(prayer::slot_minutes(t, i), st.twelve), left + r(k, 18.0) as int64, top, row_px, name_col, 0);
     i += 1;
   }
 
