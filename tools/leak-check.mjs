@@ -283,7 +283,17 @@ for (const b of BACKENDS) {
     // row the counter cannot reach (the node-hosted ones, where it counts node's heap and is an upper
     // bound). Which instrument judged a row is in the log, per row, so nobody has to infer it.
     const instrument = b.name !== 'llvm' ? 'peak RSS (node heap)' : exactErr ? 'none' : 'exact counter';
-    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, allocsPer, ran, tail });
+    // THE ANSWER, NOT ONLY THE COUNT. A freed row can read a perfect zero while the program's own
+    // value is wrong: a free that lands on the wrong block, a load that reads before the store, a
+    // reordering that leaves the pair flat and the arithmetic gone. The pair is about blocks and
+    // cannot see any of that. A row that declares its printed answer - ranAnswer, a function of the n
+    // the row ran at - is judged on that answer as well, so the value and the count fail together.
+    // A row with no declared answer is not judged on one; this is not a rule that can be satisfied
+    // by writing nothing, because the row that declares an answer is the row that can be caught.
+    const answerExpected = typeof s.ranAnswer === 'function' ? s.ranAnswer(rowN) : null;
+    const answerActual = tail === '' ? null : tail;
+    const answerWrong = answerExpected !== null && !exactErr && answerActual !== answerExpected;
+    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, allocsPer, ran, tail, answerExpected, answerActual, answerWrong });
   }
 }
 
@@ -365,7 +375,7 @@ const native = rows.filter((r) => !r.error && r.backend === 'llvm');
 // One row belongs to one bucket: a declared-leak row that falls under its floor is counted as
 // vacuous, not as both vacuous and a program red.
 const programRed = native.filter((r) => r.expect === 'freed'
-  ? (r.exactErr || r.blocksPer === null || r.blocksPer !== 0 || r.bytesPer !== 0)
+  ? (r.exactErr || r.blocksPer === null || r.blocksPer !== 0 || r.bytesPer !== 0 || r.answerWrong)
   : r.kind === 'bounded' ? (r.boundedBytes === null || r.boundedBytes > r.capBytes) : false);
 // A freed row whose exact pair is zero and whose peak RSS still grew is NOT a second verdict: peak
 // RSS is not the instrument for an llvm row, and turning it into one would give a row two judges.
