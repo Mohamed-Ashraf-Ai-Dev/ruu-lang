@@ -8108,6 +8108,11 @@ class FnGen {
     this.file = 'main.ruu';
     this.curStmt = null;
     this.sig = null;
+    // How deep the lexical scope stack is and how many bindings it has made, so a read through a
+    // place can be compared with the binding that keeps it: a block frees its bindings in reverse
+    // order, so a root made deeper (or later in the same block) dies first.
+    this.declDepth = 0;
+    this.declSeq = 0;
   }
 
   // A call into a C library (extern "C"). Ruu integers are i64 in the IR, so each is cut to
@@ -9491,7 +9496,9 @@ class FnGen {
     const saved = this.scope;
     this.scope = new Map(saved);
     this.shields.push([]);
+    this.declDepth++;
     try { fn(); } finally {
+      this.declDepth--;
       const wipe = this.shields.pop();
       // A scope that falls through wipes its shielded secrets here; one that
       // exits by return/break/continue was already wiped on that edge.
@@ -9596,7 +9603,7 @@ class FnGen {
       this.ins(`  ${ownFlag} = alloca i32`);
       this.ins(`  store i32 ${(v.varOwnVec ? v.freshVecLet : v.fresh) ? 1 : 0}, ptr ${ownFlag}`);
     }
-    this.scope.set(name, { ptr, lty: v.lty, ruuTy: v.ruuTy, ty: v.ty, append, initFresh: !!v.fresh, readYet: false, varOwnFields: v.varOwnFields ?? null, varOwnString: !!v.varOwnString, varOwnVec: !!v.varOwnVec, ownFlag, fieldFillFlags });
+    this.scope.set(name, { ptr, lty: v.lty, ruuTy: v.ruuTy, ty: v.ty, append, initFresh: !!v.fresh, readYet: false, varOwnFields: v.varOwnFields ?? null, varOwnString: !!v.varOwnString, varOwnVec: !!v.varOwnVec, ownFlag, fieldFillFlags, depth: this.declDepth, seq: ++this.declSeq });
   }
 
   stmt(s) {
@@ -10442,6 +10449,16 @@ class FnGen {
           if (handoff) {
             this.ins(`  store i32 1, ptr ${slot.ownFlag}`);        // the destination takes it
             this.ins(`  store i32 0, ptr ${srcSlot.ownFlag}`);     // the source gives it up
+          } else if (slot.varOwnString && this.diesBefore(value, slot)) {
+            // THE BORROW THAT OUTLIVES ITS CONTAINER. `kept = xs[0].s` loaded the element's own
+            // block and stored the pointer with the slot not owning it, so the Vec's teardown freed
+            // the field and every later read of `kept` read freed bytes: empty on llvm, garbage on
+            // wasm, correct on the interpreter and js. The field read is a borrow of a block the
+            // container owns, and here the container dies first, so the value is copied and the copy
+            // is this slot's to free. Measured on the row's own fixture at n=5: `inside=20` on every
+            // backend (the read inside the block is right) and `kept=[] len=0` on llvm.
+            v = this.strDup(v);
+            this.ins(`  store i32 1, ptr ${slot.ownFlag}`);
           } else {
             // For a Vec slot the value's own mark is not the question: `Vec::new()` allocates a
             // header this expression built and carries no mark, so the Vec proof is the predicate
@@ -10464,12 +10481,19 @@ class FnGen {
     // declaration put there (possibly a static literal, which must never be freed), and 1 means a
     // store in this block has already filled it with a copy of this block's own. A whole-struct
     // store never reaches here with flags, because that path frees the old struct itself.
-    let fieldFlag = null;
+    let fieldFlag = null, fieldDup = false;
     if (!localTarget && target.type === 'Field' && target.object && target.object.type === 'Path'
         && target.object.segments && target.object.segments.length === 1 && p.lty === 'ptr'
         && (typeName(p.ty) === 'string' || typeName(p.ty) === 'bytes')) {
       const owner = this.scope.get(target.object.segments[0]);
       fieldFlag = owner && owner.fieldFillFlags ? (owner.fieldFillFlags.get(p.index) ?? null) : null;
+      // The same borrow one level down: `b.s = xs[0].s` with `b` outliving the Vec left `b.s`
+      // pointing at the element's block, which the container then freed. The copy is made before
+      // the old field is freed, so the store below never reads bytes it has just released.
+      if (fieldFlag && typeName(p.ty) === 'string' && this.diesBefore(value, owner)) {
+        v = this.strDup(v);
+        fieldDup = true;
+      }
     }
     if (fieldFlag) {
       const filled = this.reg(), cond = this.reg(), doFree = this.block(), join = this.block();
@@ -10490,7 +10514,7 @@ class FnGen {
     // literals into one string field, where the base compiler exits 0). valueFresh is the same mark
     // the own-flag above uses for the same question - 1 when the value is a heap block this block
     // owns (a call result, a built string), 0 when it is a literal or a path to something borrowed.
-    if (fieldFlag) this.ins(`  store i32 ${valueFresh ? 1 : 0}, ptr ${fieldFlag}`);
+    if (fieldFlag) this.ins(`  store i32 ${(valueFresh || fieldDup) ? 1 : 0}, ptr ${fieldFlag}`);
     if (p.struct) {
       const info = this.g.structInfo(p.struct.name);
       if (info.invariants.length) this.invariantCheck(p.struct.name, p.struct.ptr, node);
@@ -10834,6 +10858,22 @@ FnGen.prototype.expr = function (e) {
 
 // A Vec read from a place that stays alive (an element, a field, a dereference) is marked, so the
 // consumers that copy values (maybeClone, return) copy it instead of sharing the block.
+// The binding a live-place read borrows from: `xs[0].s` and `cfg.name` are reads THROUGH something
+// the emitter frees, so what they hand out is a pointer into a block this expression does not own.
+// Null for a plain path (that read is the binding's own value, and the local-string record already
+// decides who may free it) and for anything that is not a field or an element read at all.
+function livePlaceRoot(n) {
+  let cur = n, throughPlace = false;
+  while (cur) {
+    if (cur.type === 'Field' || cur.type === 'Index') { throughPlace = true; cur = cur.object; continue; }
+    if (cur.type === 'Path' && Array.isArray(cur.segments) && cur.segments.length === 1) {
+      return throughPlace ? cur.segments[0] : null;
+    }
+    return null;
+  }
+  return null;
+}
+
 function placeRead(v) {
   if (!v.ty || !isAggType(v.ty)) return v;
   const c = new V(v.lty, v.text, v.ruuTy, v.ty);
@@ -10961,6 +11001,30 @@ FnGen.prototype.storeElemCopy = function (el, v) {
   const r = this.reg();
   this.ins(`  ${r} = call ptr @ruu_rt_str_dup(ptr ${v.text})`);
   return new V('ptr', r, 'string', v.ty);
+};
+
+// A copy of a string value this expression does not own, made because the block it borrowed is
+// about to die. Returns the copy as a fresh value, so the caller stores a pointer it may free.
+FnGen.prototype.strDup = function (v) {
+  const r = this.reg();
+  this.ins(`  ${r} = call ptr @ruu_rt_str_dup(ptr ${v.text})`);
+  const out = new V('ptr', r, v.ruuTy, v.ty);
+  out.fresh = true;
+  return out;
+};
+
+// True when `value` is a read through a place whose root binding dies before `slot` does, so the
+// pointer it hands out cannot be kept: the container frees the field and the reader keeps a
+// dangling pointer. A root in a deeper block always dies first; in the same block, a root declared
+// later dies first, because a block frees its bindings in reverse declaration order. A root that is
+// a parameter or a global carries no depth and always outlives the reader.
+FnGen.prototype.diesBefore = function (value, slot) {
+  if (!slot || slot.depth === undefined) return false;
+  const root = livePlaceRoot(value);
+  if (!root) return false;
+  const src = this.scope.get(root);
+  if (!src || src.depth === undefined) return false;
+  return src.depth > slot.depth || (src.depth === slot.depth && src.seq > slot.seq);
 };
 
 FnGen.prototype.exprInner = function (e) {
