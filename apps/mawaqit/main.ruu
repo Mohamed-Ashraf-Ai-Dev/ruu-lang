@@ -1,0 +1,401 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// mawaqit: prayer times for Egypt, computed on the phone, offline, in Arabic.
+//
+// What it does: shows today's six times for the place you pick, counts down to the next one, shows
+// the qibla bearing, and arms an exact alarm for each remaining prayer so the phone says
+// "حان الآن وقت صلاة..." when the time comes - with the app closed.
+//
+// What it does not do: no network (there is no server to trust for a time the sun already answers),
+// no hijri date yet, no adhan audio of its own (the notification is the system's), no location
+// permission - the place is chosen from a list, so the app asks for nothing but notifications.
+//
+//   node bin/ruu.js run apps/mawaqit/proof/selftest.ruu --module-root=apps/mawaqit    host proof
+//   node bin/ruu.js build android apps/mawaqit/main.ruu --package=dev.ruu.mawaqit --name="مواقيت" ...
+//
+// The frame loop draws at the surface's real size: the canvas IS the screen (1080x2340 on a
+// Pixel-class phone), every size is a logical unit multiplied by k = width/360, and the frame is
+// blitted 1:1. Nothing here is a 360-px canvas stretched up.
+import gfx;
+import touch;
+import channel;
+import kitfont;
+import ttf;
+import font;
+import shape;
+import bidi;
+import prayer;
+import places;
+import fixture;
+import app;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+const SCREEN_MAIN: int64 = 0;
+const SCREEN_SETTINGS: int64 = 1;
+
+// ---- alarms: the platform calls, over the plan app:: made -------------------------------------
+
+fn schedule_alarms(pl: &prayer::Place, t: &prayer::Times, n: &app::Now, enabled: bool) -> string {
+  var i: int64 = 0;
+  while i < prayer::PRAYERS {
+    match channel::alarm_cancel(app::alarm_id(i)) { Ok(_) => { }, Err(e) => { } }
+    i += 1;
+  }
+  if !enabled { return "off"; }
+  let plans = app::plan_alarms(t, n);
+  var kind = "";
+  var i2: uint64 = 0;
+  while i2 < plans.len() {
+    let p = plans[i2];
+    match channel::alarm_set(p.at_ms, app::alarm_id(p.slot), app::alarm_title(p.slot, pl.name), app::alarm_body(p.slot)) {
+      Ok(k) => { if i2 == 0 { kind = k; } }
+      Err(e) => { print("mawaqit alarm_error=" + e.code + " " + e.message); }
+    }
+    i2 += 1;
+  }
+  return "armed=" + to_string(plans.len() as int64) + " kind=" + kind;
+}
+
+// ---- the device harness hook -------------------------------------------------------------------
+
+// `files/mawaqit_test.txt` holding the line "fire <minutes>" arms one throwaway alarm that far out,
+// under its own id, and prints what the platform said. It exists because "the notification arrives
+// with the app closed" is this app's headline feature and waiting for a real prayer time is not
+// something a lane can do; proof/alarm-fire.sh writes this file and asserts the result. With no
+// file the app behaves exactly as it does in a person's hand: nothing here runs.
+fn test_hook() -> string {
+  let d = os::env("GFX_DIR") ?? "";
+  if string::char_len(d) == 0 { return "none"; }
+  match fs::read_text(d + "/mawaqit_test.txt") {
+    Ok(t) => {
+      let f = string::split(string::trim(t), " ");
+      if f.len() >= 2 && f[0] == "fire" {
+        let mins: int64 = match string::parse_int(f[1]) { Ok(v) => { v }, Err(e) => { 0 as int64 } };
+        if mins > 0 {
+          let at = time::now_millis() + mins * 60000;
+          match channel::alarm_set(at, "mawaqit_test", "اختبار التنبيه", "حان الآن وقت صلاة الفجر") {
+            Ok(k) => { print("mawaqit test_fire armed at=" + to_string(at) + " kind=" + k); return "armed"; }
+            Err(e) => { print("mawaqit test_fire error=" + e.code + " " + e.message); return "error"; }
+          }
+        }
+      }
+      return "none";
+    }
+    Err(e) => { return "none"; }
+  }
+}
+
+// ---- drawing ----------------------------------------------------------------------------------
+
+fn r(k: float64, v: float64) -> int32 {
+  return fround(v * k) as int32;
+}
+
+fn fround(v: float64) -> float64 {
+  if v >= 0.0 { return ((v + 0.5) as int64) as float64; }
+  return ((v - 0.5) as int64) as float64;
+}
+
+fn bg() -> uint32 { return gfx::rgb(10, 15, 24); }
+fn card() -> uint32 { return gfx::rgb(21, 29, 43); }
+fn card_hi() -> uint32 { return gfx::rgb(31, 44, 64); }
+fn gold() -> uint32 { return gfx::rgb(216, 178, 96); }
+fn ink() -> uint32 { return gfx::rgb(240, 244, 250); }
+fn muted() -> uint32 { return gfx::rgb(146, 158, 178); }
+fn on_gold() -> uint32 { return gfx::rgb(16, 22, 32); }
+
+struct Rect { x: int32, y: int32, w: int32, h: int32 }
+
+fn rect(x: int32, y: int32, w: int32, h: int32) -> Rect { return Rect { x: x, y: y, w: w, h: h }; }
+
+fn inside(b: &Rect, x: int64, y: int64) -> bool {
+  return x >= b.x as int64 && x < (b.x + b.w) as int64 && y >= b.y as int64 && y < (b.y + b.h) as int64;
+}
+
+fn text_w(fk: &kitfont::FontKit, s: string, px: int64) -> int64 {
+  // shape::measure_*_px divides by the fixed-point unit inside the module, so the caller gets
+  // pixels with no unit arithmetic at the call site.
+  let ltr: int64 = shape::measure_ltr_px(&fk.f, s, px);
+  let rtl: int64 = shape::measure_rtl_px(&fk.fr, s, px);
+  if bidi::is_rtl(s) { return rtl; }
+  return ltr;
+}
+
+fn text_base(fk: &kitfont::FontKit, s: string, top: int64, px: int64) -> int64 {
+  let ltr: int64 = top + ttf::ascent_px(&fk.f, px);
+  let rtl: int64 = top + ttf::ascent_px(&fk.fr, px);
+  if bidi::is_rtl(s) { return rtl; }
+  return ltr;
+}
+
+// align: 0 left edge, 1 right edge, 2 centred on x. Arabic goes through the RTL chain (shaped,
+// right-anchored); Latin and digits through the LTR chain, both over the same face chain.
+fn text(c: &mut gfx::Canvas, fk: &kitfont::FontKit, s: string, x: int64, top: int64, px: int64, color: uint32, align: int64) {
+  if !fk.ok { return; }
+  let w = text_w(fk, s, px);
+  let base = text_base(fk, s, top, px);
+  var xl = x;
+  var xr = x;
+  if align == 1 { xr = x; xl = x - w; }
+  else if align == 2 { xl = x - w / 2; xr = x + w / 2; }
+  else { xl = x; xr = x + w; }
+  if bidi::is_rtl(s) {
+    kitfont::draw_rtl_chain(fk, c, s, xr * 256, base, px, color);
+  } else {
+    kitfont::draw_ltr_chain(fk, c, s, xl * 256, base, px, color);
+  }
+}
+
+fn qibla_line(pl: &prayer::Place) -> string {
+  return "القبلة " + prayer::qibla_text(prayer::qibla_bearing(pl.lat, pl.lon));
+}
+
+fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl: &prayer::Place, t: &prayer::Times, n: &app::Now, next: int64, sw: int64, sh: int64, k: float64, alarm_line: string) {
+  let w = sw as int32;
+  let m = r(k, 18.0);
+  let right = sw - m as int64;
+  let left = m as int64;
+
+  text(c, fk, "مواقيت الصلاة", right, r(k, 20.0) as int64, r(k, 27.0) as int64, ink(), 1);
+  text(c, fk, app::date_text(n), right, r(k, 60.0) as int64, r(k, 14.0) as int64, muted(), 1);
+  text(c, fk, pl.name, left, r(k, 20.0) as int64, r(k, 19.0) as int64, gold(), 0);
+  text(c, fk, qibla_line(pl), left, r(k, 58.0) as int64, r(k, 13.0) as int64, muted(), 0);
+
+  let cy = r(k, 92.0) as int32;
+  let chh = r(k, 172.0) as int32;
+  gfx::fill_round_rect(c, m, cy, w - 2 * m, chh, r(k, 18.0), card());
+  if next >= 0 {
+    let mins = prayer::slot_minutes(t, next);
+    text(c, fk, "الصلاة القادمة", right - r(k, 18.0) as int64, (cy + r(k, 16.0)) as int64, r(k, 14.0) as int64, muted(), 1);
+    text(c, fk, prayer::slot_name(next), right - r(k, 18.0) as int64, (cy + r(k, 38.0)) as int64, r(k, 34.0) as int64, ink(), 1);
+    text(c, fk, prayer::format_hm(mins, st.twelve), right - r(k, 18.0) as int64, (cy + r(k, 84.0)) as int64, r(k, 40.0) as int64, gold(), 1);
+    text(c, fk, "بعد " + prayer::format_countdown(mins - n.minute), left + r(k, 18.0) as int64, (cy + r(k, 100.0)) as int64, r(k, 15.0) as int64, muted(), 0);
+  } else {
+    text(c, fk, "انتهت صلوات اليوم", right - r(k, 18.0) as int64, (cy + r(k, 40.0)) as int64, r(k, 22.0) as int64, ink(), 1);
+    text(c, fk, "الفجر بعد منتصف الليل", right - r(k, 18.0) as int64, (cy + r(k, 88.0)) as int64, r(k, 14.0) as int64, muted(), 1);
+  }
+  let status = if st.notify { alarm_line } else { "تنبيه الأذان مغلق" };
+  text(c, fk, status, right - r(k, 18.0) as int64, (cy + r(k, 142.0)) as int64, r(k, 11.0) as int64, muted(), 1);
+
+  let list_top = r(k, 282.0) as int32;
+  let row_h = r(k, 62.0) as int32;
+  let gap = r(k, 6.0) as int32;
+  var i: int64 = 0;
+  while i < prayer::PRAYERS {
+    let y = list_top + (row_h + gap) * (i as int32);
+    let is_next = i == next;
+    gfx::fill_round_rect(c, m, y, w - 2 * m, row_h, r(k, 14.0), if is_next { card_hi() } else { card() });
+    let name_col = if prayer::is_prayer(i) { ink() } else { muted() };
+    let top = (y + r(k, 15.0)) as int64;
+    text(c, fk, prayer::slot_name(i), right - r(k, 18.0) as int64, top, r(k, 20.0) as int64, if is_next { gold() } else { name_col }, 1);
+    text(c, fk, prayer::format_hm(prayer::slot_minutes(t, i), st.twelve), left + r(k, 18.0) as int64, top, r(k, 20.0) as int64, name_col, 0);
+    i += 1;
+  }
+
+  let bar_y = sh as int32 - r(k, 80.0) as int32;
+  let bw = r(k, 150.0) as int32;
+  gfx::fill_round_rect(c, m, bar_y, bw, r(k, 54.0), r(k, 14.0), card());
+  text(c, fk, "تغيير المدينة", (m + bw / 2) as int64, (bar_y + r(k, 15.0)) as int64, r(k, 15.0) as int64, ink(), 2);
+  gfx::fill_round_rect(c, w - m - bw, bar_y, bw, r(k, 54.0), r(k, 14.0), card());
+  text(c, fk, "الإعدادات", (w - m - bw + bw / 2) as int64, (bar_y + r(k, 15.0)) as int64, r(k, 15.0) as int64, ink(), 2);
+}
+
+fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl: &prayer::Place, sw: int64, sh: int64, k: float64) {
+  let w = sw as int32;
+  let m = r(k, 18.0);
+  let right = sw - m as int64;
+  text(c, fk, "الإعدادات", right, r(k, 24.0) as int64, r(k, 27.0) as int64, ink(), 1);
+
+  let rh = r(k, 76.0) as int32;
+  let gap = r(k, 10.0) as int32;
+  let top = r(k, 100.0) as int32;
+
+  let y0 = top;
+  gfx::fill_round_rect(c, m, y0, w - 2 * m, rh, r(k, 14.0), card());
+  text(c, fk, "المدينة", right - r(k, 18.0) as int64, (y0 + r(k, 13.0)) as int64, r(k, 13.0) as int64, muted(), 1);
+  text(c, fk, pl.name, right - r(k, 18.0) as int64, (y0 + r(k, 36.0)) as int64, r(k, 20.0) as int64, ink(), 1);
+
+  let y1 = top + rh + gap;
+  gfx::fill_round_rect(c, m, y1, w - 2 * m, rh, r(k, 14.0), card());
+  text(c, fk, "طريقة الحساب", right - r(k, 18.0) as int64, (y1 + r(k, 13.0)) as int64, r(k, 13.0) as int64, muted(), 1);
+  text(c, fk, app::method_at(st.method).name, right - r(k, 18.0) as int64, (y1 + r(k, 36.0)) as int64, r(k, 17.0) as int64, ink(), 1);
+
+  let y2 = y1 + rh + gap;
+  gfx::fill_round_rect(c, m, y2, w - 2 * m, rh, r(k, 14.0), card());
+  text(c, fk, "تنبيه الأذان", right - r(k, 18.0) as int64, (y2 + r(k, 13.0)) as int64, r(k, 13.0) as int64, muted(), 1);
+  text(c, fk, if st.notify { "مفتوح" } else { "مغلق" }, right - r(k, 18.0) as int64, (y2 + r(k, 36.0)) as int64, r(k, 18.0) as int64, if st.notify { gold() } else { muted() }, 1);
+
+  let y3 = y2 + rh + gap;
+  gfx::fill_round_rect(c, m, y3, w - 2 * m, rh, r(k, 14.0), card());
+  text(c, fk, "نظام الساعة", right - r(k, 18.0) as int64, (y3 + r(k, 13.0)) as int64, r(k, 13.0) as int64, muted(), 1);
+  text(c, fk, if st.twelve { "١٢ ساعة" } else { "٢٤ ساعة" }, right - r(k, 18.0) as int64, (y3 + r(k, 36.0)) as int64, r(k, 18.0) as int64, ink(), 1);
+
+  text(c, fk, "مواقيت " + app::VERSION + " · حساب على الجهاز بلا شبكة", right, (y3 + rh + r(k, 26.0)) as int64, r(k, 12.0) as int64, muted(), 1);
+  text(c, fk, "القبلة " + prayer::qibla_text(prayer::qibla_bearing(pl.lat, pl.lon)), right, (y3 + rh + r(k, 48.0)) as int64, r(k, 12.0) as int64, muted(), 1);
+
+  let bar_y = sh as int32 - r(k, 80.0) as int32;
+  let bw = r(k, 180.0) as int32;
+  gfx::fill_round_rect(c, w - m - bw, bar_y, bw, r(k, 54.0), r(k, 14.0), gold());
+  text(c, fk, "رجوع", (w - m - bw + bw / 2) as int64, (bar_y + r(k, 15.0)) as int64, r(k, 17.0) as int64, on_gold(), 2);
+}
+
+// The hit boxes, derived the same way the drawing derives them.
+fn city_rect(sw: int64, sh: int64, k: float64) -> Rect {
+  return rect(r(k, 18.0), sh as int32 - r(k, 80.0) as int32, r(k, 150.0), r(k, 54.0));
+}
+
+fn settings_rect(sw: int64, sh: int64, k: float64) -> Rect {
+  return rect((sw as int32) - r(k, 18.0) - r(k, 150.0), sh as int32 - r(k, 80.0) as int32, r(k, 150.0), r(k, 54.0));
+}
+
+fn back_rect(sw: int64, sh: int64, k: float64) -> Rect {
+  return rect((sw as int32) - r(k, 18.0) - r(k, 180.0), sh as int32 - r(k, 80.0) as int32, r(k, 180.0), r(k, 54.0));
+}
+
+fn settings_row(sw: int64, sh: int64, k: float64, i: int64) -> Rect {
+  let m = r(k, 18.0);
+  let top = r(k, 100.0) as int32;
+  let rh = r(k, 76.0) as int32;
+  let gap = r(k, 10.0) as int32;
+  return rect(m, top + (rh + gap) * (i as int32), (sw as int32) - 2 * m, rh);
+}
+
+// ---- the frame loop ---------------------------------------------------------------------------
+
+fn run_ui() {
+  var up: int64 = 0;
+  var tries: int64 = 0;
+  while up == 0 && tries < 400 {
+    up = unsafe { ruu_gfx_ready() };
+    if up == 0 { unsafe { ruu_gfx_sleep(10); } }
+    tries += 1;
+  }
+  var sw = unsafe { ruu_gfx_width() };
+  var sh = unsafe { ruu_gfx_height() };
+  if sw < 240 { sw = 1080; }
+  if sh < 240 { sh = 2340; }
+  let k = (sw as float64) / 360.0;
+  print("mawaqit surface=" + to_string(sw) + "x" + to_string(sh) + " k=" + to_string(k as int64) + " ready=" + to_string(up));
+
+  // The phone's own faces: no font ships in this APK.
+  var no_titles: Vec<string> = Vec::new();
+  let fk = kitfont::build_device(&no_titles, r(k, 27.0) as int64, r(k, 20.0) as int64, r(k, 34.0) as int64, r(k, 26.0) as int64);
+  if !fk.ok { print("mawaqit no_face=1 (the device gave no font; nothing can be drawn)"); }
+
+  // The same check the host runs, on the device, before a single frame: the numbers this build
+  // computes against the rows an independent implementation answered.
+  let rep = fixture::check_all();
+  print("mawaqit fixture rows=" + to_string(rep.rows) + " bad=" + to_string(rep.bad) + " worst=" + to_string(rep.worst) + " " + rep.detail);
+
+  var st = app::load_settings();
+  var screen: int64 = SCREEN_MAIN;
+  var n = app::now_local();
+  var pl = places::at(st.city);
+  var meth = app::method_at(st.method);
+  var t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
+  var next = prayer::next_slot(&t, n.minute);
+  var alarm_line = schedule_alarms(&pl, &t, &n, st.notify);
+  print("mawaqit start city=" + pl.key + " method=" + meth.key + " date=" + to_string(n.y) + "-" + to_string(n.m) + "-" + to_string(n.d) + " minute=" + to_string(n.minute) + " next=" + to_string(next) + " alarm " + alarm_line);
+
+  let hook = test_hook();
+  if hook != "none" { print("mawaqit hook=" + hook); }
+
+  var frames: int64 = 0;
+  var last_day = n.days;
+  while true {
+    let n2 = app::now_local();
+    if n2.minute != n.minute {
+      n = n2;
+      next = prayer::next_slot(&t, n.minute);
+      if n.days != last_day {
+        last_day = n.days;
+        t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
+        alarm_line = schedule_alarms(&pl, &t, &n, st.notify);
+        print("mawaqit day_roll " + to_string(n.y) + "-" + to_string(n.m) + "-" + to_string(n.d) + " alarm " + alarm_line);
+      }
+    }
+
+    let evs = touch::poll();
+    var i: uint64 = 0;
+    while i < evs.len() {
+      let e = evs[i];
+      if e.kind == "up" {
+        if screen == SCREEN_MAIN {
+          if inside(&city_rect(sw, sh, k), e.x, e.y) {
+            st.city = (st.city + 1) % (places::all().len() as int64);
+            app::save_settings(&st);
+            pl = places::at(st.city);
+            t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
+            next = prayer::next_slot(&t, n.minute);
+            alarm_line = schedule_alarms(&pl, &t, &n, st.notify);
+            print("mawaqit city=" + pl.key + " alarm " + alarm_line);
+          } else if inside(&settings_rect(sw, sh, k), e.x, e.y) {
+            screen = SCREEN_SETTINGS;
+          }
+        } else {
+          if inside(&back_rect(sw, sh, k), e.x, e.y) {
+            screen = SCREEN_MAIN;
+          } else if inside(&settings_row(sw, sh, k, 0), e.x, e.y) {
+            st.city = (st.city + 1) % (places::all().len() as int64);
+            app::save_settings(&st);
+            pl = places::at(st.city);
+            t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
+            next = prayer::next_slot(&t, n.minute);
+            alarm_line = schedule_alarms(&pl, &t, &n, st.notify);
+            print("mawaqit city=" + pl.key + " alarm " + alarm_line);
+          } else if inside(&settings_row(sw, sh, k, 1), e.x, e.y) {
+            st.method = (st.method + 1) % app::method_count();
+            app::save_settings(&st);
+            meth = app::method_at(st.method);
+            t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
+            next = prayer::next_slot(&t, n.minute);
+            alarm_line = schedule_alarms(&pl, &t, &n, st.notify);
+            print("mawaqit method=" + meth.key + " alarm " + alarm_line);
+          } else if inside(&settings_row(sw, sh, k, 2), e.x, e.y) {
+            st.notify = !st.notify;
+            app::save_settings(&st);
+            alarm_line = schedule_alarms(&pl, &t, &n, st.notify);
+            print("mawaqit notify=" + to_string(st.notify) + " alarm " + alarm_line);
+          } else if inside(&settings_row(sw, sh, k, 3), e.x, e.y) {
+            st.twelve = !st.twelve;
+            app::save_settings(&st);
+            print("mawaqit twelve=" + to_string(st.twelve));
+          }
+        }
+      }
+      i += 1;
+    }
+
+    var c = gfx::new_canvas(sw as int32, sh as int32);
+    gfx::clear(&mut c, bg());
+    if screen == SCREEN_MAIN {
+      draw_main(&mut c, &fk, &st, &pl, &t, &n, next, sw, sh, k, alarm_line);
+    } else {
+      draw_settings(&mut c, &fk, &st, &pl, sw, sh, k);
+    }
+    unsafe {
+      ruu_gfx_clear(10, 15, 24);
+      ruu_gfx_blit(0, 0);
+      ruu_gfx_swap();
+      ruu_gfx_sleep(16);
+    }
+    frames += 1;
+    if frames == 1 || frames == 10 || frames == 60 {
+      print("mawaqit frame=" + to_string(frames) + " screen=" + to_string(screen));
+    }
+  }
+}
+
+fn main() {
+  match channel::ping("mawaqit") {
+    Ok(p) => { run_ui(); }
+    Err(e) => { print("mawaqit host=1 (no wrapper: this build draws only inside the Android wrapper)"); }
+  }
+}

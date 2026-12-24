@@ -1,0 +1,306 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Prayer times from the sun's position: no network, no table, no clock of its own.
+//
+// Everything here is a pure function of (place, method, civil date), which is what lets the app be
+// checked against an independent implementation on the host, without an emulator and without a
+// connection. The zone rules come from `tz`, whose table is data this repository owns, so the same
+// date on two devices answers the same wall clock.
+import fmath;
+import tz;
+
+pub const ZONE: string = "Africa/Cairo";
+
+pub struct Place {
+  pub key: string,     // ascii id, the settings file stores this
+  pub name: string,    // what the screen shows
+  pub lat: float64,
+  pub lon: float64,
+}
+
+// A calculation method is two twilight angles and the shadow factor Asr is measured at.
+pub struct Method {
+  pub key: string,
+  pub name: string,
+  pub fajr_angle: float64,
+  pub isha_angle: float64,   // ignored when isha_delay > 0
+  pub asr_factor: float64,   // 1 = Shafi, 2 = Hanafi
+  pub isha_delay: int64,     // minutes after Maghrib; 0 means "use isha_angle"
+}
+
+pub struct Times {
+  pub fajr: int64,      // minutes after local midnight
+  pub sunrise: int64,
+  pub dhuhr: int64,
+  pub asr: int64,
+  pub maghrib: int64,
+  pub isha: int64,
+}
+
+pub fn egyptian() -> Method {
+  return Method { key: "egyptian", name: "الهيئة المصرية العامة للمساحة", fajr_angle: 19.5, isha_angle: 17.5, asr_factor: 1.0, isha_delay: 0 };
+}
+
+pub fn mwl() -> Method {
+  return Method { key: "mwl", name: "رابطة العالم الإسلامي", fajr_angle: 18.0, isha_angle: 17.0, asr_factor: 1.0, isha_delay: 0 };
+}
+
+pub fn umm_al_qura() -> Method {
+  return Method { key: "umm_al_qura", name: "أم القرى", fajr_angle: 18.5, isha_angle: 0.0, asr_factor: 1.0, isha_delay: 90 };
+}
+
+pub fn hanafi() -> Method {
+  return Method { key: "hanafi", name: "الهيئة المصرية - حنفي", fajr_angle: 19.5, isha_angle: 17.5, asr_factor: 2.0, isha_delay: 0 };
+}
+
+// ---- civil dates and the epoch ---------------------------------------------------------------
+
+// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's civil calendar
+// algorithm). Integer only: a float day count would drift, and the whole app is held to a
+// fixture to the minute.
+pub fn days_from_civil(y0: int64, m: int64, d: int64) -> int64 {
+  var y = y0;
+  if m <= 2 { y -= 1; }
+  let era = if y >= 0 { y / 400 } else { (y - 399) / 400 };
+  let yoe = y - era * 400;                                   // [0, 399]
+  let mp = if m > 2 { m - 3 } else { m + 9 };                // [0, 11]
+  let doy = (153 * mp + 2) / 5 + d - 1;                      // [0, 365]
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;           // [0, 146096]
+  return era * 146097 + doe - 719468;
+}
+
+// The inverse: a civil date from a day count.
+pub fn civil_from_days(z: int64) -> (int64, int64, int64) {
+  let zz = z + 719468;
+  let era = if zz >= 0 { zz / 146097 } else { (zz - 146096) / 146097 };
+  let doe = zz - era * 146097;                                     // [0, 146096]
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; // [0, 399]
+  let y = yoe + era * 400;
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);               // [0, 365]
+  let mp = (5 * doy + 2) / 153;                                    // [0, 11]
+  let d = doy - (153 * mp + 2) / 5 + 1;                            // [1, 31]
+  let m = if mp < 10 { mp + 3 } else { mp - 9 };                   // [1, 12]
+  let yy = if m <= 2 { y + 1 } else { y };
+  return (yy, m, d);
+}
+
+// 0 = Sunday, ... 6 = Saturday. 1970-01-01 was a Thursday.
+pub fn weekday(days: int64) -> int64 {
+  let w = (days + 4) % 7;
+  if w < 0 { return w + 7; }
+  return w;
+}
+
+// ---- the sun ---------------------------------------------------------------------------------
+
+struct Sun {
+  decl: float64,   // degrees
+  eqt: float64,    // hours
+}
+
+// Low-precision solar position from Meeus, Astronomical Algorithms, ch. 25: good to about 0.01
+// degrees, which is far below the one-minute resolution the screen shows.
+fn sun_at(jd: float64) -> Sun {
+  let d = jd - 2451545.0;
+  let g = fmath::fmod(357.529 + 0.98560028 * d, 360.0);
+  let q = fmath::fmod(280.459 + 0.98564736 * d, 360.0);
+  let l = fmath::fmod(q + 1.915 * fmath::sin(fmath::deg_to_rad(g)) + 0.020 * fmath::sin(fmath::deg_to_rad(2.0 * g)), 360.0);
+  let e = 23.439 - 0.00000036 * d;
+  let ra = fmath::rad_to_deg(fmath::atan2(fmath::cos(fmath::deg_to_rad(e)) * fmath::sin(fmath::deg_to_rad(l)), fmath::cos(fmath::deg_to_rad(l)))) / 15.0;
+  let decl = fmath::rad_to_deg(fmath::asin(fmath::sin(fmath::deg_to_rad(e)) * fmath::sin(fmath::deg_to_rad(l))));
+  var eqt = q / 15.0 - ra;
+  if eqt > 12.0 { eqt -= 24.0; }
+  if eqt < -12.0 { eqt += 24.0; }
+  return Sun { decl: decl, eqt: eqt };
+}
+
+// Hours from solar noon to the moment the sun's centre reaches `alt` degrees. `none` when it
+// never does: a latitude inside the polar day or night has no Fajr and no Isha, and saying so is
+// the only honest answer there.
+fn hour_angle(alt: float64, lat: float64, decl: float64) -> ?float64 {
+  let cos_h = (fmath::sin(fmath::deg_to_rad(alt)) - fmath::sin(fmath::deg_to_rad(lat)) * fmath::sin(fmath::deg_to_rad(decl))) / (fmath::cos(fmath::deg_to_rad(lat)) * fmath::cos(fmath::deg_to_rad(decl)));
+  if cos_h > 1.0 { return none; }
+  if cos_h < -1.0 { return none; }
+  return fmath::rad_to_deg(fmath::acos(cos_h)) / 15.0;
+}
+
+// The sun's altitude at Asr: cot(a) = shadow factor + tan|lat - decl|.
+fn asr_altitude(lat: float64, decl: float64, factor: float64) -> float64 {
+  let a = fmath::atan(1.0 / (factor + fmath::tan(fmath::deg_to_rad(fmath::abs(lat - decl)))));
+  return fmath::rad_to_deg(a);
+}
+
+// ---- the zone's offset on one date -----------------------------------------------------------
+
+// The offset in force for this civil date, in seconds east of UTC. Read at 12:00 UTC, the middle
+// of the day the prayers belong to: Egypt moves its clocks at local midnight, so a reading at noon
+// is on the right side of both transitions - on the spring date the new offset is already in force
+// and on the autumn date the old one still is, which is the offset every prayer that day uses.
+pub fn offset_seconds(y: int64, m: int64, d: int64) -> int64 {
+  let utc_noon = days_from_civil(y, m, d) * 86400 + 12 * 3600;
+  match tz::offset_at(ZONE, utc_noon) {
+    some(off) => { return off; }
+    none => { return 0; }
+  }
+}
+
+// ---- the times --------------------------------------------------------------------------------
+
+fn minutes(h: float64) -> int64 {
+  return fmath::round(h * 60.0) as int64;
+}
+
+// Minutes after local midnight. A time the sun never reaches is reported as -1, and the screen
+// says "—" rather than a made-up number.
+pub fn times_for(p: &Place, meth: &Method, y: int64, m: int64, d: int64) -> Times {
+  let days = days_from_civil(y, m, d);
+  // Julian day of 0h UT on this civil date; the sun is read at 12h UT, the middle of the day the
+  // prayers belong to.
+  let jd = (days as float64) + 2440587.5;
+  let sun = sun_at(jd + 0.5);
+  let tz_h = (offset_seconds(y, m, d) as float64) / 3600.0;
+  let noon = 12.0 + tz_h - p.lon / 15.0 - sun.eqt;
+  var fajr: int64 = -1;
+  var sunrise: int64 = -1;
+  var asr: int64 = -1;
+  var maghrib: int64 = -1;
+  var isha: int64 = -1;
+  match hour_angle(0.0 - meth.fajr_angle, p.lat, sun.decl) {
+    some(h) => { fajr = minutes(noon - h); }
+    none => { fajr = -1; }
+  }
+  match hour_angle(-0.833, p.lat, sun.decl) {
+    some(h) => { sunrise = minutes(noon - h); maghrib = minutes(noon + h); }
+    none => { sunrise = -1; maghrib = -1; }
+  }
+  match hour_angle(asr_altitude(p.lat, sun.decl, meth.asr_factor), p.lat, sun.decl) {
+    some(h) => { asr = minutes(noon + h); }
+    none => { asr = -1; }
+  }
+  if meth.isha_delay > 0 {
+    if maghrib >= 0 { isha = maghrib + meth.isha_delay; } else { isha = -1; }
+  } else {
+    match hour_angle(0.0 - meth.isha_angle, p.lat, sun.decl) {
+      some(h) => { isha = minutes(noon + h); }
+      none => { isha = -1; }
+    }
+  }
+  return Times { fajr: fajr, sunrise: sunrise, dhuhr: minutes(noon), asr: asr, maghrib: maghrib, isha: isha };
+}
+
+// ---- reading the times ------------------------------------------------------------------------
+
+pub const PRAYERS: int64 = 6;
+
+// The name of slot i: 0 Fajr, 1 Sunrise, 2 Dhuhr, 3 Asr, 4 Maghrib, 5 Isha.
+pub fn slot_name(i: int64) -> string {
+  if i == 0 { return "الفجر"; }
+  if i == 1 { return "الشروق"; }
+  if i == 2 { return "الظهر"; }
+  if i == 3 { return "العصر"; }
+  if i == 4 { return "المغرب"; }
+  return "العشاء";
+}
+
+pub fn slot_minutes(t: &Times, i: int64) -> int64 {
+  if i == 0 { return t.fajr; }
+  if i == 1 { return t.sunrise; }
+  if i == 2 { return t.dhuhr; }
+  if i == 3 { return t.asr; }
+  if i == 4 { return t.maghrib; }
+  return t.isha;
+}
+
+// The prayer a person prays at that slot: Sunrise is a time, not a prayer, and the countdown
+// never calls it one.
+pub fn is_prayer(i: int64) -> bool { return i != 1; }
+
+// The next slot at or after `now_min` minutes past local midnight: the index, or -1 when the day
+// is over and the answer is tomorrow's Fajr.
+pub fn next_slot(t: &Times, now_min: int64) -> int64 {
+  var i: int64 = 0;
+  while i < PRAYERS {
+    let v = slot_minutes(t, i);
+    if v >= 0 && v >= now_min { return i; }
+    i += 1;
+  }
+  return -1;
+}
+
+// Minutes until slot i, given the current minute of the day; negative once it has passed.
+pub fn minutes_until(t: &Times, i: int64, now_min: int64) -> int64 {
+  let v = slot_minutes(t, i);
+  if v < 0 { return -1; }
+  return v - now_min;
+}
+
+// "05:17", or "5:17 ص" with a 12-hour clock.
+pub fn format_hm(minutes_of_day: int64, twelve: bool) -> string {
+  if minutes_of_day < 0 { return "—"; }
+  var h = minutes_of_day / 60;
+  let mm = minutes_of_day % 60;
+  var suffix = "";
+  if twelve {
+    let pm = h >= 12;
+    if h > 12 { h -= 12; }
+    if h == 0 { h = 12; }
+    if pm { suffix = " م"; } else { suffix = " ص"; }
+  }
+  return two(h) + ":" + two(mm) + suffix;
+}
+
+fn two(v: int64) -> string {
+  if v < 10 { return "0" + to_string(v); }
+  return to_string(v);
+}
+
+// A countdown a person reads: "٣ س ١٢ د" is not worth the digits, so "3 س 12 د".
+pub fn format_countdown(total_min: int64) -> string {
+  if total_min < 0 { return "—"; }
+  if total_min == 0 { return "الآن"; }
+  let h = total_min / 60;
+  let m = total_min % 60;
+  if h > 0 && m > 0 { return to_string(h) + " س " + to_string(m) + " د"; }
+  if h > 0 { return to_string(h) + " س"; }
+  return to_string(m) + " د";
+}
+
+// The qibla: the initial great-circle bearing from the place to the Kaaba, in degrees from true
+// north, clockwise. A phone with no magnetometer can still say which way to turn.
+pub fn qibla_bearing(lat: float64, lon: float64) -> float64 {
+  let kaaba_lat = 21.4225;
+  let kaaba_lon = 39.8262;
+  let p1 = fmath::deg_to_rad(lat);
+  let p2 = fmath::deg_to_rad(kaaba_lat);
+  let dl = fmath::deg_to_rad(kaaba_lon - lon);
+  let y = fmath::sin(dl);
+  let x = fmath::cos(p1) * fmath::tan(p2) - fmath::sin(p1) * fmath::cos(dl);
+  var b = fmath::rad_to_deg(fmath::atan2(y, x));
+  if b < 0.0 { b += 360.0; }
+  return b;
+}
+
+// How far the qibla is from north, said the way a person turns: "٤٥° شرق الشمال".
+pub fn qibla_text(bearing: float64) -> string {
+  let deg = fmath::round(bearing) as int64;
+  // Eight sectors of 45 degrees centred on the cardinal points, so a bearing of 136 from Egypt
+  // reads "south-east" rather than being rounded to a cardinal it is not.
+  if deg < 23 || deg >= 338 { return to_string(deg) + "° شمالاً"; }
+  if deg < 68 { return to_string(deg) + "° شمال شرق"; }
+  if deg < 113 { return to_string(deg) + "° شرقاً"; }
+  if deg < 158 { return to_string(deg) + "° جنوب شرق"; }
+  if deg < 203 { return to_string(deg) + "° جنوباً"; }
+  if deg < 248 { return to_string(deg) + "° جنوب غرب"; }
+  if deg < 293 { return to_string(deg) + "° غرباً"; }
+  return to_string(deg) + "° شمال غرب";
+}
+
+// The stable id a slot is stored under, so a settings file or an alarm id survives a rename of the
+// Arabic label.
+pub fn slot_key(i: int64) -> string {
+  if i == 0 { return "fajr"; }
+  if i == 1 { return "sunrise"; }
+  if i == 2 { return "dhuhr"; }
+  if i == 3 { return "asr"; }
+  if i == 4 { return "maghrib"; }
+  return "isha";
+}
