@@ -437,6 +437,11 @@ class Loader {
         case 'Match':
           walk(n.scrutinee);
           for (const arm of n.arms) {
+            // THE ARM NODE ITSELF IS REPORTED. A type error between two arms names the arm, so the
+            // arm has to carry its file like every other node; the walk of its children below does
+            // not stamp it, because the children are walked one by one rather than through the
+            // generic descent. Walking the arm instead would mangle its paths a second time.
+            if (!arm.file) arm.file = rec.file;
             walk(arm.pattern);
             scoped(patternNames(arm.pattern), () => { walk(arm.guard); walk(arm.body); });
           }
