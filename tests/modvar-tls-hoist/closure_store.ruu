@@ -1,0 +1,20 @@
+// The shape the count-only proof could not see. A module var is STORED inside a loop body and READ
+// after the loop, and both happen inside a closure body. The closure body is its own function, so
+// its resolutions have to be in ITS entry block: resolving them at the first access put the store's
+// address in the loop body and the read's use in a sibling block, which does not dominate it
+// ("Instruction does not dominate all uses!" from zig cc, exit 1). The program is legal Ruu and the
+// answer is 1:static-keep:1.
+struct Box { s: string }
+var keep: string = "static-" + "keep";
+var last: Box = Box { s: "" };
+fn main() -> Result<()> {
+  var n = 0;
+  let f = || {
+    n += 1;
+    var i = 0;
+    while i < 4 { last = Box { s: "x" }; i += 1; }
+    print(to_string(string::byte_len(last.s)) + ":" + keep + ":" + to_string(n));
+  };
+  f();
+  return core::ok(());
+}
