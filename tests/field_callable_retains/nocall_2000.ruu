@@ -1,0 +1,9 @@
+// THE CONTROL WITH THE CALL REMOVED: the same struct built and dropped, no call through the field.
+struct S { eq: fn(string, string) -> bool }
+fn find(s: &S, k: string) -> int64 { return 0; }
+fn put(k: string) { var s = S { eq: |a: string, b: string| a == b }; let at = find(&s, k); if (at >= 0) { return; } }
+fn main() {
+  var i: int32 = 0;
+  while (i < 2000) { put("k" + to_string(i)); i = i + 1; }
+  print("done");
+}
