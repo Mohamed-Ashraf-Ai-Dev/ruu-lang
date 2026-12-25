@@ -1,0 +1,187 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Quantised GGML storage, decoded a block at a time.
+//
+// A weight does not have to become F32 to be used: these functions turn one block (32 values) into
+// 32 float64 at the moment a matmul needs them, so a 4-bit tensor costs 4 bits per weight in
+// memory and 4 bits per weight of bandwidth, which is the whole point of quantising it.
+//
+// Block layouts, as ggml writes them:
+//   Q8_0 (type 8): 34 bytes - one binary16 scale, then 32 signed bytes; value = scale * q.
+//   Q4_0 (type 2): 18 bytes - one binary16 scale, then 16 bytes of nibbles. Byte b holds value b
+//                  in its low nibble and value b + 16 in its high nibble; value = scale * (q - 8).
+//   F16  (type 1): 2 bytes per value, no block structure, kept here so a tensor llama.cpp leaves
+//                  at F16 (a width that is not a multiple of 32) decodes through the same call.
+pub const F32: uint64 = 0;
+pub const F16: uint64 = 1;
+pub const Q4_0: uint64 = 2;
+pub const Q8_0: uint64 = 8;
+
+pub fn block_values(kind: uint64) -> Result<uint64> {
+  if kind == 8 || kind == 2 { return core::ok(32); }
+  if kind == 0 || kind == 1 { return core::ok(1); }
+  return core::err("quant::type", "only F32 (0), F16 (1), Q4_0 (2) and Q8_0 (8) are decoded");
+}
+
+pub fn block_bytes(kind: uint64) -> Result<uint64> {
+  if kind == 8 { return core::ok(34); }
+  if kind == 2 { return core::ok(18); }
+  if kind == 0 { return core::ok(4); }
+  if kind == 1 { return core::ok(2); }
+  return core::err("quant::type", "only F32 (0), F16 (1), Q4_0 (2) and Q8_0 (8) are decoded");
+}
+
+// How many bytes a tensor of `count` values occupies in this storage type.
+pub fn tensor_bytes(kind: uint64, count: uint64) -> Result<uint64> {
+  let bv = block_values(kind)?;
+  let bs = block_bytes(kind)?;
+  if count % bv != 0 { return core::err("quant::count", "value count is not a whole number of blocks"); }
+  return core::ok(count / bv * bs);
+}
+
+fn pow2(e: int64) -> float64 {
+  var v: float64 = 1.0;
+  var i: int64 = 0;
+  if e >= 0 { while i < e { v *= 2.0; i += 1; } }
+  else { while i > e { v /= 2.0; i -= 1; } }
+  return v;
+}
+
+// IEEE-754 binary16 to float64, by hand: one sign bit, five exponent bits, ten mantissa bits.
+fn half_to_f64(bits: uint64) -> float64 {
+  let negative = (bits & 32768) != 0;
+  let e = (bits >> 10) & 31;
+  let m = bits & 1023;
+  var v: float64 = 0.0;
+  if e == 0 {
+    v = (m as float64) / 16777216.0;
+  } else if e == 31 {
+    v = 65504.0;
+  } else {
+    v = (1.0 + (m as float64) / 1024.0) * pow2((e as int64) - 15);
+  }
+  if negative { v = 0.0 - v; }
+  return v;
+}
+
+fn u16_at(q: bytes, at: uint64) -> Result<uint64> {
+  let lo = binary::get(q, at)?;
+  let hi = binary::get(q, at + 1)?;
+  return core::ok((lo as uint64) | ((hi as uint64) << 8));
+}
+
+fn u32_at(q: bytes, at: uint64) -> Result<uint64> {
+  let b0 = binary::get(q, at)?;
+  let b1 = binary::get(q, at + 1)?;
+  let b2 = binary::get(q, at + 2)?;
+  let b3 = binary::get(q, at + 3)?;
+  return core::ok((b0 as uint64) | ((b1 as uint64) << 8) | ((b2 as uint64) << 16) | ((b3 as uint64) << 24));
+}
+
+// `count` values starting at value `first` (which must be a block boundary), decoded from `q`
+// at byte `from`. The block loop is the point: nothing is expanded beyond one block at a time
+// into the caller's accumulator.
+pub fn decode(q: bytes, kind: uint64, from: uint64, count: uint64) -> Result<Vec<float64>> {
+  let bv = block_values(kind)?;
+  let bs = block_bytes(kind)?;
+  if count % bv != 0 { return core::err("quant::count", "value count is not a whole number of blocks"); }
+  let need = count / bv * bs;
+  if from + need > binary::len(q) { return core::err("quant::bounds", "block range outside the tensor bytes"); }
+  var out: Vec<float64> = Vec::new();
+  var b: uint64 = 0;
+  while b < count / bv {
+    let base = from + b * bs;
+    if kind == 0 {
+      out.push((u32_at(q, base)?) as float64);
+    } else if kind == 1 {
+      out.push(half_to_f64(u16_at(q, base)?));
+    } else if kind == 8 {
+      let d = half_to_f64(u16_at(q, base)?);
+      var i: uint64 = 0;
+      while i < 32 {
+        let raw = binary::get(q, base + 2 + i)?;
+        var signed = raw as int64;
+        if signed >= 128 { signed -= 256; }
+        out.push(d * (signed as float64));
+        i += 1;
+      }
+    } else {
+      let d = half_to_f64(u16_at(q, base)?);
+      var i: uint64 = 0;
+      while i < 16 {
+        let byte = binary::get(q, base + 2 + i)?;
+        let low = (byte as uint64) & 15;
+        out.push(d * (((low as int64) - 8) as float64));
+        i += 1;
+      }
+      var j: uint64 = 0;
+      while j < 16 {
+        let byte = binary::get(q, base + 2 + j)?;
+        let high = ((byte as uint64) >> 4) & 15;
+        out.push(d * (((high as int64) - 8) as float64));
+        j += 1;
+      }
+    }
+    b += 1;
+  }
+  return core::ok(out);
+}
+
+// The dot product of `x` with `width` stored weights, dequantising one block at a time into the
+// accumulator. The weight is never materialised: a 4-bit row costs 4 bits per weight of reads and
+// no F32 copy at all, which is the difference between a quantised model and a small file.
+pub fn dot_row(x: &Vec<float64>, q: bytes, kind: uint64, from: uint64, width: uint64) -> Result<float64> {
+  let bv = block_values(kind)?;
+  let bs = block_bytes(kind)?;
+  if width % bv != 0 { return core::err("quant::count", "row width is not a whole number of blocks"); }
+  if x.len() < width { return core::err("quant::shape", "activation row is shorter than the weight row"); }
+  let blocks = width / bv;
+  if from + blocks * bs > binary::len(q) { return core::err("quant::bounds", "row outside the tensor bytes"); }
+  var acc: float64 = 0.0;
+  var b: uint64 = 0;
+  while b < blocks {
+    let base = from + b * bs;
+    let x0 = b * bv;
+    if kind == 0 {
+      acc += x[x0] * ((u32_at(q, base)?) as float64);
+    } else if kind == 1 {
+      acc += x[x0] * half_to_f64(u16_at(q, base)?);
+    } else if kind == 8 {
+      let d = half_to_f64(u16_at(q, base)?);
+      var i: uint64 = 0;
+      while i < 32 {
+        let raw = binary::get(q, base + 2 + i)?;
+        var s = raw as int64;
+        if s >= 128 { s -= 256; }
+        acc += x[x0 + i] * (d * (s as float64));
+        i += 1;
+      }
+    } else {
+      let d = half_to_f64(u16_at(q, base)?);
+      var i: uint64 = 0;
+      while i < 16 {
+        let byte = binary::get(q, base + 2 + i)?;
+        let low = ((byte as uint64) & 15) as int64;
+        let high = (((byte as uint64) >> 4) & 15) as int64;
+        acc += x[x0 + i] * (d * ((low - 8) as float64));
+        acc += x[x0 + 16 + i] * (d * ((high - 8) as float64));
+        i += 1;
+      }
+    }
+    b += 1;
+  }
+  return core::ok(acc);
+}
+
+// A matrix-vector product against a quantised weight: `height` rows of `width` weights, stored
+// one row after another (ggml's layout, ne[0] the input width).
+pub fn matvec(x: &Vec<float64>, q: bytes, kind: uint64, from: uint64, width: uint64, height: uint64) -> Result<Vec<float64>> {
+  let row = tensor_bytes(kind, width)?;
+  if from + row * height > binary::len(q) { return core::err("quant::bounds", "matrix outside the tensor bytes"); }
+  var out: Vec<float64> = Vec::new();
+  var j: uint64 = 0;
+  while j < height {
+    out.push(dot_row(x, q, kind, from + j * row, width)?);
+    j += 1;
+  }
+  return core::ok(out);
+}
