@@ -1,0 +1,241 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A general Llama forward over a GGUF file.
+//
+// Nothing about the model is compiled in: the width, the layer count, the head counts, the
+// feed-forward width, the rope dimension and the vocabulary all come from the file's own metadata,
+// and every weight comes from whatever storage type that tensor is in (F32, F16, Q8_0 or Q4_0 -
+// a quantised file mixes them). stories260K is one instance of this, not a special case.
+import binio;
+import fmath;
+import gguf;
+import gguf_quant;
+import gguf_weights;
+
+pub struct Config {
+  pub n_embd: uint64,
+  pub n_layer: uint64,
+  pub n_head: uint64,
+  pub n_head_kv: uint64,
+  pub head_dim: uint64,
+  pub n_ff: uint64,
+  pub rope_dim: uint64,
+  pub n_vocab: uint64,
+  pub context: uint64,
+  pub eps: float64,
+  pub freq_base: float64,
+}
+
+fn meta_u32(blob: bytes, h: &gguf::Header, name: string) -> Result<uint64> {
+  let at = gguf::find_metadata(h, name);
+  if at == none { return core::err("llama::meta", "missing " + name); }
+  let v = gguf::metadata_u32(blob, &h.metadata[at ?? 0])?;
+  if v < 0 { return core::err("llama::meta", "negative " + name); }
+  return core::ok(v as uint64);
+}
+
+fn meta_f32(blob: bytes, h: &gguf::Header, name: string, fallback: float64) -> Result<float64> {
+  let at = gguf::find_metadata(h, name);
+  if at == none { return core::ok(fallback); }
+  let e = &h.metadata[at ?? 0];
+  if e.kind != 6 { return core::err("llama::meta", name + " is not a float"); }
+  let bits = binio::u32_le_at(blob, e.start as int64) ?? 0;
+  return core::ok(gguf_quant::f32_to_f64(bits as uint64));
+}
+
+fn tensor_dims(h: &gguf::Header, name: string) -> Result<Vec<uint64>> {
+  let at = gguf_weights::find(h, name);
+  if at == none { return core::err("llama::weight", "missing " + name); }
+  let id = at ?? 0;
+  var dims: Vec<uint64> = Vec::new();
+  for i in 0..h.tensors[id].dimensions.len() { dims.push(h.tensors[id].dimensions[i]); }
+  return core::ok(dims);
+}
+
+// The hyperparameters, read from the file. A model whose metadata lacks one of these is refused
+// by name rather than guessed at.
+pub fn config(blob: bytes, h: &gguf::Header) -> Result<Config> {
+  if h.architecture != "llama" { return core::err("llama::arch", "expected a llama model, found " + h.architecture); }
+  let n_embd = meta_u32(blob, h, "llama.embedding_length")?;
+  let n_layer = meta_u32(blob, h, "llama.block_count")?;
+  let n_head = meta_u32(blob, h, "llama.attention.head_count")?;
+  let n_head_kv = meta_u32(blob, h, "llama.attention.head_count_kv")?;
+  let n_ff = meta_u32(blob, h, "llama.feed_forward_length")?;
+  let context = meta_u32(blob, h, "llama.context_length")?;
+  let eps = meta_f32(blob, h, "llama.attention.layer_norm_rms_epsilon", 1.0e-5)?;
+  let freq_base = meta_f32(blob, h, "llama.rope.freq_base", 10000.0)?;
+  if n_head == 0 || n_embd % n_head != 0 { return core::err("llama::meta", "embedding length is not a whole number of heads"); }
+  if n_head_kv == 0 || n_head % n_head_kv != 0 { return core::err("llama::meta", "head count is not a multiple of the key/value head count"); }
+  let head_dim = n_embd / n_head;
+  let rope_dim = meta_u32(blob, h, "llama.rope.dimension_count")?;
+  if rope_dim == 0 || rope_dim > head_dim || rope_dim % 2 != 0 {
+    return core::err("llama::meta", "rope dimension must be an even number no larger than the head dimension");
+  }
+  let emb = tensor_dims(h, "token_embd.weight")?;
+  if emb.len() != 2 || emb[0] != n_embd { return core::err("llama::meta", "token_embd.weight does not match the embedding length"); }
+  let n_vocab = emb[1];
+  return core::ok(Config { n_embd: n_embd, n_layer: n_layer, n_head: n_head, n_head_kv: n_head_kv, head_dim: head_dim, n_ff: n_ff, rope_dim: rope_dim, n_vocab: n_vocab, context: context, eps: eps, freq_base: freq_base });
+}
+
+// One tensor's values, in float64, whatever storage type it is in.
+fn values(blob: bytes, h: &gguf::Header, name: string, width: uint64, height: uint64) -> Result<Vec<float64>> {
+  let at = gguf_weights::find(h, name);
+  if at == none { return core::err("llama::weight", "missing " + name); }
+  let id = at ?? 0;
+  let dims = &h.tensors[id].dimensions;
+  if dims.len() == 0 || dims.len() > 2 || dims[0] != width || (dims.len() == 1 && height != 1) || (dims.len() == 2 && dims[1] != height) {
+    return core::err("llama::shape", "wrong shape: " + name);
+  }
+  let kind = h.tensors[id].storage_type as uint64;
+  let start = gguf::tensor_file_offset(h, id) ?? binary::len(blob);
+  return gguf_quant::decode(blob, kind, start, width * height);
+}
+
+// Row-major matrix times a stack of rows: out[r * height + j] = sum_k x[r * width + k] * w[j * width + k].
+fn project(x: &Vec<float64>, w: &Vec<float64>, width: uint64, height: uint64) -> Vec<float64> {
+  var out: Vec<float64> = Vec::new();
+  for r in 0..(x.len() / width) {
+    let x0 = r * width;
+    for j in 0..height {
+      let w0 = j * width;
+      var acc = 0.0;
+      for k in 0..width { acc += x[x0 + k] * w[w0 + k]; }
+      out.push(acc);
+    }
+  }
+  return out;
+}
+
+fn rms(x: &Vec<float64>, scale: &Vec<float64>, width: uint64, eps: float64) -> Vec<float64> {
+  var out: Vec<float64> = Vec::new();
+  for r in 0..(x.len() / width) {
+    let base = r * width;
+    var squared = 0.0;
+    for i in 0..width { squared += x[base + i] * x[base + i]; }
+    let d = 1.0 / fmath::sqrt(squared / (width as float64) + eps);
+    for i in 0..width { out.push(x[base + i] * d * scale[i]); }
+  }
+  return out;
+}
+
+// Rotary position embedding over the first rope_dim channels of every head. `heads` is the head
+// count of the tensor being rotated: the query stack has n_head of them and the key stack only
+// n_head_kv, so the row stride differs and must be passed rather than assumed.
+fn rope(x: &mut Vec<float64>, heads: uint64, head_dim: uint64, rope_dim: uint64, base: float64, position: uint64) {
+  let pairs = rope_dim / 2;
+  let row = heads * head_dim;
+  for r in 0..(x.len() / row) {
+    let pos = position + r;
+    if pos == 0 { continue; }
+    for j in 0..pairs {
+      let exponent = (2.0 * (j as float64)) / (rope_dim as float64);
+      let freq = fmath::pow(base, exponent);
+      let theta = (pos as float64) / freq;
+      let c = fmath::cos(theta);
+      let s = fmath::sin(theta);
+      for head in 0..heads {
+        let p = r * row + head * head_dim + j * 2;
+        let a = x[p];
+        let b = x[p + 1];
+        x[p] = a * c - b * s;
+        x[p + 1] = a * s + b * c;
+      }
+    }
+  }
+}
+
+// Causal attention, with n_head query heads sharing n_head_kv key/value heads.
+fn attention(q: &Vec<float64>, k: &Vec<float64>, v: &Vec<float64>, cfg: &Config) -> Vec<float64> {
+  let seq = q.len() / (cfg.n_head * cfg.head_dim);
+  let group = cfg.n_head / cfg.n_head_kv;
+  let kv_row = cfg.n_head_kv * cfg.head_dim;
+  var out: Vec<float64> = Vec::new();
+  for i in 0..(seq * cfg.n_head * cfg.head_dim) { out.push(0.0); }
+  let scale = 1.0 / fmath::sqrt(cfg.head_dim as float64);
+  for r in 0..seq {
+    for head in 0..cfg.n_head {
+      let q0 = r * cfg.n_head * cfg.head_dim + head * cfg.head_dim;
+      let kv = (head / group) * cfg.head_dim;
+      var scores: Vec<float64> = Vec::new();
+      var peak = -1.0e300;
+      for col in 0..(r + 1) {
+        let k0 = col * kv_row + kv;
+        var dot = 0.0;
+        for j in 0..cfg.head_dim { dot += q[q0 + j] * k[k0 + j]; }
+        let score = dot * scale;
+        if score > peak { peak = score; }
+        scores.push(score);
+      }
+      var total = 0.0;
+      for col in 0..scores.len() {
+        scores[col] = fmath::exp(scores[col] - peak);
+        total += scores[col];
+      }
+      for col in 0..scores.len() {
+        let prob = scores[col] / total;
+        let v0 = col * kv_row + kv;
+        for j in 0..cfg.head_dim { out[q0 + j] += prob * v[v0 + j]; }
+      }
+    }
+  }
+  return out;
+}
+
+fn add_in_place(x: &mut Vec<float64>, y: &Vec<float64>) {
+  for i in 0..x.len() { x[i] += y[i]; }
+}
+
+fn silu(g: float64) -> float64 { return g / (1.0 + fmath::exp(-g)); }
+
+// The next-token logits for a prefix of token ids.
+pub fn logits(blob: bytes, h: &gguf::Header, cfg: &Config, ids: &Vec<uint64>) -> Result<Vec<float64>> {
+  if ids.len() == 0 { return core::err("llama::ids", "need at least one token"); }
+  if ids.len() > cfg.context { return core::err("llama::ids", "prefix is longer than the model's context"); }
+  for i in 0..ids.len() {
+    if ids[i] >= cfg.n_vocab { return core::err("llama::ids", "token id outside the vocabulary"); }
+  }
+  let emb = values(blob, h, "token_embd.weight", cfg.n_embd, cfg.n_vocab)?;
+  var x: Vec<float64> = Vec::new();
+  for i in 0..ids.len() {
+    let row = ids[i] * cfg.n_embd;
+    for k in 0..cfg.n_embd { x.push(emb[row + k]); }
+  }
+  let kv_dim = cfg.n_head_kv * cfg.head_dim;
+  var layer: uint64 = 0;
+  while layer < cfg.n_layer {
+    let p = "blk." + to_string(layer) + ".";
+    let anorm = values(blob, h, p + "attn_norm.weight", cfg.n_embd, 1)?;
+    let xn = rms(&x, &anorm, cfg.n_embd, cfg.eps);
+    let wq = values(blob, h, p + "attn_q.weight", cfg.n_embd, cfg.n_embd)?;
+    let wk = values(blob, h, p + "attn_k.weight", cfg.n_embd, kv_dim)?;
+    let wv = values(blob, h, p + "attn_v.weight", cfg.n_embd, kv_dim)?;
+    var q = project(&xn, &wq, cfg.n_embd, cfg.n_embd);
+    var k = project(&xn, &wk, cfg.n_embd, kv_dim);
+    let v = project(&xn, &wv, cfg.n_embd, kv_dim);
+    rope(&mut q, cfg.n_head, cfg.head_dim, cfg.rope_dim, cfg.freq_base, 0);
+    rope(&mut k, cfg.n_head_kv, cfg.head_dim, cfg.rope_dim, cfg.freq_base, 0);
+    let context = attention(&q, &k, &v, cfg);
+    let wo = values(blob, h, p + "attn_output.weight", cfg.n_embd, cfg.n_embd)?;
+    let a = project(&context, &wo, cfg.n_embd, cfg.n_embd);
+    add_in_place(&mut x, &a);
+    let fnorm = values(blob, h, p + "ffn_norm.weight", cfg.n_embd, 1)?;
+    let n = rms(&x, &fnorm, cfg.n_embd, cfg.eps);
+    let wg = values(blob, h, p + "ffn_gate.weight", cfg.n_embd, cfg.n_ff)?;
+    let wu = values(blob, h, p + "ffn_up.weight", cfg.n_embd, cfg.n_ff)?;
+    let wd = values(blob, h, p + "ffn_down.weight", cfg.n_ff, cfg.n_embd)?;
+    let gate = project(&n, &wg, cfg.n_embd, cfg.n_ff);
+    let up = project(&n, &wu, cfg.n_embd, cfg.n_ff);
+    var act: Vec<float64> = Vec::new();
+    for i in 0..gate.len() { act.push(silu(gate[i]) * up[i]); }
+    let down = project(&act, &wd, cfg.n_ff, cfg.n_embd);
+    add_in_place(&mut x, &down);
+    layer += 1;
+  }
+  let final_norm = values(blob, h, "output_norm.weight", cfg.n_embd, 1)?;
+  let last = ids.len() - 1;
+  var hidden: Vec<float64> = Vec::new();
+  for k in 0..cfg.n_embd { hidden.push(x[last * cfg.n_embd + k]); }
+  let normed = rms(&hidden, &final_norm, cfg.n_embd, cfg.eps);
+
+  let head = values(blob, h, "output.weight", cfg.n_embd, cfg.n_vocab)?;
+  return core::ok(project(&normed, &head, cfg.n_embd, cfg.n_vocab));
+}

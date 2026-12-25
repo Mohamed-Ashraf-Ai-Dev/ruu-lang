@@ -1,0 +1,21 @@
+// Probe: the general Llama loader on stories260K, logits for the pinned prefix.
+import gguf;
+import llama;
+
+fn run(path: string) -> Result<bool> {
+  let size = fs::size(path)?;
+  let blob = fs::read_range(path, 0, size as int64)?;
+  let h = gguf::parse_prefix(blob, size)?;
+  let cfg = llama::config(blob, &h)?;
+  print("CONFIG embd=" + to_string(cfg.n_embd as int64) + " layers=" + to_string(cfg.n_layer as int64) + " head=" + to_string(cfg.n_head as int64) + " kv=" + to_string(cfg.n_head_kv as int64) + " ff=" + to_string(cfg.n_ff as int64) + " rope=" + to_string(cfg.rope_dim as int64) + " vocab=" + to_string(cfg.n_vocab as int64));
+  let ids: Vec<uint64> = Vec::from([1, 403, 407]);
+  let logits = llama::logits(blob, &h, &cfg, &ids)?;
+  var line = "LOGITS";
+  for i in 0..logits.len() { line += " " + to_string(logits[i]); }
+  print(line);
+  return core::ok(true);
+}
+
+fn main() {
+  match run("model.gguf") { Ok(d) => { }, Err(e) => print(e.code + ": " + e.message) }
+}
