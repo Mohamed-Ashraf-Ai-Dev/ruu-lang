@@ -73,7 +73,10 @@ on:
           the calm alarm line (notifications allowed through appops), and a 720x1280 frame at k=2
           through wm size and wm density on the same emulator. Every one of the four is CHECKED
           afterwards and a state that was not reached is reported as not reached in taps.txt rather
-          than photographed and called something else.
+          than photographed and called something else. The settings capture does not trust the frame:
+          it counts the app's own "mawaqit screen=settings" line before the tap and again after it,
+          and it taps the app's back button and counts "mawaqit screen=main", because a tap that
+          missed lands on the change-city button and changes the frame just as much.
         default: "false"
       require_kitface:
         description: >-

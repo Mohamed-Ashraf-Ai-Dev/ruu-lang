@@ -1111,6 +1111,13 @@ surface_geom() { # <pkg>: the app window's frame as "left,top,right,bottom", or 
   printf '%s' "$out"
 }
 
+app_line_count() { # <fixed string>: how many lines the app has printed matching it, right now
+  # A COUNT, NOT A SEARCH. One search can be satisfied by a line an earlier visit to the same screen
+  # left in the buffer; a count read before an action and again after it cannot. -F because the
+  # patterns carry '=' and spaces, and the empty case is 0 rather than a grep exit status.
+  adb logcat -d -s ruu:I 2>/dev/null | tr -d '\r' | grep -c -F -- "$1" || true
+}
+
 same_frame() { # <a.png> <b.png>: 0 when the two files are byte-identical
   [ -f "$SHOTS/$1" ] && [ -f "$SHOTS/$2" ] && cmp -s "$SHOTS/$1" "$SHOTS/$2"
 }
@@ -1144,15 +1151,43 @@ EOF
   cx=$(( left + sw - 18 * k - 150 * k + 75 * k ))
   cy=$(( top + sh - 80 * k + 27 * k ))
   echo "settings tap: window frame ${left},${top}..${right},${bottom} -> surface ${sw}x${sh} at k=${k}; settings_rect centre (${cx},${cy}) from the app's own arithmetic" | tee -a "$SHOTS/taps.txt"
+  # THE PICTURE IS NOT THE PROOF THAT THIS IS THE SETTINGS SCREEN. settings_rect is 150x54 units in
+  # the bottom-right corner, two pixels from the change-city button, and a tap that lands there
+  # changes the frame just as much as one that lands here - so "app-settings.png differs from app.png"
+  # was satisfied by a picture of the main screen with the city changed, and the run was green with a
+  # wrong artefact filed as the settings screen. The app prints which screen it is on both
+  # transitions, and the count of that line is read before the tap and again after it.
+  local set_before set_after main_before main_after bx by
+  set_before=$(app_line_count "mawaqit screen=settings")
   adb shell input tap "$cx" "$cy" >/dev/null 2>&1 || true
   sleep 2
+  set_after=$(app_line_count "mawaqit screen=settings")
   shoot "$pkg" app-settings.png 0
-  if same_frame app-settings.png app.png; then
-    echo "::warning::the settings tap at (${cx},${cy}) produced a frame identical to the main screen, so the tap did not reach the settings button: app-settings.png is NOT a settings capture" | tee -a "$SHOTS/taps.txt"
-    cap_missed "settings (tap did not change the screen)"
+  if [ "$set_after" -le "$set_before" ]; then
+    echo "::warning::the settings tap at (${cx},${cy}) printed no mawaqit screen=settings line (count stayed at ${set_before}), so whatever app-settings.png shows, it is not the settings screen: a tap that missed lands on the change-city button and changes the frame too" | tee -a "$SHOTS/taps.txt"
+    cap_missed "settings (the app never printed mawaqit screen=settings after the tap)"
+  elif same_frame app-settings.png app.png; then
+    echo "::warning::the app printed mawaqit screen=settings (count ${set_before} -> ${set_after}) but the frame is identical to the main screen, so the screenshot caught the frame before the redraw" | tee -a "$SHOTS/taps.txt"
+    cap_missed "settings (the line printed but the frame did not change)"
   else
-    echo "settings: app-settings.png differs from the main frame, so the tap changed the screen" | tee -a "$SHOTS/taps.txt"
-    cap_taken "settings"
+    echo "settings: the app printed mawaqit screen=settings (count ${set_before} -> ${set_after}) and the frame differs from the main frame" | tee -a "$SHOTS/taps.txt"
+    # AND THE EXIT, FROM THE APP'S OWN BACK BUTTON. KEYCODE_BACK is not this app's back path: the
+    # wrapper hands the press to a program only when it wrote files/back_handled.txt, and this app
+    # never does, so the key closes the activity and prints nothing. back_rect(sw, sh, k) is
+    # x = sw - r(18) - r(180), y = sh - r(80), w = r(180), h = r(54) - the drawing's own arithmetic.
+    bx=$(( left + sw - 18 * k - 180 * k + 90 * k ))
+    by=$(( top + sh - 80 * k + 27 * k ))
+    main_before=$(app_line_count "mawaqit screen=main")
+    adb shell input tap "$bx" "$by" >/dev/null 2>&1 || true
+    sleep 2
+    main_after=$(app_line_count "mawaqit screen=main")
+    if [ "$main_after" -gt "$main_before" ]; then
+      echo "settings back: the back tap at (${bx},${by}) printed mawaqit screen=main (count ${main_before} -> ${main_after}), so the exit from the settings screen is checked as well as the entry" | tee -a "$SHOTS/taps.txt"
+      cap_taken "settings"
+    else
+      echo "::warning::the back tap at (${bx},${by}) printed no mawaqit screen=main line (count stayed at ${main_before}), so the settings screen was entered and never left: app-settings.png is a settings capture, but half of the state the run was dispatched for is unproven" | tee -a "$SHOTS/taps.txt"
+      cap_missed "settings (entered, but the app never printed mawaqit screen=main after the back tap)"
+    fi
   fi
   adb shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
   sleep 1
