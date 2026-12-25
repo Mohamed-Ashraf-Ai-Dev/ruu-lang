@@ -34,6 +34,9 @@ test('kit-demo: the theme button size is scaled, not a raw pixel constant', () =
   const demo = readFileSync(new URL('../examples/kit-demo/kitdemo.ruu', import.meta.url), 'utf8');
   const line = demo.split('\n').find((l) => l.includes('kitbutton::button("theme"'));
   assert.ok(line, 'the theme button is not in kitdemo.ruu any more');
-  assert.match(line, /kit::fixed\(kit::scale_of\(96\)\)/);
+  // The spelling moved to dp(): the pin moves with it, in the same commit. A row that asserts an
+  // old spelling turns into a lie about a tree that no longer exists.
+  assert.match(line, /kit::dp\(96\)/);
   assert.doesNotMatch(line, /kit::fixed\(96\)/);
+  assert.doesNotMatch(line, /kit::fixed\(kit::scale_of\(96\)\)/);
 });
