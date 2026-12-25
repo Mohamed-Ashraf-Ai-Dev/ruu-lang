@@ -153,7 +153,8 @@ Checked in this environment (no zig, no vendor archives, node 22.23.5):
 Recorded from a run with zig, not re-verified here (this environment has no zig):
 `conformance/MATRIX.md` in this tree - 231 programs (18 examples and 213 conformance programs at
 that run), 693 cells, 693 PASS, 0 NONDETERMINISTIC,
-0 MISMATCH, 0 REFUSED, 0 SKIP. `tests/backend-llvm.test.js` 78/78,
+0 MISMATCH, 0 REFUSED, 0 SKIP. `tests/backend-llvm.test.js` 78/78 (wrong when it was written: the file holds 81
+`test(` calls at 6edc0473 and held 80 at 88d0ff6c; it is now two files, 66 + 14, the same 80 rows),
 `tests/backend-wasm.test.js` 51/51, whole suite 2488 tests with one machine-limit failure
 (`stack_exhaustion` test 16). The leak measurements in docs/STABILITY.md are from
 `tools/leak-check.mjs` with zig and python3 present, which this environment does not have. The

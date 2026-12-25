@@ -379,8 +379,10 @@ traps carry the path the build recorded, which is absolute when the build was gi
 path. Until that is fixed, compare the line and the column rather than the whole line.
 `examples/bank.ruu` traps at 13:16 and `examples/shapes2.ruu` at 13:44 on every backend. The
 differential tests compare stdout, the exit code and the trap's line, column and message:
-`node conformance/run.js` parses the trap and ignores the path, and `tests/backend-llvm.test.js`
-compares the whole stderr line when both sides are built and run from the same directory.
+`node conformance/run.js` parses the trap and ignores the path, and
+`tests/backend-llvm.test.js` and `tests/backend-llvm-stdlib.test.js` compare the whole stderr line
+when both sides are built and run from the same directory: `sameAll`, which each file carries, is
+that comparison.
 - `ruu_rt_f64_to_string`, `ruu_rt_f64_to_int` and `ruu_rt_dec_to_f64` carry the float
   semantics: shortest-round-trip formatting that matches JS `String(v)` (including NaN,
   Infinity and -0 printing as 0.0), truncating casts with the interpreter's trap
@@ -405,10 +407,26 @@ where libc's malloc takes a 32-bit size.
 
 ### Proof
 
-`tests/backend-llvm.test.js` compiles every example and a set of probe programs, runs the
-native binaries, and asserts stdout, stderr (trap message and position) and exit status
-equal `ruu run`'s on the same file — including the programs whose only correct outcome
-is a trap. `node conformance/run.js` compares all three backends the same way across every
+`tests/backend-llvm.test.js` and `tests/backend-llvm-stdlib.test.js` compile every example and a
+set of probe programs, runs the native binaries, and asserts stdout, stderr (trap message and
+position) and exit status equal `ruu run`'s on the same file — including the programs whose only
+correct outcome is a trap.
+
+They were one file until it grew past what a per-file cap could give a verdict on: a run that times
+out returns no verdict, and no verdict cannot be told apart from a hang. The cut is by subject, so a
+reader looking for where a row lives can find it:
+
+- `tests/backend-llvm.test.js`, 66 tests — the language's own codegen: artifacts and the
+  no-toolchain run, integers, arithmetic, casts and shifts, strings, control flow and recursion,
+  structs and invariants, atomics, branches, optionals, enums, tuples, `Vec`, generics, floats,
+  decimals, contracts, `?`, traits and trait objects, closures, the subset refusals, and the
+  cross-target artifact headers.
+- `tests/backend-llvm-stdlib.test.js`, 14 tests — a std module or a runtime native as the subject:
+  `crypto::` (sha512, hmac_sha256, argon2id, sha3_256, blake2b, chacha20-poly1305, aes-256-gcm),
+  `math::pow_float`, the `wasm::` framebuffer, the per-target `img::`/`text::` archives, `shield
+  let`, `len` of a `bytes` value, and a `Map`/`StrMap`/`StrSet`.
+
+The two together are the rows the one file had: the same 80 tests, moved verbatim. `node conformance/run.js` compares all three backends the same way across every
 program in `examples/` (18) and `conformance/programs/` (224).
 
 What is verified without a zig toolchain: the code generator in this file lowers all 231 programs
