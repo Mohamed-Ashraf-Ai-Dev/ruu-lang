@@ -133,8 +133,20 @@ fn wanted(tag: string, outlines: bool) -> bool {
   if tag == "hmtx" { return true; }
   if tag == "cmap" { return true; }
   if tag == "OS/2" { return true; }
+  // GSUB AND GDEF ARE NOT OUTLINES AND THEY ARE NOT OPTIONAL. They carry Arabic's positional forms:
+  // without them a letter can only be drawn in its base shape, so every word reads as its letters
+  // standing apart. This function did not keep them - not even when outlines were asked for - so
+  // every face that arrived through this module had no substitutions at all, and a phone drew a
+  // prayer screen with every Arabic letter isolated while a demo with a bundled Amiri joined
+  // correctly. A face is not usable for text without them, whatever it is being opened for.
+  if tag == "GSUB" { return true; }
+  if tag == "GDEF" { return true; }
   return false;
 }
+
+// Whether a face opened through this module keeps a table, for the test that pins the rule above:
+// a table this returns false for is a table the shaper cannot find, whatever the face carries.
+pub fn keeps(tag: string, outlines: bool) -> bool { return wanted(tag, outlines); }
 
 fn sl(b: bytes, a: int64, e: int64) -> bytes {
   match binary::slice(b, a as uint64, e as uint64) {

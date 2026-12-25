@@ -1,0 +1,14 @@
+// A FACE THAT ARRIVES THROUGH sysfont MUST CARRY GSUB AND GDEF.
+// Those two tables hold Arabic's positional forms. Without them a letter can only be drawn in its
+// base shape, so a word reads as its letters standing apart - which is exactly what a phone drew,
+// while a demo with a bundled Amiri joined correctly. The module kept head, maxp, hhea, hmtx, cmap
+// and OS/2 and dropped GSUB, so every device face had no substitutions at all.
+import sysfont;
+
+fn main() {
+  print("keeps GSUB=" + to_string(sysfont::keeps("GSUB", false)) + " GDEF=" + to_string(sysfont::keeps("GDEF", false)));
+  print("keeps cmap=" + to_string(sysfont::keeps("cmap", false)) + " hmtx=" + to_string(sysfont::keeps("hmtx", false)));
+  // outlines are still opt-in: asking for metrics must not drag a 15 MB CFF table in
+  print("keeps CFF=" + to_string(sysfont::keeps("CFF ", false)) + " glyf=" + to_string(sysfont::keeps("glyf", false)));
+  print("outlines keeps CFF=" + to_string(sysfont::keeps("CFF ", true)) + " glyf=" + to_string(sysfont::keeps("glyf", true)));
+}
