@@ -71,7 +71,7 @@ fn u16_at(q: bytes, at: uint64) -> Result<uint64> {
 
 // IEEE-754 binary32 bits to float64. F32 storage is read through the same block path as the
 // quantised types, so a file that mixes F32 norms with Q4_0 matrices needs no second code path.
-fn f32_to_f64(bits: uint64) -> float64 {
+pub fn f32_to_f64(bits: uint64) -> float64 {
   let negative = (bits & 2147483648) != 0;
   let e = (bits >> 23) & 255;
   let m = bits & 8388607;
