@@ -308,10 +308,11 @@ fn run_ui() {
   // The seam mallocs a fresh surface per call (compiler/backend/llvm.js ruu_gfx_fb_new_canvas), and
   // the app then filled it once on creation and once with the background colour - so every frame paid
   // a 9.8 MB malloc and two full-surface fills, and the surface from the frame before stayed
-  // allocated, because there is no way to free a canvas from Ruu (the seam has ruu_gfx_fb_free; no
-  // Ruu function reaches it). A frame that costs 9.8 MB is not a slow frame, it is a frame that runs
-  // the process out of memory: the API 34 run's 60 frames are 590 MB of surfaces. The canvas is
-  // created once here, and each frame clears it.
+  // allocated: at the time there was no way to free a canvas from Ruu at all - the seam has
+  // ruu_gfx_fb_free and no Ruu function reached it, which is the gap gfx::free_canvas closes in the
+  // commit after this one. A frame that costs 9.8 MB is not a slow frame, it is a frame that runs the
+  // process out of memory: the API 34 run's 60 frames are 590 MB of surfaces. The canvas is created
+  // once here, and each frame clears it.
   var c = gfx::new_canvas(sw as int32, sh as int32);
   while true {
     // A SURFACE THAT CHANGES SIZE IS RE-LAID OUT, NOT DRAWN AT THE OLD ONE. The size used to be read
@@ -332,11 +333,10 @@ fn run_ui() {
       if sh < 240 { sh = 2340; fallback = 1; }
       k = app::k_for(sw, sh);
       fk = kitfont::build_device(&no_titles, screen::r(k, 27.0) as int64, screen::r(k, 20.0) as int64, screen::r(k, 34.0) as int64, screen::r(k, 26.0) as int64);
-      // A NEW SIZE IS A NEW CANVAS. A surface's pixel dimensions are fixed when it is created, so the
-      // one canvas above cannot grow with the window; this is the only place a second one is made, and
-      // it happens when the surface changes size, not every frame. The canvas it replaces cannot be
-      // freed from Ruu, so a resize costs one surface for the rest of the process - the same missing
-      // free that made the per-frame version a leak, here bounded by how often a window resizes.
+      // A NEW SIZE IS A NEW CANVAS, AND THE OLD ONE IS GIVEN BACK. A surface's pixel dimensions are
+      // fixed when it is created, so the one canvas above cannot grow with the window; this is the only
+      // place a second one is made, and it happens when the surface changes size, not every frame.
+      gfx::free_canvas(&mut c);
       c = gfx::new_canvas(sw as int32, sh as int32);
       print("mawaqit resize raw=" + to_string(raw_w) + "x" + to_string(raw_h) + " draw=" + to_string(sw) + "x" + to_string(sh) + " fallback=" + to_string(fallback) + " k=" + to_string(k as int64) + " frame=" + to_string(frames));
     }
