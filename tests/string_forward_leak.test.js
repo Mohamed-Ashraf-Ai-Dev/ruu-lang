@@ -22,6 +22,15 @@ import { fileURLToPath } from 'node:url';
 // this question for a $owned aggregate) to a by-value string, and tracks the pass-back binding as an
 // alias of the parameter so a return, a store or a hand-off of the alias still vetoes.
 //
+// THE LANGUAGE NOW HAS A WORD FOR THIS, AND IT IS NOT THIS FIX. `borrowed` on a parameter is a
+// promise the checker enforces - the callee may read, measure, compare and pass the value on, and may
+// not keep it - and a reader could reasonably expect the annotation to be enough. Measured on
+// da81815c, the commit that added it: `fn via(borrowed k: string) { let t = idf(k); }` still reads 101
+// blocks per 100 calls, the same as the unannotated shape. The modifier constrains the CALLEE; the
+// caller's free still comes from the body walk, and with this fix the same annotated program reads 1.
+// So the two are complementary and neither replaces the other: the modifier is a promise, the walk is
+// what turns the promise into a free.
+//
 // THE THREE ROWS ARE THE WHOLE SHAPE, and the middle one is what stops the row from being read as
 // "all by-value strings leak": a literal argument does not leak, because it is static bytes nobody
 // frees, and the escaping pass-back must NOT be freed, because the block leaves the caller's frame.
