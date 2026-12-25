@@ -764,6 +764,11 @@ parameter of the callee is refused with the nearest parameter named (E0240); if 
 variable in scope the message names the parentheses instead, because `f((x = 1))` is the assignment
 the writer meant. Names are matched in the checker against the callee's signature, so a named
 argument reaches a function, a method and a call through `&dyn Trait` alike, and no backend sees it.
+
+A trait method and the implementation of it must declare the same default for a parameter, or
+neither, and the same value when both do (E0243). A caller holding `&dyn Trait` fills in the
+trait's default and a caller holding the concrete type fills in the implementation's, so two
+different declarations would give one method two answers.
 ```ruu
 fn greet(name: string, greeting: string = "ahlan") -> string { return greeting + " " + name; }
 

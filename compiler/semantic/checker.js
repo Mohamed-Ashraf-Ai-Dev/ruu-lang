@@ -143,6 +143,20 @@ const defaultCopy = (n) => {
   return { type: n.type, line: n.line, col: n.col, value: n.value };
 };
 
+// Whether two defaults are the same value. The trait and the implementation of a method both carry
+// a default for the same parameter, and only one of them can apply: a call through `&dyn Trait` has
+// the trait's declaration in hand and a call through the concrete type has the impl's. Two different
+// values are therefore two different programs behind one name, and they are refused where both are
+// visible rather than answered by whichever path the caller happens to take.
+const defText = (n) => (n.type === 'Unary' ? `${n.op}${defText(n.operand)}` : n.type === 'StringLit' ? JSON.stringify(n.value) : n.type === 'BoolLit' ? String(n.value) : n.type === 'NoneLit' ? 'none' : String(n.value));
+const sameDef = (a, b) => {
+  const x = defaultCopy(a), y = defaultCopy(b);
+  if (x.type !== y.type) return false;
+  if (x.type === 'Unary') return x.op === y.op && sameDef(x.operand, y.operand);
+  if (x.type === 'NoneLit') return true;
+  return x.value === y.value;
+};
+
 // The item kinds this switch dispatches. A kind in neither this set nor the cases below
 // stops the compiler instead of being skipped.
 const CHECKER_ITEM_KINDS = new Set(['Const', 'Enum', 'Fn', 'GlobalVar', 'Impl', 'Import', 'Module', 'Struct', 'Trait', 'TypeAlias']);
@@ -1397,6 +1411,15 @@ export class Checker {
       else for (let i = 0; i < ts.params.length; i++) {
         const want = tm.params[i]?.name, got = im.params[i]?.name;
         if (want && got && want !== got) this.err('E0242', `method '${tm.name}' names parameter ${i + 1} '${want}' in trait '${trait.name}' but '${got}' in this implementation; a caller that holds the trait writes '${want}', so the two must agree`, im.node?.params?.[i]?.ty ?? im.node);
+        // The default is the same kind of contract as the name, and for the same reason: a caller
+        // holding the trait gets the trait's declaration filled in, and a caller holding the
+        // concrete type gets this implementation's. If the two disagree, one method has two
+        // answers, so the disagreement is refused here where both declarations are visible.
+        const td = tm.params[i]?.def, idf = im.params[i]?.def;
+        const at = im.node?.params?.[i]?.def ?? im.node;
+        if (td && !idf) this.err('E0243', `method '${tm.name}' declares no default for parameter ${i + 1}, but trait '${trait.name}' gives it ${defText(td)}; a caller that holds the trait leaves it out, so the two must agree`, at);
+        else if (!td && idf) this.err('E0243', `method '${tm.name}' gives parameter ${i + 1} a default of ${defText(idf)}, but trait '${trait.name}' declares none; a caller that holds the trait cannot leave it out, so the two must agree`, at);
+        else if (td && idf && !sameDef(td, idf)) this.err('E0243', `method '${tm.name}' gives parameter ${i + 1} a default of ${defText(idf)} here but ${defText(td)} in trait '${trait.name}'; the trait's declaration is the one a caller holding the trait uses, so the two must agree`, at);
       }
     }
     for (const m of it.methods) {
@@ -3038,6 +3061,9 @@ export class Checker {
         return this.err('E0240', 'a named argument needs a function whose parameters have names; this callee has none to match', e);
       }
       const names = callee.map((p) => p.name);
+      // What the reader is looking at: a method call has a name worth printing, because the
+      // declaration they have to go and read is the method's, not some anonymous function's.
+      const whose = e.method?.name ? `method '${e.method.name}'` : 'this function';
       const slots = new Array(names.length).fill(null);
       const seen = new Set();
       let positional = 0, namedSeen = false;
@@ -3056,8 +3082,8 @@ export class Checker {
             const isVar = this.scopes.some((sc) => sc.has?.(a.name));
             const near = this.suggest(a.name, names);
             this.err('E0240', isVar
-              ? `'${a.name}' is not a parameter of this function, and a named argument is not an assignment: write f((${a.name} = ...)) if you meant to assign`
-              : near ? `'${a.name}' is not a parameter of this function${near}` : `'${a.name}' is not a parameter of this function`, a);
+              ? `'${a.name}' is not a parameter of ${whose}, and a named argument is not an assignment: write f((${a.name} = ...)) if you meant to assign`
+              : near ? `'${a.name}' is not a parameter of ${whose}${near}` : `'${a.name}' is not a parameter of ${whose}`, a);
             continue;
           }
           if (seen.has(i)) { this.expr(a.value, null); this.err('E0241', `parameter '${a.name}' is given twice: once by name here, and once earlier`, a); continue; }
