@@ -1,0 +1,13 @@
+// THE SHAPE THAT WOULD CRASH if anything consumed the modifier: the local is dead at the end of its
+// block, and the global is read afterwards. Today it reads correctly and the block is simply never
+// freed, because the emitter's conservative path does not free a value it handed to a call.
+var g: string = "";
+fn stash(x: string) { g = x; }
+fn takes(borrowed s: string) { stash(s); }
+fn main() {
+  {
+    let s = "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk";
+    takes(s);
+  }
+  print("after: " + g);
+}

@@ -1,0 +1,11 @@
+// `borrowed` promises the callee keeps nothing. This callee hands the value to a function that stores
+// it in a global, and the checker accepts it: it has no summary of what a callee keeps. The caller's
+// temporary is then not freed either, because the emitter does not read the modifier at all.
+var g: string = "";
+fn stash(x: string) { g = x; }
+fn takes(borrowed s: string) { stash(s); }
+fn main() {
+  var i: int32 = 0;
+  while (i < 4000) { takes("k" + to_string(i)); i = i + 1; }
+  print("after: " + g);
+}
