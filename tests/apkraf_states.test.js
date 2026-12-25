@@ -8,7 +8,7 @@
 // the app, and the same harness has to fail on the picture it draws.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, cpSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, cpSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -45,13 +45,23 @@ test('every state of every element clears the label floor', { skip }, () => {
 
   const states = new Set(lines.map((l) => l.split(/\s+/)[2]));
   for (const want of ['default', 'pressed', 'disabled', 'dark_default', 'dark_pressed',
-    'dark_disabled', 'active', 'inactive', 'sort0', 'sort1', 'sort2']) {
+    'dark_disabled', 'active', 'inactive', 'sort0', 'sort1', 'sort2',
+    'selected', 'unselected', 'dark_selected', 'dark_unselected']) {
     assert.ok(states.has(want), `no ${want} state was rendered`);
   }
 
+  // A MEASUREMENT THAT CANNOT TELL "DRAWN" FROM "NOT DRAWN" MUST NOT BE TRUSTED WITH "READABLE".
+  // A content element is written beside an empty picture of the same size; if the two are identical
+  // the element was never drawn and a green contrast verdict would describe the page colour.
   const bad = [];
   for (const l of lines) {
     const file = l.split(/\s+/)[3];
+    const empty = join(out, file.replace(/\.ppm$/, '.empty.ppm'));
+    if (existsSync(empty)) {
+      assert.notEqual(readFileSync(join(out, file)).toString('latin1'),
+        readFileSync(empty).toString('latin1'),
+        `${file} is byte-identical to an empty canvas: the element was not drawn`);
+    }
     const g = gate(join(out, file));
     if (g.status !== 0) bad.push(`${file}\n${g.out}`);
   }

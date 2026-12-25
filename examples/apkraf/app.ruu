@@ -75,6 +75,9 @@ fn id_scan() -> int64 { return 56; }
 fn id_reset() -> int64 { return 57; }
 fn id_scan2() -> int64 { return 58; }
 fn id_gap() -> int64 { return 90; }
+
+// Row ids: one per entry, so a harness can address a row the way it addresses a button.
+fn ROW_ID_BASE() -> int64 { return 200; }
 fn id_row(k: int64) -> int64 { return 1000 + k; }
 fn id_tile(k: int64) -> int64 { return 3000 + k; }
 fn id_check(k: int64) -> int64 { return 2000 + k; }
@@ -743,6 +746,11 @@ fn build_row(a: &App, fk: &kitfont::FontKit, k: int64, ei: int64) -> kit::Box {
   row.cross = "center";
   row.rtl = a.ar;
   row.bg = -1;
+  // The row is TAGGED so a state harness can pick one out and draw it on its own: a selected row
+  // is the state a person looks at most, and without an id it cannot be isolated from the list.
+  // The id is above every widget id the app uses (11..90) and below the tap() chain's first test,
+  // and tap() has no case for it, so a tap on the row body behaves exactly as it did: nothing.
+  row.id = ROW_ID_BASE() + ei;
   if selected { row.bg = th.card_bg; }
 
   // selection: a ring on the page colour, an accent disc with a white dot when picked
@@ -1262,6 +1270,61 @@ fn paint(fk: &kitfont::FontKit, b: &mut kit::Box, c: &mut gfx::Canvas, imgs: &Ve
   kitdraw::draw(b, c, imgs);
   kitfont::draw_runs(fk, c, &runs, lh_t, lh_b);
   kittext::unmute(b, &saved);
+}
+
+// ---- the state harness draws one element on its own -------------------------------------------
+// A row is painted through paint_list, which clips to the scroll viewport: a row moved to the
+// corner of a small canvas falls outside that clip and the picture is the page colour with nothing
+// on it. So the harness asks the app for the element itself, and the app parks every subtree that
+// is not on the path to it off the canvas before painting.
+fn st_move(b: &mut kit::Box, dx: int64, dy: int64) {
+  b.rect.x = b.rect.x + dx;
+  b.rect.y = b.rect.y + dy;
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    st_move(&mut b.children[i], dx, dy);
+    i += 1;
+  }
+}
+
+fn st_park(b: &mut kit::Box, id: int64, ox: int64, oy: int64) -> bool {
+  if b.id == id {
+    st_move(b, ox - b.rect.x, oy - b.rect.y);
+    return true;
+  }
+  var found = false;
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    if st_park(&mut b.children[i], id, ox, oy) { found = true; }
+    i += 1;
+  }
+  if !found { st_move(b, 100000, 100000); }
+  return found;
+}
+
+fn st_rect(b: &kit::Box, id: int64) -> kit::Rect {
+  if b.id == id { return b.rect; }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    let r = st_rect(&b.children[i], id);
+    if r.w > 0 || r.h > 0 { return r; }
+    i += 1;
+  }
+  return kit::Rect { x: 0, y: 0, w: 0, h: 0 };
+}
+
+// The rect the element had in the layout, so the caller can size its canvas.
+pub fn content_rect(a: &App, id: int64) -> kit::Rect { return st_rect(&a.content, id); }
+
+// Draws that one element into `c` at (20,20) on the page colour. The caller rebuilds afterwards.
+pub fn draw_content_element(a: &mut App, id: int64, c: &mut gfx::Canvas) -> bool {
+  let r = st_rect(&a.content, id);
+  if r.w <= 0 || r.h <= 0 { return false; }
+  let imgs: Vec<comp::Img> = Vec::new();
+  gfx::clear(c, pack(theme(a).bg));
+  if !st_park(&mut a.content, id, 20, 20) { return false; }
+  paint(&a.fk, &mut a.content, c, &imgs, a.lh_t, a.lh_b);
+  return true;
 }
 
 // The list, clipped to its viewport, with the rows outside it skipped.

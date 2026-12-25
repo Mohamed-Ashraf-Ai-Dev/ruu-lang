@@ -207,7 +207,12 @@ function labelOnFill(file, flags) {
       x += run;
     }
   }
-  const MAX_STROKE = 12; // px: a label's stroke or a glyph's stem, not a panel
+  // px: a label's stroke or a glyph's stem, not a panel. THIS NUMBER IS ALSO A RULE FOR WHOEVER
+  // FRAMES A PICTURE: a margin narrower than this around an element is a run the gate reads as a
+  // label on the element's fill, and the measurement then describes the harness's own framing. The
+  // state harness uses a 20 px margin for exactly this reason, and reported the page colour as a
+  // label on a disabled button until it did.
+  const MAX_STROKE = 12;
   const rows = [];
   const medianRun = (hist, runs) => {
     let seen = 0;
