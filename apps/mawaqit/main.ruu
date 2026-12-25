@@ -364,7 +364,7 @@ fn run_ui() {
     if page == screen::SCREEN_MAIN {
       screen::draw_main(&mut c, &fk, &st, &pl, &t, &n, next, sw, sh, k, alarm_perm, perm, armed_now);
     } else {
-      screen::draw_settings(&mut c, &fk, &st, &pl, sw, sh, k);
+      screen::draw_settings(&mut c, &fk, &st, &pl, sw, sh, k, perm);
     }
     unsafe {
       ruu_gfx_clear(10, 15, 24);
@@ -375,10 +375,20 @@ fn run_ui() {
     let draw_ms = time::now_millis() - draw_t0;
     frames += 1;
     if frames == 1 && !armed_once {
-      // THE FIRST FRAME IS ON THE SCREEN; NOW ARM. This is the 1,627 ms that used to sit between the
-      // fonts and the first swap, moved to where a person cannot feel it. The line says so, so a run
-      // can measure both halves: t_ms here is time since the program entered.
+      // THE FIRST FRAME IS ON THE SCREEN; NOW ASK, THEN ARM. Nothing that can take the window runs
+      // before the first swap: on Android 13+ a permission dialog takes focus, and a windowed app
+      // that loses focus before it has presented has presented nothing - the API 34 run photographed
+      // pure black with the dialog on it, and this app's own lines never reached `frame=1`.
+      //
+      // So: draw, present, ask, arm. The dialog then has the app behind it, and a person who
+      // dismisses it is left with a drawn app rather than with nothing.
       armed_once = true;
+      if st.notify && perm != "granted" {
+        var after = perm;
+        match channel::perm_request("notify") { Ok(a) => { after = a; }, Err(er) => { } }
+        perm = after;
+        print("mawaqit perm_request notify=" + perm + " after_frame=1");
+      }
       alarm_state = schedule_alarms(&pl, &meth, &n, st.notify);
       armed_now = alarm_state.armed;
       print("mawaqit alarm " + alarm_state.line + " t_ms=" + to_string(time::now_millis() - t0));
