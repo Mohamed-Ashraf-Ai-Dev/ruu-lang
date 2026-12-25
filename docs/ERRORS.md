@@ -370,6 +370,7 @@ Messages:
 - `'div_round' takes (a, b, scale, mode)`
 - `'len' takes one argument`
 - `'to_string' takes one argument`
+- `argument '...' of this function has no default, so the call has to give it`
 - `core::ok takes one argument`
 - `expected ... argument(s), found ...`
 
@@ -587,6 +588,25 @@ Emitted from: `compiler/semantic/checker.js`
 Message: `the default for parameter '...' of '...' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the call is written`
 
 **What to do:** A parameter default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`), and compute anything else inside the function.
+
+#### `E0240` a named argument does not name a parameter
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `a named argument needs a function whose parameters have names; this callee has none to match`
+
+**What to do:** A named argument has to name a parameter the function declares: check the spelling against the declaration, or pass the value by position.
+
+#### `E0241` named and positional arguments cannot be resolved together
+
+Emitted from: `compiler/semantic/checker.js`
+
+Messages:
+
+- `a positional argument cannot follow a named one; name this argument too, or move it before the first named one`
+- `parameter '...' is given twice: once by name here, and once earlier`
+
+**What to do:** Positional arguments come first and each parameter is given once: move the positional values to the front, or name every argument after the first named one.
 
 #### `E0242` a trait method and its implementation disagree about a parameter name
 

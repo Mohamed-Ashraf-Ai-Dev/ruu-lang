@@ -2875,7 +2875,7 @@ export class Checker {
       } else this.requireMutablePlace(c.object, `call '${c.name}', which mutates its receiver`);
     } else if (mode === 'value') this.copyGuard(c.object);
     e.method = { owner: base.name, name: c.name, mode, objIsRef };
-    const r = this.builtin(e, m.params.slice(1).map((p) => p.ty), m.ret);
+    const r = this.builtin(e, m.params.slice(1).map((p) => p.ty), m.ret, m.params.slice(1));
     this.guardUserArgs(e);
     return r;
   }
@@ -2903,7 +2903,7 @@ export class Checker {
       }
     }
     e.method = { owner: base.name, name: c.name, mode, dyn: true, objIsRef: ot.k === 'ref' };
-    return this.builtin(e, sig.params.slice(1).map((p) => p.ty), sig.ret);
+    return this.builtin(e, sig.params.slice(1).map((p) => p.ty), sig.ret, sig.params.slice(1));
   }
 
   // `x.m<T>(...)` where `m` is a generic method: T comes from the arguments, and the
@@ -3016,14 +3016,69 @@ export class Checker {
     return !unsafe(sig.node.body);
   }
 
-  builtin(e, params, ret) {
+  builtin(e, params, ret, named = null) {
     // A parameter that declares a default may be left out. The call is completed here, where the
     // argument list is, so every backend keeps seeing a full positional call and none of them has
     // to know that defaults exist. The value is a constant literal, so the completion allocates
     // nothing and nobody frees anything.
-    const callee = e.callee?.type === 'Path' && e.callee.segments.length === 1 ? this.fns.get(e.callee.segments[0]) : null;
+    const callee = named ?? (e.callee?.type === 'Path' && e.callee.segments.length === 1 ? this.fns.get(e.callee.segments[0])?.params : null);
+    // NAMED ARGUMENTS. The parser marked them without resolving anything, because at that point the
+    // callee is an expression. Here it is a signature, so this is the only place the names can be
+    // matched to parameters. The call is rewritten into declaration order and everything below then
+    // treats it as an ordinary positional call - which is why no backend has to know about names.
+    if (e.args.some((a) => a.type === 'NamedArg')) {
+      // The named form is turned into the positional form HERE, once, before anything else runs.
+      // Every exit below - including the refusals - leaves `e.args` holding plain values, because
+      // the passes after the checker (ownership among them) walk this tree and have no idea what a
+      // NamedArg is. A refused program must still report its refusal instead of crashing there.
+      const rawArgs = e.args;
+      e.args = rawArgs.map((a) => (a.type === 'NamedArg' ? a.value : a));
+      if (!callee) {
+        for (const a of e.args) this.expr(a, null);
+        return this.err('E0240', 'a named argument needs a function whose parameters have names; this callee has none to match', e);
+      }
+      const names = callee.map((p) => p.name);
+      const slots = new Array(names.length).fill(null);
+      const seen = new Set();
+      let positional = 0, namedSeen = false;
+      for (const a of rawArgs) {
+        if (a.type === 'NamedArg') {
+          namedSeen = true;
+          const i = names.indexOf(a.name);
+          // A name that is not a parameter is either a typo or an assignment the writer meant as a
+          // value: both are answered by naming the word, and the second also by naming the
+          // parentheses that make an assignment an expression (`f((x = 1))`), because otherwise the
+          // reader is told their syntax is fine when what they wanted needs two more characters.
+          if (i < 0) {
+            this.expr(a.value, null);
+            // When the name IS a variable in scope, the writer meant an assignment, not a
+            // parameter: naming the nearest parameter there would send them to the wrong fix.
+            const isVar = this.scopes.some((sc) => sc.has?.(a.name));
+            const near = this.suggest(a.name, names);
+            this.err('E0240', isVar
+              ? `'${a.name}' is not a parameter of this function, and a named argument is not an assignment: write f((${a.name} = ...)) if you meant to assign`
+              : near ? `'${a.name}' is not a parameter of this function${near}` : `'${a.name}' is not a parameter of this function`, a);
+            continue;
+          }
+          if (seen.has(i)) { this.expr(a.value, null); this.err('E0241', `parameter '${a.name}' is given twice: once by name here, and once earlier`, a); continue; }
+          seen.add(i); slots[i] = a.value;
+        } else if (namedSeen) {
+          this.expr(a, null);
+          this.err('E0241', 'a positional argument cannot follow a named one; name this argument too, or move it before the first named one', a);
+        } else {
+          slots[positional] = a; seen.add(positional); positional++;
+        }
+      }
+      for (let i = 0; i < slots.length; i++) {
+        if (slots[i]) continue;
+        const p = callee[i];
+        if (p.def && isConstDefault(p.def)) slots[i] = defaultCopy(p.def);
+        else this.err('E0216', `argument '${names[i]}' of this function has no default, so the call has to give it`, e);
+      }
+      e.args = slots.filter(Boolean);
+    }
     if (callee && e.args.length < params.length && !e.args.some((a) => a.type === 'NamedArg')) {
-      const missing = callee.params.slice(e.args.length);
+      const missing = callee.slice(e.args.length);
       if (missing.every((p) => p.def && isConstDefault(p.def))) for (const p of missing) e.args.push(defaultCopy(p.def));
     }
     if (e.args.length !== params.length) {
