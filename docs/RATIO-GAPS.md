@@ -86,6 +86,13 @@ Each entry is one test file, the marker it carries, and what it cannot see.
   has, not what the blend computes for a given coverage. The native ramp test pins the same 256
   values at ratio 1.
 
+- **`tests/twin_pixels.test.js`** - INDEPENDENT. It draws the same three Arabic lines through
+  `gfx::Canvas` on llvm and through `canvas::BufferSink` in a wasm page, and requires the two buffers
+  to be equal at every one of 37,400 pixels. Both halves are drawn at the same explicit ratio 1, and
+  the subject is whether the two surfaces composite coverage the same way: a ratio other than 1 would
+  move the geometry in both halves, so the comparison would still be of the same two surfaces. Ratio
+  handling is what the matrix tests above are for.
+
 ## What this list does not cover, found while writing it
 
 - **The `ui`/widgets canvas is not ratio-aware at all.** `compiler/backend/ui_host.js`'s `cv_create`

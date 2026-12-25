@@ -1,3 +1,4 @@
+// RATIO-INDEPENDENT: the twin frame is drawn at ratio 1 on both surfaces and the assertion is that the two buffers are equal pixel for pixel, so a ratio other than 1 would move the geometry in both halves and the comparison would still be of the same two surfaces; ratio handling itself is what the render-ratio matrix tests cover.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
