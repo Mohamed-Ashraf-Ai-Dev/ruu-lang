@@ -1,0 +1,7 @@
+// The same body with the call removed: the caller frees its own temporary, one block at both sizes.
+fn via(k: string) { let t = k; }
+fn main() {
+  var i: int32 = 0;
+  while (i < 4000) { via("k" + to_string(i)); i = i + 1; }
+  print("done");
+}

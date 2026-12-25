@@ -1375,7 +1375,15 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
   const isMut = byValueString ? false : !!ptyRaw.mut;
   const name = pm.name;
   let ok = true;
-  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  // THE PASS-BACK ALIAS. `let t = idf(k)` binds a name to the parameter's own block: idf hands the
+  // string straight back (passthroughArg with the string kind), so `t` and `k` are one allocation.
+  // Every question this walk asks about `k` has to be asked about `t` too - a return, a store or a
+  // hand-off of `t` keeps the block exactly as the same use of `k` would. Without this set the walk
+  // sees a different name, finds no escape, and authorises a free of a block the callee kept.
+  const alias = new Set();
+  const handBack = new Set();
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1
+    && (n.segments[0] === name || alias.has(n.segments[0]));
   const rootsAtP = (t) => {
     let x = t;
     while (x && ['Index', 'Field', 'Paren'].includes(x.type)) x = x.object ?? x.expr;
@@ -1383,6 +1391,19 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
   };
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object') return;
+    // THE BINDING SITE OF A HAND-BACK. `let t = f(k)` where f returns its parameter: `t` is an alias
+    // of `k`, and the call is marked so the hand-off branch lets it through. Only the init is walked;
+    // the arguments are judged by the call branch, which skips the bare parameter itself.
+    if (n.type === 'Let' && !n.pattern && typeof n.name === 'string' && n.init && n.init.type === 'Call'
+      && Array.isArray(n.init.args) && n.init.args.some((a, i) => {
+        const bare = a && a.type === 'Borrow' ? a.operand : a;
+        return isP(bare) && passthroughArg(g, n.init, i, ['string']);
+      })) {
+      alias.add(n.name);
+      handBack.add(n.init);
+      walk(n.init);
+      return;
+    }
     if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (n.type === 'Assign' && rootsAtP(n.target)) {
       if (!isMut) { ok = false; return; }
@@ -1443,7 +1464,14 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
           // ask goes through the summary so that one counter sees every forwarded-parameter site -
           // today the plain walk asks directly and the diagnostic is blind to all of them - and the
           // walk's depth and cycle set travel with it, so the answer is the same one it gave before.
-          if (!escapeSummary(g, n, i, onlyField, { depth, seen }).ok) { ok = false; return; }
+          // A HAND-BACK IS NOT AN ESCAPE, when its result stays here. `let t = idf(k)` hands the
+          // block to a callee that returns the same pointer and the binding takes it back: nothing
+          // left the caller. It is allowed only at a binding site this walk then tracks as an alias
+          // (handBack above), so a return, a store or a hand-off of `t` still vetoes, and
+          // `return idf(k)` - which is not a binding site - still vetoes here.
+          if (!(handBack.has(n) && passthroughArg(g, n, i, ['string']))) {
+            if (!escapeSummary(g, n, i, onlyField, { depth, seen }).ok) { ok = false; return; }
+          }
         } else if (onlyField !== null && a && a.type === 'Borrow' && a.operand && a.operand.type === 'Field' && isP(a.operand.object) && a.operand.name !== onlyField) {
           // a borrow of another field cannot touch the proven one
         } else if (onlyField !== null && a && a.type === 'Borrow' && a.operand && a.operand.type === 'Field' && isP(a.operand.object)) {
@@ -1536,10 +1564,10 @@ function byValueAggArg(g, callNode, i, site = null) {
 // refuses a callee that drops it - and its return IS the parameter, so the block comes back
 // unchanged. Nothing left the caller, and the scope-end free is safe. Without this, the $owned
 // veto orphans the very block the callee returned, once per call.
-function passthroughArg(g, callNode, i) {
+function passthroughArg(g, callNode, i, kinds = ['struct', 'vec']) {
   const cp = callNode && callNode.callee;
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
-  const pt = passthroughParamReturn(g, declOrCount(g, qkey(g, cp.segments), 'passthroughParamReturn'));
+  const pt = passthroughParamReturn(g, declOrCount(g, qkey(g, cp.segments), 'passthroughParamReturn'), kinds);
   return !!pt && pt.index === i;
 }
 
@@ -3135,7 +3163,10 @@ function clonedAggReturn(g, fnDecl) {
 //   * nothing else in the body can keep or hand out the block: no borrow, no closure, and no use of
 //     the parameter other than a field read, an index read, or the return itself.
 // A body that fails any of these returns null, and null keeps the leak - the safe direction.
-function passthroughParamReturn(g, fnDecl) {
+// `kinds` is what the caller needs the answer FOR: the aggregate kinds keep their own free emitters,
+// and a by-value string needs one ruu_rt_free and nothing else. The default is the aggregate pair, so
+// every existing caller gets exactly the answer it got before this parameter existed.
+function passthroughParamReturn(g, fnDecl, kinds = ['struct', 'vec']) {
   // The declaration is handed in by the caller; a miss there is an absence, not a callee that
   // returns something other than a parameter. Counted under its own reason.
   if (!fnDecl) return null; // the caller counted it, with the name
@@ -3178,8 +3209,8 @@ function passthroughParamReturn(g, fnDecl) {
     const el = g.vecElemOf(pty);
     if (!el || !VEC_ELEM_SCALARS.has(typeName(el))) return null;
     kind = 'vec';
-  }
-  if (!kind) return null;
+  } else if (pty.k === 'prim' && String(pty.name) === 'string') kind = 'string';
+  if (!kind || !kinds.includes(kind)) return null;
   if (sig.dropStructParams && sig.dropStructParams.has(idx)) return null;
   if (!paramOnlyRead(g, fnDecl, name)) return null;
   return { index: idx, kind, tyName: pty.name };
@@ -3220,9 +3251,21 @@ function paramOnlyRead(g, fnDecl, name) {
 // A string PARAMETER the callee never keeps: read through len, print, a comparison or a concat, or
 // handed to another callee that does not keep it either. The checker treats a string argument as a
 // borrow - a caller may read its own string after the call - so the caller still owns the block and
-// is the side that must free it. This proof is what makes that free safe: if the callee stores the
-// parameter into an aggregate, returns it, captures it or passes it to a callee that keeps it, the
-// answer is no and the caller keeps leaking, which is the safe direction.
+// is the side that must free it. If the callee stores the parameter into an aggregate, returns it,
+// captures it or passes it to a callee that keeps it, the answer here is no and the caller does not
+// free: a leak, which is the safe DIRECTION and was for a long time read as a decision.
+//
+// IT IS NOT A DECISION, AND THIS PARAGRAPH USED TO SAY IT WAS. "the caller keeps leaking, which is
+// the safe direction" taught the next reader that the leak was intended, so a by-value string handed
+// to a callee that hands it straight back - `let t = idf(k)`, the shape of every helper that passes a
+// string along - leaked one block a call and nobody looked. It is one block and about the string's
+// own length per call: 3.9 B for a 2-4 byte string, 42.9 B for a 41-42 byte one, which at a hundred
+// thousand calls is a hundred thousand blocks and about 4.3 MB, measured on a Map that forwards its
+// keys. A leak is a COST, not a safe answer, and a comment that calls it safe is a comment that will
+// teach the next person to reintroduce it. The pass-back is followed now (passthroughParamReturn
+// answers for a by-value string, and nonRetainingBorrowParam tracks the binding as an alias of the
+// parameter), so what still leaks here is only a hand-off to a callee this proof cannot answer for -
+// and that is a gap to close, not a direction to rest in.
 function stringParamNotKept(g, fnDecl, name) {
   let ok = true;
   const seen = new Set();
