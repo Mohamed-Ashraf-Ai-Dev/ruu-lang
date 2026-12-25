@@ -339,6 +339,12 @@ export class Checker {
   containsFn(t, seen = new Set()) {
     switch (t.k) {
       case 'fn': return true;
+      // A TRAIT OBJECT IS OPAQUE, so every containment question about it is answered YES. The
+      // payload's type is the implementor's, chosen where the value is built, and the checker
+      // cannot see it here - so "this holds no function value" is not something it can know, and
+      // answering false (which is what falling to the default did) made every rule below vacuous
+      // on the one type that can hide anything.
+      case 'dyn': return true;
       case 'opt': case 'ref': return this.containsFn(t.inner, seen);
       case 'array': return this.containsFn(t.elem, seen);
       case 'tuple': return t.elems.some((x) => this.containsFn(x, seen));
@@ -359,6 +365,7 @@ export class Checker {
   // Borrowed vectors do not yet have a shared string representation on every backend.
   containsBorrowedVec(t, borrowed = false, seen = new Set()) {
     if (!t) return false;
+    if (t.k === 'dyn') return true; // opaque: see containsFn
     if (t.k === 'ref') return this.containsBorrowedVec(t.inner, true, seen);
     if (t.k === 'opt') return this.containsBorrowedVec(t.inner, borrowed, seen);
     if (t.k === 'array') return this.containsBorrowedVec(t.elem, borrowed, seen);
@@ -374,6 +381,11 @@ export class Checker {
   }
   containsJoin(t, seen=new Set()) {
     if(!t)return false;
+    // NOT for a trait object, and the reason is mechanical rather than a preference: a dyn value is
+    // a pointer to a box, so COPYING one copies the pointer and not the handle inside it - which is
+    // why `for x in vec_of_dyn` must stay legal. Answering yes here refused every iteration over a
+    // Vec<dyn Trait> with "iteration cannot copy concurrency handles", a sentence about a handle
+    // that is not there.
     if(['JoinInt64','SenderInt64','ReceiverInt64','AtomicInt64','MutexInt64','FutureInt64','TaskInt64','AtomicBool','SenderString','ReceiverString','SenderBytes','ReceiverBytes'].includes(t.name))return true;
     if(t.inner)return this.containsJoin(t.inner,seen);
     if(t.elem)return this.containsJoin(t.elem,seen);
@@ -385,7 +397,24 @@ export class Checker {
     }
     return false;
   }
+  // A trait object whose payload type the checker cannot see. The scans answer yes to everything
+  // about it (see containsFn), which is right for the verdict and wrong for the sentence: a dyn
+  // value that holds no secret would be told it holds one. The two consumers that would say that
+  // ask this first and say what is actually true - the payload is unknown - instead.
+  isOpaque(t, seen = new Set()) {
+    if (!t) return false;
+    if (t.k === 'dyn') return true;
+    if (t.k === 'opt' || t.k === 'ref') return this.isOpaque(t.inner, seen);
+    if (t.k === 'array') return this.isOpaque(t.elem, seen);
+    if (t.k === 'tuple') return t.elems.some((x) => this.isOpaque(x, seen));
+    if (t.k !== 'named' || seen.has(t.name)) return false;
+    seen.add(t.name);
+    const fields = t.kind === 'struct' ? [...(this.structs.get(t.name)?.fields.values() ?? [])]
+      : [...(this.enums.get(t.name)?.variants.values() ?? [])].flat();
+    return fields.some((x) => this.isOpaque(x, seen));
+  }
   checkStringValue(t, n) {
+    if (this.isOpaque(t)) this.err('E0303', 'a trait object cannot be converted to a string: the type behind it is chosen where the value is built, so this cannot tell whether it holds a secret. Call a trait method and format its result instead', n);
     if(this.containsJoin(t))this.err('E0800','worker handles cannot be converted to strings',n);
     if (this.containsSecret(t)) this.err('E0303', "values containing a 'secret' cannot be converted to a string", n);
     if (this.containsBorrowedVec(t)) this.err('E0200', 'borrowed Vec values cannot be converted to a string; format their elements instead', n);
@@ -393,6 +422,7 @@ export class Checker {
   containsSecret(t, seen = new Set()) {
     switch (t.k) {
       case 'prim': return t.name === 'secret';
+      case 'dyn': return true; // opaque: see containsFn
       case 'opt': case 'ref': return this.containsSecret(t.inner, seen);
       case 'array': return this.containsSecret(t.elem, seen);
       case 'tuple': return t.elems.some((x) => this.containsSecret(x, seen));
@@ -415,6 +445,7 @@ export class Checker {
   }
   hasReference(t,seen=new Set()){
     if(!t)return false;if(t.k==='ref')return true;
+    if(t.k==='dyn')return true; // opaque: a trait can be implemented for a reference type
     if(t.inner)return this.hasReference(t.inner,seen);if(t.elem)return this.hasReference(t.elem,seen);if(t.elems)return t.elems.some(x=>this.hasReference(x,seen));
     if(t.k==='named'&&!seen.has(t.name)){seen.add(t.name);const fields=t.kind==='struct'?[...(this.structs.get(t.name)?.fields.values()??[])]:[...(this.enums.get(t.name)?.variants.values()??[])].flat();return fields.some(x=>this.hasReference(x,seen));}return false;
   }
@@ -793,7 +824,13 @@ export class Checker {
       if (source?.base === 'Result' && target?.base === 'Result' && source.args[0]?.k === 'never') return true;
     }
     if (to.k === 'opt' && this.fits(from, to.inner)) return true;
-    if (to.k === 'array' && from.k === 'array') return this.fits(from.elem, to.elem);
+    // THE LENGTH IS PART OF THE TYPE. This case exists for the element coercion (a literal array
+    // of int32 widened into [int64; n]); it used to answer for the whole question, so a [int32;3]
+    // fitted a [int32;5] and index() then believed the declared length, which is the only thing
+    // the length is consumed for (E0218). ty.assignable above has already refused a mismatched
+    // pair, so what is left here is the coercion - with the lengths still required to agree, or a
+    // slice target (len null) which has no length to agree with.
+    if (to.k === 'array' && from.k === 'array' && (to.len === null || to.len === from.len)) return this.fits(from.elem, to.elem);
     if (to.k === 'ref' && to.inner.k === 'dyn' && from.k === 'ref') {
       const src = from.inner;
       if (to.mut && !from.mut) return false;
@@ -2580,7 +2617,9 @@ export class Checker {
 
     if (op === '==' || op === '!=') {
       if (!ty.equal(lt, rt)) return bad(' (convert one side with `as`)'), prim('bool');
-      if (this.containsSecret(lt)) {
+      if (this.isOpaque(lt) || this.isOpaque(rt)) {
+        this.err('E0301', "a trait object cannot be compared with '==': the type behind it is chosen where the value is built, so this cannot tell whether it holds a secret. Compare a trait method's result, or the fields you mean", n);
+      } else if (this.containsSecret(lt)) {
         this.err('E0301', "values containing a 'secret' cannot be compared with '=='; use crypto::secret_eq", n);
       } else if (lt.k === 'fn') this.err('E0201', 'functions cannot be compared', n);
       return prim('bool');
