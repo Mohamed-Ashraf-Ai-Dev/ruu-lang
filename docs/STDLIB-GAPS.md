@@ -76,13 +76,17 @@ two generators to agree.
 
 ### Thin, in the order I would take them
 
-- **net (14).** No timeouts, no TLS story. `net::http_get`/`https_get`/`http_post` exist but a
-  program cannot bound how long they take, and there is no statement of what https actually does.
-  This is its own piece of work: timeouts that cancel, and a TLS answer that is stated rather than
-  assumed, or an explicit "cannot do it" instead of a socket that talks plaintext.
-- **os (5).** `args`, `env`, `exit`, `sleep`, `platform`. Still no `os::cwd`, no `os::home_dir`,
-  no `os::cpu_count`, no monotonic clock. A wasm build has no blocking sleep: that limitation is
-  stated in STDLIB.md rather than hidden.
+- **net.** The timeout half is closed and this line said otherwise: the plain three wait the
+  documented 10 seconds, and `net::http_get_ms`, `net::http_post_ms` and `net::https_get_ms` take
+  their own wait - a whole number of milliseconds from 1 to 600000, covering the connect, the send
+  and the reply, failing with `std::timeout` and a message that says how long it waited. What is
+  still open is the TLS answer: `net::https_get` exists but nothing states what it guarantees
+  beyond the handshake, or refuses in a way a program can act on.
+- **os.** `args`, `env`, `exit`, `sleep`, `platform`, and the four this line used to call missing:
+  `os::cwd`, `os::home_dir`, `os::cpu_count` and `os::monotonic_ms` are in `std/os.js` and on all
+  four backends, which the closed table above records at 54a8055 (wasm answers `Err(os::no_cwd)`
+  and one cpu, as its row says). A wasm build has no blocking sleep: that limitation is stated in
+  STDLIB.md rather than hidden.
 - **binary (20) plus `binio`.** Little endian, LEB128 varint with zigzag and crc32 now live in the
   pure-Ruu `binio` module, so a file format or a frame can be read and written. Deflate and gzip are
   closed (see the row above: `zip::`), so an HTTP body with `Content-Encoding: gzip` decodes. Still
