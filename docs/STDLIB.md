@@ -597,6 +597,44 @@ and checks the prelude's `Map` still answers in the same program. `tests/leak_ma
 what a map of owned strings costs per fill against a control with the same strings and no container, so
 the container's own share is the number that can move.
 
+## Bundled Ruu modules: `set`
+
+`Set<T>` is generic over its element - the prelude's `StrSet` pinned to strings is the thing it lifts.
+It is the same table the `map` module uses with no value half: open addressing, a load factor of 3/4,
+double-and-rehash, and the same in-place rebuild. `add` answers whether the element was new, so counting
+distinct values is one call inside the loop rather than a `has` followed by an `add`:
+
+```ruu check
+import map;
+import set;
+
+fn main() {
+  var seen: set::Set<string> = set::new(|a: string, b: string| a == b, map::hash_string);
+  var words: Vec<string> = Vec::new();
+  words.push("red");
+  words.push("blue");
+  words.push("red");
+  words.push("green");
+  var distinct: int64 = 0;
+  var i: uint64 = 0;
+  while i < words.len() {
+    if set::add(&mut seen, words[i]) { distinct += 1; }
+    i += 1;
+  }
+  print(to_string(distinct) + " " + to_string(set::len(&seen)) + " " + to_string(set::has(&seen, "red")));
+}
+```
+
+`remove` answers whether the element was there. `items_of` copies the elements out in insertion order,
+and `difference(a, b)` answers a set of `a`'s elements that are not in `b`, keeping `a`'s order and
+carrying `a`'s equality and hash, so the result is a set a program keeps using rather than a snapshot.
+The element type is whatever the program says, with its own equality and hash - the same two functions
+`map::new` takes, and the four `hash_*` functions in the `map` module cover the builtin key types.
+
+`tests/std_set_generic.test.js` runs one program on the interpreter, js, wasm and llvm and asserts the
+same six lines on all four: a string set, a struct element with the caller's own equality, the capacity
+after every one of fourteen adds, and a difference.
+
 ## Bundled Ruu modules: `duration`
 
 A span of time as an exact number of milliseconds (`import duration;`), pure Ruu, so the same value
@@ -1593,6 +1631,7 @@ this list is the map, so a module is findable from here.
 - `router`: a screen stack for a single-activity Ruu app: the app stays one activity, the screens are drawn by Ruu, and the stack decides which one is on top. (this file)
 - `scene`: a 2D scene graph in plain Ruu. (docs/GAME_SCENE.md)
 - `screen`: the drawable area of the app as values a program reads instead of infers: `area()` and `insets()`, in pixels. (this file)
+- `set`: `Set<T>` generic over its element: the same open-addressed table as `map` with no value half. (this file)
 - `sdl`: window and video through the vendored SDL3. (this file)
 - `shape`: Arabic shaping, combining marks and bidi layout on top of `ttf`. (this file)
 - `shapedraw`: draw shaped text onto a `gfx` canvas: the layout from `shape` plus the CPU glyph fill, which needs `gfx` and `paths`. (this file)

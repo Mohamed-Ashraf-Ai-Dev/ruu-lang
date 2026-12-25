@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// set: Set<T>, generic over its element - the feature the prelude's StrSet pinned to strings.
+//
+// It is the same table the `map` module uses, with no value half: open addressing over a table of
+// element indices, `items` holds the elements densely, `slots` is a power-of-two table of element
+// indices with -1 for an empty slot, a load factor of 3/4 and double-and-rehash before an insert would
+// pass it. So a program can expect 8 slots up to 6 elements, 16 up to 12, 32 up to 24 - and can expect
+// the table to have grown rather than to be degrading quietly.
+//
+// Removal is O(n): the element is swap-removed and the slot table rebuilt in place, so no tombstones
+// accumulate. The slot table is grown by pushing and cleared where it stands rather than replaced by a
+// fresh Vec assigned over the field, because on native today that assignment strands the old buffer.
+pub struct Set<T> {
+  items: Vec<T>,
+  slots: Vec<int64>,
+  eq: fn(T, T) -> bool,
+  hash: fn(T) -> uint64,
+}
+
+// The only constructor: the equality and the hash this set will use for the rest of its life.
+pub fn new<T>(eq: fn(T, T) -> bool, hash: fn(T) -> uint64) -> Set<T> {
+  return Set { items: Vec::new(), slots: Vec::new(), eq: eq, hash: hash };
+}
+
+pub fn len<T>(s: &Set<T>) -> uint64 { return s.items.len(); }
+pub fn is_empty<T>(s: &Set<T>) -> bool { return s.items.len() == 0; }
+// The slot table's size, public for the same reason map::capacity is: the growth rule is a promise.
+pub fn capacity<T>(s: &Set<T>) -> uint64 { return s.slots.len(); }
+
+fn find<T>(s: &Set<T>, x: T) -> int64 {
+  let cap = s.slots.len();
+  if cap == 0 { return 0 - 1; }
+  let mask = cap - 1;
+  var at = ((s.hash)(x)) & mask;
+  var steps: uint64 = 0;
+  while steps < cap {
+    let slot = s.slots[at];
+    if slot < 0 { return 0 - 1; }
+    if (s.eq)(s.items[slot as uint64], x) { return slot; }
+    at = (at + 1) & mask;
+    steps += 1;
+  }
+  return 0 - 1;
+}
+
+fn rebuild<T>(s: &mut Set<T>, cap: uint64) {
+  var i: uint64 = 0;
+  while s.slots.len() < cap { s.slots.push(0 - 1); }
+  while i < s.slots.len() { s.slots[i] = 0 - 1; i += 1; }
+  let mask = cap - 1;
+  var e: uint64 = 0;
+  while e < s.items.len() {
+    var at = ((s.hash)(s.items[e])) & mask;
+    while s.slots[at] >= 0 { at = (at + 1) & mask; }
+    s.slots[at] = e as int64;
+    e += 1;
+  }
+}
+
+// Answers true when the element was not there before, so a caller can count new arrivals in one call.
+pub fn add<T>(s: &mut Set<T>, x: T) -> bool {
+  if find(s, x) >= 0 { return false; }
+  if s.slots.len() == 0 { rebuild(s, 8); }
+  else if (s.items.len() + 1) * 4 > s.slots.len() * 3 { rebuild(s, s.slots.len() * 2); }
+  let e = s.items.len();
+  s.items.push(x);
+  let mask = s.slots.len() - 1;
+  var slot = ((s.hash)(s.items[e])) & mask;
+  while s.slots[slot] >= 0 { slot = (slot + 1) & mask; }
+  s.slots[slot] = e as int64;
+  return true;
+}
+
+pub fn has<T>(s: &Set<T>, x: T) -> bool { return find(s, x) >= 0; }
+
+// Answers true when the element was there and is now gone. O(n) for the reason in the header.
+pub fn remove<T>(s: &mut Set<T>, x: T) -> bool {
+  let at = find(s, x);
+  if at < 0 { return false; }
+  let i = at as uint64;
+  let last = s.items.len() - 1;
+  if i != last { s.items[i] = s.items[last]; }
+  s.items.pop();
+  if s.slots.len() > 0 { rebuild(s, s.slots.len()); }
+  return true;
+}
+
+// Copies out, in insertion order: handing back a view into the element vector is what the private
+// fields refuse.
+pub fn items_of<T>(s: &Set<T>) -> Vec<T> {
+  var out: Vec<T> = Vec::new();
+  var i: uint64 = 0;
+  while i < s.items.len() { out.push(s.items[i]); i += 1; }
+  return out;
+}
+
+// The elements of `a` that are not in `b`, in `a`'s order.
+pub fn difference<T>(a: &Set<T>, b: &Set<T>) -> Set<T> {
+  var out: Set<T> = Set { items: Vec::new(), slots: Vec::new(), eq: a.eq, hash: a.hash };
+  var i: uint64 = 0;
+  while i < a.items.len() {
+    if !has(b, a.items[i]) { let _added = add(&mut out, a.items[i]); }
+    i += 1;
+  }
+  return out;
+}
