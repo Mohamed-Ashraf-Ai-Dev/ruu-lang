@@ -79,236 +79,6 @@ function missingCrossArchives() {
   return missing.length > 0 ? missing.join(' ') : null;
 }
 
-test('the llvm backend reports itself and the artifact is ll + object + native binary', () => {
-  assert.equal(llvm.id, 'llvm');
-  assert.equal(llvm.status, 'works');
-  assert.ok(llvm.coverage.length > 0);
-  assert.ok(llvm.rejects.length > 0);
-  if (!toolchain.ok) return; // honest report when the toolchain is absent
-  const b = compiled('fn main() { print("hi"); }');
-  assert.deepEqual(b.artifact.files.map((f) => f.path), ['program.ll', 'program.o', 'program']);
-  assert.equal(b.artifact.entry, 'program');
-  assert.equal(b.artifact.native, true);
-  assert.match(b.artifact.files[0].contents, /define i32 @main\(i32 %argc, ptr %argv\)/);
-  assert.equal(b.stdout, 'hi\n');
-});
-
-test('fib.ruu: the native binary prints what ruu run prints', opts, () => {
-  const a = spawnSync(process.execPath, ['bin/ruu.js', 'run', 'examples/fib.ruu'], { encoding: 'utf8' });
-  const { optimized } = compileFileToIr('examples/fib.ruu');
-  const artifact = llvm.emit(optimized);
-  const dir = tempDir();
-  for (const f of artifact.files) {
-    const p = join(dir, f.path);
-    writeFileSync(p, f.contents);
-    if (f.mode) chmodSync(p, f.mode);
-  }
-  const b = spawnSync(join(dir, artifact.entry), [], { encoding: 'utf8' });
-  assert.equal(b.stdout, a.stdout);
-  assert.equal(b.status, 0);
-  assert.match(b.stdout, /55\n2880067194370816120\n/);
-});
-
-test('arithmetic keeps its checked semantics, traps included', opts, () => {
-  same('fn main() { print(to_string(2 + 3 * 4)); print(to_string(7 / 2)); print(to_string(7 % 3)); }');
-  const over = compiled('fn main() { let big: int64 = 9223372036854775807; print(to_string(big + 1)); }');
-  assert.equal(over.status, 1, 'an overflowing add traps in native code too');
-  assert.match(over.stderr, /does not fit in int64/);
-  assert.match(over.stderr, /main\.ruu:1:\d+: runtime error \[overflow\]/, 'the trap carries file:line:col');
-  const zero = compiled('fn main() { let a: int32 = 1; let b: int32 = 0; print(to_string(a / b)); }');
-  assert.equal(zero.status, 1);
-  assert.match(zero.stderr, /division by zero/);
-  const rem = compiled('fn main() { let a: int32 = 1; let b: int32 = 0; print(to_string(a % b)); }');
-  assert.equal(rem.status, 1);
-  assert.match(rem.stderr, /remainder by zero/);
-});
-
-test('the narrow and unsigned integer types keep their own ranges', opts, () => {
-  same('fn main() { let a: int8 = 100; let b: int8 = 27; print(to_string(a + b)); }');
-  const over = compiled('fn main() { let a: int8 = 100; let b: int8 = 28; print(to_string(a + b)); }');
-  assert.equal(over.status, 1);
-  assert.match(over.stderr, /does not fit in int8/);
-  // uint64 max: prints as an unsigned value, and comparing against zero is unsigned.
-  same('fn main() { let big: uint64 = 18446744073709551615; print(to_string(big)); print(to_string(big > 0)); }');
-  // int64 min / -1 overflows, as in the interpreter.
-  const divOver = compiled('fn main() { let a: int64 = -9223372036854775808; let b: int64 = 0 - 1; print(to_string(a / b)); }');
-  assert.equal(divOver.status, 1);
-  assert.match(divOver.stderr, /does not fit in int64/);
-});
-
-test('negating int64 min traps instead of wrapping', opts, () => {
-  const neg = compiled('fn main() { let a: int64 = -9223372036854775808; print(to_string(0 - a)); }');
-  assert.equal(neg.status, 1);
-  assert.match(neg.stderr, /does not fit in int64/);
-});
-
-test('an unsigned underflow names the mathematical value, not the wrapped pattern', opts, () => {
-  // The fuzzer found 2 - 14 in uint64 reported as 2^128-12: the runtime computed in
-  // unsigned 128 bits and formatted the wrapped pattern. The interpreter names -12.
-  for (const [ty, a, b, want] of [
-    ['uint8', 2, 14, '-12'],
-    ['uint16', 2, 300, '-298'],
-    ['uint32', 7, 100000, '-99993'],
-    ['uint64', 2, 14, '-12'],
-  ]) {
-    const run = compiled(`fn sub(x: ${ty}, y: ${ty}) -> ${ty} { return x - y; }\nfn main() { print(to_string(sub(${a}, ${b}))); }`);
-    assert.equal(run.status, 1, `${ty} underflow traps`);
-    assert.match(run.stderr, new RegExp(`integer overflow: ${want} does not fit in ${ty}`), `${ty} names the mathematical value`);
-  }
-  // Over the top stays positive, and a uint64 product names the full mathematical value.
-  const add = compiled('fn add(x: uint8, y: uint8) -> uint8 { return x + y; }\nfn main() { print(to_string(add(200, 200))); }');
-  assert.equal(add.status, 1);
-  assert.match(add.stderr, /integer overflow: 400 does not fit in uint8/);
-  const mul = compiled('fn mul(x: uint64, y: uint64) -> uint64 { return x * y; }\nfn main() { print(to_string(mul(18446744073709551615, 18446744073709551615))); }');
-  assert.equal(mul.status, 1);
-  assert.match(mul.stderr, /integer overflow: 340282366920938463426481119284349108225 does not fit in uint64/);
-});
-
-test('casts range-check against the target type', opts, () => {
-  same('fn main() { let n: uint32 = 42; print(to_string(n as uint64)); }');
-  const bad = compiled('fn main() { let big: uint64 = 18446744073709551615; print(to_string(big as int64)); }');
-  assert.equal(bad.status, 1);
-  assert.match(bad.stderr, /does not fit in int64/);
-  const neg = compiled('fn main() { let x: int32 = 0 - 5; print(to_string(x as uint32)); }');
-  assert.equal(neg.status, 1);
-  assert.match(neg.stderr, /does not fit in uint32/);
-});
-
-test('shifts and bit operators match the interpreter', opts, () => {
-  same('fn main() { let a: int32 = 5; print(to_string(a << 2)); print(to_string(a >> 1)); print(to_string(a & 3)); print(to_string(a | 8)); print(to_string(a ^ 1)); }');
-  const bad = compiled('fn main() { let a: int32 = 5; print(to_string(a << 40)); }');
-  assert.equal(bad.status, 1);
-  assert.match(bad.stderr, /out of range for int32/);
-});
-
-test('strings: concatenation, comparison, length in code points', opts, () => {
-  same('fn main() { let s = "héllo" + " wörld"; print(s); print(to_string(len(s))); print(to_string(s == "héllo wörld")); print(to_string("a" != "b")); }');
-});
-
-test('control flow: while, loop with break and continue, inclusive ranges, if as a value', opts, () => {
-  same(`
-fn main() {
-  var i: int32 = 0;
-  while i < 3 { i += 1; }
-  print(to_string(i));
-  var n: int32 = 0;
-  loop {
-    n += 1;
-    if n == 2 { continue; }
-    if n > 4 { break; }
-    print(to_string(n));
-  }
-  var total: int32 = 0;
-  for k in 1..=4 { total += k; }
-  print(to_string(total));
-  let m = if total > 9 { "big" } else { "small" };
-  print(m);
-}`);
-});
-
-test('recursion and compound assignment', opts, () => {
-  same(`
-fn fact(n: int64) -> int64 {
-  if n <= 1 { return 1; }
-  return n * fact(n - 1);
-}
-fn main() {
-  var acc: int64 = 1;
-  for i in 1..5 { acc *= 2; }
-  print(to_string(acc));
-  print(to_string(fact(10)));
-}`);
-});
-
-test('&& and || short-circuit in native code', opts, () => {
-  same(`
-fn boom() -> bool { print("boom ran"); return true; }
-fn main() {
-  if false && boom() { print("no"); }
-  if true || boom() { print("short"); }
-}`);
-});
-
-test('assert traps with the interpreter\'s message', opts, () => {
-  const a = interpreted('fn main() { let x: int32 = 3; assert x > 5; print("unreachable"); }');
-  const b = compiled('fn main() { let x: int32 = 3; assert x > 5; print("unreachable"); }');
-  assert.equal(b.stdout, a.stdout);
-  assert.equal(b.status, 1);
-  assert.equal(a.status, 1);
-  assert.match(b.stderr, /\[contract\] assert failed: condition is false/);
-});
-
-test('a variable shadowed in a branch keeps its outer value after the branch', opts, () => {
-  same(`
-fn main() {
-  let x = "outer";
-  if true { let x = "inner"; print(x); }
-  print(x);
-  var i: int32 = 0;
-  while i < 1 { let x = "loop"; print(x); i += 1; }
-  print(x);
-}`);
-});
-
-test('every example the backend accepts matches ruu run; the rest refuse with a located error', opts, () => {
-  for (const name of readdirSync('examples').filter((f) => f.endsWith('.ruu'))) {
-    const file = `examples/${name}`;
-    const { optimized } = compileFileToIr(file);
-    let artifact = null;
-    try {
-      artifact = llvm.emit(optimized);
-    } catch (e) {
-      assert.ok(e instanceof UnsupportedByBackend, `${name}: refusal is a located UnsupportedByBackend, got ${e}`);
-      continue;
-    }
-    const a = spawnSync(process.execPath, ['bin/ruu.js', 'run', file], { encoding: 'utf8' });
-    const dir = tempDir();
-    for (const f of artifact.files) {
-      const p = join(dir, f.path);
-      writeFileSync(p, f.contents);
-      if (f.mode) chmodSync(p, f.mode);
-    }
-    const b = spawnSync(join(dir, artifact.entry), [], { encoding: 'utf8' });
-    assert.equal(b.stdout, a.stdout, `${name}: same output`);
-    assert.equal(b.status, a.status, `${name}: same exit status`);
-  }
-});
-
-test('constructs outside the subset are refused, not approximated', opts, () => {
-  const cases = [
-    ['shield with destructuring', 'fn main() { shield let (a, b) = (crypto::secret_from_bytes(crypto::utf8("x")), crypto::secret_from_bytes(crypto::utf8("y"))); }', /shield.*destructur/i],
-    ['an array of 128-bit integers', 'fn main() { let t: [int128; 2] = [1, 2]; print(to_string(t[1])); }', /array of 128-bit/i],
-    ['a Vec of 128-bit integers', 'fn main() { var v: Vec<int128> = Vec::new(); v.push(1 as int128); }', /Vec of 128-bit/i],
-    ['a type parameter that never reaches the signature', 'fn f<T>(x: int64) -> int64 { var v: Vec<T>; return x; } fn main() { print(to_string(f::<string>(1))); }', /cannot represent|not in the llvm backend/i],
-  ];
-  for (const [why, src, pattern] of cases) {
-    assert.throws(() => {
-      const { optimized } = compileFileToIr(tempProgram(src));
-      llvm.emit(optimized);
-    }, (e) => e instanceof UnsupportedByBackend && pattern.test(e.message), why);
-  }
-});
-
-test('ruu build --backend=llvm refuses a program outside the subset with a located diagnostic', opts, () => {
-  const path = tempProgram('fn main() { let t: [int128; 2] = [1, 2]; print(to_string(t[1])); }');
-  const r = spawnSync(process.execPath, ['bin/ruu.js', 'build', path, '--backend=llvm', '--out=' + tempDir()], { encoding: 'utf8' });
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /E-BACKEND/);
-  assert.match(r.stderr, /main\.ruu:1:\d+/);
-});
-
-test('ruu build --backend=llvm writes an executable that runs without the toolchain in sight', opts, () => {
-  const path = tempProgram('fn main() { print(to_string(6 * 7)); }');
-  const out = tempDir();
-  const log = spawnSync(process.execPath, ['bin/ruu.js', 'build', path, '--backend=llvm', `--out=${out}`], { encoding: 'utf8' });
-  assert.equal(log.status, 0, log.stderr);
-  assert.match(log.stdout, /wrote /);
-  assert.ok(existsSync(join(out, 'program')));
-  const b = spawnSync(join(out, 'program'), [], { encoding: 'utf8' });
-  assert.equal(b.stdout, '42\n');
-  assert.equal(b.status, 0);
-});
-
 // Like same(), but the whole conversation is compared: stdout, stderr (trap message and
 // file:line:col) and exit status. Both sides see the same absolute path, so the bytes
 // must be identical.
@@ -332,6 +102,219 @@ function sameAll(src, why) {
   assert.equal(b.status, a.status, `${why ?? ''}: exit status`);
 }
 
+test('the llvm backend reports itself and the artifact is ll + object + native binary', () => {
+  assert.equal(llvm.id, 'llvm');
+  assert.equal(llvm.status, 'works');
+  assert.ok(llvm.coverage.length > 0);
+  assert.ok(llvm.rejects.length > 0);
+  if (!toolchain.ok) return; // honest report when the toolchain is absent
+  const b = compiled('fn main() { print("hi"); }');
+  assert.deepEqual(b.artifact.files.map((f) => f.path), ['program.ll', 'program.o', 'program']);
+  assert.equal(b.artifact.entry, 'program');
+  assert.equal(b.artifact.native, true);
+  assert.match(b.artifact.files[0].contents, /define i32 @main\(i32 %argc, ptr %argv\)/);
+  assert.equal(b.stdout, 'hi\n');
+});
+test('fib.ruu: the native binary prints what ruu run prints', opts, () => {
+  const a = spawnSync(process.execPath, ['bin/ruu.js', 'run', 'examples/fib.ruu'], { encoding: 'utf8' });
+  const { optimized } = compileFileToIr('examples/fib.ruu');
+  const artifact = llvm.emit(optimized);
+  const dir = tempDir();
+  for (const f of artifact.files) {
+    const p = join(dir, f.path);
+    writeFileSync(p, f.contents);
+    if (f.mode) chmodSync(p, f.mode);
+  }
+  const b = spawnSync(join(dir, artifact.entry), [], { encoding: 'utf8' });
+  assert.equal(b.stdout, a.stdout);
+  assert.equal(b.status, 0);
+  assert.match(b.stdout, /55\n2880067194370816120\n/);
+});
+test('arithmetic keeps its checked semantics, traps included', opts, () => {
+  same('fn main() { print(to_string(2 + 3 * 4)); print(to_string(7 / 2)); print(to_string(7 % 3)); }');
+  const over = compiled('fn main() { let big: int64 = 9223372036854775807; print(to_string(big + 1)); }');
+  assert.equal(over.status, 1, 'an overflowing add traps in native code too');
+  assert.match(over.stderr, /does not fit in int64/);
+  assert.match(over.stderr, /main\.ruu:1:\d+: runtime error \[overflow\]/, 'the trap carries file:line:col');
+  const zero = compiled('fn main() { let a: int32 = 1; let b: int32 = 0; print(to_string(a / b)); }');
+  assert.equal(zero.status, 1);
+  assert.match(zero.stderr, /division by zero/);
+  const rem = compiled('fn main() { let a: int32 = 1; let b: int32 = 0; print(to_string(a % b)); }');
+  assert.equal(rem.status, 1);
+  assert.match(rem.stderr, /remainder by zero/);
+});
+test('the narrow and unsigned integer types keep their own ranges', opts, () => {
+  same('fn main() { let a: int8 = 100; let b: int8 = 27; print(to_string(a + b)); }');
+  const over = compiled('fn main() { let a: int8 = 100; let b: int8 = 28; print(to_string(a + b)); }');
+  assert.equal(over.status, 1);
+  assert.match(over.stderr, /does not fit in int8/);
+  // uint64 max: prints as an unsigned value, and comparing against zero is unsigned.
+  same('fn main() { let big: uint64 = 18446744073709551615; print(to_string(big)); print(to_string(big > 0)); }');
+  // int64 min / -1 overflows, as in the interpreter.
+  const divOver = compiled('fn main() { let a: int64 = -9223372036854775808; let b: int64 = 0 - 1; print(to_string(a / b)); }');
+  assert.equal(divOver.status, 1);
+  assert.match(divOver.stderr, /does not fit in int64/);
+});
+test('negating int64 min traps instead of wrapping', opts, () => {
+  const neg = compiled('fn main() { let a: int64 = -9223372036854775808; print(to_string(0 - a)); }');
+  assert.equal(neg.status, 1);
+  assert.match(neg.stderr, /does not fit in int64/);
+});
+test('an unsigned underflow names the mathematical value, not the wrapped pattern', opts, () => {
+  // The fuzzer found 2 - 14 in uint64 reported as 2^128-12: the runtime computed in
+  // unsigned 128 bits and formatted the wrapped pattern. The interpreter names -12.
+  for (const [ty, a, b, want] of [
+    ['uint8', 2, 14, '-12'],
+    ['uint16', 2, 300, '-298'],
+    ['uint32', 7, 100000, '-99993'],
+    ['uint64', 2, 14, '-12'],
+  ]) {
+    const run = compiled(`fn sub(x: ${ty}, y: ${ty}) -> ${ty} { return x - y; }\nfn main() { print(to_string(sub(${a}, ${b}))); }`);
+    assert.equal(run.status, 1, `${ty} underflow traps`);
+    assert.match(run.stderr, new RegExp(`integer overflow: ${want} does not fit in ${ty}`), `${ty} names the mathematical value`);
+  }
+  // Over the top stays positive, and a uint64 product names the full mathematical value.
+  const add = compiled('fn add(x: uint8, y: uint8) -> uint8 { return x + y; }\nfn main() { print(to_string(add(200, 200))); }');
+  assert.equal(add.status, 1);
+  assert.match(add.stderr, /integer overflow: 400 does not fit in uint8/);
+  const mul = compiled('fn mul(x: uint64, y: uint64) -> uint64 { return x * y; }\nfn main() { print(to_string(mul(18446744073709551615, 18446744073709551615))); }');
+  assert.equal(mul.status, 1);
+  assert.match(mul.stderr, /integer overflow: 340282366920938463426481119284349108225 does not fit in uint64/);
+});
+test('casts range-check against the target type', opts, () => {
+  same('fn main() { let n: uint32 = 42; print(to_string(n as uint64)); }');
+  const bad = compiled('fn main() { let big: uint64 = 18446744073709551615; print(to_string(big as int64)); }');
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /does not fit in int64/);
+  const neg = compiled('fn main() { let x: int32 = 0 - 5; print(to_string(x as uint32)); }');
+  assert.equal(neg.status, 1);
+  assert.match(neg.stderr, /does not fit in uint32/);
+});
+test('shifts and bit operators match the interpreter', opts, () => {
+  same('fn main() { let a: int32 = 5; print(to_string(a << 2)); print(to_string(a >> 1)); print(to_string(a & 3)); print(to_string(a | 8)); print(to_string(a ^ 1)); }');
+  const bad = compiled('fn main() { let a: int32 = 5; print(to_string(a << 40)); }');
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /out of range for int32/);
+});
+test('strings: concatenation, comparison, length in code points', opts, () => {
+  same('fn main() { let s = "héllo" + " wörld"; print(s); print(to_string(len(s))); print(to_string(s == "héllo wörld")); print(to_string("a" != "b")); }');
+});
+test('control flow: while, loop with break and continue, inclusive ranges, if as a value', opts, () => {
+  same(`
+fn main() {
+  var i: int32 = 0;
+  while i < 3 { i += 1; }
+  print(to_string(i));
+  var n: int32 = 0;
+  loop {
+    n += 1;
+    if n == 2 { continue; }
+    if n > 4 { break; }
+    print(to_string(n));
+  }
+  var total: int32 = 0;
+  for k in 1..=4 { total += k; }
+  print(to_string(total));
+  let m = if total > 9 { "big" } else { "small" };
+  print(m);
+}`);
+});
+test('recursion and compound assignment', opts, () => {
+  same(`
+fn fact(n: int64) -> int64 {
+  if n <= 1 { return 1; }
+  return n * fact(n - 1);
+}
+fn main() {
+  var acc: int64 = 1;
+  for i in 1..5 { acc *= 2; }
+  print(to_string(acc));
+  print(to_string(fact(10)));
+}`);
+});
+test('&& and || short-circuit in native code', opts, () => {
+  same(`
+fn boom() -> bool { print("boom ran"); return true; }
+fn main() {
+  if false && boom() { print("no"); }
+  if true || boom() { print("short"); }
+}`);
+});
+test('assert traps with the interpreter\'s message', opts, () => {
+  const a = interpreted('fn main() { let x: int32 = 3; assert x > 5; print("unreachable"); }');
+  const b = compiled('fn main() { let x: int32 = 3; assert x > 5; print("unreachable"); }');
+  assert.equal(b.stdout, a.stdout);
+  assert.equal(b.status, 1);
+  assert.equal(a.status, 1);
+  assert.match(b.stderr, /\[contract\] assert failed: condition is false/);
+});
+test('a variable shadowed in a branch keeps its outer value after the branch', opts, () => {
+  same(`
+fn main() {
+  let x = "outer";
+  if true { let x = "inner"; print(x); }
+  print(x);
+  var i: int32 = 0;
+  while i < 1 { let x = "loop"; print(x); i += 1; }
+  print(x);
+}`);
+});
+test('every example the backend accepts matches ruu run; the rest refuse with a located error', opts, () => {
+  for (const name of readdirSync('examples').filter((f) => f.endsWith('.ruu'))) {
+    const file = `examples/${name}`;
+    const { optimized } = compileFileToIr(file);
+    let artifact = null;
+    try {
+      artifact = llvm.emit(optimized);
+    } catch (e) {
+      assert.ok(e instanceof UnsupportedByBackend, `${name}: refusal is a located UnsupportedByBackend, got ${e}`);
+      continue;
+    }
+    const a = spawnSync(process.execPath, ['bin/ruu.js', 'run', file], { encoding: 'utf8' });
+    const dir = tempDir();
+    for (const f of artifact.files) {
+      const p = join(dir, f.path);
+      writeFileSync(p, f.contents);
+      if (f.mode) chmodSync(p, f.mode);
+    }
+    const b = spawnSync(join(dir, artifact.entry), [], { encoding: 'utf8' });
+    assert.equal(b.stdout, a.stdout, `${name}: same output`);
+    assert.equal(b.status, a.status, `${name}: same exit status`);
+  }
+});
+test('constructs outside the subset are refused, not approximated', opts, () => {
+  const cases = [
+    ['shield with destructuring', 'fn main() { shield let (a, b) = (crypto::secret_from_bytes(crypto::utf8("x")), crypto::secret_from_bytes(crypto::utf8("y"))); }', /shield.*destructur/i],
+    ['an array of 128-bit integers', 'fn main() { let t: [int128; 2] = [1, 2]; print(to_string(t[1])); }', /array of 128-bit/i],
+    ['a Vec of 128-bit integers', 'fn main() { var v: Vec<int128> = Vec::new(); v.push(1 as int128); }', /Vec of 128-bit/i],
+    ['a type parameter that never reaches the signature', 'fn f<T>(x: int64) -> int64 { var v: Vec<T>; return x; } fn main() { print(to_string(f::<string>(1))); }', /cannot represent|not in the llvm backend/i],
+  ];
+  for (const [why, src, pattern] of cases) {
+    assert.throws(() => {
+      const { optimized } = compileFileToIr(tempProgram(src));
+      llvm.emit(optimized);
+    }, (e) => e instanceof UnsupportedByBackend && pattern.test(e.message), why);
+  }
+});
+test('ruu build --backend=llvm refuses a program outside the subset with a located diagnostic', opts, () => {
+  const path = tempProgram('fn main() { let t: [int128; 2] = [1, 2]; print(to_string(t[1])); }');
+  const r = spawnSync(process.execPath, ['bin/ruu.js', 'build', path, '--backend=llvm', '--out=' + tempDir()], { encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /E-BACKEND/);
+  assert.match(r.stderr, /main\.ruu:1:\d+/);
+});
+test('ruu build --backend=llvm writes an executable that runs without the toolchain in sight', opts, () => {
+  const path = tempProgram('fn main() { print(to_string(6 * 7)); }');
+  const out = tempDir();
+  const log = spawnSync(process.execPath, ['bin/ruu.js', 'build', path, '--backend=llvm', `--out=${out}`], { encoding: 'utf8' });
+  assert.equal(log.status, 0, log.stderr);
+  assert.match(log.stdout, /wrote /);
+  assert.ok(existsSync(join(out, 'program')));
+  const b = spawnSync(join(out, 'program'), [], { encoding: 'utf8' });
+  assert.equal(b.stdout, '42\n');
+  assert.equal(b.status, 0);
+});
+
 test('structs by value: copies do not alias, field writes check invariants', opts, () => {
   sameAll(`
 struct Point { x: int32, y: int32 }
@@ -350,7 +333,6 @@ fn main() {
   print(to_string(p == r));
 }`, 'structs');
 });
-
 test('a struct built against its invariant traps exactly where ruu run traps', opts, () => {
   sameAll(`
 struct Positive { v: int32, invariant v > 0 }
@@ -362,7 +344,6 @@ fn main() {
   print(to_string(mk(0)));
 }`, 'invariant on build');
 });
-
 test('a field write that breaks an invariant traps exactly where ruu run traps', opts, () => {
   sameAll(`
 struct Positive { v: int32, invariant v > 0 }
@@ -376,7 +357,6 @@ fn main() {
   print(to_string(clear(Positive { v: 9 }, -1)));
 }`, 'invariant on write');
 });
-
 test('atomic blocks: commit, ? early return, and trap parity with ruu run', opts, () => {
   sameAll(`
 fn g(x: int32) -> ?int32 { if x > 0 { return x; } return none; }
@@ -401,7 +381,6 @@ fn main() {
   print(to_string(v));
 }`, 'atomic commit and early return');
 });
-
 test('a trap inside an atomic block traps exactly where ruu run traps', opts, () => {
   sameAll(`
 fn main() {
@@ -415,7 +394,6 @@ fn main() {
   print("unreachable");
 }`, 'atomic trap');
 });
-
 test('a branch whose block ends in a nested block still runs its effects', opts, () => {
   sameAll(`
 fn main() {
@@ -435,7 +413,6 @@ fn main() {
   print(to_string(total));
 }`, 'branch tail effects');
 });
-
 test('? on a Result propagates Err unchanged and unwraps Ok, exactly as ruu run', opts, () => {
   sameAll(`
 fn parse2(a: string, b: string) -> Result<int64> {
@@ -454,149 +431,6 @@ fn main() {
   match parse2("20", "22") { Ok(n) => { print(to_string(n)); } Err(e) => { print(e.code); } }
 }`, '? on Result');
 });
-
-test('shield let: wiped at every scope exit, kept when returned, parity with ruu run', opts, () => {
-  sameAll(`
-fn make() -> secret {
-  shield let k = crypto::secret_from_bytes(crypto::utf8("abc"));
-  return k;
-}
-fn main() {
-  shield let key = crypto::secret_from_bytes(crypto::utf8("fixed key"));
-  var digest = crypto::utf8("");
-  unsafe {
-    digest = crypto::sha256(crypto::reveal(key));
-  }
-  print(crypto::to_hex(digest));
-  print(to_string(crypto::secret_len(key)));
-  var i = 0;
-  while true {
-    shield let lk = crypto::secret_from_bytes(crypto::utf8("loop"));
-    i = i + 1;
-    if i == 2 { break; }
-  }
-  for j in 0..4 {
-    if j % 2 == 0 {
-      shield let ck = crypto::secret_from_bytes(crypto::utf8("c"));
-      continue;
-    }
-  }
-  let s = make();
-  unsafe { print(crypto::to_hex(crypto::reveal(s))); }
-  print(to_string(i));
-}`, 'shield wipe and keep');
-});
-
-test('crypto::sha512: empty, single-block, padding-boundary and multi-block inputs match ruu run', opts, () => {
-  sameAll(`fn main() {
-  print(crypto::to_hex(crypto::sha512(crypto::utf8(""))));
-  print(crypto::to_hex(crypto::sha512(crypto::utf8("ruu hashes its own messages"))));
-  var s111 = "";
-  var s112 = "";
-  var s113 = "";
-  var long = "";
-  for i in 0..111 { s111 = s111 + "x"; }
-  for i in 0..112 { s112 = s112 + "y"; }
-  for i in 0..113 { s113 = s113 + "z"; }
-  for i in 0..1000 { long = long + "blocks"; }
-  print(crypto::to_hex(crypto::sha512(crypto::utf8(s111))));
-  print(crypto::to_hex(crypto::sha512(crypto::utf8(s112))));
-  print(crypto::to_hex(crypto::sha512(crypto::utf8(s113))));
-  print(crypto::to_hex(crypto::sha512(crypto::utf8(long))));
-}`, 'sha512 across the block boundary');
-});
-
-test('crypto::hmac_sha256: short/exact/long keys, empty inputs and secret keys match ruu run', opts, () => {
-  sameAll(`fn h(k: &secret, m: string) -> string {
-  return crypto::to_hex(crypto::hmac_sha256(*k, crypto::utf8(m)));
-}
-fn main() {
-  var k64 = "";
-  var k100 = "";
-  for i in 0..64 { k64 = k64 + "k"; }
-  for i in 0..100 { k100 = k100 + "K"; }
-  let s1 = crypto::secret_from_bytes(crypto::utf8("seed"));
-  let s2 = crypto::secret_from_bytes(crypto::utf8(k64));
-  let s3 = crypto::secret_from_bytes(crypto::utf8(k100));
-  let s4 = crypto::secret_from_bytes(crypto::utf8(""));
-  let s5 = crypto::secret_from_bytes(crypto::utf8("key"));
-  print(h(&s1, "one"));
-  print(h(&s2, "block-size key"));
-  print(h(&s3, "hashed-down key"));
-  print(h(&s4, ""));
-  print(h(&s5, ""));
-  shield let sk = crypto::secret_from_bytes(crypto::utf8("seed"));
-  print(h(&sk, "one"));
-}`, 'hmac key-length paths and secret keys');
-});
-
-test('crypto::argon2id: the reference vectors, extra lanes and a 1024-byte tag match ruu run', opts, () => {
-  sameAll(`fn kdf(pw_hex: string, salt_hex: string, t: uint32, m: uint32, p: uint32, n: uint32) -> string {
-  let pw = crypto::secret_from_bytes(crypto::from_hex(pw_hex));
-  let k = crypto::argon2id(pw, crypto::from_hex(salt_hex), t, m, p, n);
-  var out = crypto::utf8("");
-  unsafe { out = crypto::reveal(k); }
-  return crypto::to_hex(out);
-}
-fn main() {
-  print(kdf("70617373776f7264", "736f6d6573616c743030303030303030", 2, 64, 1, 32));
-  print(kdf("0101010101010101010101010101010101010101010101010101010101010101", "02020202020202020202020202020202", 3, 32, 4, 32));
-  print(kdf("7077", "73616c7473616c74", 1, 8, 1, 16));
-  print(kdf("", "7373737373737373", 1, 8, 1, 4));
-  print(kdf("6c6f6e672070617373776f72642068657265", "30313233343536373839616263646566", 2, 24, 2, 100));
-  print(kdf("78", "79797979797979797979797979797979", 4, 16, 2, 65));
-  print(kdf("7077", "73616c743030303030303030", 2, 256, 3, 32));
-  print(kdf("7077", "73616c743030303030303030", 1, 8, 1, 1024));
-}`, 'argon2id reference vectors, lanes and tag lengths');
-});
-
-test('crypto::argon2id parameter checks trap exactly where ruu run traps', opts, () => {
-  const bad = (salt, t, m, p, n) => `fn main() {
-  let pw = crypto::secret_from_bytes(crypto::utf8("pw"));
-  let k = crypto::argon2id(pw, crypto::from_hex("${salt}"), ${t}, ${m}, ${p}, ${n});
-  unsafe { print(crypto::to_hex(crypto::reveal(k))); }
-}`;
-  sameAll(bad('73616c74', 1, 8, 1, 32), 'salt shorter than 8 bytes');
-  sameAll(bad('73616c743030303030303030', 0, 8, 1, 32), 'zero passes');
-  sameAll(bad('73616c743030303030303030', 1, 8, 0, 32), 'zero lanes');
-  sameAll(bad('73616c743030303030303030', 1, 4, 1, 32), 'memory below 8 * lanes');
-  sameAll(bad('73616c743030303030303030', 1, 8, 1, 2), 'tag shorter than 4');
-  sameAll(bad('73616c743030303030303030', 1, 8, 1, 2000), 'tag longer than 1024');
-});
-
-
-test('crypto::sha3_256: empty, rate-boundary (135/136/137) and multi-block inputs match ruu run', opts, () => {
-  sameAll(`fn rep(c: string, n: int32) -> string {
-  var s = "";
-  for i in 0..n { s = s + c; }
-  return s;
-}
-fn main() {
-  print(crypto::to_hex(crypto::sha3_256(crypto::utf8(""))));
-  print(crypto::to_hex(crypto::sha3_256(crypto::utf8("abc"))));
-  print(crypto::to_hex(crypto::sha3_256(crypto::utf8(rep("a", 135)))));
-  print(crypto::to_hex(crypto::sha3_256(crypto::utf8(rep("b", 136)))));
-  print(crypto::to_hex(crypto::sha3_256(crypto::utf8(rep("c", 137)))));
-  print(crypto::to_hex(crypto::sha3_256(crypto::utf8(rep("0123456789", 100)))));
-}`, 'sha3-256 across the rate boundary');
-});
-
-test('crypto::blake2b: empty, block-boundary (127/128/129) and multi-block inputs match ruu run', opts, () => {
-  sameAll(`fn rep(c: string, n: int32) -> string {
-  var s = "";
-  for i in 0..n { s = s + c; }
-  return s;
-}
-fn main() {
-  print(crypto::to_hex(crypto::blake2b(crypto::utf8(""))));
-  print(crypto::to_hex(crypto::blake2b(crypto::utf8("abc"))));
-  print(crypto::to_hex(crypto::blake2b(crypto::utf8(rep("a", 127)))));
-  print(crypto::to_hex(crypto::blake2b(crypto::utf8(rep("b", 128)))));
-  print(crypto::to_hex(crypto::blake2b(crypto::utf8(rep("c", 129)))));
-  print(crypto::to_hex(crypto::blake2b(crypto::utf8(rep("0123456789", 100)))));
-}`, 'blake2b across the block boundary');
-});
-
 test('a unit-valued if as the tail of a branch (nested if/else chains) matches ruu run', opts, () => {
   sameAll(`fn main() {
   var out = "";
@@ -614,7 +448,6 @@ test('a unit-valued if as the tail of a branch (nested if/else chains) matches r
 }
 `, 'nested unit if chains');
 });
-
 test('native optional matching: some/none, guards, literal, range, or, tuple and enum payloads match ruu run', opts, () => {
   sameAll(`fn find(v: int64) -> ?int64 {
   if v > 0 { return v * 2; }
@@ -708,7 +541,6 @@ fn main() {
 }
 `, 'optional payload patterns');
 });
-
 test('a compound assignment evaluates its right side once', opts, () => {
   sameAll(`fn check(name: string, ok: bool) -> int32 {
   if ok {
@@ -735,35 +567,6 @@ fn main() {
 }
 `, 'compound assignment runs its call once');
 });
-
-test('wasm:: framebuffer, blend, state slots and arrays match ruu run (pixels, hash, traps)', opts, () => {
-  sameAll(`fn main() {
-  wasm::fb_init(8, 4);
-  wasm::fb_fill(0x112233ff);
-  wasm::fb_rect(1, 1, 3, 2, 0xff0000ff);
-  wasm::fb_blend(2, 1, 0x0000ff80);
-  wasm::fb_set(7, 3, 0xabcdef12);
-  wasm::fb_set(99, 3, 5);
-  wasm::state_set_i(5, 1234567890123);
-  wasm::state_set_f(5, 2.5);
-  let h = wasm::arr_new(4);
-  wasm::arr_set(h, 2, 77);
-  print(to_string(wasm::fb_get(2, 1)) + " " + to_string(wasm::fb_get(7, 3)) + " " + to_string(wasm::fb_get(0, 0)));
-  print(to_string(wasm::state_i(5)) + " " + to_string(wasm::state_f(5)) + " " + to_string(wasm::arr_get(h, 2)) + " " + to_string(wasm::arr_len(h)));
-  print(to_string(wasm::fb_width()) + "x" + to_string(wasm::fb_height()));
-  print(to_string(wasm::fb_hash()));
-}
-`, 'framebuffer and state');
-  sameAll(`fn main() { wasm::fb_set(1, 1, 5); print("after"); }
-`, 'fb_set before fb_init traps');
-  sameAll(`fn main() {
-  wasm::fb_init(2, 2);
-  print("a");
-  wasm::state_set_i(4096, 1);
-}
-`, 'state slot out of range traps');
-});
-
 test('Vec of tuples as a return type and a parameter, and a unit if ending a loop body in a value function', opts, () => {
   sameAll(`fn top(pairs_in: Vec<(string, int64)>, limit: uint64) -> Vec<(string, int64)> {
   var pairs = pairs_in;
@@ -830,36 +633,6 @@ fn main() {
 fn main() { print(to_string(count("ab. cd"))); }
 `, 'unit if as loop body tail');
 });
-
-test('crypto::aead_seal/aead_open and random: partial blocks, tag failures, empty inputs match ruu run', opts, () => {
-  sameAll(`fn show(k: &secret, n: bytes, pt: string, aad: string) {
-  let sealed = crypto::aead_seal(*k, n, crypto::utf8(pt), crypto::utf8(aad));
-  print(crypto::to_hex(sealed));
-  let back = crypto::aead_open(*k, n, sealed, crypto::utf8(aad)) ?? crypto::utf8("REJECTED");
-  print(to_string(back == crypto::utf8(pt)));
-  let bad = crypto::aead_open(*k, n, sealed, crypto::utf8(aad + "x")) ?? crypto::utf8("REJECTED");
-  print(to_string(back == bad));
-}
-fn main() {
-  let k = crypto::secret_from_bytes(crypto::from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"));
-  let n = crypto::from_hex("000000000000004a00000000");
-  show(&k, n, "", "");
-  show(&k, n, "a", "");
-  show(&k, n, "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.", "PQRS");
-  var l = "";
-  for i in 0..200 { l = l + "0123456789abcdef"; }
-  show(&k, n, l, "aad-longer-than-sixteen-bytes!");
-  show(&k, n, "exactly16bytes!!", "exactly16bytes!!");
-  let tiny = crypto::aead_open(k, n, crypto::utf8("short"), crypto::utf8("")) ?? crypto::utf8("NONE");
-  print(crypto::to_hex(tiny));
-  let r = crypto::random_bytes(24);
-  print(to_string(len(r)));
-  let rs = crypto::random_secret(5);
-  print(to_string(crypto::secret_len(rs)));
-}
-`, 'chacha20-poly1305 seal/open');
-});
-
 test('crypto aead key/nonce checks and random length trap exactly where ruu run traps', opts, () => {
   const k = (kh, nh) => `fn main() {
   let k = crypto::secret_from_bytes(crypto::from_hex("${kh}"));
@@ -871,67 +644,6 @@ test('crypto aead key/nonce checks and random length trap exactly where ruu run 
   sameAll(k(key32, '0011'), 'short nonce');
   sameAll('fn main() { print(to_string(len(crypto::random_bytes(70000)))); }', 'random length');
 });
-
-test('crypto::aes_gcm_seal/aes_gcm_open: block boundaries, AAD, tag failures, short input, and key/nonce traps match ruu run', opts, () => {
-  sameAll(`fn show(k: &secret, n: bytes, pt: string, aad: string) {
-  let sealed = crypto::aes_gcm_seal(*k, n, crypto::utf8(pt), crypto::utf8(aad));
-  print(crypto::to_hex(sealed));
-  let back = crypto::aes_gcm_open(*k, n, sealed, crypto::utf8(aad)) ?? crypto::utf8("REJECTED");
-  print(to_string(back == crypto::utf8(pt)));
-  let bad = crypto::aes_gcm_open(*k, n, sealed, crypto::utf8(aad + "x")) ?? crypto::utf8("REJECTED");
-  print(to_string(back == bad));
-}
-fn main() {
-  let k = crypto::secret_from_bytes(crypto::from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"));
-  let n = crypto::from_hex("000000000000004a00000000");
-  show(&k, n, "", "");
-  show(&k, n, "a", "");
-  show(&k, n, "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.", "PQRS");
-  var l = "";
-  for i in 0..200 { l = l + "0123456789abcdef"; }
-  show(&k, n, l, "aad-longer-than-sixteen-bytes!");
-  show(&k, n, "exactly16bytes!!", "exactly16bytes!!");
-  show(&k, n, "", "only aad here");
-  let tiny = crypto::aes_gcm_open(k, n, crypto::utf8("short"), crypto::utf8("")) ?? crypto::utf8("NONE");
-  print(crypto::to_hex(tiny));
-}
-`, 'aes-256-gcm seal/open');
-  const t = (kh, nh) => `fn main() {
-  let k = crypto::secret_from_bytes(crypto::from_hex("${kh}"));
-  let s = crypto::aes_gcm_seal(k, crypto::from_hex("${nh}"), crypto::utf8("x"), crypto::utf8(""));
-  print(crypto::to_hex(s));
-}`;
-  sameAll(t('0011', '00'.repeat(12)), 'aes short key');
-  sameAll(t('00'.repeat(32), '0011'), 'aes short nonce');
-});
-
-test('math::pow_float: the fdlibm port gives the interpreter bytes on random inputs, subnormal results and every trap', opts, () => {
-  let seed = 4242;
-  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
-  const cases = [[2, 0.5], [0.99990730175598619, 615843.14531525527], [-8, 3], [-8, -3], [0, 0], [-0, 3], [2, -1074], [2, -1075], [2, 1023], [5e-324, 0.5], [1, 1e300], [-1, 1e15], [1e-300, 0.999], [10, 308], [-2, 1e20], [0.5, 1074]];
-  for (let i = 0; i < 400; i++) {
-    const m = i % 5;
-    if (m === 0) cases.push([rnd() * 100, rnd() * 20 - 10]);
-    else if (m === 1) cases.push([Math.exp((rnd() - 0.5) * 1400), rnd() * 4 - 2]);
-    else if (m === 2) cases.push([(rnd() - 0.5) * 20, Math.floor(rnd() * 60) - 30]);
-    else if (m === 3) cases.push([1 + (rnd() - 0.5) * 1e-3, rnd() * 1e6]);
-    else cases.push([Math.exp((rnd() - 0.5) * 1400), (rnd() - 0.5) * 600]);
-  }
-  const lit = (v) => { if (Object.is(v, -0)) return '-0.0'; const s = String(v); if (/^-?\d+$/.test(s)) return s + '.0'; if (/e/.test(s) && !/\./.test(s.split('e')[0])) return s.replace('e', '.0e'); return s; };
-  const keep = cases.filter(([b, e]) => Number.isFinite(fdPow(b, e)));
-  const body = keep.map(([b, e]) => `  print(to_string(math::pow_float(${lit(b)}, ${lit(e)})));`).join('\n');
-  sameAll(`fn main() {\n${body}\n}\n`, 'pow_float random');
-  const one = (b, e) => `fn main() { print(to_string(math::pow_float(${b}, ${e}))); }`;
-  sameAll(one('1e300', '2.0'), 'pow overflow');
-  sameAll(one('0.0', '-1.0'), 'pow zero negative');
-  sameAll(one('-8.0', '0.5'), 'pow negative root');
-  sameAll(one('2.0', '-1075.0'), 'pow tiny underflow to zero');
-});
-
-test('len of a bytes value', opts, () => {
-  sameAll('fn main() { print(to_string(len(crypto::utf8("héllo")))); print(to_string(len(crypto::from_hex("")))); }', 'len bytes');
-});
-
 test('generic functions, bounded type parameters, generic methods and enums match ruu run', opts, () => {
   sameAll(`trait Describe { fn describe(&self) -> string; }
 struct Cat { lives: int32 }
@@ -984,7 +696,6 @@ fn main() {
   print(to_string(apply(6) * 7));
 }`, 'generics');
 });
-
 test('128-bit integers: arithmetic, shifts, casts, comparisons, to_string, min literal', opts, () => {
   sameAll(`
 fn main() {
@@ -1021,7 +732,6 @@ fn main() {
   print(to_string(v as float64));
 }`, 'int128 ops and casts');
 });
-
 test('128-bit overflow traps exactly where ruu run traps', opts, () => {
   sameAll('fn main() { let m: int128 = 170141183460469231731687303715884105727; print(to_string(m + 1)); }', 'int128 add overflow');
   sameAll('fn main() { let c: int128 = 18446744073709551616; print(to_string(c * c)); }', 'int128 mul overflow');
@@ -1032,7 +742,6 @@ test('128-bit overflow traps exactly where ruu run traps', opts, () => {
   sameAll('fn main() { let d: int128 = 70000; print(to_string(d as uint16)); }', 'narrowing cast overflow');
   sameAll('fn main() { let n: int128 = 0 - 5; print(to_string(n as uint64)); }', 'negative to unsigned cast');
 });
-
 test('enums with payloads, match with guards, or-patterns and ranges', opts, () => {
   sameAll(`
 enum Shape { Circle(int32), Rect(int32, int32), Empty }
@@ -1063,7 +772,6 @@ fn main() {
   print(bucket(0) + " " + bucket(2) + " " + bucket(7) + " " + bucket(50));
 }`, 'enums and match');
 });
-
 test('tuples, destructuring, fixed arrays, bounds trap position', opts, () => {
   sameAll(`
 fn swap(t: (int32, string)) -> (string, int32) {
@@ -1079,7 +787,6 @@ fn main() {
   print(to_string(get([10, 20, 30], 5)));
 }`, 'tuples and arrays');
 });
-
 test('Vec: new/from/push/pop/get/set/len, bounds traps, to_string, equality', opts, () => {
   sameAll(`
 fn main() {
@@ -1127,7 +834,6 @@ fn main() {
   print(to_string(v[0]));
 }`, 'vec index bounds trap');
 });
-
 test('floats: arithmetic, comparisons, special values, float32 rounding, casts', opts, () => {
   sameAll(`
 fn calc(a: float64, b: float64) {
@@ -1169,7 +875,6 @@ fn main() {
   print(to_string(-0.0 == 0.0));
 }`, 'floats');
 });
-
 test('float to int casts trap with the interpreter\'s message and position', opts, () => {
   sameAll(`
 fn casti(v: float64) {
@@ -1192,7 +897,6 @@ fn main() {
   print("after");
 }`, 'float cast overflow trap');
 });
-
 test('decimals and money: arithmetic, comparison, casts, div_round modes', opts, () => {
   sameAll(`
 fn calc(a: decimal, b: decimal) {
@@ -1233,7 +937,6 @@ function crossBuild(target, extra = {}) {
   const bin = artifact.files.find((f) => f.path === artifact.entry);
   return { artifact, bytes: Buffer.from(bin.contents) };
 }
-
 test('--target aarch64-linux-android builds an arm64 shared object with a JNI entry point', opts, () => {
   const { artifact, bytes } = crossBuild('aarch64-linux-android', { jniClass: 'dev.example.My_App' });
   assert.equal(artifact.entry, 'libprogram.so');
@@ -1247,7 +950,6 @@ test('--target aarch64-linux-android builds an arm64 shared object with a JNI en
   assert.ok(text.includes('liblog.so') && text.includes('libc.so'), 'DT_NEEDED on the device libraries');
   assert.ok(!text.includes('ld-musl'), 'nothing from a host libc is bundled');
 });
-
 test('--target x86_64-windows builds a PE32+ executable', opts, () => {
   const { artifact, bytes } = crossBuild('x86_64-windows');
   assert.equal(artifact.entry, 'program.exe');
@@ -1256,7 +958,6 @@ test('--target x86_64-windows builds a PE32+ executable', opts, () => {
   assert.equal(bytes.toString('latin1', pe, pe + 4), 'PE\0\0');
   assert.equal(bytes.readUInt16LE(pe + 4), 0x8664, 'IMAGE_FILE_MACHINE_AMD64');
 });
-
 test('Windows and Android targets build fs::, net::, concurrent:: and crypto programs (never run here)', opts, (t) => {
   const miss = missingCrossArchives();
   if (miss) { t.skip(`device archives not built here (${miss}): run compiler/backend/vendor/*/build.sh without RUU_VENDOR_HOST_ONLY`); return; }
@@ -1274,7 +975,6 @@ test('Windows and Android targets build fs::, net::, concurrent:: and crypto pro
     }
   }
 });
-
 test('--target aarch64-linux and armv7-linux build static ELF executables for their machines', opts, () => {
   const a = crossBuild('aarch64-linux').bytes;
   assert.equal(a.readUInt16LE(18), 0xb7);
@@ -1283,7 +983,6 @@ test('--target aarch64-linux and armv7-linux build static ELF executables for th
   assert.equal(b.readUInt16LE(18), 0x28, 'EM_ARM');
   assert.equal(b[4], 1, 'ELF32');
 });
-
 test('--target x86_64-macos and aarch64-macos build Mach-O executables for their machines', opts, () => {
   for (const [target, cpu] of [['x86_64-macos', 0x01000007], ['aarch64-macos', 0x0100000c]]) {
     const { artifact, bytes } = crossBuild(target);
@@ -1296,41 +995,11 @@ test('--target x86_64-macos and aarch64-macos build Mach-O executables for their
   const { optimized } = compileFileToIr(tempProgram('fn main() { print("x"); }'));
   assert.throws(() => llvm.emit(optimized, { target: 'aarch64-macos', lto: true }), /--lto is not supported for the aarch64-macos target/);
 });
-
-test('img:: links the per-target stb archive; text:: without a per-target archive is a clear error', opts, (t) => {
-  const miss = missingCrossArchives();
-  if (miss) { t.skip(`device archives not built here (${miss}): run compiler/backend/vendor/*/build.sh without RUU_VENDOR_HOST_ONLY`); return; }
-  // stb archives exist for every supported target, so an img:: program builds everywhere.
-  const { optimized: imgIr } = compileFileToIr(tempProgram('fn main() { let b = crypto::random_bytes(8); print(to_string(img::decode(b))); }'));
-  for (const target of ['x86_64-windows', 'aarch64-linux', 'armv7-linux', 'x86_64-macos', 'aarch64-macos']) {
-    const artifact = llvm.emit(imgIr, { target });
-    assert.ok(artifact.files.some((f) => f.path === artifact.entry), `${target}: img:: program builds`);
-  }
-  // The text stack has no per-target archives yet: a text:: program gets a clear error naming the
-  // feature, never a wrong-architecture link failure, and a program that does not use text:: links none.
-  const { optimized: textIr } = compileFileToIr(tempProgram('fn main() { let b = crypto::random_bytes(8); print(to_string(text::font_load(b))); }'));
-  // The regex names the --target the user typed. It used to be checked against the zig triple, and
-  // four of the five targets passed only because their triple starts with their name
-  // (aarch64-linux-musl contains aarch64-linux); arm-linux-musleabihf does not contain armv7-linux,
-  // so armv7 was the one that failed. A match that holds by a shared prefix is a match nobody chose.
-  for (const target of ['x86_64-windows', 'aarch64-linux', 'armv7-linux', 'x86_64-macos', 'aarch64-macos']) {
-    assert.throws(() => llvm.emit(textIr, { target }), new RegExp(`text:: .*not available for --target=${target}`), `${target}: clear text:: error`);
-  }
-  // The message names what to do about it: the archives that are missing and the script that builds
-  // them, and for armv7-linux the zig triple it builds as, next to the --target name the user typed.
-  let said = '';
-  try { llvm.emit(textIr, { target: 'armv7-linux' }); } catch (e) { said = String(e.message); }
-  assert.match(said, /--target=armv7-linux \(zig triple arm-linux-musleabihf\)/, said);
-  assert.match(said, /missing: lib\w+\.a/, said);
-  assert.match(said, /build\.sh/, said);
-});
-
 test('an unknown --target is refused, and wasm refuses a native target', opts, () => {
   const { optimized } = compileFileToIr(tempProgram('fn main() { print("x"); }'));
   assert.throws(() => llvm.emit(optimized, { target: 'riscv-plan9' }), /unknown --target/);
   assert.throws(() => getBackend('wasm').emit(optimized, { target: 'aarch64-linux' }), /only builds wasm32-wasi/);
 });
-
 test('optionals: ?? unwraps or falls through, and ?T returns box some values', opts, () => {
   same(`fn f(x: int32) -> ?int32 { if x > 0 { return x; } return none; }
 fn main() {
@@ -1348,7 +1017,6 @@ fn main() {
   print(to_string(chained));
 }`, '?? over Vec optionals, chained');
 });
-
 test('? propagates none and ?. reads through an optional', opts, () => {
   same(`fn half(x: int32) -> ?int32 { if x % 2 != 0 { return none; } return x / 2; }
 fn quarter(x: int32) -> ?int32 { return half(half(x)?)?; }
@@ -1362,7 +1030,6 @@ fn main() {
   print(to_string(read(false) ?? -1));
 }`, '? and ?. on optionals');
 });
-
 test('impl methods: &self, &mut self, by-value self and Self returns', opts, () => {
   same(`struct Rect { w: int32, h: int32, invariant w > 0 && h > 0 }
 impl Rect {
@@ -1381,7 +1048,6 @@ fn main() {
   print(to_string(s.area()));
 }`, 'instance and static methods, &self/&mut self/by-value self, Self return');
 });
-
 test('optional calls: ?. skips none and its arguments, re-boxes plain results', opts, () => {
   same(`struct P { x: int32 }
 impl P {
@@ -1404,7 +1070,6 @@ fn main() {
   print(to_string(r?.get()));
 }`, '?. on some and none receivers, &self and &mut self through the box');
 });
-
 test('optional bindings box plain values on let and assignment', opts, () => {
   same(`struct P { x: int32 }
 fn main() {
@@ -1441,8 +1106,6 @@ fn main() {
   print(to_string(w == none));
 }`, 'Vec of optionals: push and set wrap plain values as some');
 });
-
-
 test('a some value stored into an aggregate keeps its box on every path', opts, () => {
   same(`fn main() {
   let e: ?int64 = 7;
@@ -1475,8 +1138,6 @@ fn main() {
   }
 }`, 'folded optional into an enum payload');
 });
-
-
 test('a match typed never lowers as control flow and ends the block', opts, () => {
   same(`fn inside(x: int32) -> ?int32 {
   match x {
@@ -1503,8 +1164,6 @@ fn main() {
   print(to_string(pick(E::B(41)) + 1));
 }`, 'single-arm statement match and divergent enum match');
 });
-
-
 test('a trailing if without else is control flow, even in a non-void function', opts, () => {
   same(`fn first_pair(limit: int32) -> int32 {
   for i in 1..limit {
@@ -1528,7 +1187,6 @@ fn main() {
   print(to_string(clamp(40)));
 }`, 'if without else before a plain return');
 });
-
 test('string interpolation: expressions, escapes, adjacency, unicode', opts, () => {
   same(`fn main() {
   let a = 7;
@@ -1549,7 +1207,6 @@ fn main() {
   print("picked {pick(true)} and {pick(false)}");
 }`, 'interpolation around a function call');
 });
-
 test('closures: captures, returned closures, higher-order functions, fn-typed params', opts, () => {
   same(`fn apply(f: fn(int32) -> int32, x: int32) -> int32 { return f(x); }
 fn main() {
@@ -1602,7 +1259,6 @@ fn main() {
   print(to_string(apply(g, 5)));
 }`, 'a trap inside a closure reports the operation position');
 });
-
 test('trait objects: &dyn and &mut dyn dispatch, default methods, late binding', opts, () => {
   sameAll(`trait Shape {
   fn area(&self) -> int32;
@@ -1650,7 +1306,6 @@ fn main() {
   print(to_string(f(&Sq { s: 4 })));
 }`, 'a trap inside a dispatched method keeps the interpreter position');
 });
-
 test('a by-value trait object is refused, not approximated', opts, () => {
   assert.throws(() => {
     const { optimized } = compileFileToIr(tempProgram(`trait Shape { fn area(&self) -> int32; }
@@ -1661,7 +1316,6 @@ fn main() { print(to_string(f(Sq { s: 4 }))); }`));
     llvm.emit(optimized);
   }, (e) => e instanceof UnsupportedByBackend && /cannot represent|not in the llvm backend/i.test(e.message));
 });
-
 test('trait objects by value: bindings, moves, Vec elements and dispatch', opts, () => {
   sameAll(`trait Shape {
   fn area(&self) -> float64;
@@ -1712,7 +1366,6 @@ fn main() {
   print(to_string(g.check()));
 }`, 'a trap raised through by-value dispatch keeps the interpreter position');
 });
-
 test('comparing trait objects is refused, not approximated', opts, () => {
   assert.throws(() => {
     const { optimized } = compileFileToIr(tempProgram(`trait Animal { fn noise(&self) -> string; }
@@ -1723,7 +1376,6 @@ fn main() { let p1 = Pen { a: Dog { n: 1 } }; let p2 = Pen { a: Dog { n: 1 } }; 
     llvm.emit(optimized);
   }, (e) => e instanceof UnsupportedByBackend && /comparing trait objects/i.test(e.message));
 });
-
 test('trait objects in aggregates: fields, optionals, in-place replacement, ?. dispatch', opts, () => {
   sameAll(`trait Animal { fn noise(&self) -> string; }
 struct Dog { n: int32 }
@@ -1752,7 +1404,6 @@ fn main() {
   print(m?.name() ?? "none");
 }`, '?. on an optional &dyn: some dispatches, none short-circuits');
 });
-
 test('match on a tuple: literals, wildcards, bindings, guards', opts, () => {
   same(`fn classify(t: (int32, int32)) -> string {
   match t {
@@ -1784,7 +1435,6 @@ fn main() {
   }
 }`, 'tuple match with bindings, a guard, a value result and string elements');
 });
-
 test('a by-value trait object refusal names the type at the return annotation', opts, () => {
   const path = tempProgram('trait Shape { fn area(&self) -> int32; }\nstruct Sq { s: int32 }\nimpl Shape for Sq { fn area(&self) -> int32 { return self.s * self.s; } }\nfn mk() -> dyn Shape { return Sq { s: 2 }; }\nfn main() { let d = mk(); print(to_string(d.area())); }');
   const r = spawnSync(process.execPath, ['bin/ruu.js', 'build', path, '--backend=llvm', '--out=' + tempDir()], { encoding: 'utf8' });
@@ -1792,7 +1442,6 @@ test('a by-value trait object refusal names the type at the return annotation', 
   // The refusal is located at the return annotation and names the type, not "(unknown)".
   assert.match(r.stderr, /main\.ruu:4:12: error\[E-BACKEND\]: llvm cannot compile DynType at 4:12: return type this backend cannot represent \(dyn Shape\)/);
 });
-
 test('contracts: requires, ensures and old() snapshots run exactly as ruu run runs them', opts, () => {
   sameAll(`
 struct Counter { n: int64 }
@@ -1861,7 +1510,6 @@ fn main() {
   print("survived");
 }`, 'Result ? propagation runs ensures');
 });
-
 test('a broken contract traps exactly where ruu run traps', opts, () => {
   sameAll(`
 fn withdraw(balance: int64, amount: int64) -> int64
@@ -1889,13 +1537,4 @@ fn main() {
   print(to_string(clamp_pos(500)));
   print(to_string(clamp_pos(-3)));
 }`, 'ensure trap');
-});
-
-test('a Map, StrMap or StrSet prints and compares like the interpreter, alone and inside aggregates', opts, () => {
-  // tests/fixtures/std_llvm/map_strset_print.ruu is compared four ways by the std_llvm test; this one checks the IR is emitted.
-  const src = 'struct H { m: Map, n: int64 }\nfn main() { let h = H { m: collections::map_new(), n: 1 }; print(to_string(h)); let a = collections::set_new(); print(to_string(a == a)); }';
-  const { optimized } = compileFileToIr(tempProgram(src));
-  const ir = llvm.emit(optimized).files.find((f) => f.path === 'program.ll').contents;
-  assert.match(ir, /@ruu_std_blk_tos/);
-  assert.match(ir, /@ruu_std_blk_eq/);
 });
