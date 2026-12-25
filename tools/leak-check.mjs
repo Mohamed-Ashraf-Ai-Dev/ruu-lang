@@ -453,6 +453,10 @@ const rssWitness = native.filter((r) => !r.exactErr && typeof r.bytesPer === 'nu
 // at, and it is named on its own line below.
 const VACUOUS_VERDICT = /^(VACUOUS|LEAK MISSING|RETENTION LOST)/;
 const vacuous = native.filter((r) => typeof r.verdict === 'string' && VACUOUS_VERDICT.test(r.verdict));
+// A ROW MEASURED AT AN N ITS FLOOR WAS NOT CALIBRATED AT HAS NO VERDICT, so it is not vacuous and it
+// is not red. It is UNPROVEN with its reason, and it is counted and named like the other buckets:
+// `--n` stays available as a fast path, and it stops producing an answer it cannot justify.
+const unproven = native.filter((r) => typeof r.verdict === 'string' && /^UNPROVEN /.test(r.verdict));
 // A row that did not run is neither a leak nor a clean shape: it is a fixture that stopped
 // exercising anything, and it is the one failure mode that looks exactly like a fix.
 const didNotRun = native.filter((r) => !r.exactErr && (r.ran === false
@@ -497,8 +501,16 @@ for (const r of rssWitness) {
 // something was wrong, and neither said WHICH row - so the one fact needed to act on it was the one
 // fact withheld, and a run ended with a red it could not name. A gate that fails without naming its
 // failure is the same defect class as a green over a tree nothing ran.
+for (const r of unproven) {
+  const line = `UNPROVEN ${r.shape} on ${r.backend}: ${r.verdict} (fixture: ${r.src ?? 'the shared leakcheck fixture'})`;
+  if (json) console.error(line); else console.log(line);
+}
 for (const r of vacuous) {
-  const line = `VACUOUS ${r.shape} on ${r.backend}: ${r.blocksPer.toFixed(2)} blocks/iteration against a floor of ${r.floorBlocks} - the declared leak this row pins stopped leaking (fixture: ${r.src ?? 'the shared leakcheck fixture'})`;
+  // THE LINE CARRIES THE VERDICT, NOT A SECOND SUMMARY OF IT. This used to rebuild the sentence from
+  // blocksPer and floorBlocks, which printed the axis that PASSED while the verdict had been decided
+  // on the axis that failed; the verdict now names both axes and the one that fell, so the line
+  // quotes it instead of paraphrasing it.
+  const line = `VACUOUS ${r.shape} on ${r.backend}: ${r.verdict} - the declared leak this row pins stopped leaking (fixture: ${r.src ?? 'the shared leakcheck fixture'})`;
   if (json) console.error(line); else console.log(line);
 }
 // THE INVARIANT, CHECKED RATHER THAN ASSUMED. Every measured row is in exactly one bucket: red,
@@ -508,7 +520,7 @@ for (const r of vacuous) {
 // file has no name for, silently green. The check runs on the rows, not on the counters, so it
 // cannot agree with a counter that is wrong.
 const counted = new Map();
-for (const bucket of [programRed, vacuous, refused, didNotRun]) for (const r of bucket) counted.set(r, (counted.get(r) ?? 0) + 1);
+for (const bucket of [programRed, vacuous, unproven, refused, didNotRun]) for (const r of bucket) counted.set(r, (counted.get(r) ?? 0) + 1);
 const twiceCounted = [...counted].filter(([, c]) => c > 1).map(([r]) => `${r.backend}/${r.shape}`);
 // A green verdict is the fifth category and not a bucket: those rows are the passes, and they are
 // counted here so "in no bucket" means a row this file has no name for rather than every clean row.
@@ -528,7 +540,7 @@ if (twiceCounted.length || inNoBucket.length) {
   if (json) console.error(line); else { console.log(''); console.log(line); }
   process.exit(2);
 }
-const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped${skippedNote} - ${measuredRows} of ${rows.length} rows measured`;
+const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${unproven.length} unproven (a floor calibrated at one n, measured at another), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped${skippedNote} - ${measuredRows} of ${rows.length} rows measured`;
 if (json) console.error(`summary: ${summary}`);
 else { console.log(''); console.log(`summary: ${summary}`); }
 process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skippedFatal.length ? 1 : 0);
