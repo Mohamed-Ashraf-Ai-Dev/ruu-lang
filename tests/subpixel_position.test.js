@@ -7,12 +7,14 @@
 // tree could disagree with. This is the disagreement: the mask key per phase, the ink's mass per
 // phase, and the ink's x centroid per phase.
 //
-// THE UNIT IS THE POINT. The framebuffer holds encoded sRGB and the plot blends in LIGHT, so summing
-// raw channel bytes is not a measure of ink: at phase 128 the stem edge lands on a pixel boundary,
-// the same coverage sits in fewer, fuller cells, and a raw sum reports 5% of the glyph vanishing and
-// the centroid stepping BACKWARDS. In linear light the mass is constant to 0.16% and the centroid is
-// monotone. Measured both ways on the same render, 15 Dec 2026; the raw sum is the wrong instrument
-// and tile 3 of the reference scene is the tile that says so.
+// THE UNIT IS THE POINT, AND IT MOVED WITH THE SURFACE ON 25 DEC. While the plot mixed coverage in
+// linear light, summing raw channel bytes was not a measure of ink: at phase 128 the stem edge lands on
+// a pixel boundary, the same coverage sits in fewer, fuller cells, and the raw sum reported 5% of the
+// glyph vanishing with the centroid stepping backwards - the linear decode was the right instrument and
+// this file used it. The surface now composites coverage in the encoded values it stores, which is what
+// a browser does (tests/fixtures/browser_compositing_capture.json), so coverage is linear in the byte
+// and the raw sum is now the exact measure; the sRGB inverse is the one that distorts. Same rule as the
+// Arabic twin and the two-decode experiment: the unit follows the compositing space, not the file.
 //
 // MEASURED ON THIS RENDERER, one glyph "H" at 26px, pen at x + 0/32/64/.../256 of 256 - the EIGHTH
 // phases, not the quarters. The quarters are the phases a fill that resolves 1/4 px gets exactly right,
@@ -71,7 +73,8 @@ test('subpixel position: the key carries the phase, the ink is preserved and the
   const v = ppm.slice(4).map(Number);
   assert.equal(v.length, w * h * 3, 'the PPM payload is w*h*3 channels');
   const lum = new Float64Array(w * h);
-  for (let i = 0; i < w * h; i += 1) lum[i] = lin(v[i * 3]) + lin(v[i * 3 + 1]) + lin(v[i * 3 + 2]);
+  // Coverage, not light: the byte the pixel lost is the coverage it was drawn at.
+  for (let i = 0; i < w * h; i += 1) lum[i] = v[i * 3] + v[i * 3 + 1] + v[i * 3 + 2];
 
   const runs = [];
   let start = -1;
@@ -98,7 +101,7 @@ test('subpixel position: the key carries the phase, the ink is preserved and the
   for (let i = 0; i < STEPS.length; i += 1) {
     const dev = Math.abs(mass[i] - mean) / mean;
     assert.ok(dev <= MASS_TOL,
-      `phase ${STEPS[i]}/256 changes the glyph's ink by ${(dev * 100).toFixed(2)}%, over ${(MASS_TOL * 100).toFixed(1)}%: mass ${mass.map((m) => m.toFixed(2)).join(' ')} (measured in linear light; a raw byte sum would report this wrongly)`);
+      `phase ${STEPS[i]}/256 changes the glyph's ink by ${(dev * 100).toFixed(2)}%, over ${(MASS_TOL * 100).toFixed(1)}%: mass ${mass.map((m) => m.toFixed(2)).join(' ')} (measured as coverage: the surface composites the encoded values it stores)`);
   }
 
   for (let i = 1; i < STEPS.length; i += 1) {
