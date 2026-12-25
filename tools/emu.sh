@@ -1113,11 +1113,22 @@ same_frame() { # <a.png> <b.png>: 0 when the two files are byte-identical
 
 extra_captures() { # <pkg>
   local pkg="$1" geom left top right bottom sw sh k cx cy out line
+  # A CAPTURE THE RUN WAS DISPATCHED FOR AND DID NOT TAKE IS A FAILED RUN. The run of 51746863521 was
+  # dispatched with extra_captures=true, took none of the five, said so in taps.txt, and reported
+  # SUCCESS - a green that means the pictures it was sent for do not exist, which is the same lie as an
+  # APK nobody installed. Each capture now records whether it was taken, the two lists are printed as
+  # the stage's own summary line AND into the job summary a person reads in the run list, and anything
+  # in the missed list fails the job.
+  EXTRA_TAKEN=""
+  EXTRA_MISSED=""
+  cap_taken() { EXTRA_TAKEN="${EXTRA_TAKEN}${EXTRA_TAKEN:+, }$1"; }
+  cap_missed() { EXTRA_MISSED="${EXTRA_MISSED}${EXTRA_MISSED:+, }$1"; }
   geom=$(surface_geom "$pkg")
   if [ -z "$geom" ]; then
     # ONE CAPTURE NEEDS A COORDINATE AND THE OTHER FOUR DO NOT. Refusing all five because the tap had
     # nowhere to land is what cost run 51746863521 four pictures it could have taken.
     echo "::warning::could not read $pkg's window frame, so the settings tap has no derived coordinate and only that capture is skipped; the Sunrise, done-card, calm and 720 captures do not need it and follow" | tee -a "$SHOTS/taps.txt"
+    cap_missed "settings (no window frame to derive the tap from)"
   else
   IFS=, read -r left top right bottom <<EOF
 $geom
@@ -1134,8 +1145,10 @@ EOF
   shoot "$pkg" app-settings.png 0
   if same_frame app-settings.png app.png; then
     echo "::warning::the settings tap at (${cx},${cy}) produced a frame identical to the main screen, so the tap did not reach the settings button: app-settings.png is NOT a settings capture" | tee -a "$SHOTS/taps.txt"
+    cap_missed "settings (tap did not change the screen)"
   else
     echo "settings: app-settings.png differs from the main frame, so the tap changed the screen" | tee -a "$SHOTS/taps.txt"
+    cap_taken "settings"
   fi
   adb shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
   sleep 1
@@ -1152,6 +1165,7 @@ EOF
   frow=$(grep -m1 "^ *v.push(\"mansoura|31.0409|31.3785|2026-12-25|" apps/mawaqit/fixture_data.ruu 2>/dev/null | tr -d '"' | sed 's/.*push(//; s/);//')
   if [ -z "$frow" ]; then
     echo "::warning::no fixture row for mansoura on 2026-12-25, so the Sunrise state has no honest clock to set: skipped rather than guessed" | tee -a "$SHOTS/taps.txt"
+    cap_missed "sunrise (no fixture row to derive the clock from)"
   else
     sun=$(echo "$frow" | cut -d'|' -f6)
     local_min=$(( $(echo "$sun" | cut -d: -f1) * 60 + $(echo "$sun" | cut -d: -f2) - 10 ))
@@ -1164,8 +1178,10 @@ EOF
     shoot "$pkg" app-sunrise.png 0
     line=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'mawaqit start city=[^ ]* method=[^ ]* date=[^ ]* minute=[0-9]* next=[0-9-]*' | tail -1)
     case "$line" in
-      *"next=1"*) echo "sunrise: the app reports '${line}', so app-sunrise.png is the highlighted Sunrise row" | tee -a "$SHOTS/taps.txt" ;;
-      *) echo "::warning::Sunrise was not the next slot: the app reports '${line:-<no start line>}', so app-sunrise.png is NOT a Sunrise capture" | tee -a "$SHOTS/taps.txt" ;;
+      *"next=1"*) echo "sunrise: the app reports '${line}', so app-sunrise.png is the highlighted Sunrise row" | tee -a "$SHOTS/taps.txt"
+        cap_taken "sunrise" ;;
+      *) echo "::warning::Sunrise was not the next slot: the app reports '${line:-<no start line>}', so app-sunrise.png is NOT a Sunrise capture" | tee -a "$SHOTS/taps.txt"
+        cap_missed "sunrise (the app never reported next=1)" ;;
     esac
   fi
 
@@ -1181,8 +1197,10 @@ EOF
   shoot "$pkg" app-late.png 0
   line=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'mawaqit start city=[^ ]* method=[^ ]* date=[^ ]* minute=[0-9]*' | tail -1)
   case "$line" in
-    *minute=1439*) echo "done card: the app read minute=1439, so app-late.png is the 23:59 state" | tee -a "$SHOTS/taps.txt" ;;
-    *) echo "::warning::the clock change did not reach the app: its start line reads '${line:-<no start line>}', so app-late.png is NOT a done-card capture" | tee -a "$SHOTS/taps.txt" ;;
+    *minute=1439*) echo "done card: the app read minute=1439, so app-late.png is the 23:59 state" | tee -a "$SHOTS/taps.txt"
+      cap_taken "done card" ;;
+    *) echo "::warning::the clock change did not reach the app: its start line reads '${line:-<no start line>}', so app-late.png is NOT a done-card capture" | tee -a "$SHOTS/taps.txt"
+      cap_missed "done card (the app never read minute=1439)" ;;
   esac
 
   # THE CALM ALARM LINE: notifications allowed. On API 30 the app reports notify=denied because the
@@ -1194,8 +1212,10 @@ EOF
   shoot "$pkg" app-calm.png 0
   line=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'mawaqit perm notify=[a-z_]*, perm alarm=[a-z_]*' | tail -1)
   case "$line" in
-    *notify=granted*) echo "calm line: the app reports ${line}, so app-calm.png is the granted state" | tee -a "$SHOTS/taps.txt" ;;
-    *) echo "::warning::the app still reports '${line:-<no perm line>}' after the appops change, so app-calm.png is NOT the calm state and must not be read as one" | tee -a "$SHOTS/taps.txt" ;;
+    *notify=granted*) echo "calm line: the app reports ${line}, so app-calm.png is the granted state" | tee -a "$SHOTS/taps.txt"
+      cap_taken "calm line" ;;
+    *) echo "::warning::the app still reports '${line:-<no perm line>}' after the appops change, so app-calm.png is NOT the calm state and must not be read as one" | tee -a "$SHOTS/taps.txt"
+      cap_missed "calm line (notify was never granted)" ;;
   esac
 
   # THE 720-WIDE PHONE, k=2: every size is a unit times k, so 720 is where the list is half the size
@@ -1214,11 +1234,23 @@ EOF
   line=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'mawaqit resize raw=[0-9]*x[0-9]* draw=[0-9]*x[0-9]* fallback=[0-9]* k=[0-9]* frame=[0-9]*' | tail -1)
   if [ -z "$line" ]; then
     echo "::error::$pkg printed no resize line after the surface changed size: it kept drawing at the old size, which is F6 failing, so app-720.png is not a 720-wide capture" | tee -a "$SHOTS/taps.txt"
+    cap_missed "720 frame (no resize line: it kept drawing at the old size)"
     FAILED=1
   elif echo "$line" | grep -q 'raw=720x' && echo "$line" | grep -q 'k=2'; then
     echo "720: the app reports '${line}' - a surface change mid-run re-laid out at k=2, so app-720.png is the 720-wide frame and F6 is answered" | tee -a "$SHOTS/taps.txt"
+    cap_taken "720 frame"
   else
     echo "::error::the resize line reads '${line}', not a 720-wide k=2 relayout: app-720.png is not the frame this capture claims" | tee -a "$SHOTS/taps.txt"
+    cap_missed "720 frame (the resize line was not a 720-wide k=2 relayout)"
+    FAILED=1
+  fi
+  # THE STAGE'S OWN SUMMARY LINE, in the run's summary as well as in taps.txt: a person reading the
+  # run list must see which captures exist without opening the artifact.
+  local summary="extra captures: taken ${EXTRA_TAKEN:-none} | NOT TAKEN ${EXTRA_MISSED:-none}"
+  echo "$summary" | tee -a "$SHOTS/taps.txt"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '**%s**\n' "$summary" >> "$GITHUB_STEP_SUMMARY"; fi
+  if [ -n "$EXTRA_MISSED" ]; then
+    echo "::error::extra_captures was requested and these captures were not taken: ${EXTRA_MISSED}. A run that was dispatched for pictures it does not have is not a green run." | tee -a "$SHOTS/taps.txt"
     FAILED=1
   fi
   adb shell wm size reset >/dev/null 2>&1 || true
@@ -1267,6 +1299,8 @@ echo "   EMU_ONLY: ${EMU_ONLY:-<unset: every stage runs>}"
 echo "   stages run:${RAN_STAGES:- none}"
 echo "   stages skipped:${SKIPPED_STAGES:- none}"
 echo "   stages failed:${FAILED_STAGES:- none}"
+echo "   extra captures taken: ${EXTRA_TAKEN:-<none requested>}"
+echo "   extra captures NOT taken: ${EXTRA_MISSED:-<none missing>}"
 echo "   exit code: $code"
 echo "   a failed stage sets FAILED=1 and this is the status the job sees; no stage is retried here"
 echo "== end emu.sh contract"
