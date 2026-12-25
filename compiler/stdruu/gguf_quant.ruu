@@ -69,6 +69,24 @@ fn u16_at(q: bytes, at: uint64) -> Result<uint64> {
   return core::ok((lo as uint64) | ((hi as uint64) << 8));
 }
 
+// IEEE-754 binary32 bits to float64. F32 storage is read through the same block path as the
+// quantised types, so a file that mixes F32 norms with Q4_0 matrices needs no second code path.
+fn f32_to_f64(bits: uint64) -> float64 {
+  let negative = (bits & 2147483648) != 0;
+  let e = (bits >> 23) & 255;
+  let m = bits & 8388607;
+  var v: float64 = 0.0;
+  if e == 0 {
+    v = (m as float64) * pow2(-149);
+  } else if e == 255 {
+    v = 3.4028235e38;
+  } else {
+    v = (1.0 + (m as float64) / 8388608.0) * pow2((e as int64) - 127);
+  }
+  if negative { v = 0.0 - v; }
+  return v;
+}
+
 fn u32_at(q: bytes, at: uint64) -> Result<uint64> {
   let b0 = binary::get(q, at)?;
   let b1 = binary::get(q, at + 1)?;
@@ -91,7 +109,7 @@ pub fn decode(q: bytes, kind: uint64, from: uint64, count: uint64) -> Result<Vec
   while b < count / bv {
     let base = from + b * bs;
     if kind == 0 {
-      out.push((u32_at(q, base)?) as float64);
+      out.push(f32_to_f64(u32_at(q, base)?));
     } else if kind == 1 {
       out.push(half_to_f64(u16_at(q, base)?));
     } else if kind == 8 {
@@ -142,7 +160,7 @@ pub fn dot_row(x: &Vec<float64>, q: bytes, kind: uint64, from: uint64, width: ui
     let base = from + b * bs;
     let x0 = b * bv;
     if kind == 0 {
-      acc += x[x0] * ((u32_at(q, base)?) as float64);
+      acc += x[x0] * f32_to_f64(u32_at(q, base)?);
     } else if kind == 1 {
       acc += x[x0] * half_to_f64(u16_at(q, base)?);
     } else if kind == 8 {
@@ -177,11 +195,21 @@ pub fn dot_row(x: &Vec<float64>, q: bytes, kind: uint64, from: uint64, width: ui
 pub fn matvec(x: &Vec<float64>, q: bytes, kind: uint64, from: uint64, width: uint64, height: uint64) -> Result<Vec<float64>> {
   let row = tensor_bytes(kind, width)?;
   if from + row * height > binary::len(q) { return core::err("quant::bounds", "matrix outside the tensor bytes"); }
+  if x.len() % width != 0 { return core::err("quant::shape", "activation length is not a whole number of rows"); }
   var out: Vec<float64> = Vec::new();
-  var j: uint64 = 0;
-  while j < height {
-    out.push(dot_row(x, q, kind, from + j * row, width)?);
-    j += 1;
+  var r: uint64 = 0;
+  while r < x.len() / width {
+    var xr: Vec<float64> = Vec::new();
+    for k in 0..width { xr.push(x[r * width + k]); }
+    var j: uint64 = 0;
+    while j < height {
+      // One row's bytes at a time: a copy of a row, never of the whole tensor.
+      let row_bytes = binary::slice(q, from + j * row, from + j * row + row)?;
+      out.push(dot_row(&xr, row_bytes, kind, 0, width)?);
+      j += 1;
+    }
+    r += 1;
   }
   return core::ok(out);
 }
+
