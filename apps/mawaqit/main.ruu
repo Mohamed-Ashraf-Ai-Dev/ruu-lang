@@ -350,6 +350,11 @@ fn run_ui() {
   // once here, and each frame clears it.
   var c = gfx::new_canvas(sw as int32, sh as int32);
   var cold_ms: int64 = 0 - 1;
+  // WHICH SETTINGS ROW IS UNDER A FINGER, and until when. A pressed state that can stick is worse
+  // than none - a cancel or a window that loses the touch would leave a row lit for the session - so
+  // the press carries an expiry and is cleared on the way up as well.
+  var press_row: int64 = 0 - 1;
+  var press_until: int64 = 0;
   while true {
     // A SURFACE THAT CHANGES SIZE IS RE-LAID OUT, NOT DRAWN AT THE OLD ONE. The size used to be read
     // once at launch and never again, so a window that shrank (split screen), a surface that came up
@@ -393,7 +398,18 @@ fn run_ui() {
     var i: uint64 = 0;
     while i < evs.len() {
       let e = evs[i];
+      if e.kind == "down" && page == screen::SCREEN_SETTINGS {
+        var rr: int64 = 0;
+        while rr < 4 {
+          if screen::inside(&screen::settings_row(sw, sh, k, rr), e.x, e.y) {
+            press_row = rr;
+            press_until = time::now_millis() + 150;
+          }
+          rr += 1;
+        }
+      }
       if e.kind == "up" {
+        press_row = 0 - 1;
         if page == screen::SCREEN_MAIN {
           if screen::inside(&screen::status_rect(sw, sh, k), e.x, e.y) && app::status_is_action(st.notify, perm, alarm_perm) {
             // ASK, THEN RE-ARM. The exact-alarm grant is a settings screen, so a person can come back
@@ -474,6 +490,7 @@ fn run_ui() {
       }
       i += 1;
     }
+    if press_row >= 0 && time::now_millis() > press_until { press_row = 0 - 1; }
 
     let draw_t0 = time::now_millis();
     // A CLEARED CANVAS IS A FRESH CANVAS. The clip is set back to the whole surface first and then the
@@ -489,7 +506,7 @@ fn run_ui() {
     if page == screen::SCREEN_MAIN {
       screen::draw_main(&mut c, &fk, &st, &pl, &t, &n, next, sw, sh, k, alarm_perm, perm, armed_now);
     } else {
-      screen::draw_settings(&mut c, &fk, &st, &pl, sw, sh, k, perm, cold_ms);
+      screen::draw_settings(&mut c, &fk, &st, &pl, sw, sh, k, perm, cold_ms, press_row);
     }
     unsafe {
       ruu_gfx_clear(10, 15, 24);

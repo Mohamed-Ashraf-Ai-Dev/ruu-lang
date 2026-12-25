@@ -78,6 +78,14 @@ pub fn row_fill(is_next: bool) -> uint32 {
   return card();
 }
 
+// WHAT A PRESSED ROW IS DRAWN IN. card_hi is the app's highlight fill, and muted text on it measures
+// 3.21:1 - the same pair the next-prayer row was fixed away from, because the row that answers a tap
+// is the last place to put the least readable text. So a pressed row lifts BOTH lines to ink
+// (5.59:1 on this fill): the label stops being quiet while the finger is on it, and goes back when
+// it lifts. The fill is the only thing that changes shape; nothing moves.
+pub fn pressed_fill() -> uint32 { return card_hi(); }
+pub fn pressed_text_colour() -> uint32 { return ink(); }
+
 // A surface with an edge: the ring first, then the fill inset by the ring's width.
 pub fn surface(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, rad: int32, k: float64, fill: uint32) {
   var bw = r(k, 2.0);
@@ -206,7 +214,52 @@ pub fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings,
   text(c, fk, "الإعدادات", (w - m - bw + bw / 2) as int64, (bar_y + r(k, 15.0)) as int64, r(k, 14.0) as int64, ink(), 2);
 }
 
-pub fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl: &prayer::Place, sw: int64, sh: int64, k: float64, perm: string, cold_ms: int64) {
+// A ROW THAT CAN BE CHANGED HAS TO LOOK LIKE IT. Four rows on this screen cycle a value and nothing
+// on them said so: no chevron, no divider, no pressed state. The only thing that looked pressable was
+// the gold back button, which is the way out - so the screen whose whole purpose is to change a
+// setting had one visible affordance and it was the exit.
+//
+// THE CHEVRON POINTS LEFT, because this screen is right-to-left: the label is right-aligned and the
+// direction a row continues in is leftwards, so the indicator sits at the left edge of the row.
+// INFERRED FROM THE SOURCE, NOT SEEN ON A FRAME: the arm length and the stroke weight are r(6) and
+// r(2) units, which is what the rest of the screen uses for small strokes; a frame is what confirms
+// they read as a chevron and not as a speck.
+fn chevron(c: &mut gfx::Canvas, x: int32, y: int32, k: float64, color: uint32) {
+  let t = r(k, 2.0);
+  let arm = r(k, 6.0);
+  let half = r(k, 7.0);
+  gfx::stroke_line(c, x + arm, y - half, x, y, t, color);
+  gfx::stroke_line(c, x, y, x + arm, y + half, t, color);
+}
+
+// One settings row: label, value, chevron, and a fill that answers a press. The pair is CENTRED AS A
+// BLOCK rather than each line placed at a fixed offset from the row's top: the label sat 39 px above
+// its ink and the value 60 px below it, which reads as a row that is low, not as a row that is laid
+// out. INFERRED FROM THE SOURCE: the 6-unit gap between the two lines is a design choice, and a frame
+// is what confirms the block looks centred rather than merely computes as centred.
+fn settings_row_draw(c: &mut gfx::Canvas, fk: &kitfont::FontKit, x: int32, y: int32, w: int32, rh: int32, k: float64, label: string, value: string, value_col: uint32, pressed: bool, room: int64) {
+  surface(c, x, y, w, rh, r(k, 14.0), k, if pressed { pressed_fill() } else { card() });
+  let label_px = r(k, 14.0) as int64;
+  let value_px = r(k, 18.0) as int64;
+  let inner = r(k, 6.0) as int64;
+  let block = label_px + inner + value_px;
+  var off = ((rh as int64) - block) / 2;
+  if off < 0 { off = 0; }
+  let right_x = (x + w) as int64 - r(k, 18.0) as int64;
+  var lab_col = muted();
+  var val_col = value_col;
+  var chev_col = muted();
+  if pressed {
+    lab_col = pressed_text_colour();
+    val_col = pressed_text_colour();
+    chev_col = pressed_text_colour();
+  }
+  text(c, fk, label, right_x, (y as int64) + off, label_px, lab_col, 1);
+  text(c, fk, fittext::fit(fk, value, value_px, room), right_x, (y as int64) + off + label_px + inner, value_px, val_col, 1);
+  chevron(c, x + r(k, 18.0), y + rh / 2, k, chev_col);
+}
+
+pub fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl: &prayer::Place, sw: int64, sh: int64, k: float64, perm: string, cold_ms: int64, press_row: int64) {
   let w = sw as int32;
   let m = r(k, 18.0);
   let right = sw - m as int64;
@@ -216,20 +269,15 @@ pub fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Setti
   let gap = r(k, 10.0) as int32;
   let top = r(k, 100.0) as int32;
 
-  let y0 = top;
-  surface(c, m, y0, w - 2 * m, rh, r(k, 14.0), k, card());
-  text(c, fk, "المدينة", right - r(k, 18.0) as int64, (y0 + r(k, 13.0)) as int64, r(k, 14.0) as int64, muted(), 1);
+  let row_w = w - 2 * m;
   let row_room: int64 = (w - 2 * m - 2 * r(k, 18.0)) as int64;
-  text(c, fk, fittext::fit(fk, pl.name, r(k, 20.0) as int64, row_room), right - r(k, 18.0) as int64, (y0 + r(k, 36.0)) as int64, r(k, 20.0) as int64, ink(), 1);
+  let y0 = top;
+  settings_row_draw(c, fk, m, y0, row_w, rh, k, "المدينة", pl.name, ink(), press_row == 0, row_room);
 
   let y1 = top + rh + gap;
-  surface(c, m, y1, w - 2 * m, rh, r(k, 14.0), k, card());
-  text(c, fk, "طريقة الحساب", right - r(k, 18.0) as int64, (y1 + r(k, 13.0)) as int64, r(k, 14.0) as int64, muted(), 1);
-  text(c, fk, fittext::fit(fk, app::method_at(st.method).name, r(k, 17.0) as int64, row_room), right - r(k, 18.0) as int64, (y1 + r(k, 36.0)) as int64, r(k, 17.0) as int64, ink(), 1);
+  settings_row_draw(c, fk, m, y1, row_w, rh, k, "طريقة الحساب", app::method_at(st.method).name, ink(), press_row == 1, row_room);
 
   let y2 = y1 + rh + gap;
-  surface(c, m, y2, w - 2 * m, rh, r(k, 14.0), k, card());
-  text(c, fk, "تنبيه الأذان", right - r(k, 18.0) as int64, (y2 + r(k, 13.0)) as int64, r(k, 14.0) as int64, muted(), 1);
   // THE ROW REPORTS THE DEVICE, NOT THE TOGGLE. A person who turned the switch on and denied the
   // system permission has an app that cannot notify and a row that said "open"; on Android 13+ that
   // is the ordinary first-run outcome, so the row has to say which of the two is in the way.
@@ -241,12 +289,10 @@ pub fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Setti
     else if perm == "not_declared" { notify_word = "غير مصرح في البناء"; }
     else { notify_word = "موقوف من النظام"; }
   }
-  text(c, fk, notify_word, right - r(k, 18.0) as int64, (y2 + r(k, 36.0)) as int64, r(k, 18.0) as int64, notify_col, 1);
+  settings_row_draw(c, fk, m, y2, row_w, rh, k, "تنبيه الأذان", notify_word, notify_col, press_row == 2, row_room);
 
   let y3 = y2 + rh + gap;
-  surface(c, m, y3, w - 2 * m, rh, r(k, 14.0), k, card());
-  text(c, fk, "نظام الساعة", right - r(k, 18.0) as int64, (y3 + r(k, 13.0)) as int64, r(k, 14.0) as int64, muted(), 1);
-  text(c, fk, if st.twelve { "١٢ ساعة" } else { "٢٤ ساعة" }, right - r(k, 18.0) as int64, (y3 + r(k, 36.0)) as int64, r(k, 18.0) as int64, ink(), 1);
+  settings_row_draw(c, fk, m, y3, row_w, rh, k, "نظام الساعة", if st.twelve { "١٢ ساعة" } else { "٢٤ ساعة" }, ink(), press_row == 3, row_room);
 
   let foot_room: int64 = right - (m as int64);
   text(c, fk, fittext::fit(fk, "مواقيت " + app::VERSION + " · حساب على الجهاز بلا شبكة", r(k, 12.0) as int64, foot_room), right, (y3 + rh + r(k, 26.0)) as int64, r(k, 12.0) as int64, muted(), 1);
@@ -259,10 +305,14 @@ pub fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Setti
     text(c, fk, fittext::fit(fk, "الفتح " + prayer::digits(cold_ms) + " م.ث", r(k, 12.0) as int64, foot_room), right, (y3 + rh + r(k, 70.0)) as int64, r(k, 12.0) as int64, muted(), 1);
   }
 
+  // THE WAY OUT IS NOT THE LOUDEST THING ON THE SCREEN. This was a filled gold button, 180x54 units,
+  // the largest coloured area in the app - on the one screen where every row is an action and the
+  // button is an exit. It is a plain surface with a ring now, the same weight as the rows above it,
+  // so the accent stays where it means something: the card's time on the main screen.
   let bar_y = sh as int32 - r(k, 80.0) as int32;
   let bw = r(k, 180.0) as int32;
-  gfx::fill_round_rect(c, w - m - bw, bar_y, bw, r(k, 54.0), r(k, 14.0), gold());
-  text(c, fk, "رجوع", (w - m - bw + bw / 2) as int64, (bar_y + r(k, 15.0)) as int64, r(k, 17.0) as int64, on_gold(), 2);
+  surface(c, w - m - bw, bar_y, bw, r(k, 54.0), r(k, 14.0), k, card());
+  text(c, fk, "رجوع", (w - m - bw + bw / 2) as int64, (bar_y + r(k, 17.0)) as int64, r(k, 18.0) as int64, ink(), 2);
 }
 
 // The hit boxes, derived the same way the drawing derives them.

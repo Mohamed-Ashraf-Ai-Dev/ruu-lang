@@ -63,6 +63,13 @@ fn main() {
   print("contrast old_pairs gold_on_hi100=" + to_string((g_hi * 100.0) as int64) + " muted_on_hi100=" + to_string((m_hi * 100.0) as int64) + " both_fail=" + to_string(both_fail));
   if !both_fail { bad = bad + 1; }
 
+  // A PRESSED SETTINGS ROW: both its lines are drawn in pressed_text_colour on pressed_fill. The
+  // fill is card_hi, where muted measures 3.21:1, so the guard below fails the build if a pressed
+  // row is ever drawn in the quiet colour.
+  bad = bad + pair("settings_row_pressed", screen::pressed_text_colour(), screen::pressed_fill());
+  if screen::pressed_text_colour() == screen::muted() { bad = bad + 1; }
+  if screen::pressed_fill() == screen::card() { bad = bad + 1; }
+
   // AND THE HIGHLIGHTED ROW IS NOT GOLD: the guard that goes red if the old pair comes back.
   if screen::row_text_colour(true, true) == screen::gold() { bad = bad + 1; }
   if screen::row_text_colour(true, false) == screen::gold() { bad = bad + 1; }
