@@ -1,0 +1,229 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Bounded little-endian GGUF v3 metadata inspection; does not load or execute weights.
+import binio;
+
+pub struct TensorInfo {
+  pub name: string,
+  pub dimensions: Vec<uint64>,
+  pub storage_type: int64,
+  pub offset: uint64,
+}
+
+// Raw value bounds in the metadata prefix, including any string/array framing.
+pub struct Entry {
+  pub name: string,
+  pub kind: int64,
+  pub start: uint64,
+  pub end: uint64,
+}
+
+pub struct Header {
+  pub version: int64,
+  pub architecture: string,
+  pub alignment: int64,
+  pub metadata: Vec<Entry>,
+  pub data_offset: uint64,
+  pub tensors: Vec<TensorInfo>,
+}
+
+fn take(data: bytes, pos: &mut int64, n: int64) -> Result<int64> {
+  if n < 0 || n > binio::len(data) - *pos { return core::err("gguf::truncated", "metadata exceeds the available prefix"); }
+  let start = *pos;
+  *pos += n;
+  return core::ok(start);
+}
+
+fn u32(data: bytes, pos: &mut int64) -> Result<int64> {
+  let at = take(data, pos, 4)?;
+  return core::ok(binio::u32_le_at(data, at) ?? 0);
+}
+
+fn u64(data: bytes, pos: &mut int64) -> Result<uint64> {
+  let at = take(data, pos, 8)?;
+  return core::ok(binio::u64_le_at(data, at) ?? 0);
+}
+
+fn text_size(data: bytes, pos: &mut int64) -> Result<int64> {
+  let n = u64(data, pos)?;
+  if n > (binio::len(data) - *pos) as uint64 { return core::err("gguf::truncated", "string exceeds the available prefix"); }
+  return core::ok(n as int64);
+}
+
+fn text(data: bytes, pos: &mut int64) -> Result<string> {
+  let n = text_size(data, pos)?;
+  let at = take(data, pos, n)?;
+  let raw = binary::slice(data, at as uint64, (at + n) as uint64)?;
+  return binary::to_utf8(raw);
+}
+
+fn fixed_width(kind: int64) -> int64 {
+  if kind == 0 || kind == 1 || kind == 7 { return 1; }
+  if kind == 2 || kind == 3 { return 2; }
+  if kind == 4 || kind == 5 || kind == 6 { return 4; }
+  if kind >= 10 && kind <= 12 { return 8; }
+  return 0;
+}
+
+fn skip_value(data: bytes, pos: &mut int64, kind: int64) -> Result<int64> {
+  let w = fixed_width(kind);
+  if w != 0 { return take(data, pos, w); }
+  if kind == 8 {
+    let n = text_size(data, pos)?;
+    return take(data, pos, n);
+  }
+  if kind != 9 { return core::err("gguf::type", "unknown metadata type"); }
+  let element = u32(data, pos)?;
+  let count = u64(data, pos)?;
+  let width = fixed_width(element);
+  if width != 0 {
+    if count > ((binio::len(data) - *pos) / width) as uint64 { return core::err("gguf::truncated", "array exceeds the available prefix"); }
+    return take(data, pos, (count as int64) * width);
+  }
+  if element != 8 { return core::err("gguf::type", "unsupported metadata array element type"); }
+  if count > ((binio::len(data) - *pos) / 8) as uint64 { return core::err("gguf::truncated", "array exceeds the available prefix"); }
+  for i in 0..count {
+    let n = text_size(data, pos)?;
+    let skipped = take(data, pos, n)?;
+  }
+  return core::ok(*pos);
+}
+
+fn valid_alignment(n: int64) -> bool {
+  // Bound the padding; the default is 32. Current ggml expects a power of two.
+  return n > 0 && n <= 65536 && (n & (n - 1)) == 0;
+}
+
+pub fn parse_prefix(data: bytes, file_size: uint64) -> Result<Header> {
+  if binary::len(data) > file_size { return core::err("gguf::size", "prefix is longer than the whole file"); }
+  var pos: int64 = 0;
+  let magic = u32(data, &mut pos)?;
+  if magic != 1179993927 { return core::err("gguf::magic", "expected GGUF magic"); }
+  let version = u32(data, &mut pos)?;
+  if version != 3 { return core::err("gguf::version", "only little-endian GGUF v3 is supported"); }
+  let n_tensors = u64(data, &mut pos)?;
+  let n_metadata = u64(data, &mut pos)?;
+  if n_tensors > 65536 || n_metadata > 65536 { return core::err("gguf::limit", "too many descriptors or metadata entries"); }
+  var arch = "";
+  var alignment: int64 = 32;
+  var saw_arch = false;
+  var saw_align = false;
+  var entries: Vec<Entry> = Vec::new();
+  for i in 0..n_metadata {
+    let name = text(data, &mut pos)?;
+    let kind = u32(data, &mut pos)?;
+    let start = pos as uint64;
+    if name == "general.architecture" {
+      if kind != 8 || saw_arch { return core::err("gguf::type", "invalid general.architecture field"); }
+      arch = text(data, &mut pos)?;
+      saw_arch = true;
+    } else if name == "general.alignment" {
+      if kind != 4 || saw_align { return core::err("gguf::type", "invalid general.alignment field"); }
+      alignment = u32(data, &mut pos)?;
+      if !valid_alignment(alignment) { return core::err("gguf::alignment", "unsupported tensor alignment"); }
+      saw_align = true;
+    } else {
+      let unused = skip_value(data, &mut pos, kind)?;
+    }
+    entries.push(Entry { name: name, kind: kind, start: start, end: pos as uint64 });
+  }
+  var tensors: Vec<TensorInfo> = Vec::new();
+  var prev: uint64 = 0;
+  for i in 0..n_tensors {
+    let name = text(data, &mut pos)?;
+    let rank = u32(data, &mut pos)?;
+    if rank < 1 || rank > 4 { return core::err("gguf::shape", "tensor rank must be one to four"); }
+    var dims: Vec<uint64> = Vec::new();
+    for j in 0..rank {
+      let d = u64(data, &mut pos)?;
+      if d == 0 || d > 9223372036854775807 { return core::err("gguf::shape", "invalid tensor dimension"); }
+      dims.push(d);
+    }
+    let typ = u32(data, &mut pos)?;
+    let offset = u64(data, &mut pos)?;
+    if offset % (alignment as uint64) != 0 || (i == 0 && offset != 0) || (i != 0 && offset <= prev) {
+      return core::err("gguf::offset", "tensor offsets must start at zero and increase in alignment units");
+    }
+    if offset >= file_size { return core::err("gguf::offset", "tensor starts beyond end of file"); }
+    prev = offset;
+    tensors.push(TensorInfo { name: name, dimensions: dims, storage_type: typ, offset: offset });
+  }
+  var base = pos as uint64;
+  if n_tensors != 0 {
+    let align = alignment as uint64;
+    base = ((base + align - 1) / align) * align;
+    if base >= file_size || prev >= file_size - base { return core::err("gguf::offset", "tensor starts beyond end of file"); }
+  }
+  return core::ok(Header { version: version, architecture: arch, alignment: alignment, metadata: entries, data_offset: base, tensors: tensors });
+}
+
+pub fn inspect(path: string, max_prefix: int64) -> Result<Header> {
+  if max_prefix < 24 || max_prefix > 16777216 { return core::err("gguf::limit", "max_prefix must be 24 to 16777216 bytes"); }
+  let size = fs::size(path)?;
+  let data = fs::read_range(path, 0, max_prefix)?;
+  return parse_prefix(data, size);
+}
+
+pub fn find_metadata(h: &Header, name: string) -> ?uint64 {
+  for i in 0..h.metadata.len() {
+    if h.metadata[i].name == name { return i; }
+  }
+  return none;
+}
+
+fn check_entry(data: bytes, entry: &Entry, kind: int64) -> Result<int64> {
+  if entry.kind != kind { return core::err("gguf::type", "unexpected metadata entry type"); }
+  if entry.start > entry.end || entry.end > binary::len(data) {
+    return core::err("gguf::truncated", "metadata value exceeds the available prefix");
+  }
+  return core::ok(entry.start as int64);
+}
+
+pub fn metadata_string(data: bytes, entry: &Entry) -> Result<string> {
+  var pos = check_entry(data, entry, 8)?;
+  let value = text(data, &mut pos)?;
+  if (pos as uint64) != entry.end { return core::err("gguf::size", "metadata entry has the wrong length"); }
+  return core::ok(value);
+}
+
+pub fn metadata_u32(data: bytes, entry: &Entry) -> Result<int64> {
+  var pos = check_entry(data, entry, 4)?;
+  let value = u32(data, &mut pos)?;
+  if (pos as uint64) != entry.end { return core::err("gguf::size", "metadata entry has the wrong length"); }
+  return core::ok(value);
+}
+
+// Streaming cursor: token ID is the index of each returned string, in file order.
+pub struct StringArray {
+  pos: int64,
+  end: int64,
+  remaining: uint64,
+}
+
+pub fn string_array(data: bytes, entry: &Entry) -> Result<StringArray> {
+  var pos = check_entry(data, entry, 9)?;
+  let element = u32(data, &mut pos)?;
+  if element != 8 { return core::err("gguf::type", "expected an array of strings"); }
+  let count = u64(data, &mut pos)?;
+  let end = entry.end as int64;
+  if pos > end || count > ((end - pos) / 8) as uint64 || (count == 0 && pos != end) {
+    return core::err("gguf::size", "invalid string array length");
+  }
+  return core::ok(StringArray { pos: pos, end: end, remaining: count });
+}
+
+pub fn remaining_strings(a: &StringArray) -> uint64 { return a.remaining; }
+
+pub fn next_string(data: bytes, a: &mut StringArray) -> Result<?string> {
+  if a.remaining == 0 { return core::ok(none); }
+  var pos = a.pos;
+  let n = text_size(data, &mut pos)?;
+  if pos > a.end || n > a.end - pos || (a.remaining == 1 && n != a.end - pos) {
+    return core::err("gguf::size", "string exceeds its metadata entry");
+  }
+  let raw = binary::slice(data, pos as uint64, (pos + n) as uint64)?;
+  let value = binary::to_utf8(raw)?;
+  a.pos = pos + n;
+  a.remaining -= 1;
+  let result: ?string = value;
+  return core::ok(result);
+}
