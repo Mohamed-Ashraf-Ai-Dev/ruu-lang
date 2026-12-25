@@ -29,6 +29,9 @@ fi
 if ! node bin/ruu.js test apps/mawaqit/proof/layout_test.ruu --module-root=apps/mawaqit; then
   bad "the layout tests failed: the six rows do not fit some screen"
 fi
+if ! node bin/ruu.js test apps/mawaqit/proof/alarm_test.ruu --module-root=apps/mawaqit; then
+  bad "the alarm-plan tests failed: a prayer is armed at the wrong instant or the wrong day"
+fi
 if ! node bin/ruu.js run apps/mawaqit/proof/selftest.ruu --module-root=apps/mawaqit > /tmp/mawaqit-selftest.txt 2>&1; then
   bad "the host selftest did not run"
 fi
