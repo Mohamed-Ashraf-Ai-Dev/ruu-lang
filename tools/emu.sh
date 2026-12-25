@@ -1086,12 +1086,25 @@ app_stage() {
 # and then CHECKED, and a state that was not reached is reported as not reached. A screenshot is
 # never relabelled into a state it does not show.
 surface_geom() { # <pkg>: the app window's frame as "left,top,right,bottom", or empty
-  adb shell dumpsys window windows 2>/dev/null | tr -d '\r' | awk -v p="$1" '
+  # THE FIELD IS SPELLED DIFFERENTLY ON DIFFERENT API LEVELS, and the first version of this function
+  # only knew one of them: it looked for "frame=[" and this platform prints "mFrame=[", so it returned
+  # nothing and every capture that needed a coordinate was skipped (run 51746863521, taps.txt). Both
+  # spellings are accepted now, and when neither is found the candidate lines are written into
+  # taps.txt, so the next failure says what the dump actually looked like instead of only that it
+  # could not be read.
+  local out
+  out=$(adb shell dumpsys window windows 2>/dev/null | tr -d '\r' | awk -v p="$1" '
     index($0, p) && /Window\{/ { f=1 }
-    f && /frame=\[/ {
-      line=$0; sub(/.*frame=\[/, "", line); sub(/\]\[/, ",", line); sub(/\].*/, "", line);
+    f && /[mM]?[Ff]rame=\[/ {
+      line=$0; sub(/.*[Ff]rame=\[/, "", line); sub(/\]\[/, ",", line); sub(/\].*/, "", line);
       print line; exit
-    }'
+    }')
+  if [ -z "$out" ]; then
+    { echo "surface_geom: no [m]Frame= line for $1 in dumpsys window windows; the lines that mention it were:";
+      adb shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep -F "$1" | head -6 | sed 's/^/    /';
+    } >> "$SHOTS/taps.txt"
+  fi
+  printf '%s' "$out"
 }
 
 same_frame() { # <a.png> <b.png>: 0 when the two files are byte-identical
@@ -1102,9 +1115,10 @@ extra_captures() { # <pkg>
   local pkg="$1" geom left top right bottom sw sh k cx cy out line
   geom=$(surface_geom "$pkg")
   if [ -z "$geom" ]; then
-    echo "::error::could not read $pkg's window frame, so the settings tap has no derived coordinate: the extra captures are skipped rather than guessed" | tee -a "$SHOTS/taps.txt"
-    return 0
-  fi
+    # ONE CAPTURE NEEDS A COORDINATE AND THE OTHER FOUR DO NOT. Refusing all five because the tap had
+    # nowhere to land is what cost run 51746863521 four pictures it could have taken.
+    echo "::warning::could not read $pkg's window frame, so the settings tap has no derived coordinate and only that capture is skipped; the Sunrise, done-card, calm and 720 captures do not need it and follow" | tee -a "$SHOTS/taps.txt"
+  else
   IFS=, read -r left top right bottom <<EOF
 $geom
 EOF
@@ -1125,6 +1139,8 @@ EOF
   fi
   adb shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
   sleep 1
+
+  fi
 
   # THE SUNRISE STATE, which no frame has shown and which is the one that was worst. The next slot is
   # the first one at or after the current minute, so a clock ten minutes before sunrise makes Sunrise
