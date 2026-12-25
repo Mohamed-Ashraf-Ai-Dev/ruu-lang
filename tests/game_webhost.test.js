@@ -68,7 +68,7 @@ for (const prog of ['webaudio_test.ruu', 'gamepad_test.ruu']) {
   test(`${prog}: llvm refuses to build`, { skip: !HAVE_ZIG && 'RUU_ZIG is not set' }, () => {
     const b = sh(process.execPath, [RUU, 'build', '--backend=llvm', `--out=${join(dir, 'llvm-' + prog)}`, P(prog)]);
     assert.notEqual(b.status, 0);
-    assert.match(b.stderr, /error\[E-BACKEND\]: llvm cannot compile Fn at \d+:\d+: extern JS functions need a host/);
+    assert.match(b.stderr, /error\[E-BACKEND\]: llvm cannot compile Fn: extern JS functions need a host/);
   });
   test(`${prog}: a wasm build run in node stops with a located host error`, { skip: !HAVE_ZIG && 'RUU_ZIG is not set' }, () => {
     const out = join(dir, 'wasm-' + prog);

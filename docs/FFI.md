@@ -191,9 +191,9 @@ adopted and freed.
 $ ruu run app.ruu
 app.ruu:13:30: runtime error [extern] extern "C" functions need the native llvm backend; build with --backend=llvm --link=<library>
 $ ruu build app.ruu --backend=js --out=jsbuild
-app.ruu:3:1: error[E-BACKEND]: js cannot compile Fn at 3:1: extern "C" function 'mylib_add' needs the native llvm backend (--backend=llvm --link=<library>); JavaScript cannot call C libraries
+app.ruu:3:1: error[E-BACKEND]: js cannot compile Fn: extern "C" function 'mylib_add' needs the native llvm backend (--backend=llvm --link=<library>); JavaScript cannot call C libraries
 $ ruu build missing.ruu --backend=llvm --link=libmylib.a --out=miss
-missing.ruu:1:1: error[E-BACKEND]: llvm cannot compile Fn at 1:1: the C symbol 'no_such_symbol' is not defined in libmylib.a
+missing.ruu:1:1: error[E-BACKEND]: llvm cannot compile Fn: the C symbol 'no_such_symbol' is not defined in libmylib.a
 ```
 
 The interpreter checks the program and traps when the call is reached, because it has no way to load

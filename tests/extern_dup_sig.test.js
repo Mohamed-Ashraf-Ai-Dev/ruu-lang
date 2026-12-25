@@ -43,7 +43,7 @@ test('the duplicate-extern refusal names the line and column of the declaration'
   const { b } = build('(ms: int64) -> int64');
   const out = String(b.stdout) + String(b.stderr);
   assert.match(out, /m\.ruu:2:\d+: error\[E-BACKEND\]/);
-  assert.match(out, /cannot compile Fn at 2:\d+:/);
+  assert.match(out, /cannot compile Fn: /);
 });
 
 // Not covered here, on purpose, and this note is the reason: the C-callback thunk refusal

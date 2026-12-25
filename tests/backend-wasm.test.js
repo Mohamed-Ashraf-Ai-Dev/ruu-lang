@@ -379,7 +379,7 @@ test('a refusal from the shared lowering names wasm, not llvm', opts, () => {
   const path = tempProgram('trait Shape { fn area(&self) -> int32; }\nstruct Sq { s: int32 }\nimpl Shape for Sq { fn area(&self) -> int32 { return self.s * self.s; } }\nfn mk() -> dyn Shape { return Sq { s: 2 }; }\nfn main() { let d = mk(); print(to_string(d.area())); }');
   const r = spawnSync(process.execPath, ['bin/ruu.js', 'build', path, '--backend=wasm', '--out=' + tempDir()], { encoding: 'utf8' });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /main\.ruu:4:12: error\[E-BACKEND\]: wasm cannot compile DynType at 4:12: return type this backend cannot represent \(dyn Shape\)/);
+  assert.match(r.stderr, /main\.ruu:4:12: error\[E-BACKEND\]: wasm cannot compile DynType: return type this backend cannot represent \(dyn Shape\)/);
 });
 
 test('crypto::sha512: empty, single-block, padding-boundary and multi-block inputs match ruu run on wasm32', opts, () => {

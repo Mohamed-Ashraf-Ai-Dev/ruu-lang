@@ -1455,7 +1455,7 @@ test('a by-value trait object refusal names the type at the return annotation', 
   const r = spawnSync(process.execPath, ['bin/ruu.js', 'build', path, '--backend=llvm', '--out=' + tempDir()], { encoding: 'utf8' });
   assert.equal(r.status, 1);
   // The refusal is located at the return annotation and names the type, not "(unknown)".
-  assert.match(r.stderr, /main\.ruu:4:12: error\[E-BACKEND\]: llvm cannot compile DynType at 4:12: return type this backend cannot represent \(dyn Shape\)/);
+  assert.match(r.stderr, /main\.ruu:4:12: error\[E-BACKEND\]: llvm cannot compile DynType: return type this backend cannot represent \(dyn Shape\)/);
 });
 test('contracts: requires, ensures and old() snapshots run exactly as ruu run runs them', opts, () => {
   sameAll(`

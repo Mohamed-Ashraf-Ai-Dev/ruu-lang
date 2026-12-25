@@ -81,5 +81,5 @@ test('ruu build writes the artifact to --out', () => {
 test('a backend rejection carries the node and the reason', () => {
   const e = new UnsupportedByBackend('js', { type: 'Closure', line: 4, col: 9 }, 'closures are not in this backend yet');
   assert.ok(e instanceof BackendError);
-  assert.match(e.message, /js cannot compile Closure at 4:9: closures/);
+  assert.match(e.message, /js cannot compile Closure: closures/);
 });

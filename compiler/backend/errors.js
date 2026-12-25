@@ -11,8 +11,12 @@ export class BackendError extends Error {
 
 export class UnsupportedByBackend extends BackendError {
   constructor(backend, node, why) {
-    const at = node && node.line ? ` at ${node.line}:${node.col ?? 1}` : '';
-    super(`${backend} cannot compile ${node ? node.type : 'this node'}${at}: ${why}`);
+    // NO POSITION IN THE MESSAGE. The diagnostic that renders this already prefixes file:line:col, so
+    // carrying ` at L:C` here printed the position twice - "/tmp/x.ruu:3:9: error[E-BACKEND]: llvm
+    // cannot compile StringLit at 3:9: ..." - and a reader who greps the line the message names finds
+    // a line that is already in the prefix. The class still CARRIES line and col for a caller that
+    // wants them; it just does not spell them into a sentence the renderer will spell again.
+    super(`${backend} cannot compile ${node ? node.type : 'this node'}: ${why}`);
     this.name = 'UnsupportedByBackend';
     this.backend = backend;
     this.nodeType = node ? node.type : null;

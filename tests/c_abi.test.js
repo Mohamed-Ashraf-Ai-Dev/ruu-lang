@@ -176,7 +176,7 @@ test('extern "C": ruu run, js and wasm refuse with a located error (four-way ref
   const i = ruu('run', f);
   assert.equal(i.status, 1);
   assert.match(i.stderr, /refuse\.ruu:2:\d+: runtime error \[extern\] extern "C" functions need the native llvm backend/);
-  for (const [backend, re] of [['js', /js cannot compile Fn at 1:1: extern "C" function 'mylib_add' needs the native llvm backend/], ['wasm', /wasm cannot compile Fn at 1:1: extern "C" function 'mylib_add' cannot run in a wasm module/]]) {
+  for (const [backend, re] of [['js', /js cannot compile Fn: extern "C" function 'mylib_add' needs the native llvm backend/], ['wasm', /wasm cannot compile Fn: extern "C" function 'mylib_add' cannot run in a wasm module/]]) {
     const b = ruu('build', f, `--backend=${backend}`, `--out=${join(dir, 'r-' + backend)}`);
     assert.notEqual(b.status, 0);
     assert.match(b.stderr, re);
