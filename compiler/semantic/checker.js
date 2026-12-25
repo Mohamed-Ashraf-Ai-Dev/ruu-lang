@@ -1760,6 +1760,14 @@ export class Checker {
     // A Vec is built from an array explicitly; the literal is the commonest way a newcomer
     // writes a populated one, and `Vec::from` is the operation the message has to name.
     if (expected && ty.show(expected).startsWith('Vec') && found?.k === 'array') return '; wrap the array: `Vec::from([...])`';
+    // The wall a newcomer meets right after the first compile: a standard call answers a Result
+    // or an optional, and the value they wanted is inside it. Name the two ways out.
+    if (found && ty.show(found).startsWith('Result') && !ty.show(expected).startsWith('Result')) {
+      return '; read it with `?` in a function that returns a Result, or with `core::unwrap_or(r, fallback)`';
+    }
+    if (found?.k === 'opt' && expected?.k !== 'opt') {
+      return '; read it with `?? fallback`, or with `match`';
+    }
     return '';
   }
   expectBool(e) {

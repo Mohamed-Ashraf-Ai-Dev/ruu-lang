@@ -14,7 +14,7 @@ export const ADVICE = {
   E0103: 'A type alias cannot be defined in terms of itself; write the type out, or use a struct.',
 
   // types, expressions, calls, patterns, traits
-  E0200: 'There are no implicit conversions: make both sides the same type, or write the conversion with `as` where the value comes from a variable. A `Vec` is built from an array with `Vec::from([a, b])`, and an empty one with `Vec::new()`.',
+  E0200: 'There are no implicit conversions: make both sides the same type, or write the conversion with `as` where the value comes from a variable. A `Vec` is built from an array with `Vec::from([a, b])`, and an empty one with `Vec::new()`. A `Result` and an optional carry their value inside: read a `Result` with `?` in a function that returns one, or with `core::unwrap_or(r, fallback)`, and an optional with `?? fallback`.',
   E0201: 'One operand has the wrong type for the operator: read the two types in the message and convert the side that is wrong (`as` for numbers, `&` to borrow). `??` is for an optional, not a `Result`: use `core::unwrap_or(r, fallback)` or match the `Result`.',
   E0202: 'Annotate the binding or the parameter: `let x: int64 = ...`, or a function signature, so the type is decided by the code rather than guessed. An empty array literal has no element type of its own: for an empty Vec write `Vec::new()`, and for an empty array write the array type, as in `let a: [int64; 0] = []`.',
   E0203: '`let` needs a value: write `let x = <expr>;`, or `var x: T;` if you meant an uninitialised mutable local.',
