@@ -4815,7 +4815,15 @@ export default {
   ],
   rejects: [
     'a Vec or fixed array of int128, a closure capture of a 128-bit local, and mixed 128-bit and 64-bit operators',
-    'trait objects by value, comparing trait objects, a generic function as a value',
+    // COMPARING TRAIT OBJECTS IS REFUSED BY THE CHECKER, NOT HERE, and the difference is the whole
+    // bug this line used to hide: this register said "refused" while `&dyn Trait == &dyn Trait`
+    // compiled and answered. The reference was lowered as a pointer comparison, so the backend's own
+    // eqSlot guard (which does refuse a by-value dyn) was never reached - the second word of the fat
+    // pointer, the vtable, is what survived, and two Sq values holding 2 and 5 compared equal. A
+    // register that says refused is not a refusal. The rule is E0301 in the checker now, so every
+    // backend inherits one answer; the eqSlot guards stay for a by-value dyn the checker can still
+    // hand here.
+    'trait objects by value, a generic function as a value, and comparing trait objects (refused by the checker, E0301, so every backend answers the same)',
     'Result of a user enum; fs, random and os::exit natives on the Windows and Android targets',
   ],
   executable: true,
