@@ -385,8 +385,14 @@ fn txt(a: &App) -> Txt {
 // light #C0C5CF on #F7F8FA (1.63:1, was #DDDFE4 at 1.25:1), dark #45484E on #121212 (2.04:1,
 // was #3A3F49 at 1.77:1).
 fn theme(a: &App) -> kit::Theme {
-  var t = kit::light();
-  if a.dark { t = kit::dark(); }
+  // This app's look predates docs/PALETTE.md and was approved as it is, so it pins the colours it
+  // was built with instead of taking the kit ramp: 0xFAFAFA page, 0x0066CC accent, 0x121212 dark
+  // page. Moving it onto the ramp is a visible change to a screen the user has already seen, so it
+  // is a decision with a frame in front of it, not a refactor. The overrides below still apply.
+  var t = kit::Theme { bg: 0xFAFAFA, fg: 0x1A1A1A, accent: 0x0066CC, card_bg: 0xFFFFFF, card_fg: 0x1A1A1A,
+    muted: 0x6B7080, border: 0xE5E9F0, danger: 0xDC3C26, hint: 0x6B6D64, control: 0x8A8F84 };
+  if a.dark { t = kit::Theme { bg: 0x121212, fg: 0xF5F5F5, accent: 0x66A3FF, card_bg: 0x1E1E1E, card_fg: 0xF5F5F5,
+    muted: 0x9CA0A8, border: 0x374151, danger: 0xEF3C44, hint: 0x9AA5B6, control: 0xA7B2C4 }; }
   if a.dark {
     t.muted = 0xC7CBD4;
     t.border = 0x45484E;
