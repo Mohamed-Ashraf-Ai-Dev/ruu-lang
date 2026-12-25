@@ -18672,6 +18672,12 @@ static char* std_case(const char* s, int upper) {
     for (uint32_t k = 0; k < cnt; k++) o = std_put_cp(o, upper ? ruu_up_V[base + k] : ruu_low_V[base + k]);
   }
   *o = 0;
+  // The decode buffer is scratch: it is read on every iteration above and owned by nobody, so it is
+  // freed here, before the one return this function has. It was allocated and never freed, which made
+  // every to_upper and to_lower leak 4(n+1) bytes per call - one block - while the caller's side of
+  // the same run was correct: the argument and the result were both freed. That is the shape a row
+  // about the CALLER's blocks cannot see, because the block belongs to the native.
+  ruu_rt_free(cp);
   return out;
 }
 char* ruu_std_str_to_upper(const char* s) { return std_case(s, 1); }
