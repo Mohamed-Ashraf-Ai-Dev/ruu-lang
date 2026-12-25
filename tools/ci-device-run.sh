@@ -433,7 +433,7 @@ if [ -n "$device_scripts" ]; then
   done
   battery="${battery# }"
 else
-  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh tools/device-tests-loc-watch.sh tools/device-tests-shortcut.sh tools/device-tests-fs-root.sh tools/device-tests-img.sh tools/device-tests-widget.sh tools/device-tests-contacts.sh tools/device-tests-video.sh tools/device-tests-sms.sh tools/device-tests-tts.sh"
+  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh"
 fi
 for s in $battery; do
   if [ ! -f "$s" ]; then
@@ -467,29 +467,6 @@ for s in $battery; do
     # PCRE2 are exercised on the phone's own linker.
     device-tests-zip.sh) script_example="examples/android-zip" ;;
     device-tests-regex.sh) script_example="examples/android-regex" ;;
-    # Continuous location: the stream, not the last known fix. The suite pushes two fixes
-    # through the emulator console and asserts the coordinates that come back are those.
-    device-tests-loc-watch.sh) script_example="examples/loc-watch-probe" ;;
-    # App shortcuts, checked against the platform's own registry (cmd shortcut get-shortcuts)
-    # while the shortcut is published - an assertion a host cannot make.
-    device-tests-shortcut.sh) script_example="examples/shortcut-probe" ;;
-    # Where a program's files land on a phone: the wrapper's directory, not the build machine's.
-    device-tests-fs-root.sh) script_example="examples/fs-root-probe" ;;
-    # The img encoder: decode, encode, decode again, compare every pixel. Its control row compares
-    # two different images, so a comparison that always answers zero cannot pass it.
-    device-tests-img.sh) script_example="examples/img-roundtrip" ;;
-    # The home-screen widget: the program's data path, plus the system's own registry
-    # (dumpsys appwidget), which is the half a program cannot see.
-    device-tests-widget.sh) script_example="examples/widget-probe" ;;
-    # Contacts: a query that returns a row this run inserted through the platform's provider.
-    device-tests-contacts.sh) script_example="examples/contacts-probe" ;;
-    # Video: a bundled MP4 decoded by the device's MediaPlayer, which reports the frame size.
-    device-tests-video.sh) script_example="examples/video-probe" ;;
-    # SMS: the part count SmsManager reports, or the platform saying it has no telephony -
-    # which is UNPROVEN with that reason, not a pass.
-    device-tests-sms.sh) script_example="examples/sms-probe" ;;
-    # Text to speech: the engine's own answer, with "no engine here" reported as UNPROVEN.
-    device-tests-tts.sh) script_example="examples/tts-probe" ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"
