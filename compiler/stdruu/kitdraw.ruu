@@ -96,6 +96,28 @@ fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>, fl: &ttf:
     if b.radius > 0 { gfx::fill_round_rect(c, x, y, w, h, b.radius as int32, pack(b.bg, 255)); }
     else { gfx::fill_rect(c, x, y, w, h, pack(b.bg, 255)); }
   }
+  // The outline is drawn inside the box's rect, after its fill and before its children, so a
+  // stroked card keeps the size layout gave it and its content still paints over the edge.
+  //
+  // ITS OUTER EDGE IS THE BOX'S EDGE. The stroke is drawn flush at row 0 and column 0 and grows
+  // inwards, so with an odd width the extra pixel goes inside the box and never outside it. The
+  // first version inset by floor(width/2), which for a 3 px stroke left one row of the box's own
+  // fill between the page and the border - card fill on page is 1.11:1, so the visible edge was a
+  // faint line, a gap, then the border, and the corner read soft at 4x. Flush is the honest edge:
+  // what bounds the surface is the surface's own outline. It is also deterministic, where an inset
+  // that depends on whether the width is odd is a rounding accident waiting to surprise someone.
+  if b.stroke >= 0 && b.stroke_w > 0 && w > 0 && h > 0 {
+    let t = b.stroke_w as int32;
+    if t * 2 <= w && t * 2 <= h {
+      if b.radius > 0 { gfx::stroke_round_rect(c, x, y, w, h, b.radius as int32, t, pack(b.stroke, 255)); }
+      else {
+        gfx::fill_rect(c, x, y, w, t, pack(b.stroke, 255));
+        gfx::fill_rect(c, x, y + h - t, w, t, pack(b.stroke, 255));
+        gfx::fill_rect(c, x, y, t, h, pack(b.stroke, 255));
+        gfx::fill_rect(c, x + w - t, y, t, h, pack(b.stroke, 255));
+      }
+    }
+  }
   if b.img >= 0 && (b.img as uint64) < imgs.len() {
     comp::blit_img_scaled(c, &imgs[b.img as uint64], x, y, w, h);
   }
