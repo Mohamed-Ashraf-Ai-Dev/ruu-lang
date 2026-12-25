@@ -83,6 +83,53 @@ pub fn config(blob: bytes, h: &gguf::Header) -> Result<Config> {
   return core::ok(Config { n_embd: n_embd, n_layer: n_layer, n_head: n_head, n_head_kv: n_head_kv, head_dim: head_dim, n_ff: n_ff, rope_dim: rope_dim, n_vocab: n_vocab, context: context, eps: eps, freq_base: freq_base });
 }
 
+pub struct W {
+  kind: uint64,
+  start: uint64,
+  width: uint64,
+  height: uint64,
+  row_bytes: uint64,
+}
+
+// A tensor's location and shape, without touching its values.
+fn locate(blob: bytes, h: &gguf::Header, name: string, width: uint64, height: uint64) -> Result<W> {
+  let at = gguf_weights::find(h, name);
+  if at == none { return core::err("llama::weight", "missing " + name); }
+  let id = at ?? 0;
+  let dims = &h.tensors[id].dimensions;
+  if dims.len() == 0 || dims.len() > 2 || dims[0] != width || (dims.len() == 1 && height != 1) || (dims.len() == 2 && dims[1] != height) {
+    return core::err("llama::shape", "wrong shape: " + name);
+  }
+  let kind = h.tensors[id].storage_type as uint64;
+  let start = gguf::tensor_file_offset(h, id) ?? binary::len(blob);
+  let row = gguf_quant::tensor_bytes(kind, width)?;
+  let span = gguf_quant::tensor_bytes(kind, width * height)?;
+  if start > binary::len(blob) || span > binary::len(blob) - start {
+    return core::err("llama::bounds", "tensor outside the model buffer: " + name);
+  }
+  return core::ok(W { kind: kind, start: start, width: width, height: height, row_bytes: row });
+}
+
+// A threshold above which a tensor is never materialised: at 768 wide the output projection is
+// 24.6M values, 196 MB as float64, and holding it whole is what kept a 110M model from running.
+fn dense_limit() -> uint64 { return 262144; }
+
+// Rows `first` to `first + count` of a tensor, decoded. Used for the embedding table, where only
+// the prompt's own rows are ever needed.
+fn rows(blob: bytes, w: &W, first: uint64, count: uint64) -> Result<Vec<float64>> {
+  if first + count > w.height { return core::err("llama::bounds", "row range outside the tensor"); }
+  return gguf_quant::decode(blob, w.kind, w.start + first * w.row_bytes, w.width * count);
+}
+
+// The product with a whole tensor: block at a time when it is large, materialised when it is small.
+fn multiply(x: &Vec<float64>, blob: bytes, w: &W) -> Result<Vec<float64>> {
+  if w.width * w.height > dense_limit() {
+    return gguf_quant::matvec(x, blob, w.kind, w.start, w.width, w.height);
+  }
+  let values = gguf_quant::decode(blob, w.kind, w.start, w.width * w.height)?;
+  return core::ok(project(x, &values, w.width, w.height));
+}
+
 // One tensor's values, in float64, whatever storage type it is in.
 fn values(blob: bytes, h: &gguf::Header, name: string, width: uint64, height: uint64) -> Result<Vec<float64>> {
   let at = gguf_weights::find(h, name);
@@ -200,11 +247,12 @@ pub fn logits(blob: bytes, h: &gguf::Header, cfg: &Config, ids: &Vec<uint64>) ->
   for i in 0..ids.len() {
     if ids[i] >= cfg.n_vocab { return core::err("llama::ids", "token id outside the vocabulary"); }
   }
-  let emb = values(blob, h, "token_embd.weight", cfg.n_embd, cfg.n_vocab)?;
+  // Only the prompt's own embedding rows are decoded, never the whole table.
+  let emb = locate(blob, h, "token_embd.weight", cfg.n_embd, cfg.n_vocab)?;
   var x: Vec<float64> = Vec::new();
   for i in 0..ids.len() {
-    let row = ids[i] * cfg.n_embd;
-    for k in 0..cfg.n_embd { x.push(emb[row + k]); }
+    let r = rows(blob, &emb, ids[i], 1)?;
+    for k in 0..cfg.n_embd { x.push(r[k]); }
   }
   let kv_dim = cfg.n_head_kv * cfg.head_dim;
   var layer: uint64 = 0;
@@ -212,28 +260,28 @@ pub fn logits(blob: bytes, h: &gguf::Header, cfg: &Config, ids: &Vec<uint64>) ->
     let p = "blk." + to_string(layer) + ".";
     let anorm = values(blob, h, p + "attn_norm.weight", cfg.n_embd, 1)?;
     let xn = rms(&x, &anorm, cfg.n_embd, cfg.eps);
-    let wq = values(blob, h, p + "attn_q.weight", cfg.n_embd, cfg.n_embd)?;
-    let wk = values(blob, h, p + "attn_k.weight", cfg.n_embd, kv_dim)?;
-    let wv = values(blob, h, p + "attn_v.weight", cfg.n_embd, kv_dim)?;
-    var q = project(&xn, &wq, cfg.n_embd, cfg.n_embd);
-    var k = project(&xn, &wk, cfg.n_embd, kv_dim);
-    let v = project(&xn, &wv, cfg.n_embd, kv_dim);
+    let wq = locate(blob, h, p + "attn_q.weight", cfg.n_embd, cfg.n_embd)?;
+    let wk = locate(blob, h, p + "attn_k.weight", cfg.n_embd, kv_dim)?;
+    let wv = locate(blob, h, p + "attn_v.weight", cfg.n_embd, kv_dim)?;
+    var q = multiply(&xn, blob, &wq)?;
+    var k = multiply(&xn, blob, &wk)?;
+    let v = multiply(&xn, blob, &wv)?;
     rope(&mut q, cfg.n_head, cfg.head_dim, cfg.rope_dim, cfg.freq_base, 0);
     rope(&mut k, cfg.n_head_kv, cfg.head_dim, cfg.rope_dim, cfg.freq_base, 0);
     let context = attention(&q, &k, &v, cfg);
-    let wo = values(blob, h, p + "attn_output.weight", cfg.n_embd, cfg.n_embd)?;
-    let a = project(&context, &wo, cfg.n_embd, cfg.n_embd);
+    let wo = locate(blob, h, p + "attn_output.weight", cfg.n_embd, cfg.n_embd)?;
+    let a = multiply(&context, blob, &wo)?;
     add_in_place(&mut x, &a);
     let fnorm = values(blob, h, p + "ffn_norm.weight", cfg.n_embd, 1)?;
     let n = rms(&x, &fnorm, cfg.n_embd, cfg.eps);
-    let wg = values(blob, h, p + "ffn_gate.weight", cfg.n_embd, cfg.n_ff)?;
-    let wu = values(blob, h, p + "ffn_up.weight", cfg.n_embd, cfg.n_ff)?;
-    let wd = values(blob, h, p + "ffn_down.weight", cfg.n_ff, cfg.n_embd)?;
-    let gate = project(&n, &wg, cfg.n_embd, cfg.n_ff);
-    let up = project(&n, &wu, cfg.n_embd, cfg.n_ff);
+    let wg = locate(blob, h, p + "ffn_gate.weight", cfg.n_embd, cfg.n_ff)?;
+    let wu = locate(blob, h, p + "ffn_up.weight", cfg.n_embd, cfg.n_ff)?;
+    let wd = locate(blob, h, p + "ffn_down.weight", cfg.n_ff, cfg.n_embd)?;
+    let gate = multiply(&n, blob, &wg)?;
+    let up = multiply(&n, blob, &wu)?;
     var act: Vec<float64> = Vec::new();
     for i in 0..gate.len() { act.push(silu(gate[i]) * up[i]); }
-    let down = project(&act, &wd, cfg.n_ff, cfg.n_embd);
+    let down = multiply(&act, blob, &wd)?;
     add_in_place(&mut x, &down);
     layer += 1;
   }
@@ -242,7 +290,6 @@ pub fn logits(blob: bytes, h: &gguf::Header, cfg: &Config, ids: &Vec<uint64>) ->
   var hidden: Vec<float64> = Vec::new();
   for k in 0..cfg.n_embd { hidden.push(x[last * cfg.n_embd + k]); }
   let normed = rms(&hidden, &final_norm, cfg.n_embd, cfg.eps);
-
-  let head = values(blob, h, "output.weight", cfg.n_embd, cfg.n_vocab)?;
-  return core::ok(project(&normed, &head, cfg.n_embd, cfg.n_vocab));
+  let head = locate(blob, h, "output.weight", cfg.n_embd, cfg.n_vocab)?;
+  return multiply(&normed, blob, &head);
 }
