@@ -1450,7 +1450,12 @@ pub fn draw(a: &mut App, c: &mut gfx::Canvas) {
   paint(&a.fk, &mut a.chrome, c, &imgs, a.lh_t, a.lh_b);
 
   if a.detail >= 0 {
-    gfx::fill_rect(c, 0, 0, SW as int32, a.h as int32, gfx::rgba(0, 0, 0, 130));
+    // The scrim. 100, not 130: the coverage blend is moving from linear light to sRGB, and under
+    // sRGB the same 130 renders as a 51% black scrim (the card behind it drops to 125) where it
+    // rendered as a ~30% one before. 100 lands the dimmed card at 155 and the unselected row's ring
+    // behind the sheet at 3.20:1, over the 3.0 floor; under the blend as it is today the same 100
+    // gives a card of 205 and 3.97:1. Both pass, so the value is right on either side of the change.
+    gfx::fill_rect(c, 0, 0, SW as int32, a.h as int32, gfx::rgba(0, 0, 0, 100));
     paint(&a.fk, &mut a.sheet, c, &imgs, a.lh_t, a.lh_b);
   }
 }
