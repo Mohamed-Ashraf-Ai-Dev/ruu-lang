@@ -995,9 +995,20 @@ app_stage() {
   # files directory, written through run-as, and emu_cleanup removes it on the way out whatever
   # happened. An app that does not read it ignores it, so this costs the other stages nothing.
   APP_FLAG_PKG="$pkg"
-  APP_FLAG_FILE="files/mawaqit_glyph_dump.txt"
-  adb shell run-as "$pkg" sh -c "echo 1 > $APP_FLAG_FILE" 2>&1 | tr -d '\r' | tee -a "$SHOTS/taps.txt" || true
-  echo "flag: $APP_FLAG_FILE is set for this run and removed on exit" | tee -a "$SHOTS/taps.txt"
+  APP_FLAG_FILE="/data/data/$pkg/files/mawaqit_glyph_dump.txt"
+  # AN ABSOLUTE PATH, AND A READ BACK, because run 51719148369 wrote this line and proved nothing:
+  # run-as did not start in the app's data directory, so `> files/mawaqit_glyph_dump.txt` failed with
+  # "can't create files/mawaqit_glyph_dump.txt: No such file or directory" - and the line after it said
+  # "flag: ... is set for this run" anyway, because the message was printed unconditionally. The dump
+  # never ran and the artifact claimed it had. A write that is not read back is not a write.
+  flag_out=$(adb shell "run-as $pkg sh -c 'mkdir -p /data/data/$pkg/files; echo 1 > $APP_FLAG_FILE'" 2>&1 | tr -d '\r')
+  [ -n "$flag_out" ] && echo "flag write: $flag_out" | tee -a "$SHOTS/taps.txt"
+  flag_back=$(adb shell "run-as $pkg cat $APP_FLAG_FILE" 2>&1 | tr -d '\r')
+  if [ "$flag_back" = "1" ]; then
+    echo "flag: $APP_FLAG_FILE reads back 1, so the dump runs this launch" | tee -a "$SHOTS/taps.txt"
+  else
+    echo "::error::the glyph-dump switch did not take: $APP_FLAG_FILE reads back '${flag_back:-<nothing>}' instead of 1, so this run will not dump glyphs and the required pattern for them cannot pass" | tee -a "$SHOTS/taps.txt"
+  fi
   launch "$pkg"
   local pid
   pid=$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')
