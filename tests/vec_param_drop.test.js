@@ -19,7 +19,15 @@ import { fileURLToPath } from 'node:url';
 // 4112 B at both sizes, with ruu_rt_vec_free in the IR. It is what proves the counter can see both
 // blocks being released, so the leaking row is about this shape and not about the counter.
 //
-// THE LEAK IS PINNED PENDING A FIX, floor and ceiling, and the fix turns this row red. Two attempts
+// BOTH ROWS ARE FLAT NOW, and the numbers this one used to read are kept in the file and run against
+// the live fixtures on every pass, so a return of the half-free fails here in the words of the
+// defect. The fix is three parts, and the third is the one the first two could not work without: the
+// borrow exemption in the Vec rule (a mention whose parent is a Borrow cannot hand out ownership), the
+// struct rule refusing a Vec outright, and the Vec drop entry carrying borrowCleared so the EXIT path
+// stops skipping it - a Vec parameter read through a borrow always was borrowed, and without that
+// answer the entry was dropped on the way out of any body that returns.
+//
+// Two earlier attempts
 // were measured and rejected before this row was written, and they are recorded here so nobody
 // spends an hour repeating them: passing the generator into onlyVecSafe at the drop site read 2
 // blocks a call for show(mk()) and 3 for the local form and turned tests/passthru-local red (the
@@ -78,10 +86,10 @@ test('the len() control is flat, so the counter can see both blocks released', (
   flat(pair('len', shim()), 'len');
 });
 
-test('a Vec parameter read through a borrow leaks 1.00 block / 24.0 B a call: DECLARED, pending the Vec drop, RED when it lands', () => {
+test('a Vec parameter read through a borrow is flat: the half-free is gone, and its numbers are kept', () => {
   assert.ok(zigOk, 'zig is missing: this row must not be skipped silently');
   assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
-  leaked(pair('borrow', shim()), 'borrow', LEAK_BEFORE_FIX);
+  flat(pair('borrow', shim()), 'borrow');
 });
 
 test('the leak comparator is shown able to fail in both directions, on numbers that really occur', () => {
@@ -89,6 +97,8 @@ test('the leak comparator is shown able to fail in both directions, on numbers t
   assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
   const so = shim();
   const len = pair('len', so), borrow = pair('borrow', so);
-  assert.throws(() => leaked(len, 'len-as-if-leaking', LEAK_BEFORE_FIX), /leaked 0 blocks/);
-  assert.throws(() => leaked({ a: borrow.a, b: { blocks: borrow.a.blocks + 3000, bytes: borrow.a.bytes + 72000 } }, 'synthetic-bigger', LEAK_BEFORE_FIX), /leaked 3000 blocks/);
+  // BELOW: the half-free coming back. The live pair reads flat; the pre-fix numbers must be rejected.
+  assert.throws(() => leaked(borrow, 'borrow-as-if-leaking-again', LEAK_BEFORE_FIX), /leaked 0 blocks/);
+  // ABOVE: a leak larger than the one this row was built on.
+  assert.throws(() => leaked({ a: len.a, b: { blocks: len.a.blocks + 3000, bytes: len.a.bytes + 72000 } }, 'synthetic-bigger', LEAK_BEFORE_FIX), /leaked 3000 blocks/);
 });
