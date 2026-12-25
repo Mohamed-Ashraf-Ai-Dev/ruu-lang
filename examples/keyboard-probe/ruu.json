@@ -1,0 +1,12 @@
+{
+  "name": "ruu_keyboard_probe",
+  "package": "dev.ruu.keyboardprobe",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "entry": "main.ruu",
+  "fullscreen": true,
+  "orientation": "portrait",
+  "minSdk": 24,
+  "targetSdk": 35,
+  "sign": "debug"
+}
