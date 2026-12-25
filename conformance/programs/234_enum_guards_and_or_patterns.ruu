@@ -1,0 +1,18 @@
+// The shape: match guards that read their own bindings, plus or-patterns and a literal pattern in the
+// same match. A backend that evaluates the guard before binding, or tries arms out of order, differs.
+enum E { A(int32), B, C(string) }
+fn f(e: E) -> string {
+  match e {
+    E::A(n) if n > 10 => { return "bigA"; }
+    E::A(n) => { return "A" + to_string(n); }
+    E::B | E::C("x") => { return "bx"; }
+    E::C(s) => { return "C" + s; }
+  }
+}
+fn main() {
+  print(f(E::A(3)));
+  print(f(E::A(30)));
+  print(f(E::B));
+  print(f(E::C("x")));
+  print(f(E::C("y")));
+}
