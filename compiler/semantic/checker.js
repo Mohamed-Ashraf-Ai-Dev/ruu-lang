@@ -698,7 +698,7 @@ export class Checker {
         }
         return { name: 'self', mut: p.mut, ty: p.ref ? ty.ref(!!p.refMut, this.selfType) : this.selfType, isSelf: true };
       }
-      return { name: p.name, mut: p.mut, ty: p.ty ? this.resolveType(p.ty) : ERR };
+      return { name: p.name, mut: p.mut, ty: p.ty ? this.resolveType(p.ty) : ERR, def: p.def ?? null, node: p };
     });
     return { params, ret: f.ret ? this.resolveType(f.ret) : UNIT, node: f };
   }
@@ -1448,6 +1448,12 @@ export class Checker {
       case 'Fn': {
         if (it.generics.length){if(it.isAsync)this.err('E0800','generic async functions are not supported',it);return;}
         const sg = this.sigOf(it);
+        // A parameter default is a value the declaration supplies, so it is a constant literal for
+        // the same reason a struct field default is: it is copied into a call that omits the
+        // argument, and a name in it would resolve where the call is written.
+        for (const p of sg.params) {
+          if (p.def && !isConstDefault(p.def)) this.err('E0239', `the default for parameter '${p.name}' of '${it.name}' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the call is written`, p.def);
+        }
         if(it.isAsync){
           if(it.name.startsWith('test_'))this.err('E0800','async test functions are not supported by the synchronous test runner',it);
           if(it.requires.length||it.ensures.length||sg.params.some(p=>!ty.isPrim(p.ty,'int64'))||(it.name==='main'?sg.ret.k!=='unit':!ty.isPrim(sg.ret,'int64')))this.err('E0800','async gate requires int64 parameters/results, unit main and no contracts',it);
@@ -3011,6 +3017,15 @@ export class Checker {
   }
 
   builtin(e, params, ret) {
+    // A parameter that declares a default may be left out. The call is completed here, where the
+    // argument list is, so every backend keeps seeing a full positional call and none of them has
+    // to know that defaults exist. The value is a constant literal, so the completion allocates
+    // nothing and nobody frees anything.
+    const callee = e.callee?.type === 'Path' && e.callee.segments.length === 1 ? this.fns.get(e.callee.segments[0]) : null;
+    if (callee && e.args.length < params.length && !e.args.some((a) => a.type === 'NamedArg')) {
+      const missing = callee.params.slice(e.args.length);
+      if (missing.every((p) => p.def && isConstDefault(p.def))) for (const p of missing) e.args.push(defaultCopy(p.def));
+    }
     if (e.args.length !== params.length) {
       this.arityErr(params.length, e.args.length, e);
       e.args.forEach((a) => this.expr(a, null));
