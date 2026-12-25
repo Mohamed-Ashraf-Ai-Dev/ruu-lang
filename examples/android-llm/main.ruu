@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// stories15M on the phone: load the model out of the APK's own assets, generate tokens with the
+// runner (weights decoded once, keys and values kept), and draw what it wrote plus how long each
+// token took.
+//
+// The model is bundled as an asset. Put it beside this file before building:
+//   mkdir -p examples/android-llm/assets
+//   cp stories15m-q4_0.gguf examples/android-llm/assets/model.gguf
+//   node bin/ruu.js build android examples/android-llm/main.ruu --package=dev.ruu.llm --type=debug-apk --out=/tmp/apk
+// and the intent is that it lands in the APK's assets/ directory, which is what makes "the model
+// lives in the app" true rather than "the model is pushed to the app".
+//
+// That last step is not there yet: the Android build does not copy a project's assets/ directory
+// into the APK, so today a build of this example produces an APK with no model in it and the
+// program falls back to files/model.gguf. The asset path is exercised instead by
+// tests/gguf_asset.test.js, which serves a real GGUF through the wrapper stand-in and parses it.
+//
+// A build without the asset still runs: the loader answers asset::no_wrapper or asset::not_found
+// and the program falls back to files/model.gguf, which is the path a developer uses to try a
+// different model without rebuilding.
+import asset;
+import gfx;
+import gguf;
+import gguf_load;
+import llama;
+import spm;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+fn argmax(logits: &Vec<float64>) -> int64 {
+  var best: int64 = 0;
+  var at = logits[0];
+  for i in 1..logits.len() { if logits[i] > at { at = logits[i]; best = i as int64; } }
+  return best;
+}
+
+// The model from the APK's assets when there is one, otherwise the file the developer pushed.
+fn load_model(fallback: string, out: &mut Vec<string>) -> Result<gguf_load::Model> {
+  let t0 = os::monotonic_ms();
+  match gguf_load::load_asset("model.gguf", 67108864) {
+    Ok(m) => {
+      out.push("model from assets: " + to_string(m.file_size as int64) + " bytes in " + to_string(os::monotonic_ms() - t0) + " ms");
+      return core::ok(m);
+    },
+    Err(e) => {
+      out.push("assets: " + e.code);
+      match gguf_load::load(fallback, 67108864) {
+        Ok(m) => {
+          out.push("model from file: " + to_string(m.file_size as int64) + " bytes in " + to_string(os::monotonic_ms() - t0) + " ms");
+          return core::ok(m);
+        },
+        Err(e2) => { return core::err(e2.code, e2.message); }
+      }
+    }
+  }
+}
+
+// Returns the generated text and, in `out`, the lines describing the run.
+fn generate(fallback: string, count: uint64, out: &mut Vec<string>) -> Result<string> {
+  let model = load_model(fallback, out)?;
+  let h = model.header;
+  let cfg = llama::config(model.data, &h)?;
+  let tok = spm::load(model.data, &h)?;
+  out.push("layers " + to_string(cfg.n_layer as int64) + " width " + to_string(cfg.n_embd as int64) + " vocab " + to_string(cfg.n_vocab as int64));
+  let t1 = os::monotonic_ms();
+  var r = llama::prepare(model.data, &h, &cfg)?;
+  let t2 = os::monotonic_ms();
+  out.push("prepare " + to_string(t2 - t1) + " ms");
+  let ids = spm::encode(tok, "Once upon a time", true)?;
+  var made: Vec<int64> = Vec::new();
+  var next: uint64 = 0;
+  var i: uint64 = 0;
+  while i < ids.len() {
+    let logits = llama::step(&mut r, model.data, &h, ids[i] as uint64)?;
+    next = argmax(&logits) as uint64;
+    i += 1;
+  }
+  let t3 = os::monotonic_ms();
+  var m: uint64 = 0;
+  while m < count {
+    let logits = llama::step(&mut r, model.data, &h, next)?;
+    next = argmax(&logits) as uint64;
+    made.push(next as int64);
+    m += 1;
+  }
+  let t4 = os::monotonic_ms();
+  out.push(to_string(count as int64) + " tokens in " + to_string(t4 - t3) + " ms (" + to_string((t4 - t3) / (count as int64)) + " ms each)");
+  out.push("keys and values " + to_string(llama::kv_bytes(&r) as int64) + " bytes");
+  return spm::decode(tok, &made);
+}
+
+fn main() {
+  var c = gfx::new_canvas(1080, 2400);
+  gfx::clear(c, gfx::rgb(18, 20, 28));
+  gfx::draw_text_bitmap(c, "Ruu: stories15M in the APK", 40, 80, 4, gfx::rgb(235, 240, 250));
+  var lines: Vec<string> = Vec::new();
+  let made = generate("model.gguf", 8, &mut lines);
+  var y: int32 = 200;
+  for i in 0..lines.len() {
+    gfx::draw_text_bitmap(c, lines[i], 40, y, 3, gfx::rgb(150, 200, 255));
+    y += 70;
+  }
+  match made {
+    Ok(text) => {
+      gfx::draw_text_bitmap(c, "generated:", 40, y + 40, 3, gfx::rgb(235, 240, 250));
+      gfx::draw_text_bitmap(c, text, 40, y + 120, 3, gfx::rgb(180, 255, 180));
+    },
+    Err(e) => {
+      gfx::draw_text_bitmap(c, e.code + ": " + e.message, 40, y + 40, 2, gfx::rgb(255, 150, 150));
+      gfx::draw_text_bitmap(c, "put model.gguf in assets/ or files/", 40, y + 120, 2, gfx::rgb(255, 150, 150));
+    }
+  }
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+    while true { ruu_gfx_sleep(500); }
+  }
+}

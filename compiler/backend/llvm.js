@@ -12271,7 +12271,7 @@ FnGen.prototype.enumConstruct = function (enumName, variantName, args, node) {
 
 // core:: functions that take any type. Each is lowered for the argument types it can
 // handle exactly; any other argument type is refused with a located error.
-const CORE_LOWERED = new Set(['core::is_none', 'core::is_ok', 'core::is_err', 'core::clone', 'core::error_code', 'core::error_message', 'core::unwrap_or', 'core::ok', 'core::err', 'core::type_name', 'core::equal', 'core::to_int', 'core::to_float', 'core::to_bool', 'core::or_else', 'reflect::variant_name', 'reflect::field_names']);
+const CORE_LOWERED = new Set(['core::is_none', 'core::is_ok', 'core::is_err', 'core::clone', 'core::error_code', 'core::error_message', 'core::unwrap_or', 'core::ok', 'core::err', 'core::type_name', 'core::equal', 'core::to_int', 'core::to_float', 'core::to_bool', 'core::or_else', 'reflect::variant_name', 'reflect::field_names', 'reflect::field_types']);
 const isResultTy = (t) => !!t && t.k === 'named' && t.kind === 'enum' && String(t.name).startsWith('Result<');
 // The interpreter's core::type_name, decided from the static type. An optional is "none" or
 // the name of what it holds at run time, and a reference has its own name, so those are refused.
@@ -12327,6 +12327,37 @@ FnGen.prototype.coreAny = function (e, name) {
     const r = this.reg();
     if (names.length === 0) this.ins(`  ${r} = call ptr @ruu_std_str_lines(ptr ${this.g.stringGlobal('')})`);
     else this.ins(`  ${r} = call ptr @ruu_std_str_split(ptr ${this.g.stringGlobal(names.join(','))}, ptr ${this.g.stringGlobal(',')})`);
+    return new V('ptr', r, typeName(e.ty), e.ty);
+  }
+  if (name === 'reflect::field_types') {
+    // The static type of each field, in declaration order, decided from the checked struct - the
+    // same shape as field_names, which is what lets a schema be derived from the type instead of
+    // written beside it. A field whose type has no name here is reported as "unknown", not guessed.
+    if (!a.ty || a.ty.k !== 'named' || a.ty.kind !== 'struct' || a.lty !== 'ptr') refuse('is only in the llvm backend for a value whose static type is a struct');
+    const item = this.g.items.structs.get(a.ty.name) ?? this.g.items.structs.get(parseInstanceName(a.ty.name).base);
+    if (!item || !item.fields || isVecTy(a.ty)) refuse('is only in the llvm backend for a user struct');
+    const render = (t) => {
+      if (!t) return 'unknown';
+      if (t.k === 'prim') return t.name;
+      if (t.k === 'opt') return '?' + render(t.inner);
+      if (t.k === 'ref') return '&' + (t.mut ? 'mut ' : '') + render(t.inner);
+      if (t.k === 'array') return '[' + render(t.elem) + (t.len === null || t.len === undefined ? '' : '; ' + t.len) + ']';
+      if (t.k === 'named') return t.name;
+      if (t.k === 'tuple') return '(' + (t.elems ?? []).map(render).join(', ') + ')';
+      // A field can still carry its type in syntax form; render that the same way, so the compiled
+      // backends and the interpreter report the same string for the same declaration.
+      if (t.type === 'NamedType') return t.args && t.args.length ? `${t.name}<${t.args.map(render).join(', ')}>` : t.name;
+      if (t.type === 'OptionalType') return '?' + render(t.inner);
+      if (t.type === 'RefType') return '&' + (t.mut ? 'mut ' : '') + render(t.inner);
+      if (t.type === 'ArrayType') return '[' + render(t.elem) + (t.len === null || t.len === undefined ? '' : '; ' + t.len) + ']';
+      if (t.type === 'TupleType') return '(' + (t.elems ?? []).map(render).join(', ') + ')';
+      if (t.type === 'DynType') return 'dyn ' + t.name;
+      return t.name ?? 'unknown';
+    };
+    const types = item.fields.map((f) => render(f.ty));
+    const r = this.reg();
+    if (types.length === 0) this.ins(`  ${r} = call ptr @ruu_std_str_lines(ptr ${this.g.stringGlobal('')})`);
+    else this.ins(`  ${r} = call ptr @ruu_std_str_split(ptr ${this.g.stringGlobal(types.join(','))}, ptr ${this.g.stringGlobal(',')})`);
     return new V('ptr', r, typeName(e.ty), e.ty);
   }
   if (name === 'reflect::variant_name') {
@@ -12429,7 +12460,7 @@ FnGen.prototype.testingEq = function (e) {
   return new V('ptr', out, typeName(e.ty), e.ty);
 };
 FnGen.prototype.coreCall = function (e, name) {
-  if (['reflect::variant_name', 'reflect::field_names', 'core::type_name', 'core::equal', 'core::to_int', 'core::to_float', 'core::to_bool', 'core::or_else'].includes(name)) return this.coreAny(e, name);
+  if (['reflect::variant_name', 'reflect::field_names', 'reflect::field_types', 'core::type_name', 'core::equal', 'core::to_int', 'core::to_float', 'core::to_bool', 'core::or_else'].includes(name)) return this.coreAny(e, name);
   const refuse = (why) => { throw new UnsupportedByBackend('llvm', e, `'${name}' ${why}`); };
   const bool = (r) => new V('i1', r, 'bool', e.ty);
   if (name === 'core::clone') {

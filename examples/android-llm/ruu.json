@@ -1,0 +1,18 @@
+{
+  "name": "ruu_llm",
+  "package": "dev.ruu.llm",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "entry": "main.ruu",
+  "icon": "icon.png",
+  "permissions": [],
+  "fullscreen": true,
+  "orientation": "portrait",
+  "minSdk": 24,
+  "targetSdk": 35,
+  "sign": "debug",
+  "modules": [
+    "../../compiler/stdruu",
+    "../../engine/gpu"
+  ]
+}

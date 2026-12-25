@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The same prompt and the same greedy loop on the F32, Q8_0 and Q4_0 files of the same model: the
+// generated text, the model bytes and the time per generated token. Quantisation is a win only if
+// the text survives it, so the text is the point of this program.
+//
+//   node bin/ruu.js run examples/gguf-quant-compare/main.ruu --cap=args -- model.gguf "Once upon a time" 16
+import gguf;
+import gguf_load;
+import spm;
+import stories_graph;
+
+fn argmax(logits: &Vec<float64>) -> int64 {
+  var best: int64 = 0;
+  var at = logits[0];
+  for i in 1..logits.len() {
+    if logits[i] > at { at = logits[i]; best = i as int64; }
+  }
+  return best;
+}
+
+fn run(path: string, prompt: string, count: uint64) -> Result<bool> {
+  let t0 = os::monotonic_ms();
+  let model = gguf_load::load(path, 8388608)?;
+  let tok = spm::load(model.data, &model.header)?;
+  let ids = spm::encode(tok, prompt, true)?;
+  var seq: Vec<uint64> = Vec::new();
+  for i in 0..ids.len() { seq.push(ids[i] as uint64); }
+  let t1 = os::monotonic_ms();
+  var made: Vec<int64> = Vec::new();
+  var i: uint64 = 0;
+  while i < count {
+    let logits = stories_graph::logits(model.data, &model.header, &seq)?;
+    let next = argmax(&logits);
+    seq.push(next as uint64);
+    made.push(next);
+    i += 1;
+  }
+  let t2 = os::monotonic_ms();
+  let text = spm::decode(tok, &made)?;
+  let load_ms = t1 - t0;
+  let gen_ms = t2 - t1;
+  print("MODEL " + path + " bytes=" + to_string(model.file_size as int64) + " load_ms=" + to_string(load_ms) + " gen_ms=" + to_string(gen_ms) + " per_token_ms=" + to_string(gen_ms / (count as int64)) + " text=[" + text + "]");
+  return core::ok(true);
+}
+
+fn main() {
+  let args = os::args();
+  let prompt = args.get(1) ?? "Once upon a time";
+  var count: uint64 = 4;
+  match string::parse_int(args.get(2) ?? "4") { Ok(v) => { if v > 0 { count = v as uint64; } }, Err(e) => { } }
+  match run(args.get(0) ?? "model.gguf", prompt, count) { Ok(d) => { }, Err(e) => print(e.code + ": " + e.message) }
+}

@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+import gguf;
+import stories_graph;
+fn run(path: string, args: &Vec<string>) -> Result<bool> {
+  // Bounded immutable snapshot across the entire forward; this runner only targets the 1.2 MB model.
+  let size = fs::size(path)?;
+  if size > 2097152 { return core::err("stories::size", "reference model is limited to 2 MiB"); }
+  let blob = fs::read_range(path, 0, size as int64)?;
+  if binary::len(blob) != size { return core::err("stories::size", "short model read"); }
+  let hdr = gguf::parse_prefix(blob, size)?;
+  let stage = string::parse_int(args.get(1) ?? "3")?;
+  var tokens: Vec<uint64> = Vec::new();
+  for i in 2..args.len() {
+    let id = string::parse_int(args[i])?;
+    if id < 0 || id >= 512 { return core::err("stories::token", "expected token ID in 0..511"); }
+    tokens.push(id as uint64);
+  }
+  return stories_graph::trace(blob, &hdr, &tokens, stage);
+}
+fn main() {
+  let args = os::args();
+  let path = args.get(0) ?? "model.gguf";
+  match run(path, &args) { Ok(done) => { }, Err(e) => print(e.code + ": " + e.message) }
+}
