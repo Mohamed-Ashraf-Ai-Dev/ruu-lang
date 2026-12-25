@@ -228,9 +228,15 @@ of its formats, and extensions of these. A chained-context rule runs the
 SinglePos and PairPos lookups it names.
 
 A font without GPOS gets native hmtx advances only, with no GPOS positioning.
-There is no generated-table positioning fallback. The old `mark_data.ruu` and
-`kern_data.ruu` modules remain as diagnostic records, not a second source of
-positions for the shaper. PairPos applies both placement and advance fields;
+There is no generated-table positioning fallback. The `mark_data.ruu` and
+`kern_data.ruu` modules that the shaper read before this one were removed, and
+the generator no longer writes them: nothing imported either file, every
+function in them was private, and the anchors and kern pairs a face needs are
+read from its own GPOS at runtime, which is what `ttf::gpos_place` does. They
+are gone rather than kept as records because a record nothing reads is a file
+that drifts, and a reader who found it would have no way to tell it was not
+the source of the positions on screen.
+PairPos applies both placement and advance fields;
 GDEF mark filtering sets are honoured when present. The focused regressions in
 `tests/arabic_marksets.test.js` cover those rules, absent-GPOS behaviour, and
 cursive parent-y attachment.
