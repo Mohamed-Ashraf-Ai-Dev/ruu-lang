@@ -218,11 +218,23 @@ pub fn list_layout(sh: int64, k: float64) -> ListLayout {
   let top = r(k, 282.0);
   let bar_top = sh as int32 - r(k, 80.0);
   let gap = r(k, 6.0);
-  var row_h = (bar_top - top - r(k, 12.0) - gap * 5) / 6;
+  // What the space actually allows, before the design's preferred range has an opinion.
+  var room = (bar_top - top - r(k, 12.0) - gap * 5) / 6;
+  if room < 1 { room = 1; }
+  var row_h = room;
   if row_h > r(k, 62.0) { row_h = r(k, 62.0); }
   if row_h < r(k, 34.0) { row_h = r(k, 34.0); }
+  // THE FLOOR IS A PREFERENCE, NOT A LICENCE. Clamping up to 34 units is exactly what put the last
+  // rows under the buttons on a short screen: a row that does not fit is not made to fit by being
+  // told it is 34 units tall. When the design's minimum would push the last row past the bar, the
+  // screen wins and the rows are as tall as the space allows - rows_bottom <= bar_top is the one
+  // guarantee this layout has to keep, on every surface, and proof/layout_test.ruu holds it to that.
+  if row_h > room { row_h = room; }
   var row_px: int64 = ((row_h as int64) * 20) / (r(k, 62.0) as int64);
   if row_px < r(k, 14.0) as int64 { row_px = r(k, 14.0) as int64; }
+  // And the type fits the row it is in: a squeezed row with 14-unit type spills into its neighbour.
+  let head = (row_h as int64) - (r(k, 4.0) as int64);
+  if head > 0 && row_px > head { row_px = head; }
   return ListLayout { top: top, row_h: row_h, row_px: row_px, gap: gap, bar_top: bar_top };
 }
 
@@ -231,17 +243,28 @@ pub fn rows_bottom(l: &ListLayout) -> int32 {
   return l.top + 6 * l.row_h + 5 * l.gap;
 }
 
-// THE SCALE THAT FITS THE SURFACE IT IS ON. The design is 360 units wide and 800 tall (1080x2400 at
-// k=3). Taking the scale from the width alone was right on the size the app was written against and
-// wrong on anything shorter: the next-prayer card is 172 units tall starting at 92, so on a surface
-// whose height divided by k is under ~300 the card alone ran off the bottom edge, and the six rows
-// were drawn into a screen that had already ended. The height is now a second bound, so a short
-// window gets a smaller whole design instead of a cropped one.
-pub fn fit_k(sw: int64, sh: int64) -> float64 {
+// THE SCALE A SURFACE GETS. k used to be the width's scale alone - a 1080-wide phone draws at 3x the
+// 360-unit design grid - which hands a screen that is short for its width a composition taller than
+// the screen: the grid is 360x640, and a 720x1080 or a 320x480 surface is 3:2, so a width-only k
+// draws 640 units of layout into 540 units of screen. The scale is whichever of the two is tighter,
+// so the whole composition shrinks instead of spilling off the bottom. On every 16:9-or-taller phone
+// (1080x1920, 1080x2340, 1440x3120, 720x1280, 360x640) the width is the tighter one and nothing
+// about the drawing changes. (This came from the layout lane, which found the 3:2 sizes; the grid it
+// measured against is the app's own 360x640, not a guess.)
+pub fn k_for(sw: int64, sh: int64) -> float64 {
   let kw = (sw as float64) / 360.0;
-  let kh = (sh as float64) / 800.0;
+  let kh = (sh as float64) / 640.0;
   if kh < kw { return kh; }
   return kw;
+}
+
+// THE WIDTH THE PLACE NAME MAY USE on the header line. The name is drawn from the left margin and
+// the title from the right margin, on the same top, so the two share one line: the name gets what
+// the title leaves, never the whole line.
+pub fn name_budget(sw: int64, k: float64, title_w: int64) -> int64 {
+  let left = r(k, 18.0) as int64;
+  let right = sw - (r(k, 18.0) as int64);
+  return right - title_w - (r(k, 12.0) as int64) - left;
 }
 
 // ---- what the screen says about notifications --------------------------------------------------
