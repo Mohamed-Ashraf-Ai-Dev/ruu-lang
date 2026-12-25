@@ -65,6 +65,13 @@ on:
       app_name:
         description: App label of the built APK (the launcher name, not the package).
         default: Ruu Kit
+      extra_captures:
+        description: >-
+          Also capture the four extra frames (settings, sunrise, late, calm) and the 720-wide frame.
+          The assertion step names every one of them, so a run dispatched with this true and a run
+          that took none of them cannot both be green.
+        type: boolean
+        default: false
       require_kitface:
         description: >-
           "true" makes the app stage require that the app built a device font chain and that it
@@ -446,7 +453,7 @@ jobs:
           done
           if [ -n "$missing" ]; then
             echo "::error::the run was dispatched for these pictures and does not have them:$missing. A run without the pictures it was asked for is not a green run."
-            ls -l shots 2>/dev/null | head -30 || true
+            find shots -maxdepth 1 -type f -printf '%10s %p\n' 2>/dev/null | sort -k2 | head -30 || true
             exit 1
           fi
           echo "every requested picture exists: $want"
