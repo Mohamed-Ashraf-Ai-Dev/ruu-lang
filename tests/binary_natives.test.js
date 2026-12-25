@@ -35,7 +35,11 @@ test('the answers are the documented ones, not just two agreeing answers', () =>
   assert.equal(lines[1], '255 std::out_of_range', 'get reads a byte and refuses an index past the end');
   assert.equal(lines[2], 'ff10 std::out_of_range', 'slice is half-open and refuses a reversed range');
   assert.equal(lines[3], '00ff1000ff10 00ff1000ff10', 'concat and repeat');
-  assert.equal(lines[5], '68c3a9 binary::bad_utf8', 'from_utf8 encodes, to_utf8 is strict');
+  // 00ff10 is both a NUL and invalid UTF-8, and the NUL rule answers first: a string holds no
+  // U+0000 on any backend (SPEC S2.7), so the code is std::nul_in_string rather than binary::bad_utf8.
+  // The line beside it keeps the encoding case, which is still binary::bad_utf8 for a byte that is
+  // not valid UTF-8 and holds no NUL.
+  assert.equal(lines[5], '68c3a9 std::nul_in_string', 'from_utf8 encodes, to_utf8 refuses a NUL first');
   assert.equal(lines[7], 'binary::bad_hex binary::bad_hex', 'hex_decode refuses odd length and a non-hex digit');
   assert.equal(lines[8], 'aGVsbG8= 68656c6c6f', 'base64 round trip');
   assert.equal(lines[9], 'binary::bad_base64 binary::bad_base64', 'base64_decode refuses a bad length and a bad character');

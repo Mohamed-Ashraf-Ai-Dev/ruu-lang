@@ -1556,7 +1556,7 @@ fn main() {
 
 // The other half of the same rule: the shared C runtime's default name must be llvm, so a fix that
 // hard-codes "wasm" instead of parameterising the name turns this test red.
-test('a runtime trap from the shared C runtime names llvm, not wasm', opts, () => {
+test('fs::read_text refuses a NUL with an Err that names no backend, on llvm', opts, () => {
   const dir = tempDir();
   writeFileSync(join(dir, 'nul.txt'), Buffer.from([0x61, 0x00, 0x62]));
   const path = join(dir, 'main.ruu');
@@ -1565,7 +1565,11 @@ test('a runtime trap from the shared C runtime names llvm, not wasm', opts, () =
   const b = spawnSync(process.execPath, ['bin/ruu.js', 'build', path, '--backend=llvm', '--out=' + out], { encoding: 'utf8' });
   assert.equal(b.status, 0, b.stderr);
   const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', cwd: dir });
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /runtime error \[std\] fs::read_text: the file contains a NUL byte, which a string cannot hold in the llvm backend/);
-  assert.doesNotMatch(r.stderr, /wasm backend/);
+  // The mirror of the wasm test: this used to require a trap naming llvm rather than wasm. SPEC S2.7
+  // moved the refusal to an Err, so the program exits 0 carrying std::nul_in_string, and the message
+  // names no backend because it is the language's rule. Both backends are asserted to say the same
+  // thing, which is the point the pair exists for.
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /fs::read_text: a string is UTF-8 text and holds no U\+0000; bytes is the type that can hold one - read the file with fs::read_bytes/);
+  assert.doesNotMatch(r.stdout + r.stderr, /llvm backend|wasm backend/);
 });

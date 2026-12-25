@@ -1308,7 +1308,7 @@ export function coreCall(name, args, where) {
 // argument comes back as an Err value with the same std:: code instead of throwing.
 // THE RULE, IN ONE SENTENCE. This file is copied verbatim into a build output, so it cannot import
 // the constant from std/values.js; the sentence is therefore duplicated here and in
-// compiler/backend/llvm.js, and tests/nul_boundary_set.test.js asserts the copies are identical.
+// compiler/backend/llvm.js, and tests/nul_doors_set.test.js asserts the copies are identical.
 const NUL_IN_STRING = 'a string is UTF-8 text and holds no U+0000; bytes is the type that can hold one';
 const nulRefusal = (door, remedy) => {
   throw new BadArg('std::nul_in_string', `${door}: ${NUL_IN_STRING} - ${remedy}`);
