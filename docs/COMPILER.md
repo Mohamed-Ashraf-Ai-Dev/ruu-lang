@@ -123,10 +123,14 @@ are shared, and `docs/BACKENDS.md` is where each backend's accepted subset is wr
 A refusal is a value, not an exception path: a backend throws `UnsupportedByBackend`, which carries
 the construct and its position, and the CLI prints it as a located `E-BACKEND` diagnostic and exits
 1. That is what keeps "this backend cannot compile that" distinguishable from "the compiler is
-broken". The four backends differ mostly in how often they need to say it: `js.js` has 26 refusal
-sites, `llvm.js` 231 (it is the largest file in the tree at 19,326 lines, including the C runtime it
-embeds), and `wasm.js` 6, because wasm reuses the llvm lowering and then refuses the things a
-`wasm32-wasi` module cannot do.
+broken". The four backends differ mostly in how often they need to say it: `js.js` has 33 refusal
+sites, `llvm.js` 213 (it is the largest first-party file in the tree, vendor excluded), and
+`wasm.js` 6, because wasm reuses the llvm lowering and then refuses the things a `wasm32-wasi`
+module cannot do. Those three numbers are a count of `UnsupportedByBackend` in each file, and
+`tests/backend_refusal_sites.test.js` keeps them equal to the tree: a refusal site added without
+this sentence changing turns the test red. The file itself is 26,400 lines at commit `770d648a`,
+and that figure is stated with its commit because it grows with every landing - it said 19,326
+here while the tree had moved on, and a line count with no commit beside it is wrong within a week.
 
 | Backend | What it produces | Where its limits are |
 |---|---|---|
