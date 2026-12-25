@@ -1434,6 +1434,22 @@ export class Checker {
         if (td && !idf) this.err('E0243', `method '${tm.name}' declares no default for parameter ${i + 1}, but trait '${trait.name}' gives it ${defText(td)}; a caller that holds the trait leaves it out, so the two must agree`, at);
         else if (!td && idf) this.err('E0243', `method '${tm.name}' gives parameter ${i + 1} a default of ${defText(idf)}, but trait '${trait.name}' declares none; a caller that holds the trait cannot leave it out, so the two must agree`, at);
         else if (td && idf && !sameDef(td, idf)) this.err('E0243', `method '${tm.name}' gives parameter ${i + 1} a default of ${defText(idf)} here but ${defText(td)} in trait '${trait.name}'; the trait's declaration is the one a caller holding the trait uses, so the two must agree`, at);
+        // `borrowed` is the fourth thing a trait method and its implementation can disagree about,
+        // and unlike the other three the disagreement is only wrong in ONE direction.
+        //
+        // A caller that holds `&dyn Trait` reads the trait's declaration, so `borrowed s: string`
+        // there is a promise to the caller: this method does not keep the argument, and the caller
+        // may free it as soon as the call returns. An implementation that takes the same parameter
+        // by value may keep it - that is what E0708 exists to police inside the body - so a call
+        // that looked safe through the trait would not be. That direction is refused.
+        //
+        // The other direction is safe and therefore allowed: a trait that says nothing about
+        // keeping the argument promises the caller nothing, so an implementation that additionally
+        // says `borrowed` keeps less than the caller was prepared to give up. Refusing that would
+        // reject a program that cannot go wrong, which is why the rule is "the implementation may
+        // not be LESS restrictive than the trait", not "the two must match".
+        const tb = !!tm.params[i]?.borrowed, ib = !!im.params[i]?.borrowed;
+        if (tb && !ib) this.err('E0244', `method '${tm.name}' takes parameter ${i + 1} as 'borrowed' in trait '${trait.name}' but by value here; a caller that holds the trait may free the argument as soon as the call returns, so this implementation must say 'borrowed' too (the reverse is allowed: an implementation may keep less than its trait promises)`, im.node?.params?.[i]?.ty ?? im.node);
       }
     }
     for (const m of it.methods) {

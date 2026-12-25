@@ -628,6 +628,14 @@ Messages:
 
 **What to do:** A trait and the implementation of its method must declare the same default for a parameter, because a caller that holds the trait fills in the trait's default and a caller holding the concrete type fills in the implementation's: give both the same value, or neither.
 
+#### `E0244` a trait method takes a parameter as borrowed and its implementation does not
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `method '...' takes parameter ... as 'borrowed' in trait '...' but by value here; a caller that holds the trait may free the argument as soon as the call returns, so this implementation must say 'borrowed' too (the reverse is allowed: an implementation may keep less than its trait promises)`
+
+**What to do:** A trait that takes a parameter as 'borrowed' promises a caller holding the trait that the argument is not kept, so every implementation must say 'borrowed' too: add the modifier to the implementation's parameter. An implementation may say 'borrowed' where the trait does not, because keeping less than the trait promises is always safe.
+
 ### E03xx: mutability, secret values, unsafe
 
 #### `E0300` cannot mutate or borrow through a shared reference

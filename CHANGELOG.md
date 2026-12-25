@@ -4,6 +4,14 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased
 
+- **A trait's `borrowed` parameter binds its implementations.** `fn f(&self, borrowed s: string)` in
+  a trait promises a caller holding `&dyn Trait` that the argument is not kept, so an implementation
+  that takes the same parameter by value is refused (`E0244`) and the message names both
+  declarations. The other direction stays legal: an implementation may say `borrowed` where the
+  trait does not, because keeping less than the trait promises cannot break a caller. This is the
+  fourth thing the trait/implementation comparison checks, after the signature, the parameter names
+  (`E0242`) and the defaults (`E0243`).
+
 - **A call can name the parameter it fills.** `greet(greeting = "sabah", name = "mona")` fills the
   same two parameters in any order, and a named argument works on a function, a method, and a call
   through `&dyn Trait`. The parser records the form and resolves nothing; the checker matches the

@@ -788,6 +788,11 @@ already uses to answer who owns a buffer. `borrowed` and `mut` cannot be combine
 type such as `Vec<T>` cannot be lent yet and is refused by name (E0709), and a borrowed value is
 not tracked through a call into a function that keeps it.
 
+On a trait method the modifier is part of the contract a caller holding `&dyn Trait` reads, so an
+implementation may add it where the trait does not have it - it keeps less than the caller was
+prepared to give up - but it may not drop it: a trait that says `borrowed` promises the argument is
+not kept, and an implementation that takes the parameter by value may keep it (E0244).
+
 ```ruu
 fn measure(borrowed s: string) -> int64 { return len(s) as int64; }
 
