@@ -25,9 +25,8 @@
 #   service "permstate", op "<short name>"   -> MainActivity.permStateOf    (the second path; see below)
 #   compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java
 #
-# THE SECOND PATH IS REPORTED, NOT ASSERTED: perm_state() goes through permStateOf, which still reads
-# checkSelfPermission for notify. If it disagrees with perm_granted on this image, this row says so by
-# name and does not fail on it, because whether that path should change is a decision, not a bug fix.
+# THE SECOND PATH IS ASSERTED TOO: perm_state() goes through permStateOf, which is the same question by
+# another door. Both were fixed together, and this row fails if they ever disagree again.
 set -uo pipefail
 
 ADB="${ADB:-adb}"
@@ -158,14 +157,21 @@ elif [ -n "$g_allowed" ] && [ -n "$g_denied" ]; then
   fail "the answer did not change when the setting did (both '$g_allowed'): this is exactly the old defect"
 fi
 
-# The second path, reported and not asserted.
-if [ -n "$s_allowed" ] || [ -n "$s_denied" ]; then
-  if { [ "$s_allowed" = granted ] && [ "$g_allowed" = true ]; } || { [ "$s_allowed" != granted ] && [ "$g_allowed" = false ]; }; then
-    say "   perm_state agrees with perm_granted with the setting on (state=$s_allowed granted=$g_allowed)"
-  else
-    say "   NOTE: perm_state says '$s_allowed' while perm_granted says '$g_allowed' - the two paths read different state for notify. Reported, not failed: changing permStateOf is a decision."
-  fi
-fi
+# The second path, ASSERTED: a program that asks perm_state and one that asks perm_granted are asking
+# the same question, so the two answers must not disagree. They did once - permStateOf kept reading a
+# permission that does not exist below 33 while permGranted had moved to the system setting.
+case "$s_allowed" in
+  granted) pass "with the setting on, perm_state agrees with perm_granted (both say granted)" ;;
+  ERR*)    fail "perm_state answered '$s_allowed'" ;;
+  "")      unproven "no state= line came back with the setting on" ;;
+  *)       fail "perm_state says '$s_allowed' while perm_granted says '$g_allowed': the two paths read different state for notify" ;;
+esac
+case "$s_denied" in
+  denied|denied_permanently) pass "with the setting off, perm_state agrees with perm_granted (both say $s_denied / false)" ;;
+  ERR*)                      fail "perm_state answered '$s_denied'" ;;
+  "")                        unproven "no state= line came back with the setting off" ;;
+  *)                         fail "perm_state says '$s_denied' while perm_granted says '$g_denied': the two paths read different state for notify" ;;
+esac
 
 "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1 || true
 verdict
