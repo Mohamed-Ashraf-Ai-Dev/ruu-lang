@@ -20,8 +20,9 @@ node bin/ruu.js build android apps/mawaqit/main.ruu --out=out                   
 - a settings screen: city, calculation method (الهيئة المصرية العامة للمساحة / رابطة العالم الإسلامي /
   أم القرى / حنفي), adhan notifications on or off, 12- or 24-hour clock
 - settings persist in the app's own `mawaqit.txt`
-- an exact alarm per remaining prayer, re-armed on every launch, on every settings change and at the
-  day roll
+- an exact alarm per remaining prayer, re-armed on every launch, on every settings change, at the day
+  roll, and by a twelve-hour background job that runs the program with no surface at all - so a phone
+  that is not opened still gets its adhan, today's remaining prayers and tomorrow whole
 - Arabic throughout, shaped by Ruu's own shaper and drawn with the phone's own faces — the APK ships
   no font
 
@@ -34,6 +35,9 @@ node bin/ruu.js build android apps/mawaqit/main.ruu --out=out                   
 - **no location detection.** The place is picked from a list, so the app never asks for the location
   permission. A governorate list is honest about what it is; a GPS fix would be a different claim.
 - **no widget, no watch, no notification actions.**
+- **the background re-arm has never run.** It is the one path with no host equivalent: the wrapper
+  starts the program with no surface, which only a device or an emulator does. Until the emulator run
+  says otherwise, "the alarms keep themselves armed for days" is a design, not a result.
 - **not seen on a screen yet.** See the evidence levels below: the app is host-verified and built,
   and the emulator run is the next step, not a claim.
 
@@ -73,6 +77,7 @@ answer on their own.
 | the APK builds for arm64-v8a and x86_64 with the manifest permissions derived from the program | **host-verified** | `ruu build android`, 31 s |
 | it installs, draws Arabic at the phone's own resolution, and arms exact alarms | **NOT YET** | needs the `android-emulator` workflow; nothing here claims it |
 | the notification arrives with the app closed | **NOT YET** | `proof/alarm-fire.sh` is written for it and has never run |
+| the twelve-hour job re-arms with no surface | **NOT YET** | no host equivalent exists; the emulator run's `mawaqit work rearm=` line is the first evidence |
 | anything on a real phone | **NOT YET** | his phone is for milestones |
 
 ## How it is put together
