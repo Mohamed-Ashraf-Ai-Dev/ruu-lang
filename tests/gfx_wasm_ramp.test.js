@@ -18,6 +18,11 @@ import { mkdtempSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+// RATIO-INDEPENDENT: the ramp reads one pixel per coverage value from a fixed-size canvas, and the
+// rule under test is what the surface does with an 8-bit coverage value. A device pixel ratio changes
+// how many backing pixels a logical pixel has; it does not change what the blend computes for a given
+// coverage, which is why tests/gfx_coverage_ramp.test.js pins the same 256 values natively at ratio 1
+// and this page is opened at the default scale factor.
 const ZIG = process.env.RUU_ZIG;
 const CHROME = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find((p) => existsSync(p));
 

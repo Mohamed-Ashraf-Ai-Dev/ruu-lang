@@ -80,6 +80,12 @@ Each entry is one test file, the marker it carries, and what it cannot see.
 - **`tests/web/api.e2e.mjs`** - GAP. A site e2e that asserts DOM and text for the api example; a
   canvas on that page is not read back.
 
+- **`tests/gfx_wasm_ramp.test.js`** - INDEPENDENT. It builds a coverage ramp for wasm, opens the page
+  in Chrome and reads one pixel per coverage value. The rule under test is what the surface does with
+  an 8-bit coverage value, and a device pixel ratio changes how many backing pixels a logical pixel
+  has, not what the blend computes for a given coverage. The native ramp test pins the same 256
+  values at ratio 1.
+
 ## What this list does not cover, found while writing it
 
 - **The `ui`/widgets canvas is not ratio-aware at all.** `compiler/backend/ui_host.js`'s `cv_create`

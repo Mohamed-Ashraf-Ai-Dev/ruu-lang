@@ -21,6 +21,10 @@
 //
 // It needs the llvm backend and the host shim, so it skips where those are absent, like the other
 // gfx text tests.
+// RATIO-INDEPENDENT: the ramp renders one pixel per coverage value at ratio 1 and asserts the 256
+// values the surface produces; the rule under test is what the blend does with an 8-bit coverage
+// value, which a device pixel ratio does not change. Its browser twin, tests/gfx_wasm_ramp.test.js,
+// carries the same declaration and pins the same values through the wasm surface.
 import { hostShim } from './_shim.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
