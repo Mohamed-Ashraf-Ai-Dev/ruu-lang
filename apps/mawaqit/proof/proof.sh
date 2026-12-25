@@ -40,6 +40,21 @@ grep -E '^textfit (face|short|long|budgets|tight)' /tmp/mawaqit-textfit.txt
 if ! grep -q 'textfit places=9 .*bad=0' /tmp/mawaqit-textfit.txt; then
   bad "the text-fit selftest reported a string drawn wider than its slot, or a place name that did not fit"
 fi
+# THE FACE, ASKED TWO QUESTIONS, because a picture of unjoined letters cannot say whether the face or
+# the shaper is at fault. The device dump prints these same lines through kitfont; this is the host
+# control, and it has to be able to tell the two cases apart or the device line it mirrors says
+# nothing: the embedded Amiri must substitute in "بب" (two positions of one letter, two glyph ids)
+# and the Latin subset, which has no GSUB at all, must come back at its cmap ids.
+if ! node bin/ruu.js run apps/mawaqit/proof/form_probe.ruu --module-root=apps/mawaqit --module-root=engine/gpu/android > /tmp/mawaqit-formprobe.txt 2>&1; then
+  bad "the form probe did not run"
+fi
+grep -E '^probe ' /tmp/mawaqit-formprobe.txt
+if ! grep -q 'probe word=bb .*same_cmap=0' /tmp/mawaqit-formprobe.txt; then
+  bad "the joining face did not substitute in بب: the probe cannot tell a joining face from an isolated one"
+fi
+if ! grep -q 'probe word=latin .*same_cmap=2' /tmp/mawaqit-formprobe.txt; then
+  bad "the Latin face answered at its cmap ids where it has no GSUB, so the probe's red direction is broken"
+fi
 if ! node bin/ruu.js test apps/mawaqit/proof/alarm_test.ruu --module-root=apps/mawaqit; then
   bad "the alarm-plan tests failed: a prayer is armed at the wrong instant or the wrong day"
 fi
