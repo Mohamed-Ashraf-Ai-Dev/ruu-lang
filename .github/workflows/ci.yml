@@ -1982,8 +1982,24 @@ jobs:
           unzip -l "$apk" | grep -E 'lib/.*\.so' || echo "no .so in the APK"
           echo
           echo "== the wrapper dex, so a stale one cannot pass as this head's"
-          unzip -p "$apk" classes.dex | sha256sum
-          sha256sum compiler/backend/apk/wrapper/classes.dex 2>/dev/null || true
+          # PRINTED IS COMPARED. These two digests were printed one above the other and nothing
+          # compared them, so a reader saw two numbers and assumed something was checking them. The
+          # APK builder does refuse to ship a dex its own Java did not produce
+          # (compiler/backend/apk/build_android.js wrapperDex), and that is exactly why this
+          # comparison is easy to lose: the guard that makes it always pass lives in another file, so
+          # a change there would leave this pair looking like a check while checking nothing.
+          apk_dex=$(unzip -p "$apk" classes.dex | sha256sum | cut -d" " -f1)
+          tree_dex=$(sha256sum compiler/backend/apk/wrapper/classes.dex | cut -d" " -f1)
+          echo "apk dex   $apk_dex"
+          echo "tree dex  $tree_dex"
+          if [ -z "$apk_dex" ] || [ -z "$tree_dex" ]; then
+            echo "::error::one of the wrapper dex digests is empty (apk '$apk_dex', tree '$tree_dex'): an unreadable digest is not a match"
+            exit 1
+          fi
+          if [ "$apk_dex" != "$tree_dex" ]; then
+            echo "::error::the APK carries a wrapper dex that is not the tree's (apk $apk_dex, tree $tree_dex), so the phone would run bytes this head does not have"
+            exit 1
+          fi
           # The artifact name carries the sha, so an APK from another head cannot be handed over
           # as this one's by mistake.
           echo "RUU_APK_SHA=${GITHUB_SHA}" >> "$GITHUB_ENV"
