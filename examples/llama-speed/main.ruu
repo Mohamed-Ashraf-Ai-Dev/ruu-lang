@@ -1,8 +1,13 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
-// Tokens per second at three prefix lengths, both ways: the whole-prefix forward (logits()) and
-// the runner that keeps its weights decoded and its keys and values cached (step()).
+// Tokens per second at three prefix lengths for the runner that keeps its weights decoded and its
+// keys and values cached (step()). By default it measures the runner and nothing else.
 //
-//   node bin/ruu.js run examples/llama-speed/main.ruu --cap=args -- model.gguf
+//   node bin/ruu.js run examples/llama-speed/main.ruu --cap=args -- model.gguf [prefix] [tokens]
+//   node bin/ruu.js run examples/llama-speed/main.ruu --cap=args -- model.gguf [prefix] [tokens] old
+//
+// The `old` argument adds the whole-prefix forward (logits()) for comparison. It is off by default
+// because it costs a full forward per prefix token - at 15M that is eight full forwards for eight
+// tokens, which does not fit in a small machine, and a comparison that dies cannot compare.
 import gguf;
 import gguf_load;
 import llama;
@@ -15,7 +20,7 @@ fn argmax(logits: &Vec<float64>) -> int64 {
   return best;
 }
 
-fn run(path: string, prefix: uint64, cached: uint64) -> Result<bool> {
+fn run(path: string, prefix: uint64, cached: uint64, compare: bool) -> Result<bool> {
   let model = gguf_load::load(path, 67108864)?;
   let blob = model.data;
   let h = model.header;
@@ -26,11 +31,12 @@ fn run(path: string, prefix: uint64, cached: uint64) -> Result<bool> {
   for i in 0..ids.len() { seq.push(ids[i] as uint64); }
   print("MODEL bytes=" + to_string(model.file_size as int64) + " layers=" + to_string(cfg.n_layer as int64) + " width=" + to_string(cfg.n_embd as int64) + " vocab=" + to_string(cfg.n_vocab as int64));
 
-  // Whole-prefix forward, the way it was before the runner.
+  // Whole-prefix forward, the way it was before the runner. Only when asked for: it re-does the
+  // whole prefix on every token, so it costs a full forward per token and is the slow way on purpose.
   var mark: uint64 = 0;
   var t_prev = os::monotonic_ms();
   var n: uint64 = 0;
-  while n < prefix {
+  while compare && n < prefix {
     let logits = llama::logits(blob, &h, &cfg, &seq)?;
     seq.push(argmax(&logits) as uint64);
     n += 1;
@@ -85,5 +91,7 @@ fn main() {
   var cached: uint64 = 128;
   match string::parse_int(args.get(1) ?? "32") { Ok(v) => { if v >= 0 { prefix = v as uint64; } }, Err(e) => { } }
   match string::parse_int(args.get(2) ?? "128") { Ok(v) => { if v > 0 { cached = v as uint64; } }, Err(e) => { } }
-  match run(args.get(0) ?? "model.gguf", prefix, cached) { Ok(d) => { }, Err(e) => print(e.code + ": " + e.message) }
+  var compare = false;
+  if args.len() > 3 { if args[3] == "old" { compare = true; } }
+  match run(args.get(0) ?? "model.gguf", prefix, cached, compare) { Ok(d) => { }, Err(e) => print(e.code + ": " + e.message) }
 }
