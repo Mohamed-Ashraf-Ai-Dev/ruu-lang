@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A PREFIX THAT PARSES IS NOT A FACE THAT IS COMPLETE.
+//   node bin/ruu.js run apps/mawaqit/proof/prefix_probe.ruu --module-root=apps/mawaqit --module-root=engine/gpu/android
+//
+// sysfont::open reads a prefix, widens it x4 while the face does not parse, and used to stop at the
+// first prefix that parsed. ttf::parse_face needs head, maxp, hhea, hmtx and cmap to say ok, and
+// those sit near the front of almost every font, so a device face could be opened from 64 KB of a
+// 320 KB file - with GSUB, where the Arabic positional forms live, left behind. That is a face the
+// shaper cannot substitute in, and it draws isolated letters while the same font loaded whole joins.
+//
+// The rule now: a face is opened only when the bytes hold every table its own directory declares.
+// This program holds both ends of it against a real font:
+//   the whole Amiri must open, and bytes_read must be MORE than the 64 KB prefix that already
+//   parsed - the widening is the fix, so a number equal to 65536 is the bug coming back
+//   the same font cut to 64 KB must be REFUSED with the two numbers that say why, not opened
+import sysfont;
+import kitfont;
+
+fn main() {
+  let full = sysfont::Candidate { path: "apps/mawaqit/proof/_amiri.ttf", index: 0 };
+  match sysfont::open(&full, 8388608) {
+    Ok(o) => {
+      let f = o.font;
+      print("prefix full bytes_read=" + to_string(o.bytes_read) + " widened=" + to_string(o.bytes_read > 65536) + " glyphs=" + to_string(f.num_glyphs) + " " + kitfont::face_facts(&f));
+    }
+    Err(e) => { print("prefix full refused " + e.code + " " + e.message); }
+  }
+  let cut = sysfont::Candidate { path: "apps/mawaqit/proof/_amiri64.ttf", index: 0 };
+  match sysfont::open(&cut, 8388608) {
+    Ok(o) => { print("prefix cut opened bytes_read=" + to_string(o.bytes_read) + " glyphs=" + to_string(o.font.num_glyphs)); }
+    Err(e) => { print("prefix cut refused " + e.code + " " + e.message); }
+  }
+}
