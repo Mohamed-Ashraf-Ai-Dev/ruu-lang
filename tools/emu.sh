@@ -980,6 +980,74 @@ emu_stage alarm alarm_stage
 # taken, and a picture that is not a usable PNG. The last one is tools/png_ok.py, which reads the
 # bytes - a zero-byte file and a frame of solid black both mean the app did not draw, and a check
 # that only looks for the path passes on both.
+
+# WHICH WINDOW IS IN FRONT, because a picture of the right size is not a picture of the right thing.
+# png_ok asks whether the frame holds more than one pixel value, and a system permission dialog
+# answers yes to that: run 51709514523's "usable frame of dev.ruu.mawaqit" was the POST_NOTIFICATIONS
+# dialog over a black screen, and the stage called it a pass. png_ok stays a shape check and this is
+# the content check, and it names the window it found so a reader does not have to guess.
+focused_window() {
+  adb shell dumpsys window 2>/dev/null | grep -m1 'mCurrentFocus' | tr -d '\r'
+}
+
+focus_must_be() { # <pkg> <label>
+  local pkg="$1" label="$2" line
+  line=$(focused_window)
+  case "$line" in
+    *"$pkg"*)
+      echo "focus: the $label frame is $pkg ($line)" | tee -a "$SHOTS/taps.txt"
+      return 0 ;;
+  esac
+  echo "::error::the $label frame is not $pkg: the focused window is ${line:-<no mCurrentFocus line at all>}, so the picture is of whatever is in front of the app" | tee -a "$SHOTS/taps.txt"
+  return 1
+}
+
+# THE HARNESS GRANTS WHAT THE APP NEEDS. A device harness that cannot grant the permission it needs
+# cannot test an app that uses it. On API 33 and up POST_NOTIFICATIONS is a runtime permission and
+# nothing grants it, so the app posts nothing and the frame is the system dialog; on API 31 and up
+# SCHEDULE_EXACT_ALARM is special access, and without it an exact alarm silently becomes inexact,
+# which for a prayer app is a different product. Both are granted here, best effort, and the answer
+# each one gave is written to taps.txt so the artifact says what the platform allowed.
+grant_perms() { # <pkg>
+  local pkg="$1" out
+  out=$(adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS 2>&1 | tr -d '\r')
+  echo "grant POST_NOTIFICATIONS: ${out:-accepted}" | tee -a "$SHOTS/taps.txt"
+  out=$(adb shell appops set "$pkg" SCHEDULE_EXACT_ALARM allow 2>&1 | tr -d '\r')
+  echo "appops SCHEDULE_EXACT_ALARM allow: ${out:-accepted}" | tee -a "$SHOTS/taps.txt"
+}
+
+# THE SAME APP WITH THE PERMISSION DENIED. A person's phone is in that state for the first minute
+# after install, and an app that only works when granted is an app that shows a dialog where a
+# prayer time should be. pm clear resets "asked before" so the dialog appears again, the BACK key
+# dismisses it the way a person would, and then the app has to be the focused window and has to
+# print its own lines with notifications denied. launch() clears the log buffer, so the log this
+# reads belongs to this pass and not to the granted one.
+denied_pass() { # <pkg>
+  local pkg="$1" pid i
+  adb shell pm revoke "$pkg" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+  adb shell pm clear "$pkg" >/dev/null 2>&1 || true
+  launch "$pkg"
+  sleep 3
+  # If a dialog is in front, dismiss it; if the app is already in front, leave it alone. Three tries,
+  # then the focus check below says what is in front rather than this loop guessing.
+  i=0
+  while [ "$i" -lt 3 ]; do
+    case "$(focused_window)" in
+      *"$pkg"*) break ;;
+      *) adb shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true; sleep 2 ;;
+    esac
+    i=$((i + 1))
+  done
+  focus_must_be "$pkg" app-denied || { dump_state "$pkg" app-denied-focus; return 1; }
+  shoot "$pkg" app-denied.png 0
+  pid=$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')
+  echo "app-denied.png is a frame of $pkg with notifications denied (pid ${pid:-none})" | tee -a "$SHOTS/taps.txt"
+  if [ -n "${RUU_REQUIRE_LOG:-}" ]; then
+    require_log "$pkg" || return 1
+  fi
+  return 0
+}
+
 app_stage() {
   local pkg="${RUU_APP_PACKAGE:-}"
   if [ -z "$pkg" ]; then
@@ -989,6 +1057,7 @@ app_stage() {
   local apk
   apk=$(apk_or_fail app "$pkg") || return 1
   install_strict "$apk" "$pkg" || return 1
+  grant_perms "$pkg"
   launch "$pkg"
   local pid
   pid=$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')
@@ -1000,6 +1069,8 @@ app_stage() {
   # The frame has to be on the screen before the capture: an app that has not drawn yet screenshots
   # as a blank surface.
   sleep "${RUU_APP_WAIT:-8}"
+  # The content check before the shape check: a dialog in front of the app is a non-solid frame.
+  focus_must_be "$pkg" app || { dump_state "$pkg" app-focus; return 1; }
   shoot "$pkg" app.png 0
   if ! python3 tools/png_ok.py "$SHOTS/app.png"; then
     echo "::error::no usable screenshot of $pkg (package $pkg, pid $pid): $SHOTS/app.png is missing, empty, unreadable or a solid frame" | tee -a "$SHOTS/taps.txt"
@@ -1032,6 +1103,11 @@ app_stage() {
   # after the capture so the log it reads is the one the picture was taken against.
   if [ -n "${RUU_REQUIRE_LOG:-}" ]; then
     require_log "$pkg" || return 1
+  fi
+
+  # AND THE SAME APP WITH THE PERMISSION DENIED, recorded as its own frame.
+  if [ "${RUU_APP_DENIED_PASS:-true}" = "true" ]; then
+    denied_pass "$pkg" || return 1
   fi
   return 0
 }
