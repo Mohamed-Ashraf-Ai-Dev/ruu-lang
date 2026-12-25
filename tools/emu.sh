@@ -1071,6 +1071,105 @@ app_stage() {
   if [ -n "${RUU_REQUIRE_LOG:-}" ]; then
     require_log "$pkg" || return 1
   fi
+  # THE FOUR STATES ONE FRAME CANNOT SHOW, after the assertions above because each of them relaunches
+  # and launch() clears the log buffer the assertions read.
+  if [ "${RUU_EXTRA_CAPTURES:-false}" = "true" ]; then
+    extra_captures "$pkg"
+  fi
+  return 0
+}
+
+# FOUR MORE CAPTURES, because one frame cannot answer four questions the design read asked.
+# The design lane judged exactly one frame - the main screen, loud, 1080 wide - and named the states
+# that frame cannot speak about: the settings screen, the card's all-prayers-done branch, the calm
+# alarm line, and a 720-wide phone where every size is half what was judged. Each one is attempted
+# and then CHECKED, and a state that was not reached is reported as not reached. A screenshot is
+# never relabelled into a state it does not show.
+surface_geom() { # <pkg>: the app window's frame as "left,top,right,bottom", or empty
+  adb shell dumpsys window windows 2>/dev/null | tr -d '\r' | awk -v p="$1" '
+    index($0, p) && /Window\{/ { f=1 }
+    f && /frame=\[/ {
+      line=$0; sub(/.*frame=\[/, "", line); sub(/\]\[/, ",", line); sub(/\].*/, "", line);
+      print line; exit
+    }'
+}
+
+same_frame() { # <a.png> <b.png>: 0 when the two files are byte-identical
+  [ -f "$SHOTS/$1" ] && [ -f "$SHOTS/$2" ] && cmp -s "$SHOTS/$1" "$SHOTS/$2"
+}
+
+extra_captures() { # <pkg>
+  local pkg="$1" geom left top right bottom sw sh k cx cy out line
+  geom=$(surface_geom "$pkg")
+  if [ -z "$geom" ]; then
+    echo "::error::could not read $pkg's window frame, so the settings tap has no derived coordinate: the extra captures are skipped rather than guessed" | tee -a "$SHOTS/taps.txt"
+    return 0
+  fi
+  IFS=, read -r left top right bottom <<EOF
+$geom
+EOF
+  sw=$((right - left)); sh=$((bottom - top)); k=$(( sw / 360 )); [ "$k" -lt 1 ] && k=1
+  # settings_rect(sw, sh, k) is x = sw - r(18) - r(150), y = sh - r(80), w = r(150), h = r(54) in the
+  # app's own arithmetic, so the centre is computed from the same numbers the app lays out with
+  # rather than from a picture. The tap is then CHECKED against the frame it produced.
+  cx=$(( left + sw - 18 * k - 150 * k + 75 * k ))
+  cy=$(( top + sh - 80 * k + 27 * k ))
+  echo "settings tap: window frame ${left},${top}..${right},${bottom} -> surface ${sw}x${sh} at k=${k}; settings_rect centre (${cx},${cy}) from the app's own arithmetic" | tee -a "$SHOTS/taps.txt"
+  adb shell input tap "$cx" "$cy" >/dev/null 2>&1 || true
+  sleep 2
+  shoot "$pkg" app-settings.png 0
+  if same_frame app-settings.png app.png; then
+    echo "::warning::the settings tap at (${cx},${cy}) produced a frame identical to the main screen, so the tap did not reach the settings button: app-settings.png is NOT a settings capture" | tee -a "$SHOTS/taps.txt"
+  else
+    echo "settings: app-settings.png differs from the main frame, so the tap changed the screen" | tee -a "$SHOTS/taps.txt"
+  fi
+  adb shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
+  sleep 1
+
+  # THE CARD'S ALL-PRAYERS-DONE BRANCH: 23:59 Cairo. The app reads the device clock and adds the city's
+  # offset, so 21:59 UTC is 23:59 there. The proof that it took is the app's own start line, which
+  # prints minute=1439, and the frame is only called a done-card capture when that line says so.
+  adb root >/dev/null 2>&1 || true; sleep 2
+  out=$(adb shell "date 122521592026.00" 2>&1 | tr -d '\r')
+  echo "clock: set to 21:59 UTC for the done-card capture: ${out:-no output}" | tee -a "$SHOTS/taps.txt"
+  launch "$pkg"
+  sleep "${RUU_APP_WAIT:-8}"
+  shoot "$pkg" app-late.png 0
+  line=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'mawaqit start city=[^ ]* method=[^ ]* date=[^ ]* minute=[0-9]*' | tail -1)
+  case "$line" in
+    *minute=1439*) echo "done card: the app read minute=1439, so app-late.png is the 23:59 state" | tee -a "$SHOTS/taps.txt" ;;
+    *) echo "::warning::the clock change did not reach the app: its start line reads '${line:-<no start line>}', so app-late.png is NOT a done-card capture" | tee -a "$SHOTS/taps.txt" ;;
+  esac
+
+  # THE CALM ALARM LINE: notifications allowed. On API 30 the app reports notify=denied because the
+  # emulator's notification channel is off; appops is the lever, and the app's own line is the proof.
+  out=$(adb shell appops set "$pkg" POST_NOTIFICATION allow 2>&1 | tr -d '\r')
+  echo "calm line: appops POST_NOTIFICATION allow: ${out:-accepted}" | tee -a "$SHOTS/taps.txt"
+  launch "$pkg"
+  sleep "${RUU_APP_WAIT:-8}"
+  shoot "$pkg" app-calm.png 0
+  line=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'mawaqit perm notify=[a-z_]* alarm=[a-z_]*' | tail -1)
+  case "$line" in
+    *notify=granted*) echo "calm line: the app reports ${line}, so app-calm.png is the granted state" | tee -a "$SHOTS/taps.txt" ;;
+    *) echo "::warning::the app still reports '${line:-<no perm line>}' after the appops change, so app-calm.png is NOT the calm state and must not be read as one" | tee -a "$SHOTS/taps.txt" ;;
+  esac
+
+  # THE 720-WIDE PHONE, k=2: every size is a unit times k, so 720 is where the list is half the size
+  # it was judged at, and the floors (row height 34 units, row text 14) are what to look at. wm size
+  # and wm density on the same emulator, not a second AVD.
+  adb shell wm size 720x1280 >/dev/null 2>&1 || true
+  adb shell wm density 320 >/dev/null 2>&1 || true
+  sleep 2
+  launch "$pkg"
+  sleep "${RUU_APP_WAIT:-8}"
+  shoot "$pkg" app-720.png 0
+  line=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'mawaqit surface raw=[0-9]*x[0-9]* ready=[0-9]* fallback=[0-9]* draw=[0-9]*x[0-9]* k=[0-9]*' | tail -1)
+  case "$line" in
+    *raw=720x*) echo "720: the app reports '${line}', so app-720.png is the 720-wide frame" | tee -a "$SHOTS/taps.txt" ;;
+    *) echo "::warning::the resize did not reach the app: it reports '${line:-<no surface line>}', so app-720.png is NOT a 720-wide capture" | tee -a "$SHOTS/taps.txt" ;;
+  esac
+  adb shell wm size reset >/dev/null 2>&1 || true
+  adb shell wm density reset >/dev/null 2>&1 || true
   return 0
 }
 

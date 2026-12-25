@@ -65,6 +65,16 @@ on:
       app_name:
         description: App label of the built APK (the launcher name, not the package).
         default: Ruu Kit
+      extra_captures:
+        description: >-
+          "true" makes the app stage take four more pictures after the main one: the settings screen
+          (a tap whose coordinate is derived from the app's own layout arithmetic), the card's
+          all-prayers-done branch (the device clock set to 21:59 UTC, which the app reads as 23:59),
+          the calm alarm line (notifications allowed through appops), and a 720x1280 frame at k=2
+          through wm size and wm density on the same emulator. Every one of the four is CHECKED
+          afterwards and a state that was not reached is reported as not reached in taps.txt rather
+          than photographed and called something else.
+        default: "false"
       require_kitface:
         description: >-
           "true" makes the app stage require that the app built a device font chain and that it
@@ -386,6 +396,7 @@ jobs:
           # they always did. Set, it is the package the app stage installs and screenshots.
           RUU_APP_PACKAGE: ${{ steps.app.outputs.requested }}
           RUU_REQUIRE_KITFACE: ${{ inputs.require_kitface }}
+          RUU_EXTRA_CAPTURES: ${{ inputs.extra_captures }}
           RUU_REQUIRE_LOG: ${{ inputs.require_log }}
           # Seconds between launch and capture. The app stage fails if no usable PNG comes back.
           RUU_APP_WAIT: "8"
