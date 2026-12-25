@@ -22,11 +22,13 @@ fn main() -> int32 {
   bad += check("rgba packs 0xRRGGBBAA", gfx_fb::rgba(1, 2, 3, 4) == 16909060);
   bad += check("channels", gfx_fb::red(16909060) == 1 && gfx_fb::green(16909060) == 2 && gfx_fb::blue(16909060) == 3 && gfx_fb::alpha(16909060) == 4);
   bad += check("blend opaque", gfx_fb::blend(white, red, 255) == red);
-  // Coverage is a fraction of AREA, and area is light: half coverage of rgb(200,100,50) over black
-  // is rgb(147,72,34), the same answer gfx::blend gives in examples/gfx/gfx_selftest.ruu for the
-  // same call. This file still held rgb(100,50,25), which is what mixing the ENCODED values gives -
-  // the two selftests must agree, because gfx_fb::blend and gfx::blend are the same function.
-  bad += check("blend half", gfx_fb::blend(gfx_fb::rgb(0, 0, 0), gfx_fb::rgb(200, 100, 50), 128) == gfx_fb::rgb(147, 72, 34));
+  // Coverage is what an 8-bit surface does with the values it stores, and a browser composites it in
+  // those encoded values: half coverage of rgb(200,100,50) over black is rgb(100,50,25), the same
+  // answer gfx::blend gives in examples/gfx/gfx_selftest.ruu for the same call. This file held
+  // rgb(147,72,34) until 25 Dec, which is the linear-light answer and the value a browser never
+  // produces - tests/fixtures/browser_compositing_capture.json is the measurement that settled it.
+  // The two selftests must agree, because gfx_fb::blend and gfx::blend are the same function.
+  bad += check("blend half", gfx_fb::blend(gfx_fb::rgb(0, 0, 0), gfx_fb::rgb(200, 100, 50), 128) == gfx_fb::rgb(100, 50, 25));
   bad += check("blend none", gfx_fb::blend(white, red, 0) == white);
 
   // buffer and fill_rect

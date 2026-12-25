@@ -1,0 +1,20 @@
+{
+  "what": "Chrome's own canvas 2D compositing of coverage, measured directly rather than through any Ruu code",
+  "why": "The surface has to agree with the surface it sits next to, and the browser is what a person compares against. This is the outside answer the coverage row was missing: at 50 per cent coverage a black-on-white 8-bit surface gives 128 in a browser, and the linear-light model this tree used to hold gives 187.",
+  "measured_at": "2026-12-25",
+  "browser": "Google Chrome 157.0.8103.78",
+  "invocation": "google-chrome --headless=new --no-sandbox --disable-dev-shm-usage --virtual-time-budget=4000 --dump-dom file:///tmp/measure.html",
+  "page": "a 340x110 canvas at ratio 1: fill '#000' over the whole canvas, then fillRect(40x40) and arc(radius 20) fills of rgba(200,120,40,a), and the pixel at each shape's interior read with getImageData(x,y,1,1)",
+  "cases": [
+    { "a": 64,  "span": [50, 30, 10, 255],  "path": [50, 30, 10, 255] },
+    { "a": 128, "span": [100, 60, 20, 255], "path": [100, 60, 20, 255] },
+    { "a": 192, "span": [151, 90, 30, 255], "path": [151, 90, 30, 255] },
+    { "a": 255, "span": [200, 120, 40, 255], "path": [200, 120, 40, 255] }
+  ],
+  "white_half_over_black": [128, 128, 128, 255],
+  "notes": [
+    "A rect fill and a disc fill give the same value at every alpha: the browser does not distinguish a span from a path, which is the equality the span-versus-path test exists to check.",
+    "Ruu's encoded lerp reproduces every one of these to the digit: 50, 100, 151, 200 on the red channel, for a span and for a path alike.",
+    "This is Chrome's compositor, not Chrome's text stack. Chrome's text stack shapes with its own engine and hints differently, so a glyph frame cannot be compared pixel for pixel against it; the comparison that can be made is the rule, which is what this file records."
+  ]
+}
