@@ -187,10 +187,10 @@ fn test_next_slot_and_countdown() {
   assert(prayer::next_slot(&t, t.isha) == 5);
   assert(prayer::next_slot(&t, t.isha + 1) == -1);
   assert(prayer::minutes_until(&t, 5, t.isha - 30) == 30);
-  assert(prayer::format_hm(5 * 60 + 7, false) == "05:07");
-  assert(prayer::format_hm(13 * 60 + 5, true) == "01:05 م");
-  assert(prayer::format_hm(0, true) == "12:00 ص");
-  assert(prayer::format_countdown(72) == "1 س 12 د");
+  assert(prayer::format_hm(5 * 60 + 7, false) == "٠٥:٠٧");
+  assert(prayer::format_hm(13 * 60 + 5, true) == "٠١:٠٥ م");
+  assert(prayer::format_hm(0, true) == "١٢:٠٠ ص");
+  assert(prayer::format_countdown(72) == "١ س ١٢ د");
   assert(prayer::format_countdown(0) == "الآن");
 }
 
