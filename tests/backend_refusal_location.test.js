@@ -114,13 +114,17 @@ test('the same program without the optional field builds and runs', { skip: !ZIG
   assert.equal(String(r.stdout).trim(), '1');
 });
 
-test('the helper-layer equality refusal names the line and column of the comparison', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+// THE NAME MOVED WITH THE REFUSAL. This row was "the helper-layer equality refusal names the line
+// and column", and the helper layer no longer refuses: the checker refuses first, with E0301, so the
+// backend's message is gone and a name that still points at the helper layer would be a test
+// describing a layer that does not do the thing. The property is the same - the refusal names where
+// the comparison is - and it is asserted on the position the checker prints.
+test('the checker refuses equality on a trait object, naming the line and column', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
   const { b } = build(EQ_WITH_DYN, 'eq_dyn.ruu');
   assert.notEqual(b.status, 0);
   const out = String(b.stdout) + String(b.stderr);
-  assert.match(out, /comparing trait objects is not in the llvm backend yet/);
-  assert.match(out, /eq_dyn\.ruu:8:\d+: error\[E-BACKEND\]/);
-  assert.match(out, / at 8:\d+:/);
+  assert.match(out, /a trait object cannot be compared with '=='/);
+  assert.match(out, /eq_dyn\.ruu:8:\d+: error\[E0301\]/);
 });
 
 test('the same comparison without the trait object builds and prints true', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
@@ -130,13 +134,14 @@ test('the same comparison without the trait object builds and prints true', { sk
   assert.equal(String(r.stdout).trim(), 'true');
 });
 
-test('the helper-layer to_string refusal names the line and column of the value printed', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+// Same move as the equality row above: the checker refuses the conversion with E0303 before the
+// backend is reached, so the row asserts the checker's code and the position it prints.
+test('the checker refuses to format a struct holding a trait object, naming the line and column', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
   const { b } = build(TOS_WITH_DYN, 'tos_dyn.ruu');
   assert.notEqual(b.status, 0);
   const out = String(b.stdout) + String(b.stderr);
-  assert.match(out, /to_string for dyn Shape is not in the llvm backend yet/);
-  assert.match(out, /tos_dyn\.ruu:7:\d+: error\[E-BACKEND\]/);
-  assert.match(out, / at 7:\d+:/);
+  assert.match(out, /a trait object cannot be converted to a string/);
+  assert.match(out, /tos_dyn\.ruu:7:\d+: error\[E0303\]/);
 });
 
 test('the same struct without the trait object builds and prints', { skip: !ZIG && 'needs RUU_ZIG' }, () => {

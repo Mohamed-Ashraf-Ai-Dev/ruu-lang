@@ -1385,7 +1385,11 @@ impl Animal for Dog { fn noise(&self) -> string { return "woof"; } }
 struct Pen { a: Animal }
 fn main() { let p1 = Pen { a: Dog { n: 1 } }; let p2 = Pen { a: Dog { n: 1 } }; print(to_string(p1 == p2)); }`));
     llvm.emit(optimized);
-  }, (e) => e instanceof UnsupportedByBackend && /comparing trait objects/i.test(e.message));
+  // THE REFUSAL MOVED FROM THE BACKEND TO THE CHECKER, and that is the change working: one rule in
+  // one place, so the llvm backend no longer sees the case and its own message no longer exists.
+  // The property this row asserts is unchanged - comparing trait objects is refused rather than
+  // approximated - so it now accepts the checker's E0301 with the same claim in different words.
+  }, (e) => /trait object cannot be compared with '=='/.test(e.message));
 });
 test('trait objects in aggregates: fields, optionals, in-place replacement, ?. dispatch', opts, () => {
   sameAll(`trait Animal { fn noise(&self) -> string; }
