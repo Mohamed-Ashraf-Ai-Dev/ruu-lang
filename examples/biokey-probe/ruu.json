@@ -1,0 +1,12 @@
+{
+  "name": "ruu_biokey_probe",
+  "package": "dev.ruu.biokeyprobe",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "entry": "main.ruu",
+  "minSdk": 28,
+  "targetSdk": 35,
+  "sign": "debug",
+  "fullscreen": false,
+  "orientation": "portrait"
+}

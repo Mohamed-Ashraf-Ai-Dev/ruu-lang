@@ -433,7 +433,7 @@ if [ -n "$device_scripts" ]; then
   done
   battery="${battery# }"
 else
-  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh"
+  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh tools/device-tests-biokey.sh tools/device-tests-video.sh"
 fi
 for s in $battery; do
   if [ ! -f "$s" ]; then
@@ -467,6 +467,10 @@ for s in $battery; do
     # PCRE2 are exercised on the phone's own linker.
     device-tests-zip.sh) script_example="examples/android-zip" ;;
     device-tests-regex.sh) script_example="examples/android-regex" ;;
+    # Biometric-gated keys: the keystore, the prompt, and the round trip. Never run before this row.
+    device-tests-biokey.sh) script_example="examples/biokey-probe" ;;
+    # Video playback: VideoView, the size it reports, and the file it was given.
+    device-tests-video.sh) script_example="examples/video-probe" ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"

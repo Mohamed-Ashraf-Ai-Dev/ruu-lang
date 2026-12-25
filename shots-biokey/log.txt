@@ -1,0 +1,5 @@
+== wrapper entry: service "biokey", MainActivity.svcBiokey
+   dispatch: tools/../compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java:2133  2133:    if (svc.equals("biokey")) { svcBiokey(id, rest); return; }
+   method:   tools/../compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java:972  972:  private void svcBiokey(final String id, String rest) {
+UNPROVEN dev.ruu.biokeyprobe is not installed and no RUU_DEVICE_APK was given, so no key was created
+== 0 assertions, 0 failed, 0 skipped, 1 unproven
