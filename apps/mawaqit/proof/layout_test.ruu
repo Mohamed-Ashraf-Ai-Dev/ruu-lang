@@ -16,6 +16,12 @@ fn screens() -> Vec<Screen> {
   v.push(Screen { w: 720, h: 1280 });    // a cheap 720p phone, the common case in Egypt
   v.push(Screen { w: 720, h: 1520 });    // 720p, 19:9
   v.push(Screen { w: 360, h: 640 });     // the smallest surface the wrapper reports
+  // The three the layout lane measured on the pre-0012 code and found with the last row under the
+  // bar. They are here so the arithmetic says whether fit_k answers them - not so anyone can claim
+  // they were seen. Nothing in this file draws anything.
+  v.push(Screen { w: 360, h: 568 });     // an iPhone-5-shaped surface, the shortest 360-wide case
+  v.push(Screen { w: 320, h: 480 });     // a 320-wide phone, the narrowest the app will meet
+  v.push(Screen { w: 720, h: 1080 });    // 720p, 3:2 - short for its width
   return v;
 }
 

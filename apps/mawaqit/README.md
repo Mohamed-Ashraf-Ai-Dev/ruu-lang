@@ -75,6 +75,9 @@ answer on their own.
 | the six times match two independent implementations, 35 rows each | **host-verified** | `sh apps/mawaqit/proof/proof.sh` |
 | the next prayer, countdown, settings round trip, alarm instants | **host-verified** | `proof/selftest.ruu`, `proof/fixture_test.ruu` (6 tests) |
 | the APK builds for arm64-v8a and x86_64 with the manifest permissions derived from the program | **host-verified** | `ruu build android`, 31 s |
+| the layout arithmetic puts six rows above the bar on eleven screen sizes | **arithmetic only** | `proof/layout_test.ruu`; nothing in that file draws a pixel, and only one of the eleven sizes has ever been on a screen |
+| 1080x2340 - the one size the emulator draws - is laid out correctly | **NOT YET** | the run's screenshot is the first evidence; the harness forces `wm size 1080x2400` and `wm density 440`, so read its `mawaqit surface raw=` line before believing either number |
+| 360x568, 320x480, 720x1080, and the other seven sizes | **arithmetic only** | the layout lane measured the first three on the pre-0012 code and found the last row under the bar; `app::fit_k` is what answers them now, and that answer is a calculation until a device draws one |
 | it installs, draws Arabic at the phone's own resolution, and arms exact alarms | **NOT YET** | needs the `android-emulator` workflow; nothing here claims it |
 | the notification arrives with the app closed | **NOT YET** | `proof/alarm-fire.sh` is written for it and has never run |
 | the twelve-hour job re-arms with no surface | **NOT YET** | no host equivalent exists; the emulator run's `mawaqit work rearm=` line is the first evidence |
