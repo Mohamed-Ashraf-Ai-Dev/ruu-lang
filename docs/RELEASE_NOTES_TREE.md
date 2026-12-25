@@ -55,7 +55,7 @@ node --test $(cat /tmp/fast27.txt)        # the 65-file fast list
 
 # backend suites; each file is heavy, split by --test-name-pattern when a single
 # invocation runs past a 120s tool cap
-node --test tests/backend-llvm.test.js
+node --test tests/backend-llvm.test.js tests/backend-llvm-stdlib.test.js
 node --test tests/backend-wasm.test.js
 node --test tests/std_llvm.test.js
 node --test tests/std_differential.test.js
@@ -82,8 +82,9 @@ suite would pass a 120s tool cap).
 ```text
 ```
 
-`tests/backend-llvm.test.js` and `tests/backend-wasm.test.js` each contain a sweep that runs
-every conformance program the backend accepts; that is why they are slow.
+`tests/backend-llvm.test.js`, `tests/backend-llvm-stdlib.test.js` and `tests/backend-wasm.test.js`
+each contain a sweep that runs every conformance program the backend accepts; that is why they are
+slow. The llvm sweep is the pair: the split cut the rows by subject, not the sweep.
 
 ## Packing
 
