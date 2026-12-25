@@ -599,20 +599,20 @@ stops matching, so a code cannot exist in the compiler and be missing here.
 
 | Code | What it refuses | What to do |
 | --- | --- | --- |
-| `E0100` | unknown name, variant, associated function, or standard library path | Check the spelling and the scope: an item from another module needs `import` and the module prefix (`util::add`), and a standard function needs its module (`string::trim`, not `trim`). |
+| `E0100` | unknown name, variant, associated function, or standard library path | Check the spelling and the scope: an item from another module needs `import` and the module prefix (`util::add`), and a standard function needs its module (`string::trim`, not `trim`). The constructors of another language are spelled `core::ok(v)` and `core::err(code, message)`, an absent optional is `none`, and a present one is the value itself - there is no `Some(v)`. |
 | `E0101` | unknown type, trait, or struct name | Name a type that is declared in this file or imported: a struct, enum, trait or primitive type. |
 | `E0102` | declaration already exists in this scope, module, or impl | Two items share a name in one scope: rename one, or move it into a module. |
 | `E0103` | a type alias refers to itself | A type alias cannot be defined in terms of itself; write the type out, or use a struct. |
-| `E0200` | type mismatch | There are no implicit conversions: make both sides the same type, or write the conversion with `as` where the value comes from a variable. |
-| `E0201` | operand or literal type is wrong for the operator | One operand has the wrong type for the operator: read the two types in the message and convert the side that is wrong (`as` for numbers, `&` to borrow). |
-| `E0202` | cannot infer a type; annotate it | Annotate the binding or the parameter: `let x: int64 = ...`, or a function signature, so the type is decided by the code rather than guessed. |
+| `E0200` | type mismatch | There are no implicit conversions: make both sides the same type, or write the conversion with `as` where the value comes from a variable. A `Vec` is built from an array with `Vec::from([a, b])`, and an empty one with `Vec::new()`. |
+| `E0201` | operand or literal type is wrong for the operator | One operand has the wrong type for the operator: read the two types in the message and convert the side that is wrong (`as` for numbers, `&` to borrow). `??` is for an optional, not a `Result`: use `core::unwrap_or(r, fallback)` or match the `Result`. |
+| `E0202` | cannot infer a type; annotate it | Annotate the binding or the parameter: `let x: int64 = ...`, or a function signature, so the type is decided by the code rather than guessed. An empty array literal has no element type of its own: for an empty Vec write `Vec::new()`, and for an empty array write the array type, as in `let a: [int64; 0] = []`. |
 | `E0203` | 'let' without an initial value | `let` needs a value: write `let x = <expr>;`, or `var x: T;` if you meant an uninitialised mutable local. |
 | `E0204` | function can reach its end without returning a value | Every path through the function has to return: add `return ...;` at the end, or make the last expression the value. |
 | `E0205` | 'if' without 'else' has no value | An `if` used as a value needs both arms: add `else { ... }`, or make the `if` a statement by dropping its value. |
 | `E0206` | 'break' or 'continue' outside a loop | `break` and `continue` belong inside `while`, `loop` or `for`; move the statement into the loop or remove it. |
 | `E0207` | explicit conversion is not allowed between these types | That conversion is not one of the allowed ones: convert through a type that is (integer to `decimal` to `money`), or read the value as the type you need. |
 | `E0208` | no such field, element, or member on this type | The field, element or method does not exist on that type: check the name against the struct, enum or trait definition, including its `pub` visibility. |
-| `E0209` | index has the wrong type | An index is an unsigned integer: declare the index `uint64` (`var i: uint64 = 0;`) or convert it with `as uint64`. |
+| `E0209` | index has the wrong type | An index is an unsigned integer: declare the index `uint64` (`var i: uint64 = 0;`) or convert it with `as uint64`. A string has no index at all: take a slice with `string::slice(s, i, i + 1)`, or walk it with `string::chars(s)`. |
 | `E0210` | integer literal does not fit the type | The literal does not fit the type the context expects: change the literal, widen the type (`let n: int64 = 300;`), or write the conversion with `as` from a variable. |
 | `E0211` | division on decimals or money needs an explicit rounding rule | Division on `decimal` or `money` has to name its rounding: write `div_round(a, b, scale, mode)` with one of `down`, `up`, `floor`, `ceil`, `half_up`, `half_down`, `half_even`. |
 | `E0212` | pattern does not match the value being matched | The pattern describes a different shape than the value: match the fields, variants or arity the value actually has. |
@@ -635,7 +635,7 @@ stops matching, so a code cannot exist in the compiler and be missing here.
 | `E0229` | expression statement has no effect | The expression has no effect on its own: assign it, return it, or delete the statement. |
 | `E0230` | type does not implement a trait bound | The type argument has to implement the trait the bound names: implement the trait for it, or use a type that already does. |
 | `E0231` | cannot infer type arguments; annotate the type | Annotate the type arguments: `Vec::<int64>::new()` or a typed binding, so the instantiation is decided by the code. |
-| `E0232` | wrong number of type arguments | The type takes a different number of type arguments: count them in the declaration. |
+| `E0232` | wrong number of type arguments | The type takes a different number of type arguments: count them in the declaration. An optional is written `?T` (`?int64`), not `Option<int64>`. |
 | `E0233` | too many generic instantiations (a generic type may be instantiating itself) | A generic is instantiating itself without end: break the cycle with a concrete type at one level. |
 | `E0234` | impl with type parameters must target a generic struct or enum | An impl with type parameters has to target a generic struct or enum: drop the parameters, or make the target generic. |
 | `E0235` | a Result value is thrown away, so its failure would be silent | A `Result` is being dropped, so a failure would be silent: handle it with `?`, `match`, or say it is deliberate with `let _ = ...`. |
@@ -657,7 +657,7 @@ stops matching, so a code cannot exist in the compiler and be missing here.
 | `E0312` | a shielded value cannot be copied | A shielded value cannot be copied: borrow it (`&s`), or pass the binding itself. |
 | `E0313` | a shielded value cannot be passed by value | A shielded value cannot be passed by value: change the parameter to `&secret`, or reveal it where it is used. |
 | `E0400` | the source cannot be tokenized or parsed: lexical or syntax error, in any file | The parser stopped at the position in the message: read the token it names, check the line above for an unclosed `{`, `(` or `"`, and remember that `seal`, `ref` and `where` are reserved and have no meaning yet. |
-| `E0401` | cannot find or read a module file | The import names a file that is not there: check the path against the resolution rule (the entry file's directory, then the module roots in `ruu.json`), and that the file ends in `.ruu`. |
+| `E0401` | cannot find or read a module file | The import names a file that is not there: check the path against the resolution rule (the entry file's directory, then the module roots in `ruu.json`), and that the file ends in `.ruu`. `core` is the exception and needs no import: `core::ok` and `core::err` are always in scope. |
 | `E0402` | two files resolve to the same module import | Two files answer the same import: keep one, or rename one so the module name is unambiguous. |
 | `E0403` | import alias already used in this module | Two imports want the same alias: rename one with `import x as y;`. |
 | `E0404` | item is private to its module | The item is private: mark it `pub` in the module that declares it, or move the code that uses it. |

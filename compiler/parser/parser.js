@@ -104,7 +104,9 @@ class Parser {
   }
   ident() {
     if (this.tok.kind !== T.Ident) {
-      const hint = this.tok.kind === T.Keyword ? ` (${this.describe()} is a reserved word and cannot be used as a name)` : '';
+      const hint = this.tok.kind !== T.Keyword ? ''
+        : this.tok.value === 'mut' ? " ('mut' is a reserved word: a mutable binding is written `var x = ...`, not `let mut x`)"
+        : ` (${this.describe()} is a reserved word and cannot be used as a name)`;
       throw new ParseError(`expected identifier, found ${this.describe()}${hint}`, this.tok);
     }
     return this.next();
