@@ -1,8 +1,7 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
-// reflect::field_types: the static type of every field, in declaration order, decided from the
-// checked struct. The llvm and wasm backends decide it from the type; the interpreter and the js
-// runtime have no static field types and refuse by name, which is asserted here too so a backend
-// cannot quietly start returning something else.
+// reflect::field_types: the static type of every field, in declaration order. The llvm and wasm
+// backends decide it from the checked type; the interpreter and the js backend read the same
+// declaration out of a table they already carry for field_names. All four must agree.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -44,11 +43,7 @@ for (const b of ['interp', 'js', 'llvm', 'wasm']) {
     const p = b === 'interp' ? run(process.execPath, [cmd, 'run', src])
       : b === 'llvm' ? run(join(out, 'program'), [])
         : run(process.execPath, ['--no-warnings', join(out, 'program.mjs')]);
-    if (b === 'llvm' || b === 'wasm') {
-      assert.equal(p.status, 0, p.stderr + p.stdout);
-      assert.equal(p.stdout.trim(), 'schema city:string days:int64 celsius:bool');
-    } else {
-      assert.match(p.stderr + p.stdout, /reflect::field_types is not in the (interpreter|js backend) yet; the llvm and wasm backends have it/);
-    }
+    assert.equal(p.status, 0, p.stderr + p.stdout);
+    assert.equal(p.stdout.trim(), 'schema city:string days:int64 celsius:bool');
   });
 }

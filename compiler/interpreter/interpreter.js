@@ -213,6 +213,11 @@ export class Interp {
         const info = env && env.structs ? env.structs.get(n) : null;
         return info && info.node && info.node.fields ? info.node.fields.map((f) => f.name) : null;
       };
+      // reflect::field_types reads the declared type of each field, in the same order.
+      FS_REGISTRY.structFieldTypes = (n) => {
+        const info = env && env.structs ? env.structs.get(n) : null;
+        return info && info.node && info.node.fields ? info.node.fields.map((f) => ty.syntaxTypeText(f.ty)) : null;
+      };
     }
     this.program = program;
     this.out = out;
