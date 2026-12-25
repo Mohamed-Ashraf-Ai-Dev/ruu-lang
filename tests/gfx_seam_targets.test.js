@@ -54,6 +54,7 @@ fn main() {
   let q = gfx::px_get(&s, 0, 0);
   let c = gfx::checksum(&a);
   let t = gfx::ppm(&a);
+  gfx::free_canvas(&mut a);
   print("p=" + to_string(p) + " q=" + to_string(q) + " c=" + to_string(c) + " t=" + to_string(string::char_len(t)));
 }
 `;

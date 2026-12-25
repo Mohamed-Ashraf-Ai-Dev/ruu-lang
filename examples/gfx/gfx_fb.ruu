@@ -134,6 +134,17 @@ pub fn new_canvas(w: int32, h: int32) -> Canvas {
   return Canvas { w: w, h: h, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
 }
 
+// GIVES NOTHING BACK, BECAUSE THIS COPY OWNS NOTHING: the framebuffer behind this canvas belongs to
+// wasm, and a canvas here is geometry over it. The call exists so the same program compiles against
+// every copy of gfx, and it leaves the canvas drawing nothing (the clip closes to zero), which is the
+// state a freed canvas is in on every other copy. Calling it twice is a no-op.
+pub fn free_canvas(c: &mut Canvas) {
+  c.w = 0;
+  c.h = 0;
+  c.cx0 = 0; c.cy0 = 0; c.cx1 = 0; c.cy1 = 0;
+  c.fx0 = 0; c.fy0 = 0; c.fx1 = 0; c.fy1 = 0;
+}
+
 // A canvas that is geometry only: a full clip and no framebuffer behind it. For code that needs the
 // canvas coordinate system without drawing anything (a hit test, a layout pass, the screen's box).
 // The counterpart of gfx::surface_probe in the engine copy, and the constructor to reach for instead
