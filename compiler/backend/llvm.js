@@ -1564,10 +1564,24 @@ function byValueAggArg(g, callNode, i, site = null) {
 // refuses a callee that drops it - and its return IS the parameter, so the block comes back
 // unchanged. Nothing left the caller, and the scope-end free is safe. Without this, the $owned
 // veto orphans the very block the callee returned, once per call.
+// THE CALLEE THE COMPILER RESOLVED, not the one the source spells. A generic call's callee path is
+// `idf` while the body the emitter builds is `idf<string>`, and fnByName holds only the instantiation:
+// the summary asked for `idf`, found no body under that name, and answered "nothing to read" about a
+// body it had already monomorphized. `target.fn` is the name the emitter uses, so it is the name the
+// proof must use. Measured on the pair in tests/string_forward_generic: `fn via<T>(k: T) { let t =
+// idf(k); }` leaked a block a call while its concrete twin was flat, for this reason alone.
+function calleeKeyOf(g, callNode) {
+  const t = callNode && callNode.target;
+  if (t && typeof t.fn === 'string' && g.fnByName?.get(t.fn)) return t.fn;
+  const cp = callNode && callNode.callee;
+  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return null;
+  return qkey(g, cp.segments);
+}
 function passthroughArg(g, callNode, i, kinds = ['struct', 'vec']) {
   const cp = callNode && callNode.callee;
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
-  const pt = passthroughParamReturn(g, declOrCount(g, qkey(g, cp.segments), 'passthroughParamReturn'), kinds);
+  const key = calleeKeyOf(g, callNode) ?? qkey(g, cp.segments);
+  const pt = passthroughParamReturn(g, declOrCount(g, key, 'passthroughParamReturn'), kinds);
   return !!pt && pt.index === i;
 }
 
@@ -1648,7 +1662,7 @@ function escapeSummary(g, callNode, i, onlyField = null, ctx = null) {
   if (shape === 'field') { summaryDeny(g, 'fieldCallable'); return { ok: false, reason: 'fieldCallable' }; }
   if (shape !== 'path') { summaryDeny(g, 'noBody'); return { ok: false, reason: 'noBody' }; }
   const segs = callNode.callee.segments;
-  const key = qkey(g, segs);
+  const key = calleeKeyOf(g, callNode) ?? qkey(g, segs);
   // One count per site, from the resolver rather than from a second look at the name table: qkey
   // sets this when a bare name has two owners, and the site that asked is the one that denied.
   if (g._qkeyAmbiguous) {
