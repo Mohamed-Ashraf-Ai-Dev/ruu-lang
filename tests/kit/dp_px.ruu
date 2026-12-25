@@ -1,0 +1,20 @@
+// THE UNIT IS IN THE NAME. Three defects arrived from kit::fixed() meaning device pixels while the
+// caller meant design units: a theme button clipped by fixed(96), list rows at fixed(52) that were
+// 17.3 logical px against a 48 dp floor, and a demo constant. dp() and px() say which unit they
+// take; fixed() stays as the deprecated spelling so the tree compiles.
+import kit;
+
+fn main() {
+  kit::set_device_width(360);
+  print("at360 dp48=" + to_string(kit::dp(48).px) + " px52=" + to_string(kit::px(52).px) + " fixed52=" + to_string(kit::fixed(52).px));
+  kit::set_device_width(1080);
+  print("at1080 dp48=" + to_string(kit::dp(48).px) + " px52=" + to_string(kit::px(52).px) + " fixed52=" + to_string(kit::fixed(52).px));
+  // and the same number through a real layout, so the fixture is not only arithmetic
+  var root = kit::box_col(0, kit::pad(0));
+  root.main_size = kit::dp(360);
+  root.cross_size = kit::dp(360);
+  var row = kit::leaf("x", kit::dp(48), kit::fill(1));
+  kit::add(&mut root, row);
+  kit::layout(&mut root, kit::device_w(), kit::device_w());
+  print("row_h=" + to_string(root.children[0].rect.h));
+}
