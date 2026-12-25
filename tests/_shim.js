@@ -13,6 +13,17 @@ import { spawnSync } from 'node:child_process';
 import { llvmInternals } from '../compiler/backend/llvm.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+// THE KEY IS A FUNCTION OF EVERY FILE THE SHIM IS COMPILED FROM, and it is exported so a test can
+// hold it to that: tests/shim_cache_key.test.js changes only the header in a copy of the tree and
+// requires the key to move. Without that case the fix is a claim, and this row exists because a claim
+// about a cache key was wrong once already.
+export const SHIM_HEADERS = ['compiler/backend/fbrow/blend_row.h'];
+export function shimKey(rootDir) {
+  const h = createHash('sha256').update(readFileSync(join(rootDir, 'fb', 'shim_env.c')));
+  for (const rel of SHIM_HEADERS) h.update(readFileSync(join(rootDir, rel)));
+  return h.digest('hex').slice(0, 16);
+}
+
 let cached;
 export function hostShim() {
   const env = process.env.RUU_SHIMENV;
@@ -22,7 +33,13 @@ export function hostShim() {
   if (!zig) { try { zig = llvmInternals.findZig(); } catch { zig = null; } }
   if (!zig) return (cached = null);
   const src = join(root, 'fb', 'shim_env.c');
-  const key = createHash('sha256').update(readFileSync(src)).digest('hex').slice(0, 16);
+  // THE KEY COVERS EVERY FILE THE SHIM IS COMPILED FROM, not just its .c. shim_env.c includes
+  // compiler/backend/fbrow/blend_row.h, and the coverage change on 25 Dec edits exactly that header:
+  // with the key taken from the .c alone the cached object kept the old blend, so a test run on a tree
+  // that had the change measured the tree before it. That is the instrument answering about a build
+  // nobody made, and it cost an hour of a lane believing the fix did nothing locally while CI, on a
+  // fresh box, showed it working.
+  const key = shimKey(root);
   const dir = join(tmpdir(), `ruu-hostshim-${key}`);
   mkdirSync(dir, { recursive: true });
   const o = join(dir, 'shim_env.o');
