@@ -6863,8 +6863,18 @@ export class Generator {
 
   // A static thunk that lets a top-level Ruu fn cross an extern "C" call as a plain C
   // function pointer. spec is '<params>:<ret>' from the checker (scalars and string; a string
-  // parameter arrives as (pointer, byte length), the same convention as an extern "C"
-  // argument, and is borrowed: valid for the duration of the call, never freed by Ruu).
+  // parameter arrives as (pointer, byte length), the same convention as an extern "C" argument).
+  //
+  // THE STRING IS COPIED, NOT BORROWED, and this comment said the opposite for as long as it
+  // existed. The thunk calls ruu_rt_c_strn to build an owned NUL-terminated Ruu string - the C
+  // buffer need not be NUL-terminated and must not be used after the call - and hands that copy to
+  // the callback, which may keep it. docs/C_ABI.md has described this correctly since it was
+  // written; the comment was the one that was wrong. Nothing released the copy when the callback
+  // only read it: 1.00 block / 9.0 B a crossing, measured on tests/callback_string_copy/read_*.ruu.
+  // So the copy is freed here after the call, and ONLY when the callback's body provably keeps
+  // nothing of the parameter (stringParamNotKept, the same predicate the parameter-drop pass uses).
+  // A callback that stores the string owns it instead, and freeing it here would free a block the
+  // program kept - the keep case in tests/callback_string_copy/keep.ruu is that assertion.
   cThunk(name, fsig, spec, loc, node) {
     this.cThunks = this.cThunks ?? new Map();
     if (this.cThunks.has(name)) {
@@ -6882,6 +6892,7 @@ export class Generator {
     const cpt = (n) => n === 'string' ? ['ptr', lenT] : n === 'bool' ? ['i8 zeroext'] : /^u?int(8|16)$/.test(n) ? [`i${w(n)} ${n.startsWith('u') ? 'zeroext' : 'signext'}`] : /^u?int32$/.test(n) ? ['i32'] : /^u?int64$/.test(n) ? ['i64'] : n === 'float32' ? ['float'] : ['double'];
     const lines = ['entry:'];
     const args = [];
+    const strCopies = [];
     let ai = 0;
     cparams.forEach((n, i) => {
       const a = `%a${ai}`;
@@ -6891,6 +6902,7 @@ export class Generator {
         let lenV = `%a${ai + 1}`;
         if (this.ptr32) { lines.push(`  %w${i} = zext i32 %a${ai + 1} to i64`); lenV = `%w${i}`; }
         lines.push(`  %s${i} = call ptr @ruu_rt_c_strn(ptr ${a}, i64 ${lenV}, ptr ${loc})`);
+        strCopies.push(`%s${i}`);
         args.push(`ptr %s${i}`); ai += 2; return;
       }
       ai++;
@@ -6904,10 +6916,24 @@ export class Generator {
     });
     const rl = fsig.ret.lty;
     const call = `@${fsig.name}(${args.join(', ')})`;
+    // The copies this thunk built, released after the call unless the callback keeps them.
+    const freeCopies = (() => {
+      const g = this.g ?? this;
+      const decl = g.fnByName?.get(name);
+      if (!decl || !strCopies.length) return [];
+      const strNames = [];
+      (decl.params ?? []).forEach((p, i) => { if (typeName(fsig.params?.[i]?.ty) === 'string') strNames.push(p.name); });
+      const out = [];
+      strCopies.forEach((slot, k) => {
+        const pn = strNames[k];
+        if (pn && stringParamNotKept(g, decl, pn)) out.push(`  call void @ruu_rt_free(ptr ${slot})`);
+      });
+      return out;
+    })();
     let rt, rattr;
-    if (cret === 'unit') { lines.push(`  call void ${call}`, '  ret void'); rt = 'void'; rattr = ''; }
+    if (cret === 'unit') { lines.push(`  call void ${call}`, ...freeCopies, '  ret void'); rt = 'void'; rattr = ''; }
     else {
-      lines.push(`  %r = call ${rl} ${call}`);
+      lines.push(`  %r = call ${rl} ${call}`, ...freeCopies);
       if (cret === 'bool') { lines.push('  %rr = zext i1 %r to i8'); rt = 'i8'; rattr = 'zeroext '; lines.push('  ret i8 %rr'); }
       else if (cret === 'float32') { lines.push('  %rr = fptrunc double %r to float'); rt = 'float'; rattr = ''; lines.push('  ret float %rr'); }
       else if (cret === 'float64') { rt = 'double'; rattr = ''; lines.push('  ret double %r'); }
