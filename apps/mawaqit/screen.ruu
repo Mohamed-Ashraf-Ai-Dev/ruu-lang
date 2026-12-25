@@ -298,11 +298,23 @@ pub fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Setti
   text(c, fk, fittext::fit(fk, "مواقيت " + app::VERSION + " · حساب على الجهاز بلا شبكة", r(k, 12.0) as int64, foot_room), right, (y3 + rh + r(k, 26.0)) as int64, r(k, 12.0) as int64, muted(), 1);
   text(c, fk, fittext::fit(fk, "القبلة " + prayer::qibla_text(prayer::qibla_bearing(pl.lat, pl.lon)), r(k, 12.0) as int64, foot_room), right, (y3 + rh + r(k, 48.0)) as int64, r(k, 12.0) as int64, muted(), 1);
   // HOW LONG THIS APP TOOK TO OPEN, ON THE SCREEN, on every launch: the first time he opens a new
-  // build the answer is already on his phone, and nobody has to ask him for it. The number is
-  // process start to first frame, the same quantity the emulator bar of 2.525 s is about, and it is
-  // drawn only when the wrapper supplied a start - a line reading -1 would be worse than no line.
+  // build the answer is already on his phone, and nobody has to ask him for it.
+  //
+  // THE NUMBER IS THE ONE THE APP MEASURED, passed in as cold_ms and printed. It is not recomputed
+  // here, and nothing on this screen may recompute it: a second computation of one number makes the
+  // screenshot a third instrument, and a number nobody can trace to a single measurement is worse
+  // than no number at all. main.ruu reads it once, at the first presented frame, from
+  // startup::cold_of(now_monotonic, boot_ms).
+  //
+  // AND THE LABEL SAYS WHAT IT MEASURES AND WHAT IT DOES NOT, because the figure is only worth
+  // anything with its provenance: process start to first presented frame, measured on this device by
+  // the app itself, not a platform figure and not the emulator's. A line reading "1.9s" with no
+  // provenance would undo the two days that went into establishing what the number means. Two lines,
+  // because the provenance is not a suffix that fits beside the number at 12 units.
   if cold_ms > 0 {
-    text(c, fk, fittext::fit(fk, "الفتح " + prayer::digits(cold_ms) + " م.ث", r(k, 12.0) as int64, foot_room), right, (y3 + rh + r(k, 70.0)) as int64, r(k, 12.0) as int64, muted(), 1);
+    let cold_px = r(k, 12.0) as int64;
+    text(c, fk, fittext::fit(fk, "الفتح: " + prayer::digits(cold_ms) + " م.ث · بقياس التطبيق", cold_px, foot_room), right, (y3 + rh + r(k, 70.0)) as int64, cold_px, ink(), 1);
+    text(c, fk, fittext::fit(fk, "من بدء العملية حتى أول إطار، على هذا الجهاز", cold_px, foot_room), right, (y3 + rh + r(k, 92.0)) as int64, cold_px, muted(), 1);
   }
 
   // THE WAY OUT IS NOT THE LOUDEST THING ON THE SCREEN. This was a filled gold button, 180x54 units,

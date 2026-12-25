@@ -41,16 +41,13 @@ fn rgb3(r: int64, g: int64, b: int64) -> string {
   return to_string(r) + "," + to_string(g) + "," + to_string(b) + " ";
 }
 
-fn draw(fk: &kitfont::FontKit, press: int64) {
-  let k: float64 = 1.0;
-  let sw: int64 = 360;
-  let sh: int64 = 688;
+fn draw(fk: &kitfont::FontKit, press: int64, k: float64, sw: int64, sh: int64) {
   let st = app::Settings { city: 2, method: 0, notify: true, twelve: false };
   let pl = places::at(st.city);
   var c = gfx::new_canvas(sw as int32, sh as int32);
   gfx::clear(&mut c, screen::bg());
   screen::draw_settings(&mut c, fk, &st, &pl, sw, sh, k, "granted", 1234, press);
-  print("MAP press=" + to_string(press));
+  print("MAP k=" + to_string(k as int64) + " press=" + to_string(press));
   var yy: int32 = 0;
   while yy < (sh as int32) {
     var row = "";
@@ -85,7 +82,7 @@ fn draw(fk: &kitfont::FontKit, press: int64) {
     print("|" + row + "|");
     yy += 8;
   }
-  print("PIX press=" + to_string(press));
+  print("PIX k=" + to_string(k as int64) + " press=" + to_string(press));
   var py: int32 = 0;
   while py < (sh as int32) {
     var line = "";
@@ -98,7 +95,7 @@ fn draw(fk: &kitfont::FontKit, press: int64) {
     print(line);
     py += 1;
   }
-  print("END press=" + to_string(press));
+  print("END k=" + to_string(k as int64) + " press=" + to_string(press));
 }
 
 // HOW WIDE THE WIDEST THING EACH ROW CAN SAY IS, at both scales, against the room the row gives it.
@@ -130,6 +127,10 @@ fn measure(fk: &kitfont::FontKit) {
   print("row_room k3 room=864 widest_city_px=" + to_string(wc) + " widest_method_px=" + to_string(wm));
   print("row_room k3 city=" + widest_city + " method=" + widest_method);
   print("row_room k3 notify_longest_px=" + to_string(screen::text_w(fk, "ممنوع من النظام", 54)) + " clock_px=" + to_string(screen::text_w(fk, "١٢ ساعة", 54)));
+  // the cold-start footer line, measured before it is written: it has to carry what it measures and
+  // where, and fittext cuts what does not fit, so a cut that hides the provenance is a defect.
+  print("foot_room k3 room=" + to_string(972) + " l1=" + to_string(screen::text_w(fk, "الفتح: ١٢٣٤ م.ث · بقياس التطبيق", 36)) + " l2=" + to_string(screen::text_w(fk, "من بدء العملية حتى أول إطار، على هذا الجهاز", 36)));
+  print("foot_room k1 room=" + to_string(324) + " l1=" + to_string(screen::text_w(fk, "الفتح: ١٢٣٤ م.ث · بقياس التطبيق", 12)) + " l2=" + to_string(screen::text_w(fk, "من بدء العملية حتى أول إطار، على هذا الجهاز", 12)));
   print("row_room k3 label_city_px=" + to_string(screen::text_w(fk, "المدينة", 42)) + " label_method_px=" + to_string(screen::text_w(fk, "طريقة الحساب", 42)) + " label_notify_px=" + to_string(screen::text_w(fk, "تنبيه الأذان", 42)) + " label_clock_px=" + to_string(screen::text_w(fk, "نظام الساعة", 42)));
 }
 
@@ -137,7 +138,11 @@ fn main() {
   let fk = face();
   print("settings_frame face ok=" + to_string(fk.ok) + " rtl=" + to_string(fk.ok_rtl));
   measure(&fk);
-  draw(&fk, 0 - 1);
-  draw(&fk, 1);
-  print("settings_frame size=360x688");
+  draw(&fk, 0 - 1, 1.0, 360, 688);
+  draw(&fk, 1, 1.0, 360, 688);
+  // THE DEVICE SCALE: k=3 on a 1080x2340 phone. The k=1 passes are for the map; this one is what the
+  // footer's provenance lines actually look like at 1:1, which is the only scale a person reads them
+  // at and the only scale a screenshot of his phone will show.
+  draw(&fk, 0 - 1, 3.0, 1080, 2340);
+  print("settings_frame size=360x688 and 1080x2340 at k=3");
 }
