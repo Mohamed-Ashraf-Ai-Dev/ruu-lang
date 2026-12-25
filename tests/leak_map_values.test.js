@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const fixture = join(root, 'tests/leak-map-values/map_owned.ruu');
 const forward = join(root, 'tests/leak-map-values/forward_control.ruu');
+const structControl = join(root, 'tests/leak-map-values/struct_control.ruu');
 const have = (cmd) => { try { execFileSync(cmd, ['--version'], { stdio: 'ignore' }); return true; } catch { return false; } };
 const zigOk = (() => { try { execFileSync(process.env.RUU_ZIG || 'zig', ['version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 
@@ -63,8 +64,15 @@ test('a Map<string, string> built and dropped in a loop costs no more than the s
   const so = shim();
   const map = perIteration(so, fixture);
   const ctrl = perIteration(so, forward);
+  const struct = perIteration(so, structControl);
   console.log(`# map owned values: ${map.blocks.toFixed(2)} blocks and ${map.bytes.toFixed(2)} B per fill (100 keys + 100 values)`);
   console.log(`# forwarding control, no container: ${ctrl.blocks.toFixed(2)} blocks and ${ctrl.bytes.toFixed(2)} B per fill`);
+  console.log(`# struct of two Vec<string> control: ${struct.blocks.toFixed(2)} blocks per fill`);
+  // The struct-local drop is the thing the Map's fields rely on, and it is clean on this tree: a plain
+  // struct of two Vec<string> holding the same 200 strings frees both. If this ever reads above zero the
+  // Map's number below is not the Map's, and this line says so before the other one is read.
+  assert.equal(struct.blocks, 0,
+    `the struct-of-two-Vecs control leaks ${struct.blocks.toFixed(2)} blocks per fill: the field drop the Map relies on has regressed`);
   // The container's own share is the difference: the slot table's growth buffers (grown in place, so
   // no buffer is stranded) and the three Vec headers of an empty map. Measured at 9 blocks per
   // 100-entry fill when this landed, against a control of 200. The byte figure is that same share
