@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// stories260K on the phone: load the model from the app's own files directory, generate a few
+// tokens with the general Llama loader, and draw what it wrote plus how long it took.
+//
+// The model is not bundled in the APK. Copy it once into the app's files directory:
+//   adb push stories260K.gguf /data/data/<package>/files/model.gguf
+import gfx;
+import gguf;
+import gguf_load;
+import llama;
+import spm;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+fn argmax(logits: &Vec<float64>) -> int64 {
+  var best: int64 = 0;
+  var at = logits[0];
+  for i in 1..logits.len() { if logits[i] > at { at = logits[i]; best = i as int64; } }
+  return best;
+}
+
+// Returns the generated text and, in `out`, a line describing the run.
+fn generate(path: string, count: uint64, out: &mut Vec<string>) -> Result<string> {
+  let t0 = os::monotonic_ms();
+  let model = gguf_load::load(path, 2097152)?;
+  let t1 = os::monotonic_ms();
+  let h = model.header;
+  let cfg = llama::config(model.data, &h)?;
+  let tok = spm::load(model.data, &h)?;
+  out.push("model " + to_string(model.file_size as int64) + " bytes in " + to_string(t1 - t0) + " ms");
+  out.push("layers " + to_string(cfg.n_layer as int64) + " width " + to_string(cfg.n_embd as int64) + " vocab " + to_string(cfg.n_vocab as int64));
+  let ids = spm::encode(tok, "Once upon a time", true)?;
+  var seq: Vec<uint64> = Vec::new();
+  for i in 0..ids.len() { seq.push(ids[i] as uint64); }
+  var made: Vec<int64> = Vec::new();
+  let t2 = os::monotonic_ms();
+  var i: uint64 = 0;
+  while i < count {
+    let logits = llama::logits(model.data, &h, &cfg, &seq)?;
+    let next = argmax(&logits);
+    seq.push(next as uint64);
+    made.push(next);
+    i += 1;
+  }
+  let t3 = os::monotonic_ms();
+  out.push(to_string(count as int64) + " tokens in " + to_string(t3 - t2) + " ms (" + to_string((t3 - t2) / (count as int64)) + " ms each)");
+  return spm::decode(tok, &made);
+}
+
+fn main() {
+  var c = gfx::new_canvas(1080, 2400);
+  gfx::clear(c, gfx::rgb(18, 20, 28));
+  gfx::draw_text_bitmap(c, "Ruu: stories260K on the phone", 40, 80, 4, gfx::rgb(235, 240, 250));
+  var lines: Vec<string> = Vec::new();
+  let made = generate("model.gguf", 8, &mut lines);
+  var y: int32 = 200;
+  for i in 0..lines.len() {
+    gfx::draw_text_bitmap(c, lines[i], 40, y, 3, gfx::rgb(150, 200, 255));
+    y += 70;
+  }
+  match made {
+    Ok(text) => {
+      gfx::draw_text_bitmap(c, "generated:", 40, y + 40, 3, gfx::rgb(235, 240, 250));
+      gfx::draw_text_bitmap(c, text, 40, y + 120, 3, gfx::rgb(180, 255, 180));
+    },
+    Err(e) => {
+      gfx::draw_text_bitmap(c, e.code + ": " + e.message, 40, y + 40, 2, gfx::rgb(255, 150, 150));
+      gfx::draw_text_bitmap(c, "push the model to files/model.gguf", 40, y + 120, 2, gfx::rgb(255, 150, 150));
+    }
+  }
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+    while true { ruu_gfx_sleep(500); }
+  }
+}
