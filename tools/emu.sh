@@ -1249,7 +1249,11 @@ EOF
   launch "$pkg"
   sleep "${RUU_APP_WAIT:-8}"
   shoot "$pkg" app-calm.png 0
-  line=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'mawaqit perm notify=[a-z_]*, perm alarm=[a-z_]*' | tail -1)
+  # THE LINE IS "mawaqit perm notify=<state> alarm=<state>" - one space, no comma (main.ruu:125).
+  # This pattern used to expect ", perm alarm=", which the app has never printed: grep -o matched
+  # nothing, $line was empty, the case below fell to its warning arm, and every run at this head went
+  # red on the calm capture with taps.txt blaming the appops lever for a typo in the harness.
+  line=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'mawaqit perm notify=[a-z_]* alarm=[a-z_]*' | tail -1)
   case "$line" in
     *notify=granted*) echo "calm line: the app reports ${line}, so app-calm.png is the granted state" | tee -a "$SHOTS/taps.txt"
       cap_taken "calm line" ;;
