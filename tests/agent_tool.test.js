@@ -16,7 +16,12 @@ const program = resolve('examples/agent-tool/main.ruu');
 const cmd = resolve('bin/ruu.js');
 const EXPECTED = '{"name":"weather","description":"Forecast for a city","parameters":{"type":"object",'
   + '"properties":{"city":{"type":"string"},"days":{"type":"integer"},"celsius":{"type":"boolean"},'
-  + '"note":{"type":"string"}},"required":["city","days","celsius"]}}';
+  + '"note":{"type":"string"}},"required":["city","days","celsius"]}}'
+  // The second tool: Vec<string> keeps its element type, and the optional is described but not
+  // required. Both come from the declaration; nothing here is written beside the handler.
+  + '\n' + '{"name":"search","description":"Search for a query in the given tags","parameters":{"type":"object",'
+  + '"properties":{"query":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},'
+  + '"limit":{"type":"integer"}},"required":["query","tags"]}}';
 
 const run = (exe, args) => {
   const p = spawnSync(exe, args, { cwd: dir, encoding: 'utf8', timeout: 110000 });

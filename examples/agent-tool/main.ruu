@@ -14,7 +14,16 @@ fn weather(a: WeatherArgs) -> string {
   return a.city + " for " + to_string(a.days) + " days";
 }
 
+// An array of strings and a bounded optional, so the schema shows an element type and a field
+// that is described but not required.
+struct SearchArgs {
+  query: string,
+  tags: Vec<string>,
+  limit: ?uint64,
+}
+
 fn main() {
   let description = agent_tool::tool("weather", "Forecast for a city", WeatherArgs { city: "", days: 0, celsius: true, note: none });
   print(description);
+  print(agent_tool::tool("search", "Search for a query in the given tags", SearchArgs { query: "", tags: Vec::new(), limit: none }));
 }

@@ -1,10 +1,10 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // A local agent that runs end to end in the language.
 //
-// The model is read once with gguf_load, the loop generates tokens with the stories260K graph,
-// one tool is described from its handler's own argument type with agent_tool, and the whole run
-// is recorded with agent_replay so a replay reproduces it from the transcript alone: no model
-// read, no tool run.
+// The model is read once with gguf_load, the loop generates tokens with the runner (weights
+// decoded once, keys and values kept), one tool is described from its handler's own argument type
+// with agent_tool, and the whole run is recorded with agent_replay so a replay reproduces it from
+// the transcript alone: no model read, no tool run.
 //
 //   node bin/ruu.js run examples/agent_local/main.ruu --cap=args -- record model.gguf /tmp/t.txt 3
 //   node bin/ruu.js run examples/agent_local/main.ruu --cap=args -- replay model.gguf /tmp/t.txt 3
@@ -14,13 +14,26 @@ import agent_replay;
 import agent_tool;
 import gguf;
 import gguf_load;
+import llama;
 import spm;
-import stories_graph;
 
 // The tool's arguments. The description a model is given is read out of this declaration.
 struct CountArgs {
   text: string,
   words: int64,
+}
+
+// A second tool, to show what the compiler can say without being told: an array of strings and an
+// optional integer, both read out of the declaration and not written by hand anywhere.
+struct SearchArgs {
+  query: string,
+  tags: Vec<string>,
+  limit: ?uint64,
+}
+
+fn search(a: SearchArgs) -> string {
+  print("TOOL RUN search over " + to_string(string::byte_len(a.query)) + " bytes, " + to_string(a.tags.len()) + " tags");
+  return "\{\"hits\":0\}";
 }
 
 // The handler takes exactly the struct the description was built from.
@@ -48,32 +61,38 @@ fn argmax(logits: &Vec<float64>) -> int64 {
   return best;
 }
 
-// Greedy generation: one full forward per token, over the growing prefix. Ties go to the lowest
-// token id, so the run is deterministic and the transcript it writes can be replayed.
-fn generate(blob: bytes, h: &gguf::Header, tok: &spm::Model, prompt: string, count: uint64) -> Result<string> {
+// Greedy generation through the runner: one token of work per step, whatever the run's length.
+// Ties go to the lowest token id, so the run is deterministic and the transcript it writes can be
+// replayed.
+fn generate(blob: bytes, h: &gguf::Header, cfg: &llama::Config, tok: &spm::Model, prompt: string, count: uint64) -> Result<string> {
   let ids = spm::encode(tok, prompt, true)?;
-  var seq: Vec<uint64> = Vec::new();
-  for i in 0..ids.len() {
-    if ids[i] < 0 || ids[i] >= 512 { return core::err("agent::token", "prompt token outside the vocabulary"); }
-    seq.push(ids[i] as uint64);
-  }
-  if seq.len() == 0 || seq.len() > 31 { return core::err("agent::prompt", "prompt must be one to 31 tokens"); }
+  if ids.len() == 0 { return core::err("agent::prompt", "prompt is empty"); }
+  if (ids.len() as uint64) >= cfg.context { return core::err("agent::prompt", "prompt fills the model's context"); }
+  var r = llama::prepare(blob, h, cfg)?;
   var made: Vec<int64> = Vec::new();
+  var next: uint64 = 0;
   var i: uint64 = 0;
-  while i < count {
-    let logits = stories_graph::logits(blob, h, &seq)?;
-    let next = argmax(&logits);
-    seq.push(next as uint64);
-    made.push(next);
+  while i < (ids.len() as uint64) {
+    let id = ids[i];
+    if id < 0 || (id as uint64) >= cfg.n_vocab { return core::err("agent::token", "prompt token outside the vocabulary"); }
+    let logits = llama::step(&mut r, blob, h, id as uint64)?;
+    next = argmax(&logits) as uint64;
     i += 1;
+  }
+  var m: uint64 = 0;
+  while m < count {
+    let logits = llama::step(&mut r, blob, h, next)?;
+    next = argmax(&logits) as uint64;
+    made.push(next as int64);
+    m += 1;
   }
   return spm::decode(tok, &made);
 }
 
 // A model call while recording: announce the step, call the model, write the result.
-fn model_step_live(s: &mut agent_replay::Session, blob: bytes, h: &gguf::Header, tok: &spm::Model, prompt: string, count: uint64) -> Result<string> {
+fn model_step_live(s: &mut agent_replay::Session, blob: bytes, h: &gguf::Header, cfg: &llama::Config, tok: &spm::Model, prompt: string, count: uint64) -> Result<string> {
   let n = agent_replay::request(s, "model:generate", prompt)?;
-  return agent_replay::response(s, n, generate(blob, h, tok, prompt, count)?);
+  return agent_replay::response(s, n, generate(blob, h, cfg, tok, prompt, count)?);
 }
 
 // The same step in a replay: the model is not called, the result comes from the transcript.
@@ -95,20 +114,21 @@ fn tool_step_replay(s: &mut agent_replay::Session, text: string) -> Result<strin
 
 fn record_run(path: string, transcript: string, tokens: uint64) -> Result<bool> {
   // One read of the whole model, then every tensor is served from that buffer.
-  let model = gguf_load::load(path, 2097152)?;
+  let model = gguf_load::load(path, 67108864)?;
   print("model " + path + ": " + to_string(model.file_size) + " bytes read once, " + to_string(model.header.tensors.len()) + " tensors, architecture " + model.header.architecture);
   let tok = spm::load(model.data, &model.header)?;
+  let cfg = llama::config(model.data, &model.header)?;
   var s = agent_replay::record(transcript)?;
   let prompt = "Once upon a time";
   print("step 1 model:generate  prompt=" + prompt);
-  let story = model_step_live(&mut s, model.data, &model.header, &tok, prompt, tokens)?;
+  let story = model_step_live(&mut s, model.data, &model.header, &cfg, &tok, prompt, tokens)?;
   print("generated: " + story);
   print("step 2 tool:count_words  args=" + tool_payload(story));
   let counted = tool_step_live(&mut s, story)?;
   print("tool result: " + counted);
   // The tool's result is the next prompt: the loop continues from what the tool returned.
   print("step 3 model:generate  prompt=" + counted);
-  let after = model_step_live(&mut s, model.data, &model.header, &tok, counted, tokens)?;
+  let after = model_step_live(&mut s, model.data, &model.header, &cfg, &tok, counted, tokens)?;
   print("generated: " + after);
   let done = agent_replay::finish(&mut s)?;
   print("RECORDED " + to_string(agent_replay::steps(&s)) + " steps -> " + transcript);
@@ -144,6 +164,7 @@ fn main() {
     Err(e) => { }
   }
   print("agent_local " + mode + ": " + agent_tool::tool("count_words", "Count the words in a piece of text", CountArgs { text: "", words: 0 }));
+  print("agent_local " + mode + ": " + agent_tool::tool("search", "Search for a query in the given tags", SearchArgs { query: "", tags: Vec::new(), limit: none }));
   var result: Result<bool> = core::ok(false);
   if mode == "record" {
     result = record_run(path, transcript, tokens);
