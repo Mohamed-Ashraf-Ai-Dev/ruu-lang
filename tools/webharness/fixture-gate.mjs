@@ -138,7 +138,10 @@ if (backend === 'interp') {
 const metricOnly = args.includes('--metric-only') || declaredMetricOnly(file);
 const d = decide(out, { metricOnly, expect: expectPass });
 const v = d.v;
-console.log('answer: the "N PASS, M FAIL, K UNRESOLVED" line below; the lines after it are the cases behind it, and "gate: pass" is the boolean with no number');
+// The sentence must not print the literal the pass line prints: tests/game_fixture_gate.test.js
+// requires that a refusing run contains no pass claim anywhere in its output, and a quotation of
+// that line is a pass claim to any reader scanning for it, human or grep. Say what it is instead.
+console.log('answer: the "N PASS, M FAIL, K UNRESOLVED" line below; the lines after it are the cases behind it, and the last line is the gate\'s own boolean, which says pass only when every case did');
 console.log(`${file} on ${backend}: ${v.pass.length} PASS, ${v.fail.length} FAIL, ${v.unresolved.length} UNRESOLVED${v.totals.length ? `, fixture says "${v.totals[v.totals.length - 1]}"` : ', no FAILS line'}${metricOnly ? ', declared metric-only' : ''}`);
 for (const l of v.fail) console.log(`  ${l}`);
 for (const l of v.unresolved) console.log(`  ${l}   <- a case that could not reach its claim counts as a failure`);
