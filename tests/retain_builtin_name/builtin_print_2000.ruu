@@ -1,0 +1,8 @@
+// THE CONTROL IN THE OTHER DIRECTION. The fix narrows a whitelist, so the risk it carries is
+// over-refusing: if the guard that checks the callee resolves to a user declaration also stopped
+// matching the BUILTIN, every print of a temporary would start leaking. This fixture prints a
+// concatenation 2000 times and the counter must read flat.
+fn main() {
+  var i: int64 = 0;
+  while i < 2000 { print("ab" + to_string(i)); i += 1; }
+}

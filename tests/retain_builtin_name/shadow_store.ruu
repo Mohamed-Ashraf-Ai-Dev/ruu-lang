@@ -1,0 +1,12 @@
+var g: string = "";
+var k: int64 = 7;
+
+fn print(s: string) { g = s; }
+
+fn takes(s: string) { print(s); }
+
+fn main() {
+  takes("ab" + to_string(k));
+  if g == "ab7" { os::exit(0); }
+  os::exit(3);
+}

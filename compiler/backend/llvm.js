@@ -1448,8 +1448,16 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
         // string cannot be handed one.
         if ((rt === '' || /^Vec<string>$/.test(rt)) && args.length === 1 && isP(args[0])) return;
       }
+      // THE NAME IS NOT THE CALLEE. This used to fire on the callee's first SEGMENT, so a program
+      // that defined its own `fn print(s: string)` - which stores its argument - was read as the
+      // builtin that keeps nothing, and the caller freed a block the callee had stored: a
+      // use-after-free decided by what the program named its function. Measured on 77505b92,
+      // llvm: the program that stores through a user `print` exits 3, and the same program with the
+      // function renamed `prnt` exits 0. The whitelist is a statement about the BUILTIN, so it
+      // applies only when the name does not resolve to a declaration in this program.
       if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
         && n.callee.segments.length === 1 && KEEPS_NOTHING_STRING_BUILTINS.has(n.callee.segments[0])
+        && !g.fnByName?.has(n.callee.segments[0])
         && (n.args ?? []).some((a) => isP(a) || (a && a.type === 'Borrow' && isP(a.operand)))) return;
     }
     if (n.type === 'Call' && Array.isArray(n.args)) {
