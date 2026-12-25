@@ -1239,6 +1239,14 @@ function paramBorrowsCleared(g, fnDecl, name) {
   let saw = false;
   let ok = true;
   const seen = new Set();
+  // Which borrows the call branch below has already judged. `__argOfCall` was the marker this
+  // branch used to test, and nothing in this pass ever sets it, so the test was always true and the
+  // branch was an empty block with a comment on it: a body with one cleared call borrow and one
+  // bound borrow answered "cleared" and the parameter was freed at the exit while the binding still
+  // pointed into it. Measured at the IR level (tests/borrow_param_not_freed.test.js). The set is
+  // filled by the call branch and read one node later, because the recursion visits a Call before
+  // its arguments.
+  const judged = new Set();
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
@@ -1247,13 +1255,19 @@ function paramBorrowsCleared(g, fnDecl, name) {
       n.args.forEach((a, i) => {
         if (a && a.type === 'Borrow' && borrowRootName(a) === name) {
           saw = true;
+          judged.add(a);
           if (!borrowClearedAt(g, n, i)) ok = false;
         }
       });
     }
     // A borrow that is not a call argument hands the pointer to something that is not a callee with a
-    // body to read - a binding, a store, a return - and none of those can be cleared here.
-    if (n.type === 'Borrow' && borrowRootName(n) === name && !(n.__argOfCall)) { /* judged above when it is an arg */ }
+    // body to read - a binding, a store, a return - and none of those can be cleared here, so it
+    // VETOES the free. Only a borrow the call branch has NOT already judged reaches this line.
+    // Nothing can read such a binding after the return today (Ruu has no reference that outlives the
+    // frame), so the cost is a leak and the alternative is freeing a buffer a borrow can still name:
+    // `fn take(v: Vec<int64>) { let a = peek(&v); let q = &v; print(q[0]); }` emitted ruu_rt_vec_free
+    // on the parameter before this line refused it (tests/borrow_param_not_freed.test.js).
+    if (n.type === 'Borrow' && borrowRootName(n) === name && !judged.has(n)) ok = false;
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved') continue;
       if (v && typeof v === 'object') walk(v);
@@ -1309,6 +1323,61 @@ function withCtx(g, name, f) {
   (g._ctx ??= []).push(name);
   try { return f(); } finally { g._ctx.pop(); }
 }
+// True when a field read hands out a pointer to a block rather than a copy of a value. A string or
+// bytes field holds a pointer to the characters, so reading it copies the POINTER: a callee that
+// stores the read keeps the caller's bytes, and the caller's own free then releases memory the
+// callee still holds. Measured: `fn takes(b: &B) { g = b.s; }` with `struct B { s: string }` read a
+// use-after-free (the caller freed the field after the call and the global kept pointing at it).
+// Every other field type is a value and the read keeps nothing.
+// An unresolved struct or field type answers false, which is today's behaviour: the caller keeps
+// the block, a leak rather than a crash.
+function handsOutBlockPointer(g, fieldNode) {
+  let t = fieldNode && fieldNode.object ? fieldNode.object.ty : null;
+  while (t && t.k === 'ref') t = t.inner;
+  if (!t || t.k !== 'named' || t.kind !== 'struct') return false;
+  let info;
+  try { info = g.structInfo(t.name); } catch { return false; }
+  const f = (info?.fields ?? []).find((x) => x.name === fieldNode.name);
+  const rendered = String(typeName(f?.ty) ?? f?.ty?.name ?? '');
+  return rendered === 'string' || rendered === 'bytes';
+}
+
+// Does this call keep nothing at argument i? Two answers that must agree, in one place: a bare
+// name in the builtin read list that resolves to no Ruu function with a body (print copies into
+// stdout's buffer, len walks the bytes), and the body walk for every other callee. The two used to
+// be asked separately, by different branches, so `print(b.s)` was cleared by one and refused by the
+// other depending on which branch the field read happened to reach.
+function keepsNothingAtCall(g, call, i, onlyField, depth, seen) {
+  const cp = call && call.callee;
+  if (cp && cp.type === 'Path' && Array.isArray(cp.segments) && cp.segments.length === 1) {
+    const bare = cp.segments[0];
+    const decl = g.fnByName?.get(bare);
+    if (KEEPS_NOTHING_STRING_BUILTINS.has(bare) && !(decl && decl.body)) return true;
+  }
+  return escapeSummary(g, call, i, onlyField, { depth, seen }).ok;
+}
+
+// Whether a method call on the parameter keeps `self`. A method call parses as Call with a Field
+// callee, so the receiver is the callee's object and the walk's argument loop never visits it.
+// The method's own body is the only place that can answer, and it is asked here the way the walk
+// asks about a free function's parameter: index 0 is `self`, which the compound offset in
+// nonRetainingBorrowParam0 turns back into declaration slot 0.
+// A receiver with no Ruu method body (a Vec method, a std native, a string method) answers "keeps
+// nothing", which is today's behaviour for those shapes: nothing here can read their bodies, and
+// refusing them would leak every borrowed Vec whose body pushes to it.
+function methodSelfKeepsNothing(g, callee, depth, seen) {
+  let t = callee && callee.object ? callee.object.ty : null;
+  while (t && t.k === 'ref') t = t.inner;
+  const owner = t && t.k === 'named' && t.kind === 'struct' ? t.name : null;
+  const name = callee && callee.name;
+  if (!owner || !name) return true;
+  const key = owner + '::' + name;
+  if (!g.fnTypes?.get(key)) return true;
+  const decl = g.fnByName?.get(name);
+  if (!decl || decl.kind !== 'method' || decl.owner !== owner) return true;
+  return nonRetainingBorrowParam(g, key, -1, depth + 1, seen, null, decl) === true;
+}
+
 function nonRetainingBorrowParam(g, fnName, paramIdx, depth, seen, onlyField = null, decl) {
   return withCtx(g, fnName, () => nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField, decl));
 }
@@ -1389,7 +1458,10 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
     while (x && ['Index', 'Field', 'Paren'].includes(x.type)) x = x.object ?? x.expr;
     return isP(x);
   };
-  const walk = (n) => {
+  // THE PARENT IS THE POINT OF SOME OF THE QUESTIONS BELOW. A field read keeps nothing when it
+  // feeds a call that keeps nothing, and keeps the block when it feeds a store; the node alone
+  // cannot tell those apart.
+  const walk = (n, parent) => {
     if (!ok || !n || typeof n !== 'object') return;
     // THE BINDING SITE OF A HAND-BACK. `let t = f(k)` where f returns its parameter: `t` is an alias
     // of `k`, and the call is marked so the hand-off branch lets it through. Only the init is walked;
@@ -1401,7 +1473,17 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
       })) {
       alias.add(n.name);
       handBack.add(n.init);
-      walk(n.init);
+      walk(n.init, n);
+      return;
+    }
+    // A FIELD READ THAT HANDS OUT A BLOCK POINTER, BOUND TO A NAME. `let label = b.s` makes `label`
+    // a second name for the block `b.s` points at, so every later use of `label` is a use of that
+    // block and is judged as one by the alias set the pass-back rule already uses. Without this the
+    // read was a dead end: the field-read branch let it through and the binding carried the pointer
+    // out of the callee unseen.
+    if (n.type === 'Let' && !n.pattern && typeof n.name === 'string' && n.init
+      && n.init.type === 'Field' && rootsAtP(n.init) && handsOutBlockPointer(g, n.init)) {
+      alias.add(n.name);
       return;
     }
     if (Array.isArray(n)) { for (const x of n) walk(x); return; }
@@ -1409,7 +1491,7 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
       if (!isMut) { ok = false; return; }
       let x = n.target;
       while (x && x.type === 'Paren') x = x.expr;
-      if (x && x.type === 'Index') { walk(n.value); return; }
+      if (x && x.type === 'Index') { walk(n.value, n); return; }
       if (x && x.type === 'Field' && isP(x.object)) {
         let info = null;
         try { info = g.structInfo(pty.name); } catch { info = null; }
@@ -1417,16 +1499,16 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
         const rendered = String(typeName(fty) ?? fty?.name ?? '');
         const scalar = !!fty && ((fty.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || fty.k === 'enum');
         if (!scalar && (onlyField === null || x.name === onlyField)) { ok = false; return; }
-        walk(n.value); return;
+        walk(n.value, n); return;
       }
       ok = false; return;
     }
     if ((n.type === 'MethodCall' || n.type === 'Call') && n.object && rootsAtP(n.object) && VEC_METHODS.has(n.name)) {
-      for (const a of n.args ?? []) walk(a);
+      for (const a of n.args ?? []) walk(a, n);
       return;
     }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && rootsAtP(n.callee.object) && VEC_METHODS.has(n.callee.name)) {
-      for (const a of n.args ?? []) walk(a);
+      for (const a of n.args ?? []) walk(a, n);
       return;
     }
     // OPERATIONS THAT KEEP NOTHING OF A STRING ARGUMENT. len walks the bytes and returns a count;
@@ -1448,8 +1530,17 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
         // string cannot be handed one.
         if ((rt === '' || /^Vec<string>$/.test(rt)) && args.length === 1 && isP(args[0])) return;
       }
+      // THE NAME IS NOT THE CALLEE. A program may define its own `fn print(s: string)`; the call
+      // then resolves to that function, and matching the NAME against the builtin list cleared a
+      // callee whose body stores its argument. The caller then freed a block the callee kept:
+      // measured, a use-after-free (`takes("a" + to_string(k))` where takes forwards to a user
+      // print that stores). The list applies only when the bare name resolves to no Ruu function
+      // with a body.
+      const builtinDecl = n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+        && n.callee.segments.length === 1 ? g.fnByName?.get(n.callee.segments[0]) : null;
       if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
         && n.callee.segments.length === 1 && KEEPS_NOTHING_STRING_BUILTINS.has(n.callee.segments[0])
+        && !(builtinDecl && builtinDecl.body)
         && (n.args ?? []).some((a) => isP(a) || (a && a.type === 'Borrow' && isP(a.operand)))) return;
     }
     if (n.type === 'Call' && Array.isArray(n.args)) {
@@ -1470,7 +1561,7 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
           // (handBack above), so a return, a store or a hand-off of `t` still vetoes, and
           // `return idf(k)` - which is not a binding site - still vetoes here.
           if (!(handBack.has(n) && passthroughArg(g, n, i, ['string']))) {
-            if (!escapeSummary(g, n, i, onlyField, { depth, seen }).ok) { ok = false; return; }
+            if (!keepsNothingAtCall(g, n, i, onlyField, depth, seen)) { ok = false; return; }
           }
         } else if (onlyField !== null && a && a.type === 'Borrow' && a.operand && a.operand.type === 'Field' && isP(a.operand.object) && a.operand.name !== onlyField) {
           // a borrow of another field cannot touch the proven one
@@ -1483,11 +1574,37 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
           // on the callee's parameter, so the element's own type is what the next step asks about.
           if (!rootsAtP(a.operand) || !cn || !nonRetainingBorrowParam(g, cn, i, depth + 1, seen, onlyField)) { ok = false; return; }
         }
-        else walk(a);
+        else walk(a, n);
+      }
+      // THE RECEIVER IS A USE OF THE PARAMETER. A method call parses as Call{callee: Field{object,
+      // name}}, so the receiver lives in the callee expression and the loop above never sees it:
+      // `fn takes(b: &B) { b.fill() }`, where fill stores self.s, was cleared and the caller freed
+      // the block the method had stored. The question is the one this walk already asks of every
+      // callee, one parameter over: does the method's own body keep `self`? Measured, a
+      // use-after-free; the same program with the method renamed behaved identically, which is how
+      // the name was ruled out as the cause.
+      if (cp && cp.type === 'Field' && cp.object && rootsAtP(cp.object)) {
+        if (!methodSelfKeepsNothing(g, cp, depth, seen)) { ok = false; return; }
+      } else if (cp && cp.type !== 'Path') {
+        walk(cp, n);
       }
       return;
     }
-    if ((n.type === 'Field' || n.type === 'Index') && rootsAtP(n)) return;
+    if ((n.type === 'Field' || n.type === 'Index') && rootsAtP(n)) {
+      // A FIELD READ IS NOT ALWAYS A READ THAT KEEPS NOTHING. For a scalar the read copies a value
+      // and the block stays where it was. For a field whose value is a POINTER TO A BLOCK (string,
+      // bytes) the read hands the block out, so it is judged like the parameter itself: cleared
+      // when it feeds a call that keeps nothing at that argument, or a comparison, which reads the
+      // bytes and returns a bool. Measured, a use-after-free: `fn takes(b: &B) { g = b.s; }` with
+      // `struct B { s: string }` freed the field after the call while the global kept the pointer.
+      if (n.type === 'Field' && handsOutBlockPointer(g, n)) {
+        const pi = parent && parent.type === 'Call' && Array.isArray(parent.args) ? parent.args.indexOf(n) : -1;
+        if (pi >= 0 && keepsNothingAtCall(g, parent, pi, onlyField, depth, seen)) return;
+        if (parent && parent.type === 'Binary') return;
+        ok = false; return;
+      }
+      return;
+    }
     if ((n.type === 'Borrow' || n.type === 'Closure') && mentionsName(name, n)) { ok = false; return; }
     // A COMPARISON IS A USE THAT KEEPS NOTHING. `m[i] == k` reads the parameter's bytes and returns a
     // bool: the block is exactly where it was, so a callee whose only mention of the parameter is a
@@ -1498,17 +1615,17 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
     if (n.type === 'Binary' && (n.op === '==' || n.op === '!=' || n.op === '<' || n.op === '>' || n.op === '<=' || n.op === '>=')) {
       for (const side of [n.left, n.right]) {
         if (isP(side)) continue;
-        walk(side);
+        walk(side, n);
       }
       return;
     }
     if (isP(n)) { ok = false; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (v && typeof v === 'object') walk(v);
+      if (v && typeof v === 'object') walk(v, n);
     }
   };
-  walk(fnDecl.body);
+  walk(fnDecl.body, null);
   seen.delete(key);
   return ok;
 }
@@ -8826,11 +8943,18 @@ class FnGen {
     // asks paramBorrowsCleared for the same reason; the Vec path did not ask at all.
     for (const i of this.sig.dropParams ?? []) this.frees().push({ name: f.params[i].name, vec: true, borrowCleared: paramBorrowsCleared(this.g, f, f.params[i].name) });
     for (const i of this.sig.dropStructParams ?? []) {
-      // The parameter is a private copy: the call site deep-copies a by-value aggregate argument, and
-      // a moved one hands its block over with the same clone behind it. So the copy owns the blocks
-      // its fields hold, and freeing only the outer block orphans every array field in it. The list
-      // comes from the struct definition through the same builder the Let rules use, so a field this
-      // callee hands out is refused there and stays with the copy rather than being freed twice.
+      // The parameter is the callee's own value, and WHY is worth stating exactly, because the
+      // sentence that used to stand here was false. A moved argument hands its block over: the
+      // checker makes a by-value struct argument a MOVE, so the caller cannot read the source again
+      // (E0700, and E0701 for the same local in two argument positions), and no clone is made at
+      // all. A value read out of a place that stays alive is DEEP-copied by maybeClone, so the copy
+      // owns the blocks its fields hold. A plain local read would be copied SHALLOWLY (maybeClone
+      // passes !!v.aliased, and makeClone's copies() shares every Vec and string field), which is
+      // safe only because of that same move rule. tests/by_value_struct_move_pinned.test.js pins the
+      // rule, and it is the reason this free is safe: if the move rule ever relaxes, this block
+      // frees fields the caller still owns. The list comes from the struct definition through the
+      // same builder the Let rules use, so a field this callee hands out is refused there and stays
+      // with the copy rather than being freed twice.
       const pty = this.sig.params[i]?.ty;
       // A borrow of this parameter that the callee provably keeps nothing of does not veto its free.
       // The drop analysis reached the same answer to admit the parameter here; without this flag the
