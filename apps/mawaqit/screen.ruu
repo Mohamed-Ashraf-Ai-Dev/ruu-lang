@@ -1,0 +1,242 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// THE SCREEN: what the app looks like, in one module, with no entry point and no frame loop.
+//
+// It is a module rather than part of main.ruu for one reason: a host program can build the phone's
+// faces, draw this screen into a canvas and look at the pixels, which is the only way a change to a
+// colour or a coordinate gets checked without an emulator. proof/frame_render.ruu does exactly that.
+import gfx;
+import kitfont;
+import ttf;
+import bidi;
+import fittext;
+import prayer;
+import app;
+
+pub const SCREEN_MAIN: int64 = 0;
+pub const SCREEN_SETTINGS: int64 = 1;
+
+// ---- drawing ----------------------------------------------------------------------------------
+
+pub fn r(k: float64, v: float64) -> int32 { return app::r(k, v); }
+
+// THE SURFACES SEPARATE BY MORE THAN A HAIRLINE. Measured off the first device frame, the card sat
+// 1.14:1 against the page and the next-prayer row 1.20:1 against the card: the row that exists to
+// answer the app's only question was indistinguishable from the five below it, and no card had a
+// visible edge. The text was never the problem (ink 15.3:1, muted 6.2:1, gold 8.4:1), so the fix is
+// surfaces only:
+//
+//   page      #0A0F18
+//   card      #2A364C  - 1.58:1 against the page, and an edge from the ring below
+//   card_hi   #4E6284  - 1.85:1 against the card, so the next prayer reads as chosen
+//   ring      #5C6E8A  - 3.7:1 against the page: the card's and the buttons' edge
+//   muted     #B0BCCE  - 6.3:1 on the card (the old #929EB2 fell to 4.5:1 once the card lifted)
+//   gold      #E8C474  - 7.3:1 on the card
+//
+// The ring is drawn as a rounded rect in the ring colour with the fill inset by two units: the card
+// fill alone cannot carry 3:1 against a page this dark without turning the whole screen grey.
+pub fn bg() -> uint32 { return gfx::rgb(10, 15, 24); }
+pub fn card() -> uint32 { return gfx::rgb(42, 54, 76); }
+pub fn card_hi() -> uint32 { return gfx::rgb(78, 98, 132); }
+pub fn ring() -> uint32 { return gfx::rgb(92, 110, 138); }
+pub fn gold() -> uint32 { return gfx::rgb(232, 196, 116); }
+pub fn ink() -> uint32 { return gfx::rgb(240, 244, 250); }
+pub fn muted() -> uint32 { return gfx::rgb(176, 188, 206); }
+pub fn on_gold() -> uint32 { return gfx::rgb(16, 22, 32); }
+
+// A surface with an edge: the ring first, then the fill inset by the ring's width.
+pub fn surface(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, rad: int32, k: float64, fill: uint32) {
+  var bw = r(k, 2.0);
+  if bw < 1 { bw = 1; }
+  var rr = rad - bw;
+  if rr < 0 { rr = 0; }
+  gfx::fill_round_rect(c, x, y, w, h, rad, ring());
+  gfx::fill_round_rect(c, x + bw, y + bw, w - 2 * bw, h - 2 * bw, rr, fill);
+}
+
+pub struct Rect { x: int32, y: int32, w: int32, h: int32 }
+
+pub fn rect(x: int32, y: int32, w: int32, h: int32) -> Rect { return Rect { x: x, y: y, w: w, h: h }; }
+
+pub fn inside(b: &Rect, x: int64, y: int64) -> bool {
+  return x >= b.x as int64 && x < (b.x + b.w) as int64 && y >= b.y as int64 && y < (b.y + b.h) as int64;
+}
+
+pub fn text_w(fk: &kitfont::FontKit, s: string, px: int64) -> int64 {
+  // The measurement lives in fittext with the rule that uses it, so the width a string is measured
+  // at and the width it is cut to are the same number from the same code.
+  return fittext::measure(fk, s, px);
+}
+
+
+
+// align: 0 left edge, 1 right edge, 2 centred on x. Arabic goes through the RTL chain (shaped,
+// right-anchored); Latin and digits through the LTR chain, both over the same face chain.
+// THE BASELINE IS FIXED POINT TOO. This function used to compute the baseline in pixels and hand it
+// to draw_rtl_chain/draw_ltr_chain, which take BOTH coordinates in 1/256 px: every string in the app
+// was drawn at y = base/256, so a base of 120 landed at 0.47 px and the whole screen's text piled
+// along the top edge with perfect glyphs. kitfont::draw_line_chain takes pixels for both and does
+// the conversion there, which is why this is now one call and no unit arithmetic lives here.
+pub fn text(c: &mut gfx::Canvas, fk: &kitfont::FontKit, s: string, x: int64, top: int64, px: int64, color: uint32, align: int64) {
+  kitfont::draw_line_chain(fk, c, s, x, top, px, color, align);
+}
+
+pub fn qibla_line(pl: &prayer::Place) -> string {
+  return "القبلة " + prayer::qibla_text(prayer::qibla_bearing(pl.lat, pl.lon));
+}
+
+pub fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl: &prayer::Place, t: &prayer::Times, n: &app::Now, next: int64, sw: int64, sh: int64, k: float64, alarm_perm: string, perm: string, armed: int64) {
+  let w = sw as int32;
+  let m = r(k, 18.0);
+  let right = sw - m as int64;
+  let left = m as int64;
+
+  // THE HEADER LINES ARE SHARED LINES. The title and the place name sit on one top, and the date and
+  // the qibla line sit on the next, so each half gets what the other leaves - the title is measured
+  // first because the name's budget is the line minus the title's own width. Nothing here clipped a
+  // string before: a long name ran into the title, and an overlap is invisible where a cut is not.
+  let title = "مواقيت الصلاة";
+  let title_px = r(k, 27.0) as int64;
+  let line_top = r(k, 20.0) as int64;
+  let date_px = r(k, 14.0) as int64;
+  let name_px = r(k, 19.0) as int64;
+  let qib_px = r(k, 13.0) as int64;
+  let date_line = fittext::fit(fk, app::date_text(n), date_px, right - left);
+  let name_line = fittext::fit(fk, pl.name, name_px, app::name_budget(sw, k, text_w(fk, title, title_px)));
+  let qib_line = fittext::fit(fk, qibla_line(pl), qib_px, right - text_w(fk, date_line, date_px) - (r(k, 12.0) as int64) - left);
+  text(c, fk, title, right, line_top, title_px, ink(), 1);
+  text(c, fk, date_line, right, r(k, 60.0) as int64, date_px, muted(), 1);
+  text(c, fk, name_line, left, line_top, name_px, gold(), 0);
+  text(c, fk, qib_line, left, r(k, 58.0) as int64, qib_px, muted(), 0);
+
+  let cy = r(k, 92.0) as int32;
+  let chh = r(k, 172.0) as int32;
+  surface(c, m, cy, w - 2 * m, chh, r(k, 18.0), k, card());
+  if next >= 0 {
+    let mins = prayer::slot_minutes(t, next);
+    text(c, fk, "الصلاة القادمة", right - r(k, 18.0) as int64, (cy + r(k, 16.0)) as int64, r(k, 14.0) as int64, muted(), 1);
+    text(c, fk, prayer::slot_name(next), right - r(k, 18.0) as int64, (cy + r(k, 38.0)) as int64, r(k, 34.0) as int64, ink(), 1);
+    let hm = prayer::format_hm(mins, st.twelve);
+    let hm_px = r(k, 40.0) as int64;
+    let after_px = r(k, 15.0) as int64;
+    let card_left = left + r(k, 18.0) as int64;
+    let card_right = right - r(k, 18.0) as int64;
+    let after_max = card_right - text_w(fk, hm, hm_px) - (r(k, 12.0) as int64) - card_left;
+    text(c, fk, hm, card_right, (cy + r(k, 84.0)) as int64, hm_px, gold(), 1);
+    text(c, fk, fittext::fit(fk, "بعد " + prayer::format_countdown(mins - n.minute), after_px, after_max), card_left, (cy + r(k, 100.0)) as int64, after_px, muted(), 0);
+  } else {
+    text(c, fk, "انتهت صلوات اليوم", right - r(k, 18.0) as int64, (cy + r(k, 40.0)) as int64, r(k, 22.0) as int64, ink(), 1);
+    let done_px = r(k, 14.0) as int64;
+    text(c, fk, fittext::fit(fk, "الفجر بعد منتصف الليل", done_px, right - left - 2 * (r(k, 18.0) as int64)), right - r(k, 18.0) as int64, (cy + r(k, 88.0)) as int64, done_px, muted(), 1);
+  }
+  // WHAT THE PERSON READS, not what the log says. The machine line (armed/kind/cancelled) goes to
+  // logcat only; this screen carries Arabic and the device's own state.
+  let status = app::status_text(st.notify, perm, alarm_perm, armed);
+  let status_col = if app::status_is_action(st.notify, perm, alarm_perm) { gold() } else { muted() };
+  // THE LINE HAS TO FIT THE CARD, WHATEVER FACE THE PHONE GIVES. These are sentences, not a fixed
+  // word, and their width depends on the device's own face - the one thing this APK does not ship,
+  // so no build-time check can hold it. It is cut at the last code point that fits, with an ellipsis:
+  // shrinking the type until it fits would trade a spill for a line too small to read, which is the
+  // worse of the two.
+  let status_px = r(k, 12.0) as int64;
+  let status_room: int64 = (sw - 2 * (m as int64)) - 2 * (r(k, 18.0) as int64);
+  text(c, fk, fittext::fit(fk, status, status_px, status_room), right - r(k, 18.0) as int64, (cy + r(k, 142.0)) as int64, status_px, status_col, 1);
+
+  // THE LIST FITS THE SCREEN IT IS ON. The rows used to be a fixed 62 logical units each, which
+  // overflows into the bottom bar on anything shorter than 2340 device pixels at k=3 (a 1080x1920
+  // phone) and on every 720-wide screen: the last rows would be drawn under the buttons. The row
+  // height is now what is left between the card and the bar, divided by six, and it is never more
+  // than the design's 62 units.
+  let lay = app::list_layout(sh, k);
+  let list_top = lay.top;
+  let row_h = lay.row_h;
+  let row_px = lay.row_px;
+  let gap = lay.gap;
+  var i: int64 = 0;
+  while i < prayer::PRAYERS {
+    let y = list_top + (row_h + gap) * (i as int32);
+    let is_next = i == next;
+    surface(c, m, y, w - 2 * m, row_h, r(k, 14.0), k, if is_next { card_hi() } else { card() });
+    let name_col = if prayer::is_prayer(i) { ink() } else { muted() };
+    let top = (y as int64) + ((row_h as int64) - row_px) / 2 - (r(k, 4.0) as int64);
+    text(c, fk, prayer::slot_name(i), right - r(k, 18.0) as int64, top, row_px, if is_next { gold() } else { name_col }, 1);
+    text(c, fk, prayer::format_hm(prayer::slot_minutes(t, i), st.twelve), left + r(k, 18.0) as int64, top, row_px, name_col, 0);
+    i += 1;
+  }
+
+  let bar_y = sh as int32 - r(k, 80.0) as int32;
+  let bw = r(k, 150.0) as int32;
+  surface(c, m, bar_y, bw, r(k, 54.0), r(k, 14.0), k, card());
+  text(c, fk, "تغيير المدينة", (m + bw / 2) as int64, (bar_y + r(k, 15.0)) as int64, r(k, 15.0) as int64, ink(), 2);
+  surface(c, w - m - bw, bar_y, bw, r(k, 54.0), r(k, 14.0), k, card());
+  text(c, fk, "الإعدادات", (w - m - bw + bw / 2) as int64, (bar_y + r(k, 15.0)) as int64, r(k, 15.0) as int64, ink(), 2);
+}
+
+pub fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl: &prayer::Place, sw: int64, sh: int64, k: float64) {
+  let w = sw as int32;
+  let m = r(k, 18.0);
+  let right = sw - m as int64;
+  text(c, fk, "الإعدادات", right, r(k, 24.0) as int64, r(k, 27.0) as int64, ink(), 1);
+
+  let rh = r(k, 76.0) as int32;
+  let gap = r(k, 10.0) as int32;
+  let top = r(k, 100.0) as int32;
+
+  let y0 = top;
+  surface(c, m, y0, w - 2 * m, rh, r(k, 14.0), k, card());
+  text(c, fk, "المدينة", right - r(k, 18.0) as int64, (y0 + r(k, 13.0)) as int64, r(k, 13.0) as int64, muted(), 1);
+  let row_room: int64 = (w - 2 * m - 2 * r(k, 18.0)) as int64;
+  text(c, fk, fittext::fit(fk, pl.name, r(k, 20.0) as int64, row_room), right - r(k, 18.0) as int64, (y0 + r(k, 36.0)) as int64, r(k, 20.0) as int64, ink(), 1);
+
+  let y1 = top + rh + gap;
+  surface(c, m, y1, w - 2 * m, rh, r(k, 14.0), k, card());
+  text(c, fk, "طريقة الحساب", right - r(k, 18.0) as int64, (y1 + r(k, 13.0)) as int64, r(k, 13.0) as int64, muted(), 1);
+  text(c, fk, fittext::fit(fk, app::method_at(st.method).name, r(k, 17.0) as int64, row_room), right - r(k, 18.0) as int64, (y1 + r(k, 36.0)) as int64, r(k, 17.0) as int64, ink(), 1);
+
+  let y2 = y1 + rh + gap;
+  surface(c, m, y2, w - 2 * m, rh, r(k, 14.0), k, card());
+  text(c, fk, "تنبيه الأذان", right - r(k, 18.0) as int64, (y2 + r(k, 13.0)) as int64, r(k, 13.0) as int64, muted(), 1);
+  text(c, fk, if st.notify { "مفتوح" } else { "مغلق" }, right - r(k, 18.0) as int64, (y2 + r(k, 36.0)) as int64, r(k, 18.0) as int64, if st.notify { gold() } else { muted() }, 1);
+
+  let y3 = y2 + rh + gap;
+  surface(c, m, y3, w - 2 * m, rh, r(k, 14.0), k, card());
+  text(c, fk, "نظام الساعة", right - r(k, 18.0) as int64, (y3 + r(k, 13.0)) as int64, r(k, 13.0) as int64, muted(), 1);
+  text(c, fk, if st.twelve { "١٢ ساعة" } else { "٢٤ ساعة" }, right - r(k, 18.0) as int64, (y3 + r(k, 36.0)) as int64, r(k, 18.0) as int64, ink(), 1);
+
+  let foot_room: int64 = right - (m as int64);
+  text(c, fk, fittext::fit(fk, "مواقيت " + app::VERSION + " · حساب على الجهاز بلا شبكة", r(k, 12.0) as int64, foot_room), right, (y3 + rh + r(k, 26.0)) as int64, r(k, 12.0) as int64, muted(), 1);
+  text(c, fk, fittext::fit(fk, "القبلة " + prayer::qibla_text(prayer::qibla_bearing(pl.lat, pl.lon)), r(k, 12.0) as int64, foot_room), right, (y3 + rh + r(k, 48.0)) as int64, r(k, 12.0) as int64, muted(), 1);
+
+  let bar_y = sh as int32 - r(k, 80.0) as int32;
+  let bw = r(k, 180.0) as int32;
+  gfx::fill_round_rect(c, w - m - bw, bar_y, bw, r(k, 54.0), r(k, 14.0), gold());
+  text(c, fk, "رجوع", (w - m - bw + bw / 2) as int64, (bar_y + r(k, 15.0)) as int64, r(k, 17.0) as int64, on_gold(), 2);
+}
+
+// The hit boxes, derived the same way the drawing derives them.
+pub fn city_rect(sw: int64, sh: int64, k: float64) -> Rect {
+  return rect(r(k, 18.0), sh as int32 - r(k, 80.0) as int32, r(k, 150.0), r(k, 54.0));
+}
+
+pub fn settings_rect(sw: int64, sh: int64, k: float64) -> Rect {
+  return rect((sw as int32) - r(k, 18.0) - r(k, 150.0), sh as int32 - r(k, 80.0) as int32, r(k, 150.0), r(k, 54.0));
+}
+
+pub fn back_rect(sw: int64, sh: int64, k: float64) -> Rect {
+  return rect((sw as int32) - r(k, 18.0) - r(k, 180.0), sh as int32 - r(k, 80.0) as int32, r(k, 180.0), r(k, 54.0));
+}
+
+// The status line inside the next-prayer card, as a tap target: the one place a person can fix what
+// the line is complaining about.
+pub fn status_rect(sw: int64, sh: int64, k: float64) -> Rect {
+  let m = r(k, 18.0);
+  let cy = r(k, 92.0) as int32;
+  return rect(m, cy + r(k, 136.0), (sw as int32) - 2 * m, r(k, 24.0));
+}
+
+pub fn settings_row(sw: int64, sh: int64, k: float64, i: int64) -> Rect {
+  let m = r(k, 18.0);
+  let top = r(k, 100.0) as int32;
+  let rh = r(k, 76.0) as int32;
+  let gap = r(k, 10.0) as int32;
+  return rect(m, top + (rh + gap) * (i as int32), (sw as int32) - 2 * m, rh);
+}

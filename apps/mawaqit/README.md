@@ -85,7 +85,9 @@ answer on their own.
 | 360x568, 320x480, 720x1080, and the other seven sizes | **arithmetic only** | the layout lane measured the first three on the pre-0012 code and found the last row under the bar; `app::k_for` and the row floor are what answer them now, and that answer is a calculation until a device draws one |
 | anything about a screen that is not 1080x2340 | **NOT YET** | the AVD is `pixel_5` at 1080x2340, which is **19.5:9** (2340/1080 = 2.167), not the 16:9 this table said before run 1 corrected it - and it is the one shape where the layout was never broken. A single profile certifies a single size; the CI lane is adding a device input, and until a run draws a 3:2 profile, every 3:2 claim here is arithmetic |
 | how the app feels once it is up: frame rate, drag smoothness, tap response | **NOT YET** | the lines exist (`mawaqit fps`, `mawaqit slow_frame`) and are off in the shipped build; the first numbers come from a measurement build (`const PERF` flipped) on a device |
-| it installs, draws, and arms exact alarms | **device-verified, on a pre-0012 build** | run 1, API 30, pid 7407: `mawaqit surface=1080x2063 k=3 ready=1`, `mawaqit start ... alarm armed=5 kind=exact`, `gfx first swap ok=1 glerr=0`, and `mawaqit fixture rows=35 bad=0 worst=1` - the fixture sweep passed on the device, not only in the harness |
+| text is drawn where it is laid out | **host-verified, real faces** | `proof/frame_render.ruu` draws the app's own `screen::draw_main` with the kit's faces and prints a luminance map; a manual tool, not part of `proof.sh`, because it needs the llvm backend and the host shim |
+| the same text on a phone | **NOT YET** | the first device frame drew every string at y = 0; the fix is verified by the frame above and by nothing on a device yet. The third run is the first that can show words inside their cards |
+| it installs, draws, and arms exact alarms | **device-verified, on a pre-0012 build, API 30** | run 1, API 30, pid 7407 (an API 30 green says nothing about the Android 14 phone this is for): `mawaqit surface=1080x2063 k=3 ready=1`, `mawaqit start ... alarm armed=5 kind=exact`, `gfx first swap ok=1 glerr=0`, and `mawaqit fixture rows=35 bad=0 worst=1` - the fixture sweep passed on the device, not only in the harness |
 | the status line on a device that denied notifications tells the truth | **NOT YET** | run 1 printed `notify=denied_permanently` and the build it photographed still had the pre-0012 line, which reported the app's toggle. So that picture is the defect, not the fix; the third run is the one that can show 0012's Arabic line saying the system is blocking it |
 | the notification arrives with the app closed | **NOT YET** | `proof/alarm-fire.sh` is written for it and has never run. Run 1 cannot speak to it either: notifications were denied permanently on that device, so nothing about a delivered alarm was exercised |
 | the twelve-hour job re-arms with no surface | **NOT YET** | no host equivalent exists; the emulator run's `mawaqit work rearm=` line is the first evidence |
@@ -136,8 +138,9 @@ mawaqit timing font_ms=<n>
 mawaqit perm notify=<state> alarm=<state>
 mawaqit perf=<0|1>
 mawaqit work rearm=<true|false>
+mawaqit start city=mansoura method=egyptian date=2026-12-25 minute=<n> next=<n> alarm pending
 mawaqit frame=1 screen=0 draw_ms=<n> t_ms=<n>
-mawaqit start city=mansoura method=egyptian date=2026-12-25 minute=<n> next=<n> alarm armed=<n> kind=exact cancelled=<n>
+mawaqit alarm armed=<n> kind=<exact|inexact|mixed> cancelled=<n> t_ms=<n>
 mawaqit fixture rows=35 bad=0 worst=1 t_ms=<n>
 ```
 
@@ -180,6 +183,44 @@ now measured as it will be drawn.
 `armed=N kind=exact` is the platform's own answer to `alarm_set`: `exact` means the alarm fires at the
 time asked for, anything else means the system reserved the right to move it. The screen never shows
 these words; it shows the Arabic line below.
+
+## Where the words go, and the bug that put them at the top
+
+The first device frame had a correct layout and no readable text: every string was drawn along the top
+edge, glyphs perfectly shaped and piled on each other. The cause was one unit. `kitfont::draw_rtl_chain`
+and `draw_ltr_chain` take BOTH coordinates in 1/256 px - the parameter is `y_base_fp` and the fixed-point
+calls say so - and this app multiplied only x by 256 and passed the baseline in pixels. A base of 120 px
+drew at 0.47 px, so every line landed at y = 0 and every surface looked empty.
+
+Two things changed, and the second is the one worth keeping:
+
+- the app calls `kitfont::draw_line_chain`, which takes pixels for both coordinates, converts inside,
+  and picks the direction and the ascent from the string. `screen::text` is now one line.
+- the screen lives in `screen.ruu`, a module with no entry point, so `proof/frame_render.ruu` can call
+  the same `draw_main` the phone calls with the kit's own faces and print a luminance map of the frame.
+  That is how the fix was checked without an emulator, and it is the check that was missing before: the
+  proof could pass while nothing on the screen had words.
+
+## The surfaces
+
+Measured off the first device frame: the card sat 1.14:1 against the page and the next-prayer row
+1.20:1 against the card, so no card had a visible edge and the row that answers the app's only question
+looked like the five below it. The text was never the problem (ink 15.3:1, muted 6.2:1, gold 8.4:1), so
+only the surfaces moved:
+
+| surface | colour | against |
+| --- | --- | --- |
+| page | `#0A0F18` | - |
+| card | `#2A364C` | 1.58:1 on the page, with the ring for the edge |
+| next-prayer row | `#4E6284` | 1.85:1 on the card |
+| ring | `#5C6E8A` | 3.7:1 on the page: every card's and both buttons' edge |
+| muted text | `#B0BCCE` | 6.3:1 on the card |
+| gold | `#E8C474` | 7.3:1 on the card |
+
+The ring is drawn as a rounded rect in the ring colour with the fill inset by two units: a card fill
+alone cannot reach 3:1 against a page this dark without turning the screen grey, and lifting the fill
+that far would drop the muted text under 4.5:1. The buttons get the same ring, because a button the
+same value as the page behind it is a button a person has to find.
 
 ## How the app reports how it feels
 
