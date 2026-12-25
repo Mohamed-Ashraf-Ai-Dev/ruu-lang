@@ -31,10 +31,18 @@ export function optimize(unit, opts = {}) {
   const folder = new Folder();
   let program = unit.program;
   program = mapBodies(program, (e) => fold(e, folder, stats));
-  const assigned = assignments(program);
-  program = mapBodies(program, (e) => new Propagator(assigned, stats).run(e));
-  program = mapBodies(program, (e) => dce(e, stats));
-  program = mapBodies(program, (e) => fold(e, folder, stats)); // propagation exposes new constants
+  // Propagation and folding are run to a fixed point rather than once each, because a const is a
+  // program-level read of a value: folding `const B = A + 1` to 6 is what makes a third const read B
+  // as a literal, and a read of a const inside an `if` only becomes an `if` on a literal - the form
+  // the dead-arm drop already handles for every backend - once the read is gone. Four rounds is more
+  // than a chain of consts needs and is bounded so a pathological program cannot loop here.
+  for (let round = 0; round < 4; round++) {
+    const assigned = assignments(program);
+    const consts = constValues(program);
+    program = mapBodies(program, (e) => new Propagator(assigned, stats, consts).run(e));
+    program = mapBodies(program, (e) => dce(e, stats));
+    program = mapBodies(program, (e) => fold(e, folder, stats));
+  }
   program = mapBodies(program, flattenBlocks);
   const env = bindEnv(unit.env, program);
   // Last, on the code that will run: a read whose local is dead may hand its value over
@@ -130,6 +138,13 @@ function fold(node, folder, stats) {
       if ((n.op === '&&' || n.op === '||') && n.left && n.left.type === 'BoolLit' && pure(n.right)) {
         const short = n.op === '&&' ? !n.left.value : n.left.value;
         if (short) { stats.folded++; return literal(n.op === '&&' ? false : true, n.ty, n); }
+        // The other half of the same rule: when both sides are literals the operator has a value,
+        // and leaving `true && true` unfolded is what made a const bool built from two consts
+        // unrepresentable on the backends that need a literal.
+        if (n.right.type === 'BoolLit') {
+          stats.folded++;
+          return literal(n.op === '&&' ? (n.left.value && n.right.value) : (n.left.value || n.right.value), n.ty, n);
+        }
       }
       const v = folder.value(n);
       const lit = v === undefined ? null : literal(v, n.ty, n);
@@ -184,10 +199,23 @@ function boundNames(p, out = []) {
   return out;
 }
 
+// The value of every const whose initializer folded to a literal. A const is read-only and
+// program-scoped, so a read of it is a read of its value - the same rule the propagator already
+// applies to an immutable `let`, applied to the one binding that cannot be assigned at all. This is
+// the whole of the const-from-const fix: it happens once, here, and every backend inherits it.
+function constValues(program) {
+  const m = new Map();
+  for (const it of program.items) {
+    if (it.type === 'Const' && it.value && LITERALS.has(it.value.type)) m.set(it.name, it.value);
+  }
+  return m;
+}
+
 class Propagator {
-  constructor(assigned, stats) {
+  constructor(assigned, stats, consts = new Map()) {
     this.assigned = assigned;
     this.stats = stats;
+    this.consts = consts;
     this.scopes = [];
   }
 
@@ -199,8 +227,9 @@ class Propagator {
   }
 
   lookup(name) {
+    // A local shadows a const of the same name, including a local that is not folded itself.
     for (let i = this.scopes.length - 1; i >= 0; i--) if (this.scopes[i].has(name)) return this.scopes[i].get(name);
-    return null;
+    return this.consts.get(name) ?? null;
   }
 
   block(b) {

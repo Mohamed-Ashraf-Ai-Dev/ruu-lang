@@ -1,0 +1,7 @@
+const A: float64 = 2.5;
+const X: float64 = A * 0.5;
+
+fn main() -> Result<()> {
+  print(to_string(X));
+  return core::ok(());
+}
