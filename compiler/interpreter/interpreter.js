@@ -654,6 +654,16 @@ export class Interp {
       return (args) => {
         try {
           const r = STD_IMPL[stdKey](args.map((a) => this.deref(a)));
+          // THE RAISING SITE, carried on the error itself. A stdlib call that comes back as an Err
+          // knows where it was called from and nothing else in the program does: the error value is
+          // { code, message } and by the time it reaches main the call is long gone. The first site
+          // wins, so a `?` that propagates an error does not relabel it with every frame it crosses.
+          // NON-ENUMERABLE, on the wrapper rather than in `f`: struct equality iterates the fields,
+          // so a site in `f` would make two StdErrors that compare equal today compare unequal, and
+          // a printed error would grow a field the language does not have. The site is for the CLI.
+          if (r && r.$e === 'Result' && r.tag === 'Err' && r.vals && r.vals[0] && r.vals[0].f && r.vals[0].site === undefined) {
+            Object.defineProperty(r.vals[0], 'site', { value: `${e.file ?? ''}:${e.line}:${e.col}`, enumerable: false, configurable: true, writable: true });
+          }
           // Declared to return a plain float64 or string, but the std layer reports bad
           // input as an Err Result, which cannot be used as either. Trap at the call site.
           if (VALUE_ONLY.has(stdKey) && r && r.$e === 'Result' && r.tag === 'Err') {
