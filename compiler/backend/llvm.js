@@ -769,6 +769,15 @@ function isPushOfOuter(st, inner, outer) {
   return !!o && o.type === 'Path' && o.segments && o.segments.length === 1 && o.segments[0] === outer &&
     !!a && a.type === 'Path' && a.segments && a.segments.length === 1 && a.segments[0] === inner;
 }
+// ONLY `Vec::new()` AND `Vec::from(...)` ARE FRESH, AND A NATIVE-RETURNED VEC MUST NOT BE ADDED HERE
+// WITHOUT A VETO. Nothing frees a Vec a native returned today, and that absence is the only reason
+// `json::object_keys` is safe: it returns js_vec_copy of the document's key vector, which copies the
+// eight-byte SLOTS and shares every element pointer with the JsonValue the caller still holds, so
+// freeing that Vec's elements would free the document's own keys. The rule for a fix is therefore not
+// "a native-returned Vec is fresh" but "fresh when its elements are, and here is the list of the ones
+// that are not" - the same shape as the payload veto on json::as_string, whose Ok payload is the
+// string inside the JsonValue it was handed: the wrapper is fresh and the payload is borrowed, and
+// marking the wrapper fresh does not license freeing the payload.
 function isFreshVecInit(init) {
   if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return false;
   const seg = init.callee.segments ?? [];
