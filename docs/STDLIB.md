@@ -1755,6 +1755,14 @@ chain, one face per atlas - and need the same drawing without a `font::Font` wra
 They are the only place in the language where a pixel becomes fixed point for text: every module that
 draws a glyph goes through one of them, so "which unit is this coordinate" has one answer.
 
+WHO THE FIXED-POINT ENTRY POINTS ARE FOR: library code, not apps. A parameter named `_fp` takes
+1/256 px and a bare `int64` cannot tell you that, so an app that reaches this layer by hand writes
+`x * 256` for one coordinate and forgets the other - which is what happened, and the result was every
+string drawn at the top edge with a clean log and a swapped frame. An app draws text through
+`kittext::collect_runs` + `kitfont::draw_runs`, or `kitfont::draw_line`, which take pixels. If you
+must call this layer, every coordinate you pass ends in `_fp` in its own name, and the baseline check
+in `shapedraw` refuses a value that is under one em from the origin.
+
 This is the whole surface in one program, run on this tree with a subset face that ships with it:
 
 ```ruu

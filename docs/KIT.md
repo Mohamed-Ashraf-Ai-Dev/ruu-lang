@@ -158,7 +158,11 @@ thirds on Arabic labels. `fixed_metrics()` was 8 px per character and is now `bi
 under a name that says which font it is.
 
 `collect_runs(&root)` lists every text box with its rect, colour and direction, parents before
-children, so a renderer can draw real glyphs. `mute(&mut root)` blanks the texts (and returns
+children, so a renderer can draw real glyphs. THIS IS HOW AN APP DRAWS TEXT: collect_runs then
+`kitfont::draw_runs` (or `kitfont::draw_line` for one line), both in pixels. Do not reach past it to
+the fixed-point layer under it - `font::draw_face_fp`, `shapedraw::draw_ltr` and the `kitfont` chains
+take 1/256 px in parameters whose names end in `_fp`, and an app that multiplies one coordinate by
+256 and forgets another draws its whole screen at the origin. `mute(&mut root)` blanks the texts (and returns
 them) before `kitdraw::draw` so the bitmap font does not draw over the real text, and
 `unmute(&mut root, &saved)` puts them back.
 
