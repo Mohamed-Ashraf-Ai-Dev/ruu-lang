@@ -1,0 +1,123 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// biokey-probe: the biometric-gated key, on a device, with the answer the platform gives.
+//
+// channel::biokey_create makes a 256-bit AES-GCM key in the Android keystore with
+// setUserAuthenticationRequired(true); biokey_seal encrypts a file under it after a biometric, and
+// biokey_open reverses that. Both prompts answer asynchronously: the call returns "asked <id>" and the
+// outcome arrives as a "biokey <id> <word>" event, where the word is "sealed <bytes>", "opened
+// <bytes>", or one of Biometrics' seven (failed, cancelled, locked_out, timed_out, unavailable, error,
+// succeeded).
+//
+//   state0=<nokey|key|ERR>     before anything is created
+//   create=<created|exists|ERR>biokey_create
+//   state1=<key|nokey|ERR>     after the create: "key" is the keystore's answer, not the wrapper's
+//   seal=<asked <id>|unavailable|ERR>
+//   seal_word=<word>           the event the prompt produced
+//   open=<...> / open_word=<word>   only when the seal produced bytes
+//   same=<true|false>          the opened file equals the plaintext, byte for byte
+//   ready=1                    printed last: the program finished, whatever the answers were
+//
+// WHAT IT CANNOT PROVE: that a person's fingerprint is on this phone. It proves the key is created,
+// the prompt is reached, and - when the prompt succeeds - that what was sealed opens again. A phone
+// with nothing enrolled answers "unavailable", which is an answer and not a failure.
+import channel;
+
+fn line(tag: string, s: string) { print(tag + "=" + s); }
+
+fn err_of(e: StdError) -> string { return "ERR " + e.code + " " + e.message; }
+
+// The word for one prompt id out of a poll result: lines are "<seq> biokey <id> <word...>".
+fn word_for(events: string, id: int64) -> string {
+  let lines = string::split(events, "\n");
+  let want = " " + to_string(id) + " ";
+  var i: uint64 = 0;
+  while i < lines.len() {
+    let ln = lines[i];
+    if string::contains(ln, " biokey ") && string::contains(ln, want) {
+      let p = string::split(ln, " ");
+      var out = "";
+      var k: uint64 = 3;
+      while k < p.len() {
+        if k > 3 { out = out + " "; }
+        out = out + p[k];
+        k = k + 1;
+      }
+      return out;
+    }
+    i = i + 1;
+  }
+  return "";
+}
+
+// Wait up to ms for the word belonging to one prompt id.
+fn await_word(id: int64, ms: int64) -> string {
+  var waited: int64 = 0;
+  while waited < ms {
+    let w = word_for(channel::claim(Vec::from(["biokey"])), id);
+    if string::char_len(w) > 0 { return w; }
+    os::sleep(250);
+    waited = waited + 250;
+  }
+  return "";
+}
+
+fn app_dir() -> string {
+  return os::env("GFX_DIR") ?? "";
+}
+
+fn main() {
+  match channel::biokey_state("ruu-probe") {
+    Ok(s) => { line("state0", s); }
+    Err(e) => { line("state0", err_of(e)); }
+  }
+  match channel::biokey_create("ruu-probe") {
+    Ok(s) => { line("create", s); }
+    Err(e) => { line("create", err_of(e)); }
+  }
+  match channel::biokey_state("ruu-probe") {
+    Ok(s) => { line("state1", s); }
+    Err(e) => { line("state1", err_of(e)); }
+  }
+
+  let d = app_dir();
+  let src = "biokey_in.txt";
+  let sealed = "biokey_sealed.bin";
+  let opened = "biokey_out.txt";
+  let text = "ruu biokey probe 25 December 2026";
+  match fs::write_text(d + "/" + src, text) {
+    Ok(_) => { }
+    Err(e) => { line("write", err_of(e)); }
+  }
+
+  match channel::biokey_seal(1, "ruu-probe", "files/" + src, "files/" + sealed) {
+    Ok(s) => {
+      line("seal", s);
+      if string::starts_with(s, "asked ") {
+        let w = await_word(1, 25000);
+        line("seal_word", w);
+        if string::starts_with(w, "sealed ") {
+          match channel::biokey_open(2, "ruu-probe", "files/" + sealed, "files/" + opened) {
+            Ok(o) => {
+              line("open", o);
+              if string::starts_with(o, "asked ") {
+                let w2 = await_word(2, 25000);
+                line("open_word", w2);
+                if string::starts_with(w2, "opened ") {
+                  match fs::read_text(d + "/" + opened) {
+                    Ok(back) => { line("same", to_string(back == text)); }
+                    Err(e) => { line("same", err_of(e)); }
+                  }
+                }
+              }
+            }
+            Err(e) => { line("open", err_of(e)); }
+          }
+        }
+      } else {
+        line("seal_word", s);
+      }
+    }
+    Err(e) => { line("seal", err_of(e)); }
+  }
+  print("ready=1");
+}

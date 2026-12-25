@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// video-probe: a real video file, decoded by the device's own MediaPlayer.
+//
+// channel::video_play hands a source to the wrapper, which copies a `file` source into the app's own
+// files and starts a VideoView; the reply is "playing <w> <h>" once the MediaPlayer has PREPARED the
+// file, so the dimensions in it are the platform's answer about a file this program wrote, not a
+// value the wrapper remembers. That is what makes this a device row: a build that never decoded
+// anything cannot report 160 120.
+//
+// The file is bundled as base64 - a one-second 160x120 H.264 MP4, 1,675 bytes - because an Android
+// app has no packaged asset stream and the device run must not need the network.
+//
+//   write=<ok|ERR>     the file landed in the app's own directory
+//   play=<reply>       "playing 160 120" when the platform prepared it
+//   state=<...>        video_state after the play
+//   pause=<true|false> video_pause
+//   resume=<true|false> video_resume
+//   stop=<true|false>  video_stop
+//   end=<...>          video_state after the stop
+// WHAT IT CANNOT PROVE: playback quality, or a phone's hardware decoder. It proves the file reached
+// MediaPlayer and that the platform reported the frame size and the state transitions.
+import channel;
+
+const MP4_B64: string = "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";
+
+fn main() {
+  let dir = os::env("GFX_DIR") ?? "";
+  let path = dir + "/probe.mp4";
+  match binary::base64_decode(MP4_B64) {
+    Err(e) => { print("write=ERR " + e.code); }
+    Ok(bytes) => {
+      match fs::write_bytes(path, bytes) {
+        Ok(_) => { print("write=ok"); }
+        Err(e) => { print("write=ERR " + e.code); }
+      }
+    }
+  }
+  match channel::video_play(path, false) {
+    Ok(t) => { print("play=" + t); }
+    Err(e) => {
+      print("play=ERR " + e.code + " " + e.message);
+      print("state=ERR");
+      print("pause=false");
+      print("resume=false");
+      print("stop=false");
+      print("end=ERR");
+      return;
+    }
+  }
+  match channel::video_state() {
+    Ok(v) => { print("state=" + v.state); }
+    Err(e) => { print("state=ERR " + e.code); }
+  }
+  match channel::video_pause() {
+    Ok(b) => { print("pause=" + to_string(b)); }
+    Err(e) => { print("pause=ERR " + e.code); }
+  }
+  match channel::video_resume() {
+    Ok(b) => { print("resume=" + to_string(b)); }
+    Err(e) => { print("resume=ERR " + e.code); }
+  }
+  match channel::video_stop() {
+    Ok(b) => { print("stop=" + to_string(b)); }
+    Err(e) => { print("stop=ERR " + e.code); }
+  }
+  match channel::video_state() {
+    Ok(v) => { print("end=" + v.state); }
+    Err(e) => { print("end=ERR " + e.code); }
+  }
+}
