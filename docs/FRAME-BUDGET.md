@@ -75,6 +75,10 @@ text is drawing rows nobody can see".
 - The numbers are comparable across runs of this workflow on the same image, and across commits on
   that image. They are not comparable with a host run, and a host run is not evidence of anything
   except that the code compiles and the instrument works.
+- `f.w`/`f.h` are the WINDOW's size, not the EGL surface's, and they are answerable while the surface
+  is absent, which is the state a resize arrives in. A resize branch reads them and does not wait for
+  the surface to come back first: gating a relayout on the surface coming up is how a failed bring-up
+  hides the resize it was waiting on.
 
 ## Repeat it
 
