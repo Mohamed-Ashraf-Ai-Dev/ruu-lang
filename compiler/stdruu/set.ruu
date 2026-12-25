@@ -118,6 +118,44 @@ pub fn from_items<T>(items: &Vec<T>, eq: fn(T, T) -> bool, hash: fn(T) -> uint64
   return out;
 }
 
+// Everything in either set. `a`'s elements come first, in `a`'s order, then the ones only `b` has, so
+// the result is stable for a program that prints it.
+pub fn union<T>(a: &Set<T>, b: &Set<T>) -> Set<T> {
+  var out: Set<T> = Set { items: Vec::new(), slots: Vec::new(), eq: a.eq, hash: a.hash };
+  var i: uint64 = 0;
+  while i < a.items.len() {
+    let _added = add(&mut out, a.items[i]);
+    i += 1;
+  }
+  i = 0;
+  while i < b.items.len() {
+    let _added = add(&mut out, b.items[i]);
+    i += 1;
+  }
+  return out;
+}
+
+// The elements both sets have, in `a`'s order.
+pub fn intersection<T>(a: &Set<T>, b: &Set<T>) -> Set<T> {
+  var out: Set<T> = Set { items: Vec::new(), slots: Vec::new(), eq: a.eq, hash: a.hash };
+  var i: uint64 = 0;
+  while i < a.items.len() {
+    if has(b, a.items[i]) { let _added = add(&mut out, a.items[i]); }
+    i += 1;
+  }
+  return out;
+}
+
+// True when every element of `a` is in `b`. The empty set is a subset of anything, including itself.
+pub fn is_subset<T>(a: &Set<T>, b: &Set<T>) -> bool {
+  var i: uint64 = 0;
+  while i < a.items.len() {
+    if !has(b, a.items[i]) { return false; }
+    i += 1;
+  }
+  return true;
+}
+
 // The strings a program reaches for first, without spelling the closure: `set::new_string()`.
 pub fn new_string() -> Set<string> {
   return Set { items: Vec::new(), slots: Vec::new(), eq: |a: string, b: string| a == b, hash: map::hash_string };

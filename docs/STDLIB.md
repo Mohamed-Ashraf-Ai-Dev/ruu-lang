@@ -637,7 +637,9 @@ fn main() {
 and `difference(a, b)` answers a set of `a`'s elements that are not in `b`, keeping `a`'s order and
 carrying `a`'s equality and hash, so the result is a set a program keeps using rather than a snapshot.
 `set::from_items(&items, eq, hash)` answers a set of a list with the duplicates dropped, and
-`set::new_string()` is the string set without a closure spelled out.
+`set::new_string()` is the string set without a closure spelled out. `union(a, b)` keeps `a`'s order and
+then the elements only `b` has, `intersection(a, b)` keeps `a`'s order, and `is_subset(a, b)` is true
+when every element of `a` is in `b` - including the empty set, which is a subset of anything.
 The element type is whatever the program says, with its own equality and hash - the same two functions
 `map::new` takes, and the four `hash_*` functions in the `map` module cover the builtin key types.
 
