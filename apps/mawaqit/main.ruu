@@ -42,7 +42,9 @@ const SCREEN_SETTINGS: int64 = 1;
 
 // ---- alarms: the platform calls, over the plan app:: made -------------------------------------
 
-fn schedule_alarms(pl: &prayer::Place, meth: &prayer::Method, n: &app::Now, enabled: bool) -> string {
+struct AlarmState { pub line: string, pub armed: int64, pub cancelled: int64 }
+
+fn schedule_alarms(pl: &prayer::Place, meth: &prayer::Method, n: &app::Now, enabled: bool) -> AlarmState {
   // Cancel what this app armed before, read from the platform's own list: a fixed per-slot id used to
   // be cancelled by name, which cannot work once tomorrow's alarms exist beside today's.
   var cancelled: int64 = 0;
@@ -58,7 +60,7 @@ fn schedule_alarms(pl: &prayer::Place, meth: &prayer::Method, n: &app::Now, enab
     }
     Err(e) => { print("mawaqit alarm_list_error=" + e.code); }
   }
-  if !enabled { return "off cancelled=" + to_string(cancelled); }
+  if !enabled { return AlarmState { line: "off cancelled=" + to_string(cancelled), armed: 0, cancelled: cancelled }; }
   var armed: int64 = 0;
   var kind = "";
   // Today's remaining prayers, then tomorrow whole: a phone that is not opened tomorrow still gets
@@ -71,14 +73,21 @@ fn schedule_alarms(pl: &prayer::Place, meth: &prayer::Method, n: &app::Now, enab
       let p = plans[i2];
       let id = app::alarm_id_on(n.days + day, p.slot);
       match channel::alarm_set(p.at_ms, id, app::alarm_title(p.slot, pl.name), app::alarm_body(p.slot)) {
-        Ok(k) => { if armed == 0 { kind = k; } armed += 1; }
+        Ok(k) => {
+          // EVERY alarm is sampled, and the word is the worst of them: one alarm answering "exact"
+          // and the rest "inexact" used to be reported as "exact", a line true of the first prayer
+          // and false of the other four.
+          if armed == 0 { kind = k; }
+          else if k != "exact" { kind = "mixed"; }
+          armed += 1;
+        }
         Err(e) => { print("mawaqit alarm_error=" + e.code + " " + e.message); }
       }
       i2 += 1;
     }
     day += 1;
   }
-  return "armed=" + to_string(armed) + " kind=" + kind + " cancelled=" + to_string(cancelled);
+  return AlarmState { line: "armed=" + to_string(armed) + " kind=" + kind + " cancelled=" + to_string(cancelled), armed: armed, cancelled: cancelled };
 }
 
 // ---- permissions: asked once, and reported ------------------------------------------------------
@@ -189,7 +198,7 @@ fn qibla_line(pl: &prayer::Place) -> string {
   return "القبلة " + prayer::qibla_text(prayer::qibla_bearing(pl.lat, pl.lon));
 }
 
-fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl: &prayer::Place, t: &prayer::Times, n: &app::Now, next: int64, sw: int64, sh: int64, k: float64, alarm_line: string, perm: string) {
+fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl: &prayer::Place, t: &prayer::Times, n: &app::Now, next: int64, sw: int64, sh: int64, k: float64, alarm_perm: string, perm: string, armed: int64) {
   let w = sw as int32;
   let m = r(k, 18.0);
   let right = sw - m as int64;
@@ -213,10 +222,21 @@ fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl:
     text(c, fk, "انتهت صلوات اليوم", right - r(k, 18.0) as int64, (cy + r(k, 40.0)) as int64, r(k, 22.0) as int64, ink(), 1);
     text(c, fk, "الفجر بعد منتصف الليل", right - r(k, 18.0) as int64, (cy + r(k, 88.0)) as int64, r(k, 14.0) as int64, muted(), 1);
   }
-  var status = alarm_line;
-  if !st.notify { status = "تنبيه الأذان مغلق"; }
-  else if perm != "granted" { status = "التنبيهات موقوفة من النظام - من الإعدادات"; }
-  text(c, fk, status, right - r(k, 18.0) as int64, (cy + r(k, 142.0)) as int64, r(k, 11.0) as int64, muted(), 1);
+  // WHAT THE PERSON READS, not what the log says. The machine line (armed/kind/cancelled) goes to
+  // logcat only; this screen carries Arabic and the device's own state.
+  let status = app::status_text(st.notify, perm, alarm_perm, armed);
+  let status_col = if app::status_is_action(st.notify, perm, alarm_perm) { gold() } else { muted() };
+  // THE LINE HAS TO FIT THE CARD, WHATEVER FACE THE PHONE GIVES. These are sentences, not a fixed
+  // word, and their width depends on the device's own face - the one thing this APK does not ship,
+  // so no build-time check can hold it. The size steps down a pixel at a time until the measured line
+  // fits inside the card, and stops at a floor a person can still read; a line that does not fit even
+  // then is drawn at the floor, because a sentence running off the edge is worse than a small one.
+  var status_px: int64 = r(k, 12.0) as int64;
+  let status_room: int64 = (sw - 2 * (m as int64)) - 2 * (r(k, 18.0) as int64);
+  while status_px > (r(k, 9.0) as int64) && text_w(fk, status, status_px) > status_room {
+    status_px -= 1;
+  }
+  text(c, fk, status, right - r(k, 18.0) as int64, (cy + r(k, 142.0)) as int64, status_px, status_col, 1);
 
   // THE LIST FITS THE SCREEN IT IS ON. The rows used to be a fixed 62 logical units each, which
   // overflows into the bottom bar on anything shorter than 2340 device pixels at k=3 (a 1080x1920
@@ -300,6 +320,14 @@ fn back_rect(sw: int64, sh: int64, k: float64) -> Rect {
   return rect((sw as int32) - r(k, 18.0) - r(k, 180.0), sh as int32 - r(k, 80.0) as int32, r(k, 180.0), r(k, 54.0));
 }
 
+// The status line inside the next-prayer card, as a tap target: the one place a person can fix what
+// the line is complaining about.
+fn status_rect(sw: int64, sh: int64, k: float64) -> Rect {
+  let m = r(k, 18.0);
+  let cy = r(k, 92.0) as int32;
+  return rect(m, cy + r(k, 136.0), (sw as int32) - 2 * m, r(k, 24.0));
+}
+
 fn settings_row(sw: int64, sh: int64, k: float64, i: int64) -> Rect {
   let m = r(k, 18.0);
   let top = r(k, 100.0) as int32;
@@ -327,20 +355,27 @@ fn run_ui() {
     let pl0 = places::at(st0.city);
     let meth0 = app::method_at(st0.method);
     let n0 = app::now_local();
-    let line0 = schedule_alarms(&pl0, &meth0, &n0, st0.notify);
-    print("mawaqit headless=1 city=" + pl0.key + " alarm " + line0);
+    let state0 = schedule_alarms(&pl0, &meth0, &n0, st0.notify);
+    print("mawaqit headless=1 city=" + pl0.key + " alarm " + state0.line);
     return;
   }
-  var sw = unsafe { ruu_gfx_width() };
-  var sh = unsafe { ruu_gfx_height() };
-  if sw < 240 { sw = 1080; }
-  if sh < 240 { sh = 2340; }
-  let k = (sw as float64) / 360.0;
-  print("mawaqit surface=" + to_string(sw) + "x" + to_string(sh) + " k=" + to_string(k as int64) + " ready=" + to_string(up));
+  var raw_w = unsafe { ruu_gfx_width() };
+  var raw_h = unsafe { ruu_gfx_height() };
+  var sw = raw_w;
+  var sh = raw_h;
+  var fallback: int64 = 0;
+  if sw < 240 { sw = 1080; fallback = 1; }
+  if sh < 240 { sh = 2340; fallback = 1; }
+  var k = app::fit_k(sw, sh);
+  // THE RAW SIZE AND THE FALLBACK ARE SEPARATE FACTS. A single "surface=1080x2340" line was what a
+  // dead surface printed, because 2340 is the fallback - so the one number that proved nothing drew
+  // was also the number a reader would take for the expected size. `fallback=1` is now the word that
+  // says it, and the raw size is reported even when it is zero.
+  print("mawaqit surface raw=" + to_string(raw_w) + "x" + to_string(raw_h) + " ready=" + to_string(up) + " fallback=" + to_string(fallback) + " draw=" + to_string(sw) + "x" + to_string(sh) + " k=" + to_string(k as int64));
 
   // The phone's own faces: no font ships in this APK.
   var no_titles: Vec<string> = Vec::new();
-  let fk = kitfont::build_device(&no_titles, r(k, 27.0) as int64, r(k, 20.0) as int64, r(k, 34.0) as int64, r(k, 26.0) as int64);
+  var fk = kitfont::build_device(&no_titles, r(k, 27.0) as int64, r(k, 20.0) as int64, r(k, 34.0) as int64, r(k, 26.0) as int64);
   print("mawaqit timing font_ms=" + to_string(time::now_millis() - t0));
   if !fk.ok { print("mawaqit no_face=1 (the device gave no font; nothing can be drawn)"); }
 
@@ -352,11 +387,13 @@ fn run_ui() {
   var meth = app::method_at(st.method);
   var t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
   var next = prayer::next_slot(&t, n.minute);
-  var alarm_line = schedule_alarms(&pl, &meth, &n, st.notify);
-  print("mawaqit start city=" + pl.key + " method=" + meth.key + " date=" + to_string(n.y) + "-" + to_string(n.m) + "-" + to_string(n.d) + " minute=" + to_string(n.minute) + " next=" + to_string(next) + " alarm " + alarm_line);
+  var alarm_state = schedule_alarms(&pl, &meth, &n, st.notify);
+  var armed_now = alarm_state.armed;
+  print("mawaqit start city=" + pl.key + " method=" + meth.key + " date=" + to_string(n.y) + "-" + to_string(n.m) + "-" + to_string(n.d) + " minute=" + to_string(n.minute) + " next=" + to_string(next) + " alarm " + alarm_state.line);
 
   print_permissions();
   var perm = notify_state();
+  var alarm_perm = alarm_perm_state();
   // A daily job that runs the program with no surface, so the alarms are re-armed on a phone that is
   // not opened. Twelve hours, not twenty-four: two chances a day to notice a device that dropped them.
   match channel::work_periodic("mawaqit_rearm", 720) {
@@ -373,6 +410,26 @@ fn run_ui() {
   var last_day = n.days;
   var checked: bool = false;
   while true {
+    // A SURFACE THAT CHANGES SIZE IS RE-LAID OUT, NOT DRAWN AT THE OLD ONE. The size used to be read
+    // once at launch and never again, so a window that shrank (split screen), a surface that came up
+    // late, or a display that changed under the app kept every coordinate where it was - the rows and
+    // the buttons ended up outside the surface, and nothing said so. The phone is locked to portrait
+    // on purpose (ruu.json "orientation"), so a sensor rotation does not reach here; a resized window
+    // does, and this is what answers it.
+    let now_w = unsafe { ruu_gfx_width() };
+    let now_h = unsafe { ruu_gfx_height() };
+    if now_w != raw_w || now_h != raw_h {
+      raw_w = now_w;
+      raw_h = now_h;
+      sw = now_w;
+      sh = now_h;
+      fallback = 0;
+      if sw < 240 { sw = 1080; fallback = 1; }
+      if sh < 240 { sh = 2340; fallback = 1; }
+      k = app::fit_k(sw, sh);
+      fk = kitfont::build_device(&no_titles, r(k, 27.0) as int64, r(k, 20.0) as int64, r(k, 34.0) as int64, r(k, 26.0) as int64);
+      print("mawaqit resize raw=" + to_string(raw_w) + "x" + to_string(raw_h) + " draw=" + to_string(sw) + "x" + to_string(sh) + " fallback=" + to_string(fallback) + " k=" + to_string(k as int64) + " frame=" + to_string(frames));
+    }
     let n2 = app::now_local();
     if n2.minute != n.minute {
       n = n2;
@@ -380,8 +437,9 @@ fn run_ui() {
       if n.days != last_day {
         last_day = n.days;
         t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
-        alarm_line = schedule_alarms(&pl, &meth, &n, st.notify);
-        print("mawaqit day_roll " + to_string(n.y) + "-" + to_string(n.m) + "-" + to_string(n.d) + " alarm " + alarm_line);
+        alarm_state = schedule_alarms(&pl, &meth, &n, st.notify);
+        armed_now = alarm_state.armed;
+        print("mawaqit day_roll " + to_string(n.y) + "-" + to_string(n.m) + "-" + to_string(n.d) + " alarm " + alarm_state.line);
       }
     }
 
@@ -391,14 +449,35 @@ fn run_ui() {
       let e = evs[i];
       if e.kind == "up" {
         if screen == SCREEN_MAIN {
-          if inside(&city_rect(sw, sh, k), e.x, e.y) {
+          if inside(&status_rect(sw, sh, k), e.x, e.y) && app::status_is_action(st.notify, perm, alarm_perm) {
+            // ASK, THEN RE-ARM. The exact-alarm grant is a settings screen, so a person can come back
+            // with it granted while this app was in the background; the state is read again after the
+            // request returns, and again once a second in the frame loop.
+            if perm != "granted" {
+              var after = perm;
+              match channel::perm_request("notify") { Ok(a) => { after = a; }, Err(er) => { } }
+              perm = after;
+              print("mawaqit perm_request notify=" + perm);
+            } else if alarm_perm != "granted" {
+              var after2 = alarm_perm;
+              match channel::perm_request("alarm") { Ok(a) => { after2 = a; }, Err(er) => { } }
+              alarm_perm = after2;
+              print("mawaqit perm_request alarm=" + alarm_perm);
+            }
+            if st.notify {
+              alarm_state = schedule_alarms(&pl, &meth, &n, st.notify);
+              armed_now = alarm_state.armed;
+              print("mawaqit rearm reason=permission " + alarm_state.line);
+            }
+          } else if inside(&city_rect(sw, sh, k), e.x, e.y) {
             st.city = (st.city + 1) % (places::all().len() as int64);
             app::save_settings(&st);
             pl = places::at(st.city);
             t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
             next = prayer::next_slot(&t, n.minute);
-            alarm_line = schedule_alarms(&pl, &meth, &n, st.notify);
-            print("mawaqit city=" + pl.key + " alarm " + alarm_line);
+            alarm_state = schedule_alarms(&pl, &meth, &n, st.notify);
+            armed_now = alarm_state.armed;
+            print("mawaqit city=" + pl.key + " alarm " + alarm_state.line);
           } else if inside(&settings_rect(sw, sh, k), e.x, e.y) {
             screen = SCREEN_SETTINGS;
           }
@@ -411,16 +490,18 @@ fn run_ui() {
             pl = places::at(st.city);
             t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
             next = prayer::next_slot(&t, n.minute);
-            alarm_line = schedule_alarms(&pl, &meth, &n, st.notify);
-            print("mawaqit city=" + pl.key + " alarm " + alarm_line);
+            alarm_state = schedule_alarms(&pl, &meth, &n, st.notify);
+            armed_now = alarm_state.armed;
+            print("mawaqit city=" + pl.key + " alarm " + alarm_state.line);
           } else if inside(&settings_row(sw, sh, k, 1), e.x, e.y) {
             st.method = (st.method + 1) % app::method_count();
             app::save_settings(&st);
             meth = app::method_at(st.method);
             t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
             next = prayer::next_slot(&t, n.minute);
-            alarm_line = schedule_alarms(&pl, &meth, &n, st.notify);
-            print("mawaqit method=" + meth.key + " alarm " + alarm_line);
+            alarm_state = schedule_alarms(&pl, &meth, &n, st.notify);
+            armed_now = alarm_state.armed;
+            print("mawaqit method=" + meth.key + " alarm " + alarm_state.line);
           } else if inside(&settings_row(sw, sh, k, 2), e.x, e.y) {
             // The one place the app puts a dialog in front of a person, and it says what it is for.
             if !st.notify {
@@ -435,8 +516,9 @@ fn run_ui() {
               st.notify = false;
             }
             app::save_settings(&st);
-            alarm_line = schedule_alarms(&pl, &meth, &n, st.notify);
-            print("mawaqit notify=" + to_string(st.notify) + " alarm " + alarm_line);
+            alarm_state = schedule_alarms(&pl, &meth, &n, st.notify);
+            armed_now = alarm_state.armed;
+            print("mawaqit notify=" + to_string(st.notify) + " alarm " + alarm_state.line);
           } else if inside(&settings_row(sw, sh, k, 3), e.x, e.y) {
             st.twelve = !st.twelve;
             app::save_settings(&st);
@@ -450,7 +532,7 @@ fn run_ui() {
     var c = gfx::new_canvas(sw as int32, sh as int32);
     gfx::clear(&mut c, bg());
     if screen == SCREEN_MAIN {
-      draw_main(&mut c, &fk, &st, &pl, &t, &n, next, sw, sh, k, alarm_line, perm);
+      draw_main(&mut c, &fk, &st, &pl, &t, &n, next, sw, sh, k, alarm_perm, perm, armed_now);
     } else {
       draw_settings(&mut c, &fk, &st, &pl, sw, sh, k);
     }
@@ -461,6 +543,21 @@ fn run_ui() {
       ruu_gfx_sleep(16);
     }
     frames += 1;
+    if frames % 60 == 0 {
+      let now_perm = alarm_perm_state();
+      if now_perm != alarm_perm {
+        let was = alarm_perm;
+        alarm_perm = now_perm;
+        print("mawaqit perm_changed alarm " + was + " -> " + now_perm);
+        // Granted from the settings screen while this app was in the background: re-arm so the next
+        // prayer is exact instead of waiting for the next launch to notice.
+        if st.notify && now_perm == "granted" {
+          alarm_state = schedule_alarms(&pl, &meth, &n, st.notify);
+          armed_now = alarm_state.armed;
+          print("mawaqit rearm reason=exact_granted " + alarm_state.line);
+        }
+      }
+    }
     if frames == 1 || frames == 10 || frames == 60 {
       print("mawaqit frame=" + to_string(frames) + " screen=" + to_string(screen) + " t_ms=" + to_string(time::now_millis() - t0));
     }

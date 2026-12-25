@@ -102,17 +102,58 @@ looking at a picture and hoping.
 
 ## The launch line (what a device run asserts)
 
+The harness forces `wm size 1080x2400` and `wm density 440` before it captures anything, so on a live
+run at k = 3 the lines read:
+
 ```
-mawaqit surface=1080x2340 k=3 ready=1
-kitface ok=true chain=... rtl=true face=... rtlface=...
-mawaqit fixture rows=35 bad=0 worst=1
-mawaqit start city=mansoura method=egyptian date=2026-12-25 minute=... next=... alarm armed=4 kind=exact
-mawaqit frame=1 screen=0
+mawaqit surface raw=1080x2400 ready=1 fallback=0 draw=1080x2400 k=3
+kitface ok=true chain=<n> rtl=true face=<id> rtlface=<id> px=...
+mawaqit timing font_ms=<n>
+mawaqit perm notify=<state> alarm=<state>
+mawaqit work rearm=<true|false>
+mawaqit frame=1 screen=0 t_ms=<n>
+mawaqit start city=mansoura method=egyptian date=2026-12-25 minute=<n> next=<n> alarm armed=<n> kind=exact cancelled=<n>
+mawaqit fixture rows=35 bad=0 worst=1 t_ms=<n>
 ```
 
-`alarm armed=4 kind=exact` is the platform's own answer to `alarm_set`: `exact` means the alarm will
-fire at the time asked for, `inexact` means the system reserved the right to move it. The app prints
-which one it got rather than assuming.
+Read the surface line as two facts, not one: `raw=` is what the surface reported and `fallback=` is 1
+when it reported nothing usable and the app drew at 1080x2340 instead. **`fallback=1` means nothing
+drew**; a run whose only number is 2340 is a run that never had a surface. `kind=` is the worst answer
+across every alarm armed - `exact`, `inexact`, or `mixed` when the platform gave different answers for
+different prayers - so one word cannot be true of the first prayer and false of the rest.
+
+A surface that changes size is re-laid out, not drawn at the old one: the app re-reads the surface
+every frame and prints `mawaqit resize raw=... draw=... fallback=... k=... frame=<n>` when it moves,
+rebuilding the type at the new scale. The phone is locked to portrait on purpose (`"orientation":
+"portrait"` in `ruu.json`), so a sensor rotation does nothing and the screen cannot end up sideways;
+a split-screen window that shrinks the surface is what the resize path answers. There is no scrolling
+because there is nothing to scroll to: the six rows are computed from the height that is actually
+left (`app::list_layout`), and the whole design is scaled to the surface by `app::fit_k`, which takes
+the smaller of width/360 and height/800, so a short window gets a smaller complete screen instead of a
+cropped one.
+
+`armed=N kind=exact` is the platform's own answer to `alarm_set`: `exact` means the alarm fires at the
+time asked for, anything else means the system reserved the right to move it. The screen never shows
+these words; it shows the Arabic line below.
+
+## What the screen says about notifications
+
+The status line under the countdown reports the device, not the app's intention, in Arabic only:
+
+| the device's state | the line |
+| --- | --- |
+| the toggle is off | تنبيه الأذان مغلق |
+| POST_NOTIFICATIONS denied | التنبيهات موقوفة من النظام - افتح الإعدادات |
+| POST_NOTIFICATIONS denied permanently | التنبيهات ممنوعة من النظام - افتح إعدادات التطبيق |
+| exact alarms not granted | التنبيهات بوقت تقريبي - اضغط لضبط الوقت الدقيق |
+| nothing armed | لا توجد تنبيهات مضبوطة |
+| all of it granted and alarms armed | التنبيهات مضبوطة |
+
+When a tap can fix it the line is drawn in gold, and the tap asks for the missing grant, re-arms and
+re-reads the state; the frame loop also re-reads the exact-alarm state once a second, so a grant given
+in the system settings while the app was in the background is noticed and the alarms are re-armed
+rather than waiting for the next launch. No permission dialog is raised at launch: the launch path only
+reads the states, because a dialog over the first frame is a dialog on the screenshot.
 
 ## What would have to break
 

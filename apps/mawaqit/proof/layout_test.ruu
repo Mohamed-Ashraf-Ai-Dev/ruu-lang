@@ -25,7 +25,7 @@ fn test_rows_fit_above_the_bar_on_every_screen() {
   var i: uint64 = 0;
   while i < all.len() {
     let s = all[i];
-    let k = (s.w as float64) / 360.0;
+    let k = app::fit_k(s.w, s.h);
     let l = app::list_layout(s.h, k);
     let bottom = app::rows_bottom(&l);
     let room = l.bar_top - bottom;
@@ -39,6 +39,29 @@ fn test_rows_fit_above_the_bar_on_every_screen() {
     i += 1;
   }
   print("layout screens=" + to_string(all.len() as int64) + " bad=" + to_string(bad));
+  assert(bad == 0);
+}
+
+// The scale itself has to keep the design inside the surface: width alone let a short window draw the
+// card, the rows and the buttons past its own bottom edge.
+fn test_the_scale_fits_the_surface_it_is_on() {
+  let k = app::fit_k(1080, 2400);
+  assert(k > 2.99);
+  assert(k < 3.01);
+  // A short or wide surface shrinks the whole design instead of cropping it.
+  let wide = app::fit_k(2400, 1080);
+  assert(wide < k);
+  let all = screens();
+  var bad: int64 = 0;
+  var i: uint64 = 0;
+  while i < all.len() {
+    let s = all[i];
+    let kk = app::fit_k(s.w, s.h);
+    if 360.0 * kk > (s.w as float64) + 0.5 { bad += 1; }
+    if 800.0 * kk > (s.h as float64) + 0.5 { bad += 1; }
+    i += 1;
+  }
+  print("fit screens=" + to_string(all.len() as int64) + " bad=" + to_string(bad));
   assert(bad == 0);
 }
 
