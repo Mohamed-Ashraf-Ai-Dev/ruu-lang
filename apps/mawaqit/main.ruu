@@ -294,6 +294,7 @@ fn settings_row(sw: int64, sh: int64, k: float64, i: int64) -> Rect {
 // ---- the frame loop ---------------------------------------------------------------------------
 
 fn run_ui() {
+  let t0 = time::now_millis();
   var up: int64 = 0;
   var tries: int64 = 0;
   while up == 0 && tries < 400 {
@@ -311,12 +312,9 @@ fn run_ui() {
   // The phone's own faces: no font ships in this APK.
   var no_titles: Vec<string> = Vec::new();
   let fk = kitfont::build_device(&no_titles, r(k, 27.0) as int64, r(k, 20.0) as int64, r(k, 34.0) as int64, r(k, 26.0) as int64);
+  print("mawaqit timing font_ms=" + to_string(time::now_millis() - t0));
   if !fk.ok { print("mawaqit no_face=1 (the device gave no font; nothing can be drawn)"); }
 
-  // The same check the host runs, on the device, before a single frame: the numbers this build
-  // computes against the rows an independent implementation answered.
-  let rep = fixture::check_all();
-  print("mawaqit fixture rows=" + to_string(rep.rows) + " bad=" + to_string(rep.bad) + " worst=" + to_string(rep.worst) + " " + rep.detail);
 
   var st = app::load_settings();
   var screen: int64 = SCREEN_MAIN;
@@ -332,8 +330,12 @@ fn run_ui() {
   let hook = test_hook();
   if hook != "none" { print("mawaqit hook=" + hook); }
 
+  // The host's own fixture check, on the device, but AFTER the first frame: a lane screenshots the
+  // app a fixed number of seconds after launch, and a check that runs before the first frame is a
+  // check that can turn a working app into a blank screenshot. The numbers are printed either way.
   var frames: int64 = 0;
   var last_day = n.days;
+  var checked: bool = false;
   while true {
     let n2 = app::now_local();
     if n2.minute != n.minute {
@@ -413,7 +415,12 @@ fn run_ui() {
     }
     frames += 1;
     if frames == 1 || frames == 10 || frames == 60 {
-      print("mawaqit frame=" + to_string(frames) + " screen=" + to_string(screen));
+      print("mawaqit frame=" + to_string(frames) + " screen=" + to_string(screen) + " t_ms=" + to_string(time::now_millis() - t0));
+    }
+    if frames == 2 && !checked {
+      checked = true;
+      let rep = fixture::check_all();
+      print("mawaqit fixture rows=" + to_string(rep.rows) + " bad=" + to_string(rep.bad) + " worst=" + to_string(rep.worst) + " " + rep.detail + " t_ms=" + to_string(time::now_millis() - t0));
     }
   }
 }
