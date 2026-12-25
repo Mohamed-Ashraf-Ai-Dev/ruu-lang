@@ -314,7 +314,7 @@ shoot() {
   local pkg=$1
   local png=$2
   local wait_s=$3
-  adb exec-out screencap -p > "$SHOTS/$png" || true
+  timeout "${ADB_TIMEOUT:-90}" adb exec-out screencap -p > "$SHOTS/$png" || true
   if ! python3 tools/png_ok.py "$SHOTS/$png"; then
     echo "::error::no usable screenshot of $pkg for '$png': $SHOTS/$png is missing, empty, unreadable or a solid frame, so this stage has no picture to show for itself" | tee -a "$SHOTS/taps.txt"
     FAILED=1
