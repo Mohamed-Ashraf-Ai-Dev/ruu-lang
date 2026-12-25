@@ -92,7 +92,7 @@ fn skip_value(data: bytes, pos: &mut int64, kind: int64) -> Result<int64> {
   if count > ((binio::len(data) - *pos) / 8) as uint64 { return core::err("gguf::truncated", "array exceeds the available prefix"); }
   for i in 0..count {
     let n = text_size(data, pos)?;
-    let skipped = take(data, pos, n)?;
+    let _skipped = take(data, pos, n)?;
   }
   return core::ok(*pos);
 }
@@ -131,7 +131,7 @@ pub fn parse_prefix(data: bytes, file_size: uint64) -> Result<Header> {
       if !valid_alignment(alignment) { return core::err("gguf::alignment", "unsupported tensor alignment"); }
       saw_align = true;
     } else {
-      let unused = skip_value(data, &mut pos, kind)?;
+      let _unused = skip_value(data, &mut pos, kind)?;
     }
     entries.push(Entry { name: name, kind: kind, start: start, end: pos as uint64 });
   }
