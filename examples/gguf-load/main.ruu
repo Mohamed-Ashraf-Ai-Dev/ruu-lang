@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The GGML load path against a real model file.
+//
+// One read of the whole file, then every tensor sliced out of that one buffer. The chunked read
+// loop that used to run first lives in read-loop.ruu: on wasm it stops at a named chunk long before
+// this load does, so keeping it here would have made this program's result depend on a second,
+// different ceiling.
+import gguf_load;
+import gguf_weights;
+
+fn main() {
+  let args = os::args();
+  let path = args.get(0) ?? "model.gguf";
+  match gguf_load::load(path, 268435456) {
+    Ok(m) => {
+      print("load bytes " + to_string(m.file_size) + " tensors " + to_string(m.header.tensors.len()));
+      var i: uint64 = 0;
+      while i < m.header.tensors.len() {
+        match gguf_load::tensor_bytes(&m, i) {
+          Ok(b) => {
+            var first = -1.0e300;
+            match gguf_weights::f32_at(b, 0) { Ok(v) => { first = v; }, Err(e) => { } }
+            print(m.header.tensors[i].name + " bytes " + to_string(binary::len(b)) + " sha256 " + binary::hex_encode(crypto::sha256(b)) + " first " + to_string(first));
+          },
+          Err(e) => print("tensor " + to_string(i) + " FAILED " + e.code + ": " + e.message)
+        }
+        i += 1;
+      }
+    },
+    Err(e) => print("load FAILED " + e.code + ": " + e.message)
+  }
+}
