@@ -1,0 +1,114 @@
+// comptime: a constant whose value is computed while the program is compiled, then baked in as a
+// literal, so it costs nothing at run time and can be used anywhere a literal can.
+//
+// The rule the feature is built on: it REFUSES what it cannot evaluate, by name and position, and
+// never quietly defers the work to run time. A comptime table that silently becomes a runtime table
+// is worse than no comptime at all, because the author believes it is free and it is not.
+//
+// How it is implemented: the expression is checked for its annotations, run by the interpreter that
+// already exists, and the result replaces the expression as a literal. Every later pass - including
+// all four backends - sees an ordinary constant, which is why the same program answers the same on
+// all of them.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { interp, built, tmp, clean, RUU, ROOT } from './_fourway.js';
+
+const dirs = [];
+const write = (src, name = 'main.ruu') => {
+  const d = tmp();
+  dirs.push(d);
+  const f = join(d, name);
+  writeFileSync(f, src);
+  return f;
+};
+test.after(() => { for (const d of dirs) clean(d); });
+
+const everyBackend = (src) => {
+  const file = write(src);
+  const i = interp(file);
+  assert.equal(i.status, 0, `interpreter: ${i.err}`);
+  const answers = { interpreter: i.out };
+  const d = tmp();
+  dirs.push(d);
+  for (const be of ['js', 'llvm', 'wasm']) {
+    const b = built(file, be, d);
+    assert.ok(!b.buildFailed, `${be} refused the program: ${b.err}`);
+    assert.equal(b.status, 0, `${be} exited ${b.status}: ${b.err}`);
+    answers[be] = b.out;
+  }
+  return answers;
+};
+
+const agree = (src, expected) => {
+  for (const [be, out] of Object.entries(everyBackend(src))) assert.equal(out, expected, `${be} printed something else`);
+};
+
+const diagnostics = (src) => {
+  const r = spawnSync(process.execPath, [RUU, 'check', write(src)], { encoding: 'utf8', cwd: ROOT });
+  return { code: r.status, out: r.stdout + r.stderr };
+};
+
+test('a comptime constant is computed once, and the program prints the value, on every backend', () => {
+  agree(`
+fn twice(n: int64) -> int64 { return n * 2; }
+comptime const SIZE: int64 = twice(21);
+fn main() { print(to_string(SIZE)); }
+`, '42\n');
+});
+
+test('the computation may be a loop, which is the reason to have the feature at all', () => {
+  agree(`
+fn sum_squares(n: int64) -> int64 {
+  var s: int64 = 0;
+  var i: int64 = 1;
+  while (i <= n) { s = s + i * i; i = i + 1; }
+  return s;
+}
+comptime const CHECK: int64 = sum_squares(100);
+fn main() { print(to_string(CHECK)); }
+`, '338350\n');
+});
+
+test('a comptime value is an ordinary constant once it is baked in', () => {
+  // Not `const DOUBLE: int64 = SIZE * 2` here: the llvm backend only accepts a const whose value is
+  // a literal, so a const initialised from another const is refused there for reasons that have
+  // nothing to do with comptime. The claim this test makes is the one the feature owns - the value
+  // is usable in ordinary code - so it is written where all four backends accept it.
+  agree(`
+fn twice(n: int64) -> int64 { return n * 2; }
+comptime const SIZE: int64 = twice(21);
+fn main() { print(to_string(SIZE)); print(to_string(SIZE * 2)); }
+`, '42\n84\n');
+});
+
+test('an expression that needs a capability at run time is refused, naming it and its position', () => {
+  const { code, out } = diagnostics(`
+comptime const N: int64 = string::parse_int(os::args()[0]) as int64;
+fn main() { print(to_string(N)); }
+`);
+  assert.notEqual(code, 0);
+  assert.match(out, /error\[E0245\]/, out);
+  assert.match(out, /comptime constant 'N' could not be evaluated while the program was compiled/, out);
+  assert.match(out, /os::args needs the capability/, out);
+});
+
+test('a value that is not a literal is refused by name, not deferred to run time', () => {
+  const { code, out } = diagnostics(`
+comptime const V: Vec<int64> = Vec::new();
+fn main() { print(to_string(V.len())); }
+`);
+  assert.notEqual(code, 0);
+  assert.match(out, /error\[E0245\]/, out);
+  assert.match(out, /computed a value that is not a literal/, out);
+  assert.match(out, /has to be a number, a string, a bool or none/, out);
+});
+
+test('a string can be built at compile time', () => {
+  agree(`
+comptime const BANNER: string = "ruu" + " " + "1.1";
+fn main() { print(BANNER); }
+`, 'ruu 1.1\n');
+});

@@ -59,6 +59,7 @@ export const ADVICE = {
   E0241: 'Positional arguments come first and each parameter is given once: move the positional values to the front, or name every argument after the first named one.',
   E0242: 'A trait and the implementation of its method must use the same parameter names, because a caller that holds the trait writes the name the trait declares: rename one side to match the other.',
   E0243: "A trait and the implementation of its method must declare the same default for a parameter, because a caller that holds the trait fills in the trait's default and a caller holding the concrete type fills in the implementation's: give both the same value, or neither.",
+  E0245: "A comptime constant is computed while the program is compiled, so it can only use what is available then: pure computation over values and other constants. Reading a file, the clock, the program's arguments or the network happens at run time, so move that work into the program or make the value an ordinary constant.",
 
   // mutability, secret values, unsafe
   E0300: 'A `&T` cannot be mutated through: take `&mut T`, or make the binding a mutable place with `var`.',

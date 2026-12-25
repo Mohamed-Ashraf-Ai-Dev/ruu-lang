@@ -704,7 +704,6 @@ and adds no checking of its own.
 type Meters = int64;
 
 const LIMIT: int64 = 5;
-
 fn main() {
   let d: Meters = 3;
   print(to_string(d));
@@ -717,6 +716,13 @@ fn main() {
 5
 ```
 
+`comptime const NAME: Type = expression;` is a constant whose value is computed while the program
+is compiled and then baked in as a literal, so it costs nothing at run time: a loop over a hundred
+values becomes the number it produced. The expression may call any function that is available at
+compile time - pure computation over values and other constants - and it may not read a file, the
+clock, the program's arguments or the network: that work happens at run time, and a comptime
+constant that needs it is refused by name and position (E0245) rather than quietly deferred. A
+comptime value must be a number, a string, a bool or `none`, because it becomes a literal.
 ## 4. Functions, parameters, references and `&mut`
 
 A function is `fn name(params) -> Ret { body }`; without `-> Ret` it returns `()`. Parameters

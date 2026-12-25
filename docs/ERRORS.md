@@ -636,6 +636,17 @@ Messages:
 
 **What to do:** A trait and the implementation of its method must declare the same default for a parameter, because a caller that holds the trait fills in the trait's default and a caller holding the concrete type fills in the implementation's: give both the same value, or neither.
 
+#### `E0245` a comptime constant could not be evaluated while the program was compiled
+
+Emitted from: `compiler/interpreter/interpreter.js`
+
+Messages:
+
+- `the comptime constant '...' computed ..., and a comptime constant has to be a number, a string, a bool or none: it is baked into the program as a literal`
+- `the comptime constant '...' could not be evaluated while the program was compiled: ...`
+
+**What to do:** A comptime constant is computed while the program is compiled, so it can only use what is available then: pure computation over values and other constants. Reading a file, the clock, the program's arguments or the network happens at run time, so move that work into the program or make the value an ordinary constant.
+
 ### E03xx: mutability, secret values, unsafe
 
 #### `E0300` cannot mutate or borrow through a shared reference

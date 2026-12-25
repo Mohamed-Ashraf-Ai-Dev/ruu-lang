@@ -12,7 +12,7 @@ export class ParseError extends Error {
 }
 
 // Keywords that open a declaration rather than an expression.
-const DECL_KEYWORDS = new Set(['const', 'fn', 'struct', 'enum', 'trait', 'impl', 'import', 'module', 'pub']);
+const DECL_KEYWORDS = new Set(['comptime', 'const', 'fn', 'struct', 'enum', 'trait', 'impl', 'import', 'module', 'pub']);
 const MAX_DEPTH = 1024;
 const MAX_INTERP_DEPTH = 64;
 const node = (type, tok, props) => ({ type, line: tok.line, col: tok.col, ...props });
@@ -231,6 +231,23 @@ class Parser {
           const ty = this.type();
           this.expectOp(';');
           return node('TypeAlias', start, { pub, name, ty });
+        }
+        // `comptime const NAME: T = expr;` is a constant whose value is computed while the program
+        // is compiled and then baked in as a literal, so it can be used anywhere a literal can.
+        case 'comptime': {
+          this.next();
+          const kw = this.tok;
+          if (!kw || kw.value !== 'const') {
+            throw new ParseError(`'comptime' marks a constant: write 'comptime const NAME: Type = expression;'`, kw ?? t);
+          }
+          this.next();
+          const name = this.ident().value;
+          this.expectOp(':');
+          const ty = this.type();
+          this.expectOp('=');
+          const value = this.expr();
+          this.expectOp(';');
+          return node('Const', start, { pub, name, ty, value, comptime: true });
         }
         case 'var': case 'const': {
           const mutable=t.value==='var';

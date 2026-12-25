@@ -4,6 +4,15 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased
 
+- **`comptime` constants: a value computed while the program is compiled.** `comptime const CHECK:
+  int64 = sum_squares(100);` runs the function at compile time and bakes `338350` into the program
+  as a literal, so a table, a checksum or a mask costs nothing at run time. The expression may call
+  any function available then - loops included - and may not touch a file, the clock, the arguments
+  or the network: that is refused by name and position (`E0245`) rather than deferred to run time,
+  because a comptime value the author believes is free and is not is worse than none. A comptime
+  value is a number, a string, a bool or `none`, since it becomes a literal, and it is an ordinary
+  constant afterwards, so no backend knows the feature exists.
+
 - **A call can name the parameter it fills.** `greet(greeting = "sabah", name = "mona")` fills the
   same two parameters in any order, and a named argument works on a function, a method, and a call
   through `&dyn Trait`. The parser records the form and resolves nothing; the checker matches the

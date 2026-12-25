@@ -1019,11 +1019,73 @@ export class Interp {
   }
 }
 
+// The literal a compile-time value becomes, or null when it cannot become one.
+const comptimeLiteral = (v, line, col, file) => {
+  const at = { line, col, file };
+  if (typeof v === 'bigint') return { type: 'IntLit', value: v, ...at };
+  if (typeof v === 'boolean') return { type: 'BoolLit', value: v, ...at };
+  if (typeof v === 'string') return { type: 'StringLit', value: v, ...at };
+  if (typeof v === 'number') return Number.isInteger(v) ? { type: 'IntLit', value: BigInt(v), ...at } : { type: 'FloatLit', value: v, ...at };
+  if (v === null || v === undefined) return { type: 'NoneLit', ...at };
+  return null;
+};
+
+const comptimeKind = (v) => (typeof v === 'bigint' || typeof v === 'number' ? 'a number' : typeof v === 'string' ? 'a string' : typeof v === 'boolean' ? 'a bool' : Array.isArray(v) || (v && typeof v === 'object') ? 'a value that is not a literal' : 'nothing');
+
+// `comptime const NAME: T = expr;` - the expression runs while the program is compiled and its
+// value replaces the expression as a literal, so every later pass sees an ordinary constant and no
+// backend learns that the feature exists.
+//
+// The order is the interesting part. The expression has to be CHECKED before it can be run, because
+// the interpreter walks the annotated tree; but the program as a whole cannot be checked before the
+// value exists, because anything that uses the constant as a literal is refused until it is one. So
+// the program is checked once for its annotations, the values are computed, and the caller checks
+// the substituted program for real. The first verdict is thrown away - it is not a verdict, it is
+// the type information the evaluator needs.
+//
+// A comptime expression that cannot be evaluated is refused by name and position (E0245) and never
+// quietly deferred to run time: a table that the author believes is free and is not is worse than
+// no comptime at all.
+export function resolveComptime(program) {
+  const items = (program.items ?? []).filter((it) => it.type === 'Const' && it.comptime);
+  if (!items.length) return [];
+  const diags = [];
+  // The annotations the evaluator needs land on the tree it is given, and a checked tree cannot be
+  // checked again: the checker writes resolved types over the syntax nodes it read (a Cast's `ty`
+  // becomes a type, not a type node), so a second pass over the same objects walks the first pass's
+  // output. The pre-check therefore runs on a copy, and only the substituted literal goes back into
+  // the real program.
+  const scratch = structuredClone(program);
+  const pre = check(scratch);
+  const scratchItems = new Map((scratch.items ?? []).filter((x) => x.type === 'Const').map((x) => [x.name, x]));
+  const interp = new Interp(scratch, pre.env, () => {}, {});
+  for (const it of items) {
+    const at = { line: it.value?.line ?? it.line, col: it.value?.col ?? it.col, file: it.value?.file ?? it.file };
+    let value;
+    try {
+      value = interp.eval(scratchItems.get(it.name)?.value ?? it.value);
+    } catch (e) {
+      diags.push({ severity: 'error', code: 'E0245', message: `the comptime constant '${it.name}' could not be evaluated while the program was compiled: ${e?.message ?? e}`, ...at });
+      continue;
+    }
+    const lit = comptimeLiteral(value, at.line, at.col, at.file);
+    if (!lit) {
+      diags.push({ severity: 'error', code: 'E0245', message: `the comptime constant '${it.name}' computed ${comptimeKind(value)}, and a comptime constant has to be a number, a string, a bool or none: it is baked into the program as a literal`, ...at });
+      continue;
+    }
+    it.value = lit;
+    it.comptime = false;
+  }
+  return diags;
+}
+
 export function load(src) {
   const program = withPrelude(parse(src));
+  const comptime = resolveComptime(program);
   const res = check(program);
-  if (!res.ok) throw new CheckFailed(res.diagnostics);
-  return { program, env: res.env, diagnostics: res.diagnostics };
+  const diagnostics = [...comptime, ...res.diagnostics];
+  if (!res.ok || comptime.some((d) => d.severity === 'error')) throw new CheckFailed(diagnostics);
+  return { program, env: res.env, diagnostics };
 }
 
 // Compiles a file and everything it imports into one checked program.
@@ -1034,9 +1096,10 @@ export function loadFile(path, opts = {}) {
   setEntryDir(dirname(resolve(path)));
   const loaded = loadModules(path, opts);
   loaded.program = withPrelude(loaded.program);
+  const comptime = resolveComptime(loaded.program);
   const res = check(loaded.program, { file: path, warnings: !!opts.warnings });
   const hidden = loaded.diagnostics.filter(d => d.code === 'E0404');
-  const diagnostics = [...loaded.diagnostics, ...res.diagnostics.filter(d =>
+  const diagnostics = [...loaded.diagnostics, ...comptime, ...res.diagnostics.filter(d =>
     !(d.code === 'E0100' && hidden.some(h => h.file === d.file && h.line === d.line && h.col === d.col)))];
   return {
     program: loaded.program, env: res.env, diagnostics, modules: loaded.modules, cycles: loaded.cycles,
