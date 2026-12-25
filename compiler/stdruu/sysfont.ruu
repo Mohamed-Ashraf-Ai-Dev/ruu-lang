@@ -73,13 +73,57 @@ pub fn candidates() -> Vec<Candidate> {
 
 // Opens one face, widening the read only as far as it has to. `cap` is the largest prefix worth
 // trying before falling back to the whole file (pass 8388608 for 8 MB).
+// HOW FAR INTO THE FILE A FACE REACHES: the end of the last table its own directory declares, read
+// at the offset the face was parsed from (a collection member's directory is not at 0).
+fn face_end(d: bytes, f: &ttf::Font) -> int64 {
+  let n = (ttf::gb(d, f.face + 4) * 256) + ttf::gb(d, f.face + 5);
+  var end: int64 = f.face + 12 + n * 16;
+  var i: int64 = 0;
+  while i < n {
+    let rec = f.face + 12 + i * 16;
+    let off = (ttf::gb(d, rec + 8) * 16777216) + (ttf::gb(d, rec + 9) * 65536) + (ttf::gb(d, rec + 10) * 256) + ttf::gb(d, rec + 11);
+    let len = (ttf::gb(d, rec + 12) * 16777216) + (ttf::gb(d, rec + 13) * 65536) + (ttf::gb(d, rec + 14) * 256) + ttf::gb(d, rec + 15);
+    if off + len > end { end = off + len; }
+    i += 1;
+  }
+  return end;
+}
+
+// A FACE IS ONLY OPENED WHEN THE BYTES HOLD EVERY TABLE IT DECLARES. parse_face needs head, maxp,
+// hhea, hmtx and cmap to say ok, and those sit near the front of almost every font, so the first
+// prefix that parsed used to win and the face kept whatever it had read. Everything later in the
+// file was then silently absent - and for an Arabic face that is GSUB, which is where the positional
+// forms live. The shaper asked for a substitution table, find_table found nothing in the bytes, and
+// every letter came back at its isolated form: the app drew unjoined Arabic on a device whose font
+// joins perfectly well, while a program that loaded the same font whole joined it. A prefix that
+// parses is not a face that is complete, and this is the rule that says so.
+fn face_complete(d: bytes, f: &ttf::Font) -> bool {
+  if !f.ok { return false; }
+  return face_end(d, f) <= binary::len(d) as int64;
+}
+
+// Opens one face, widening the read until the face is COMPLETE, not merely parseable. `cap` is the
+// largest prefix worth trying before falling back to the whole file (pass 8388608 for 8 MB). A face
+// that is still incomplete after the whole file has been read declares a table past the end of its
+// own file, which is a broken font: it is refused with the two numbers that say so rather than
+// opened and drawn wrong.
 pub fn open(c: &Candidate, cap: int64) -> Result<Opened> {
   var step: int64 = 65536;
+  var parsed: bool = false;
+  var have: int64 = 0;
+  var need: int64 = 0;
   while step <= cap {
     match fs::read_range(c.path, 0, step) {
       Ok(d) => {
         let f = ttf::parse_face(d, c.index);
-        if f.ok { return core::ok(Opened { font: f, bytes_read: step, metrics: true, path: c.path, index: c.index }); }
+        if f.ok {
+          if face_complete(d, &f) {
+            return core::ok(Opened { font: f, bytes_read: binary::len(d) as int64, metrics: true, path: c.path, index: c.index });
+          }
+          parsed = true;
+          have = binary::len(d) as int64;
+          need = face_end(d, &f);
+        }
       }
       Err(e) => { return core::err("sysfont::io", "cannot read " + c.path); }
     }
@@ -89,7 +133,15 @@ pub fn open(c: &Candidate, cap: int64) -> Result<Opened> {
     Ok(b) => {
       let n = binary::len(b) as int64;
       let f = ttf::parse_face(b, c.index);
-      if f.ok { return core::ok(Opened { font: f, bytes_read: n, metrics: true, path: c.path, index: c.index }); }
+      if f.ok {
+        if face_complete(b, &f) {
+          return core::ok(Opened { font: f, bytes_read: n, metrics: true, path: c.path, index: c.index });
+        }
+        return core::err("sysfont::truncated", c.path + " face " + to_string(c.index) + " declares a table ending at " + to_string(face_end(b, &f)) + " but the file is " + to_string(n) + " bytes");
+      }
+      if parsed {
+        return core::err("sysfont::truncated", c.path + " face " + to_string(c.index) + " parsed from " + to_string(have) + " bytes but its tables end at " + to_string(need));
+      }
       return core::err("sysfont::parse", "no usable face in " + c.path);
     }
     Err(e) => { return core::err("sysfont::io", "cannot read " + c.path); }
