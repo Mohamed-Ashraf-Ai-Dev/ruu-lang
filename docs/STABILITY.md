@@ -243,7 +243,12 @@ Measured counts, from the release agent's own full run of this tree (the build i
 test: 2488 tests, 2487 passed. The one that did not pass is `stack_exhaustion` test 16 ("huge
 frames x depth 9900"), which needs more memory than the 2 GB, 1-CPU test machine has. It is a
 limit of that machine, it is not shrunk or hidden, and it is the only failure. `backend-llvm.test.js`:
-78 tests, 78 passed; `backend-wasm.test.js`: 51 tests, 51 passed. Conformance (`conformance/MATRIX.md`): 693 cells
+78 tests, 78 passed; `backend-wasm.test.js`: 51 tests, 51 passed. THE 78 WAS WRONG WHEN IT WAS
+WRITTEN, not merely stale by the time the file was split: `tests/backend-llvm.test.js` holds 81
+`test(` calls at 6edc0473, the commit that first recorded "78 tests, 78 passed", and 80 at
+88d0ff6c. The file has since been split into `tests/backend-llvm.test.js` (66 tests) and
+`tests/backend-llvm-stdlib.test.js` (14), which are the same 80 rows; see docs/BACKENDS.md for which
+half holds what. Conformance (`conformance/MATRIX.md`): 693 cells
 (231 programs on js, llvm and wasm against the interpreter), 693 PASS, 0 NONDETERMINISTIC,
 0 MISMATCH, 0 REFUSED, 0 SKIP. `hash_tool` used to be the one nondeterministic program; it now
 takes a published test key, so every cell is compared byte for byte.
