@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// tts-probe: text to speech, on a device, with the answer the engine actually gives.
+//
+// channel::speak hands text to the platform's TextToSpeech; speak_state says whether the engine is
+// ready, still initialising or unavailable, and speak_stop stops it. An emulator image may have no
+// speech engine installed at all - that is a RESULT the device script reports as UNPROVEN with the
+// reason, not a pass and not a product failure.
+//
+//   state_before=<ready|initializing|unavailable|ERR>
+//   speak=<spoken n|ERR code message>      n is the queue depth the engine reported
+//   state_after=<...>
+//   stop=<true|false|ERR code>
+// WHAT IT CANNOT PROVE: that a phone made a sound. It proves the engine bound, accepted the text and
+// reported its queue, or names the reason it could not.
+import channel;
+
+fn main() {
+  match channel::speak_state() {
+    Ok(s) => { print("state_before=" + s); }
+    Err(e) => { print("state_before=ERR " + e.code + " " + e.message); }
+  }
+  match channel::speak("ruu probe") {
+    Ok(n) => { print("speak=spoken " + to_string(n)); }
+    Err(e) => { print("speak=ERR " + e.code + " " + e.message); }
+  }
+  match channel::speak_state() {
+    Ok(s) => { print("state_after=" + s); }
+    Err(e) => { print("state_after=ERR " + e.code); }
+  }
+  match channel::speak_stop() {
+    Ok(b) => { print("stop=" + to_string(b)); }
+    Err(e) => { print("stop=ERR " + e.code); }
+  }
+}
