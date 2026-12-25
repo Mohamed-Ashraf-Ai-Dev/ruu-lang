@@ -766,10 +766,15 @@ if (invokedDirectly) {
 
   rmSync(work, { recursive: true, force: true });
   const secs = ((Date.now() - started) / 1000).toFixed(1);
-  console.log('answer: the "N programs, Ss, I rejected, D duplicates" line below; the invalid-seed list and the per-class table after it are detail');
-console.log(`\n${opts.count} programs, ${secs}s, ${invalid} rejected by the front end (generator bugs), ${duplicates} duplicate findings`);
+  console.log('answer: the "N programs, Ss, I rejected, D duplicates" line below; the invalid-seed list and the per-class table above it are detail');
+  // THE ANSWER IS THE LAST NUMBER IN BOTH STATES. This used to print the summary first, then the
+  // per-class count table, whose last row is a class count that looks like a total - so a run that
+  // FOUND something ended on a table row and a run that found nothing ended on the word "no
+  // differences". The detail now prints first and the summary last: the bottom number is the summary
+  // when there are findings, and the bottom line is a word when there are none.
   for (const s of invalidSamples) console.log(`  invalid seed=${s.seed}: ${s.diag}`);
   for (const [k, v] of [...counts].sort()) console.log(`  ${k.padEnd(16)} ${v}`);
+  console.log(`\n${opts.count} programs, ${secs}s, ${invalid} rejected by the front end (generator bugs), ${duplicates} duplicate findings`);
   if (!counts.size) console.log('  no differences');
   process.exit(findings ? 1 : 0);
 }
