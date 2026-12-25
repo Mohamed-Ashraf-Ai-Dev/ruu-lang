@@ -77,16 +77,17 @@ answer on their own.
 | --- | --- | --- |
 | the six times match two independent implementations, 35 rows each | **host-verified** | `sh apps/mawaqit/proof/proof.sh` |
 | the next prayer, countdown, settings round trip, alarm instants | **host-verified** | `proof/selftest.ruu`, `proof/fixture_test.ruu` (6 tests) |
-| the APK builds for arm64-v8a and x86_64 with the manifest permissions derived from the program | **host-verified** | `ruu build android`, 31 s |
+| the APK builds for arm64-v8a and x86_64 with the manifest permissions derived from the program | **host-verified** | `ruu build android`, 31 s. **The device run does not confirm either ABI**: its step 14 could not record a `primaryCpuAbi` ("emulator not reachable"), so nothing here says the emulator ran the x86_64 slice |
 | the layout arithmetic puts six rows above the bar on 855 surfaces, and on the eleven phone shapes | **arithmetic only** | `proof/layout_test.ruu`; nothing in that file draws a pixel, and only one of the 855 has ever been on a screen |
 | no size needs scrolling, because a row's type never falls under 11 dp | **arithmetic only** | the same file's `type sweep` and `type <w>x<h>` columns: worst 13.8 units over 855 surfaces, worst 12.0 dp on the 3:2 phones. The density column is a table keyed by pixel width, not a reading from a device |
 | a string wider than its slot is cut with an ellipsis, and every place name fits the tightest header | **host-verified, real faces** | `proof/textfit_selftest.ruu` parses the Plex and Amiri faces and measures; it is a `run`, not a `test`, because a test gets five seconds and two font parses cost more. Nothing is drawn |
-| 1080x2340 - the one size the emulator draws - is laid out correctly | **NOT YET** | the run's screenshot is the first evidence; the harness forces `wm size 1080x2400` and `wm density 440`, so read its `mawaqit surface raw=` line before believing either number |
+| the one size the emulator draws is laid out correctly | **device-verified, on a pre-0012 build** | run 1: the screenshot is **1080x2340**, and the app's own line says it drew into **1080x2063** - the other 277 px are system bars. Those are two different numbers and neither is the 1080x2400 the harness forces, so the forced size did not take on that run. `k=3` both ways, so the layout is the 16:9-tall one this table's arithmetic assumed |
 | 360x568, 320x480, 720x1080, and the other seven sizes | **arithmetic only** | the layout lane measured the first three on the pre-0012 code and found the last row under the bar; `app::k_for` and the row floor are what answer them now, and that answer is a calculation until a device draws one |
-| anything about a screen that is not 1080x2340 | **NOT YET** | the AVD is `pixel_5`, 1080x2340, which is 16:9 - the one shape where the layout was never broken. A single profile certifies a single size; the CI lane is adding a device input, and until a run draws a 3:2 profile, every 3:2 claim here is arithmetic |
+| anything about a screen that is not 1080x2340 | **NOT YET** | the AVD is `pixel_5` at 1080x2340, which is **19.5:9** (2340/1080 = 2.167), not the 16:9 this table said before run 1 corrected it - and it is the one shape where the layout was never broken. A single profile certifies a single size; the CI lane is adding a device input, and until a run draws a 3:2 profile, every 3:2 claim here is arithmetic |
 | how the app feels once it is up: frame rate, drag smoothness, tap response | **NOT YET** | the lines exist (`mawaqit fps`, `mawaqit slow_frame`) and are off in the shipped build; the first numbers come from a measurement build (`const PERF` flipped) on a device |
-| it installs, draws Arabic at the phone's own resolution, and arms exact alarms | **NOT YET** | needs the `android-emulator` workflow; nothing here claims it |
-| the notification arrives with the app closed | **NOT YET** | `proof/alarm-fire.sh` is written for it and has never run |
+| it installs, draws, and arms exact alarms | **device-verified, on a pre-0012 build** | run 1, API 30, pid 7407: `mawaqit surface=1080x2063 k=3 ready=1`, `mawaqit start ... alarm armed=5 kind=exact`, `gfx first swap ok=1 glerr=0`, and `mawaqit fixture rows=35 bad=0 worst=1` - the fixture sweep passed on the device, not only in the harness |
+| the status line on a device that denied notifications tells the truth | **NOT YET** | run 1 printed `notify=denied_permanently` and the build it photographed still had the pre-0012 line, which reported the app's toggle. So that picture is the defect, not the fix; the third run is the one that can show 0012's Arabic line saying the system is blocking it |
+| the notification arrives with the app closed | **NOT YET** | `proof/alarm-fire.sh` is written for it and has never run. Run 1 cannot speak to it either: notifications were denied permanently on that device, so nothing about a delivered alarm was exercised |
 | the twelve-hour job re-arms with no surface | **NOT YET** | no host equivalent exists; the emulator run's `mawaqit work rearm=` line is the first evidence |
 | anything on a real phone | **NOT YET** | his phone is for milestones |
 
@@ -112,11 +113,24 @@ looking at a picture and hoping.
 
 ## The launch line (what a device run asserts)
 
-The harness forces `wm size 1080x2400` and `wm density 440` before it captures anything, so on a live
-run at k = 3 the lines read:
+The harness asks for `wm size 1080x2400` and `wm density 440` before it captures anything. On run 1
+that did not take: the screenshot was 1080x2340 and the app's surface was 1080x2063, so read the app's
+own surface line rather than the harness's intent. What run 1 actually printed, on API 30, is below -
+the pre-0012 format, which is why it has no `raw=`/`fallback=` and no `draw_ms=`:
 
 ```
-mawaqit surface raw=1080x2400 ready=1 fallback=0 draw=1080x2400 k=3
+mawaqit surface=1080x2063 k=3 ready=1
+mawaqit start city=mansoura method=egyptian date=2026-12-25 minute=286 next=0 alarm armed=5 kind=exact
+mawaqit fixture rows=35 bad=0 worst=1  t_ms=2840
+mawaqit frame=1 screen=0 t_ms=2756 / frame=10 t_ms=3425 / frame=60 t_ms=7047
+gfx first swap ok=1 glerr=0
+mawaqit perm notify=denied_permanently, perm alarm=granted
+```
+
+On the build this repository now carries, the same launch prints:
+
+```
+mawaqit surface raw=<w>x<h> ready=1 fallback=0 draw=<w>x<h> k=3
 kitface ok=true chain=<n> rtl=true face=<id> rtlface=<id> px=...
 mawaqit timing font_ms=<n>
 mawaqit perm notify=<state> alarm=<state>
