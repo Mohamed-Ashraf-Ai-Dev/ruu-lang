@@ -59,26 +59,42 @@ pub struct Box {
 
 // Color palette for themed widgets. Colors are 0xRRGGBB decimals, same as Box.bg/fg.
 pub struct Theme {
-  pub bg: int64,        // app background
+  pub bg: int64,        // app background (the page)
   pub fg: int64,        // primary text
-  pub accent: int64,    // primary action background
+  pub accent: int64,    // the one thing on the screen whose state changes by itself
   pub card_bg: int64,
   pub card_fg: int64,
   pub muted: int64,     // secondary text
   pub border: int64,
   pub danger: int64,
+  pub hint: int64,      // the smallest text on the screen
+  pub control: int64,   // a ring, a field border, a switch
 }
 
-// Light palette (0xFAFAFA bg, 0x1A1A1A text, 0x0066CC accent).
+// Light ramp, docs/PALETTE.md. Every value carries the ratio it has to hit against the card it sits
+// on, and tests/kit_palette.test.js measures these numbers rather than trusting the table:
+//
+//   card above page   1.11:1  - under the 1.25 floor, so a card takes the border, not a value step
+//   border on card    1.54:1  - the edge that makes the card a card
+//   text 16.5:1   muted 6.2:1   hint 5.2:1   accent 7.8:1   control 3.3:1
+//
+// Elevation runs out in both directions: a light card is already near white, so the next surface up
+// reaches only 1.05:1. That is why "raised" is a border or an accent edge and never a value step.
 pub fn light() -> Theme {
-  return Theme { bg: 16448250, fg: 1710618, accent: 26316, card_bg: 16777215, card_fg: 1710618,
-    muted: 7041664, border: 15067115, danger: 14427686 };
+  return Theme { bg: 0xF4F1E8, fg: 0x1C1E1C, accent: 0x1C5C3C, card_bg: 0xFFFDF7, card_fg: 0x1C1E1C,
+    muted: 0x5F6159, border: 0xD5CEBB, danger: 0xDC3C26, hint: 0x6B6D64, control: 0x8A8F84 };
 }
 
-// Dark palette (0x121212 bg, 0xF5F5F5 text, 0x66A3FF accent).
+// Dark ramp, docs/PALETTE.md, measured against the card:
+//
+//   card above page   1.44:1  - inside the 1.25-1.45 band, so a dark card reads as a surface
+//   border on card    1.48:1
+//   text 12.2:1   muted 6.2:1   hint 5.4:1   accent 6.6:1   control 6.2:1
+//
+// A value step above this card reaches only 1.16:1, which is why a raised row takes the accent edge.
 pub fn dark() -> Theme {
-  return Theme { bg: 1184274, fg: 16119285, accent: 6726655, card_bg: 1973790, card_fg: 16119285,
-    muted: 10265519, border: 3621201, danger: 15680580 };
+  return Theme { bg: 0x0A0F18, fg: 0xF2F5FA, accent: 0xD8B260, card_bg: 0x26303F, card_fg: 0xF2F5FA,
+    muted: 0xA7B2C4, border: 0x3E4A5C, danger: 0xEF3C44, hint: 0x9AA5B6, control: 0xA7B2C4 };
 }
 
 pub fn box_row(gap: int64, p: Insets) -> Box {

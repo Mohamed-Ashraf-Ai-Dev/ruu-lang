@@ -1,0 +1,19 @@
+// THE KIT RAMP, AS THE CODE HAS IT. docs/PALETTE.md states a ratio for every role; this fixture
+// prints the values the tokens actually hold so tests/kit_palette.test.js can measure them instead
+// of trusting the table. A page that describes a colour the code does not use is a page that is
+// right and unused, which is why the numbers are read from kit::light()/kit::dark() and never
+// copied into the test.
+import kit;
+
+fn dump(name: string, t: &kit::Theme) {
+  print(name + " bg=" + to_string(t.bg) + " card=" + to_string(t.card_bg) + " border=" + to_string(t.border)
+    + " fg=" + to_string(t.fg) + " muted=" + to_string(t.muted) + " hint=" + to_string(t.hint)
+    + " accent=" + to_string(t.accent) + " control=" + to_string(t.control));
+}
+
+fn main() {
+  let l = kit::light();
+  dump("light", &l);
+  let d = kit::dark();
+  dump("dark", &d);
+}
