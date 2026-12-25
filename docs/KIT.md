@@ -251,7 +251,7 @@ A canvas drawn at 360 and scaled to 1080 throws away 26% of the ink, even with a
 
 So kit decides the scale in one place:
 
-```ruu
+```ruu fragment
 kit::set_device_width(1080);                  // the pixel width you draw into
 kit::layout(&mut root, kit::device_w(), kit::scale_of(640));
 ```
