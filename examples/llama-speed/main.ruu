@@ -16,7 +16,7 @@ fn argmax(logits: &Vec<float64>) -> int64 {
 }
 
 fn run(path: string, prefix: uint64, cached: uint64) -> Result<bool> {
-  let model = gguf_load::load(path, 2097152)?;
+  let model = gguf_load::load(path, 67108864)?;
   let blob = model.data;
   let h = model.header;
   let cfg = llama::config(blob, &h)?;
@@ -74,6 +74,8 @@ fn run(path: string, prefix: uint64, cached: uint64) -> Result<bool> {
       mark2 = m;
     }
   }
+  let text = spm::decode(tok, &made)?;
+  print("TEXT [" + text + "]");
   return core::ok(true);
 }
 
