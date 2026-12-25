@@ -1,0 +1,53 @@
+// THE STROKE PRIMITIVE: a box can be outlined, the outline lands inside its own rect, and it never
+// moves anything. docs/PALETTE.md makes a border the only way a surface is raised in either mode,
+// so this is the capability that rule needs - and the property that matters is that a box with a
+// stroke is the same size as the same box without one, or every layout that uses it shifts.
+import kit;
+import kitdraw;
+import gfx;
+
+fn tree(stroked: bool) -> kit::Box {
+  var root = kit::box_col(0, kit::pad(20));
+  root.main_size = kit::fixed(120);
+  root.cross_size = kit::fixed(120);
+  root.bg = 0xF4F1E8;
+  var c = kit::box_col(0, kit::pad(0));
+  c.main_size = kit::fixed(60);
+  c.cross_size = kit::fixed(80);
+  c.bg = 0xFFFDF7;
+  c.radius = 8;
+  if stroked { c = kit::outline(c, 0xD5CEBB, 2); }
+  kit::add(&mut root, c);
+  return root;
+}
+
+fn main() {
+  var plain = tree(false);
+  var stroked = tree(true);
+  kit::layout(&mut plain, 120, 120);
+  kit::layout(&mut stroked, 120, 120);
+  let a = plain.children[0].rect;
+  let b = stroked.children[0].rect;
+  print("rect_plain=" + to_string(a.x) + "," + to_string(a.y) + "," + to_string(a.w) + "," + to_string(a.h));
+  print("rect_stroked=" + to_string(b.x) + "," + to_string(b.y) + "," + to_string(b.w) + "," + to_string(b.h));
+  print("same_size=" + to_string(a.w == b.w && a.h == b.h && a.x == b.x && a.y == b.y));
+
+  let page = gfx::rgba(244, 241, 232, 255);
+  let stroke = gfx::rgba(213, 206, 187, 255);
+  let card = gfx::rgba(255, 253, 247, 255);
+  let imgs: Vec<comp::Img> = Vec::new();
+  var c = gfx::new_canvas(120, 120);
+  gfx::clear(&mut c, page);
+  kitdraw::draw(&stroked, &mut c, &imgs);
+  let r = stroked.children[0].rect;
+  let edge = gfx::px_get(&c, (r.x + 1) as int32, (r.y + r.h / 2) as int32);
+  let inside = gfx::px_get(&c, (r.x + r.w / 2) as int32, (r.y + r.h / 2) as int32);
+  let outside = gfx::px_get(&c, (r.x - 1) as int32, (r.y + r.h / 2) as int32);
+  print("edge_is_stroke=" + to_string(edge == stroke));
+  print("inside_is_card=" + to_string(inside == card));
+  print("outside_is_page=" + to_string(outside == page));
+  // the outermost row of the box is the stroke, not a ring of the box's own fill
+  let outer = gfx::px_get(&c, (r.x + r.w / 2) as int32, r.y as int32);
+  let outer_left = gfx::px_get(&c, r.x as int32, (r.y + r.h / 2) as int32);
+  print("outer_row_is_stroke=" + to_string(outer == stroke) + " outer_col_is_stroke=" + to_string(outer_left == stroke));
+}

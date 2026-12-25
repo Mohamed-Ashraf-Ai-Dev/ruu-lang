@@ -43,6 +43,8 @@ pub struct Box {
   pub sh_blur: int64,      // drop shadow blur radius, 0 = no shadow
   pub sh_color: int64,     // shadow color 0xRRGGBBAA (default black 47% alpha)
   pub img: int64,          // index into the image table given to kitdraw::draw, -1 = none
+  pub stroke: int64,       // 0xRRGGBB outline colour, -1 = none. Paint only: layout never reads it
+  pub stroke_w: int64,     // outline width in device px, drawn INSIDE the rect so the outer size holds
   pub dir: string,          // "row" or "column"
   pub gap: int64,
   pub pad: Insets,
@@ -98,19 +100,19 @@ pub fn dark() -> Theme {
 }
 
 pub fn box_row(gap: int64, p: Insets) -> Box {
-  return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", gap: gap, pad: p, cross: "start", rtl: false,
+  return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, stroke: -1, stroke_w: 0, dir: "row", gap: gap, pad: p, cross: "start", rtl: false,
     main_size: hug(), cross_size: hug(), text: "", min_w: 0, text_align: "start", children: Vec::new(),
     rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
 }
 
 pub fn box_col(gap: int64, p: Insets) -> Box {
-  return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "column", gap: gap, pad: p, cross: "start", rtl: false,
+  return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, stroke: -1, stroke_w: 0, dir: "column", gap: gap, pad: p, cross: "start", rtl: false,
     main_size: hug(), cross_size: hug(), text: "", min_w: 0, text_align: "start", children: Vec::new(),
     rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
 }
 
 pub fn leaf(text: string, w: Size, h: Size) -> Box {
-  return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", gap: 0, pad: pad(0), cross: "start", rtl: false,
+  return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, stroke: -1, stroke_w: 0, dir: "row", gap: 0, pad: pad(0), cross: "start", rtl: false,
     main_size: w, cross_size: h, text: text, min_w: 0, text_align: "start", children: Vec::new(),
     rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
 }
@@ -124,6 +126,17 @@ pub fn card(b: Box, radius: int64, blur: int64) -> Box {
   var o = b;
   o.radius = radius;
   o.sh_blur = blur;
+  return o;
+}
+
+// Outlines a box. The stroke is drawn INSIDE the box's own rect, so adding one never changes the
+// box's size and never moves a sibling: layout does not read it. docs/PALETTE.md makes a border the
+// only way a surface can be raised in either mode, because a value step caps at 1.05:1 in light and
+// 1.16:1 in dark, so this is the primitive that rule needs.
+pub fn outline(b: Box, color: int64, w: int64) -> Box {
+  var o = b;
+  o.stroke = color;
+  o.stroke_w = w;
   return o;
 }
 
