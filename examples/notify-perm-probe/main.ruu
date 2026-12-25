@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// notify-perm-probe: what the wrapper says about posting notifications, and whether that answer moves
+// when the system setting does.
+//
+// The defect this exists for: perm_granted("notify") read POST_NOTIFICATIONS through
+// checkSelfPermission on every API level. That permission exists from 33; below it the check answers
+// denied always, so the wrapper told every program on Android below 33 that it could not post, and no
+// change to the system setting could move that answer. The row flips the setting and runs this
+// program twice: the answer has to follow.
+//
+//   granted=<true|false>   channel::perm_granted("notify") - the permcheck path
+//   state=<word>           channel::perm_state("notify") - the permstate path
+//   ready=1
+//
+// WHAT IT CANNOT PROVE: that a notification appears. It proves the wrapper's answer, which is what a
+// program branches on before it tries to post one.
+import channel;
+
+fn main() {
+  match channel::perm_granted("notify") {
+    Ok(b) => { print("granted=" + to_string(b)); }
+    Err(e) => { print("granted=ERR " + e.code + " " + e.message); }
+  }
+  match channel::perm_state("notify") {
+    Ok(s) => { print("state=" + s); }
+    Err(e) => { print("state=ERR " + e.code + " " + e.message); }
+  }
+  print("ready=1");
+}

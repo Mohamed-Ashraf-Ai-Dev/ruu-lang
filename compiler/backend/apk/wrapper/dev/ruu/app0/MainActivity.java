@@ -2667,6 +2667,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     return full;
   }
 
+  // Whether the system will show this app's notifications. Below API 33 this is the only answer
+  // there is: the user's switch in the app's notification settings, which is also the appop a test
+  // harness flips with `appops set`. A throw here is a "no" rather than a crash: an image without a
+  // notification service cannot show a notification either.
+  private boolean notificationsEnabled() {
+    try {
+      Object nm = getSystemService(NOTIFICATION_SERVICE);
+      if (nm instanceof android.app.NotificationManager) {
+        return ((android.app.NotificationManager) nm).areNotificationsEnabled();
+      }
+    } catch (Throwable t) { }
+    return false;
+  }
+
   private int permGranted(String name) {
     try {
       if (name.equals("all_files") || name.equals("files")) return Environment.isExternalStorageManager() ? 1 : 0;
@@ -2674,6 +2688,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       // special access, which the user grants in Settings. Asked here so the app can tell whether an
       // alarm will be exact instead of finding out when it rings late.
       if (name.equals("alarm")) return Alarms.exactAllowed(this) ? 1 : 0;
+      // "notify" is the one permission whose system switch is not the permission object below API 33.
+      // POST_NOTIFICATIONS exists from 33; below that, checkSelfPermission for it answers denied on
+      // every device, whatever the user's notification setting says - and the setting is what
+      // `appops set <pkg> POST_NOTIFICATION allow|deny` flips. So a program that asked the wrapper
+      // whether it could post was told no on every image below 33, and nothing it did changed that.
+      // From 33 the permission IS the system switch, so the check is right there and stays.
+      if (name.equals("notify")) {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+          return checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED ? 1 : 0;
+        }
+        return notificationsEnabled() ? 1 : 0;
+      }
       return checkSelfPermission(permName(name)) == PackageManager.PERMISSION_GRANTED ? 1 : 0;
     } catch (Throwable t) { return 0; }
   }
