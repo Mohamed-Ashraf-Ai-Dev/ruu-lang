@@ -10,6 +10,7 @@
 // Removal is O(n): the element is swap-removed and the slot table rebuilt in place, so no tombstones
 // accumulate. The slot table is grown by pushing and cleared where it stands rather than replaced by a
 // fresh Vec assigned over the field, because on native today that assignment strands the old buffer.
+import map;
 pub struct Set<T> {
   items: Vec<T>,
   slots: Vec<int64>,
@@ -103,4 +104,21 @@ pub fn difference<T>(a: &Set<T>, b: &Set<T>) -> Set<T> {
     i += 1;
   }
   return out;
+}
+
+// A set of everything in `items`, duplicates dropped: the one call a program wants when it already has
+// the list and the set is the answer.
+pub fn from_items<T>(items: &Vec<T>, eq: fn(T, T) -> bool, hash: fn(T) -> uint64) -> Set<T> {
+  var out: Set<T> = Set { items: Vec::new(), slots: Vec::new(), eq: eq, hash: hash };
+  var i: uint64 = 0;
+  while i < items.len() {
+    let _added = add(&mut out, items[i]);
+    i += 1;
+  }
+  return out;
+}
+
+// The strings a program reaches for first, without spelling the closure: `set::new_string()`.
+pub fn new_string() -> Set<string> {
+  return Set { items: Vec::new(), slots: Vec::new(), eq: |a: string, b: string| a == b, hash: map::hash_string };
 }

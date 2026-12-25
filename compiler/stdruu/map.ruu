@@ -34,6 +34,18 @@ pub fn new<K, V>(eq: fn(K, K) -> bool, hash: fn(K) -> uint64) -> Map<K, V> {
   return Map { keys: Vec::new(), vals: Vec::new(), slots: Vec::new(), eq: eq, hash: hash };
 }
 
+// The two constructors a program reaches for first, so the common key types do not need a closure
+// spelled out at every declaration. `var m: map::Map<string, int64> = map::new_string();` is the same
+// map `new(|a: string, b: string| a == b, hash_string)` builds, with the value type inferred from the
+// annotation.
+pub fn new_string<V>() -> Map<string, V> {
+  return new(|a: string, b: string| a == b, hash_string);
+}
+
+pub fn new_int<V>() -> Map<int64, V> {
+  return new(|a: int64, b: int64| a == b, hash_int);
+}
+
 // ---- TWO THINGS THE LANGUAGE CANNOT EXPRESS TODAY, found by building this file ---------------------
 //
 // 1. A WRAPPING 64-BIT MULTIPLY. Integer maths in Ruu is checked, so 64-bit FNV-1a - and every standard
@@ -198,6 +210,14 @@ pub fn get<K, V>(m: &Map<K, V>, k: K) -> ?V {
   return m.vals[at as uint64];
 }
 
+// The value under k, or `fallback` when the key is not there: the read a program wants when the
+// absence has an obvious answer and a match on `get` would be three lines about nothing.
+pub fn get_or<K, V>(m: &Map<K, V>, k: K, fallback: V) -> V {
+  let at = find(m, k);
+  if at < 0 { return fallback; }
+  return m.vals[at as uint64];
+}
+
 pub fn has<K, V>(m: &Map<K, V>, k: K) -> bool { return find(m, k) >= 0; }
 
 // Answers the value it dropped, or none when the key was not there. O(n) for the reason in the header.
@@ -229,5 +249,23 @@ pub fn values_of<K, V>(m: &Map<K, V>) -> Vec<V> {
   var out: Vec<V> = Vec::new();
   var i: uint64 = 0;
   while i < m.vals.len() { out.push(m.vals[i]); i += 1; }
+  return out;
+}
+
+// One key with its value, in the order the map holds them.
+pub struct Entry<K, V> {
+  pub key: K,
+  pub val: V,
+}
+
+// The entries together, so a loop over a map reads a key and its value without two vectors that must
+// stay in step. Copies out for the same reason keys_of does.
+pub fn entries_of<K, V>(m: &Map<K, V>) -> Vec<Entry<K, V>> {
+  var out: Vec<Entry<K, V>> = Vec::new();
+  var i: uint64 = 0;
+  while i < m.keys.len() {
+    out.push(Entry { key: m.keys[i], val: m.vals[i] });
+    i += 1;
+  }
   return out;
 }

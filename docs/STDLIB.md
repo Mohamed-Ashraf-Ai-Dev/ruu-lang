@@ -563,7 +563,15 @@ fn main() {
 
 The value type is whatever the program says: a string, a struct, a `Vec<string>`, another map. The key
 type is too, with the caller's own equality and hash - a struct key is two functions at `new` and nothing
-else. `map::Map` is a distinct type from the prelude's `Map`, so a program can use both in one file; the
+else. For the two common key types there are constructors that spell the closure for you:
+`map::new_string()` and `map::new_int()`, with the value type taken from the declaration -
+`var m: map::Map<string, int64> = map::new_string();`.
+
+`map::get_or(&m, k, fallback)` is the read a program wants when the absence has an obvious answer, and
+`map::entries_of(&m)` answers a `Vec<map::Entry<K, V>>` - `key` and `val`, both public - so a loop over a
+map reads a key with its value instead of keeping two vectors in step.
+
+`map::Map` is a distinct type from the prelude's `Map`, so a program can use both in one file; the
 generic one is an addition, not a replacement, and `collections::map_*` keeps working unchanged.
 
 WHAT A PROGRAM CAN EXPECT, because a container's shape is a promise about cost: open addressing over a
@@ -628,6 +636,8 @@ fn main() {
 `remove` answers whether the element was there. `items_of` copies the elements out in insertion order,
 and `difference(a, b)` answers a set of `a`'s elements that are not in `b`, keeping `a`'s order and
 carrying `a`'s equality and hash, so the result is a set a program keeps using rather than a snapshot.
+`set::from_items(&items, eq, hash)` answers a set of a list with the duplicates dropped, and
+`set::new_string()` is the string set without a closure spelled out.
 The element type is whatever the program says, with its own equality and hash - the same two functions
 `map::new` takes, and the four `hash_*` functions in the `map` module cover the builtin key types.
 
