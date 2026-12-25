@@ -81,23 +81,31 @@ export const SHAPES = [
   // the expected signature rather than an anomaly: it is the shape that rebinds the source after the
   // push, so it touches two payloads per iteration.
   { shape: 'rebind-push', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 1.8, floor: 60, src: 'examples/leak/rebind_push.ruu', args: (k) => [String(k)], what: 'a holder that rebinds the source after the push (measured 2 blocks / 64 B per iteration)' },
-  // TWO ROWS WHOSE FIXTURES CAME INTO THE REPO ON 25 DEC, and one correction that belongs beside them.
+  // THREE ROWS WHOSE FIXTURES CAME INTO THE REPO ON 25 DEC, and the decomposition they belong to.
   //
-  // THE RETURNED-STRUCT SHAPE. A struct local whose string field is ASSIGNED after the literal, and
-  // the struct returned. Measured with the exact counter at n=2,000 -> 4,000: 6,007 blocks / 77,116 B
-  // and 12,007 / 151,116, which is 3.00 blocks and 37.00 B an iteration. The control beside it, the
-  // same assignment with no return, reads 7 blocks / 4,226 B at both sizes. A returned struct whose
-  // field was set in the literal from a local this body built and appended -
-  // struct_local_one_string.ruu, the return-built-string-field row - reads 0.00 as well (7 blocks /
-  // 4,226 B at both sizes on 8fcd9b55), so neither half is a cost on its own: the ASSIGNMENT AND THE
-  // RETURN TOGETHER are the whole 3.00 blocks / 37.00 B. An earlier version of this comment gave that
-  // shape 2.00 blocks / 21.00 B; that number belongs to a different program, the field built directly
-  // in the literal from to_string with no local, which is not in the tree and is not a row.
-  // THE BYTE RATE DEPENDS ON n AND THAT IS NOT DRIFT: the block that is retained is the string's
-  // buffer, and to_string(i) is longer at larger i. At n=100,000 -> 200,000 the same fixture reads
-  // 3.00 blocks / 39.00 B (300,007 / 3,793,120 and 600,007 / 7,693,120). The floors below are set at
-  // n=2,000, which is where this row runs; a re-run at another n re-states its bytes and says so.
+  // THE RETURNED-STRUCT DECOMPOSITION, four points, each one a file in this directory and each one
+  // measured with the exact counter from this tree at n=2,000 -> 4,000, the slope between the two
+  // sizes so the 4,096-byte stdio floor cancels:
+  //
+  //   returned_struct_assigned_field_flat.ruu    assignment, no return        0.00 blocks /  0.00 B
+  //   struct_local_one_string.ruu                literal field from a local  0.00 blocks /  0.00 B
+  //   returned_struct_literal_built_field.ruu    literal field from a call   2.00 blocks / 21.00 B
+  //   returned_struct_assigned_field.ruu         assignment AND return       3.00 blocks / 37.00 B
+  //
+  // READ AS A TABLE RATHER THAN AS FOUR UNRELATED ROWS, because that is the finding: neither the
+  // assignment nor the return is a cost on its own - the flat control and the local-in-the-literal
+  // form are both flat - and the two shapes that cost are the ones where the field's block reaches
+  // the caller with no owner, built in the literal from a call (2.00 / 21.00, 4,007 blocks / 45,116 B
+  // to 8,007 / 87,116) or assigned and then returned (3.00 / 37.00, 6,007 / 77,116 to 12,007 /
+  // 151,116). A fix that closes one and leaves the other is a partial fix, and which row moved is
+  // what says so.
+  //
+  // THE BYTE RATE OF THE 3.00 ROW DEPENDS ON n AND THAT IS NOT DRIFT: the block it retains is the
+  // string's buffer, and to_string(i) is longer at larger i. At n=100,000 -> 200,000 the same fixture
+  // reads 3.00 blocks / 39.00 B (300,007 / 3,793,120 and 600,007 / 7,693,120). The floors below are
+  // set at n=2,000, which is where these rows run; a re-run at another n re-states its bytes.
   { shape: 'returned-struct-assigned-field', kind: 'linear', n: 2000, expect: 'leak', floorBlocks: 2.9, floor: 35, ceilBlocks: 3.5, ceil: 45, src: 'examples/leak/returned_struct_assigned_field.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done returned-struct-assigned-field ${k} acc ${digitSum(k)}`, what: 'a struct returned from a function whose string field was ASSIGNED: the caller never frees the returned field (measured 3.00 blocks / 37.00 B an iteration at n=2,000, 39.00 B at n=100,000 because the retained block is the string buffer and the string grows). The no-return control is flat and a returned struct whose field was set in the literal from a local reads 0.00 as well, so the assignment and the return together are the whole cost' },
+  { shape: 'returned-struct-literal-built-field', kind: 'linear', n: 2000, expect: 'leak', floorBlocks: 1.9, floor: 20, ceilBlocks: 2.5, ceil: 26, src: 'examples/leak/returned_struct_literal_built_field.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done returned-struct-literal-built-field ${k} acc ${digitSum(k)}`, what: 'a returned struct whose string field is built IN THE LITERAL from a call, with no local between: the caller never frees the field (measured 2.00 blocks / 21.00 B an iteration, 4,007 blocks / 45,116 B to 8,007 / 87,116 at n=2,000 -> 4,000). The local-in-the-literal form and the no-return form are both flat, so this row is the one that isolates the call result stored straight into the literal' },
   { shape: 'returned-struct-assigned-field-flat', expect: 'freed', n: 2000, src: 'examples/leak/returned_struct_assigned_field_flat.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done returned-struct-assigned-field-flat ${k} acc ${digitSum(k)}`, what: 'THE CONTROL for returned-struct-assigned-field: the same assignment and the same field read, built and dropped in the caller loop with no struct crossing a return. 7 blocks / 4,226 B at n=2,000 and 4,000, flat. It is a row because the pair is the claim: the assignment alone is free and the hand-off is the whole cost' },
   // THE p6 SHAPE, KEPT AS A MEASUREMENT AND NOT AS A MECHANISM. The row that named a veto in a call
   // through a function-valued field was WITHDRAWN on 25 Dec, not rewritten: the direct-call control

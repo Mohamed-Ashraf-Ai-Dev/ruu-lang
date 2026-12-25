@@ -1,0 +1,38 @@
+// THE SHAPE: a struct RETURNED from a function whose string field is built IN THE LITERAL from a
+// call - `return L { text: to_string(i), n: 0 }` - with no local in between. It is one point of the
+// returned-struct decomposition, and the only one of the four that leaks without an assignment:
+//
+//   returned_struct_assigned_field_flat.ruu    assignment, no return        0.00 blocks /  0.00 B
+//   struct_local_one_string.ruu                literal field from a local  0.00 blocks /  0.00 B
+//   THIS FILE                                  literal field from a call   2.00 blocks / 21.00 B
+//   returned_struct_assigned_field.ruu         assignment AND return       3.00 blocks / 37.00 B
+//
+// WHAT IT READS, this file, counter tools/leak/mtrack_live.c from the tree, LD_PRELOAD, last LIVE
+// line, n=2000 -> 4000, slope between the sizes so the 4096-byte stdio floor cancels:
+// 2.00 blocks / 21.00 B per iteration, answers correct at both sizes. Measured from THIS FILE and
+// not carried over from the probe that found the shape.
+//
+// WHY IT IS ITS OWN ROW: the returned struct's field here is a call result stored straight into the
+// literal, so there is no local for the return proof to follow and the field is never freed. The two
+// 0.00 rows above differ by exactly that - one has no return at all, the other has a local the proof
+// can see. A fix that closes this row and leaves the 3.00 row at 3.00, or the reverse, is a partial
+// fix, and which row moved is what says so.
+struct L { text: string, n: int64 }
+
+fn make(i: int64) -> L {
+  return L { text: to_string(i), n: 0 };
+}
+
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    let l = make(i);
+    acc = acc + (len(l.text) as int64);
+    i += 1;
+  }
+  print("done returned-struct-literal-built-field " + to_string(n) + " acc " + to_string(acc));
+  return core::ok(());
+}
