@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A REAL FRAME OF THIS APP, DRAWN ON THE HOST AND SAVED AS A PPM.
+//
+//   node bin/ruu.js run apps/mawaqit/proof/frame_render.ruu --module-root=apps/mawaqit --module-root=engine/gpu/android
+//
+// Why it exists: the first device run photographed a screen with no readable text, and nothing in the
+// proof could have caught it, because nothing in the proof ever drew a frame. The screen lives in
+// screen.ruu exactly so this can call it with the kit's own faces and look at the pixels - the same
+// draw_main the phone calls, not a copy of it.
+//
+// It draws at k = 1 (360x688) so the file stays small; every coordinate in the screen is a multiple
+// of k, so the composition is the one a 1080x2063 phone gets, scaled down by three.
+import gfx;
+import kitfont;
+import ttf;
+import font_plex;
+import font_data;
+import app;
+import prayer;
+import places;
+import screen;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn face() -> kitfont::FontKit {
+  let plex = load(font_plex::font_b64());
+  let amiri = load(font_data::font_b64());
+  var ch: Vec<ttf::Font> = Vec::new();
+  ch.push(plex);
+  ch.push(amiri);
+  var no_titles: Vec<string> = Vec::new();
+  return kitfont::build_over(ch, &no_titles, 27, 20, 34, 26);
+}
+
+fn main() {
+  let k: float64 = 1.0;
+  let sw: int64 = 360;
+  let sh: int64 = 688;
+  let fk = face();
+  print("frame face ok=" + to_string(fk.ok) + " rtl=" + to_string(fk.ok_rtl));
+  let st = app::Settings { city: 2, method: 0, notify: true, twelve: false };
+  let pl = places::at(st.city);
+  let meth = app::method_at(st.method);
+  let n = app::Now { days: 0, minute: 600, y: 2026, m: 12, d: 25, wd: 5 };
+  let t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
+  let next = prayer::next_slot(&t, n.minute);
+  var c = gfx::new_canvas(sw as int32, sh as int32);
+  gfx::clear(&mut c, screen::bg());
+  screen::draw_main(&mut c, &fk, &st, &pl, &t, &n, next, sw, sh, k, "granted", "granted", 5);
+  // A LUMINANCE MAP, because this has to run in the interpreter (gfx's canvas needs the native
+  // seam) and a 360x688 PPM is not something to print. Each character is one 4x8 block, so the
+  // layout - where the card is, where the six rows are, where the words sit inside them - is
+  // visible in the output, and a text line drawn at y=0 instead of y=60 cannot be missed.
+  var yy: int32 = 0;
+  while yy < (sh as int32) {
+    var row = "";
+    var xx: int32 = 0;
+    while xx < (sw as int32) {
+      var sum: int64 = 0;
+      var cnt: int64 = 0;
+      var dy: int32 = 0;
+      while dy < 8 {
+        var dx: int32 = 0;
+        while dx < 4 {
+          if (yy + dy) < (sh as int32) && (xx + dx) < (sw as int32) {
+            let v = gfx::px_get(&c, xx + dx, yy + dy);
+            sum = sum + (((v >> 24) & 255) as int64) + (((v >> 16) & 255) as int64) + (((v >> 8) & 255) as int64);
+            cnt = cnt + 1;
+          }
+          dx += 1;
+        }
+        dy += 1;
+      }
+      var avg: int64 = 0;
+      if cnt > 0 { avg = sum / (cnt * 3); }
+      var ch = " ";
+      if avg > 200 { ch = "@"; }
+      else if avg > 150 { ch = "#"; }
+      else if avg > 100 { ch = "*"; }
+      else if avg > 60 { ch = "+"; }
+      else if avg > 40 { ch = "."; }
+      row = row + ch;
+      xx += 4;
+    }
+    print("|" + row + "|");
+    yy += 8;
+  }
+  print("frame size=" + to_string(sw) + "x" + to_string(sh) + " next=" + to_string(next) + " city=" + pl.name);
+}
