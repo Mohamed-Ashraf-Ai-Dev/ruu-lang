@@ -1384,6 +1384,22 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
   const handBack = new Set();
   const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1
     && (n.segments[0] === name || alias.has(n.segments[0]));
+  // A FIELD OR INDEX OF THE PARAMETER WHOSE VALUE IS A BLOCK POINTER. Scalar fields are copies and
+  // cannot move a block; string, bytes and Vec fields ARE the block, so a use that keeps the value
+  // keeps the caller's memory.
+  const heapFieldOfP = (t) => {
+    if (!t || typeof t !== 'object') return false;
+    if (Array.isArray(t)) return t.some(heapFieldOfP);
+    if ((t.type === 'Field' || t.type === 'Index') && rootsAtP(t)) {
+      const ft = String(typeName(t.ty) ?? t.ty?.name ?? '');
+      if (ft === 'string' || ft === 'bytes' || /^Vec</.test(ft)) return true;
+    }
+    for (const [k, v] of Object.entries(t)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object' && heapFieldOfP(v)) return true;
+    }
+    return false;
+  };
   const rootsAtP = (t) => {
     let x = t;
     while (x && ['Index', 'Field', 'Paren'].includes(x.type)) x = x.object ?? x.expr;
@@ -1405,6 +1421,15 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
       return;
     }
     if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    // A STORE OF A FIELD READ IS A KEEP, AND A SCALAR FIELD IS NOT. The field read itself keeps
+    // nothing - reading `b.s` moves no block - so the Field branch below still clears it. What keeps
+    // the block is where the read GOES. This used to be invisible: `g = b.s` writes the parameter's
+    // block pointer into a global and the walk saw only the read, so the caller freed a block the
+    // callee had stored. Measured on 77505b92, llvm: `fn takes(b: &B) { g = b.s; }` exits 3 while the
+    // same body binding the borrow first (`let c = b; g = c.s;`) exits 0 - same effect on the same
+    // pointer, decided by the shape of the expression. The TYPE decides, not the shape: an `int64`
+    // field is a copy and a store of it keeps nothing, a `string` or `Vec` field is the block.
+    if (n.type === 'Assign' && !rootsAtP(n.target) && heapFieldOfP(n.value)) { ok = false; return; }
     if (n.type === 'Assign' && rootsAtP(n.target)) {
       if (!isMut) { ok = false; return; }
       let x = n.target;

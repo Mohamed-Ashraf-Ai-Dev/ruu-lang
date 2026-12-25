@@ -1,0 +1,8 @@
+struct B { s: string }
+fn len_of(b: &B) -> int64 { return len(b.s) as int64; }
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 { let lab = "a" + to_string(i); let b = B { s: lab }; acc = acc + len_of(&b); i += 1; }
+  print("acc " + to_string(acc));
+}

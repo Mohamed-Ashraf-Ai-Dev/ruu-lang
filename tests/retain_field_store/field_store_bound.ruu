@@ -1,0 +1,22 @@
+var g: string = "";
+var k: int64 = 7;
+
+struct B { s: string }
+
+impl B {
+  fn grab(&self) { g = self.s; }
+}
+
+fn takes(b: &B) { let c = b; g = c.s; }
+
+fn inner() {
+  let lab = "a" + to_string(k);
+  let b = B { s: lab };
+  takes(&b);
+}
+
+fn main() {
+  inner();
+  if g == "a7" { os::exit(0); }
+  os::exit(3);
+}
