@@ -87,22 +87,19 @@ fn schedule_alarms(pl: &prayer::Place, meth: &prayer::Method, n: &app::Now, enab
 // exact alarm without the user allowing "Alarms & reminders" on API 31+. Both are asked for here,
 // on launch, and both answers are printed: an app that silently posts nothing because a permission
 // was never requested is the failure this exists to prevent.
-fn ask_permissions() {
-  var notify = "unknown";
-  match channel::perm_state("notify") {
-    Ok(st) => {
-      notify = st;
-      if st == "denied" {
-        match channel::perm_request("notify") { Ok(after) => { notify = after; }, Err(e) => { notify = "request_failed"; } }
-      }
-    }
-    Err(e) => { notify = "no_wrapper"; }
-  }
-  print("mawaqit perm notify=" + notify);
-  match channel::perm_state("alarm") {
-    Ok(st) => { print("mawaqit perm alarm=" + st); }
-    Err(e) => { print("mawaqit perm alarm=unknown"); }
-  }
+fn notify_state() -> string {
+  match channel::perm_state("notify") { Ok(st) => { return st; }, Err(e) => { return "unknown"; } }
+}
+
+fn alarm_perm_state() -> string {
+  match channel::perm_state("alarm") { Ok(st) => { return st; }, Err(e) => { return "unknown"; } }
+}
+
+// Reading the states is not asking: a dialog at launch is a dialog over the app on the first frame,
+// and on a lane's screenshot that is the app looking broken. The request happens where a person can
+// see why - on the notifications row in settings - and the main screen says so in one line until then.
+fn print_permissions() {
+  print("mawaqit perm notify=" + notify_state() + " alarm=" + alarm_perm_state());
 }
 
 // ---- the device harness hook -------------------------------------------------------------------
@@ -192,7 +189,7 @@ fn qibla_line(pl: &prayer::Place) -> string {
   return "القبلة " + prayer::qibla_text(prayer::qibla_bearing(pl.lat, pl.lon));
 }
 
-fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl: &prayer::Place, t: &prayer::Times, n: &app::Now, next: int64, sw: int64, sh: int64, k: float64, alarm_line: string) {
+fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl: &prayer::Place, t: &prayer::Times, n: &app::Now, next: int64, sw: int64, sh: int64, k: float64, alarm_line: string, perm: string) {
   let w = sw as int32;
   let m = r(k, 18.0);
   let right = sw - m as int64;
@@ -216,7 +213,9 @@ fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl:
     text(c, fk, "انتهت صلوات اليوم", right - r(k, 18.0) as int64, (cy + r(k, 40.0)) as int64, r(k, 22.0) as int64, ink(), 1);
     text(c, fk, "الفجر بعد منتصف الليل", right - r(k, 18.0) as int64, (cy + r(k, 88.0)) as int64, r(k, 14.0) as int64, muted(), 1);
   }
-  let status = if st.notify { alarm_line } else { "تنبيه الأذان مغلق" };
+  var status = alarm_line;
+  if !st.notify { status = "تنبيه الأذان مغلق"; }
+  else if perm != "granted" { status = "التنبيهات موقوفة من النظام - من الإعدادات"; }
   text(c, fk, status, right - r(k, 18.0) as int64, (cy + r(k, 142.0)) as int64, r(k, 11.0) as int64, muted(), 1);
 
   // THE LIST FITS THE SCREEN IT IS ON. The rows used to be a fixed 62 logical units each, which
@@ -356,7 +355,8 @@ fn run_ui() {
   var alarm_line = schedule_alarms(&pl, &meth, &n, st.notify);
   print("mawaqit start city=" + pl.key + " method=" + meth.key + " date=" + to_string(n.y) + "-" + to_string(n.m) + "-" + to_string(n.d) + " minute=" + to_string(n.minute) + " next=" + to_string(next) + " alarm " + alarm_line);
 
-  ask_permissions();
+  print_permissions();
+  var perm = notify_state();
   // A daily job that runs the program with no surface, so the alarms are re-armed on a phone that is
   // not opened. Twelve hours, not twenty-four: two chances a day to notice a device that dropped them.
   match channel::work_periodic("mawaqit_rearm", 720) {
@@ -422,7 +422,18 @@ fn run_ui() {
             alarm_line = schedule_alarms(&pl, &meth, &n, st.notify);
             print("mawaqit method=" + meth.key + " alarm " + alarm_line);
           } else if inside(&settings_row(sw, sh, k, 2), e.x, e.y) {
-            st.notify = !st.notify;
+            // The one place the app puts a dialog in front of a person, and it says what it is for.
+            if !st.notify {
+              var after = notify_state();
+              if after != "granted" {
+                match channel::perm_request("notify") { Ok(a) => { after = a; }, Err(er) => { after = "request_failed"; } }
+              }
+              st.notify = after == "granted";
+              perm = after;
+              print("mawaqit perm_request notify=" + after);
+            } else {
+              st.notify = false;
+            }
             app::save_settings(&st);
             alarm_line = schedule_alarms(&pl, &meth, &n, st.notify);
             print("mawaqit notify=" + to_string(st.notify) + " alarm " + alarm_line);
@@ -439,7 +450,7 @@ fn run_ui() {
     var c = gfx::new_canvas(sw as int32, sh as int32);
     gfx::clear(&mut c, bg());
     if screen == SCREEN_MAIN {
-      draw_main(&mut c, &fk, &st, &pl, &t, &n, next, sw, sh, k, alarm_line);
+      draw_main(&mut c, &fk, &st, &pl, &t, &n, next, sw, sh, k, alarm_line, perm);
     } else {
       draw_settings(&mut c, &fk, &st, &pl, sw, sh, k);
     }
