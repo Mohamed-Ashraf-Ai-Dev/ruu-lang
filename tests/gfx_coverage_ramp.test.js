@@ -10,6 +10,15 @@
 // returns for the same coverage, and it is why every antialiased edge on the native surface was
 // lighter than the same edge in a browser.
 //
+// WHAT THE CHANGE LOOKS LIKE, for the next person who asks "did this move the picture". Measured on
+// examples/kit-demo/kitdemo.ruu at 1080x2400, rendered from the tree before the fix and from the
+// tree after it, both at ratio 1: 284,076 of 2,592,000 pixels changed - 11.0% - with a worst channel
+// difference of 55, at (71,143). Most of them moved by less than a visible step, and the ones that
+// moved most are the soft edges: a card's shadow band and the antialiased edge of a glyph. On a text
+// line the change is total and visible (the same three-line Arabic frame is 0 of 37,400 pixels away
+// from the browser's picture after the fix and 1,507 away before it); on a screen full of cards it
+// reads as slightly heavier edges, which is the honest way to describe it.
+//
 // It needs the llvm backend and the host shim, so it skips where those are absent, like the other
 // gfx text tests.
 import { hostShim } from './_shim.js';
