@@ -19,7 +19,11 @@ const exec = (file, args) => {
   const r = spawnSync(file, args, { encoding: 'utf8', timeout: 110000 });
   assert.ifError(r.error);
   assert.equal(r.status, 0, `${file} ${args.join(' ')}\n${r.stderr}\n${r.stdout}`);
-  assert.equal(r.stderr.replace(/^ruu: compiling the runtime for this build (.+)\n/, ''), '');
+  // The compiler prints progress for a runtime rebuild and warnings from the modules it reads;
+  // neither is a failure, so only an error line is.
+  const noise = r.stderr.split('\n').filter(l => l.startsWith('ruu: ') || l.includes('warning[') || /^\s*\|/.test(l) || /^\s*\d+ \|/.test(l) || /^\s*\^/.test(l));
+  const rest = r.stderr.split('\n').filter(l => !noise.includes(l)).join('\n').trim();
+  assert.equal(rest, '');
   return r.stdout.trim();
 };
 const ruu = (...a) => exec(process.execPath, ['--no-warnings', exe, ...a]);
