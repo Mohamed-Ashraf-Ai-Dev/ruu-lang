@@ -320,15 +320,21 @@ export class Checker {
     // Reading through a reference to a secret copies it out of whatever shields it.
     return e.type === 'Unary' && e.op === '*' && !!e.ty && ty.isPrim(e.ty, 'secret');
   }
+  // RULE: A NODE REPORTS A PROVENANCE DEFECT ABOVE ITS LEAVES ONLY WHEN NO LEAF CAN ANSWER FOR IT.
+  // Provenance is read from a leaf wherever a leaf holds it, and the copy guard's loop over leaves
+  // covers every such case, so a node that also reports itself gives one violation two diagnostics:
+  // `fn leak(s: &secret) { let c = *s; }` printed two E0312 because a `*s` is one of its own leaves.
+  // A node reports itself only when the fact lives on the node because no leaf can carry it, and
+  // today that is exactly one node: a match, whose pattern binding is popped with the arm's scope, so
+  // the result's provenance is recorded on the match node and nowhere a leaf could reach.
+  // This is stated as a predicate rather than a condition inside the one caller that needs it today,
+  // because the next node that records provenance above its leaves asks this same question, and the
+  // answer is this rule, not another special case.
+  provenanceIsOnTheNode(e) {
+    return e.type === 'Match' && !!e.shieldedResult;
+  }
   copyGuard(e) {
-    // THE EXPRESSION ITSELF, BUT ONLY WHEN ITS PROVENANCE LIVES ON THE NODE. A match carries its
-    // result's provenance itself, because the pattern binding that made it shielded is popped with
-    // the arm's scope, so asking its leaves after the fact resolves nothing - that is the case this
-    // line exists for. It must NOT fire for everything isShielded() accepts: a `*s` is one of its
-    // own leaves, so the loop below already reports it, and an unconditional line here gave one
-    // violation two diagnostics - `fn leak(s: &secret) { let c = *s; }` went from one E0312 to two,
-    // which stdcrypto.test.js caught as a classification change that was really a duplicate.
-    if (e.type === 'Match' && this.isShielded(e)) this.err('E0312', 'a shielded value cannot be copied; borrow it with & or pass it straight to a crypto function', e);
+    if (this.provenanceIsOnTheNode(e) && this.isShielded(e)) this.err('E0312', 'a shielded value cannot be copied; borrow it with & or pass it straight to a crypto function', e);
     for (const l of this.leaves(e)) {
       if (this.isShielded(l)) this.err('E0312', 'a shielded value cannot be copied; borrow it with & or pass it straight to a crypto function', l);
     }
@@ -426,7 +432,18 @@ export class Checker {
     return fields.some((x) => this.isOpaque(x, seen));
   }
   checkStringValue(t, n) {
-    if (this.isOpaque(t)) this.err('E0303', 'a trait object cannot be converted to a string: the type behind it is chosen where the value is built, so this cannot tell whether it holds a secret. Call a trait method and format its result instead', n);
+    // ONE CONVERSION, ONE DIAGNOSTIC. An opaque type is the whole verdict here and it silences the
+    // three scans below rather than joining them: containsJoin, containsSecret and
+    // containsBorrowedVec each answer yes about a dyn on purpose (see containsFn - the verdict has to
+    // be conservative), so each of them would be stating something the checker cannot see about a
+    // payload chosen somewhere else: "it holds a secret", "it holds a borrowed Vec". One conversion
+    // at 7:11 printed three diagnostics, two of them claims about a type nobody can see. The opaque
+    // sentence says the true thing instead: this cannot tell. The `==` check below already reads as
+    // this ladder; this one did not.
+    if (this.isOpaque(t)) {
+      this.err('E0303', 'a trait object cannot be converted to a string: the type behind it is chosen where the value is built, so this cannot tell whether it holds a secret. Call a trait method and format its result instead', n);
+      return;
+    }
     if(this.containsJoin(t))this.err('E0800','worker handles cannot be converted to strings',n);
     if (this.containsSecret(t)) this.err('E0303', "values containing a 'secret' cannot be converted to a string", n);
     if (this.containsBorrowedVec(t)) this.err('E0200', 'borrowed Vec values cannot be converted to a string; format their elements instead', n);
