@@ -30,12 +30,36 @@ const MODULE_ROOTS = ['compiler/stdruu', 'engine/gpu'].map((d) => `--module-root
 //   ruu fragment   an excerpt shown for shape, not a program on its own
 //
 // Anything else (text, sh, json, console, ebnf) is prose or output and is not compiled.
-const FENCE = /^```([^\n`]*)\n([\s\S]*?)^```[ \t]*$/gm;
-
+// A FENCE MAY BE INDENTED, and the parser has to see it there. A rule that belongs to a bullet is
+// written inside the bullet, so its block opens at two spaces - and the regex this replaced
+// anchored ``` at column 0, so every indented block was invisible: not compiled, not counted, not
+// named. That is how a page carried a `ruu check` snippet the language refuses (E0101, `-> unit`)
+// while this suite reported 181 of 181 green, twice. A block no test can see is a block no test
+// compiles, and the failure mode is silent by construction.
+//
+// The opener's indentation is the block's: the closer may sit at that indentation or at the margin,
+// and the body is dedented by the opener's prefix so a snippet written inside a bullet compiles as
+// the page reads it. A fence line inside a block is only a closer when it matches, so an example
+// that shows a fence still shows it.
 function fences(md) {
   const out = [];
-  let m;
-  while ((m = FENCE.exec(md))) out.push({ lang: m[1].trim(), src: m[2] });
+  let open = null;
+  for (const line of md.split('\n')) {
+    if (!open) {
+      const m = /^([ \t]*)```(.*)$/.exec(line);
+      if (!m) continue;
+      open = { indent: m[1], lang: m[2].trim(), body: [] };
+      continue;
+    }
+    const c = /^([ \t]*)```[ \t]*$/.exec(line);
+    if (c && c[1].length <= open.indent.length) {
+      const strip = open.indent;
+      out.push({ lang: open.lang, src: open.body.map((l) => (strip && l.startsWith(strip) ? l.slice(strip.length) : l)).join('\n') + '\n' });
+      open = null;
+      continue;
+    }
+    open.body.push(line);
+  }
   return out;
 }
 
@@ -108,6 +132,23 @@ test('no program hides under a label that is not a program', () => {
     });
   }
   assert.deepEqual(hidden, [], `a Ruu program labelled as something else: ${hidden.join(', ')}`);
+});
+
+// THE COUNT THAT HAS TO BE VISIBLE. `ruu fragment` is the one label that removes a fence from every
+// check at once, so a page can hide a program behind it and nothing says so. Three pages use it
+// today, for excerpts that are not programs on their own; the list is here so the number is
+// visible, and a fourth use fails this test and has to be argued for rather than added quietly.
+const FRAGMENT_PAGES = ['docs/PACKAGES.md', 'docs/REFERENCE.md', 'docs/WASM.md'];
+
+test('every fence labelled ruu fragment is one of the pages that argued for it', () => {
+  const found = [];
+  for (const doc of docs) {
+    fences(readFileSync(join(process.cwd(), doc), 'utf8')).forEach((f, i) => {
+      if (/^ruu fragment$/.test(f.lang)) found.push(`${doc} fence ${i + 1}`);
+    });
+  }
+  const pages = [...new Set(found.map((x) => x.split(' fence ')[0]))].sort();
+  assert.deepEqual(pages, [...FRAGMENT_PAGES].sort(), `fences labelled 'ruu fragment', which no check compiles: ${found.join(', ')}`);
 });
 
 test('the documentation has programs in it', () => {
