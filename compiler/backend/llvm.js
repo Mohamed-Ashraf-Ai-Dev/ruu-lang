@@ -20345,6 +20345,10 @@ int64_t ruu_gfx_msaa(void) { return (int64_t)g_gfx_msaa; }
 // for the first three attempts and for every new code, because a poll can retry this hundreds of times.
 static int g_gfx_egl_fail_n = 0;
 static unsigned g_gfx_egl_fail_seen[4] = { 0, 0, 0, 0 };
+// WHY THE LAST BRING-UP RETURNED 0, in words. One message covered three different failures - no
+// window yet, EGL refused the window, EGL refused the config - and the emulator run of 25 December
+// was read as the second when it was the first. A failure a log cannot name costs a round trip.
+static const char* g_gfx_up_why = "not attempted";
 static void ruu_gfx_egl_fail(const char* what) {
   unsigned e = (unsigned)eglGetError();
   int seen = 0;
@@ -20368,22 +20372,27 @@ static int ruu_gfx_egl_up(void) {
   // the same window as the resize. The current surface stays current instead: the window it belongs
   // to is still referenced here, so it stays valid, frames drawn into it go nowhere visible, and the
   // next window that arrives replaces it in one step.
-  if (g_gfx_have_new && !g_gfx_new_win) { g_gfx_have_new = 0; if (g_gfx_surf) return 1; return 0; }
+  if (g_gfx_have_new && !g_gfx_new_win) {
+    g_gfx_have_new = 0;
+    if (g_gfx_surf) return 1;
+    g_gfx_up_why = "the Surface was destroyed and no replacement has arrived";
+    return 0;
+  }
   if (g_gfx_surf && !g_gfx_have_new) return 1;
   // Breadcrumbs for every step that can block or fault. A bring-up that dies inside EGL used to
   // look exactly like a program that never ran: the app is black and its last log line is
   // whatever it printed before the first poll. steps.txt (and crash.txt) then name the call.
   ruu_step("gfx: poll");
-  if (!g_gfx_win && !g_gfx_new_win) return 0;
+  if (!g_gfx_win && !g_gfx_new_win) { g_gfx_up_why = "no window yet"; return 0; }
   if (!g_gfx_dpy) {
     ruu_step("gfx: eglGetDisplay");
     g_gfx_dpy = eglGetDisplay(0);
-    if (!g_gfx_dpy) { ruu_gfx_egl_fail("eglGetDisplay"); g_gfx_cfg = 0; g_gfx_ctx = 0; return 0; }
+    if (!g_gfx_dpy) { ruu_gfx_egl_fail("eglGetDisplay"); g_gfx_up_why = "eglGetDisplay failed"; g_gfx_cfg = 0; g_gfx_ctx = 0; return 0; }
     ruu_step("gfx: eglInitialize");
     // A fresh display means a fresh context: every GL name from the old one is dead, so the
     // blit texture goes with it (its size is cleared too, or the next blit would skip the
     // allocation and upload into a texture with no store).
-    if (eglInitialize(g_gfx_dpy, 0, 0) != 1) { ruu_gfx_egl_fail("eglInitialize"); g_gfx_dpy = 0; g_gfx_cfg = 0; g_gfx_ctx = 0; g_fb_tex = 0; g_fb_tex_w = 0; g_fb_tex_h = 0; return 0; }
+    if (eglInitialize(g_gfx_dpy, 0, 0) != 1) { ruu_gfx_egl_fail("eglInitialize"); g_gfx_up_why = "eglInitialize failed"; g_gfx_dpy = 0; g_gfx_cfg = 0; g_gfx_ctx = 0; g_fb_tex = 0; g_fb_tex_w = 0; g_fb_tex_h = 0; return 0; }
     ruu_step("gfx: display up");
   }
   // MSAA is opt-in (ruu_gfx_set_msaa before the surface comes up): the plain
@@ -20401,14 +20410,14 @@ static int ruu_gfx_egl_up(void) {
       ruu_step(g_gfx_msaa ? "gfx: msaa config ok" : "gfx: msaa config missing");
     }
     if (nc < 1) ruu_step("gfx: chooseConfig plain");
-    if (nc < 1 && eglChooseConfig(g_gfx_dpy, cfg, &c, 1, &nc) != 1) { ruu_gfx_egl_fail("eglChooseConfig"); return 0; }
-    if (nc < 1) return 0;
+    if (nc < 1 && eglChooseConfig(g_gfx_dpy, cfg, &c, 1, &nc) != 1) { ruu_gfx_egl_fail("eglChooseConfig"); g_gfx_up_why = "eglChooseConfig refused the RGB888 window config"; return 0; }
+    if (nc < 1) { g_gfx_up_why = "eglChooseConfig returned success with no config"; return 0; }
     g_gfx_cfg = c;
   }
   if (!g_gfx_ctx) {
     const ruu_egl_int ca[] = { RUU_EGL_CTX_VERSION, 2, RUU_EGL_NONE };
     g_gfx_ctx = eglCreateContext(g_gfx_dpy, c, 0, ca);
-    if (!g_gfx_ctx) { ruu_gfx_egl_fail("eglCreateContext"); return 0; }
+    if (!g_gfx_ctx) { ruu_gfx_egl_fail("eglCreateContext"); g_gfx_up_why = "eglCreateContext failed"; return 0; }
   }
   // THE SWITCH, IN THE ONLY ORDER THAT CANNOT LEAVE THE THREAD WITHOUT A CONTEXT: create the
   // replacement, make it current, and only then destroy the surface it replaces. A failure at either
@@ -20417,10 +20426,11 @@ static int ruu_gfx_egl_up(void) {
   void* want = g_gfx_have_new ? g_gfx_new_win : g_gfx_win;
   ruu_step("gfx: eglCreateWindowSurface");
   void* ns = eglCreateWindowSurface(g_gfx_dpy, c, want, 0);
-  if (!ns) { ruu_gfx_egl_fail("eglCreateWindowSurface"); return 0; }
+  if (!ns) { ruu_gfx_egl_fail("eglCreateWindowSurface"); g_gfx_up_why = "eglCreateWindowSurface refused the window"; return 0; }
   ruu_step("gfx: eglMakeCurrent");
   if (eglMakeCurrent(g_gfx_dpy, ns, ns, g_gfx_ctx) != 1) {
     ruu_gfx_egl_fail("eglMakeCurrent");
+    g_gfx_up_why = "eglMakeCurrent refused the new surface";
     eglDestroySurface(g_gfx_dpy, ns);
     return 0;
   }
@@ -20515,8 +20525,16 @@ int64_t ruu_gfx_swap(void) {
   // the screen stayed black and the program kept running as if it were drawing.
   ruu_gfx_sync();
   if (!g_gfx_surf && !ruu_gfx_egl_up()) {
-    static int warned = 0;
-    if (!warned) { warned = 1; __android_log_write(4, "ruu", "gfx swap: no EGL surface (bring-up failed); nothing can be displayed"); }
+    // ONCE PER REASON, not once per process. A line that says "bring-up failed" for three different
+    // failures is a line that sends the reader to the wrong one; a line that says it once and then
+    // goes quiet hides the change when the reason changes under it.
+    static const char* warned_why = 0;
+    if (warned_why != g_gfx_up_why) {
+      warned_why = g_gfx_up_why;
+      char b[256];
+      snprintf(b, sizeof b, "gfx swap: no EGL surface, so nothing can be displayed (%s)", g_gfx_up_why);
+      __android_log_write(4, "ruu", b);
+    }
     return 0;
   }
   ruu_gfx_resolve_present(); // no-op unless the resolve FBO is enabled
