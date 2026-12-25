@@ -55,6 +55,21 @@ fi
 if ! grep -q 'probe word=latin .*same_cmap=2' /tmp/mawaqit-formprobe.txt; then
   bad "the Latin face answered at its cmap ids where it has no GSUB, so the probe's red direction is broken"
 fi
+# WHERE A MIXED LINE'S GLYPHS ACTUALLY LAND. "بعد ٣٨ د" is three runs - Arabic at level 1, the digits
+# at level 2, then the trailing space and د back at level 1 - and the rule is about the whole line,
+# not a run: reading right to left every glyph is left of the one before it, except inside an even
+# run, where the digits run left to right inside their slot. violations=0 is that rule holding, and
+# this probe is why a change that would have broken it was stopped before it was committed.
+if ! node bin/ruu.js run apps/mawaqit/proof/placement_probe.ruu --module-root=apps/mawaqit --module-root=engine/gpu/android > /tmp/mawaqit-placement.txt 2>&1; then
+  bad "the placement probe did not run"
+fi
+grep -E '^(levels|place) ' /tmp/mawaqit-placement.txt
+if ! grep -q 'levels countdown | 1 1 1 1 2 2 1 1' /tmp/mawaqit-placement.txt; then
+  bad "the countdown no longer resolves to the three runs it should: the bidi levels moved"
+fi
+if grep -q 'violations=[1-9]' /tmp/mawaqit-placement.txt; then
+  bad "a line is not in right-to-left order across its runs: a glyph is placed to the right of the one before it"
+fi
 # A PREFIX THAT PARSES IS NOT A FACE THAT IS COMPLETE. sysfont::open used to stop at the first prefix
 # that parsed, and parse_face needs only the five tables at the front of a font, so a device face
 # could be opened from 64 KB of a 320 KB file with GSUB - where the Arabic positional forms live -
