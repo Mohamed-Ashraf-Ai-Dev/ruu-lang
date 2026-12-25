@@ -57,6 +57,7 @@ export const ADVICE = {
   E0240: 'A named argument has to name a parameter the function declares: check the spelling against the declaration, or pass the value by position.',
   E0241: 'Positional arguments come first and each parameter is given once: move the positional values to the front, or name every argument after the first named one.',
   E0242: 'A trait and the implementation of its method must use the same parameter names, because a caller that holds the trait writes the name the trait declares: rename one side to match the other.',
+  E0243: "A trait and the implementation of its method must declare the same default for a parameter, because a caller that holds the trait fills in the trait's default and a caller holding the concrete type fills in the implementation's: give both the same value, or neither.",
 
   // mutability, secret values, unsafe
   E0300: 'A `&T` cannot be mutated through: take `&mut T`, or make the binding a mutable place with `var`.',

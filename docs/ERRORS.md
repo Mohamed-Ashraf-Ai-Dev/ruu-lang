@@ -616,6 +616,18 @@ Message: `method '...' names parameter ... '...' in trait '...' but '...' in thi
 
 **What to do:** A trait and the implementation of its method must use the same parameter names, because a caller that holds the trait writes the name the trait declares: rename one side to match the other.
 
+#### `E0243` a trait method and its implementation disagree about a parameter default
+
+Emitted from: `compiler/semantic/checker.js`
+
+Messages:
+
+- `method '...' declares no default for parameter ..., but trait '...' gives it ...; a caller that holds the trait leaves it out, so the two must agree`
+- `method '...' gives parameter ... a default of ... here but ... in trait '...'; the trait's declaration is the one a caller holding the trait uses, so the two must agree`
+- `method '...' gives parameter ... a default of ..., but trait '...' declares none; a caller that holds the trait cannot leave it out, so the two must agree`
+
+**What to do:** A trait and the implementation of its method must declare the same default for a parameter, because a caller that holds the trait fills in the trait's default and a caller holding the concrete type fills in the implementation's: give both the same value, or neither.
+
 ### E03xx: mutability, secret values, unsafe
 
 #### `E0300` cannot mutate or borrow through a shared reference

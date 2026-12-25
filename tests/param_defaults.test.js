@@ -116,3 +116,57 @@ fn main() { print(to_string(t())); }
   assert.notEqual(code, 0);
   assert.match(out, /error\[E0200\]/, out);
 });
+
+// A default on a TRAIT method is the one case where a default can be written twice: the trait
+// declares it and the implementation declares it again. Only one of the two can apply, and which
+// one applies depends on the caller - a call through `&dyn Trait` has the trait's declaration in
+// hand and a call through the concrete type has the implementation's. Two different values would
+// be two programs behind one name, so they are refused where both are visible (E0243). This is the
+// same rule the trait's parameter NAMES follow (E0242), one field over.
+test('a trait method and its implementation may declare the same default, and both call paths agree', () => {
+  agree(`
+trait T { fn f(&self, n: int64 = 5) -> int64; }
+struct S { pub t: int64 }
+impl T for S { fn f(&self, n: int64 = 5) -> int64 { return n; } }
+fn call(g: &dyn T) -> int64 { return g.f(); }
+fn main() { let s = S { t: 1 }; print(to_string(s.f())); print(to_string(call(&s))); }
+`, '5\n5\n');
+});
+
+test('a default the trait declares and the implementation leaves out is refused by name', () => {
+  const { code, out } = diagnostics(`
+trait T { fn f(&self, n: int64 = 5) -> int64; }
+struct S { pub t: int64 }
+impl T for S { fn f(&self, n: int64) -> int64 { return n; } }
+fn call(g: &dyn T) -> int64 { return g.f(); }
+fn main() { let s = S { t: 1 }; print(to_string(call(&s))); }
+`);
+  assert.notEqual(code, 0);
+  assert.match(out, /error\[E0243\]/, out);
+  assert.match(out, /method 'f' declares no default for parameter 2/, out);
+  assert.match(out, /trait 'T' gives it 5/, out);
+});
+
+test('two different defaults for one method are refused, naming both values', () => {
+  const { code, out } = diagnostics(`
+trait T { fn f(&self, n: int64 = 5) -> int64; }
+struct S { pub t: int64 }
+impl T for S { fn f(&self, n: int64 = 9) -> int64 { return n; } }
+fn main() { let s = S { t: 1 }; print(to_string(s.f())); }
+`);
+  assert.notEqual(code, 0);
+  assert.match(out, /error\[E0243\]/, out);
+  assert.match(out, /a default of 9 here but 5 in trait 'T'/, out);
+});
+
+test('a default the implementation adds where the trait declares none is refused too', () => {
+  const { code, out } = diagnostics(`
+trait T { fn f(&self, n: int64) -> int64; }
+struct S { pub t: int64 }
+impl T for S { fn f(&self, n: int64 = 9) -> int64 { return n; } }
+fn main() { let s = S { t: 1 }; print(to_string(s.f())); }
+`);
+  assert.notEqual(code, 0);
+  assert.match(out, /error\[E0243\]/, out);
+  assert.match(out, /a default of 9, but trait 'T' declares none/, out);
+});

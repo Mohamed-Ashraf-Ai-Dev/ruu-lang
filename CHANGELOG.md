@@ -21,7 +21,10 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   nobody frees it. A default that calls or names something is refused by name (`E0239`), a parameter
   with no default must still be given (`E0216`, unchanged), and the call is completed in the checker
   so no backend knows defaults exist - the same program answers the same on the interpreter, js,
-  llvm and wasm. 
+  llvm and wasm. A trait method and its implementation must declare the same
+  default for a parameter (`E0243`): a caller holding the trait fills in the trait's default and a
+  caller holding the concrete type fills in the implementation's, so two declarations would give one
+  method two answers.
 
 ## 1.1.0
 
