@@ -76,6 +76,8 @@ export const CODES = {
   E0237: 'struct field default value is not a constant literal',
   E0238: 'a generic struct cannot have a field default',
   E0239: 'parameter default value is not a constant literal',
+  E0240: 'a named argument does not name a parameter',
+  E0241: 'named and positional arguments cannot be resolved together',
   E0242: 'a trait method and its implementation disagree about a parameter name',
 
   E0300: 'cannot mutate or borrow through a shared reference',

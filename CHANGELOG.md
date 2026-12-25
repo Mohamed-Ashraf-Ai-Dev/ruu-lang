@@ -4,6 +4,15 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased
 
+- **A call can name the parameter it fills.** `greet(greeting = "sabah", name = "mona")` fills the
+  same two parameters in any order, and a named argument works on a function, a method, and a call
+  through `&dyn Trait`. The parser records the form and resolves nothing; the checker matches the
+  names against the callee's signature and rewrites the call into a positional one, filling any
+  defaulted parameter the call leaves out, so no backend knows the feature exists. A name that is
+  not a parameter is refused with the nearest one named (`E0240`) - or, when the name is a variable
+  in scope, with the parentheses that would make it an assignment - and a repeated name or a
+  positional argument after a named one is `E0241`.
+
 - **A function parameter can declare a default, so a caller can leave the last arguments out.** `fn
   greet(name: string, greeting: string = "ahlan")` is callable as `greet("mona")`, and the omitted
   parameter takes the declared value. The default is a constant literal the declaration supplies,
@@ -12,7 +21,7 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   nobody frees it. A default that calls or names something is refused by name (`E0239`), a parameter
   with no default must still be given (`E0216`, unchanged), and the call is completed in the checker
   so no backend knows defaults exist - the same program answers the same on the interpreter, js,
-  llvm and wasm. Named arguments are the next increment and are not in this one.
+  llvm and wasm. 
 
 ## 1.1.0
 
