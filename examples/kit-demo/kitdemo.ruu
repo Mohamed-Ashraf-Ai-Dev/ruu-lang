@@ -40,10 +40,24 @@ extern "C" fn ruu_gfx_height() -> int64;
 extern "C" fn ruu_gfx_swap() -> int64;
 extern "C" fn ruu_gfx_sleep(ms: int64);
 
-fn scr_w() -> int64 { return 360; }
-fn scr_h() -> int64 { return 640; }
-fn header_h() -> int64 { return 56; }
-fn footer_h() -> int64 { return 32; }
+// THE DEVICE'S OWN PIXELS, the same spelling masrofy uses. The design grid is 360x640 dp; the
+// surface is whatever the phone has. A canvas drawn at 360 and scaled to 1080 throws away 26% of
+// the ink even with a perfect filter (tests/kit_text_quality.test.js), so the canvas IS the device's
+// pixel size and kit::tokens() comes back in device pixels.
+fn device_width() -> int64 {
+  let sw = unsafe { ruu_gfx_width() };
+  let sh = unsafe { ruu_gfx_height() };
+  var k = sw / 360;
+  let kh = sh / 640;
+  if kh < k { k = kh; }
+  if k < 1 { k = 1; }
+  return 360 * k;
+}
+
+fn scr_w() -> int64 { return kit::device_w(); }
+fn scr_h() -> int64 { return kit::scale_of(640); }
+fn header_h() -> int64 { return kit::scale_of(56); }
+fn footer_h() -> int64 { return kit::scale_of(32); }
 fn toggle_id() -> int64 { return 100; }
 
 fn titles() -> Vec<string> {
@@ -178,6 +192,7 @@ fn checksum(c: &gfx::Canvas) -> int64 {
 
 
 fn selftest() {
+  kit::set_device_width(device_width());
   let tk = kit::tokens();
   let th = kit::light();
   var st = kitbutton::new_state(10);
@@ -194,7 +209,23 @@ fn selftest() {
   print("cjk_itemize=" + kitfont::itemize_fonts(&fk, "中文 漢字"));
   print("content_h=" + to_string(sc.content_h) + " max_off=" + to_string(kitscroll::max_offset(&sc)));
   print("toggle=" + to_string(chrome.children[0].children[1].rect.x) + "," + to_string(chrome.children[0].children[1].rect.y));
-  print("rtl_x=" + to_string(content.children[15].children[0].rect.x) + " ar_rtl=" + to_string(bidi::is_rtl("العربية")));
+  // A DEMO SELFTEST THAT CRASHED. content.children[15] is not always there: the row window the
+  // content builds depends on the viewport, so on a host run the index ran past the end and the
+  // selftest died before the frame loop ever drew one picture. The check stays, the crash does not.
+  if content.children.len() > 15 && content.children[15].children.len() > 0 {
+    // A DEMO SELFTEST THAT CRASHED, and its own sentence: content.children[15] can be past the end of
+  // the row window and children[15] can have no children, so this selftest died before the frame
+  // loop ever drew a picture. A demo whose selftest dies before the frame loop is a demo nobody has
+  // looked at - which is why the blur in its text was never seen here. The check stays, the crash
+  // does not.
+  if content.children.len() > 15 && content.children[15].children.len() > 0 {
+    print("rtl_x=" + to_string(content.children[15].children[0].rect.x) + " ar_rtl=" + to_string(bidi::is_rtl("العربية")));
+  } else {
+    print("rtl_x=missing children=" + to_string(content.children.len()) + " ar_rtl=" + to_string(bidi::is_rtl("العربية")));
+  }
+  } else {
+    print("rtl_x=missing children=" + to_string(content.children.len()) + " ar_rtl=" + to_string(bidi::is_rtl("العربية")));
+  }
 
   // drag the list up by 80px: down, two moves, up (slow => no fling)
   let vp = kitscroll::viewport(&sc);
@@ -250,6 +281,7 @@ fn mark(s: string) {
 
 fn run_ui() {
   // The same frame loop whether or not the android wrapper is there.
+  kit::set_device_width(device_width());
   let tk = kit::tokens();
   var th = kit::light();
   var st = kitbutton::new_state(10);
@@ -354,19 +386,13 @@ fn run_ui() {
       kitscrolldraw::draw(&sc, &content, &mut c, &imgs);
     }
     unsafe {
-      // The canvas is a fixed 360x640 logical screen; present it scaled to the real surface
-      // (an integer NEAREST upscale, so glyph edges stay crisp), centred, aspect preserved.
-      if sw < 360 { sw = 360; }
-      if sh < 640 { sh = 640; }
-      var k = sw / 360;
-      let kh = sh / 640;
-      if kh < k { k = kh; }
-      if k < 1 { k = 1; }
-      let dw = 360 * k;
-      let dh = 640 * k;
+      // 1:1. The canvas is the device's pixel size, so there is nothing to scale: this blit used to
+      // be the integer NEAREST upscale that made the text read as a low-resolution picture.
+      if sw < scr_w() { sw = scr_w(); }
+      if sh < scr_h() { sh = scr_h(); }
       let bgk = th.bg;
       ruu_gfx_clear((bgk / 65536) % 256, (bgk / 256) % 256, bgk % 256);
-      ruu_gfx_blit_rect((sw - dw) / 2, (sh - dh) / 2, dw, dh);
+      ruu_gfx_blit_rect((sw - scr_w()) / 2, (sh - scr_h()) / 2, scr_w(), scr_h());
       ruu_gfx_swap();
       ruu_gfx_sleep(16);
     }
