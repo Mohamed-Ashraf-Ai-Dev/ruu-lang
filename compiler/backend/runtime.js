@@ -1306,6 +1306,14 @@ export function coreCall(name, args, where) {
 // call them without the Ruu standard library at run time. They keep the same rules: an
 // index counts code points rather than UTF-16 units, a range is half-open, and a bad
 // argument comes back as an Err value with the same std:: code instead of throwing.
+// THE RULE, IN ONE SENTENCE. This file is copied verbatim into a build output, so it cannot import
+// the constant from std/values.js; the sentence is therefore duplicated here and in
+// compiler/backend/llvm.js, and tests/nul_boundary_set.test.js asserts the copies are identical.
+const NUL_IN_STRING = 'a string is UTF-8 text and holds no U+0000; bytes is the type that can hold one';
+const nulRefusal = (door, remedy) => {
+  throw new BadArg('std::nul_in_string', `${door}: ${NUL_IN_STRING} - ${remedy}`);
+};
+
 class BadArg extends Error {
   constructor(code, message) {
     super(message);
@@ -2511,6 +2519,8 @@ const bin = {
   // Strict UTF-8: a byte sequence that is not valid UTF-8 is an error, not U+FFFD.
   'binary::to_utf8': safeNative((b) => {
     const buf = bytesOf(b);
+    // A NUL is valid UTF-8, so the decoder accepts it: the check the decoder cannot make.
+    if (buf.includes(0)) nulRefusal('binary::to_utf8', 'keep the value as bytes, which is the type that holds one');
     try {
       return okRes(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf));
     } catch {
@@ -3134,6 +3144,7 @@ const fsNatives = {
     // with replacement characters quietly substituted for the bytes.
     return attempt(p, () => {
       const bytes = readFileSync(path);
+      if (bytes.includes(0)) nulRefusal('fs::read_text', 'read the file with fs::read_bytes');
       try {
         return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
       } catch {
@@ -3376,8 +3387,10 @@ const netParseReply = (buf) => {
   const headers = buf.subarray(0, at).toString('latin1').toLowerCase();
   if (/^transfer-encoding:[^\r\n]*chunked/m.test(headers)) throw new BadArg('net::protocol', 'the reply uses chunked transfer-encoding, which this client does not support');
   const body = buf.subarray(at + 4);
-  if (body.includes(0)) throw new BadArg('net::not_utf8', 'the body is not valid UTF-8 text without NUL bytes');
-  try { return new TextDecoder('utf-8', { fatal: true }).decode(body); } catch { throw new BadArg('net::not_utf8', 'the body is not valid UTF-8 text without NUL bytes'); }
+  // Two refusals, not one: a NUL is valid UTF-8, so the code for invalid UTF-8 is the wrong thing
+  // to say about a body that holds one.
+  if (body.includes(0)) nulRefusal('net reply body', 'read the reply with net::_fetch_raw, which hands back bytes');
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(body); } catch { throw new BadArg('net::not_utf8', 'the body is not valid UTF-8 text'); }
 };
 // The transport, and nothing more: the reply bytes exactly as they arrived, status line and
 // headers included, with no judgement about the status, the framing or the encoding. netCallRaw

@@ -55,7 +55,7 @@ import * as float from './float.js';
 import * as path from './path.js';
 import * as rand from './rand.js';
 import { readFileSync } from 'node:fs';
-import { err } from './values.js';
+import { err, nulRefusal } from './values.js';
 
 export const MODULES = Object.freeze([
   './core.js',
@@ -99,6 +99,12 @@ function stdinReader() {
         rest = '';
       }
     }
+    // stdin is a door like any other: the bytes came from outside, so a NUL in them is data the
+    // program must decide about, not a string. The check sits OUTSIDE the try and runs on EVERY
+    // call: inside the try, the refusal was caught and became an empty read, and reading stdin
+    // again after a refusal would find end-of-file and succeed - both of them the confusion
+    // between "the bytes hold a NUL" and "there were no bytes" that the rule exists to prevent.
+    if (rest.includes('\0')) nulRefusal('stdin', 'read it as bytes with fs::read_bytes');
     if (all) {
       const out = rest;
       rest = '';

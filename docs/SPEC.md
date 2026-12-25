@@ -60,9 +60,9 @@ with `[extern]` rather than pretending otherwise (S10.4).
 **S1.5** Observable behaviour is: the bytes on stdout, the bytes on stderr, the exit status, and for
 a trap the kind, the message and the file:line:column. Nothing else is observable, and nothing else
 is compared by the conformance suite (`conformance/run.js`, `conformance/MATRIX.md`). This clause is
-about programs every backend accepts: where a clause names a difference between backends (S2.7 for a
-NUL in a string literal, S9.1 for threads, S10.4 for C calls), that clause is the narrower rule and
-the difference it names is permitted.
+about programs every backend accepts: where a clause names a difference between backends (S9.1 for
+threads, S10.4 for C calls), that clause is the narrower rule and the difference it names is
+permitted.
 
 **S1.6** A backend that refuses MUST say where: an `E-BACKEND` diagnostic carries a file, a line and
 a column, or the file and the construct when the construct has no single position. Silence is not a
@@ -115,17 +115,31 @@ word is still a valid name after `::` (`testing::require`), because a path segme
 | `"..."` | `string`, UTF-8 |
 | `true`, `false`, `none` | `bool` and the empty optional |
 
-**S2.7** A string literal's escapes are `\n \r \t \0 \\ \" \'` and `\u{...}`. `\0` puts a NUL
-character in the string: the interpreter and the `js` backend hold it, and the native backends refuse
-a string literal containing one (`E-BACKEND`), because a C string cannot carry it.
+**S2.7** A string literal's escapes are `\n \r \t \0 \\ \" \'` and `\u{...}`. `\0` and `\u{0}` are
+recognised and refused, because a string never holds one: **a `string` is UTF-8 text and contains no
+U+0000, on every backend.** `bytes` is the type for arbitrary bytes, U+0000 included, so a program
+that must carry one keeps it in `bytes` and decides for itself what the bytes mean.
 
-The invariant a `string` carries is therefore stated per backend, because it is per backend: **a
-`string` is UTF-8 bytes and never contains a NUL, where anything can hand it to C: a backend must
-refuse a NUL at the door that would admit it, and a backend that cannot enforce that must not offer
-the C boundary.** `llvm` refuses the door - the literal at build time, `binary::to_utf8` and
-`fs::read_text` at run time, each a located error - and the interpreter and `js`, which do permit a
-NUL in a string, refuse the C boundary instead. Both halves are measured, not asserted:
-`tests/ffi_traps_documented.test.js` and the NUL door runs behind it.
+This is one rule rather than a rule per backend, and it is enforced at the doors that would admit a
+NUL. A string literal containing U+0000 is refused where it is written, on every backend, because the
+source text says something a `string` cannot hold.
+
+Every conversion from `bytes` to `string` refuses one at the conversion, at run time, and what the
+program OBSERVES is an `Err` value carrying the code `std::nul_in_string` - not a trap. A trap and an
+`Err` are different observables (S1.5), so the mechanism is part of the rule: data that arrived from
+outside is something a program handles, and every function at this boundary already returns a
+`Result`. The refusal names the door that refused and the way to keep the bytes: `fs::read_text` says
+to read the file with `fs::read_bytes`, `binary::to_utf8` says the same about its argument, and stdin
+is no exception - a program that reads a NUL from a pipe is refused exactly as one that reads it from
+a file.
+
+ONE DOOR CANNOT RETURN A VALUE: a string handed to a program by a C callback (`extern "C"`) arrives
+through a signature that returns no `Result`, so that door traps instead, carrying the same code and
+the same sentence. It is the only exception, and it is stated here rather than discovered.
+
+The doors are listed in one place in the tree and the conformance suite asserts the SET rather than an
+example of each: a conversion from bytes to string that is not on that list fails the suite, because a
+door added without the refusal is how a NUL would get back into a `string`.
 
 **S2.8** A `{expr}` inside a string literal is an interpolation hole; the expression is evaluated and
 its `to_string` is inserted. `{{` and `}}` write a literal brace. A hole holds any expression,
@@ -134,7 +148,7 @@ including a call: `"n is {n}, doubled {n * 2}"`.
 **S2.9** A program that `ruu run`, `ruu test` or `ruu build` is asked to execute MUST have a top-level
 `fn main`; without one the CLI reports `E-MAIN`. `ruu check` does not need one.
 
-**S2.10** Refused by this section: a non-ASCII character in an identifier (`E0400`), an unterminated block comment (`E0400`), `seal`, `ref` or `where` used as a name (`E0400`), and a string literal containing U+0000 on the `llvm` and `wasm` backends (`E-BACKEND`, the permitted difference S2.7 names).
+**S2.10** Refused by this section: a non-ASCII character in an identifier (`E0400`), an unterminated block comment (`E0400`), `seal`, `ref` or `where` used as a name (`E0400`), and a string literal containing U+0000 (`E0400`, S2.7). None of the four is a difference between backends: every backend refuses all four.
 
 ## 3. Types
 
@@ -843,13 +857,11 @@ check the claim rather than take it.
 
 | What happens | Established by | Which side is defective |
 |---|---|---|
-| `binary::to_utf8` on bytes containing U+0000 returns a string on the interpreter and traps on `llvm` | S1.4 (the interpreter is the definition) and S8.5 (a backend MUST reproduce its traps). Run here, and `tests/ffi_traps_documented.test.js` reproduces it | **The implementation**, on the interpreter side: a `string` holds text, and S2.7 refuses a NUL in one at the literal, so returning one at run time is the defect rather than the trap |
 
 ### Permitted differences: two backends accept different programs, and that is the rule
 
 | What happens | Established by |
 |---|---|
-| A string literal containing U+0000 is held by the interpreter and `js` and refused by `llvm` and `wasm` (`E-BACKEND`) | S2.7 names the difference: a native `string` is a C string |
 | The structured task extension (`start_int64`, `task_result`, `cancel_task`) runs on the interpreter and `js` and is refused on `llvm` and `wasm` | S9.4 makes the refusal permitted and the interpreter's behaviour the reference |
 | A trait object over an enum builds on the interpreter and `js` and is refused on `llvm` and `wasm` | S5.6 allows the construct; S1.4 allows a backend to refuse a well-formed program with a located `E-BACKEND` |
 | `const B: int64 = A + 1;` where `A` is another `const` prints on the interpreter and `js` and is refused on `llvm` with `E-BACKEND` | S1.4 again: the refusal is permitted. Run here. It is a portability gap, not a divergence, and the open question below is whether it should stay permitted |
@@ -864,10 +876,6 @@ language decision rather than a documentation decision.
   `const` a compile-time constant, which reads as though naming another constant is allowed, but
   S1.4 lets `llvm` refuse. Deciding it either way changes S1.4's scope for every construct, so it
   is one decision and not a patch to `llvm`.
-- **Whether a `string` may hold U+0000 at run time.** S2.7 refuses it at the literal on the native
-  backends, and the interpreter builds one from `binary::to_utf8` today. Either a `string` is
-  text (and the interpreter is wrong, which is the defect row above) or a `string` is bytes (and
-  S2.7 is wrong). This document takes the first position; the decision is still the owner's.
 - **What a module variable means to a worker.** Decided, and written down in `docs/MODULE_VARS.md`
   and in S9.7: initialised afresh per worker, the parent's modifications not inherited, and a
   backend that cannot provide that refuses the program. It is listed here only because it was

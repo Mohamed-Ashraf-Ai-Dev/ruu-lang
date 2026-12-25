@@ -26,9 +26,11 @@
   callback string parameter arrives on the C side as (`const char*`, byte length) and the
   buffer need not be NUL-terminated: the thunk copies it into an owned, NUL-terminated
   Ruu string before the callback runs, so the callback may keep it. A NULL pointer with a
-  nonzero length, and a NUL byte inside the string, are located `[extern]` traps, as is a
-  bool parameter or struct bool field that is not 0 or 1 (the same rule as a bool
-  result). Closures and method values cannot cross (a C call has no environment slot);
+  nonzero length, and a NUL byte inside the string, are located `[extern]` traps whose message
+  carries `std::nul_in_string` - the one door at the boundary that traps instead of returning an
+  Err, because a callback signature has no Result to return (SPEC S2.7 says so next to the rule).
+  A bool parameter or struct bool field that is not 0 or 1 is the same kind of trap (the same
+  rule as a bool result). Closures and method values cannot cross (a C call has no environment slot);
   passing one is a located error. A trap inside the callback ends the program like any
   other trap; C must not keep calling a thunk after the Ruu program has exited.
 - A struct parameter or result crosses BY VALUE in C layout when every field is a scalar

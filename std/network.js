@@ -48,7 +48,7 @@
 // Node, and the reply comes back as bytes.
 
 import { spawnSync } from 'node:child_process';
-import { BadArg, safe, ok } from './values.js';
+import { BadArg, safe, ok, nulRefusal } from './values.js';
 
 export const NET_TIMEOUT_MS = 10000; // the documented default for the plain three
 export const NET_TIMEOUT_MAX_MS = 600000;
@@ -148,11 +148,13 @@ export function parseReply(buf) {
   const headers = buf.subarray(0, at).toString('latin1').toLowerCase();
   if (/^transfer-encoding:[^\r\n]*chunked/m.test(headers)) throw new BadArg('net::protocol', 'the reply uses chunked transfer-encoding, which this client does not support');
   const body = buf.subarray(at + 4);
-  if (body.includes(0)) throw new BadArg('net::not_utf8', 'the body is not valid UTF-8 text without NUL bytes');
+  // TWO REFUSALS, NOT ONE. A NUL is valid UTF-8, so "not valid UTF-8" is the wrong thing to say
+  // about a body that holds one; it is the language's string rule that refuses it.
+  if (body.includes(0)) nulRefusal('net reply body', 'read the reply with net::_fetch_raw, which hands back bytes');
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(body);
   } catch {
-    throw new BadArg('net::not_utf8', 'the body is not valid UTF-8 text without NUL bytes');
+    throw new BadArg('net::not_utf8', 'the body is not valid UTF-8 text');
   }
 }
 

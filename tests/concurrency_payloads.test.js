@@ -4,17 +4,18 @@ import{checkSource}from'../compiler/semantic/checker.js';
 // string and bytes channels and spawn payloads: the interpreter, Node js and native llvm run them with the
 // same output and traps; wasm (no threads) and the browser target refuse them by name.
 const dir=mkdtempSync(join(tmpdir(),'ruu-payload-'));test.after(()=>rmSync(dir,{recursive:true,force:true}));
-function run(source,backend){if(backend==='llvm')source=source.split('\\u{0}').join('');// a native string cannot hold NUL (the checker already refuses the literal)
+function run(source,backend){// A string holds no NUL on any backend (SPEC S2.7), so the payload below carries none: the NUL case
+ // belongs to the bytes channel, which the second test below sends through as binary::zero(3).
  const file=join(dir,backend+'.ruu'),out=join(dir,backend);writeFileSync(file,source);
  if(backend==='interp')return spawnSync(process.execPath,['bin/ruu.js','run',file],{encoding:'utf8',timeout:20000});
  if(backend==='llvm'){const b=spawnSync(process.execPath,['bin/ruu.js','build',file,'--backend=llvm',`--out=${out}`],{encoding:'utf8',timeout:110000});assert.equal(b.status,0,b.stderr);return spawnSync(join(out,'program'),{encoding:'utf8',timeout:20000});}
  const b=spawnSync(process.execPath,['bin/ruu.js','build',file,'--backend=js',`--out=${out}`],{encoding:'utf8',timeout:20000});assert.equal(b.status,0,b.stderr);return spawnSync(process.execPath,[join(out,'program.mjs')],{encoding:'utf8',timeout:20000});}
-const PRODUCE='fn produce(s:SenderString)->int64{var i:int64=0;while i<50{concurrent::send_string(s,"m"+to_string(i)+" é😀 \\u{0}x");i+=1;}return i;}';
+const PRODUCE='fn produce(s:SenderString)->int64{var i:int64=0;while i<50{concurrent::send_string(s,"m"+to_string(i)+" é😀 x");i+=1;}return i;}';
 const NATIVE=!!process.env.RUU_ZIG;
 for(const backend of['interp','js','llvm']){
  const test=(name,fn)=>backend==='llvm'?base(name,{skip:!NATIVE&&'RUU_ZIG is not set'},fn):base(name,fn);
  test(`string channel keeps FIFO and unicode under capacity-one backpressure on ${backend}`,()=>{
-  const r=run(PRODUCE+'fn main(){let(s,r)=concurrent::channel_string(1);let h=concurrent::spawn_sender_string(produce,s);var i:int64=0;var ok:int64=0;while i<50{let m=concurrent::recv_string(r);if m=="m"+to_string(i)+" é😀 \\u{0}x"{ok+=1;}i+=1;}print(to_string(ok));print(to_string(concurrent::join_int64(h)));concurrent::close_receiver_string(r);}',backend);
+  const r=run(PRODUCE+'fn main(){let(s,r)=concurrent::channel_string(1);let h=concurrent::spawn_sender_string(produce,s);var i:int64=0;var ok:int64=0;while i<50{let m=concurrent::recv_string(r);if m=="m"+to_string(i)+" é😀 x"{ok+=1;}i+=1;}print(to_string(ok));print(to_string(concurrent::join_int64(h)));concurrent::close_receiver_string(r);}',backend);
   assert.equal(r.status,0,r.stderr);assert.equal(r.stdout,'50\n50\n');});
  test(`bytes channel preserves every byte value and empty messages on ${backend}`,()=>{
   const r=run('fn main(){let(s,r)=concurrent::channel_bytes(3);let z=binary::zero(3);concurrent::send_bytes(s,z);concurrent::send_bytes(s,binary::zero(0));concurrent::send_bytes(s,binary::from_utf8("é"));let a=concurrent::recv_bytes(r);let b=concurrent::recv_bytes(r);let c=concurrent::recv_bytes(r);print(binary::hex_encode(a));print(to_string(binary::len(b)));print(binary::hex_encode(c));concurrent::close_sender_bytes(s);concurrent::close_receiver_bytes(r);}',backend);

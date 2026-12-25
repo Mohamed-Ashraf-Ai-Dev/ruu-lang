@@ -441,12 +441,14 @@ is HTTP/1.0 with `Connection: close`, a `Host` header, `User-Agent: ruu`, and fo
 `Content-Type: text/plain; charset=utf-8` and `Content-Length`. The reply body is whatever follows
 the header until the server closes. A fragment in the url is dropped, a path may hold only visible
 ASCII, and the host is a name or an IPv4 address (no IPv6 literal). A 2xx reply gives the body as
-`Ok(string)`; a body that is not valid UTF-8, or holds a NUL byte, is `net::not_utf8`. Each limit
+`Ok(string)`; a body that is not valid UTF-8 is `net::not_utf8`, and a body that holds a NUL byte is
+`std::nul_in_string`, because a NUL is valid UTF-8 and it is the string rule, not the encoding, that
+refuses it (SPEC S2.7). Each limit
 is the wait above (10 seconds by default) for the whole call, and 16 MiB of reply. Error codes:
 `net::bad_url`, `net::unsupported_scheme`, `net::denied`, `net::connect`, `std::timeout` (with the
 wait in the message), `net::protocol`,
 `net::status` (any non-2xx, message `HTTP <code>`, the body is not returned), `net::not_utf8`,
-`net::too_large` and, for https, `net::tls` (no trust anchors, a rejected certificate, a name
+`std::nul_in_string` (a NUL in the body), `net::too_large` and, for https, `net::tls` (no trust anchors, a rejected certificate, a name
 mismatch, or a peer that is not speaking TLS).
 
 The interpreter and `js` (on Node) run the socket work in a short-lived child process of the same

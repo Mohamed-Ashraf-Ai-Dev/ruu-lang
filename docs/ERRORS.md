@@ -1338,7 +1338,6 @@ Raised from: `compiler/backend/llvm.js`, `compiler/interpreter/interpreter.js`
 Messages:
 
 - `a C callback passed a bad string pointer or length`
-- `a C callback string contains a NUL byte`
 - `a C function returned a null pointer with a non-zero length`
 - `a C function returned a null string pointer`
 - `extern "C" functions need the native llvm backend; build with --backend=llvm --link=<library>`
@@ -1405,9 +1404,9 @@ Messages:
 
 - `...: ... (...)`
 - `binary::repeat: the repeated buffer would be too large`
-- `binary::to_utf8: a NUL character in a string is not supported on this backend`
 - `binary::zero: length is too large on this backend (max 1073741824)`
 - `out of memory`
+- `std::nul_in_string: a C callback string:`
 - `time::is_leap_year: year is out of range (time::out_of_range)`
 
 #### `[timeout]`

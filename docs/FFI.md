@@ -116,18 +116,15 @@ adopted and freed.
 - **`string` in.** Crosses as `(const char* ptr, int64_t len)` (`int32_t` on 32-bit targets). A
   string reaching C holds no NUL, so C may also read the pointer as a terminated string. That is
   enforced rather than assumed, and enforced at whichever place can enforce it (docs/SPEC.md S2.7):
-  `llvm` refuses every door that would put a NUL in a string - a literal containing `\0` at build
-  time with `E-BACKEND`, `binary::to_utf8` and `fs::read_text` at run time with a located `[std]`
-  error - and the interpreter and `js`, which do hold a NUL in a string, cannot reach this boundary
-  at all: the interpreter traps at the call (`extern "C" functions need the native llvm backend`)
-  and `js` refuses the build (`E-BACKEND`). Measured on all three: the interpreter reports
-  `byte_len=3` for `"a\0b"` and then traps at the call, `js` never builds, and `llvm` never builds
-  the string. So no backend silently hands C a short buffer. A channel is the one door that carries a
-  value rather than building one, and it does not need its own check: on `llvm` a string cannot hold a
-  NUL because every door above refuses one, so what a channel delivers there is NUL-free by
-  construction; on the interpreter a NUL string does survive a channel, which is the property that
-  test exists to prove, and it still cannot reach C, because the interpreter cannot make the call.
-  C must not keep the pointer after the call returns.
+  a literal containing `\0` is refused before any backend runs, with `E0400`, and every conversion
+  that would put a NUL in a string at run time - `binary::to_utf8`, `fs::read_text`, a `net` reply
+  body, `net`'s message and `stdin` - returns an `Err` carrying `std::nul_in_string` on the
+  interpreter, `js`, `llvm` and `wasm`. So no backend can hand C a short buffer: the interpreter
+  traps at the call (`extern "C" functions need the native llvm backend`) and `js` refuses the build,
+  and on `llvm`, the one backend that can make the call, a string is NUL-free because every door
+  that could build one refuses it. A channel is the one door that carries a value rather than
+  building one, and it needs no check of its own for the same reason: what it carries is a string,
+  and no string holds a NUL on any backend. C must not keep the pointer after the call returns.
 - **`string` out.** C returns a NUL-terminated `char*` it allocated; Ruu adopts the buffer and frees
   it with `free()`. Return an allocated empty string for an empty result: a NULL return is a located
   `[extern]` trap. The terminator is searched for with a cap (`RUU_C_STRLEN_CAP`, 64 MB by default),
@@ -326,10 +323,14 @@ result may be `owned bytes(len)`, a C buffer whose length the library wrote thro
 parameter, and `tests/ffi_traps_documented.test.js` proves the two shapes side by side on one C
 library - one byte out of the `string`, all three out of the `bytes`.
 
-### 3. `binary::to_utf8` traps on one backend and not the other
+### 3. `binary::to_utf8` on a NUL (this one is fixed)
 
-The same byte sequence that is a legal `string` on the interpreter is a trap on `llvm`, because a
-native string cannot carry a NUL:
+It used to trap on `llvm` and return a string on the interpreter: the same byte sequence was a legal
+`string` on one backend and a trap on the other, because a native string cannot carry a NUL.
+
+A `string` now holds no U+0000 on any backend (S2.7). `binary::to_utf8` returns an `Err` carrying
+`std::nul_in_string` on the interpreter, `js`, `llvm` and `wasm` alike, so the program below prints
+the same line everywhere and `tests/ffi_traps_documented.test.js` holds it there:
 
 ```ruu
 fn main() {
@@ -342,25 +343,12 @@ fn main() {
 ```
 
 ```text
-ok, 2 byte(s)
+err std::nul_in_string
 ```
 
-That is the interpreter. Built with `--backend=llvm` and run, the same program stops:
-
-```text
-nul_utf8.ruu:3:9: runtime error [std] binary::to_utf8: a NUL character in a string is not supported on this backend
-```
-
-```text
-exit status 1
-```
-
-**What to do:** do not treat a NUL-containing byte sequence as text. Keep it in `bytes` and pass
-those bytes across the boundary by pointer and length. A program that must behave the same on every
-backend has to assume `to_utf8` can refuse.
-
-**Status:** open defect, tracked as `todo-01M9QNE8MSGZN7EKG27WH0928C`. A fix is written and waiting
-on the gate, so this is the first of the four to go.
+**What to do:** nothing about backends any more - handle the `Err`. A byte sequence that must carry a
+NUL stays in `bytes`, which is the type for arbitrary bytes, and crosses the boundary by pointer and
+length.
 
 ### 4. The Android toolchain ships no bionic headers
 
