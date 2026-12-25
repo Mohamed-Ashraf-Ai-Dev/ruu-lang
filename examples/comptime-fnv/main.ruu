@@ -1,0 +1,38 @@
+// A hash the compiler computes, and the program never computes.
+//
+// fnv1a32 is an ordinary function. The two `comptime const` lines below run it while the program is
+// being compiled - the loop executes once per byte, at build time, and the result is baked into the
+// program as a plain integer literal. By the time main runs there is no loop left to run: the two
+// numbers it prints are constants.
+//
+// THE TWO NUMBERS ARE CHECKABLE AGAINST A PUBLISHED TABLE, which is the point of this example:
+//
+//   FNV-1a 32-bit of ""       is 2166136261 = 0x811c9dc5
+//   FNV-1a 32-bit of "foobar" is 3214735720 = 0xbf9cf968
+//
+// Those are the reference vectors for FNV-1a with a 32-bit offset basis of 2166136261 and prime
+// 16777619, so you do not have to trust anything in this tree to know the answer is right.
+
+fn fnv1a32(text: string) -> int64 {
+  let b = binary::from_utf8(text);
+  let n = binary::len(b) as int64;
+  var h: int64 = 2166136261;
+  var i: int64 = 0;
+  while (i < n) {
+    let byte = match binary::get(b, i as uint64) {
+      Result::Ok(v) => v as int64,
+      Result::Err(_) => 0 as int64,
+    };
+    h = ((h ^ byte) * 16777619) & 4294967295;
+    i = i + 1;
+  }
+  return h;
+}
+
+comptime const EMPTY: int64 = fnv1a32("");
+comptime const FOO: int64 = fnv1a32("foobar");
+
+fn main() {
+  print(to_string(EMPTY));
+  print(to_string(FOO));
+}
