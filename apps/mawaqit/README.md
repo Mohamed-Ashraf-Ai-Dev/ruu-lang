@@ -48,6 +48,11 @@ implementation, on every row, not on a sample:
   file's own header.
 - `proof/fixture_test.ruu` — every row against `prayer::times_for`, within 2 minutes. Today: **35
   rows, 0 disagreements, worst gap 1 minute.**
+- `proof/prayer_times_astral.fixture` — **a second independent source**, because two implementations
+  can share a mistake and then agree: astral's NOAA solar position, with Asr found by bisecting the
+  sun's own elevation instead of by the hour-angle formula the app uses. Same 35 rows, same two
+  minutes. Today: **35 rows, 0 disagreements, worst gap 1 minute** — and the two sources are held to
+  the app independently of each other.
 - `proof/proof.sh` — regenerates the embedded fixture, fails if the committed copy differs, runs the
   tests, runs the selftest, and then **moves one row by 30 minutes and requires the run to fail.**
   A check nobody has watched go red is not a check.
@@ -63,7 +68,7 @@ answer on their own.
 
 | claim | level | how |
 | --- | --- | --- |
-| the six times match an independent source on 35 rows | **host-verified** | `sh apps/mawaqit/proof/proof.sh` |
+| the six times match two independent implementations, 35 rows each | **host-verified** | `sh apps/mawaqit/proof/proof.sh` |
 | the next prayer, countdown, settings round trip, alarm instants | **host-verified** | `proof/selftest.ruu`, `proof/fixture_test.ruu` (6 tests) |
 | the APK builds for arm64-v8a and x86_64 with the manifest permissions derived from the program | **host-verified** | `ruu build android`, 31 s |
 | it installs, draws Arabic at the phone's own resolution, and arms exact alarms | **NOT YET** | needs the `android-emulator` workflow; nothing here claims it |

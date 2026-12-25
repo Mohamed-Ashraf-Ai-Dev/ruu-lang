@@ -40,6 +40,19 @@ if ! grep -q 'mawaqit fixture rows=35 bad=0' /tmp/mawaqit-selftest.txt; then
   bad "the selftest did not report 35 fixture rows with no disagreement"
 fi
 
+say "== the second independent source"
+if command -v python3 >/dev/null 2>&1 && python3 -c "import astral" 2>/dev/null; then
+  if ! ( cd apps/mawaqit/proof && python3 gen_fixture_astral.py > /tmp/astral-now.fixture 2>/dev/null ); then
+    bad "gen_fixture_astral.py failed"
+  elif ! cmp -s apps/mawaqit/proof/prayer_times_astral.fixture /tmp/astral-now.fixture; then
+    bad "the committed astral fixture differs from a fresh run of its generator: regenerate and commit it"
+  else
+    say "   the astral fixture is exactly what its generator produces"
+  fi
+else
+  say "   astral is not installed here, so the second source's fixture is used as committed (pip install astral to regenerate it)"
+fi
+
 say "== 4. the check can go red"
 TMP=$(mktemp -d)
 # Move the first data row's Fajr by 30 minutes (05:21 -> 05:51): a drift the check must catch.

@@ -106,6 +106,38 @@ fn test_fixture_every_row() {
   assert(bad == 0);
 }
 
+// THE SECOND SOURCE. api.aladhan.com and this app could share a mistake; astral's NOAA solar position
+// and a bisection for Asr could not share one with either. Same 35 rows, same two minutes, and the
+// two sources are held to the app independently of each other.
+fn test_second_source_agrees() {
+  let all = rows("prayer_times_astral.fixture");
+  assert(all.len() >= 35);
+  let meth = prayer::egyptian();
+  var bad: int64 = 0;
+  var worst: int64 = 0;
+  var i: uint64 = 0;
+  while i < all.len() {
+    let r = all[i];
+    let p = prayer::Place { key: r.city, name: r.city, lat: r.lat, lon: r.lon };
+    let t = prayer::times_for(&p, &meth, r.y, r.m, r.d);
+    let got = [t.fajr, t.sunrise, t.dhuhr, t.asr, t.maghrib, t.isha];
+    let want = [r.fajr, r.sunrise, r.dhuhr, r.asr, r.maghrib, r.isha];
+    var j: uint64 = 0;
+    var rowbad = false;
+    while j < 6 {
+      var d = got[j] - want[j];
+      if d < 0 { d = -d; }
+      if d > worst { worst = d; }
+      if d > TOLERANCE { rowbad = true; }
+      j += 1;
+    }
+    if rowbad { bad += 1; }
+    i += 1;
+  }
+  print("astral rows " + to_string(all.len()) + " bad " + to_string(bad) + " worst " + to_string(worst));
+  assert(bad == 0);
+}
+
 // The fixture is only worth what it covers: a method that is not the fixture's is not silently
 // accepted, and a place far from Egypt still lands inside the same two minutes.
 fn test_other_method_moves_isha() {
