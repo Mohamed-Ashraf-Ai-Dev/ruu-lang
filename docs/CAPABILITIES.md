@@ -41,6 +41,22 @@ math, string, json, collections) need nothing. Grants may be an area wildcard (`
 A violation is `error[E-C001]` with the file, line and column of the first mention, and nothing
 runs or builds.
 
+## When a capability is denied
+
+The check is the same on every backend and it happens at RUN time: the interpreter, the js backend
+and a built binary all report `os::denied` or `process::denied` and exit 1. The REMEDY is not the
+same, because the fact is not the same.
+
+* The interpreter and the js backend take the capability on the command line (`--cap=env`), so their
+  message names the flag to run with.
+* A built binary had the capability compiled in or it did not. It cannot be granted one at run time,
+  so its message says the binary was built without it and names the flag to rebuild with.
+
+Telling the user of a built binary to run it with `--cap=env` would be worse than saying nothing: it
+is a command that reproduces the same trap. The two messages share an opening and differ in the clause
+that actually differs - "run with" against "this binary was built without the capability: rebuild
+with" - and that difference is the correct one to keep.
+
 ## Why a static check is enough, and where it is not
 
 A native can only be called by writing its name: there is no reflection, no eval, and `import`
