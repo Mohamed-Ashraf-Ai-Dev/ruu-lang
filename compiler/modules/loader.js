@@ -254,6 +254,12 @@ class Loader {
         if (this.exists(full)) return full;
       }
     }
+    // `core` is the prelude's namespace, not a file: it is always in scope, and sending the
+    // reader to module roots for it points at a file that cannot exist.
+    if (parts.join('.') === 'core') {
+      this.report('E0401', "cannot find module 'core'; `core` needs no import - `core::ok` and `core::err` are always in scope", at, fromFile);
+      return null;
+    }
     const forWhat = suffixes.length ? ` (this build: ${suffixes.join(', ')})` : '';
     // Name the module the reader probably meant, out of the ones actually reachable here.
     const near = didYouMeanExport(parts.join('.'), this.nearbyModuleNames(parts.length === 1));

@@ -13,6 +13,15 @@ const { UNIT, NEVER, ERR } = ty;
 const prim = ty.prim;
 const LITERALS = new Set(['IntLit', 'FloatLit', 'DecimalLit', 'NoneLit']);
 const COMPARE = new Set(['<', '>', '<=', '>=']);
+// The names a newcomer writes for the language's own constructors, in the spelling of the
+// language they came from. The fix is the spelling, not a definition, so the generic
+// "define it with `fn Ok(...)`" sentence would send them to write a function called `Ok`.
+const SPELLED_CONSTRUCTORS = new Map([
+  ['Ok', 'the language spells a successful Result `core::ok(value)`'],
+  ['Err', 'the language spells a failed Result `core::err(code, message)`'],
+  ['Some', 'there is no `Some(...)`; write the value itself where `?T` is expected'],
+  ['None', 'an absent optional is written `none`'],
+]);
 // Names a reader reaches for when they want the length of a string, none of which is a method.
 const LENGTHISH = new Set(['len', 'length', 'lenght', 'size', 'char_count', 'len_chars', 'count_chars']);
 // The operations `concurrent::` accepts, as plain names, for the unknown-name suggestion only.
@@ -688,7 +697,10 @@ export class Checker {
         }
         const gt = this.genericTypes.get(t.name);
         if (gt) return this.instantiateType(gt, t.args.map((a) => this.resolveType(a)), t);
-        if (t.args.length) return this.err('E0232', `type '${t.name}' takes no type arguments`, t);
+        if (t.args.length) {
+          if (t.name === 'Option') return this.err('E0232', "type 'Option' takes no type arguments; an optional is written '?T', as in '?int64'", t);
+          return this.err('E0232', `type '${t.name}' takes no type arguments`, t);
+        }
         if (ty.PRIM_NAMES.has(t.name)) return prim(t.name);
         if (this.structs.has(t.name)) return ty.named('struct', t.name);
         if (this.enums.has(t.name)) return ty.named('enum', t.name);
@@ -1745,6 +1757,9 @@ export class Checker {
       return ty.isFloat(expected) ? '; parse the text with `string::parse_float(...)`' : '; parse the text with `string::parse_int(...)`';
     }
     if (expected?.k !== 'ref' && found?.k === 'ref' && ty.show(found.inner) === ty.show(expected)) return '; dereference it with `*value`';
+    // A Vec is built from an array explicitly; the literal is the commonest way a newcomer
+    // writes a populated one, and `Vec::from` is the operation the message has to name.
+    if (expected && ty.show(expected).startsWith('Vec') && found?.k === 'array') return '; wrap the array: `Vec::from([...])`';
     return '';
   }
   expectBool(e) {
@@ -2276,6 +2291,8 @@ export class Checker {
       // A name that is not found and has no near neighbour leaves a fact and no action. Name the
       // three things a reader can do: define it, import what provides it, or fix the spelling.
       const near = this.didYouMean(name);
+      const spelled = SPELLED_CONSTRUCTORS.get(name);
+      if (!near && spelled) return this.err('E0100', `unknown name '${name}'; ${spelled}`, e);
       return this.err('E0100', `unknown name '${name}'${near || "; define it with `fn " + name + "(...)`, import the module that provides it, or check the spelling"}`, e);
     }
     if (segs.length >= 2) {
@@ -2299,6 +2316,13 @@ export class Checker {
         // `thread::spawn` and the thread functions live in `concurrent`. Only asked once the
         // named module has nothing close, so a typo inside a real module still gets that
         // module's own answer first, and the answer names the whole path.
+        // A lowercase first segment is usually a type written as if it were a module: `vec::new`
+        // wants `Vec::new`. Name that spelling before the cross-module search, because three
+        // unrelated modules are worse than no suggestion when the reader already had the answer.
+        const asType = segs[0].charAt(0).toUpperCase() + segs[0].slice(1);
+        if (asType !== segs[0] && (this.structs.has(asType) || this.enums.has(asType) || this.genericTypes.has(asType) || this.aliases.has(asType) || this.traits.has(asType))) {
+          return this.err('E0100', `unknown name '${key}'; '${asType}' is a type, not a module - write '${asType}::${segs[1]}(...)'`, e);
+        }
         const everywhere = [...Object.keys(STD), ...CONCURRENT_NAMES.map((n) => `concurrent::${n}`)];
         const elsewhere = everywhere
           .filter((k) => !k.startsWith(segs[0] + '::'))
@@ -2532,7 +2556,10 @@ export class Checker {
     if (op === '??') {
       const lt = this.expr(e.left, null);
       if (lt.k === 'err') return ERR;
-      if (lt.k !== 'opt') return this.err('E0201', `'??' needs an optional on the left, found ${ty.show(lt)}`, e);
+      if (lt.k !== 'opt') {
+        if (ty.show(lt).startsWith('Result')) return this.err('E0201', "'??' needs an optional on the left, and this is a Result: use `core::unwrap_or(r, fallback)`, or match it to keep the error", e);
+        return this.err('E0201', `'??' needs an optional on the left, found ${ty.show(lt)}`, e);
+      }
       const rt = this.expr(e.right, lt.inner);
       if (!this.fits(rt, lt.inner)) this.mismatch(lt.inner, rt, e.right);
       return lt.inner;
@@ -3206,7 +3233,10 @@ export class Checker {
     if (ot.k === 'err') return ERR;
     if(this.containsJoin(ot.k==='array'?ot.elem:this.vecElem(ot)))this.err('E0800','indexing cannot copy concurrency handles; use Vec.pop or remove',e);
     if (this.vecElem(ot)) return this.vecElem(ot);
-    if (ot.k !== 'array') return this.err('E0209', `cannot index ${ty.show(ot)}`, e);
+    if (ot.k !== 'array') {
+      if (ty.isPrim(ot, 'string')) return this.err('E0209', 'cannot index a string: an index counts code points, so take a slice with `string::slice(s, i, i + 1)` or walk it with `string::chars(s)`', e);
+      return this.err('E0209', `cannot index ${ty.show(ot)}`, e);
+    }
     if (e.index.type === 'IntLit' && ot.len !== null && e.index.value >= ot.len) {
       this.err('E0218', `index ${e.index.value} is out of bounds for an array of length ${ot.len}`, e.index);
     }
