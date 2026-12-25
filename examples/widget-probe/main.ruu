@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// widget-probe: the home-screen widget's data path, on a device.
+//
+// channel::widget_set writes the text the widget should show; RuuWidgetProvider reads
+// files/widget_text.txt when the launcher asks it to update, and MainActivity pushes it immediately
+// with updateAll. So the chain is program -> file -> provider -> RemoteViews, and this program prints
+// every step it can see from its own side:
+//   set=<n>       widget_set answered: how many widget instances it updated (0 on a fresh image,
+//                 which is the honest answer and not a failure - nothing is on the home screen)
+//   state=<n>     widget_state answered: the instances the system reports
+//   stored=<text> what files/widget_text.txt now holds, read back through fs
+// WHAT IT CANNOT PROVE: that a launcher DRAWS it. The device script covers the half a program cannot
+// see - whether the system registered the provider at all - with `dumpsys appwidget`, and says
+// plainly that no widget instance exists on a fresh image.
+import channel;
+
+const TEXT: string = "ruu-probe-widget";
+
+fn main() {
+  match channel::widget_set(TEXT) {
+    Ok(n) => { print("set=" + to_string(n)); }
+    Err(e) => { print("set=ERR " + e.code + " " + e.message); }
+  }
+  match channel::widget_state() {
+    Ok(n) => { print("state=" + to_string(n)); }
+    Err(e) => { print("state=ERR " + e.code); }
+  }
+  let dir = os::env("GFX_DIR") ?? "";
+  match fs::read_text(dir + "/widget_text.txt") {
+    Ok(t) => { print("stored=" + t); }
+    Err(e) => { print("stored=ERR " + e.code); }
+  }
+}
