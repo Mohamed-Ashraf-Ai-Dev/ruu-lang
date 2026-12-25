@@ -44,6 +44,28 @@ repository this size - but it is worth knowing before doing it again: the branch
 are the ones to drain or disable first, because they will queue a run per branch and the work that
 matters will sit behind them.
 
+## A sha from before the rewrite is not a question, it is a false answer
+
+**Any check of the form "has main moved past `<sha>`" is permanently true after a rewrite.** The old
+sha is no longer an ancestor of anything, so `git rev-list --count <old>..main` counts every commit
+that was ever reachable from main, and a range query over it lists history that is not movement.
+
+Two lanes lost time to this within a day of the rewrite:
+
+- A wake trigger carried the clause "main has moved past `bef167ee` with a commit touching
+  `gfx.llvm.ruu`". After the force-update `bef167ee` is not an ancestor of main, so the range always
+  listed commits and the clause fired on every cycle.
+- Another lane measured "1393 commits" of movement between an old baseline and main. None of it was
+  movement; it was the whole history, counted again.
+
+**The fix, in every case, is a content check.** Ask whether the file still contains the thing, whether
+the function still reads that value, whether the test still asserts that line. That answer survives a
+rewrite; an ancestry question does not.
+
+So when a trigger, a wake prompt or a script behaves oddly after a rewrite, check for a pre-rewrite
+sha first. Do not measure movement with `rev-list --count` across it, and do not re-express the check
+by picking a newer sha - the next rewrite makes that one false too.
+
 ## What is still true, and cannot be fixed from here
 
 - **Unreachable commits can still answer by sha.** GitHub serves a commit by its id for a while
