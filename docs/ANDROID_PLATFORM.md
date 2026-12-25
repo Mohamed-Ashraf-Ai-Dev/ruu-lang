@@ -826,6 +826,29 @@ a present does not move it. A present must not move it, or an app that polls the
 decide whether to repaint would repaint on every frame and never stop. `tests/gfx_surface_gen.test.js`
 pins the contract on the host, and `fb/shim_env.c` implements it the same way.
 
+## A project's own files: `assets/`
+
+A file a program needs at run time - a model, a dictionary, a font - lives in `assets/` beside the
+entry program. `ruu build android` walks that directory and writes every file into the APK's
+`assets/`, keeping the tree, so `assets/fonts/face.bin` is the name the program asks for
+(`asset::read("fonts/face.bin")`). The release bundle carries the same files under `base/assets/`,
+which is where bundletool copies them into every APK it builds from it. A project with no `assets/`
+directory, or an `assets/` directory with nothing in it, packages nothing and builds: neither case
+changes a byte of the output.
+
+Proven by `tests/android_project_assets.test.js`: an APK built from `tests/android_assets/project`
+lists `assets/data.txt` and `assets/nested/note.txt` in `unzip -l`, the extracted entries carry the
+source files' sha256 (`a7b80aca...f63f65d8` for `data.txt`), and the program reads them back and
+prints values derived from their contents. Before that function existed, this section's packaging
+claim was a sentence naming a function that did not exist, and a 19,072,344-byte model in
+`examples/android-llm/assets/` shipped as an APK with no `assets/` entry at all.
+
+Not proven, and it is the half that decides whether a model can run on a phone: the wrapper has no
+`asset` service. Its channel dispatch answers `error unknown_service` for a service it does not know,
+so `asset::read` fails on a device until that branch is written. The read above ran against
+`tests/android_asset/fake_asset.js`, a stand-in for that service; no device run has exercised the
+Java side, because there is no Java side to exercise.
+
 ## Verifying a debug APK before you hand it to anyone
 
 Debug APKs from this toolchain carry only the APK Signature Scheme v2 block (no v1 META-INF

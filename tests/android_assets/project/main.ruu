@@ -1,0 +1,32 @@
+// The program tests/android_project_assets.test.js builds into an APK: it reads the two files the
+// build packages from `assets/` beside this file, and prints values derived from their contents, so
+// the test can compare them with the same values computed from the source files.
+import asset;
+
+fn line(tag: string, s: string) { print(tag + " " + s); }
+
+fn text_of(b: bytes) -> string {
+  return match binary::to_utf8(binary::copy(b)) { Ok(t) => { t } Err(e) => { "ERR " + e.code } };
+}
+
+fn main() {
+  match asset::read("data.txt") {
+    Ok(b) => {
+      let t = text_of(b);
+      let ls = string::split(t, "\n");
+      line("len", to_string(binary::len(b)));
+      line("lines", to_string(ls.len()));
+      line("first", ls[0]);
+      line("second", ls[1]);
+    }
+    Err(e) => { line("data", "ERR " + e.code + " " + e.message); }
+  }
+  match asset::read("nested/note.txt") {
+    Ok(b) => { line("nested", text_of(b)); }
+    Err(e) => { line("nested", "ERR " + e.code + " " + e.message); }
+  }
+  match asset::size("data.txt") {
+    Ok(n) => { line("size", to_string(n)); }
+    Err(e) => { line("size", "ERR " + e.code); }
+  }
+}

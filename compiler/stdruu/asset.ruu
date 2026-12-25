@@ -7,10 +7,20 @@
 //   if asset::exists("licence.txt") { ... }
 //
 // An app's own files live in the APK's assets/, written by the build from the `assets/` directory
-// beside the entry program (compiler/backend/apk/build_android.js, projectAssets). Android gives
-// those bytes to Java and nobody else, so this module is a call on the wrapper's file bridge:
-// the wrapper writes the bytes it read into the app directory as a temp file, answers with that
-// file's name and the byte count, and this module reads it, deletes it and hands back the bytes.
+// beside the entry program (compiler/backend/apk/build_android.js, projectAssets); the release
+// bundle carries the same files under base/assets/, which is where bundletool copies them from.
+// Android gives those bytes to Java and nobody else, so reading one is a call on the wrapper's
+// `asset` service: the wrapper writes the bytes it read into the app directory as a temp file,
+// answers with that file's name and the byte count, and this module reads it, deletes it and hands
+// back the bytes.
+//
+// WHAT IS PROVEN AND WHAT IS NOT. The packaging is proven: a project with `assets/` builds an APK
+// whose entries are the source files' bytes, and this module's side of the read is proven against a
+// stand-in for the wrapper (tests/android_project_assets.test.js, tests/android_asset.test.js). The
+// wrapper has no `asset` service: its channel dispatch answers `error unknown_service` to a service
+// it does not know, so on a device every call below fails until that branch exists. The stand-in is
+// not a device run, and the sentence that used to be here named a build function that did not exist
+// either - which is how a 19 MB model in examples/android-llm shipped as nothing.
 //
 // Rules:
 // - `read_range` seeks in the asset itself, so a 20 MB data file can be read 200 bytes at a time
