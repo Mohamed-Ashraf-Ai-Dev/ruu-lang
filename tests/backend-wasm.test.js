@@ -1339,3 +1339,21 @@ console.log('loaded');
   assert.match(r.stdout, /loaded/);
   assert.doesNotMatch(r.stderr, /ExperimentalWarning/);
 });
+
+// A trap that names a backend must name the backend the program was BUILT for. The C runtime is one
+// text shared by llvm and wasm (compiler/backend/llvm.js), so a hard-coded "llvm" inside it reached
+// wasm builds and told the reader to look at a backend the program was not built with. Removing the
+// `#define RUU_BACKEND_NAME "wasm"` the wasm backend prepends turns this test red.
+test('a runtime trap from the shared C runtime names wasm, not llvm', opts, () => {
+  const dir = tempDir();
+  writeFileSync(join(dir, 'nul.txt'), Buffer.from([0x61, 0x00, 0x62]));
+  const path = join(dir, 'main.ruu');
+  writeFileSync(path, 'fn main() {\n  match fs::read_text("nul.txt") {\n    Result::Ok(s) => print(to_string(string::byte_len(s))),\n    Result::Err(e) => print(core::error_message(e))\n  }\n}');
+  const out = tempDir();
+  const b = spawnSync(process.execPath, ['bin/ruu.js', 'build', path, '--backend=wasm', '--out=' + out], { encoding: 'utf8' });
+  assert.equal(b.status, 0, b.stderr);
+  const r = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8', cwd: dir });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /runtime error \[std\] fs::read_text: the file contains a NUL byte, which a string cannot hold in the wasm backend/);
+  assert.doesNotMatch(r.stderr, /llvm backend/);
+});

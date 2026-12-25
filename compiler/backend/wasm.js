@@ -388,7 +388,7 @@ export default {
       if (pcre2Uses(ll) && !pcre2Lib) {
         throw new UnsupportedByBackend('wasm', llvmInternals.firstUseOfModule(unit, 'regex::'), 'this program uses regex:: and the vendored PCRE2 archive for wasm32-wasi could not be built or found: run compiler/backend/vendor/pcre2/build.sh (it needs zig), or drop the regex:: calls');
       }
-      writeFileSync(join(dir, 'ruu_rt.c'), (gen.externList.length ? '#define RUU_WASM_HOST 1\n' : '') + gcDefs + fsDefines(opts) + fsRootDef(opts) + capDefines(opts) + (minizLib ? '#define RUU_MINIZ 1\n' : '') + (pcre2Lib ? '#define RUU_PCRE2 1\n' : '') + RUU_RT_C);
+      writeFileSync(join(dir, 'ruu_rt.c'), '#define RUU_BACKEND_NAME "wasm"\n' + (gen.externList.length ? '#define RUU_WASM_HOST 1\n' : '') + gcDefs + fsDefines(opts) + fsRootDef(opts) + capDefines(opts) + (minizLib ? '#define RUU_MINIZ 1\n' : '') + (pcre2Lib ? '#define RUU_PCRE2 1\n' : '') + RUU_RT_C);
       // A compiler that dies (a signal, usually the out-of-memory kill on a function with very many
       // locals) or fails must reach the user as a build refusal that names the step, the signal and
       // a memory hint, not as an internal error.
