@@ -3454,7 +3454,7 @@ export class Checker {
         const fields = enumInfo.variants.get(vname);
         if (!fields) return this.err('E0212', `enum '${st.name}' has no variant '${vname}'${this.didYouMeanVariant(st.name, vname)}`, p);
         if (fields.length !== p.elems.length) {
-          return this.err('E0212', `variant '${vname}' has ${fields.length} field(s), pattern has ${p.elems.length}`, p);
+          return this.err('E0212', `variant '${vname}' has ${fields.length} field(s), pattern has ${p.elems.length}${vname === 'Err' && fields.length === 1 ? ': the error is one value - match `Result::Err(e)`, then read it with `core::error_code(e)` and `core::error_message(e)`' : ''}`, p);
         }
         let irrefutable = true;
         p.elems.forEach((sp, i) => {
@@ -3478,7 +3478,10 @@ export class Checker {
 
   patMismatch(st, what, p) {
     const deref = st.k === 'ref' && st.inner.k !== 'named' ? `; match on the value behind the reference instead (write *name)` : '';
-    this.err('E0212', `${/^[aeiou]/i.test(what) ? 'an' : 'a'} ${what} pattern cannot match ${ty.show(st)}${deref}`, p);
+    // An optional's patterns are spelled lower case, and `Some(x)` is the spelling a reader
+    // carries over from the language they came from: name the two that exist.
+    const optional = st.k === 'opt' && what === 'enum variant' ? '; an optional is matched with the lower-case patterns `some(x)` and `none`' : '';
+    this.err('E0212', `${/^[aeiou]/i.test(what) ? 'an' : 'a'} ${what} pattern cannot match ${ty.show(st)}${deref}${optional}`, p);
   }
 
   // After a type error, still declare names so later uses don't cascade into "unknown name".
