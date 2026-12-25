@@ -1,0 +1,13 @@
+// A TEMPORARY HANDED STRAIGHT TO A READ-ONLY BUILTIN. The retention walk clears the argument when it
+// can prove the callee keeps nothing, and the free of the caller's block is what the counter sees as
+// a slope. This row asserts the slope is ZERO at two sizes AND that the native program prints what
+// the interpreter prints, so a fixture that quietly stopped calling the builtin cannot pass as flat.
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = match string::parse_int(a[0]) { Result::Ok(x) => x, Result::Err(e) => 0 as int64 };
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n { acc = acc + string::byte_len("ab" + to_string(i)) as int64; i += 1; }
+  print("acc " + to_string(acc));
+  return core::ok(());
+}
