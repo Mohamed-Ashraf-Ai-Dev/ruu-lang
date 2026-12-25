@@ -1,13 +1,25 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // THE SETTINGS SCREEN, DRAWN ON THE HOST: a luminance map and the raw pixels.
+//
+// HOW TO RUN IT ON A CLEAN CHECKOUT. It needs THREE module roots: font_plex and font_data live under
+// examples/android-perf and nothing in this directory declares them, so without the third root this
+// file fails E0401 on both and reads as a broken proof rather than an unconfigured one.
 //   RUU_ZIG=<zig> node bin/ruu.js build apps/mawaqit/proof/frame_settings.ruu --backend=llvm \
-//     --link=<hostshim .o> --cap=env --module-root=engine/gpu/android --module-root=apps/mawaqit --out=<dir>
+//     --out=<dir> --module-root=apps/mawaqit --module-root=engine/gpu \
+//     --module-root=examples/android-perf
+//   <dir>/program > frame_settings.txt
+// AND IT HAS TO BE BUILT, NOT `ruu run`: gfx is extern "C", so the interpreter stops at
+// engine/gpu/gfx.llvm.ruu with "extern C functions need the native llvm backend". measure() runs
+// before the first draw, which is why the foot_room numbers print from either route and only the
+// frames need the build.
 //
 // The main screen has proof/frame_render.ruu; this is the same thing for the screen the settings
 // affordance lives on, because an affordance is a thing you look at. It draws the app's own
-// draw_settings at k = 1 (360x688) twice: once with no row pressed and once with row 1 pressed, so
-// the pressed state a tap produces is in the picture instead of described in a commit message.
-// The hex dump is at full resolution so the frame can be looked at as an image, not only as a map.
+// draw_settings three times: at k = 1 (360x688) with no row pressed and with row 1 pressed, so the
+// pressed state a tap produces is in the picture instead of described in a commit message, and at
+// k = 3 on a 1080x2340 phone, because the footer's provenance lines are read at 1:1 and that is the
+// only scale a screenshot of the phone shows. The hex dump is at full resolution so the frame can be
+// looked at as an image, not only as a map.
 import gfx;
 import kitfont;
 import ttf;
