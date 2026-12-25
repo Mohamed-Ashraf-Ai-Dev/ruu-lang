@@ -1,0 +1,94 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The block decoders on hand-built blocks, so the arithmetic is pinned without a model file:
+// a wrong scale decode, a wrong nibble order or a wrong sign shows up as a named failure.
+//
+// Note on building bytes: binary::u8(v) is one byte and binary::concat joins in order, so a
+// block starts at its first byte - an initial empty binary::u8(0) would shift everything by one.
+import gguf_quant;
+
+fn check(ok: bool, what: string, fails: &mut Vec<int64>) {
+  if !ok { print("FAIL " + what); fails.push(1); }
+}
+
+fn near(a: float64, b: float64) -> bool {
+  var d = a - b;
+  if d < 0.0 { d = 0.0 - d; }
+  return d < 1.0e-12;
+}
+
+fn main() {
+  var fails: Vec<int64> = Vec::new();
+
+  // Q8_0: binary16 scale 1.0 (0x3C00 little-endian: 0x00 then 0x3C), then the signed bytes
+  // -16..15 in order.
+  var q8 = binary::u8(0x00);
+  q8 = binary::concat(q8, binary::u8(0x3C));
+  var i: int64 = -16;
+  while i < 16 {
+    var b = i;
+    if b < 0 { b += 256; }
+    q8 = binary::concat(q8, binary::u8(b as uint8));
+    i += 1;
+  }
+  check(binary::len(q8) == 34, "a Q8_0 block is 34 bytes", &mut fails);
+  match gguf_quant::decode(q8, 8, 0, 32) {
+    Ok(v) => {
+      check(v.len() == 32, "Q8_0 decodes 32 values", &mut fails);
+      check(v[0] == -16.0 && v[15] == -1.0 && v[16] == 0.0 && v[31] == 15.0, "Q8_0 signed bytes", &mut fails);
+    },
+    Err(e) => check(false, "Q8_0 decode failed: " + e.code, &mut fails)
+  }
+
+  // Q4_0: scale 1.0, then 16 bytes of nibbles. Byte 0x98 is low 8 -> 0 and high 9 -> 1.
+  var q4 = binary::u8(0x00);
+  q4 = binary::concat(q4, binary::u8(0x3C));
+  var j: uint64 = 0;
+  while j < 16 { q4 = binary::concat(q4, binary::u8(0x98)); j += 1; }
+  check(binary::len(q4) == 18, "a Q4_0 block is 18 bytes", &mut fails);
+  match gguf_quant::decode(q4, 2, 0, 32) {
+    Ok(v) => {
+      check(v.len() == 32, "Q4_0 decodes 32 values", &mut fails);
+      check(v[0] == 0.0 && v[15] == 0.0 && v[16] == 1.0 && v[31] == 1.0, "Q4_0 nibble order and offset", &mut fails);
+    },
+    Err(e) => check(false, "Q4_0 decode failed: " + e.code, &mut fails)
+  }
+
+  // F16: 1.0, -2.0, and the smallest positive subnormal.
+  var f16 = binary::u8(0x00);
+  f16 = binary::concat(f16, binary::u8(0x3C));
+  f16 = binary::concat(f16, binary::u8(0x00));
+  f16 = binary::concat(f16, binary::u8(0xC0));
+  f16 = binary::concat(f16, binary::u8(0x01));
+  f16 = binary::concat(f16, binary::u8(0x00));
+  match gguf_quant::decode(f16, 1, 0, 3) {
+    Ok(v) => check(v[0] == 1.0 && v[1] == -2.0 && near(v[2], 5.960464477539063e-08), "F16 bits to float64", &mut fails),
+    Err(e) => check(false, "F16 decode failed: " + e.code, &mut fails)
+  }
+
+  // A dot product against a quantised row, and the refusals that keep a wrong call loud.
+  var x: Vec<float64> = Vec::new();
+  var k: uint64 = 0;
+  while k < 32 { x.push(1.0); k += 1; }
+  match gguf_quant::dot_row(&x, q8, 8, 0, 32) {
+    Ok(sum) => check(sum == -16.0, "Q8_0 row sum of -16..15 is -16", &mut fails),
+    Err(e) => check(false, "dot_row failed: " + e.code, &mut fails)
+  }
+  match gguf_quant::dot_row(&x, q4, 2, 0, 32) {
+    Ok(sum) => check(sum == 16.0, "Q4_0 row sum is 16", &mut fails),
+    Err(e) => check(false, "dot_row Q4_0 failed: " + e.code, &mut fails)
+  }
+  match gguf_quant::decode(q8, 8, 0, 30) {
+    Ok(v) => check(false, "a partial block was accepted", &mut fails),
+    Err(e) => check(e.code == "quant::count", "partial block is quant::count", &mut fails)
+  }
+  match gguf_quant::decode(q8, 7, 0, 32) {
+    Ok(v) => check(false, "an unsupported type was accepted", &mut fails),
+    Err(e) => check(e.code == "quant::type", "unknown type is quant::type", &mut fails)
+  }
+  match gguf_quant::decode(q8, 8, 0, 4096) {
+    Ok(v) => check(false, "a range past the end was accepted", &mut fails),
+    Err(e) => check(e.code == "quant::bounds", "range past the end is quant::bounds", &mut fails)
+  }
+
+  if fails.len() == 0 { print("QUANT PASS"); } else { print("QUANT FAIL " + to_string(fails.len())); }
+}
