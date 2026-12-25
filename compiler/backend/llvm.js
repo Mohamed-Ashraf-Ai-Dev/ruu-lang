@@ -820,6 +820,15 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
       return;
     }
     if (n.type === 'Index' && isV(n.object)) { mentions++; allowed++; walk(n.index); return; }
+    // A BORROW OF THE PARAMETER CANNOT HAND OUT OWNERSHIP. `total(&v)` takes a reference to v; the
+    // callee may read through it and may not free it, whatever it does with the reference, so the
+    // block is still the caller's and the drop is still allowed. This is a fact about the mention's
+    // own parent, decided without asking the callee anything - which is why it belongs here and not
+    // in the call branch below: that branch needs the generator, and this pass runs before
+    // dropParams exists, so asking it there answered wrong (2 blocks a call and passthru-local red).
+    // A borrow the callee KEEPS past the call is a lifetime question, and borrowClearedAt still
+    // answers that one at the call site.
+    if (n.type === 'Borrow' && isV(n.operand)) { mentions++; allowed++; return; }
     // `f(&mut v)` where f provably keeps nothing at that parameter: the borrow cannot outlive the
     // call, so the local still owns its buffer and can be freed at the block's end. A borrow the
     // callee could keep vetoes, exactly as any other escape does.
@@ -6569,6 +6578,12 @@ export class Generator {
         if (drop.has(i)) return;
         const t = sig.params[i]?.ty;
         if (!t || t.k !== 'named' || t.kind !== 'struct') return;
+        // A VEC IS NOT A PLAIN STRUCT, and this rule frees the OUTER block only - which for a Vec is
+        // its header, leaving the buffer behind. That half-free is wrong on its own terms, whether or
+        // not anything else is broken, so this rule refuses a Vec outright and leaves it to the Vec
+        // rule above. Measured before this: 1.00 block / 24.0 B a call for a body that reads its Vec
+        // parameter through a borrow, tests/vec_param_drop/borrow_*.ruu.
+        if (isVecTy(t)) return;
         // The same guard the Let rules use: only field reads, or passed by value to a callee
         // that drops that parameter without the read being an $owned move. Strictness here was
         // measured to leak (probe h5): inner frees the copy, nobody frees the original.
@@ -8528,7 +8543,11 @@ class FnGen {
       this.scope.set(p.name, { ptr, lty, ruuTy: typeName(ty), ty });
     });
     // S1b: the parameters this function owns and frees on every exit (the caller passes an owned Vec).
-    for (const i of this.sig.dropParams ?? []) this.frees().push({ name: f.params[i].name, vec: true });
+    // THE EXIT PATH ASKS WHETHER THE PARAMETER WAS BORROWED, and a Vec parameter read through a
+    // borrow always was. Without the answer the entry is skipped at the exit and the parameter is
+    // freed at the block end only - which for a body that returns is never. The struct path below
+    // asks paramBorrowsCleared for the same reason; the Vec path did not ask at all.
+    for (const i of this.sig.dropParams ?? []) this.frees().push({ name: f.params[i].name, vec: true, borrowCleared: paramBorrowsCleared(this.g, f, f.params[i].name) });
     for (const i of this.sig.dropStructParams ?? []) {
       // The parameter is a private copy: the call site deep-copies a by-value aggregate argument, and
       // a moved one hands its block over with the same clone behind it. So the copy owns the blocks
