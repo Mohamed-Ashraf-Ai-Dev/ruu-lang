@@ -1,0 +1,7 @@
+// Crypto natives: a digest and a secret.
+// Evidence for one line of docs/BACKENDS.md's compiled subset: every backend must run this
+// program and print the same bytes. conformance/run.js is what makes that claim measured.
+fn main() {
+  print(crypto::to_hex(crypto::sha256(crypto::utf8("ruu"))));
+  print(to_string(crypto::secret_len(crypto::secret_from_bytes(crypto::utf8("key")))));
+}

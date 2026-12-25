@@ -1,0 +1,11 @@
+// Floats: float64, float32, a special value.
+// Evidence for one line of docs/BACKENDS.md's compiled subset: every backend must run this
+// program and print the same bytes. conformance/run.js is what makes that claim measured.
+fn main() {
+  let a: float64 = 0.1;
+  let b: float32 = 1.5;
+  print(to_string(a + 0.2));
+  print(to_string(b * 2.0));
+  print(to_string(float::sqrt(9.0)));
+  print(to_string(float::nan()));
+}

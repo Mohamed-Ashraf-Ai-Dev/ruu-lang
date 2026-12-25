@@ -1,0 +1,10 @@
+// References: &T and &mut T through a parameter.
+// Evidence for one line of docs/BACKENDS.md's compiled subset: every backend must run this
+// program and print the same bytes. conformance/run.js is what makes that claim measured.
+fn bump(x: &mut int32) { *x += 1; }
+fn read(x: &int32) -> int32 { return *x; }
+fn main() {
+  var n: int32 = 1;
+  bump(&mut n);
+  print(to_string(read(&n)));
+}
