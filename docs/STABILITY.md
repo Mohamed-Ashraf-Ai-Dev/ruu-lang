@@ -1,8 +1,10 @@
 # Stability
 
 This page says what this build is good for, what it is not, and what it does not have. It is
-written to be useful before it is flattering: this is version 1.0.0 (the build id is printed by
-`ruu --version`), and nothing here is a promise about a later version.
+written to be useful before it is flattering. It describes the tree at commit `770d648a`; the
+version and build id are whatever `ruu --version` prints for the tree you are holding, and nothing
+here is a promise about a later version. This line used to say "this is version 1.0.0", which was
+true when it was written and was two releases out of date when it was found.
 
 Before 1.0.0 a minor bump could break source compatibility on purpose
 (docs/RELEASING.md). "Stable" below means: it is tested, several parts of the compiler and
