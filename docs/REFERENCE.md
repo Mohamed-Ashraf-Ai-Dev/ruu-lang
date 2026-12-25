@@ -757,7 +757,13 @@ argument out; the omitted parameter takes the declared value. The default is a c
 declaration supplies, so it is copied into the call rather than evaluated there - a string default
 is a pointer into the program's own data, so it owns no block and nobody frees it - and anything
 that calls or names something is refused (E0239). A parameter with no default must still be given.
-
+A call may also name the parameter it is filling, `greet(name = "mona")`, and then the order of the
+named arguments does not matter. Positional arguments still come first: a positional argument after
+a named one is refused (E0241), as is the same parameter given twice (E0241). A name that is not a
+parameter of the callee is refused with the nearest parameter named (E0240); if that name is a
+variable in scope the message names the parentheses instead, because `f((x = 1))` is the assignment
+the writer meant. Names are matched in the checker against the callee's signature, so a named
+argument reaches a function, a method and a call through `&dyn Trait` alike, and no backend sees it.
 ```ruu
 fn greet(name: string, greeting: string = "ahlan") -> string { return greeting + " " + name; }
 
