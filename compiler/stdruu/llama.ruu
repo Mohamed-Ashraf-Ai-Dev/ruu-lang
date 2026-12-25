@@ -114,6 +114,13 @@ fn locate(blob: bytes, h: &gguf::Header, name: string, width: uint64, height: ui
 // 24.6M values, 196 MB as float64, and holding it whole is what kept a 110M model from running.
 fn dense_limit() -> uint64 { return 262144; }
 
+// The output projection is the one large tensor every token needs, and the block-at-a-time product
+// pays for it on every token: 32,000 rows of 288 at 15M, 32,000 rows of 768 at 110M. Held decoded
+// it is 74 MB as float64 at 15M and 196 MB at 110M, so the budget is what decides - a model whose
+// output projection fits is faster per token and holds the difference, and one that does not is
+// left on the block path. Both numbers are measured; this is a trade, not a free win.
+fn held_budget() -> uint64 { return 12582912; }
+
 // Rows `first` to `first + count` of a tensor, decoded. Used for the embedding table, where only
 // the prompt's own rows are ever needed.
 fn rows(blob: bytes, w: &W, first: uint64, count: uint64) -> Result<Vec<float64>> {
@@ -328,7 +335,8 @@ pub fn prepare(blob: bytes, h: &gguf::Header, cfg: &Config) -> Result<Runner> {
     let dims = &h.tensors[i].dimensions;
     var n: uint64 = 1;
     for d in 0..dims.len() { n *= dims[d]; }
-    if n <= dense_limit() {
+    let is_output = h.tensors[i].name == "output.weight";
+    if n <= dense_limit() || (is_output && n <= held_budget()) {
       cache.push(tensor_values(blob, h, i)?);
       have.push(1);
     } else {
