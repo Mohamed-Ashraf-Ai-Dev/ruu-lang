@@ -11,8 +11,9 @@
 //   inner_*  2 blocks / 4112 B at both sizes, ruu_rt_release_local in the IR
 //   return_* 2002 / 4002 blocks, 68112 / 132112 B, no release_local in the IR
 //            = 1.00 block / 32.0 B per call, the declared leak.
-// A DECLARED LEAK, PENDING THE CELL'S HANDED-OUT BIT - not an accepted state. Pinned at exactly
-// 1.00 block / 32.0 B a call so the fix turns this row red and has to be recorded.
+// THIS ONE USED TO LEAK 1.00 block / 32.0 B a call, and the row that held that number still holds it:
+// the exit path now releases the cell (ruu_rt_release_local), and the numbers it read before are kept
+// in the test so a return of the leak fails there rather than in a profile.
 fn step(i: int64) -> int64 {
   var s = to_string(i);
   s = s + "b";

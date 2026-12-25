@@ -9343,11 +9343,16 @@ class FnGen {
     for (let i = st.length - 1; i >= downTo; i--) {
       const f = st[i];
       const slot = this.scope.get(f.name);
-      // An append cell is not released on an early exit: the value leaving the frame may be the
-      // one the cell still holds, and the cell cannot tell that from a value nobody kept. Leaking
-      // it on a return, break or continue is the safe direction; the normal block end still frees
-      // what the cell owns.
-      if (f.appendCell) continue;
+      // AN APPEND CELL IS RELEASED ON AN EARLY EXIT, and the cell can tell: every read that hands
+      // the buffer out runs ruu_rt_share_local first, which clears the record, and the release frees
+      // only what the record still holds (ruu_rt_release_local: `if (s->data)`). So a buffer that
+      // left the frame is already NULL here and this frees nothing, while a cell that still owns its
+      // buffer - the ordinary `var s = ...; s = s + ...; return len(s)` - gets it back instead of
+      // leaking 1.00 block / 32.0 B a call.
+      if (f.appendCell) {
+        if (slot && slot.append) this.ins(`  call void @ruu_rt_release_local(ptr ${slot.append})`);
+        continue;
+      }
       // The exit path asks the same question the block end asks, through the same predicate: a slot
       // that was handed a borrow, or whose value a handoff moved out, does not own what it holds
       // here, and freeing it releases somebody else's block.
