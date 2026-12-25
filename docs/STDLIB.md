@@ -1423,6 +1423,37 @@ fn main() {
 before a vowel, a lam-alef ligature), combining marks, an emoji with a variation selector, a ZWJ
 family sequence, regional-indicator flags, CRLF as one cluster, and reversing a mixed string.
 
+## Bundled Ruu modules: `hash`
+
+Checksums in pure Ruu (`import hash;`), the same numbers on every backend, each checked against the
+published vector for its algorithm. `fnv1a32` is FNV-1a 32-bit and `adler32` is Adler-32 from
+RFC 1950; both read the string as its UTF-8 bytes and return the 32-bit result as an `int64` in
+0 .. 4294967295, so nothing wraps and nothing goes negative.
+
+CRC-32 is deliberately not here: `binio::crc32` already computes it with the zlib polynomial, and a
+second implementation of one checksum would be two answers to one question.
+
+```ruu
+import hash;
+
+fn main() {
+  print(to_string(hash::fnv1a32("")));
+  print(to_string(hash::fnv1a32("foobar")));
+  print(to_string(hash::adler32("Wikipedia")));
+}
+```
+
+```text
+2166136261
+3214735720
+300286872
+```
+
+The first two are the published FNV-1a 32-bit vectors (`0x811c9dc5` and `0xbf9cf968`) and the third
+is the published Adler-32 vector for `"Wikipedia"` (`0x11e60398`). With `comptime` these compose into
+the everyday use - `comptime const ORDER_V1: int64 = hash::fnv1a32("order:v1:item,qty,price");` is a
+format id that cannot drift from the description it is derived from.
+
 ## Bundled Ruu modules: `binio`
 
 Binary integers in pure Ruu (`import binio;`), the same bytes on every backend. `binary::` reads

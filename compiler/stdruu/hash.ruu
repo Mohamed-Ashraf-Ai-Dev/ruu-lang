@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// hash:: checksums in pure Ruu, so every backend computes the same number with no emitter work.
+//
+// Every function here is checked against the published vector for its algorithm, which is the whole
+// point of a hash library: a checksum nobody can look up is a number the program agrees with itself
+// about. The vectors are in tests/hash_vectors.test.js and in the header of each function.
+//
+// CRC-32 is NOT here: binio::crc32 already computes it with the zlib polynomial, and a second
+// implementation of one checksum in two modules is two answers to one question - the same reason
+// there is no string::byte_at beside binary::get. A reader who wants CRC-32 wants binio.
+//
+// The input is a string, read as its UTF-8 bytes: binary::from_utf8 gives the bytes and binary::get
+// reads one, which is the only byte access the language has and is enough. All three algorithms are
+// 32-bit and are returned as int64 in the range 0 .. 4294967295, so the caller never has to think
+// about signedness; the masking inside each loop is what keeps the arithmetic in range without
+// wrapping traps.
+
+fn byte_at(b: bytes, i: int64) -> int64 {
+  match binary::get(b, i as uint64) {
+    Ok(x) => { return x as int64; }
+    Err(e) => { return 0; }
+  }
+  return 0;
+}
+
+// FNV-1a 32-bit. Published vectors: "" -> 0x811c9dc5 (2166136261), "foobar" -> 0xbf9cf968
+// (3214735720), from the FNV specification's test table.
+pub fn fnv1a32(text: string) -> int64 {
+  let b = binary::from_utf8(text);
+  let n = binary::len(b) as int64;
+  var h: int64 = 2166136261;
+  var i: int64 = 0;
+  while (i < n) {
+    h = ((h ^ byte_at(b, i)) * 16777619) & 4294967295;
+    i = i + 1;
+  }
+  return h;
+}
+
+// Adler-32 (RFC 1950). Published vector: "Wikipedia" -> 0x11e60398 (300286872).
+pub fn adler32(text: string) -> int64 {
+  let b = binary::from_utf8(text);
+  let n = binary::len(b) as int64;
+  var a: int64 = 1;
+  var s: int64 = 0;
+  var i: int64 = 0;
+  while (i < n) {
+    a = (a + byte_at(b, i)) % 65521;
+    s = (s + a) % 65521;
+    i = i + 1;
+  }
+  return (s << 16) | a;
+}

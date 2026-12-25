@@ -4,6 +4,14 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased
 
+- **A `hash` module: FNV-1a 32-bit and Adler-32, in pure Ruu.** `import hash;` gives
+  `hash::fnv1a32(s)` and `hash::adler32(s)`, written in the language so every backend computes the
+  same number with no emitter work. Each is checked against its published vector on all four
+  backends (`""` -> 2166136261 and `"foobar"` -> 3214735720 for FNV-1a, `"Wikipedia"` -> 300286872
+  for Adler-32), and CRC-32 stays where it already was, in `binio::crc32`, rather than gaining a
+  second implementation. Composed with `comptime`, a format id is one line:
+  `comptime const ORDER_V1: int64 = hash::fnv1a32("order:v1:item,qty,price");`.
+
 - **`comptime` constants: a value computed while the program is compiled.** `comptime const CHECK:
   int64 = sum_squares(100);` runs the function at compile time and bakes `338350` into the program
   as a literal, so a table, a checksum or a mask costs nothing at run time. The expression may call
