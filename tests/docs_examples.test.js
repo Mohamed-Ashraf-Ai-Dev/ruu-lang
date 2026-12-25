@@ -29,24 +29,46 @@ const MODULE_ROOTS = ['compiler/stdruu', 'engine/gpu'].map((d) => `--module-root
 //                  run time: it must fail, and the text fence under it is the diagnostic it prints
 //   ruu fragment   an excerpt shown for shape, not a program on its own
 //
-// Anything else (text, sh, json, console, ebnf) is prose or output and is not compiled.
-const FENCE = /^```([^\n`]*)\n([\s\S]*?)^```[ \t]*$/gm;
+// Anything else (text, sh, json, console, ebnf) is prose or output and is not compiled. A label
+// that is none of these is an error below rather than a silent pass: a fence nothing can classify
+// is a program nobody compiles.
+const PROSE = new Set(['text', 'json', 'ebnf', 'sh', 'bash', 'c', 'console']);
+
+// A fence may be indented inside a list item or a blockquote. This matcher used to be anchored at
+// column 0, and the consequence was not a skip: an indented fence was never seen at all, so its
+// program never compiled and the run stayed green. That is how `-> unit` sat in docs/FFI.md
+// through a green 181-test run. The indent is markdown nesting, not program text, so it comes off
+// the body before the body is compiled.
+const FENCE = /^([ \t]*)```([^\n`]*)\n([\s\S]*?)^[ \t]*```[ \t]*$/gm;
 
 function fences(md) {
   const out = [];
   let m;
-  while ((m = FENCE.exec(md))) out.push({ lang: m[1].trim(), src: m[2] });
+  while ((m = FENCE.exec(md))) {
+    const indent = m[1];
+    const src = m[3]
+      .split('\n')
+      .map((line) => (indent && line.startsWith(indent) ? line.slice(indent.length) : line))
+      .join('\n');
+    out.push({ lang: m[2].trim(), src });
+  }
   return out;
 }
 
 const cases = [];
 const unlabelled = [];
+const unknown = [];
+const fragments = [];
 for (const doc of docs) {
   const all = fences(readFileSync(join(process.cwd(), doc), 'utf8'));
   all.forEach((f, i) => {
     if (!f.lang) { unlabelled.push(`${doc} fence ${i + 1}`); return; }
     const m = /^ruu(?: (check|fragment)|-fail)?$/.exec(f.lang);
-    if (!m || m[1] === 'fragment') return;
+    if (!m) {
+      if (!PROSE.has(f.lang.split(/\s+/)[0])) unknown.push(`${doc} fence ${i + 1} (${f.lang})`);
+      return;
+    }
+    if (m[1] === 'fragment') { fragments.push({ doc, i }); return; }
     const next = all[i + 1];
     const under = next?.lang === 'text' ? next.src : null;
     if (m[1] === 'check') cases.push({ doc, i, src: f.src, mode: 'check', claim: null });
@@ -57,6 +79,24 @@ for (const doc of docs) {
 
 test('every fence in every page says what it is', () => {
   assert.deepEqual(unlabelled, [], `fences with no language, which the test cannot check: ${unlabelled.join(', ')}`);
+});
+
+test('every fence label is one the harness knows, so no fence passes unread', () => {
+  assert.deepEqual(unknown, [], `fences carrying a label nothing here knows, so nothing checks them: ${unknown.join(', ')}. A program is \`ruu\`, \`ruu check\` or \`ruu-fail\`; prose or output is one of ${[...PROSE].join(', ')}; an excerpt shown for shape is \`ruu fragment\`, and those are pinned below.`);
+});
+
+// The fences that are not programs, each with the reason it cannot be one. This list is the
+// marker: a fragment is a program nobody compiles, so the number of them can only grow on purpose,
+// and this is what tells the next person what the marker is for.
+const FRAGMENTS = [
+  ['docs/PACKAGES.md', 'the imports of a package entry file, shown against the package layout; the package is not on disk here'],
+  ['docs/REFERENCE.md', 'the grammar example of the import form, `import util;` alone, and no util package is on disk here'],
+];
+
+test('the only fences that are not programs are the pinned ones', () => {
+  const found = fragments.map((f) => f.doc).sort();
+  const pinned = FRAGMENTS.map(([doc]) => doc).sort();
+  assert.deepEqual(found, pinned, `there are now ${found.length} \`ruu fragment\` fences and ${pinned.length} are pinned, at ${fragments.map((f) => `${f.doc} fence ${f.i + 1}`).join(', ')}. A fragment is a program nobody compiles. If this one is a real program, label it \`ruu\` or \`ruu check\` and let it compile - that is what found \`-> unit\` in docs/FFI.md. If it is genuinely an excerpt, pin it here with the reason it cannot compile, in the same commit that adds the fence.`);
 });
 
 // A program that has loaded a face and still draws with the bitmap is the defect that made the first
