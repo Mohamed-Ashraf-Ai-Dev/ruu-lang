@@ -42,6 +42,41 @@ pub fn gold() -> uint32 { return gfx::rgb(232, 196, 116); }
 pub fn ink() -> uint32 { return gfx::rgb(240, 244, 250); }
 pub fn muted() -> uint32 { return gfx::rgb(176, 188, 206); }
 pub fn on_gold() -> uint32 { return gfx::rgb(16, 22, 32); }
+// A WARNING IS NOT THE ACCENT. Gold was on the place name, on the next prayer's name, on the card's
+// time and on a blocked-notifications warning at once, so nothing on the screen could read as "this
+// matters" - a colour on four unrelated things is a colour on none of them. Gold now means the time
+// and nothing else; the warning gets this, which is warm enough to read as a warning and far enough
+// from gold not to be mistaken for it.
+pub fn warn() -> uint32 { return gfx::rgb(255, 176, 102); }
+
+// ---- WHICH COLOUR EACH PIECE OF TEXT TAKES, in one place ----
+// These exist so proof/contrast_test.ruu can ask the screen what it draws instead of keeping a copy
+// of the answers: a test with its own idea of the colours agrees with the bug it was written to
+// catch. The rules they encode:
+//   gold     the card's time, and nothing else
+//   ink      every prayer's name and every time, and BOTH halves of the highlighted row
+//   muted    labels, the date, the qibla line, the place name, sunrise
+//   warn     the status line when the person has to act
+//
+// THE HIGHLIGHTED ROW IS INK ON BOTH HALVES, and that is the contrast fix. Its name used to be gold
+// on the highlighted fill (3.70:1) and, when Sunrise is the next slot, its time was muted on that
+// same fill (3.21:1): the row that tells you which prayer is next was the least readable text on the
+// screen, and it failed in two different states. The fill already says which row is next; the row's
+// own text only has to be readable on it.
+pub fn place_colour() -> uint32 { return muted(); }
+pub fn status_colour(action: bool) -> uint32 {
+  if action { return warn(); }
+  return muted();
+}
+pub fn row_text_colour(is_next: bool, is_prayer: bool) -> uint32 {
+  if is_next { return ink(); }
+  if is_prayer { return ink(); }
+  return muted();
+}
+pub fn row_fill(is_next: bool) -> uint32 {
+  if is_next { return card_hi(); }
+  return card();
+}
 
 // A surface with an edge: the ring first, then the fill inset by the ring's width.
 pub fn surface(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, rad: int32, k: float64, fill: uint32) {
@@ -105,7 +140,7 @@ pub fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings,
   let qib_line = fittext::fit(fk, qibla_line(pl), qib_px, right - text_w(fk, date_line, date_px) - (r(k, 12.0) as int64) - left);
   text(c, fk, title, right, line_top, title_px, ink(), 1);
   text(c, fk, date_line, right, r(k, 60.0) as int64, date_px, muted(), 1);
-  text(c, fk, name_line, left, line_top, name_px, gold(), 0);
+  text(c, fk, name_line, left, line_top, name_px, place_colour(), 0);
   text(c, fk, qib_line, left, r(k, 58.0) as int64, qib_px, muted(), 0);
 
   let cy = r(k, 92.0) as int32;
@@ -117,7 +152,7 @@ pub fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings,
     text(c, fk, prayer::slot_name(next), right - r(k, 18.0) as int64, (cy + r(k, 38.0)) as int64, r(k, 34.0) as int64, ink(), 1);
     let hm = prayer::format_hm(mins, st.twelve);
     let hm_px = r(k, 40.0) as int64;
-    let after_px = r(k, 15.0) as int64;
+    let after_px = r(k, 14.0) as int64;
     let card_left = left + r(k, 18.0) as int64;
     let card_right = right - r(k, 18.0) as int64;
     let after_max = card_right - text_w(fk, hm, hm_px) - (r(k, 12.0) as int64) - card_left;
@@ -131,7 +166,7 @@ pub fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings,
   // WHAT THE PERSON READS, not what the log says. The machine line (armed/kind/cancelled) goes to
   // logcat only; this screen carries Arabic and the device's own state.
   let status = app::status_text(st.notify, perm, alarm_perm, armed);
-  let status_col = if app::status_is_action(st.notify, perm, alarm_perm) { gold() } else { muted() };
+  let status_col = status_colour(app::status_is_action(st.notify, perm, alarm_perm));
   // THE LINE HAS TO FIT THE CARD, WHATEVER FACE THE PHONE GIVES. These are sentences, not a fixed
   // word, and their width depends on the device's own face - the one thing this APK does not ship,
   // so no build-time check can hold it. It is cut at the last code point that fits, with an ellipsis:
@@ -155,10 +190,10 @@ pub fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings,
   while i < prayer::PRAYERS {
     let y = list_top + (row_h + gap) * (i as int32);
     let is_next = i == next;
-    surface(c, m, y, w - 2 * m, row_h, r(k, 14.0), k, if is_next { card_hi() } else { card() });
-    let name_col = if prayer::is_prayer(i) { ink() } else { muted() };
+    surface(c, m, y, w - 2 * m, row_h, r(k, 14.0), k, row_fill(is_next));
+    let name_col = row_text_colour(is_next, prayer::is_prayer(i));
     let top = (y as int64) + ((row_h as int64) - row_px) / 2 - (r(k, 4.0) as int64);
-    text(c, fk, prayer::slot_name(i), right - r(k, 18.0) as int64, top, row_px, if is_next { gold() } else { name_col }, 1);
+    text(c, fk, prayer::slot_name(i), right - r(k, 18.0) as int64, top, row_px, name_col, 1);
     text(c, fk, prayer::format_hm(prayer::slot_minutes(t, i), st.twelve), left + r(k, 18.0) as int64, top, row_px, name_col, 0);
     i += 1;
   }
@@ -166,9 +201,9 @@ pub fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings,
   let bar_y = sh as int32 - r(k, 80.0) as int32;
   let bw = r(k, 150.0) as int32;
   surface(c, m, bar_y, bw, r(k, 54.0), r(k, 14.0), k, card());
-  text(c, fk, "تغيير المدينة", (m + bw / 2) as int64, (bar_y + r(k, 15.0)) as int64, r(k, 15.0) as int64, ink(), 2);
+  text(c, fk, "تغيير المدينة", (m + bw / 2) as int64, (bar_y + r(k, 15.0)) as int64, r(k, 14.0) as int64, ink(), 2);
   surface(c, w - m - bw, bar_y, bw, r(k, 54.0), r(k, 14.0), k, card());
-  text(c, fk, "الإعدادات", (w - m - bw + bw / 2) as int64, (bar_y + r(k, 15.0)) as int64, r(k, 15.0) as int64, ink(), 2);
+  text(c, fk, "الإعدادات", (w - m - bw + bw / 2) as int64, (bar_y + r(k, 15.0)) as int64, r(k, 14.0) as int64, ink(), 2);
 }
 
 pub fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl: &prayer::Place, sw: int64, sh: int64, k: float64, perm: string) {
@@ -183,25 +218,25 @@ pub fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Setti
 
   let y0 = top;
   surface(c, m, y0, w - 2 * m, rh, r(k, 14.0), k, card());
-  text(c, fk, "المدينة", right - r(k, 18.0) as int64, (y0 + r(k, 13.0)) as int64, r(k, 13.0) as int64, muted(), 1);
+  text(c, fk, "المدينة", right - r(k, 18.0) as int64, (y0 + r(k, 13.0)) as int64, r(k, 14.0) as int64, muted(), 1);
   let row_room: int64 = (w - 2 * m - 2 * r(k, 18.0)) as int64;
   text(c, fk, fittext::fit(fk, pl.name, r(k, 20.0) as int64, row_room), right - r(k, 18.0) as int64, (y0 + r(k, 36.0)) as int64, r(k, 20.0) as int64, ink(), 1);
 
   let y1 = top + rh + gap;
   surface(c, m, y1, w - 2 * m, rh, r(k, 14.0), k, card());
-  text(c, fk, "طريقة الحساب", right - r(k, 18.0) as int64, (y1 + r(k, 13.0)) as int64, r(k, 13.0) as int64, muted(), 1);
+  text(c, fk, "طريقة الحساب", right - r(k, 18.0) as int64, (y1 + r(k, 13.0)) as int64, r(k, 14.0) as int64, muted(), 1);
   text(c, fk, fittext::fit(fk, app::method_at(st.method).name, r(k, 17.0) as int64, row_room), right - r(k, 18.0) as int64, (y1 + r(k, 36.0)) as int64, r(k, 17.0) as int64, ink(), 1);
 
   let y2 = y1 + rh + gap;
   surface(c, m, y2, w - 2 * m, rh, r(k, 14.0), k, card());
-  text(c, fk, "تنبيه الأذان", right - r(k, 18.0) as int64, (y2 + r(k, 13.0)) as int64, r(k, 13.0) as int64, muted(), 1);
+  text(c, fk, "تنبيه الأذان", right - r(k, 18.0) as int64, (y2 + r(k, 13.0)) as int64, r(k, 14.0) as int64, muted(), 1);
   // THE ROW REPORTS THE DEVICE, NOT THE TOGGLE. A person who turned the switch on and denied the
   // system permission has an app that cannot notify and a row that said "open"; on Android 13+ that
   // is the ordinary first-run outcome, so the row has to say which of the two is in the way.
   var notify_word = "مغلق";
   var notify_col = muted();
   if st.notify {
-    if perm == "granted" { notify_word = "مفتوح"; notify_col = gold(); }
+    if perm == "granted" { notify_word = "مفتوح"; notify_col = ink(); }
     else if perm == "denied_permanently" { notify_word = "ممنوع من النظام"; }
     else if perm == "not_declared" { notify_word = "غير مصرح في البناء"; }
     else { notify_word = "موقوف من النظام"; }
@@ -210,7 +245,7 @@ pub fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Setti
 
   let y3 = y2 + rh + gap;
   surface(c, m, y3, w - 2 * m, rh, r(k, 14.0), k, card());
-  text(c, fk, "نظام الساعة", right - r(k, 18.0) as int64, (y3 + r(k, 13.0)) as int64, r(k, 13.0) as int64, muted(), 1);
+  text(c, fk, "نظام الساعة", right - r(k, 18.0) as int64, (y3 + r(k, 13.0)) as int64, r(k, 14.0) as int64, muted(), 1);
   text(c, fk, if st.twelve { "١٢ ساعة" } else { "٢٤ ساعة" }, right - r(k, 18.0) as int64, (y3 + r(k, 36.0)) as int64, r(k, 18.0) as int64, ink(), 1);
 
   let foot_room: int64 = right - (m as int64);

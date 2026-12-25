@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// EVERY TEXT PAIR ON THE MAIN SCREEN, MEASURED.
+//   node bin/ruu.js run apps/mawaqit/proof/contrast_test.ruu --module-root=apps/mawaqit --module-root=engine/gpu/android
+//
+// WCAG relative luminance, the 4.5:1 floor for body text, and the colours asked of screen.ruu rather
+// than copied out of it: a test with its own idea of the colours agrees with the bug it was written
+// to catch.
+//
+// The pair that failed: the highlighted row's name was gold on the highlighted fill (3.70:1) and,
+// when Sunrise is the next slot, its time was muted on that same fill (3.21:1) - the row that tells
+// you which prayer is next was the least readable text on the screen, in two different states. The
+// row is ink on both halves now, and the two old pairs are measured at the bottom to show they still
+// fail: that is the red direction, and it is why the assertions above are worth having.
+import gfx;
+import fmath;
+import screen;
+
+fn lin(c: uint32) -> float64 {
+  let s = (c as float64) / 255.0;
+  if s <= 0.03928 { return s / 12.92; }
+  return fmath::pow((s + 0.055) / 1.055, 2.4);
+}
+
+fn lum(col: uint32) -> float64 {
+  return 0.2126 * lin(gfx::red(col)) + 0.7152 * lin(gfx::green(col)) + 0.0722 * lin(gfx::blue(col));
+}
+
+fn ratio(fg: uint32, bgc: uint32) -> float64 {
+  let a = lum(fg);
+  let b = lum(bgc);
+  var hi = a;
+  var lo = b;
+  if b > a { hi = b; lo = a; }
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+fn pair(name: string, fg: uint32, bgc: uint32) -> int64 {
+  let r = ratio(fg, bgc);
+  var ok: int64 = 0;
+  if r >= 4.5 { ok = 1; }
+  print("contrast " + name + " ratio100=" + to_string((r * 100.0) as int64) + " pass=" + to_string(ok));
+  if ok == 1 { return 0; }
+  return 1;
+}
+
+fn main() {
+  var bad: int64 = 0;
+  bad = bad + pair("card_time_gold_on_card", screen::gold(), screen::card());
+  bad = bad + pair("row_next_name_on_hi", screen::row_text_colour(true, true), screen::row_fill(true));
+  bad = bad + pair("row_next_sunrise_on_hi", screen::row_text_colour(true, false), screen::row_fill(true));
+  bad = bad + pair("row_name_on_card", screen::row_text_colour(false, true), screen::row_fill(false));
+  bad = bad + pair("row_sunrise_on_card", screen::row_text_colour(false, false), screen::row_fill(false));
+  bad = bad + pair("place_on_bg", screen::place_colour(), screen::bg());
+  bad = bad + pair("status_warn_on_card", screen::status_colour(true), screen::card());
+  bad = bad + pair("status_quiet_on_card", screen::status_colour(false), screen::card());
+  bad = bad + pair("title_ink_on_bg", screen::ink(), screen::bg());
+  bad = bad + pair("muted_on_bg", screen::muted(), screen::bg());
+
+  // THE PAIRS THE SCREEN MUST NEVER USE AGAIN, measured so the failure is a number and not a memory.
+  let g_hi = ratio(screen::gold(), screen::card_hi());
+  let m_hi = ratio(screen::muted(), screen::card_hi());
+  let both_fail = g_hi < 4.5 && m_hi < 4.5;
+  print("contrast old_pairs gold_on_hi100=" + to_string((g_hi * 100.0) as int64) + " muted_on_hi100=" + to_string((m_hi * 100.0) as int64) + " both_fail=" + to_string(both_fail));
+  if !both_fail { bad = bad + 1; }
+
+  // AND THE HIGHLIGHTED ROW IS NOT GOLD: the guard that goes red if the old pair comes back.
+  if screen::row_text_colour(true, true) == screen::gold() { bad = bad + 1; }
+  if screen::row_text_colour(true, false) == screen::gold() { bad = bad + 1; }
+  print("contrast bad=" + to_string(bad));
+}
