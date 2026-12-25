@@ -26,7 +26,7 @@ WAIT_S="${RUU_WAIT_S:-120}"
 WANT_DIMS="160 120"
 if [ -n "${RUU_DEVICE_OUT:-}" ]; then SHOTS="$RUU_DEVICE_OUT/video"
 elif [ -n "${SHOTS_DIR:-}" ]; then SHOTS="$SHOTS_DIR"
-else SHOTS="shots-video"; fi
+else SHOTS="$(mktemp -d "${TMPDIR:-/tmp}/ruu-device-XXXXXX")"; fi
 mkdir -p "$SHOTS"
 LOG="$SHOTS/log.txt"
 : > "$LOG"

@@ -42,7 +42,7 @@ APK_IN="${RUU_DEVICE_APK:-${RUU_APK:-}}"
 ACTIVITY="${RUU_ACTIVITY:-dev.ruu.app0.MainActivity}"
 if [ -n "${SHOTS_DIR:-}" ]; then SHOTS="$SHOTS_DIR"
 elif [ -n "${RUU_DEVICE_OUT:-}" ]; then SHOTS="$RUU_DEVICE_OUT/lifecycle"
-else SHOTS="shots-lifecycle"; fi
+else SHOTS="$(mktemp -d "${TMPDIR:-/tmp}/ruu-device-XXXXXX")"; fi
 WAIT_S="${RUU_WAIT_S:-25}"
 mkdir -p "$SHOTS"
 LOG="$SHOTS/log.txt"

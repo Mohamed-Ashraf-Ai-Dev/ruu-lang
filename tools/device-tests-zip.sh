@@ -34,7 +34,7 @@ PKG="${RUU_DEVICE_PACKAGE:-${RUU_PACKAGE:-${PACKAGE:-$EXPECT_PKG}}}"
 ACTIVITY="${RUU_ACTIVITY:-dev.ruu.app0.MainActivity}"
 if [ -n "${RUU_DEVICE_OUT:-}" ]; then SHOTS="$RUU_DEVICE_OUT/zip"
 elif [ -n "${SHOTS_DIR:-}" ]; then SHOTS="$SHOTS_DIR"
-else SHOTS="shots-zip"; fi
+else SHOTS="$(mktemp -d "${TMPDIR:-/tmp}/ruu-device-XXXXXX")"; fi
 WAIT_S="${RUU_WAIT_S:-40}"
 mkdir -p "$SHOTS"
 LOG="$SHOTS/log.txt"

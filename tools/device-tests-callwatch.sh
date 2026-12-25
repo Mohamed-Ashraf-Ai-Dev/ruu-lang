@@ -46,7 +46,7 @@ WAIT_S="${RUU_CALL_WAIT_S:-30}"
 PROBE_S="${RUU_CALL_PROBE_S:-3}"
 if [ -n "${SHOTS_DIR:-}" ]; then SHOTS="$SHOTS_DIR"
 elif [ -n "${RUU_DEVICE_OUT:-}" ]; then SHOTS="$RUU_DEVICE_OUT/call-watch"
-else SHOTS="shots-callwatch"; fi
+else SHOTS="$(mktemp -d "${TMPDIR:-/tmp}/ruu-device-XXXXXX")"; fi
 mkdir -p "$SHOTS"
 LOG="$SHOTS/log.txt"
 : > "$LOG"

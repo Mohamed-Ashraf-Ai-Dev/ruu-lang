@@ -34,7 +34,7 @@ WAIT_S="${RUU_WAIT_S:-120}"
 WANT_TEXT="ruu-probe-widget"
 if [ -n "${RUU_DEVICE_OUT:-}" ]; then SHOTS="$RUU_DEVICE_OUT/widget"
 elif [ -n "${SHOTS_DIR:-}" ]; then SHOTS="$SHOTS_DIR"
-else SHOTS="shots-widget"; fi
+else SHOTS="$(mktemp -d "${TMPDIR:-/tmp}/ruu-device-XXXXXX")"; fi
 mkdir -p "$SHOTS"
 LOG="$SHOTS/log.txt"
 : > "$LOG"
