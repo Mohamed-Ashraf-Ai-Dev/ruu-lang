@@ -1,0 +1,10 @@
+// The shape: split/join/replace/trim/lines at their edges - empty fields kept, an astral separator,
+// an overlapping replacement, and a trailing newline that must not make an extra line.
+fn main() {
+  print(to_string(string::split("a,,b,", ",")));
+  print(to_string(string::split("a😀b😀c", "😀")));
+  print(string::replace_all("aaa", "aa", "b"));
+  print("[" + string::trim("  x  ") + "]");
+  print(to_string(string::lines("a\nb\n")));
+  print(string::join(string::split("1 2 3", " "), "-"));
+}

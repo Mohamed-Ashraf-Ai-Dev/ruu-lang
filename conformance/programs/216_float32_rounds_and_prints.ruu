@@ -1,0 +1,12 @@
+// The shape: float32 is a distinct width. 0.1 as float32 must print the value rounded to 32 bits,
+// not the 64-bit one, and 16777216 + 1 must stay 16777216 because float32 has no gap there.
+fn main() {
+  let a: float32 = 0.1;
+  print(to_string(a));
+  let b: float32 = 1.0 / 3.0;
+  print(to_string(b));
+  print(to_string(a + 0.2));
+  print(to_string(16777216.0 + 1.0));
+  let c: float32 = 1.5;
+  print(to_string(c * 2.0));
+}
