@@ -336,6 +336,15 @@ shoot() {
   # as the job timeout allows, which is how a run spends forty minutes producing nothing. Every
   # emulator-facing call that can block now has a ceiling; a timeout writes an empty file and the
   # png check below fails on it, so the run says "no usable screenshot" instead of hanging.
+  # A DEAD APP FILED AS A FRAME IS A DIFF THAT PASSES. The 720 capture was once filed as a picture of
+  # the launcher while taps.txt said "it kept drawing at the old size", which sends the next reader to
+  # the layout code when the process was already gone. Every capture now records whether the package
+  # had a process at the instant of the screencap, so a wrong picture can be told from a wrong layout.
+  local pids
+  pids=$(timeout "${ADB_TIMEOUT:-90}" adb shell pidof "$pkg" 2>/dev/null | tr -d '\r' || true)
+  if [ -z "$pids" ]; then
+    echo "::warning::no process for $pkg before the '$png' capture (pidof empty), so this frame cannot be a picture of the app" | tee -a "$SHOTS/taps.txt"
+  fi
   timeout "${ADB_TIMEOUT:-90}" adb exec-out screencap -p > "$SHOTS/$png" || true
   if ! python3 tools/png_ok.py "$SHOTS/$png"; then
     echo "::error::no usable screenshot of $pkg for '$png': $SHOTS/$png is missing, empty, unreadable or a solid frame, so this stage has no picture to show for itself" | tee -a "$SHOTS/taps.txt"
@@ -1325,8 +1334,19 @@ EOF
   shoot "$pkg" app-720.png 0
   line=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'mawaqit resize raw=[0-9]*x[0-9]* draw=[0-9]*x[0-9]* fallback=[0-9]* k=[0-9]* frame=[0-9]*' | tail -1)
   if [ -z "$line" ]; then
-    echo "::error::$pkg printed no resize line after the surface changed size: it kept drawing at the old size, which is F6 failing, so app-720.png is not a 720-wide capture" | tee -a "$SHOTS/taps.txt"
-    cap_missed "720 frame (no resize line: it kept drawing at the old size)"
+    # WHY THERE IS NO RESIZE LINE IS THE QUESTION, AND A DEATH IS NOT A LAYOUT BUG. The last run at this
+    # capture filed the launcher and blamed "it kept drawing at the old size" while the log said
+    # "gfx swap: no EGL surface (bring-up failed)" and then "has died: fg TOP". Two lines decide which
+    # it was, and they are printed here rather than inferred later.
+    dead_pid=$(timeout "${ADB_TIMEOUT:-90}" adb shell pidof "$pkg" 2>/dev/null | tr -d '\r' || true)
+    death=$(adb logcat -d 2>/dev/null | tr -d '\r' | grep -m1 "has died" || true)
+    if [ -z "$dead_pid" ]; then
+      echo "::error::$pkg was not running after the resize (pidof empty${death:+; logcat says: $death}), so app-720.png is not a 720-wide capture of a live app: the app died rather than kept drawing" | tee -a "$SHOTS/taps.txt"
+      cap_missed "720 frame (the app was not running after the resize: pidof empty${death:+, $death})"
+    else
+      echo "::error::$pkg printed no resize line after the surface changed size while its process was alive (pid $dead_pid), so it kept drawing at the old size, which is F6 failing, and app-720.png is not a 720-wide capture" | tee -a "$SHOTS/taps.txt"
+      cap_missed "720 frame (no resize line: it kept drawing at the old size)"
+    fi
     FAILED=1
   elif echo "$line" | grep -q 'raw=720x' && echo "$line" | grep -q 'k=2'; then
     echo "720: the app reports '${line}' - a surface change mid-run re-laid out at k=2, so app-720.png is the 720-wide frame and F6 is answered" | tee -a "$SHOTS/taps.txt"
