@@ -394,6 +394,11 @@ fn run_ui() {
       }
     }
 
+    // WHICH SCREEN IS ON, SAID OUT LOUD, on both transitions. A frame diff cannot tell this screen
+    // from a tap that missed: settings_rect is 150x54 units in the bottom-right corner, next to the
+    // change-city button, and a tap that lands two pixels off changes the frame just as much - so
+    // "the picture differs from the main screen" was satisfied by a picture of the main screen with
+    // the city changed. These two lines are what a capture harness can count.
     let evs = touch::poll();
     var i: uint64 = 0;
     while i < evs.len() {
@@ -442,10 +447,12 @@ fn run_ui() {
             print("mawaqit city=" + pl.key + " alarm " + alarm_state.line);
           } else if screen::inside(&screen::settings_rect(sw, sh, k), e.x, e.y) {
             page = screen::SCREEN_SETTINGS;
+            print("mawaqit screen=settings");
           }
         } else {
           if screen::inside(&screen::back_rect(sw, sh, k), e.x, e.y) {
             page = screen::SCREEN_MAIN;
+            print("mawaqit screen=main");
           } else if screen::inside(&screen::settings_row(sw, sh, k, 0), e.x, e.y) {
             st.city = (st.city + 1) % (places::all().len() as int64);
             app::save_settings(&st);
