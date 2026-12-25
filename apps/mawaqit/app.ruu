@@ -235,7 +235,10 @@ pub fn list_layout(sh: int64, k: float64) -> ListLayout {
   // screen wins and the rows are as tall as the space allows - rows_bottom <= bar_top is the one
   // guarantee this layout has to keep, on every surface, and proof/layout_test.ruu holds it to that.
   if row_h > room { row_h = room; }
-  var row_px: int64 = ((row_h as int64) * 20) / (r(k, 62.0) as int64);
+  // THE ROW TYPE IS ON THE SAME SCALE AS EVERYTHING ELSE: 14 units, the size the design uses for a
+  // line of text, rather than a fraction of the row's height that landed on 15 and read as a size of
+  // its own beside 14 and 13.
+  var row_px: int64 = ((row_h as int64) * 14) / (r(k, 62.0) as int64);
   if row_px < r(k, 14.0) as int64 { row_px = r(k, 14.0) as int64; }
   // And the type fits the row it is in: a squeezed row with 14-unit type spills into its neighbour.
   let head = (row_h as int64) - (r(k, 4.0) as int64);

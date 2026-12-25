@@ -55,6 +55,18 @@ fi
 if ! grep -q 'probe word=latin .*same_cmap=2' /tmp/mawaqit-formprobe.txt; then
   bad "the Latin face answered at its cmap ids where it has no GSUB, so the probe's red direction is broken"
 fi
+# EVERY TEXT PAIR ON THE MAIN SCREEN, measured rather than eyeballed: WCAG luminance against the
+# colours screen.ruu reports, so the test cannot agree with a bug it was written to catch. The pair
+# that failed was the highlighted row's name in gold on the highlighted fill (3.70:1) and its time in
+# muted on the same fill when Sunrise is next (3.21:1); bad= must be 0 and the old pairs are printed
+# to show they still fail.
+if ! node bin/ruu.js run apps/mawaqit/proof/contrast_test.ruu --module-root=apps/mawaqit --module-root=engine/gpu/android > /tmp/mawaqit-contrast.txt 2>&1; then
+  bad "the contrast test did not run"
+fi
+grep -E '^contrast ' /tmp/mawaqit-contrast.txt
+if ! grep -q 'contrast bad=0' /tmp/mawaqit-contrast.txt; then
+  bad "a text pair on the main screen is below the 4.5:1 floor, or the highlighted row is gold again"
+fi
 # WHERE A MIXED LINE'S GLYPHS ACTUALLY LAND. "بعد ٣٨ د" is three runs - Arabic at level 1, the digits
 # at level 2, then the trailing space and د back at level 1 - and the rule is about the whole line,
 # not a run: reading right to left every glyph is left of the one before it, except inside an even
