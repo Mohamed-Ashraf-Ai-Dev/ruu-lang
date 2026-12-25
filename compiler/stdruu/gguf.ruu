@@ -6,7 +6,7 @@ pub struct TensorInfo {
   pub name: string,
   pub dimensions: Vec<uint64>,
   pub storage_type: int64,
-  pub offset: uint64,
+  pub offset: uint64, // relative to Header.data_offset, not to the file
 }
 
 // Raw value bounds in the metadata prefix, including any string/array framing.
@@ -49,11 +49,20 @@ fn text_size(data: bytes, pos: &mut int64) -> Result<int64> {
   return core::ok(n as int64);
 }
 
+fn as_text(raw: bytes) -> Result<string> {
+  // LLVM and WASM trap on embedded NUL; all backends report the same Result here.
+  for i in 0..binary::len(raw) {
+    let b = binary::get(raw, i)?;
+    if b == 0 { return core::err("gguf::nul", "text contains an embedded NUL; use the raw byte accessor"); }
+  }
+  return binary::to_utf8(raw);
+}
+
 fn text(data: bytes, pos: &mut int64) -> Result<string> {
   let n = text_size(data, pos)?;
   let at = take(data, pos, n)?;
   let raw = binary::slice(data, at as uint64, (at + n) as uint64)?;
-  return binary::to_utf8(raw);
+  return as_text(raw);
 }
 
 fn fixed_width(kind: int64) -> int64 {
@@ -213,7 +222,7 @@ pub fn string_array(data: bytes, entry: &Entry) -> Result<StringArray> {
 
 pub fn remaining_strings(a: &StringArray) -> uint64 { return a.remaining; }
 
-pub fn next_string(data: bytes, a: &mut StringArray) -> Result<?string> {
+pub fn next_string_bytes(data: bytes, a: &mut StringArray) -> Result<?bytes> {
   if a.remaining == 0 { return core::ok(none); }
   var pos = a.pos;
   let n = text_size(data, &mut pos)?;
@@ -221,9 +230,25 @@ pub fn next_string(data: bytes, a: &mut StringArray) -> Result<?string> {
     return core::err("gguf::size", "string exceeds its metadata entry");
   }
   let raw = binary::slice(data, pos as uint64, (pos + n) as uint64)?;
-  let value = binary::to_utf8(raw)?;
   a.pos = pos + n;
   a.remaining -= 1;
-  let result: ?string = value;
+  let result: ?bytes = raw;
   return core::ok(result);
+}
+
+// For consumers that deliberately need text. Native's NUL trap is not part of this API.
+pub fn next_string(data: bytes, a: &mut StringArray) -> Result<?string> {
+  let raw = next_string_bytes(data, a)?;
+  if raw == none { return core::ok(none); }
+  let value = as_text(raw ?? binary::zero(0))?;
+  let out: ?string = value;
+  return core::ok(out);
+}
+
+// parse_prefix has already bounded this sum against the file size.
+pub fn tensor_file_offset(h: &Header, index: uint64) -> ?uint64 {
+  if index >= h.tensors.len() { return none; }
+  let relative = h.tensors[index].offset;
+  if relative > 18446744073709551615 - h.data_offset { return none; }
+  return h.data_offset + relative;
 }
