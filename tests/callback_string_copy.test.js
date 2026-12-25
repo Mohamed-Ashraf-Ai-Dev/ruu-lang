@@ -17,8 +17,9 @@ import { llvmInternals } from '../compiler/backend/llvm.js';
 // callback runs, so the callback may keep it") - the comment is the one that is wrong.
 //
 // TWO ASSERTIONS, POINTING OPPOSITE WAYS, and both have to hold at once:
-//   read_*  a callback that only reads leaks exactly 1.00 block / 9 B per crossing - PINNED, pending
-//           the fix, so the fix turns this row red.
+//   read_*  a callback that only reads is FLAT now: the thunk frees its copy after the call, but only
+//           when the callback's body provably keeps nothing of the parameter (stringParamNotKept).
+//           The numbers it read before the fix are kept below and run against the live fixtures.
 //   keep    a callback that ALIASES the string into a global must still print it correctly after the
 //           C call returns. This is the half a leak fix breaks: freeing the copy in the thunk would
 //           free a block the program kept, which is worse than the leak.
@@ -59,14 +60,14 @@ const run = (out, so) => {
 };
 const LEAK_BEFORE_FIX = { blocks: 2000, bytes: 18000 }; // 1.00 block / 9.0 B per crossing
 
-test('a callback that only reads leaks 1.00 block / 9.0 B a crossing: DECLARED, pending the thunk fix, RED when it lands', { skip }, () => {
+test('a callback that only reads is flat: the thunk releases its copy, and the pre-fix numbers are kept', { skip }, () => {
   assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
   const so = shim(), a = lib();
   const p = run(build('read_2000', a), so), q = run(build('read_4000', a), so);
   assert.equal(p.out.trim(), 'acc 16000', 'the 2000-crossing answer');
   assert.equal(q.out.trim(), 'acc 32000', 'the 4000-crossing answer');
-  assert.equal(q.blocks - p.blocks, LEAK_BEFORE_FIX.blocks, `leaked ${q.blocks - p.blocks} blocks over 2000 extra crossings (${p.blocks} -> ${q.blocks})`);
-  assert.equal(q.bytes - p.bytes, LEAK_BEFORE_FIX.bytes, `leaked ${q.bytes - p.bytes} B over 2000 extra crossings (${p.bytes} -> ${q.bytes})`);
+  assert.equal(q.blocks - p.blocks, 0, `the crossings added ${q.blocks - p.blocks} blocks over 2000 extra crossings (${p.blocks} -> ${q.blocks})`);
+  assert.equal(q.bytes - p.bytes, 0, `the crossings added ${q.bytes - p.bytes} B over 2000 extra crossings (${p.bytes} -> ${q.bytes})`);
 });
 
 test('a callback that keeps the string still reads it after the C call returns', { skip }, () => {
@@ -83,7 +84,7 @@ test('the crossing comparator is shown able to fail in both directions', { skip 
     assert.equal(y.blocks - x.blocks, want.blocks, `leaked ${y.blocks - x.blocks} blocks, the declared leak is ${want.blocks}`);
     assert.equal(y.bytes - x.bytes, want.bytes, `leaked ${y.bytes - x.bytes} B, the declared leak is ${want.bytes}`);
   };
-  assert.throws(() => leaked(p, p, LEAK_BEFORE_FIX), /leaked 0 blocks/);          // a fix: below
+  assert.throws(() => leaked(p, p, LEAK_BEFORE_FIX), /leaked 0 blocks/);          // flat: the pre-fix numbers must be rejected
   assert.throws(() => leaked(p, { blocks: p.blocks + 3000, bytes: p.bytes + 27000 }, LEAK_BEFORE_FIX), /leaked 3000 blocks/); // a second leak: above
   void q;
 });
