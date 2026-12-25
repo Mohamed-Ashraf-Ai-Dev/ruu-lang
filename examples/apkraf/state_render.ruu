@@ -18,6 +18,20 @@
 // every subtree that is not on the path to it is shifted off the canvas, so the picture holds the
 // element and the page colour behind it and nothing else.
 //
+// THE FAILURE THIS HARNESS WAS BUILT THROUGH, worth naming because the next person adding a pass
+// here will meet it. Three times tonight a measurement looked like a pass because the thing was
+// never drawn:
+//   1. the state was set before app::rebuild, which the app overwrites, so all three pictures were
+//      one pixel-identical image and the gate was green on all of them;
+//   2. the margin around the element was 8 px, narrower than the gate's stroke limit, so the margin
+//      itself was read as a label on the element's fill and the page colour was measured as text;
+//   3. a row parked at the corner of a small canvas fell outside the scroll viewport's clip, and
+//      the selected and unselected pictures came out byte-identical to each other.
+// The pattern is the same every time: an instrument reporting on an input it did not receive. So
+// every content element is written beside an EMPTY picture of the same size, and the test refuses
+// a pair that is byte-identical before it says anything about contrast. A measurement that cannot
+// tell "drawn" from "not drawn" must not be trusted with "readable".
+//
 // WHAT THIS COVERS, AND WHAT IT DOES NOT. A kitbutton has three states and all three are here. A
 // filter chip has two and the sort chip has three labels. A row's selected state is not an element
 // state the app owns - a row is not tagged with an id - so it is covered by the device captures
@@ -139,11 +153,38 @@ fn shot(a: &mut app::App, id: int64, st: string) -> bool {
     kitbutton::apply(&mut a.sheet, &a.st);
   }
   var r = rect_of(&a.chrome, id);
-  if r.w <= 0 { r = rect_of(&a.content, id); }
   if r.w <= 0 { r = rect_of(&a.sheet, id); }
   if r.w <= 0 {
-    print("state " + to_string(id) + " " + st + " - not on this screen");
-    return false;
+    // A CONTENT ELEMENT IS DRAWN BY THE APP, NOT BY THIS HARNESS. The content tree is painted
+    // through the scroll viewport, and a row parked at the corner of a small canvas falls outside
+    // that clip: the picture came out as the page colour with the row missing, and the selected and
+    // the unselected pictures were byte-identical to each other. So the app parks the row and paints
+    // it directly, and this harness writes an EMPTY picture of the same size beside it, so the test
+    // can prove the row was drawn before it says anything about how it reads.
+    let cr = app::content_rect(a, id);
+    if cr.w <= 0 || cr.h <= 0 {
+      print("state " + to_string(id) + " " + st + " - not on this screen");
+      return false;
+    }
+    let label = label_of(&a.content, id);
+    var cc = gfx::new_canvas((cr.w + pad() * 2) as int32, (cr.h + pad() * 2) as int32);
+    let emptyName = "state_" + to_string(id) + "_" + st + ".empty.ppm";
+    app::draw_content_element(a, 0 - 1, &mut cc);
+    match fs::write_text(emptyName, gfx::ppm(&cc)) {
+      Ok(_) => {}
+      Err(err) => { print("state " + to_string(id) + " " + st + " FAILED " + emptyName); return false; }
+    }
+    let drew = app::draw_content_element(a, id, &mut cc);
+    if !drew {
+      print("state " + to_string(id) + " " + st + " - not drawn");
+      return false;
+    }
+    let name = "state_" + to_string(id) + " " + st;
+    let file = "state_" + to_string(id) + "_" + st + ".ppm";
+    match fs::write_text(file, gfx::ppm(&cc)) {
+      Ok(_) => { print("state " + to_string(id) + " " + st + " " + file + " " + label); return true; }
+      Err(err) => { print("state " + to_string(id) + " " + st + " FAILED " + file); return false; }
+    }
   }
   let label = label_of(&a.chrome, id) + label_of(&a.content, id) + label_of(&a.sheet, id);
   isolate(&mut a.chrome, id, pad(), pad());
@@ -262,6 +303,22 @@ fn main() {
     shot(&mut a, id, "dark_inactive");
     i += 1;
   }
+  // Rows: a row is not a button, its state is the app's selection. Entry 0 selected, entry 1 not.
+  app::set_dark(&mut a, false);
+  a.dirty = true;
+  a.built = false;
+  app::select_one(&mut a, 0);
+  shot(&mut a, 200 + 0, "selected");
+  shot(&mut a, 200 + 1, "unselected");
+  app::set_dark(&mut a, true);
+  a.dirty = true;
+  a.built = false;
+  shot(&mut a, 200 + 0, "dark_selected");
+  shot(&mut a, 200 + 1, "dark_unselected");
+  app::set_dark(&mut a, false);
+  // Rows are tagged by build_row with ROW_ID_BASE() + ei and drawn by app::draw_content_element,
+  // because paint_list clips to the scroll viewport and a row parked at the corner of a small
+  // canvas falls outside it - the failure described in this file's header, case 3.
   app::set_dark(&mut a, false);
 
   // The filter chips and the sort chip are taps, not buttons: their state is the app's filter and
