@@ -1488,6 +1488,26 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
     if (n.type === 'Call' && Array.isArray(n.args)) {
       const cp = n.callee;
       const cn = cp && cp.type === 'Path' && Array.isArray(cp.segments) ? qkey(g, cp.segments) : null;
+      // A METHOD CALL ON THE PARAMETER: THE CALLEE IS THE RECEIVER. The two VEC_METHODS branches above
+      // judge a receiver only when the method's name is one this file lists, and the walk of n.args
+      // below visits the arguments and never the callee expression - so for every other method the
+      // receiver was never judged and the proof answered "keeps nothing" by default. Measured on
+      // 77505b92, llvm: `fn takes(b: &B) { b.grab(); }` where `grab` stores `self.s` exits 3, and
+      // renaming the method to `fill` still exits 3 - the tell that the name was never looked at.
+      // The receiver's own parameter is judged the way a free function's is, by its resolved key.
+      if (cp && cp.type === 'Field' && rootsAtP(cp.object)) {
+        // THE RECEIVER, ASKED ABOUT AS A RECEIVER. Two keys are in play and neither is optional:
+        // fnTypes is keyed Owner::name and fnByName by the bare name, and the proof's index for a
+        // compound name counts ARGUMENTS, so the receiver is index -1 (declIdx 0). Asking with the
+        // bare name leaves the signature unfound and the answer is a veto - measured: that version
+        // turned a method that only reads into two leaked blocks a call, 1 -> 4001 blocks on
+        // methread_{2000,4000}. The declaration is passed in because the compound key misses
+        // fnByName, which is exactly what the proof's `decl` parameter is for.
+        const mdecl = g.fnByName?.get(cp.name) ?? null;
+        const owner = String(mdecl?.owner ?? typeName(cp.object.ty) ?? cp.object.ty?.name ?? '').replace(/^&(mut )?/, '');
+        const mkey = owner ? `${owner}::${cp.name}` : null;
+        if (!mkey || !nonRetainingBorrowParam(g, mkey, -1, depth + 1, seen, null, mdecl)) { ok = false; return; }
+      }
       for (let i = 0; i < n.args.length; i++) {
         if (!ok) return;
         const a = n.args[i];
