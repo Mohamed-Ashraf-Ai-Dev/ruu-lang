@@ -171,7 +171,7 @@ pub fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings,
   text(c, fk, "الإعدادات", (w - m - bw + bw / 2) as int64, (bar_y + r(k, 15.0)) as int64, r(k, 15.0) as int64, ink(), 2);
 }
 
-pub fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl: &prayer::Place, sw: int64, sh: int64, k: float64) {
+pub fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl: &prayer::Place, sw: int64, sh: int64, k: float64, perm: string) {
   let w = sw as int32;
   let m = r(k, 18.0);
   let right = sw - m as int64;
@@ -195,7 +195,18 @@ pub fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Setti
   let y2 = y1 + rh + gap;
   surface(c, m, y2, w - 2 * m, rh, r(k, 14.0), k, card());
   text(c, fk, "تنبيه الأذان", right - r(k, 18.0) as int64, (y2 + r(k, 13.0)) as int64, r(k, 13.0) as int64, muted(), 1);
-  text(c, fk, if st.notify { "مفتوح" } else { "مغلق" }, right - r(k, 18.0) as int64, (y2 + r(k, 36.0)) as int64, r(k, 18.0) as int64, if st.notify { gold() } else { muted() }, 1);
+  // THE ROW REPORTS THE DEVICE, NOT THE TOGGLE. A person who turned the switch on and denied the
+  // system permission has an app that cannot notify and a row that said "open"; on Android 13+ that
+  // is the ordinary first-run outcome, so the row has to say which of the two is in the way.
+  var notify_word = "مغلق";
+  var notify_col = muted();
+  if st.notify {
+    if perm == "granted" { notify_word = "مفتوح"; notify_col = gold(); }
+    else if perm == "denied_permanently" { notify_word = "ممنوع من النظام"; }
+    else if perm == "not_declared" { notify_word = "غير مصرح في البناء"; }
+    else { notify_word = "موقوف من النظام"; }
+  }
+  text(c, fk, notify_word, right - r(k, 18.0) as int64, (y2 + r(k, 36.0)) as int64, r(k, 18.0) as int64, notify_col, 1);
 
   let y3 = y2 + rh + gap;
   surface(c, m, y3, w - 2 * m, rh, r(k, 14.0), k, card());

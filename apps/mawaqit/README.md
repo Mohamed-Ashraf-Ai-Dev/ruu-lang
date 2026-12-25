@@ -60,6 +60,10 @@ implementation, on every row, not on a sample:
 - `proof/proof.sh` — regenerates the embedded fixture, fails if the committed copy differs, runs the
   tests, runs the selftest, and then **moves one row by 30 minutes and requires the run to fail.**
   A check nobody has watched go red is not a check.
+  **A proof that asserts the layout is not a proof that anything is on the screen.** Every check in
+  this file was green on the build whose first device frame was wordless - `layout_test` asserted
+  rectangles, the fixture asserted arithmetic, and nothing looked at a pixel. `proof/frame_render.ruu`
+  is the answer: it calls the same `screen::draw_main` the phone calls and prints the frame.
   **It takes about 77 seconds**, and about 67 of those are the text-fit selftest parsing two fonts on
   the interpreter - that is why the width check is a `run` and not a `test`. Tolerable on every push;
   if that number creeps up, it is this step and not the fixture.
@@ -86,6 +90,7 @@ answer on their own.
 | anything about a screen that is not 1080x2340 | **NOT YET** | the AVD is `pixel_5` at 1080x2340, which is **19.5:9** (2340/1080 = 2.167), not the 16:9 this table said before run 1 corrected it - and it is the one shape where the layout was never broken. A single profile certifies a single size; the CI lane is adding a device input, and until a run draws a 3:2 profile, every 3:2 claim here is arithmetic |
 | how the app feels once it is up: frame rate, drag smoothness, tap response | **NOT YET** | the lines exist (`mawaqit fps`, `mawaqit slow_frame`) and are off in the shipped build; the first numbers come from a measurement build (`const PERF` flipped) on a device |
 | text is drawn where it is laid out | **host-verified, real faces** | `proof/frame_render.ruu` draws the app's own `screen::draw_main` with the kit's faces and prints a luminance map; a manual tool, not part of `proof.sh`, because it needs the llvm backend and the host shim |
+| the app draws a frame on Android 13+ before anything asks for the window | **NOT YET** | the API 34 run photographed black with the dialog on it; the request now happens after the first swap, and the first run that can show it is the one after this commit |
 | the same text on a phone | **NOT YET** | the first device frame drew every string at y = 0; the fix is verified by the frame above and by nothing on a device yet. The third run is the first that can show words inside their cards |
 | it installs, draws, and arms exact alarms | **device-verified, on a pre-0012 build, API 30** | run 1, API 30, pid 7407 (an API 30 green says nothing about the Android 14 phone this is for): `mawaqit surface=1080x2063 k=3 ready=1`, `mawaqit start ... alarm armed=5 kind=exact`, `gfx first swap ok=1 glerr=0`, and `mawaqit fixture rows=35 bad=0 worst=1` - the fixture sweep passed on the device, not only in the harness |
 | the status line on a device that denied notifications tells the truth | **NOT YET** | run 1 printed `notify=denied_permanently` and the build it photographed still had the pre-0012 line, which reported the app's toggle. So that picture is the defect, not the fix; the third run is the one that can show 0012's Arabic line saying the system is blocking it |
@@ -221,6 +226,30 @@ The ring is drawn as a rounded rect in the ring colour with the fill inset by tw
 alone cannot reach 3:1 against a page this dark without turning the screen grey, and lifting the fill
 that far would drop the muted text under 4.5:1. The buttons get the same ring, because a button the
 same value as the page behind it is a button a person has to find.
+
+## Draw, present, then ask
+
+On API 34 the app's first launch was a black screen with the notification dialog on it: the app got
+its surface, built its fonts, printed its start line, and then the dialog took the window at
+`onPause` before the first swap. Its own log never reached `frame=1`. The same code drew in 2.7 s on
+API 30, where there is no such permission to ask for.
+
+So nothing that can take the window runs before the first frame is presented. The order is:
+
+1. read the permission states (no dialog, safe anywhere),
+2. draw and present the first frame,
+3. if notifications are wanted and not granted, ask once - the dialog now has the app behind it,
+4. arm the alarms,
+5. print `mawaqit perm_request notify=<state> after_frame=1` and `mawaqit alarm ...`.
+
+Exact alarms are never requested at launch: that route opens a Settings screen, which would take the
+window for the same reason, so it stays on the tap where the person can see what it is for.
+
+And a denial has to leave a working app with a visible state, because on 13+ a denial is the ordinary
+first-run outcome. The status line under the countdown says which of the two is in the way, and the
+settings row now reports the device rather than the toggle: مفتوح when granted, موقوف من النظام when
+denied, ممنوع من النظام when no dialog will come back, غير مصرح في البناء when the build never asked.
+The app keeps computing times and arming alarms either way.
 
 ## How the app reports how it feels
 
