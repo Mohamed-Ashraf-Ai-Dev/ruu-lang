@@ -61,18 +61,20 @@ function checksumOf(stdout) {
 function timeCmd(argv, reps, extraArgs) {
   const full = extraArgs ? [...argv, ...extraArgs] : argv;
   let best = Infinity;
+  let worst = 0;
   let sum = 0;
   let checksum = null;
   for (let i = 0; i < reps; i++) {
     const { ms, stdout } = run(full);
     best = Math.min(best, ms);
+    worst = Math.max(worst, ms);
     sum += ms;
     const c = checksumOf(stdout);
     if (c === null) throw new Error(`no RESULT line from ${full.join(' ')}: ${stdout.slice(0, 200)}`);
     if (checksum === null) checksum = c;
     if (c !== checksum) throw new Error(`unstable checksum from ${full.join(' ')}: ${c} vs ${checksum}`);
   }
-  return { min: best, mean: sum / reps, checksum };
+  return { min: best, max: worst, mean: sum / reps, checksum };
 }
 
 mkdirSync(OUT, { recursive: true });
@@ -84,10 +86,13 @@ let failures = 0;
 
 // Interpreter front-end overhead: a trivial program through `ruu run`.
 let interpOverhead = null;
+let interpOverheadMax = null;
 if (!NO_INTERP) {
   const trivial = join(OUT, 'trivial.ruu');
   writeFileSync(trivial, 'fn main() { print("RESULT 0"); }\n');
-  interpOverhead = timeCmd(['node', join(ROOT, 'bin/ruu.js'), 'run', trivial], Math.max(2, Math.min(REPS, 3)), null).min;
+  const fe = timeCmd(['node', join(ROOT, 'bin/ruu.js'), 'run', trivial], Math.max(2, Math.min(REPS, 3)), null);
+  interpOverhead = fe.min;
+  interpOverheadMax = fe.max;
 }
 
 for (const k of kernels) {
@@ -117,6 +122,7 @@ for (const k of kernels) {
     run(['gcc', '-O2', '-o', cBin, cSrc]);
     const r = timeCmd([cBin], REPS, sizeArgs);
     row.c_ms = r.min;
+    row.c_ms_max = r.max;
     expect('c-gcc', r.checksum);
     if (!QUICK) {
       // establish the quick-size checksum so the interpreter (always quick)
@@ -131,6 +137,7 @@ for (const k of kernels) {
   if (existsSync(nodeSrc)) {
     const r = timeCmd(['node', nodeSrc], REPS, sizeArgs);
     row.node_ms = r.min;
+    row.node_ms_max = r.max;
     expect('node', r.checksum);
   }
 
@@ -146,6 +153,7 @@ for (const k of kernels) {
   } else {
     const r = timeCmd(['node', join(jsOut, 'program.mjs')], REPS, sizeArgs);
     row.ruu_js_ms = r.min;
+    row.ruu_js_ms_max = r.max;
     expect('ruu-js', r.checksum);
   }
 
@@ -153,6 +161,7 @@ for (const k of kernels) {
   if (!NO_INTERP && k !== 'sqlite_crud') {
     const r = timeCmd(['node', join(ROOT, 'bin/ruu.js'), 'run', kernel, '--cap=args', '--', 'quick'], Math.max(2, Math.min(REPS, 3)), null);
     row.ruu_interp_ms = r.min;
+    row.ruu_interp_ms_max = r.max;
     row.interp_size = SIZES[k].quick;
     if (QUICK) expect('ruu-interp', r.checksum);
     else expectQuick('ruu-interp', r.checksum);
@@ -172,6 +181,7 @@ const rec = {
   reps: REPS,
   quick: QUICK,
   interpreter_frontend_ms: interpOverhead,
+  interpreter_frontend_ms_max: interpOverheadMax,
   interpreter_note: 'interpreter wall time includes check+lower+optimize front end; interpreter always runs the quick size',
   rows,
 };
@@ -180,16 +190,23 @@ writeFileSync(join(RESULTS, `perf-${stamp}.json`), JSON.stringify(rec, null, 2))
 writeFileSync(join(RESULTS, 'latest.json'), JSON.stringify(rec, null, 2));
 
 // Table
-const fmt = (v) => (v == null ? '   -  ' : v >= 100 ? v.toFixed(0).padStart(7) : v.toFixed(1).padStart(7));
+const one = (v) => (v == null ? '-' : v >= 100 ? v.toFixed(0) : v.toFixed(1));
+// Every column prints its range, not a single number: the point of the suite is the spread, and a
+// min on its own reads as a fact when it is the bottom of a range. Widths are padded to the widest
+// range so the columns still line up.
+const fmt = (lo, hi) => {
+  const t = hi == null || lo === hi ? one(lo) : `${one(lo)}-${one(hi)}`;
+  return t.padStart(13);
+};
 console.log('');
-console.log(`host: node ${process.version} ${process.platform}/${process.arch}, C baseline: gcc -O2, reps=${REPS} (min), quick=${QUICK}`);
-if (interpOverhead != null) console.log(`interpreter front-end overhead (trivial program): ${interpOverhead.toFixed(0)} ms`);
+console.log(`host: node ${process.version} ${process.platform}/${process.arch}, C baseline: gcc -O2, reps=${REPS} (each column shows min-max over the reps), quick=${QUICK}`);
+if (interpOverhead != null) console.log(`interpreter front-end overhead (trivial program): ${interpOverhead.toFixed(0)}-${interpOverheadMax.toFixed(0)} ms`);
 console.log('');
-console.log('kernel          size                  ruu-js   node     c-gcc  ruu-interp  js/node  js/c');
+console.log('kernel          size                  ruu-js         node        c-gcc   ruu-interp  js/node  js/c');
 for (const r of rows) {
   const size = (QUICK ? r.size : r.size).padEnd(20);
   console.log(
-    `${r.kernel.padEnd(15)} ${size} ${fmt(r.ruu_js_ms)} ${fmt(r.node_ms)} ${fmt(r.c_ms)} ${fmt(r.ruu_interp_ms)}  ` +
+    `${r.kernel.padEnd(15)} ${size} ${fmt(r.ruu_js_ms, r.ruu_js_ms_max)} ${fmt(r.node_ms, r.node_ms_max)} ${fmt(r.c_ms, r.c_ms_max)} ${fmt(r.ruu_interp_ms, r.ruu_interp_ms_max)}  ` +
     `${r.ratio_js_vs_node != null ? r.ratio_js_vs_node.toFixed(2).padStart(6) : '   -  '} ${r.ratio_js_vs_c != null ? r.ratio_js_vs_c.toFixed(2).padStart(6) : '   -  '}`
   );
 }
