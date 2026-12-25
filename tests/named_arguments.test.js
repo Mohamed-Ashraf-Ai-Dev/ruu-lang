@@ -127,3 +127,16 @@ fn main() { let x = 3; print(to_string(f(x = 4))); }
   assert.match(out, /named argument is not an assignment/, out);
   assert.match(out, /f\(\(x = \.\.\.\)\)/, out);
 });
+
+test('a name that is not a parameter of a METHOD names the method', () => {
+  const { code, out } = diagnostics(`
+trait Greeter { fn greet(&self, name: string) -> string; }
+struct E { pub t: string }
+impl Greeter for E { fn greet(&self, name: string) -> string { return "hi " + name; } }
+fn welcome(g: &dyn Greeter) -> string { return g.greet(nm = "world"); }
+fn main() { let e = E { t: "x" }; print(welcome(&e)); }
+`);
+  assert.notEqual(code, 0);
+  assert.match(out, /error\[E0240\]/, out);
+  assert.match(out, /'nm' is not a parameter of method 'greet'/, out);
+});
