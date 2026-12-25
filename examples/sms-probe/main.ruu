@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// sms-probe: SMS send and inbox, on a device, with the answer the platform actually gives.
+//
+// channel::sms_send goes through SmsManager and reports the part count; channel::sms_inbox reads
+// content://sms/inbox. An emulator image with no telephony cannot send anything, so this program
+// prints what came back rather than what it hoped for, and the device script turns "the platform has
+// no telephony" into UNPROVEN with that reason - a check that cannot run is not a pass.
+//
+//   perm=<word>     perm_request("sms")
+//   send=<reply>    "sent <parts>" or ERR <code> <message> from SmsManager
+//   inbox=<n>       rows in content://sms/inbox, or ERR <code>
+// WHAT IT CANNOT PROVE: that a real network delivered anything, or what a carrier did with it. It
+// proves the permission, the call, the part count and the inbox read against the platform.
+import channel;
+
+fn main() {
+  match channel::perm_request("sms") {
+    Ok(w) => { print("perm=" + w); }
+    Err(e) => { print("perm=ERR " + e.code + " " + e.message); }
+  }
+  match channel::sms_send("+201000000000", "ruu-probe") {
+    Ok(n) => { print("send=sent " + to_string(n)); }
+    Err(e) => { print("send=ERR " + e.code + " " + e.message); }
+  }
+  match channel::sms_inbox(5) {
+    Ok(v) => { print("inbox=" + to_string(v.len() as int64)); }
+    Err(e) => { print("inbox=ERR " + e.code + " " + e.message); }
+  }
+}

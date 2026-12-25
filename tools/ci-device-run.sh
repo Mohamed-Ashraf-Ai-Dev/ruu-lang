@@ -433,7 +433,7 @@ if [ -n "$device_scripts" ]; then
   done
   battery="${battery# }"
 else
-  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh tools/device-tests-loc-watch.sh tools/device-tests-shortcut.sh tools/device-tests-fs-root.sh tools/device-tests-img.sh tools/device-tests-widget.sh tools/device-tests-contacts.sh tools/device-tests-video.sh"
+  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh tools/device-tests-loc-watch.sh tools/device-tests-shortcut.sh tools/device-tests-fs-root.sh tools/device-tests-img.sh tools/device-tests-widget.sh tools/device-tests-contacts.sh tools/device-tests-video.sh tools/device-tests-sms.sh"
 fi
 for s in $battery; do
   if [ ! -f "$s" ]; then
@@ -485,6 +485,9 @@ for s in $battery; do
     device-tests-contacts.sh) script_example="examples/contacts-probe" ;;
     # Video: a bundled MP4 decoded by the device's MediaPlayer, which reports the frame size.
     device-tests-video.sh) script_example="examples/video-probe" ;;
+    # SMS: the part count SmsManager reports, or the platform saying it has no telephony -
+    # which is UNPROVEN with that reason, not a pass.
+    device-tests-sms.sh) script_example="examples/sms-probe" ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"
