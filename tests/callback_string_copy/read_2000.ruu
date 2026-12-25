@@ -1,0 +1,9 @@
+// A Ruu fn used as a C callback. The thunk COPIES the (pointer, length) pair into an owned Ruu
+// string (ruu_rt_c_strn) and hands it to the callback; nothing frees that copy when the callback
+// only reads it. 1.00 block / 9 B per crossing, measured at 2000 and 4000.
+extern "C" fn cb_call_n(cb: fn(string) -> int64, s: string, times: int64) -> int64;
+fn use(s: string) -> int64 { return len(s) as int64; }
+fn main() -> Result<()> {
+  unsafe { print("acc " + to_string(cb_call_n(use, "abcdefgh", 2000))); }
+  return core::ok(());
+}
