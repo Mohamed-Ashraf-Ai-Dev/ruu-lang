@@ -336,7 +336,7 @@ Messages:
 - `some pattern needs exactly one payload pattern`
 - `variant '...' has ... field(s), pattern has ...`
 
-**What to do:** The pattern describes a different shape than the value: match the fields, variants or arity the value actually has.
+**What to do:** The pattern describes a different shape than the value: match the fields, variants or arity the value actually has. A `Result` error is one value - `Result::Err(e)` - read with `core::error_code(e)` and `core::error_message(e)`; an optional is matched with the lower-case `some(x)` and `none`.
 
 #### `E0213` non-exhaustive match
 

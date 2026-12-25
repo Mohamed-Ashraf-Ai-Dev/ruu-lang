@@ -26,7 +26,7 @@ export const ADVICE = {
   E0209: 'An index is an unsigned integer: declare the index `uint64` (`var i: uint64 = 0;`) or convert it with `as uint64`. A string has no index at all: take a slice with `string::slice(s, i, i + 1)`, or walk it with `string::chars(s)`.',
   E0210: 'The literal does not fit the type the context expects: change the literal, widen the type (`let n: int64 = 300;`), or write the conversion with `as` from a variable.',
   E0211: 'Division on `decimal` or `money` has to name its rounding: write `div_round(a, b, scale, mode)` with one of `down`, `up`, `floor`, `ceil`, `half_up`, `half_down`, `half_even`.',
-  E0212: 'The pattern describes a different shape than the value: match the fields, variants or arity the value actually has.',
+  E0212: 'The pattern describes a different shape than the value: match the fields, variants or arity the value actually has. A `Result` error is one value - `Result::Err(e)` - read with `core::error_code(e)` and `core::error_message(e)`; an optional is matched with the lower-case `some(x)` and `none`.',
   E0213: 'The `match` leaves a case out: add the missing arm, or a `_ => { ... }` arm if the remaining cases share one answer.',
   E0214: '`for` needs a range, an array, a `Vec` or an iterator: iterate `0..n` over the length, or collect the values into a `Vec` first.',
   E0215: 'The struct literal is missing a field: name every field the struct declares, or build it through a function that fills the rest.',
