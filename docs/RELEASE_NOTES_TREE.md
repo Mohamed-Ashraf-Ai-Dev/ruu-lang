@@ -38,7 +38,7 @@ loses work. For every file a delta changes:
    check the result differs from the previous trunk only by the earlier delta's content.
 4. Three-way merge with the current tree as ours:
 
-   ```
+   ```sh
    git merge-file -p ours.js base.js delta.js > merged.js   # then inspect the diff vs ours
    ```
 

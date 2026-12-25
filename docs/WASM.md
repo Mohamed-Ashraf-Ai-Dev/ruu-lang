@@ -20,7 +20,7 @@ canvas your program created: `document.querySelector('canvas:not(#screen)')`, or
 
 ## export fn
 
-```ruu fragment
+```ruu check
 export fn pointer_down(x: int32, y: int32) { }
 ```
 
