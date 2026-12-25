@@ -1,0 +1,4 @@
+== wrapper entry: service "contacts", MainActivity.svcContacts
+   present: svc.equals("contacts") and svcContacts in tools/../compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java
+UNPROVEN dev.ruu.contactsprobe is not installed and no RUU_DEVICE_APK was given, so no query ran
+== 0 assertions, 0 failed, 0 skipped, 1 unproven
