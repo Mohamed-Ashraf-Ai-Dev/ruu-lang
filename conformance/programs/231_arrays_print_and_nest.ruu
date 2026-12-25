@@ -1,0 +1,9 @@
+// The shape: array printing, including nesting and equality. A backend that prints a fixed array by
+// pointer, or flattens a nested one, differs here before it differs anywhere else.
+fn main() {
+  let a = [1, 2, 3];
+  print(to_string(a));
+  print(to_string([[1, 2], [3, 4]]));
+  print(to_string([1, 2] == [1, 2]));
+  print(to_string([1, 2] == [2, 1]));
+}
