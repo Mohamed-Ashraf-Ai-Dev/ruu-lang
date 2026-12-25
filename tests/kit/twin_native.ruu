@@ -1,0 +1,46 @@
+// The native half of the Arabic twin: the same three lines tests/kit/twin_web.ruu draws through
+// canvas::BufferSink in a wasm page, drawn through gfx::Canvas on llvm and printed as a P3 so the
+// two pictures can be compared pixel for pixel. Written to answer one question: does the browser
+// keep anti-aliasing levels that encoded compositing loses?
+import gfx;
+import font;
+import font_data;
+import ttf;
+
+fn load_bytes() -> bytes {
+  let chunks = font_data::font_b64();
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  var out: bytes = binary::zero(0);
+  match binary::base64_decode(s) {
+    Ok(d) => { out = d; }
+    Err(e) => { out = binary::zero(0); }
+  }
+  return out;
+}
+
+fn main() {
+  let bytes = load_bytes();
+  let ff = match font::from_bytes(bytes) { Ok(x) => { x } Err(e) => { font::empty() } };
+  var c = gfx::new_canvas(340, 110);
+  gfx::clear(&mut c, gfx::rgb(255, 255, 255));
+  font::draw_right(&mut c, &ff, "طماطم", 328, 70, 28, font::REGULAR, 0x000000FF);
+  font::draw(&mut c, &ff, "2 kg", 12, 70, 28, font::REGULAR, 0x000000FF);
+  font::draw(&mut c, &ff, "Total 123.50 EGP", 12, 30, 28, font::REGULAR, 0x000000FF);
+  print("P3");
+  print("340 110");
+  print("255");
+  var y: int32 = 0;
+  while y < 110 {
+    var x: int32 = 0;
+    var line = "";
+    while x < 340 {
+      let v = gfx::px_get(&c, x, y);
+      line = line + to_string(gfx::red(v) as int32) + " " + to_string(gfx::green(v) as int32) + " " + to_string(gfx::blue(v) as int32) + " ";
+      x += 1;
+    }
+    print(line);
+    y += 1;
+  }
+}
