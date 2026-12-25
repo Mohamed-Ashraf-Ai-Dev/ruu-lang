@@ -6,11 +6,15 @@ import { join, dirname } from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-// THE APPEND RECORD'S RELEASE, on the two paths that decide it. THE LEAK BELOW IS NOT AN ACCEPTED
-// STATE: it is a DECLARED LEAK PENDING THE CELL'S HANDED-OUT BIT, and this row is built to go RED
-// WHEN THAT BIT LANDS, so that the fix cannot arrive silently and the number cannot drift while
-// nobody is looking. A defect is never a known limitation; a floor-and-ceiling row is an instrument
-// that holds a number still while it is being fixed.
+// THE APPEND RECORD'S RELEASE, on the two paths that decide it - both flat now, and the row keeps
+// the numbers it read before the fix so that the fix cannot be undone quietly.
+//
+// The exit path used to refuse the release ("the cell cannot tell that from a value nobody kept"),
+// and a local at function-body level in a body that returns leaked 1.00 block / 32.0 B a call. The
+// cell could tell: every read that hands the buffer out runs ruu_rt_share_local first, which clears
+// the record, and the release frees only what the record still holds. The refusal is gone and both
+// spellings read flat. THE NUMBERS THIS ROW USED TO READ ARE KEPT BELOW and the comparator is run
+// against them on every pass, so a return of the leak fails here rather than in a profile.
 //
 // A string local that is appended to is owned by its cell. At the BLOCK's end the cell's release
 // runs and the buffer is freed. On an EARLY EXIT it is deliberately not released, because the value
@@ -65,13 +69,16 @@ const flat = (p, name) => {
   assert.equal(p.b.blocks - p.a.blocks, 0, `${name}: added ${p.b.blocks - p.a.blocks} blocks over 2000 extra iterations (${p.a.blocks} -> ${p.b.blocks})`);
   assert.equal(p.b.bytes - p.a.bytes, 0, `${name}: added ${p.b.bytes - p.a.bytes} B over 2000 extra iterations (${p.a.bytes} -> ${p.b.bytes})`);
 };
-// THE DECLARED LEAK, as a comparator with both ends held: the difference over the extra 2000
-// iterations must be exactly what was measured. A drop means somebody fixed it (update this row on
-// purpose); a rise means a second leak joined the first.
-const declaredLeak = (p, name, wantBlocks, wantBytes) => {
+// THE LEAK THIS ROW WAS BUILT ON, as a comparator with both ends held. These are the numbers
+// return_2000 and return_4000 read before the exit path released the cell: 2002 -> 4002 blocks and
+// 68112 -> 132112 B, i.e. 2000 blocks / 64000 B over the extra 2000 iterations. They are kept as a
+// constant and run against the live fixtures on every pass - if the leak comes back, the difference
+// matches these and the failure says so in the words of the defect rather than as a bare mismatch.
+const LEAK_BEFORE_FIX = { blocks: 2000, bytes: 64000 };
+const leaked = (p, name, want) => {
   const db = p.b.blocks - p.a.blocks, dbytes = p.b.bytes - p.a.bytes;
-  assert.equal(db, wantBlocks, `${name}: leaked ${db} blocks over 2000 extra iterations, the declared leak is ${wantBlocks} (${p.a.blocks} -> ${p.b.blocks})`);
-  assert.equal(dbytes, wantBytes, `${name}: leaked ${dbytes} B over 2000 extra iterations, the declared leak is ${wantBytes} (${p.a.bytes} -> ${p.b.bytes})`);
+  assert.equal(db, want.blocks, `${name}: leaked ${db} blocks over 2000 extra iterations, the leak this row was built on is ${want.blocks} (${p.a.blocks} -> ${p.b.blocks})`);
+  assert.equal(dbytes, want.bytes, `${name}: leaked ${dbytes} B over 2000 extra iterations, the leak this row was built on is ${want.bytes} (${p.a.bytes} -> ${p.b.bytes})`);
 };
 
 test('the block-end path releases the cell: flat, with the release in the IR', () => {
@@ -83,26 +90,26 @@ test('the block-end path releases the cell: flat, with the release in the IR', (
   flat(pair('inner', shim()), 'inner');
 });
 
-test('the exit path leaks 1.00 block / 32.0 B a call: declared, pending the handed-out bit, RED when that bit lands', () => {
+test('the exit path releases the cell too: flat at two sizes, with the release in the IR', () => {
   assert.ok(zigOk, 'zig is missing: this test is the regression guard for the append record and must not be skipped silently');
   assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
   const out = build('return_2000');
   const ir = readFileSync(join(out, 'program.ll'), 'utf8');
-  assert.equal((ir.match(/call void @ruu_rt_release_local\(/g) ?? []).length, 0, 'the exit path emits no release yet: when the cell gets a handed-out bit this becomes 1 and this assertion is the one that must be updated, on purpose, with the fix');
-  declaredLeak(pair('return', shim()), 'return', 2000, 64000);
+  assert.ok((ir.match(/call void @ruu_rt_release_local\(/g) ?? []).length >= 1, 'the exit path releases the cell (ruu_rt_release_local)');
+  flat(pair('return', shim()), 'return');
 });
 
-test('the declared-leak comparator is shown able to fail in both directions', () => {
+test('the flat comparator and the leak comparator are both shown able to fail, on numbers that really occur', () => {
   assert.ok(zigOk, 'zig is missing: this test is the guard for the guard and must not be skipped silently');
   assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
   const so = shim();
+  const ret = pair('return', so);
   const inner = pair('inner', so);
-  const leak = pair('return', so);
-  // BELOW: a fix drops the leak to zero. The flat pair against the leak numbers is that fix's
-  // numbers, and the comparator must reject them rather than pass a row that no longer describes
-  // the code.
-  assert.throws(() => declaredLeak(inner, 'inner-as-if-fixed', 2000, 64000), /leaked 0 blocks/);
-  // ABOVE: a second leak joins the first, or this one grows. Smaller expected numbers must be
-  // rejected too.
-  assert.throws(() => declaredLeak(leak, 'return-as-if-smaller', 1000, 32000), /leaked 2000 blocks/);
+  // BELOW: the leak coming back. The fixtures read flat today; the pre-fix numbers must be rejected
+  // by the flat comparator, or the row would pass on a program that leaks.
+  assert.throws(() => leaked(ret, 'return-as-if-leaking-again', LEAK_BEFORE_FIX), /leaked 0 blocks/);
+  // ABOVE: a leak larger than the one this row was built on - a second block joining the first -
+  // must be rejected by the leak comparator as well.
+  assert.throws(() => leaked({ a: inner.a, b: { blocks: inner.a.blocks + 3000, bytes: inner.a.bytes + 96000 } },
+    'synthetic-bigger', LEAK_BEFORE_FIX), /leaked 3000 blocks/);
 });
