@@ -161,6 +161,25 @@ test('extern "C": a struct with a string field or a struct callback parameter is
   writeFileSync(g, 'struct P { x: int64, y: int64 }\nextern "C" fn map(p: P, f: fn(P) -> int64) -> int64;\nfn use(p: P) -> int64 { p.x }\nfn main() { unsafe { print("{map(P { x: 1, y: 2 }, use)}"); } }\n');
   assert.match(ruu('check', g).stderr ?? '', /E0901/);
 });
+// The E0901 message used to list `unit` among the return types a C function may have, and `unit`
+// written as a type is E0101 unknown type. The compiler was teaching a spelling it refuses, which
+// is where the `-> unit` in docs/FFI.md came from, so the two messages are pinned together here.
+test('extern "C": a `unit` return annotation is told to drop the annotation, not to try uint8', () => {
+  const f = join(dir, 'unitret.ruu');
+  // &mut int64 is the only borrow that crosses on this tree, so the return type is the only
+  // thing this program gets wrong.
+  writeFileSync(f, 'extern "C" fn split(q: &mut int64, r: &mut int64) -> unit;\n');
+  const r = ruu('check', f);
+  assert.equal(r.status, 1, 'a `unit` return annotation is refused');
+  assert.match(r.stderr, /E0101.*there is no `unit` type/s);
+  assert.doesNotMatch(r.stderr, /did you mean 'uint8'/, 'the refusal must not suggest uint8 for unit');
+  assert.doesNotMatch(r.stderr, /return type must be unit/);
+  assert.match(r.stderr, /no return annotation at all, so write `extern "C" fn f\(x: int32\);`/);
+  const g = join(dir, 'voidret.ruu');
+  writeFileSync(g, 'extern "C" fn split(q: &mut int64, r: &mut int64);\n');
+  assert.equal(ruu('check', g).status, 0, 'the annotation-free form is the one that compiles');
+});
+
 test('extern "C": a call outside unsafe, a struct/Vec parameter and a Vec return are located errors', () => {
   const f = join(dir, 'bad.ruu');
   writeFileSync(f, 'extern "C" fn a(x: int32) -> int32;\nextern "C" fn b(v: Vec<int32>) -> int32;\nextern "C" fn c(x: int32) -> Vec<int32>;\nfn main() { print("{a(1)}"); }\n');
