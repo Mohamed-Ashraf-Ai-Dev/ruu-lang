@@ -1126,6 +1126,33 @@ EOF
   adb shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
   sleep 1
 
+  # THE SUNRISE STATE, which no frame has shown and which is the one that was worst. The next slot is
+  # the first one at or after the current minute, so a clock ten minutes before sunrise makes Sunrise
+  # the next slot and the highlighted row is Sunrise's. The sunrise minute is READ from the fixture
+  # row for this city and date rather than typed here, and the proof that the state was reached is the
+  # app's own start line saying next=1 - a frame is not called a Sunrise capture on the strength of
+  # the clock change alone.
+  local frow sun local_min utc_min want_sun
+  frow=$(grep -m1 "^ *v.push(\"mansoura|31.0409|31.3785|2026-12-25|" apps/mawaqit/fixture_data.ruu 2>/dev/null | tr -d '"' | sed 's/.*push(//; s/);//')
+  if [ -z "$frow" ]; then
+    echo "::warning::no fixture row for mansoura on 2026-12-25, so the Sunrise state has no honest clock to set: skipped rather than guessed" | tee -a "$SHOTS/taps.txt"
+  else
+    sun=$(echo "$frow" | cut -d'|' -f6)
+    local_min=$(( $(echo "$sun" | cut -d: -f1) * 60 + $(echo "$sun" | cut -d: -f2) - 10 ))
+    utc_min=$(( local_min - 120 ))
+    want_sun=$(printf '1225%02d%02d2026.00' $(( utc_min / 60 )) $(( utc_min % 60 )))
+    out=$(adb shell "date $want_sun" 2>&1 | tr -d '\r')
+    echo "sunrise: fixture says sunrise ${sun}, so the clock goes to $(printf '%02d:%02d' $(( utc_min / 60 )) $(( utc_min % 60 ))) UTC (local ${local_min}/1440) to put Sunrise next: ${out:-accepted}" | tee -a "$SHOTS/taps.txt"
+    launch "$pkg"
+    sleep "${RUU_APP_WAIT:-8}"
+    shoot "$pkg" app-sunrise.png 0
+    line=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'mawaqit start city=[^ ]* method=[^ ]* date=[^ ]* minute=[0-9]* next=[0-9-]*' | tail -1)
+    case "$line" in
+      *"next=1"*) echo "sunrise: the app reports '${line}', so app-sunrise.png is the highlighted Sunrise row" | tee -a "$SHOTS/taps.txt" ;;
+      *) echo "::warning::Sunrise was not the next slot: the app reports '${line:-<no start line>}', so app-sunrise.png is NOT a Sunrise capture" | tee -a "$SHOTS/taps.txt" ;;
+    esac
+  fi
+
   # THE CARD'S ALL-PRAYERS-DONE BRANCH: 23:59 Cairo. The app reads the device clock and adds the city's
   # offset, so 21:59 UTC is 23:59 there. The proof that it took is the app's own start line, which
   # prints minute=1439, and the frame is only called a done-card capture when that line says so.
@@ -1158,17 +1185,26 @@ EOF
   # THE 720-WIDE PHONE, k=2: every size is a unit times k, so 720 is where the list is half the size
   # it was judged at, and the floors (row height 34 units, row text 14) are what to look at. wm size
   # and wm density on the same emulator, not a second AVD.
-  adb shell wm size 720x1280 >/dev/null 2>&1 || true
-  adb shell wm density 320 >/dev/null 2>&1 || true
-  sleep 2
+  # The app is STARTED FIRST and the size is changed UNDER IT. Setting the size before the launch
+  # would photograph a 720-wide app and say nothing about whether a surface that changes size mid-run
+  # re-lays out or keeps drawing at the old size: only the second arrangement produces the app's own
+  # "mawaqit resize" line, and that line is what F6 is asking for.
   launch "$pkg"
   sleep "${RUU_APP_WAIT:-8}"
+  adb shell wm size 720x1280 >/dev/null 2>&1 || true
+  adb shell wm density 320 >/dev/null 2>&1 || true
+  sleep 4
   shoot "$pkg" app-720.png 0
-  line=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'mawaqit surface raw=[0-9]*x[0-9]* ready=[0-9]* fallback=[0-9]* draw=[0-9]*x[0-9]* k=[0-9]*' | tail -1)
-  case "$line" in
-    *raw=720x*) echo "720: the app reports '${line}', so app-720.png is the 720-wide frame" | tee -a "$SHOTS/taps.txt" ;;
-    *) echo "::warning::the resize did not reach the app: it reports '${line:-<no surface line>}', so app-720.png is NOT a 720-wide capture" | tee -a "$SHOTS/taps.txt" ;;
-  esac
+  line=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'mawaqit resize raw=[0-9]*x[0-9]* draw=[0-9]*x[0-9]* fallback=[0-9]* k=[0-9]* frame=[0-9]*' | tail -1)
+  if [ -z "$line" ]; then
+    echo "::error::$pkg printed no resize line after the surface changed size: it kept drawing at the old size, which is F6 failing, so app-720.png is not a 720-wide capture" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+  elif echo "$line" | grep -q 'raw=720x' && echo "$line" | grep -q 'k=2'; then
+    echo "720: the app reports '${line}' - a surface change mid-run re-laid out at k=2, so app-720.png is the 720-wide frame and F6 is answered" | tee -a "$SHOTS/taps.txt"
+  else
+    echo "::error::the resize line reads '${line}', not a 720-wide k=2 relayout: app-720.png is not the frame this capture claims" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+  fi
   adb shell wm size reset >/dev/null 2>&1 || true
   adb shell wm density reset >/dev/null 2>&1 || true
   # AND PUT THE CLOCK BACK. The device was moved fourteen hours forward to reach 23:59, and an
@@ -1176,7 +1212,8 @@ EOF
   # assumed: a reset that did not take is written into taps.txt with the time it actually holds.
   want=$(date -u +%m%d%H%M%Y.%S)
   adb shell "date $want" >/dev/null 2>&1 || true
-  got=$(adb shell date -u +%m%d%H%M%Y.%S 2>/dev/null | tr -d '')
+  got=$(adb shell date -u +%m%d%H%M%Y.%S 2>/dev/null | tr -d '
+')
   if [ "$got" = "$want" ]; then
     echo "clock: restored to the runner's UTC time" | tee -a "$SHOTS/taps.txt"
   else
