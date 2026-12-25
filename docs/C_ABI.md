@@ -67,6 +67,29 @@
   block's own and not a strlen, so a payload with NUL bytes arrives whole. An empty block passes a
   valid pointer with a length of 0, never a null: libraries that assert or memcpy on the pointer do
   not all accept a null even at length zero, and the binding author should not have to find out.
+- A C function that takes the buffer and its length as SEPARATE arguments - zlib's
+  `compress(Bytef *dest, uLongf *destLen, const Bytef *source, uLong sourceLen)`, `read`, `write` -
+  is written `bytes(len)` on the parameter: ONE pointer, with the count in the parameter named
+  `len`. That parameter must be in the same declaration: `&mut int64` when the C side writes the
+  count (`destLen`), a plain `int64` when it only reads one (`sourceLen`). The buffer is Ruu's own
+  block, not a copy, so what C writes through the pointer is visible to the program when the call
+  returns. WHICH OF THE TWO FORMS IS NOT A STYLE CHOICE: with a plain `int64` the count cannot come
+  back, because the C side receives a copy of the value and writes its answer into that copy. A
+  declaration of a function that writes the length - zlib's `compress` and `uncompress`, any
+  `read`/`write` - with a plain `int64` compiles, returns 0, and leaves the caller believing the
+  output is as long as the input. Use `&mut int64` for every count the callee writes. The compiler
+  cannot see the C signature, so this is the one part of the shape that is a rule rather than a
+  check. This is the mirror of the return shape below - `bytes(len)` means the count lives in the
+  parameter named `len` on either side of the arrow - and it exists because a bare `bytes` parameter
+  pushes a pointer AND a length, which shifts every argument after it when the callee takes the
+  pointer alone. A `bytes(len)` outside an `extern "C"` declaration is refused by E0901.
+- C cannot take a `Vec<uint8>`: use `bytes`. Every buffer shape above is a `bytes` - a bare `bytes`
+  parameter (pointer and length), a `bytes(len)` parameter (one pointer, the count named), and a
+  `bytes(len)` return. `&Vec<uint8>`, `&mut Vec<uint8>` and `Vec<uint8>` are all refused by E0901,
+  and a `Vec<uint8>` has no conversion to `bytes`, so a program that holds its buffer in a Vec
+  cannot lend it to C at all - it has to build a `bytes` (`binary::zero(n)` is the usual way) and
+  keep the row, the image or the payload there. This is a limit of the shape rather than a missing
+  feature: one buffer type crosses, and it is the one whose length the language already carries.
 - A buffer return must carry its length: `-> owned bytes(len)` or `-> borrowed bytes(len)`, where
   `len` names an `&int64` parameter of the same declaration that the C side writes the byte count
   into. A bare `-> bytes` is refused, because a `char*` carries no length and, unlike `string`, it

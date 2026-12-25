@@ -424,3 +424,123 @@ test('extern "C": cstr is a parameter shape only, and it is refused anywhere els
   const b = ruu('build', ok, '--backend=llvm', `--link=${lib('mylib')}`, `--out=${join(dir, 'cstr-ok')}`);
   assert.equal(b.status, 0, b.stderr);
 });
+
+// A C function with zlib's compress shape: `(char *dest, int64_t *destLen, const char *src,
+// int64_t srcLen)`. The destination is ONE pointer whose capacity and result live in destLen, and
+// the source is ONE pointer whose length is a separate argument - the shape `bytes` cannot express,
+// because a bare `bytes` pushes a pointer AND a length and shifts everything after it.
+function bufLib() {
+  const c = join(dir, 'buf.c');
+  writeFileSync(c, '#include <stdint.h>\n#include <string.h>\n' +
+    'int out_copy(char *dest, int64_t *destLen, const char *src, int64_t srcLen) {\n' +
+    '  if (*destLen < srcLen) return -1;\n' +
+    '  memcpy(dest, src, (size_t)srcLen);\n' +
+    '  *destLen = srcLen;\n  return 0;\n}\n');
+  const o = join(dir, 'buf.o'), a = join(dir, 'libbuf.a');
+  const cc = run(zigPath, ['cc', '-fno-sanitize=undefined', '-c', c, '-o', o]);
+  assert.equal(cc.status, 0, cc.stderr);
+  assert.equal(run(zigPath, ['ar', 'rcs', a, o]).status, 0);
+  return a;
+}
+
+test('extern "C": bytes(len) passes ONE pointer, with the count in the named parameter', opts, () => {
+  const a = bufLib();
+  const f = join(dir, 'bufptr.ruu');
+  writeFileSync(f, 'extern "C" fn out_copy(dest: bytes(destLen), destLen: &mut int64, src: bytes(srcLen), srcLen: int64) -> int32;\n' +
+    'fn main() {\n  var dest = binary::zero(8);\n  var destLen: int64 = 8;\n' +
+    '  let src = binary::from_utf8("ABCD");\n  let srcLen = binary::len(src) as int64;\n' +
+    '  let rc = unsafe { out_copy(dest, &mut destLen, src, srcLen) };\n' +
+    '  print("rc={rc} destLen={destLen} dest={binary::hex_encode(dest)}");\n}\n');
+  const out = join(dir, 'bufptr');
+  const b = ruu('build', f, '--backend=llvm', `--link=${a}`, `--out=${out}`);
+  assert.equal(b.status, 0, b.stderr);
+  const r = run(join(out, 'program'), []);
+  assert.equal(r.status, 0, r.stderr);
+  // Four bytes written through the pointer Ruu owns, and the count the C side wrote back.
+  assert.equal(r.stdout.trim(), 'rc=0 destLen=4 dest=4142434400000000');
+});
+
+test('extern "C": the OLD spelling of that call still fails, so the fix is not "it works now"', opts, () => {
+  // `dest: bytes` pushes pointer AND length, so every argument after it shifts and the C side reads
+  // the wrong values. This is the failure that started the item and it must stay a failure: a shape
+  // that made the old spelling quietly work would mean `bytes` changed meaning.
+  const a = bufLib();
+  const f = join(dir, 'bufshift.ruu');
+  writeFileSync(f, 'extern "C" fn out_copy(dest: bytes, destLen: &mut int64, src: bytes(srcLen), srcLen: int64) -> int32;\n' +
+    'fn main() {\n  var dest = binary::zero(8);\n  var destLen: int64 = 8;\n' +
+    '  let src = binary::from_utf8("ABCD");\n  let srcLen = binary::len(src) as int64;\n' +
+    '  let rc = unsafe { out_copy(dest, &mut destLen, src, srcLen) };\n' +
+    '  print("rc={rc} destLen={destLen}");\n}\n');
+  const out = join(dir, 'bufshift');
+  const b = ruu('build', f, '--backend=llvm', `--link=${a}`, `--out=${out}`);
+  if (b.status !== 0) { assert.match(b.stderr, /E0901|E-BACKEND/); return; }
+  const r = run(join(out, 'program'), []);
+  assert.notEqual(r.status, 0, `the shifted declaration ran to completion: ${r.stdout}`);
+});
+
+test('extern "C": bytes(len) refuses every shape that is not a parameter of the same declaration', opts, () => {
+  const cases = [
+    ['missing', 'extern "C" fn out_copy(dest: bytes(nope), src: bytes(srcLen), srcLen: int64) -> int32;\nfn main() { }\n', /has no such parameter/],
+    ['notint', 'extern "C" fn out_copy(dest: bytes(srcLen), src: bytes(srcLen), srcLen: int32) -> int32;\nfn main() { }\n', /is not an int64 parameter of this declaration/],
+    ['ruufn', 'fn copy(dest: bytes(n), n: int64) -> int32 { 0 }\nfn main() { }\n', /is a C-boundary shape/],
+    ['local', 'fn main() { var n: int64 = 4; let b: bytes(n) = binary::zero(4); print(binary::len(b)); }\n', /is a C-boundary shape/],
+  ];
+  for (const [name, src, re] of cases) {
+    const f = join(dir, `bufbad-${name}.ruu`);
+    writeFileSync(f, src);
+    const b = ruu('build', f, '--backend=llvm', `--out=${join(dir, `bufbad-${name}`)}`);
+    assert.equal(b.status, 1, `${name} built: ${b.stdout}${b.stderr}`);
+    assert.match(b.stderr, re, name);
+  }
+});
+
+test('extern "C": a bytes(len) declaration is refused by name on run, js and wasm', opts, () => {
+  // Every extern "C" feature is llvm-only; the other three owe a refusal that names the rule rather
+  // than a parse error or a miscompile. Same test as cstr's, because it is the same rule.
+  const f = join(dir, 'bufbackends.ruu');
+  writeFileSync(f, 'extern "C" fn out_copy(dest: bytes(destLen), destLen: &mut int64, src: bytes(srcLen), srcLen: int64) -> int32;\n' +
+    'fn main() { var d = binary::zero(8); var n: int64 = 8; let s = binary::from_utf8("AB"); let sl = binary::len(s) as int64; unsafe { out_copy(d, &mut n, s, sl); } print("ran"); }\n');
+  const r = spawnSync(process.execPath, ['bin/ruu.js', 'run', f], { encoding: 'utf8' });
+  assert.match(r.stdout + r.stderr, /extern "C" functions need the native llvm backend/);
+  for (const [backend, re] of [['js', /needs the native llvm backend/], ['wasm', /cannot run in a wasm module/]]) {
+    const b = ruu('build', f, `--backend=${backend}`, `--out=${join(dir, `bufbackends-${backend}`)}`);
+    assert.equal(b.status, 1, `${backend}: ${b.stdout}${b.stderr}`);
+    assert.match(b.stderr, re, backend);
+  }
+});
+
+test('extern "C": bytes(len) passes the count ONCE, whatever position the buffer is in', opts, () => {
+  // Measured on a tree that predates the parameter form, these four declarations returned the C
+  // side's view of a signature with the length pushed TWICE - `bytes(n)` parsed, resolved to a plain
+  // bytes, and crossed as pointer plus length, with the declared `n` pushed again after it. So every
+  // later argument shifted, the last one was dropped, and a trailing `&mut int64` received the length
+  // as a pointer and dereferenced it: exit 139. This test pins the values the C functions report, at
+  // every position, so the failure cannot be re-measured a third time on a tree that has it or
+  // mistaken for a bug in a tree that does not.
+  const c = join(dir, 'pos.c');
+  writeFileSync(c, '#include <stdint.h>\n' +
+    'int64_t pos3(const char *row, int64_t n, int64_t k) { (void)row; return n * 100 + k; }\n' +
+    'int64_t pos4(const char *row, int64_t n, int64_t k, int64_t j) { (void)row; return n * 1000000 + k * 1000 + j; }\n' +
+    'int64_t posb(int64_t n, const char *row, int64_t k) { (void)row; return n * 100 + k; }\n' +
+    'int64_t posout(const char *row, int64_t n, int64_t *out) { (void)row; *out = n; return 0; }\n');
+  const o = join(dir, 'pos.o'), a = join(dir, 'libpos.a');
+  assert.equal(run(zigPath, ['cc', '-fno-sanitize=undefined', '-c', c, '-o', o]).status, 0);
+  assert.equal(run(zigPath, ['ar', 'rcs', a, o]).status, 0);
+  const f = join(dir, 'pos.ruu');
+  writeFileSync(f, 'extern "C" fn pos3(row: bytes(n), n: int64, k: int64) -> int64;\n' +
+    'extern "C" fn pos4(row: bytes(n), n: int64, k: int64, j: int64) -> int64;\n' +
+    'extern "C" fn posb(n: int64, row: bytes(n), k: int64) -> int64;\n' +
+    'extern "C" fn posout(row: bytes(n), n: int64, out: &mut int64) -> int64;\n' +
+    'fn main() {\n  let row = binary::zero(4);\n' +
+    '  let a = unsafe { pos3(row, 4, 9) };\n  let b = unsafe { pos4(row, 4, 9, 3) };\n' +
+    '  let c = unsafe { posb(4, row, 9) };\n  var out: int64 = 0;\n' +
+    '  let rc = unsafe { posout(row, 4, &mut out) };\n' +
+    '  print("{a} {b} {c} {rc} {out}");\n}\n');
+  const out = join(dir, 'pos');
+  const b = ruu('build', f, '--backend=llvm', `--link=${a}`, `--out=${out}`);
+  assert.equal(b.status, 0, b.stderr);
+  const r = run(join(out, 'program'), []);
+  assert.equal(r.status, 0, r.stderr);
+  // 409 = C saw (n=4, k=9); 404 would be (4, 4). 4009003 = (4, 9, 3); 4004009 would be (4, 4, 9).
+  assert.equal(r.stdout.trim(), '409 4009003 409 0 4');
+});
