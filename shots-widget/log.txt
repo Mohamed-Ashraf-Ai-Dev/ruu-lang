@@ -1,4 +1,4 @@
 == wrapper entry: service "widget", MainActivity.svcWidget
-   present: svc.equals("widget") and svcWidget in tools/../compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java
+   dispatch: tools/../compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java:2135  2135:    if (svc.equals("widget")) { svcWidget(id, rest); return; }
+   method:   tools/../compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java:1185  1185:  private void svcWidget(String id, String rest) {
 UNPROVEN dev.ruu.widgetprobe is not installed and no RUU_DEVICE_APK was given, so no widget text was written
-== 0 assertions, 0 failed, 0 skipped, 1 unproven

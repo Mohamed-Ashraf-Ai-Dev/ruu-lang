@@ -1,0 +1,5 @@
+== wrapper entry: service "shortcut", MainActivity.svcShortcut
+   dispatch: tools/../compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java:2134  2134:    if (svc.equals("shortcut")) { svcShortcut(id, rest); return; }
+   method:   tools/../compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java:1210  1210:  private void svcShortcut(final String id, String rest) {
+UNPROVEN dev.ruu.shortcutprobe is not installed and no RUU_DEVICE_APK was given, so no shortcut was published
+== 0 assertions, 0 failed, 0 skipped, 1 unproven

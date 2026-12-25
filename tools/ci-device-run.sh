@@ -433,7 +433,7 @@ if [ -n "$device_scripts" ]; then
   done
   battery="${battery# }"
 else
-  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh tools/device-tests-widget.sh tools/device-tests-contacts.sh"
+  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh tools/device-tests-widget.sh tools/device-tests-contacts.sh tools/device-tests-shortcut.sh"
 fi
 for s in $battery; do
   if [ ! -f "$s" ]; then
@@ -471,6 +471,8 @@ for s in $battery; do
     device-tests-widget.sh) script_example="examples/widget-probe" ;;
     # Contacts: a query that returns the row this run inserted through the platform's provider.
     device-tests-contacts.sh) script_example="examples/contacts-probe" ;;
+    # App shortcuts: the platform's own registry, not the wrapper's answer.
+    device-tests-shortcut.sh) script_example="examples/shortcut-probe" ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"
