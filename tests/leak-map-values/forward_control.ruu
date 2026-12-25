@@ -1,0 +1,25 @@
+// The control for the Map's leak, and the reason its number is read as a difference rather than as a
+// verdict on the container: the same 200 owned strings, per fill, passed by value to a function that
+// hands them on to one more call - and no container anywhere.
+//
+// On the tree this landed against, that shape costs one block per call: a by-value string that reaches
+// another call is not freed by the caller or by the callee, and the Map inherits it because put takes
+// its key and value by value. Whatever this control costs, the Map may not cost materially more.
+fn idf(s: string) -> string { return s; }
+
+fn via(k: string) { let t = idf(k); }
+
+fn fill(n: int64) {
+  var i: int64 = 0;
+  while i < n {
+    via("k" + to_string(i));
+    via("v" + to_string(i));
+    i = i + 1;
+  }
+}
+
+fn main() {
+  var i: int64 = 0;
+  while i < 2000 { fill(100); i = i + 1; }
+  print("done");
+}
