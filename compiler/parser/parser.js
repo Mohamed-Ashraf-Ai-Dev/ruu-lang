@@ -308,7 +308,10 @@ class Parser {
       // `self` may omit its type inside impl and trait bodies.
       const ty = this.eatOp(':') ? this.type() : null;
       if (!ty && pname !== 'self') throw new ParseError(`parameter '${pname}' needs a type`, pt);
-      params.push({ name: pname, mut, ty });
+      // `name: T = literal` - a caller may leave this argument out. The value is checked in the
+      // checker, which keeps it with the declaration rather than with any one call.
+      const def = ty && this.eatOp('=') ? this.expr() : null;
+      params.push({ name: pname, mut, ty, def });
       if (!this.eatOp(',')) break;
     }
     this.expectOp(')');
