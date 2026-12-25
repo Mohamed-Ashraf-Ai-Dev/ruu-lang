@@ -1,0 +1,15 @@
+// The coverage ramp through gfx's own compositing: gfx::blend is the function gfx::plot calls with
+// the rasteriser's coverage (engine/gpu/gfx.llvm.ruu:553), so this prints the native surface's
+// coverage-to-pixel arithmetic for black over white, one step at a time. tests/gfx_coverage_ramp
+// asserts every value against 8-bit sRGB compositing, which is what a browser does with the same
+// coverage; the fixture is here rather than inline because the numbers are the point.
+import gfx;
+
+fn main() {
+  var k: int32 = 0;
+  while k < 256 {
+    let v = gfx::blend(0xFFFFFFFF, 0x000000FF, k as uint32);
+    print(to_string(k) + " " + to_string(((v / 16777216) as int32)) + " " + to_string(((v / 65536) % 256) as int32) + " " + to_string(((v / 256) % 256) as int32));
+    k += 1;
+  }
+}
