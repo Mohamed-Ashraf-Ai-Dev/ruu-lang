@@ -1,0 +1,8 @@
+// The shape: the call-depth limit is the language's, not the host stack's. 10000 nested calls must
+// trap [stack] rather than crash, and the position is the recursive call. A backend that recurses on
+// the host stack dies differently on every platform.
+fn down(n: int64) -> int64 { if n == 0 { return 0; } return down(n - 1) + 1; }
+fn main() {
+  print(to_string(down(9999)));
+  print(to_string(down(20000)));
+}
