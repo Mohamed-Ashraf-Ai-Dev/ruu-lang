@@ -313,10 +313,18 @@ export class Checker {
   }
   isShielded(e) {
     if (e.type === 'Path' && e.segments.length === 1) return !!this.lookup(e.segments[0])?.shield;
+    // A match whose arm yields a shielded value is that value: the pattern binding is popped with
+    // the arm's scope, so the provenance has to be recorded on the match itself or it is lost
+    // between the arm and whatever copies the result.
+    if (e.type === 'Match') return !!e.shieldedResult;
     // Reading through a reference to a secret copies it out of whatever shields it.
     return e.type === 'Unary' && e.op === '*' && !!e.ty && ty.isPrim(e.ty, 'secret');
   }
   copyGuard(e) {
+    // The expression itself first: a match carries its result's provenance on the node, because the
+    // pattern binding that made it shielded is popped with the arm's scope, so asking its leaves
+    // after the fact would resolve nothing.
+    if (this.isShielded(e)) this.err('E0312', 'a shielded value cannot be copied; borrow it with & or pass it straight to a crypto function', e);
     for (const l of this.leaves(e)) {
       if (this.isShielded(l)) this.err('E0312', 'a shielded value cannot be copied; borrow it with & or pass it straight to a crypto function', l);
     }
@@ -3287,12 +3295,17 @@ export class Checker {
     }
     let result = null;
     let invalidPattern = false;
+    let shieldedResult = false;
     const total = { all: false, variants: new Set(), bools: new Set() };
+    // Whether the value being matched is shielded. A pattern binding is a new name for that same
+    // value, so it carries the flag; the payload of a destructuring pattern does not, because a
+    // shielded value is an opaque byte string and has no payload to take.
+    const scrutineeShielded = this.isShielded(e.scrutinee);
     for (const arm of e.arms) {
       this.push();
       const info = { all: false, variants: new Set(), bools: new Set() };
       const beforePattern = this.diags.length;
-      this.pattern(arm.pattern, st, info);
+      this.pattern(arm.pattern, st, info, scrutineeShielded);
       invalidPattern ||= info.invalid || this.diags.slice(beforePattern).some(d => d.severity === 'error');
       if (arm.guard) this.expectBool(arm.guard);
       else {
@@ -3301,9 +3314,13 @@ export class Checker {
         info.bools.forEach((v) => total.bools.add(v));
       }
       const bt = this.expr(arm.body, exp);
+      // Read while the arm's scope is still open: the binding that makes the value shielded is
+      // popped with it, and after the pop there is nothing left to ask.
+      if (this.isShielded(arm.body)) shieldedResult = true;
       result = result === null ? bt : this.unify(result, bt, arm);
       this.pop();
     }
+    e.shieldedResult = shieldedResult;
     if (st.k !== 'err' && !invalidPattern) total.all = this.patternsExhaustive(e.arms.filter(a => !a.guard).map(a => a.pattern), st);
     if (st.k !== 'err' && !invalidPattern && !total.all) {
       const enumInfo = st.k === 'named' && st.kind === 'enum' ? this.enums.get(st.name) : null;
@@ -3360,7 +3377,7 @@ export class Checker {
     return covered(patterns.map(p => [p]), [type]);
   }
 
-  pattern(p, st, info) {
+  pattern(p, st, info, shield = false) {
     if (st.k === 'err') { info.invalid = true; this.bindAll(p); return; }
     switch (p.type) {
       case 'WildcardPattern': info.all = true; return;
@@ -3370,7 +3387,10 @@ export class Checker {
           info.invalid = true;
           return;
         }
-        this.declare(p.name, st, false, p);
+        // A binding pattern binds the value the scrutinee holds, so it inherits what that value is:
+        // a `shield let` key that is renamed by a match is still the same key, and dropping the flag
+        // here would let `let m = match k { x => x }` copy it where `let m = k` is refused (E0312).
+        this.declare(p.name, st, false, p, shield);
         info.all = true;
         return;
       case 'OrPattern': {
