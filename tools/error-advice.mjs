@@ -8,25 +8,25 @@
 
 export const ADVICE = {
   // names and declarations
-  E0100: 'Check the spelling and the scope: an item from another module needs `import` and the module prefix (`util::add`), and a standard function needs its module (`string::trim`, not `trim`).',
+  E0100: 'Check the spelling and the scope: an item from another module needs `import` and the module prefix (`util::add`), and a standard function needs its module (`string::trim`, not `trim`). The constructors of another language are spelled `core::ok(v)` and `core::err(code, message)`, an absent optional is `none`, and a present one is the value itself - there is no `Some(v)`.',
   E0101: 'Name a type that is declared in this file or imported: a struct, enum, trait or primitive type.',
   E0102: 'Two items share a name in one scope: rename one, or move it into a module.',
   E0103: 'A type alias cannot be defined in terms of itself; write the type out, or use a struct.',
 
   // types, expressions, calls, patterns, traits
-  E0200: 'There are no implicit conversions: make both sides the same type, or write the conversion with `as` where the value comes from a variable.',
-  E0201: 'One operand has the wrong type for the operator: read the two types in the message and convert the side that is wrong (`as` for numbers, `&` to borrow).',
-  E0202: 'Annotate the binding or the parameter: `let x: int64 = ...`, or a function signature, so the type is decided by the code rather than guessed.',
+  E0200: 'There are no implicit conversions: make both sides the same type, or write the conversion with `as` where the value comes from a variable. A `Vec` is built from an array with `Vec::from([a, b])`, and an empty one with `Vec::new()`. A `Result` and an optional carry their value inside: read a `Result` with `?` in a function that returns one, or with `core::unwrap_or(r, fallback)`, and an optional with `?? fallback`.',
+  E0201: 'One operand has the wrong type for the operator: read the two types in the message and convert the side that is wrong (`as` for numbers, `&` to borrow). `??` is for an optional, not a `Result`: use `core::unwrap_or(r, fallback)` or match the `Result`.',
+  E0202: 'Annotate the binding or the parameter: `let x: int64 = ...`, or a function signature, so the type is decided by the code rather than guessed. An empty array literal has no element type of its own: for an empty Vec write `Vec::new()`, and for an empty array write the array type, as in `let a: [int64; 0] = []`.',
   E0203: '`let` needs a value: write `let x = <expr>;`, or `var x: T;` if you meant an uninitialised mutable local.',
   E0204: 'Every path through the function has to return: add `return ...;` at the end, or make the last expression the value.',
   E0205: 'An `if` used as a value needs both arms: add `else { ... }`, or make the `if` a statement by dropping its value.',
   E0206: '`break` and `continue` belong inside `while`, `loop` or `for`; move the statement into the loop or remove it.',
   E0207: 'That conversion is not one of the allowed ones: convert through a type that is (integer to `decimal` to `money`), or read the value as the type you need.',
   E0208: 'The field, element or method does not exist on that type: check the name against the struct, enum or trait definition, including its `pub` visibility.',
-  E0209: 'An index is an unsigned integer: declare the index `uint64` (`var i: uint64 = 0;`) or convert it with `as uint64`.',
+  E0209: 'An index is an unsigned integer: declare the index `uint64` (`var i: uint64 = 0;`) or convert it with `as uint64`. A string has no index at all: take a slice with `string::slice(s, i, i + 1)`, or walk it with `string::chars(s)`.',
   E0210: 'The literal does not fit the type the context expects: change the literal, widen the type (`let n: int64 = 300;`), or write the conversion with `as` from a variable.',
   E0211: 'Division on `decimal` or `money` has to name its rounding: write `div_round(a, b, scale, mode)` with one of `down`, `up`, `floor`, `ceil`, `half_up`, `half_down`, `half_even`.',
-  E0212: 'The pattern describes a different shape than the value: match the fields, variants or arity the value actually has.',
+  E0212: 'The pattern describes a different shape than the value: match the fields, variants or arity the value actually has. A `Result` error is one value - `Result::Err(e)` - read with `core::error_code(e)` and `core::error_message(e)`; an optional is matched with the lower-case `some(x)` and `none`.',
   E0213: 'The `match` leaves a case out: add the missing arm, or a `_ => { ... }` arm if the remaining cases share one answer.',
   E0214: '`for` needs a range, an array, a `Vec` or an iterator: iterate `0..n` over the length, or collect the values into a `Vec` first.',
   E0215: 'The struct literal is missing a field: name every field the struct declares, or build it through a function that fills the rest.',
@@ -46,7 +46,7 @@ export const ADVICE = {
   E0229: 'The expression has no effect on its own: assign it, return it, or delete the statement.',
   E0230: 'The type argument has to implement the trait the bound names: implement the trait for it, or use a type that already does.',
   E0231: 'Annotate the type arguments: `Vec::<int64>::new()` or a typed binding, so the instantiation is decided by the code.',
-  E0232: 'The type takes a different number of type arguments: count them in the declaration.',
+  E0232: 'The type takes a different number of type arguments: count them in the declaration. An optional is written `?T` (`?int64`), not `Option<int64>`.',
   E0233: 'A generic is instantiating itself without end: break the cycle with a concrete type at one level.',
   E0234: 'An impl with type parameters has to target a generic struct or enum: drop the parameters, or make the target generic.',
   E0235: 'A `Result` is being dropped, so a failure would be silent: handle it with `?`, `match`, or say it is deliberate with `let _ = ...`.',
@@ -73,7 +73,7 @@ export const ADVICE = {
 
   // parsing, modules, imports, visibility
   E0400: 'The parser stopped at the position in the message: read the token it names, check the line above for an unclosed `{`, `(` or `"`, and remember that `seal`, `ref` and `where` are reserved and have no meaning yet.',
-  E0401: 'The import names a file that is not there: check the path against the resolution rule (the entry file\'s directory, then the module roots in `ruu.json`), and that the file ends in `.ruu`.',
+  E0401: 'The import names a file that is not there: check the path against the resolution rule (the entry file\'s directory, then the module roots in `ruu.json`), and that the file ends in `.ruu`. `core` is the exception and needs no import: `core::ok` and `core::err` are always in scope.',
   E0402: 'Two files answer the same import: keep one, or rename one so the module name is unambiguous.',
   E0403: 'Two imports want the same alias: rename one with `import x as y;`.',
   E0404: 'The item is private: mark it `pub` in the module that declares it, or move the code that uses it.',

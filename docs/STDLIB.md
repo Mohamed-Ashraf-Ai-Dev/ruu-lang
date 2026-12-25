@@ -942,8 +942,27 @@ what the `float::` constants of the same name give.
 `tests/stdruu/fmath_pure.ruu` pins the exact value of every transcendental above and the domain
 answers, so a change of one unit in the last place fails on all four backends.
 
-`colls` (take `&Vec<T>`): `min_string`, `max_string`, `mean_float`. All give `none` for an empty
-Vec. `examples/lib/fmath_colls.ruu` uses every function.
+`colls` (take `&Vec<T>`): `min_string`, `max_string`, `mean_float`, and the rest of the module is
+listed by family in `compiler/stdruu/colls.ruu` - sorting (`sort_by`, `sort_by_key`, `sorted_with`,
+`sorted_ints`/`sorted_floats`/`sorted_strings`), searching (`binary_search_*`, `lower_bound_ints`,
+`upper_bound_ints`), grouping and keyed views (`group_by_string`, `associate_by_string`,
+`distinct_by_string`, `distinct_by_int`), rearranging (`take`, `drop`, `chunk`, `windows`,
+`rotate_left`, `rotate_right`, `split_at`, `insert_at`, `remove_at`, `zip_vecs`, `flatten_vecs`,
+`zip_with_next`, `reverse`), predicates (`count_if`, `all`, `any`, `find_index_by`, `contains`,
+`index_of`, `dedup`, `count_distinct`), and the numeric summaries (`sum_int`, `sum_float`, `min_*`,
+`max_*`, `mean_float`, `median_float`, `variance_float`, `stddev_float`, `percentile_float`,
+`cumulative_sum_int`, `argmin_int`, `argmax_int`). The empty-Vec answers are `none`, never an error.
+`examples/lib/fmath_colls.ruu` uses every function.
+
+Two of them are the counter idiom, and they exist because the one-line form does not compile: `map_set(m, k, (map_get(&m, k) ?? 0) + d)` moves the map into `map_set` while `map_get` borrows it, which is
+`E0700`, so every counting loop needs a temporary. `map_add(m, k, delta)` and
+`map_update(m, k, default, f)` keep that temporary inside the callee, so the call site is one line:
+`counts = colls::map_add(counts, word, 1)`. Both take the `Map` by value and return the updated map,
+like `collections::map_set`, so the argument is unchanged (the Map is persistent) and a caller that
+needs the old value keeps it. `map_update` passes `f` the current value, or `default` when the key is
+absent, which is what a running maximum, a clamp or a sum of squares wants.
+`tests/stdruu/colls_map_update.ruu` holds the absent-key, persistence, current-value and counting-loop
+cases on all four backends.
 
 ## Bundled Ruu modules: `fmt`
 
@@ -1208,6 +1227,30 @@ Nothing traps and the parser works in code points, so an Arabic field is never s
 `tests/stdruu/csv_records.ruu` covers the plain case, quoted separators and quotes, newlines inside
 quotes, CRLF, empty and trailing fields, ragged rows, tab and semicolon separators, Arabic fields,
 the quoting decisions, a format/parse round trip, and the header and column readers.
+
+## Bundled Ruu modules: `jsonq`
+
+Reading a JSON document without writing the same accessors in every project (`import jsonq;`),
+identical on all four backends because it is plain Ruu over the `json::` natives.
+
+`int_at(v, key, dflt)`, `float_at`, `string_at`, `bool_at`, `array_at`, `strings_at`, `keys_at` are
+the field-with-a-default accessors; `int_path`, `float_path`, `string_path`, `bool_path`,
+`at_path`, `has_path`, `kind_path` are the same along a dotted path such as `"tls.ca"`;
+`require_int`, `require_string` and `require_bool` answer `Result<T>` and fail with
+`json::missing` or `json::wrong_kind`, the message naming the path, the kind that was there and the
+kind that was asked for.
+
+Two behaviours worth knowing, both of them choices this module makes so the caller does not have to:
+
+- `json::get` traps on a value that is not an object (`expected an object, found string`). That is
+  right for a caller that knows it holds an object, and wrong for a path walk, so `at_path` checks
+  `json::kind` at every step and answers none - the way a Kotlin `?.` chain answers null.
+- a `null` in the middle of a path ends the walk with none, so `require_*` reports it as
+  `json::missing` rather than as a wrong kind. A JSON `null` and an absent key mean the same thing to
+  a config reader, and telling them apart is what `at_path` is for when it matters.
+
+`tests/stdruu/jsonq_access.ruu` covers every accessor's default, the wrong-kind case, a path into a
+non-object, a null in the path, an empty path, arrays with mixed kinds, and both `require_*` errors.
 
 ## Bundled Ruu modules: `httpmsg`, `http`
 
@@ -1516,6 +1559,7 @@ this list is the map, so a module is findable from here.
 - `http`: an HTTP/1.x reply you can read over a socket: `httpmsg` plus the transport, one import. (this file)
 - `httpmsg`: the same reply read from bytes: status, reason, headers in wire order, the body as bytes, chunked decoded, no socket in it, so wasm builds it. (this file)
 - `itemize`: which font draws which character, one character at a time over a display-order string; `bidi` decides the order, this decides the font. (this file)
+- `jsonq`: reading a JSON document: a typed field with a default, a dotted path, and a `require_*` that names the path and the kind it found. (this file)
 - `iter`: Lazy iterators, written in Ruu.
 - `js`: call ANY JavaScript library from Ruu (browser build, `--backend=js --target=html`). (docs/SITE.md)
 - `kit`: app UI in Ruu — flexbox layout, then widgets on top of canvas + text:: + touch. (docs/KIT.md)

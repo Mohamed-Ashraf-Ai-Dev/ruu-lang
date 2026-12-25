@@ -99,7 +99,14 @@ export function build(programPath, backend, root, timeout) {
   try {
     const b = sh(process.execPath, [CLI, 'build', '--cap=args,env', 'prog.ruu', `--backend=${backend}`, `--out=${out}`], { cwd: wd, timeout });
     const runLine = b.stdout.toString('utf8').match(/^run it with: (.*)$/m);
-    if (b.status !== 0 || !runLine) return { ok: false, build: b, out };
+    if (b.status !== 0) return { ok: false, build: b, out };
+    // A BUILD THAT SUCCEEDS WITH NOTHING TO RUN is not a build failure, and the difference has to be
+    // said: the empty detail this used to produce read as a language finding. `interpreted` is the
+    // backend that does it - it writes an IR listing and runs in-process - and it is refused by name
+    // in parseArgs, so this branch is the second line of defence rather than the first.
+    if (!runLine) {
+      return { ok: false, build: b, out, why: `the build succeeded but printed no "run it with:" line, so there is nothing to run on '${backend}' (its artifact is a listing, not an executable)` };
+    }
     const parts = runLine[1].trim().split(/\s+/);
     const cmd = parts[0] === 'node' ? process.execPath : resolve(wd, parts[0]);
     const argv = parts[0] === 'node' ? parts.slice(1).map((p) => resolve(wd, p)) : parts.slice(1);
@@ -267,7 +274,7 @@ export function compareFile(file, opts, expected, unitNames) {
         if (d) res.findings.push({ ...d, target: backend });
         continue;
       }
-      res.findings.push({ cls: 'build-failed', target: backend, detail: b.build.stderr.split('\n').slice(0, 3).join(' | ') });
+      res.findings.push({ cls: 'build-failed', target: backend, detail: b.why ?? b.build.stderr.split('\n').slice(0, 3).join(' | ') });
       continue;
     }
     const builtDeclaredRefused = vsRefusal(expected, backend, { built: true });
@@ -351,6 +358,15 @@ export function shrink(res, finding, opts) {
 }
 
 // ---- main ----
+
+// THE HARNESS CAN ONLY COMPARE BACKENDS IT CAN BUILD AND THEN RUN, and a name outside this list used
+// to be accepted silently: --backends interpreted produced one "build-failed" finding per program,
+// each with an EMPTY detail, because `ruu build --backend=interpreted` exits 0, writes an IR listing
+// and prints no "run it with:" line. Six programs, six findings, and nothing wrong with the language -
+// a usage error wearing a finding's clothes, which is the shape this harness exists to catch in
+// other people's work. Measured on 783e2f6f, seed 7000, --count 6.
+export const RUNNABLE_BACKENDS = ['js', 'llvm', 'wasm'];
+
 function parseArgs(argv) {
   const a = { seed: 1, count: 10, backends: ['js', 'llvm', 'wasm'], timeout: 20000, slow: 90000, out: join(ROOT, 'indep-findings'), shrink: true, only: null, units: undefined, quiet: false, minPerUnit: 0, programs: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -358,7 +374,16 @@ function parseArgs(argv) {
     const next = () => argv[++i];
     if (v === '--seed') a.seed = Number(next());
     else if (v === '--count') a.count = Number(next());
-    else if (v === '--backends') a.backends = next().split(',').filter(Boolean);
+    else if (v === '--backends') {
+      a.backends = next().split(',').filter(Boolean);
+      const bad = a.backends.filter((b) => !RUNNABLE_BACKENDS.includes(b));
+      if (bad.length) {
+        console.error(`unknown backend${bad.length === 1 ? '' : 's'} ${bad.map((b) => `'${b}'`).join(', ')}: ` +
+          `this harness compares backends it can BUILD and then RUN, which is ${RUNNABLE_BACKENDS.join(', ')}. ` +
+          'The interpreter is the reference every comparison is taken against and is not a --backends value.');
+        process.exit(2);
+      }
+    }
     else if (v === '--timeout') a.timeout = Number(next());
     else if (v === '--slow') a.slow = Number(next());
     else if (v === '--out') a.out = resolve(next());

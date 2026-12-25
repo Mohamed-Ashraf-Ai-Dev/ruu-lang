@@ -132,12 +132,14 @@ Messages:
 - `type '...' has no variant '...'...`
 - `type '...' has no variant or associated function '...'...`
 - `unknown name '...'`
+- `unknown name '...'; ...`
+- `unknown name '...'; '...' is a type, not a module - write '...::...(...)'`
 - `unknown name '...'; did you mean ...?`
 - `unknown name '...'...`
 - `unknown standard library function '...'`
 - `Vec has no associated function '...'`
 
-**What to do:** Check the spelling and the scope: an item from another module needs `import` and the module prefix (`util::add`), and a standard function needs its module (`string::trim`, not `trim`).
+**What to do:** Check the spelling and the scope: an item from another module needs `import` and the module prefix (`util::add`), and a standard function needs its module (`string::trim`, not `trim`). The constructors of another language are spelled `core::ok(v)` and `core::err(code, message)`, an absent optional is `none`, and a present one is the value itself - there is no `Some(v)`.
 
 #### `E0101` unknown type, trait, or struct name
 
@@ -202,7 +204,7 @@ Messages:
 - `testing::eq cannot compare functions: the argument is ...; compare the values the function returns`
 - `testing::require takes a Result as its first argument, not ...; use testing::check(condition, "message") to fail on a plain bool, or pass the Result a call returned`
 
-**What to do:** There are no implicit conversions: make both sides the same type, or write the conversion with `as` where the value comes from a variable.
+**What to do:** There are no implicit conversions: make both sides the same type, or write the conversion with `as` where the value comes from a variable. A `Vec` is built from an array with `Vec::from([a, b])`, and an empty one with `Vec::new()`. A `Result` and an optional carry their value inside: read a `Result` with `?` in a function that returns one, or with `core::unwrap_or(r, fallback)`, and an optional with `?? fallback`.
 
 #### `E0201` operand or literal type is wrong for the operator
 
@@ -211,6 +213,7 @@ Emitted from: `compiler/semantic/checker.js`
 Messages:
 
 - `'!' needs bool, found ...`
+- `'??' needs an optional on the left, and this is a Result: use `core::unwrap_or(r, fallback)`, or match it to keep the error`
 - `'??' needs an optional on the left, found ...`
 - `'~' needs an integer, found ...`
 - `cannot dereference ...`
@@ -220,7 +223,7 @@ Messages:
 - `operator '...' cannot be applied to ... and ...`
 - `ranges need integer bounds, found ...`
 
-**What to do:** One operand has the wrong type for the operator: read the two types in the message and convert the side that is wrong (`as` for numbers, `&` to borrow).
+**What to do:** One operand has the wrong type for the operator: read the two types in the message and convert the side that is wrong (`as` for numbers, `&` to borrow). `??` is for an optional, not a `Result`: use `core::unwrap_or(r, fallback)` or match the `Result`.
 
 #### `E0202` cannot infer a type; annotate it
 
@@ -233,7 +236,7 @@ Messages:
 - `cannot infer the element type of an empty array`
 - `cannot infer the type of 'none' here`
 
-**What to do:** Annotate the binding or the parameter: `let x: int64 = ...`, or a function signature, so the type is decided by the code rather than guessed.
+**What to do:** Annotate the binding or the parameter: `let x: int64 = ...`, or a function signature, so the type is decided by the code rather than guessed. An empty array literal has no element type of its own: for an empty Vec write `Vec::new()`, and for an empty array write the array type, as in `let a: [int64; 0] = []`.
 
 #### `E0203` 'let' without an initial value
 
@@ -295,10 +298,11 @@ Emitted from: `compiler/semantic/checker.js`
 Messages:
 
 - `cannot index ...`
+- `cannot index a string: an index counts code points, so take a slice with `string::slice(s, i, i + 1)` or walk it with `string::chars(s)``
 - `index must be an integer, found ...`
 - `index must be unsigned, found ...; convert explicitly with \`as\``
 
-**What to do:** An index is an unsigned integer: declare the index `uint64` (`var i: uint64 = 0;`) or convert it with `as uint64`.
+**What to do:** An index is an unsigned integer: declare the index `uint64` (`var i: uint64 = 0;`) or convert it with `as uint64`. A string has no index at all: take a slice with `string::slice(s, i, i + 1)`, or walk it with `string::chars(s)`.
 
 #### `E0210` integer literal does not fit the type
 
@@ -332,7 +336,7 @@ Messages:
 - `some pattern needs exactly one payload pattern`
 - `variant '...' has ... field(s), pattern has ...`
 
-**What to do:** The pattern describes a different shape than the value: match the fields, variants or arity the value actually has.
+**What to do:** The pattern describes a different shape than the value: match the fields, variants or arity the value actually has. A `Result` error is one value - `Result::Err(e)` - read with `core::error_code(e)` and `core::error_message(e)`; an optional is matched with the lower-case `some(x)` and `none`.
 
 #### `E0213` non-exhaustive match
 
@@ -524,8 +528,9 @@ Messages:
 
 - `'...' expects ... type argument(s), found ...`
 - `type '...' takes no type arguments`
+- `type 'Option' takes no type arguments; an optional is written '?T', as in '?int64'`
 
-**What to do:** The type takes a different number of type arguments: count them in the declaration.
+**What to do:** The type takes a different number of type arguments: count them in the declaration. An optional is written `?T` (`?int64`), not `Option<int64>`.
 
 #### `E0233` too many generic instantiations (a generic type may be instantiating itself)
 
@@ -734,9 +739,10 @@ Emitted from: `compiler/modules/loader.js`
 Messages:
 
 - `cannot find module '...'...: looked for .... A module is found in the entry file's directory or in a directory the project declares: list it under "modules" in ruu.json next to the entry file, or pass --module-root=<dir> on the command line. If it is a package that is not installed yet, add it with 'ruu add <name>' first. A file named <name>.<backend>.ruu is the implementation for that backend or surface...; the recognised suffixes are ....`
+- `cannot find module 'core'; `core` needs no import - `core::ok` and `core::err` are always in scope`
 - `cannot read module file ...: ...`
 
-**What to do:** The import names a file that is not there: check the path against the resolution rule (the entry file's directory, then the module roots in `ruu.json`), and that the file ends in `.ruu`.
+**What to do:** The import names a file that is not there: check the path against the resolution rule (the entry file's directory, then the module roots in `ruu.json`), and that the file ends in `.ruu`. `core` is the exception and needs no import: `core::ok` and `core::err` are always in scope.
 
 #### `E0402` two files resolve to the same module import
 
