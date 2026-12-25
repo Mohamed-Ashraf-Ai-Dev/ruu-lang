@@ -5,7 +5,9 @@
 // THIS FILE IS THE ROW'S FIXTURE. The row's probe was /tmp/p_field4.ruu, which did not survive the
 // /tmp wipe, so the row's number was a reconstruction until this file existed. The row is "a struct
 // returned from a function whose string field was assigned", recorded at 3.00 blocks / 36.5 B per
-// iteration on b5418781.
+// iteration on b5418781. THE 36.5 IS HISTORY, NOT A FIGURE TO QUOTE: the row's own note already
+// called it a reconstruction with a 16-character tail that no surviving file has, and the number
+// this file measures is 37.00. Do not read the two as a disagreement.
 //
 // WHAT IT READS ON 142f4f01, this file, counter tools/leak/mtrack_live.c, n=2000 -> 4000:
 // 3.00 blocks / 37.00 B per iteration (slope), answers correct at both sizes.
@@ -17,8 +19,9 @@
 // 8fcd9b55). So neither half is a cost on its own: the ASSIGNMENT AND THE RETURN TOGETHER are the
 // whole 3.00 blocks / 37.00 B this file measures. The first version of this header gave
 // struct_local_one_string.ruu's shape 2.00 blocks / 21.00 B and that was wrong: that number belongs
-// to a different program, the field built directly in the literal from to_string with no local, which
-// is not in the tree and is not quoted as a row.
+// to a different program, the field built directly in the literal from to_string with no local. That
+// program now has its own file and its own row - returned_struct_literal_built_field.ruu, 2.00 blocks
+// / 21.00 B - and the four points are set out as a table in tools/leak/shapes.mjs.
 struct L { text: string, n: int64 }
 
 fn make(i: int64) -> L {
