@@ -673,6 +673,7 @@ def prove_fixtures(font_path, ref_path, corpus_path):
     case('the body-sha line removed', 'no body-sha256 line', ref=r4)
 
     shutil.rmtree(tmp, ignore_errors=True)
+    print('answer: the GATE: line is the verdict; the "proof:" line below it shows the gate can fail and is not a result')
     print('fixture check: %-28s %-46s %-46s %s' % ('mutation', 'the gate must', 'what it did', 'ok'))
     good = True
     for what, expect, got, okrow in rows:

@@ -40,9 +40,14 @@ int main(int argc, char** argv) {
   int distinct = (a != src) && (b != a);
   int bytes = strcmp(src, a) == 0 && strcmp(a, b) == 0;
   int nul = a[5] == 0 && b[5] == 0;
-  printf("distinct=%d bytes_equal=%d nul_terminated=%d len=%zu\n", distinct, bytes, nul, strlen(a));
+  size_t len = strlen(a);
+  printf("distinct=%d bytes_equal=%d nul_terminated=%d len=%zu\n", distinct, bytes, nul, len);
   if (!keep) { free(a); free(b); }
   free(src);
   printf("%s\n", keep ? "two copies left alive, source freed" : "all three freed");
+  // THE FOUR FIELDS ARE THE ANSWER AND THE LAST LINE WAS PROSE. The line above says what was left
+  // alive, which is context; a reader who takes the bottom line took a sentence. The same four
+  // fields are printed again here, after everything else, so the last line is the measurement.
+  printf("SUMMARY distinct=%d bytes_equal=%d nul_terminated=%d len=%zu keep=%d\n", distinct, bytes, nul, len, keep);
   return (distinct && bytes && nul) ? 0 : 1;
 }

@@ -476,6 +476,7 @@ say "report.txt:"; sed 's/^/    /' "$SHOTS/report.txt" 2>/dev/null | tee -a "$LO
 say "queries in the installed manifest:"
 grep -i -A3 "queries" "$SHOTS/package-dump.txt" | head -8 | sed 's/^/    /' | tee -a "$LOG" || true
 
+say "answer: the result line below is the verdict; the unproven line after it is the part of this run that proved nothing"
 say "== result: $PASSES passed, $FAILS failed, $SKIPS skipped, $UNPROVEN unproven (not passes; see == unproven)"
 if [ "$UNPROVEN" -gt 0 ]; then
   say "== unproven: $UNPROVEN assertion(s) this run did not prove"

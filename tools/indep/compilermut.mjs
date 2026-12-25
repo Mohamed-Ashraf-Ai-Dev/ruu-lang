@@ -350,7 +350,8 @@ try {
     summary.push({ label: m.label, file: m.file, expected: m.expect, sawBackends: backendsThatSaw, perBackend, reds: reds.length, pairs: baseGreen.size });
   }
 
-  console.log(`\n${chosen.length} mutation(s): ${chosen.length - unanswered} answered as hypothesised, ${unanswered} unanswered`);
+  console.log('answer: the "N mutation(s): X answered, Y unanswered" line below; the witness lines above it are the evidence for each red');
+console.log(`\n${chosen.length} mutation(s): ${chosen.length - unanswered} answered as hypothesised, ${unanswered} unanswered`);
   console.log('A mutation that reddens nothing is the finding this column exists for, not a pass.');
   writeFileSync(join(tmpdir(), 'compilermut-summary.json'), JSON.stringify({ head, seed: SEED, backends: BACKENDS, summary }, null, 1));
   process.exitCode = unanswered ? 1 : 0;

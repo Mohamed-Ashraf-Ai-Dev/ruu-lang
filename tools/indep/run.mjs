@@ -504,7 +504,8 @@ const opts = parseArgs(process.argv.slice(2));
   if (opts.minPerUnit > 0) {
     const short = all.filter((n) => (coverage[n] ?? 0) < opts.minPerUnit);
     const lowest = all.slice().sort((a, b) => (coverage[a] ?? 0) - (coverage[b] ?? 0) || a.localeCompare(b)).slice(0, 8);
-    console.log(`lowest coverage: ${lowest.map((n) => `${n}=${coverage[n] ?? 0}`).join(', ')}`);
+    console.log('answer: the coverage lines below (lowest coverage, then SHORTFALL or minimum met); DROPPED and INVALID after them say what this run did not test');
+console.log(`lowest coverage: ${lowest.map((n) => `${n}=${coverage[n] ?? 0}`).join(', ')}`);
     if (short.length) {
       console.log(`SHORTFALL: ${short.length} of ${all.length} unit types are below the declared minimum of ${opts.minPerUnit}: ${short.map((n) => `${n}=${coverage[n] ?? 0}`).join(', ')}`);
       console.log('A run that never exercised a construct has not tested it; this budget is not evidence about the units named above.');

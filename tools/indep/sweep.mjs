@@ -117,10 +117,14 @@ const mismatched = rows.filter((r) => r.matchesModel === false);
 const over = rows.filter((r) => r.over);
 const slowest = rows.filter((r) => r.built && r.run1 !== undefined).sort((x, y) => Math.max(y.run1, y.run2) - Math.max(x.run1, x.run2)).slice(0, 5);
 console.log('');
-console.log(`${rows.length} pair(s): ${rows.filter((r) => r.same === true).length} identical, ${differ.length} differing, ${mismatched.length} not what the model expects, ${over.length} over ${LIMIT} ms, ${rows.filter((r) => !r.built && r.refused).length} declared refused, ${rows.filter((r) => !r.built && !r.refused).length} build failed`);
+const summaryLine = `${rows.length} pair(s): ${rows.filter((r) => r.same === true).length} identical, ${differ.length} differing, ${mismatched.length} not what the model expects, ${over.length} over ${LIMIT} ms, ${rows.filter((r) => !r.built && r.refused).length} declared refused, ${rows.filter((r) => !r.built && !r.refused).length} build failed`;
+console.log(summaryLine);
 for (const r of mismatched) console.log(`  MISMATCH ${r.unit}/${r.backend}: ${r.lines1} line(s) printed, the model expects ${r.linesExpected}`);
 for (const r of differ) console.log(`  DIFFERS ${r.unit}/${r.backend}: exit ${r.exit1} vs ${r.exit2}; stderr ${JSON.stringify(r.stderr1)} vs ${JSON.stringify(r.stderr2)}`);
 for (const r of over) console.log(`  OVER ${r.unit}/${r.backend}: ${r.run1} ms and ${r.run2} ms${r.timedOut ? ' (timed out)' : ''}`);
 for (const r of slowest) console.log(`  slowest ${r.unit}/${r.backend}: ${Math.max(r.run1, r.run2)} ms`);
+// A PERSON READS THIS TOP-DOWN, so the summary stays where it is and is repeated here: the detail
+// lines above are evidence for it, and the last line is the same sentence the run opened with.
+console.log(`answer: ${summaryLine}`);
 if (JSONOUT) { writeFileSync(JSONOUT, JSON.stringify({ seed: SEED, limit: LIMIT, backends: BACKENDS, rows }, null, 2)); console.log(`wrote ${JSONOUT}`); }
 process.exitCode = exitCode;

@@ -20,6 +20,18 @@
 import { strict as assert } from 'node:assert';
 import { compare } from '../png.mjs';
 
+// THE ANSWER IS THE LAST LINE. This suite prints one measurement line per scene and has no total, so
+// a reader who takes the bottom line takes whichever scene happened to run last - the same shape that
+// had a lane report a fixture flat off a per-size-class line. Every line printed from here is counted
+// and the count is printed once at exit, after every scene, so the bottom of the output is the total.
+const sceneLines = [];
+const print = console.log.bind(console);
+console.log = (...a) => { sceneLines.push(a.map(String).join(' ')); print(...a); };
+process.on('exit', (code) => {
+  const scenes = new Set(sceneLines.map((l) => l.split(':')[0]).filter((k) => k && !k.startsWith('answer')));
+  print(`scenes: ${sceneLines.length} measurement line(s) from ${scenes.size} scene(s) (${[...scenes].join(', ')}), exit ${code}`);
+});
+
 const BUILD = { backend: 'wasm', target: 'html', extra: ['--cap=args'] };
 const SEL = 'canvas:not(#screen)';
 

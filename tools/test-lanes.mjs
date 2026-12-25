@@ -279,7 +279,7 @@ function check() {
     console.log(`| ${lane} | ${(r.files || []).length} | ${r.tests} | ${r.pass} | ${r.fail} | ${r.complete} |`);
   }
   console.log('');
-  console.log(`union: ${ran.size} of ${files.length} files in this tree's pool, ${sum} tests in total, floor ${floor} against a recorded ${baseline}`);
+  const unionLine = `union: ${ran.size} of ${files.length} files in this tree's pool, ${sum} tests in total, floor ${floor} against a recorded ${baseline}`;
   if (baseline && sum <= floor) {
     errors.push(`the lanes report ${sum} tests against the ${baseline} recorded with the measurement, which is at or below the floor of ${floor} (99.5%). That many missing cases is a file whose tests were not counted, not churn: read the lane TAPs before believing this run.`);
   } else if (baseline && sum < baseline) {
@@ -287,10 +287,15 @@ function check() {
   }
   for (const warning of warnings) console.log(`::warning::${warning}`);
   for (const error of errors) console.log(`::error::${error}`);
+  // THE ANSWER IS THE LAST NUMBER, on both paths. The union line is the count a reader wants, so it
+  // prints after the warnings and errors that explain it: on a failing run the problem count is last,
+  // on a passing run the union line is, and the sentence below carries no number at all.
   if (errors.length) {
+    console.log(unionLine);
     console.log(`test-lanes: ${errors.length} problem(s) with the lane union`);
     process.exit(1);
   }
+  console.log(unionLine);
   console.log('test-lanes: the union of the lanes is this tree exactly once');
 }
 

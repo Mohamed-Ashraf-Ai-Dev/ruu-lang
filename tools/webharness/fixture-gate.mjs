@@ -138,6 +138,7 @@ if (backend === 'interp') {
 const metricOnly = args.includes('--metric-only') || declaredMetricOnly(file);
 const d = decide(out, { metricOnly, expect: expectPass });
 const v = d.v;
+console.log('answer: the "N PASS, M FAIL, K UNRESOLVED" line below; the lines after it are the cases behind it, and "gate: pass" is the boolean with no number');
 console.log(`${file} on ${backend}: ${v.pass.length} PASS, ${v.fail.length} FAIL, ${v.unresolved.length} UNRESOLVED${v.totals.length ? `, fixture says "${v.totals[v.totals.length - 1]}"` : ', no FAILS line'}${metricOnly ? ', declared metric-only' : ''}`);
 for (const l of v.fail) console.log(`  ${l}`);
 for (const l of v.unresolved) console.log(`  ${l}   <- a case that could not reach its claim counts as a failure`);

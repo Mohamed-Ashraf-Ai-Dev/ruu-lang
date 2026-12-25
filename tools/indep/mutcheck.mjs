@@ -161,6 +161,7 @@ for (const name of UNIT_NAMES) {
   if (unitFailed) failed++; else measured++;
 }
 rmSync(root, { recursive: true, force: true });
+console.log('answer: the "measured N unit type(s), not measured M, F failed" line below; the UNMAPPED line after it is what still has no mutation');
 console.log(`measured ${measured} unit type(s), not measured ${unmeasured}, ${failed} failed`);
 // The ratchet is judged on a full run only: --only measures one unit by design, so the other 51 would
 // read as unmapped and the ceiling would fire for the wrong reason.

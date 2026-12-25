@@ -33,7 +33,8 @@ hash_file() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else
 
 apk=$(ls out/*fontprobe*.apk 2>/dev/null | head -1)
 if [ -z "$apk" ] && command -v node >/dev/null 2>&1; then
-  echo "== build the font probe" | tee -a "$SHOTS/taps.txt"
+  echo "answer: the 'fontprobe:' line says whether /system fonts are reachable; the logcat and file dump at the end are evidence" | tee -a "$SHOTS/taps.txt"
+echo "== build the font probe" | tee -a "$SHOTS/taps.txt"
   node bin/ruu.js build android tests/fontprobe/probe.ruu --package="$PKG" \
     --name="Ruu Font Probe" --version-code=1 --out=out >>"$SHOTS/fontprobe-build.txt" 2>&1 || true
   apk=$(ls out/*fontprobe*.apk 2>/dev/null | head -1)

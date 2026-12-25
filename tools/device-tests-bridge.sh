@@ -1776,6 +1776,7 @@ done
 
 say ""
 SUMMARY_PRINTED=1
+say "answer: the assertions line below is the verdict; the two lines after it are context"
 say "$CHECKS assertions, $FAILS failed, $SKIPS skipped, $UNPROVEN unproven, $SHOTS screenshots"
 say "launches that needed a second attempt: $SLOW_LAUNCHES"
 say "evidence: $OUT"

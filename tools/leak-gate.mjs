@@ -246,7 +246,6 @@ if (doc) {
     else fail('no ceiling breached', `over the ceiling they declare, so a construct measured clean has started leaking: ${ceilBreach.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against ceiling ${(ROW_OF.get(r.shape) || {}).ceilBlocks} blocks / ${(ROW_OF.get(r.shape) || {}).ceil} B`).join(', ')} - this is not a stale declaration: nothing about it is expected to move`);
     if (!staleDecl.length) ok('no stale declaration', 'every declared-leak row is at or above its floor');
     else fail('no stale declaration', `under its floor, so the leak it declares is gone: ${staleDecl.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against floor ${(ROW_OF.get(r.shape) || {}).floor} B`).join(', ')} - move the row in tools/leak/shapes.mjs with a reason that names the commit`);
-    console.log(`verdict: ${freedLeaks.length} program red, ${answerMoved.length} answer moved (${answerDeclared.length} of ${nativeRows.length} rows declare an answer), ${staleDecl.length} stale declaration, ${ceilBreach.length} ceiling breached (${ceilingRows.length} of ${nativeRows.length} rows carry a ceiling), ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
     // NOT A VERDICT, AND NOT NOTHING. Peak RSS growing by more than the row's own bytes, over the same
     // window, while the exact counter read flat is the one thing the counter cannot report about
     // itself: either it stopped seeing something real or it stopped interposing. It must not red - it
@@ -274,6 +273,12 @@ if (doc) {
     if (undecidable.length) {
       console.log(`witness: ${undecidable.length} row${undecidable.length === 1 ? '' : 's'} are measured at an n where ONE PAGE SWING exceeds the ${BAR} B bar, so peak RSS cannot decide anything on them and they are NOT counted above: ${undecidable.map((r) => `${r.shape} (n=${(ROW_OF.get(r.shape) || {}).n ?? r.n ?? r.rowN}, ${resolutionOf(r).toFixed(1)} B/iteration of page granularity)`).join('; ')} - their counter verdict stands and their RSS is not evidence either way`); 
     }
+    // THE ANSWER IS THE LAST NUMBER ON THE SCREEN. The verdict line used to print above the two
+    // witness lines, so a reader taking the bottom number took the witness count - a 0 that says
+    // "nothing grew" and reads as "nothing found" - while the five counts that are the verdict sat
+    // three lines up. The witness lines are diagnostics; they now come first, and the verdict is the
+    // last thing printed before the PASSED/FAILED line, which carries no number at all.
+    console.log(`verdict: ${freedLeaks.length} program red, ${answerMoved.length} answer moved (${answerDeclared.length} of ${nativeRows.length} rows declare an answer), ${staleDecl.length} stale declaration, ${ceilBreach.length} ceiling breached (${ceilingRows.length} of ${nativeRows.length} rows carry a ceiling), ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
   }
 }
 
