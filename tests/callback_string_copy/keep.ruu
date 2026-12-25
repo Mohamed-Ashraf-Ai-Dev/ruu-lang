@@ -1,0 +1,12 @@
+// THE KEEP CASE, which is the assertion that stops a leak fix from becoming a use-after-free: the
+// callback ALIASES the string into a global (not a copy), and the value must still read correctly
+// after the C call has returned. Measured: 3 crossings, 3 live 9-byte blocks - the keeper holds the
+// thunk's own copies, so a thunk that freed them would free a block the program kept.
+extern "C" fn cb_call_n(cb: fn(string) -> int64, s: string, times: int64) -> int64;
+var kept: string = "";
+fn keep(s: string) -> int64 { kept = s; return 0; }
+fn main() -> Result<()> {
+  unsafe { cb_call_n(keep, "abcdefgh", 3); }
+  print("kept " + to_string(len(kept) as int64) + " " + kept);
+  return core::ok(());
+}
