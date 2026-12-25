@@ -16,14 +16,19 @@ import kitfont;
 import shape;
 import bidi;
 
-// The width of s at px, through the same chains the drawing uses: Arabic through the shaped RTL
+// The width of s at px, through the same chain the drawing uses: Arabic through the shaped RTL
 // chain, everything else through the LTR chain.
+//
+// THE DIRECTION IS DECIDED FIRST AND THEN ONE CHAIN IS ASKED. This used to shape the string through
+// both chains and pick one of the two answers, so every width paid a Latin shaping and an Arabic
+// shaping for a question that has exactly one answer, and fit() binary-searches, so a name that has
+// to be cut paid it twice per step and a row paid it seven times. The answer is the same number
+// either way; the work is not. Nothing else in this app asks a face about a string it is not going
+// to draw with.
 pub fn measure(fk: &kitfont::FontKit, s: string, px: int64) -> int64 {
   if !fk.ok { return 0; }
-  let ltr: int64 = shape::measure_ltr_px(&fk.f, s, px);
-  let rtl: int64 = shape::measure_rtl_px(&fk.fr, s, px);
-  if bidi::is_rtl(s) { return rtl; }
-  return ltr;
+  if bidi::is_rtl(s) { return shape::measure_rtl_px(&fk.fr, s, px); }
+  return shape::measure_ltr_px(&fk.f, s, px);
 }
 
 pub const ELLIPSIS: string = "…";
