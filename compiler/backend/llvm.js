@@ -13644,6 +13644,13 @@ FnGen.prototype.callFnValue = function (e) {
   const cname0 = e.callee && e.callee.type === 'Path' && e.callee.segments && e.callee.segments.length === 1 ? e.callee.segments[0] : null;
   const cent0 = cname0 ? this.scope.get(cname0) : null;
   const cdrop = cent0 && cent0.closureDrop;
+  // THE TEMPORARY THE CALLER BUILT FOR A CLOSURE'S BY-VALUE VEC PARAMETER. When the closure owns the
+  // parameter this call site either passes the block through (a fresh Vec expression or an owned
+  // local, which the closure then frees) or hands over a private COPY. In the copy case the caller
+  // still owns the block it built, and nothing freed it: `f(mk())` allocated four blocks a call and
+  // released two, so two leaked - 2.00 blocks a call, measured on tests/closure_vec_param/closure_*.ruu
+  // while the same body as a named function (which frees its temporary after the call) is flat.
+  const pendingVecTemps = [];
   const args = fnty.params.map((pt, i) => {
     let v = this.expr(e.args[i]);
     if (pt && pt.k === 'opt') v = this.wrapOpt(v, e.args[i], pt);
@@ -13659,6 +13666,12 @@ FnGen.prototype.callFnValue = function (e) {
       if (!ownedLocal && !isFreshVecInit(a)) {
         const c = this.reg();
         this.ins(`  ${c} = call ptr @${this.g.at(a, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
+        // A call whose callee builds the Vec it returns hands this expression a block of its own, and
+        // the copy above means the closure will free the copy - so this one is the caller's to release
+        // once the call has returned. A local, a field or a parameter is somebody else's block and is
+        // not pushed here: its owner frees it at its own end.
+        if (a && a.type === 'Call' && a.callee?.type === 'Path' && Array.isArray(a.callee.segments)
+          && freshVecReturn(this.g, this.g.fnByName?.get(qkey(this.g, a.callee.segments)))) pendingVecTemps.push(v.text);
         v = new V('ptr', c, v.ruuTy, v.ty);
       }
       return `${paramLtys[i]} ${v.text}`;
@@ -13666,12 +13679,15 @@ FnGen.prototype.callFnValue = function (e) {
     v = this.maybeClone(v); // by-value arguments are copies
     return `${paramLtys[i]} ${v.text}`;
   });
+  const freeVecTemps = () => { for (const t of pendingVecTemps) this.ins(`  call void @ruu_rt_vec_free(ptr ${t})`); };
   if (retLty === 'void') {
     this.ins(`  call void ${fp}(ptr ${cv.text}${args.length ? ', ' : ''}${args.join(', ')})`);
+    freeVecTemps();
     return new V('void', 'void', null, null);
   }
   const r = this.reg();
   this.ins(`  ${r} = call ${retLty} ${fp}(ptr ${cv.text}${args.length ? ', ' : ''}${args.join(', ')})`);
+  freeVecTemps();
   const rv = new V(retLty, r, typeName(fnty.ret), fnty.ret);
   // A closure whose body builds the string it returns hands the caller that block, exactly as a named
   // function does: the consumers that keep no pointer release it.
