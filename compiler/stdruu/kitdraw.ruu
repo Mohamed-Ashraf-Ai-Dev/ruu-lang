@@ -10,6 +10,14 @@
 // Per box, in order: drop shadow (blurred round-rect), background (round-rect), image
 // (bilinear scaled to the box), text (the app's own faces through kittext::draw_label, or the gfx
 // bitmap font at scale 2 when the app laid out with the bitmap table or with no table at all).
+//
+// WHAT THIS DOES NOT DO, AND WILL NOT: IT DOES NOT CLIP. A box paints its background on the rect the
+// layout gave it, honours that rect's radius, and then draws its children wherever their own rects
+// are - so a child bigger than its parent paints OUTSIDE the parent, and a child in a corner paints
+// over the rounded corner. kit has no metrics and no overflow rule, so a box whose background has to
+// grow with its content must be given the right box by the app; kitdraw will not measure it for you.
+// tests/kitdraw_limit.test.js pins this behaviour on purpose, so that teaching kitdraw to clip is a
+// decision someone makes with this paragraph in front of them rather than a surprise in a diff.
 
 import kit;
 import kittext;
