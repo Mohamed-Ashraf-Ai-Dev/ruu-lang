@@ -1381,7 +1381,16 @@ function methodSelfKeepsNothing(g, callee, depth, seen) {
 function nonRetainingBorrowParam(g, fnName, paramIdx, depth, seen, onlyField = null, decl) {
   return withCtx(g, fnName, () => nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField, decl));
 }
-const KEEPS_NOTHING_STRING_BUILTINS = new Set(['len', 'byte_len', 'char_len', 'print']);
+// TWO OF THESE ARE THE ONLY ONES THAT CAN FIRE, and the other two used to be here because they
+// looked like coverage. This set is matched against a callee path with ONE segment, and `byte_len`
+// and `char_len` are not names in this language at all - the checker refuses them with E0100 - while
+// the real spellings `string::byte_len` and `string::char_len` are two-segment paths this test can
+// never match. Those two are cleared by the GENERAL proof, which is why they are measurably flat:
+// tests/string_read_builtins.test.js pins all five calls (len, print, string::byte_len,
+// string::char_len, print(to_string(...))) with a temporary argument, so removing that proof reds a
+// row instead of silently turning a table entry back into a claim. Deleting the dead names moves no
+// number, which is exactly why the test and not the list is what guards this.
+const KEEPS_NOTHING_STRING_BUILTINS = new Set(['len', 'print']);
 function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = null, decl) {
   if (depth > 4) return false;
   // THE CALLER'S OWN VIEW OF THE DECLARATION, when it has one. The emitter has already resolved the
