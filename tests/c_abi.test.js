@@ -399,3 +399,28 @@ test('extern "C": out parameters and buffer returns refuse every shape that is n
     assert.match(r.stdout + r.stderr, re, name);
   }
 });
+
+test('extern "C": cstr is a parameter shape only, and it is refused anywhere else by name', opts, () => {
+  // It used to typecheck in a Ruu function and then die in the backend with "parameter 's' has a
+  // type this backend cannot represent (unknown)" - a message that names no rule. A shape legal in
+  // the signature grammar and illegal in codegen is a contract enforced on some paths and not
+  // others, so the checker refuses it where there is no C side to read the one pointer.
+  const cases = [
+    ['ruu-fn', 'fn count(s: cstr) -> int64 { 0 }\nfn main() { print("{count(\\"hi\\")}"); }\n'],
+    ['local', 'fn main() { let s: cstr = "hi"; print(s); }\n'],
+    ['callback', 'extern "C" fn watch(cb: fn(cstr) -> int64) -> int64;\nfn main() { }\n'],
+  ];
+  for (const [name, src] of cases) {
+    const f = join(dir, `cstr-${name}.ruu`);
+    writeFileSync(f, src);
+    const b = ruu('build', f, '--backend=llvm', `--out=${join(dir, `cstr-${name}`)}`);
+    assert.equal(b.status, 1, `${name}: ${b.stdout}${b.stderr}`);
+    assert.match(b.stderr, /E0901\]: `cstr` is a parameter shape of an `extern "C"` declaration/, name);
+  }
+  // And the legal case still compiles: cstr as an extern "C" parameter is accepted by the checker
+  // and reaches the backend, where the only thing left to fail is the C symbol itself.
+  const ok = join(dir, 'cstr-ok.ruu');
+  writeFileSync(ok, 'extern "C" fn mylib_len(s: cstr) -> int64;\nfn main() { unsafe { print("{mylib_len(\\"hi\\")}"); } }\n');
+  const b = ruu('build', ok, '--backend=llvm', `--link=${lib('mylib')}`, `--out=${join(dir, 'cstr-ok')}`);
+  assert.equal(b.status, 0, b.stderr);
+});
