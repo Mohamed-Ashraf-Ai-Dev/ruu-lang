@@ -1489,6 +1489,19 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
     }
     if ((n.type === 'Field' || n.type === 'Index') && rootsAtP(n)) return;
     if ((n.type === 'Borrow' || n.type === 'Closure') && mentionsName(name, n)) { ok = false; return; }
+    // A COMPARISON IS A USE THAT KEEPS NOTHING. `m[i] == k` reads the parameter's bytes and returns a
+    // bool: the block is exactly where it was, so a callee whose only mention of the parameter is a
+    // comparison is not keeping it and the caller's temporary can be freed. The walk used to reach
+    // the bare name through the generic recursion and veto it, which is why `find` - the first thing
+    // every Map does with its key - leaked one block a call on main. Only the comparisons are here:
+    // an arithmetic or a concat result is a NEW block whose ownership is a different question.
+    if (n.type === 'Binary' && (n.op === '==' || n.op === '!=' || n.op === '<' || n.op === '>' || n.op === '<=' || n.op === '>=')) {
+      for (const side of [n.left, n.right]) {
+        if (isP(side)) continue;
+        walk(side);
+      }
+      return;
+    }
     if (isP(n)) { ok = false; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
