@@ -33,7 +33,9 @@ import { UnsupportedByBackend, BackendRefusal, BackendEnvironmentRefusal } from 
 import { UNICODE_CASE_C } from './unicode_case.js';
 import { sourceDir as sourceDirOf } from './js.js';
 import { show as showType } from '../types/types.js';
-import { makeRetain } from '../shared/retain.js';
+import {
+  makeRetain, typeName, parseInstanceName, isVecTy, mentionsName, withCtx, VEC_METHODS, VEC_ELEM_SCALARS,
+} from '../shared/retain.js';
 
 // The direct JNI bridge (compiler/backend/android_bridge.c), compiled into every Android program
 // .so right after the runtime. It stays a C file instead of a template string because a table of
@@ -94,11 +96,6 @@ function findZig() {
   return null;
 }
 
-function typeName(t) {
-  if (!t) return null;
-  if (t.k === 'prim') return t.name;
-  return null;
-}
 
 // A parameter or annotation can still carry a type in syntax form.
 function syntaxTypeName(t) {
@@ -225,8 +222,6 @@ const CMP_OPS = new Set(['==', '!=', '<', '>', '<=', '>=']);
 // prelude len(v), and reading or writing v[i]. Every other mention - a call argument, a return,
 // a store into another aggregate, a closure capture, an assignment to the name, a shadowing
 // declaration, a for loop over it - leaves the Vec to leak as before.
-const VEC_METHODS = new Set(['push', 'len', 'is_empty', 'get', 'pop', 'contains_int', 'index_of_int']);
-const VEC_ELEM_SCALARS = new Set(['int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64', 'float32', 'float64', 'bool']);
 // A Vec whose block can be freed at scope end. Scalar elements live inside the element buffer, and
 // string elements are borrowed pointers (push stores the pointer it was given), so freeing the
 // buffer and the block never touches an element: the rule is sound for both, and a string the
@@ -897,24 +892,6 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
 // name, a closure parameter). Used by the for-over-Vec lowering: a body that never names the
 // Vec it iterates cannot change it, so that loop can read the live Vec; any other loop walks a
 // private copy, which is what the interpreter and the js backend do.
-function mentionsName(name, node, opts = {}) {
-  const skipNested = !!opts.skipNestedLoops;
-  const seen = new Set();
-  const walk = (n) => {
-    if (n === null || n === undefined) return false;
-    if (skipNested && n && typeof n === 'object' && !Array.isArray(n) && n !== node && (n.type === 'While' || n.type === 'Loop' || n.type === 'For')) return false;
-    if (typeof n === 'string') return n === name;
-    if (typeof n !== 'object' || seen.has(n)) return false;
-    seen.add(n);
-    if (Array.isArray(n)) return n.some(walk);
-    for (const [k, v] of Object.entries(n)) {
-      if (k === 'ty' || k === 'resolved' || k === 'loc') continue;
-      if (walk(v)) return true;
-    }
-    return false;
-  };
-  return walk(node);
-}
 // ---- the Vec header hoist proof ------------------------------------------------------------
 //
 // How a borrow actually reaches a call, measured 2026-12-08 because the proof was written on a
@@ -1305,10 +1282,6 @@ function bareOwners(g, bare) {
     }
   }
   return g._bareOwners.get(bare) ?? [];
-}
-function withCtx(g, name, f) {
-  (g._ctx ??= []).push(name);
-  try { return f(); } finally { g._ctx.pop(); }
 }
 
 // One field of a struct this block built, written exactly once with a string this block built, and
@@ -3656,21 +3629,6 @@ function literalOf(e) {
 }
 
 // Parses `Box<int32, string>` into { base: 'Box', args: ['int32', 'string'] }.
-function parseInstanceName(name) {
-  const open = String(name).indexOf('<');
-  if (open < 0) return { base: name, args: [] };
-  const inner = String(name).slice(open + 1, -1);
-  const args = [];
-  let depth = 0, cur = '';
-  for (const ch of inner) {
-    if (ch === '<' || ch === '(') depth++;
-    if (ch === '>' || ch === ')') depth--;
-    if (ch === ',' && depth === 0) { args.push(cur.trim()); cur = ''; }
-    else cur += ch;
-  }
-  if (cur.trim()) args.push(cur.trim());
-  return { base: String(name).slice(0, open), args };
-}
 
 // Splits a type's argument list at top-level commas: 'Vec<int64>, (int64, int64)' is two
 // entries, 'Result<Vec<int64>>' is one.
@@ -4316,7 +4274,6 @@ const STD_NATIVES = {
 };
 const stdNativeDecl = (n) => `declare ${n.ret === 'bool' ? 'i32' : n.ret} @${n.c}(${[...n.args.map((a) => (a === 'bool' ? 'i32' : a)), ...(n.loc ? ['ptr', 'i32', 'i32'] : [])].join(', ')})`;
 
-const isVecTy = (t) => !!t && t.k === 'named' && parseInstanceName(t.name).base === 'Vec';
 
 export default {
   id: 'llvm',
