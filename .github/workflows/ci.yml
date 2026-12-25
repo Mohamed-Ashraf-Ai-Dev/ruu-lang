@@ -560,6 +560,7 @@ jobs:
       # One home for this: .github/actions/reference-fonts installs the faces AND asserts they are
       # there, so a lane can never skip the suites that open them and still report green.
       - name: Install the reference fonts
+        timeout-minutes: 10
         uses: ./.github/actions/reference-fonts
 
       # The llvm backend links vendored C archives for net::/TLS, img::, sql::, text:: and the
@@ -621,6 +622,7 @@ jobs:
       # instead of leaving the test to skip: it is one freestanding object against the
       # hand-declared bionic ABI, and the conformance job already builds the same one.
       - name: Build the sqlite device archive
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           cd compiler/backend/vendor/sqlite
@@ -644,6 +646,7 @@ jobs:
       # sources, the same way the host archives are keyed on the runner. A sources-only key hands a
       # freestanding archive to a target it was not built for and the failure reads as a link bug.
       - name: Build the device archives the cross-target tests link
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           export RUU_ZIG="$RUNNER_TEMP/zig/zig"
@@ -708,6 +711,7 @@ jobs:
       # both red on it for that reason. It links the object its own build emitted now, and this step
       # is the record that the row passes with nothing in the cache to pick from.
       - name: The copy-primitive probe row, first, on a cold runtime cache
+        timeout-minutes: 10
         env:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
         run: |
@@ -733,6 +737,7 @@ jobs:
       # run costs. The wasm files are in the pool, not in a lane of their own, so the partition can put
       # a wasm file beside a cheap one instead of leaving one lane with four times the work.
       - name: Test (lane ${{ matrix.lane }} of 6)
+        timeout-minutes: 45
         id: tests
         # Not continue-on-error. It was, and a lane whose tests failed reported this step's BADGE as
         # success while its outcome was failure: two states about one fact in one job, and the badge
