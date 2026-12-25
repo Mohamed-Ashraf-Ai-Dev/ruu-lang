@@ -77,7 +77,13 @@ __attribute__((destructor)) static void report(void) {
   // THE NUMBER AND ITS HEALTH, on one line. Load factor is slots used over slots available, so a
   // reading at 0.95 is one whose insertions were competing for the last few slots even when nothing
   // was lost yet. lost_insert and lost_chain are exact: they count the probe budgets that ran out.
-  fprintf(stderr, "LIVE total=%llu bytes=%llu load=%.3f lost_insert=%llu lost_chain=%llu allocs=%llu\n",
+  // THE FLOOR IS THE INSTRUMENT'S, AND IT SAYS SO. A program that writes to stdout makes libc allocate
+  // its 4096-byte stdio buffer on the first write, and that block is still live when this table is
+  // read, so a clean run reads `total=1 bytes=4096` and a reader takes 4096 for a leak. Measured
+  // 25 Dec on a native build: a program with one print() line reads `total=1 bytes=4096 allocs=2`;
+  // the same program with the print removed reads `total=0 bytes=0 allocs=1`. The clause is on the
+  // total line, not a line of its own, because the bottom line has to stay the answer.
+  fprintf(stderr, "LIVE total=%llu bytes=%llu load=%.3f lost_insert=%llu lost_chain=%llu allocs=%llu floor=stdio_4096(a_total_of_1_block/4096_B_is_the_instrument's_stdout_page,not_a_leak)\n",
           tot, totb, (double)tot / (double)CAP, lost_insert, lost_chain, allocs);
   if (lost_insert || lost_chain) {
     fprintf(stderr, "LIVE SATURATED: this counter dropped %llu insertion(s) and truncated %llu probe chain(s); every number on this line is void\n",
