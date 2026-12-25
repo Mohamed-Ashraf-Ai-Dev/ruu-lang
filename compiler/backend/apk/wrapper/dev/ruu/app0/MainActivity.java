@@ -134,6 +134,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private String prevCrash = "";
   private FrameLayout root;
   private SurfaceView sv;
+  // The geometry line is printed once per process: a later surfaceChanged must not overwrite what
+  // the first surface reported, which is what a capture is measured against.
+  private boolean surfaceGeometryLogged = false;
   // The launch colour the theme paints the window with, and the view that holds it over the surface
   // until the program draws. The window is this colour from the first frame it draws, so the system
   // splash fades into the same colour instead of into black; the cover is what keeps the launch
@@ -2776,6 +2779,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     } catch (Throwable t) { return Perms.NOT_DECLARED; }
   }
 
+  // Where the surface and the root view sit on screen. ONE implementation: the input line and the
+  // geometry line printed at surface creation both come through here, so the origin a harness reads
+  // is the origin the wrapper maps taps with. Two computations would eventually disagree, and the
+  // disagreement would look like a harness bug rather than a wrapper one.
+  private void surfaceOrigin(int[] rootOn, int[] surfOn) {
+    rootOn[0] = 0; rootOn[1] = 0; surfOn[0] = 0; surfOn[1] = 0;
+    try { if (root != null) root.getLocationOnScreen(rootOn); } catch (Throwable ignored) { }
+    try { if (sv != null) sv.getLocationOnScreen(surfOn); } catch (Throwable ignored) { }
+  }
+
   private void refreshPermState() {
     writeFile("perm_state.txt", "camera=" + permGranted("camera") + " files=" + permGranted("files") + " all_files=" + permGranted("all_files") + " notify=" + permGranted("notify") + " alarm=" + permGranted("alarm"));
   }
@@ -3261,9 +3274,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && inputLogged < 12 && root != null) {
         inputLogged++;
         int[] on = new int[2];
-        root.getLocationOnScreen(on);
         int[] sw = new int[2];
-        if (sv != null) sv.getLocationOnScreen(sw);
+        surfaceOrigin(on, sw);
         String ins = "n/a";
         if (android.os.Build.VERSION.SDK_INT >= 23 && root.getRootWindowInsets() != null) {
           android.view.WindowInsets wi = root.getRootWindowInsets();
@@ -3743,6 +3755,30 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     if (libLoadError != null) { showStatus("library load failed: " + libLoadError); return; }
     showStatus("surface " + w + "x" + ht + "; calling native from " + libLoadedFrom);
     step("surface " + w + "x" + ht);
+    // The geometry a caller needs to map a logical point to a screen point, printed once, before any
+    // input arrives: the surface's own size, where its top-left is ON SCREEN, the drawn size, and the
+    // density scale. A harness that only has the size has to guess the origin, and a guess of (0,0)
+    // puts every tap below the status bar - which is how a settings button 51 px up was tapped into
+    // the navigation bar and reported as an app that does not respond.
+    if (!surfaceGeometryLogged) {
+      surfaceGeometryLogged = true;
+      int[] on = new int[2];
+      int[] sw = new int[2];
+      surfaceOrigin(on, sw);
+      int dw = sv != null && sv.getWidth() > 0 ? sv.getWidth() : w;
+      int dh = sv != null && sv.getHeight() > 0 ? sv.getHeight() : ht;
+      float k = getResources().getDisplayMetrics().density;
+      String ks = k == Math.floor(k) ? String.valueOf((int) k) : String.valueOf(k);
+      // The window frame is printed too, under its own name, because it is the number a caller reaches
+      // for when it cannot find this line: on the mawaqit run the panel was 0,0..1080,2340 and the
+      // surface was 1080x2063 at 0,145, and mixing the two - the panel's origin with the surface's
+      // height, or the surface's origin with the panel's height - puts a tap 132 or 145 px off. Two
+      // plausible numbers, both wrong, differing only in where they came from. The labels are the fix.
+      android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+      try { getWindowManager().getDefaultDisplay().getRealMetrics(dm); } catch (Throwable ignored) { }
+      String win = dm.widthPixels + "x" + dm.heightPixels;
+      step("surface raw=" + w + "x" + ht + " origin=" + sw[0] + "," + sw[1] + " draw=" + dw + "x" + dh + " k=" + ks + " window=" + win);
+    }
     // Nothing here may touch the Surface with a Canvas: lockCanvas connects the buffer queue to the
     // CPU API and eglCreateWindowSurface then fails with EGL_BAD_ALLOC for the life of that Surface.
     try {
