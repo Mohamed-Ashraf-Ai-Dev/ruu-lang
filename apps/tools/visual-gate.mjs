@@ -66,12 +66,37 @@ function parseArgs(argv) {
   return { flags, rest };
 }
 
+// The state harness writes the app's own PPM (P3), and the gate reads what the harness writes: a
+// picture the gate cannot open is a picture nobody measures. PNG stays the format of the device
+// captures.
+function readImage(file) {
+  const raw = readFileSync(file);
+  if (raw.length > 2 && raw[0] === 0x50 && raw[1] === 0x33) {
+    const text = raw.toString('latin1');
+    const tok = text.split(/\s+/);
+    let i = 0;
+    if (tok[i++] !== 'P3') throw new Error(`not a P3 ppm: ${file}`);
+    const w = Number(tok[i++]), h = Number(tok[i++]);
+    const max = Number(tok[i++]);
+    if (max !== 255) throw new Error(`ppm maxval ${max}, only 255 is read`);
+    const data = new Uint8Array(w * h * 4);
+    for (let k = 0; k < w * h; k += 1) {
+      data[k * 4] = Number(tok[i++]);
+      data[k * 4 + 1] = Number(tok[i++]);
+      data[k * 4 + 2] = Number(tok[i++]);
+      data[k * 4 + 3] = 255;
+    }
+    return { width: w, height: h, data };
+  }
+  return decode(raw);
+}
+
 function contrast(file, flags) {
   if (!existsSync(file)) {
     console.error(`contrast: no such file: ${file}`);
     return 2;
   }
-  const img = decode(readFileSync(file));
+  const img = readImage(file);
   const counts = new Map();
   for (let i = 0; i < img.data.length; i += 4) {
     const key = (img.data[i] << 16) | (img.data[i + 1] << 8) | img.data[i + 2];
@@ -129,7 +154,7 @@ function labelOnFill(file, flags) {
     return 2;
   }
   const floor = flags.pairs ?? GRAPHIC_FLOOR;
-  const img = decode(readFileSync(file));
+  const img = readImage(file);
   const w = img.width, h = img.height, data = img.data;
   const key = (x, y) => { const i = (y * w + x) * 4; return (data[i] << 16) | (data[i + 1] << 8) | data[i + 2]; };
   // THE LOCAL FILL, NOT THE PAGE, and A LABEL IS A THIN RUN. Every block of the picture has a
@@ -281,7 +306,7 @@ function separator(file, flags) {
   }
   const parse = (h) => parseInt(h.replace('#', ''), 16);
   const fg = parse(fgHex), bg = parse(bgHex);
-  const img = decode(readFileSync(file));
+  const img = readImage(file);
   const w = img.width, h = img.height, data = img.data;
   let n = 0;
   for (let i = 0; i < w * h * 4; i += 4) {
