@@ -27,7 +27,21 @@ export const opt = (inner) => ({ k: 'opt', inner });
 export const ref = (mut, inner) => ({ k: 'ref', mut, inner });
 export const array = (elem, len = null) => ({ k: 'array', elem, len });
 export const tuple = (elems) => ({ k: 'tuple', elems });
-export const fnType = (params, ret) => ({ k: 'fn', params, ret });
+// A function type. `borrowed` is an optional array parallel to `params`, one boolean per parameter,
+// saying whether the function promises not to keep that argument (`fn(borrowed string) -> int64`).
+// It is carried beside the parameter types rather than inside them on purpose: `borrowed string` is
+// still a string, and wrapping the parameter type would make a string stop being a string everywhere
+// the type system looks at it. The node is built without the field when no parameter is borrowed, so
+// every function type that exists today is unchanged down to its shape.
+export const fnType = (params, ret, borrowed = null) => (borrowed && borrowed.some(Boolean) ? { k: 'fn', params, ret, borrowed } : { k: 'fn', params, ret });
+
+// Whether two function types promise the same thing about their parameters. Absent means "promises
+// nothing", so a type built without the field and one whose entries are all false are the same type.
+const samePromise = (a, b) => {
+  const n = Math.max(a.params.length, b.params.length);
+  for (let i = 0; i < n; i++) if (!!a.borrowed?.[i] !== !!b.borrowed?.[i]) return false;
+  return true;
+};
 export const named = (kind, name) => ({ k: 'named', kind, name }); // kind: 'struct' | 'enum'
 // A trait object: holds any value whose type implements `name`, dispatched at run time.
 export const dynType = (name) => ({ k: 'dyn', name });
@@ -54,7 +68,7 @@ export function equal(a, b) {
     case 'ref': return a.mut === b.mut && equal(a.inner, b.inner);
     case 'array': return a.len === b.len && equal(a.elem, b.elem);
     case 'tuple': return a.elems.length === b.elems.length && a.elems.every((e, i) => equal(e, b.elems[i]));
-    case 'fn': return a.params.length === b.params.length && a.params.every((p, i) => equal(p, b.params[i])) && equal(a.ret, b.ret);
+    case 'fn': return a.params.length === b.params.length && a.params.every((p, i) => equal(p, b.params[i])) && equal(a.ret, b.ret) && samePromise(a, b);
     case 'range': return equal(a.elem, b.elem);
     case 'dyn': return a.name === b.name;
     case 'unit': case 'never': return true;
@@ -74,6 +88,20 @@ export function assignable(from, to) {
   if (to.k === 'opt' && assignable(from, to.inner)) return true;
   if (from.k === 'ref' && to.k === 'ref' && from.mut && !to.mut) return equal(from.inner, to.inner);
   if (from.k === 'array' && to.k === 'array' && to.len === null) return equal(from.elem, to.elem);
+  // A function type carries a promise about each parameter, and the promise is one-directional: a
+  // function that says `borrowed` may fill a slot that says nothing, because keeping less than the
+  // slot allows cannot break a caller. The reverse may not: a caller holding the slot is entitled
+  // to free the argument as soon as the call returns, and a function that takes it by value may
+  // keep it. This is the type-level form of the rule E0244 states for a trait method, and it is
+  // checked here so that every place a function value is assigned, passed or returned gets it.
+  if (from.k === 'fn' && to.k === 'fn') {
+    if (from.params.length !== to.params.length) return false;
+    for (let i = 0; i < to.params.length; i++) {
+      if (!equal(from.params[i], to.params[i])) return false;
+      if ((to.borrowed?.[i] ?? false) && !(from.borrowed?.[i] ?? false)) return false;
+    }
+    return equal(from.ret, to.ret);
+  }
   return false;
 }
 
@@ -88,7 +116,7 @@ export function show(t) {
     case 'ref': return `&${t.mut ? 'mut ' : ''}${show(t.inner)}`;
     case 'array': return t.len === null ? `[${show(t.elem)}]` : `[${show(t.elem)}; ${t.len}]`;
     case 'tuple': return `(${t.elems.map(show).join(', ')})`;
-    case 'fn': return `fn(${t.params.map(show).join(', ')}) -> ${show(t.ret)}`;
+    case 'fn': return `fn(${t.params.map((p, i) => `${t.borrowed?.[i] ? 'borrowed ' : ''}${show(p)}`).join(', ')}) -> ${show(t.ret)}`;
     case 'range': return `range<${show(t.elem)}>`;
     case 'dyn': return `dyn ${t.name}`;
   }
