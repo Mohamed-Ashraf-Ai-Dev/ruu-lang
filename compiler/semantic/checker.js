@@ -148,6 +148,11 @@ const defaultCopy = (n) => {
 // the trait's declaration in hand and a call through the concrete type has the impl's. Two different
 // values are therefore two different programs behind one name, and they are refused where both are
 // visible rather than answered by whichever path the caller happens to take.
+// A qualified name that resolved to nothing is almost always a missing import, and the rule that
+// refused it does not say so. The hint names the module rather than the rule, because the rule is
+// already in the message.
+const qualifiedHint = (n) => (n?.type === 'Path' && n.segments.length >= 2 ? `; '${n.segments.join('::')}' is not a constant this program can see, so import the module that declares it if it declares one` : '');
+
 const defText = (n) => (n.type === 'Unary' ? `${n.op}${defText(n.operand)}` : n.type === 'StringLit' ? JSON.stringify(n.value) : n.type === 'BoolLit' ? String(n.value) : n.type === 'NoneLit' ? 'none' : String(n.value));
 const sameDef = (a, b) => {
   const x = defaultCopy(a), y = defaultCopy(b);
@@ -1492,7 +1497,7 @@ export class Checker {
           // no evaluation order to define.
           const lit = this.defaultLiteral(f.def);
           if (!lit) {
-            this.err('E0237', `the default for field '${f.name}' of '${it.name}' must be a constant literal, or the name of a constant whose value is one - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the literal is written`, f.def);
+            this.err('E0237', `the default for field '${f.name}' of '${it.name}' must be a constant literal, or the name of a constant whose value is one - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the literal is written${qualifiedHint(f.def)}`, f.def);
             continue;
           }
           f.def = lit;
@@ -1521,7 +1526,7 @@ export class Checker {
         for (const p of sg.params) {
           if (!p.def) continue;
           const lit = this.defaultLiteral(p.def);
-          if (!lit) { this.err('E0239', `the default for parameter '${p.name}' of '${it.name}' must be a constant literal, or the name of a constant whose value is one - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the call is written`, p.def); continue; }
+          if (!lit) { this.err('E0239', `the default for parameter '${p.name}' of '${it.name}' must be a constant literal, or the name of a constant whose value is one - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the call is written${qualifiedHint(p.def)}`, p.def); continue; }
           // Resolved once, here: everything downstream - the fill at a call, the trait/impl default
           // comparison, the message that prints a value - then sees a literal and needs no case for
           // the name.
@@ -1710,8 +1715,12 @@ export class Checker {
   defaultLiteral(n) {
     if (!n) return null;
     if (isConstDefault(n)) return n;
-    if (n.type === 'Path' && n.segments.length === 1) {
-      const decl = this.constValues.get(n.segments[0]);
+    if (n.type === 'Path' && n.segments.length >= 1) {
+      // A constant from another module is stored under the name the loader mangled it to, which is
+      // the whole path, so `math::LIMIT` can only ever find `math::LIMIT`. A same-named constant in
+      // this file is a different key, which is the point: the qualified spelling names the module's
+      // constant and nothing else, and a lookup by the last segment would silently pick the local.
+      const decl = this.constValues.get(n.segments.join('::'));
       if (decl && decl.value && isConstDefault(decl.value)) return decl.value;
     }
     return null;

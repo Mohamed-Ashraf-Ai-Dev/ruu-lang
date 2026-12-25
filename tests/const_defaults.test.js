@@ -16,7 +16,10 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { interp, built, tmp, clean, RUU, ROOT } from './_fourway.js';
+import { loadFile, runFile } from '../compiler/interpreter/interpreter.js';
 
 const dirs = [];
 const write = (src, name = 'main.ruu') => {
@@ -135,4 +138,51 @@ fn main() { print(to_string(f())); }
 `);
   assert.notEqual(code, 0);
   assert.match(out, /error\[E0239\]/, out);
+});
+
+// A default may name a constant in another module: `math::LIMIT`. The loader mangles a module's
+// constants to their full path, so the qualified spelling can only find the module's constant - and
+// that is the property worth pinning, because a resolver that searched by the last segment would
+// pass a one-constant fixture and be wrong in every real program. The fixture below has both a
+// local LIMIT (7) and math::LIMIT (40) and asserts the module one wins.
+function project(files) {
+  const dir = mkdtempSync(join(tmpdir(), 'ruu-constdef-'));
+  for (const [name, text] of Object.entries(files)) {
+    const full = join(dir, name);
+    mkdirSync(join(full, '..'), { recursive: true });
+    writeFileSync(full, text);
+  }
+  dirs.push(dir);
+  return { dir, entry: join(dir, 'main.ruu') };
+}
+
+const runProgram = (p) => {
+  const out = [];
+  runFile(p.entry, { out: (s) => out.push(s) });
+  return out;
+};
+
+test('a default may name another module\'s constant, and the module one wins over a local of the same name', () => {
+  const p = project({
+    'math.ruu': 'pub const LIMIT: int64 = 40;\n',
+    'main.ruu': `import math;
+const LIMIT: int64 = 7;
+struct S { pub n: int64 = math::LIMIT }
+fn f(x: int64 = math::LIMIT) -> int64 { return x; }
+fn main() { print(to_string(S {}.n)); print(to_string(LIMIT)); print(to_string(f())); }
+`,
+  });
+  assert.deepEqual(runProgram(p), ['40', '7', '40']);
+});
+
+test('a qualified name that is not a constant this program can see names the import', () => {
+  const p = project({
+    'main.ruu': `struct S { pub n: int64 = other::LIMIT }
+fn main() { let s = S {}; print(to_string(s.n)); }
+`,
+  });
+  const errs = loadFile(p.entry).diagnostics.filter((d) => d.severity === 'error');
+  assert.ok(errs.length, 'the program was accepted');
+  assert.equal(errs[0].code, 'E0237');
+  assert.match(errs[0].message, /'other::LIMIT' is not a constant this program can see/, errs[0].message);
 });

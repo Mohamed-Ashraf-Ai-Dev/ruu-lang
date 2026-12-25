@@ -769,7 +769,10 @@ A default may also name a constant, `pub balance: int64 = ZERO`, for a field or 
 constant must itself be a literal - a number, a string, `true`, `false`, a decimal or `none` - so
 the substitution is one step and there is nothing left to evaluate at the call site; a constant
 whose value is another constant's name, or a struct, is refused by name (E0237, E0239). The
-constant may be declared after the declaration that names it.
+constant may be declared after the declaration that names it, and it may be a constant from
+another module, written with its path (`math::LIMIT`): the qualified spelling names that module's
+constant, never a same-named constant in this file. A path that names nothing this program can see
+is refused by name, and the message says to import the module that declares it.
 
 A trait method and the implementation of it must declare the same default for a parameter, or
 neither, and the same value when both do (E0243). A caller holding `&dyn Trait` fills in the

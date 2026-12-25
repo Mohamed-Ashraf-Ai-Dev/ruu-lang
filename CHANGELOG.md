@@ -9,7 +9,8 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   number stops being written twice. The substitution is one step with nothing to evaluate at the
   call site - the property that lets the default be filled at the call and owned by nobody - so a
   constant whose value is another constant's name, or a struct, is still refused by name (`E0237`,
-  `E0239`), and the constant may be declared after the declaration that names it.
+  `E0239`), and the constant may be declared after the declaration that names it or live in another
+  module (`math::LIMIT`, which names that module's constant and never a same-named one here).
 
 - **A trait's `borrowed` parameter binds its implementations.** `fn f(&self, borrowed s: string)` in
   a trait promises a caller holding `&dyn Trait` that the argument is not kept, so an implementation
