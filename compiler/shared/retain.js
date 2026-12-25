@@ -513,3 +513,59 @@ function paramOnlyRead(g, fnDecl, name) {
     paramOnlyRead,
   };
 }
+
+// ---- THE PURE HELPERS THE WALK READS, here so a second consumer does not have to copy them --------
+// These are type-level questions and literal tables, not the graph: a renderer, three predicates and
+// two closed lists. They moved out of the backend with the walk because the checker needs the same
+// answers, and a copy on each side is how two answers to one question start to differ.
+export function typeName(t) {
+  if (!t) return null;
+  if (t.k === 'prim') return t.name;
+  return null;
+}
+
+export function parseInstanceName(name) {
+  const open = String(name).indexOf('<');
+  if (open < 0) return { base: name, args: [] };
+  const inner = String(name).slice(open + 1, -1);
+  const args = [];
+  let depth = 0, cur = '';
+  for (const ch of inner) {
+    if (ch === '<' || ch === '(') depth++;
+    if (ch === '>' || ch === ')') depth--;
+    if (ch === ',' && depth === 0) { args.push(cur.trim()); cur = ''; }
+    else cur += ch;
+  }
+  if (cur.trim()) args.push(cur.trim());
+  return { base: String(name).slice(0, open), args };
+}
+
+export function mentionsName(name, node, opts = {}) {
+  const skipNested = !!opts.skipNestedLoops;
+  const seen = new Set();
+  const walk = (n) => {
+    if (n === null || n === undefined) return false;
+    if (skipNested && n && typeof n === 'object' && !Array.isArray(n) && n !== node && (n.type === 'While' || n.type === 'Loop' || n.type === 'For')) return false;
+    if (typeof n === 'string') return n === name;
+    if (typeof n !== 'object' || seen.has(n)) return false;
+    seen.add(n);
+    if (Array.isArray(n)) return n.some(walk);
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc') continue;
+      if (walk(v)) return true;
+    }
+    return false;
+  };
+  return walk(node);
+}
+
+export function withCtx(g, name, f) {
+  (g._ctx ??= []).push(name);
+  try { return f(); } finally { g._ctx.pop(); }
+}
+
+export const VEC_METHODS = new Set(['push', 'len', 'is_empty', 'get', 'pop', 'contains_int', 'index_of_int']);
+
+export const VEC_ELEM_SCALARS = new Set(['int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64', 'float32', 'float64', 'bool']);
+
+export const isVecTy = (t) => !!t && t.k === 'named' && parseInstanceName(t.name).base === 'Vec';
