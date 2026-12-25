@@ -75,8 +75,10 @@ on:
           afterwards and a state that was not reached is reported as not reached in taps.txt rather
           than photographed and called something else. The settings capture does not trust the frame:
           it counts the app's own "mawaqit screen=settings" line before the tap and again after it,
-          and it taps the app's back button and counts "mawaqit screen=main", because a tap that
-          missed lands on the change-city button and changes the frame just as much.
+          and it taps the app's back button and counts "mawaqit screen=main". A tap that missed
+          lands either on the change-city button - which changes the city and re-arms the alarms -
+          or on nothing at all, and both change the frame, so the frame alone cannot say which screen
+          it is.
         default: "false"
       require_kitface:
         description: >-

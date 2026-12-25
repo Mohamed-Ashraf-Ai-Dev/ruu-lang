@@ -395,10 +395,11 @@ fn run_ui() {
     }
 
     // WHICH SCREEN IS ON, SAID OUT LOUD, on both transitions. A frame diff cannot tell this screen
-    // from a tap that missed: settings_rect is 150x54 units in the bottom-right corner, next to the
-    // change-city button, and a tap that lands two pixels off changes the frame just as much - so
-    // "the picture differs from the main screen" was satisfied by a picture of the main screen with
-    // the city changed. These two lines are what a capture harness can count.
+    // from a tap that missed: settings_rect is 150x54 units in the bottom-right corner, 24 units from
+    // the change-city button at the bottom left, so a tap that misses either lands on that button -
+    // which changes the city, re-arms the alarms and changes the frame just as much - or lands on
+    // nothing, and both leave a picture that differs from the main screen. These two lines are what
+    // a capture harness can count.
     let evs = touch::poll();
     var i: uint64 = 0;
     while i < evs.len() {

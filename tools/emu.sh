@@ -1152,11 +1152,13 @@ EOF
   cy=$(( top + sh - 80 * k + 27 * k ))
   echo "settings tap: window frame ${left},${top}..${right},${bottom} -> surface ${sw}x${sh} at k=${k}; settings_rect centre (${cx},${cy}) from the app's own arithmetic" | tee -a "$SHOTS/taps.txt"
   # THE PICTURE IS NOT THE PROOF THAT THIS IS THE SETTINGS SCREEN. settings_rect is 150x54 units in
-  # the bottom-right corner, two pixels from the change-city button, and a tap that lands there
-  # changes the frame just as much as one that lands here - so "app-settings.png differs from app.png"
-  # was satisfied by a picture of the main screen with the city changed, and the run was green with a
-  # wrong artefact filed as the settings screen. The app prints which screen it is on both
-  # transitions, and the count of that line is read before the tap and again after it.
+  # the bottom-right corner and city_rect is 150x54 in the bottom-left, 24 units apart at their
+  # nearest edges (72 px at k=3 on a 1080-wide phone): a tap that misses by more than that lands on
+  # nothing, and a tap that misses by less lands on the change-city button, which changes the city,
+  # re-arms the alarms and changes the frame just as much as the settings screen does. Either way
+  # "app-settings.png differs from app.png" was satisfied without the settings screen being on it,
+  # and the run was green with a wrong artefact filed under that name. The app prints which screen it
+  # is on both transitions, and the count of that line is read before the tap and again after it.
   local set_before set_after main_before main_after bx by
   set_before=$(app_line_count "mawaqit screen=settings")
   adb shell input tap "$cx" "$cy" >/dev/null 2>&1 || true
@@ -1164,7 +1166,7 @@ EOF
   set_after=$(app_line_count "mawaqit screen=settings")
   shoot "$pkg" app-settings.png 0
   if [ "$set_after" -le "$set_before" ]; then
-    echo "::warning::the settings tap at (${cx},${cy}) printed no mawaqit screen=settings line (count stayed at ${set_before}), so whatever app-settings.png shows, it is not the settings screen: a tap that missed lands on the change-city button and changes the frame too" | tee -a "$SHOTS/taps.txt"
+    echo "::warning::the settings tap at (${cx},${cy}) printed no mawaqit screen=settings line (count stayed at ${set_before}), so whatever app-settings.png shows, it is not the settings screen: a tap that missed either landed on the change-city button, which changes the city and re-arms the alarms, or on nothing at all" | tee -a "$SHOTS/taps.txt"
     cap_missed "settings (the app never printed mawaqit screen=settings after the tap)"
   elif same_frame app-settings.png app.png; then
     echo "::warning::the app printed mawaqit screen=settings (count ${set_before} -> ${set_after}) but the frame is identical to the main screen, so the screenshot caught the frame before the redraw" | tee -a "$SHOTS/taps.txt"
