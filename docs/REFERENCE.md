@@ -752,6 +752,23 @@ hello, Ruu
 9
 ```
 
+A parameter may declare a default, `greeting: string = "ahlan"`, and a call may then leave that
+argument out; the omitted parameter takes the declared value. The default is a constant literal the
+declaration supplies, so it is copied into the call rather than evaluated there - a string default
+is a pointer into the program's own data, so it owns no block and nobody frees it - and anything
+that calls or names something is refused (E0239). A parameter with no default must still be given.
+
+```ruu
+fn greet(name: string, greeting: string = "ahlan") -> string { return greeting + " " + name; }
+
+fn main() { print(greet("mona")); print(greet("mona", "sabah")); }
+```
+
+```text
+ahlan mona
+sabah mona
+```
+
 A parameter of type `&T` borrows a value and a parameter of type `&mut T` borrows it for
 writing. Reading through a reference needs `*`, and writing needs `*place = value`. A call
 passes a reference with `&x` or `&mut x`, and `&mut` needs a `var` place. A reference is not

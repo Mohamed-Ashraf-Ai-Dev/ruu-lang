@@ -2,6 +2,18 @@
 
 All notable changes to Ruu are recorded here. Releases carry a version number (`0.7.0` is the first public one); each build also has a build id, printed by `ruu --version`.
 
+## Unreleased
+
+- **A function parameter can declare a default, so a caller can leave the last arguments out.** `fn
+  greet(name: string, greeting: string = "ahlan")` is callable as `greet("mona")`, and the omitted
+  parameter takes the declared value. The default is a constant literal the declaration supplies,
+  the same rule a struct field default uses and for the same reason: it is copied into the call
+  rather than evaluated there, so a string default is a pointer into the program's own data and
+  nobody frees it. A default that calls or names something is refused by name (`E0239`), a parameter
+  with no default must still be given (`E0216`, unchanged), and the call is completed in the checker
+  so no backend knows defaults exist - the same program answers the same on the interpreter, js,
+  llvm and wasm. Named arguments are the next increment and are not in this one.
+
 ## 1.1.0
 
 Minor release. New surface plus the memory-safety chain. `docs/RELEASE-NOTES-1.1.0.md` is the reviewed
