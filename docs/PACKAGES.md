@@ -219,7 +219,7 @@ check is that `deps/` still holds exactly what the lock recorded:
   hash. This is what makes a deleted `deps/` recoverable without re-resolving anything.
 - A changed package is an error (`E-PKG-0012`), not a silent rebuild:
 
-  ```
+  ```text
   error[E-PKG-0012]: deps/util does not match ruu.lock
     ruu.lock records sha256-4b3f34ee...
     deps/util holds  sha256-7dfe3e6f...
