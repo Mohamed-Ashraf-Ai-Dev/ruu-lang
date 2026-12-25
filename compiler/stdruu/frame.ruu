@@ -4,7 +4,14 @@
 //   var f = frame::start();                 // waits for the surface
 //   while true {
 //     frame::begin(&mut f);                 // dt, surface recreate
-//     // f.dt is seconds since the last frame, clamped to f.max_dt; f.w/f.h are the surface size
+//     // f.dt is seconds since the last frame, clamped to f.max_dt
+//     // f.w/f.h are the size the program is being shown in. THEY ARE THE WINDOW'S SIZE, NOT THE EGL
+//     // SURFACE'S, and they are answerable WHILE THE SURFACE IS ABSENT - which is exactly the state
+//     // a resize arrives in. A resize branch may read them on any frame and get the truth; do not
+//     // assume the surface has to come back before the size is knowable, and do not gate a relayout
+//     // on the surface coming up. (Both halves matter. The size used to come from the EGL surface,
+//     // which is only written by a successful bring-up, so a resize whose bring-up failed was
+//     // invisible to the program that needed it.)
 //     // f.resized is true on the first frame after the surface was replaced or resized:
 //     // re-clear and redraw everything that was cached in screen space.
 //     ...draw with gpu::...
@@ -16,8 +23,10 @@
 // a long frame (GC pause, app in background, debugger) is clamped to max_dt so a simulation
 // advances by at most max_dt per frame instead of jumping. f.lost_ms counts what was clamped away.
 // Surface recreate: the wrapper hands in a new Surface on rotation, keyboard or resume; the glue
-// swaps the EGL surface at the next gfx call and the GL context (textures included) survives.
-// begin() notices the generation change, re-reads the size and sets f.resized.
+// creates the replacement surface, makes it current and only then destroys the one it replaces, so
+// the GL context (textures included) survives and no frame can run with no context current.
+// begin() notices the generation change, reads the new size from the WINDOW (not from EGL, which may
+// not have come up yet), and sets f.resized.
 extern "C" fn ruu_gfx_ready() -> int64;
 extern "C" fn ruu_gfx_width() -> int64;
 extern "C" fn ruu_gfx_height() -> int64;
@@ -55,12 +64,11 @@ pub fn begin(f: &mut Frame) {
   f.resized = false;
   let g = unsafe { ruu_gfx_surface_gen() };
   if g != f.gen {
-    // the surface was replaced: bring EGL up on the new window and read its size
-    var up: int64 = 0;
-    while up == 0 {
-      up = unsafe { ruu_gfx_ready() };
-      if up == 0 { unsafe { ruu_gfx_sleep(20); } }
-    }
+    // THE SIZE FIRST, BECAUSE IT DOES NOT DEPEND ON EGL. ruu_gfx_width/height answer from the
+    // window, which the wrapper hands in before any EGL surface exists for it. This used to wait in
+    // a loop for ruu_gfx_ready() and read the size afterwards, so a bring-up that kept failing left
+    // the loop spinning and the program never learned its new size: the runtime's blindness, one
+    // layer up, in the helper that exists to answer exactly this question.
     f.gen = unsafe { ruu_gfx_surface_gen() };
     f.w = unsafe { ruu_gfx_width() };
     f.h = unsafe { ruu_gfx_height() };
@@ -70,6 +78,15 @@ pub fn begin(f: &mut Frame) {
     f.last_ms = time::now_millis();
     f.dt_ms = 0;
     f.dt = 0.0;
+    // THEN ask EGL to come up on the new window, and do not wait for it forever: a surface that
+    // will not come up is not a reason to refuse to lay out. The frame is drawn at the size above,
+    // end() counts the failed swap, and the next generation tries again.
+    var up: int64 = 0;
+    var waited_ms: int64 = 0;
+    while up == 0 && waited_ms < 400 {
+      up = unsafe { ruu_gfx_ready() };
+      if up == 0 { unsafe { ruu_gfx_sleep(20); } waited_ms += 20; }
+    }
   }
 }
 
