@@ -993,21 +993,94 @@ emu_stage alarm alarm_stage
 # png_ok asks whether the frame holds more than one pixel value, and a system permission dialog
 # answers yes to that: run 51709514523's "usable frame of dev.ruu.mawaqit" was the POST_NOTIFICATIONS
 # dialog over a black screen, and the stage called it a pass. png_ok stays a shape check and this is
-# the content check, and it names the window it found so a reader does not have to guess.
-focused_window() {
-  adb shell dumpsys window 2>/dev/null | grep -m1 'mCurrentFocus' | tr -d '\r'
+# the content check.
+#
+# THIS CHECK WAS WRONG, AND ITS OWN DUMP SAID SO. Run 51714753018 refused the app frame because the
+# first line of `dumpsys window | grep -m1 mCurrentFocus` named the launcher:
+#   mCurrentFocus=Window{6223158 u0 com.google.android.apps.nexuslauncher/NexusLauncherActivity}
+# At that moment the app was in front by every other reading: its own log has onCreate at
+# 03:45:04.903, `Displayed ... +1s420ms`, frame=10 at 03:45:10 and frame=60 at 03:45:17, with no
+# onPause, onStop or onDestroy anywhere, and the activities dump taken a second later shows
+# topResumedActivity, mCurrentFocus and mFocusedApp all on dev.ruu.mawaqit, window 535b07a. So the
+# line the check matched was not the live focused window, and a conclusion drawn from it could not
+# be checked by the reader of the artifact.
+#
+# The tree already records this hazard: docs/ANDROID_PLATFORM.md, the row about "the window that
+# holds input focus", says `dumpsys window` is "a document with several sections that can carry the
+# line" and asks for a capture that shows a stale section ahead of the live one. This is that
+# capture's check, so the fix is to stop reading a line that means something else.
+#
+# Two rules now. The decision is taken on topResumedActivity, which the activities dump prints once
+# and which moves with the app (a permission dialog in front is another activity, so the dialog that
+# fooled run 51709514523 still refuses). And every probe PRINTS THE COMMAND IT RAN AND THAT COMMAND'S
+# RAW OUTPUT, so a contradiction is visible in the artifact instead of needing a second agent.
+top_activity() {
+  adb shell dumpsys activity activities 2>/dev/null | grep -m1 'topResumedActivity' | tr -d '\r'
 }
 
-focus_must_be() { # <pkg> <label>
-  local pkg="$1" label="$2" line
-  line=$(focused_window)
-  case "$line" in
-    *"$pkg"*)
-      echo "focus: the $label frame is $pkg ($line)" | tee -a "$SHOTS/taps.txt"
-      return 0 ;;
-  esac
-  echo "::error::the $label frame is not $pkg: the focused window is ${line:-<no mCurrentFocus line at all>}, so the picture is of whatever is in front of the app" | tee -a "$SHOTS/taps.txt"
-  return 1
+# focus_wait <pkg> <label>: the app has to be the top resumed activity. It is POLLED, not sampled
+# once, because a cold start on a fresh API 34 image takes longer than one fixed sleep and a single
+# sample turns a slow start into a refusal. Every sample is printed with the command that produced it
+# and its raw output, so the artifact says how long the wait took and what it saw on the way.
+focus_wait() { # <pkg> <label>
+  local pkg="$1" label="$2" i=0 tries="${RUU_APP_FOCUS_TRIES:-20}" line
+  while :; do
+    i=$((i + 1))
+    line=$(top_activity)
+    echo "focus sample $i/$tries for $label: \$ adb shell dumpsys activity activities | grep -m1 topResumedActivity -> ${line:-<no topResumedActivity line at all>}" | tee -a "$SHOTS/taps.txt"
+    case "$line" in
+      *"$pkg"*) return 0 ;;
+    esac
+    if [ "$i" -ge "$tries" ]; then
+      return 1
+    fi
+    sleep 1
+  done
+}
+
+# focus_report <pkg> <tag>: the full evidence, printed on a pass as well as on a refusal. It prints
+# each command and that command's raw output underneath it, including EVERY mCurrentFocus line a
+# plain `dumpsys window` prints and how many there are. That count is the point: it is what makes a
+# stale snapshot visible as a second line rather than a mystery, and it is what the next artifact
+# needs to settle which of the two readings of run 51714753018 is true.
+focus_report() { # <pkg> <tag>
+  local pkg="$1" tag="$2" out n
+  {
+    echo "== focus report ($tag) at $(date -u +%H:%M:%S.%3NZ) utc"
+    echo "\$ adb shell dumpsys activity activities | grep -m1 topResumedActivity"
+    out=$(top_activity); echo "${out:-<no topResumedActivity line at all>}"
+    echo "\$ adb shell dumpsys activity activities | grep -m1 mResumedActivity"
+    out=$(adb shell dumpsys activity activities 2>/dev/null | grep -m1 'mResumedActivity' | tr -d '\r')
+    echo "${out:-<no mResumedActivity line at all>}"
+    echo "\$ adb shell pidof $pkg"
+    out=$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r'); echo "${out:-<not running>}"
+    echo "\$ adb shell dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp'"
+    out=$(adb shell dumpsys window displays 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | tr -d '\r')
+    echo "${out:-<no focus line in dumpsys window displays>}"
+    echo "\$ adb shell dumpsys window | grep -c mCurrentFocus   (how many focus snapshots one plain dump prints)"
+    out=$(adb shell dumpsys window 2>/dev/null | grep -c 'mCurrentFocus' | tr -d '\r'); echo "${out:-0}"
+    echo "\$ adb shell dumpsys window | grep -n mCurrentFocus   (every one, in the order the dump prints them)"
+    adb shell dumpsys window 2>/dev/null | grep -n 'mCurrentFocus' | tr -d '\r'
+  } | tee -a "$SHOTS/taps.txt"
+}
+
+# A REFUSED FRAME IS STILL A FRAME. A run that refuses and photographs nothing leaves no evidence,
+# and this lane exists because evidence that does not survive is not evidence: run 51714753018
+# refused the frame and its artifact has no app.png at all, so the question it was dispatched to
+# answer could not be answered from it. So a refusal takes the picture first, under its own name,
+# then writes the refusal and the probes that produced it beside it.
+refuse_frame() { # <pkg> <png> <tag> <why>
+  local pkg="$1" png="$2" tag="$3" why="$4"
+  shoot "$pkg" "$png" 0
+  focus_report "$pkg" "$tag"
+  echo "::error::$why The frame was still taken, as shots/$png, because a red run with a picture is worth more than a red run without one" | tee -a "$SHOTS/taps.txt"
+  if python3 tools/png_ok.py "$SHOTS/$png"; then
+    echo "refused frame: shots/$png is a readable frame (png_ok passed), so there is something to look at despite the refusal" | tee -a "$SHOTS/taps.txt"
+  else
+    echo "refused frame: shots/$png is not a usable PNG either, so this run has no picture of the app at all" | tee -a "$SHOTS/taps.txt"
+  fi
+  dump_state "$pkg" "$tag-dump"
+  FAILED=1
 }
 
 # THE HARNESS GRANTS WHAT THE APP NEEDS. A device harness that cannot grant the permission it needs
@@ -1040,13 +1113,16 @@ denied_pass() { # <pkg>
   # then the focus check below says what is in front rather than this loop guessing.
   i=0
   while [ "$i" -lt 3 ]; do
-    case "$(focused_window)" in
+    case "$(top_activity)" in
       *"$pkg"*) break ;;
       *) adb shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true; sleep 2 ;;
     esac
     i=$((i + 1))
   done
-  focus_must_be "$pkg" app-denied || { dump_state "$pkg" app-denied-focus; return 1; }
+  if ! focus_wait "$pkg" app-denied; then
+    refuse_frame "$pkg" app-denied-refused.png app-denied "the app-denied frame is refused: $pkg is not the top resumed activity after ${RUU_APP_FOCUS_TRIES:-20} samples, so the frame may be of whatever is in front of the app."
+    return 1
+  fi
   shoot "$pkg" app-denied.png 0
   pid=$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')
   echo "app-denied.png is a frame of $pkg with notifications denied (pid ${pid:-none})" | tee -a "$SHOTS/taps.txt"
@@ -1087,7 +1163,11 @@ app_stage() {
   # as a blank surface.
   sleep "${RUU_APP_WAIT:-8}"
   # The content check before the shape check: a dialog in front of the app is a non-solid frame.
-  focus_must_be "$pkg" app || { dump_state "$pkg" app-focus; return 1; }
+  if ! focus_wait "$pkg" app; then
+    refuse_frame "$pkg" app-refused.png app-focus "the app frame is refused: $pkg is not the top resumed activity after ${RUU_APP_FOCUS_TRIES:-20} samples, so the frame may be of whatever is in front of the app."
+    return 1
+  fi
+  focus_report "$pkg" app
   shoot "$pkg" app.png 0
   if ! python3 tools/png_ok.py "$SHOTS/app.png"; then
     echo "::error::no usable screenshot of $pkg (package $pkg, pid $pid): $SHOTS/app.png is missing, empty, unreadable or a solid frame" | tee -a "$SHOTS/taps.txt"
