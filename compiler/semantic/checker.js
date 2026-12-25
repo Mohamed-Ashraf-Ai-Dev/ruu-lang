@@ -321,10 +321,14 @@ export class Checker {
     return e.type === 'Unary' && e.op === '*' && !!e.ty && ty.isPrim(e.ty, 'secret');
   }
   copyGuard(e) {
-    // The expression itself first: a match carries its result's provenance on the node, because the
-    // pattern binding that made it shielded is popped with the arm's scope, so asking its leaves
-    // after the fact would resolve nothing.
-    if (this.isShielded(e)) this.err('E0312', 'a shielded value cannot be copied; borrow it with & or pass it straight to a crypto function', e);
+    // THE EXPRESSION ITSELF, BUT ONLY WHEN ITS PROVENANCE LIVES ON THE NODE. A match carries its
+    // result's provenance itself, because the pattern binding that made it shielded is popped with
+    // the arm's scope, so asking its leaves after the fact resolves nothing - that is the case this
+    // line exists for. It must NOT fire for everything isShielded() accepts: a `*s` is one of its
+    // own leaves, so the loop below already reports it, and an unconditional line here gave one
+    // violation two diagnostics - `fn leak(s: &secret) { let c = *s; }` went from one E0312 to two,
+    // which stdcrypto.test.js caught as a classification change that was really a duplicate.
+    if (e.type === 'Match' && this.isShielded(e)) this.err('E0312', 'a shielded value cannot be copied; borrow it with & or pass it straight to a crypto function', e);
     for (const l of this.leaves(e)) {
       if (this.isShielded(l)) this.err('E0312', 'a shielded value cannot be copied; borrow it with & or pass it straight to a crypto function', l);
     }
