@@ -27,6 +27,8 @@ import ttf;
 import gfx;
 import itemize;
 import arabic;
+import gsub;
+import shape;
 
 pub struct FontKit {
   pub f: ttf::Font,          // LTR font (IBM Plex Sans subset)
@@ -103,6 +105,70 @@ pub fn device_stats() -> string {
     i += 1;
   }
   return "device_faces=" + to_string(device_faces.len()) + " outlines_read=" + to_string(n);
+}
+
+// ---- what the face is, and whether it can answer two positions with two glyphs ----
+// THE TWO QUESTIONS A DUMP HAS TO ASK when a joined word draws isolated. The device dump printed gid
+// 40 for ب inside "بعد", where a joined word needs the initial form, and gid 40 again inside
+// "جنوب", where it needs the final form. A face with positional forms answers those two requests
+// with two different glyph ids, so either the shaper never asked for a substitution or it asked a
+// face whose table it cannot reach. These two functions separate those cases and print the facts,
+// so the answer comes from a device run instead of from reading the shaper.
+
+fn be32(d: bytes, o: int64) -> int64 {
+  return (ttf::gb(d, o) * 16777216) + (ttf::gb(d, o + 1) * 65536) + (ttf::gb(d, o + 2) * 256) + ttf::gb(d, o + 3);
+}
+
+// The directory record for one tag, read at the offset THIS FACE was parsed from. A collection
+// member's directory does not start at 0, so a lookup that reads offset 4 reads the collection
+// header instead of the face and finds no table at all.
+fn declared_table(d: bytes, face: int64, tag: int64) -> int64 {
+  let n = (ttf::gb(d, face + 4) * 256) + ttf::gb(d, face + 5);
+  var i: int64 = 0;
+  while i < n {
+    let rec = face + 12 + i * 16;
+    if be32(d, rec) == tag { return be32(d, rec + 8); }
+    i += 1;
+  }
+  return 0 - 1;
+}
+
+// gsub_shaper is the offset gsub::find_table returns for these bytes - the one the shaper uses.
+// gsub_declared is the offset the face's own directory carries for 'GSUB', or -1 when the face
+// declares none. gsub_shaper=0 with gsub_declared>0 is a table the shaper cannot reach.
+pub fn face_facts(f: &ttf::Font) -> string {
+  if !f.ok { return "ok=0 bytes=0 glyphs=0"; }
+  return "ok=1 face_off=" + to_string(f.face)
+    + " bytes=" + to_string(binary::len(f.data) as int64)
+    + " glyphs=" + to_string(f.num_glyphs)
+    + " gpos=" + to_string(f.gpos)
+    + " gdef=" + to_string(f.gdef)
+    + " gsub_shaper=" + to_string(gsub::find_table(f.data, 1196643650))
+    + " gsub_declared=" + to_string(declared_table(f.data, f.face, 1196643650))
+    + " cmap4=" + to_string(f.cmap4) + " cmap12=" + to_string(f.cmap12);
+}
+
+// One word, every glyph the renderer gets, with the cmap's own id for the same code point beside
+// it. same_cmap counts the glyphs the shaper left at the face's own id: a word where that equals
+// the glyph count is a word nothing substituted - the face answered the isolated form for every
+// letter, which is what an unjoined line looks like at the glyph level.
+pub fn form_probe(f: &ttf::Font, word: string, px: int64) -> string {
+  if !f.ok { return "no_face"; }
+  let lay = shape::layout_rtl(f, word, 0, 0, px);
+  let cps = kittext::codepoints(word);
+  var same: int64 = 0;
+  var s = "glyphs=" + to_string(lay.len() as int64 / 3) + " cps=" + to_string(cps.len() as int64) + " |";
+  var i: uint64 = 0;
+  while i < lay.len() {
+    let gid = lay[i];
+    let idx = i / 3;
+    var cm: int64 = 0 - 1;
+    if idx < cps.len() { cm = ttf::glyph_id(f, cps[idx]) as int64; }
+    if gid == cm { same += 1; }
+    s = s + " (" + to_string(idx as int64) + " gid=" + to_string(gid) + " cmap=" + to_string(cm) + ")";
+    i += 3;
+  }
+  return s + " same_cmap=" + to_string(same);
 }
 
 pub fn itemize_fonts(k: &FontKit, t: string) -> string {

@@ -176,6 +176,33 @@ fn glyph_dump_on() -> bool {
 // glyph, and the gid that repeats is the one to look up in the face.
 fn dump_glyphs(fk: &kitfont::FontKit, px: int64) {
   if !fk.ok_rtl { print("mawaqit glyph_dump no_rtl_face"); return; }
+  // 0. WHAT THE FACE IS, BEFORE ANYTHING IS SHAPED WITH IT. A face whose substitution table the
+  // shaper cannot reach answers every letter with its isolated form, and no picture can say whether
+  // that is the face or the shaper. These lines say it: the bytes the shaper has, the glyph count,
+  // the tables the parser recorded, and the GSUB offset the shaper's own lookup finds next to the
+  // offset the face's own directory declares. gsub_shaper=0 with gsub_declared>0 is the whole defect
+  // in one line - a table that is there and out of reach.
+  print("mawaqit face rtl " + kitfont::face_facts(&fk.fr));
+  print("mawaqit face ltr " + kitfont::face_facts(&fk.f));
+  var ci: uint64 = 0;
+  while ci < fk.chain.len() {
+    print("mawaqit face chain i=" + to_string(ci as int64) + " " + kitfont::face_facts(&fk.chain[ci]));
+    ci += 1;
+  }
+  // 0b. TWO POSITIONS, TWO GLYPHS OR ONE. "بب" is the smallest word in which the same letter must
+  // take the initial form and then the final form, so a face that substitutes answers with two
+  // different ids. This is the line that says whether a joined word failed because the face cannot
+  // answer the question, before anything in the app is blamed for it.
+  var forms: Vec<string> = Vec::new();
+  forms.push("بب");
+  forms.push("ببب");
+  forms.push("بعد");
+  forms.push("جنوب");
+  var fi: uint64 = 0;
+  while fi < forms.len() {
+    print("mawaqit form word=" + forms[fi] + " " + kitfont::form_probe(&fk.fr, forms[fi], px));
+    fi += 1;
+  }
   var words: Vec<string> = Vec::new();
   words.push("الفجر");
   words.push("الظهر");
