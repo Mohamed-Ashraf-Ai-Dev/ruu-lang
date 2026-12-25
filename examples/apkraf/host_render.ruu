@@ -139,6 +139,16 @@ fn device_shot(name: string) {
     Ok(_) => { print("wrote shot_device_dark.ppm"); }
     Err(err) => { print("failed dark"); }
   }
+  // the detail sheet in the dark theme too: a colour pair that is right in one theme says nothing
+  // about the other, and the sheet is the screen the row states are read on
+  app::set_detail(&mut a, 4);
+  var c4 = gfx::new_canvas(1080, 2400);
+  app::draw(&mut a, &mut c4);
+  match fs::write_text("shot_device_darkdetail.ppm", gfx::ppm(&c4)) {
+    Ok(_) => { print("wrote shot_device_darkdetail.ppm"); }
+    Err(err) => { print("failed dark detail"); }
+  }
+  app::set_detail(&mut a, 0 - 1);
   let t0 = time::now_millis();
   var n: int64 = 0;
   while n < 20 { app::paint_list(&mut a, &mut c3); n += 1; }
