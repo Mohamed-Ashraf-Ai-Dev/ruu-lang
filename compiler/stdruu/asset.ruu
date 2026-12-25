@@ -6,8 +6,11 @@
 //   let part = asset::read_range("definitions.ndjson", off, len)?;
 //   if asset::exists("licence.txt") { ... }
 //
-// An app's own files live in the APK's assets/, written by the build from the `assets/` directory
-// beside the entry program (compiler/backend/apk/build_android.js, projectAssets). Android gives
+// An app's own files live in the APK's assets/. The build does not copy a project's `assets/`
+// directory into the APK yet - there is no projectAssets step in
+// compiler/backend/apk/build_android.js - so on a phone today the only assets in the APK are the
+// wrapper's own markers. This module reads whatever is there; tests/gguf_asset.test.js serves a
+// real GGUF through the wrapper stand-in so the read path is measured before the packaging exists. Android gives
 // those bytes to Java and nobody else, so this module is a call on the wrapper's file bridge:
 // the wrapper writes the bytes it read into the app directory as a temp file, answers with that
 // file's name and the byte count, and this module reads it, deletes it and hands back the bytes.

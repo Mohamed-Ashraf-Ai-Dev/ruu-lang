@@ -6,6 +6,7 @@
 // load_chunked is the same bytes read in pieces, and it is here on purpose: the read loop stays
 // visible, so a regression in the read budget fails as a named chunk instead of a mysterious trap
 // somewhere in the graph.
+import asset;
 import gguf;
 import gguf_weights;
 
@@ -55,6 +56,36 @@ pub fn load_chunked(path: string, chunks: uint64) -> Result<Model> {
     i += 1;
   }
   if (binary::len(acc) as uint64) != size { return core::err("gguf_load::truncated", "assembled size differs from the file"); }
+  return parse(acc, size);
+}
+
+// The model that ships inside the app, read out of the APK's assets. Same bytes, same parse as
+// load_chunked, with one difference that matters on a phone: nothing is written to the user's
+// storage first. The wrapper answers a range at a time and caps a single reply at 64 MiB, so the
+// loop reads pieces of 32 MiB and a model of any size arrives without one large reply.
+//
+// Outside the wrapper - the interpreter, js, wasm, a host build - the first call answers
+// asset::no_wrapper and that code comes back unchanged, so a program can fall back to fs on it.
+pub fn load_asset(name: string, limit: uint64) -> Result<Model> {
+  let reported = asset::size(name)?;
+  if reported <= 0 { return core::err("gguf_load::empty", "asset is empty: " + name); }
+  let size = reported as uint64;
+  if size > limit { return core::err("gguf_load::limit", "asset " + name + " is " + to_string(size) + " bytes, limit is " + to_string(limit)); }
+  let piece_max: uint64 = 33554432;
+  let first = if size < piece_max { size } else { piece_max };
+  var acc = asset::read_range(name, 0, first as int64)?;
+  var got = binary::len(acc) as uint64;
+  if got != first { return core::err("gguf_load::truncated", "short first piece of " + name); }
+  while got < size {
+    let want = if size - got < piece_max { size - got } else { piece_max };
+    let piece = asset::read_range(name, got as int64, want as int64)?;
+    if (binary::len(piece) as uint64) != want {
+      return core::err("gguf_load::truncated", "short piece at " + to_string(got) + " of " + name);
+    }
+    acc = binary::concat(acc, piece);
+    got += want;
+  }
+  if (binary::len(acc) as uint64) != size { return core::err("gguf_load::truncated", "assembled size differs from the asset"); }
   return parse(acc, size);
 }
 
