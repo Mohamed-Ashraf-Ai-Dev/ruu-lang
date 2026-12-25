@@ -72,13 +72,15 @@ env:
 jobs:
   device-bridge:
     name: device bridge (pull_request)
-    # NOT ON A PULL REQUEST. None of the nine required contexts lives in this workflow - every one of
-    # them is a job inside ci.yml - so a run here could never stop a landing. Every push used to fire
-    # four runs (ci, this one, arabic device stage, device bridge) and three of them took slots from
-    # the one that decides the landing. It still runs on a push to main, on the nightly, on a tag, on
-    # a dispatch and on a merge_group, so a red here is still loud; what is lost is EARLINESS, not
-    # protection.
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    # ON A PULL REQUEST, from 25 Dec 2026, and the trigger alone was not enough: the workflow gained
+    # a pull_request trigger and this line still excluded it, so the run fired and every job in it
+    # skipped - run 51778759406 on #600 is exactly that, and it is why the trigger and the condition
+    # have to be changed together. None of the nine required contexts lives in this workflow, so this
+    # still cannot stop a landing; what it buys is that a red bridge run is visible on the pull
+    # request instead of appearing on the push that follows it, which is where #579's four device rows
+    # were found. The path filter is on the trigger, so only a change that can move the bridge pays
+    # for the emulator boot.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     # No needs: on android-examples. Twice the device verdict was skipped because one example in that
     # matrix failed - run 47608874714 was the second - and each time the frame gate fix, the lifecycle
     # assertion and the orientation lock went unproven for a reason that had nothing to do with them.
