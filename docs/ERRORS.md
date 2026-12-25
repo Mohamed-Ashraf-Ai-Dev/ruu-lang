@@ -1342,6 +1342,7 @@ Messages:
 - `a C function returned a null string pointer`
 - `extern "C" functions need the native llvm backend; build with --backend=llvm --link=<library>`
 - `extern JS functions require the JS backend; build with --backend=js`
+- `std::nul_in_string: a C callback string:`
 
 #### `[init]`
 
@@ -1406,7 +1407,6 @@ Messages:
 - `binary::repeat: the repeated buffer would be too large`
 - `binary::zero: length is too large on this backend (max 1073741824)`
 - `out of memory`
-- `std::nul_in_string: a C callback string:`
 - `time::is_leap_year: year is out of range (time::out_of_range)`
 
 #### `[timeout]`
