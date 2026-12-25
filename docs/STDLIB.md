@@ -1340,6 +1340,30 @@ Nothing traps and the parser works in code points, so an Arabic field is never s
 quotes, CRLF, empty and trailing fields, ragged rows, tab and semicolon separators, Arabic fields,
 the quoting decisions, a format/parse round trip, and the header and column readers.
 
+## Bundled Ruu modules: `jsonq`
+
+Reading a JSON document without writing the same accessors in every project (`import jsonq;`),
+identical on all four backends because it is plain Ruu over the `json::` natives.
+
+`int_at(v, key, dflt)`, `float_at`, `string_at`, `bool_at`, `array_at`, `strings_at`, `keys_at` are
+the field-with-a-default accessors; `int_path`, `float_path`, `string_path`, `bool_path`,
+`at_path`, `has_path`, `kind_path` are the same along a dotted path such as `"tls.ca"`;
+`require_int`, `require_string` and `require_bool` answer `Result<T>` and fail with
+`json::missing` or `json::wrong_kind`, the message naming the path, the kind that was there and the
+kind that was asked for.
+
+Two behaviours worth knowing, both of them choices this module makes so the caller does not have to:
+
+- `json::get` traps on a value that is not an object (`expected an object, found string`). That is
+  right for a caller that knows it holds an object, and wrong for a path walk, so `at_path` checks
+  `json::kind` at every step and answers none - the way a Kotlin `?.` chain answers null.
+- a `null` in the middle of a path ends the walk with none, so `require_*` reports it as
+  `json::missing` rather than as a wrong kind. A JSON `null` and an absent key mean the same thing to
+  a config reader, and telling them apart is what `at_path` is for when it matters.
+
+`tests/stdruu/jsonq_access.ruu` covers every accessor's default, the wrong-kind case, a path into a
+non-object, a null in the path, an empty path, arrays with mixed kinds, and both `require_*` errors.
+
 ## Bundled Ruu modules: `httpmsg`, `http`
 
 An HTTP/1.x reply you can read (`import http;`), with the parser in pure Ruu, so the same bytes give
@@ -1678,6 +1702,7 @@ this list is the map, so a module is findable from here.
 - `http`: an HTTP/1.x reply you can read over a socket: `httpmsg` plus the transport, one import. (this file)
 - `httpmsg`: the same reply read from bytes: status, reason, headers in wire order, the body as bytes, chunked decoded, no socket in it, so wasm builds it. (this file)
 - `itemize`: which font draws which character, one character at a time over a display-order string; `bidi` decides the order, this decides the font. (this file)
+- `jsonq`: reading a JSON document: a typed field with a default, a dotted path, and a `require_*` that names the path and the kind it found. (this file)
 - `iter`: Lazy iterators, written in Ruu.
 - `js`: call ANY JavaScript library from Ruu (browser build, `--backend=js --target=html`). (docs/SITE.md)
 - `kit`: app UI in Ruu — flexbox layout, then widgets on top of canvas + text:: + touch. (docs/KIT.md)

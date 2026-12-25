@@ -1,0 +1,167 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Reading a JSON document without writing the same six accessors in every project.
+//
+// The json:: natives are the tree and the strict parser; what a program actually does is ask for a
+// field with a default, walk a nested path, and turn a wrong type into either a default or a located
+// error. Each of those is three steps at the native layer - get gives an owned ?JsonValue, ?? fills
+// the absence, as_* takes a reference and answers a Result - so a project writes int_at/string_at/
+// bool_at by hand on day one. These are those functions, once.
+//
+// Nothing traps: a missing key, a wrong type and a path that runs into a non-object all answer the
+// caller's default (or none / an empty Vec), which is what a config reader wants. Use `require_*` when
+// a missing field should stop the program with a message naming the path.
+//
+// Written in Ruu, so every backend has it and the answers are identical on all four.
+
+// The value at `key`, or none when the key is absent. One call instead of get + ??.
+pub fn at(v: &JsonValue, key: string) -> ?JsonValue { return json::get(v, key); }
+
+// The value at a dotted path, `a.b.c`, walking object keys only. A segment that is missing, or a
+// value in the middle that is not an object, gives none - the `?.` chain a Kotlin program writes.
+pub fn at_path(v: &JsonValue, path: string) -> ?JsonValue {
+  var cur: JsonValue = core::clone(v);
+  let parts = string::split(path, ".");
+  var i: uint64 = 0;
+  while i < parts.len() {
+    let seg = parts[i];
+    if seg == "" { return none; }
+    // json::get TRAPS on a value that is not an object ("expected an object, found string"), which is
+    // right for a caller that knows it holds an object and wrong for a path walk: `a.b` where `a` is a
+    // string must be none, the way Kotlin's `?.` chain is null. So the kind is checked first.
+    if json::kind(&cur) != "object" { return none; }
+    let next = json::get(&cur, seg) ?? json::null();
+    if json::is_null(&next) {
+      // A real null in the document is a value; a missing key is not. json::get cannot tell the two
+      // apart, so a null in the middle ends the walk with none rather than reading as present.
+      return none;
+    }
+    cur = next;
+    i = i + 1;
+  }
+  return cur;
+}
+
+// ---- typed access with a default ----
+
+// The int64 at `key`, or `dflt` when the key is absent or holds another kind.
+pub fn int_at(v: &JsonValue, key: string, dflt: int64) -> int64 {
+  let f = json::get(v, key) ?? json::null();
+  return match json::as_int(&f) { Ok(n) => n, Err(_) => dflt };
+}
+
+pub fn float_at(v: &JsonValue, key: string, dflt: float64) -> float64 {
+  let f = json::get(v, key) ?? json::null();
+  return match json::as_float(&f) { Ok(n) => n, Err(_) => dflt };
+}
+
+pub fn string_at(v: &JsonValue, key: string, dflt: string) -> string {
+  let f = json::get(v, key) ?? json::null();
+  return match json::as_string(&f) { Ok(s) => s, Err(_) => dflt };
+}
+
+pub fn bool_at(v: &JsonValue, key: string, dflt: bool) -> bool {
+  let f = json::get(v, key) ?? json::null();
+  return match json::as_bool(&f) { Ok(b) => b, Err(_) => dflt };
+}
+
+// The array at `key`, or an empty Vec when it is absent or not an array.
+pub fn array_at(v: &JsonValue, key: string) -> Vec<JsonValue> {
+  var out: Vec<JsonValue> = Vec::new();
+  let f = json::get(v, key) ?? json::null();
+  let n = match json::array_len(&f) { Ok(k) => k, Err(_) => 0 as uint64 };
+  var i: uint64 = 0;
+  while i < n {
+    out.push(json::at(&f, i) ?? json::null());
+    i = i + 1;
+  }
+  return out;
+}
+
+// The strings in the array at `key`, skipping items that are not strings.
+pub fn strings_at(v: &JsonValue, key: string) -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  for item in array_at(v, key) {
+    match json::as_string(&item) { Ok(s) => { out.push(s); }, Err(_) => {} }
+  }
+  return out;
+}
+
+// The object keys at `key`, or an empty Vec.
+pub fn keys_at(v: &JsonValue, key: string) -> Vec<string> {
+  let f = json::get(v, key) ?? json::null();
+  return match json::object_keys(&f) { Ok(ks) => ks, Err(_) => Vec::new() };
+}
+
+// ---- the same, along a dotted path ----
+
+pub fn int_path(v: &JsonValue, path: string, dflt: int64) -> int64 {
+  let f = at_path(v, path) ?? json::null();
+  return match json::as_int(&f) { Ok(n) => n, Err(_) => dflt };
+}
+
+pub fn float_path(v: &JsonValue, path: string, dflt: float64) -> float64 {
+  let f = at_path(v, path) ?? json::null();
+  return match json::as_float(&f) { Ok(n) => n, Err(_) => dflt };
+}
+
+pub fn string_path(v: &JsonValue, path: string, dflt: string) -> string {
+  let f = at_path(v, path) ?? json::null();
+  return match json::as_string(&f) { Ok(s) => s, Err(_) => dflt };
+}
+
+pub fn bool_path(v: &JsonValue, path: string, dflt: bool) -> bool {
+  let f = at_path(v, path) ?? json::null();
+  return match json::as_bool(&f) { Ok(b) => b, Err(_) => dflt };
+}
+
+// True when the path names a value that is there and is not null.
+pub fn has_path(v: &JsonValue, path: string) -> bool {
+  match at_path(v, path) { some(x) => { return !json::is_null(&x); }, none => { return false; } }
+}
+
+// The kind at a path (`object`, `array`, `string`, `int`, `float`, `bool`, `null`), or "" when the
+// path is not there. The name a diagnostic wants.
+pub fn kind_path(v: &JsonValue, path: string) -> string {
+  match at_path(v, path) { some(x) => { return json::kind(&x); }, none => { return ""; } }
+}
+
+// ---- require: a missing or mistyped field stops the program with a located message ----
+
+// The int64 at `path`, or Err(json::missing) / Err(json::wrong_kind) naming the path and what was
+// found instead. The error message is the path, the kind that was there and the kind that was asked
+// for, because that is the whole of what a reader needs.
+pub fn require_int(v: &JsonValue, path: string) -> Result<int64> {
+  match at_path(v, path) {
+    none => { return core::err("json::missing", path + ": no such field"); }
+    some(x) => {
+      match json::as_int(&x) {
+        Ok(n) => { return core::ok(n); }
+        Err(_) => { return core::err("json::wrong_kind", path + ": expected int, found " + json::kind(&x)); }
+      }
+    }
+  }
+}
+
+pub fn require_string(v: &JsonValue, path: string) -> Result<string> {
+  match at_path(v, path) {
+    none => { return core::err("json::missing", path + ": no such field"); }
+    some(x) => {
+      match json::as_string(&x) {
+        Ok(s) => { return core::ok(s); }
+        Err(_) => { return core::err("json::wrong_kind", path + ": expected string, found " + json::kind(&x)); }
+      }
+    }
+  }
+}
+
+pub fn require_bool(v: &JsonValue, path: string) -> Result<bool> {
+  match at_path(v, path) {
+    none => { return core::err("json::missing", path + ": no such field"); }
+    some(x) => {
+      match json::as_bool(&x) {
+        Ok(b) => { return core::ok(b); }
+        Err(_) => { return core::err("json::wrong_kind", path + ": expected bool, found " + json::kind(&x)); }
+      }
+    }
+  }
+}
