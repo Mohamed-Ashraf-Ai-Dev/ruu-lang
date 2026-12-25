@@ -50,3 +50,6 @@ leak-gate-*.json
 # `git add -A` sweeps a compiled binary into a commit. Nothing is tracked under either directory.
 /native/
 /wasm/
+
+# A model placed for the Android build is fetched, not committed
+examples/android-llm/assets/
