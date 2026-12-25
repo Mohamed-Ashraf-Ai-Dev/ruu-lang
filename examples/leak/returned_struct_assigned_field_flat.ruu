@@ -1,0 +1,24 @@
+// THE CONTROL for returned_struct_assigned_field.ruu: the same struct, the same assignment, the
+// same read of the field - but built and dropped inside the caller's own loop, so no struct crosses
+// a return. It reads 0.00 blocks / 0.00 B per iteration on 142f4f01 (7 blocks / 4226 B at both
+// n=2000 and n=4000, which is the program's own baseline), while the returned form reads
+// 3.00 blocks / 37.00 B.
+//
+// The pair is what makes the row's number attributable: the assignment alone is free, and the
+// return hand-off is the whole cost.
+struct L { text: string, n: int64 }
+
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    var l: L = L { text: "a", n: 0 };
+    l.text = to_string(i);
+    acc = acc + (len(l.text) as int64) + l.n;
+    i += 1;
+  }
+  print("done returned-struct-assigned-field-flat " + to_string(n) + " acc " + to_string(acc));
+  return core::ok(());
+}

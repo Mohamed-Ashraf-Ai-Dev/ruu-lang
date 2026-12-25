@@ -1,0 +1,37 @@
+// THE CONTROL for fn_field_call_string_arg.ruu: the identical body with the call made directly,
+// `take(v)` instead of `(h.f)(v)`, and no struct anywhere. On 142f4f01 it reads 1.00 block /
+// 32.00 B per call, the same as the field-call form - so the row's number reproduces and the row's
+// ATTRIBUTION does not: a function-valued field is not what vetoes the argument.
+//
+// THE PROBES THAT PLACE IT (all on 142f4f01, counter tools/leak/mtrack_live.c, n=2000 -> 4000, each
+// one the same loop with one piece removed):
+//   reassign `s = s + "..."` then pass it by value to a callee that only reads it   1.00 / 32.00
+//   reassign `s`, push it into a Vec<string>, read the element                       1.00 / 32.00
+//   reassign `s`, read it with len(s) and hand it to nobody                          0.00 /  0.00
+//   no reassignment (`var s = to_string(i)`), pass it by value to the same callee     0.00 /  0.00
+//   no reassignment (`let s = to_string(i) + "..."`), pass it by value                0.00 /  0.00
+// So the pair that leaks is REASSIGNMENT plus A HAND-OFF, and neither alone does it. That is the
+// rebind family, not the function-valued-field family, and this file is the evidence for saying so.
+fn take(v: string) -> int64 { return len(v) as int64; }
+
+fn via(v: string) -> int64 {
+  var xs: Vec<string> = Vec::new();
+  let r = take(v);
+  xs.push(v);
+  return r + len(xs[0]) as int64;
+}
+
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    var s: string = to_string(i);
+    s = s + "xxxxxxxxxxxxxxxx";
+    acc += via(s);
+    i += 1;
+  }
+  print("done fn-field-call-string-arg-direct " + to_string(n) + " " + to_string(acc));
+  return core::ok(());
+}
