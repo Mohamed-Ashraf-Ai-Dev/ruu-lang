@@ -332,7 +332,11 @@ shoot() {
   local pkg=$1
   local png=$2
   local wait_s=$3
-  adb exec-out screencap -p > "$SHOTS/$png" || true
+  # A STUCK ADB IS A FAILED CAPTURE, NOT A SILENT WAIT. adb can hang on a wedged emulator for as long
+  # as the job timeout allows, which is how a run spends forty minutes producing nothing. Every
+  # emulator-facing call that can block now has a ceiling; a timeout writes an empty file and the
+  # png check below fails on it, so the run says "no usable screenshot" instead of hanging.
+  timeout "${ADB_TIMEOUT:-90}" adb exec-out screencap -p > "$SHOTS/$png" || true
   if ! python3 tools/png_ok.py "$SHOTS/$png"; then
     echo "::error::no usable screenshot of $pkg for '$png': $SHOTS/$png is missing, empty, unreadable or a solid frame, so this stage has no picture to show for itself" | tee -a "$SHOTS/taps.txt"
     FAILED=1
@@ -1189,7 +1193,7 @@ EOF
   # offset, so 21:59 UTC is 23:59 there. The proof that it took is the app's own start line, which
   # prints minute=1439, and the frame is only called a done-card capture when that line says so.
   adb root >/dev/null 2>&1 || true; sleep 2
-  adb wait-for-device >/dev/null 2>&1 || true
+  timeout "${ADB_TIMEOUT:-90}" adb wait-for-device >/dev/null 2>&1 || true
   out=$(adb shell "date 122521592026.00" 2>&1 | tr -d '\r')
   echo "clock: set to 21:59 UTC for the done-card capture: ${out:-no output}" | tee -a "$SHOTS/taps.txt"
   launch "$pkg"
