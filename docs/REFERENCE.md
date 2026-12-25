@@ -3388,42 +3388,28 @@ codes, and its last section states the limits as plainly as the rest. The ones a
   the path resolved on the machine that ran `add`, which is why the example above shows
   `/path/to/util`: a lock for a path dependency is not portable to another checkout.
 
-## 18. Where the other documents are wrong
+## 18. Where to find what is wrong
 
-These four were read before this reference was written. Everything above follows them except
-where the tree disagreed, and each of those places is listed here.
+This section used to list other pages as wrong: `docs/TUTORIAL.md` on string interpolation,
+`docs/TYPES.md` on `E0306` and on `money / money`, `docs/GRAMMAR.md` on the decimal `d`
+suffix and on pattern guards, and `docs/STDLIB.md` on `collections::` not being wired in.
+Every one of those pages was fixed, and none of the four accusations matches the page it
+names at the commit this reference ships with, so the list had become the stale document.
+It is removed rather than corrected: a hand-written list of other pages' errors has no
+owner and nothing in the tree checks it, and it drifts in the direction that costs a reader
+most, because it tells them to distrust pages that are now right.
 
-**`docs/TUTORIAL.md` section 1** says "There is no string interpolation: what looks like `{n}`
-inside a string is the two characters `{` and `n`." That is false in this tree: the lexer builds
-`{expr}` holes and the parser turns them into an interpolation node, `"n is {n}"` prints
-`n is 7`, and `{{`/`}}` write a literal brace. Section 1 of this reference documents what the
-compiler does. The tutorial's own example never uses a hole, so its output is still correct.
+What to use instead, each produced from the tree rather than written by hand:
 
-**`docs/TYPES.md`** promises E0306 "when `result` is used outside `ensure`". There is no E0306 in
-the checker: `result` outside an `ensure` clause is an unknown name (E0100), which section 11
-shows. The same file says `money / money` is allowed. It is not: `/` on `money` is E0211, exactly
-like `decimal`, and the message asks for `div_round(a, b, scale, mode)`. The same paragraph
-already says "`/` is an error (E0211)", so the document contradicts itself and the checker
-agrees with the first half.
+- section 14 of `docs/SPEC.md` lists every refusal with its code; `tools/gen-spec-errors.mjs`
+  generates that table and `tests/spec_errors.test.js` compares it to the codes the compiler
+  emits, so it cannot drift quietly;
+- section 15 of `docs/SPEC.md` records where the specification and the implementation
+  disagree, each row naming the clause that establishes the intent;
+- `conformance/MATRIX.md` and `conformance/results.json` are the recorded cross-backend run,
+  and section 19 below records what this page could not exercise.
 
-**`docs/GRAMMAR.md`** lists the literal forms without string interpolation and without the `d`
-suffix on decimals, although both are in the lexer and both are documented above. Its pattern
-production also omits guards (`pattern if expr`), which the parser accepts.
-
-**`docs/STDLIB.md`** said `collections::` covered sorting and slicing only "once it is wired
-in". It is wired in: `collections::sort_int` and `collections::slice` are callable from Ruu
-today, as the example in section 15 shows. The same file said map and filter existed nowhere in
-this tree "because the last two need closures"; both are now `collections::map` and
-`collections::filter` (section 15). `Vec` itself still has no `map` or `filter` method.
-
-**`docs/BACKENDS.md`** used to say the `js` backend "refuses closures, `?`, trait objects,
-contracts and the crypto natives". Four of those five work everywhere on `js` in this tree:
-section 12's `?`, section 7's trait objects, section 11's contracts with `old()` and section
-14's crypto natives all build and print the same thing through `ruu build --backend=js`.
-Closures work, including a capture of a `let`-bound local (section 9). The match guard in
-section 6, which `js` once refused, compiles there now. Its `llvm` and `wasm` sections were not exercised by
-this reference, because zig was not installed where it was written; they are checked against
-`npm run conformance` and that file's own cross-target table instead.
+A page that finds another page wrong should fix it rather than list it.
 
 ## 19. Defects found while writing this reference
 
