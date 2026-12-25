@@ -1,0 +1,82 @@
+// jsonq: the accessors a program writes for itself on day one, once.
+//
+// Every check here is a case that has a right answer a reader can predict: a missing key gives the
+// caller's default, a wrong kind gives the default too (require_* is what stops the program), a
+// dotted path walks object keys, a path that runs into a non-object or into a null gives none, and
+// the array helpers answer the items rather than the tree.
+//
+// The document is written as a Ruu string literal, so every `{` is doubled - that is the language as
+// it stands, and it is why a program that builds JSON from a literal reads badly.
+import jsonq;
+
+fn main() {
+  var failures: int64 = 0;
+  let check = |cond: bool, what: string| -> int64 {
+    if !cond { print("FAIL " + what); return 1; }
+    return 0;
+  };
+
+  let text = "{{\"name\":\"api\",\"port\":8080,\"tls\":{{\"enabled\":true,\"ca\":\"/etc/ca.pem\",\"port\":null}},\"hosts\":[\"a.example\",\"b.example\"],\"weights\":[1,\"two\",3],\"ratio\":0.5,\"tags\":[]}}";
+  let doc = match json::parse(text) { Ok(v) => v, Err(e) => { print("FAIL parse " + e.code); return; } };
+
+  // ---- a key with a default, for each kind ----
+  failures = failures + check(jsonq::int_at(&doc, "port", 1) == 8080, "int_at reads the value");
+  failures = failures + check(jsonq::int_at(&doc, "missing", 1) == 1, "int_at gives the default for a missing key");
+  failures = failures + check(jsonq::int_at(&doc, "name", 7) == 7, "int_at gives the default for the wrong kind");
+  failures = failures + check(jsonq::string_at(&doc, "name", "?") == "api", "string_at reads the value");
+  failures = failures + check(jsonq::string_at(&doc, "port", "?") == "?", "string_at gives the default for an int");
+  failures = failures + check(jsonq::bool_at(&doc, "tls.enabled", false) == false, "bool_at does not take a path");
+  failures = failures + check(jsonq::float_at(&doc, "ratio", 0.0) == 0.5, "float_at reads a float");
+  failures = failures + check(jsonq::float_at(&doc, "port", 9.0) == 8080.0, "float_at accepts an int as a float");
+  failures = failures + check(jsonq::float_at(&doc, "missing", 9.0) == 9.0, "float_at gives the default for a missing key");
+
+  // ---- dotted paths ----
+  failures = failures + check(jsonq::bool_path(&doc, "tls.enabled", false), "bool_path walks into an object");
+  failures = failures + check(jsonq::string_path(&doc, "tls.ca", "?") == "/etc/ca.pem", "string_path reads a nested string");
+  failures = failures + check(jsonq::int_path(&doc, "tls.port", 443) == 443, "a null in the middle is not a value");
+  failures = failures + check(jsonq::int_path(&doc, "tls.missing", 443) == 443, "a missing segment gives the default");
+  failures = failures + check(jsonq::int_path(&doc, "name.deeper", 5) == 5, "a path into a non-object gives the default");
+  failures = failures + check(jsonq::string_path(&doc, "", "?") == "?", "an empty path gives the default");
+  failures = failures + check(jsonq::string_path(&doc, "tls.", "?") == "?", "a trailing dot gives the default");
+
+  // ---- presence and kind ----
+  failures = failures + check(jsonq::has_path(&doc, "tls.enabled"), "has_path finds a present value");
+  failures = failures + check(!jsonq::has_path(&doc, "tls.missing"), "has_path is false for a missing key");
+  failures = failures + check(!jsonq::has_path(&doc, "tls.port"), "has_path is false for a null");
+  failures = failures + check(jsonq::kind_path(&doc, "hosts") == "array", "kind_path names an array");
+  failures = failures + check(jsonq::kind_path(&doc, "tls") == "object", "kind_path names an object");
+  failures = failures + check(jsonq::kind_path(&doc, "missing") == "", "kind_path is empty for a missing key");
+
+  // ---- arrays ----
+  failures = failures + check(jsonq::array_at(&doc, "hosts").len() == 2, "array_at answers the items");
+  failures = failures + check(jsonq::array_at(&doc, "missing").len() == 0, "array_at is empty for a missing key");
+  failures = failures + check(jsonq::array_at(&doc, "port").len() == 0, "array_at is empty for a non-array");
+  failures = failures + check(jsonq::array_at(&doc, "tags").len() == 0, "array_at is empty for an empty array");
+  let hosts = jsonq::strings_at(&doc, "hosts");
+  failures = failures + check(hosts.len() == 2 && hosts[0] == "a.example", "strings_at reads the strings");
+  failures = failures + check(jsonq::strings_at(&doc, "weights").len() == 1, "strings_at keeps the one string and skips the numbers");
+  let keys = jsonq::keys_at(&doc, "tls");
+  failures = failures + check(keys.len() == 3, "keys_at answers the object's keys");
+
+  // ---- require_*: the program stops with a message that names the path and the kind ----
+  match jsonq::require_int(&doc, "port") { Ok(n) => { failures = failures + check(n == 8080, "require_int reads the value"); }, Err(_) => { failures = failures + check(false, "require_int failed on a present int"); } }
+  match jsonq::require_int(&doc, "name") {
+    Ok(_) => { failures = failures + check(false, "require_int accepted a string"); }
+    Err(e) => {
+      failures = failures + check(e.code == "json::wrong_kind", "require_int reports the wrong kind");
+      failures = failures + check(string::contains(e.message, "name"), "the message names the path");
+      failures = failures + check(string::contains(e.message, "string"), "the message names the kind it found");
+    }
+  }
+  match jsonq::require_string(&doc, "nope") {
+    Ok(_) => { failures = failures + check(false, "require_string accepted a missing key"); }
+    Err(e) => { failures = failures + check(e.code == "json::missing", "require_string reports the missing field"); }
+  }
+  match jsonq::require_bool(&doc, "tls.enabled") { Ok(b) => { failures = failures + check(b, "require_bool reads a nested bool"); }, Err(_) => { failures = failures + check(false, "require_bool failed on a present bool"); } }
+  match jsonq::require_bool(&doc, "tls.port") {
+    Ok(_) => { failures = failures + check(false, "require_bool accepted a null"); }
+    Err(e) => { failures = failures + check(e.code == "json::missing", "a null in the path reads as missing, not as a wrong kind"); }
+  }
+
+  if failures == 0 { print("ALL PASS"); }
+}
