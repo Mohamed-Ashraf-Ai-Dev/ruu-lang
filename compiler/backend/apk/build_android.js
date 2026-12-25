@@ -560,6 +560,42 @@ export const BUILD_ASSETS = {
   gate: { name: 'assets/ruu_gate', text: 'report gate requested at build time\n' },
 };
 
+// A PROJECT'S OWN assets/ DIRECTORY, walked recursively, as zip entries at the names the project
+// gave them. This is how a model, a font or any other data file ships inside the app instead of
+// being pushed into the app's files directory by hand after install: `asset::read` and
+// `asset::read_range` reach anything under assets/ by name, and until this existed only the two
+// build-time markers below were ever packaged.
+//
+// STORED, NOT DEFLATED, and that is load-bearing rather than an oversight. compiler/backend/apk/
+// zip.js writes method 0 in both the local header and the central directory, which is what makes
+// asset::read_range's seek work at all: a stored entry's payload sits at a fixed offset that the
+// AssetManager will open and read from a given position, and a deflated one does not. A later
+// "optimisation" that compresses a 19 MB model would break the seek, and the failure on a phone
+// would be a read that returns the wrong bytes or nothing at all, with no obvious cause. The cost of
+// not compressing is exactly the size of the files: the zip is the sum of them plus headers.
+//
+// Sorted, so two builds of the same project produce the same package: a zip whose entry order
+// follows the filesystem's is a zip that differs from itself between machines.
+export function readProjectAssets(appFile) {
+  const dir = join(dirname(appFile), 'assets');
+  const out = [];
+  const walk = (abs, rel) => {
+    let ents;
+    try { ents = readdirSync(abs, { withFileTypes: true }); } catch { return; }
+    ents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const e of ents) {
+      const childAbs = join(abs, e.name);
+      const childRel = rel ? `${rel}/${e.name}` : e.name;
+      // A symlink is followed only when it points at a file: a link to a directory is a way to walk
+      // out of the project or into a cycle, and neither belongs in a package.
+      if (e.isDirectory()) walk(childAbs, childRel);
+      else if (e.isFile()) out.push({ name: `assets/${childRel}`, data: readFileSync(childAbs) });
+    }
+  };
+  walk(dir, '');
+  return out;
+}
+
 // The manifest a build declares, as one object both writers read: the APK's binary AXML writer
 // (axml.js writeManifest) and the AAB's protobuf one (proto.js writeManifestPb).
 //
@@ -783,7 +819,7 @@ export async function buildAndroid(opts) {
   if (bad.length) throw new Error(`the generated manifest would not work on a device:\n  ${bad.join('\n  ')}`);
   const manifest = writeManifest(resolved);
 
-  if (type === 'release-aab') return buildAab({ spec: resolved, iconPath, fullBleed, gate, dex, sos: soFiles, keystorePath, keyAlias, passFile, outDir, log, splash, resources: resEntries, resourceIds: resTable?.ids ?? null, widget: widgetOn ? { ids: widgetIds, entries: resEntries, files: widgetFiles(widgetIds) } : null });
+  if (type === 'release-aab') return buildAab({ spec: resolved, iconPath, fullBleed, gate, dex, sos: soFiles, keystorePath, keyAlias, passFile, outDir, log, splash, resources: resEntries, resourceIds: resTable?.ids ?? null, widget: widgetOn ? { ids: widgetIds, entries: resEntries, files: widgetFiles(widgetIds) } : null, projectAssets: readProjectAssets(appFile) });
 
   const entries = [{ name: 'AndroidManifest.xml', data: manifest, align: 4 }];
   entries.push({ name: 'classes.dex', data: dex, align: 4 });
@@ -803,6 +839,14 @@ export async function buildAndroid(opts) {
       // launcher inflates the layout by id, and RemoteViews addresses the TextView by id.
       entries.push({ name: 'assets/ruu_widget_ids', data: Buffer.from(`layout ${widgetIds.layout}\ntext ${widgetIds.text}\n`) });
     }
+  }
+  // THE PROJECT'S assets/, at the names the project gave them. One list for both output types (see
+  // the AAB below), because a project whose data file ships in the APK and not the bundle is the
+  // same project behaving differently depending on which --type was asked for.
+  const projectAssets = readProjectAssets(appFile);
+  for (const a of projectAssets) {
+    if (entries.some((e) => e.name === a.name)) throw new Error(`assets/ name collision: the project's ${a.name} is already a build-time asset; rename the project's file`);
+    entries.push(a);
   }
   for (const s of soFiles) entries.push({ name: `lib/${s.abi}/libprogram.so`, data: s.contents, align: 16384 });
 
@@ -867,7 +911,7 @@ export function resourcePbEntries(resources, ids) {
   return out;
 }
 
-function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, keystorePath, keyAlias, passFile, outDir, log, splash = null, resources = [], resourceIds = null, widget = null }) {
+function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, keystorePath, keyAlias, passFile, outDir, log, splash = null, resources = [], resourceIds = null, widget = null, projectAssets = [] }) {
   const manifestPb = writeManifestPb(spec);
   const payload = [
     { name: 'BundleConfig.pb', data: bundleConfigPb() },
@@ -894,6 +938,12 @@ function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, k
       for (const f of widget.files) payload.push({ name: `base/${f.path}`, data: f.data });
       payload.push({ name: 'base/assets/ruu_widget_ids', data: Buffer.from(`layout ${widget.ids.layout}\ntext ${widget.ids.text}\n`) });
     }
+  }
+  // The project's own assets, in the base module's assets/, which is assets/ in every APK the
+  // bundle produces: the same names the APK path writes, from the same walk.
+  for (const a of projectAssets) {
+    if (payload.some((e) => e.name === `base/${a.name}`)) throw new Error(`assets/ name collision: the project's ${a.name} is already a build-time asset; rename the project's file`);
+    payload.push({ name: `base/${a.name}`, data: a.data });
   }
   for (const s of sos) payload.push({ name: `base/lib/${s.abi}/libprogram.so`, data: s.contents });
   const ksPath = keystorePath ?? keystoreDefaultPath();
