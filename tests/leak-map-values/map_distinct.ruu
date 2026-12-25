@@ -1,0 +1,25 @@
+// The Map's growth, measured on N DISTINCT entries rather than on N puts of one key.
+//
+// The key is built per entry ("k" + to_string(i)), so the map really holds ENTRIES entries. That also
+// means one block per entry is the owned key handed to put - the language's row, the same block the
+// owned-value fixture charges - so the assertion is about the PER-ENTRY cost staying at one block and
+// a few tens of bytes, not about it being zero. A container that copied each entry it was given, or
+// that grew its table by a fixed number of blocks per entry, would read several blocks per entry here.
+import map;
+
+const ENTRIES: int64 = 100;
+
+fn fill() {
+  var m: map::Map<string, string> = map::new_string();
+  var i: int64 = 0;
+  while i < ENTRIES {
+    map::put(&mut m, "k" + to_string(i), "v");
+    i = i + 1;
+  }
+  print(to_string(map::len(&m)));
+}
+
+fn main() {
+  var i: int64 = 0;
+  while i < 2000 { fill(); i = i + 1; }
+}

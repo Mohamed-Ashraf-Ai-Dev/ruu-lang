@@ -28,6 +28,7 @@ const fixture = join(root, 'tests/leak-map-values/map_owned.ruu');
 const forward = join(root, 'tests/leak-map-values/forward_control.ruu');
 const structControl = join(root, 'tests/leak-map-values/struct_control.ruu');
 const literal = join(root, 'tests/leak-map-values/map_literal.ruu');
+const distinct = join(root, 'tests/leak-map-values/map_distinct.ruu');
 const have = (cmd) => { try { execFileSync(cmd, ['--version'], { stdio: 'ignore' }); return true; } catch { return false; } };
 const zigOk = (() => { try { execFileSync(process.env.RUU_ZIG || 'zig', ['version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 
@@ -64,7 +65,7 @@ function perIteration(so, which, entries) {
   return { blocks: (b.blocks - a.blocks) / 1800, bytes: (b.bytes - a.bytes) / 1800 };
 }
 
-test('a Map of N entries costs one block per owned argument and nothing more, and its own cost does not grow with N', () => {
+test('a Map of N distinct entries costs one block and about forty bytes per entry, and repeated puts on one key cost a constant', () => {
   // Not a skip when the toolchain is missing: a skipped test exits 0, and a green suite with the
   // guard absent is the failure this file exists to prevent.
   assert.ok(zigOk, 'zig is missing: this is the only regression guard for owned values inside a Map and must not be skipped silently');
@@ -75,10 +76,13 @@ test('a Map of N entries costs one block per owned argument and nothing more, an
   const struct = perIteration(so, structControl);
   const lit100 = perIteration(so, literal, 100);
   const lit1000 = perIteration(so, literal, 1000);
+  const dis100 = perIteration(so, distinct, 100);
+  const dis1000 = perIteration(so, distinct, 1000);
   console.log(`# map owned values: ${map.blocks.toFixed(2)} blocks and ${map.bytes.toFixed(2)} B per fill (100 keys + 100 values)`);
   console.log(`# forwarding control, no container: ${ctrl.blocks.toFixed(2)} blocks and ${ctrl.bytes.toFixed(2)} B per fill`);
   console.log(`# struct of two Vec<string> control: ${struct.blocks.toFixed(2)} blocks per fill`);
-  console.log(`# map with literal key and value: ${lit100.blocks.toFixed(2)} blocks per fill at 100 entries, ${lit1000.blocks.toFixed(2)} at 1000`);
+  console.log(`# map, one key put N times (the map holds ONE entry): ${lit100.blocks.toFixed(2)} blocks per fill at 100 puts, ${lit1000.blocks.toFixed(2)} at 1000`);
+  console.log(`# map of N distinct entries: ${dis100.blocks.toFixed(2)} blocks / ${dis100.bytes.toFixed(2)} B per fill at 100, ${dis1000.blocks.toFixed(2)} blocks / ${dis1000.bytes.toFixed(2)} B at 1000`);
 
   // The two language controls. If either reads above zero the Map's number below is not the Map's.
   assert.equal(ctrl.blocks, 0,
@@ -86,12 +90,28 @@ test('a Map of N entries costs one block per owned argument and nothing more, an
   assert.equal(struct.blocks, 0,
     `the struct-of-two-Vecs control leaks ${struct.blocks.toFixed(2)} blocks per fill: the field drop the Map relies on has regressed`);
 
-  // THE CONTAINER'S OWN ACCOUNTING: ten times the entries must not cost ten times the blocks. A map
-  // that leaked a block per entry, or copied an entry it was given, would read 100 against 1000 here.
+  // PUTS ON ONE KEY: the map holds a single entry at both counts, so the table never grows and the cost
+  // must be a constant. This is NOT the N-entries claim - that is the distinct-keys pair below - and it
+  // said so wrongly until 25 Dec, when the fixture was read and found to put the same key every time.
   assert.ok(lit1000.blocks <= lit100.blocks + 12,
-    `the Map costs ${lit100.blocks.toFixed(2)} blocks per fill at 100 entries and ${lit1000.blocks.toFixed(2)} at 1000: the container's own cost is growing with the entry count`);
+    `repeated puts on one key cost ${lit100.blocks.toFixed(2)} blocks per fill at 100 puts and ${lit1000.blocks.toFixed(2)} at 1000: a put on an existing key is accumulating instead of reusing the entry`);
   assert.ok(lit100.blocks <= 12,
-    `the Map costs ${lit100.blocks.toFixed(2)} blocks per fill for 100 entries with no owned argument at all: that is the container's own buffer cost and it should be a constant in the low tens`);
+    `repeated puts on one key cost ${lit100.blocks.toFixed(2)} blocks per fill at 100 puts with no owned argument: the single entry's buffer should be a constant in the low tens`);
+
+  // THE ROW'S CLAIM, ON N DISTINCT ENTRIES: a map of N entries costs N and not more. One block per
+  // entry is the owned key handed to put (the language's row); what must not happen is a second block
+  // per entry, or a table that grows by a fixed number of blocks per entry. Ten times the entries must
+  // therefore cost about ten times the blocks and about ten times the bytes - linear, not superlinear.
+  const perEntryBlocks = dis1000.blocks / 1000;
+  const perEntryBytes = dis1000.bytes / 1000;
+  assert.ok(perEntryBlocks <= 1.25,
+    `a map of 1000 distinct entries costs ${dis1000.blocks.toFixed(2)} blocks per fill, ${perEntryBlocks.toFixed(2)} per entry: more than the one block the owned key already costs`);
+  assert.ok(perEntryBytes >= 8,
+    `a map of 1000 distinct entries costs ${perEntryBytes.toFixed(2)} B per entry, which is too little to hold 1000 entries: the fixture is not inserting what it claims`);
+  assert.ok(perEntryBytes <= 64,
+    `a map of 1000 distinct entries costs ${perEntryBytes.toFixed(2)} B per entry: a map that copies each key and value it is given would read this high`);
+  assert.ok(dis1000.blocks <= dis100.blocks * 12,
+    `100 entries cost ${dis100.blocks.toFixed(2)} blocks per fill and 1000 cost ${dis1000.blocks.toFixed(2)}: ten times the entries costing more than twelve times the blocks is a table that grows faster than its entries`);
 
   // THE WHOLE MAP: one block per owned argument (200 strings), plus the container's constant. Not two
   // per string, and not a block per entry on top of them.
