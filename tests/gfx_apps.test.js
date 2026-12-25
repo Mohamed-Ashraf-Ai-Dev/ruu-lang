@@ -14,10 +14,16 @@ test.after(() => rmSync(dir, { recursive: true, force: true }));
 const RUU = join(process.cwd(), 'bin', 'ruu.js');
 const run = (args) => spawnSync(process.execPath, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 
+// THE PINNED VALUE IS A HASH OF THE RENDERED PIXELS, so it moves when the compositing moves - and it
+// moved on 25 Dec, when the surface began compositing coverage in the encoded values it stores
+// (tests/fixtures/browser_compositing_capture.json). Each value below is the interpreter's output on
+// this tree, byte-identical to the js backend's, measured at b09a236d with the coverage series applied;
+// the property this file exists for is that the two backends agree, and the pin is what notices when
+// the picture changes at all.
 const APPS = {
-  calc: { checksum: '885386769', log: ['12+30 -> 42', '*2 -> 84', '7/0 -> div by 0', '9*9 -> 81', '999999999*9 -> overflow', '81<+6 -> 14'] },
-  todo: { checksum: '482614074', log: ['[-]buy milk [-]write Ruu [-]watch tv [-]call mom | left 4', '[-]buy milk [x]write Ruu [-]call mom | left 2, typing \'tidy desk\''] },
-  pad: { checksum: '4132011662', log: ['after clear: strokes 0', 'strokes 3, color 3, brush 1'] },
+  calc: { checksum: '4195884223', log: ['12+30 -> 42', '*2 -> 84', '7/0 -> div by 0', '9*9 -> 81', '999999999*9 -> overflow', '81<+6 -> 14'] },
+  todo: { checksum: '486613964', log: ['[-]buy milk [-]write Ruu [-]watch tv [-]call mom | left 4', '[-]buy milk [x]write Ruu [-]call mom | left 2, typing \'tidy desk\''] },
+  pad: { checksum: '1281103554', log: ['after clear: strokes 0', 'strokes 3, color 3, brush 1'] },
 };
 
 for (const [name, want] of Object.entries(APPS)) {
