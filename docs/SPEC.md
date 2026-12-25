@@ -291,7 +291,7 @@ module are `E0102`. `type A = B;` is an alias, and an alias that refers to itsel
 **S5.8** `extern "C" fn name(...) -> T;` declares a C function and `extern "js" fn name(...) -> T;`
 declares a host function (S10). An extern function cannot be generic (`E0901`).
 
-**S5.9** Refused by this section: a duplicate declaration (`E0102`), a type alias that refers to itself (`E0103`), a struct literal missing a field that has no default (`E0215`), a field default that is not a constant literal (`E0237`), a field default on a generic struct (`E0238`), an impl that omits a trait method (`E0220`), one whose signature differs (`E0221`), one that adds a method the trait does not declare (`E0222`), a trait-object method taking `self` by value (`E0601`), a generic `extern` (`E0901`), and an impl with type parameters whose target is not generic (`E0234`).
+**S5.9** Refused by this section: a duplicate declaration (`E0102`), a type alias that refers to itself (`E0103`), a struct that contains itself by value (`E0104`), a struct literal missing a field that has no default (`E0215`), a field default that is not a constant literal (`E0237`), a field default on a generic struct (`E0238`), an impl that omits a trait method (`E0220`), one whose signature differs (`E0221`), one that adds a method the trait does not declare (`E0222`), a trait-object method taking `self` by value (`E0601`), a generic `extern` (`E0901`), and an impl with type parameters whose target is not generic (`E0234`).
 
 ## 6. Ownership, moves and storage duration
 
@@ -609,6 +609,7 @@ stops matching, so a code cannot exist in the compiler and be missing here.
 | `E0101` | unknown type, trait, or struct name | Name a type that is declared in this file or imported: a struct, enum, trait or primitive type. |
 | `E0102` | declaration already exists in this scope, module, or impl | Two items share a name in one scope: rename one, or move it into a module. |
 | `E0103` | a type alias refers to itself | A type alias cannot be defined in terms of itself; write the type out, or use a struct. |
+| `E0104` | a struct contains itself by value | A struct stored by value cannot contain itself: its size would be infinite. Hold the field behind `?` (an optional), `Vec` or a `&` reference, which each store it behind a pointer. |
 | `E0200` | type mismatch | There are no implicit conversions: make both sides the same type, or write the conversion with `as` where the value comes from a variable. |
 | `E0201` | operand or literal type is wrong for the operator | One operand has the wrong type for the operator: read the two types in the message and convert the side that is wrong (`as` for numbers, `&` to borrow). |
 | `E0202` | cannot infer a type; annotate it | Annotate the binding or the parameter: `let x: int64 = ...`, or a function signature, so the type is decided by the code rather than guessed. |

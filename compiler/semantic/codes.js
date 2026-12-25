@@ -35,6 +35,7 @@ export const CODES = {
   E0101: 'unknown type, trait, or struct name',
   E0102: 'declaration already exists in this scope, module, or impl',
   E0103: 'a type alias refers to itself',
+  E0104: 'a struct contains itself by value',
 
   E0200: 'type mismatch',
   E0201: 'operand or literal type is wrong for the operator',

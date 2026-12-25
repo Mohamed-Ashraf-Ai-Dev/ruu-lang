@@ -184,6 +184,14 @@ Message: `type alias '...' refers to itself`
 
 **What to do:** A type alias cannot be defined in terms of itself; write the type out, or use a struct.
 
+#### `E0104` a struct contains itself by value
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `struct '...' contains itself by value: .... A struct stored by value cannot contain itself, because its size would be infinite; hold the field behind '?' (an optional), 'Vec' or a '&' reference instead`
+
+**What to do:** A struct stored by value cannot contain itself: its size would be infinite. Hold the field behind `?` (an optional), `Vec` or a `&` reference, which each store it behind a pointer.
+
 ### E02xx: types, expressions, calls, patterns, traits
 
 #### `E0200` type mismatch

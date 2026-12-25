@@ -12,6 +12,7 @@ export const ADVICE = {
   E0101: 'Name a type that is declared in this file or imported: a struct, enum, trait or primitive type.',
   E0102: 'Two items share a name in one scope: rename one, or move it into a module.',
   E0103: 'A type alias cannot be defined in terms of itself; write the type out, or use a struct.',
+  E0104: 'A struct stored by value cannot contain itself: its size would be infinite. Hold the field behind `?` (an optional), `Vec` or a `&` reference, which each store it behind a pointer.',
 
   // types, expressions, calls, patterns, traits
   E0200: 'There are no implicit conversions: make both sides the same type, or write the conversion with `as` where the value comes from a variable.',
