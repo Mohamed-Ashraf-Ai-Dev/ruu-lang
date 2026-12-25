@@ -1,0 +1,9 @@
+// The shape: &mut writes through to the caller, which is the other half of 237. Both must be true at
+// once, or a backend has one of them wrong.
+struct P { x: int32 }
+fn bumpref(p: &mut P) { p.x = p.x + 1000; }
+fn main() {
+  var a = P { x: 1 };
+  bumpref(&mut a);
+  print(to_string(a.x));
+}
