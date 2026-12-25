@@ -40,7 +40,7 @@ fn main() {
     let (cov, mom, first) = ink::region(&c, 0, (i as int32) * 80, 640, 80);
     let cen = ink::centroid_mpx(cov, mom);
     print("text_subpixel phase=" + to_string(offs[i]) + " cov=" + to_string(cov)
-      + " centroid_mpx=" + to_string(cen) + " first=" + to_string(first) + " unit=linear_light");
+      + " centroid_mpx=" + to_string(cen) + " first=" + to_string(first) + " unit=coverage");
     i += 1;
   }
 }
