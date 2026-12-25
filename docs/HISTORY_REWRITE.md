@@ -35,6 +35,15 @@ If you have work of your own on top of an old commit, rebase it onto the new his
 diff is empty against what you had: the trees did not change, so a rebase that moves content is a
 mistake in the rebase.
 
+## What it cost, so the next one is planned
+
+Force-pushing 561 branches re-triggered CI on every one of them that has a workflow watching it: 470
+runs were created in the twenty minutes after the rewrite, and 373 of them were still waiting for a
+runner when it was measured. That is not a fault in the rewrite - it is what a rewrite does on a
+repository this size - but it is worth knowing before doing it again: the branch-triggered workflows
+are the ones to drain or disable first, because they will queue a run per branch and the work that
+matters will sit behind them.
+
 ## What is still true, and cannot be fixed from here
 
 - **Unreachable commits can still answer by sha.** GitHub serves a commit by its id for a while
