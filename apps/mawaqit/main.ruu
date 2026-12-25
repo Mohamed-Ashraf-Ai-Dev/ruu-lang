@@ -20,6 +20,7 @@ import gfx;
 import touch;
 import channel;
 import kitfont;
+import kittext;
 import ttf;
 import font;
 import shape;
@@ -157,6 +158,70 @@ fn test_hook() -> string {
 
 // The screen lives in screen.ruu: palette, text, the two screens and the hit boxes. It is a
 // module so a host program can draw a real frame and look at it - see proof/frame_render.ruu.
+
+// WHETHER THE DUMP RUNS. Two routes, because the harness can only do one of them: an environment
+// variable is what a host run sets, and a file in the app's own files directory is what `adb shell
+// run-as` can write before launch. There is no way to set an env var in an app's process from adb,
+// so the file is the route a device run takes.
+fn glyph_dump_on() -> bool {
+  if (os::env("RUU_GLYPH_DUMP") ?? "") == "1" { return true; }
+  match fs::read_text("mawaqit_glyph_dump.txt") {
+    Ok(t) => { return string::trim(t) == "1"; }
+    Err(e) => { return false; }
+  }
+}
+
+// One line per word: the shaped run as (index, gid, advance, cumulative x). Read it beside the
+// frame: a word whose glyph count exceeds its code point count has a substituted or duplicated
+// glyph, and the gid that repeats is the one to look up in the face.
+fn dump_glyphs(fk: &kitfont::FontKit, px: int64) {
+  if !fk.ok_rtl { print("mawaqit glyph_dump no_rtl_face"); return; }
+  var words: Vec<string> = Vec::new();
+  words.push("الفجر");
+  words.push("الظهر");
+  words.push("العصر");
+  words.push("الشروق");
+  words.push("جنوب");
+  words.push("شرق");
+  words.push("المنصورة");
+  words.push("الإعدادات");
+  words.push("بعد 1 س 22 د");
+  words.push("بعد ١ س ٢٢ د");
+  var w: uint64 = 0;
+  while w < words.len() {
+    // 0. THE RUNS THE DRAWING PATH ACTUALLY PRODUCES, FIRST, because this is the question that
+    // matters: one run per word means the chain shaped it whole, and one run per LETTER means the
+    // itemizer split it and each letter can only be drawn in its isolated form.
+    print("mawaqit runs word=" + words[w] + " " + kitfont::run_report(fk, words[w], true));
+    let cps = kittext::codepoints(words[w]);
+    // 1. PER CODE POINT, WHICH GLYPH THE FACE ANSWERS. A face whose cmap carries one code point in
+    // both a format-4 and a format-12 subtable can answer two different ids; if the itemizer
+    // collected both and emitted each with its own advance, the word would draw one extra glyph,
+    // fully formed, beside the original - which is what a device frame showed for some words and not
+    // others. gid12 and chosen side by side is what tests that.
+    var k: uint64 = 0;
+    while k < cps.len() {
+      let cp = cps[k];
+      let g12 = ttf::glyph_id12(&fk.fr, cp);
+      let gc = ttf::glyph_id(&fk.fr, cp);
+      let split = if g12 != 0 && gc != g12 { " two_subtables" } else { "" };
+      print("mawaqit cp word=" + words[w] + " i=" + to_string(k as int64) + " cp=" + to_string(cp) + " gid12=" + to_string(g12) + " chosen=" + to_string(gc) + split);
+      k += 1;
+    }
+    // 2. THE SHAPED RUN as the renderer draws it: index, gid, advance, cumulative x.
+    let lay = shape::layout_rtl(&fk.fr, words[w], 0, 0, px);
+    var line = "mawaqit glyphs word=" + words[w] + " glyphs=" + to_string(lay.len() as int64 / 3) + " |";
+    var i: uint64 = 0;
+    var x: int64 = 0;
+    while i < lay.len() {
+      line = line + " (" + to_string(i as int64 / 3) + " gid=" + to_string(lay[i]) + " dx=" + to_string(lay[i + 1]) + " x=" + to_string(x) + ")";
+      x = x + lay[i + 1];
+      i += 3;
+    }
+    print(line);
+    w += 1;
+  }
+}
 
 // ---- the frame loop ---------------------------------------------------------------------------
 
@@ -383,6 +448,13 @@ fn run_ui() {
       // So: draw, present, ask, arm. The dialog then has the app behind it, and a person who
       // dismisses it is left with a drawn app rather than with nothing.
       armed_once = true;
+      // A GLYPH DUMP OF THE WORDS THE SCREEN SHOWS, on the device's own face. Set RUU_GLYPH_DUMP=1
+      // and logcat carries one line per code point and one per shaped word. It runs AFTER the first
+      // swap on purpose: a diagnostic that prints before the frame is the black-screen bug again.
+      if glyph_dump_on() {
+        print("mawaqit glyph_dump " + kitfont::device_stats());
+        dump_glyphs(&fk, screen::r(k, 20.0) as int64);
+      }
       if st.notify && perm != "granted" {
         var after = perm;
         match channel::perm_request("notify") { Ok(a) => { after = a; }, Err(er) => { } }
