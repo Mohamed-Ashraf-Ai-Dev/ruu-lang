@@ -276,7 +276,7 @@ method needs a mutable place (`E0300`, `E0304`). `Type::m(&x, args)` is the same
 
 **S5.6** `trait Name { fn sig(...) -> T; }` declares methods; `impl Name for Type { ... }` implements
 them. The impl MUST provide exactly the trait's methods with identical signatures: a missing method
-is `E0220`, a mismatched signature `E0221`, a method the trait does not declare `E0222`. A trait
+is `E0220`, a mismatched signature `E0221`, a method the trait does not declare `E0222`, and a parameter name the trait and the implementation spell differently `E0242` - the names are part of the signature because a caller that holds the trait writes the name the trait declares. A trait
 method may have a default body, which an impl inherits unless it overrides it. A trait is usable as
 a bound (`impl<T: Trait>`) and as a type behind a reference (`&dyn Trait`, `&mut dyn Trait`), with
 dispatch through a vtable; a trait-object method that takes `self` by value is `E0601`.
@@ -639,6 +639,7 @@ stops matching, so a code cannot exist in the compiler and be missing here.
 | `E0236` | a condition is fixed by the source, so the body never runs or always runs | The condition cannot change, so one arm is dead: delete the branch, or say in a comment why it is there; a value that came back from a call, a parameter and a mutable binding never reach this check. |
 | `E0237` | struct field default value is not a constant literal | A field default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`, `-1`), and build anything computed in a function that returns the struct instead. |
 | `E0238` | a generic struct cannot have a field default | A generic struct cannot carry a default, because its field types are only known once it is instantiated: name the field in the literal, or give the concrete type a non-generic constructor that fills it. |
+| `E0242` | a trait method and its implementation disagree about a parameter name | A trait and the implementation of its method must use the same parameter names, because a caller that holds the trait writes the name the trait declares: rename one side to match the other. |
 | `E0300` | cannot mutate or borrow through a shared reference | A `&T` cannot be mutated through: take `&mut T`, or make the binding a mutable place with `var`. |
 | `E0301` | values containing 'secret' cannot be compared with '==' | `secret` values are compared with `crypto::secret_eq`, not `==`, so the comparison takes the same time whatever the values are. |
 | `E0303` | values containing 'secret' cannot be converted to a string | A `secret` cannot become a string: keep it a `secret`, and reveal it only inside `unsafe` with `crypto::reveal` when that is the point. |
