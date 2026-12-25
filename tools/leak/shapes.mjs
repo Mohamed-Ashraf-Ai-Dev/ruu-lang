@@ -79,6 +79,16 @@ export const SHAPES = [
   // the expected signature rather than an anomaly: it is the shape that rebinds the source after the
   // push, so it touches two payloads per iteration.
   { shape: 'rebind-push', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 1.8, floor: 60, src: 'examples/leak/rebind_push.ruu', args: (k) => [String(k)], what: 'a holder that rebinds the source after the push (measured 2 blocks / 64 B per iteration)' },
+  // THE UNARMED HALF OF THE STORE RULE, AS A SLOPE. A Vec slot store copies iff the destination owns
+  // the slot and its block end walks it; where the binding is reassigned no plan walks the slots, so
+  // the store must copy nothing. The armed half's failure is a double free and only an abort fixture
+  // can see it (tests/vec-string-armed/literal_push.ruu); this half's failure is a needless copy, one
+  // block per push, which is a slope. Measured on leak/vec-slot-and-map-row, exact counter, llvm:
+  // 4,230 B at n=100,000 AND 4,230 B at n=200,000, a zero slope and zero spread, so the cap sits 70 B
+  // above it (1.7%) and no allocator noise can red it. The mutation that must red it is the armed gate
+  // removed at ownElemForSlot: 1,004,230 B at n=100,000 and 2,004,230 at n=200,000, 2.00 blocks and
+  // 10.00 B a call, 233x the cap. A row that only had a floor could not see that.
+  { shape: 'vec-slot-unarmed', expect: 'freed', capBytes: 4300, atN: 100000, src: 'examples/leak/unarmed_push_slope.ruu', args: (k) => [String(k)], what: 'a Vec slot store into an unarmed destination copies nothing: 4,230 B at n=100,000 and at n=200,000, cap 4,300 (measured on leak/vec-slot-and-map-row)' },
   // A FREED MODE INSIDE A LEAKING FIXTURE, kept on purpose: holders.ruu's literal mode hands the Vec
   // a literal, so nothing is retained and the pair is identical at n and 2n. It is the proof that
   // pair equality is the right assertion: a shape that retains nothing gives the same pair twice.

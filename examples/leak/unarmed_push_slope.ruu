@@ -1,0 +1,24 @@
+// THE UNARMED HALF OF THE STORE RULE, AS A SLOPE. A Vec slot store copies if and only if the
+// destination owns the slot and its block end walks it (ownElemForSlot). Where the walk is not armed
+// - here the binding is REASSIGNED, so no block-end plan may walk its slots - the store must keep the
+// block it was handed and copy nothing. A needless copy is one extra block per push, forever, which
+// is the failure a count can see; the armed half's failure is a double free, which only an abort
+// fixture can see (tests/vec-string-armed/literal_push.ruu is that one).
+// n comes from the argument so the slope is the assertion, not the total.
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])?;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    var v: Vec<string> = Vec::new();
+    v.push("hello");
+    acc += v.len() as int64;
+    v = Vec::new();
+    v.push("bye");
+    acc += v.len() as int64;
+    i += 1;
+  }
+  print("done unarmed {n} {acc}");
+  return core::ok(());
+}
