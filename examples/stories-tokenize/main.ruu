@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+import gguf;
+import spm;
+fn run(path: string, args: &Vec<string>) -> Result<bool> {
+  let size = fs::size(path)?;
+  let data = fs::read_range(path, 0, 16777216)?;
+  let header = gguf::parse_prefix(data, size)?;
+  let model = spm::load(data, &header)?;
+  for i in 1..args.len() {
+    let ids = spm::encode(&model, args[i], true)?;
+    print(to_string(ids));
+  }
+  return core::ok(true);
+}
+fn main() {
+  let args = os::args();
+  let path = args.get(0) ?? "model.gguf";
+  match run(path, &args) { Ok(done) => { }, Err(e) => print(e.code + ": " + e.message) }
+}
