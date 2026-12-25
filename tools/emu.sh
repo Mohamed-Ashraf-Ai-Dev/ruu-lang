@@ -26,6 +26,12 @@ export PATH="${ANDROID_HOME:-/usr/local/lib/android/sdk}/platform-tools:${ANDROI
 
 # Teardown: never leave the emulator holding the step open after the script exits.
 emu_cleanup() {
+  # A SWITCH THIS RUN SET GOES AWAY EVEN WHEN THE RUN FAILED, before the emulator is killed and while
+  # adb can still reach the app: a flag left behind would change what the next dispatch draws, and a
+  # run that inherited a switch it did not ask for is a run whose picture means something else.
+  if [ -n "${APP_FLAG_FILE:-}" ] && [ -n "${APP_FLAG_PKG:-}" ]; then
+    adb shell run-as "$APP_FLAG_PKG" rm -f "$APP_FLAG_FILE" >/dev/null 2>&1 || true
+  fi
   adb emu kill 2>/dev/null || true
   local i
   i=0
@@ -37,6 +43,8 @@ emu_cleanup() {
   return 0
 }
 trap emu_cleanup EXIT
+APP_FLAG_PKG=''
+APP_FLAG_FILE=''
 
 SHOTS=${SHOTS_DIR:-shots}
 mkdir -p "$SHOTS"
@@ -971,6 +979,15 @@ app_stage() {
   local apk
   apk=$(apk_or_fail app "$pkg") || return 1
   install_strict "$apk" "$pkg" || return 1
+  # A SWITCH A DEVICE RUN CAN ACTUALLY SET. adb cannot set an environment variable in an app's
+  # process, so a dump that only reads one can never be turned on by a run - which is how the glyph
+  # dump came to be written behind an env var nothing could set. This is a file in the app's own
+  # files directory, written through run-as, and emu_cleanup removes it on the way out whatever
+  # happened. An app that does not read it ignores it, so this costs the other stages nothing.
+  APP_FLAG_PKG="$pkg"
+  APP_FLAG_FILE="files/mawaqit_glyph_dump.txt"
+  adb shell run-as "$pkg" sh -c "echo 1 > $APP_FLAG_FILE" 2>&1 | tr -d '\r' | tee -a "$SHOTS/taps.txt" || true
+  echo "flag: $APP_FLAG_FILE is set for this run and removed on exit" | tee -a "$SHOTS/taps.txt"
   launch "$pkg"
   local pid
   pid=$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')
