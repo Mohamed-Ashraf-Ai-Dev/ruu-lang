@@ -467,14 +467,15 @@ pub fn set_lay_cap(n: int64) { lay_cap = n; }
 pub fn lay_clear() { lays = Vec::new(); }
 
 // Draw a right-anchored RTL line: the cached layout plus the CPU glyph draw.
-pub fn draw_rtl<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64, color: uint32) {
+pub fn draw_rtl<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_right_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
+  check_baseline_fp(y_base_fp, px);
   let fid = face_id(f);
   let idx = lay_find(fid, px, true, s);
-  if idx >= 0 { draw_lay(c, f, idx, x_right, y_base, px, color); return; }
+  if idx >= 0 { draw_lay(c, f, idx, x_right_fp, y_base_fp, px, color); return; }
   let lay = shape::layout_rtl(f, s, 0, 0, px);
   var i: uint64 = 0;
   while i < lay.len() {
-    draw_gid_at(c, f, lay[i], x_right + lay[i + 1], y_base + lay[i + 2], px, color);
+    draw_gid_at(c, f, lay[i], x_right_fp + lay[i + 1], y_base_fp + lay[i + 2], px, color);
     i += 3;
   }
   lay_put(fid, px, true, s, &lay);
@@ -482,14 +483,26 @@ pub fn draw_rtl<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_
 
 // Draw a left-anchored LTR line: layout_ltr + the CPU glyph draw.
 // Draw a left-anchored LTR line: the cached layout plus the CPU glyph draw.
-pub fn draw_ltr<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_left: int64, y_base: int64, px: int64, color: uint32) {
+// A BASELINE UNDER ONE EM FROM THE ORIGIN IS NOT A BASELINE: text there draws entirely above the
+// surface. It is what a pixel value looks like when it lands in a 1/256 px field - an app passed
+// y=120 px into the baseline of 45 px type, so every string drew at 0.47 px and the whole screen
+// ended up piled at the top edge with the log clean and the frame swapped. The names carry the unit
+// (y_base_fp); this refuses the value that ignores them.
+fn check_baseline_fp(y_base_fp: int64, px: int64) {
+  if y_base_fp >= 0 && y_base_fp < px * 256 {
+    assert false, "shapedraw: y_base_fp=" + to_string(y_base_fp) + " at px=" + to_string(px) + " is under one em: this field is 1/256 px, so a pixel value here draws at the origin";
+  }
+}
+
+pub fn draw_ltr<S: pixelsink::PixelSink>(c: &mut S, f: &ttf::Font, s: string, x_left_fp: int64, y_base_fp: int64, px: int64, color: uint32) {
+  check_baseline_fp(y_base_fp, px);
   let fid = face_id(f);
   let idx = lay_find(fid, px, false, s);
-  if idx >= 0 { draw_lay(c, f, idx, x_left, y_base, px, color); return; }
+  if idx >= 0 { draw_lay(c, f, idx, x_left_fp, y_base_fp, px, color); return; }
   let lay = shape::layout_ltr(f, s, 0, 0, px);
   var i: uint64 = 0;
   while i < lay.len() {
-    draw_gid_at(c, f, lay[i], x_left + lay[i + 1], y_base + lay[i + 2], px, color);
+    draw_gid_at(c, f, lay[i], x_left_fp + lay[i + 1], y_base_fp + lay[i + 2], px, color);
     i += 3;
   }
   lay_put(fid, px, false, s, &lay);

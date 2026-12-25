@@ -1,0 +1,19 @@
+// A baseline in 1/256 px, the unit the field takes: y_base_fp = 40 px * 256.
+import kit;
+import kittext;
+import kitfont;
+import kitfaces;
+import font_plex;
+import font_data;
+import gfx;
+
+fn main() {
+  var root = kit::box_col(0, kit::pad(0));
+  kit::add(&mut root, kit::leaf("x", kit::hug(), kit::hug()));
+  let titles: Vec<string> = Vec::new();
+  let fk = kitfaces::build(font_plex::font_b64(), font_data::font_b64(), &root, &titles, 20, 20, 26, 26);
+  var c = gfx::new_canvas(200, 120);
+  gfx::clear(&mut c, gfx::rgba(255, 255, 255, 255));
+  kitfont::draw_ltr_chain(&fk, &mut c, "ok", 20 * 256, 40 * 256, 20, gfx::rgba(0, 0, 0, 255));
+  print("FP-OK");
+}
