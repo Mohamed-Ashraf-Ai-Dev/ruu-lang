@@ -302,8 +302,18 @@ dump_state() {
     adb logcat -d -s ruu:V 2>&1 | tail -100
     echo "== everything from the app's pid"
     adb logcat -d --pid="$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')" -v brief 2>&1 | tail -100
-    echo "== crash and main log"
-    adb logcat -d -b crash,main -v brief 2>&1 | tail -200
+    # EVERY BUFFER, NOT CRASH AND MAIN. The one artifact where the app vanished had only main
+    # captured, and lmkd writes to the system buffer: so the absence of a low-memory kill naming the
+    # process was a blind spot, not a denial. -b all puts the kill in the artifact if there was one,
+    # and its absence there is then a fact about the device.
+    echo "== every log buffer (system included, which is where lmkd writes a kill)"
+    adb logcat -d -b all -v brief 2>&1 | tail -400
+    # THE MEMORY THE PROCESS WAS HOLDING, from the other side of the same question: a process that
+    # grew by hundreds of megabytes is a process that leaked, whether or not a kill line survived.
+    echo "== meminfo $pkg (PSS at the moment this dump was written)"
+    adb shell dumpsys meminfo "$pkg" 2>&1 | head -40
+    echo "== meminfo, total line"
+    adb shell dumpsys meminfo 2>&1 | grep -E "Total RAM|Free RAM|Used RAM|Lost RAM" || true
     echo "== the app's own files"
     adb shell "run-as $pkg sh -c 'ls -l files; echo \"-- steps.txt\"; cat files/steps.txt; echo \"-- autorun.txt\"; cat files/autorun.txt'" 2>&1
   } > "$SHOTS/$tag-dump.txt" 2>&1 || true
