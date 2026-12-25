@@ -814,7 +814,7 @@ can be proven bit-equal to the Ruu one. `sqrt` is the exception, because the har
 gives the exact answer and every engine returns it.
 
 `tests/stdruu/fmath_pure.ruu` pins the exact bits `fmath` produces, and
-`tests/std_llvm/float_math.ruu` does the same for `float::`.
+`tests/fixtures/std_llvm/float_math.ruu` does the same for `float::`.
 
 ### path
 
