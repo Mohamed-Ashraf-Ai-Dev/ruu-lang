@@ -326,10 +326,12 @@ result may be `owned bytes(len)`, a C buffer whose length the library wrote thro
 parameter, and `tests/ffi_traps_documented.test.js` proves the two shapes side by side on one C
 library - one byte out of the `string`, all three out of the `bytes`.
 
-### 3. `binary::to_utf8` traps on one backend and not the other
+### 3. `binary::to_utf8` and a NUL: closed, all four backends return the same error
 
-The same byte sequence that is a legal `string` on the interpreter is a trap on `llvm`, because a
-native string cannot carry a NUL:
+This used to be the section where the backends disagreed: the interpreter returned `Ok` holding a
+string with a NUL in it, and `llvm` trapped. It is closed. A NUL is a valid codepoint that a `string`
+cannot carry, so `to_utf8` - which is already fallible - reports it as a named error, and every
+backend reports the same one:
 
 ```ruu
 fn main() {
@@ -342,25 +344,29 @@ fn main() {
 ```
 
 ```text
-ok, 2 byte(s)
+err binary::nul_in_string
 ```
 
-That is the interpreter. Built with `--backend=llvm` and run, the same program stops:
+On the interpreter, on `js`, on `llvm` and on `wasm`, identically. `binary::nul_in_string` is the
+code; the message says a string cannot carry a NUL byte and that `bytes` is the type that can. A
+program can branch on it, which is the point: bytes read from a file that happen to contain a NUL are
+a condition a program can recover from, not a reason to kill it.
+
+Validity is decided before the NUL question, on every backend. Bytes that are not UTF-8 are not text
+at all, so a buffer that is both NUL-bearing and undecodable answers `binary::bad_utf8` - there is no
+string to say anything about a NUL in. Only a buffer that decodes cleanly can answer
+`binary::nul_in_string`:
 
 ```text
-nul_utf8.ruu:3:9: runtime error [std] binary::to_utf8: a NUL character in a string is not supported on this backend
+ff after a NUL            ->  err binary::bad_utf8
+"a" followed by a NUL     ->  err binary::nul_in_string
 ```
 
-```text
-exit status 1
-```
+**What to do:** treat a NUL-containing byte sequence as `bytes`, not as text, and handle the error if
+you call `to_utf8` on something that may contain one. Nothing has to differ per backend any more.
 
-**What to do:** do not treat a NUL-containing byte sequence as text. Keep it in `bytes` and pass
-those bytes across the boundary by pointer and length. A program that must behave the same on every
-backend has to assume `to_utf8` can refuse.
-
-**Status:** open defect, tracked as `todo-01M9QNE8MSGZN7EKG27WH0928C`. A fix is written and waiting
-on the gate, so this is the first of the four to go.
+**Status:** closed. `tests/to_utf8_nul.test.js` runs one fixture on all four backends and asserts the
+same output from each.
 
 ### 4. The Android toolchain ships no bionic headers
 

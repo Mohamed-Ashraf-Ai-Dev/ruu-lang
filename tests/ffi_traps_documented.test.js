@@ -111,24 +111,25 @@ test('section 2: the same NUL-carrying buffer arrives cut through owned string a
 
 const TO_UTF8 = 'fn main() {\n  let b = binary::concat(binary::from_utf8("a"), binary::zero(1));\n  match binary::to_utf8(b) {\n    Ok(s) => { print("ok, " + to_string(string::byte_len(s)) + " byte(s)"); }\n    Err(e) => { print("err " + e.code); }\n  }\n}\n';
 
-test('section 3: binary::to_utf8 accepts a NUL on the interpreter', () => {
-  const app = join(dir, 'utf8interp.ruu');
+test('section 3: binary::to_utf8 reports a NUL as a named error, on every backend', { skip }, () => {
+  // Section 3 used to document a divergence: Ok on the interpreter, a trap on llvm. It is closed, and
+  // this asserts the closed contract rather than the page's old text - one fixture, four backends,
+  // the same line from each. A failure here means a backend has drifted, not that the page is stale.
+  const app = join(dir, 'utf8nul.ruu');
   writeFileSync(app, TO_UTF8);
-  const r = sh(process.execPath, [cli, 'run', app], { cwd: dir });
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, 'ok, 2 byte(s)\n');
-});
-
-test('section 3: binary::to_utf8 traps on a NUL under llvm', { skip }, () => {
-  // A failure here means the defect is fixed: delete section 3 of docs/FFI.md and this test.
-  const app = join(dir, 'utf8llvm.ruu');
-  writeFileSync(app, TO_UTF8);
-  const out = join(dir, 'utf8llvm');
-  const built = sh(process.execPath, [cli, 'build', app, '--backend=llvm', `--out=${out}`], { cwd: root });
-  assert.equal(built.status, 0, built.stderr);
-  const r = sh(join(out, 'program'), [], { cwd: dir });
-  assert.equal(r.status, 1, `expected the documented trap, got ${r.status}: ${r.stdout}`);
-  assert.match(r.stderr, /binary::to_utf8: a NUL character in a string is not supported on this backend/);
+  const run = (cmd, args, cwd) => sh(cmd, args, { cwd });
+  const interp = run(process.execPath, [cli, 'run', app], dir);
+  assert.equal(interp.status, 0, interp.stderr);
+  assert.equal(interp.stdout, 'err binary::nul_in_string\n', 'interpreter');
+  for (const backend of ['js', 'wasm', 'llvm']) {
+    const out = join(dir, `utf8nul-${backend}`);
+    const built = sh(process.execPath, [cli, 'build', app, `--backend=${backend}`, `--out=${out}`], { cwd: root });
+    assert.equal(built.status, 0, `${backend}: ${built.stderr}`);
+    const prog = backend === 'llvm' ? join(out, 'program') : join(out, 'program.mjs');
+    const r = backend === 'llvm' ? sh(prog, [], { cwd: dir }) : sh(process.execPath, [prog], { cwd: dir });
+    assert.equal(r.status, 0, `${backend}: ${r.stderr}`);
+    assert.equal(r.stdout, 'err binary::nul_in_string\n', backend);
+  }
 });
 
 test('section 4: the Android cross toolchain has no bionic headers', { skip }, () => {

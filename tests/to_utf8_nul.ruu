@@ -1,0 +1,34 @@
+// A NUL in the input of binary::to_utf8, the same function on input that is valid text, and a buffer
+// that is both NUL-bearing and not UTF-8 at all.
+//
+// A NUL is a valid codepoint that a `string` cannot carry, so a buffer that decodes cleanly and holds
+// one is reported as binary::nul_in_string - on every backend, with the same code. The valid-text case
+// is here so that a backend which refused everything would fail this fixture too.
+//
+// The mixed case is the one that decides the order of the two refusals. Bytes that are not UTF-8 are
+// not text at all, so the answer is binary::bad_utf8 whatever they contain; a backend that reports
+// the NUL first is telling a program the wrong thing about its input, and this line is what catches
+// it. Both cases have to hold at once, which is why both are here.
+fn ff() -> bytes {
+  match binary::hex_decode("ff") {
+    Result::Ok(v) => { return v; }
+    Result::Err(e) => { return binary::zero(0 as uint64); }
+  }
+}
+fn main() {
+  let bad: bytes = binary::concat(binary::from_utf8("a"), binary::zero(1));
+  match binary::to_utf8(bad) {
+    Ok(s) => { print("ok, " + to_string(string::byte_len(s)) + " byte(s)"); }
+    Err(e) => { print("err " + e.code); }
+  }
+  let good: bytes = binary::from_utf8("ab");
+  match binary::to_utf8(good) {
+    Ok(s) => { print("ok " + s); }
+    Err(e) => { print("err " + e.code); }
+  }
+  let mixed: bytes = binary::concat(binary::zero(1), ff());
+  match binary::to_utf8(mixed) {
+    Ok(s) => { print("mixed ok"); }
+    Err(e) => { print("err " + e.code); }
+  }
+}

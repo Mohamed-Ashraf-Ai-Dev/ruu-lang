@@ -1394,7 +1394,6 @@ Messages:
 
 - `...: ... (...)`
 - `binary::repeat: the repeated buffer would be too large`
-- `binary::to_utf8: a NUL character in a string is not supported on this backend`
 - `binary::zero: length is too large on this backend (max 1073741824)`
 - `out of memory`
 - `time::is_leap_year: year is out of range (time::out_of_range)`
