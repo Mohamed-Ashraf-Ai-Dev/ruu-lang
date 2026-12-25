@@ -70,22 +70,26 @@ widget_registry() { "$ADB" shell dumpsys appwidget 2>&1 | tr -d '\r'; }
 # the source is in the tree. A missing service is a FAIL here, before the install, not a protocol
 # error 20 minutes into a run.
 wrapper_entry() {
-  local svc="$1" method="$2" java
+  local svc="$1" method="$2" java hit mhit
   java="$(dirname "$0")/../compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java"
   say "== wrapper entry: service \"$svc\", MainActivity.$method"
   if [ ! -f "$java" ]; then
     say "   (no wrapper source beside this script, so the entry was not checked: running from an installed copy)"
     return 0
   fi
-  if ! grep -q "svc.equals(\"$svc\")" "$java"; then
+  hit=$(grep -n "svc.equals(\"$svc\")" "$java" | head -1)
+  if [ -z "$hit" ]; then
     fail "the wrapper at $java does not dispatch \"$svc\", so this row cannot pass: MainActivity.$method is missing"
     return 1
   fi
-  if ! grep -q "$method(" "$java"; then
+  mhit=$(grep -n "$method(" "$java" | head -1)
+  if [ -z "$mhit" ]; then
     fail "MainActivity dispatches \"$svc\" but has no $method, so this row cannot pass"
     return 1
   fi
-  say "   present: svc.equals(\"$svc\") and $method in $java"
+  say "   dispatch: ${java}:${hit%%:*}  $hit"
+  say "   method:   ${java}:${mhit%%:*}  $mhit"
+
 }
 
 wrapper_entry "widget" "svcWidget" || { verdict; exit 1; }
