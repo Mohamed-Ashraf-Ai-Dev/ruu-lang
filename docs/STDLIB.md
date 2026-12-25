@@ -541,6 +541,112 @@ with `Z`, a `±HH:MM` or `±HHMM` offset, or no zone (which means UTC), and vali
 calendar date (2023-02-29 is `time::bad_format`). A fraction finer than a millisecond is
 refused rather than truncated.
 
+## Bundled Ruu modules: `map`
+
+`Map<K, V>` is generic over both halves - the feature the prelude's `Map` (string to int64) and
+`StrMap` (string to string) each pinned. A map carries its own equality and hash, so any `K` works: the
+four `hash_string`, `hash_int`, `hash_bool` and `hash_float` functions cover the builtin key types, and
+a program with its own key type supplies both functions.
+
+```ruu check
+import map;
+
+fn main() {
+  var m: map::Map<string, int64> = map::new(|a: string, b: string| a == b, map::hash_string);
+  map::put(&mut m, "one", 1);
+  map::put(&mut m, "one", 11);
+  print(to_string(map::len(&m)) + " " + to_string(map::get(&m, "one") ?? 0 - 1));
+  print(to_string(map::capacity(&m)) + " " + to_string(map::consistent(&m)));
+  match map::remove(&mut m, "one") { some(v) => { print(to_string(v)); }, none => { print("none"); } }
+}
+```
+
+The value type is whatever the program says: a string, a struct, a `Vec<string>`, another map. The key
+type is too, with the caller's own equality and hash - a struct key is two functions at `new` and nothing
+else. For the two common key types there are constructors that spell the closure for you:
+`map::new_string()` and `map::new_int()`, with the value type taken from the declaration -
+`var m: map::Map<string, int64> = map::new_string();`.
+
+`map::get_or(&m, k, fallback)` is the read a program wants when the absence has an obvious answer, and
+`map::entries_of(&m)` answers a `Vec<map::Entry<K, V>>` - `key` and `val`, both public - so a loop over a
+map reads a key with its value instead of keeping two vectors in step.
+
+`map::Map` is a distinct type from the prelude's `Map`, so a program can use both in one file; the
+generic one is an addition, not a replacement, and `collections::map_*` keeps working unchanged.
+
+WHAT A PROGRAM CAN EXPECT, because a container's shape is a promise about cost: open addressing over a
+table of entry indices, a load factor of 3/4, and double-and-rehash before an insert would pass it - so 8
+slots up to 6 entries, 16 up to 12, 32 up to 24. `capacity` is public so a program (and the test that pins
+this) can see the table rather than trust the sentence. Lookup is expected O(1). REMOVAL IS O(n): the
+entry is swap-removed and the slot table rebuilt in place, so no tombstones accumulate and no third state
+leaks; a tombstone path is the next stage if a program ever removes in bulk.
+
+The slot table is rebuilt IN PLACE - grown by pushing and cleared where it stands - rather than by
+building a fresh `Vec` and assigning it over the field. On native today a `Vec` assigned over a `Vec`
+field strands the buffer it replaced, so the obvious version would cost the old table on every rehash.
+
+`update(&mut m, k, if_absent, f)` is the counter idiom in one borrow - `map::update(&mut counts, w, 0,
+|n: int64| n + 1)` is a word count's whole inner step. It exists because the obvious spelling does not
+compile: `match get(&m, k) { some(v) => put(&mut m, k, v + 1), ... }` is E0702, because `get` borrows the
+map shared and `put` needs it mutably, and the language refuses both at once - correctly, since a `get`
+handing out a reference into a table a `put` may rehash would be a dangling read. `update` does the read
+and the write in that order inside one call, so no caller holds one across the other.
+
+`hash_string` and `hash_int` are 32-bit FNV-1a and a 32-bit mix because the language's integer maths is
+CHECKED - a 64-bit FNV step overflows and traps, and a hash that traps on a long string is worse than a
+weaker one. `hash_float` hashes the value's decimal text, because there is no bit-cast in the language
+yet; it is correct and slow, and it says so rather than being discovered in a profile.
+
+`tests/std_map_generic.test.js` runs one program on the interpreter, js, wasm and llvm and asserts the
+same eight lines on all four, including the capacity after every one of fourteen inserts - a map that
+never rehashed is correct and quadratic, so correctness alone would pass forever.
+`tests/std_map_values.test.js` does the same for a struct value, a `Vec<string>` value and a struct key,
+and checks the prelude's `Map` still answers in the same program. `tests/leak_map_values.test.js` pins
+what a map of owned strings costs per fill against a control with the same strings and no container, so
+the container's own share is the number that can move.
+
+## Bundled Ruu modules: `set`
+
+`Set<T>` is generic over its element - the prelude's `StrSet` pinned to strings is the thing it lifts.
+It is the same table the `map` module uses with no value half: open addressing, a load factor of 3/4,
+double-and-rehash, and the same in-place rebuild. `add` answers whether the element was new, so counting
+distinct values is one call inside the loop rather than a `has` followed by an `add`:
+
+```ruu check
+import map;
+import set;
+
+fn main() {
+  var seen: set::Set<string> = set::new(|a: string, b: string| a == b, map::hash_string);
+  var words: Vec<string> = Vec::new();
+  words.push("red");
+  words.push("blue");
+  words.push("red");
+  words.push("green");
+  var distinct: int64 = 0;
+  var i: uint64 = 0;
+  while i < words.len() {
+    if set::add(&mut seen, words[i]) { distinct += 1; }
+    i += 1;
+  }
+  print(to_string(distinct) + " " + to_string(set::len(&seen)) + " " + to_string(set::has(&seen, "red")));
+}
+```
+
+`remove` answers whether the element was there. `items_of` copies the elements out in insertion order,
+and `difference(a, b)` answers a set of `a`'s elements that are not in `b`, keeping `a`'s order and
+carrying `a`'s equality and hash, so the result is a set a program keeps using rather than a snapshot.
+`set::from_items(&items, eq, hash)` answers a set of a list with the duplicates dropped, and
+`set::new_string()` is the string set without a closure spelled out. `union(a, b)` keeps `a`'s order and
+then the elements only `b` has, `intersection(a, b)` keeps `a`'s order, and `is_subset(a, b)` is true
+when every element of `a` is in `b` - including the empty set, which is a subset of anything.
+The element type is whatever the program says, with its own equality and hash - the same two functions
+`map::new` takes, and the four `hash_*` functions in the `map` module cover the builtin key types.
+
+`tests/std_set_generic.test.js` runs one program on the interpreter, js, wasm and llvm and asserts the
+same six lines on all four: a string set, a struct element with the caller's own equality, the capacity
+after every one of fourteen adds, and a difference.
+
 ## Bundled Ruu modules: `duration`
 
 A span of time as an exact number of milliseconds (`import duration;`), pure Ruu, so the same value
@@ -1527,6 +1633,7 @@ this list is the map, so a module is findable from here.
 - `kitscrolldraw`: draws a kitscroll content tree on the software canvas, clipped to the viewport. (docs/KIT.md)
 - `kittext`: text metrics and text runs for kit, by dependency injection. (docs/KIT.md)
 - `kittext_gpu`: Android-side adapter that plugs the real text stack into kit. (docs/KIT.md)
+- `map`: `Map<K, V>` generic over both halves: open addressing with a 3/4 load factor, double-and-rehash, any key type with its own equality and hash. (this file)
 - `nfc`: Unicode normalization in plain Ruu: NFD, NFC and is_nfc, generated from the Unicode 17.0 tables. (this file)
 - `particles`: a deterministic 2D particle system in plain Ruu. (docs/GAME_PARTICLES.md)
 - `paths`: outlines as fixed-point data, and the rasteriser that fills and strokes them. (this file)
@@ -1536,6 +1643,7 @@ this list is the map, so a module is findable from here.
 - `router`: a screen stack for a single-activity Ruu app: the app stays one activity, the screens are drawn by Ruu, and the stack decides which one is on top. (this file)
 - `scene`: a 2D scene graph in plain Ruu. (docs/GAME_SCENE.md)
 - `screen`: the drawable area of the app as values a program reads instead of infers: `area()` and `insets()`, in pixels. (this file)
+- `set`: `Set<T>` generic over its element: the same open-addressed table as `map` with no value half. (this file)
 - `sdl`: window and video through the vendored SDL3. (this file)
 - `shape`: Arabic shaping, combining marks and bidi layout on top of `ttf`. (this file)
 - `shapedraw`: draw shaped text onto a `gfx` canvas: the layout from `shape` plus the CPU glyph fill, which needs `gfx` and `paths`. (this file)

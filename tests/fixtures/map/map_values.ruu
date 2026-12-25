@@ -1,0 +1,44 @@
+import map;
+
+struct Point { x: int64, y: int64 }
+
+fn point_eq(a: Point, b: Point) -> bool { return a.x == b.x && a.y == b.y; }
+fn point_hash(p: Point) -> uint64 { return map::hash_int(p.x * 1000 + p.y); }
+
+fn main() {
+  // 1. A struct as the value type.
+  var pts: map::Map<string, Point> = map::new(|a: string, b: string| a == b, map::hash_string);
+  map::put(&mut pts, "origin", Point { x: 0, y: 0 });
+  map::put(&mut pts, "corner", Point { x: 3, y: 4 });
+  match map::get(&pts, "corner") {
+    some(p) => { print("corner " + to_string(p.x) + "," + to_string(p.y)); }
+    none => { print("corner missing"); }
+  }
+
+  // 2. A Vec as the value type: a group of strings under one key.
+  var groups: map::Map<string, Vec<string>> = map::new(|a: string, b: string| a == b, map::hash_string);
+  var names: Vec<string> = Vec::new();
+  names.push("adam");
+  names.push("eve");
+  map::put(&mut groups, "team", names);
+  match map::get(&groups, "team") {
+    some(v) => { print("team " + to_string(v.len()) + " " + v[0] + " " + v[1]); }
+    none => { print("team missing"); }
+  }
+
+  // 3. A struct as the KEY type, with the caller's own equality and hash.
+  var by_point: map::Map<Point, string> = map::new(point_eq, point_hash);
+  map::put(&mut by_point, Point { x: 1, y: 2 }, "one-two");
+  map::put(&mut by_point, Point { x: 3, y: 4 }, "three-four");
+  let probe = Point { x: 3, y: 4 };
+  match map::get(&by_point, probe) {
+    some(s) => { print("by_point " + s + " len " + to_string(map::len(&by_point))); }
+    none => { print("by_point missing"); }
+  }
+
+  // 4. The prelude's Map, in the same program: the generic one is an addition, not a replacement.
+  var legacy = collections::map_new();
+  legacy = collections::map_set(legacy, "a", 1);
+  print("legacy " + to_string(collections::map_get(legacy, "a") ?? 0 - 1));
+  print("generic " + to_string(map::len(&pts)));
+}
