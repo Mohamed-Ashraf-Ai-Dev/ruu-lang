@@ -158,7 +158,11 @@ thirds on Arabic labels. `fixed_metrics()` was 8 px per character and is now `bi
 under a name that says which font it is.
 
 `collect_runs(&root)` lists every text box with its rect, colour and direction, parents before
-children, so a renderer can draw real glyphs. `mute(&mut root)` blanks the texts (and returns
+children, so a renderer can draw real glyphs. THIS IS HOW AN APP DRAWS TEXT: collect_runs then
+`kitfont::draw_runs` (or `kitfont::draw_line` for one line), both in pixels. Do not reach past it to
+the fixed-point layer under it - `font::draw_face_fp`, `shapedraw::draw_ltr` and the `kitfont` chains
+take 1/256 px in parameters whose names end in `_fp`, and an app that multiplies one coordinate by
+256 and forgets another draws its whole screen at the origin. `mute(&mut root)` blanks the texts (and returns
 them) before `kitdraw::draw` so the bitmap font does not draw over the real text, and
 `unmute(&mut root, &saved)` puts them back.
 
@@ -240,3 +244,16 @@ The embedded Amiri subset has GDEF version 1.2, with MarkGlyphSetsDef at header
 set 1, 27 glyphs; set 2, 7 glyphs; set 3, 8 glyphs. GPOS lookups 27, 28, 29,
 and 30 use those sets respectively. A missing MarkGlyphSetsDef means an absent
 filter, not an empty filter that excludes every mark.
+
+## Text is rasterised at the size it is presented at
+
+A canvas drawn at 360 and scaled to 1080 throws away 26% of the ink, even with a perfect filter: the same string drawn at 360-wide sizes and scaled 3x measures 17.00 mean absolute difference from a device-resolution drawing of it, against a rasteriser floor of 3.18 (`tests/kit_text_quality.test.js`). Nothing gets that ink back after the fact, and it is what "the text looks faded" is.
+
+So kit decides the scale in one place:
+
+```ruu fragment
+kit::set_device_width(1080);                  // the pixel width you draw into
+kit::layout(&mut root, kit::device_w(), kit::scale_of(640));
+```
+
+The design grid stays 360 dp. `kit::scale_of(v)` turns a dp length into device pixels, `kit::device_w()` is the width you set, and `kit::tokens()` returns the token table already in device pixels, so an app that takes every metric from tokens gets device-resolution text and spacing with no other change. Do not draw a 360-wide canvas and let the platform scale it: that is the defect this section exists to prevent.

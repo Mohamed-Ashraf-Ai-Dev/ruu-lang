@@ -1,0 +1,56 @@
+// THE LIMIT THIS PINS, so nobody discovers it by accident: a box with a background paints the rect
+// the layout gave it, and ITS CHILDREN ARE NOT CLIPPED TO IT. A child bigger than its parent paints
+// outside the parent, and a child in a corner paints over the rounded corner as well.
+//
+// kit deliberately has no metrics and no overflow rule, so a box that needs its background to grow
+// with its content has to be given the right box by the app; kitdraw is not going to measure it.
+//
+//   card 100x100 at (20,20), radius 20, white
+//   a 20x20 child, then a 140x140 child that overflows the card by 40 on each of two sides
+//
+// Expected, and asserted in tests/kitdraw_limit.test.js:
+//   px(60,25)   the card's white          - the card paints its own rect
+//   px(22,22)   the page                  - the card's rounded corner is not filled
+//   px(150,150) the overflowing child     - NOT clipped to the card: this is the limit
+import kit;
+import kittext;
+import kitdraw;
+import gfx;
+import comp;
+
+fn main() {
+  var c = gfx::new_canvas(220, 220);
+  let page = gfx::rgb(250, 250, 250);
+  let card_bg: int64 = 0xFFFFFF; // Box.bg is 0xRRGGBB, not the packed rgba gfx returns
+  let over: int64 = 0xDC2828;
+  gfx::clear(&mut c, page);
+  var imgs: Vec<comp::Img> = Vec::new();
+
+  var root = kit::box_col(0, kit::pad(20));
+  var card = kit::box_col(0, kit::pad(0));
+  card.main_size = kit::fixed(100);
+  card.cross_size = kit::fixed(100);
+  card.bg = card_bg;
+  card.radius = 20;
+  var small = kit::leaf("", kit::fixed(20), kit::fixed(20));
+  kit::add(&mut card, small);
+  var big = kit::leaf("", kit::fixed(140), kit::fixed(140));
+  big.bg = over;
+  kit::add(&mut card, big);
+  kit::add(&mut root, card);
+
+  kittext::apply(&mut root, &kittext::bitmap_metrics(20));
+  kit::layout(&mut root, 220, 220);
+  kitdraw::draw(&root, &mut c, &imgs);
+
+  print("card_x=" + to_string(root.children[0].rect.x));
+  print("card_y=" + to_string(root.children[0].rect.y));
+  print("card_w=" + to_string(root.children[0].rect.w));
+  print("card_h=" + to_string(root.children[0].rect.h));
+  print("px_60_25=" + to_string(gfx::px_get(&c, 60, 25)));
+  print("px_22_22=" + to_string(gfx::px_get(&c, 22, 22)));
+  print("px_150_150=" + to_string(gfx::px_get(&c, 150, 150)));
+  print("page=" + to_string(page as int64));
+  print("card_bg=" + to_string(gfx::rgba(255, 255, 255, 255)));
+  print("over=" + to_string(gfx::rgba(220, 40, 40, 255)));
+}

@@ -85,8 +85,12 @@ fn run(path: string, f: &ttf::Font) -> int32 {
   unsafe { ruu_gfx_fb_init(400, 160); }
   var c = gfx::new_canvas(400, 160);
   gfx::clear(&mut c, gfx::rgb(0, 0, 0));
-  shapedraw::draw_ltr(&mut c, f, latin, 10, 50, 32, gfx::rgb(255, 255, 255));
-  shapedraw::draw_rtl(&mut c, f, arabic, 390, 120, 32, gfx::rgb(255, 255, 255));
+  // THE PEN AND THE BASELINE ARE 1/256 PX, LIKE THE PARAMETER NAMES SAY. This probe passed 10, 50,
+  // 390 and 120 - pixel numbers in a fixed-point field - so both strings drew within a pixel of the
+  // origin, in the top-left corner, and the ink check still passed because a few pixels were lit. The
+  // contract in shapedraw refuses that now; these are the values the probe always meant.
+  shapedraw::draw_ltr(&mut c, f, latin, 10 * 256, 50 * 256, 32, gfx::rgb(255, 255, 255));
+  shapedraw::draw_rtl(&mut c, f, arabic, 390 * 256, 120 * 256, 32, gfx::rgb(255, 255, 255));
   print("checksum " + to_string(gfx::checksum(&c)));
   unsafe { ruu_gfx_blit_rect(0, 0, 400, 160); }
   return 0;

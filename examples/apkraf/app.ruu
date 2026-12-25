@@ -75,6 +75,9 @@ fn id_scan() -> int64 { return 56; }
 fn id_reset() -> int64 { return 57; }
 fn id_scan2() -> int64 { return 58; }
 fn id_gap() -> int64 { return 90; }
+
+// Row ids: one per entry, so a harness can address a row the way it addresses a button.
+fn ROW_ID_BASE() -> int64 { return 200; }
 fn id_row(k: int64) -> int64 { return 1000 + k; }
 fn id_tile(k: int64) -> int64 { return 3000 + k; }
 fn id_check(k: int64) -> int64 { return 2000 + k; }
@@ -377,17 +380,27 @@ fn txt(a: &App) -> Txt {
 // Contrast is a decision, not a default. The kit ships a muted grey that is a hint on a white
 // card and nearly invisible on a dark one; these are the pairs this app ships with:
 // light #4B5058 on #FFFFFF (8.9:1) and dark #C7CBD4 on #121212 (11.4:1).
+//
+// The border is the separator, and a separator has to be seen as a line rather than guessed at:
+// light #C0C5CF on #F7F8FA (1.63:1, was #DDDFE4 at 1.25:1), dark #45484E on #121212 (2.04:1,
+// was #3A3F49 at 1.77:1).
 fn theme(a: &App) -> kit::Theme {
-  var t = kit::light();
-  if a.dark { t = kit::dark(); }
+  // This app's look predates docs/PALETTE.md and was approved as it is, so it pins the colours it
+  // was built with instead of taking the kit ramp: 0xFAFAFA page, 0x0066CC accent, 0x121212 dark
+  // page. Moving it onto the ramp is a visible change to a screen the user has already seen, so it
+  // is a decision with a frame in front of it, not a refactor. The overrides below still apply.
+  var t = kit::Theme { bg: 0xFAFAFA, fg: 0x1A1A1A, accent: 0x0066CC, card_bg: 0xFFFFFF, card_fg: 0x1A1A1A,
+    muted: 0x6B7080, border: 0xE5E9F0, danger: 0xDC3C26, hint: 0x6B6D64, control: 0x8A8F84 };
+  if a.dark { t = kit::Theme { bg: 0x121212, fg: 0xF5F5F5, accent: 0x66A3FF, card_bg: 0x1E1E1E, card_fg: 0xF5F5F5,
+    muted: 0x9CA0A8, border: 0x374151, danger: 0xEF3C44, hint: 0x9AA5B6, control: 0xA7B2C4 }; }
   if a.dark {
     t.muted = 0xC7CBD4;
-    t.border = 0x3A3F49;
+    t.border = 0x45484E;
     t.card_bg = 0x1C1F24;
     t.bg = 0x121212;
   } else {
     t.muted = 0x4B5058;
-    t.border = 0xDDDFE4;
+    t.border = 0xC0C5CF;
     t.card_bg = 0xFFFFFF;
     t.bg = 0xF7F8FA;
   }
@@ -460,10 +473,33 @@ fn btn_style(a: &App) -> kitbutton::Style {
   return kitbutton::style(th.card_bg, th.card_fg, th.border, th.fg, th.border, th.muted, 12);
 }
 
+// The label that sits ON the accent is not the label that sits on a card. The accent is a deep
+// blue in the light theme and a light blue in the dark one, so white clears 5.57:1 on the light
+// accent and only 2.55:1 on the dark one - the same white that is right in one theme is the chip
+// that started this in the other. Measured on the 1080 device capture, not by eye.
+// A control's outline and a separator are two jobs and they cannot share one colour: a separator is
+// meant to be seen as a line at 1.6:1, and a radio ring at that weight disappears on the page. The
+// ring is a control, so it clears 3:1 against both surfaces it is drawn on.
+// light #747983 on #F7F8FA (4.11:1) and on #FFFFFF (4.37:1); dark #767D8A on #121212 (4.52:1) and
+// on #1C1F24 (3.99:1). The light ring is set for the state the detail sheet puts the list in: behind
+// the sheet the list is dimmed to #B4B5B6 and #8A8F99 fell to 2.88:1 there, which is the same ring
+// unreadable in the one state a person sees it in while the sheet is open.
+fn ring_colour(a: &App) -> int64 {
+  if a.dark { return 0x767D8A; }
+  return 0x747983;
+}
+
+fn on_accent(a: &App) -> int64 {
+  if a.dark { return 0x121212; } // 7.36:1 on #66A3FF
+  return 0xFFFFFF;               // 5.57:1 on #0066CC
+}
+
 // The one filled button on a screen: the action the screen exists for.
 fn primary_style(a: &App) -> kitbutton::Style {
   let th = theme(a);
-  return kitbutton::style(th.accent, 0xFFFFFF, th.fg, 0xFFFFFF, th.border, th.muted, 12);
+  // pressed inverts to the text colour, so the pressed label is the page colour, not white:
+  // white on the dark theme's #F5F5F5 is 1.09:1, and #121212 on it is 17.18:1.
+  return kitbutton::style(th.accent, on_accent(a), th.fg, th.bg, th.border, th.muted, 12);
 }
 
 fn chip(a: &App, label: string, id: int64, active: bool) -> kit::Box {
@@ -474,7 +510,7 @@ fn chip(a: &App, label: string, id: int64, active: bool) -> kit::Box {
   row.cross = "center";
   var l = kit::leaf(label, kit::hug(), kit::hug());
   l.fg = th.muted;
-  if active { l.fg = 0xFFFFFF; }
+  if active { l.fg = on_accent(a); }
   let lfg = l.fg;
   kit::add(&mut row, l);
   var o = kit::card(row, 10, 0);
@@ -716,6 +752,11 @@ fn build_row(a: &App, fk: &kitfont::FontKit, k: int64, ei: int64) -> kit::Box {
   row.cross = "center";
   row.rtl = a.ar;
   row.bg = -1;
+  // The row is TAGGED so a state harness can pick one out and draw it on its own: a selected row
+  // is the state a person looks at most, and without an id it cannot be isolated from the list.
+  // The id is above every widget id the app uses (11..90) and below the tap() chain's first test,
+  // and tap() has no case for it, so a tap on the row body behaves exactly as it did: nothing.
+  row.id = ROW_ID_BASE() + ei;
   if selected { row.bg = th.card_bg; }
 
   // selection: a ring on the page colour, an accent disc with a white dot when picked
@@ -724,7 +765,7 @@ fn build_row(a: &App, fk: &kitfont::FontKit, k: int64, ei: int64) -> kit::Box {
   ring.cross_size = SZ(22);
   ring.radius = S(11);
   ring.cross = "center";
-  ring.bg = th.border;
+  ring.bg = ring_colour(a);
   if selected {
     ring.bg = th.accent;
     ring.pad = P(7);
@@ -1237,6 +1278,61 @@ fn paint(fk: &kitfont::FontKit, b: &mut kit::Box, c: &mut gfx::Canvas, imgs: &Ve
   kittext::unmute(b, &saved);
 }
 
+// ---- the state harness draws one element on its own -------------------------------------------
+// A row is painted through paint_list, which clips to the scroll viewport: a row moved to the
+// corner of a small canvas falls outside that clip and the picture is the page colour with nothing
+// on it. So the harness asks the app for the element itself, and the app parks every subtree that
+// is not on the path to it off the canvas before painting.
+fn st_move(b: &mut kit::Box, dx: int64, dy: int64) {
+  b.rect.x = b.rect.x + dx;
+  b.rect.y = b.rect.y + dy;
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    st_move(&mut b.children[i], dx, dy);
+    i += 1;
+  }
+}
+
+fn st_park(b: &mut kit::Box, id: int64, ox: int64, oy: int64) -> bool {
+  if b.id == id {
+    st_move(b, ox - b.rect.x, oy - b.rect.y);
+    return true;
+  }
+  var found = false;
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    if st_park(&mut b.children[i], id, ox, oy) { found = true; }
+    i += 1;
+  }
+  if !found { st_move(b, 100000, 100000); }
+  return found;
+}
+
+fn st_rect(b: &kit::Box, id: int64) -> kit::Rect {
+  if b.id == id { return b.rect; }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    let r = st_rect(&b.children[i], id);
+    if r.w > 0 || r.h > 0 { return r; }
+    i += 1;
+  }
+  return kit::Rect { x: 0, y: 0, w: 0, h: 0 };
+}
+
+// The rect the element had in the layout, so the caller can size its canvas.
+pub fn content_rect(a: &App, id: int64) -> kit::Rect { return st_rect(&a.content, id); }
+
+// Draws that one element into `c` at (20,20) on the page colour. The caller rebuilds afterwards.
+pub fn draw_content_element(a: &mut App, id: int64, c: &mut gfx::Canvas) -> bool {
+  let r = st_rect(&a.content, id);
+  if r.w <= 0 || r.h <= 0 { return false; }
+  let imgs: Vec<comp::Img> = Vec::new();
+  gfx::clear(c, pack(theme(a).bg));
+  if !st_park(&mut a.content, id, 20, 20) { return false; }
+  paint(&a.fk, &mut a.content, c, &imgs, a.lh_t, a.lh_b);
+  return true;
+}
+
 // The list, clipped to its viewport, with the rows outside it skipped.
 pub fn paint_list(a: &mut App, c: &mut gfx::Canvas) {
   let imgs: Vec<comp::Img> = Vec::new();
@@ -1360,7 +1456,12 @@ pub fn draw(a: &mut App, c: &mut gfx::Canvas) {
   paint(&a.fk, &mut a.chrome, c, &imgs, a.lh_t, a.lh_b);
 
   if a.detail >= 0 {
-    gfx::fill_rect(c, 0, 0, SW as int32, a.h as int32, gfx::rgba(0, 0, 0, 130));
+    // The scrim. 100, not 130: the coverage blend is moving from linear light to sRGB, and under
+    // sRGB the same 130 renders as a 51% black scrim (the card behind it drops to 125) where it
+    // rendered as a ~30% one before. 100 lands the dimmed card at 155 and the unselected row's ring
+    // behind the sheet at 3.20:1, over the 3.0 floor; under the blend as it is today the same 100
+    // gives a card of 205 and 3.97:1. Both pass, so the value is right on either side of the change.
+    gfx::fill_rect(c, 0, 0, SW as int32, a.h as int32, gfx::rgba(0, 0, 0, 100));
     paint(&a.fk, &mut a.sheet, c, &imgs, a.lh_t, a.lh_b);
   }
 }

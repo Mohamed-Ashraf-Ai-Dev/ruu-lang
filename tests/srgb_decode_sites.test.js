@@ -45,6 +45,11 @@ const DECLARED = [
   'tests/alpha_dense.test.js',
   'tests/helpers/ink.js',
   'tests/helpers/ink.ruu',
+  // The palette test evaluates the FORWARD curve to turn a byte into linear light before comparing a
+  // token's contrast - the same case as apps/tools/visual-gate.mjs and tests/scale_filter.test.js: it
+  // composites nothing, so there is no blend rule to keep in parity, but a change to the curve has to
+  // reach it.
+  'tests/kit_palette.test.js',
   'tests/rotate_cases/predict30.ruu',
   // The FORWARD curve, used twice: to encode the reference the filtered magnification is graded
   // against, and as a mutation payload that names `lin_of`. It is a copy of the curve and not a copy

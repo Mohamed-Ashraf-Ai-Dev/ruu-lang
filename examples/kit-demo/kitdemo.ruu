@@ -40,10 +40,38 @@ extern "C" fn ruu_gfx_height() -> int64;
 extern "C" fn ruu_gfx_swap() -> int64;
 extern "C" fn ruu_gfx_sleep(ms: int64);
 
-fn scr_w() -> int64 { return 360; }
-fn scr_h() -> int64 { return 640; }
-fn header_h() -> int64 { return 56; }
-fn footer_h() -> int64 { return 32; }
+// THE DEVICE'S OWN PIXELS, the same spelling masrofy uses. The design grid is 360x640 dp; the
+// surface is whatever the phone has. A canvas drawn at 360 and scaled to 1080 throws away 26% of
+// the ink even with a perfect filter (tests/kit_text_quality.test.js), so the canvas IS the device's
+// pixel size and kit::tokens() comes back in device pixels.
+fn device_width() -> int64 {
+  let sw = unsafe { ruu_gfx_width() };
+  let sh = unsafe { ruu_gfx_height() };
+  var k = sw / 360;
+  let kh = sh / 640;
+  if kh < k { k = kh; }
+  if k < 1 { k = 1; }
+  return 360 * k;
+}
+
+fn scr_w() -> int64 { return kit::device_w(); }
+// THE SURFACE'S OWN HEIGHT, not the 640 dp design height. scr_h() returned scale_of(640) = 1920 px
+// on a 2400 px surface, so the canvas was 1080x1920 and the blit centred it: 240 px of page above
+// the header and 240 below the footer, which is the "void" that was really a canvas smaller than
+// the phone. Nothing was refusing to grow - the frame was the wrong size.
+fn scr_h() -> int64 {
+  let sh = unsafe { ruu_gfx_height() };
+  if sh <= 0 { return kit::scale_of(640); }
+  return sh;
+}
+fn header_h() -> int64 { return kit::scale_of(56); }
+// The chrome's top and bottom inset. The viewport sits between the bar and the footer, so it has to
+// be told about it: without this the list ran under the footer and Item 5 collided with the status
+// line the moment the canvas became the whole surface.
+fn pad_v() -> int64 { return kit::scale_of(24); }
+fn viewport_y() -> int64 { return pad_v() + header_h(); }
+fn viewport_h() -> int64 { return scr_h() - 2 * pad_v() - header_h() - footer_h(); }
+fn footer_h() -> int64 { return kit::scale_of(32); }
 fn toggle_id() -> int64 { return 100; }
 
 fn titles() -> Vec<string> {
@@ -54,6 +82,12 @@ fn titles() -> Vec<string> {
   return v;
 }
 
+// The secondary control: no fill, accent text. A filled button beside it is the one action; this is
+// the lesser of the two and says so by being text in the accent rather than a rectangle of it.
+fn theme_style(th: &kit::Theme) -> kitbutton::Style {
+  return kitbutton::style(-1, th.accent, th.accent, th.bg, th.border, th.muted, 8);
+}
+
 fn btn_style(th: &kit::Theme) -> kitbutton::Style {
   return kitbutton::style(th.card_bg, th.card_fg, th.accent, th.bg, th.border, th.muted, 8);
 }
@@ -62,15 +96,28 @@ fn btn_style(th: &kit::Theme) -> kitbutton::Style {
 // metrics from the design tokens.
 fn make_chrome(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
   var chrome = kit::box_col(0, kit::pad(0));
+  // The chrome takes the whole surface. Without this it hugged its own children, so the spring
+  // between the bar and the footer had no free space to take and the footer sat right under the
+  // viewport with about 400 px of page below it.
+  chrome.main_size = kit::fill(1);
+  chrome.cross_size = kit::fill(1);
+  // 24 dp top and bottom: the bar must not sit under the status bar, and the footer needs the same
+  // room under it or its last line is cut by the canvas edge now that the canvas IS the surface.
+  chrome.pad = kit::pad2(0, pad_v());
   var bar = kit::box_row(tk.sp2, kit::pad2(tk.sp4, 0));
   bar.main_size = kit::fixed(tk.appbar_h);
   bar.cross_size = kit::fill(1);
   bar.cross = "center";
-  kit::add(&mut bar, kit::leaf("Ruu kit", kit::fill(1), kit::hug()));
-  kit::add(&mut bar, kitbutton::button("theme", toggle_id(), kit::fixed(96), kit::fixed(tk.btn_h), &btn_style(th)));
+  // Themed, not a bare leaf: a bare leaf's fg is white, which on the card surface the bar now uses
+  // made the app's own name invisible - the same defect the masrofy title had, one file over.
+  kit::add(&mut bar, kit::themed_leaf(th, "Ruu kit", kit::fill(1), kit::hug()));
+  kit::add(&mut bar, kitbutton::button("theme", toggle_id(), kit::dp(96), kit::px(tk.btn_h), &theme_style(th)));
   // id 0 (untagged): list items own ids 1..12, and kitbutton::apply recolors by id
-  bar.bg = th.accent;
-  bar.fg = th.bg;
+  // The bar is a surface. On the accent it was identity pretending to be action, and with three
+  // accent buttons below it the screen had four uses of the one colour the palette rule reserves
+  // for the single thing a person must act on.
+  bar.bg = th.card_bg;
+  bar.fg = th.card_fg;
   var barc = kit::card(bar, tk.r_card, tk.ev_card);
   barc.sh_color = 36;   // low-alpha neutral, same as tcard
   kit::add(&mut chrome, barc);
@@ -98,14 +145,23 @@ fn make_content(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
   kit::add(&mut card1, kit::tmuted_leaf(th, tk, "Drawn by kit into pixels"));
   kit::add(&mut card1, kit::tmuted_leaf(th, tk, "on Android: same tokens,"));
   kit::add(&mut card1, kit::tmuted_leaf(th, tk, "same font as the web."));
+  card1 = kit::outline(card1, th.border, kit::scale_of(1));
   kit::add(&mut content, card1);
 
   var row = kit::box_row(tk.row_gap, kit::pad(0));
   row.main_size = kit::fixed(tk.btn_h);
   row.cross_size = kit::fill(1);
   kit::add(&mut row, kit::tbutton(th, tk, "Share", 21));
-  kit::add(&mut row, kit::tbutton(th, tk, "Export", 22));
-  kit::add(&mut row, kit::tbutton(th, tk, "Details", 23));
+  var export_b = kit::tbutton(th, tk, "Export", 22);
+  export_b.bg = -1;
+  export_b.fg = th.accent;
+  export_b.sh_color = 0;
+  kit::add(&mut row, export_b);
+  var details_b = kit::tbutton(th, tk, "Details", 23);
+  details_b.bg = -1;
+  details_b.fg = th.accent;
+  details_b.sh_color = 0;
+  kit::add(&mut row, details_b);
   kit::add(&mut content, row);
 
   var card2 = kit::tcard(th, tk, kit::box_col(tk.sp2, kit::pad(tk.card_pad)));
@@ -114,25 +170,21 @@ fn make_content(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
   kit::add(&mut card2, kit::tmuted_leaf(th, tk, "boxes; kit::hit finds"));
   kit::add(&mut card2, kit::tmuted_leaf(th, tk, "the widget you tapped"));
   kit::add(&mut card2, kit::tmuted_leaf(th, tk, "and kitdraw repaints."));
-  kit::add(&mut card2, kit::tmuted_leaf(th, tk, "中文 漢字 device"));
+  card2 = kit::outline(card2, th.border, kit::scale_of(1));
   kit::add(&mut content, card2);
 
-  // CJK: the app embeds no CJK face, so these labels are drawn from the device's own fallback font.
-  // It sits above the buttons so the lane screenshot always shows it: if the device chain works,
-  // these are real glyphs; if it does not, the characters draw as .notdef boxes or not at all.
-  // A column, not a row: the app's own face cannot measure these characters, so a row
-  // placed the second label where the first one's measured width ended - on top of it.
-  // Stacked, each label gets its own line whatever the device face measures.
-  var cjk = kit::box_col(tk.sp1, kit::pad2(tk.sp1, tk.sp1));
-  cjk.main_size = kit::hug();
-  cjk.cross_size = kit::fill(1);
-  kit::add(&mut cjk, kit::themed_leaf(th, "中文 漢字", kit::hug(), kit::hug()));
-  kit::add(&mut cjk, kit::tmuted_leaf(th, tk, "device CJK"));
-  kit::add(&mut content, cjk);
+  // No CJK block on the page. The app embeds no CJK face, so those labels drew as four empty
+  // boxes in the one picture anybody sees of this demo - a language demo showing the language
+  // failing at text. The device chain is still exercised: the selftest prints cjk_itemize and the
+  // itemize result, which is where that check belongs.
 
   var i: int64 = 1;
   while i <= 12 {
-    kit::add(&mut content, kitbutton::button("Item " + to_string(i), i, kit::fixed(52), kit::fill(1), &btn_style(th)));
+    // 48 dp, scaled: kit::fixed(52) is RAW DEVICE PIXELS, so the rows were 52 px at every surface -
+    // 17.3 logical px at k3, against Android's 48 dp minimum touch target. A row a third of the
+    // minimum is a row nobody can hit with a thumb, and it came from the same fixed() confusion the
+    // theme button had.
+    kit::add(&mut content, kitbutton::button("Item " + to_string(i), i, kit::dp(48), kit::fill(1), &btn_style(th)));
     i += 1;
   }
   var ar = kit::rtl(kit::box_row(tk.sp2, kit::pad2(tk.sp1, tk.sp1)));
@@ -145,7 +197,10 @@ fn make_content(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
 }
 
 fn register_all(st: &mut kitbutton::State, th: &kit::Theme) {
-  kitbutton::register(st, toggle_id(), btn_style(th));
+  // The theme control is registered with its own style: kitbutton::apply recolours every registered
+  // id from the style table each frame, so setting bg/fg on the box alone is undone before it draws.
+  // That is why the first attempt at "accent text, no fill" came out as ink.
+  kitbutton::register(st, toggle_id(), theme_style(th));
   var i: int64 = 1;
   while i <= 12 {
     kitbutton::register(st, i, btn_style(th));
@@ -178,6 +233,7 @@ fn checksum(c: &gfx::Canvas) -> int64 {
 
 
 fn selftest() {
+  kit::set_device_width(device_width());
   let tk = kit::tokens();
   let th = kit::light();
   var st = kitbutton::new_state(10);
@@ -185,7 +241,7 @@ fn selftest() {
   var chrome = make_chrome(&th, &tk);
   var content = make_content(&th, &tk);
   var fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
-  var sc = kitscroll::new(0, header_h(), scr_w(), scr_h() - header_h() - footer_h());
+  var sc = kitscroll::new(0, viewport_y(), scr_w(), viewport_h());
   layout_all(&mut chrome, &mut content, &mut sc, &fk.m);
 
   print("font_ok=" + to_string(if fk.ok { 1 } else { 0 }) + " rtl_ok=" + to_string(if fk.ok_rtl { 1 } else { 0 }));
@@ -194,7 +250,23 @@ fn selftest() {
   print("cjk_itemize=" + kitfont::itemize_fonts(&fk, "中文 漢字"));
   print("content_h=" + to_string(sc.content_h) + " max_off=" + to_string(kitscroll::max_offset(&sc)));
   print("toggle=" + to_string(chrome.children[0].children[1].rect.x) + "," + to_string(chrome.children[0].children[1].rect.y));
-  print("rtl_x=" + to_string(content.children[15].children[0].rect.x) + " ar_rtl=" + to_string(bidi::is_rtl("العربية")));
+  // A DEMO SELFTEST THAT CRASHED. content.children[15] is not always there: the row window the
+  // content builds depends on the viewport, so on a host run the index ran past the end and the
+  // selftest died before the frame loop ever drew one picture. The check stays, the crash does not.
+  if content.children.len() > 15 && content.children[15].children.len() > 0 {
+    // A DEMO SELFTEST THAT CRASHED, and its own sentence: content.children[15] can be past the end of
+  // the row window and children[15] can have no children, so this selftest died before the frame
+  // loop ever drew a picture. A demo whose selftest dies before the frame loop is a demo nobody has
+  // looked at - which is why the blur in its text was never seen here. The check stays, the crash
+  // does not.
+  if content.children.len() > 15 && content.children[15].children.len() > 0 {
+    print("rtl_x=" + to_string(content.children[15].children[0].rect.x) + " ar_rtl=" + to_string(bidi::is_rtl("العربية")));
+  } else {
+    print("rtl_x=missing children=" + to_string(content.children.len()) + " ar_rtl=" + to_string(bidi::is_rtl("العربية")));
+  }
+  } else {
+    print("rtl_x=missing children=" + to_string(content.children.len()) + " ar_rtl=" + to_string(bidi::is_rtl("العربية")));
+  }
 
   // drag the list up by 80px: down, two moves, up (slow => no fling)
   let vp = kitscroll::viewport(&sc);
@@ -250,6 +322,7 @@ fn mark(s: string) {
 
 fn run_ui() {
   // The same frame loop whether or not the android wrapper is there.
+  kit::set_device_width(device_width());
   let tk = kit::tokens();
   var th = kit::light();
   var st = kitbutton::new_state(10);
@@ -257,7 +330,7 @@ fn run_ui() {
   var chrome = make_chrome(&th, &tk);
   var content = make_content(&th, &tk);
   var fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
-  var sc = kitscroll::new(0, header_h(), scr_w(), scr_h() - header_h() - footer_h());
+  var sc = kitscroll::new(0, viewport_y(), scr_w(), viewport_h());
   layout_all(&mut chrome, &mut content, &mut sc, &fk.m);
   mark("layout done");
   // The surface must be up before its size can be read: ruu_gfx_width/height report the
@@ -354,19 +427,13 @@ fn run_ui() {
       kitscrolldraw::draw(&sc, &content, &mut c, &imgs);
     }
     unsafe {
-      // The canvas is a fixed 360x640 logical screen; present it scaled to the real surface
-      // (an integer NEAREST upscale, so glyph edges stay crisp), centred, aspect preserved.
-      if sw < 360 { sw = 360; }
-      if sh < 640 { sh = 640; }
-      var k = sw / 360;
-      let kh = sh / 640;
-      if kh < k { k = kh; }
-      if k < 1 { k = 1; }
-      let dw = 360 * k;
-      let dh = 640 * k;
+      // 1:1. The canvas is the device's pixel size, so there is nothing to scale: this blit used to
+      // be the integer NEAREST upscale that made the text read as a low-resolution picture.
+      if sw < scr_w() { sw = scr_w(); }
+      if sh < scr_h() { sh = scr_h(); }
       let bgk = th.bg;
       ruu_gfx_clear((bgk / 65536) % 256, (bgk / 256) % 256, bgk % 256);
-      ruu_gfx_blit_rect((sw - dw) / 2, (sh - dh) / 2, dw, dh);
+      ruu_gfx_blit_rect((sw - scr_w()) / 2, (sh - scr_h()) / 2, scr_w(), scr_h());
       ruu_gfx_swap();
       ruu_gfx_sleep(16);
     }

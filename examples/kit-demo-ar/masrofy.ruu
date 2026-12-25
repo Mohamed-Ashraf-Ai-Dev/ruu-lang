@@ -31,8 +31,22 @@ extern "C" fn ruu_gfx_height() -> int64;
 extern "C" fn ruu_gfx_swap() -> int64;
 extern "C" fn ruu_gfx_sleep(ms: int64);
 
-fn scr_w() -> int64 { return 360; }
-fn scr_h() -> int64 { return 640; }
+// THE DEVICE'S OWN PIXELS. The design grid is 360x640 dp; the phone draws at 1080x2400. This app
+// used to lay out and rasterise at 360x640 and let the surface blit scale it 3x, which throws away
+// 26% of the ink before anyone looks at it (tests/kit_text_quality.test.js). So the width is the
+// surface's, snapped to a whole multiple of the grid, and kit::tokens() comes back in device pixels.
+fn device_width() -> int64 {
+  let sw = unsafe { ruu_gfx_width() };
+  let sh = unsafe { ruu_gfx_height() };
+  var k = sw / 360;
+  let kh = sh / 640;
+  if kh < k { k = kh; }
+  if k < 1 { k = 1; }
+  return 360 * k;
+}
+
+fn scr_w() -> int64 { return kit::device_w(); }
+fn scr_h() -> int64 { return kit::scale_of(640); }
 fn toggle_id() -> int64 { return 100; }
 
 fn titles() -> Vec<string> {
@@ -68,16 +82,28 @@ fn screen(th: &kit::Theme, tk: &kit::Tokens, taps: int64) -> kit::Box {
   // rtl packs from the right, so the title is first and the toggle is last
   kit::add(&mut bar, kit::themed_leaf(th, "مصروفي", kit::hug(), kit::hug()));
   kit::add(&mut bar, kit::leaf("", kit::fill(1), kit::hug()));
-  kit::add(&mut bar, kit::tbutton(th, tk, "الوضع", toggle_id()));
+  // A text button, not a filled chip: the accent belongs to the one action on the screen, and a
+  // gold chip beside a gold add button makes two candidates for it.
+  var chip = kit::tbutton(th, tk, "الوضع", toggle_id());
+  chip.bg = -1;
+  chip.fg = th.fg;
+  chip.sh_color = 0;
+  kit::add(&mut bar, chip);
   var barc = kit::tcard(th, tk, bar);
   barc.cross_size = kit::fill(1);
-  barc.bg = th.accent;
-  barc.fg = th.bg;
+  // The bar is a surface, not the accent. It was accent, and on the ramp that made a 1008x168 slab
+  // of the one colour the rule reserves for the single thing a person must act on - more accent
+  // area than the rest of the screen together, saying the bar is what matters.
+  barc.bg = th.card_bg;
+  barc.fg = th.card_fg;
   barc.sh_color = 36;
   kit::add(&mut root, barc);
 
   var bal = kit::tcard(th, tk, kit::box_col(tk.sp1, kit::pad(tk.card_pad)));
   bal.cross_size = kit::fill(1);
+  // A light card is 1.11:1 on the page, so the border is what makes it a card; the same border on
+  // the dark card is 1.48:1. kit::outline draws it inside the rect, so neither card changes size.
+  bal = kit::outline(bal, th.border, kit::scale_of(1));
   kit::add(&mut bal, kit::tmuted_leaf(th, tk, "الرصيد الحالي"));
   kit::add(&mut bal, kit::tbody_leaf(th, tk, "٤٬٣٥٠٫٧٥ ج.م"));
   kit::add(&mut bal, kit::tmuted_leaf(th, tk, "آخر تحديث اليوم"));
@@ -85,22 +111,31 @@ fn screen(th: &kit::Theme, tk: &kit::Tokens, taps: int64) -> kit::Box {
 
   var list = kit::tcard(th, tk, kit::box_col(0, kit::pad2(tk.sp1, tk.sp1)));
   list.cross_size = kit::fill(1);
+  list = kit::outline(list, th.border, kit::scale_of(1));
+  // The list hugs its four rows. A card is a promise about what it holds, so it is never stretched
+  // to meet the buttons: the room between them stays bare page, which is the truth about a short
+  // list. The actions are pinned at the bottom instead, because on a money screen the add button is
+  // what a thumb must reach without a stretch.
   kit::add(&mut list, txn(th, tk, "قهوة", "٤٥٫٠٠"));
   kit::add(&mut list, txn(th, tk, "مواصلات", "١٢٠٫٠٠"));
   kit::add(&mut list, txn(th, tk, "سوبر ماركت", "٨٧٥٫٥٠"));
   kit::add(&mut list, txn(th, tk, "إنترنت", "٢٥٠٫٠٠"));
   kit::add(&mut root, list);
 
-  // The list hugs its content; the spring between it and the actions puts the actions and the
-  // footer at the bottom of the screen, where a person expects them. A list that stretched to the
-  // buttons instead read as a card that had swallowed the page.
+
   kit::add(&mut root, kit::leaf("", kit::fill(1), kit::fill(1)));
 
   var actions = kit::box_row(tk.row_gap, kit::pad(0));
   actions.main_size = kit::fixed(tk.btn_h);
   actions.cross_size = kit::fill(1);
+  // One accent, one action: adding a transaction is the only thing this screen asks a person to do,
+  // so it takes the accent. A report is a thing you look at, so it is a text button.
   kit::add(&mut actions, kit::tbutton(th, tk, "إضافة", 21));
-  kit::add(&mut actions, kit::tbutton(th, tk, "تقرير", 22));
+  var report = kit::tbutton(th, tk, "تقرير", 22);
+  report.bg = -1;
+  report.fg = th.fg;
+  report.sh_color = 0;
+  kit::add(&mut actions, report);
   kit::add(&mut root, actions);
 
   kit::add(&mut root, kit::tmuted_leaf(th, tk, "مصروفي " + to_string(taps)));
@@ -108,6 +143,7 @@ fn screen(th: &kit::Theme, tk: &kit::Tokens, taps: int64) -> kit::Box {
 }
 
 fn run_ui() {
+  kit::set_device_width(device_width());
   let tk = kit::tokens();
   var th = kit::light();
   var root = screen(&th, &tk, 0);
@@ -168,14 +204,10 @@ fn run_ui() {
     let imgs: Vec<comp::Img> = Vec::new();
     kitdraw::draw(&root, &mut c, &imgs);
     unsafe {
-      var k = sw / 360;
-      let kh = sh / 640;
-      if kh < k { k = kh; }
-      if k < 1 { k = 1; }
-      let dw = 360 * k;
-      let dh = 640 * k;
+      // 1:1. The canvas IS the device's pixel size now, so there is nothing left to scale: this
+      // blit used to be the 3x upscale that made the text look like a low-resolution picture.
       ruu_gfx_clear((th.bg / 65536) % 256, (th.bg / 256) % 256, th.bg % 256);
-      ruu_gfx_blit_rect((sw - dw) / 2, (sh - dh) / 2, dw, dh);
+      ruu_gfx_blit_rect((sw - scr_w()) / 2, (sh - scr_h()) / 2, scr_w(), scr_h());
       ruu_gfx_swap();
       ruu_gfx_sleep(16);
     }
@@ -185,6 +217,7 @@ fn run_ui() {
 }
 
 fn selftest() {
+  kit::set_device_width(device_width());
   let tk = kit::tokens();
   let th = kit::light();
   var root = screen(&th, &tk, 0);

@@ -1,0 +1,58 @@
+// A BUTTON AT DEVICE SCALE: does its label still fit inside it?
+//
+// kit::fixed() is raw device pixels and kittext measures at the token size, which is scaled. The
+// kit-demo theme button was kit::fixed(96) while its label came from the token table, so on a
+// 1080-wide surface (ty_body 15dp * 1080/360 = 45px) the button kept a 96px box under a 45px label.
+// The four numbers that diagnosed it, on this fixture's shape:
+//
+//   device 1080   ty_body 45   label "theme" 81px shaped   kitbutton pad 24   need 105
+//   kit::fixed(96)   -> button 96   label + pad does not fit (105 > 96)
+//   kit::scale_of(96) -> button 288  fits
+//
+// kittext::bitmap_metrics on the same string says 80, which is why a probe built on it nearly
+// called this button fine: the label alone is under 96 either way. What does not fit is the label
+// plus the button's own padding, and no metric that measures text alone can see that.
+import kit;
+import kittext;
+import kitbutton;
+import kitfaces;
+import font_plex;
+import font_data;
+
+fn metrics(px: int64) -> kittext::Metrics {
+  var empty = kit::box_col(0, kit::pad(0));
+  let no_titles: Vec<string> = Vec::new();
+  let fk = kitfaces::build(font_plex::font_b64(), font_data::font_b64(), &empty, &no_titles, px, px, px, px);
+  return fk.m;
+}
+
+// One button laid out in a row wide enough to hold it, at the given device width and main size.
+fn button_w(dev: int64, size: kit::Size, m: &kittext::Metrics) -> int64 {
+  kit::set_device_width(dev);
+  let tk = kit::tokens();
+  let s = kitbutton::style(0x66a3ff, 0xffffff, 0x4a86dd, 0xffffff, 0xcccccc, 0x666666, 8);
+  var root = kit::box_row(0, kit::pad(0));
+  root.main_size = kit::fixed(dev);
+  root.cross_size = kit::fixed(tk.appbar_h);
+  kit::add(&mut root, kitbutton::button("theme", 1, size, kit::fixed(tk.btn_h), &s));
+  kittext::layout(&mut root, dev, tk.appbar_h, m);
+  return root.children[0].rect.w;
+}
+
+fn main() {
+  let dev: int64 = 1080;
+  let m = metrics(45);
+  let bm = kittext::bitmap_metrics(45);
+  let label: int64 = kittext::measure(&m, "theme");
+  let pad: int64 = 24;              // kitbutton::button's pad2(12, 8), both sides
+  let need: int64 = label + pad;
+  let raw = button_w(dev, kit::fixed(96), &m);
+  let scaled = button_w(dev, kit::fixed(kit::scale_of(96)), &m);
+  print("dev=" + to_string(dev) + " label=" + to_string(label) + " pad=" + to_string(pad) + " need=" + to_string(need));
+  print("bitmap_label=" + to_string(kittext::measure(&bm, "theme")));
+  print("fixed96_w=" + to_string(raw) + " fits_fixed=" + to_string(need <= raw));
+  print("scaled96_w=" + to_string(scaled) + " fits_scaled=" + to_string(need <= scaled));
+  // and the same at the 360 design grid, where the two constants agree and nothing is wrong yet
+  let raw360 = button_w(360, kit::fixed(96), &m);
+  print("dev=360 fixed96_w=" + to_string(raw360));
+}

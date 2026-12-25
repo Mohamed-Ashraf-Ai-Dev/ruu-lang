@@ -23,7 +23,25 @@ pub fn pad2(h: int64, v: int64) -> Insets { return Insets { l: h, t: v, r: h, b:
 // Size of a box along an axis: fixed px, fill weight, or hug content.
 pub struct Size { pub kind: string, pub px: int64, pub weight: int64 }
 
-pub fn fixed(px: int64) -> Size { return Size { kind: "fixed", px: px, weight: 0 }; }
+// A SIZE IN DESIGN UNITS: dp on the 360 grid, scaled to the surface. dp(48) is 48 at a 360-wide
+// surface and 144 at 1080. This is what an app that took a number from a spec means.
+pub fn dp(v: int64) -> Size { return Size { kind: "fixed", px: scale_of(v), weight: 0 }; }
+
+// A SIZE IN DEVICE PIXELS, never scaled: px(1) is one pixel on any surface, for a hairline or a
+// measured artefact. If the number came from a design, it is dp(), not this.
+pub fn px(v: int64) -> Size { return Size { kind: "fixed", px: v, weight: 0 }; }
+
+// A FIXED length is RAW DEVICE PIXELS and never scales: fixed(96) is 96 pixels on a 360-wide
+// surface and 96 pixels on a 1080-wide one, while anything from the token table grows with the
+// surface (15dp is 45px at 1080). A length that comes off the design grid goes through scale_of()
+// first - kit::fixed(kit::scale_of(96)) - or the box keeps its 360-grid size under text that is
+// three times as wide. That is what clipped kit-demo's theme button: fixed(96) around a label of
+// 131px plus 24px of padding, 155px of text in a 96px box. tests/kit/button_fit.ruu measures it.
+// Deprecated spelling of px(): it says the child is not flexible, which is true, and says nothing
+// about the unit, which is how three defects arrived - a theme button clipped by fixed(96), list
+// rows at fixed(52) that were 17.3 logical px against a 48 dp floor, and a demo constant. New code
+// writes dp() or px(); this stays so the tree keeps compiling.
+pub fn fixed(n: int64) -> Size { return Size { kind: "fixed", px: n, weight: 0 }; }
 pub fn fill(w: int64) -> Size { return Size { kind: "fill", px: 0, weight: w }; }
 pub fn hug() -> Size { return Size { kind: "hug", px: 0, weight: 0 }; }
 
@@ -37,6 +55,8 @@ pub struct Box {
   pub sh_blur: int64,      // drop shadow blur radius, 0 = no shadow
   pub sh_color: int64,     // shadow color 0xRRGGBBAA (default black 47% alpha)
   pub img: int64,          // index into the image table given to kitdraw::draw, -1 = none
+  pub stroke: int64,       // 0xRRGGBB outline colour, -1 = none. Paint only: layout never reads it
+  pub stroke_w: int64,     // outline width in device px, drawn INSIDE the rect so the outer size holds
   pub dir: string,          // "row" or "column"
   pub gap: int64,
   pub pad: Insets,
@@ -53,42 +73,58 @@ pub struct Box {
 
 // Color palette for themed widgets. Colors are 0xRRGGBB decimals, same as Box.bg/fg.
 pub struct Theme {
-  pub bg: int64,        // app background
+  pub bg: int64,        // app background (the page)
   pub fg: int64,        // primary text
-  pub accent: int64,    // primary action background
+  pub accent: int64,    // the one thing on the screen whose state changes by itself
   pub card_bg: int64,
   pub card_fg: int64,
   pub muted: int64,     // secondary text
   pub border: int64,
   pub danger: int64,
+  pub hint: int64,      // the smallest text on the screen
+  pub control: int64,   // a ring, a field border, a switch
 }
 
-// Light palette (0xFAFAFA bg, 0x1A1A1A text, 0x0066CC accent).
+// Light ramp, docs/PALETTE.md. Every value carries the ratio it has to hit against the card it sits
+// on, and tests/kit_palette.test.js measures these numbers rather than trusting the table:
+//
+//   card above page   1.11:1  - under the 1.25 floor, so a card takes the border, not a value step
+//   border on card    1.54:1  - the edge that makes the card a card
+//   text 16.5:1   muted 6.2:1   hint 5.2:1   accent 7.8:1   control 3.3:1
+//
+// Elevation runs out in both directions: a light card is already near white, so the next surface up
+// reaches only 1.05:1. That is why "raised" is a border or an accent edge and never a value step.
 pub fn light() -> Theme {
-  return Theme { bg: 16448250, fg: 1710618, accent: 26316, card_bg: 16777215, card_fg: 1710618,
-    muted: 7041664, border: 15067115, danger: 14427686 };
+  return Theme { bg: 0xF4F1E8, fg: 0x1C1E1C, accent: 0x1C5C3C, card_bg: 0xFFFDF7, card_fg: 0x1C1E1C,
+    muted: 0x5F6159, border: 0xD5CEBB, danger: 0xDC3C26, hint: 0x6B6D64, control: 0x8A8F84 };
 }
 
-// Dark palette (0x121212 bg, 0xF5F5F5 text, 0x66A3FF accent).
+// Dark ramp, docs/PALETTE.md, measured against the card:
+//
+//   card above page   1.44:1  - inside the 1.25-1.45 band, so a dark card reads as a surface
+//   border on card    1.48:1
+//   text 12.2:1   muted 6.2:1   hint 5.4:1   accent 6.6:1   control 6.2:1
+//
+// A value step above this card reaches only 1.16:1, which is why a raised row takes the accent edge.
 pub fn dark() -> Theme {
-  return Theme { bg: 1184274, fg: 16119285, accent: 6726655, card_bg: 1973790, card_fg: 16119285,
-    muted: 10265519, border: 3621201, danger: 15680580 };
+  return Theme { bg: 0x0A0F18, fg: 0xF2F5FA, accent: 0xD8B260, card_bg: 0x26303F, card_fg: 0xF2F5FA,
+    muted: 0xA7B2C4, border: 0x3E4A5C, danger: 0xEF3C44, hint: 0x9AA5B6, control: 0xA7B2C4 };
 }
 
 pub fn box_row(gap: int64, p: Insets) -> Box {
-  return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", gap: gap, pad: p, cross: "start", rtl: false,
+  return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, stroke: -1, stroke_w: 0, dir: "row", gap: gap, pad: p, cross: "start", rtl: false,
     main_size: hug(), cross_size: hug(), text: "", min_w: 0, text_align: "start", children: Vec::new(),
     rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
 }
 
 pub fn box_col(gap: int64, p: Insets) -> Box {
-  return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "column", gap: gap, pad: p, cross: "start", rtl: false,
+  return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, stroke: -1, stroke_w: 0, dir: "column", gap: gap, pad: p, cross: "start", rtl: false,
     main_size: hug(), cross_size: hug(), text: "", min_w: 0, text_align: "start", children: Vec::new(),
     rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
 }
 
 pub fn leaf(text: string, w: Size, h: Size) -> Box {
-  return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", gap: 0, pad: pad(0), cross: "start", rtl: false,
+  return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, stroke: -1, stroke_w: 0, dir: "row", gap: 0, pad: pad(0), cross: "start", rtl: false,
     main_size: w, cross_size: h, text: text, min_w: 0, text_align: "start", children: Vec::new(),
     rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
 }
@@ -102,6 +138,17 @@ pub fn card(b: Box, radius: int64, blur: int64) -> Box {
   var o = b;
   o.radius = radius;
   o.sh_blur = blur;
+  return o;
+}
+
+// Outlines a box. The stroke is drawn INSIDE the box's own rect, so adding one never changes the
+// box's size and never moves a sibling: layout does not read it. docs/PALETTE.md makes a border the
+// only way a surface can be raised in either mode, because a value step caps at 1.05:1 in light and
+// 1.16:1 in dark, so this is the primitive that rule needs.
+pub fn outline(b: Box, color: int64, w: int64) -> Box {
+  var o = b;
+  o.stroke = color;
+  o.stroke_w = w;
   return o;
 }
 
@@ -168,15 +215,44 @@ pub struct Tokens {
   pub appbar_h: int64, pub btn_h: int64, pub btn_padx: int64, pub btn_min_w: int64, pub card_pad: int64, pub row_gap: int64,
 }
 
-// The default scale: 4px grid, 18px title with a 24px line, 15px body with a 22px line.
+// THE DEVICE SCALE. Kit lays out on a 360-wide dp grid and a device draws at its own pixel width.
+// A glyph is rasterised at the size it is PRESENTED at, and a canvas drawn at 360 and scaled to 1080
+// throws away 26% of the ink even with a perfect filter: tests/kit_text_quality.test.js measures the
+// same string drawn at 360-wide sizes and scaled 3x at 17.00 mean absolute difference from a
+// device-resolution drawing of it, against a rasteriser floor of 3.18. Nothing gets that ink back
+// after the fact, so the scale is decided here, once, and every length below comes back in device
+// pixels.
+//
+//   kit::set_device_width(1080);          // the pixel width you draw into
+//   kit::layout(&mut root, kit::device_w(), kit::scale_of(640));
+//
+// The design grid stays 360: a length written in dp goes through scale_of(), and the token table is
+// already scaled, so an app that takes every metric from tokens() gets device-resolution text and
+// spacing with no other change.
+var DEV_W: int64 = 360;
+
+pub fn set_device_width(px: int64) {
+  var w = px;
+  if w < 240 { w = 240; }
+  DEV_W = w;
+}
+
+pub fn device_w() -> int64 { return DEV_W; }
+
+// A dp length in device pixels, on the 360 design grid.
+pub fn scale_of(v: int64) -> int64 { return v * DEV_W / 360; }
+
+// The default scale, in DEVICE pixels: 4dp grid, 18dp title with a 24dp line, 15dp body with a
+// 22dp line, all multiplied by the device scale.
 pub fn tokens() -> Tokens {
+  let k = DEV_W;
   return Tokens {
-    sp1: 4, sp2: 8, sp3: 12, sp4: 16, sp5: 24, sp6: 32,
-    ty_title: 18, ty_body: 15,
-    lh_title: 24, lh_body: 22,
-    r_card: 16, r_btn: 12,
-    ev_card: 16, ev_btn: 8,
-    appbar_h: 56, btn_h: 46, btn_padx: 18, btn_min_w: 88, card_pad: 16, row_gap: 10 };
+    sp1: 4 * k / 360, sp2: 8 * k / 360, sp3: 12 * k / 360, sp4: 16 * k / 360, sp5: 24 * k / 360, sp6: 32 * k / 360,
+    ty_title: 18 * k / 360, ty_body: 15 * k / 360,
+    lh_title: 24 * k / 360, lh_body: 22 * k / 360,
+    r_card: 16 * k / 360, r_btn: 12 * k / 360,
+    ev_card: 16 * k / 360, ev_btn: 8 * k / 360,
+    appbar_h: 56 * k / 360, btn_h: 46 * k / 360, btn_padx: 18 * k / 360, btn_min_w: 88 * k / 360, card_pad: 16 * k / 360, row_gap: 10 * k / 360 };
 }
 
 // App bar from tokens: accent card, title hug-sized so kittext sizes it from the metrics

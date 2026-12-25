@@ -206,7 +206,7 @@ fn measure_chain_rtl(k: &FontKit, t: string, px: int64) -> int64 {
 // and each stretch is drawn right-aligned at the edge the one before it started from: the first
 // logical stretch sits at the right edge and the line grows leftwards, which is RTL order. Widths
 // are the shaper's own 1/256 px, so a stretch starts exactly where the previous one ended.
-pub fn draw_rtl_chain(k: &FontKit, c: &mut gfx::Canvas, t: string, x_right_fp: int64, base: int64, px: int64, color: uint32) {
+pub fn draw_rtl_chain(k: &FontKit, c: &mut gfx::Canvas, t: string, x_right_fp: int64, base_fp: int64, px: int64, color: uint32) {
   var ch = chain_of(k);
   let cps = kittext::codepoints(t);
   var it = itemize::itemize_from(&cps, &ch, 1);
@@ -220,7 +220,7 @@ pub fn draw_rtl_chain(k: &FontKit, c: &mut gfx::Canvas, t: string, x_right_fp: i
   if rs.len() <= 1 {
     var fi: uint64 = 0;
     if rs.len() == 1 { fi = rs[0].font as uint64; }
-    font::draw_face_right_fp(c, &ch[fi], t, x_right_fp, base, px, color);
+    font::draw_face_right_fp(c, &ch[fi], t, x_right_fp, base_fp, px, color);
     return;
   }
   var xr = x_right_fp;
@@ -228,7 +228,7 @@ pub fn draw_rtl_chain(k: &FontKit, c: &mut gfx::Canvas, t: string, x_right_fp: i
   while i < rs.len() {
     let sub = run_text(&cps, rs[i].start, rs[i].start + rs[i].len);
     let fi = rs[i].font as uint64;
-    font::draw_face_right_fp(c, &ch[fi], sub, xr, base, px, color);
+    font::draw_face_right_fp(c, &ch[fi], sub, xr, base_fp, px, color);
     xr = xr - font::measure_face_right_fp(&ch[fi], sub, px);
     i += 1;
   }
@@ -237,7 +237,7 @@ pub fn draw_rtl_chain(k: &FontKit, c: &mut gfx::Canvas, t: string, x_right_fp: i
 // Draws an LTR text itemized across the chain: each stretch of characters goes to the font that
 // has them, placed at the advance the stretch before it ended on. A text the chain draws with one
 // font takes exactly the old path, which is every Latin label in the kit.
-pub fn draw_ltr_chain(k: &FontKit, c: &mut gfx::Canvas, t: string, x_fp: int64, base: int64, px: int64, color: uint32) {
+pub fn draw_ltr_chain(k: &FontKit, c: &mut gfx::Canvas, t: string, x_fp: int64, base_fp: int64, px: int64, color: uint32) {
   var ch = chain_of(k);
   let cps = kittext::codepoints(t);
   var it = itemize::itemize_from(&cps, &ch, 0);
@@ -251,7 +251,7 @@ pub fn draw_ltr_chain(k: &FontKit, c: &mut gfx::Canvas, t: string, x_fp: int64, 
   if rs.len() <= 1 {
     var fi: uint64 = 0;
     if rs.len() == 1 { fi = rs[0].font as uint64; }
-    font::draw_face_fp(c, &ch[fi], t, x_fp, base, px, color);
+    font::draw_face_fp(c, &ch[fi], t, x_fp, base_fp, px, color);
     return;
   }
   var at = x_fp;
@@ -259,7 +259,7 @@ pub fn draw_ltr_chain(k: &FontKit, c: &mut gfx::Canvas, t: string, x_fp: int64, 
   while i < rs.len() {
     let sub = run_text(&cps, rs[i].start, rs[i].start + rs[i].len);
     let fi = rs[i].font as uint64;
-    font::draw_face_fp(c, &ch[fi], sub, at, base, px, color);
+    font::draw_face_fp(c, &ch[fi], sub, at, base_fp, px, color);
     at = at + ceil_fp(font::measure_face_fp(&ch[fi], sub, px)) * 256;
     i += 1;
   }
