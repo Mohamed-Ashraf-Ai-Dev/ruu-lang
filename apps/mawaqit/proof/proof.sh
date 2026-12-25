@@ -55,6 +55,24 @@ fi
 if ! grep -q 'probe word=latin .*same_cmap=2' /tmp/mawaqit-formprobe.txt; then
   bad "the Latin face answered at its cmap ids where it has no GSUB, so the probe's red direction is broken"
 fi
+# A PREFIX THAT PARSES IS NOT A FACE THAT IS COMPLETE. sysfont::open used to stop at the first prefix
+# that parsed, and parse_face needs only the five tables at the front of a font, so a device face
+# could be opened from 64 KB of a 320 KB file with GSUB - where the Arabic positional forms live -
+# left behind. The probe holds both ends against a real font: the whole Amiri must open AND its
+# bytes_read must be more than 65536 (the widening is the fix; a number equal to the prefix is the
+# bug coming back), and the same font cut to 64 KB must be refused with the numbers that say why.
+node apps/mawaqit/proof/gen_amiri.mjs
+if ! node bin/ruu.js run apps/mawaqit/proof/prefix_probe.ruu --module-root=apps/mawaqit --module-root=engine/gpu/android > /tmp/mawaqit-prefix.txt 2>&1; then
+  bad "the prefix probe did not run"
+fi
+grep -E '^prefix ' /tmp/mawaqit-prefix.txt
+if ! grep -q 'prefix full bytes_read=[0-9]* widened=true' /tmp/mawaqit-prefix.txt; then
+  bad "the whole font did not widen past the first prefix that parsed, so a device face can still be opened incomplete"
+fi
+if ! grep -q 'prefix cut refused sysfont::truncated' /tmp/mawaqit-prefix.txt; then
+  bad "a font cut to 64 KB was opened instead of refused: a face with tables past its end is being drawn"
+fi
+rm -f apps/mawaqit/proof/_amiri.ttf apps/mawaqit/proof/_amiri64.ttf
 if ! node bin/ruu.js test apps/mawaqit/proof/alarm_test.ruu --module-root=apps/mawaqit; then
   bad "the alarm-plan tests failed: a prayer is armed at the wrong instant or the wrong day"
 fi
