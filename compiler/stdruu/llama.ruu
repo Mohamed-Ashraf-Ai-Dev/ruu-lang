@@ -293,3 +293,173 @@ pub fn logits(blob: bytes, h: &gguf::Header, cfg: &Config, ids: &Vec<uint64>) ->
   let head = locate(blob, h, "output.weight", cfg.n_embd, cfg.n_vocab)?;
   return multiply(&normed, blob, &head);
 }
+
+// ---------------------------------------------------------------------------------------------
+// A runner: weights decoded once, keys and values kept, so the cost of a token does not grow with
+// the tokens before it.
+//
+// Small tensors (norms and the like) are decoded once into float64 and held; large tensors are
+// never materialised at all and go through the block-at-a-time product. The keys and values are
+// the only thing that grows with the sequence, and `kv_bytes()` says by how much.
+
+pub struct Runner {
+  cfg: Config,
+  cache: Vec<Vec<float64>>,
+  have: Vec<int64>,
+  k: Vec<Vec<float64>>,
+  v: Vec<Vec<float64>>,
+  pos: uint64,
+}
+
+fn tensor_values(blob: bytes, h: &gguf::Header, id: uint64) -> Result<Vec<float64>> {
+  let kind = h.tensors[id].storage_type as uint64;
+  var n: uint64 = 1;
+  let dims = &h.tensors[id].dimensions;
+  for i in 0..dims.len() { n *= dims[i]; }
+  let start = gguf::tensor_file_offset(h, id) ?? 0;
+  return gguf_quant::decode(blob, kind, start, n);
+}
+
+// Every tensor small enough to hold is decoded now, once, so a token never pays for it again.
+pub fn prepare(blob: bytes, h: &gguf::Header, cfg: &Config) -> Result<Runner> {
+  var cache: Vec<Vec<float64>> = Vec::new();
+  var have: Vec<int64> = Vec::new();
+  for i in 0..h.tensors.len() {
+    let dims = &h.tensors[i].dimensions;
+    var n: uint64 = 1;
+    for d in 0..dims.len() { n *= dims[d]; }
+    if n <= dense_limit() {
+      cache.push(tensor_values(blob, h, i)?);
+      have.push(1);
+    } else {
+      var empty: Vec<float64> = Vec::new();
+      cache.push(empty);
+      have.push(0);
+    }
+  }
+  var k: Vec<Vec<float64>> = Vec::new();
+  var v: Vec<Vec<float64>> = Vec::new();
+  var layer: uint64 = 0;
+  while layer < cfg.n_layer {
+    k.push(Vec::new());
+    v.push(Vec::new());
+    layer += 1;
+  }
+  return core::ok(Runner { cfg: *cfg, cache: cache, have: have, k: k, v: v, pos: 0 });
+}
+
+// The bytes the keys and values are holding right now, which is the price of the cache.
+pub fn kv_bytes(r: &Runner) -> uint64 {
+  var total: uint64 = 0;
+  for i in 0..r.k.len() { total += r.k[i].len() + r.v[i].len(); }
+  return total * 8;
+}
+
+pub fn position(r: &Runner) -> uint64 { return r.pos; }
+
+// A tensor of a layer, by name: from the cache when it was small enough to hold, otherwise
+// through the block-at-a-time product.
+fn layer_multiply(x: &Vec<float64>, blob: bytes, h: &gguf::Header, r: &Runner, name: string, width: uint64, height: uint64) -> Result<Vec<float64>> {
+  let at = gguf_weights::find(h, name);
+  if at == none { return core::err("llama::weight", "missing " + name); }
+  let id = at ?? 0;
+  if r.have[id] == 1 {
+    return core::ok(project(x, &r.cache[id], width, height));
+  }
+  let w = locate(blob, h, name, width, height)?;
+  return gguf_quant::matvec(x, blob, w.kind, w.start, w.width, w.height);
+}
+
+fn norm_of(r: &Runner, h: &gguf::Header, name: string, n: uint64) -> Result<Vec<float64>> {
+  let at = gguf_weights::find(h, name);
+  if at == none { return core::err("llama::weight", "missing " + name); }
+  let id = at ?? 0;
+  if r.have[id] == 1 { return core::ok(r.cache[id]); }
+  return core::err("llama::norm", "a norm is small enough to be held and was not: " + name);
+}
+
+// One token in, one distribution out. The keys and values of earlier tokens are reused, so this
+// does one token of work regardless of how long the run has been going.
+pub fn step(r: &mut Runner, blob: bytes, h: &gguf::Header, token: uint64) -> Result<Vec<float64>> {
+  let cfg = r.cfg;
+  if token >= cfg.n_vocab { return core::err("llama::ids", "token id outside the vocabulary"); }
+  if r.pos >= cfg.context { return core::err("llama::ids", "context is full"); }
+  let emb_at = gguf_weights::find(h, "token_embd.weight");
+  if emb_at == none { return core::err("llama::weight", "missing token_embd.weight"); }
+  let emb_id = emb_at ?? 0;
+  var x: Vec<float64> = Vec::new();
+  if r.have[emb_id] == 1 {
+    let base = token * cfg.n_embd;
+    for k in 0..cfg.n_embd { x.push(r.cache[emb_id][base + k]); }
+  } else {
+    let w = locate(blob, h, "token_embd.weight", cfg.n_embd, cfg.n_vocab)?;
+    let row = rows(blob, &w, token, 1)?;
+    for k in 0..cfg.n_embd { x.push(row[k]); }
+  }
+  let kv_dim = cfg.n_head_kv * cfg.head_dim;
+  var layer: uint64 = 0;
+  while layer < cfg.n_layer {
+    let p = "blk." + to_string(layer) + ".";
+    let anorm = norm_of(r, h, p + "attn_norm.weight", cfg.n_embd)?;
+    let xn = rms(&x, &anorm, cfg.n_embd, cfg.eps);
+    var q = layer_multiply(&xn, blob, h, r, p + "attn_q.weight", cfg.n_embd, cfg.n_embd)?;
+    var kn = layer_multiply(&xn, blob, h, r, p + "attn_k.weight", cfg.n_embd, kv_dim)?;
+    let vn = layer_multiply(&xn, blob, h, r, p + "attn_v.weight", cfg.n_embd, kv_dim)?;
+    rope(&mut q, cfg.n_head, cfg.head_dim, cfg.rope_dim, cfg.freq_base, r.pos);
+    rope(&mut kn, cfg.n_head_kv, cfg.head_dim, cfg.rope_dim, cfg.freq_base, r.pos);
+    for i in 0..kn.len() { r.k[layer].push(kn[i]); }
+    for i in 0..vn.len() { r.v[layer].push(vn[i]); }
+    let context = attend_last(&q, &r.k[layer], &r.v[layer], &cfg);
+    let a = layer_multiply(&context, blob, h, r, p + "attn_output.weight", cfg.n_embd, cfg.n_embd)?;
+    add_in_place(&mut x, &a);
+    let fnorm = norm_of(r, h, p + "ffn_norm.weight", cfg.n_embd)?;
+    let n = rms(&x, &fnorm, cfg.n_embd, cfg.eps);
+    let gate = layer_multiply(&n, blob, h, r, p + "ffn_gate.weight", cfg.n_embd, cfg.n_ff)?;
+    let up = layer_multiply(&n, blob, h, r, p + "ffn_up.weight", cfg.n_embd, cfg.n_ff)?;
+    var act: Vec<float64> = Vec::new();
+    for i in 0..gate.len() { act.push(silu(gate[i]) * up[i]); }
+    let down = layer_multiply(&act, blob, h, r, p + "ffn_down.weight", cfg.n_ff, cfg.n_embd)?;
+    add_in_place(&mut x, &down);
+    layer += 1;
+  }
+  let final_norm = norm_of(r, h, "output_norm.weight", cfg.n_embd)?;
+  let normed = rms(&x, &final_norm, cfg.n_embd, cfg.eps);
+  let logits = layer_multiply(&normed, blob, h, r, "output.weight", cfg.n_embd, cfg.n_vocab)?;
+  r.pos += 1;
+  return core::ok(logits);
+}
+
+// Attention for the newest query row against every key and value so far.
+fn attend_last(q: &Vec<float64>, k: &Vec<float64>, v: &Vec<float64>, cfg: &Config) -> Vec<float64> {
+  let kv_row = cfg.n_head_kv * cfg.head_dim;
+  let seq = k.len() / kv_row;
+  let group = cfg.n_head / cfg.n_head_kv;
+  let scale = 1.0 / fmath::sqrt(cfg.head_dim as float64);
+  var out: Vec<float64> = Vec::new();
+  for i in 0..cfg.n_embd { out.push(0.0); }
+  for head in 0..cfg.n_head {
+    let q0 = head * cfg.head_dim;
+    let kv = (head / group) * cfg.head_dim;
+    var scores: Vec<float64> = Vec::new();
+    var peak = -1.0e300;
+    for col in 0..seq {
+      let k0 = col * kv_row + kv;
+      var dot = 0.0;
+      for j in 0..cfg.head_dim { dot += q[q0 + j] * k[k0 + j]; }
+      let score = dot * scale;
+      if score > peak { peak = score; }
+      scores.push(score);
+    }
+    var total = 0.0;
+    for col in 0..scores.len() {
+      scores[col] = fmath::exp(scores[col] - peak);
+      total += scores[col];
+    }
+    for col in 0..scores.len() {
+      let prob = scores[col] / total;
+      let v0 = col * kv_row + kv;
+      for j in 0..cfg.head_dim { out[q0 + j] += prob * v[v0 + j]; }
+    }
+  }
+  return out;
+}
