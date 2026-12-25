@@ -20869,6 +20869,12 @@ int64_t ruu_gfx_surface_gen(void) { return g_gfx_gen; }
 // generation); the render thread applies it at its next gfx call (ruu_gfx_sync).
 static void* g_gfx_pend_win = 0;
 static int g_gfx_pend = 0;
+// The window that is waiting to replace the current one. It is a separate slot from g_gfx_pend_win
+// because it has crossed to the render thread: the UI thread owns the pending slot, the render
+// thread owns this one, and the switch between them happens only when a surface for the replacement
+// has been made current. See ruu_gfx_sync and ruu_gfx_egl_up.
+static void* g_gfx_new_win = 0;
+static int g_gfx_have_new = 0;
 static int g_gfx_lock = 0;
 static int64_t g_gfx_shown_gen = 0;
 // How many frames have reached the window. The wrapper's launch screen needs exactly this number:
@@ -20900,7 +20906,14 @@ void ruu_gfx_set_surface(void* env, void* surf) {
   g_gfx_gen++;
   ruu_gfx_unlock();
 }
-// Render thread only: swap in the window the UI thread recorded, dropping the old EGL surface.
+// Render thread only: take the window the UI thread recorded, and RECORD it as the replacement.
+// Applying it is not done here. Applying it means releasing the EGL context, and the context is
+// released only once its replacement has been made current - which happens in ruu_gfx_egl_up, the
+// only place that can create a surface. Doing the release here is what killed the process on the
+// emulator: a resize arrived, this function made no context current and destroyed the surface, and
+// the frame loop went on drawing. libEGL logged "call to OpenGL ES API with no current context" on
+// the render thread and the next GL call faulted 154 ms later. A surface change and a frame in
+// flight are the same 16 ms, so there is no ordering in which "release now, rebuild later" is safe.
 static void ruu_gfx_sync(void) {
   if (!__atomic_load_n(&g_gfx_pend, __ATOMIC_ACQUIRE)) return;
   ruu_gfx_lock();
@@ -20909,9 +20922,9 @@ static void ruu_gfx_sync(void) {
   g_gfx_pend = 0;
   ruu_gfx_unlock();
   ruu_step("gfx: surface replaced");
-  if (g_gfx_surf) { eglMakeCurrent(g_gfx_dpy, 0, 0, 0); eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; }
-  if (g_gfx_win) { ANativeWindow_release(g_gfx_win); g_gfx_win = 0; }
-  g_gfx_win = nw;
+  if (g_gfx_new_win) ANativeWindow_release(g_gfx_new_win);
+  g_gfx_new_win = nw;
+  g_gfx_have_new = 1;
   // The window a held frame was waiting for is here, so present it now: a program that draws once
   // and then sleeps should not wait for its next sleep to be seen, and one that draws once at
   // startup used to lose the frame entirely. This runs on the render thread (every caller of sync
@@ -20953,12 +20966,18 @@ static void ruu_gfx_egl_fail(const char* what) {
 }
 static int ruu_gfx_egl_up(void) {
   ruu_gfx_sync();
-  if (g_gfx_surf) return 1;
+  // A NULL REPLACEMENT IS NOT A TEARDOWN. The wrapper hands null when the Surface goes away, and
+  // this used to be where the context and the surface were released with nothing to switch to -
+  // the same window as the resize. The current surface stays current instead: the window it belongs
+  // to is still referenced here, so it stays valid, frames drawn into it go nowhere visible, and the
+  // next window that arrives replaces it in one step.
+  if (g_gfx_have_new && !g_gfx_new_win) { g_gfx_have_new = 0; if (g_gfx_surf) return 1; return 0; }
+  if (g_gfx_surf && !g_gfx_have_new) return 1;
   // Breadcrumbs for every step that can block or fault. A bring-up that dies inside EGL used to
   // look exactly like a program that never ran: the app is black and its last log line is
   // whatever it printed before the first poll. steps.txt (and crash.txt) then name the call.
   ruu_step("gfx: poll");
-  if (!g_gfx_win) return 0;
+  if (!g_gfx_win && !g_gfx_new_win) return 0;
   if (!g_gfx_dpy) {
     ruu_step("gfx: eglGetDisplay");
     g_gfx_dpy = eglGetDisplay(0);
@@ -20994,12 +21013,27 @@ static int ruu_gfx_egl_up(void) {
     g_gfx_ctx = eglCreateContext(g_gfx_dpy, c, 0, ca);
     if (!g_gfx_ctx) { ruu_gfx_egl_fail("eglCreateContext"); return 0; }
   }
+  // THE SWITCH, IN THE ONLY ORDER THAT CANNOT LEAVE THE THREAD WITHOUT A CONTEXT: create the
+  // replacement, make it current, and only then destroy the surface it replaces. A failure at either
+  // step leaves the old surface current and the old window referenced, so the frame loop keeps
+  // drawing into a surface that exists until the next attempt succeeds.
+  void* want = g_gfx_have_new ? g_gfx_new_win : g_gfx_win;
   ruu_step("gfx: eglCreateWindowSurface");
-  g_gfx_surf = eglCreateWindowSurface(g_gfx_dpy, c, g_gfx_win, 0);
-  if (!g_gfx_surf) { ruu_gfx_egl_fail("eglCreateWindowSurface"); return 0; }
-  g_gfx_gen++;
+  void* ns = eglCreateWindowSurface(g_gfx_dpy, c, want, 0);
+  if (!ns) { ruu_gfx_egl_fail("eglCreateWindowSurface"); return 0; }
   ruu_step("gfx: eglMakeCurrent");
-  if (eglMakeCurrent(g_gfx_dpy, g_gfx_surf, g_gfx_surf, g_gfx_ctx) != 1) { ruu_gfx_egl_fail("eglMakeCurrent"); eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; return 0; }
+  if (eglMakeCurrent(g_gfx_dpy, ns, ns, g_gfx_ctx) != 1) {
+    ruu_gfx_egl_fail("eglMakeCurrent");
+    eglDestroySurface(g_gfx_dpy, ns);
+    return 0;
+  }
+  // THE REPLACEMENT IS CURRENT. Now, and only now, the surface it replaces can go.
+  if (g_gfx_surf) eglDestroySurface(g_gfx_dpy, g_gfx_surf);
+  if (g_gfx_win && g_gfx_win != want) ANativeWindow_release(g_gfx_win);
+  g_gfx_surf = ns;
+  g_gfx_win = want;
+  if (g_gfx_have_new) { g_gfx_new_win = 0; g_gfx_have_new = 0; }
+  g_gfx_gen++;
   ruu_step("gfx: up");
   // Pace swaps to the display's refresh: one vsync per swap. Set on every (re)bring-up because
   // the swap interval belongs to the EGL surface, which a recreate replaces.
