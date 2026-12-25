@@ -647,7 +647,10 @@ Messages:
 
 Emitted from: `compiler/semantic/checker.js`
 
-Message: `values containing a 'secret' cannot be compared with '=='; use crypto::secret_eq`
+Messages:
+
+- `a trait object cannot be compared with '==': the type behind it is chosen where the value is built, so this cannot tell whether it holds a secret. Compare a trait method's result, or the fields you mean`
+- `values containing a 'secret' cannot be compared with '=='; use crypto::secret_eq`
 
 **What to do:** `secret` values are compared with `crypto::secret_eq`, not `==`, so the comparison takes the same time whatever the values are.
 
@@ -658,6 +661,7 @@ Emitted from: `compiler/semantic/checker.js`
 Messages:
 
 - `'secret' values cannot be converted with 'as'`
+- `a trait object cannot be converted to a string: the type behind it is chosen where the value is built, so this cannot tell whether it holds a secret. Call a trait method and format its result instead`
 - `values containing a 'secret' cannot be converted to a string`
 
 **What to do:** A `secret` cannot become a string: keep it a `secret`, and reveal it only inside `unsafe` with `crypto::reveal` when that is the point.
