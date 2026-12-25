@@ -1,0 +1,8 @@
+// The shape: a struct invariant is checked on a field WRITE, not only on construction. The write is
+// the one a backend forgets, and forgetting it lets an invalid value travel silently.
+struct Age { years: int32, invariant years >= 0 }
+fn main() {
+  var a = Age { years: 5 };
+  a.years = -1;
+  print(to_string(a.years));
+}

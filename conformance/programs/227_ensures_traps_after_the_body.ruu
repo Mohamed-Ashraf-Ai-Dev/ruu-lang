@@ -1,0 +1,12 @@
+// The shape: a failed `ensure` traps AFTER the body ran, so the body's output appears first. The
+// order of the two lines is the thing this program defends.
+fn broken(x: int64) -> int64
+  ensure result > 100
+{
+  print("body ran");
+  return x;
+}
+fn main() {
+  print("before");
+  print(to_string(broken(1)));
+}

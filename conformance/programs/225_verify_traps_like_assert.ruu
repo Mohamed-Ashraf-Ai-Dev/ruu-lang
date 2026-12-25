@@ -1,0 +1,8 @@
+// The shape: verify - a check the optimiser may not remove - trapping with the same contract tag and
+// its own position. A backend that treats it as an assert and elides it under optimisation fails here.
+fn main() {
+  let n = 12;
+  print("before");
+  verify n < 10;
+  print("after");
+}

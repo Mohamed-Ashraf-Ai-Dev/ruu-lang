@@ -1,0 +1,9 @@
+// The shape: a Vec index past the end. The message names the index AND the length, and the position
+// is the index expression's - a backend that reports only "out of bounds" loses the number a reader
+// needs, and one that reports the wrong line sends them to the wrong place.
+fn main() {
+  var v: Vec<int64> = Vec::new();
+  v.push(1);
+  print("before");
+  print(to_string(v[5]));
+}
