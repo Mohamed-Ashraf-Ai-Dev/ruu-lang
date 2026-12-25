@@ -580,6 +580,14 @@ Message: `field '...' of generic struct '...' cannot have a default value: a def
 
 **What to do:** A generic struct cannot carry a default, because its field types are only known once it is instantiated: name the field in the literal, or give the concrete type a non-generic constructor that fills it.
 
+#### `E0239` parameter default value is not a constant literal
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `the default for parameter '...' of '...' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the call is written`
+
+**What to do:** A parameter default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`), and compute anything else inside the function.
+
 #### `E0242` a trait method and its implementation disagree about a parameter name
 
 Emitted from: `compiler/semantic/checker.js`
