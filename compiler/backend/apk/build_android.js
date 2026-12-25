@@ -29,6 +29,45 @@ import { KNOWN_PERMISSIONS } from './platform-permissions.js';
 // org.libsdl.app.*): the activity class lives in the library's package, not the app's.
 const WRAPPER_PKG = 'dev.ruu.app0';
 
+// projectAssets: the files under `assets/` beside the entry program, as APK entries.
+//
+// This is the packaging half of the asset mechanism. The program's half is
+// compiler/stdruu/asset.ruu, which reads these bytes back through the wrapper's asset service;
+// between them they are the only way an app ships a data file (a model, a dictionary, a font) that
+// Android lets it open. A build that ignored `assets/` produced an APK with no assets/ entry at all
+// and said nothing, so a 19 MB model in examples/android-llm shipped as nothing.
+//
+// The name inside the APK is `assets/<path under that directory>`, so a nested tree keeps its
+// shape and `asset::read("fonts/face.bin")` is the name a program asks for. The walk is sorted so
+// two builds of one tree produce the same bytes.
+//
+// Two ordinary cases, neither of which may fail a build or change a byte of the APK:
+//   - no `assets/` directory beside the entry program: nothing is packaged;
+//   - an `assets/` directory with no files in it (including one holding only empty subdirectories):
+//     nothing is packaged, because a directory is not a file a program can read.
+export function projectAssets(appFile) {
+  if (!appFile) return [];
+  const root = join(dirname(appFile), 'assets');
+  if (!existsSync(root)) return [];
+  const out = [];
+  const walk = (dir, prefix) => {
+    let names;
+    try { names = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    names.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const d of names) {
+      const full = join(dir, d.name);
+      const rel = prefix ? `${prefix}/${d.name}` : d.name;
+      let st;
+      try { st = statSync(full); } catch { continue; }
+      if (st.isDirectory()) { walk(full, rel); continue; }
+      if (!st.isFile()) continue;
+      out.push({ name: `assets/${rel}`, data: readFileSync(full) });
+    }
+  };
+  walk(root, '');
+  return out;
+}
+
 // The wrapper's manifest components, keyed by the channel function that needs them. Every one is
 // a class that exists in the wrapper dex: a declared receiver with no class is a component that
 // silently never fires, which is exactly the failure mode an alarm cannot survive.
@@ -783,7 +822,12 @@ export async function buildAndroid(opts) {
   if (bad.length) throw new Error(`the generated manifest would not work on a device:\n  ${bad.join('\n  ')}`);
   const manifest = writeManifest(resolved);
 
-  if (type === 'release-aab') return buildAab({ spec: resolved, iconPath, fullBleed, gate, dex, sos: soFiles, keystorePath, keyAlias, passFile, outDir, log, splash, resources: resEntries, resourceIds: resTable?.ids ?? null, widget: widgetOn ? { ids: widgetIds, entries: resEntries, files: widgetFiles(widgetIds) } : null });
+  // The project's own assets, from `assets/` beside the entry program. Both outputs carry them:
+  // the APK under `assets/`, the bundle under `base/assets/`, which is where bundletool puts them
+  // in every APK it builds from it.
+  const projectAssetEntries = projectAssets(appFile);
+  if (projectAssetEntries.length) log?.(`assets: ${projectAssetEntries.length} file(s) from ${join(dirname(appFile), 'assets')}`);
+  if (type === 'release-aab') return buildAab({ spec: resolved, iconPath, fullBleed, gate, dex, sos: soFiles, keystorePath, keyAlias, passFile, outDir, log, splash, resources: resEntries, resourceIds: resTable?.ids ?? null, assets: projectAssetEntries, widget: widgetOn ? { ids: widgetIds, entries: resEntries, files: widgetFiles(widgetIds) } : null });
 
   const entries = [{ name: 'AndroidManifest.xml', data: manifest, align: 4 }];
   entries.push({ name: 'classes.dex', data: dex, align: 4 });
@@ -804,6 +848,7 @@ export async function buildAndroid(opts) {
       entries.push({ name: 'assets/ruu_widget_ids', data: Buffer.from(`layout ${widgetIds.layout}\ntext ${widgetIds.text}\n`) });
     }
   }
+  for (const a of projectAssetEntries) entries.push({ name: a.name, data: a.data });
   for (const s of soFiles) entries.push({ name: `lib/${s.abi}/libprogram.so`, data: s.contents, align: 16384 });
 
   const { zip, cdStart, cdEnd } = writeZip(entries);
@@ -867,7 +912,7 @@ export function resourcePbEntries(resources, ids) {
   return out;
 }
 
-function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, keystorePath, keyAlias, passFile, outDir, log, splash = null, resources = [], resourceIds = null, widget = null }) {
+function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, keystorePath, keyAlias, passFile, outDir, log, splash = null, resources = [], resourceIds = null, assets = [], widget = null }) {
   const manifestPb = writeManifestPb(spec);
   const payload = [
     { name: 'BundleConfig.pb', data: bundleConfigPb() },
@@ -895,6 +940,8 @@ function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, k
       payload.push({ name: 'base/assets/ruu_widget_ids', data: Buffer.from(`layout ${widget.ids.layout}\ntext ${widget.ids.text}\n`) });
     }
   }
+  // The project's assets, in the base module: bundletool copies base/assets/ into every APK.
+  for (const a of assets) payload.push({ name: `base/${a.name}`, data: a.data });
   for (const s of sos) payload.push({ name: `base/lib/${s.abi}/libprogram.so`, data: s.contents });
   const ksPath = keystorePath ?? keystoreDefaultPath();
   const alias = keyAlias ?? 'release';

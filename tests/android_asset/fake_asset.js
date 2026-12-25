@@ -1,6 +1,6 @@
 // A stand-in for the wrapper's `asset` channel service, so compiler/stdruu/asset.ruu can be tested
-// without a phone. It serves the same contract the Java side implements (MainActivity handleChan,
-// the "asset" branch): a name for the whole file, or `name offset length` for a range, answering
+// without a phone. It serves the same contract as the Java side's `svcAsset` (MainActivity): a name
+// for the whole file, or `name offset length` for a range, answering
 // `<id> ok <file> <bytes>` after writing the bytes, and `<id> error not_found <name>` otherwise.
 //
 //   node tests/android_asset/fake_asset.js <app-dir>

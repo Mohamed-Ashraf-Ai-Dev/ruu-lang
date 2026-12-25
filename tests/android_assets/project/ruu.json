@@ -1,0 +1,12 @@
+{
+  "name": "ruu_assets_probe",
+  "package": "dev.ruu.assetsprobe",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "entry": "main.ruu",
+  "minSdk": 24,
+  "targetSdk": 35,
+  "sign": "debug",
+  "fullscreen": false,
+  "orientation": "portrait"
+}
