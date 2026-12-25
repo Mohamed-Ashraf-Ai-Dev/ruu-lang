@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// contacts-probe: the contacts provider, on a device, with a row that was not there when it started.
+//
+// channel::contacts_find queries ContactsContract through the wrapper and writes what it found into
+// files/contacts.txt, which the module parses. An emulator's contacts database is EMPTY, so a program
+// that only counted rows would prove nothing. This one prints ready=1 and then polls for a while: the
+// device script inserts a contact through the platform's own provider in that window, and the row
+// passes only when the program's next query returns the name that was inserted.
+//
+//   perm=<word>      perm_request("contacts") - granted / denied / whatever the platform said
+//   first=<n>        contacts_find("ruu-probe", 10) before the insert: 0 on a fresh image
+//   ready=1          the window the device script inserts in
+//   found=<n>        contacts_find("ruu-probe", 10) after the insert
+//   row=<name>|<number>   one line per contact returned
+// WHAT IT CANNOT PROVE: the shape of a person's address book. It proves the permission, the query,
+// the reply and the parse against a row this run created.
+import channel;
+
+fn main() {
+  match channel::perm_request("contacts") {
+    Ok(w) => { print("perm=" + w); }
+    Err(e) => { print("perm=ERR " + e.code + " " + e.message); }
+  }
+  match channel::contacts_find("ruu-probe", 10) {
+    Ok(v) => { print("first=" + to_string(v.len() as int64)); }
+    Err(e) => { print("first=ERR " + e.code + " " + e.message); }
+  }
+  print("ready=1");
+  var waited: int64 = 0;
+  var found: int64 = 0;
+  while waited < 30000 {
+    os::sleep(500);
+    waited = waited + 500;
+    match channel::contacts_find("ruu-probe", 10) {
+      Ok(v) => {
+        if v.len() > 0 {
+          found = v.len() as int64;
+          var i: uint64 = 0;
+          while i < v.len() {
+            print("row=" + v[i].name + "|" + v[i].number);
+            i += 1;
+          }
+          break;
+        }
+      }
+      Err(e) => { }
+    }
+  }
+  print("found=" + to_string(found));
+}

@@ -1,0 +1,22 @@
+// Drives the two replies this test is about: the widget's bare count, and the contacts reply plus the
+// file it names. The values are the stub's, so a parse that reads the protocol one level too deep
+// shows up as a protocol error rather than as a wrong number.
+import channel;
+
+fn main() {
+  match channel::widget_set("ruu-probe-widget") {
+    Ok(n) => { print("set=" + to_string(n)); }
+    Err(e) => { print("set=ERR " + e.code + " " + e.message); }
+  }
+  match channel::widget_state() {
+    Ok(n) => { print("state=" + to_string(n)); }
+    Err(e) => { print("state=ERR " + e.code + " " + e.message); }
+  }
+  match channel::contacts_find("ruu-probe", 5) {
+    Ok(v) => {
+      print("found=" + to_string(v.len() as int64));
+      if v.len() > 0 { print("row=" + v[0].name + "|" + v[0].number); }
+    }
+    Err(e) => { print("found=ERR " + e.code + " " + e.message); }
+  }
+}

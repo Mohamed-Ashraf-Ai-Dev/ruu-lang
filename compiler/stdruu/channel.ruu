@@ -1598,6 +1598,14 @@ pub fn speak_stop() -> Result<bool> {
 // READ_CONTACTS is a runtime grant: ask with perm_request("contacts"). The rows land in
 // files/contacts.txt ("<count>" then "<name>|<number>" per line) and the reply is "found <n>"; a
 // list does not belong in a one-line reply. limit is clamped to 500.
+//
+// WHAT A CONTACT IS HERE: a name and a phone number, and only contacts that HAVE a number are
+// returned, because the wrapper queries ContactsContract.CommonDataKinds.Phone - the view of the
+// provider that joins a contact to its numbers. A contact saved with a name and an email but no
+// number is not in that view and does not come back. That is the useful contract for this language
+// (a row you cannot dial or text is not a result you can act on), but it is a limit and not a
+// coincidence: a name-only contact inserted through the provider is invisible to this call, which is
+// exactly what the contacts device row used to insert and then complain about.
 pub struct Contact { pub name: string, pub number: string }
 
 pub fn contacts_find(query: string, limit: int64) -> Result<Vec<Contact>> {
@@ -1871,10 +1879,10 @@ pub fn widget_set(text: string) -> Result<int64> {
   match call("widget", "set " + text, 15000) {
     Err(e) => { return core::err(e.code, e.message); }
     Ok(t) => {
-      let f = string::split(t, " ");
-      if f.len() >= 2 && f[0] == "ok" {
-        match string::parse_int(f[1]) { Ok(v) => { return core::ok(v); } Err(e) => { } }
-      }
+      // The wrapper answers "<id> ok <n>" and call() hands back what follows "ok ": a bare count.
+      // This used to require a second word, so a wrapper that answered exactly right was reported
+      // as "unexpected widget reply: 0" on a device - the protocol was read one level too deep.
+      match string::parse_int(string::trim(t)) { Ok(v) => { return core::ok(v); } Err(e) => { } }
       return core::err("channel::protocol", "unexpected widget reply: " + t);
     }
   }
@@ -1884,10 +1892,8 @@ pub fn widget_state() -> Result<int64> {
   match call("widget", "state", 15000) {
     Err(e) => { return core::err(e.code, e.message); }
     Ok(t) => {
-      let f = string::split(t, " ");
-      if f.len() >= 2 && f[0] == "ok" {
-        match string::parse_int(f[1]) { Ok(v) => { return core::ok(v); } Err(e) => { } }
-      }
+      // A bare count, for the same reason as widget_set.
+      match string::parse_int(string::trim(t)) { Ok(v) => { return core::ok(v); } Err(e) => { } }
       return core::err("channel::protocol", "unexpected widget reply: " + t);
     }
   }
