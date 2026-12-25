@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A word count over a fixed paragraph, using Map<string, int64> - the generic the prelude's Map (string to
+// int64) and StrMap (string to string) each pinned. It prints the counts in first-seen order and then the
+// table's own capacity, so the growth rule is visible from a program rather than only from a test.
+import map;
+
+const TEXT: string = "the quick brown fox jumps over the lazy dog the fox runs and the dog sleeps the end";
+
+// A word is a run of letters, lowercased. split_whitespace is the whole tokenizer: the paragraph has no
+// punctuation, and this example is about the map rather than about text handling.
+fn words(s: string) -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  let parts = string::split_whitespace(s);
+  var i: uint64 = 0;
+  while i < parts.len() {
+    out.push(string::to_lower(parts[i]));
+    i += 1;
+  }
+  return out;
+}
+
+fn main() {
+  var counts: map::Map<string, int64> = map::new(|a: string, b: string| a == b, map::hash_string);
+  let ws = words(TEXT);
+  var i: uint64 = 0;
+  while i < ws.len() {
+    let w = ws[i];
+    // One call, one borrow. `match get(...) { ... put(...) }` is E0702 - the get borrows the map shared
+    // and the put needs it mutably, and the language refuses both at once because a get that handed out a
+    // reference into a table a put may rehash would be a dangling read. update does the read and the
+    // write in that order, inside one call, which is why it exists.
+    map::update(&mut counts, w, 0, |n: int64| n + 1);
+    i += 1;
+  }
+  print("words " + to_string(ws.len()) + " distinct " + to_string(map::len(&counts)) + " capacity " + to_string(map::capacity(&counts)));
+  print("the=" + to_string(map::get(&counts, "the") ?? 0) + " fox=" + to_string(map::get(&counts, "fox") ?? 0) + " dog=" + to_string(map::get(&counts, "dog") ?? 0) + " cat=" + to_string(map::get(&counts, "cat") ?? 0));
+  print("consistent " + to_string(map::consistent(&counts)));
+  // The keys in first-seen order, which is the order the paragraph introduced them.
+  let ks = map::keys_of(&counts);
+  var j: uint64 = 0;
+  var head = "";
+  while j < 4 && j < ks.len() { head = head + ks[j] + " "; j += 1; }
+  print("first " + head);
+}

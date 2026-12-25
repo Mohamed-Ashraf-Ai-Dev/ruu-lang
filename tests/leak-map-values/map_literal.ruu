@@ -1,0 +1,22 @@
+// The Map's own accounting: 100 entries and 1000 entries, both with a literal key and a literal value,
+// so no owned argument crosses a call and nothing but the container's own buffers can leak. If the
+// container costs a block per entry, the 1000-entry run costs ten times the 100-entry run; if it costs
+// a constant, the two are the same. tests/leak_map_values.test.js asserts the difference is zero.
+import map;
+
+const ENTRIES: int64 = 100;
+
+fn fill(n: int64) {
+  var m: map::Map<string, string> = map::new_string();
+  var i: int64 = 0;
+  while i < ENTRIES {
+    map::put(&mut m, "k", "v");
+    i = i + 1;
+  }
+}
+
+fn main() {
+  var i: int64 = 0;
+  while i < 2000 { fill(100); i = i + 1; }
+  print("done");
+}

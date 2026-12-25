@@ -1,0 +1,50 @@
+import map;
+import set;
+
+struct Point { x: int64, y: int64 }
+
+fn main() {
+  // The two constructors a program reaches for first: no closure spelled out.
+  var counts: map::Map<string, int64> = map::new_string();
+  map::put(&mut counts, "a", 1);
+  map::put(&mut counts, "b", 2);
+  print("new_string len " + to_string(map::len(&counts)) + " a " + to_string(map::get_or(&counts, "a", 0 - 1)) + " z " + to_string(map::get_or(&counts, "z", 0 - 1)));
+
+  var ages: map::Map<int64, string> = map::new_int();
+  map::put(&mut ages, 7, "seven");
+  print("new_int " + to_string(map::get_or(&ages, 7, "none")) + " " + to_string(map::get_or(&ages, 8, "none")));
+
+  // Entries: one key with its value, in the map's own order.
+  var pairs: map::Map<string, int64> = map::new_string();
+  map::put(&mut pairs, "one", 1);
+  map::put(&mut pairs, "two", 2);
+  map::put(&mut pairs, "three", 3);
+  let es = map::entries_of(&pairs);
+  var joined = "";
+  var i: uint64 = 0;
+  var total: int64 = 0;
+  while i < es.len() {
+    joined = joined + es[i].key + "=" + to_string(es[i].val) + " ";
+    total += es[i].val;
+    i += 1;
+  }
+  print("entries " + joined + "total " + to_string(total));
+
+  // The struct values still work through the same helpers.
+  var pts: map::Map<string, Point> = map::new_string();
+  map::put(&mut pts, "origin", Point { x: 0, y: 0 });
+  let p = map::get_or(&pts, "origin", Point { x: 0 - 1, y: 0 - 1 });
+  print("point " + to_string(p.x) + "," + to_string(p.y));
+
+  // Set: a set from a list, and the string set without a closure.
+  var words: Vec<string> = Vec::new();
+  words.push("red");
+  words.push("blue");
+  words.push("red");
+  let s = set::from_items(&words, |a: string, b: string| a == b, map::hash_string);
+  print("from_items " + to_string(set::len(&s)) + " has_red " + to_string(set::has(&s, "red")));
+  var names: set::Set<string> = set::new_string();
+  let _added = set::add(&mut names, "x");
+  let _added2 = set::add(&mut names, "x");
+  print("new_string set " + to_string(set::len(&names)));
+}
