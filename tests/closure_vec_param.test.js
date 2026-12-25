@@ -15,9 +15,15 @@ import { fileURLToPath } from 'node:url';
 // called the same way is flat at 2 blocks / 4112 B at both sizes. The sentence says the two behave
 // the same; the number says they differ by the whole value.
 //
-// THE LEAK IS PINNED PENDING A FIX, floor and ceiling, so the fix turns this row red. The control is
-// the half that must keep passing: if a fix made the closure free like the function, both rows read
-// flat and this file becomes the record of what the fix moved.
+// BOTH ROWS ARE FLAT NOW, and the pre-fix numbers are kept and run against the live fixtures on every
+// pass, so a return of the leak fails here rather than in a profile.
+//
+// THE CAUSE WAS NOT THE CLOSURE. The closure's drop plan was emitted and ran - the IR has its
+// ruu_rt_vec_free before the ret - and the two blocks a call that leaked were the CALLER's temporary:
+// the call site clones the Vec for the closure's by-value parameter, the closure frees the copy, and
+// the block the caller built (a call returning a fresh Vec) was freed by nobody. Four allocations a
+// call, two released. The call site now frees that temporary once the call returns, which is what a
+// named-function call already did - that is why the control was flat.
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const FIX = join(root, 'tests/closure_vec_param');
 const have = (cmd) => { try { execFileSync(cmd, ['--version'], { stdio: 'ignore' }); return true; } catch { return false; } };
@@ -71,10 +77,10 @@ test('the top-level function control is flat: the same body, called the same way
   flat(pair('fn', shim()), 'fn');
 });
 
-test('a closure taking a Vec by value leaks 2.00 blocks a call: DECLARED, pending the closure drop plan, RED when it lands', () => {
+test('a closure taking a Vec by value is flat: the caller frees the temporary it built', () => {
   assert.ok(zigOk, 'zig is missing: this row must not be skipped silently');
   assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
-  leaked(pair('closure', shim()), 'closure', LEAK_BEFORE_FIX);
+  flat(pair('closure', shim()), 'closure');
 });
 
 test('the leak comparator is shown able to fail in both directions, on numbers that really occur', () => {
@@ -82,6 +88,7 @@ test('the leak comparator is shown able to fail in both directions, on numbers t
   assert.ok(have('cc'), 'a C compiler is missing (the counter is built from tools/leak/mtrack_live.c)');
   const so = shim();
   const fn = pair('fn', so), closure = pair('closure', so);
-  assert.throws(() => leaked(fn, 'fn-as-if-leaking', LEAK_BEFORE_FIX), /leaked 0 blocks/);
+  // BELOW: the leak coming back. The live pair reads flat; the pre-fix numbers must be rejected.
+  assert.throws(() => leaked(closure, 'closure-as-if-leaking-again', LEAK_BEFORE_FIX), /leaked 0 blocks/);
   assert.throws(() => leaked({ a: closure.a, b: { blocks: closure.a.blocks + 6000, bytes: closure.a.bytes + 144000 } }, 'synthetic-bigger', LEAK_BEFORE_FIX), /leaked 6000 blocks/);
 });
