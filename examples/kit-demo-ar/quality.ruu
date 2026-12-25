@@ -1,0 +1,46 @@
+// THE RASTER QUALITY FIXTURE. One string, one face, two sizes: the small one is what a person reads
+// and the 4x one is the same drawing at a resolution where the outline cannot be the excuse. The 4x
+// picture downsampled by 4 is the reference the small one is held against, so a shape that is wrong
+// at 48 px but right at 192 px is a rasteriser problem and not a shaper or an outline problem.
+import ttf;
+import shapedraw;
+import gfx;
+import font_data;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn main() {
+  let f = load(font_data::font_b64());
+  let white = gfx::rgba(255, 255, 255, 255);
+  let black = gfx::rgba(0, 0, 0, 255);
+  let s = "قائمة البيت";
+  // 48 px, phase 0
+  var c1 = gfx::new_canvas(400, 120);
+  gfx::clear(&mut c1, white);
+  shapedraw::draw_rtl(&mut c1, &f, s, 380 * 256, 80 * 256, 48, black);
+  match fs::write_text("q1.ppm", gfx::ppm(&c1)) { Ok(_) => { print("wrote q1"); } Err(e) => { print("fail q1"); } }
+  // the same string at 4x: 192 px on a canvas 4x as wide, everything scaled by 4
+  var c4 = gfx::new_canvas(1600, 480);
+  gfx::clear(&mut c4, white);
+  shapedraw::draw_rtl(&mut c4, &f, s, 380 * 256 * 4, 80 * 256 * 4, 192, black);
+  match fs::write_text("q4.ppm", gfx::ppm(&c4)) { Ok(_) => { print("wrote q4"); } Err(e) => { print("fail q4"); } }
+  // THE APP'S OWN PATH: a 360-wide canvas, body text at the kit token's 15 px, which is what
+  // examples/kit-demo-ar/masrofy.ruu draws before the device upscales the canvas 3x.
+  var c15 = gfx::new_canvas(360, 120);
+  gfx::clear(&mut c15, white);
+  shapedraw::draw_rtl(&mut c15, &f, s, 340 * 256, 70 * 256, 15, black);
+  match fs::write_text("q15.ppm", gfx::ppm(&c15)) { Ok(_) => { print("wrote q15"); } Err(e) => { print("fail q15"); } }
+  // and the same words at the device's own resolution: 45 px on a 1080-wide canvas
+  var c45 = gfx::new_canvas(1080, 360);
+  gfx::clear(&mut c45, white);
+  shapedraw::draw_rtl(&mut c45, &f, s, 1020 * 256, 210 * 256, 45, black);
+  match fs::write_text("q45.ppm", gfx::ppm(&c45)) { Ok(_) => { print("wrote q45"); } Err(e) => { print("fail q45"); } }
+}
