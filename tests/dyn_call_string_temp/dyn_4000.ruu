@@ -1,0 +1,28 @@
+// A TRAIT-OBJECT CALL WITH A STRING TEMPORARY IN THE ARGUMENT POSITION. The free-function call site
+// and the concrete method call site both free a temporary the callee provably keeps nothing of; the
+// dyn call site (FnGen's dynCall path) has no temp-free arm at all, so the block the concatenation
+// built is nobody's. One block a call, measured under tools/leak/mtrack_live.c.
+// The row in tests/dyn_call_string_temp.test.js pins the number; when the dyn path grows the free,
+// that row goes red on purpose and the next person updates it.
+trait Show { fn show(&self, s: string) -> int64; }
+
+struct W { n: int64 }
+impl Show for W {
+  fn show(&self, s: string) -> int64 { return len(s) as int64; }
+}
+
+fn main() -> Result<()> {
+  let args = os::args();
+  var n: int64 = 4000;
+  match string::parse_int(args[0]) { Ok(v) => { n = v; } Err(e) => {} }
+  let w = W { n: 1 };
+  let d: Show = w;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    acc = acc + d.show("a" + to_string(i));
+    i += 1;
+  }
+  print("acc=" + to_string(acc));
+  return core::ok(());
+}
