@@ -6873,7 +6873,7 @@ export class Generator {
       'attributes #99 = { noinline "wasm-export-name"="ruu_main" }',
     ].join('\n') : null;
     return hoistStackSlots([
-      '; Compiled from Ruu by the ruu llvm backend.',
+      `; Compiled from Ruu by the ruu ${this.wasm ? 'wasm' : 'llvm'} backend.`,
       ...(this.cStructTypes ? [...this.cStructTypes.values()].map((t) => t.def) : []),
       ...this.decls(),
       ...((this.exportList.length || this.externList.length) ? ['declare void @ruu_rt_flush()'] : []),
@@ -14368,6 +14368,13 @@ const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm bac
 // interpreter uses arbitrary-precision BigInts; this runtime traps with [arith] when an
 // intermediate exceeds 128 bits instead of growing without bound. That is the single
 // documented divergence, and it only engages past magnitudes no test approaches.
+// The backend this runtime was compiled for. A trap that has to name one names the backend the
+// program was BUILT for, not the one whose text this is: the same C runtime serves both, and
+// compiler/backend/wasm.js defines this as "wasm" before including it. Hard-coding "llvm" here
+// made a wasm build's trap tell the reader to look at a backend the program was not built with.
+#ifndef RUU_BACKEND_NAME
+#define RUU_BACKEND_NAME "llvm"
+#endif
 #include <stdint.h>
 #if defined(RUU_ANDROID)
 // Android: zig ships no bionic headers or stubs, and this runtime needs only a handful of
@@ -25520,7 +25527,7 @@ char* ruu_std_fs_read_text(const char* p, const char* file, int32_t line, int32_
   if (!ok) return fs_errno(en, p);
   if (!fs_valid_utf8(b, n)) { free(b); return fs_errv("fs::not_utf8", "file is not valid UTF-8: %s", p); }
   size_t from = (n >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF) ? 3 : 0;
-  if (memchr(b + from, 0, n - from)) { free(b); std_value_trap(file, line, col, "fs::read_text: the file contains a NUL byte, which a string cannot hold in the llvm backend (std::bad_arg)"); }
+  if (memchr(b + from, 0, n - from)) { free(b); std_value_trap(file, line, col, "fs::read_text: the file contains a NUL byte, which a string cannot hold in the " RUU_BACKEND_NAME " backend (std::bad_arg)"); }
   char* t = dup_range((const char*)b + from, n - from);
   free(b);
   return std_ok_ptr(t);

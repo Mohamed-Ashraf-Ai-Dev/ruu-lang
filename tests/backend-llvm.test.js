@@ -1553,3 +1553,19 @@ fn main() {
   print(to_string(clamp_pos(-3)));
 }`, 'ensure trap');
 });
+
+// The other half of the same rule: the shared C runtime's default name must be llvm, so a fix that
+// hard-codes "wasm" instead of parameterising the name turns this test red.
+test('a runtime trap from the shared C runtime names llvm, not wasm', opts, () => {
+  const dir = tempDir();
+  writeFileSync(join(dir, 'nul.txt'), Buffer.from([0x61, 0x00, 0x62]));
+  const path = join(dir, 'main.ruu');
+  writeFileSync(path, 'fn main() {\n  match fs::read_text("nul.txt") {\n    Result::Ok(s) => print(to_string(string::byte_len(s))),\n    Result::Err(e) => print(core::error_message(e))\n  }\n}');
+  const out = tempDir();
+  const b = spawnSync(process.execPath, ['bin/ruu.js', 'build', path, '--backend=llvm', '--out=' + out], { encoding: 'utf8' });
+  assert.equal(b.status, 0, b.stderr);
+  const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', cwd: dir });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /runtime error \[std\] fs::read_text: the file contains a NUL byte, which a string cannot hold in the llvm backend/);
+  assert.doesNotMatch(r.stderr, /wasm backend/);
+});
