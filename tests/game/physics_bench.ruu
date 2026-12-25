@@ -44,6 +44,29 @@ fn main() {
   let vel = arg_or(&args, base + 3, 0);
   let pos = arg_or(&args, base + 4, 0);
   let cap = arg_or(&args, base + 5, 0);
+  // AN ARGUMENT THIS BENCH DOES NOT READ IS A SCENE IT DOES NOT RUN. This bench grew a sixth argument
+  // (the velocity cap) while main's still took five, so a command written for one and run on the other
+  // printed a scene line that did not describe the run: the sixth argument was silently dropped and the
+  // cap stayed at its default. That produced a false red in a measurement of this file, which is the
+  // expensive kind. So an over-long command is refused by name, and a non-integer argument is refused
+  // too rather than falling back to a default nobody asked for - a silently defaulted argument is the
+  // same lie as a silently ignored one.
+  let given = (args.len() as int64) - base;
+  if given > 6 {
+    print("REFUSED " + to_string(given) + " arguments: this bench reads at most 6 (<bodies> <steps> <cols> <vel_iters> <pos_iters> <vel_cap>) and an argument it does not read is a scene it does not run");
+    return;
+  }
+  var ai: int64 = 0;
+  while ai < given {
+    match string::parse_int(args[(base + ai) as uint64]) {
+      Ok(v) => { }
+      Err(e) => {
+        print("REFUSED argument " + to_string(ai + 1) + " is not an integer, so the scene it names is not the scene that would run");
+        return;
+      }
+    }
+    ai += 1;
+  }
   let budget_given = (args.len() as int64) > base + 3;
   // A budget is a pair or nothing. Half a pair, or a zero in either half, is a mistake in the command
   // rather than a scene, and running it anyway is how a printed budget stops matching the run.
