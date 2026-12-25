@@ -31,7 +31,7 @@ import { join, resolve as resolvePath, relative, dirname, basename } from 'node:
 
 // THE RULE, IN ONE SENTENCE. The same sentence lives in std/values.js (the interpreter's doors) and
 // in compiler/backend/runtime.js (the js backend's), because neither can import this module; the
-// copies are asserted identical by tests/nul_boundary_set.test.js. Here it is interpolated into the C
+// copies are asserted identical by tests/nul_doors_set.test.js. Here it is interpolated into the C
 // runtime as RUU_NUL_IN_STRING so the C doors read it from one place too.
 const NUL_IN_STRING = 'a string is UTF-8 text and holds no U+0000; bytes is the type that can hold one';
 import { fileURLToPath } from 'node:url';
@@ -16422,7 +16422,10 @@ char* ruu_rt_c_strn(const char* p, int64_t n, const char* file, int32_t line, in
   if (n < 0 || (n > 0 && !p)) ruu_rt_trap(file, line, col, "extern", "a C callback passed a bad string pointer or length");
   if (!p) n = 0;
   for (int64_t i = 0; i < n; i++)
-    if (p[i] == 0) ruu_rt_trap(file, line, col, "std", "std::nul_in_string: a C callback string: " RUU_NUL_IN_STRING " - the callback signature returns no Result, so this door traps rather than returning one");
+    /* The category is extern, not std, and it is the one door where the NUL rule traps instead of
+       returning an Err (SPEC S2.7): the defect is at the C boundary, which is what [extern] names,
+       and docs/C_ABI.md states it as an [extern] trap that carries the shared sentence. */
+    if (p[i] == 0) ruu_rt_trap(file, line, col, "extern", "std::nul_in_string: a C callback string: " RUU_NUL_IN_STRING " - the callback signature returns no Result, so this door traps rather than returning one");
   char* s = ruu_xmalloc((size_t)n + 1);
     memcpy(s, n ? p : "", (size_t)n);
   s[n] = 0;
