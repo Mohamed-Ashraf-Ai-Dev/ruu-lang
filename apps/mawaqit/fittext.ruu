@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// FITTING A STRING INTO A MEASURED SLOT - the one rule the header, the next-prayer card and the
+// settings rows all share.
+//
+// Nothing in this app used to clip a string: it drew at a width and stopped caring. The place name
+// is drawn from the left margin while the title is drawn from the right margin on the same top, so
+// a long name ran into the title; the method name and the footer lines could run past the card. The
+// rule now: a string that fits is drawn whole, and a string that does not is cut at the last code
+// point that fits with an ellipsis on the end. A cut is visible - the reader sees the name stop -
+// where an overlap is not.
+//
+// This lives in its own module, with no canvas among its imports, so a host test can hold it with
+// real faces (proof/text_fit_test.ruu). A rule about widths that is only ever exercised by looking
+// at a screenshot is a rule nobody can fail.
+import kitfont;
+import shape;
+import bidi;
+
+// The width of s at px, through the same chains the drawing uses: Arabic through the shaped RTL
+// chain, everything else through the LTR chain.
+pub fn measure(fk: &kitfont::FontKit, s: string, px: int64) -> int64 {
+  if !fk.ok { return 0; }
+  let ltr: int64 = shape::measure_ltr_px(&fk.f, s, px);
+  let rtl: int64 = shape::measure_rtl_px(&fk.fr, s, px);
+  if bidi::is_rtl(s) { return rtl; }
+  return ltr;
+}
+
+pub const ELLIPSIS: string = "…";
+
+// fit: whole when it fits, cut with an ellipsis when it does not, empty when not even the ellipsis
+// fits. Binary search over the prefix length - a name that has to be cut costs about log2(n)
+// measures (7 for a 60-character name), a name that fits costs one.
+pub fn fit(fk: &kitfont::FontKit, s: string, px: int64, max_w: int64) -> string {
+  if !fk.ok { return s; }
+  if max_w <= 0 { return ""; }
+  if measure(fk, s, px) <= max_w { return s; }
+  let ell_w = measure(fk, ELLIPSIS, px);
+  if ell_w > max_w { return ""; }
+  let n = string::char_len(s) as uint64;
+  var lo: uint64 = 0;
+  var hi: uint64 = n;
+  while lo < hi {
+    let mid = (lo + hi + 1) / 2;
+    // THE CANDIDATE IS MEASURED AS IT WILL BE DRAWN, ellipsis included. Measuring the prefix and
+    // the ellipsis separately under-reports: Arabic letters take a different form depending on what
+    // follows them, so "the prefix" and "the prefix followed by …" are not the sum of two widths.
+    // The first version of this did the sum, and a 453-pixel slot got a 466-pixel string.
+    let cand = match string::slice(s, 0, mid) { Ok(v) => { v + ELLIPSIS }, Err(e) => { ELLIPSIS } };
+    if measure(fk, cand, px) <= max_w { lo = mid; } else { hi = mid - 1; }
+  }
+  let head = match string::slice(s, 0, lo) { Ok(v) => { v }, Err(e) => { "" } };
+  return head + ELLIPSIS;
+}
