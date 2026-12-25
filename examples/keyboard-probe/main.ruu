@@ -22,6 +22,7 @@
 // from keyboard_secret(), the file's text from keyboard_text(), and the two file checks read
 // kbd_text.txt themselves through fs::read_text. A screenshot proves nothing here.
 import android;
+import androidapi;
 
 fn file_text() -> string {
   let dir = os::env("GFX_DIR") ?? "";
@@ -45,19 +46,29 @@ fn file_holds(needle: string) -> bool {
 fn main() {
   // ---- phase A: a password's characters must never reach the file ----------------------------
   print("probe=password");
+  // Which transport the wrapper's answers come over. First thing to look at when a read comes back
+  // empty: keyboard_secret refuses on anything but "direct", and a program that cannot tell "the
+  // wrapper said no" from "nothing arrived" is a program whose failure is invisible.
+  print("transport=" + androidapi::transport());
   print("applied=" + to_string(android::keyboard_type("password")));
   print("show=" + to_string(android::keyboard_show()));
   print("ready_password=1");
   var waited: int64 = 0;
   var secret = "";
+  var last_err = "";
   while string::char_len(secret) == 0 && waited < 20000 {
     os::sleep(100);
     waited = waited + 100;
     match android::keyboard_secret() {
       Ok(s) => { secret = s; }
-      Err(e) => { }
+      // Keep the error instead of discarding it: "the wrapper said no" and "nothing arrived yet"
+      // are different answers, and a probe that throws the first one away makes a transport fault
+      // look exactly like a slow one. This is the line that would have answered run 50045588227
+      // in one look rather than three.
+      Err(e) => { last_err = e.code; }
     }
   }
+  print("secret_err=" + last_err);
   print("waited_ms=" + to_string(waited));
   print("secret=[" + secret + "]");
   print("text_in_file=[" + android::keyboard_text() + "]");
