@@ -1,0 +1,9 @@
+// A by-value string parameter handed to another call that hands it straight back, and the result
+// dropped. The caller built the temporary, and neither side frees it.
+fn idf(s: string) -> string { return s; }
+fn via(k: string) { let t = idf(k); }
+fn main() {
+  var i: int32 = 0;
+  while (i < 4000) { via("k" + to_string(i)); i = i + 1; }
+  print("done");
+}
