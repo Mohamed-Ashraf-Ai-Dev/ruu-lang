@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { getBackend } from '../compiler/backend/index.js';
+import { outText } from './helpers/dump-dom.mjs';
 const zigOk = getBackend('wasm').available().ok;
 const chrome0 = ['google-chrome', 'chromium', 'chromium-browser'].find((c) => spawnSync(c, ['--version']).status === 0);
 const chrome = zigOk ? chrome0 : undefined;
@@ -40,7 +41,7 @@ function runExample(name, backend = 'wasm', { webgl1 = false } = {}) {
   const ctx = ctxMatch ? ctxMatch[1] : '';
   const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(r.stdout);
   assert.ok(m, 'no output box in the dumped page');
-  const text = m[1].replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  const text = outText(r.stdout);
   const px = {};
   for (const line of text.split('\n')) {
     const g = /^(\w[\w-]*) (\d+),(\d+),(\d+),(\d+)$/.exec(line.trim());
@@ -164,7 +165,7 @@ setInterval(() => { const cs = [...document.querySelectorAll('canvas')]; const c
   const r = spawnSync(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu-sandbox', '--use-gl=angle', '--use-angle=swiftshader',
     '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--virtual-time-budget=20000', '--window-size=600,500', '--dump-dom', `file://${join(out, 'test.html')}`], { encoding: 'utf8', timeout: 60000 });
   const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(r.stdout);
-  text = m ? m[1].replace(/<[^>]+>/g, '') : '';
+  text = outText(r.stdout);
   }
   for (const w of want) assert.ok(text.includes(w), `missing "${w}" in:\n${text}`);
 });
