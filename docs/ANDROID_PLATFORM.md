@@ -843,11 +843,18 @@ prints values derived from their contents. Before that function existed, this se
 claim was a sentence naming a function that did not exist, and a 19,072,344-byte model in
 `examples/android-llm/assets/` shipped as an APK with no `assets/` entry at all.
 
-Not proven, and it is the half that decides whether a model can run on a phone: the wrapper has no
-`asset` service. Its channel dispatch answers `error unknown_service` for a service it does not know,
-so `asset::read` fails on a device until that branch is written. The read above ran against
-`tests/android_asset/fake_asset.js`, a stand-in for that service; no device run has exercised the
-Java side, because there is no Java side to exercise.
+The other half is the wrapper's `asset` service, `svcAsset` in `MainActivity`: it opens
+`getAssets().open(name)`, seeks for a range, writes the bytes into the app directory and answers
+`<file> <bytes>`, refusing a name with `..` or a leading `/` and capping one reply at 64 MiB. Until
+25 December 2026 that branch did not exist - the dispatch answered `error unknown_service`, so a
+program could ship its assets and read none of them - and `tests/android_asset/fake_asset.js`, the
+stand-in the module's tests use, claimed in its header to mirror a Java branch that was not there.
+
+What is still not proven: the Java half has never run. `tools/device-tests-asset.sh` drives
+`examples/asset-probe` on a device and asserts the length, the first line, the line count, a 5-byte
+range, a nested name and `asset::not_found` for a name that is not packaged, and it names
+`channel::unknown_service` as its own failure so a stale wrapper cannot pass. It is in the battery;
+it has not been dispatched, so the branch is written and unrun.
 
 ## Verifying a debug APK before you hand it to anyone
 
