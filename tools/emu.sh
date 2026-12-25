@@ -1130,6 +1130,7 @@ EOF
   # offset, so 21:59 UTC is 23:59 there. The proof that it took is the app's own start line, which
   # prints minute=1439, and the frame is only called a done-card capture when that line says so.
   adb root >/dev/null 2>&1 || true; sleep 2
+  adb wait-for-device >/dev/null 2>&1 || true
   out=$(adb shell "date 122521592026.00" 2>&1 | tr -d '\r')
   echo "clock: set to 21:59 UTC for the done-card capture: ${out:-no output}" | tee -a "$SHOTS/taps.txt"
   launch "$pkg"
@@ -1148,7 +1149,7 @@ EOF
   launch "$pkg"
   sleep "${RUU_APP_WAIT:-8}"
   shoot "$pkg" app-calm.png 0
-  line=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'mawaqit perm notify=[a-z_]* alarm=[a-z_]*' | tail -1)
+  line=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'mawaqit perm notify=[a-z_]*, perm alarm=[a-z_]*' | tail -1)
   case "$line" in
     *notify=granted*) echo "calm line: the app reports ${line}, so app-calm.png is the granted state" | tee -a "$SHOTS/taps.txt" ;;
     *) echo "::warning::the app still reports '${line:-<no perm line>}' after the appops change, so app-calm.png is NOT the calm state and must not be read as one" | tee -a "$SHOTS/taps.txt" ;;
@@ -1170,6 +1171,17 @@ EOF
   esac
   adb shell wm size reset >/dev/null 2>&1 || true
   adb shell wm density reset >/dev/null 2>&1 || true
+  # AND PUT THE CLOCK BACK. The device was moved fourteen hours forward to reach 23:59, and an
+  # emulator left there is a trap for whatever reads its clock next. The restore is read back, not
+  # assumed: a reset that did not take is written into taps.txt with the time it actually holds.
+  want=$(date -u +%m%d%H%M%Y.%S)
+  adb shell "date $want" >/dev/null 2>&1 || true
+  got=$(adb shell date -u +%m%d%H%M%Y.%S 2>/dev/null | tr -d '')
+  if [ "$got" = "$want" ]; then
+    echo "clock: restored to the runner's UTC time" | tee -a "$SHOTS/taps.txt"
+  else
+    echo "::warning::the clock was NOT restored: the runner says $want and the device says ${got:-<nothing>}" | tee -a "$SHOTS/taps.txt"
+  fi
   return 0
 }
 
