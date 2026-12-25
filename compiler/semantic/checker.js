@@ -654,7 +654,13 @@ export class Checker {
           if (!al.ty) { al.resolving = true; al.ty = this.resolveType(al.node.ty); al.resolving = false; }
           return al.ty;
         }
-        return this.err('E0101', `unknown type '${t.name}'${this.didYouMeanType(t.name)}`, t);
+        // `unit` is the spelling the E0901 message used to recommend, so it is the one a reader
+        // arrives with. Answering it with `uint8` teaches a second wrong thing: there is no `unit`
+        // type, and a function with no result has no return annotation at all.
+        const notAUnit = t.name === 'unit' || t.name === 'void'
+          ? '; there is no `unit` type - a function that returns nothing leaves the return annotation off, so write `fn f()` or `extern "C" fn f(x: int32);`'
+          : this.didYouMeanType(t.name);
+        return this.err('E0101', `unknown type '${t.name}'${notAUnit}`, t);
       }
     }
     // A kind with no case here is not a no-op: whatever it holds is not looked at. Fail loudly.
@@ -1510,7 +1516,7 @@ export class Checker {
           // already refused it: asking it to say so again is a second diagnostic that names the
           // wrong fact, which is worse than one.
           else if (ret === 'string' && !sg.ret?.cstr && it.retOwn !== 'owned' && it.retOwn !== 'borrowed') this.err('E0901', `extern "C" fn '${it.name}' returns a string, so the declaration must say which side owns it: '-> owned string' when the C side allocated it with the C allocator and Ruu frees it, or '-> borrowed string' when the C side keeps it - a static buffer, a literal, a pointer into a library's own memory - and Ruu copies the bytes instead. There is no default because guessing it is heap corruption with no diagnostic: a borrowed pointer freed by us aborts the program in the allocator, which is what every C getter (sqlite3_errmsg, strerror, getenv) does.`, it);
-          else if (!(cRet === 'unit' || cScalar.has(cRet) || cRet === 'string' || cRet === 'cstr' || (cRet && (cRet.startsWith('struct:') || cRet.startsWith('bytes:'))))) this.err('E0901', 'extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, owned string or borrowed string (see docs/FFI.md: owned is a NUL-terminated pointer the C side allocated with the C library\'s own allocator, borrowed is one the C side keeps and Ruu copies), bytes(len) (a C buffer whose length the library wrote through the named parameter), or a struct with only scalar fields (returned by value)', it);
+          else if (!(cRet === 'unit' || cScalar.has(cRet) || cRet === 'string' || cRet === 'cstr' || (cRet && (cRet.startsWith('struct:') || cRet.startsWith('bytes:'))))) this.err('E0901', 'extern "C" return type must be bool, a fixed-width integer, float32, float64, owned string or borrowed string (see docs/FFI.md: owned is a NUL-terminated pointer the C side allocated with the C library\'s own allocator, borrowed is one the C side keeps and Ruu copies), bytes(len) (a C buffer whose length the library wrote through the named parameter), or a struct with only scalar fields (returned by value); a C function that returns nothing takes no return annotation at all, so write `extern "C" fn f(x: int32);`', it);
           // `cstr` is the spelling a borrowed string result takes on the way to the C ABI, so it has
           // to keep the ownership the declaration stated. Dropping it here made a borrowed return
           // look like an owned one, the emitter adopted a pointer the C side still owns, and the
