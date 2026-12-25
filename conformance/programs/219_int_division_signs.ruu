@@ -1,0 +1,10 @@
+// The shape: division and modulo with every sign combination, which is where truncation and
+// floor division differ. -17/4 is -4 and -17%4 is -1 in this language, on every backend.
+fn main() {
+  print(to_string(-17 / 4));
+  print(to_string(-17 % 4));
+  print(to_string(17 / -4));
+  print(to_string(17 % -4));
+  print(to_string(-17 / -4));
+  print(to_string(-17 % -4));
+}
