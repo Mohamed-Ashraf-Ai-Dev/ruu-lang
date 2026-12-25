@@ -534,6 +534,9 @@ export class Checker {
       }
     }
     for (const it of program.items) this.resolveSignature(it);
+    // After the fields are resolved and before anything consumes a size: a struct that contains
+    // itself by value has no size, and nothing was asking.
+    this.checkValueCycles();
     for (const it of program.items) this.checkPublicInterface(it);
     for (const it of program.items) this.checkItem(it);
     this.drainPending();
@@ -1484,6 +1487,55 @@ export class Checker {
     for (const m of it.methods) {
       if (!trait.methods.some((tm) => tm.name === m.name)) this.err('E0222', `'${m.name}' is not a method of trait '${trait.name}'`, m);
     }
+  }
+
+  // A STRUCT STORED BY VALUE CANNOT CONTAIN ITSELF. resolveSignature resolves a field's type by
+  // asking only whether the name exists, so `struct Node { next: Node }` and the mutual pair
+  // `struct A { b: B } struct B { a: A }` both checked clean - an infinite-size type, accepted.
+  // Nothing can be constructed today, so it bites the first time a backend is asked for a size, or
+  // a default/derive path appears; a type with no size should not be a type the checker accepts.
+  //
+  // The walk follows only the BY-VALUE edges: a field of the struct's own type, or a tuple or fixed
+  // array of one. `?T`, `Vec<T>`, `&T` and `Result` are the legal breaks - each holds its payload
+  // behind a pointer - and so is any named type the checker has no fields for (a std instance).
+  checkValueCycles() {
+    const byValue = (t, out) => {
+      if (!t) return;
+      if (t.k === 'named') {
+        // A MONOMORPHISED INSTANCE IS NOT A BY-VALUE EDGE: `Vec<M>`, `?M` and `Result<M>` are
+        // instances the checker builds per use, and each holds its payload behind a pointer. Only a
+        // struct the program declared can make the size infinite by being stored inside itself.
+        if (this.instanceInfo?.has(t.name)) return;
+        if (t.kind === 'struct' && this.structs.has(t.name)) out.push(t.name);
+        return;
+      }
+      if (t.k === 'tuple') { t.elems.forEach((x) => byValue(x, out)); return; }
+      if (t.k === 'array') byValue(t.elem, out);
+    };
+    const state = new Map();
+    const stack = [];
+    const visit = (name) => {
+      if (state.get(name) === 'done') return;
+      if (state.get(name) === 'open') {
+        const at = stack.indexOf(name);
+        const path = [...stack.slice(at), name].join(' -> ');
+        const node = this.structs.get(name)?.node;
+        return this.err('E0104', `struct '${name}' contains itself by value: ${path}. A struct stored by value cannot contain itself, because its size would be infinite; hold the field behind '?' (an optional), 'Vec' or a '&' reference instead`, node);
+      }
+      state.set(name, 'open');
+      stack.push(name);
+      const info = this.structs.get(name);
+      if (info && info.fields instanceof Map) {
+        for (const ft of info.fields.values()) {
+          const next = [];
+          byValue(ft, next);
+          for (const n of next) visit(n);
+        }
+      }
+      stack.pop();
+      state.set(name, 'done');
+    };
+    for (const name of [...this.structs.keys()]) visit(name);
   }
 
   resolveSignature(it) {
