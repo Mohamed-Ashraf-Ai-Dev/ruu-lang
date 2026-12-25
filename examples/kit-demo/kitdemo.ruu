@@ -76,6 +76,11 @@ fn btn_style(th: &kit::Theme) -> kitbutton::Style {
 // metrics from the design tokens.
 fn make_chrome(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
   var chrome = kit::box_col(0, kit::pad(0));
+  // The chrome takes the whole surface. Without this it hugged its own children, so the spring
+  // between the bar and the footer had no free space to take and the footer sat right under the
+  // viewport with about 400 px of page below it.
+  chrome.main_size = kit::fill(1);
+  chrome.cross_size = kit::fill(1);
   var bar = kit::box_row(tk.sp2, kit::pad2(tk.sp4, 0));
   bar.main_size = kit::fixed(tk.appbar_h);
   bar.cross_size = kit::fill(1);
@@ -83,7 +88,12 @@ fn make_chrome(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
   // Themed, not a bare leaf: a bare leaf's fg is white, which on the card surface the bar now uses
   // made the app's own name invisible - the same defect the masrofy title had, one file over.
   kit::add(&mut bar, kit::themed_leaf(th, "Ruu kit", kit::fill(1), kit::hug()));
-  kit::add(&mut bar, kitbutton::button("theme", toggle_id(), kit::fixed(kit::scale_of(96)), kit::fixed(tk.btn_h), &btn_style(th)));
+  var theme_b = kitbutton::button("theme", toggle_id(), kit::fixed(kit::scale_of(96)), kit::fixed(tk.btn_h), &btn_style(th));
+  // accent text, no fill: a secondary control in the accent's colour reads as the lesser of two
+  // actions instead of competing with the filled one - the same treatment masrofy gives تقرير.
+  theme_b.bg = -1;
+  theme_b.fg = th.accent;
+  kit::add(&mut bar, theme_b);
   // id 0 (untagged): list items own ids 1..12, and kitbutton::apply recolors by id
   // The bar is a surface. On the accent it was identity pretending to be action, and with three
   // accent buttons below it the screen had four uses of the one colour the palette rule reserves
@@ -126,12 +136,12 @@ fn make_content(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
   kit::add(&mut row, kit::tbutton(th, tk, "Share", 21));
   var export_b = kit::tbutton(th, tk, "Export", 22);
   export_b.bg = -1;
-  export_b.fg = th.fg;
+  export_b.fg = th.accent;
   export_b.sh_color = 0;
   kit::add(&mut row, export_b);
   var details_b = kit::tbutton(th, tk, "Details", 23);
   details_b.bg = -1;
-  details_b.fg = th.fg;
+  details_b.fg = th.accent;
   details_b.sh_color = 0;
   kit::add(&mut row, details_b);
   kit::add(&mut content, row);
@@ -152,7 +162,11 @@ fn make_content(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
 
   var i: int64 = 1;
   while i <= 12 {
-    kit::add(&mut content, kitbutton::button("Item " + to_string(i), i, kit::fixed(52), kit::fill(1), &btn_style(th)));
+    // 48 dp, scaled: kit::fixed(52) is RAW DEVICE PIXELS, so the rows were 52 px at every surface -
+    // 17.3 logical px at k3, against Android's 48 dp minimum touch target. A row a third of the
+    // minimum is a row nobody can hit with a thumb, and it came from the same fixed() confusion the
+    // theme button had.
+    kit::add(&mut content, kitbutton::button("Item " + to_string(i), i, kit::fixed(kit::scale_of(48)), kit::fill(1), &btn_style(th)));
     i += 1;
   }
   var ar = kit::rtl(kit::box_row(tk.sp2, kit::pad2(tk.sp1, tk.sp1)));
