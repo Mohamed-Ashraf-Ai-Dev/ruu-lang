@@ -37,6 +37,17 @@ export class BadArg extends Error {
   }
 }
 
+// THE RULE, IN ONE SENTENCE, AND THE ONE PLACE THE INTERPRETER'S DOORS READ IT FROM.
+// A `string` is UTF-8 text and holds no U+0000; `bytes` is the type that can hold one. Every
+// conversion from bytes to a string refuses a NUL with the code `std::nul_in_string`, naming the
+// door and the way to keep the bytes. The sentence is duplicated in compiler/backend/runtime.js
+// (copied verbatim into js artifacts) and in compiler/backend/llvm.js (interpolated into the C
+// runtime), and tests/nul_boundary_set.test.js asserts the three copies are byte-identical.
+export const NUL_IN_STRING = 'a string is UTF-8 text and holds no U+0000; bytes is the type that can hold one';
+export function nulRefusal(door, remedy) {
+  throw new BadArg('std::nul_in_string', `${door}: ${NUL_IN_STRING} - ${remedy}`);
+}
+
 // Wraps an implementation so that bad input becomes an Err value.
 export function safe(fn) {
   return (...args) => {

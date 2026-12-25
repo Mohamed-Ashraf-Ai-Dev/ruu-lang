@@ -7,8 +7,9 @@
 // runs the same programs, and asserts the behaviour the page documents. A failure here means
 // "update the FFI page", never "the fix is wrong".
 //
-// The three sections are 2 (a NUL in a buffer), 3 (binary::to_utf8 on a NUL) and 4 (no bionic
-// headers for the Android target). Section 1, a borrowed string, is no longer a trap: the C ABI now
+// The open sections are 2 (a NUL in a buffer) and 4 (no bionic headers for the Android target).
+// Section 3, binary::to_utf8 on a NUL, is CLOSED: the page's section is gone and the assertion below
+// holds the rule in its place, on the interpreter and on the native backend. Section 1, a borrowed string, is no longer a trap: the C ABI now
 // makes the declaration say who owns a string result and copies a borrowed one - tests/ffi_borrowed_return.test.js. Without zig neither the C library nor the llvm
 // build exists, and the test skips with that reason rather than passing.
 import test from 'node:test';
@@ -111,25 +112,29 @@ test('section 2: the same NUL-carrying buffer arrives cut through owned string a
 
 const TO_UTF8 = 'fn main() {\n  let b = binary::concat(binary::from_utf8("a"), binary::zero(1));\n  match binary::to_utf8(b) {\n    Ok(s) => { print("ok, " + to_string(string::byte_len(s)) + " byte(s)"); }\n    Err(e) => { print("err " + e.code); }\n  }\n}\n';
 
-test('section 3: binary::to_utf8 accepts a NUL on the interpreter', () => {
-  const app = join(dir, 'utf8interp.ruu');
-  writeFileSync(app, TO_UTF8);
-  const r = sh(process.execPath, [cli, 'run', app], { cwd: dir });
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, 'ok, 2 byte(s)\n');
-});
-
-test('section 3: binary::to_utf8 traps on a NUL under llvm', { skip }, () => {
-  // A failure here means the defect is fixed: delete section 3 of docs/FFI.md and this test.
-  const app = join(dir, 'utf8llvm.ruu');
-  writeFileSync(app, TO_UTF8);
-  const out = join(dir, 'utf8llvm');
-  const built = sh(process.execPath, [cli, 'build', app, '--backend=llvm', `--out=${out}`], { cwd: root });
-  assert.equal(built.status, 0, built.stderr);
-  const r = sh(join(out, 'program'), [], { cwd: dir });
-  assert.equal(r.status, 1, `expected the documented trap, got ${r.status}: ${r.stdout}`);
-  assert.match(r.stderr, /binary::to_utf8: a NUL character in a string is not supported on this backend/);
-});
+// SECTION 3 IS CLOSED, and this is the assertion that replaces its two. The page used to document a
+// split - the interpreter accepted a NUL from binary::to_utf8 and llvm trapped - and the two tests
+// here asserted each half. Both halves are now wrong, and the replacement asserts the rule instead:
+// the SAME program prints the SAME line on the interpreter and on the native backend, an Err whose
+// code is std::nul_in_string. A failure here means the rule moved, and the page with it.
+for (const backend of ['interp', 'llvm']) {
+  test(`section 3 is closed: binary::to_utf8 refuses a NUL with std::nul_in_string on ${backend}`, { skip: backend === 'llvm' ? skip : false }, () => {
+    const app = join(dir, `utf8${backend}.ruu`);
+    writeFileSync(app, TO_UTF8);
+    if (backend === 'interp') {
+      const r = sh(process.execPath, [cli, 'run', app], { cwd: dir });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout, 'err std::nul_in_string\n');
+      return;
+    }
+    const out = join(dir, 'utf8llvm');
+    const built = sh(process.execPath, [cli, 'build', app, '--backend=llvm', `--out=${out}`], { cwd: root });
+    assert.equal(built.status, 0, built.stderr);
+    const r = sh(join(out, 'program'), [], { cwd: dir });
+    assert.equal(r.status, 0, `expected an Err, not a trap: ${r.status} ${r.stdout}`);
+    assert.equal(r.stdout, 'err std::nul_in_string\n');
+  });
+}
 
 test('section 4: the Android cross toolchain has no bionic headers', { skip }, () => {
   // A failure in the first half means the headers arrived in the toolchain: delete section 4 of

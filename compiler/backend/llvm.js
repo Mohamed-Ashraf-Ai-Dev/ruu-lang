@@ -28,6 +28,12 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve as resolvePath, relative, dirname, basename } from 'node:path';
+
+// THE RULE, IN ONE SENTENCE. The same sentence lives in std/values.js (the interpreter's doors) and
+// in compiler/backend/runtime.js (the js backend's), because neither can import this module; the
+// copies are asserted identical by tests/nul_boundary_set.test.js. Here it is interpolated into the C
+// runtime as RUU_NUL_IN_STRING so the C doors read it from one place too.
+const NUL_IN_STRING = 'a string is UTF-8 text and holds no U+0000; bytes is the type that can hold one';
 import { fileURLToPath } from 'node:url';
 import { UnsupportedByBackend, BackendRefusal, BackendEnvironmentRefusal } from './errors.js';
 import { UNICODE_CASE_C } from './unicode_case.js';
@@ -7459,10 +7465,8 @@ export class Generator {
 
   // A UTF-8 string literal as a private global, escaped the way LLVM's c"..." form wants.
   stringGlobal(s) {
-    // Strings are NUL-terminated C strings here, so a literal with an embedded NUL would be silently
-    // cut short (and an fs path built from it would name a different file). Refuse it, as
-    // io::read_line and fs::read_text already refuse NUL input.
-    if (s.includes('\0')) throw new BackendRefusal('a string literal holds a NUL byte (\\u{0}), which a string cannot hold in the llvm and wasm backends');
+    // A literal holding a NUL never reaches a backend: compiler/lexer/lexer.js refuses it with E0400
+    // on every backend, because the rule is about the source text rather than about this backend.
     const hit = this.strings.get(s);
     if (hit) return hit;
     const bytes = Buffer.from(s, 'utf8');
@@ -11524,7 +11528,7 @@ FnGen.prototype.exprInner = function (e) {
     }
     case 'BoolLit': return new V('i1', e.value ? '1' : '0', 'bool', e.ty);
     case 'StringLit':
-      if (e.value.includes('\0')) throw new UnsupportedByBackend('llvm', e, 'a string literal holds a NUL byte, which a string cannot hold in the llvm and wasm backends');
+      // The lexer refuses a literal NUL on every backend (E0400); nothing to do here.
       return new V('ptr', this.g.stringGlobal(e.value), 'string', e.ty);
     case 'Interp': {
       // "a={x}": text parts become string globals; expr parts render through the same
@@ -14514,6 +14518,9 @@ const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm bac
 // program was BUILT for, not the one whose text this is: the same C runtime serves both, and
 // compiler/backend/wasm.js defines this as "wasm" before including it. Hard-coding "llvm" here
 // made a wasm build's trap tell the reader to look at a backend the program was not built with.
+// The one sentence every NUL door refuses with, defined outside the backend-name block so a wasm
+// build gets it too (that block is skipped when RUU_BACKEND_NAME is already defined).
+#define RUU_NUL_IN_STRING "${NUL_IN_STRING}"
 #ifndef RUU_BACKEND_NAME
 #define RUU_BACKEND_NAME "llvm"
 #endif
@@ -16415,7 +16422,7 @@ char* ruu_rt_c_strn(const char* p, int64_t n, const char* file, int32_t line, in
   if (n < 0 || (n > 0 && !p)) ruu_rt_trap(file, line, col, "extern", "a C callback passed a bad string pointer or length");
   if (!p) n = 0;
   for (int64_t i = 0; i < n; i++)
-    if (p[i] == 0) ruu_rt_trap(file, line, col, "extern", "a C callback string contains a NUL byte");
+    if (p[i] == 0) ruu_rt_trap(file, line, col, "std", "std::nul_in_string: a C callback string: " RUU_NUL_IN_STRING " - the callback signature returns no Result, so this door traps rather than returning one");
   char* s = ruu_xmalloc((size_t)n + 1);
     memcpy(s, n ? p : "", (size_t)n);
   s[n] = 0;
@@ -19148,7 +19155,7 @@ char* ruu_std_bin_to_utf8(const char* b, const char* file, int32_t line, int32_t
     if (i + w > n) return std_err("binary::bad_utf8", "the bytes are not valid UTF-8");
     for (int k = 1; k < w; k++) { if ((p[i + k] & 0xc0) != 0x80) return std_err("binary::bad_utf8", "the bytes are not valid UTF-8"); cp = (cp << 6) | (p[i + k] & 63); }
     if (w > 1 && (cp < mn || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))) return std_err("binary::bad_utf8", "the bytes are not valid UTF-8");
-    if (cp == 0) ruu_rt_trap(file, line, col, "std", "binary::to_utf8: a NUL character in a string is not supported on this backend");
+    if (cp == 0) return std_err("std::nul_in_string", "binary::to_utf8: " RUU_NUL_IN_STRING " - keep the value as bytes, which is the type that holds one");
     i += w;
   }
   return std_ok_ptr(dup_range((const char*)p, n));
@@ -22602,14 +22609,11 @@ static void std_stdin_load(void) {
   g_stdin = out;
   g_stdin_len = o;
 }
+// NULL means the input holds a NUL: stdin is a door like any other, so the caller turns that into
+// the same Err every other door returns rather than dying where the bytes arrived.
 static char* std_stdin_take(size_t from, size_t to, const char* what, const char* file, int32_t line, int32_t col) {
-  for (size_t i = from; i < to; i++) {
-    if (g_stdin[i] == 0) {
-      char msg[96];
-      snprintf(msg, sizeof msg, "%s: the input holds a NUL byte, which this backend cannot represent", what);
-      ruu_rt_trap(file, line, col, "std", msg);
-    }
-  }
+  (void)file; (void)line; (void)col; (void)what;
+  for (size_t i = from; i < to; i++) if (g_stdin[i] == 0) return NULL;
   return dup_range((const char*)g_stdin + from, to - from);
 }
 char* ruu_std_io_read_line(const char* file, int32_t line, int32_t col) {
@@ -22620,12 +22624,14 @@ char* ruu_std_io_read_line(const char* file, int32_t line, int32_t col) {
   size_t stop = end;
   size_t next = end < g_stdin_len ? end + 1 : end;
   char* text = std_stdin_take(g_stdin_at, stop, "io::read_line", file, line, col);
+  if (!text) return std_err("std::nul_in_string", "io::read_line: " RUU_NUL_IN_STRING " - read stdin as bytes with fs::read_bytes");
   g_stdin_at = next;
   return std_ok_ptr(text);
 }
 char* ruu_std_io_read_all(const char* file, int32_t line, int32_t col) {
   std_stdin_load();
   char* text = std_stdin_take(g_stdin_at, g_stdin_len, "io::read_all", file, line, col);
+  if (!text) return std_err("std::nul_in_string", "io::read_all: " RUU_NUL_IN_STRING " - read stdin as bytes with fs::read_bytes");
   g_stdin_at = g_stdin_len;
   return std_ok_ptr(text);
 }
@@ -23573,7 +23579,8 @@ static char* net_call(const char* method, const char* url, const char* body, lon
   }
   const unsigned char* bd = buf + at + 4;
   size_t bn = n - (at + 4);
-  if (memchr(bd, 0, bn) || !net_valid_utf8(bd, bn)) { free(buf); return std_err("net::not_utf8", "the body is not valid UTF-8 text without NUL bytes"); }
+  if (memchr(bd, 0, bn)) { free(buf); return std_err("std::nul_in_string", "net reply body: " RUU_NUL_IN_STRING " - read the reply with net::_fetch_raw, which hands back bytes"); }
+  if (!net_valid_utf8(bd, bn)) { free(buf); return std_err("net::not_utf8", "the body is not valid UTF-8 text"); }
   size_t from = (bn >= 3 && bd[0] == 0xEF && bd[1] == 0xBB && bd[2] == 0xBF) ? 3 : 0;
   char* t = dup_range((const char*)bd + from, bn - from);
   free(buf);
@@ -24133,7 +24140,8 @@ char* ruu_std_net_ws_recv_text(int64_t fdv) {
   if (r == -2) return std_err("std::timeout", "no message within 10 seconds");
   if (r == -3) return std_err("net::too_large", "the message is over 16 MiB");
   if (r != 1) return std_err("net::io", g_net_msg);
-  if ((len > 0 && memchr(buf, 0, (size_t)len)) || !net_valid_utf8(buf, (size_t)len)) { free(buf); return std_err("net::not_utf8", "the message is not valid UTF-8 text without NUL bytes"); }
+  if (len > 0 && memchr(buf, 0, (size_t)len)) { free(buf); return std_err("std::nul_in_string", "net message: " RUU_NUL_IN_STRING " - read the message with net::_fetch_raw, which hands back bytes"); }
+  if (!net_valid_utf8(buf, (size_t)len)) { free(buf); return std_err("net::not_utf8", "the message is not valid UTF-8 text"); }
   size_t from = (len >= 3 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF) ? 3 : 0;
   char* t = dup_range((const char*)buf + from, (size_t)len - from);
   free(buf);
@@ -25675,7 +25683,7 @@ char* ruu_std_fs_read_text(const char* p, const char* file, int32_t line, int32_
   if (!ok) return fs_errno(en, p);
   if (!fs_valid_utf8(b, n)) { free(b); return fs_errv("fs::not_utf8", "file is not valid UTF-8: %s", p); }
   size_t from = (n >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF) ? 3 : 0;
-  if (memchr(b + from, 0, n - from)) { free(b); std_value_trap(file, line, col, "fs::read_text: the file contains a NUL byte, which a string cannot hold in the " RUU_BACKEND_NAME " backend (std::bad_arg)"); }
+  if (memchr(b + from, 0, n - from)) { free(b); return std_err("std::nul_in_string", "fs::read_text: " RUU_NUL_IN_STRING " - read the file with fs::read_bytes"); }
   char* t = dup_range((const char*)b + from, n - from);
   free(b);
   return std_ok_ptr(t);

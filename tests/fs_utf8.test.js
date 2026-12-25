@@ -18,7 +18,10 @@ const src = `fn main() {
   }
 }`;
 writeFileSync(join(dir, 'prog.ruu'), src);
-writeFileSync(join(dir, 'payload.bin'), Buffer.from([0x00, 0xff, 0x10, 0x80, 0x7f]));
+// No NUL in this fixture: a NUL has its own refusal (std::nul_in_string, tested below), and this
+// test is about bytes that are not UTF-8 at all. Mixing the two would let one refusal stand in for
+// the other and neither assertion would mean what its name says.
+writeFileSync(join(dir, 'payload.bin'), Buffer.from([0xff, 0x10, 0x80, 0x7f]));
 
 function both() {
   const interp = spawnSync(process.execPath, [join(process.cwd(), 'bin', 'ruu.js'), 'run', join(dir, 'prog.ruu')], { encoding: 'utf8', cwd: dir });
@@ -33,6 +36,13 @@ test('invalid UTF-8 is an error value on both backends, not repaired text', () =
   const { interp, js } = both();
   assert.equal(interp.stdout.trim(), 'fs::not_utf8', interp.stderr);
   assert.equal(js.stdout.trim(), 'fs::not_utf8', js.stderr);
+});
+
+test('a NUL is std::nul_in_string on both backends, and it wins over an invalid byte', () => {
+  writeFileSync(join(dir, 'payload.bin'), Buffer.from([0x00, 0xff, 0x10]));
+  const { interp, js } = both();
+  assert.equal(interp.stdout.trim(), 'std::nul_in_string', interp.stderr);
+  assert.equal(js.stdout.trim(), 'std::nul_in_string', js.stderr);
 });
 
 test('valid UTF-8 still reads, and the two agree', () => {

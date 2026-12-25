@@ -289,12 +289,11 @@ Capacity bounds the message count. The bytes buffer is a fixed ring of
 `clamp(capacity * 1024, 64 KiB, 16 MiB)` bytes, each message costing its length plus
 4 bytes. A send blocks while the count or the free bytes would be exceeded. A message
 larger than the ring minus 4 bytes could never fit, so it traps (`exceeds the channel
-limit`) instead of blocking forever. A string travels as UTF-8; embedded NUL characters
-and the empty string are kept. There is no timeout and no select. The interpreter, Node js
+limit`) instead of blocking forever. A string travels as UTF-8; the empty string is kept, and
+a string holds no NUL character on any backend (SPEC S2.7), so a channel cannot carry one.
+There is no timeout and no select. The interpreter, Node js
 and native LLVM (Linux and macOS) run these operations with the same output and the same
-traps, including the `exceeds the channel limit` trap and the byte-budget blocking. A native
-string cannot hold a NUL character (the llvm backend already refuses such a literal), so the
-NUL case applies to the interpreter and js only. WASM, Android, Windows and the browser target
+traps, including the `exceeds the channel limit` trap and the byte-budget blocking. WASM, Android, Windows and the browser target
 have no threads and refuse these operations by name, as they do the int64 ones. Tests:
 `tests/concurrency_payloads.test.js`, `tests/concurrency_payloads_native.test.js`.
 

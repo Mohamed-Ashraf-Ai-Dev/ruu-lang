@@ -22,7 +22,7 @@
 
 import { readFileSync, writeFileSync, appendFileSync, existsSync, statSync, readdirSync, readlinkSync, mkdirSync, rmSync, rmdirSync, renameSync, realpathSync, lstatSync, openSync, readSync, closeSync } from 'node:fs';
 import { resolve, join, basename, dirname, sep, isAbsolute } from 'node:path';
-import { BadArg, safe, ok, int64 } from './values.js';
+import { BadArg, safe, ok, int64, nulRefusal } from './values.js';
 
 const checkPath = (p, what = 'path') => {
   if (typeof p !== 'string') throw new BadArg('std::bad_arg', `${what} must be a string`);
@@ -124,6 +124,9 @@ export function register(reg) {
     // promises exact values must not do. `fs::read_bytes` is there for bytes.
     return attempt(p, () => {
       const bytes = readFileSync(path);
+      // A NUL is valid UTF-8, so the decoder accepts it; the rule is the language's, not the
+      // decoder's. `fs::read_bytes` is the door for a file whose bytes are not text.
+      if (bytes.includes(0)) nulRefusal('fs::read_text', 'read the file with fs::read_bytes');
       try {
         return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
       } catch {
