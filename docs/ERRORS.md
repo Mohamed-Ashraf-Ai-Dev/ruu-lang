@@ -580,6 +580,14 @@ Message: `field '...' of generic struct '...' cannot have a default value: a def
 
 **What to do:** A generic struct cannot carry a default, because its field types are only known once it is instantiated: name the field in the literal, or give the concrete type a non-generic constructor that fills it.
 
+#### `E0242` a trait method and its implementation disagree about a parameter name
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `method '...' names parameter ... '...' in trait '...' but '...' in this implementation; a caller that holds the trait writes '...', so the two must agree`
+
+**What to do:** A trait and the implementation of its method must use the same parameter names, because a caller that holds the trait writes the name the trait declares: rename one side to match the other.
+
 ### E03xx: mutability, secret values, unsafe
 
 #### `E0300` cannot mutate or borrow through a shared reference
