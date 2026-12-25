@@ -42,25 +42,43 @@ const SCREEN_SETTINGS: int64 = 1;
 
 // ---- alarms: the platform calls, over the plan app:: made -------------------------------------
 
-fn schedule_alarms(pl: &prayer::Place, t: &prayer::Times, n: &app::Now, enabled: bool) -> string {
-  var i: int64 = 0;
-  while i < prayer::PRAYERS {
-    match channel::alarm_cancel(app::alarm_id(i)) { Ok(_) => { }, Err(e) => { } }
-    i += 1;
-  }
-  if !enabled { return "off"; }
-  let plans = app::plan_alarms(t, n);
-  var kind = "";
-  var i2: uint64 = 0;
-  while i2 < plans.len() {
-    let p = plans[i2];
-    match channel::alarm_set(p.at_ms, app::alarm_id(p.slot), app::alarm_title(p.slot, pl.name), app::alarm_body(p.slot)) {
-      Ok(k) => { if i2 == 0 { kind = k; } }
-      Err(e) => { print("mawaqit alarm_error=" + e.code + " " + e.message); }
+fn schedule_alarms(pl: &prayer::Place, meth: &prayer::Method, n: &app::Now, enabled: bool) -> string {
+  // Cancel what this app armed before, read from the platform's own list: a fixed per-slot id used to
+  // be cancelled by name, which cannot work once tomorrow's alarms exist beside today's.
+  var cancelled: int64 = 0;
+  match channel::alarm_list() {
+    Ok(list) => {
+      var k: uint64 = 0;
+      while k < list.len() {
+        if app::is_ours(list[k].id) {
+          match channel::alarm_cancel(list[k].id) { Ok(_) => { cancelled += 1; }, Err(e) => { } }
+        }
+        k += 1;
+      }
     }
-    i2 += 1;
+    Err(e) => { print("mawaqit alarm_list_error=" + e.code); }
   }
-  return "armed=" + to_string(plans.len() as int64) + " kind=" + kind;
+  if !enabled { return "off cancelled=" + to_string(cancelled); }
+  var armed: int64 = 0;
+  var kind = "";
+  // Today's remaining prayers, then tomorrow whole: a phone that is not opened tomorrow still gets
+  // its adhan, and the daily job re-arms the day after.
+  var day: int64 = 0;
+  while day < 2 {
+    let plans = app::plan_day(pl, meth, n, day);
+    var i2: uint64 = 0;
+    while i2 < plans.len() {
+      let p = plans[i2];
+      let id = app::alarm_id_on(n.days + day, p.slot);
+      match channel::alarm_set(p.at_ms, id, app::alarm_title(p.slot, pl.name), app::alarm_body(p.slot)) {
+        Ok(k) => { if armed == 0 { kind = k; } armed += 1; }
+        Err(e) => { print("mawaqit alarm_error=" + e.code + " " + e.message); }
+      }
+      i2 += 1;
+    }
+    day += 1;
+  }
+  return "armed=" + to_string(armed) + " kind=" + kind + " cancelled=" + to_string(cancelled);
 }
 
 // ---- permissions: asked once, and reported ------------------------------------------------------
@@ -302,6 +320,18 @@ fn run_ui() {
     if up == 0 { unsafe { ruu_gfx_sleep(10); } }
     tries += 1;
   }
+  if up == 0 {
+    // NO SURFACE: the wrapper started the program with no activity, which is what a periodic job
+    // does. Arm the next day's alarms, say so, and leave. Drawing into nothing and looping forever
+    // is the one thing a job must not do.
+    let st0 = app::load_settings();
+    let pl0 = places::at(st0.city);
+    let meth0 = app::method_at(st0.method);
+    let n0 = app::now_local();
+    let line0 = schedule_alarms(&pl0, &meth0, &n0, st0.notify);
+    print("mawaqit headless=1 city=" + pl0.key + " alarm " + line0);
+    return;
+  }
   var sw = unsafe { ruu_gfx_width() };
   var sh = unsafe { ruu_gfx_height() };
   if sw < 240 { sw = 1080; }
@@ -323,10 +353,16 @@ fn run_ui() {
   var meth = app::method_at(st.method);
   var t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
   var next = prayer::next_slot(&t, n.minute);
-  var alarm_line = schedule_alarms(&pl, &t, &n, st.notify);
+  var alarm_line = schedule_alarms(&pl, &meth, &n, st.notify);
   print("mawaqit start city=" + pl.key + " method=" + meth.key + " date=" + to_string(n.y) + "-" + to_string(n.m) + "-" + to_string(n.d) + " minute=" + to_string(n.minute) + " next=" + to_string(next) + " alarm " + alarm_line);
 
   ask_permissions();
+  // A daily job that runs the program with no surface, so the alarms are re-armed on a phone that is
+  // not opened. Twelve hours, not twenty-four: two chances a day to notice a device that dropped them.
+  match channel::work_periodic("mawaqit_rearm", 720) {
+    Ok(b) => { print("mawaqit work rearm=" + to_string(b)); }
+    Err(e) => { print("mawaqit work rearm_error=" + e.code + " " + e.message); }
+  }
   let hook = test_hook();
   if hook != "none" { print("mawaqit hook=" + hook); }
 
@@ -344,7 +380,7 @@ fn run_ui() {
       if n.days != last_day {
         last_day = n.days;
         t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
-        alarm_line = schedule_alarms(&pl, &t, &n, st.notify);
+        alarm_line = schedule_alarms(&pl, &meth, &n, st.notify);
         print("mawaqit day_roll " + to_string(n.y) + "-" + to_string(n.m) + "-" + to_string(n.d) + " alarm " + alarm_line);
       }
     }
@@ -361,7 +397,7 @@ fn run_ui() {
             pl = places::at(st.city);
             t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
             next = prayer::next_slot(&t, n.minute);
-            alarm_line = schedule_alarms(&pl, &t, &n, st.notify);
+            alarm_line = schedule_alarms(&pl, &meth, &n, st.notify);
             print("mawaqit city=" + pl.key + " alarm " + alarm_line);
           } else if inside(&settings_rect(sw, sh, k), e.x, e.y) {
             screen = SCREEN_SETTINGS;
@@ -375,7 +411,7 @@ fn run_ui() {
             pl = places::at(st.city);
             t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
             next = prayer::next_slot(&t, n.minute);
-            alarm_line = schedule_alarms(&pl, &t, &n, st.notify);
+            alarm_line = schedule_alarms(&pl, &meth, &n, st.notify);
             print("mawaqit city=" + pl.key + " alarm " + alarm_line);
           } else if inside(&settings_row(sw, sh, k, 1), e.x, e.y) {
             st.method = (st.method + 1) % app::method_count();
@@ -383,12 +419,12 @@ fn run_ui() {
             meth = app::method_at(st.method);
             t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
             next = prayer::next_slot(&t, n.minute);
-            alarm_line = schedule_alarms(&pl, &t, &n, st.notify);
+            alarm_line = schedule_alarms(&pl, &meth, &n, st.notify);
             print("mawaqit method=" + meth.key + " alarm " + alarm_line);
           } else if inside(&settings_row(sw, sh, k, 2), e.x, e.y) {
             st.notify = !st.notify;
             app::save_settings(&st);
-            alarm_line = schedule_alarms(&pl, &t, &n, st.notify);
+            alarm_line = schedule_alarms(&pl, &meth, &n, st.notify);
             print("mawaqit notify=" + to_string(st.notify) + " alarm " + alarm_line);
           } else if inside(&settings_row(sw, sh, k, 3), e.x, e.y) {
             st.twelve = !st.twelve;

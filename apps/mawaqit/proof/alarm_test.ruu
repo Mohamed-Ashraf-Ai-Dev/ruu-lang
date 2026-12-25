@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The alarm plan: which prayers get armed, at which instant, and that today's and tomorrow's do not
+// collide. The app's headline feature is a notification that arrives at a time, so a plan that arms
+// the wrong slot or overwrites tomorrow with today is the failure this holds down.
+import app;
+import prayer;
+import places;
+
+fn test_today_skips_what_has_passed() {
+  let pl = places::at(2);
+  let meth = prayer::egyptian();
+  let t = prayer::times_for(&pl, &meth, 2026, 12, 25);
+  // 1798174800 is 2026-12-25T05:00Z, which is 07:00 in Cairo: Fajr (05:17) and Sunrise (06:50)
+  // have gone, so four prayers are ahead and Sunrise is never armed.
+  let n = app::now_at(1798174800 * 1000);
+  assert(n.minute == 7 * 60);
+  let plans = app::plan_day(&pl, &meth, &n, 0);
+  assert(plans.len() as int64 == 4);
+  assert(plans[0].slot == 2);   // Dhuhr, the first one still ahead
+  var i: uint64 = 0;
+  while i < plans.len() {
+    assert(prayer::is_prayer(plans[i].slot));
+    // Each armed instant is the prayer's own minute of that day, and none of them is in the past.
+    // The armed instant is the prayer's local minute of that day, converted to UTC by the zone's
+    // offset for the date - the same table the app reads on the phone.
+    let off = prayer::offset_seconds(2026, 12, 25);
+    let want = (n.days * 86400 + prayer::slot_minutes(&t, plans[i].slot) * 60 - off) * 1000;
+    assert(plans[i].at_ms == want);
+    assert(plans[i].at_ms > 1798174800 * 1000);
+    i += 1;
+  }
+  // After Isha there is nothing left today.
+  let late = app::now_at((n.days * 86400 + (prayer::slot_minutes(&t, 5) + 1) * 60) * 1000);
+  assert(app::plan_day(&pl, &meth, &late, 0).len() == 0);
+}
+
+fn test_tomorrow_is_armed_whole() {
+  let pl = places::at(2);
+  let meth = prayer::egyptian();
+  let n = app::now_at(1798174800 * 1000);
+  let tomorrow = app::plan_day(&pl, &meth, &n, 1);
+  assert(tomorrow.len() as int64 == 5);   // five prayers, no sunrise
+  var i: uint64 = 0;
+  while i < tomorrow.len() {
+    assert(tomorrow[i].at_ms > n.days * 86400 * 1000);
+    i += 1;
+  }
+}
+
+fn test_ids_are_unique_per_day_and_ours() {
+  let n = app::now_at(1798174800 * 1000);
+  let a = app::alarm_id_on(n.days, 0);
+  let b = app::alarm_id_on(n.days + 1, 0);
+  assert(a != b);
+  assert(app::is_ours(a));
+  assert(app::is_ours(b));
+  assert(!app::is_ours("some_other_app"));
+}
+
+fn test_umm_al_qura_isha_follows_maghrib() {
+  let pl = places::at(0);
+  let n = app::now_at(1798174800 * 1000);
+  let u = app::plan_day(&pl, &prayer::umm_al_qura(), &n, 1);
+  assert(u.len() as int64 == 5);
+  // The last one armed is Isha, and it is 90 minutes after Maghrib by that method.
+  let isha = u[u.len() - 1];
+  let maghrib = u[u.len() - 2];
+  assert(isha.slot == 5);
+  assert(isha.at_ms - maghrib.at_ms == 90 * 60000);
+}
