@@ -127,3 +127,29 @@ fn main() { print(to_string(H)); }
   assert.match(out, /unknown name 'string::byte_at'/, out);
   assert.doesNotMatch(out, /Cannot read properties|Cannot mix BigInt/, out);
 });
+
+test('a compile-time hash matches the published FNV-1a 32-bit vectors', () => {
+  // The point of an example like this is that a person can check it. FNV-1a 32-bit of "" is
+  // 0x811c9dc5 and of "foobar" is 0xbf9cf968, both published; the program never runs the loop,
+  // because the values are computed while it is compiled.
+  agree(`
+fn fnv1a32(text: string) -> int64 {
+  let b = binary::from_utf8(text);
+  let n = binary::len(b) as int64;
+  var h: int64 = 2166136261;
+  var i: int64 = 0;
+  while (i < n) {
+    let byte = match binary::get(b, i as uint64) {
+      Result::Ok(v) => v as int64,
+      Result::Err(_) => 0 as int64,
+    };
+    h = ((h ^ byte) * 16777619) & 4294967295;
+    i = i + 1;
+  }
+  return h;
+}
+comptime const EMPTY: int64 = fnv1a32("");
+comptime const FOO: int64 = fnv1a32("foobar");
+fn main() { print(to_string(EMPTY)); print(to_string(FOO)); }
+`, '2166136261\n3214735720\n');
+});

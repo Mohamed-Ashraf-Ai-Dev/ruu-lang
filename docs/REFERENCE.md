@@ -723,6 +723,11 @@ compile time - pure computation over values and other constants - and it may not
 clock, the program's arguments or the network: that work happens at run time, and a comptime
 constant that needs it is refused by name and position (E0245) rather than quietly deferred. A
 comptime value must be a number, a string, a bool or `none`, because it becomes a literal.
+
+The use that makes it worth having is a hash or a table you would otherwise compute by hand: an
+FNV-1a 32-bit loop written as an ordinary function, called once as
+`comptime const FORMAT_ID: int64 = fnv1a32("order:v1:item,qty,price")`, costs nothing at run time
+and can be checked against the published vectors for the empty string and for `"foobar"`.
 ## 4. Functions, parameters, references and `&mut`
 
 A function is `fn name(params) -> Ret { body }`; without `-> Ret` it returns `()`. Parameters
