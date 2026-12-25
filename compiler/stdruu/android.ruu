@@ -165,6 +165,37 @@ pub fn keyboard_text() -> string {
   }
 }
 
+// Ask the keyboard for a kind of field: "text" (the default), "number", "decimal", "phone",
+// "email", "password" or "multiline". True only when the wrapper applied it and said so in
+// kbd_text.txt's header, which carries the kind as its third field. An old wrapper writes two
+// header fields and ignores the request, so this answers false and the program can fall back to
+// treating the text as prose instead of silently getting the wrong keyboard.
+pub fn keyboard_type(kind: string) -> bool {
+  match dir_inner() {
+    Err(e) => { return false; }
+    Ok(dir) => {
+      let id = to_string(time::now_millis());
+      match fs::write_text(dir + "/kbd_req.txt", id + " type " + kind) {
+        Err(e) => { return false; }
+        Ok(_) => { }
+      }
+      let t0 = time::now_millis();
+      while time::now_millis() - t0 < 2000 {
+        os::sleep(50);
+        match fs::read_text(dir + "/kbd_text.txt") {
+          Ok(t) => {
+            let lines = string::split(t, "\n");
+            let head = string::split(lines[0], " ");
+            if head.len() >= 3 && head[2] == kind { return true; }
+          }
+          Err(e) => { }
+        }
+      }
+      return false;
+    }
+  }
+}
+
 // True once the user pressed the keyboard's action key (Done/Enter) for the current text.
 pub fn keyboard_done() -> bool {
   match dir_inner() {

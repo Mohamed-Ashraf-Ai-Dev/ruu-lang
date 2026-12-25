@@ -1,0 +1,11 @@
+import android;
+
+// Asking the keyboard for a kind of field, and being told whether the wrapper it is running inside
+// knows how. A password field that is really prose shows the password and offers it to the keyboard's
+// dictionary; a numeric field that is really prose shows the wrong keys. Both are wrong behaviour, not
+// missing behaviour, which is why the answer is a bool the program must look at.
+fn main() {
+  print("number=" + to_string(android::keyboard_type("number")));
+  print("password=" + to_string(android::keyboard_type("password")));
+  print("text=[" + android::keyboard_text() + "]");
+}

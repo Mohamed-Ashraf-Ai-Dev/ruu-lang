@@ -1,0 +1,12 @@
+import android;
+
+// The system keyboard over the wrapper's file bridge: show it, read what was typed, read whether the
+// action key was pressed, clear it. This is the reading and writing side of that protocol; the
+// wrapper's hidden EditText is what puts text in kbd_text.txt.
+fn main() {
+  print("show=" + to_string(android::keyboard_show()));
+  print("text=[" + android::keyboard_text() + "]");
+  print("done=" + to_string(android::keyboard_done()));
+  print("clear=" + to_string(android::keyboard_clear()));
+  print("after_clear=[" + android::keyboard_text() + "]");
+}
