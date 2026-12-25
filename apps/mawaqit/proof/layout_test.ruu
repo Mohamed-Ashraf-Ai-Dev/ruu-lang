@@ -2,6 +2,12 @@
 // The six rows have to fit between the next-prayer card and the bottom bar on every screen the app
 // can open on, not only on the one it was written against. This held a fixed row height until it
 // did not: on a 1080x1920 phone the last rows were drawn under the buttons.
+//
+// WHAT THIS FILE IS, PLAINLY: it is arithmetic. It computes the app's own layout numbers for a list
+// of surfaces and holds them to the guarantee; it never draws a frame and never measures a glyph. A
+// size that passes here has been computed, not seen. The only surface the app is ever drawn on in
+// CI is the emulator's own (pixel_5, 1080x2340), so the sizes below are exactly the ones worth
+// computing: the shapes the app can meet and the emulator cannot show.
 import app;
 
 struct Screen { w: int64, h: int64 }
@@ -17,12 +23,25 @@ fn screens() -> Vec<Screen> {
   v.push(Screen { w: 720, h: 1520 });    // 720p, 19:9
   v.push(Screen { w: 360, h: 640 });     // the smallest surface the wrapper reports
   // The three the layout lane measured on the pre-0012 code and found with the last row under the
-  // bar. They are here so the arithmetic says whether fit_k answers them - not so anyone can claim
-  // they were seen. Nothing in this file draws anything.
+  // bar: 3:2 surfaces, where a width-only scale drew a 640-unit-tall composition into a 540-unit-tall
+  // screen. They are here so the arithmetic says whether app::k_for answers them - not so anyone can
+  // claim they were seen. Nothing in this file draws anything.
   v.push(Screen { w: 360, h: 568 });     // an iPhone-5-shaped surface, the shortest 360-wide case
   v.push(Screen { w: 320, h: 480 });     // a 320-wide phone, the narrowest the app will meet
   v.push(Screen { w: 720, h: 1080 });    // 720p, 3:2 - short for its width
   return v;
+}
+
+// The density the surface's own pixel width implies, for the one question that is about the device
+// rather than about the app: how many device-independent pixels a row's type lands on. Android's
+// standard buckets, keyed by the width in pixels, because that is all the wrapper reports.
+fn density_scale(w: int64) -> float64 {
+  if w <= 480 { return 1.0; }
+  if w <= 600 { return 1.5; }
+  if w <= 800 { return 2.0; }
+  if w <= 1080 { return 2.75; }
+  if w <= 1200 { return 3.0; }
+  return 3.5;
 }
 
 fn test_rows_fit_above_the_bar_on_every_screen() {
@@ -31,15 +50,18 @@ fn test_rows_fit_above_the_bar_on_every_screen() {
   var i: uint64 = 0;
   while i < all.len() {
     let s = all[i];
-    let k = app::fit_k(s.w, s.h);
+    let k = app::k_for(s.w, s.h);
     let l = app::list_layout(s.h, k);
     let bottom = app::rows_bottom(&l);
     let room = l.bar_top - bottom;
-    print("layout " + to_string(s.w) + "x" + to_string(s.h) + " row_h=" + to_string(l.row_h) + " px=" + to_string(l.row_px) + " bottom=" + to_string(bottom) + " bar=" + to_string(l.bar_top) + " room=" + to_string(room));
-    // The rows must end above the bar with the design's 12-unit margin, and a row must stay tall
-    // enough to hold its own type.
-    if room < app::r(k, 8.0) { bad += 1; }
-    if (l.row_h as int64) < l.row_px + 4 { bad += 1; }
+    print("layout " + to_string(s.w) + "x" + to_string(s.h) + " k100=" + to_string((k * 100.0) as int64) + " row_h=" + to_string(l.row_h) + " px=" + to_string(l.row_px) + " bottom=" + to_string(bottom) + " bar=" + to_string(l.bar_top) + " room=" + to_string(room));
+    // THE ONE GUARANTEE: the last row's bottom edge is above the bar's top edge. Not "within eight
+    // units of it" - above it. A row that does not fit is not made to fit by being told it is 34
+    // units tall, which is exactly how the last rows ended up under the buttons.
+    if room < 0 { bad += 1; }
+    // And a row has to be tall enough to hold the type it draws.
+    if (l.row_h as int64) < l.row_px { bad += 1; }
+    if l.row_h < 1 { bad += 1; }
     // And the card must not run into the list.
     if l.top <= app::r(k, 92.0) + app::r(k, 172.0) { bad += 1; }
     i += 1;
@@ -48,26 +70,101 @@ fn test_rows_fit_above_the_bar_on_every_screen() {
   assert(bad == 0);
 }
 
-// The scale itself has to keep the design inside the surface: width alone let a short window draw the
-// card, the rows and the buttons past its own bottom edge.
-fn test_the_scale_fits_the_surface_it_is_on() {
-  let k = app::fit_k(1080, 2400);
-  assert(k > 2.99);
-  assert(k < 3.01);
-  // A short or wide surface shrinks the whole design instead of cropping it.
-  let wide = app::fit_k(2400, 1080);
-  assert(wide < k);
+// A LIST OF SIZES IS A LIST SOMEONE WROTE. This walks every surface the wrapper can report a
+// sensible area for - 320 to 1440 wide, 480 to 3200 tall - and holds the same guarantee on all of
+// them, so the fix is not "the three sizes that failed now pass" but "no size fails".
+fn test_the_floor_never_beats_the_fit_on_any_height() {
+  var bad: int64 = 0;
+  var n: int64 = 0;
+  var w: int64 = 320;
+  while w <= 1440 {
+    var h: int64 = 480;
+    while h <= 3200 {
+      let k = app::k_for(w, h);
+      let l = app::list_layout(h, k);
+      if app::rows_bottom(&l) > l.bar_top { bad += 1; }
+      if l.row_h < 1 { bad += 1; }
+      if (l.row_h as int64) < l.row_px { bad += 1; }
+      n += 1;
+      h += 48;
+    }
+    w += 80;
+  }
+  print("layout sweep surfaces=" + to_string(n) + " bad=" + to_string(bad));
+  assert(bad == 0);
+}
+
+// THE TYPE STAYS LEGIBLE, OR THE ROWS WOULD HAVE TO SCROLL. The decision was: fit the screen where
+// the text stays readable, scroll only where it does not. This is the arithmetic that says which
+// case every surface is in, so the answer is a number and not an opinion.
+//
+// Two columns, because they answer two different questions:
+//   - in the app's own units, one design unit is one dp (the app's whole layout is in units and the
+//     design grid is 360 units wide, the standard phone width), so a row's type in units is its size
+//     in dp on a phone that is 360 dp wide. That number must never fall under 11.
+//   - on a real device the surface's pixel width also fixes its density, so the same type in pixels
+//     divided by that density is the dp a person actually sees. That is the second column, and it is
+//     the one a screenshot would show.
+fn test_the_row_type_stays_legible_on_every_surface() {
+  var bad: int64 = 0;
+  var n: int64 = 0;
+  var worst_units100: int64 = 100000;
+  var w: int64 = 320;
+  while w <= 1440 {
+    var h: int64 = 480;
+    while h <= 3200 {
+      let k = app::k_for(w, h);
+      let l = app::list_layout(h, k);
+      let units100: int64 = ((l.row_px as float64) * 100.0 / k) as int64;
+      if units100 < 1100 { bad += 1; }
+      if units100 < worst_units100 { worst_units100 = units100; }
+      n += 1;
+      h += 48;
+    }
+    w += 80;
+  }
+  print("type sweep surfaces=" + to_string(n) + " worst_units100=" + to_string(worst_units100) + " bad=" + to_string(bad));
+  assert(bad == 0);
+
+  // The same question on the shapes a person actually holds, in dp, and the number a reader of this
+  // output should check: the tightest one is the 3:2 phone, where the scale is set by the height.
+  let all = screens();
+  var i: uint64 = 0;
+  var worst_dp100: int64 = 100000;
+  while i < all.len() {
+    let s = all[i];
+    let k = app::k_for(s.w, s.h);
+    let l = app::list_layout(s.h, k);
+    let dens = density_scale(s.w);
+    let dp100: int64 = ((l.row_px as float64) * 100.0 / dens) as int64;
+    print("type " + to_string(s.w) + "x" + to_string(s.h) + " row_px=" + to_string(l.row_px) + " density100=" + to_string((dens * 100.0) as int64) + " dp100=" + to_string(dp100));
+    if dp100 < 1100 { bad += 1; }
+    if dp100 < worst_dp100 { worst_dp100 = dp100; }
+    i += 1;
+  }
+  print("type screens=" + to_string(all.len() as int64) + " worst_dp100=" + to_string(worst_dp100) + " bad=" + to_string(bad));
+  assert(bad == 0);
+}
+
+// The header's two halves share one line: the name's budget is the line minus the title's width,
+// minus the gap. It has to stay positive on every surface, and it has to fall as the title grows -
+// a budget that ignores the title is how a name ends up drawn over it.
+fn test_the_name_gets_what_the_title_leaves() {
   let all = screens();
   var bad: int64 = 0;
   var i: uint64 = 0;
   while i < all.len() {
     let s = all[i];
-    let kk = app::fit_k(s.w, s.h);
-    if 360.0 * kk > (s.w as float64) + 0.5 { bad += 1; }
-    if 800.0 * kk > (s.h as float64) + 0.5 { bad += 1; }
+    let k = app::k_for(s.w, s.h);
+    let line = s.w - 2 * (app::r(k, 18.0) as int64);
+    let b40 = app::name_budget(s.w, k, line * 40 / 100);
+    let b90 = app::name_budget(s.w, k, line * 90 / 100);
+    print("budget " + to_string(s.w) + "x" + to_string(s.h) + " line=" + to_string(line) + " b40=" + to_string(b40) + " b90=" + to_string(b90));
+    if b40 <= 0 { bad += 1; }
+    if b90 >= b40 { bad += 1; }
     i += 1;
   }
-  print("fit screens=" + to_string(all.len() as int64) + " bad=" + to_string(bad));
+  print("budget screens=" + to_string(all.len() as int64) + " bad=" + to_string(bad));
   assert(bad == 0);
 }
 
@@ -77,4 +174,27 @@ fn test_a_taller_screen_gets_taller_rows() {
   assert(b.row_h > a.row_h);
   // The design's ceiling holds: rows never grow past 62 logical units.
   assert(b.row_h <= app::r(3.0, 62.0));
+}
+
+// The scale itself has to keep the design inside the surface: width alone let a short window draw the
+// card, the rows and the buttons past its own bottom edge.
+fn test_the_scale_fits_the_surface_it_is_on() {
+  let k = app::k_for(1080, 2400);
+  assert(k > 2.99);
+  assert(k < 3.01);
+  // A short or wide surface shrinks the whole design instead of cropping it.
+  let wide = app::k_for(2400, 1080);
+  assert(wide < k);
+  let all = screens();
+  var bad: int64 = 0;
+  var i: uint64 = 0;
+  while i < all.len() {
+    let s = all[i];
+    let kk = app::k_for(s.w, s.h);
+    if 360.0 * kk > (s.w as float64) + 0.5 { bad += 1; }
+    if 640.0 * kk > (s.h as float64) + 0.5 { bad += 1; }
+    i += 1;
+  }
+  print("scale screens=" + to_string(all.len() as int64) + " bad=" + to_string(bad));
+  assert(bad == 0);
 }

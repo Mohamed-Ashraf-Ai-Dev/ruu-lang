@@ -24,6 +24,7 @@ import ttf;
 import font;
 import shape;
 import bidi;
+import fittext;
 import prayer;
 import places;
 import fixture;
@@ -39,6 +40,19 @@ extern "C" fn ruu_gfx_sleep(ms: int64);
 
 const SCREEN_MAIN: int64 = 0;
 const SCREEN_SETTINGS: int64 = 1;
+
+// PER-FRAME INSTRUMENTATION, AND WHICH BUILD HAS IT. A screenshot says what the app looks like; it
+// says nothing about how the app feels, and on a prayer app opened five times a day the drag of the
+// list and the response to a tap are most of the experience. So the frame loop can report a frame
+// rate and name its own slow frames - but only in a build that asked for it: the shipped release
+// build carries this false and writes nothing per frame beyond the three lines below.
+//
+// THE FLAG IS THIS CONSTANT. A measurement build is this line flipped to true; the launch line then
+// reads `mawaqit perf=1`, so a run always knows which build it photographed.
+const PERF: bool = false;
+// A frame that takes longer than this is named rather than averaged away. 24 ms is one frame and a
+// half at 60 Hz: late enough that a healthy frame never trips it, early enough to catch a hitch.
+const SLOW_FRAME_MS: int64 = 24;
 
 // ---- alarms: the platform calls, over the plan app:: made -------------------------------------
 
@@ -109,6 +123,9 @@ fn alarm_perm_state() -> string {
 // see why - on the notifications row in settings - and the main screen says so in one line until then.
 fn print_permissions() {
   print("mawaqit perm notify=" + notify_state() + " alarm=" + alarm_perm_state());
+  // Which build this is, so a run never has to guess whether the frame lines it is looking for
+  // exist in the APK it photographed.
+  print("mawaqit perf=" + (if PERF { "1" } else { "0" }));
 }
 
 // ---- the device harness hook -------------------------------------------------------------------
@@ -161,12 +178,9 @@ fn inside(b: &Rect, x: int64, y: int64) -> bool {
 }
 
 fn text_w(fk: &kitfont::FontKit, s: string, px: int64) -> int64 {
-  // shape::measure_*_px divides by the fixed-point unit inside the module, so the caller gets
-  // pixels with no unit arithmetic at the call site.
-  let ltr: int64 = shape::measure_ltr_px(&fk.f, s, px);
-  let rtl: int64 = shape::measure_rtl_px(&fk.fr, s, px);
-  if bidi::is_rtl(s) { return rtl; }
-  return ltr;
+  // The measurement lives in fittext with the rule that uses it, so the width a string is measured
+  // at and the width it is cut to are the same number from the same code.
+  return fittext::measure(fk, s, px);
 }
 
 fn text_base(fk: &kitfont::FontKit, s: string, top: int64, px: int64) -> int64 {
@@ -204,10 +218,23 @@ fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl:
   let right = sw - m as int64;
   let left = m as int64;
 
-  text(c, fk, "مواقيت الصلاة", right, r(k, 20.0) as int64, r(k, 27.0) as int64, ink(), 1);
-  text(c, fk, app::date_text(n), right, r(k, 60.0) as int64, r(k, 14.0) as int64, muted(), 1);
-  text(c, fk, pl.name, left, r(k, 20.0) as int64, r(k, 19.0) as int64, gold(), 0);
-  text(c, fk, qibla_line(pl), left, r(k, 58.0) as int64, r(k, 13.0) as int64, muted(), 0);
+  // THE HEADER LINES ARE SHARED LINES. The title and the place name sit on one top, and the date and
+  // the qibla line sit on the next, so each half gets what the other leaves - the title is measured
+  // first because the name's budget is the line minus the title's own width. Nothing here clipped a
+  // string before: a long name ran into the title, and an overlap is invisible where a cut is not.
+  let title = "مواقيت الصلاة";
+  let title_px = r(k, 27.0) as int64;
+  let line_top = r(k, 20.0) as int64;
+  let date_px = r(k, 14.0) as int64;
+  let name_px = r(k, 19.0) as int64;
+  let qib_px = r(k, 13.0) as int64;
+  let date_line = fittext::fit(fk, app::date_text(n), date_px, right - left);
+  let name_line = fittext::fit(fk, pl.name, name_px, app::name_budget(sw, k, text_w(fk, title, title_px)));
+  let qib_line = fittext::fit(fk, qibla_line(pl), qib_px, right - text_w(fk, date_line, date_px) - (r(k, 12.0) as int64) - left);
+  text(c, fk, title, right, line_top, title_px, ink(), 1);
+  text(c, fk, date_line, right, r(k, 60.0) as int64, date_px, muted(), 1);
+  text(c, fk, name_line, left, line_top, name_px, gold(), 0);
+  text(c, fk, qib_line, left, r(k, 58.0) as int64, qib_px, muted(), 0);
 
   let cy = r(k, 92.0) as int32;
   let chh = r(k, 172.0) as int32;
@@ -216,11 +243,18 @@ fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl:
     let mins = prayer::slot_minutes(t, next);
     text(c, fk, "الصلاة القادمة", right - r(k, 18.0) as int64, (cy + r(k, 16.0)) as int64, r(k, 14.0) as int64, muted(), 1);
     text(c, fk, prayer::slot_name(next), right - r(k, 18.0) as int64, (cy + r(k, 38.0)) as int64, r(k, 34.0) as int64, ink(), 1);
-    text(c, fk, prayer::format_hm(mins, st.twelve), right - r(k, 18.0) as int64, (cy + r(k, 84.0)) as int64, r(k, 40.0) as int64, gold(), 1);
-    text(c, fk, "بعد " + prayer::format_countdown(mins - n.minute), left + r(k, 18.0) as int64, (cy + r(k, 100.0)) as int64, r(k, 15.0) as int64, muted(), 0);
+    let hm = prayer::format_hm(mins, st.twelve);
+    let hm_px = r(k, 40.0) as int64;
+    let after_px = r(k, 15.0) as int64;
+    let card_left = left + r(k, 18.0) as int64;
+    let card_right = right - r(k, 18.0) as int64;
+    let after_max = card_right - text_w(fk, hm, hm_px) - (r(k, 12.0) as int64) - card_left;
+    text(c, fk, hm, card_right, (cy + r(k, 84.0)) as int64, hm_px, gold(), 1);
+    text(c, fk, fittext::fit(fk, "بعد " + prayer::format_countdown(mins - n.minute), after_px, after_max), card_left, (cy + r(k, 100.0)) as int64, after_px, muted(), 0);
   } else {
     text(c, fk, "انتهت صلوات اليوم", right - r(k, 18.0) as int64, (cy + r(k, 40.0)) as int64, r(k, 22.0) as int64, ink(), 1);
-    text(c, fk, "الفجر بعد منتصف الليل", right - r(k, 18.0) as int64, (cy + r(k, 88.0)) as int64, r(k, 14.0) as int64, muted(), 1);
+    let done_px = r(k, 14.0) as int64;
+    text(c, fk, fittext::fit(fk, "الفجر بعد منتصف الليل", done_px, right - left - 2 * (r(k, 18.0) as int64)), right - r(k, 18.0) as int64, (cy + r(k, 88.0)) as int64, done_px, muted(), 1);
   }
   // WHAT THE PERSON READS, not what the log says. The machine line (armed/kind/cancelled) goes to
   // logcat only; this screen carries Arabic and the device's own state.
@@ -228,15 +262,12 @@ fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl:
   let status_col = if app::status_is_action(st.notify, perm, alarm_perm) { gold() } else { muted() };
   // THE LINE HAS TO FIT THE CARD, WHATEVER FACE THE PHONE GIVES. These are sentences, not a fixed
   // word, and their width depends on the device's own face - the one thing this APK does not ship,
-  // so no build-time check can hold it. The size steps down a pixel at a time until the measured line
-  // fits inside the card, and stops at a floor a person can still read; a line that does not fit even
-  // then is drawn at the floor, because a sentence running off the edge is worse than a small one.
-  var status_px: int64 = r(k, 12.0) as int64;
+  // so no build-time check can hold it. It is cut at the last code point that fits, with an ellipsis:
+  // shrinking the type until it fits would trade a spill for a line too small to read, which is the
+  // worse of the two.
+  let status_px = r(k, 12.0) as int64;
   let status_room: int64 = (sw - 2 * (m as int64)) - 2 * (r(k, 18.0) as int64);
-  while status_px > (r(k, 9.0) as int64) && text_w(fk, status, status_px) > status_room {
-    status_px -= 1;
-  }
-  text(c, fk, status, right - r(k, 18.0) as int64, (cy + r(k, 142.0)) as int64, status_px, status_col, 1);
+  text(c, fk, fittext::fit(fk, status, status_px, status_room), right - r(k, 18.0) as int64, (cy + r(k, 142.0)) as int64, status_px, status_col, 1);
 
   // THE LIST FITS THE SCREEN IT IS ON. The rows used to be a fixed 62 logical units each, which
   // overflows into the bottom bar on anything shorter than 2340 device pixels at k=3 (a 1080x1920
@@ -281,12 +312,13 @@ fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings,
   let y0 = top;
   gfx::fill_round_rect(c, m, y0, w - 2 * m, rh, r(k, 14.0), card());
   text(c, fk, "المدينة", right - r(k, 18.0) as int64, (y0 + r(k, 13.0)) as int64, r(k, 13.0) as int64, muted(), 1);
-  text(c, fk, pl.name, right - r(k, 18.0) as int64, (y0 + r(k, 36.0)) as int64, r(k, 20.0) as int64, ink(), 1);
+  let row_room: int64 = (w - 2 * m - 2 * r(k, 18.0)) as int64;
+  text(c, fk, fittext::fit(fk, pl.name, r(k, 20.0) as int64, row_room), right - r(k, 18.0) as int64, (y0 + r(k, 36.0)) as int64, r(k, 20.0) as int64, ink(), 1);
 
   let y1 = top + rh + gap;
   gfx::fill_round_rect(c, m, y1, w - 2 * m, rh, r(k, 14.0), card());
   text(c, fk, "طريقة الحساب", right - r(k, 18.0) as int64, (y1 + r(k, 13.0)) as int64, r(k, 13.0) as int64, muted(), 1);
-  text(c, fk, app::method_at(st.method).name, right - r(k, 18.0) as int64, (y1 + r(k, 36.0)) as int64, r(k, 17.0) as int64, ink(), 1);
+  text(c, fk, fittext::fit(fk, app::method_at(st.method).name, r(k, 17.0) as int64, row_room), right - r(k, 18.0) as int64, (y1 + r(k, 36.0)) as int64, r(k, 17.0) as int64, ink(), 1);
 
   let y2 = y1 + rh + gap;
   gfx::fill_round_rect(c, m, y2, w - 2 * m, rh, r(k, 14.0), card());
@@ -298,8 +330,9 @@ fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings,
   text(c, fk, "نظام الساعة", right - r(k, 18.0) as int64, (y3 + r(k, 13.0)) as int64, r(k, 13.0) as int64, muted(), 1);
   text(c, fk, if st.twelve { "١٢ ساعة" } else { "٢٤ ساعة" }, right - r(k, 18.0) as int64, (y3 + r(k, 36.0)) as int64, r(k, 18.0) as int64, ink(), 1);
 
-  text(c, fk, "مواقيت " + app::VERSION + " · حساب على الجهاز بلا شبكة", right, (y3 + rh + r(k, 26.0)) as int64, r(k, 12.0) as int64, muted(), 1);
-  text(c, fk, "القبلة " + prayer::qibla_text(prayer::qibla_bearing(pl.lat, pl.lon)), right, (y3 + rh + r(k, 48.0)) as int64, r(k, 12.0) as int64, muted(), 1);
+  let foot_room: int64 = right - (m as int64);
+  text(c, fk, fittext::fit(fk, "مواقيت " + app::VERSION + " · حساب على الجهاز بلا شبكة", r(k, 12.0) as int64, foot_room), right, (y3 + rh + r(k, 26.0)) as int64, r(k, 12.0) as int64, muted(), 1);
+  text(c, fk, fittext::fit(fk, "القبلة " + prayer::qibla_text(prayer::qibla_bearing(pl.lat, pl.lon)), r(k, 12.0) as int64, foot_room), right, (y3 + rh + r(k, 48.0)) as int64, r(k, 12.0) as int64, muted(), 1);
 
   let bar_y = sh as int32 - r(k, 80.0) as int32;
   let bw = r(k, 180.0) as int32;
@@ -366,7 +399,7 @@ fn run_ui() {
   var fallback: int64 = 0;
   if sw < 240 { sw = 1080; fallback = 1; }
   if sh < 240 { sh = 2340; fallback = 1; }
-  var k = app::fit_k(sw, sh);
+  var k = app::k_for(sw, sh);
   // THE RAW SIZE AND THE FALLBACK ARE SEPARATE FACTS. A single "surface=1080x2340" line was what a
   // dead surface printed, because 2340 is the fallback - so the one number that proved nothing drew
   // was also the number a reader would take for the expected size. `fallback=1` is now the word that
@@ -407,6 +440,7 @@ fn run_ui() {
   // app a fixed number of seconds after launch, and a check that runs before the first frame is a
   // check that can turn a working app into a blank screenshot. The numbers are printed either way.
   var frames: int64 = 0;
+  var last_fps_ms = time::now_millis();
   var last_day = n.days;
   var checked: bool = false;
   while true {
@@ -426,7 +460,7 @@ fn run_ui() {
       fallback = 0;
       if sw < 240 { sw = 1080; fallback = 1; }
       if sh < 240 { sh = 2340; fallback = 1; }
-      k = app::fit_k(sw, sh);
+      k = app::k_for(sw, sh);
       fk = kitfont::build_device(&no_titles, r(k, 27.0) as int64, r(k, 20.0) as int64, r(k, 34.0) as int64, r(k, 26.0) as int64);
       print("mawaqit resize raw=" + to_string(raw_w) + "x" + to_string(raw_h) + " draw=" + to_string(sw) + "x" + to_string(sh) + " fallback=" + to_string(fallback) + " k=" + to_string(k as int64) + " frame=" + to_string(frames));
     }
@@ -529,6 +563,7 @@ fn run_ui() {
       i += 1;
     }
 
+    let draw_t0 = time::now_millis();
     var c = gfx::new_canvas(sw as int32, sh as int32);
     gfx::clear(&mut c, bg());
     if screen == SCREEN_MAIN {
@@ -542,7 +577,22 @@ fn run_ui() {
       ruu_gfx_swap();
       ruu_gfx_sleep(16);
     }
+    let draw_ms = time::now_millis() - draw_t0;
     frames += 1;
+    if PERF {
+      // The frame rate, in the unit a log carries: frames and the time they took. One line a second
+      // is not a hot-path write, but it is still behind the flag, because a shipped build has no
+      // business writing anything a person did not ask for.
+      if frames % 60 == 0 {
+        let now_ms = time::now_millis();
+        let dt = now_ms - last_fps_ms;
+        last_fps_ms = now_ms;
+        print("mawaqit fps n=" + to_string(frames) + " dt_ms=" + to_string(dt) + " fps100=" + to_string((6000000 as int64) / (if dt > 0 { dt } else { 1 as int64 })));
+      }
+      if draw_ms > SLOW_FRAME_MS {
+        print("mawaqit slow_frame n=" + to_string(frames) + " draw_ms=" + to_string(draw_ms));
+      }
+    }
     if frames % 60 == 0 {
       let now_perm = alarm_perm_state();
       if now_perm != alarm_perm {
@@ -559,7 +609,10 @@ fn run_ui() {
       }
     }
     if frames == 1 || frames == 10 || frames == 60 {
-      print("mawaqit frame=" + to_string(frames) + " screen=" + to_string(screen) + " t_ms=" + to_string(time::now_millis() - t0));
+      // Three lines, not per frame: the first frame is the one a run measures against the launcher's
+      // own start line, and draw_ms is what the drawing itself cost. Always printed - a launch whose
+      // first frame took 300 ms should say so in every build.
+      print("mawaqit frame=" + to_string(frames) + " screen=" + to_string(screen) + " draw_ms=" + to_string(draw_ms) + " t_ms=" + to_string(time::now_millis() - t0));
     }
     if frames == 2 && !checked {
       checked = true;

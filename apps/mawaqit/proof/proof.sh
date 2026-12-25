@@ -7,7 +7,9 @@
 #   1. the embedded fixture is exactly what proof/prayer_times.fixture says (a regenerated module
 #      that differs from the committed one is a silent change to what the device asserts);
 #   2. every one of the 35 rows matches the app's own arithmetic within two minutes;
-#   3. the app's decisions - next prayer, countdown, settings round trip, the alarm instants - hold;
+#   3. the app's decisions - next prayer, countdown, settings round trip, the alarm instants - hold,
+#      the six rows fit the surface at every size, and no string is drawn wider than the slot it was
+#      given (the last two are arithmetic and a real-font measurement respectively, never a picture);
 #   4. the check CAN go red: one row is moved by 30 minutes and the run must fail. A green that
 #      cannot fail is not evidence, and this is the cheapest place to prove the difference.
 set -u
@@ -28,6 +30,15 @@ if ! node bin/ruu.js test apps/mawaqit/proof/fixture_test.ruu --module-root=apps
 fi
 if ! node bin/ruu.js test apps/mawaqit/proof/layout_test.ruu --module-root=apps/mawaqit; then
   bad "the layout tests failed: the six rows do not fit some screen"
+fi
+# The width rule, with the real faces: slow on the interpreter (it parses two fonts), which is why
+# it is a run and not a test - a test gets five seconds and a million steps.
+if ! node bin/ruu.js run apps/mawaqit/proof/textfit_selftest.ruu --module-root=apps/mawaqit --module-root=engine/gpu/android > /tmp/mawaqit-textfit.txt 2>&1; then
+  bad "the text-fit selftest did not run"
+fi
+grep -E '^textfit (face|short|long|budgets|tight)' /tmp/mawaqit-textfit.txt
+if ! grep -q 'textfit places=9 .*bad=0' /tmp/mawaqit-textfit.txt; then
+  bad "the text-fit selftest reported a string drawn wider than its slot, or a place name that did not fit"
 fi
 if ! node bin/ruu.js test apps/mawaqit/proof/alarm_test.ruu --module-root=apps/mawaqit; then
   bad "the alarm-plan tests failed: a prayer is armed at the wrong instant or the wrong day"

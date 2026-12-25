@@ -60,6 +60,9 @@ implementation, on every row, not on a sample:
 - `proof/proof.sh` — regenerates the embedded fixture, fails if the committed copy differs, runs the
   tests, runs the selftest, and then **moves one row by 30 minutes and requires the run to fail.**
   A check nobody has watched go red is not a check.
+  **It takes about 77 seconds**, and about 67 of those are the text-fit selftest parsing two fonts on
+  the interpreter - that is why the width check is a `run` and not a `test`. Tolerable on every push;
+  if that number creeps up, it is this step and not the fixture.
 - The same check is compiled into the APK (`fixture.ruu` + `fixture_data.ruu`) and runs at launch, so
   the device run asserts the numbers, not just that a frame appeared.
 
@@ -75,9 +78,13 @@ answer on their own.
 | the six times match two independent implementations, 35 rows each | **host-verified** | `sh apps/mawaqit/proof/proof.sh` |
 | the next prayer, countdown, settings round trip, alarm instants | **host-verified** | `proof/selftest.ruu`, `proof/fixture_test.ruu` (6 tests) |
 | the APK builds for arm64-v8a and x86_64 with the manifest permissions derived from the program | **host-verified** | `ruu build android`, 31 s |
-| the layout arithmetic puts six rows above the bar on eleven screen sizes | **arithmetic only** | `proof/layout_test.ruu`; nothing in that file draws a pixel, and only one of the eleven sizes has ever been on a screen |
+| the layout arithmetic puts six rows above the bar on 855 surfaces, and on the eleven phone shapes | **arithmetic only** | `proof/layout_test.ruu`; nothing in that file draws a pixel, and only one of the 855 has ever been on a screen |
+| no size needs scrolling, because a row's type never falls under 11 dp | **arithmetic only** | the same file's `type sweep` and `type <w>x<h>` columns: worst 13.8 units over 855 surfaces, worst 12.0 dp on the 3:2 phones. The density column is a table keyed by pixel width, not a reading from a device |
+| a string wider than its slot is cut with an ellipsis, and every place name fits the tightest header | **host-verified, real faces** | `proof/textfit_selftest.ruu` parses the Plex and Amiri faces and measures; it is a `run`, not a `test`, because a test gets five seconds and two font parses cost more. Nothing is drawn |
 | 1080x2340 - the one size the emulator draws - is laid out correctly | **NOT YET** | the run's screenshot is the first evidence; the harness forces `wm size 1080x2400` and `wm density 440`, so read its `mawaqit surface raw=` line before believing either number |
-| 360x568, 320x480, 720x1080, and the other seven sizes | **arithmetic only** | the layout lane measured the first three on the pre-0012 code and found the last row under the bar; `app::fit_k` is what answers them now, and that answer is a calculation until a device draws one |
+| 360x568, 320x480, 720x1080, and the other seven sizes | **arithmetic only** | the layout lane measured the first three on the pre-0012 code and found the last row under the bar; `app::k_for` and the row floor are what answer them now, and that answer is a calculation until a device draws one |
+| anything about a screen that is not 1080x2340 | **NOT YET** | the AVD is `pixel_5`, 1080x2340, which is 16:9 - the one shape where the layout was never broken. A single profile certifies a single size; the CI lane is adding a device input, and until a run draws a 3:2 profile, every 3:2 claim here is arithmetic |
+| how the app feels once it is up: frame rate, drag smoothness, tap response | **NOT YET** | the lines exist (`mawaqit fps`, `mawaqit slow_frame`) and are off in the shipped build; the first numbers come from a measurement build (`const PERF` flipped) on a device |
 | it installs, draws Arabic at the phone's own resolution, and arms exact alarms | **NOT YET** | needs the `android-emulator` workflow; nothing here claims it |
 | the notification arrives with the app closed | **NOT YET** | `proof/alarm-fire.sh` is written for it and has never run |
 | the twelve-hour job re-arms with no surface | **NOT YET** | no host equivalent exists; the emulator run's `mawaqit work rearm=` line is the first evidence |
@@ -113,8 +120,9 @@ mawaqit surface raw=1080x2400 ready=1 fallback=0 draw=1080x2400 k=3
 kitface ok=true chain=<n> rtl=true face=<id> rtlface=<id> px=...
 mawaqit timing font_ms=<n>
 mawaqit perm notify=<state> alarm=<state>
+mawaqit perf=<0|1>
 mawaqit work rearm=<true|false>
-mawaqit frame=1 screen=0 t_ms=<n>
+mawaqit frame=1 screen=0 draw_ms=<n> t_ms=<n>
 mawaqit start city=mansoura method=egyptian date=2026-12-25 minute=<n> next=<n> alarm armed=<n> kind=exact cancelled=<n>
 mawaqit fixture rows=35 bad=0 worst=1 t_ms=<n>
 ```
@@ -129,15 +137,54 @@ A surface that changes size is re-laid out, not drawn at the old one: the app re
 every frame and prints `mawaqit resize raw=... draw=... fallback=... k=... frame=<n>` when it moves,
 rebuilding the type at the new scale. The phone is locked to portrait on purpose (`"orientation":
 "portrait"` in `ruu.json`), so a sensor rotation does nothing and the screen cannot end up sideways;
-a split-screen window that shrinks the surface is what the resize path answers. There is no scrolling
-because there is nothing to scroll to: the six rows are computed from the height that is actually
-left (`app::list_layout`), and the whole design is scaled to the surface by `app::fit_k`, which takes
-the smaller of width/360 and height/800, so a short window gets a smaller complete screen instead of a
-cropped one.
+a split-screen window that shrinks the surface is what the resize path answers.
+
+The scale is `app::k_for`: the tighter of width/360 and height/640, because the design grid is
+360x640 and a 3:2 screen handed a 640-unit-tall composition for a 540-unit-tall surface drew its last
+rows under the buttons. On every 16:9-or-taller phone the width is the tighter one, so nothing about
+the drawing on those changes. The row height then comes from the space that is actually left
+(`app::list_layout`), and the design's 34-unit row floor is a preference rather than a licence: when
+it would push the last row past the bar, the screen wins, and `rows_bottom <= bar_top` is the one
+guarantee the layout keeps - on 855 surfaces, not on eleven.
+
+**There is no scrolling, and this is the arithmetic that says so.** The rule was: fit the screen
+where the text stays legible, scroll only where it would not. A row's type never falls below 13.8
+design units anywhere in the 855-surface sweep (320-1440 wide, 480-3200 tall), and on the eleven
+phone shapes it lands between 12.0 and 16.0 dp at the density each surface's own pixel width implies.
+The tightest are the 3:2 phones - 320x480, 360x568 and 720x1080 - at 12.0 dp, one dp above the floor.
+So the scroll code does not exist. `proof/layout_test.ruu` prints both columns (`type sweep` and
+`type <w>x<h>`) and fails if either drops under 11.
+
+Text that does not fit its slot is cut, not spilled: `fittext::fit` measures through the same shaped
+chains the drawing uses and cuts at the last code point that fits, with an ellipsis. The header is the
+case that forced it - the place name is drawn from the left margin and the title from the right on the
+same line - so the name's budget is the line minus the title's own width (`app::name_budget`). The
+first version measured the prefix and the ellipsis separately and gave a 453-pixel slot a 466-pixel
+string, because an Arabic letter takes a different form depending on what follows it; the candidate is
+now measured as it will be drawn.
 
 `armed=N kind=exact` is the platform's own answer to `alarm_set`: `exact` means the alarm fires at the
 time asked for, anything else means the system reserved the right to move it. The screen never shows
 these words; it shows the Arabic line below.
+
+## How the app reports how it feels
+
+A screenshot says what the app looks like and nothing about whether it is smooth. So the frame loop
+carries its own numbers, and the launch says which build is speaking:
+
+- `mawaqit frame=<1|10|60> ... draw_ms=<n> t_ms=<n>` - always printed. Three lines, not per frame: the
+  first frame is what a run measures against the launcher's own start line, and `draw_ms` is what the
+  drawing itself cost.
+- `mawaqit fps n=<frame> dt_ms=<n> fps100=<n>` - once a second, behind the flag below. A drag of the
+  list produces a frame rate the log carries.
+- `mawaqit slow_frame n=<frame> draw_ms=<n>` - any frame over 24 ms names itself instead of being
+  averaged away. Also behind the flag.
+- `mawaqit perf=<0|1>` - which build this is, so a run never has to guess whether the lines it is
+  looking for exist in the APK it photographed.
+
+**The flag is `const PERF` in `main.ruu`.** It ships `false`: the release build writes nothing per
+frame. A measurement build is that one line flipped to `true` and rebuilt; the launch then reads
+`mawaqit perf=1`.
 
 ## What the screen says about notifications
 
