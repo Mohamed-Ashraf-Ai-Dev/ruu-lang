@@ -1,0 +1,30 @@
+// THE APPEND RECORD'S RELEASE, ON THE TWO PATHS THAT DECIDE IT. A string local that is appended to
+// is owned by its cell (ruu_rt_local_take / ruu_rt_append_local). At the BLOCK's end the cell's
+// release runs (flushFrees -> ruu_rt_release_local) and the buffer is freed. On an EARLY EXIT it is
+// deliberately not released - compiler/backend/llvm.js, emitExitFrees: "An append cell is not
+// released on an early exit: the value leaving the frame may be the one the cell still holds, and
+// the cell cannot tell that from a value nobody kept. Leaking it on a return, break or continue is
+// the safe direction." So a local at FUNCTION-BODY level in a body that returns leaks its buffer,
+// and the same local in an inner block that ends before the return does not.
+//
+// Measured on these fixtures (LD_PRELOAD=tools/leak/mtrack_live.c, host x86_64-linux, llvm):
+//   inner_*  2 blocks / 4112 B at both sizes, ruu_rt_release_local in the IR
+//   return_* 2002 / 4002 blocks, 68112 / 132112 B, no release_local in the IR
+//            = 1.00 block / 32.0 B per call, the declared leak.
+// A DECLARED LEAK, PENDING THE CELL'S HANDED-OUT BIT - not an accepted state. Pinned at exactly
+// 1.00 block / 32.0 B a call so the fix turns this row red and has to be recorded.
+fn step(i: int64) -> int64 {
+  var s = to_string(i);
+  s = s + "b";
+  return len(s) as int64;
+}
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 4000 {
+    acc = acc + step(i);
+    i += 1;
+  }
+  print("acc=" + to_string(acc));
+  return core::ok(());
+}
