@@ -1,0 +1,37 @@
+// xxHash, a C library this project declares in its own ruu.json and the build brings in.
+//
+// Nothing about xxHash is in the Ruu tree: the two files come from the URL the manifest pins, the
+// build compiles them for the target with zig cc and links the archive, and the program calls it
+// through an ordinary `extern "C"` declaration. `bytes(len)` is the parameter shape for a C buffer
+// and its count in one argument.
+//
+// The answers are the published ones, so nobody has to trust this program to know the hash is right:
+// XXH64("", 0, 0) = ef46db3751d8e999 and XXH64("abc", 3, 0) = 44bc2cf5ad770999.
+extern "C" fn XXH64(input: bytes(len), len: int64, seed: uint64) -> uint64;
+
+fn hex64(x: uint64) -> string {
+  let digits = "0123456789abcdef";
+  var out = "";
+  var i: int64 = 15;
+  while i >= 0 {
+    let nib = (x >> ((i as uint64) * 4)) & 15;
+    match string::slice(digits, nib as uint64, nib as uint64 + 1) { Ok(d) => { out = out + d; }, Err(_) => {} }
+    i = i - 1;
+  }
+  return out;
+}
+
+fn xxh(b: bytes, n: int64, seed: uint64) -> uint64 {
+  unsafe { return XXH64(b, n, seed); }
+}
+
+fn main() {
+  let empty = binary::zero(0);
+  print("XXH64(\"\", seed 0) = " + hex64(xxh(empty, 0, 0)));
+  let abc = binary::from_utf8("abc");
+  print("XXH64(\"abc\", seed 0) = " + hex64(xxh(abc, 3, 0)));
+  let text = binary::from_utf8("Nobody inspects the spammish repetition");
+  let n = binary::len(text) as int64;
+  print("XXH64(\"Nobody inspects the spammish repetition\", seed 0) = " + hex64(xxh(text, n, 0)));
+  print("XXH64(\"abc\", seed 12345) = " + hex64(xxh(abc, 3, 12345)));
+}

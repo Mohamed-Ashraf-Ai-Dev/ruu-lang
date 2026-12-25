@@ -35,6 +35,7 @@ import { join, resolve as resolvePath, relative, dirname, basename } from 'node:
 // runtime as RUU_NUL_IN_STRING so the C doors read it from one place too.
 const NUL_IN_STRING = 'a string is UTF-8 text and holds no U+0000; bytes is the type that can hold one';
 import { fileURLToPath } from 'node:url';
+import { nativeArchives } from '../package/native.js';
 import { UnsupportedByBackend, BackendRefusal, BackendEnvironmentRefusal } from './errors.js';
 import { UNICODE_CASE_C } from './unicode_case.js';
 import { sourceDir as sourceDirOf } from './js.js';
@@ -5003,6 +5004,15 @@ export default {
     const ll = gen.program(unit.program);
     if (process.env.RUU_DBG_SUMMARY) process.stderr.write(summaryDenyLine(gen) + '\n');
     opts = { ...opts, cExterns: gen.cExterns, link: (opts.link ?? []).map((l) => resolvePath(l)) };
+    // C libraries the project declares in its ruu.json ("native"): built for this target and added to
+    // the same list --link uses, so every link command below and the "linked C libraries" line see
+    // them. Only when the program declares an extern "C" at all: a library nothing calls is not a
+    // build step, it is a build cost.
+    if (gen.cExterns.length) {
+      const triple = !target ? 'native' : target.name === 'x86_64-linux' ? 'x86_64-linux-musl' : target.triple;
+      const natives = nativeArchives(opts.srcDir, { triple, suffix: vendorSuffix(target)[0] }, { zig, log: opts.log ?? ((m) => process.stderr.write(m + '\n')) });
+      if (natives.length) opts = { ...opts, link: [...natives, ...opts.link] };
+    }
     for (const l of opts.link) if (!existsSync(l)) throw new BackendEnvironmentRefusal('llvm', `--link library not found: ${l}`);
     if (opts.link.length && !gen.cExterns.length) throw new BackendEnvironmentRefusal('llvm', '--link was given but the program declares no extern "C" function to use it');
     let prof;

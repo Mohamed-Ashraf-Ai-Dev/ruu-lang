@@ -30,6 +30,19 @@ Unknown fields are refused rather than ignored, and every refusal names the file
 field. JSON was chosen over TOML so the compiler keeps its promise of having no
 dependencies: there is no second parser here to get wrong.
 
+## C libraries: the `native` field
+
+A project can also name the C libraries it links, and the build fetches or compiles them for the
+target. That is a separate field rather than a dependency kind, because a C library is not a Ruu
+package and nothing about it is imported:
+
+```json
+"native": { "xxhash": { "sources": ["xxhash.c"], "files": { "xxhash.c": { "url": "…", "sha256": "…" } } } }
+```
+
+`docs/NATIVE.md` is the whole rule: what each field means, why a URL must carry a `sha256`, where the
+archive is cached, and what happens offline.
+
 ## Three kinds of dependency
 
 ```json
