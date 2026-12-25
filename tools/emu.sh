@@ -1089,7 +1089,31 @@ app_stage() {
 # alarm line, and a 720-wide phone where every size is half what was judged. Each one is attempted
 # and then CHECKED, and a state that was not reached is reported as not reached. A screenshot is
 # never relabelled into a state it does not show.
-surface_geom() { # <pkg>: the app window's frame as "left,top,right,bottom", or empty
+surface_geom() { # <pkg>: "origin_x,origin_y,surface_w,surface_h" from the wrapper's own line, or empty
+  # THE WRAPPER'S OWN LINE FIRST, AND ITS ORIGIN IS THE POINT. It prints
+  #   surface raw=1080x2063 origin=0,145 draw=1080x2063 k=3 window=1080x2340
+  # at the first surfaceChanged - after layout, before any input - and the origin it names is
+  # sv.getLocationOnScreen, the same number it maps input with. The dumpsys window frame is NOT that
+  # number: it reads 0,0..1080,2340 on this image, and pairing its origin with the surface's height
+  # gives a y 145 px low while pairing the surface origin with the panel height gives one 132 px high.
+  # Both are plausible, both miss by more than the button, and that is how run 51782726569 tapped the
+  # navigation bar: the harness took the panel height AND a zero origin, and the two errors did not
+  # cancel. So: take the origin the wrapper names and never reconstruct one.
+  local out wh oxy
+  out=$(adb logcat -d -s ruu:I 2>/dev/null | tr -d '\r' | grep -o 'surface raw=[0-9]*x[0-9]* origin=-\?[0-9]*,-\?[0-9]*' | tail -1)
+  if [ -n "$out" ]; then
+    wh=$(printf '%s' "$out" | sed 's/.*raw=//; s/ origin=.*//')
+    oxy=$(printf '%s' "$out" | sed 's/.*origin=//')
+    printf '%s,%s,%s,%s' "${oxy%,*}" "${oxy#*,}" "${wh%x*}" "${wh#*x}"
+    return
+  fi
+  # THE FALLBACK ANNOUNCES ITSELF. A silent fallback to the panel size is exactly what produced the
+  # miss, so this path writes what it did and what it could not read.
+  echo "surface_geom: no 'surface raw=WxH origin=x,y' line from the wrapper for $1; falling back to the dumpsys window frame, whose origin is NOT the surface's and whose height is the panel's" >> "$SHOTS/taps.txt"
+  surface_geom_dumpsys "$1"
+}
+
+surface_geom_dumpsys() { # <pkg>: the app window's frame as "left,top,right,bottom", or empty
   # THE FIELD IS SPELLED DIFFERENTLY ON DIFFERENT API LEVELS, and the first version of this function
   # only knew one of them: it looked for "frame=[" and this platform prints "mFrame=[", so it returned
   # nothing and every capture that needed a coordinate was skipped (run 51746863521, taps.txt). Both
@@ -1108,7 +1132,14 @@ surface_geom() { # <pkg>: the app window's frame as "left,top,right,bottom", or 
       adb shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep -F "$1" | head -6 | sed 's/^/    /';
     } >> "$SHOTS/taps.txt"
   fi
-  printf '%s' "$out"
+  # THE SAME FOUR FIELDS AS THE WRAPPER LINE, so the caller has one shape to read: the frame's own
+  # left,top become the origin and its size becomes the surface size. This is the fallback, it has
+  # already said so, and its numbers are the panel's.
+  local l t r b
+  IFS=, read -r l t r b <<EOF
+$out
+EOF
+  printf '%s,%s,%s,%s' "$l" "$t" "$((r - l))" "$((b - t))"
 }
 
 app_line_count() { # <fixed string>: how many lines the app has printed matching it, right now
@@ -1149,16 +1180,16 @@ extra_captures() { # <pkg>
     echo "::warning::could not read $pkg's window frame, so the settings tap has no derived coordinate and only that capture is skipped; the Sunrise, done-card, calm and 720 captures do not need it and follow" | tee -a "$SHOTS/taps.txt"
     cap_missed "settings (no window frame to derive the tap from)"
   else
-  IFS=, read -r left top right bottom <<EOF
+  IFS=, read -r ox oy sw sh <<EOF
 $geom
 EOF
-  sw=$((right - left)); sh=$((bottom - top)); k=$(( sw / 360 )); [ "$k" -lt 1 ] && k=1
+  k=$(( sw / 360 )); [ "$k" -lt 1 ] && k=1
   # settings_rect(sw, sh, k) is x = sw - r(18) - r(150), y = sh - r(80), w = r(150), h = r(54) in the
   # app's own arithmetic, so the centre is computed from the same numbers the app lays out with
   # rather than from a picture. The tap is then CHECKED against the frame it produced.
-  cx=$(( left + sw - 18 * k - 150 * k + 75 * k ))
-  cy=$(( top + sh - 80 * k + 27 * k ))
-  echo "settings tap: window frame ${left},${top}..${right},${bottom} -> surface ${sw}x${sh} at k=${k}; settings_rect centre (${cx},${cy}) from the app's own arithmetic" | tee -a "$SHOTS/taps.txt"
+  cx=$(( ox + sw - 18 * k - 150 * k + 75 * k ))
+  cy=$(( oy + sh - 80 * k + 27 * k ))
+  echo "settings tap: surface ${sw}x${sh} at origin ${ox},${oy} k=${k}; settings_rect centre (${cx},${cy}) = origin + the app's own arithmetic" | tee -a "$SHOTS/taps.txt"
   # THE PICTURE IS NOT THE PROOF THAT THIS IS THE SETTINGS SCREEN. settings_rect is 150x54 units in
   # the bottom-right corner and city_rect is 150x54 in the bottom-left, 24 units apart at their
   # nearest edges (72 px at k=3 on a 1080-wide phone): a tap that misses by more than that lands on
@@ -1185,8 +1216,10 @@ EOF
     # wrapper hands the press to a program only when it wrote files/back_handled.txt, and this app
     # never does, so the key closes the activity and prints nothing. back_rect(sw, sh, k) is
     # x = sw - r(18) - r(180), y = sh - r(80), w = r(180), h = r(54) - the drawing's own arithmetic.
-    bx=$(( left + sw - 18 * k - 180 * k + 90 * k ))
-    by=$(( top + sh - 80 * k + 27 * k ))
+    # THE BACK BUTTON USES THE SAME ORIGIN AND THE SAME SURFACE, for the same reason: its rect is in
+    # the app's local space and the tap is in raw screen coordinates.
+    bx=$(( ox + sw - 18 * k - 180 * k + 90 * k ))
+    by=$(( oy + sh - 80 * k + 27 * k ))
     main_before=$(app_line_count "mawaqit screen=main")
     adb shell input tap "$bx" "$by" >/dev/null 2>&1 || true
     sleep 2
