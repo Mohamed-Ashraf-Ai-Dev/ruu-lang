@@ -68,3 +68,19 @@ fn test_umm_al_qura_isha_follows_maghrib() {
   assert(isha.slot == 5);
   assert(isha.at_ms - maghrib.at_ms == 90 * 60000);
 }
+
+fn test_status_line_reports_the_device_not_the_toggle() {
+  // The toggle on, the system refusing: the line must not claim the app is set up.
+  assert(app::status_text(true, "denied", "granted", 5) != "التنبيهات مضبوطة");
+  assert(app::status_text(true, "denied_permanently", "granted", 5) != "التنبيهات مضبوطة");
+  // Everything granted and alarms armed: now it may say so.
+  assert(app::status_text(true, "granted", "granted", 5) == "التنبيهات مضبوطة");
+  // Nothing armed is not "set up" either.
+  assert(app::status_text(true, "granted", "granted", 0) != "التنبيهات مضبوطة");
+  // Inexact alarms are named as such rather than passed off as exact.
+  assert(app::status_text(true, "granted", "denied", 5) != "التنبيهات مضبوطة");
+  // The toggle off wins over everything.
+  assert(app::status_text(false, "granted", "granted", 5) == "تنبيه الأذان مغلق");
+  // And no line carries an ascii debug shape a reader would have to decode.
+  assert(!string::contains(app::status_text(true, "denied", "denied", 0), "="));
+}

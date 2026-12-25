@@ -230,3 +230,39 @@ pub fn list_layout(sh: int64, k: float64) -> ListLayout {
 pub fn rows_bottom(l: &ListLayout) -> int32 {
   return l.top + 6 * l.row_h + 5 * l.gap;
 }
+
+// THE SCALE THAT FITS THE SURFACE IT IS ON. The design is 360 units wide and 800 tall (1080x2400 at
+// k=3). Taking the scale from the width alone was right on the size the app was written against and
+// wrong on anything shorter: the next-prayer card is 172 units tall starting at 92, so on a surface
+// whose height divided by k is under ~300 the card alone ran off the bottom edge, and the six rows
+// were drawn into a screen that had already ended. The height is now a second bound, so a short
+// window gets a smaller whole design instead of a cropped one.
+pub fn fit_k(sw: int64, sh: int64) -> float64 {
+  let kw = (sw as float64) / 360.0;
+  let kh = (sh as float64) / 800.0;
+  if kh < kw { return kh; }
+  return kw;
+}
+
+// ---- what the screen says about notifications --------------------------------------------------
+
+// The status line is the app's only promise to a person, so it reports the DEVICE's state, not the
+// app's intention: the toggle, then the notification permission, then whether the platform will fire
+// the alarm exactly. Arabic only - an English debug word on this screen was the first thing a reader
+// noticed, and it was right to.
+pub fn status_text(notify: bool, perm: string, alarm_perm: string, armed: int64) -> string {
+  if !notify { return "تنبيه الأذان مغلق"; }
+  if perm == "denied_permanently" { return "التنبيهات ممنوعة من النظام - افتح إعدادات التطبيق"; }
+  if perm != "granted" { return "التنبيهات موقوفة من النظام - افتح الإعدادات"; }
+  if alarm_perm == "denied_permanently" { return "الوقت الدقيق ممنوع - افتح إعدادات التطبيق"; }
+  if alarm_perm != "granted" { return "التنبيهات بوقت تقريبي - اضغط لضبط الوقت الدقيق"; }
+  if armed <= 0 { return "لا توجد تنبيهات مضبوطة"; }
+  return "التنبيهات مضبوطة";
+}
+
+// Whether the line is something a tap can fix, which is what makes it a target rather than a label.
+pub fn status_is_action(notify: bool, perm: string, alarm_perm: string) -> bool {
+  if !notify { return false; }
+  if perm != "granted" { return true; }
+  return alarm_perm != "granted";
+}
