@@ -1,0 +1,161 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A local agent that runs end to end in the language.
+//
+// The model is read once with gguf_load, the loop generates tokens with the stories260K graph,
+// one tool is described from its handler's own argument type with agent_tool, and the whole run
+// is recorded with agent_replay so a replay reproduces it from the transcript alone: no model
+// read, no tool run.
+//
+//   node bin/ruu.js run examples/agent_local/main.ruu --cap=args -- record model.gguf /tmp/t.txt 3
+//   node bin/ruu.js run examples/agent_local/main.ruu --cap=args -- replay model.gguf /tmp/t.txt 3
+//
+// Modes: record, replay, diverge (a replay of a different prompt, which must be refused).
+import agent_replay;
+import agent_tool;
+import gguf;
+import gguf_load;
+import spm;
+import stories_graph;
+
+// The tool's arguments. The description a model is given is read out of this declaration.
+struct CountArgs {
+  text: string,
+  words: int64,
+}
+
+// The handler takes exactly the struct the description was built from.
+fn count_words(a: CountArgs) -> string {
+  print("TOOL RUN count_words over " + to_string(string::byte_len(a.text)) + " bytes");
+  let parts = string::split_whitespace(a.text);
+  var n: int64 = 0;
+  for i in 0..parts.len() {
+    if len(parts[i]) > 0 { n += 1; }
+  }
+  return "\{\"words\":" + to_string(n) + "}";
+}
+
+fn tool_payload(text: string) -> string {
+  let safe = string::replace_all(string::replace_all(text, "\t", " "), "\n", " ");
+  return "\{\"text\":\"" + safe + "\",\"words\":0\}";
+}
+
+fn argmax(logits: &Vec<float64>) -> int64 {
+  var best: int64 = 0;
+  var at = logits[0];
+  for i in 1..logits.len() {
+    if logits[i] > at { at = logits[i]; best = i as int64; }
+  }
+  return best;
+}
+
+// Greedy generation: one full forward per token, over the growing prefix. Ties go to the lowest
+// token id, so the run is deterministic and the transcript it writes can be replayed.
+fn generate(blob: bytes, h: &gguf::Header, tok: &spm::Model, prompt: string, count: uint64) -> Result<string> {
+  let ids = spm::encode(tok, prompt, true)?;
+  var seq: Vec<uint64> = Vec::new();
+  for i in 0..ids.len() {
+    if ids[i] < 0 || ids[i] >= 512 { return core::err("agent::token", "prompt token outside the vocabulary"); }
+    seq.push(ids[i] as uint64);
+  }
+  if seq.len() == 0 || seq.len() > 31 { return core::err("agent::prompt", "prompt must be one to 31 tokens"); }
+  var made: Vec<int64> = Vec::new();
+  var i: uint64 = 0;
+  while i < count {
+    let logits = stories_graph::logits(blob, h, &seq)?;
+    let next = argmax(&logits);
+    seq.push(next as uint64);
+    made.push(next);
+    i += 1;
+  }
+  return spm::decode(tok, &made);
+}
+
+// A model call while recording: announce the step, call the model, write the result.
+fn model_step_live(s: &mut agent_replay::Session, blob: bytes, h: &gguf::Header, tok: &spm::Model, prompt: string, count: uint64) -> Result<string> {
+  let n = agent_replay::request(s, "model:generate", prompt)?;
+  return agent_replay::response(s, n, generate(blob, h, tok, prompt, count)?);
+}
+
+// The same step in a replay: the model is not called, the result comes from the transcript.
+fn model_step_replay(s: &mut agent_replay::Session, prompt: string) -> Result<string> {
+  let n = agent_replay::request(s, "model:generate", prompt)?;
+  return agent_replay::response(s, n, "");
+}
+
+fn tool_step_live(s: &mut agent_replay::Session, text: string) -> Result<string> {
+  let n = agent_replay::request(s, "tool:count_words", tool_payload(text))?;
+  return agent_replay::response(s, n, count_words(CountArgs { text: text, words: 0 }));
+}
+
+// In a replay the tool is not run either: the recorded result is returned.
+fn tool_step_replay(s: &mut agent_replay::Session, text: string) -> Result<string> {
+  let n = agent_replay::request(s, "tool:count_words", tool_payload(text))?;
+  return agent_replay::response(s, n, "");
+}
+
+fn record_run(path: string, transcript: string, tokens: uint64) -> Result<bool> {
+  // One read of the whole model, then every tensor is served from that buffer.
+  let model = gguf_load::load(path, 2097152)?;
+  print("model " + path + ": " + to_string(model.file_size) + " bytes read once, " + to_string(model.header.tensors.len()) + " tensors, architecture " + model.header.architecture);
+  let tok = spm::load(model.data, &model.header)?;
+  var s = agent_replay::record(transcript)?;
+  let prompt = "Once upon a time";
+  print("step 1 model:generate  prompt=" + prompt);
+  let story = model_step_live(&mut s, model.data, &model.header, &tok, prompt, tokens)?;
+  print("generated: " + story);
+  print("step 2 tool:count_words  args=" + tool_payload(story));
+  let counted = tool_step_live(&mut s, story)?;
+  print("tool result: " + counted);
+  // The tool's result is the next prompt: the loop continues from what the tool returned.
+  print("step 3 model:generate  prompt=" + counted);
+  let after = model_step_live(&mut s, model.data, &model.header, &tok, counted, tokens)?;
+  print("generated: " + after);
+  let done = agent_replay::finish(&mut s)?;
+  print("RECORDED " + to_string(agent_replay::steps(&s)) + " steps -> " + transcript);
+  return core::ok(done);
+}
+
+fn replay_run(transcript: string, prompt: string) -> Result<bool> {
+  // No model is read and no tool runs: the whole run comes from the transcript.
+  var s = agent_replay::replay(transcript)?;
+  print("replay: model not read, tool not run, transcript " + transcript);
+  print("step 1 model:generate  prompt=" + prompt);
+  let story = model_step_replay(&mut s, prompt)?;
+  print("generated: " + story);
+  print("step 2 tool:count_words  args=" + tool_payload(story));
+  let counted = tool_step_replay(&mut s, story)?;
+  print("tool result: " + counted);
+  print("step 3 model:generate  prompt=" + counted);
+  let after = model_step_replay(&mut s, counted)?;
+  print("generated: " + after);
+  let done = agent_replay::finish(&mut s)?;
+  print("REPLAY MATCH " + to_string(agent_replay::steps(&s)) + " steps, byte-identical, tool not run");
+  return core::ok(done);
+}
+
+fn main() {
+  let args = os::args();
+  let mode = args.get(0) ?? "record";
+  let path = args.get(1) ?? "model.gguf";
+  let transcript = args.get(2) ?? "agent-local-transcript.txt";
+  var tokens: uint64 = 3;
+  match string::parse_int(args.get(3) ?? "3") {
+    Ok(v) => { if v > 0 { tokens = v as uint64; } },
+    Err(e) => { }
+  }
+  print("agent_local " + mode + ": " + agent_tool::tool("count_words", "Count the words in a piece of text", CountArgs { text: "", words: 0 }));
+  var result: Result<bool> = core::ok(false);
+  if mode == "record" {
+    result = record_run(path, transcript, tokens);
+  } else if mode == "replay" {
+    result = replay_run(transcript, "Once upon a time");
+  } else if mode == "diverge" {
+    result = replay_run(transcript, "Once upon a time there");
+  } else {
+    print("unknown mode " + mode);
+  }
+  match result {
+    Ok(done) => { },
+    Err(e) => print(e.code + ": " + e.message)
+  }
+}

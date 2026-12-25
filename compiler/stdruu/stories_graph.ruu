@@ -125,7 +125,9 @@ fn emit(stage: string, values: &Vec<float64>) {
   print(line);
 }
 
-pub fn trace(blob: bytes, h: &gguf::Header, ids: &Vec<uint64>, through: int64) -> Result<bool> {
+// The graph itself, with the stage output behind `verbose` and the next-token logits as the
+// result. trace() is this function with the stages printed; logits() is this function without them.
+fn run_graph(blob: bytes, h: &gguf::Header, ids: &Vec<uint64>, through: int64, verbose: bool) -> Result<Vec<float64>> {
   if h.architecture != "llama" || h.tensors.len() != 48 || ids.len() == 0 || ids.len() > 32 || through < 0 || through > 3 {
     return core::err("stories::model", "expected stories260K, one to 32 tokens, stage zero to three");
   }
@@ -135,8 +137,8 @@ pub fn trace(blob: bytes, h: &gguf::Header, ids: &Vec<uint64>, through: int64) -
   }
   let emb = weights(blob, h, "token_embd.weight", 64, 512)?;
   for i in 0..ids.len() { row(&emb, ids[i], &mut x); }
-  emit("embedding", &x);
-  if through == 0 { return core::ok(true); }
+  if verbose { emit("embedding", &x); }
+  if through == 0 { return core::ok(Vec::new()); }
   for layer in 0..5 {
     let p = "blk." + to_string(layer) + ".";
     let anorm = weights(blob, h, p + "attn_norm.weight", 64, 1)?;
@@ -153,8 +155,8 @@ pub fn trace(blob: bytes, h: &gguf::Header, ids: &Vec<uint64>, through: int64) -
     if layer == 0 {
       var head0: Vec<float64> = Vec::new();
       for r in 0..ids.len() { for j in 0..(8 as uint64) { head0.push(context[r * 64 + j]); } }
-      emit("head0", &head0);
-      if through == 1 { return core::ok(true); }
+      if verbose { emit("head0", &head0); }
+      if through == 1 { return core::ok(Vec::new()); }
     }
     let wo = weights(blob, h, p + "attn_output.weight", 64, 64)?;
     let a = project(&context, &wo, 64, 64);
@@ -170,8 +172,8 @@ pub fn trace(blob: bytes, h: &gguf::Header, ids: &Vec<uint64>, through: int64) -
     let d = project(&g, &wd, 172, 64);
     add_in_place(&mut x, &d);
     if layer == 0 {
-      emit("layer0", &x);
-      if through == 2 { return core::ok(true); }
+      if verbose { emit("layer0", &x); }
+      if through == 2 { return core::ok(Vec::new()); }
     }
   }
   let final_norm = weights(blob, h, "output_norm.weight", 64, 1)?;
@@ -179,9 +181,21 @@ pub fn trace(blob: bytes, h: &gguf::Header, ids: &Vec<uint64>, through: int64) -
   var hidden: Vec<float64> = Vec::new();
   row(&x, last, &mut hidden);
   let normed = rms(&hidden, &final_norm);
-  emit("norm", &normed);
+  if verbose { emit("norm", &normed); }
   let lm_head = weights(blob, h, "output.weight", 64, 512)?;
   let logits = project(&normed, &lm_head, 64, 512);
-  emit("logits", &logits);
+  if verbose { emit("logits", &logits); }
+  return core::ok(logits);
+}
+
+// The reference trace: the same graph, printing each stage it stops at.
+pub fn trace(blob: bytes, h: &gguf::Header, ids: &Vec<uint64>, through: int64) -> Result<bool> {
+  let _stages = run_graph(blob, h, ids, through, true)?;
   return core::ok(true);
+}
+
+// The next-token distribution over all 512 tokens for this prefix, with no stage output: what a
+// generation loop calls once per token. The prefix may hold one to 32 token IDs.
+pub fn logits(blob: bytes, h: &gguf::Header, ids: &Vec<uint64>) -> Result<Vec<float64>> {
+  return run_graph(blob, h, ids, 3, false);
 }
