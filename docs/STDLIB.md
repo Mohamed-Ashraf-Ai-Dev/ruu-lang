@@ -396,7 +396,9 @@ against the working directory. A path that leaves the root is `fs::outside_root`
 `fs::read_text` is strict about encoding: a file that is not valid UTF-8 comes back as
 `fs::not_utf8` rather than as text with replacement characters in it, because a silently
 altered string is the one thing a language that promises exact values must not return. Use
-`fs::read_bytes` when you want the bytes whatever they are. A program built with the js
+`fs::read_bytes` when you want the bytes whatever they are. A file that holds a NUL byte is
+`std::nul_in_string` rather than `fs::not_utf8`: a NUL is valid UTF-8, and it is the string rule
+rather than the encoding that refuses it (SPEC S2.7). A program built with the js
 backend carries the same rule, and carries its root with it: the artifact writes to the
 directory the source file was in, not to wherever it happens to be run from.
 
@@ -710,7 +712,9 @@ exponent form stays `1e+21` rather than becoming the invalid `1e+21.0`. Nesting 
 Hex and base64 are written out by hand, not delegated to the host. `to_utf8` is strict: an
 invalid byte sequence is `Err('binary::bad_utf8')`, not U+FFFD, and `from_utf8` is strict in
 the other direction: text with an unpaired surrogate has no UTF-8 encoding and is refused
-rather than written as a replacement character. `to_utf8` keeps a leading byte order mark as the
+rather than written as a replacement character. A NUL byte in the input is `std::nul_in_string` and it answers before the encoding does, because a
+string holds no U+0000 on any backend (SPEC S2.7); `bytes` is the type that keeps it. `to_utf8`
+keeps a leading byte order mark as the
 character U+FEFF, while `fs::read_text` and the `net::` bodies drop it. `base64_decode` accepts only canonical
 text: padding is required where the length calls for it and the unused padding bits must be
 zero. `equal_ct` compares in constant time (see the caveat in docs/CRYPTO.md). `u32_be` and

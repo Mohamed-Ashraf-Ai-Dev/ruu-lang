@@ -1344,7 +1344,7 @@ console.log('loaded');
 // text shared by llvm and wasm (compiler/backend/llvm.js), so a hard-coded "llvm" inside it reached
 // wasm builds and told the reader to look at a backend the program was not built with. Removing the
 // `#define RUU_BACKEND_NAME "wasm"` the wasm backend prepends turns this test red.
-test('a runtime trap from the shared C runtime names wasm, not llvm', opts, () => {
+test('fs::read_text refuses a NUL with an Err that names no backend, on wasm', opts, () => {
   const dir = tempDir();
   writeFileSync(join(dir, 'nul.txt'), Buffer.from([0x61, 0x00, 0x62]));
   const path = join(dir, 'main.ruu');
@@ -1353,7 +1353,13 @@ test('a runtime trap from the shared C runtime names wasm, not llvm', opts, () =
   const b = spawnSync(process.execPath, ['bin/ruu.js', 'build', path, '--backend=wasm', '--out=' + out], { encoding: 'utf8' });
   assert.equal(b.status, 0, b.stderr);
   const r = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8', cwd: dir });
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /runtime error \[std\] fs::read_text: the file contains a NUL byte, which a string cannot hold in the wasm backend/);
-  assert.doesNotMatch(r.stderr, /llvm backend/);
+  // THIS TEST USED TO REQUIRE A TRAP. It asserted that the shared C runtime's trap named wasm rather
+  // than llvm, which was the right question while the door trapped. SPEC S2.7 moved the refusal to an
+  // Err - data that arrived from outside is something a program handles, and every door at this
+  // boundary already returns a Result - and the message is the language's rule rather than the
+  // machine's, so it names no backend at all. That is the stronger claim and it is the one asserted
+  // now: the program exits 0 with the Err, and neither backend is named anywhere in its output.
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /fs::read_text: a string is UTF-8 text and holds no U\+0000; bytes is the type that can hold one - read the file with fs::read_bytes/);
+  assert.doesNotMatch(r.stdout + r.stderr, /llvm backend|wasm backend/);
 });

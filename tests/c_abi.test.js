@@ -117,8 +117,12 @@ test('extern "C": bad values from C are located traps, and callback strings are 
   const traps = [
     ['cbbool', 'extern "C" fn cb_bool2(cb: fn(bool));\nfn use(b: bool) { print("{b}") }\nfn main() { unsafe { cb_bool2(use); } }\n',
       /a C callback passed a bool that is neither 0 nor 1/],
+    // The C callback is the one NUL door that traps rather than returning an Err, because a callback
+    // signature has no Result (SPEC S2.7), and it keeps the [extern] category asserted below: the
+    // defect is at the boundary, which is where a reader has to look. Its message carries the one
+    // shared sentence, so it says which rule was broken as well as where.
     ['cbnul', 'extern "C" fn cb_nul(cb: fn(string));\nfn use(s: string) { print(s) }\nfn main() { unsafe { cb_nul(use); } }\n',
-      /a C callback string contains a NUL byte/],
+      /std::nul_in_string: a C callback string: a string is UTF-8 text and holds no U\+0000/],
     ['cbnullp', 'extern "C" fn cb_nullp(cb: fn(string));\nfn use(s: string) { print(s) }\nfn main() { unsafe { cb_nullp(use); } }\n',
       /a C callback passed a bad string pointer or length/],
     ['stbool', 'struct Flagged { ok: bool, v: int64 }\nextern "C" fn flagged_ok() -> Flagged;\nextern "C" fn flagged_bad() -> Flagged;\nfn main() { unsafe { let f = flagged_ok(); print("{f.ok}"); print("{f.v}"); let b = flagged_bad(); print("{b.ok}"); } }\n',
