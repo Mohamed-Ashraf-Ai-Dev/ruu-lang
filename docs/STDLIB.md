@@ -1054,8 +1054,27 @@ what the `float::` constants of the same name give.
 `tests/stdruu/fmath_pure.ruu` pins the exact value of every transcendental above and the domain
 answers, so a change of one unit in the last place fails on all four backends.
 
-`colls` (take `&Vec<T>`): `min_string`, `max_string`, `mean_float`. All give `none` for an empty
-Vec. `examples/lib/fmath_colls.ruu` uses every function.
+`colls` (take `&Vec<T>`): `min_string`, `max_string`, `mean_float`, and the rest of the module is
+listed by family in `compiler/stdruu/colls.ruu` - sorting (`sort_by`, `sort_by_key`, `sorted_with`,
+`sorted_ints`/`sorted_floats`/`sorted_strings`), searching (`binary_search_*`, `lower_bound_ints`,
+`upper_bound_ints`), grouping and keyed views (`group_by_string`, `associate_by_string`,
+`distinct_by_string`, `distinct_by_int`), rearranging (`take`, `drop`, `chunk`, `windows`,
+`rotate_left`, `rotate_right`, `split_at`, `insert_at`, `remove_at`, `zip_vecs`, `flatten_vecs`,
+`zip_with_next`, `reverse`), predicates (`count_if`, `all`, `any`, `find_index_by`, `contains`,
+`index_of`, `dedup`, `count_distinct`), and the numeric summaries (`sum_int`, `sum_float`, `min_*`,
+`max_*`, `mean_float`, `median_float`, `variance_float`, `stddev_float`, `percentile_float`,
+`cumulative_sum_int`, `argmin_int`, `argmax_int`). The empty-Vec answers are `none`, never an error.
+`examples/lib/fmath_colls.ruu` uses every function.
+
+Two of them are the counter idiom, and they exist because the one-line form does not compile: `map_set(m, k, (map_get(&m, k) ?? 0) + d)` moves the map into `map_set` while `map_get` borrows it, which is
+`E0700`, so every counting loop needs a temporary. `map_add(m, k, delta)` and
+`map_update(m, k, default, f)` keep that temporary inside the callee, so the call site is one line:
+`counts = colls::map_add(counts, word, 1)`. Both take the `Map` by value and return the updated map,
+like `collections::map_set`, so the argument is unchanged (the Map is persistent) and a caller that
+needs the old value keeps it. `map_update` passes `f` the current value, or `default` when the key is
+absent, which is what a running maximum, a clamp or a sum of squares wants.
+`tests/stdruu/colls_map_update.ruu` holds the absent-key, persistence, current-value and counting-loop
+cases on all four backends.
 
 ## Bundled Ruu modules: `fmt`
 
