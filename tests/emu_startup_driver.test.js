@@ -468,7 +468,7 @@ test('the wrapper marks split pre_main_ms into the platform share and our own', 
   assert.match(r.text, new RegExp('startup pre_main_split start_ms=' + F.start +
     ' oncreate_ms=' + (F.oncreate - F.start) + ' load_pre_ms=' + (F.loadPre - F.start) +
     ' load_post_ms=' + (F.loadPost - F.start) + ' surface_ms=' + (F.surface - F.start) +
-    ' enter_ms=' + (F.enter - F.start) + ' offsets_from_start_ms=1 raw_marks_are_uptimeMillis=1'));
+    ' enter_ms=' + (F.enter - F.start) + ' offsets_from_start_ms=1 offsets_are_per_run_medians=1 raw_marks_are_uptimeMillis=1'));
   assert.match(r.text, new RegExp('startup pre_main_parts platform_ms=' + (F.oncreate - F.start) +
     ' wrapper_create_ms=' + (F.loadPre - F.oncreate) + ' library_load_ms=' + (F.loadPost - F.loadPre) +
     ' surface_ms=' + (F.surface - F.loadPost) + ' handoff_ms=' + (F.enter - F.surface) +

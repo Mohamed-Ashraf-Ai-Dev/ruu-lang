@@ -239,6 +239,16 @@ langs=""
 steadies=""
 pres=""
 ocs=""
+# PER-RUN OFFSETS, NOT A MEDIAN MINUS ONE RUN'S START. The summary prints these marks as offsets from
+# start_ms, and the honest way to do that is to subtract each run's own start from that run's own mark
+# and then take the median - the way ours_from_load_ms already works. Subtracting the FIRST run's
+# start from a median mark mixes a single observation with an aggregate, and when the first run's start
+# is late the difference can come out zero or negative, which would read as "onCreate took no time".
+oc_off=""
+lp_off=""
+lpo_off=""
+sf_off=""
+en_off=""
 lps=""
 lpos=""
 sfs=""
@@ -389,6 +399,11 @@ while [ "$i" -lt "$RUNS" ]; do
   medians="$medians $cold"
   steadies="$steadies $us"
   langs="$langs $lang"
+  oc_off="$oc_off $((oncreate - startms))"
+  lp_off="$lp_off $((load_pre - startms))"
+  lpo_off="$lpo_off $((load_post - startms))"
+  sf_off="$sf_off $((surface_mark - startms))"
+  en_off="$en_off $((enter - startms))"
   ocs="$ocs $oncreate"
   lps="$lps $load_pre"
   lpos="$lpos $load_post"
@@ -466,7 +481,16 @@ lpo_med=$(median_of $lpos)
 sf_med=$(median_of $sfs)
 enter_med=$(median_of $enters)
 ours_med=$(median_of $ours)
-say "startup pre_main_split start_ms=$start_ms0 oncreate_ms=$((oc_med - start_ms0)) load_pre_ms=$((lp_med - start_ms0)) load_post_ms=$((lpo_med - start_ms0)) surface_ms=$((sf_med - start_ms0)) enter_ms=$((enter_med - start_ms0)) offsets_from_start_ms=1 raw_marks_are_uptimeMillis=1"
+oc_off_med=$(median_of $oc_off)
+lp_off_med=$(median_of $lp_off)
+lpo_off_med=$(median_of $lpo_off)
+sf_off_med=$(median_of $sf_off)
+en_off_med=$(median_of $en_off)
+# A ZERO HERE IS A MEASUREMENT, NOT AN ARTEFACT. Each offset is that run's mark minus that run's own
+# start, medianed across runs, so oncreate_ms=0 can only happen if the median launch really did reach
+# onCreate at the instant the start was read. It is printed rather than hidden, and the ordering check
+# above has already refused any run whose marks are out of order.
+say "startup pre_main_split start_ms=$start_ms0 oncreate_ms=$oc_off_med load_pre_ms=$lp_off_med load_post_ms=$lpo_off_med surface_ms=$sf_off_med enter_ms=$en_off_med offsets_from_start_ms=1 offsets_are_per_run_medians=1 raw_marks_are_uptimeMillis=1"
 say "startup pre_main_parts platform_ms=$((oc_med - start_ms0)) wrapper_create_ms=$((lp_med - oc_med)) library_load_ms=$((lpo_med - lp_med)) surface_ms=$((sf_med - lpo_med)) handoff_ms=$((enter_med - sf_med)) program_ms=$(median_of $apps) ours_from_load_ms=$ours_med"
 
 # --- 3b. the steady-state rate: a rate, not a startup ----------------------------------------
