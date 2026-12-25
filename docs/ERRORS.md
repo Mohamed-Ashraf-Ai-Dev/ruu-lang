@@ -204,7 +204,7 @@ Messages:
 - `testing::eq cannot compare functions: the argument is ...; compare the values the function returns`
 - `testing::require takes a Result as its first argument, not ...; use testing::check(condition, "message") to fail on a plain bool, or pass the Result a call returned`
 
-**What to do:** There are no implicit conversions: make both sides the same type, or write the conversion with `as` where the value comes from a variable. A `Vec` is built from an array with `Vec::from([a, b])`, and an empty one with `Vec::new()`.
+**What to do:** There are no implicit conversions: make both sides the same type, or write the conversion with `as` where the value comes from a variable. A `Vec` is built from an array with `Vec::from([a, b])`, and an empty one with `Vec::new()`. A `Result` and an optional carry their value inside: read a `Result` with `?` in a function that returns one, or with `core::unwrap_or(r, fallback)`, and an optional with `?? fallback`.
 
 #### `E0201` operand or literal type is wrong for the operator
 
