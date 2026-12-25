@@ -344,7 +344,8 @@ function rowVerdict(r) {
   // cannot print the same "zero" as a row under it. Without this the comparison existed in
   // programRed (the exit code) and nowhere in the line a reader actually looks at.
   const capSaid = capVerdict(r);
-  return capSaid ? capSaid : !exact ? (r.backend === 'llvm' ? `NOT A MEASUREMENT: ${String(r.exactErr || 'no exact reading').slice(0, 160)}` : 'upper bound (node GC)')
+  if (capSaid) return capSaid;
+  const said = !exact ? (r.backend === 'llvm' ? `NOT A MEASUREMENT: ${String(r.exactErr || 'no exact reading').slice(0, 160)}` : 'upper bound (node GC)')
     : r.exactErr ? `COULD NOT MEASURE EXACTLY: ${r.exactErr}`
     : r.ran === false ? `THE SHAPE DID NOT RUN (its last line was "${r.tail}")`
     : (r.expect === 'leak' && r.kind !== 'bounded' && r.baselineBlocks !== null && r.baselineBlocks < (r.rowN || n) * 0.5)
@@ -355,7 +356,16 @@ function rowVerdict(r) {
     : r.kind === 'bounded' && r.boundedBytes === null ? 'COULD NOT MEASURE EXACTLY'
     : r.expect === 'freed' && pairIsZero && rssGrew ? 'zero (RSS grew - witness only, see the note below)'
     : judge(r);
+  // A COMPARISON A READER CANNOT SEE IS A COMPARISON THEY WILL ASSUME IS NOT HAPPENING. A row that
+  // declares a cap and is under it used to print the same bare "zero" as a row that declares none, so
+  // the table could not show that the cap had been read at all - and this table's history is readers
+  // assuming things about it. The total is printed beside the verdict, the way the bounded row does.
+  const alreadySaid = /bounded,/.test(said); // a bounded row's own verdict already carries the total
+  return (typeof r.capBytes === 'number' && typeof r.boundedBytes === 'number' && !alreadySaid)
+    ? `${said} (bounded, ${r.boundedBytes} B at n=${r.boundedAt ?? r.atN}, cap ${r.capBytes} B)`
+    : said;
 }
+
 for (const r of rows) r.verdict = rowVerdict(r);
 
 const mb = (b) => (b / 1048576).toFixed(1).padStart(7);
