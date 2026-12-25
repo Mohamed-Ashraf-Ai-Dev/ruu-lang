@@ -1491,3 +1491,35 @@ attached phone, so the eight are proven at the level the rest of these suites us
 Java, the encoded manifest, the packaged dex) and not by a handset exercising the sensor, the
 speaker or the keystore. The device script is `tools/device-tests-bridge.sh`, and the check for a
 capability on a real phone is the one it already runs for the channels that were there before.
+
+## A project's own files: `assets/`
+
+A file a program needs at run time - a model, a dictionary, a font - lives in `assets/` beside the
+entry program. `ruu build android` walks that directory and writes every file into the APK's
+`assets/`, keeping the tree, so `assets/fonts/face.bin` is the name the file is packaged under. The
+release bundle carries the same files under `base/assets/`, which is where bundletool copies them
+into every APK it builds from it. A project with no `assets/` directory, or one with nothing in it,
+packages nothing and builds: neither case changes a byte of the output.
+
+The entries are STORED, not deflated, and that is load-bearing. `compiler/backend/apk/zip.js` writes
+method 0 in both the local header and the central directory, which is what makes a seek inside a
+packaged file possible at all; a deflated entry's payload has no fixed offset. The cost of not
+compressing is exactly the size of the files: a probe APK is 1,386,124 bytes without assets and
+20,457,162 with a 19,072,344-byte model, and the agents example's APK goes from 2,085,592 to
+21,157,936 bytes.
+
+Proven by `tests/android_apk_assets.test.js`: a real APK is built, its central directory is read
+back, the entries are asserted present and STORED, and one is extracted and read through the
+stand-in bridge `tests/android_asset.test.js` provides, so the bytes asserted are the bytes that were
+in the package. A project file whose name collides with a build-time marker is refused with the
+colliding name in the message rather than packaged twice.
+
+**STATED LIMITATION, and it is the read half: this tree packages the files and nothing in the
+wrapper can open them yet.** The wrapper's dispatch list is "loc video tts contacts sms biokey
+shortcut widget app_icon app_icon_rgba apps_list app_apk call" and has no `asset` service, so a
+program that ships a model in `assets/` cannot read it on a phone today - `asset::read` answers
+`asset::no_wrapper` there. The service that closes this (a seek over `getAssets().open`, a 64 MiB cap
+on one reply, a refusal of ".." and a leading "/", plus a device script that names
+`channel::unknown_service` as its own failure) is written and measured on the branch
+`feat/android-assets` and is not on main; it lands as its own row. Until it does, the honest
+statement is: the file is in the APK, and the APK cannot read it.
