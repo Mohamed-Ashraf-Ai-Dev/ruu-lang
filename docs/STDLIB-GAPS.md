@@ -5,7 +5,10 @@ module, updated as gaps close. The rule for this file: every line is either **cl
 commit that closed it, or **open** with what a program cannot do today. A module that is fine gets
 one line saying so, so the absence of a gap is as visible as the gap.
 
-Last inventory: 401 functions across 23 `std/` modules, plus the bundled Ruu modules below. The registry
+Last inventory: 410 functions across 24 `std/` modules, the count `tests/stdlib_registry.test.js`
+asserts and `docs/STDLIB.md` states, plus the bundled Ruu modules below. This line said 401
+across 23 when the registry test already said 410 across 24: a tally with no assertion behind
+it is wrong within a release, so this one now names the test that disagrees with it. The registry
 test in tests/stdlib_registry.test.js asserts this number, so it is a count and not an estimate.
 Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.ruu`.
 

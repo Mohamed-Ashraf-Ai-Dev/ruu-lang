@@ -3,8 +3,11 @@
 Created by Mohamed Ashraf. https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
 
 The compiler is JavaScript running on Node.js 20 or newer: no build step, no native extension, no
-network at compile time. `bin/ruu.js` is the command line and `compiler/` is the compiler, about
-44,000 lines of JavaScript in 73 files. This page says what each part does, what it produces, and
+network at compile time. `bin/ruu.js` is the command line and `compiler/` is the compiler: 54,598 lines of
+JavaScript in 82 files at commit `770d648a`, counted with
+`find compiler -name '*.js' -o -name '*.mjs' | grep -v vendor | xargs wc -l`. The number
+moves with every landing, so it is stated with the commit it was taken at rather than as a
+figure that reads as current for ever. This page says what each part does, what it produces, and
 where it stops.
 
 `docs/ARCHITECTURE.md` is the short version; `docs/BACKENDS.md` is the reference for what each

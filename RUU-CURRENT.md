@@ -11,15 +11,19 @@ made here, it says so.
   (`interpreted`, `js`, `llvm`, `wasm`), packages, capabilities, audit, formatter, language
   server, site builder, and the APK/AAB toolchain under `compiler/backend/apk/`.
 - `std/`, `crypto/` - the standard library signatures and the cryptography in JavaScript.
-- `compiler/stdruu/` - modules written in Ruu on top of builtins and externs: `canvas`, `gl`,
-  `gl2d`, `gl3d`, `glmath`, `ui`, `kit*`, `web`, `scene`, `collide`, `physics`, `particles`,
-  `tween`, `iter`, `vecs`, `text`, `arabic`, `sound`, `webaudio`, `gamepad`, `reactive`,
-  `channel`, `touch`, `android`, `sqlite`.
+- `compiler/stdruu/` - 81 modules written in Ruu on top of builtins and externs (canvas, gl,
+  gl2d, gl3d, glmath, ui, the kit* family, web, scene, collide, physics, particles, tween, iter,
+  vecs, text, arabic, sound, webaudio, gamepad, reactive, channel, touch, android, sqlite, and
+  the generated data tables among them). The directory is the list; a page that enumerates it
+  from memory is wrong within a release, which is what happened to the enumeration this line
+  replaces.
 - `engine/` (`gpu`), `fb/` - the native GPU work and the host framebuffer shim
   (`fb/shim_env.c`) the gfx and surface tests build against.
-- `examples/`, `conformance/`, `tests/` - 20 top-level example programs, 224 conformance
-  programs, 665 test files (651 at the top level, 14 in subdirectories, 12 of them under
-  `tests/site/`).
+- `examples/`, `conformance/`, `tests/` - 20 top-level example programs, 225 conformance
+  programs, and 743 `*.test.js` files (729 at the top level, 12 of them under `tests/site/`),
+  counted at commit `770d648a` with `ls conformance/programs/*.ruu | wc -l` and
+  `find tests -name '*.test.js' | wc -l`. Those three numbers move with every landing, so they
+  are stated at a commit rather than as figures that read as current for ever.
 
 The vendored C/C++ sources **are** in this tree and in the package `npm pack` builds from it,
 under `compiler/backend/vendor/`: `bearssl`, `freetype`, `harfbuzz`, `sheenbidi`, `sqlite`, `stb`
@@ -146,9 +150,9 @@ Checked in this environment (no zig, no vendor archives, node 22.23.5):
   for the 231 programs in `conformance/MATRIX.md` comes from that file.
 - All 231 programs in `conformance/MATRIX.md` (18 examples and the 213 conformance programs the
   tree held when it was generated) pass through the llvm/wasm code generator without a refusal.
-  That is a lowering check only; it does not assemble or run anything. The tree holds 244 programs
-  (20 examples and 224 conformance programs), so the 11 conformance programs added since that run
-  are not in the matrix.
+  That is a lowering check only; it does not assemble or run anything. The tree holds 245 programs
+  (20 examples and 225 conformance programs) at commit `770d648a`, so the 12 conformance programs
+  added since that run are not in the matrix.
 
 Recorded from a run with zig, not re-verified here (this environment has no zig):
 `conformance/MATRIX.md` in this tree - 231 programs (18 examples and 213 conformance programs at
