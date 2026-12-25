@@ -1389,6 +1389,15 @@ export class Checker {
       const same = ts.params.length === im.params.length &&
         ts.params.every((p, i) => ty.equal(p.ty, im.params[i].ty)) && ty.equal(ts.ret, im.ret);
       if (!same) this.err('E0221', `method '${tm.name}' does not match the signature declared in trait '${trait.name}'`, im.node);
+      // The names matter even though a call is positional today: a caller holding `&dyn Trait`
+      // names the parameter the trait declares, and dispatch lands in this method. A different
+      // name here would make a named call right for the trait and wrong for the implementation,
+      // and it would type-check either way - so the disagreement is refused where both sides are
+      // visible, which is here.
+      else for (let i = 0; i < ts.params.length; i++) {
+        const want = tm.params[i]?.name, got = im.params[i]?.name;
+        if (want && got && want !== got) this.err('E0242', `method '${tm.name}' names parameter ${i + 1} '${want}' in trait '${trait.name}' but '${got}' in this implementation; a caller that holds the trait writes '${want}', so the two must agree`, im.node?.params?.[i]?.ty ?? im.node);
+      }
     }
     for (const m of it.methods) {
       if (!trait.methods.some((tm) => tm.name === m.name)) this.err('E0222', `'${m.name}' is not a method of trait '${trait.name}'`, m);

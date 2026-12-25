@@ -1166,7 +1166,9 @@ fn main() {
 A trait declares method signatures, and may give a default body. `impl Trait for Type { ... }`
 implements it. The impl must provide exactly the trait's methods, with the same signatures, and
 it may override a default. A missing method is E0220, a method the trait does not declare is
-E0222, and a method whose signature does not match is E0221:
+E0222, a method whose signature does not match is E0221, and a parameter name the two spell
+differently is E0242 - the names are part of the signature, because a caller that holds the trait
+writes the name the trait declares and dispatch lands in the implementation:
 
 ```ruu-fail
 trait Show { fn show(&self) -> string; }
