@@ -136,10 +136,14 @@ fn build_blend_tables() {
   blend_tables_ready = true;
 }
 
-// `a` is coverage 0..255. The two channels are mixed in linear light and the result is encoded.
+// `a` is coverage 0..255. The two channels are mixed in the ENCODED values the surface stores -
+// plain 8-bit integer over, the way a browser and every 8-bit surface composite coverage. Mixing in
+// linear light instead made every partially covered pixel lighter than the same pixel in a browser:
+// at 50% coverage this returned 187 where the browser returns 128. Resampling is a different
+// question and keeps the linear tables (see blit_scaled): resampling asks what colour lies between
+// two samples, coverage asks what a surface does with an 8-bit value.
 fn mix_channel(s: uint32, d: uint32, a: uint32) -> uint32 {
-  let l = (lin_of[s] * a + lin_of[d] * (255 - a) + 127) / 255;
-  return enc_of[l >> 4];
+  return (s * a + d * (255 - a) + 127) / 255;
 }
 
 // `src` over `dst`, with `a` (0..255) as the coverage on top of src's own alpha. The result
@@ -148,7 +152,6 @@ pub fn blend(dst: uint32, src: uint32, cover: uint32) -> uint32 {
   let a = (alpha(src) * cover + 127) / 255;
   if a >= 255 { return src | 255; }
   if a == 0 { return dst; }
-  build_blend_tables();
   return rgb(mix_channel(red(src), red(dst), a), mix_channel(green(src), green(dst), a), mix_channel(blue(src), blue(dst), a));
 }
 
