@@ -36,7 +36,7 @@ test('a header change moves the shim cache key even when the .c does not', () =>
   appendFileSync(join(t, SHIM_HEADERS[0]), '\n/* one comment is enough to change the object */\n');
   const after = shimKey(t);
   assert.notEqual(after, before,
-    'the key must move when the header moves: the object compiled from this tree would differ, and a key that did not move would serve the old object to every test that links it');
+    'the key must move when the header moves: the object compiled from this tree would differ, and a key that did not move would serve the old object to every test that links it. If you just added an #include to fb/shim_env.c, add that header to SHIM_HEADERS in tests/_shim.js - the key covers the files named there, and a header that is included but not named is a header whose edits nothing notices');
 });
 
 test('a .c change still moves the key, so the fix did not trade one blind spot for another', () => {
@@ -48,5 +48,5 @@ test('a .c change still moves the key, so the fix did not trade one blind spot f
 
 test('the key names the header it covers, so a new include cannot be forgotten silently', () => {
   assert.ok(SHIM_HEADERS.includes('compiler/backend/fbrow/blend_row.h'),
-    'blend_row.h is the header the coverage change edits; if it leaves this list the defect is back');
+    'blend_row.h is the header the coverage change edits; if it leaves this list the defect is back. Adding a header here is cheap; leaving one out costs a lane an hour of believing its change did nothing');
 });

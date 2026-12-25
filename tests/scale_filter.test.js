@@ -33,6 +33,11 @@ test.after(() => rmSync(dir, { recursive: true, force: true }));
 const SW = 12, SH = 12, DW = 36, DH = 36;
 const TOLERANCE = 2;
 
+// THIS FILE KEEPS THE LIGHT CURVE, deliberately, and it is the one caller that must: resampling is a
+// different question from coverage. blit_scaled asks what colour lies between two samples, and that is
+// mixed in linear light; coverage asks what an 8-bit surface does with a value, and that is the encoded
+// lerp. tests/helpers/ink.js states both units so the two cannot be confused for one another.
+//
 // The sRGB inverse lives in one place, tests/helpers/ink.js, and tests/ink_light_parity.test.js holds
 // that copy against the Ruu one. This file carried a third copy of the curve, and
 // tests/srgb_decode_sites.test.js correctly counted it as a decoder of sRGB: a measurement that

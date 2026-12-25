@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { srgbToLinear01 as cov } from './helpers/ink.js';
+import { coverage01 as cov } from './helpers/ink.js';
 
 // A line is judged by the pixels it leaves, not by the pixels it claims: the canvas is black and
 // the line white, so a pixel's value IS its coverage - after the sRGB encode, because coverage is
@@ -29,8 +29,10 @@ function render(program, out) {
   return { w, h, px };
 }
 
-// cov() decodes sRGB-encoded 0..255 back to the coverage the pixel was drawn at; it lives in
-// tests/helpers/ink.js because every ink measurement in this suite needs the same curve.
+// cov() turns a stored byte back into the coverage the pixel was drawn at; it lives in
+// tests/helpers/ink.js because every ink measurement in this suite needs the same unit. White ink on a
+// black canvas, which is what these probes draw, is coverage = v/255 - the surface composites coverage
+// in the encoded values it stores, so the decode is linear in the byte, not through the sRGB inverse.
 
 test('a 1px diagonal blends: a column of a 45-degree-ish line is a ramp, not a single pixel', () => {
   const { px } = render('gfx_line_aa.ruu', 'line_aa.ppm');

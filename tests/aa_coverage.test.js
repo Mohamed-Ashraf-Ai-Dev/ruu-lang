@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { srgbToLinear01 } from './helpers/ink.js';
+import { coverage01 } from './helpers/ink.js';
 
 // COVERAGE ON A CURVE IS THE SIGNED DISTANCE AT THE PIXEL CENTRE, AND THIS IS HOW FAR THAT IS FROM THE AREA.
 //
@@ -37,11 +37,12 @@ const MODEL_CEILING = 0.125;
 const SAMPLES = 32; // 32x32 per pixel: 1/1024 of a pixel of area resolution against a 1/255 coverage step
 const FG = 240, BG = 13; // the probe's fill and background, red channel
 
-// The sRGB inverse lives in one place, tests/helpers/ink.js, and tests/ink_light_parity.test.js holds
-// that copy against the Ruu one. This file carried a third copy of the curve, and
-// tests/srgb_decode_sites.test.js correctly counted it as a decoder of sRGB: a measurement that
-// re-implements the curve is a decoder whether or not it means to be.
-const lin = srgbToLinear01;
+// THE DECODE LIVES IN ONE PLACE, tests/helpers/ink.js. This file carried a third copy of the sRGB
+// curve, and tests/srgb_decode_sites.test.js correctly counted it as a decoder of sRGB: a measurement
+// that re-implements the curve is a decoder whether or not it means to be. It then decoded coverage
+// through the sRGB inverse, which was right while the surface blended in linear light and is wrong
+// now: coverage is linear in the encoded byte, so the decode is (v - bg) / (fg - bg).
+const cov = coverage01;
 
 function build(moduleRoot, shim, name) {
   const out = join(dir, name);
@@ -72,7 +73,7 @@ function grade(stdout) {
     if (!rows.has(r)) rows.set(r, { cx: Number(m[2]), px: [] });
     rows.get(r).px.push({ x: Number(m[3]), y: Number(m[4]), red: Number(m[7]) });
   }
-  const lf = lin(FG), lb = lin(BG);
+
   const perRadius = new Map();
   let worst = { e: -1 };
   let worstAxis = { e: -1 };
@@ -89,7 +90,7 @@ function grade(stdout) {
         }
       }
       const area = inside / (SAMPLES * SAMPLES);
-      const got = (lin(p.red) - lb) / (lf - lb);
+      const got = cov(p.red, FG, BG);
       const e = Math.abs(got - area);
       if (e > rw.e) rw = { e, r, x: p.x, y: p.y, area, got };
       if (e > worst.e) worst = { e, r, x: p.x, y: p.y, area, got };
