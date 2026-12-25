@@ -55,8 +55,22 @@ fn device_width() -> int64 {
 }
 
 fn scr_w() -> int64 { return kit::device_w(); }
-fn scr_h() -> int64 { return kit::scale_of(640); }
+// THE SURFACE'S OWN HEIGHT, not the 640 dp design height. scr_h() returned scale_of(640) = 1920 px
+// on a 2400 px surface, so the canvas was 1080x1920 and the blit centred it: 240 px of page above
+// the header and 240 below the footer, which is the "void" that was really a canvas smaller than
+// the phone. Nothing was refusing to grow - the frame was the wrong size.
+fn scr_h() -> int64 {
+  let sh = unsafe { ruu_gfx_height() };
+  if sh <= 0 { return kit::scale_of(640); }
+  return sh;
+}
 fn header_h() -> int64 { return kit::scale_of(56); }
+// The chrome's top and bottom inset. The viewport sits between the bar and the footer, so it has to
+// be told about it: without this the list ran under the footer and Item 5 collided with the status
+// line the moment the canvas became the whole surface.
+fn pad_v() -> int64 { return kit::scale_of(24); }
+fn viewport_y() -> int64 { return pad_v() + header_h(); }
+fn viewport_h() -> int64 { return scr_h() - 2 * pad_v() - header_h() - footer_h(); }
 fn footer_h() -> int64 { return kit::scale_of(32); }
 fn toggle_id() -> int64 { return 100; }
 
@@ -87,6 +101,9 @@ fn make_chrome(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
   // viewport with about 400 px of page below it.
   chrome.main_size = kit::fill(1);
   chrome.cross_size = kit::fill(1);
+  // 24 dp top and bottom: the bar must not sit under the status bar, and the footer needs the same
+  // room under it or its last line is cut by the canvas edge now that the canvas IS the surface.
+  chrome.pad = kit::pad2(0, pad_v());
   var bar = kit::box_row(tk.sp2, kit::pad2(tk.sp4, 0));
   bar.main_size = kit::fixed(tk.appbar_h);
   bar.cross_size = kit::fill(1);
@@ -224,7 +241,7 @@ fn selftest() {
   var chrome = make_chrome(&th, &tk);
   var content = make_content(&th, &tk);
   var fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
-  var sc = kitscroll::new(0, header_h(), scr_w(), scr_h() - header_h() - footer_h());
+  var sc = kitscroll::new(0, viewport_y(), scr_w(), viewport_h());
   layout_all(&mut chrome, &mut content, &mut sc, &fk.m);
 
   print("font_ok=" + to_string(if fk.ok { 1 } else { 0 }) + " rtl_ok=" + to_string(if fk.ok_rtl { 1 } else { 0 }));
@@ -313,7 +330,7 @@ fn run_ui() {
   var chrome = make_chrome(&th, &tk);
   var content = make_content(&th, &tk);
   var fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
-  var sc = kitscroll::new(0, header_h(), scr_w(), scr_h() - header_h() - footer_h());
+  var sc = kitscroll::new(0, viewport_y(), scr_w(), viewport_h());
   layout_all(&mut chrome, &mut content, &mut sc, &fk.m);
   mark("layout done");
   // The surface must be up before its size can be read: ruu_gfx_width/height report the
