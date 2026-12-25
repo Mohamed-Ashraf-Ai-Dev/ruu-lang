@@ -206,7 +206,7 @@ pub fn draw_main(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings,
   text(c, fk, "الإعدادات", (w - m - bw + bw / 2) as int64, (bar_y + r(k, 15.0)) as int64, r(k, 14.0) as int64, ink(), 2);
 }
 
-pub fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl: &prayer::Place, sw: int64, sh: int64, k: float64, perm: string) {
+pub fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Settings, pl: &prayer::Place, sw: int64, sh: int64, k: float64, perm: string, cold_ms: int64) {
   let w = sw as int32;
   let m = r(k, 18.0);
   let right = sw - m as int64;
@@ -251,6 +251,13 @@ pub fn draw_settings(c: &mut gfx::Canvas, fk: &kitfont::FontKit, st: &app::Setti
   let foot_room: int64 = right - (m as int64);
   text(c, fk, fittext::fit(fk, "مواقيت " + app::VERSION + " · حساب على الجهاز بلا شبكة", r(k, 12.0) as int64, foot_room), right, (y3 + rh + r(k, 26.0)) as int64, r(k, 12.0) as int64, muted(), 1);
   text(c, fk, fittext::fit(fk, "القبلة " + prayer::qibla_text(prayer::qibla_bearing(pl.lat, pl.lon)), r(k, 12.0) as int64, foot_room), right, (y3 + rh + r(k, 48.0)) as int64, r(k, 12.0) as int64, muted(), 1);
+  // HOW LONG THIS APP TOOK TO OPEN, ON THE SCREEN, on every launch: the first time he opens a new
+  // build the answer is already on his phone, and nobody has to ask him for it. The number is
+  // process start to first frame, the same quantity the emulator bar of 2.525 s is about, and it is
+  // drawn only when the wrapper supplied a start - a line reading -1 would be worse than no line.
+  if cold_ms > 0 {
+    text(c, fk, fittext::fit(fk, "الفتح " + prayer::digits(cold_ms) + " م.ث", r(k, 12.0) as int64, foot_room), right, (y3 + rh + r(k, 70.0)) as int64, r(k, 12.0) as int64, muted(), 1);
+  }
 
   let bar_y = sh as int32 - r(k, 80.0) as int32;
   let bw = r(k, 180.0) as int32;

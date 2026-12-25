@@ -26,6 +26,7 @@ import font;
 import shape;
 import bidi;
 import fittext;
+import startup;
 import prayer;
 import places;
 import fixture;
@@ -254,6 +255,13 @@ fn dump_glyphs(fk: &kitfont::FontKit, px: int64) {
 
 fn run_ui() {
   let t0 = time::now_millis();
+  // THE COLD START'S TWO ENDS. The start comes from the wrapper (process start on the monotonic
+  // clock, emitted on the channel); the end is read immediately after the first swap below. enter_ms
+  // is this instant, so the split pre_main_ms + app_ms = cold_start_ms is an identity rather than
+  // three numbers that happen to agree, which is what tools/startup_reconcile.js holds the language's
+  // own instrument to.
+  let boot_ms = startup::start_ms();
+  let enter_ms = os::monotonic_ms();
   var up: int64 = 0;
   var tries: int64 = 0;
   while up == 0 && tries < 400 {
@@ -341,6 +349,7 @@ fn run_ui() {
   // process out of memory: the API 34 run's 60 frames are 590 MB of surfaces. The canvas is created
   // once here, and each frame clears it.
   var c = gfx::new_canvas(sw as int32, sh as int32);
+  var cold_ms: int64 = 0 - 1;
   while true {
     // A SURFACE THAT CHANGES SIZE IS RE-LAID OUT, NOT DRAWN AT THE OLD ONE. The size used to be read
     // once at launch and never again, so a window that shrank (split screen), a surface that came up
@@ -480,13 +489,26 @@ fn run_ui() {
     if page == screen::SCREEN_MAIN {
       screen::draw_main(&mut c, &fk, &st, &pl, &t, &n, next, sw, sh, k, alarm_perm, perm, armed_now);
     } else {
-      screen::draw_settings(&mut c, &fk, &st, &pl, sw, sh, k, perm);
+      screen::draw_settings(&mut c, &fk, &st, &pl, sw, sh, k, perm, cold_ms);
     }
     unsafe {
       ruu_gfx_clear(10, 15, 24);
       ruu_gfx_blit(0, 0);
       ruu_gfx_swap();
       ruu_gfx_sleep(16);
+    }
+    // THE FIRST SWAP IS THE END OF THE COLD START, read here and not later: the number is process
+    // start to this instant, and every millisecond spent before the read is a millisecond the launch
+    // did not spend. os::monotonic_ms, not time::now_millis: the latter is CLOCK_REALTIME, and
+    // subtracting it from a monotonic process start would produce a plausible-looking number in the
+    // trillions - which is why startup::plausible exists and the row asserts it.
+    if frames == 0 {
+      let now_mono = os::monotonic_ms();
+      cold_ms = startup::cold_of(now_mono, boot_ms);
+      var pre_main: int64 = 0 - 1;
+      var app_ms: int64 = 0 - 1;
+      if boot_ms > 0 { pre_main = enter_ms - boot_ms; app_ms = now_mono - enter_ms; }
+      print(startup::report(cold_ms, pre_main, app_ms));
     }
     let draw_ms = time::now_millis() - draw_t0;
     frames += 1;

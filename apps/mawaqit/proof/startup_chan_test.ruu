@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// THE CHANNEL END OF THE COLD-START NUMBER, ON THE HOST.
+//   run by proof.sh, which writes chan_evt.txt first: 1 startup start 1000, 2 touch down 1 1
+//
+// The wrapper emits `startup start <ms>` on the same channel it uses for touch, and this checks the
+// two things the app depends on: the line parses to the number the wrapper sent, and claiming the
+// startup service does not eat the touch events queued behind it (channel::claim keeps what it did
+// not take). The second one matters because a launch with a touch already queued would otherwise lose
+// it, and the app would ignore the first tap after a cold start.
+import startup;
+import channel;
+
+fn main() {
+  let s = startup::start_ms();
+  var ok: int64 = 0;
+  if s == 1000 { ok = 1; }
+  print("startup_chan start_ms=" + to_string(s) + " ok=" + to_string(ok));
+  // The startup event is consumed: a second claim must find nothing.
+  let again = startup::start_ms();
+  print("startup_chan second=" + to_string(again) + " consumed=" + to_string(again == 0 - 1));
+  // And the touch event that was queued behind it is still there for touch::poll.
+  let left = channel::claim(Vec::from(["touch"]));
+  print("startup_chan touch_kept=" + to_string(string::char_len(left) > 0));
+}

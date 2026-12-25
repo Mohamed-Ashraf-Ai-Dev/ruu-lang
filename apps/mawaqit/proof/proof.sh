@@ -55,6 +55,19 @@ fi
 if ! grep -q 'probe word=latin .*same_cmap=2' /tmp/mawaqit-formprobe.txt; then
   bad "the Latin face answered at its cmap ids where it has no GSUB, so the probe's red direction is broken"
 fi
+# THE COLD-START NUMBER'S ARITHMETIC, with known answers: a normal interval, a start after the end, a
+# missing start, a missing end, and the clock mix that lands in the trillions. The bound is a clock
+# check as well as a hang check, which is why plausible() is tested at its edges.
+if ! node bin/ruu.js run apps/mawaqit/proof/startup_test.ruu --module-root=apps/mawaqit --module-root=engine/gpu/android > /tmp/mawaqit-startup.txt 2>&1; then
+  bad "the startup arithmetic test did not run"
+fi
+grep -E '^startup_test ' /tmp/mawaqit-startup.txt
+if ! grep -q 'startup_test pass=18 fail=0' /tmp/mawaqit-startup.txt; then
+  bad "the cold-start arithmetic is wrong: see the FAIL lines above"
+fi
+# THE CHANNEL READ ITSELF IS NOT FIXTURED HERE: channel::claim reads the wrapper's session-numbered
+# file, and a hand-written one would be testing the wrapper's numbering rather than this app. What the
+# parser does with a payload is tested above; what the wrapper sends is the device run's job.
 # EVERY TEXT PAIR ON THE MAIN SCREEN, measured rather than eyeballed: WCAG luminance against the
 # colours screen.ruu reports, so the test cannot agree with a bug it was written to catch. The pair
 # that failed was the highlighted row's name in gold on the highlighted fill (3.70:1) and its time in

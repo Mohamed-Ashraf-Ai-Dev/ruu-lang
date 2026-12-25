@@ -526,7 +526,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     + "torch immersive media jobsvc biometric call_screen "
     + "work_enqueue work_periodic work_cancel work_list reflect "
     + "camera_open camera_seq camera_grab camera_still camera_close "
-    + "loc video tts contacts sms biokey shortcut widget app_icon app_icon_rgba apps_list app_apk call";
+    + "loc video tts contacts sms biokey shortcut widget app_icon app_icon_rgba apps_list app_apk call "
+    + "startup";
 
   // The sha256 of the APK this process is running from, computed once from the installed file. It is
   // the one identity a device run cannot get wrong: the script reads the same number off the
@@ -2843,6 +2844,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
   @Override public void onCreate(Bundle b) {
     startupOnCreateMs = android.os.SystemClock.uptimeMillis();
+    // THE COLD START'S OTHER END, on the channel the program already reads. A cold start is process
+    // start to the first presented frame: the program reads its own end immediately after its first
+    // swap (1 ms clock, exact instant), and it cannot read the process start itself without the build
+    // granting filesystem access to /proc. android.os.Process.getStartUptimeMillis() is that same
+    // instant - the kernel's process start, field 22 of /proc/self/stat, on CLOCK_MONOTONIC, the clock
+    // os::monotonic_ms() reads - so the program subtracts two readings of one clock with no conversion.
+    // Emitted AND logged: a run that never draws still gets the number from logcat, so a startup row
+    // does not depend on the drawing working.
+    try {
+      long startMs = android.os.Process.getStartUptimeMillis();
+      evt("startup", "start " + startMs);
+      android.util.Log.i("ruu", "startup start_ms=" + startMs);
+    } catch (Throwable ignored) { }
     super.onCreate(b);
     // A scheduled job asks this to tell "the program is already running" from "nothing is running".
     Work.appLive = true;
