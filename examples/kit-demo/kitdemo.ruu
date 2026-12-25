@@ -81,7 +81,7 @@ fn make_chrome(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
   bar.cross_size = kit::fill(1);
   bar.cross = "center";
   kit::add(&mut bar, kit::leaf("Ruu kit", kit::fill(1), kit::hug()));
-  kit::add(&mut bar, kitbutton::button("theme", toggle_id(), kit::fixed(96), kit::fixed(tk.btn_h), &btn_style(th)));
+  kit::add(&mut bar, kitbutton::button("theme", toggle_id(), kit::fixed(kit::scale_of(96)), kit::fixed(tk.btn_h), &btn_style(th)));
   // id 0 (untagged): list items own ids 1..12, and kitbutton::apply recolors by id
   bar.bg = th.accent;
   bar.fg = th.bg;

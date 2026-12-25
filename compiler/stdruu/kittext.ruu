@@ -66,6 +66,10 @@ pub fn shaped_metrics(f: ttf::Font, fr: ttf::Font, px: int64, line_h: int64) -> 
 // zero font.
 var zero_face: ttf::Font = ttf::parse(binary::zero(0));
 
+// THE BITMAP METRICS ARE NOT A FONT. They are 8 px per character, so "theme" is 40 here where the
+// real face at 45px is 131 - use them for the kitdraw bitmap fallback and for nothing else, and
+// never to decide whether a label fits its box: a text-only number says nothing about the padding
+// around the text, which is where a clipped button actually goes over.
 pub fn bitmap_metrics(line_h: int64) -> Metrics {
   return Metrics { f: zero_face, fr: zero_face, rtl_ok: false, bitmap: true, px: 0, px_title: 0, line_h: line_h, line_h_title: line_h, titles: Vec::new() };
 }

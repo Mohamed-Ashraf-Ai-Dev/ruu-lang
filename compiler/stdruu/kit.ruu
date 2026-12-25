@@ -23,6 +23,12 @@ pub fn pad2(h: int64, v: int64) -> Insets { return Insets { l: h, t: v, r: h, b:
 // Size of a box along an axis: fixed px, fill weight, or hug content.
 pub struct Size { pub kind: string, pub px: int64, pub weight: int64 }
 
+// A FIXED length is RAW DEVICE PIXELS and never scales: fixed(96) is 96 pixels on a 360-wide
+// surface and 96 pixels on a 1080-wide one, while anything from the token table grows with the
+// surface (15dp is 45px at 1080). A length that comes off the design grid goes through scale_of()
+// first - kit::fixed(kit::scale_of(96)) - or the box keeps its 360-grid size under text that is
+// three times as wide. That is what clipped kit-demo's theme button: fixed(96) around a label of
+// 131px plus 24px of padding, 155px of text in a 96px box. tests/kit/button_fit.ruu measures it.
 pub fn fixed(px: int64) -> Size { return Size { kind: "fixed", px: px, weight: 0 }; }
 pub fn fill(w: int64) -> Size { return Size { kind: "fill", px: 0, weight: w }; }
 pub fn hug() -> Size { return Size { kind: "hug", px: 0, weight: 0 }; }
