@@ -1,0 +1,13 @@
+{
+  "name": "ruu_notify_perm_probe",
+  "package": "dev.ruu.notifypermprobe",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "entry": "main.ruu",
+  "minSdk": 24,
+  "targetSdk": 35,
+  "sign": "debug",
+  "fullscreen": false,
+  "orientation": "portrait",
+  "permissions": ["android.permission.POST_NOTIFICATIONS"]
+}
