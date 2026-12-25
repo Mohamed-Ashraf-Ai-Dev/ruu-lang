@@ -569,9 +569,9 @@ Message: `this ... condition is always false, so the body never runs; if that is
 
 Emitted from: `compiler/semantic/checker.js`
 
-Message: `the default for field '...' of '...' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the literal is written`
+Message: `the default for field '...' of '...' must be a constant literal, or the name of a constant whose value is one - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the literal is written...`
 
-**What to do:** A field default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`, `-1`), and build anything computed in a function that returns the struct instead.
+**What to do:** A field default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`, `-1`), or the name of a constant whose own value is one (`ZERO`, `math::LIMIT`), and build anything computed in a function that returns the struct instead.
 
 #### `E0238` a generic struct cannot have a field default
 
@@ -585,9 +585,9 @@ Message: `field '...' of generic struct '...' cannot have a default value: a def
 
 Emitted from: `compiler/semantic/checker.js`
 
-Message: `the default for parameter '...' of '...' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the call is written`
+Message: `the default for parameter '...' of '...' must be a constant literal, or the name of a constant whose value is one - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the call is written...`
 
-**What to do:** A parameter default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`), and compute anything else inside the function.
+**What to do:** A parameter default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`), or the name of a constant whose own value is one, and compute anything else inside the function.
 
 #### `E0240` a named argument does not name a parameter
 
@@ -627,6 +627,14 @@ Messages:
 - `method '...' gives parameter ... a default of ..., but trait '...' declares none; a caller that holds the trait cannot leave it out, so the two must agree`
 
 **What to do:** A trait and the implementation of its method must declare the same default for a parameter, because a caller that holds the trait fills in the trait's default and a caller holding the concrete type fills in the implementation's: give both the same value, or neither.
+
+#### `E0244` a trait method takes a parameter as borrowed and its implementation does not
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `method '...' takes parameter ... as 'borrowed' in trait '...' but by value here; a caller that holds the trait may free the argument as soon as the call returns, so this implementation must say 'borrowed' too (the reverse is allowed: an implementation may keep less than its trait promises)`
+
+**What to do:** A trait that takes a parameter as 'borrowed' promises a caller holding the trait that the argument is not kept, so every implementation must say 'borrowed' too: add the modifier to the implementation's parameter. An implementation may say 'borrowed' where the trait does not, because keeping less than the trait promises is always safe.
 
 ### E03xx: mutability, secret values, unsafe
 

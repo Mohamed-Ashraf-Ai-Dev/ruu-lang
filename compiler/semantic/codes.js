@@ -80,6 +80,7 @@ export const CODES = {
   E0241: 'named and positional arguments cannot be resolved together',
   E0242: 'a trait method and its implementation disagree about a parameter name',
   E0243: 'a trait method and its implementation disagree about a parameter default',
+  E0244: 'a trait method takes a parameter as borrowed and its implementation does not',
 
   E0300: 'cannot mutate or borrow through a shared reference',
   E0301: "values containing 'secret' cannot be compared with '=='",
