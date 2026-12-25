@@ -248,20 +248,59 @@ pub fn format_hm(minutes_of_day: int64, twelve: bool) -> string {
   return two(h) + ":" + two(mm) + suffix;
 }
 
-fn two(v: int64) -> string {
-  if v < 10 { return "0" + to_string(v); }
-  return to_string(v);
+// ARABIC-INDIC DIGITS, FOR EVERY NUMBER THIS APP SHOWS A PERSON. "٠١٢٣٤٥٦٧٨٩" are the digits an Arabic
+// face draws from its own glyph set; Latin digits inside an Arabic run come from whatever face in the
+// chain happens to carry them. Measured on the device: "بعد 1 س 22 د" put the digits on a fallback
+// face's glyphs while "بعد ١ س ٢٢ د" used the Arabic face's own - and a phone whose fallback has no
+// Latin digits draws them as two small marks.
+//
+// Two formatters disagreed about this: format_hm padded with a Latin "0" and format_countdown did not
+// pad at all, and both emitted Latin digits, so the times drew from the fallback and the countdown
+// looked broken beside them. There is one digit path now and both go through it.
+fn arabic_digit(ch: string) -> string {
+  if ch == "0" { return "٠"; }
+  if ch == "1" { return "١"; }
+  if ch == "2" { return "٢"; }
+  if ch == "3" { return "٣"; }
+  if ch == "4" { return "٤"; }
+  if ch == "5" { return "٥"; }
+  if ch == "6" { return "٦"; }
+  if ch == "7" { return "٧"; }
+  if ch == "8" { return "٨"; }
+  if ch == "9" { return "٩"; }
+  return ch;
 }
 
-// A countdown a person reads: "٣ س ١٢ د" is not worth the digits, so "3 س 12 د".
+pub fn digits(v: int64) -> string {
+  let s = to_string(v);
+  let n = string::char_len(s);
+  var out = "";
+  var i: uint64 = 0;
+  while i < n {
+    var one = "";
+    match string::slice(s, i, i + 1) { Ok(c) => { one = c; }, Err(e) => { one = ""; } }
+    out = out + arabic_digit(one);
+    i += 1;
+  }
+  return out;
+}
+
+fn two(v: int64) -> string {
+  if v < 10 { return "٠" + digits(v); }
+  return digits(v);
+}
+
+// A countdown a person reads: "١ س ١٢ د". The digits come from the same place as the times', because
+// a digit is a digit and two formatters that disagree about that is how this line ended up drawing
+// from a fallback face while the row above it drew from the real one.
 pub fn format_countdown(total_min: int64) -> string {
   if total_min < 0 { return "—"; }
   if total_min == 0 { return "الآن"; }
   let h = total_min / 60;
   let m = total_min % 60;
-  if h > 0 && m > 0 { return to_string(h) + " س " + to_string(m) + " د"; }
-  if h > 0 { return to_string(h) + " س"; }
-  return to_string(m) + " د";
+  if h > 0 && m > 0 { return digits(h) + " س " + digits(m) + " د"; }
+  if h > 0 { return digits(h) + " س"; }
+  return digits(m) + " د";
 }
 
 // The qibla: the initial great-circle bearing from the place to the Kaaba, in degrees from true
