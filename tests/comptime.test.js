@@ -86,7 +86,7 @@ fn main() { print(to_string(SIZE)); print(to_string(SIZE * 2)); }
 
 test('an expression that needs a capability at run time is refused, naming it and its position', () => {
   const { code, out } = diagnostics(`
-comptime const N: int64 = string::parse_int(os::args()[0]) as int64;
+comptime const N: int64 = os::args().len() as int64;
 fn main() { print(to_string(N)); }
 `);
   assert.notEqual(code, 0);
@@ -111,4 +111,19 @@ test('a string can be built at compile time', () => {
 comptime const BANNER: string = "ruu" + " " + "1.1";
 fn main() { print(BANNER); }
 `, 'ruu 1.1\n');
+});
+
+test('when the expression does not type-check, the error it reports is the real one', () => {
+  // The evaluator walks annotations the checker wrote; if the program does not type-check there are
+  // no annotations, and its own complaint ("cannot read properties of undefined") describes the mess
+  // rather than the mistake. The message has to carry the checker's error, which names what the
+  // author wrote and where.
+  const { code, out } = diagnostics(`
+comptime const H: int64 = string::byte_at("abc", 0) as int64;
+fn main() { print(to_string(H)); }
+`);
+  assert.notEqual(code, 0);
+  assert.match(out, /error\[E0245\]/, out);
+  assert.match(out, /unknown name 'string::byte_at'/, out);
+  assert.doesNotMatch(out, /Cannot read properties|Cannot mix BigInt/, out);
 });

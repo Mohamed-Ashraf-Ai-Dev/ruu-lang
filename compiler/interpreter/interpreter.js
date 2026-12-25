@@ -1065,7 +1065,13 @@ export function resolveComptime(program) {
     try {
       value = interp.eval(scratchItems.get(it.name)?.value ?? it.value);
     } catch (e) {
-      diags.push({ severity: 'error', code: 'E0245', message: `the comptime constant '${it.name}' could not be evaluated while the program was compiled: ${e?.message ?? e}`, ...at });
+      // When the program does not type-check, the evaluator is walking annotations that were never
+      // written, so its own complaint ("cannot read properties of undefined") describes the mess
+      // rather than the mistake. The checker's first error is the one to show: it names the thing
+      // the author actually wrote, at the position they wrote it.
+      const first = (pre.diagnostics ?? []).find((d) => d.severity === 'error');
+      const why = first ? `${first.message} (at ${first.line}:${first.col})` : (e?.message ?? e);
+      diags.push({ severity: 'error', code: 'E0245', message: `the comptime constant '${it.name}' could not be evaluated while the program was compiled: ${why}`, ...at });
       continue;
     }
     const lit = comptimeLiteral(value, at.line, at.col, at.file);
