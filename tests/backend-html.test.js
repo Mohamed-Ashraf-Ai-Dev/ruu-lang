@@ -409,6 +409,10 @@ test('the page runs in headless Chrome: print, stdin, args, exit code, stderr, f
 
 test('the page shows a main Result error and the exit code', { skip: !chromeBin && 'no chrome on this machine' }, async () => {
   const res = await drive(build('err', 'fn main() -> Result<()> {\n  print("start");\n  let x = string::parse_int("zz")?;\n  print("{x}");\n  return core::ok(());\n}\n'), '', '');
+  // The COMPILED path's message, unchanged: a built program's StdError carries no site, so the
+  // page prints `error: code: message` with no file:line:col. `ruu run` prints the raising site
+  // for the same program (see the Err row); the two diverge in text until the runtime struct
+  // carries a site. Pinned as bytes, not as a regex, so a change on this path is visible here.
   assert.equal(res.out, 'start\nerror: std::bad_number: "zz" is not an integer\n');
   assert.equal(res.status, 'exit code 1');
 });

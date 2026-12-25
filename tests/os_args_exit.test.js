@@ -24,7 +24,12 @@ function both(src, args = [], env = {}) {
   assert.equal(b.status, 0, `js compiles it: ${b.stderr}`);
   const js = run([join(out, 'program.mjs'), ...args], env);
   assert.equal(js.stdout, interp.stdout, 'stdout');
-  assert.equal(js.stderr, interp.stderr, 'stderr');
+  // stderr parity is asserted on the MESSAGE, not on the site: `ruu run` prefixes an unhandled
+  // Err with the site it was raised at (file:line:col, the way a trap prints) and a built program
+  // does not yet, because the runtime's StdError carries no site. Stripping the prefix keeps this
+  // helper comparing what both paths must agree on - the code and the message - instead of
+  // failing on the one thing they are known to differ in.
+  assert.equal(js.stderr, interp.stderr.replace(/^\S+:\d+:\d+: (?=error: )/, ''), 'stderr');
   assert.equal(js.status, interp.status, 'exit code');
   return { interp, p };
 }
@@ -80,7 +85,10 @@ fn main() -> Result<()> {
   const bad = both(src, ['x']);
   assert.equal(bad.interp.status, 1);
   assert.equal(bad.interp.stdout, '');
-  assert.equal(bad.interp.stderr, 'error: std::bad_number: "x" is not an integer\n');
+  // The site the error was RAISED at, not the frame it surfaced in: line 1 column 47 is the
+  // string::parse_int call inside `parse`, not the `?` in main on line 4. The temp file's path is
+  // whatever mkdtemp made, so the path is matched; the line and column are pinned.
+  assert.match(bad.interp.stderr, /^\S+\.ruu:1:47: error: std::bad_number: "x" is not an integer\n$/);
   const good = both(src, ['12']);
   assert.equal(good.interp.status, 0);
   assert.equal(good.interp.stdout, 'got 12\n');

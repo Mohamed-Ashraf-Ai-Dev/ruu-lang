@@ -628,7 +628,14 @@ try {
     if (typeof main === 'bigint') process.exit(Number(main) & 255);
     if (main && main.$e === 'Result' && main.tag === 'Err') {
       const f = main.vals[0].f ?? main.vals[0];
-      console.error(`error: ${f.code}: ${f.message}`);
+      // The site the error was raised at, in front, the way a trap prints it. The body keeps its
+      // existing `error: code: message` shape so that the site is the ONLY thing that differs
+      // between this path and a compiled program, which still has no site to print: one divergence,
+      // written down, rather than two. An error value that reached main without a site (a hand-built
+      // StdError) still prints, with the old line, rather than pretending to a site it does not have.
+      const site = main.vals[0].site;
+      if (site) console.error(`${site}: error: ${f.code}: ${f.message}`);
+      else console.error(`error: ${f.code}: ${f.message}`);
       process.exit(1);
     }
     await exitAfterDrain(0);
