@@ -433,7 +433,7 @@ if [ -n "$device_scripts" ]; then
   done
   battery="${battery# }"
 else
-  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh tools/device-tests-loc-watch.sh tools/device-tests-shortcut.sh tools/device-tests-fs-root.sh tools/device-tests-img.sh tools/device-tests-widget.sh"
+  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh tools/device-tests-loc-watch.sh tools/device-tests-shortcut.sh tools/device-tests-fs-root.sh tools/device-tests-img.sh tools/device-tests-widget.sh tools/device-tests-contacts.sh"
 fi
 for s in $battery; do
   if [ ! -f "$s" ]; then
@@ -481,6 +481,8 @@ for s in $battery; do
     # The home-screen widget: the program's data path, plus the system's own registry
     # (dumpsys appwidget), which is the half a program cannot see.
     device-tests-widget.sh) script_example="examples/widget-probe" ;;
+    # Contacts: a query that returns a row this run inserted through the platform's provider.
+    device-tests-contacts.sh) script_example="examples/contacts-probe" ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"
