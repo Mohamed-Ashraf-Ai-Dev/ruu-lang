@@ -68,6 +68,12 @@ fn titles() -> Vec<string> {
   return v;
 }
 
+// The secondary control: no fill, accent text. A filled button beside it is the one action; this is
+// the lesser of the two and says so by being text in the accent rather than a rectangle of it.
+fn theme_style(th: &kit::Theme) -> kitbutton::Style {
+  return kitbutton::style(-1, th.accent, th.accent, th.bg, th.border, th.muted, 8);
+}
+
 fn btn_style(th: &kit::Theme) -> kitbutton::Style {
   return kitbutton::style(th.card_bg, th.card_fg, th.accent, th.bg, th.border, th.muted, 8);
 }
@@ -88,12 +94,7 @@ fn make_chrome(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
   // Themed, not a bare leaf: a bare leaf's fg is white, which on the card surface the bar now uses
   // made the app's own name invisible - the same defect the masrofy title had, one file over.
   kit::add(&mut bar, kit::themed_leaf(th, "Ruu kit", kit::fill(1), kit::hug()));
-  var theme_b = kitbutton::button("theme", toggle_id(), kit::fixed(kit::scale_of(96)), kit::fixed(tk.btn_h), &btn_style(th));
-  // accent text, no fill: a secondary control in the accent's colour reads as the lesser of two
-  // actions instead of competing with the filled one - the same treatment masrofy gives تقرير.
-  theme_b.bg = -1;
-  theme_b.fg = th.accent;
-  kit::add(&mut bar, theme_b);
+  kit::add(&mut bar, kitbutton::button("theme", toggle_id(), kit::dp(96), kit::px(tk.btn_h), &theme_style(th)));
   // id 0 (untagged): list items own ids 1..12, and kitbutton::apply recolors by id
   // The bar is a surface. On the accent it was identity pretending to be action, and with three
   // accent buttons below it the screen had four uses of the one colour the palette rule reserves
@@ -166,7 +167,7 @@ fn make_content(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
     // 17.3 logical px at k3, against Android's 48 dp minimum touch target. A row a third of the
     // minimum is a row nobody can hit with a thumb, and it came from the same fixed() confusion the
     // theme button had.
-    kit::add(&mut content, kitbutton::button("Item " + to_string(i), i, kit::fixed(kit::scale_of(48)), kit::fill(1), &btn_style(th)));
+    kit::add(&mut content, kitbutton::button("Item " + to_string(i), i, kit::dp(48), kit::fill(1), &btn_style(th)));
     i += 1;
   }
   var ar = kit::rtl(kit::box_row(tk.sp2, kit::pad2(tk.sp1, tk.sp1)));
@@ -179,7 +180,10 @@ fn make_content(th: &kit::Theme, tk: &kit::Tokens) -> kit::Box {
 }
 
 fn register_all(st: &mut kitbutton::State, th: &kit::Theme) {
-  kitbutton::register(st, toggle_id(), btn_style(th));
+  // The theme control is registered with its own style: kitbutton::apply recolours every registered
+  // id from the style table each frame, so setting bg/fg on the box alone is undone before it draws.
+  // That is why the first attempt at "accent text, no fill" came out as ink.
+  kitbutton::register(st, toggle_id(), theme_style(th));
   var i: int64 = 1;
   while i <= 12 {
     kitbutton::register(st, i, btn_style(th));
