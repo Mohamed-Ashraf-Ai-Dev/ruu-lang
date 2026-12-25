@@ -1132,6 +1132,14 @@ extra_captures() { # <pkg>
   # in the missed list fails the job.
   EXTRA_TAKEN=""
   EXTRA_MISSED=""
+  # ROOT ONCE, BEFORE ANY CLOCK WORK. The sunrise write ran before the first `adb root` and failed with
+  # "Operation not permitted", while the done-card write twenty minutes later succeeded on the same
+  # emulator - the only difference between them was the root call in between (run 51782726569,
+  # taps.txt:105 against :107). Rooting here fixes the earlier capture instead of redefining it.
+  adb root >/dev/null 2>&1 || true; sleep 2
+  timeout "${ADB_TIMEOUT:-90}" adb wait-for-device >/dev/null 2>&1 || true
+  # THE HOST'S UTC, SAVED BEFORE ANY CAPTURE MOVES THE CLOCK, so the device can be put back afterwards.
+  clock_saved=$(date -u +%m%d%H%M%Y.%S)
   cap_taken() { EXTRA_TAKEN="${EXTRA_TAKEN}${EXTRA_TAKEN:+, }$1"; }
   cap_missed() { EXTRA_MISSED="${EXTRA_MISSED}${EXTRA_MISSED:+, }$1"; }
   geom=$(surface_geom "$pkg")
@@ -1229,8 +1237,7 @@ EOF
   # THE CARD'S ALL-PRAYERS-DONE BRANCH: 23:59 Cairo. The app reads the device clock and adds the city's
   # offset, so 21:59 UTC is 23:59 there. The proof that it took is the app's own start line, which
   # prints minute=1439, and the frame is only called a done-card capture when that line says so.
-  adb root >/dev/null 2>&1 || true; sleep 2
-  timeout "${ADB_TIMEOUT:-90}" adb wait-for-device >/dev/null 2>&1 || true
+  # The root this used to do is done once at the top of this block, before the sunrise capture.
   out=$(adb shell "date 122521592026.00" 2>&1 | tr -d '\r')
   echo "clock: set to 21:59 UTC for the done-card capture: ${out:-no output}" | tee -a "$SHOTS/taps.txt"
   launch "$pkg"
@@ -1243,6 +1250,13 @@ EOF
     *) echo "::warning::the clock change did not reach the app: its start line reads '${line:-<no start line>}', so app-late.png is NOT a done-card capture" | tee -a "$SHOTS/taps.txt"
       cap_missed "done card (the app never read minute=1439)" ;;
   esac
+
+  # PUT THE CLOCK BACK BEFORE THE NEXT CAPTURE. The done-card block moves it to 21:59 and nothing put it
+  # back, so the calm launch ran at minute=1439 next=-1 and app-calm.png was BYTE-IDENTICAL to
+  # app-late.png (run 51782726569). A calm capture of the done-card frame is the wrong picture even
+  # when the notification permission is granted, so this is independent of the appops finding.
+  out=$(adb shell "date ${clock_saved}" 2>&1 | tr -d '\r')
+  echo "clock: restored to the host UTC ${clock_saved} after the done-card capture: ${out:-accepted}" | tee -a "$SHOTS/taps.txt"
 
   # THE CALM ALARM LINE: notifications allowed. On API 30 the app reports notify=denied because the
   # emulator's notification channel is off; appops is the lever, and the app's own line is the proof.
