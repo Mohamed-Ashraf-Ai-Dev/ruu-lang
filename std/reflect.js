@@ -17,6 +17,11 @@ export function register(reg) {
     if (!names) throw new BadArg('std::bad_arg', 'reflect::field_names needs a struct value');
     return { $vec: names.slice() };
   }));
+  // The interpreter has no static field types at the call site, so this refuses by name rather
+  // than inventing a type string. The llvm and wasm backends decide it from the checked type.
+  reg.define('reflect::field_types', 1, safe(() => {
+    throw new BadArg('std::bad_arg', 'reflect::field_types is not in the interpreter yet; the llvm and wasm backends have it');
+  }));
   reg.define('reflect::variant_name', 1, safe((v) => {
     if (v && typeof v === 'object' && v.$e && typeof v.tag === 'string') return v.tag;
     throw new BadArg('std::bad_arg', 'reflect::variant_name needs an enum value');
