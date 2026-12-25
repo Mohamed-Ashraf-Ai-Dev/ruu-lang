@@ -1,0 +1,294 @@
+// The state harness: every interactive element the app owns, drawn in every state it has, one
+// small picture each, so a state that is never captured cannot hide a colour pair that is never
+// measured.
+//
+//   node bin/ruu.js build examples/apkraf/state_render.ruu --backend=llvm \
+//     --module-root=compiler/stdruu --module-root=engine/gpu --module-root=examples/apkraf --out=<dir>
+//   cd <dir> && ./program
+//
+// It writes state_<id>_<state>.ppm and prints one manifest line per picture:
+//
+//   state <id> <state> <file> <label>
+//
+// and tests/apkraf_states.test.js runs the visual gate on every file named there.
+//
+// WHY THE ELEMENT IS MOVED TO THE CORNER. A full 1080x2400 frame per state is 7.8 MB of text, and
+// the gate would be measuring a screen to judge a button. Each picture here is the element's own
+// box plus an 8 px margin, drawn by the app's own paint path: the subtree is shifted to (8,8) and
+// every subtree that is not on the path to it is shifted off the canvas, so the picture holds the
+// element and the page colour behind it and nothing else.
+//
+// WHAT THIS COVERS, AND WHAT IT DOES NOT. A kitbutton has three states and all three are here. A
+// filter chip has two and the sort chip has three labels. A row's selected state is not an element
+// state the app owns - a row is not tagged with an id - so it is covered by the device captures
+// (raf2-list has a selected row and an active chip) and not here.
+import gfx;
+import app;
+import kit;
+import kitbutton;
+
+fn e(pkg: string, label: string, ver: string, vcode: int64, size: int64, system: bool, target: int64) -> app::Entry {
+  return app::Entry { pkg: pkg, label: label, version: ver, vcode: vcode, size: size, system: system,
+    target: target, src: "/data/app/~~Kq3v/" + pkg + "-1/base.apk", first_ms: 1764000000000, status: "", note: "" };
+}
+
+fn sample(a: &mut app::App) {
+  app::scan_begin(a);
+  app::scan_progress(a, 14);
+  app::add_entry(a, e("com.whatsapp", "WhatsApp", "2.24.18.77", 2418077, 68902112, false, 34));
+  app::add_entry(a, e("com.google.android.youtube", "YouTube", "19.45.36", 1945360, 154140672, false, 34));
+  app::add_entry(a, e("com.instagram.android", "Instagram", "351.0.0.1", 35100001, 98304000, false, 34));
+  app::add_entry(a, e("com.android.chrome", "Chrome", "131.0.6778", 6778100, 241172480, true, 34));
+  app::add_entry(a, e("com.example.labnotes", "Lab Notes", "1.0.8", 9, 1835008, false, 35));
+  app::add_entry(a, e("com.termux", "Termux", "0.118.1", 118, 104857600, false, 28));
+  app::scan_end(a, "");
+}
+
+// Wider than the gate's 12 px stroke limit on purpose: the margin around the element is the page,
+// and a margin narrower than a stroke is a run the gate reads as a label on the element's fill.
+fn pad() -> int64 { return 20; }
+fn away() -> int64 { return 100000; }
+
+fn shift(b: &mut kit::Box, dx: int64, dy: int64) {
+  b.rect.x = b.rect.x + dx;
+  b.rect.y = b.rect.y + dy;
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    shift(&mut b.children[i], dx, dy);
+    i += 1;
+  }
+}
+
+// Puts the subtree with `id` at (ox,oy) and pushes every subtree that is not on the path to it off
+// the canvas. An ancestor keeps its rect, so a container that paints a background still paints it
+// where the layout put it - which is outside a canvas the size of the element.
+fn isolate(b: &mut kit::Box, id: int64, ox: int64, oy: int64) -> bool {
+  if b.id == id {
+    shift(b, ox - b.rect.x, oy - b.rect.y);
+    return true;
+  }
+  var found = false;
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    if isolate(&mut b.children[i], id, ox, oy) { found = true; }
+    i += 1;
+  }
+  if !found { shift(b, away(), away()); }
+  return found;
+}
+
+fn rect_of(b: &kit::Box, id: int64) -> kit::Rect {
+  if b.id == id { return b.rect; }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    let r = rect_of(&b.children[i], id);
+    if r.w > 0 || r.h > 0 { return r; }
+    i += 1;
+  }
+  return kit::Rect { x: 0, y: 0, w: 0, h: 0 };
+}
+
+// Every string in a subtree, in order: a chip's label is a child leaf and the id is on the card
+// around it, so the text of the box with the id is not the text a person reads on it.
+fn text_of(b: &kit::Box) -> string {
+  var out = b.text;
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    out = out + text_of(&b.children[i]);
+    i += 1;
+  }
+  return out;
+}
+
+fn label_of(b: &kit::Box, id: int64) -> string {
+  if b.id == id { return text_of(b); }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    let s = label_of(&b.children[i], id);
+    if len(s) > 0 { return s; }
+    i += 1;
+  }
+  return "";
+}
+
+fn is_button(a: &app::App, id: int64) -> bool {
+  var k: uint64 = 0;
+  while k < a.st.ids.len() {
+    if a.st.ids[k] == id { return true; }
+    k += 1;
+  }
+  return false;
+}
+
+// Rebuilds the tree with the state applied, then draws only the element.
+fn shot(a: &mut app::App, id: int64, st: string) -> bool {
+  let btn = is_button(a, id);
+  a.dirty = true;
+  a.built = false;
+  app::rebuild(a);
+  // The state goes on AFTER the rebuild: the app decides for itself which buttons are disabled
+  // while it builds (the extract button is off until something is selected), so a state set before
+  // the build is overwritten by the app's own answer and every picture comes out identical.
+  if btn {
+    kitbutton::set_disabled(&mut a.st, id, false);
+    a.st.pressed = 0;
+    if st == "pressed" || st == "dark_pressed" { a.st.pressed = id; }
+    if st == "disabled" || st == "dark_disabled" { kitbutton::set_disabled(&mut a.st, id, true); }
+    kitbutton::apply(&mut a.chrome, &a.st);
+    kitbutton::apply(&mut a.content, &a.st);
+    kitbutton::apply(&mut a.sheet, &a.st);
+  }
+  var r = rect_of(&a.chrome, id);
+  if r.w <= 0 { r = rect_of(&a.content, id); }
+  if r.w <= 0 { r = rect_of(&a.sheet, id); }
+  if r.w <= 0 {
+    print("state " + to_string(id) + " " + st + " - not on this screen");
+    return false;
+  }
+  let label = label_of(&a.chrome, id) + label_of(&a.content, id) + label_of(&a.sheet, id);
+  isolate(&mut a.chrome, id, pad(), pad());
+  isolate(&mut a.content, id, pad(), pad());
+  isolate(&mut a.sheet, id, pad(), pad());
+  var c = gfx::new_canvas((r.w + pad() * 2) as int32, (r.h + pad() * 2) as int32);
+  // The tree is already built and must NOT be rebuilt here (that would undo the isolation), but a
+  // frame with nothing to paint is skipped by draw(), so the frame is asked for explicitly.
+  a.dirty = false;
+  a.built = true;
+  a.paint_due = true;
+  app::draw(a, &mut c);
+  let name = "state_" + to_string(id) + "_" + st + ".ppm";
+  match fs::write_text(name, gfx::ppm(&c)) {
+    Ok(_) => { print("state " + to_string(id) + " " + st + " " + name + " " + label); return true; }
+    Err(err) => { print("state " + to_string(id) + " " + st + " FAILED " + name); return false; }
+  }
+}
+
+fn main() {
+  app::set_scale(1080);
+  var a = app::new(2400);
+  sample(&mut a);
+  // one frame, so every tree exists before an element is looked for
+  var c0 = gfx::new_canvas(1080, 2400);
+  app::draw(&mut a, &mut c0);
+
+  var ids: Vec<int64> = Vec::new();
+  var i: uint64 = 0;
+  while i < a.st.ids.len() {
+    ids.push(a.st.ids[i]);
+    i += 1;
+  }
+  var chips: Vec<int64> = Vec::new();
+  chips.push(31);
+  chips.push(32);
+  chips.push(33);
+  var on_screen: Vec<int64> = Vec::new();
+  i = 0;
+  while i < ids.len() {
+    let id = ids[i as uint64];
+    if shot(&mut a, id, "default") { on_screen.push(id); }
+    shot(&mut a, id, "pressed");
+    shot(&mut a, id, "disabled");
+    i += 1;
+  }
+  // The detail sheet is a screen of its own and it carries buttons the list does not: open it and
+  // take the states of the ones that were not on the screen above.
+  app::set_detail(&mut a, 4);
+  a.dirty = true;
+  a.built = false;
+  i = 0;
+  while i < ids.len() {
+    let id = ids[i as uint64];
+    var seen = false;
+    var k: uint64 = 0;
+    while k < on_screen.len() {
+      if on_screen[k] == id { seen = true; }
+      k += 1;
+    }
+    if !seen {
+      shot(&mut a, id, "default");
+      shot(&mut a, id, "pressed");
+      shot(&mut a, id, "disabled");
+    }
+    i += 1;
+  }
+  app::set_detail(&mut a, 0 - 1);
+  // The same elements in the dark theme. The pressed primary button's label was invisible in dark
+  // and correct in light, which is the whole reason this harness exists: a state captured in one
+  // theme says nothing about the other.
+  app::set_dark(&mut a, true);
+  a.dirty = true;
+  a.built = false;
+  i = 0;
+  while i < ids.len() {
+    let id = ids[i as uint64];
+    let btn = is_button(&a, id);
+    if btn {
+      shot(&mut a, id, "dark_default");
+      shot(&mut a, id, "dark_pressed");
+      shot(&mut a, id, "dark_disabled");
+    }
+    i += 1;
+  }
+  app::set_detail(&mut a, 4);
+  a.dirty = true;
+  a.built = false;
+  i = 0;
+  while i < ids.len() {
+    let id = ids[i as uint64];
+    var seen = false;
+    var k: uint64 = 0;
+    while k < on_screen.len() {
+      if on_screen[k] == id { seen = true; }
+      k += 1;
+    }
+    if !seen {
+      shot(&mut a, id, "dark_default");
+      shot(&mut a, id, "dark_pressed");
+      shot(&mut a, id, "dark_disabled");
+    }
+    i += 1;
+  }
+  app::set_detail(&mut a, 0 - 1);
+  i = 0;
+  while i < chips.len() {
+    let id = chips[i as uint64];
+    app::set_filter(&mut a, i as int64);
+    a.dirty = true;
+    a.built = false;
+    shot(&mut a, id, "dark_active");
+    app::set_filter(&mut a, 0 - 1);
+    a.dirty = true;
+    a.built = false;
+    shot(&mut a, id, "dark_inactive");
+    i += 1;
+  }
+  app::set_dark(&mut a, false);
+
+  // The filter chips and the sort chip are taps, not buttons: their state is the app's filter and
+  // sort, so they are driven through the app's own setters. 31, 32, 33 are the three filters and
+  // 34 is the sort chip, whose label is its state.
+
+  i = 0;
+  while i < chips.len() {
+    let id = chips[i as uint64];
+    app::set_filter(&mut a, i as int64);
+    a.dirty = true;
+    a.built = false;
+    shot(&mut a, id, "active");
+    app::set_filter(&mut a, 0 - 1);
+    a.dirty = true;
+    a.built = false;
+    shot(&mut a, id, "inactive");
+    i += 1;
+  }
+  app::set_filter(&mut a, 0 - 1);
+  var s: int64 = 0;
+  while s < 3 {
+    app::set_sort(&mut a, s);
+    a.dirty = true;
+    a.built = false;
+    shot(&mut a, 34, "sort" + to_string(s));
+    s += 1;
+  }
+  print("state render: done");
+}
