@@ -1,3 +1,14 @@
+// HOW LONG THIS FILE TAKES IS A PROPERTY OF THE BOX, NOT A CONSTANT. Measured with
+// `timeout N node tests/run-tests.mjs tests/backend-llvm.test.js` on unchanged trees, in one hour:
+// 34 s, 35 s, 35 s, 64 s, 91 s, and once more than 110 s (killed at the cap, wall 117 s). That is a
+// 3x swing on identical code, so no single figure describes this file and a cap set to the best case
+// fails on a loaded box while a cap set to the worst case hides a real hang.
+//
+// THIS IS WHY THE SUITE IS TWO FILES AND NOT ONE. The single 80-test file measured 49 s once and took
+// longer than any of these numbers on the same box; the split does not make the suite faster - it
+// lowers the MAXIMUM per-file time, which is the number a per-file cap is set against. Do not "fix" a
+// red here by raising the cap until it passes: re-measure it on a quiet tree first, and if it is still
+// slow, find out what is slow rather than giving the file more room to be slow in.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { stripWarnings } from './strip_warnings.mjs';
