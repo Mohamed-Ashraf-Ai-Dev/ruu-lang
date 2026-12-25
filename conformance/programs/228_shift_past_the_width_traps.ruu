@@ -1,0 +1,9 @@
+// The shape: a shift by the width of the type. In C this is undefined and often silently masks to
+// shift-by-0; here it traps and names the amount. A backend that emits a raw LLVM shl gets whatever
+// the target does.
+fn main() {
+  let one: int64 = 1;
+  let n: int64 = 64;
+  print("before");
+  print(to_string(one << n));
+}
