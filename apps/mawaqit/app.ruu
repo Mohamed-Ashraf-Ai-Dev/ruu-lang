@@ -151,8 +151,37 @@ pub fn plan_alarms(t: &prayer::Times, n: &Now) -> Vec<AlarmPlan> {
   return out;
 }
 
-// The alarm id for a slot: stable, ascii, one per prayer.
+// The alarm id for a slot: stable, ascii, and unique per day, so tomorrow's Fajr does not overwrite
+// today's when both are armed - which is what a fixed per-slot id did.
 pub fn alarm_id(i: int64) -> string { return "mawaqit_" + prayer::slot_key(i); }
+pub fn alarm_id_on(day: int64, i: int64) -> string { return alarm_id(i) + "_" + to_string(day); }
+
+// Is this id one of ours? Everything the app arms starts with the same prefix, which is what lets a
+// re-arm cancel the previous set from the platform's own list instead of guessing what it wrote.
+pub fn is_ours(id: string) -> bool { return string::starts_with(id, "mawaqit_"); }
+
+// The plan for one day, `offset` days from the one `n` is in: every prayer whose time the sun reaches,
+// at the instant the platform's clock reads. Offset 0 skips what has already passed today; tomorrow
+// is armed whole, because the point of arming tomorrow is that the phone may not be opened then.
+pub fn plan_day(pl: &prayer::Place, meth: &prayer::Method, n: &Now, offset: int64) -> Vec<AlarmPlan> {
+  var out: Vec<AlarmPlan> = Vec::new();
+  let day = n.days + offset;
+  let (y, m, d) = prayer::civil_from_days(day);
+  let t = prayer::times_for(pl, meth, y, m, d);
+  var i: int64 = 0;
+  while i < prayer::PRAYERS {
+    let mins = prayer::slot_minutes(t, i);
+    if prayer::is_prayer(i) && mins >= 0 && (offset > 0 || mins > n.minute) {
+      let local_epoch = day * 86400 + mins * 60;
+      match tz::to_utc(prayer::ZONE, local_epoch) {
+        Ok(utc) => { out.push(AlarmPlan { slot: i, at_ms: utc * 1000 }); }
+        Err(e) => { print("mawaqit plan_error slot=" + prayer::slot_key(i) + " " + e.code); }
+      }
+    }
+    i += 1;
+  }
+  return out;
+}
 
 // What the notification says. Kept here so a test can hold the words still.
 pub fn alarm_title(i: int64, place_name: string) -> string {
