@@ -668,6 +668,24 @@ require_log() { # <pkg>
     printf '%s\n' "$log" | tail -20 | tee -a "$SHOTS/taps.txt"
     return 1
   fi
+  # THE EXIT LINE IS AN ASSERTION ABOUT A PROGRAM THAT EXITS. `program stopped: code 0` is right for
+  # a console example and this check was written for one: the Map example prints four lines and
+  # returns. A windowed app never returns - its main is still on the render thread when the capture
+  # is taken - so requiring that line failed every app that draws, which is what mawaqit hit on run
+  # 51708924004: pid 7407 printed surface=, kitface ok=true, frame=1 and fixture rows=, and this
+  # check would still have called it unclean. What is true of a windowed app is that it is STILL UP
+  # after drawing, so that is what is asserted for it, and a `program stopped` line, if the app did
+  # print one, must still say code 0. When the pid is gone the app exited and the console rule
+  # applies unchanged, so an app that died is still caught, windowed or not.
+  if [ -n "$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')" ]; then
+    stopped=$(printf '%s\n' "$log" | grep -o 'program stopped: code [0-9][0-9]*' | tail -1)
+    if [ -n "$stopped" ] && [ "$stopped" != "program stopped: code 0" ]; then
+      echo "::error::$pkg is still running but printed '$stopped', so it restarted after a failure" | tee -a "$SHOTS/taps.txt"
+      return 1
+    fi
+    echo "running: $pkg is still up after printing its lines (${stopped:-no exit line, which is what a windowed app does})" | tee -a "$SHOTS/taps.txt"
+    return 0
+  fi
   stopped=$(printf '%s\n' "$log" | grep -o 'program stopped: code [0-9][0-9]*' | tail -1)
   if [ "$stopped" != "program stopped: code 0" ]; then
     echo "::error::$pkg printed its required lines but did not finish cleanly (${stopped:-no 'program stopped' line on the ruu tag at all})" | tee -a "$SHOTS/taps.txt"
