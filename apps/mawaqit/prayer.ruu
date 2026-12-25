@@ -319,18 +319,22 @@ pub fn qibla_bearing(lat: float64, lon: float64) -> float64 {
 }
 
 // How far the qibla is from north, said the way a person turns: "٤٥° شرق الشمال".
+// THE BEARING'S NUMBER GOES THROUGH THE SAME DIGIT PATH AS EVERY OTHER NUMBER ON THE SCREEN. This
+// built the degrees with to_string, so the header read "القبلة 140° جنوب شرق" in Latin beside a date
+// and a clock in Arabic-Indic. The sector names were always Arabic; only the number was not, and it
+// was the last Latin number on the screen.
 pub fn qibla_text(bearing: float64) -> string {
   let deg = fmath::round(bearing) as int64;
   // Eight sectors of 45 degrees centred on the cardinal points, so a bearing of 136 from Egypt
   // reads "south-east" rather than being rounded to a cardinal it is not.
-  if deg < 23 || deg >= 338 { return to_string(deg) + "° شمالاً"; }
-  if deg < 68 { return to_string(deg) + "° شمال شرق"; }
-  if deg < 113 { return to_string(deg) + "° شرقاً"; }
-  if deg < 158 { return to_string(deg) + "° جنوب شرق"; }
-  if deg < 203 { return to_string(deg) + "° جنوباً"; }
-  if deg < 248 { return to_string(deg) + "° جنوب غرب"; }
-  if deg < 293 { return to_string(deg) + "° غرباً"; }
-  return to_string(deg) + "° شمال غرب";
+  if deg < 23 || deg >= 338 { return digits(deg) + "° شمالاً"; }
+  if deg < 68 { return digits(deg) + "° شمال شرق"; }
+  if deg < 113 { return digits(deg) + "° شرقاً"; }
+  if deg < 158 { return digits(deg) + "° جنوب شرق"; }
+  if deg < 203 { return digits(deg) + "° جنوباً"; }
+  if deg < 248 { return digits(deg) + "° جنوب غرب"; }
+  if deg < 293 { return digits(deg) + "° غرباً"; }
+  return digits(deg) + "° شمال غرب";
 }
 
 // The stable id a slot is stored under, so a settings file or an alarm id survives a rename of the

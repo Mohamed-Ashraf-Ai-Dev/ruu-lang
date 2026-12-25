@@ -202,7 +202,13 @@ fn test_qibla_points_at_the_kaaba() {
   assert(a > 109.0 && a < 113.0);
   let x = prayer::qibla_bearing(31.2001, 29.9187);
   assert(x > 133.0 && x < 137.0);
-  assert(prayer::qibla_text(136.0) == "136° جنوب شرق");
-  assert(prayer::qibla_text(90.0) == "90° شرقاً");
-  assert(prayer::qibla_text(0.0) == "0° شمالاً");
+  // THE NUMBER COMES FROM THE DIGIT PATH, so this asks for the digit path instead of pinning Latin
+  // glyphs. The old assertions spelled "136" in Latin, which is exactly how the last Latin number on
+  // the screen survived: the test agreed with the bug. The line after them is the red direction - a
+  // bearing that goes back to to_string fails here rather than looking right beside an Arabic-Indic
+  // date.
+  assert(prayer::qibla_text(136.0) == prayer::digits(136) + "° جنوب شرق");
+  assert(prayer::qibla_text(90.0) == prayer::digits(90) + "° شرقاً");
+  assert(prayer::qibla_text(0.0) == prayer::digits(0) + "° شمالاً");
+  assert(prayer::qibla_text(136.0) != "136° جنوب شرق");
 }
