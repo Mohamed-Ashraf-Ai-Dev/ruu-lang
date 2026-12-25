@@ -141,6 +141,46 @@ adopted and freed.
   `byval`/`sret`, which it lowers correctly on every target.
 - **`bool`.** One byte. A C function that returns anything but 0 or 1 traps (`[extern]`), naming the
   call site.
+- **Out parameters.** `&mut T` over a scalar is a C pointer of T's own width, and the value the C
+  side wrote is copied back into the place the caller passed. Every scalar width crosses, so the
+  `int*`, `unsigned*`, `double*`, `float*` and `bool*` out parameters a C library actually has all
+  have a declaration:
+
+  ```ruu check
+  extern "C" fn compress(dest: bytes(destLen), destLen: &mut uint64, src: bytes, srcLen: uint64) -> int32;
+  extern "C" fn lz4_decompress(src: bytes, dst: bytes(n), n: &mut int32) -> int32;
+  extern "C" fn split(q: &mut int32, r: &mut int32);
+  ```
+
+  A struct whose every field is one of those scalars crosses the same way, as one pointer to the C
+  record, and is copied back field by field:
+
+  ```ruu check
+  struct Timespec { sec: int64, nsec: int64 }
+  extern "C" fn clock_gettime(clk: int32, out: &mut Timespec) -> int32;
+  ```
+
+  What comes back is widened to the value the program holds: an `int32` is an int64 inside the
+  program, a `float32` a float64, and a `bool` (or a struct bool field) traps unless C wrote 0 or 1.
+  The extension follows the declared type, which is the part that is easy to get wrong by hand: the
+  same four bytes read as `-1` through `&mut int32` and as `4294967295` through `&mut uint32`.
+
+  The argument has to be a `var`: an out parameter is a pointer C writes through, so a shared `&T`
+  over a `let` is refused (`E0901`) rather than letting foreign code change a binding the program
+  declared immutable.
+
+  The place it names is a local **or a struct field** (`f(out, p.x)`, `f(out, p.inner)`), because a
+  struct is a block that is allocated once and never moved, so the address of a field's slot is the
+  same before and after the call. A Vec element is refused, and by name rather than by accident: the
+  call itself can grow or shrink the buffer, so an address taken before the call may name freed
+  memory, and the index would need its bounds checked against a length the call has changed. The
+  shape that case needs is "the index before, the bounds check and the address after" - not "resolve
+  the place later" - and it is not built. A record and one of its own fields in the same call is
+  refused too: the borrow checker answers `E0702` first, and the emitter refuses the shape for the
+  cases its place rules do not model.
+
+  The count parameter of `bytes(len)` and of `owned bytes(len)` takes the same widths, read or
+  written, so a signature that counts in an `int*` is declared as written.
 - **`unsafe`.** Every call to an `extern "C"` function must be inside `unsafe { }` (`E0310`).
 - **Integers.** Cut to their C width at the call and extended back on return. Use fixed-width types
   in a binding: C `long`, `size_t` and `char` have no portable Ruu spelling on purpose.

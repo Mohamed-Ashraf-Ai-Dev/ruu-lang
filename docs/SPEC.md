@@ -464,8 +464,14 @@ is `E0901` (`Vec`, `Result`, secrets, raw pointers, generics, nested aggregates)
 that list for the C side's own conventions: `cstr`, a parameter that crosses as one NUL-terminated
 `const char*` instead of pointer plus length; `bytes(len)`, a parameter that crosses as one pointer
 whose count the C side reads from the named integer parameter beside it; and `owned bytes(len)`, a
-return that hands Ruu a C buffer together with the length the library wrote through a `&mut int64`
-out-parameter, which is the only shape that carries bytes containing a NUL (S10.4).
+return that hands Ruu a C buffer together with the length the library wrote through an integer
+out-parameter, which is the only shape that carries bytes containing a NUL (S10.4). An out parameter
+is `&mut T` over any of those scalars and crosses as a C pointer of that width; the value the C side
+wrote is copied back into the local the caller passed, widened to the program's own int64, float64 or
+bool. The argument MUST be mutable (`E0901` on a shared `&T`), because foreign code writes through
+it. A struct whose every field is a scalar crosses the same way and is copied back field by field; a
+struct with an owned field is refused. The count parameter of `bytes(len)` and of `owned bytes(len)` MAY be any integer width, read or
+written.
 
 **S10.2** A `string` parameter crosses as two C arguments, `const char* ptr` and a byte length
 (`int64_t` on 64-bit targets, `int32_t` on 32-bit ones). A `string` result is a NUL-terminated

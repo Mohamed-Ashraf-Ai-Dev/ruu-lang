@@ -39,6 +39,21 @@
 - Vec, Result, secrets and raw pointers stay refused (located E0901).
 - A bool is one byte on the C side. A C function that returns anything but 0 or 1 traps
   (`[extern]`), the call site is named.
+- An out parameter is `&mut T` over bool, int8..int64, uint8..uint64, float32 or float64. It
+  crosses as ONE pointer of T's own C width (`int8_t*` .. `uint64_t*`, `float*`, `double*`, and
+  `unsigned char*` for bool), and the value the C side wrote is copied back into the local the
+  caller passed, widened to the program's own int64/double/bool. A bool byte that is not 0 or 1 is
+  a located trap, the same rule a bool result gets. The argument is a mutable local: a shared `&T`
+  is refused (E0901), and so is a field or a Vec element, because the call itself can move or free
+  the block they live in. A struct whose every field is one of those scalars crosses as ONE pointer
+  to the C record and is copied back field by field, each field at its own width, into the block the
+  local already holds. The argument is a local or a struct field of a local (`p.x`, `p.inner`); a Vec
+  element is refused, because the call can reallocate the buffer, so the address and the bounds would
+  both have to be re-established after it. A record and a field of that record in one call is
+  refused (`E0702` from the borrow checker, and the emitter refuses it too); a struct with an owned field (string, Vec, Result) is refused, because who
+  frees what a C pointer field points at is a different question. The count parameter of
+  `bytes(len)` and of `owned bytes(len)` may be any integer width, read (`int64`) or written
+  (`&mut int32`), so a signature that counts in an `int*` is declared as written.
 - Every use of an extern "C" function must be inside `unsafe { }` (E0310): foreign code can
   corrupt memory or abort.
 - Integers are cut to their C width at the call (sign or zero extended back on return); the

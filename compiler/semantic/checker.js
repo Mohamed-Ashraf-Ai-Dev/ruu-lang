@@ -1547,11 +1547,30 @@ export class Checker {
           };
           if (it.body || it.isAsync || it.requires.length || it.ensures.length) this.err('E0901', 'extern functions must have a semicolon, no body, async marker or contracts', it);
           if (it.name === 'main') this.err('E0901', 'main cannot be an extern function', it);
-          // An out parameter: `&mut int64` (or `&int64`) crosses as a C `int64_t*`. The C side
-          // writes through it and the local the caller passed is updated from it after the call.
-          const outType = t => (t && t.k === 'ref' && t.inner && t.inner.k === 'prim' && t.inner.name === 'int64') ? 'out:i64' : null;
+          // An out parameter: `&mut T` over a scalar crosses as a C pointer of T's own width, and
+          // the value the C side wrote is copied back into the local the caller passed. EVERY scalar
+          // width crosses, because a C library's out parameters are `int*`, `unsigned*`, `size_t*`,
+          // `double*` and `bool*` at least as often as they are `int64_t*`, and a program that could
+          // only declare the last one had to hand-manage a temporary for all the others.
+          const cInt = t => t && t.k === 'prim' && /^u?int(8|16|32|64)$/.test(t.name);
+          // A record out parameter: `&mut S` over a struct whose every field is a scalar. The C side
+          // fills it through a pointer and the fields are copied back into the local the caller
+          // passed. A struct with an owned field does NOT cross - cStruct answers null for it - and
+          // that refusal stays: copying a pointer's worth of ownership back from C is a different
+          // question, and guessing it is the heap corruption the owned/borrowed split exists for.
+          const outStruct = (t) => {
+            if (!t || t.k !== 'ref' || !t.inner) return null;
+            const s = cStruct(t.inner);
+            return s ? 'out:' + s : null;
+          };
+          const outType = (t) => (t && t.k === 'ref' && t.inner && t.inner.k === 'prim' && cScalar.has(t.inner.name)) ? 'out:' + t.inner.name : outStruct(t);
           const badRef = sg.params.find(p => p.ty && p.ty.k === 'ref' && !outType(p.ty));
-          if (badRef) this.err('E0901', `extern "C" parameter '${badRef.name ?? ''}' is a borrow of a type that cannot cross: only &int64 crosses, as a C int64_t* the C side may write through`, it);
+          if (badRef) this.err('E0901', `extern "C" parameter '${badRef.name ?? ''}' is a borrow of a type that cannot cross: an out parameter is '&mut' over bool, int8..int64, uint8..uint64, float32 or float64 (one C pointer of that width), or over a struct whose every field is one of those scalars (a pointer to the C record, copied back field by field)`, it);
+          // An out parameter is a pointer the C side may write through, so the place behind it has to
+          // be mutable. `&n` over a `let` would let a C function change a binding the program declared
+          // immutable, and nothing else in the checker looks at this position.
+          const sharedOut = sg.params.find(p => p.ty && p.ty.k === 'ref' && !p.ty.mut);
+          if (sharedOut) this.err('E0901', `extern "C" parameter '${sharedOut.name ?? ''}' is a shared borrow '&${sharedOut.ty.inner?.name ?? 'T'}' where an out parameter needs '&mut ${sharedOut.ty.inner?.name ?? 'T'}': C writes through the pointer, so the binding behind it must be a 'var' - a shared borrow would let a C function change a binding the program declared immutable`, it);
           // A `cstr` parameter is one NUL-terminated pointer: the C side's own string shape, with no
           // byte length beside it. The ABI token is `zstr`, because `cstr` already names a borrowed
           // string RETURN below and one token with two meanings is a bug waiting to be written.
@@ -1571,10 +1590,9 @@ export class Checker {
             if (!bufptr(p.ty)) continue;
             const named = sg.params.find(q => (q.name ?? '') === p.ty.clen);
             const namedTy = named && named.ty;
-            const isInt = namedTy && ((namedTy.k === 'prim' && namedTy.name === 'int64')
-              || (namedTy.k === 'ref' && namedTy.mut && namedTy.inner && namedTy.inner.k === 'prim' && namedTy.inner.name === 'int64'));
-            if (!named) this.err('E0901', `extern "C" parameter '${p.name ?? ''}' is bytes(${p.ty.clen}), so the count lives in the parameter named '${p.ty.clen}' - and this declaration has no such parameter. Declare it in the same signature, as \`&mut int64\` if the C side writes the count or \`int64\` if it only reads one`, it);
-            if (!isInt) this.err('E0901', `extern "C" parameter '${p.name ?? ''}' is bytes(${p.ty.clen}) and '${p.ty.clen}' is not an int64 parameter of this declaration: the count has to be an \`&mut int64\` the C side writes or an \`int64\` it reads, because a bytes(${p.ty.clen}) parameter crosses as ONE pointer and carries no length of its own`, it);
+            const isInt = namedTy && (cInt(namedTy) || (namedTy.k === 'ref' && namedTy.mut && cInt(namedTy.inner)));
+            if (!named) this.err('E0901', `extern "C" parameter '${p.name ?? ''}' is bytes(${p.ty.clen}), so the count lives in the parameter named '${p.ty.clen}' - and this declaration has no such parameter. Declare it in the same signature, as \`&mut int64\` (or any other integer width) if the C side writes the count or \`int64\` if it only reads one`, it);
+            if (!isInt) this.err('E0901', `extern "C" parameter '${p.name ?? ''}' is bytes(${p.ty.clen}) and '${p.ty.clen}' is not an integer parameter of this declaration: the count has to be an \`&mut\` integer the C side writes (\`&mut int64\`, \`&mut uint32\`, ...) or a plain integer it reads, because a bytes(${p.ty.clen}) parameter crosses as ONE pointer and carries no length of its own`, it);
           }
           const params = sg.params.map(p => outType(p.ty) ?? zstr(p.ty) ?? bufptr(p.ty) ?? cName(p.ty) ?? cbType(p.ty) ?? cStruct(p.ty)), ret = cName(sg.ret) ?? cStruct(sg.ret);
           // A buffer return with its length: `-> owned bytes(len)` or `-> borrowed bytes(len)`,
@@ -1587,7 +1605,7 @@ export class Checker {
             const lenParam = sg.params.find(p => p.name === bytesLen);
             const lp = lenParam ? params[sg.params.indexOf(lenParam)] : null;
             if (!lenParam) this.err('E0901', `extern "C" return bytes(${bytesLen}) names '${bytesLen}', which is not a parameter of this declaration; the length must come from an &int64 parameter the library writes`, it);
-            else if (lp !== 'out:i64') this.err('E0901', `extern "C" return bytes(${bytesLen}) names parameter '${bytesLen}', whose type is '${lenParam.ty && lenParam.ty.k === 'ref' ? '&' + (lenParam.ty.inner?.name ?? '?') : cName(lenParam.ty) ?? 'not a scalar'}': the length must come from an &int64 parameter the library writes`, it);
+            else if (!(typeof lp === 'string' && lp.startsWith('out:') && cInt({ k: 'prim', name: lp.slice(4) }))) this.err('E0901', `extern "C" return bytes(${bytesLen}) names parameter '${bytesLen}', whose type is '${lenParam.ty && lenParam.ty.k === 'ref' ? '&' + (lenParam.ty.inner?.name ?? '?') : cName(lenParam.ty) ?? 'not a scalar'}': the length must come from an integer out parameter the library writes ('&mut int64', '&mut uint32', ...)`, it);
             if (it.retOwn !== 'owned' && it.retOwn !== 'borrowed') this.err('E0901', 'extern "C" return of bytes must say who owns the pointer, exactly like a string return: `-> owned bytes(len)` when the C side allocated it and Ruu may free it, or `-> borrowed bytes(len)` when the library owns it and Ruu only copies it', it);
             // The length is carried by the parameter's POSITION, not its name.
             cRet = 'bytes:' + sg.params.indexOf(lenParam) + ':' + it.retOwn;
@@ -1603,7 +1621,7 @@ export class Checker {
           // the declaration must say which side owns it" is the right instruction for a bare
           // `-> string` and the wrong one for a return that already said it.
           if (sg.ret && sg.ret.cstr) this.err('E0901', `extern "C" fn '${it.name}' returns cstr, which is the spelling a borrowed string takes on the way to the C ABI, not one a declaration writes: write '-> borrowed string' (the C side keeps the pointer and Ruu copies the bytes) or '-> owned string' (the C side allocated it and Ruu frees it)`, it);
-          const badP = params.findIndex(t => !(cScalar.has(t) || t === 'string' || t === 'bytes' || t === 'bytesptr' || t === 'zstr' || t === 'out:i64' || (t && (t.startsWith('callback:') || t.startsWith('struct:')))));
+          const badP = params.findIndex(t => !(cScalar.has(t) || t === 'string' || t === 'bytes' || t === 'bytesptr' || t === 'zstr' || (t && (t.startsWith('out:') || t.startsWith('callback:') || t.startsWith('struct:')))));
           if (badP >= 0) this.err('E0901', `extern "C" parameter '${sg.params[badP].name ?? badP + 1}' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer and a byte length), bytes (the same, without a NUL requirement), &mut int64 (a C int64_t* the C side writes through), a callback fn with scalar-or-string parameters and a scalar or unit result, or a struct with only scalar fields (passed by value)`, it);
           // A `cstr` return already said which side owns the pointer, and the cstr arm above has
           // already refused it: asking it to say so again is a second diagnostic that names the

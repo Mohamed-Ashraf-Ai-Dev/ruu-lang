@@ -6737,8 +6737,18 @@ export class Generator {
         if (this.wasm) throw new UnsupportedByBackend('llvm', f, `extern "C" function '${f.name}' cannot run in a wasm module: wasm cannot call C libraries (build with the native or android llvm backend)`);
         this.cExterns.push(f);
         const prim = (n) => ({ k: 'prim', name: n });
-        for (const n of [...f.extern.params, f.extern.ret]) if (typeof n === 'string' && n.startsWith('struct:')) this.cStructType(n.slice(7));
-        const cp = f.extern.params.map((n) => ({ lty: n === 'string' || n === 'bytes' || n === 'bytesptr' || n === 'zstr' || n === 'out:i64' || n.startsWith('callback:') || n.startsWith('struct:') ? 'ptr' : n === 'bool' ? 'i1' : n.startsWith('float') ? 'double' : 'i64', ty: n === 'zstr' ? { k: 'prim', name: 'string' } : n === 'out:i64' ? { k: 'ref', mut: true, inner: prim('int64') } : n.startsWith('callback:') ? { k: 'fn' } : n.startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(7) } : prim(n) }));
+        for (const n of [...f.extern.params, f.extern.ret]) {
+          const t = typeof n === 'string' && n.startsWith('out:') ? n.slice(4) : n;
+          if (typeof t === 'string' && t.startsWith('struct:')) this.cStructType(t.slice(7));
+        }
+        const cp = f.extern.params.map((n) => ({
+          lty: n === 'string' || n === 'bytes' || n === 'bytesptr' || n === 'zstr' || n.startsWith('out:') || n.startsWith('callback:') || n.startsWith('struct:') ? 'ptr' : n === 'bool' ? 'i1' : n.startsWith('float') ? 'double' : 'i64',
+          ty: n === 'zstr' ? { k: 'prim', name: 'string' }
+            : n.startsWith('out:') ? { k: 'ref', mut: true, inner: n.slice(4).startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(11) } : prim(n.slice(4)) }
+            : n.startsWith('callback:') ? { k: 'fn' }
+            : n.startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(7) }
+            : prim(n),
+        }));
         this.fnTypes.set(f.name, { name: f.name, ret: { lty: f.extern.ret === 'unit' ? 'void' : f.extern.ret === 'bool' ? 'i1' : (f.extern.ret === 'string' || f.extern.ret === 'cstr' || f.extern.ret.startsWith('bytes:')) ? 'ptr' : f.extern.ret.startsWith('float') ? 'double' : 'i64', ty: f.extern.ret === 'unit' ? { k: 'unit' } : f.extern.ret === 'cstr' ? { k: 'prim', name: 'string' } : f.extern.ret.startsWith('bytes:') ? { k: 'prim', name: 'bytes' } : prim(f.extern.ret) }, params: cp, cabi: f.extern });
         continue;
       }
@@ -8267,6 +8277,105 @@ class FnGen {
   // narrow ones) and widened again on return. A string goes as (pointer, byte length) with
   // no NUL needed; a bool is one byte and must come back 0 or 1.
   cCall(sig, e) {
+    // An out parameter's value is written by C, so it is copied back AFTER the call returns. Doing
+    // that in a wrapper makes it one place instead of one per return shape: every path out of
+    // cCallInner (unit, scalar, string, bytes, struct) gets its write-backs, and a C call nested in
+    // an argument cannot clobber the outer call's list, because each call owns its own.
+    const outer = this.outParams;
+    try {
+      const v = this.cCallInner(sig, e);
+      this.writeBackOutParams(e);
+      return v;
+    } finally {
+      this.outParams = outer;
+    }
+  }
+
+  // The C width an out parameter's cell is allocated at. A Ruu int32 is an i64 slot and a bool is an
+  // i1, so anything narrower than 64 bits needs a cell of its own: C writes 4 bytes of an int32 and
+  // the upper half of an 8-byte slot would keep whatever was there before.
+  outCellType(prim) {
+    if (prim === 'bool') return 'i8';
+    if (prim === 'int64' || prim === 'uint64') return 'i64';
+    if (prim === 'float64') return 'double';
+    if (prim === 'float32') return 'float';
+    return 'i' + String(prim).replace(/\D/g, '');
+  }
+
+  // Copy what C wrote through an out parameter back into the local the program passed. A 64-bit
+  // integer writes straight into the local's own 8-byte slot and has no cell, so it is not here.
+  // Everything else is widened to the slot's type, which is what a value of that type is inside the
+  // program: an int32 is an i64, a uint8 is an i64, a float32 is a double, a bool is an i1.
+  writeBackOutParams(e) {
+    for (const o of this.outParams ?? []) {
+      if (!o.cell) continue;
+      if (o.sdef) {
+        // A record: the block pointer is loaded AFTER the call, so the write lands in whatever the
+        // local points at now, and every field goes into the same 8-byte slot a field read uses.
+        const blk = this.reg();
+        this.ins(`  ${blk} = load ptr, ptr ${o.slot.addr}`);
+        o.sdef.fields.forEach((f, j) => {
+          const faddr = this.reg();
+          this.ins(`  ${faddr} = getelementptr %struct.ruu.${o.ckey}, ptr ${o.cell}, i32 0, i32 ${j}`);
+          const raw = this.reg();
+          this.ins(`  ${raw} = load ${f.ct}, ptr ${faddr}`);
+          let v = raw;
+          if (f.n === 'bool') {
+            // A struct bool field gets the same rule a bool field ARRIVING from C gets: 0 or 1, or a
+            // located trap naming the call.
+            const z = this.reg();
+            this.ins(`  ${z} = zext i8 ${raw} to i64`);
+            const b = this.reg();
+            this.ins(`  ${b} = call i1 @ruu_rt_c_bool_field(i64 ${z}, ptr ${this.loc(e.callee)})`);
+            v = b;
+          } else if (f.n === 'float32') {
+            const x = this.reg();
+            this.ins(`  ${x} = fpext float ${raw} to double`);
+            v = x;
+          } else if (f.n !== 'float64') {
+            const w = Number(f.n.replace(/\D/g, ''));
+            if (w < 64) {
+              const x = this.reg();
+              this.ins(`  ${x} = ${f.n.startsWith('u') ? 'zext' : 'sext'} ${f.ct} ${raw} to i64`);
+              v = x;
+            }
+          }
+          const at = this.reg();
+          this.ins(`  ${at} = getelementptr i8, ptr ${blk}, i64 ${j * 8}`);
+          const lt = f.n === 'bool' ? 'i1' : f.n.startsWith('float') ? 'double' : 'i64';
+          this.ins(`  store ${lt} ${v}, ptr ${at}`);
+        });
+        continue;
+      }
+      const cty = this.outCellType(o.prim);
+      const raw = this.reg();
+      this.ins(`  ${raw} = load ${cty}, ptr ${o.cell}`);
+      let v = raw;
+      if (o.prim === 'bool') {
+        // One byte on the C side, and the same rule a bool result gets: anything but 0 or 1 is a
+        // located trap naming this call, not a truthy guess.
+        const z = this.reg();
+        this.ins(`  ${z} = zext i8 ${raw} to i64`);
+        const b = this.reg();
+        this.ins(`  ${b} = call i1 @ruu_rt_c_bool(i64 ${z}, ptr ${this.loc(e.callee)})`);
+        v = b;
+      } else if (o.prim === 'float32') {
+        const f = this.reg();
+        this.ins(`  ${f} = fpext float ${raw} to double`);
+        v = f;
+      } else if (o.prim !== 'float64') {
+        const w = Number(String(o.prim).replace(/\D/g, ''));
+        if (w < 64) {
+          const x = this.reg();
+          this.ins(`  ${x} = ${String(o.prim).startsWith('u') ? 'zext' : 'sext'} ${cty} ${raw} to i64`);
+          v = x;
+        }
+      }
+      this.ins(`  store ${o.slot.lty} ${v}, ptr ${o.slot.addr}`);
+    }
+  }
+
+  cCallInner(sig, e) {
     this.outParams = [];
     const cw = (n) => (n === 'bool' ? 8 : /^u?int(\d+)$/.exec(n)?.[1] ? Number(/^u?int(\d+)$/.exec(n)[1]) : 0);
     const parts = [];
@@ -8320,23 +8429,79 @@ class FnGen {
         parts.push({ t: `%struct.ruu.${st.replace(/[^A-Za-z0-9_]/g, '_')}`, v: cur.replace(/^%struct.ruu.\S+ /, '') });
         return;
       }
-      if (pn === 'out:i64') {
+      if (pn.startsWith('out:')) {
+        // `&mut T` over a scalar: ONE pointer of T's own C width, and the value the C side wrote is
+        // copied back into the local after the call. Every scalar width crosses, because a C
+        // library's out parameters are `int*`, `unsigned*`, `double*` and `bool*` as often as they
+        // are `int64_t*`.
+        const prim = pn.slice(4);
         const a = e.args[i];
         const inner = a && a.type === 'Borrow' ? a.operand : a;
-        if (!inner || inner.type !== 'Path' || (inner.segments ?? []).length !== 1) {
+        // A PLACE IS A LOCAL OR A STRUCT FIELD. A field is wired to the boundary because a struct
+        // value is a block that is allocated once and never moves: the address of its slot is the
+        // same before and after the call, so it is resolved once, handed to C, and the write lands
+        // where the program will read it. A VEC ELEMENT is not, and it keeps its refusal by name:
+        // the call itself can grow or shrink the buffer, so an address taken before the call may
+        // name freed memory, and the index would need its bounds checked against a length the call
+        // has changed. The answer for that case is "the index before, the bounds check and the
+        // address after" - not "resolve the place later" - and it is not written yet.
+        const rootOf = (n) => { let c = n; while (c && c.type === 'Field') c = c.object; return c; };
+        const isLocal = !!inner && inner.type === 'Path' && (inner.segments ?? []).length === 1;
+        // A field OF A LOCAL: the whole chain from the field back to the binding has to be fields, so
+        // `p.x.y` is a place and `v[0].x` is not - an element is reached through a buffer, and that is
+        // the case with the reallocation hazard below.
+        const rootNode = inner ? rootOf(inner) : null;
+        const isField = !!inner && inner.type === 'Field' && !!rootNode && rootNode.type === 'Path'
+          && (rootNode.segments ?? []).length === 1 && !!this.scope.get(rootNode.segments[0]);
+        if (!inner || (!isLocal && !isField)) {
           const what = !inner ? 'that argument'
-            : inner.type === 'Field' ? 'a struct field'
             : inner.type === 'Index' ? 'a Vec element'
             : inner.type === 'Path' ? 'that path'
             : 'that expression';
-          throw new UnsupportedByBackend('llvm', a ?? e, `an &int64 out parameter must be a mutable local, and ${what} is not one yet: only a local is wired to the C boundary, because a field or element lives inside a block the call itself can move, grow or free, and that aliasing question is a separate decision`);
+          throw new UnsupportedByBackend('llvm', a ?? e, `a '&mut ${prim}' out parameter must be a mutable local or a struct field, and ${what} is not one: a Vec element is refused because the call itself can grow or shrink the buffer, so an address taken before the call may name freed memory and the index would need its bounds checked against a length the call has changed`);
         }
-        const nm = inner.segments[0];
-        if (!this.scope.get(nm)) throw new UnsupportedByBackend('llvm', inner, `'${nm}' is not a local here, so C has nothing to write into`);
-        if (this.outParams.some((o) => o.name === nm)) throw new UnsupportedByBackend('llvm', inner, `the local '${nm}' is passed as an &int64 out parameter twice in one call: which value survives would depend on the order the C side writes in`);
-        const addr = this.place(inner).addr;
-        parts.push({ t: 'ptr', v: addr });
-        this.outParams.push({ i, name: nm, addr });
+        const placeName = (n) => n.type === 'Path' ? (n.segments ?? []).join('::') : n.type === 'Field' ? `${placeName(n.object)}.${n.name}` : '?';
+        const nm = isLocal ? inner.segments[0] : null;
+        const base = isField ? rootNode.segments[0] : null;
+        const key = isLocal ? 'local:' + nm : 'field:' + placeName(inner);
+        if (isLocal && !this.scope.get(nm)) throw new UnsupportedByBackend('llvm', inner, `'${nm}' is not a local here, so C has nothing to write into`);
+        if (this.outParams.some((o) => o.key === key)) throw new UnsupportedByBackend('llvm', inner, `'${placeName(inner)}' is passed as an out parameter twice in one call: which value survives would depend on the order the C side writes in`);
+        // THE TWO ALIASING REFUSALS, one per direction, because the argument order decides which one
+        // is seen first. A record and a pointer into that record in the same call is the shape the
+        // old refusal existed for: C would be handed the block and a field of it, and the surviving
+        // value would depend on the order the library writes.
+        if (base && this.outParams.some((o) => o.key === 'local:' + base)) throw new UnsupportedByBackend('llvm', inner, `'${base}' is passed as an out parameter in this call and '${placeName(inner)}' is a field of it: the C side would get the record and a pointer into it, and which write survives would depend on the order the library makes them`);
+        if (isLocal && this.outParams.some((o) => o.key.startsWith('field:' + nm + '.'))) throw new UnsupportedByBackend('llvm', inner, `'${nm}' is passed as an out parameter in this call and one of its fields is too: the C side would get the record and a pointer into it, and which write survives would depend on the order the library makes them`);
+        const slot = this.place(inner);
+        if (prim === 'int64' || prim === 'uint64') {
+          // 64 bits, so the C pointer IS the local's storage: nothing to copy back, and the program
+          // reads exactly the bytes the library wrote.
+          parts.push({ t: 'ptr', v: slot.addr });
+          this.outParams.push({ i, key, addr: slot.addr, prim, slot });
+          return;
+        }
+        if (prim.startsWith('struct:')) {
+          // A record out parameter: a C-layout cell of its own, filled by the library, then copied
+          // back into the block the local already holds - field by field, at each field's own width.
+          // Nothing is allocated and nothing is freed, so the value keeps its identity, and the cost
+          // is one load and one store per field. The local has to hold a block already, and it does:
+          // passing a borrow of a local is a read for definite assignment, so E0706 refuses the call
+          // on a path where the local was never assigned.
+          const key = prim.slice(7).replace(/[^A-Za-z0-9_]/g, '_');
+          const sdef = this.g.cStructTypes.get(key);
+          if (!sdef) throw new UnsupportedByBackend('llvm', a ?? e, `the struct '${prim.slice(7)}' does not cross the C ABI: every field has to be a C scalar`);
+          const cell = this.reg();
+          this.ins(`  ${cell} = alloca %struct.ruu.${key}, align ${sdef.align}`);
+          parts.push({ t: 'ptr', v: cell });
+          this.outParams.push({ i, key, addr: cell, cell, prim, slot, sdef, ckey: key });
+          return;
+        }
+        const cty = this.outCellType(prim);
+        const al = { i8: 1, i16: 2, i32: 4, float: 4, i64: 8, double: 8 }[cty] ?? 8;
+        const cell = this.reg();
+        this.ins(`  ${cell} = alloca ${cty}, align ${al}`);
+        parts.push({ t: 'ptr', v: cell });
+        this.outParams.push({ i, key, addr: cell, cell, prim, slot });
         return;
       }
       const v = this.expr(e.args[i]);
@@ -8443,12 +8608,20 @@ class FnGen {
       // from the out parameter the library wrote. The copy takes exactly that length, never strlen.
       const [, lenIdx, own] = rn.split(':');
       const op = (this.outParams ?? []).find((o) => o.i === Number(lenIdx));
-      if (!op) throw new UnsupportedByBackend('llvm', e, 'extern "C" return bytes(...) needs its length parameter to be an &int64 argument at this call');
+      if (!op) throw new UnsupportedByBackend('llvm', e, 'extern "C" return bytes(...) needs its length parameter to be an integer out parameter at this call');
       this.ins(`  ${r} = call ptr @${this.g.cSym(sig.name)}(${args})`);
+      // The count arrives at whatever width the C signature uses - `uLongf*`, `int*`, `size_t*` - so
+      // it is read at its own width and widened to the 64 bits the runtime takes.
+      const lcty = this.outCellType(op.prim);
       const len = this.reg();
-      this.ins(`  ${len} = load i64, ptr ${op.addr}`);
+      this.ins(`  ${len} = load ${lcty}, ptr ${op.addr}`);
+      let lenV = len;
+      if (lcty !== 'i64') {
+        lenV = this.reg();
+        this.ins(`  ${lenV} = ${String(op.prim).startsWith('u') ? 'zext' : 'sext'} ${lcty} ${len} to i64`);
+      }
       const t = this.reg();
-      this.ins(`  ${t} = call ptr @ruu_rt_c_bytes(ptr ${r}, i64 ${len}, i32 ${own === 'owned' ? 1 : 0}, ptr ${this.loc(e.callee)})`);
+      this.ins(`  ${t} = call ptr @ruu_rt_c_bytes(ptr ${r}, i64 ${lenV}, i32 ${own === 'owned' ? 1 : 0}, ptr ${this.loc(e.callee)})`);
       return fresh(new V('ptr', t, 'bytes', e.ty));
     }
     if (rn.startsWith('struct:')) {

@@ -90,6 +90,31 @@ document; this section is the record for someone with existing code.
   `tests/leak_struct_defaults.test.js` pins what a default costs (nothing: the same 7 blocks /
   4,226 B and the same site totals as naming the field, `DFREE fires=0`).
 
+- **A C out parameter crosses at the width C uses, and the value comes back in the variable you
+  passed.** `&mut int64` used to be the only out parameter that crossed, so a binding for a C
+  function whose out parameter is `int*` (LZ4, sqlite3's `int*`, miniz's `mz_uint*`), `unsigned*`,
+  `double*`, `float*` or `bool*` had no declaration at all and the workaround was a hand-managed
+  `int64` temporary and a cast. Every scalar width now crosses as one pointer of its own C width, and
+  what the library wrote is widened to the program's own value on the way back: an `int32` is an
+  int64 inside the program, a `float32` a float64, and a `bool` traps unless C wrote 0 or 1, naming
+  the call. The extension follows the declared type, so the same four bytes read as `-1` through
+  `&mut int32` and `4294967295` through `&mut uint32`. The count parameter of `bytes(len)` and of
+  `owned bytes(len)` takes the same widths, read or written, so `compress(Bytef*, uLongf*, ...)` and
+  a function that counts in an `int*` are both declared as written. An out parameter is a pointer the
+  C side writes through, so the argument has to be a `var` local: a shared `&T` over a `let` is now
+  refused with `E0901` instead of letting a C function change an immutable binding.
+  A struct whose every field is a scalar crosses the same way, as one pointer to the C record, and
+  is copied back field by field - the shape `clock_gettime`, `localtime_r`, `stat` and `getrusage`
+  have, including a record that mixes widths, where the padding has to be the C side's. A struct
+  with an owned field is refused, because who frees what a pointer field points at is a different
+  question and guessing it is the corruption the owned/borrowed split exists to prevent. The
+  argument is a local or a struct field - `fill(out, o.inner)`, `set(out, o.tag)` - because a struct
+  is a block allocated once and never moved, so a field's slot address is the same before and after
+  the call; a Vec element is refused by name, since the call can reallocate the buffer and the
+  address and bounds would both have to be re-established after it.
+  `tests/ffi_out_params.test.js` builds a C archive with zig and asserts every width, two out
+  parameters in one call, the count at `int32` for a buffer in and a buffer out, a mixed-width
+  record, the bool traps on a scalar and on a field, and the refusals.
 - **`os::` answers the four questions a program could not ask.** `os::cwd()` gives the directory
   a relative path resolves against (`Err(os::no_cwd)` on wasm, which has no filesystem of its
   own); `os::home_dir()` gives `?string` from `HOME`, `USERPROFILE` or `HOMEDRIVE` + `HOMEPATH`

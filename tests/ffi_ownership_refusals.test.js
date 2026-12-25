@@ -9,7 +9,9 @@
 //   bare `-> string`            already refused, message correct        (pinned so it stays that way)
 //   `-> borrowed int32`         ACCEPTED, no diagnostic at all          (the one real gap)
 //   `-> cstr`                   refused, but told to "say which side owns it", which cstr already did
-//   `bytes(len)` in illegal shapes  refused, message pinned per shape
+//   `bytes(len)` in illegal shapes  refused, message pinned per shape. The one shape that moved is
+//                                   a count at another integer width (`int32`, `uint32`, ...): it is
+//                                   legal now, because a C count is `int*` as often as `uLongf*`
 //   `s: borrowed string` param  a PARSE error, E0400 - the grammar has no surface syntax for it,
 //                               which is a different defect with a different blast radius, so it is
 //                               pinned here as what it is rather than fixed inside this unit.
@@ -68,12 +70,21 @@ test('bytes(len) whose named count is not a parameter of the same declaration is
   assert.match(r.out, /no such parameter/);
 });
 
-test('bytes(len) whose named count is not an int64 is refused, and says what it found', () => {
-  const r = check('extern "C" fn mylib_fill(buf: bytes(n), n: int32) -> int64;\nfn main() { print("x"); }\n');
-  assert.notEqual(r.status, 0, 'bytes(n) with an int32 n must be refused');
+test('bytes(len) whose named count is not an integer is refused, and says what it found', () => {
+  // THIS PIN MOVED ON PURPOSE, and here is what moved: an `int32` count used to be refused here as
+  // "not an int64 parameter". A C library's count is `int*` as often as it is `uLongf*`, so every
+  // integer width is now a legal count and the old pin had to go. What the row was FOR - a count that
+  // is not an integer at all is refused, and the message names the parameter and the reason - is what
+  // the two cases below assert, so the pin still bites.
+  const r = check('extern "C" fn mylib_fill(buf: bytes(n), n: string) -> int64;\nfn main() { print("x"); }\n');
+  assert.notEqual(r.status, 0, 'bytes(n) with a string n must be refused');
   assert.match(r.out, /E0901/);
-  assert.match(r.out, /is not an int64 parameter of this declaration/);
+  assert.match(r.out, /is not an integer parameter of this declaration/);
   assert.match(r.out, /carries no length of its own/);
+  // The control: the width that used to be refused is accepted, so the case above cannot be passing
+  // because bytes(n) refuses everything.
+  const ok = check('extern "C" fn mylib_fill(buf: bytes(n), n: int32) -> int64;\nfn main() { print("x"); }\n');
+  assert.equal(ok.status, 0, `an int32 count must be accepted: ${ok.out}`);
 });
 
 test('a bytes return that names no parameter is refused, and a legal one is accepted', () => {
