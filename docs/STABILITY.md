@@ -221,12 +221,13 @@ Three gates matter, and they are the three the release workflow runs:
 is why a run without zig is not a release check. The browser tests need Chrome and are skipped
 when no `google-chrome`, `chromium` or `chromium-browser` is installed.
 
-On this tree `tests/` holds 410 `*.test.js` files (398 at the top level, 12 under `tests/site/`),
-counted with `find tests -name '*.test.js' | wc -l`: files, not test cases, and the four `*.e2e.mjs`
-harnesses under `tests/site/`, the programs in `conformance/programs/` and `examples/`, and
-`tools/` are outside the count
-and `conformance/programs/` holds 224 `.ruu` programs; with the 18 programs in `examples/`,
-`node conformance/run.js` has 242 programs to compare. The file count is counted from the tree
+On this tree, at commit `770d648a` (25 December 2026), `tests/` holds 743 `*.test.js` files
+(729 at the top level, 12 under `tests/site/`), counted with
+`find tests -name '*.test.js' | wc -l`: files, not test cases, and the `*.e2e.mjs` harnesses
+under `tests/site/`, the programs in `conformance/programs/` and `examples/`, and `tools/` are
+outside that count. `conformance/programs/` holds 225 `.ruu` programs. Both numbers are the
+ones those commands print at the commit named, because a count written without the commit it
+was taken at is wrong within a week. The file count is counted from the tree
 (`find tests -name '*.test.js' | wc -l`); the totals below come from the recorded release run,
 which was made before the last of those files were added, so re-run the suite for a current
 total. The `conformance/MATRIX.md` in this tree

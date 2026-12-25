@@ -371,6 +371,10 @@ fn main() {
 
 The scale is part of the value, so `19.99d + 0.01d` is exactly `20.00d`. Division always names
 its scale and its mode, which is why an amount never changes because of an implicit rounding.
+The scale may not exceed 38: a `div_round` asking for 39 fails with `[arith] scale 39 is too
+large (max 38)`, and so does a product whose scale would pass 38. The mode is a string, and it
+is checked when the call runs, not when the program is checked, so `div_round(a, b, 2, "half_odd")`
+is a run-time `[arith] unknown rounding mode` rather than a compile error.
 
 ### Tuples
 
@@ -402,8 +406,22 @@ true
 (1, two, true)
 ```
 
-One rough edge: `t.0.1` does not parse, because the lexer reads `0.1` as a float before the
-parser sees a field access. Destructure the outer tuple first, as above.
+A field chain reads through nesting: `t.0.1` is the second element of `t`'s first element,
+and the same access works through a struct field whose type is a tuple.
+
+```ruu
+fn main() {
+  let t = ((1, 2), 3);
+  print(to_string(t.0.1));
+  let nested = (((7, 8), 9), 10);
+  print(to_string(nested.0.0.1));
+}
+```
+
+```text
+2
+8
+```
 
 ### Arrays
 
@@ -2280,10 +2298,12 @@ fn main() {
 ## 15. The standard library
 
 The standard library is wired into the compiler: nothing has to be imported, and `string::trim`
-or `math::abs_int` is a name like any other. It is 383 functions in twenty-two modules, plus two
+or `math::abs_int` is a name like any other. It is 410 functions in 24 modules, plus two
 natives that are part of the language rather than a module: `Vec<T>` (section 2) and
 `crypto::` (section 14). The signatures live in `std/signatures.js` and the implementations in
-`std/`, and `tests/stdlib_registry.test.js` fails when the two disagree.
+`std/`, and `tests/stdlib_registry.test.js` fails when the two disagree; it also asserts that
+exact count and the module list, so a number written here that the test does not agree with is
+a number that will be caught.
 
 Everything that can fail returns a `Result` with a stable code string, so a caller can match on
 it. The codes are per module: `std::bad_arg`, `std::out_of_range`, `std::overflow`,
