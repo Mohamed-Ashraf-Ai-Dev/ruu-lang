@@ -2763,6 +2763,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       boolean granted;
       if (full.equals("android.permission.MANAGE_EXTERNAL_STORAGE")) granted = Environment.isExternalStorageManager();
       else if (full.equals("android.permission.SCHEDULE_EXACT_ALARM")) granted = Alarms.exactAllowed(this);
+      // The same exception permGranted makes, in the same place and for the same reason: below 33
+      // POST_NOTIFICATIONS does not exist, and the system's own answer is whether notifications are
+      // enabled. Two functions that answer "may I post" must not disagree about it - a program that
+      // asks perm_granted and one that asks perm_state are asking the same question.
+      else if (full.equals("android.permission.POST_NOTIFICATIONS") && android.os.Build.VERSION.SDK_INT < 33) granted = notificationsEnabled();
       else granted = checkSelfPermission(full) == PackageManager.PERMISSION_GRANTED;
       boolean rationale = false;
       try { rationale = shouldShowRequestPermissionRationale(full); } catch (Throwable ignored) { }

@@ -69,11 +69,10 @@ test('the old defect - the same answer whatever the setting says - fails by name
   assert.match(r.stdout, /FAIL: the answer did not change when the setting did/);
 });
 
-test('the second path disagreeing is reported, not failed', () => {
+test('the two paths disagreeing is a FAIL, because they answer the same question', () => {
   const r = run('disagrees');
-  assert.equal(r.code, 0, r.stdout);
-  assert.match(r.stdout, /NOTE: perm_state says 'denied' while perm_granted says 'true'/);
-  assert.doesNotMatch(r.stdout, /FAIL/, r.stdout);
+  assert.notEqual(r.code, 0, r.stdout);
+  assert.match(r.stdout, /FAIL: perm_state says 'denied' while perm_granted says 'true'/);
 });
 
 test('a silent device is UNPROVEN, not green', () => {
