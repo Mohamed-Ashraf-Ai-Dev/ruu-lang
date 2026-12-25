@@ -33,6 +33,12 @@ fn meta_u32(blob: bytes, h: &gguf::Header, name: string) -> Result<uint64> {
   return core::ok(v as uint64);
 }
 
+// A key a model may leave out, with the value llama.cpp uses when it is absent.
+fn meta_u32_or(blob: bytes, h: &gguf::Header, name: string, fallback: uint64) -> Result<uint64> {
+  if gguf::find_metadata(h, name) == none { return core::ok(fallback); }
+  return meta_u32(blob, h, name);
+}
+
 fn meta_f32(blob: bytes, h: &gguf::Header, name: string, fallback: float64) -> Result<float64> {
   let at = gguf::find_metadata(h, name);
   if at == none { return core::ok(fallback); }
@@ -58,7 +64,8 @@ pub fn config(blob: bytes, h: &gguf::Header) -> Result<Config> {
   let n_embd = meta_u32(blob, h, "llama.embedding_length")?;
   let n_layer = meta_u32(blob, h, "llama.block_count")?;
   let n_head = meta_u32(blob, h, "llama.attention.head_count")?;
-  let n_head_kv = meta_u32(blob, h, "llama.attention.head_count_kv")?;
+  // A model with no grouped-query attention omits the key; then every head has its own keys.
+  let n_head_kv = meta_u32_or(blob, h, "llama.attention.head_count_kv", n_head)?;
   let n_ff = meta_u32(blob, h, "llama.feed_forward_length")?;
   let context = meta_u32(blob, h, "llama.context_length")?;
   let eps = meta_f32(blob, h, "llama.attention.layer_norm_rms_epsilon", 1.0e-5)?;
