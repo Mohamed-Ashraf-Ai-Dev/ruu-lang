@@ -103,4 +103,29 @@ fn main() {
     i += 1;
   }
   print("textfit places=" + to_string(all.len() as int64) + " clipped=" + to_string(clipped) + " bad=" + to_string(bad));
+
+  // 6. THE CHAIN SHAPES AN ARABIC WORD AS ONE RUN, whatever position the Arabic face holds in it.
+  // The itemizer is seeded with the RTL face's index, and a chain whose Arabic face is NOT second is
+  // the case that matters: seeded with a literal 1, every letter of a device chain resolves through
+  // the fallback walk one at a time, one run per letter, and a one-letter run can only be drawn in
+  // its isolated form - the letters appear, unjoined. On the kit's own chain (Latin, then Amiri) the
+  // literal happened to be right, which is why the demo joined and the app did not.
+  let plex2 = load(font_plex::font_b64());
+  let amiri2 = load(font_data::font_b64());
+  var chain3: Vec<ttf::Font> = Vec::new();
+  chain3.push(plex2);
+  chain3.push(plex2);
+  chain3.push(amiri2);
+  var no_titles3: Vec<string> = Vec::new();
+  let k3 = kitfont::build_over(chain3, &no_titles3, 27, 20, 34, 26);
+  let rep3 = kitfont::run_report(&k3, "الشروق", true);
+  print("textfit chain3 ok=" + to_string(k3.ok) + " rtl=" + to_string(k3.ok_rtl) + " rtl_index=" + to_string(k3.rtl_index) + " " + rep3);
+  if k3.rtl_index != 2 { bad += 1; }
+  // The word is one run ON THE RTL FACE, by the single-face rule, not by luck of chain order.
+  if !string::starts_with(rep3, "runs=1 single_face=1") { bad += 1; }
+  // A line the RTL face cannot draw whole still goes through itemization, and says so.
+  let rep_mixed = kitfont::run_report(&k3, "الشروق漢", true);
+  print("textfit chain3 mixed " + rep_mixed);
+  if string::starts_with(rep_mixed, "runs=1 single_face=1") { bad += 1; }
+  print("textfit chain bad=" + to_string(bad));
 }

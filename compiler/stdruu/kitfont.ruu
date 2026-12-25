@@ -39,8 +39,10 @@ pub struct FontKit {
   pub app_count: int64,
   // WHERE THE RTL FACE SITS IN THE CHAIN. The RTL face is chosen by capability, so its position is
   // not a constant: in the kit's own chain it is index 1 (after the Latin face), and on a phone the
-  // device's chain can put it anywhere. The itemizer is seeded with this index so a report says which
-  // face an Arabic line was offered first.
+  // device's chain can put it at 2, 3 or 4. The itemizer is seeded with this index so an Arabic line
+  // starts at the face that can draw it - seeded with 1 instead, as it was, a device chain resolves
+  // every Arabic letter through the fallback walk ONE LETTER AT A TIME, and a one-letter run can only
+  // be shaped in its isolated form: the letters draw, unjoined.
   pub rtl_index: int64,
   pub m: kittext::Metrics,
   pub ok: bool,
@@ -189,6 +191,7 @@ fn measure_chain_ltr(k: &FontKit, t: string, px: int64) -> int64 {
 fn measure_chain_rtl(k: &FontKit, t: string, px: int64) -> int64 {
   var ch = chain_of(k);
   let cps = kittext::codepoints(t);
+  if rtl_covers(k, &cps) { return font::measure_face_right_fp(&k.fr, t, px); }
   var it = itemize::itemize_from(&cps, &ch, k.rtl_index);
   var rs = itemize::runs(&it);
   if device_run(&rs, app_faces(k)) {
@@ -221,6 +224,11 @@ pub fn draw_rtl_chain(k: &FontKit, c: &mut gfx::Canvas, t: string, x_right_fp: i
     ch = chain_of(k);
     it = itemize::itemize_from(&cps, &ch, k.rtl_index);
     rs = itemize::runs(&it);
+  }
+  // ONE FACE FOR THE WHOLE LINE when it can draw every character of it: see rtl_covers.
+  if rtl_covers(k, &cps) {
+    font::draw_face_right_fp(c, &k.fr, t, x_right_fp, base, px, color);
+    return;
   }
   if rs.len() <= 1 {
     var fi: uint64 = 0;
@@ -339,8 +347,8 @@ pub fn measure_line(f: &ttf::Font, s: string, px: int64) -> int64 {
 // THE RUNS THE CHAIN ACTUALLY PRODUCES, for a lane log. An Arabic line that draws its letters
 // unjoined is a line the itemizer split per character - one run per letter, each shaped alone - and
 // no amount of looking at the whole word's shaped run shows that, because shaping the whole word is
-// fine. This prints what the drawing path really does: how many runs, which face each one went to,
-// and which stretch of code points it covers.
+// fine. This prints what the drawing path really does: how many runs, and for each one which face it
+// went to and which stretch of code points it covers.
 //
 //   runs=1 rtl_index=3 cps=6 [3:0+6]                  one face drew the word: it can join
 //   runs=6 rtl_index=3 cps=6 [0:0+1 3:1+1 ...]        every letter resolved separately: it cannot
@@ -357,6 +365,9 @@ pub fn run_report(k: &FontKit, t: string, rtl: bool) -> string {
     it = itemize::itemize_from(&cps, &ch2, base);
     rs = itemize::runs(&it);
   }
+  if rtl && rtl_covers(k, &cps) {
+    return "runs=1 single_face=1 rtl_index=" + to_string(k.rtl_index) + " cps=" + to_string(cps.len() as int64) + " [" + to_string(k.rtl_index) + ":0+" + to_string(cps.len() as int64) + "]";
+  }
   var line = "runs=" + to_string(rs.len() as int64) + " rtl_index=" + to_string(k.rtl_index) + " cps=" + to_string(cps.len() as int64) + " [";
   var i: uint64 = 0;
   while i < rs.len() {
@@ -365,6 +376,23 @@ pub fn run_report(k: &FontKit, t: string, rtl: bool) -> string {
     i += 1;
   }
   return line + "]";
+}
+
+// CAN ONE FACE DRAW THE WHOLE LINE? For an RTL line this is the difference between joined letters
+// and isolated ones. The itemizer sends every letter to the FIRST face in the chain that has it, so a
+// chain whose faces cover different letters of the same word splits that word into one run per letter
+// - and a one-letter run can only be shaped in its isolated form. On the kit's own two-face chain
+// every Arabic letter lands on the same face and the word stays whole; on a phone, where the chain is
+// whatever the system supplies, two faces can each carry part of the alphabet and the word comes
+// apart. So: when the RTL face can draw every code point of the line, the line is drawn by it, whole.
+fn rtl_covers(k: &FontKit, cps: &Vec<int64>) -> bool {
+  if !k.ok_rtl { return false; }
+  var i: uint64 = 0;
+  while i < cps.len() {
+    if ttf::glyph_id(&k.fr, cps[i]) == 0 { return false; }
+    i += 1;
+  }
+  return true;
 }
 
 // ONE LINE THROUGH THE CHAIN, IN PIXELS. draw_rtl_chain and draw_ltr_chain take BOTH coordinates in
