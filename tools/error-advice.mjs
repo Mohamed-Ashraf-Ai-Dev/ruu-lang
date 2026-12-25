@@ -54,6 +54,8 @@ export const ADVICE = {
   E0237: 'A field default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`, `-1`), and build anything computed in a function that returns the struct instead.',
   E0238: 'A generic struct cannot carry a default, because its field types are only known once it is instantiated: name the field in the literal, or give the concrete type a non-generic constructor that fills it.',
   E0239: 'A parameter default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`), and compute anything else inside the function.',
+  E0240: 'A named argument has to name a parameter the function declares: check the spelling against the declaration, or pass the value by position.',
+  E0241: 'Positional arguments come first and each parameter is given once: move the positional values to the front, or name every argument after the first named one.',
   E0242: 'A trait and the implementation of its method must use the same parameter names, because a caller that holds the trait writes the name the trait declares: rename one side to match the other.',
 
   // mutability, secret values, unsafe

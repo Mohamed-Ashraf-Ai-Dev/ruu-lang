@@ -1089,6 +1089,13 @@ export class Ownership {
         if (unopt(e.ty)?.k === 'ref') origins = new Set(e.args.flatMap((a) => [...this.argOrigins(a)]));
         break;
       }
+      // A named argument is its value: the checker rewrites every call it accepts into a positional
+      // one, so this case is reached only by a program the checker already refused - and a refused
+      // program still has to report its error, not crash the pass that runs after the checker.
+      case 'NamedArg': {
+        origins = this.origins(e.value);
+        break;
+      }
       case 'StructLit': {
         const fields = this.env.structs.get(e.ty?.name)?.fields;
         if (fields) this.tupleValues.set(e, [...fields.keys()].map(name => {
@@ -1301,6 +1308,12 @@ export class Ownership {
         // It was never walked here, so a moved value stayed readable through
         // `print("{np.len()}")` while `print(np.len())` was refused.
         for (const p of e.parts ?? []) if (p.kind === 'expr' && p.expr) this.expr(p.expr, false);
+        return;
+      case 'NamedArg':
+        // The checker rewrites every call it accepts into a positional one, so a NamedArg is
+        // reached only in a program the checker already refused. Its value is still a read, and
+        // the pass runs anyway: the refusal must be reported, not replaced by a crash.
+        this.expr(e.value, false);
         return;
       case 'Call': return this.call(e);
     }

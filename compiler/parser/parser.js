@@ -763,7 +763,18 @@ class Parser {
   args(close) {
     const out = [];
     while (!this.isOp(close)) {
-      out.push(this.expr());
+      // `name = expr` in an argument list is a named argument, and the parser decides only that.
+      // It resolves nothing: the callee here is an expression, not a signature, so whether the
+      // name is a parameter is the checker's question (E0240). The lexer gives `==` as one token,
+      // so a comparison in an argument is untouched.
+      const t = this.tok;
+      const next = this.peekTok(1);
+      if (t.kind === T.Ident && next.kind === T.Op && next.value === '=') {
+        this.next(); this.next();
+        out.push(node('NamedArg', t, { name: t.value, value: this.expr() }));
+      } else {
+        out.push(this.expr());
+      }
       if (!this.eatOp(',')) break;
     }
     this.expectOp(close);
