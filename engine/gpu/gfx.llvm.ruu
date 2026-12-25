@@ -4,6 +4,7 @@ import pixelsink;
 // Android seam: gfx_fb.ruu with the pixel seam on the GLES framebuffer externs.
 extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_fb_new_canvas(w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_fb_free(id: int64);
 extern "C" fn ruu_gfx_fb_use(id: int64);
 extern "C" fn ruu_gfx_fb_fill(v: int64);
 extern "C" fn ruu_gfx_fb_get(x: int64, y: int64) -> int64;
@@ -176,6 +177,23 @@ pub fn new_canvas(w: int32, h: int32) -> Canvas {
   assert(id > 0);
   unsafe { ruu_gfx_fb_fill(255); }
   return Canvas { w: w, h: h, fb: id, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
+}
+
+// GIVES THE SURFACE BACK. A canvas holds a surface from the seam, and until this existed a Ruu
+// program could make canvases and never return one: ruu_gfx_fb_free is defined on the host shim
+// (fb/shim_env.c) and on the device twin (compiler/backend/llvm.js) and nothing in the language
+// could reach it, so a program that creates a canvas in a loop leaked a full surface per canvas.
+// mawaqit's frame loop did exactly that and leaked 9.8 MB a frame.
+//
+// AFTER THIS CALL THE CANVAS DRAWS NOTHING. fb goes to 0, the state surface_probe returns, and every
+// seam function above returns early for it. That is a safety property and not tidiness: the freed id
+// goes back into the seam's table and the next new_canvas reuses it, so a stale canvas that kept its
+// id would draw into whatever now owns that surface. Calling it twice is a no-op, and a canvas that
+// never had a surface is untouched.
+pub fn free_canvas(c: &mut Canvas) {
+  if c.fb == 0 { return; }
+  unsafe { ruu_gfx_fb_free(c.fb); }
+  c.fb = 0;
 }
 
 // A canvas that is geometry only: a full clip and no framebuffer behind it. For code that needs the

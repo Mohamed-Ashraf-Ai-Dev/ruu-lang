@@ -138,6 +138,20 @@ pub fn new_canvas(w: int32, h: int32) -> Canvas {
   return Canvas { w: w, h: h, px: px, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
 }
 
+// GIVES THE PIXELS BACK. In this copy a canvas owns its pixels in a Vec, so releasing them is
+// dropping that Vec, and the geometry goes to zero with them: a freed canvas draws nothing and reads
+// 0 rather than indexing a buffer it no longer has. The call exists on every copy of gfx (this one,
+// the engine copy whose canvas holds a seam surface, the wasm framebuffer copy and kitweb's) so a
+// program can free a canvas without knowing which copy it was built against. Calling it twice is a
+// no-op.
+pub fn free_canvas(c: &mut Canvas) {
+  c.px = Vec::new();
+  c.w = 0;
+  c.h = 0;
+  c.cx0 = 0; c.cy0 = 0; c.cx1 = 0; c.cy1 = 0;
+  c.fx0 = 0; c.fy0 = 0; c.fx1 = 0; c.fy1 = 0;
+}
+
 // The pixel at (x, y); 0 outside the canvas.
 pub fn px_get(c: &Canvas, x: int32, y: int32) -> uint32 {
   if x < 0 || y < 0 || x >= c.w || y >= c.h { return 0; }
