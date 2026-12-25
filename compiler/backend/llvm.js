@@ -20787,6 +20787,11 @@ ruu_egl_bool eglQuerySurface(void*, void*, ruu_egl_int, ruu_egl_int*);
 ruu_egl_int eglGetError(void);
 void* ANativeWindow_fromSurface(void*, void*);
 void ANativeWindow_release(void*);
+// Declared here, not pulled from the NDK header, for the same reason the two above are: the runtime
+// is compiled without the NDK's headers on the default path. The window answers its own size, which
+// is the fact a program lays itself out from.
+int32_t ANativeWindow_getWidth(void*);
+int32_t ANativeWindow_getHeight(void*);
 void glViewport(int, int, int, int);
 void glClearColor(float, float, float, float);
 void glClear(unsigned int);
@@ -20876,6 +20881,14 @@ static int g_gfx_pend = 0;
 static void* g_gfx_new_win = 0;
 static int g_gfx_have_new = 0;
 static int g_gfx_lock = 0;
+// THE WINDOW'S OWN SIZE, which is not the same fact as the EGL surface's size and is the one a
+// program needs. g_gfx_w/g_gfx_h are only written by a successful bring-up, so a resize whose
+// bring-up fails leaves them at the old values - and the app's resize branch, which reads
+// ruu_gfx_width()/height(), never fires. That is the app being blind to a resize at exactly the
+// moment it needs to know, because its knowledge of its own size came from a resource that is
+// allowed to be absent. These are written when the Surface arrives, from the window itself, and the
+// width/height calls answer from them.
+static int64_t g_win_w = 0, g_win_h = 0;
 static int64_t g_gfx_shown_gen = 0;
 // How many frames have reached the window. The wrapper's launch screen needs exactly this number:
 // it holds the splash colour over the surface, and the only honest moment to stop saying the splash
@@ -20899,6 +20912,13 @@ static void ruu_gfx_lock(void) { while (__atomic_exchange_n(&g_gfx_lock, 1, __AT
 static void ruu_gfx_unlock(void) { __atomic_store_n(&g_gfx_lock, 0, __ATOMIC_RELEASE); }
 void ruu_gfx_set_surface(void* env, void* surf) {
   void* nw = surf ? ANativeWindow_fromSurface(env, surf) : 0;
+  // The size of the window that just arrived, read here on the UI thread while the window is
+  // certainly alive: ANativeWindow_getWidth/Height answer from the Surface, and a Surface that has
+  // been resized answers with the new size before any EGL surface exists for it.
+  if (nw) {
+    __atomic_store_n(&g_win_w, (int64_t)ANativeWindow_getWidth(nw), __ATOMIC_RELEASE);
+    __atomic_store_n(&g_win_h, (int64_t)ANativeWindow_getHeight(nw), __ATOMIC_RELEASE);
+  }
   ruu_gfx_lock();
   if (g_gfx_pend_win) ANativeWindow_release(g_gfx_pend_win);
   g_gfx_pend_win = nw;
@@ -21047,8 +21067,12 @@ static int ruu_gfx_egl_up(void) {
   return 1;
 }
 int64_t ruu_gfx_ready(void) { return ruu_gfx_egl_up() ? 1 : 0; }
-int64_t ruu_gfx_width(void) { return g_gfx_w; }
-int64_t ruu_gfx_height(void) { return g_gfx_h; }
+// THE APP'S SIZE IS THE WINDOW'S SIZE. The EGL surface's size is what a swap draws into; the
+// window's is what the program is being shown in, and it is the one that exists even while the
+// surface does not. A program that reads these to lay itself out must be answered from the window,
+// or it keeps drawing at the size of a surface that is not there.
+int64_t ruu_gfx_width(void) { int64_t w = __atomic_load_n(&g_win_w, __ATOMIC_ACQUIRE); return w > 0 ? w : g_gfx_w; }
+int64_t ruu_gfx_height(void) { int64_t h = __atomic_load_n(&g_win_h, __ATOMIC_ACQUIRE); return h > 0 ? h : g_gfx_h; }
 void ruu_gfx_clear(int64_t r, int64_t g, int64_t b) {
   if (!g_gfx_surf) return;
   ruu_gfx_bind_draw();

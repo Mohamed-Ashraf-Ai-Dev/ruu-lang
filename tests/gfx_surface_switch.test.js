@@ -53,3 +53,12 @@ test('the replacement is created, made current, and only then is the old one des
   assert.ok(destroyNew > 0, 'a failed make-current does not release the replacement surface it just created');
   assert.ok(destroyNew < destroyOld, 'the failure path does not clean up the replacement before the switch completes');
 });
+
+test('the size a program lays out from is the window\'s, not the EGL surface\'s', () => {
+  const w = cbody('int64_t ruu_gfx_width(void) {');
+  const h = cbody('int64_t ruu_gfx_height(void) {');
+  assert.ok(/g_win_w/.test(w), 'ruu_gfx_width answers from the EGL surface only: that value is written by a successful bring-up, so it is stale exactly when the surface is down and the app needs to re-lay out');
+  assert.ok(/g_win_h/.test(h), 'ruu_gfx_height answers from the EGL surface only: same');
+  const set = cbody('void ruu_gfx_set_surface(void* env, void* surf) {');
+  assert.ok(/ANativeWindow_getWidth/.test(set), 'the window size is not read when the Surface arrives, so nothing knows the new size before EGL comes up');
+});
