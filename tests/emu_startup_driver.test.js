@@ -461,8 +461,14 @@ test('the wrapper marks split pre_main_ms into the platform share and our own', 
   // these numbers with it instead of leaving assertions describing a run that no longer happens.
   const F = { start: 10010, oncreate: 10011, loadPre: 10012, loadPost: 10013, surface: 10014, enter: 10017, cold: 700, preMain: 7 };
   const app = F.cold - F.preMain;
-  assert.match(r.text, new RegExp('startup pre_main_split start_ms=' + F.start + ' oncreate_ms=' + F.oncreate +
-    ' load_pre_ms=' + F.loadPre + ' load_post_ms=' + F.loadPost + ' surface_ms=' + F.surface + ' enter_ms=' + F.enter));
+  // THE MARKS ARE ABSOLUTE uptimeMillis, SO THE SUMMARY PRINTS THEM AS OFFSETS FROM start_ms. This
+  // assertion used to expect the raw instants (10011, 10012, ...) under names ending in _ms, which is
+  // the defect it now pins: a reader takes those as durations, and on a device with 13.9 minutes of
+  // uptime the "startup mark" reads as 832862 ms. The offsets are still computed from the fixture.
+  assert.match(r.text, new RegExp('startup pre_main_split start_ms=' + F.start +
+    ' oncreate_ms=' + (F.oncreate - F.start) + ' load_pre_ms=' + (F.loadPre - F.start) +
+    ' load_post_ms=' + (F.loadPost - F.start) + ' surface_ms=' + (F.surface - F.start) +
+    ' enter_ms=' + (F.enter - F.start) + ' offsets_from_start_ms=1 raw_marks_are_uptimeMillis=1'));
   assert.match(r.text, new RegExp('startup pre_main_parts platform_ms=' + (F.oncreate - F.start) +
     ' wrapper_create_ms=' + (F.loadPre - F.oncreate) + ' library_load_ms=' + (F.loadPost - F.loadPre) +
     ' surface_ms=' + (F.surface - F.loadPost) + ' handoff_ms=' + (F.enter - F.surface) +

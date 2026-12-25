@@ -466,7 +466,7 @@ lpo_med=$(median_of $lpos)
 sf_med=$(median_of $sfs)
 enter_med=$(median_of $enters)
 ours_med=$(median_of $ours)
-say "startup pre_main_split start_ms=$start_ms0 oncreate_ms=$oc_med load_pre_ms=$lp_med load_post_ms=$lpo_med surface_ms=$sf_med enter_ms=$enter_med"
+say "startup pre_main_split start_ms=$start_ms0 oncreate_ms=$((oc_med - start_ms0)) load_pre_ms=$((lp_med - start_ms0)) load_post_ms=$((lpo_med - start_ms0)) surface_ms=$((sf_med - start_ms0)) enter_ms=$((enter_med - start_ms0)) offsets_from_start_ms=1 raw_marks_are_uptimeMillis=1"
 say "startup pre_main_parts platform_ms=$((oc_med - start_ms0)) wrapper_create_ms=$((lp_med - oc_med)) library_load_ms=$((lpo_med - lp_med)) surface_ms=$((sf_med - lpo_med)) handoff_ms=$((enter_med - sf_med)) program_ms=$(median_of $apps) ours_from_load_ms=$ours_med"
 
 # --- 3b. the steady-state rate: a rate, not a startup ----------------------------------------
