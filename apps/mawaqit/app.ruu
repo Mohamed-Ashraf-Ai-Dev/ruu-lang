@@ -127,8 +127,13 @@ pub fn month_name(m: int64) -> string {
   return "ديسمبر";
 }
 
+// THE DATE'S NUMBERS GO THROUGH THE SAME DIGIT PATH AS THE TIMES. This line used to_string for the
+// day and the year, so a frame carried "25 ديسمبر 2026" in Latin numerals beside a card reading
+// ٠٥:١٧ in Arabic-Indic - two formatters in one screen disagreeing about what a digit is, which is
+// the same defect the countdown and the times had before they were given one path. The month name was
+// always Arabic; only its numbers were not.
 pub fn date_text(n: &Now) -> string {
-  return weekday_name(n.wd) + " " + to_string(n.d) + " " + month_name(n.m) + " " + to_string(n.y);
+  return weekday_name(n.wd) + " " + prayer::digits(n.d) + " " + month_name(n.m) + " " + prayer::digits(n.y);
 }
 
 // Every prayer still ahead today, as the instant the platform's alarm clock is set to. Sunrise is
