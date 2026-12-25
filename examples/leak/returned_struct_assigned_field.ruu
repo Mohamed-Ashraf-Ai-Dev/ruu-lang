@@ -1,0 +1,42 @@
+// THE SHAPE: a struct local whose string field is ASSIGNED after the literal, and the struct is
+// RETURNED to the caller. `l.text = to_string(i)` stores a copy the assignment owns; the caller
+// binds the returned struct and reads the field, then the binding dies.
+//
+// THIS FILE IS THE ROW'S FIXTURE. The row's probe was /tmp/p_field4.ruu, which did not survive the
+// /tmp wipe, so the row's number was a reconstruction until this file existed. The row is "a struct
+// returned from a function whose string field was assigned", recorded at 3.00 blocks / 36.5 B per
+// iteration on b5418781.
+//
+// WHAT IT READS ON 142f4f01, this file, counter tools/leak/mtrack_live.c, n=2000 -> 4000:
+// 3.00 blocks / 37.00 B per iteration (slope), answers correct at both sizes.
+//
+// THE CONTROL IS returned_struct_assigned_field_flat.ruu: the same assignment in the caller's own
+// loop with no call and no return, which reads 0.00 / 0.00. A returned struct whose field was set in
+// the literal from a local this body built and appended - struct_local_one_string.ruu, the table's
+// return-built-string-field row - reads 0.00 as well (7 blocks / 4,226 B at n=2,000 and 4,000 on
+// 8fcd9b55). So neither half is a cost on its own: the ASSIGNMENT AND THE RETURN TOGETHER are the
+// whole 3.00 blocks / 37.00 B this file measures. The first version of this header gave
+// struct_local_one_string.ruu's shape 2.00 blocks / 21.00 B and that was wrong: that number belongs
+// to a different program, the field built directly in the literal from to_string with no local, which
+// is not in the tree and is not quoted as a row.
+struct L { text: string, n: int64 }
+
+fn make(i: int64) -> L {
+  var l: L = L { text: "a", n: 0 };
+  l.text = to_string(i);
+  return l;
+}
+
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    let l = make(i);
+    acc = acc + (len(l.text) as int64) + l.n;
+    i += 1;
+  }
+  print("done returned-struct-assigned-field " + to_string(n) + " acc " + to_string(acc));
+  return core::ok(());
+}

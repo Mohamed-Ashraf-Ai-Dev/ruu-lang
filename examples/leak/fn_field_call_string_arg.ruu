@@ -1,0 +1,41 @@
+// THE SHAPE: a call made THROUGH A FUNCTION-VALUED FIELD, `(h.f)(v)`, with an owned string passed by
+// value, where the callee only reads it. The row says the call through the field vetoes the
+// argument, so the caller never frees it.
+//
+// THIS FILE IS THE ROW'S FIXTURE. The row's probe was /tmp/p6.ruu, which did not survive the /tmp
+// wipe. The row was recorded at 2.00 blocks per call on 9a88ae04 and re-measured as 1.00 block /
+// 32.00 B on ea581b8d.
+//
+// WHAT IT READS ON 142f4f01, this file, counter tools/leak/mtrack_live.c, n=2000 -> 4000:
+// 1.00 block / 32.00 B per call, answers correct at both sizes.
+//
+// READ fn_field_call_string_arg_direct.ruu BEFORE QUOTING THE ROW'S ATTRIBUTION. That control makes
+// the same call directly instead of through the field and reads the SAME 1.00 block / 32.00 B, so
+// the number is real and the field call is not what causes it. The probes that place it are named in
+// that file's header.
+struct H { f: fn(string) -> int64 }
+
+fn take(v: string) -> int64 { return len(v) as int64; }
+
+fn via(h: H, v: string) -> int64 {
+  var xs: Vec<string> = Vec::new();
+  let r = (h.f)(v);
+  xs.push(v);
+  return r + len(xs[0]) as int64;
+}
+
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    var s: string = to_string(i);
+    s = s + "xxxxxxxxxxxxxxxx";
+    let h = H { f: take };
+    acc += via(h, s);
+    i += 1;
+  }
+  print("done fn-field-call-string-arg " + to_string(n) + " " + to_string(acc));
+  return core::ok(());
+}
