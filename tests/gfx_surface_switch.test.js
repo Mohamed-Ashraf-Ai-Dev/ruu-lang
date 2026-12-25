@@ -62,3 +62,11 @@ test('the size a program lays out from is the window\'s, not the EGL surface\'s'
   const set = cbody('void ruu_gfx_set_surface(void* env, void* surf) {');
   assert.ok(/ANativeWindow_getWidth/.test(set), 'the window size is not read when the Surface arrives, so nothing knows the new size before EGL comes up');
 });
+
+test('a bring-up that fails says which failure it was', () => {
+  const up = cbody('static int ruu_gfx_egl_up(void) {');
+  assert.ok(/g_gfx_up_why = "no window yet"/.test(up), 'the no-window case returns 0 without naming itself: it is the case the emulator run of 25 December was misread as a refused window');
+  assert.ok(/g_gfx_up_why = "eglCreateWindowSurface refused the window"/.test(up), 'a refused window does not name itself');
+  const swap = cbody('int64_t ruu_gfx_swap(void) {');
+  assert.ok(/no EGL surface, so nothing can be displayed \(%s\)/.test(swap), 'the swap message still says "bring-up failed" without the reason, which is one message for three failures');
+});
