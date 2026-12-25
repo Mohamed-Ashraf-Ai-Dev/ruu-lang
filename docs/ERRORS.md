@@ -569,7 +569,7 @@ Message: `this ... condition is always false, so the body never runs; if that is
 
 Emitted from: `compiler/semantic/checker.js`
 
-Message: `the default for field '...' of '...' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the literal is written`
+Message: `the default for field '...' of '...' must be a constant literal, or the name of a constant whose value is one - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the literal is written`
 
 **What to do:** A field default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`, `-1`), and build anything computed in a function that returns the struct instead.
 
@@ -585,7 +585,7 @@ Message: `field '...' of generic struct '...' cannot have a default value: a def
 
 Emitted from: `compiler/semantic/checker.js`
 
-Message: `the default for parameter '...' of '...' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the call is written`
+Message: `the default for parameter '...' of '...' must be a constant literal, or the name of a constant whose value is one - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the call is written`
 
 **What to do:** A parameter default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`), and compute anything else inside the function.
 

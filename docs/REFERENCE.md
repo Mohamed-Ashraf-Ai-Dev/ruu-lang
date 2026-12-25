@@ -765,6 +765,12 @@ variable in scope the message names the parentheses instead, because `f((x = 1))
 the writer meant. Names are matched in the checker against the callee's signature, so a named
 argument reaches a function, a method and a call through `&dyn Trait` alike, and no backend sees it.
 
+A default may also name a constant, `pub balance: int64 = ZERO`, for a field or a parameter. The
+constant must itself be a literal - a number, a string, `true`, `false`, a decimal or `none` - so
+the substitution is one step and there is nothing left to evaluate at the call site; a constant
+whose value is another constant's name, or a struct, is refused by name (E0237, E0239). The
+constant may be declared after the declaration that names it.
+
 A trait method and the implementation of it must declare the same default for a parameter, or
 neither, and the same value when both do (E0243). A caller holding `&dyn Trait` fills in the
 trait's default and a caller holding the concrete type fills in the implementation's, so two

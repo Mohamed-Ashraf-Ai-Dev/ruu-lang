@@ -4,6 +4,13 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased
 
+- **A default may name a constant.** `struct Account { pub balance: int64 = ZERO }` and
+  `fn f(limit: int64 = MAX_LIMIT)` now work when the constant's own value is a literal, so a shared
+  number stops being written twice. The substitution is one step with nothing to evaluate at the
+  call site - the property that lets the default be filled at the call and owned by nobody - so a
+  constant whose value is another constant's name, or a struct, is still refused by name (`E0237`,
+  `E0239`), and the constant may be declared after the declaration that names it.
+
 - **A trait's `borrowed` parameter binds its implementations.** `fn f(&self, borrowed s: string)` in
   a trait promises a caller holding `&dyn Trait` that the argument is not kept, so an implementation
   that takes the same parameter by value is refused (`E0244`) and the message names both

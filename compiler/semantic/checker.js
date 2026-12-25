@@ -196,6 +196,9 @@ export class Checker {
     this.aliases = new Map();
     this.fns = new Map();
     this.consts = new Map();
+    // The declaration of each constant, so a default that names one can read the value it names.
+    // Kept apart from `consts`, which maps a name to its type and is read by the module checker.
+    this.constValues = new Map();
     this.globals=new Map();
     this.traits = new Map();
     this.genericFns = new Map();   // templates, instantiated per set of type arguments
@@ -494,6 +497,11 @@ export class Checker {
         this.noteImpl(it.target.name, it.trait.name);
       }
     }
+    // Every constant's declaration is recorded before any signature is resolved, so a default that
+    // names a constant does not depend on where in the file the constant is written. A default is
+    // the one place a value is supplied by one declaration and read by another, and declaration
+    // order there would be a trap rather than a rule.
+    for (const it of program.items) if (it.type === 'Const') this.constValues.set(it.name, it);
     for (const it of program.items) this.resolveSignature(it);
     for (const it of program.items) this.checkPublicInterface(it);
     for (const it of program.items) this.checkItem(it);
@@ -1429,11 +1437,15 @@ export class Checker {
         // holding the trait gets the trait's declaration filled in, and a caller holding the
         // concrete type gets this implementation's. If the two disagree, one method has two
         // answers, so the disagreement is refused here where both declarations are visible.
-        const td = tm.params[i]?.def, idf = im.params[i]?.def;
+        // Both sides are resolved to the literal they stand for, so a default written as a constant
+        // name and the same default written as a literal are the same default - which is what the
+        // two declarations mean, and what the reader of either one sees.
+        const tdRaw = tm.params[i]?.def, idfRaw = im.params[i]?.def;
+        const td = this.defaultLiteral(tdRaw), idf = this.defaultLiteral(idfRaw);
         const at = im.node?.params?.[i]?.def ?? im.node;
-        if (td && !idf) this.err('E0243', `method '${tm.name}' declares no default for parameter ${i + 1}, but trait '${trait.name}' gives it ${defText(td)}; a caller that holds the trait leaves it out, so the two must agree`, at);
-        else if (!td && idf) this.err('E0243', `method '${tm.name}' gives parameter ${i + 1} a default of ${defText(idf)}, but trait '${trait.name}' declares none; a caller that holds the trait cannot leave it out, so the two must agree`, at);
-        else if (td && idf && !sameDef(td, idf)) this.err('E0243', `method '${tm.name}' gives parameter ${i + 1} a default of ${defText(idf)} here but ${defText(td)} in trait '${trait.name}'; the trait's declaration is the one a caller holding the trait uses, so the two must agree`, at);
+        if (tdRaw && !idfRaw) this.err('E0243', `method '${tm.name}' declares no default for parameter ${i + 1}, but trait '${trait.name}' gives it ${defText(td)}; a caller that holds the trait leaves it out, so the two must agree`, at);
+        else if (!tdRaw && idfRaw) this.err('E0243', `method '${tm.name}' gives parameter ${i + 1} a default of ${defText(idf)}, but trait '${trait.name}' declares none; a caller that holds the trait cannot leave it out, so the two must agree`, at);
+        else if (tdRaw && idfRaw && (!td || !idf || !sameDef(td, idf))) this.err('E0243', `method '${tm.name}' gives parameter ${i + 1} a default of ${defText(idf)} here but ${defText(td)} in trait '${trait.name}'; the trait's declaration is the one a caller holding the trait uses, so the two must agree`, at);
         // `borrowed` is the fourth thing a trait method and its implementation can disagree about,
         // and unlike the other three the disagreement is only wrong in ONE direction.
         //
@@ -1478,10 +1490,12 @@ export class Checker {
           // Only a constant literal may be a default: it names nothing, so copying it into a
           // literal in another module cannot resolve a name in the wrong module, and there is
           // no evaluation order to define.
-          if (!isConstDefault(f.def)) {
-            this.err('E0237', `the default for field '${f.name}' of '${it.name}' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the literal is written`, f.def);
+          const lit = this.defaultLiteral(f.def);
+          if (!lit) {
+            this.err('E0237', `the default for field '${f.name}' of '${it.name}' must be a constant literal, or the name of a constant whose value is one - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the literal is written`, f.def);
             continue;
           }
+          f.def = lit;
           const dt = this.expr(f.def, ft);
           if (!this.fits(dt, ft)) this.mismatch(ft, dt, f.def);
           else info.defaults.set(f.name, f.def);
@@ -1505,7 +1519,13 @@ export class Checker {
         // the same reason a struct field default is: it is copied into a call that omits the
         // argument, and a name in it would resolve where the call is written.
         for (const p of sg.params) {
-          if (p.def && !isConstDefault(p.def)) this.err('E0239', `the default for parameter '${p.name}' of '${it.name}' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the call is written`, p.def);
+          if (!p.def) continue;
+          const lit = this.defaultLiteral(p.def);
+          if (!lit) { this.err('E0239', `the default for parameter '${p.name}' of '${it.name}' must be a constant literal, or the name of a constant whose value is one - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the call is written`, p.def); continue; }
+          // Resolved once, here: everything downstream - the fill at a call, the trait/impl default
+          // comparison, the message that prints a value - then sees a literal and needs no case for
+          // the name.
+          p.def = lit;
         }
         // A borrowed parameter is a promise the checker enforces: the value belongs to the caller
         // and the callee may not keep it. Three spellings cannot mean that, and each is refused by
@@ -1657,6 +1677,7 @@ export class Checker {
         if(this.hasReference(this.globals.get(it.name).ty))this.err('E0703','module vars cannot store references',it);break;
       case 'Const':
         if (this.consts.get(it.name) === null) this.consts.set(it.name, this.resolveType(it.ty));
+        this.constValues.set(it.name, it);
         break;
       case 'TypeAlias': this.resolveType({ type: 'NamedType', name: it.name, args: [], line: it.line, col: it.col }); break;
     }
@@ -1679,6 +1700,21 @@ export class Checker {
       const vt = this.expr(it.value, t);
       if (!this.fits(vt, t)) this.mismatch(t, vt, it.value);
     }
+  }
+
+  // The literal a default stands for. A default may be written as a literal or as the name of a
+  // constant whose own value is a literal, and the second is the first once substituted: the value
+  // is still supplied by a declaration, evaluated nowhere, and owns no block. A constant whose
+  // value is itself a name is not resolved further - one substitution, no chain - because the point
+  // of the rule is that there is nothing to evaluate at the call site.
+  defaultLiteral(n) {
+    if (!n) return null;
+    if (isConstDefault(n)) return n;
+    if (n.type === 'Path' && n.segments.length === 1) {
+      const decl = this.constValues.get(n.segments[0]);
+      if (decl && decl.value && isConstDefault(decl.value)) return decl.value;
+    }
+    return null;
   }
 
   checkStructInvariants(it) {
@@ -3141,14 +3177,15 @@ export class Checker {
       for (let i = 0; i < slots.length; i++) {
         if (slots[i]) continue;
         const p = callee[i];
-        if (p.def && isConstDefault(p.def)) slots[i] = defaultCopy(p.def);
+        const lit = this.defaultLiteral(p.def);
+        if (lit) slots[i] = defaultCopy(lit);
         else this.err('E0216', `argument '${names[i]}' of this function has no default, so the call has to give it`, e);
       }
       e.args = slots.filter(Boolean);
     }
     if (callee && e.args.length < params.length && !e.args.some((a) => a.type === 'NamedArg')) {
       const missing = callee.slice(e.args.length);
-      if (missing.every((p) => p.def && isConstDefault(p.def))) for (const p of missing) e.args.push(defaultCopy(p.def));
+      if (missing.every((p) => this.defaultLiteral(p.def))) for (const p of missing) e.args.push(defaultCopy(this.defaultLiteral(p.def)));
     }
     if (e.args.length !== params.length) {
       this.arityErr(params.length, e.args.length, e);
