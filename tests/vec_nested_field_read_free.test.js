@@ -4,9 +4,11 @@
 // nested type and stores a fresh block - so the binding owns a private copy and the element-fields
 // walk can free the element's copy without touching the binding's. One free each.
 //
-// The gate is the element-fields plan, which already refuses a nested struct that owns a Vec: the
-// clone is shallow for that field, so the binding and the element would share one block and the
-// walk would free it twice. That refusal is asserted here as the negative control for the gate.
+// The gate is the element-fields plan, which refuses a nested struct that owns a Vec. That refusal is
+// asserted here as the negative control for the gate, and the IR says what the refusal meets: the
+// read's clone is DEEP for a Vec field (ruuh_dclone_struct<In> calls ruu_rt_vec_clone), so the binding
+// owns a private copy of the vec, and the two shallow frees below are one for that copy and one for v
+// rather than a double free - the program runs clean under MALLOC_CHECK_=3 with MALLOC_PERTURB_=165.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
@@ -33,6 +35,7 @@ function build(src) {
     elemFields: count(/call void @ruu_rt_vec_free_elems_fields\(/g),
     shallow: count(/call void @ruu_rt_vec_free\(/g),
     clones: count(/call ptr @ruuh_dclone_struct/g),
+    vecClones: count(/call ptr @ruu_rt_vec_clone\(/g),
   };
 }
 
@@ -58,9 +61,10 @@ test('a nested struct with no bound field is unchanged', () => {
   assert.equal(r.shallow, 0);
 });
 
-test('negative control for the gate: a nested struct that owns a Vec keeps the conservative free', () => {
+test('negative control for the gate: a nested struct that owns a Vec keeps the conservative free, and the clone is deep for that field', () => {
   const r = build('struct In { v: Vec<int64> }\nstruct P { inner: In, a: int64 }\nfn main() {\n  var v: Vec<P> = Vec::new();\n  var inner: In = In { v: Vec::new() };\n  inner.v.push(1);\n  v.push(P { inner: inner, a: 1 });\n  let x = v[0].inner;\n  print("x={x.v.len()}");\n}\n');
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.elemFields, 0, 'the clone is shallow for a Vec field, so the walk must not free it');
-  assert.equal(r.shallow, 1);
+  assert.equal(r.elemFields, 0, 'the walk is refused for a nested field that owns a Vec');
+  assert.equal(r.shallow, 2, "one shallow free for the binding's cloned copy and one for v; the clone is deep, so they are different blocks");
+  assert.ok(r.vecClones >= 1, 'the clone of the nested struct clones its Vec field, which is what keeps the two frees apart');
 });
