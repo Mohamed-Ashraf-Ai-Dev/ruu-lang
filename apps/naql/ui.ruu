@@ -1,0 +1,376 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// ui: every pixel of the app, drawn from the state and nothing else.
+//
+// RTL BY CONSTRUCTION, not mirrored at the end: the leading edge of every screen is the RIGHT
+// edge, Arabic is right-aligned at the margin, a row's label sits at the right and its value at the
+// left, and the back chevron is at the top right. Nothing here is a left-to-right layout flipped.
+//
+// ONE PALETTE, ONE TYPE SCALE, ONE SPACING SCALE. The scales are in state.ruu; this file uses them
+// and nothing else, so the gap above a card and the gap inside it cannot drift apart. Contrast was
+// measured on the captures, not judged: see apps/naql/README.md for the numbers.
+//
+// Every function takes the canvas and the state and returns nothing: the caller blits and swaps.
+import fonts;
+import gfx;
+import proto;
+import state;
+
+// ---- the palette -------------------------------------------------------------------------
+pub fn bg() -> uint32 { return gfx::rgb(10, 13, 19); }          // #0A0D13
+pub fn surface() -> uint32 { return gfx::rgb(19, 26, 36); }      // #131A24
+pub fn surface2() -> uint32 { return gfx::rgb(27, 36, 49); }     // #1B2431
+pub fn border() -> uint32 { return gfx::rgb(37, 48, 65); }       // #253041
+pub fn ink() -> uint32 { return gfx::rgb(242, 246, 252); }       // #F2F6FC
+pub fn muted() -> uint32 { return gfx::rgb(154, 168, 188); }     // #9AA8BC
+pub fn accent() -> uint32 { return gfx::rgb(47, 107, 238); }     // #2F6BEE
+pub fn accent_soft() -> uint32 { return gfx::rgb(24, 42, 82); }  // #182A52
+pub fn ok() -> uint32 { return gfx::rgb(53, 200, 139); }         // #35C88B
+pub fn ok_soft() -> uint32 { return gfx::rgb(17, 52, 40); }      // #113428
+pub fn bad() -> uint32 { return gfx::rgb(228, 89, 78); }         // #E4594E
+pub fn warn() -> uint32 { return gfx::rgb(240, 180, 41); }       // #F0B429
+
+// ---- geometry ----------------------------------------------------------------------------
+fn k(w: int32, v: int32) -> int32 { return v * w / 1080; }
+fn margin(w: int32) -> int32 { return k(w, 72); }
+fn content(w: int32) -> int32 { return w - margin(w) * 2; }
+fn right(w: int32) -> int32 { return w - margin(w); }
+fn rad(w: int32) -> int32 { return k(w, 40); }
+fn px(w: int32, v: int32) -> int32 { return v * w / 1080; }
+
+// ---- hit areas ---------------------------------------------------------------------------
+// One place for "where is the button", used by the drawing and by the tap handler: a screen whose
+// picture and whose touch target are computed twice drifts, and the drift is a button that looks
+// alive and does nothing.
+pub struct Rect {
+  pub x: int32,
+  pub y: int32,
+  pub w: int32,
+  pub h: int32,
+}
+
+pub fn hit(r: Rect, x: int64, y: int64) -> bool {
+  return x >= (r.x as int64) && y >= (r.y as int64) && x < (r.x as int64) + (r.w as int64) && y < (r.y as int64) + (r.h as int64);
+}
+
+fn home_cards(w: int32) -> int32 { return k(w, 420); }
+fn home_card_h(w: int32) -> int32 { return k(w, 340); }
+
+pub fn home_send_rect(w: int32, h: int32) -> Rect {
+  return Rect { x: margin(w), y: home_cards(w), w: content(w), h: home_card_h(w) };
+}
+pub fn home_recv_rect(w: int32, h: int32) -> Rect {
+  return Rect { x: margin(w), y: home_cards(w) + home_card_h(w) + k(w, 40), w: content(w), h: home_card_h(w) };
+}
+pub fn back_rect(w: int32, h: int32) -> Rect {
+  return Rect { x: right(w) - k(w, 100), y: k(w, 80), w: k(w, 120), h: k(w, 130) };
+}
+pub fn send_file_rect(w: int32, h: int32) -> Rect {
+  return Rect { x: margin(w), y: k(w, 300), w: content(w), h: k(w, 280) };
+}
+pub fn send_addr_rect(w: int32, h: int32) -> Rect {
+  return Rect { x: margin(w), y: k(w, 300) + k(w, 280) + k(w, 40), w: content(w), h: k(w, 220) };
+}
+pub fn send_go_rect(w: int32, h: int32) -> Rect {
+  return Rect { x: margin(w), y: (h - k(w, 340)) as int32, w: content(w), h: k(w, 150) };
+}
+pub fn result_done_rect(w: int32, h: int32) -> Rect {
+  return Rect { x: margin(w), y: (h - k(w, 340)) as int32, w: content(w), h: k(w, 150) };
+}
+
+// ---- primitives --------------------------------------------------------------------------
+fn card(c: &mut gfx::Canvas, w: int32, x: int32, y: int32, cw: int32, ch: int32, fill: uint32) {
+  gfx::fill_round_rect(c, x, y, cw, ch, rad(w), fill);
+}
+
+fn card_outlined(c: &mut gfx::Canvas, w: int32, x: int32, y: int32, cw: int32, ch: int32, fill: uint32, edge: uint32) {
+  gfx::fill_round_rect(c, x, y, cw, ch, rad(w), edge);
+  let t = k(w, 3);
+  gfx::fill_round_rect(c, x + t, y + t, cw - t * 2, ch - t * 2, rad(w) - t, fill);
+}
+
+// An arrow in a circle: the send and receive icons, drawn from strokes rather than a bitmap so it
+// is sharp at any size.
+fn arrow(c: &mut gfx::Canvas, w: int32, cx: int32, cy: int32, up: bool, col: uint32) {
+  let s = k(w, 34);
+  let t = k(w, 11);
+  let dir = if up { -1 } else { 1 };
+  gfx::stroke_line(c, cx, cy + dir * s, cx, cy - dir * s, t, col);
+  gfx::stroke_line(c, cx, cy + dir * s, cx - k(w, 26), cy + dir * s - dir * k(w, 26), t, col);
+  gfx::stroke_line(c, cx, cy + dir * s, cx + k(w, 26), cy + dir * s - dir * k(w, 26), t, col);
+}
+
+fn check_icon(c: &mut gfx::Canvas, w: int32, cx: int32, cy: int32, col: uint32) {
+  let t = k(w, 16);
+  gfx::stroke_line(c, cx - k(w, 40), cy + k(w, 2), cx - k(w, 10), cy + k(w, 34), t, col);
+  gfx::stroke_line(c, cx - k(w, 10), cy + k(w, 34), cx + k(w, 48), cy - k(w, 34), t, col);
+}
+
+fn chevron_right(c: &mut gfx::Canvas, w: int32, cx: int32, cy: int32, col: uint32) {
+  let t = k(w, 8);
+  let s = k(w, 18);
+  gfx::stroke_line(c, cx - s, cy - s, cx + s, cy, t, col);
+  gfx::stroke_line(c, cx + s, cy, cx - s, cy + s, t, col);
+}
+
+fn dot(c: &mut gfx::Canvas, w: int32, cx: int32, cy: int32, r: int32, col: uint32) {
+  gfx::fill_circle(c, cx, cy, r, col);
+}
+
+// A label at the right edge, a value at the left edge, a hairline under both.
+fn stat_row(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, y: int32, label: string, value: string) {
+  let base_l = y + fonts::ar_base(f, 0, px(w, state::t_body()));
+  fonts::ar_right(c, f, label, right(w), base_l, px(w, state::t_body()), muted());
+  let base_v = y + fonts::en_base(f, 0, px(w, state::t_body()));
+  fonts::en_left(c, f, value, margin(w), base_v, px(w, state::t_body()), ink());
+  gfx::hline(c, margin(w), y + k(w, 96), content(w), border());
+}
+
+// A name may be Arabic or Latin; the face follows the text rather than the screen. Drawing an
+// Arabic name with the Latin face is how a phone shows a row of empty boxes.
+fn has_arabic(s: string) -> bool {
+  var i: uint64 = 0;
+  let n = string::byte_len(s);
+  while i + 1 < n {
+    match binary::get(binary::from_utf8(s), i) {
+      Ok(byte) => { if byte == 216 || byte == 217 { return true; } }
+      Err(e) => { return false; }
+    }
+    i += 1;
+  }
+  return false;
+}
+
+fn name_text(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, s: string, x_right: int32, top: int32, size: int32, col: uint32) {
+  if has_arabic(s) {
+    fonts::ar_right(c, f, s, x_right, top + fonts::ar_base(f, 0, px(w, size)), px(w, size), col);
+  } else {
+    // A Latin name is right-aligned on an RTL screen: its RIGHT edge is what lines up.
+    let wd = fonts::en_width(f, s, px(w, size));
+    fonts::en_left(c, f, s, x_right - wd, top + fonts::en_base(f, 0, px(w, size)), px(w, size), col);
+  }
+}
+
+// ---- the top of every screen -------------------------------------------------------------
+fn topbar(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, title: string, back: bool) {
+  let y = k(w, 150);
+  if back { chevron_right(c, w, right(w) - k(w, 22), y, ink()); }
+  let tx = if back { right(w) - k(w, 90) } else { right(w) };
+  fonts::ar_right(c, f, title, tx, y + fonts::ar_base(f, 0, px(w, state::t_title())), px(w, state::t_title()), ink());
+}
+
+// ---- the progress block, shared by both directions ---------------------------------------
+fn progress_block(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, a: &state::App) {
+  let pct: int64 = if a.total > 0 { a.done * 100 / a.total } else { 0 as int64 };
+  let top = k(w, 420);
+  fonts::en_center(c, f, to_string(pct) + "%", (w / 2), top + fonts::en_base(f, 0, px(w, state::t_numeral())), px(w, state::t_numeral()), ink());
+
+  let by = k(w, 660);
+  let bh = k(w, 24);
+  gfx::fill_round_rect(c, margin(w), by, content(w), bh, bh / 2, surface2());
+  let filled = (content(w) as int64) * a.shown / 1000;
+  if filled > 0 {
+    var fw = filled as int32;
+    if fw < bh { fw = bh; }
+    if fw > content(w) { fw = content(w); }
+    gfx::fill_round_rect(c, margin(w), by, fw, bh, bh / 2, accent());
+  }
+
+  let name_y = k(w, 250);
+  if string::byte_len(a.incoming) > 0 {
+    name_text(c, f, w, a.incoming, right(w), name_y, state::t_label(), ink());
+  } else {
+    name_text(c, f, w, a.file_name, right(w), name_y, state::t_label(), ink());
+  }
+  let sub = proto::fmt_size(a.total) + "  /  " + proto::fmt_size(a.done);
+  fonts::en_left(c, f, sub, margin(w), name_y + fonts::en_base(f, 0, px(w, state::t_caption())) + px(w, state::t_label()), px(w, state::t_caption()), muted());
+
+  let elapsed: int64 = if a.started > 0 { os::monotonic_ms() - a.started } else { 0 };
+  var y = k(w, 820);
+  stat_row(c, f, w, y, "الحجم", proto::fmt_size(a.total));
+  y += k(w, 140);
+  stat_row(c, f, w, y, "اتنقل", proto::fmt_size(a.done));
+  y += k(w, 140);
+  stat_row(c, f, w, y, "السرعة", proto::fmt_speed(a.done, elapsed));
+  y += k(w, 140);
+  stat_row(c, f, w, y, "الوقت", proto::fmt_seconds(elapsed));
+
+  let dig = if string::byte_len(a.digest) > 0 { proto::short_digest(a.digest) } else { "" };
+  if string::byte_len(dig) > 0 {
+    fonts::en_left(c, f, dig, margin(w), (h_of(c) - k(w, 200)), px(w, state::t_caption()), muted());
+  }
+}
+
+fn h_of(c: &gfx::Canvas) -> int32 { return c.h; }
+
+// ---- screens -----------------------------------------------------------------------------
+
+pub fn home(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App) {
+  gfx::clear(c, bg());
+  // the name, and the fact that this is a local-network tool rather than a cloud one
+  fonts::ar_right(c, f, "نقل", right(w), k(w, 120) + fonts::ar_base(f, 0, px(w, state::t_hero())), px(w, state::t_hero()), ink());
+  // the pill is measured from its own text, not a guessed width: a fixed box is how a label ends up
+  // touching its own edge
+  let label = "محلي";
+  let tw = fonts::ar_width(f, label, px(w, state::t_caption()));
+  let pill_w = tw + k(w, 64);
+  gfx::fill_round_rect(c, margin(w), k(w, 96), pill_w, k(w, 68), k(w, 34), accent_soft());
+  fonts::ar_center(c, f, label, (margin(w) + pill_w / 2), k(w, 96) + k(w, 12) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), accent());
+
+  fonts::ar_right(c, f, "ملفات بين جهازين على نفس الشبكة", right(w), k(w, 260) + fonts::ar_base(f, 0, px(w, state::t_body())), px(w, state::t_body()), muted());
+
+  let ch = home_card_h(w);
+  let y1 = home_cards(w);
+  card_outlined(c, w, margin(w), y1, content(w), ch, surface(), border());
+  let icx = right(w) - k(w, 150);
+  let icy = y1 + ch / 2;
+  gfx::fill_circle(c, icx, icy, k(w, 74), accent_soft());
+  arrow(c, w, icx, icy, true, accent());
+  fonts::ar_right(c, f, "إرسال ملف", (icx - k(w, 120)), (y1 + k(w, 110)) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), ink());
+  fonts::ar_right(c, f, "اختار ملف وابعته لجهاز تاني", (icx - k(w, 120)), (y1 + k(w, 190)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+
+  let y2 = home_cards(w) + ch + k(w, 40);
+  card_outlined(c, w, margin(w), y2, content(w), ch, surface(), border());
+  gfx::fill_circle(c, icx, y2 + ch / 2, k(w, 74), ok_soft());
+  arrow(c, w, icx, y2 + ch / 2, false, ok());
+  fonts::ar_right(c, f, "استقبال ملف", (icx - k(w, 120)), (y2 + k(w, 110)) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), ink());
+  fonts::ar_right(c, f, "استنى حد يبعتلك على الشبكة", (icx - k(w, 120)), (y2 + k(w, 190)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+
+  // the footer: what this is, in Latin, small
+  let fy = (h - k(w, 120));
+  fonts::en_center(c, f, "NAQL / Ruu", (w / 2), fy, px(w, state::t_caption()), muted());
+}
+
+pub fn send(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App) {
+  gfx::clear(c, bg());
+  topbar(c, f, w, "إرسال ملف", true);
+
+  // the file
+  let fy = k(w, 300);
+  let fh = k(w, 280);
+  card_outlined(c, w, margin(w), fy, content(w), fh, surface(), border());
+  if string::byte_len(a.file_name) == 0 {
+    fonts::ar_right(c, f, "اختَر ملف", (right(w) - k(w, 40)), (fy + k(w, 70)) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), ink());
+    fonts::ar_right(c, f, "أي نوع ملف، من ذاكرة الجهاز", (right(w) - k(w, 40)), (fy + k(w, 150)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+  } else {
+    name_text(c, f, w, a.file_name, right(w) - k(w, 40), fy + k(w, 60), state::t_label(), ink());
+    fonts::en_left(c, f, proto::fmt_size(a.file_size), margin(w) + k(w, 40), (fy + k(w, 150)) + fonts::en_base(f, 0, px(w, state::t_body())), px(w, state::t_body()), muted());
+    fonts::ar_right(c, f, "تغيير", (right(w) - k(w, 40)), (fy + k(w, 200)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), accent());
+  }
+
+  // the address
+  let ay = fy + fh + k(w, 40);
+  let ah = k(w, 220);
+  card_outlined(c, w, margin(w), ay, content(w), ah, surface(), border());
+  fonts::ar_right(c, f, "عنوان الجهاز المستلم", (right(w) - k(w, 40)), (ay + k(w, 40)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+  if string::byte_len(a.peer) == 0 {
+    fonts::ar_right(c, f, if a.editing { "اكتب العنوان…" } else { "اضغط واكتب العنوان" }, (right(w) - k(w, 40)), (ay + k(w, 110)) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), muted());
+  } else {
+    fonts::en_left(c, f, a.peer, margin(w) + k(w, 40), (ay + k(w, 110)) + fonts::en_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), ink());
+  }
+  if a.editing {
+    gfx::fill_rect(c, (right(w) - k(w, 44)) as int32, ay + k(w, 96), k(w, 4), k(w, 62), accent());
+  }
+
+  // the action, low on the screen where a thumb is
+  let by = (h - k(w, 340)) as int32;
+  let enabled = string::byte_len(a.file_name) > 0 && string::byte_len(a.peer) > 0;
+  let fill = if enabled { accent() } else { surface2() };
+  gfx::fill_round_rect(c, margin(w), by, content(w), k(w, 150), rad(w), fill);
+  fonts::ar_center(c, f, "ابعت", (w / 2), by + k(w, 40) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), if enabled { ink() } else { muted() });
+
+  fonts::ar_right(c, f, "لازم التطبيق مفتوح على الجهاز التاني وفي شاشة الاستقبال", right(w), (h - k(w, 150)), px(w, state::t_caption()), muted());
+  if string::byte_len(a.error) > 0 {
+    fonts::ar_right(c, f, a.error, right(w), (h - k(w, 210)), px(w, state::t_caption()), bad());
+  }
+}
+
+pub fn sending(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App) {
+  gfx::clear(c, bg());
+  topbar(c, f, w, "بيبعت", false);
+  progress_block(c, f, w, a);
+}
+
+pub fn receiving(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App) {
+  gfx::clear(c, bg());
+  topbar(c, f, w, "بيستقبل", false);
+  progress_block(c, f, w, a);
+}
+
+// Waiting for a sender: the address to type, and a dot that moves so the screen is not a freeze.
+pub fn receive(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App, ip: string, now: int64) {
+  gfx::clear(c, bg());
+  topbar(c, f, w, "استقبال ملف", true);
+
+  let cy = k(w, 420);
+  card_outlined(c, w, margin(w), cy, content(w), k(w, 360), surface(), border());
+  fonts::ar_right(c, f, "عنوانك على الشبكة", (right(w) - k(w, 40)), (cy + k(w, 40)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+  let ip_text = if string::byte_len(ip) > 0 { ip } else { "مفيش شبكة" };
+  if string::byte_len(ip) > 0 {
+    fonts::en_left(c, f, ip_text, margin(w) + k(w, 40), (cy + k(w, 110)) + fonts::en_base(f, 0, px(w, state::t_title())), px(w, state::t_title()), ink());
+    fonts::en_left(c, f, ":" + to_string(proto::PORT), margin(w) + k(w, 40) + fonts::en_width(f, ip_text, px(w, state::t_title())), (cy + k(w, 110)) + fonts::en_base(f, 0, px(w, state::t_title())), px(w, state::t_title()), muted());
+  } else {
+    fonts::ar_right(c, f, ip_text, (right(w) - k(w, 40)), (cy + k(w, 110)) + fonts::ar_base(f, 0, px(w, state::t_title())), px(w, state::t_title()), warn());
+  }
+  fonts::ar_right(c, f, "اكتب العنوان ده في شاشة الإرسال على الجهاز التاني", (right(w) - k(w, 40)), (cy + k(w, 250)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+
+  // the pulse: a triangle wave, so no float and no easing library
+  let phase = now % 1200;
+  let tri = if phase < 600 { phase } else { 1200 - phase };
+  let r = k(w, 12) + (k(w, 18) * (tri as int32) / 600);
+  let dy = k(w, 900);
+  dot(c, w, right(w) - k(w, 30), dy, r, accent());
+  fonts::ar_right(c, f, "بانتظار الاتصال…", (right(w) - k(w, 70)), dy + fonts::ar_base(f, 0, px(w, state::t_label())) - px(w, state::t_label()) / 3, px(w, state::t_label()), ink());
+
+  if string::byte_len(a.error) > 0 {
+    fonts::ar_right(c, f, a.error, right(w), (h - k(w, 240)), px(w, state::t_caption()), bad());
+  }
+}
+
+// The end of either direction: what moved, how fast, and whether the two digests agreed.
+pub fn result(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App, received: bool, now: int64) {
+  gfx::clear(c, bg());
+  topbar(c, f, w, if received { "استقبال ملف" } else { "إرسال ملف" }, false);
+
+  // the check arrives over 320 ms rather than appearing: a state that resolves reads as done
+  let since = now - a.arrived_at;
+  var grow: int64 = 320;
+  if since >= 0 && since < 320 { grow = since; }
+  let rr = k(w, 120) * (grow as int32) / 320;
+  if rr > k(w, 8) { dot(c, w, w / 2, k(w, 420), rr, ok_soft()); }
+  if since >= 120 { check_icon(c, w, w / 2, k(w, 420), ok()); }
+
+  fonts::ar_center(c, f, if received { "وصل الملف" } else { "تم الإرسال" }, (w / 2), k(w, 640) + fonts::ar_base(f, 0, px(w, state::t_title())), px(w, state::t_title()), ink());
+
+  let line = if a.matched { "البصمة متطابقة على الجهازين" } else { "البصمة مختلفة" };
+  fonts::ar_center(c, f, line, (w / 2), k(w, 740) + fonts::ar_base(f, 0, px(w, state::t_body())), px(w, state::t_body()), if a.matched { ok() } else { bad() });
+
+  var y = k(w, 860);
+  let name = if string::byte_len(a.incoming) > 0 { a.incoming } else { a.file_name };
+  stat_row(c, f, w, y, "الملف", proto::fmt_size(a.total));
+  name_text(c, f, w, name, right(w), y + k(w, 10), state::t_caption(), muted());
+  y += k(w, 140);
+  stat_row(c, f, w, y, "الحجم", proto::fmt_size(a.total));
+  y += k(w, 140);
+  let el = a.arrived_at - a.started;
+  stat_row(c, f, w, y, "الوقت", proto::fmt_seconds(el));
+  y += k(w, 140);
+  stat_row(c, f, w, y, "السرعة", proto::fmt_speed(a.total, el));
+
+  let dig = proto::short_digest(a.digest);
+  fonts::ar_right(c, f, "البصمة", right(w), (y + k(w, 190)), px(w, state::t_caption()), muted());
+  fonts::en_left(c, f, dig, margin(w), (y + k(w, 190)), px(w, state::t_caption()), muted());
+
+  let by = (h - k(w, 340)) as int32;
+  gfx::fill_round_rect(c, margin(w), by, content(w), k(w, 150), rad(w), accent());
+  fonts::ar_center(c, f, "تمام", (w / 2), by + k(w, 40) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), ink());
+}
+
+pub fn draw(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App, ip: string, now: int64) {
+  if a.screen == state::HOME { home(c, f, w, h, a); }
+  else if a.screen == state::SEND { send(c, f, w, h, a); }
+  else if a.screen == state::SENDING { sending(c, f, w, h, a); }
+  else if a.screen == state::RECEIVE { receive(c, f, w, h, a, ip, now); }
+  else if a.screen == state::RECEIVING { receiving(c, f, w, h, a); }
+  else { result(c, f, w, h, a, a.screen == state::RECEIVED, now); }
+}

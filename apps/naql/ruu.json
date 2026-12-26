@@ -1,0 +1,20 @@
+{
+  "name": "naql",
+  "package": "dev.ruu.naql",
+  "version": "0.1.0",
+  "versionCode": 1,
+  "entry": "main.ruu",
+  "icon": "icon.png",
+  "permissions": [
+    "android.permission.INTERNET"
+  ],
+  "fullscreen": true,
+  "orientation": "portrait",
+  "minSdk": 24,
+  "targetSdk": 35,
+  "sign": "debug",
+  "netLan": true,
+  "modules": [
+    "../../engine/gpu"
+  ]
+}
