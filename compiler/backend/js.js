@@ -26,6 +26,16 @@ import { takesValue, movesValue } from '../ir/takes.js';
 import { syntaxTypeText } from '../types/types.js';
 import { pipeGone } from './pipe_gone.js';
 
+// The std namespaces this backend refuses BY NAME instead of lowering them. It is empty, and empty
+// is the honest state: every name in std/signatures.js lowers here today, sdl3:: included, which this
+// backend routes to the runtime so that it answers the same Err(sdl::unsupported_backend) the
+// interpreter answers. The list exists so the refusal contract has one home that a test can walk in
+// both directions (tests/std_differential.test.js): a name added here must refuse with a located
+// error that names itself, and a name that starts refusing without being here fails the walk. That
+// two-way enumeration is the only thing that makes a hand-kept list safe here - a list with it is a
+// rule, a list without it is a memory.
+export const C_ONLY = [];
+
 const CONCURRENCY = readFileSync(new URL('../interpreter/concurrency.js',import.meta.url),'utf8');
 const RUNTIME_SRC = readFileSync(new URL('./runtime.js', import.meta.url), 'utf8');
 // The runtime is copied verbatim into every build (as ruu-runtime.mjs, and inlined into the one
