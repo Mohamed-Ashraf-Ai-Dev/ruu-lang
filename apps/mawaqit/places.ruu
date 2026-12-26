@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The places the app knows, and their coordinates. Every one of them is on Africa/Cairo time, which
+// is the only zone this app needs and one of the five the `tz` table carries: a governorate is not a
+// time zone, so the list is data and the zone is a constant.
+import prayer;
+
+pub fn all() -> Vec<prayer::Place> {
+  var v: Vec<prayer::Place> = Vec::new();
+  v.push(prayer::Place { key: "cairo", name: "القاهرة", lat: 30.0444, lon: 31.2357 });
+  v.push(prayer::Place { key: "alexandria", name: "الإسكندرية", lat: 31.2001, lon: 29.9187 });
+  v.push(prayer::Place { key: "mansoura", name: "المنصورة", lat: 31.0409, lon: 31.3785 });
+  v.push(prayer::Place { key: "tanta", name: "طنطا", lat: 30.7865, lon: 31.0004 });
+  v.push(prayer::Place { key: "portsaid", name: "بورسعيد", lat: 31.2653, lon: 32.3019 });
+  v.push(prayer::Place { key: "asyut", name: "أسيوط", lat: 27.1809, lon: 31.1837 });
+  v.push(prayer::Place { key: "luxor", name: "الأقصر", lat: 25.6872, lon: 32.6396 });
+  v.push(prayer::Place { key: "aswan", name: "أسوان", lat: 24.0889, lon: 32.8998 });
+  v.push(prayer::Place { key: "matruh", name: "مرسى مطروح", lat: 31.3543, lon: 27.2373 });
+  return v;
+}
+
+// The index of the place whose key matches, or 0 (Cairo) when the settings file names one this build
+// does not know - a settings file from a newer build is not a reason to show nothing.
+pub fn index_of(key: string) -> int64 {
+  let v = all();
+  var i: uint64 = 0;
+  while i < v.len() {
+    if v[i].key == key { return i as int64; }
+    i += 1;
+  }
+  return 0;
+}
+
+pub fn at(i: int64) -> prayer::Place {
+  let v = all();
+  if i < 0 { return v[0]; }
+  if i as uint64 >= v.len() { return v[0]; }
+  return v[i as uint64];
+}

@@ -1,0 +1,131 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// THE WIDTH RULE, HELD WITH REAL FACES ON A HOST.
+//   node bin/ruu.js run apps/mawaqit/proof/textfit_selftest.ruu --module-root=apps/mawaqit --module-root=engine/gpu/android
+//
+// Why this is a `run` and not a `test`: a test gets a million steps and five seconds, and parsing the
+// two faces this needs costs more than that on the interpreter. The verdicts are printed and
+// proof.sh fails on a non-zero `bad=`, which is the same shape the fixture selftest already uses.
+//
+// The header is why this exists. The place name is drawn from the left margin and the title from the
+// right margin on the same top, so "the name fits" is a claim about two widths - and a claim about
+// two widths can be checked without a phone.
+import ttf;
+import font_plex;
+import font_data;
+import kitfont;
+import fittext;
+import places;
+import app;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn face() -> kitfont::FontKit {
+  let plex = load(font_plex::font_b64());
+  let amiri = load(font_data::font_b64());
+  var ch: Vec<ttf::Font> = Vec::new();
+  ch.push(plex);
+  ch.push(amiri);
+  var no_titles: Vec<string> = Vec::new();
+  return kitfont::build_over(ch, &no_titles, 27, 20, 34, 26);
+}
+
+const LONG: string = "كيلو لحمة بلدي مفرومة من الجزار اللي في آخر الشارع عند المسجد الكبير";
+
+fn main() {
+  var bad: int64 = 0;
+  let fk = face();
+  print("textfit face ok=" + to_string(fk.ok) + " rtl=" + to_string(fk.ok_rtl));
+  if !fk.ok { bad += 1; }
+
+  // 1. a string that fits is drawn whole
+  let short = "المنصورة";
+  let short_w = fittext::measure(&fk, short, 40);
+  print("textfit short w=" + to_string(short_w));
+  if short_w <= 0 { bad += 1; }
+  if fittext::fit(&fk, short, 40, short_w) != short { bad += 1; }
+  if fittext::fit(&fk, short, 40, short_w + 500) != short { bad += 1; }
+
+  // 2. a string that does not fit is cut, ends with the ellipsis, and still fits the slot
+  let full = fittext::measure(&fk, LONG, 40);
+  let cut = fittext::fit(&fk, LONG, 40, full / 2);
+  let cut_w = fittext::measure(&fk, cut, 40);
+  print("textfit long w=" + to_string(full) + " budget=" + to_string(full / 2) + " shown=" + cut + " shown_w=" + to_string(cut_w));
+  if string::char_len(cut) >= string::char_len(LONG) { bad += 1; }
+  if !string::ends_with(cut, "…") { bad += 1; }
+  if cut_w > full / 2 { bad += 1; }
+
+  // 3. no budget produces a string wider than the slot it was given
+  var budget: int64 = 1;
+  var tried: int64 = 0;
+  var over: int64 = 0;
+  while budget <= full + 40 {
+    let out = fittext::fit(&fk, LONG, 40, budget);
+    if fittext::measure(&fk, out, 40) > budget { over += 1; }
+    budget += 97;
+    tried += 1;
+  }
+  print("textfit budgets=" + to_string(tried) + " over=" + to_string(over));
+  if over != 0 { bad += 1; }
+
+  // 4. a slot too narrow for the ellipsis itself draws nothing, rather than something too wide
+  if fittext::fit(&fk, LONG, 40, 0) != "" { bad += 1; }
+  if fittext::fit(&fk, LONG, 40, -5) != "" { bad += 1; }
+  if fittext::fit(&fk, LONG, 40, 1) != "" { bad += 1; }
+
+  // 5. the real case: every place name the app can show, at the tightest surface the wrapper
+  //    reports (320x480), against the real title, at the scale the app uses there.
+  let k = app::k_for(320, 480);
+  let title_px = app::r(k, 27.0) as int64;
+  let name_px = app::r(k, 19.0) as int64;
+  let title_w = fittext::measure(&fk, "مواقيت الصلاة", title_px);
+  let name_budget = app::name_budget(320, k, title_w);
+  print("textfit tight k100=" + to_string((k * 100.0) as int64) + " title_px=" + to_string(title_px) + " title_w=" + to_string(title_w) + " name_px=" + to_string(name_px) + " budget=" + to_string(name_budget));
+  if name_budget <= 0 { bad += 1; }
+  let all = places::all();
+  var i: uint64 = 0;
+  var clipped: int64 = 0;
+  while i < all.len() {
+    let nm = all[i].name;
+    let shown = fittext::fit(&fk, nm, name_px, name_budget);
+    let w = fittext::measure(&fk, shown, name_px);
+    if w > name_budget { bad += 1; }
+    if string::char_len(shown) == 0 { bad += 1; }
+    if string::char_len(shown) < string::char_len(nm) { clipped += 1; }
+    print("textfit place=" + nm + " w=" + to_string(fittext::measure(&fk, nm, name_px)) + " shown=" + shown);
+    i += 1;
+  }
+  print("textfit places=" + to_string(all.len() as int64) + " clipped=" + to_string(clipped) + " bad=" + to_string(bad));
+
+  // 6. THE CHAIN SHAPES AN ARABIC WORD AS ONE RUN, whatever position the Arabic face holds in it.
+  // The itemizer is seeded with the RTL face's index, and a chain whose Arabic face is NOT second is
+  // the case that matters: seeded with a literal 1, every letter of a device chain resolves through
+  // the fallback walk one at a time, one run per letter, and a one-letter run can only be drawn in
+  // its isolated form - the letters appear, unjoined. On the kit's own chain (Latin, then Amiri) the
+  // literal happened to be right, which is why the demo joined and the app did not.
+  let plex2 = load(font_plex::font_b64());
+  let amiri2 = load(font_data::font_b64());
+  var chain3: Vec<ttf::Font> = Vec::new();
+  chain3.push(plex2);
+  chain3.push(plex2);
+  chain3.push(amiri2);
+  var no_titles3: Vec<string> = Vec::new();
+  let k3 = kitfont::build_over(chain3, &no_titles3, 27, 20, 34, 26);
+  let rep3 = kitfont::run_report(&k3, "الشروق", true);
+  print("textfit chain3 ok=" + to_string(k3.ok) + " rtl=" + to_string(k3.ok_rtl) + " rtl_index=" + to_string(k3.rtl_index) + " " + rep3);
+  if k3.rtl_index != 2 { bad += 1; }
+  // The word is one run ON THE RTL FACE, by the single-face rule, not by luck of chain order.
+  if !string::starts_with(rep3, "runs=1 single_face=1") { bad += 1; }
+  // A line the RTL face cannot draw whole still goes through itemization, and says so.
+  let rep_mixed = kitfont::run_report(&k3, "الشروق漢", true);
+  print("textfit chain3 mixed " + rep_mixed);
+  if string::starts_with(rep_mixed, "runs=1 single_face=1") { bad += 1; }
+  print("textfit chain bad=" + to_string(bad));
+}

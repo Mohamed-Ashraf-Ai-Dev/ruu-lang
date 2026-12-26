@@ -1,0 +1,160 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// THE SETTINGS SCREEN, DRAWN ON THE HOST: a luminance map and the raw pixels.
+//
+// HOW TO RUN IT ON A CLEAN CHECKOUT. It needs THREE module roots: font_plex and font_data live under
+// examples/android-perf and nothing in this directory declares them, so without the third root this
+// file fails E0401 on both and reads as a broken proof rather than an unconfigured one.
+//   RUU_ZIG=<zig> node bin/ruu.js build apps/mawaqit/proof/frame_settings.ruu --backend=llvm \
+//     --out=<dir> --module-root=apps/mawaqit --module-root=engine/gpu \
+//     --module-root=examples/android-perf
+//   <dir>/program > frame_settings.txt
+// AND IT HAS TO BE BUILT, NOT `ruu run`: gfx is extern "C", so the interpreter stops at
+// engine/gpu/gfx.llvm.ruu with "extern C functions need the native llvm backend". measure() runs
+// before the first draw, which is why the foot_room numbers print from either route and only the
+// frames need the build.
+//
+// The main screen has proof/frame_render.ruu; this is the same thing for the screen the settings
+// affordance lives on, because an affordance is a thing you look at. It draws the app's own
+// draw_settings three times: at k = 1 (360x688) with no row pressed and with row 1 pressed, so the
+// pressed state a tap produces is in the picture instead of described in a commit message, and at
+// k = 3 on a 1080x2340 phone, because the footer's provenance lines are read at 1:1 and that is the
+// only scale a screenshot of the phone shows. The hex dump is at full resolution so the frame can be
+// looked at as an image, not only as a map.
+import gfx;
+import kitfont;
+import ttf;
+import font_plex;
+import font_data;
+import app;
+import places;
+import screen;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn face() -> kitfont::FontKit {
+  let plex = load(font_plex::font_b64());
+  let amiri = load(font_data::font_b64());
+  var ch: Vec<ttf::Font> = Vec::new();
+  ch.push(plex);
+  ch.push(amiri);
+  var no_titles: Vec<string> = Vec::new();
+  return kitfont::build_over(ch, &no_titles, 27, 20, 34, 26);
+}
+
+fn rgb3(r: int64, g: int64, b: int64) -> string {
+  return to_string(r) + "," + to_string(g) + "," + to_string(b) + " ";
+}
+
+fn draw(fk: &kitfont::FontKit, press: int64, k: float64, sw: int64, sh: int64) {
+  let st = app::Settings { city: 2, method: 0, notify: true, twelve: false };
+  let pl = places::at(st.city);
+  var c = gfx::new_canvas(sw as int32, sh as int32);
+  gfx::clear(&mut c, screen::bg());
+  screen::draw_settings(&mut c, fk, &st, &pl, sw, sh, k, "granted", 1234, press);
+  print("MAP k=" + to_string(k as int64) + " press=" + to_string(press));
+  var yy: int32 = 0;
+  while yy < (sh as int32) {
+    var row = "";
+    var xx: int32 = 0;
+    while xx < (sw as int32) {
+      var sum: int64 = 0;
+      var cnt: int64 = 0;
+      var dy: int32 = 0;
+      while dy < 8 {
+        var dx: int32 = 0;
+        while dx < 4 {
+          if (yy + dy) < (sh as int32) && (xx + dx) < (sw as int32) {
+            let p = gfx::px_get(&c, xx + dx, yy + dy);
+            sum = sum + (gfx::red(p) as int64) + (gfx::green(p) as int64) + (gfx::blue(p) as int64);
+            cnt = cnt + 1;
+          }
+          dx += 1;
+        }
+        dy += 1;
+      }
+      var v: int64 = 0;
+      if cnt > 0 { v = sum / (cnt * 3); }
+      var ch2 = " ";
+      if v > 200 { ch2 = "#"; }
+      else if v > 140 { ch2 = "*"; }
+      else if v > 90 { ch2 = "+"; }
+      else if v > 60 { ch2 = "."; }
+      else if v > 40 { ch2 = ","; }
+      row = row + ch2;
+      xx += 4;
+    }
+    print("|" + row + "|");
+    yy += 8;
+  }
+  print("PIX k=" + to_string(k as int64) + " press=" + to_string(press));
+  var py: int32 = 0;
+  while py < (sh as int32) {
+    var line = "";
+    var px: int32 = 0;
+    while px < (sw as int32) {
+      let p = gfx::px_get(&c, px, py);
+      line = line + rgb3(gfx::red(p) as int64, gfx::green(p) as int64, gfx::blue(p) as int64);
+      px += 1;
+    }
+    print(line);
+    py += 1;
+  }
+  print("END k=" + to_string(k as int64) + " press=" + to_string(press));
+}
+
+// HOW WIDE THE WIDEST THING EACH ROW CAN SAY IS, at both scales, against the room the row gives it.
+// The value is cut to fit, so an overflow cannot happen - but a cut that hides the word is its own
+// defect, and this is the number that says whether the longest string the app can put in a row
+// survives the room. Printed rather than asserted: it is a measurement of the current strings, not a
+// rule about the layout.
+fn measure(fk: &kitfont::FontKit) {
+  let cities = places::all();
+  var ci: uint64 = 0;
+  var widest_city = "";
+  var wc: int64 = 0;
+  while ci < cities.len() {
+    let nm = cities[ci].name;
+    let w = screen::text_w(fk, nm, 54);
+    if w > wc { wc = w; widest_city = nm; }
+    ci += 1;
+  }
+  var mi: int64 = 0;
+  var widest_method = "";
+  var wm: int64 = 0;
+  while mi < app::method_count() {
+    let nm = app::method_at(mi).name;
+    let w = screen::text_w(fk, nm, 54);
+    if w > wm { wm = w; widest_method = nm; }
+    mi += 1;
+  }
+  // k = 3 on a 1080-wide phone: value 18*3 = 54 px, room = 1080 - 2*54 - 2*54 = 864 px.
+  print("row_room k3 room=864 widest_city_px=" + to_string(wc) + " widest_method_px=" + to_string(wm));
+  print("row_room k3 city=" + widest_city + " method=" + widest_method);
+  print("row_room k3 notify_longest_px=" + to_string(screen::text_w(fk, "ممنوع من النظام", 54)) + " clock_px=" + to_string(screen::text_w(fk, "١٢ ساعة", 54)));
+  // the cold-start footer line, measured before it is written: it has to carry what it measures and
+  // where, and fittext cuts what does not fit, so a cut that hides the provenance is a defect.
+  print("foot_room k3 room=" + to_string(972) + " l1=" + to_string(screen::text_w(fk, "الفتح: ١٢٣٤ م.ث · بقياس التطبيق", 36)) + " l2=" + to_string(screen::text_w(fk, "من بدء العملية حتى أول إطار، على هذا الجهاز", 36)));
+  print("foot_room k1 room=" + to_string(324) + " l1=" + to_string(screen::text_w(fk, "الفتح: ١٢٣٤ م.ث · بقياس التطبيق", 12)) + " l2=" + to_string(screen::text_w(fk, "من بدء العملية حتى أول إطار، على هذا الجهاز", 12)));
+  print("row_room k3 label_city_px=" + to_string(screen::text_w(fk, "المدينة", 42)) + " label_method_px=" + to_string(screen::text_w(fk, "طريقة الحساب", 42)) + " label_notify_px=" + to_string(screen::text_w(fk, "تنبيه الأذان", 42)) + " label_clock_px=" + to_string(screen::text_w(fk, "نظام الساعة", 42)));
+}
+
+fn main() {
+  let fk = face();
+  print("settings_frame face ok=" + to_string(fk.ok) + " rtl=" + to_string(fk.ok_rtl));
+  measure(&fk);
+  draw(&fk, 0 - 1, 1.0, 360, 688);
+  draw(&fk, 1, 1.0, 360, 688);
+  // THE DEVICE SCALE: k=3 on a 1080x2340 phone. The k=1 passes are for the map; this one is what the
+  // footer's provenance lines actually look like at 1:1, which is the only scale a person reads them
+  // at and the only scale a screenshot of his phone will show.
+  draw(&fk, 0 - 1, 3.0, 1080, 2340);
+  print("settings_frame size=360x688 and 1080x2340 at k=3");
+}

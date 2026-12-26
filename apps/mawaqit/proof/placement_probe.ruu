@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// WHERE EACH GLYPH OF A MIXED LINE ACTUALLY LANDS.
+//   node bin/ruu.js run apps/mawaqit/proof/placement_probe.ruu --module-root=apps/mawaqit --module-root=engine/gpu/android
+//
+// "بعد ٣٨ د" is three runs: the Arabic letters and their spaces at bidi level 1, the Arabic-Indic
+// digits at level 2 (even, so an LTR run inside an RTL line), then the trailing space and د back at
+// level 1. Until this fix the RTL branch of lay_rtl_raw anchored every RTL run at x_right - the
+// constant right edge of the line - instead of at the pen the loop had walked to, which is invisible
+// on a line with ONE RTL run (every Arabic line in the app until this one) and wrong on a line with
+// two.
+//
+// The check is about the whole line, not a run: reading right to left, every glyph has to be left of
+// the one before it, EXCEPT inside an even (LTR) run, where the digits run left to right inside the
+// slot they were given. violations counts the pairs that break that, so 0 is a line that reads
+// right-to-left across the runs as well as inside them.
+import ttf;
+import font_data;
+import shape;
+import kittext;
+import bidi;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn probe(f: &ttf::Font, name: string, s: string, px: int64) {
+  let cps = kittext::codepoints(s);
+  let lv = bidi::bidi_levels(&cps);
+  var lvs = "levels " + name + " |";
+  var i: uint64 = 0;
+  while i < lv.len() { lvs = lvs + " " + to_string(lv[i]); i += 1; }
+  print(lvs);
+  let lay = shape::layout_rtl(f, s, 0, 0, px);
+  var line = "place " + name + " glyphs=" + to_string(lay.len() as int64 / 3) + " |";
+  var bad: int64 = 0;
+  var prev_x: int64 = 0;
+  var have_prev: bool = false;
+  i = 0;
+  while i < lay.len() {
+    let gi = i / 3;
+    let gid = lay[i];
+    let x = lay[i + 1];
+    var par: int64 = 1;
+    if gi < lv.len() { par = lv[gi] % 2; }
+    line = line + " (" + to_string(gi as int64) + " gid=" + to_string(gid) + " x=" + to_string(x) + " ltr=" + to_string(par == 0) + ")";
+    if have_prev && par == 1 && x >= prev_x { bad += 1; }
+    prev_x = x;
+    have_prev = true;
+    i += 3;
+  }
+  print(line + " violations=" + to_string(bad));
+}
+
+fn main() {
+  let amiri = load(font_data::font_b64());
+  probe(&amiri, "countdown", "بعد ٣٨ د", 40);
+  probe(&amiri, "countdown_hm", "بعد ١ س ٢٢ د", 40);
+  probe(&amiri, "one_run", "الشروق", 40);
+}
