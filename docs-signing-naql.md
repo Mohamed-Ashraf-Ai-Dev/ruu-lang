@@ -33,3 +33,9 @@ debug key: `keystore .../debug.json has no alias 'release'`.
 
 If this fingerprint ever appears in `tools/apk-fingerprint.mjs` as a pin, the pin is
 this app's and not PhysLab's.
+
+**The key is never committed here.** This repository has a GitHub remote
+(`Mohamed-Ashraf-Ai-Dev/ruu-lang`), and an encrypted private key in a repository that
+may be pushed is a key that is one password away from being public forever. The
+keystore lives outside the repository; this file is how a future builder recognises
+the key they have, or knows that the one they have is not it.
