@@ -2587,17 +2587,71 @@ export class Checker {
   ifExpr(e, exp) {
     this.expectBool(e.cond);
     this.warnConstCond(e.cond, 'if');
-    const a = this.block(e.then, exp);
     if (!e.otherwise) {
+      const only = this.block(e.then, exp);
       // A branch that produces a value needs an else to produce the other one. Without the
       // context saying so, this used to surface as "cannot infer a type ... from ()" at the
       // binding, which points at the wrong thing.
-      if ((!exp || exp.k !== 'unit') && a.k !== 'unit' && a.k !== 'never' && a.k !== 'err') {
+      if ((!exp || exp.k !== 'unit') && only.k !== 'unit' && only.k !== 'never' && only.k !== 'err') {
         return this.err('E0205', "'if' without 'else' has no value; add an 'else' branch, or make the branch a statement", e);
       }
       return UNIT;
     }
-    const b = e.otherwise.type === 'If' ? this.expr(e.otherwise, exp) : this.block(e.otherwise, exp);
+    // A BRANCH THAT IS A BARE LITERAL ADOPTS THE OTHER BRANCH'S TYPE, the same rule operands()
+    // applies to `1 + n`. Without it, `let d = if dt > 0 { dt } else { 1 };` was E0200 "branches
+    // have different types: int64 and int32" - the literal at its default type and nothing above
+    // handing one down, which is the shape an ordinary program writes.
+    const tail = (br) => (br.type === 'Block' ? (br.stmts.length === 0 && br.tail ? br.tail : null) : br);
+    const litOf = (br) => { const t = tail(br); return t && isLiteralish(t) ? t : null; };
+    const litThen = litOf(e.then), litElse = litOf(e.otherwise);
+    const other = (br, want) => (br.type === 'If' ? this.expr(br, want) : this.block(br, want));
+    let a, b;
+    if (!exp && litElse && !litThen) {
+      a = this.block(e.then, null);
+      b = other(e.otherwise, a);
+    } else if (!exp && litThen && !litElse) {
+      b = other(e.otherwise, null);
+      a = this.block(e.then, b);
+    } else if (!exp && litThen && litElse) {
+      // TWO LITERALS: an integer branch beside a float or decimal one becomes that type, which is
+      // the widening Kotlin and Swift do and the shape `if c { 1 } else { 2.5 }` writes. Without it
+      // the two defaults disagree (int32 and float64) and the program is refused for a difference
+      // the source does not express.
+      const floatish = (n) => n.type === 'FloatLit' || n.type === 'DecimalLit';
+      if (floatish(litElse) && !floatish(litThen)) {
+        b = other(e.otherwise, null);
+        a = this.block(e.then, b);
+      } else if (floatish(litThen) && !floatish(litElse)) {
+        a = this.block(e.then, null);
+        b = other(e.otherwise, a);
+      } else {
+        a = this.block(e.then, exp);
+        b = other(e.otherwise, exp);
+      }
+    } else {
+      a = this.block(e.then, exp);
+      b = other(e.otherwise, exp);
+    }
+    // THE REFUSAL THAT IS LEFT NAMES THE LITERAL AND THE FIX, and points at the literal rather than
+    // at the `if`: "branches have different types" told a person where the expression started and
+    // not which token to change.
+    const live = (t) => t && t.k !== 'never' && t.k !== 'err';
+    if (live(a) && live(b) && !ty.assignable(a, b) && !ty.assignable(b, a)) {
+      const litNode = litElse && !litThen ? tail(e.otherwise) : litThen && !litElse ? tail(e.then) : null;
+      if (litNode) {
+        const litTy = litElse && !litThen ? b : a;
+        const otherTy = litElse && !litThen ? a : b;
+        // The cast is only advice when the other side can take one: `1 as string` is not a
+        // conversion the language has, and a diagnostic that names an impossible fix is worse than
+        // one that names none.
+        const numeric = (t) => ty.isInt(t) || ty.isFloat(t) || ['decimal', 'money'].some((p) => ty.isPrim(t, p));
+        const fix = numeric(otherTy)
+          ? `write the literal as the other branch's type (for example \`1 as ${ty.show(otherTy)}\`), or annotate the binding`
+          : `the two branches of an 'if' must have the same type: convert one side, or give the binding a type and let the literal adopt it`;
+        this.err('E0200', `this branch is ${ty.show(litTy)} because a numeric literal takes its default type here, and the other branch is ${ty.show(otherTy)}: ${fix}`, litNode);
+        return otherTy;
+      }
+    }
     return this.unify(a, b, e);
   }
 
