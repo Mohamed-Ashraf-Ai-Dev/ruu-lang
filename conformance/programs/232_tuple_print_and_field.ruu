@@ -1,0 +1,7 @@
+// The shape: tuples print and index by position, and a tuple of mixed types keeps its order.
+fn main() {
+  let t = (1, "two", true);
+  print(to_string(t));
+  print(t.1);
+  print(to_string(t.0 + 1));
+}

@@ -1,0 +1,10 @@
+// A trait object behind a reference, and dispatch through its vtable.
+// Evidence for one line of docs/BACKENDS.md's compiled subset: every backend must run this
+// program and print the same bytes. conformance/run.js is what makes that claim measured.
+trait Shape { fn area(&self) -> int32; }
+struct Sq { s: int32 }
+impl Shape for Sq { fn area(&self) -> int32 { return self.s * self.s; } }
+fn main() {
+  let a: &dyn Shape = &Sq { s: 3 };
+  print(to_string(a.area()));
+}

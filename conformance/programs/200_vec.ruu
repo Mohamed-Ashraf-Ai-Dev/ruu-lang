@@ -1,0 +1,10 @@
+// Vec: new, push, len, index and a bounds-checked get.
+// Evidence for one line of docs/BACKENDS.md's compiled subset: every backend must run this
+// program and print the same bytes. conformance/run.js is what makes that claim measured.
+fn main() {
+  var v: Vec<int64> = Vec::new();
+  v.push(1); v.push(2);
+  print(to_string(v.len()));
+  print(to_string(v[1]));
+  print(to_string(v.get(9) ?? -1));
+}

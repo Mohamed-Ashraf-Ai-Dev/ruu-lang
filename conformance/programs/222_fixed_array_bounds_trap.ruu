@@ -1,0 +1,9 @@
+// The shape: the same bounds trap on a fixed array, which is a different lowering from Vec (no
+// length word, the length is in the type). A backend that checks one and not the other reads past
+// the end silently.
+fn main() {
+  let a = [1, 2, 3];
+  let i: uint64 = 7;
+  print("before");
+  print(to_string(a[i]));
+}

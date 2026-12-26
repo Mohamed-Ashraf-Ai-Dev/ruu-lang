@@ -1,0 +1,11 @@
+// Optionals: ?T, ?? and ?.
+// Evidence for one line of docs/BACKENDS.md's compiled subset: every backend must run this
+// program and print the same bytes. conformance/run.js is what makes that claim measured.
+struct P { x: int32 }
+fn half(x: int32) -> ?int32 { if x % 2 != 0 { return none; } return x / 2; }
+fn main() {
+  print(to_string(half(8) ?? -1));
+  print(to_string(half(3) ?? -1));
+  let p: ?P = P { x: 4 };
+  print(to_string(p?.x ?? -1));
+}

@@ -1,0 +1,12 @@
+// The shape: an int32 local whose value is at its maximum, passed through a closure and returned. The
+// js backend keeps such locals as JavaScript Numbers; a Number-based path that used the language's
+// own `<<` or `|` would wrap at 32 bits where the BigInt path traps.
+fn main() {
+  let id = |x: int32| x;
+  let m: int32 = 2147483647;
+  print(to_string(id(m)));
+  var n: int32 = 1;
+  let bump = |x: int32| x + 1;
+  n = n + bump(n);
+  print(to_string(n));
+}

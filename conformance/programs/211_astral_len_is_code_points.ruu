@@ -1,0 +1,9 @@
+// The shape: len/byte_len/char_len/chars on text with an astral character. A backend that counts
+// UTF-16 code units answers 4 for the middle string; the language says 3 code points, 7 bytes.
+fn main() {
+  let s = "a😀é";
+  print(to_string(len(s)));
+  print(to_string(string::byte_len(s)));
+  print(to_string(string::char_len(s)));
+  print(to_string(string::chars(s)));
+}

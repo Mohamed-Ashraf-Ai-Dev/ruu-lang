@@ -1,0 +1,10 @@
+// collections::map_* and smap_*.
+// Evidence for one line of docs/BACKENDS.md's compiled subset: every backend must run this
+// program and print the same bytes. conformance/run.js is what makes that claim measured.
+fn main() {
+  var m = collections::map_new();
+  m = collections::map_set(m, "pear", 3);
+  m = collections::map_set(m, "apple", 5);
+  print(to_string(collections::map_keys(core::clone(&m))));
+  print(to_string(collections::map_get(core::clone(&m), "apple") ?? -1));
+}

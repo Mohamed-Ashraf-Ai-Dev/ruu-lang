@@ -1,0 +1,10 @@
+// The shape: a closure captures by reference, so a write after the closure is made is visible when it
+// is called. A backend that captures by value at creation prints the old number.
+fn apply(f: fn(int32) -> int32, x: int32) -> int32 { return f(x); }
+fn main() {
+  var k: int32 = 10;
+  let g = |x: int32| x + k;
+  print(to_string(apply(g, 5)));
+  k = 20;
+  print(to_string(apply(g, 5)));
+}

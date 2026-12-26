@@ -1,0 +1,12 @@
+// The shape: a by-value struct parameter is a copy, so the caller's value does not change. A backend
+// that passes a pointer and mutates in place changes the caller's value silently.
+struct P { x: int32 }
+fn bump(mut p: P) { p.x = p.x + 100; }
+fn main() {
+  var a = P { x: 1 };
+  bump(a);
+  print(to_string(a.x));
+  let b = a;
+  bump(b);
+  print(to_string(a.x));
+}

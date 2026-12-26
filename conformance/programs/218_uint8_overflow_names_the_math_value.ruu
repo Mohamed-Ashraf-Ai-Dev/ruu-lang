@@ -1,0 +1,8 @@
+// The shape: the narrowest unsigned width overflowing, and the message naming the mathematical value
+// (400) rather than the wrapped 128-bit pattern. A backend that widens internally gets this silently
+// wrong - it computes 400, sees it fit in its own register, and prints 144.
+fn main() {
+  print("before");
+  let a: uint8 = 200;
+  print(to_string(a + 200));
+}

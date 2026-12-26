@@ -1,0 +1,13 @@
+// The shape: to_string of the values where a formatter usually diverges - 1e21 (where JavaScript
+// switches to exponent form), 1e-7, 1e-5, 1e308*10, 0.000001, -0.0 and 1/3.
+fn main() {
+  print(to_string(0.1 + 0.2));
+  print(to_string(1.0 / 3.0));
+  print(to_string(1e21));
+  print(to_string(1.0e-7));
+  print(to_string(1.0e-5));
+  print(to_string(1.0e308 * 10.0));
+  print(to_string(0.000001));
+  print(to_string(-0.0));
+  print(to_string(1e20));
+}

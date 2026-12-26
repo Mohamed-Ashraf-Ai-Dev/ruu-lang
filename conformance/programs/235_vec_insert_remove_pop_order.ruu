@@ -1,0 +1,13 @@
+// The shape: the order insert/remove/pop leave behind, on a Vec of strings with an astral element.
+// Order is what a backend that moves elements by the wrong stride gets wrong, and it is invisible
+// unless the contents are printed.
+fn main() {
+  var v: Vec<string> = Vec::new();
+  v.push("a"); v.push("😀"); v.push("c");
+  v.insert(1, "b");
+  print(to_string(v));
+  print(v.remove(0));
+  print(to_string(v));
+  print(to_string(v.pop() ?? "none"));
+  print(to_string(v));
+}

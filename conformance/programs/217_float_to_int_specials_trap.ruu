@@ -1,0 +1,7 @@
+// The shape: casting a non-finite float to an integer. NaN must trap [cast] with this line and
+// column, not produce a wrapped or zero value on any backend.
+fn main() {
+  print("before");
+  let n = float::nan();
+  print(to_string(n as int64));
+}

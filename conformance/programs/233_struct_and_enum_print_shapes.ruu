@@ -1,0 +1,9 @@
+// The shape: how a struct and an enum with and without a payload print. A backend that prints a
+// payload-less variant differently is a silent difference in every log line a program writes.
+struct P { x: int32, y: int32 }
+enum E { A, B(int32) }
+fn main() {
+  print(to_string(P { x: 1, y: 2 }));
+  print(to_string(E::B(7)));
+  print(to_string(E::A));
+}
