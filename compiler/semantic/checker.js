@@ -15,6 +15,11 @@ const LITERALS = new Set(['IntLit', 'FloatLit', 'DecimalLit', 'NoneLit']);
 const COMPARE = new Set(['<', '>', '<=', '>=']);
 // Names a reader reaches for when they want the length of a string, none of which is a method.
 const LENGTHISH = new Set(['len', 'length', 'lenght', 'size', 'char_count', 'len_chars', 'count_chars']);
+// The names people reach for when they want one byte of a string. They have no method, and the
+// near-miss suggester below used to answer `s.byte_at(0)` with `string::byte_len(s, ...)`: a
+// function that returns a LENGTH and takes one argument, so the reader who followed it got an
+// arity error next. A byte is read from bytes, and the route is short enough to spell out.
+const BYTE_READERS = new Set(['byte_at', 'byte', 'at', 'get', 'bytes', 'byte_len_at']);
 // The operations `concurrent::` accepts, as plain names, for the unknown-name suggestion only.
 // `concurrentCall` owns the real table; this copy can only ever cost a suggestion, never a
 // check, so a name added there and missing here makes the compiler quieter and never wrong.
@@ -3061,6 +3066,9 @@ export class Checker {
         const lib = Object.keys(STD).filter((k) => k.startsWith('string::') && k.slice(8) === c.name);
         // The names people reach for when they want the length of a string.
         if (LENGTHISH.has(c.name)) hint = '; use len(s) for bytes or string::char_len(s) for characters';
+        // Before the near miss: a byte is not a method on a string, and the nearest library name
+        // (`byte_len`) answers a different question with a different arity.
+        else if (BYTE_READERS.has(c.name)) hint = '; a string is read as bytes: binary::from_utf8(s) gives the bytes, binary::get(b, i) reads one as Result<uint8> (the index is uint64), and string::byte_len(s) is the byte count';
         else if (lib.length) hint = `; strings use the library function ${lib[0]}(s, ...)`;
       }
       if (!hint) {

@@ -275,7 +275,11 @@ fn main() {
 
 `bool` is `true` or `false`. `&&`, `||` and `!` work on it, and `if`, `while` and `assert`
 require it; there is no truthiness. `string` is a sequence of Unicode code points: `len` and
-`string::char_len` count code points, `string::byte_len` counts UTF-8 bytes. Strings compare
+`string::char_len` count code points, `string::byte_len` counts UTF-8 bytes. A string is read
+as bytes rather than indexed: `binary::from_utf8(s)` gives its UTF-8 bytes (a copy of the
+string's buffer), `binary::get(b, i)` reads one byte as a `Result<uint8>` with a `uint64`
+index, and `string::slice(s, i, j)` returns a substring. A string cannot be indexed or
+iterated (`E0209`, `E0214`) and there is no character literal. Strings compare
 with `==`, `!=` and the ordering operators, and `+` concatenates two strings. A `string`
 concatenated with anything else is a type error: numbers go through `to_string` first, or
 through a `{...}` hole in a literal.

@@ -13,6 +13,15 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   capture a handle, and no closure may capture a join handle, because a copy of a join handle is a
   second join of the same worker. Both refusals are `E0800` and name the capture. No program in the
   tree changed verdict (1,064 checked: 643 compile, 421 refused, identical before and after).
+- **Reading a string byte by byte now has a documented route, and the refusal points at it.** A string
+  is read as bytes rather than indexed: `binary::from_utf8(s)` gives its UTF-8 bytes,
+  `binary::get(b, i)` reads one as a `Result<uint8>` with a `uint64` index, and `string::byte_len(s)`
+  is the byte count. The four bytes of an OpenType tag out of a string print 99, 109, 97, 112 on the
+  interpreter, `js` and `llvm`. The refusal for `s.byte_at(0)` used to answer with
+  `string::byte_len(s, ...)` - a length function with one parameter, so following the advice produced
+  an arity error - and now names `binary::from_utf8` and `binary::get`. Measured, the conversion is
+  not free: one `binary::from_utf8` of a 124,000,000-byte string raises peak RSS from 122,892 KB to
+  244,204 KB, so the bytes are a copy of the string's buffer.
 
 - **A `hash` module: FNV-1a 32-bit and Adler-32, in pure Ruu.** `import hash;` gives
   `hash::fnv1a32(s)` and `hash::adler32(s)`, written in the language so every backend computes the
