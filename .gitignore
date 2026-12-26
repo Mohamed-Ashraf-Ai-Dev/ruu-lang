@@ -51,5 +51,8 @@ leak-gate-*.json
 /native/
 /wasm/
 
-# A model placed for the Android build is fetched, not committed
-examples/android-llm/assets/
+# A model placed for the Android build is fetched, not committed - except the one the example
+# ships with, which is the same bytes as tests/fixtures/gguf/stories260K.gguf. A required gate must
+# not depend on somebody else's server, so the model the emulator run reads is in the tree.
+examples/android-llm/assets/*
+!examples/android-llm/assets/model.gguf

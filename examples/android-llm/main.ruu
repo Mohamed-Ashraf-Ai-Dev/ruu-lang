@@ -1,23 +1,22 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
-// stories15M on the phone: load the model out of the APK's own assets, generate tokens with the
+// stories260K on the phone: load the model out of the APK's own assets, generate tokens with the
 // runner (weights decoded once, keys and values kept), and draw what it wrote plus how long each
 // token took.
 //
-// The model is bundled as an asset. Put it beside this file before building:
-//   mkdir -p examples/android-llm/assets
-//   cp stories15m-q4_0.gguf examples/android-llm/assets/model.gguf
-//   node bin/ruu.js build android examples/android-llm/main.ruu --package=dev.ruu.llm --type=debug-apk --out=/tmp/apk
-// and the intent is that it lands in the APK's assets/ directory, which is what makes "the model
-// lives in the app" true rather than "the model is pushed to the app".
+// The model is a committed fixture, not a download: examples/android-llm/assets/model.gguf is the
+// same bytes as tests/fixtures/gguf/stories260K.gguf (1,185,376 B, sha256 270cba1b...), and the
+// Android build walks a project's assets/ directory into the APK, so "the model lives in the app"
+// is true rather than "the model is pushed to the app". A required gate must not depend on
+// somebody else's server, which is why this file is in the tree.
 //
-// That last step is not there yet: the Android build does not copy a project's assets/ directory
-// into the APK, so today a build of this example produces an APK with no model in it and the
-// program falls back to files/model.gguf. The asset path is exercised instead by
-// tests/gguf_asset.test.js, which serves a real GGUF through the wrapper stand-in and parses it.
+// What it prints, and why the prints are load-bearing: on Android an app has no stdout, so print
+// goes to the ruu logcat tag, and the emulator run asserts those lines (RUU_REQUIRE_LOG). The
+// lines are the model's own accounting - which file it came from and how many bytes, the shape it
+// read, the token count and the decoded text - so a run that never loaded the model, or loaded a
+// different one, cannot produce them.
 //
-// A build without the asset still runs: the loader answers asset::no_wrapper or asset::not_found
-// and the program falls back to files/model.gguf, which is the path a developer uses to try a
-// different model without rebuilding.
+// Outside the wrapper the asset read answers asset::no_wrapper and the program falls back to
+// files/model.gguf, which is the path a developer uses to try a different model without rebuilding.
 import asset;
 import gfx;
 import gguf;
@@ -94,9 +93,13 @@ fn generate(fallback: string, count: uint64, out: &mut Vec<string>) -> Result<st
 fn main() {
   var c = gfx::new_canvas(1080, 2400);
   gfx::clear(c, gfx::rgb(18, 20, 28));
-  gfx::draw_text_bitmap(c, "Ruu: stories15M in the APK", 40, 80, 4, gfx::rgb(235, 240, 250));
+  gfx::draw_text_bitmap(c, "Ruu: stories260K in the APK", 40, 80, 4, gfx::rgb(235, 240, 250));
   var lines: Vec<string> = Vec::new();
-  let made = generate("model.gguf", 8, &mut lines);
+  let want: uint64 = 8;
+  let made = generate("model.gguf", want, &mut lines);
+  // Printed as well as drawn: the logcat tag is what a device run can assert, the canvas is what a
+  // person sees. A line that only reaches the framebuffer cannot be checked by anything but an eye.
+  for i in 0..lines.len() { print(lines[i]); }
   var y: int32 = 200;
   for i in 0..lines.len() {
     gfx::draw_text_bitmap(c, lines[i], 40, y, 3, gfx::rgb(150, 200, 255));
@@ -104,10 +107,12 @@ fn main() {
   }
   match made {
     Ok(text) => {
+      print("llm tokens=" + to_string(want as int64) + " text=" + text);
       gfx::draw_text_bitmap(c, "generated:", 40, y + 40, 3, gfx::rgb(235, 240, 250));
       gfx::draw_text_bitmap(c, text, 40, y + 120, 3, gfx::rgb(180, 255, 180));
     },
     Err(e) => {
+      print("llm error " + e.code + ": " + e.message);
       gfx::draw_text_bitmap(c, e.code + ": " + e.message, 40, y + 40, 2, gfx::rgb(255, 150, 150));
       gfx::draw_text_bitmap(c, "put model.gguf in assets/ or files/", 40, y + 120, 2, gfx::rgb(255, 150, 150));
     }

@@ -668,6 +668,15 @@ require_log() { # <pkg>
     printf '%s\n' "$log" | tail -20 | tee -a "$SHOTS/taps.txt"
     return 1
   fi
+  # A DEMO THAT KEEPS RUNNING HAS NO STOP LINE, and demanding one would make every such app
+  # unassertable: it draws, swaps and sleeps for as long as it is up. RUU_REQUIRE_LOG_LIVE=1 says
+  # "the patterns are the whole assertion, this app does not return" - it drops the stop check and
+  # nothing else, so the patterns still have to match a line the run actually printed. An app that
+  # returns must not set it, or a clean exit would go unproven.
+  if [ "${RUU_REQUIRE_LOG_LIVE:-}" = "1" ]; then
+    echo "required log: matched, and RUU_REQUIRE_LOG_LIVE=1 so no stop line is expected" | tee -a "$SHOTS/taps.txt"
+    return 0
+  fi
   stopped=$(printf '%s\n' "$log" | grep -o 'program stopped: code [0-9][0-9]*' | tail -1)
   if [ "$stopped" != "program stopped: code 0" ]; then
     echo "::error::$pkg printed its required lines but did not finish cleanly (${stopped:-no 'program stopped' line on the ruu tag at all})" | tee -a "$SHOTS/taps.txt"

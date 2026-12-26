@@ -73,6 +73,12 @@ on:
           fall back). Set this for an app that draws with kitfont::build_device. Left "false" for the
           demos that never touch kitfont, which would have nothing to assert.
         default: "false"
+      require_log_live:
+        description: >-
+          "true" makes require_log assert only its patterns, not a clean stop. Set it for a demo
+          that draws and keeps running: such an app never prints "program stopped: code 0", so
+          without this its log can be asserted at all only by not asserting it.
+        default: "false"
       require_log:
         description: >-
           Extended regular expression(s) the app's own output must match, or empty for no check.
@@ -387,6 +393,7 @@ jobs:
           RUU_APP_PACKAGE: ${{ steps.app.outputs.requested }}
           RUU_REQUIRE_KITFACE: ${{ inputs.require_kitface }}
           RUU_REQUIRE_LOG: ${{ inputs.require_log }}
+          RUU_REQUIRE_LOG_LIVE: ${{ inputs.require_log_live }}
           # Seconds between launch and capture. The app stage fails if no usable PNG comes back.
           RUU_APP_WAIT: "8"
         run: |
