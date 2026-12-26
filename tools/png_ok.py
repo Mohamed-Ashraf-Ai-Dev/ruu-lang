@@ -60,7 +60,65 @@ def decode(path):
     # without a full unfilter. Two or more distinct bytes means something was drawn.
     if len(set(raw[:need])) < 2:
         return None, "every pixel is the same value (a blank or solid frame)"
+    # A frame of the launcher is not a frame of the app, and on an ATD image that is what a capture
+    # taken after the process died records. Run 51923963070 filed one as the frame of a resize: the
+    # app had been force-removed and the picture was the home screen, so the evidence looked like a
+    # picture of the app while showing none of it. Measured in that run, the launcher frame carries
+    # 15,712 distinct colours. Real app frames measured here on 26 Dec, 1080x2400 with antialiased
+    # Arabic text, carry 1,854 to 2,480. The threshold sits between them: three times the richest
+    # app frame seen, and under half the launcher's wallpaper, icons and shadows.
+    #
+    colours = count_colours(raw, w, h, channels, need)
+    if colours > LAUNCHER_COLOURS:
+        return None, ("launcher-shaped: %d distinct colours, where an app frame draws in the "
+                      "hundreds, so this is whatever was in front of the app and not the app"
+                      % colours)
     return (w, h), None
+
+
+LAUNCHER_COLOURS = 8000
+
+
+def count_colours(raw, w, h, channels, need):
+    """Distinct RGB triples in a decoded frame, unfiltering it first."""
+    stride = w * channels
+    prev = bytearray(stride)
+    pos = 0
+    seen = set()
+    for _ in range(h):
+        ft = raw[pos]
+        pos += 1
+        line = bytearray(raw[pos:pos + stride])
+        pos += stride
+        if ft == 1:
+            for i in range(channels, stride):
+                line[i] = (line[i] + line[i - channels]) & 0xFF
+        elif ft == 2:
+            for i in range(stride):
+                line[i] = (line[i] + prev[i]) & 0xFF
+        elif ft == 3:
+            for i in range(stride):
+                a = line[i - channels] if i >= channels else 0
+                line[i] = (line[i] + ((a + prev[i]) >> 1)) & 0xFF
+        elif ft == 4:
+            for i in range(stride):
+                a = line[i - channels] if i >= channels else 0
+                b = prev[i]
+                c = prev[i - channels] if i >= channels else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                line[i] = (line[i] + pr) & 0xFF
+        elif ft != 0:
+            raise ValueError("filter type %d" % ft)
+        if channels >= 3:
+            seen.update(zip(line[0::channels], line[1::channels], line[2::channels]))
+        else:
+            seen.update(line[0::channels])
+        if len(seen) > LAUNCHER_COLOURS:
+            return len(seen)
+        prev = line
+    return len(seen)
 
 
 def main(argv):
