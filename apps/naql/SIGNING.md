@@ -16,13 +16,24 @@ itself is never in this repository.
 | keystore | `/workspace/naql/keys/naql-release.json` (scrypt + AES-256-GCM) |
 | password file | `/workspace/naql/keys/naql-release.pass` |
 
-Build:
+## The release build, exactly as it is run
 
-    ruu build android apps/naql/main.ruu --package=com.moashraf.naql \
+    RUU_ZIG=/tmp/zig-x86_64-linux-0.17.1/zig \
+    node bin/ruu.js build android apps/naql/main.ruu \
+      --package=com.moashraf.naql \
       --type=release-apk \
       --keystore=/workspace/naql/keys/naql-release.json \
       --key-alias=naql \
-      --keystore-pass-file=/workspace/naql/keys/naql-release.pass
+      --keystore-pass-file=/workspace/naql/keys/naql-release.pass \
+      --out=/tmp/apk-rel
+
+Output lands at `/tmp/apk-rel/com.moashraf.naql-release.apk`. The package flag is
+repeated even though ruu.json carries it, so a stray edit to the manifest cannot
+change what the artifact calls itself.
+
+In CI the same build runs with the keystore decoded from `NAQL_KEYSTORE_B64` and the
+password from `NAQL_KEYSTORE_PASS`; the workflow refuses by name if either is absent,
+and checks the keystore's certificate against the pin above before it builds anything.
 
 Verify what was actually signed, from the APK rather than the keystore:
 
