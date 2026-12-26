@@ -314,6 +314,18 @@ shoot() {
   local pkg=$1
   local png=$2
   local wait_s=$3
+  # A capture taken after the process died is a picture of whatever is in front of it, and on an
+  # ATD image that is the launcher. Run 51923963070 shipped one as the frame of a resize: the app
+  # had been force-removed, the picture was the home screen, and a launcher frame filed as evidence
+  # about the app is worse than no frame at all, because it looks like evidence. So the process is
+  # asked BEFORE the capture, and an empty pidof refuses the step instead of recording the launcher.
+  local live
+  live=$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')
+  if [ -z "$live" ]; then
+    echo "::error::no process to photograph: $pkg is not running before the '$png' capture, so the only frame on the device is whatever is in front of it, which is not evidence about the app" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+    return
+  fi
   adb exec-out screencap -p > "$SHOTS/$png" || true
   if ! python3 tools/png_ok.py "$SHOTS/$png"; then
     echo "::error::no usable screenshot of $pkg for '$png': $SHOTS/$png is missing, empty, unreadable or a solid frame, so this stage has no picture to show for itself" | tee -a "$SHOTS/taps.txt"
