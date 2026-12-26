@@ -511,11 +511,14 @@ const opts = parseArgs(process.argv.slice(2));
   // "so far" read as a claim about THIS run to anyone who did not write it. So the line now names the
   // file, the window, and this run's own draw count, and the minimum below is labelled with the same
   // window because it is judged against the file and not against this run.
+  // ONE HEADER, BEFORE THE BLOCK IT DESCRIBES, and outside the min-per-unit branch: the previous
+  // placement said "the coverage lines below" AFTER the first of them had printed, and only existed
+  // when --min-per-unit was set, so a run without it printed a coverage line with no header at all.
+  console.log('answer: the coverage lines below - this run\'s draw count, then the cumulative file, then SHORTFALL or minimum met when --min-per-unit is set; DROPPED and INVALID after them say what this run did not test');
   console.log(`coverage: this run drew ${unitsSeen.size}/${all.length} unit types; ${covFile} holds ${seenTypes}/${all.length} cumulative over every run that has written it`);
   if (opts.minPerUnit > 0) {
     const short = all.filter((n) => (coverage[n] ?? 0) < opts.minPerUnit);
     const lowest = all.slice().sort((a, b) => (coverage[a] ?? 0) - (coverage[b] ?? 0) || a.localeCompare(b)).slice(0, 8);
-    console.log('answer: the coverage lines below (lowest coverage, then SHORTFALL or minimum met); DROPPED and INVALID after them say what this run did not test');
     console.log(`lowest coverage (cumulative, ${covFile}): ${lowest.map((n) => `${n}=${coverage[n] ?? 0}`).join(', ')}`);
     if (short.length) {
       console.log(`SHORTFALL: ${short.length} of ${all.length} unit types are below the declared minimum of ${opts.minPerUnit}: ${short.map((n) => `${n}=${coverage[n] ?? 0}`).join(', ')}`);
