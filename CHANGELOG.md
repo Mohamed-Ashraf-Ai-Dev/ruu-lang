@@ -4,6 +4,17 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased
 
+- **A Ruu app now ships with `android:allowBackup="false"`, which is a behaviour change: an app rebuilt
+  after this no longer restores its data on a new device unless it opts in.** The reason is the
+  wrapper's files directory: it holds `kbd_text.txt`, the file a program receives typed text through,
+  written on every change - so the platform default of `true` was shipping a keystroke log to Auto
+  Backup, and a password typed into a Ruu app went with it. A project that wants its state to follow
+  the user sets `"allowBackup": true` in `ruu.json` or passes `--allow-backup`. **That opt-in sends
+  everything in the app's files directory, including anything the wrapper writes there.** The wrapper
+  also deletes `kbd_text.txt` when a field is hidden or cleared, so a field the user has left is not a
+  field still being logged. `tests/kbd_plaintext_backup.test.js` builds an APK and reads the manifest
+  out of it to assert both the default and the opt-in.
+
 - **A call can name the parameter it fills.** `greet(greeting = "sabah", name = "mona")` fills the
   same two parameters in any order, and a named argument works on a function, a method, and a call
   through `&dyn Trait`. The parser records the form and resolves nothing; the checker matches the
