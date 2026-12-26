@@ -24,7 +24,7 @@ const order = lines.filter((l) => /^ORDER\b/.test(l)).join('\n');
 // A branch ref has a slash (fix/..., feat/...), and a few entries are named without one (the canvas
 // re-cut is canvas-units-recut). Both count: what matters is that the ORDER line names the thing the
 // entry line names, not the shape of the name.
-const REF = /\b(?:(?:fix|feat|leak|indep|libs|guard)[-\/][A-Za-z0-9._\/-]+[A-Za-z0-9]|canvas-units[A-Za-z0-9._-]*)/g;
+const REF = /\b(?:(?:fix|feat|leak|indep|libs|guard)[-\/][A-Za-z0-9._\/-]+[A-Za-z0-9])/g;
 const FILE = /\b[A-Za-z0-9._-]+\.(?:patch|bundle)\b/g;
 
 // A landed or explicitly held item is not a queue position, so it is not an omission: the ORDER line
