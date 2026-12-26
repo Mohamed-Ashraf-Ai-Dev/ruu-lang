@@ -183,6 +183,11 @@ export function register(reg) {
     if (typeof s !== 'string') throw new BadArg('std::bad_arg', 'text must be a string');
     return attempt(p, () => { appendFileSync(path, s, 'utf8'); return undefined; });
   }));
+  reg.define('fs::append_bytes', 2, safe((p, b) => {
+    const path = full(p);
+    if (!(b instanceof Uint8Array)) throw new BadArg('std::bad_arg', 'bytes must be a bytes value');
+    return attempt(p, () => { appendFileSync(path, b); return undefined; });
+  }));
   reg.define('fs::exists', 1, safe((p) => probe(p, (path) => existsSync(path))));
   reg.define('fs::is_file', 1, safe((p) => probe(p, (path) => {
     try { return statSync(path).isFile(); } catch { return false; }

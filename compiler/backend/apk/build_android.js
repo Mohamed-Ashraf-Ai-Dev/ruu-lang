@@ -335,8 +335,8 @@ export function artifactTitle(type) { return type === 'release-aab' ? 'AAB' : 'A
 export function builtLine(r) { return `${artifactWord(r.type)} built: ${r.outPath}\nsha256 ${r.sha256}\n`; }
 
 // Capability policy of every Android build; the regression test builds a host binary with the same policy.
-export function androidEmitPolicy(extraCaps = [], netAllow = []) {
-  return { androidGfx: true, fsRoot: undefined, fsOpen: true, netAllow, caps: [...new Set(['env', 'args', ...extraCaps])] };
+export function androidEmitPolicy(extraCaps = [], netAllow = [], netLan = false) {
+  return { androidGfx: true, fsRoot: undefined, fsOpen: true, netAllow, netLan: !!netLan, caps: [...new Set(['env', 'args', ...extraCaps])] };
 }
 
 // Single assembly point for build options so every entry route (CLI file
@@ -347,8 +347,8 @@ export function androidBuildArgs(raw) {
   // fine, so refuse the build instead and name the flag.
   const netHosts = raw.netAllow ?? [];
   const perms = raw.permissions ?? [];
-  if (netHosts.length > 0 && !perms.includes('android.permission.INTERNET')) {
-    throw new Error(`net:: is enabled (--net-allow=${netHosts.join(',')}) but the manifest has no android.permission.INTERNET, so every socket call would fail on the phone: add --permission=android.permission.INTERNET (or "permissions": ["android.permission.INTERNET"] in a project file)`);
+  if ((netHosts.length > 0 || raw.netLan) && !perms.includes('android.permission.INTERNET')) {
+    throw new Error(`net:: is enabled (${netHosts.length ? `--net-allow=${netHosts.join(',')}` : '--net-lan'}) but the manifest has no android.permission.INTERNET, so every socket call would fail on the phone: add --permission=android.permission.INTERNET (or "permissions": ["android.permission.INTERNET"] in a project file)`);
   }
   return {
     appFile: raw.appFile,
@@ -370,6 +370,7 @@ export function androidBuildArgs(raw) {
     keyAlias: raw.keyAlias,
     passFile: raw.passFile,
     netAllow: raw.netAllow ?? [],
+    netLan: !!raw.netLan,
     // --lto reaches the llvm emit: on Android the .so is all of the app's code, so it is where
     // link-time optimization has the most to give (see the android branch of crossEmit).
     lto: !!raw.lto,
@@ -678,7 +679,7 @@ export async function buildAndroid(opts) {
   const {
     appFile, pkg, label, iconPath, permissions, versionCode = 1, versionName = '1.0',
     type = 'debug-apk', lto = false, fullscreen = true, orientation = null, minSdk, targetSdk, keystorePath, keyAlias, passFile, outDir,
-    compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow = [], link = [], gate = false, fullBleed = false, log,
+    compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow = [], netLan = false, link = [], gate = false, fullBleed = false, log,
     links = [], queries = [], allowBackup, largeHeap, windowSoftInputMode, splash = null,
     services: projectServices = [], receivers: projectReceivers = [],
   } = opts;
@@ -708,7 +709,7 @@ export async function buildAndroid(opts) {
     try {
       artifact = backend.emit(optimized, {
         link, target, jniClass: `${WRAPPER_PKG}.Program`,
-        ...androidEmitPolicy(capList(), netAllow),
+        ...androidEmitPolicy(capList(), netAllow, netLan),
         // Android: the OS app sandbox is the boundary, so os::env/os::args and absolute app-data paths work by default
         mode: 'release', lto, title: pkg,
       });

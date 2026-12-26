@@ -4437,8 +4437,13 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_io_read_line',
   'ruu_std_json_parse',
   'ruu_std_lcm',
+  'ruu_std_fs_append_bytes',
+  'ruu_std_net_local_ip',
+  'ruu_std_net_tcp_accept',
   'ruu_std_net_tcp_connect',
+  'ruu_std_net_tcp_listen',
   'ruu_std_net_tcp_recv',
+  'ruu_std_net_tcp_recv_ms',
   'ruu_std_net_tcp_send',
   'ruu_std_net_ws_recv',
   'ruu_std_net_ws_recv_text',
@@ -4540,6 +4545,7 @@ const STD_NATIVES = {
   'fs::write_text': { c: 'ruu_std_fs_write_text', args: ['ptr', 'ptr'], ret: 'ptr' },
   'fs::write_bytes': { c: 'ruu_std_fs_write_bytes', args: ['ptr', 'ptr'], ret: 'ptr' },
   'fs::append_text': { c: 'ruu_std_fs_append_text', args: ['ptr', 'ptr'], ret: 'ptr' },
+  'fs::append_bytes': { c: 'ruu_std_fs_append_bytes', args: ['ptr', 'ptr'], ret: 'ptr' },
   'fs::exists': { c: 'ruu_std_fs_exists', args: ['ptr'], ret: 'bool' },
   'fs::is_file': { c: 'ruu_std_fs_is_file', args: ['ptr'], ret: 'bool' },
   'fs::is_dir': { c: 'ruu_std_fs_is_dir', args: ['ptr'], ret: 'bool' },
@@ -4722,6 +4728,10 @@ const STD_NATIVES = {
   'net::tcp_connect': { c: 'ruu_std_net_tcp_connect', args: ['ptr', 'i64'], ret: 'ptr' },
   'net::tcp_send': { c: 'ruu_std_net_tcp_send', args: ['i64', 'ptr'], ret: 'ptr' },
   'net::tcp_recv': { c: 'ruu_std_net_tcp_recv', args: ['i64', 'i64'], ret: 'ptr' },
+  'net::tcp_listen': { c: 'ruu_std_net_tcp_listen', args: ['i64'], ret: 'ptr' },
+  'net::tcp_accept': { c: 'ruu_std_net_tcp_accept', args: ['i64', 'i64'], ret: 'ptr' },
+  'net::tcp_recv_ms': { c: 'ruu_std_net_tcp_recv_ms', args: ['i64', 'i64', 'i64'], ret: 'ptr' },
+  'net::local_ip': { c: 'ruu_std_net_local_ip', args: [], ret: 'ptr' },
   'net::tcp_close': { c: 'ruu_std_net_tcp_close', args: ['i64'], ret: 'i64' },
   'net::ws_connect': { c: 'ruu_std_net_ws_connect', args: ['ptr'], ret: 'ptr' },
   'net::ws_send_text': { c: 'ruu_std_net_ws_send_text', args: ['i64', 'ptr'], ret: 'ptr' },
@@ -6417,11 +6427,15 @@ function pcre2WasmArchive() {
 }
 function netDefines(opts, ll) {
   const hosts = (opts.netAllow ?? []).filter((h) => /^[a-z0-9.-]+$/.test(h));
-  if (!hosts.length) return '';
+  // --net-lan is a policy, not a host list: it lets a literal private IPv4 through and refuses
+  // everything else (see net_lan_literal in the runtime). It travels on its own because an app
+  // whose peer address a person types cannot name that host at build time.
+  const lan = opts.netLan ? '#define RUU_NET_LAN 1\n' : '';
+  if (!hosts.length) return lan;
   // RUU_NET_TLS is what pulls BearSSL in, so it follows the program's calls, not the flag: a
   // plain http program with --net-allow must not need the TLS archive.
   const tls = ll && usesTls(ll) ? '\n#define RUU_NET_TLS 1' : '';
-  return `#define RUU_NET_ALLOW "${hosts.join(',')},"${tls}\n`;
+  return `${lan}#define RUU_NET_ALLOW "${hosts.join(',')},"${tls}\n`;
 }
 // A cross target with no vendored archive links none (gc-sections would drop them anyway), so
 // programs that do not use img::, text:: or net TLS build as before. A program that does use one
@@ -14887,18 +14901,28 @@ typedef int socklen_t;
 #define AF_UNSPEC 0
 #define AF_INET 2
 #define SOCK_STREAM 1
+#define SOCK_DGRAM 2
 #define SOL_SOCKET 1
 #define SO_ERROR 4
 // asm-generic numbering, which is what bionic uses for the 64-bit targets: SO_RCVTIMEO_OLD and
 // SO_SNDTIMEO_OLD. struct timeval is declared here because this block has no system headers.
 #define SO_RCVTIMEO 20
 #define SO_SNDTIMEO 21
+// SO_REUSEADDR is 2 on every Linux target (asm-generic); a listener that sets it can be re-bound
+// in the same second instead of failing with EADDRINUSE after a restart.
+#define SO_REUSEADDR 2
+#define INADDR_ANY 0
 struct timeval { long tv_sec; long tv_usec; };
 _Static_assert(sizeof(struct timeval) == 16, "bionic aarch64 struct timeval layout");
 #define POLLIN 0x001
 #define POLLOUT 0x004
 #define MSG_NOSIGNAL 0x4000 // Linux UAPI: send() to a closed peer never raises SIGPIPE
 struct sockaddr { unsigned short sa_family; char sa_data[14]; };
+// The one address family this runtime binds: a literal IPv4. bionic's layout is 16 bytes, and the
+// assert is what stops a wrong one from binding an address nobody can reach.
+struct in_addr { unsigned int s_addr; };
+struct sockaddr_in { unsigned short sin_family; unsigned short sin_port; struct in_addr sin_addr; char sin_zero[8]; };
+_Static_assert(sizeof(struct sockaddr_in) == 16, "bionic struct sockaddr_in layout");
 struct addrinfo { int ai_flags; int ai_family; int ai_socktype; int ai_protocol; socklen_t ai_addrlen; char* ai_canonname; struct sockaddr* ai_addr; struct addrinfo* ai_next; };
 _Static_assert(sizeof(struct addrinfo) == 48 && __builtin_offsetof(struct addrinfo, ai_canonname) == 24 && __builtin_offsetof(struct addrinfo, ai_addr) == 32, "bionic struct addrinfo layout");
 _Static_assert(sizeof(struct sockaddr) == 16, "bionic struct sockaddr layout");
@@ -14906,6 +14930,10 @@ int getaddrinfo(const char*, const char*, const struct addrinfo*, struct addrinf
 void freeaddrinfo(struct addrinfo*);
 int socket(int, int, int);
 int connect(int, const void*, socklen_t);
+int bind(int, const void*, socklen_t);
+int listen(int, int);
+int accept(int, void*, socklen_t*);
+int getsockname(int, void*, socklen_t*);
 int getsockopt(int, int, int, void*, socklen_t*);
 int setsockopt(int, int, int, const void*, socklen_t);
 ssize_t send(int, const void*, size_t, int);
@@ -23154,6 +23182,9 @@ static int net_again(void) { return errno == EAGAIN; }
 #ifndef RUU_NET_ALLOW
 #define RUU_NET_ALLOW ""
 #endif
+#ifndef RUU_NET_LAN
+#define RUU_NET_LAN 0
+#endif
 #define NET_TIMEOUT_MS 10000
 #define NET_MAX_REPLY (16 * 1024 * 1024)
 static RUU_TLS char g_net_msg[600];
@@ -23188,6 +23219,46 @@ static long long net_now_ms(void) {
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 #endif
+}
+// The wire's byte order, written out instead of taken from htons/htonl: the Android translation
+// unit has no system headers (bionic's htons is an inline, not a symbol it could call), and every
+// target this backend has is little-endian, so the swap is the same three shifts everywhere.
+static unsigned short net_htons(unsigned short v) { return (unsigned short)(((v & 0x00ffu) << 8) | ((v >> 8) & 0x00ffu)); }
+static unsigned int net_htonl(unsigned int v) {
+  return ((v & 0x000000ffu) << 24) | ((v & 0x0000ff00u) << 8) | ((v & 0x00ff0000u) >> 8) | ((v & 0xff000000u) >> 24);
+}
+static unsigned int net_ntohl(unsigned int v) { return net_htonl(v); }
+// A literal dotted-quad to network order, or 0 when the text is not one.
+static unsigned int net_inet_addr(const char* s) {
+  unsigned long parts[4]; int np = 0; const char* p = s;
+  for (;;) {
+    unsigned long v = 0; int d = 0;
+    while (*p >= '0' && *p <= '9') { v = v * 10 + (unsigned long)(*p - '0'); p++; d++; }
+    if (!d || v > 255 || np > 3) return 0;
+    parts[np++] = v;
+    if (*p == '.') { p++; continue; }
+    if (*p == 0) break;
+    return 0;
+  }
+  if (np != 4) return 0;
+  return net_htonl((unsigned int)((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]));
+}
+// A literal IPv4 on the local network and nothing else: no name, no port, no public address. This is
+// what --net-lan grants, so an app whose peer address a person types at run time can still be a
+// default-deny build. A name is refused even when it resolves into a private range, because the
+// grant is about the address in the source, not about what DNS answers today.
+static int net_lan_literal(const char* h) {
+  unsigned int a = 0, b = 0;
+  unsigned int v = net_inet_addr(h);
+  if (v == 0) return 0;
+  v = net_ntohl(v);
+  a = (v >> 24) & 255u; b = (v >> 16) & 255u;
+  if (a == 10) return 1;
+  if (a == 172 && b >= 16 && b <= 31) return 1;
+  if (a == 192 && b == 168) return 1;
+  if (a == 169 && b == 254) return 1;
+  if (a == 127) return 1;
+  return 0;
 }
 // Waits for the fd, but never past the call's total deadline, so a server that trickles
 // bytes cannot hold the call open longer than NET_TIMEOUT_MS in all.
@@ -23949,6 +24020,9 @@ static int ws_read_some(net_fd_t fd, unsigned char* out, size_t len, long long d
 }
 static int net_host_allowed(const char* host) {
   size_t hl = strlen(host);
+#if RUU_NET_LAN
+  if (net_lan_literal(host)) return 1;
+#endif
   const char* allow = RUU_NET_ALLOW;
   while (*allow) {
     const char* e = allow; while (*e && *e != ',') e++;
@@ -23962,7 +24036,7 @@ static int net_check_host(const char* hostin, char* host, size_t hcap) {
   if (hl == 0 || hl > 253 || hl >= hcap) { snprintf(g_net_msg, sizeof g_net_msg, "the host must be a name or an IPv4 address"); return -1; }
   for (size_t i = 0; i < hl; i++) { char c = hostin[i]; host[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
   host[hl] = 0;
-  if (!net_host_allowed(host)) { snprintf(g_net_msg, sizeof g_net_msg, "host not allowed: %s (allow it with --net-allow=%s)", host, host); return -2; }
+  if (!net_host_allowed(host)) { snprintf(g_net_msg, sizeof g_net_msg, "host not allowed: %s (allow it with --net-allow=%s, or build with --net-lan to reach a literal address on the local network)", host, host); return -2; }
   return 0;
 }
 // Connect with a deadline. Returns NET_BAD_FD with g_net_msg set on failure.
@@ -24083,6 +24157,108 @@ char* ruu_std_net_tcp_recv(int64_t fdv, int64_t max) {
   return std_ok_ptr(out);
 }
 int64_t ruu_std_net_tcp_close(int64_t fdv) { net_fd_t fd = (net_fd_t)fdv; net_unreg(fd); net_sock_close(fd); return 0; }
+// A listening socket on every interface. SO_REUSEADDR so a restart is not refused with EADDRINUSE by
+// the TIME_WAIT of the connection before it; non-blocking so accept can be given a budget.
+char* ruu_std_net_tcp_listen(int64_t port) {
+  if (port < 1 || port > 65535) return std_err("std::bad_arg", "the port must be 1..65535");
+  if (!net_sys_init()) return std_err("net::io", "could not initialize sockets");
+  net_fd_t s = socket(AF_INET, SOCK_STREAM, 0);
+  if (s == NET_BAD_FD) return std_err("net::io", "could not create a listening socket");
+  int one = 1;
+  setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char*)&one, (socklen_t)sizeof one);
+  struct sockaddr_in a; memset(&a, 0, sizeof a);
+  a.sin_family = AF_INET;
+  a.sin_port = net_htons((unsigned short)port);
+  a.sin_addr.s_addr = net_htonl((unsigned int)INADDR_ANY);
+  if (bind(s, (const void*)&a, (socklen_t)sizeof a) != 0) {
+    net_sock_close(s);
+    snprintf(g_net_msg, sizeof g_net_msg, "cannot bind port %d (another program may be using it)", (int)port);
+    return std_err("net::bind", g_net_msg);
+  }
+  if (listen(s, 16) != 0) { net_sock_close(s); return std_err("net::io", "cannot listen on the socket"); }
+  (void)net_nonblock(s);
+  if (net_reg(s) != 0) { net_sock_close(s); return std_err("net::io", "too many open sockets"); }
+  return std_ok_i64((int64_t)s);
+}
+// One connection from a listener, waiting at most ms. The budget is the caller's because a program
+// that draws calls this once a frame: the fixed ten seconds tcp_recv waits would be ten seconds of a
+// frozen screen. Err(std::timeout) means nobody connected yet, which is not a failure.
+char* ruu_std_net_tcp_accept(int64_t lfd, int64_t ms) {
+  if (ms < 0) ms = 0;
+  if (ms > 600000) ms = 600000;
+  net_fd_t l = (net_fd_t)lfd;
+  long long deadline = net_now_ms() + (long long)ms;
+  int w = net_wait(l, POLLIN, deadline);
+  if (w == 0) return std_err("std::timeout", "no connection arrived within the timeout");
+  if (w < 0) return std_err("net::io", "waiting on the listener failed");
+  struct sockaddr_in peer; socklen_t pl = (socklen_t)sizeof peer;
+  net_fd_t c;
+  for (;;) {
+    c = accept(l, (void*)&peer, &pl);
+    if (c >= 0) break;
+    if (net_intr()) continue;
+    return std_err("net::io", "accepting the connection failed");
+  }
+  if (net_reg(c) != 0) { net_sock_close(c); return std_err("net::io", "too many open sockets"); }
+  (void)net_nonblock(c);
+  return std_ok_i64((int64_t)c);
+}
+// tcp_recv with the caller's own budget. Same answer on a closed peer: Ok with empty bytes.
+char* ruu_std_net_tcp_recv_ms(int64_t fdv, int64_t max, int64_t ms) {
+  if (max < 1) max = 1;
+  if (max > NET_MAX_REPLY) max = NET_MAX_REPLY;
+  if (ms < 0) ms = 0;
+  if (ms > 600000) ms = 600000;
+  long long deadline = net_now_ms() + (long long)ms;
+  net_fd_t fd = (net_fd_t)fdv;
+  char* out = (char*)malloc(8 + (size_t)max);
+  if (!out) return std_err("net::io", "out of memory for a read");
+  ssize_t k;
+  for (;;) {
+    k = recv(fd, out + 8, (size_t)max, 0);
+    if (k >= 0) break;
+    if (net_intr()) continue;
+    if (net_again()) {
+      int w = net_wait(fd, POLLIN, deadline);
+      if (w == 0) { free(out); return std_err("std::timeout", "no data within the timeout"); }
+      if (w < 0) { free(out); return std_err("net::io", "poll failed"); }
+      continue;
+    }
+    free(out); return std_err("net::io", "recv failed");
+  }
+  int64_t n = (int64_t)k;
+  memcpy(out, &n, 8);
+  return std_ok_ptr(out);
+}
+// The IPv4 address a peer on this network can reach. Asked of the routing table rather than the
+// interface list: connect() on a datagram socket sets the peer and sends nothing, and getsockname
+// then answers the local address the route would use - which is the one a sender has to type. The
+// interface-list way (getifaddrs) needs a struct layout this translation unit would carry by hand.
+char* ruu_std_net_local_ip(void) {
+  if (!net_sys_init()) return std_err("net::io", "could not initialize sockets");
+  const char* probes[2]; probes[0] = "8.8.8.8"; probes[1] = "1.1.1.1";
+  int i;
+  for (i = 0; i < 2; i++) {
+    net_fd_t s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s == NET_BAD_FD) continue;
+    struct sockaddr_in peer; memset(&peer, 0, sizeof peer);
+    peer.sin_family = AF_INET;
+    peer.sin_port = net_htons(53);
+    peer.sin_addr.s_addr = net_inet_addr(probes[i]);
+    if (connect(s, (const void*)&peer, (socklen_t)sizeof peer) == 0) {
+      struct sockaddr_in self; socklen_t sl = (socklen_t)sizeof self;
+      if (getsockname(s, (void*)&self, &sl) == 0 && self.sin_family == AF_INET) {
+        unsigned int h = net_ntohl(self.sin_addr.s_addr);
+        char out[32];
+        net_sock_close(s);
+        snprintf(out, sizeof out, "%u.%u.%u.%u", (unsigned)((h >> 24) & 255u), (unsigned)((h >> 16) & 255u), (unsigned)((h >> 8) & 255u), (unsigned)(h & 255u));
+        return std_ok_ptr(dup_range(out, strlen(out)));
+      }
+    }
+    net_sock_close(s);
+  }
+  return std_err("net::no_addr", "this device has no IPv4 address on a network");
+}
 
 // --- websocket framing (RFC 6455 client, ws:// and wss://) ---
 static void net_b64(const unsigned char* in, size_t n, char* out) {
@@ -25937,6 +26113,13 @@ char* ruu_std_fs_append_text(const char* p, const char* s) {
   char* err = NULL; char* a = fs_abs(p, &err);
   if (!a) return err;
   int en = 0; int ok = fs_write_all(a, (const unsigned char*)s, strlen(s), O_APPEND, &en);
+  free(a);
+  return ok ? fs_unit() : fs_errno(en, p);
+}
+char* ruu_std_fs_append_bytes(const char* p, const char* blk) {
+  char* err = NULL; char* a = fs_abs(p, &err);
+  if (!a) return err;
+  int en = 0; int ok = fs_write_all(a, (const unsigned char*)crypto_data((char*)blk), (size_t)crypto_len(blk), O_APPEND, &en);
   free(a);
   return ok ? fs_unit() : fs_errno(en, p);
 }
