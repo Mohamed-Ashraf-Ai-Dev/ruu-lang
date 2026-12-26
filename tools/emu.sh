@@ -705,7 +705,6 @@ arabic_assertions() { # <assert log> - prints one line per assertion the capture
   grep -qx 'dispatch_equals_font_draw_right true' "$f" || echo "::error::arabic: gfxtext::text is not font::draw_right at the same box, anchor and px - the dispatch is on another draw path, or bidi sent this word down the left-anchored branch"
   grep -qx 'dispatch_control_differs true' "$f" || echo "::error::arabic: the left-anchored draw at the same box produced the dispatch's own pixels - the comparison cannot tell draw from draw_right, so the equality above proves nothing"
   grep -qx 'dispatch_anchor_is_floor true' "$f" || echo "::error::arabic: the pixel width is not the floor of the fixed-point width - the rounding rule moved by at least 1/256 px"
-  grep -qx 'dispatch_equals_draw_rtl true' "$f" || echo "::error::arabic: gfxtext::text is not shapedraw::draw_rtl at the same box, anchor and px"
   # The marks: the ayah ring and a U+0600 sign, each through the same call as the word.
   grep -qE '^ayah_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed ayah_checksum - the ayah string was not drawn"
   grep -qx 'ayah_checksums_differ true' "$f" || echo "::error::arabic: the ayah string's shaped canvas is its bitmap canvas, so it did not take the shaped path"

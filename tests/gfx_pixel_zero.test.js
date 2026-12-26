@@ -25,20 +25,26 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 // Every site that compares a pixel getter with 0, with the sentence that justifies it. A new one
 // fails this test until somebody writes that sentence, which is the point.
+//
+// A SITE IS ITS CODE, NOT ITS LINE NUMBER. These entries were keyed on file:line, and the Arabic series
+// moved two of them - examples/gfx/gfx_fb_selftest.ruu:39 -> 41 and examples/canvas/api_check.ruu:419
+// -> 502 - without touching a single comparison, so the list reported two ghosts and two strangers at
+// once while nothing about the code had changed. A line number is a position; the source line is the
+// identity. The line is still reported when a check fails, so a reader can go straight to it.
 const ALLOWED = [
   {
     file: 'examples/gfx/gfx_selftest.ruu',
-    line: 39,
+    text: 'bad += check("outside reads 0", gfx::px_get(&c, -1, 0) == 0 && gfx::px_get(&c, 20, 0) == 0);',
     why: "asserts px_get's own out-of-bounds contract: -1 and 20 on a 20-wide canvas are outside it, and 0 is what the getter returns there",
   },
   {
     file: 'examples/gfx/gfx_fb_selftest.ruu',
-    line: 39,
+    text: 'bad += check("outside reads 0", gfx_fb::px_get(&c, -1, 0) == 0 && gfx_fb::px_get(&c, 20, 0) == 0);',
     why: 'the same out-of-bounds contract for the gfx_fb framebuffer module',
   },
   {
     file: 'examples/canvas/api_check.ruu',
-    line: 419,
+    text: 'check("set_pixel/pixel", canvas::pixel(d, 1, 2) == 4278190335 && canvas::pixel(d, 0, 0) == 0);',
     why: 'a different surface: the 2D canvas\'s fresh pixel really is 0 (transparent), and the same line asserts opaque red as 0xFF0000FF',
   },
 ];
@@ -69,7 +75,7 @@ for (const path of walk(root, [])) {
 }
 
 test('every pixel-against-zero comparison is one somebody justified', () => {
-  const unexplained = sites.filter((s) => !ALLOWED.some((a) => a.file === s.file && a.line === s.line));
+  const unexplained = sites.filter((s) => !ALLOWED.some((a) => a.file === s.file && a.text === s.text));
   assert.deepEqual(
     unexplained.map((s) => `${s.file}:${s.line}  ${s.text}`),
     [],
@@ -79,15 +85,15 @@ test('every pixel-against-zero comparison is one somebody justified', () => {
 });
 
 test('the allow-list still describes real sites, so it cannot rot into a list of ghosts', () => {
-  const missing = ALLOWED.filter((a) => !sites.some((s) => s.file === a.file && s.line === a.line));
+  const missing = ALLOWED.filter((a) => !sites.some((s) => s.file === a.file && s.text === a.text));
   assert.deepEqual(
-    missing.map((a) => `${a.file}:${a.line}  (${a.why})`),
+    missing.map((a) => `${a.file}  (${a.why})\n    no longer reads: ${a.text}`),
     [],
-    'listed sites that no longer compare a pixel with 0 - the code moved or the comparison went, and the entry should go with it:\n  ' +
-      missing.map((a) => `${a.file}:${a.line}`).join('\n  '),
+    'listed sites that no longer compare a pixel with 0 - the code changed or the comparison went, and the entry should go with it:\n  ' +
+      missing.map((a) => `${a.file}`).join('\n  '),
   );
 });
 
 test('every allowed site carries a reason', () => {
-  for (const a of ALLOWED) assert.ok(a.why && a.why.length > 20, `${a.file}:${a.line} has no reason written for it`);
+  for (const a of ALLOWED) assert.ok(a.why && a.why.length > 20, `${a.file} has no reason written for it`);
 });

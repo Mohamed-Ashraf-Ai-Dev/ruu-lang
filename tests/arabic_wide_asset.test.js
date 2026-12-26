@@ -1,10 +1,17 @@
-// The wide Arabic subset is an evidence asset, not the app font. This test keeps its numbers honest.
+// The wide Arabic asset and the app font are THE SAME BYTES as of d2c8a053, and this test keeps that
+// fact and its numbers honest rather than the older story.
 //
 // tests/arabic_hb/wide/amiri_subset_wide.ttf covers U+0600-06FF, U+0750-077F, U+08A0-08FF and
-// U+1EE00-1EFFF on top of the shipped ranges. It is not swapped into the four font_data.ruu
-// modules: it costs +123 KiB in an APK and standard Arabic, Persian and Urdu are already inside the
-// shipped subset (tests/arabic_hb/wide/README.md has the cost table). What it buys is proof that
-// the pipeline can carry those ranges, and a font to judge when someone needs them.
+// U+1EE00-1EFFF. The series needed those ranges ON THE DEVICE - the ayah ring's marks and the
+// Extended-A stack are drawn by the app, not by an evidence fixture - so 3df1b6e7 widened the shipped
+// face and d2c8a053 made examples/kit-demo-ar/amiri_subset.ttf the --font-full build. Both files now
+// hash to 33df3455e8d1a3b75709715956b8a4d2c2079d0afe35a07e34faf589a9d76d88 at 414336 B, so the
+// audit's "added" column is 0 for every range BY CONSTRUCTION: it is comparing the face with itself.
+// What this file still proves is the thing worth proving - the face the app carries has those four
+// ranges, and its own sha and glyph count are the ones measured - and the numbers below are that
+// measurement rather than a superset claim. The old paragraph here said the asset "is not swapped
+// into the four font_data.ruu modules"; it was swapped, and a comment that says otherwise is how the
+// 230/0/0 numbers survived two commits past the change that moved them.
 //
 // The audit reads the asset with fontTools and shapes with uharfbuzz, so it needs no Ruu backend.
 import test from 'node:test';
@@ -35,11 +42,12 @@ test('wide subset: coverage counted from the fonts, so the number belongs to the
   // Counted from the two cmaps and not from the Unicode database. The old enumeration asked the
   // interpreter which codepoints were assigned, so the same 414336 B file read 84 assigned / 37 wide
   // under Unicode 13 and 96 / 38 under Unicode 15 - a number that moved when the toolchain moved. The
-  // family's ceiling is what RUU_AMIRI_FULL adds; what is pinned here is what this build carries and
-  // what the shipped font carries, and the interpreter's version is printed as provenance only.
-  assert.match(out, /Arabic\s+wide\s+255\s+shipped\s+230\s+added\s+25/, out.slice(-900));
-  assert.match(out, /Arabic Extended-A\s+wide\s+38\s+shipped\s+0\s+added\s+38/, out.slice(-900));
-  assert.match(out, /Arabic Math\s+wide\s+143\s+shipped\s+0\s+added\s+143/, out.slice(-900));
+  // two cmaps are now the same file's (d2c8a053), so "shipped" equals "wide" and "added" is 0: what is
+  // pinned is that the face the app carries covers all four ranges at these counts, and the
+  // interpreter's version is printed as provenance only.
+  assert.match(out, /Arabic\s+wide\s+255\s+shipped\s+255\s+added\s+0/, out.slice(-900));
+  assert.match(out, /Arabic Extended-A\s+wide\s+38\s+shipped\s+38\s+added\s+0/, out.slice(-900));
+  assert.match(out, /Arabic Math\s+wide\s+143\s+shipped\s+143\s+added\s+0/, out.slice(-900));
   assert.match(out, /Arabic Supplement\s+wide\s+48\s+shipped\s+48\s+added\s+0/, out.slice(-900));
   assert.match(out, /provenance: unicodedata \d+\.\d+\.\d+ \(printed, not counted\)/, out.slice(-900));
 });
