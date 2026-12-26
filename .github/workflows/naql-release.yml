@@ -41,7 +41,7 @@ on:
       key_alias:
         description: alias inside the keystore that signs the release
         required: false
-        default: release
+        default: naql
 
 permissions:
   contents: read
