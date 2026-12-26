@@ -111,8 +111,12 @@ pub fn cancel_rect(w: int32, h: int32) -> Rect {
 pub fn m3_send_card_h(w: int32) -> int32 {
   return k(w, 260) + k(w, 260) + k(w, 2);
 }
+// The band under the card holds the hint, or a two-line error. It is a fixed height on purpose: it
+// is the only way the button below it cannot move, and the drawing and the tap target read the same
+// number instead of each computing their own.
+pub fn m3_send_hint_h(w: int32) -> int32 { return k(w, 150); }
 pub fn m3_send_top(w: int32, h: int32) -> int32 {
-  let block_h = m3_send_card_h(w) + k(w, 50) + k(w, 60) + k(w, 40) + k(w, 128);
+  let block_h = m3_send_card_h(w) + k(w, 50) + m3_send_hint_h(w) + k(w, 40) + k(w, 128);
   return k(w, 144) + (h - k(w, 144) - k(w, 160) - block_h) / 2;
 }
 pub fn m3_send_file_rect(w: int32, h: int32) -> Rect {
@@ -122,7 +126,7 @@ pub fn m3_send_addr_rect(w: int32, h: int32) -> Rect {
   return Rect { x: m3m(w), y: m3_send_top(w, h) + k(w, 260), w: m3cw(w), h: k(w, 260) };
 }
 pub fn m3_send_go_rect(w: int32, h: int32) -> Rect {
-  return Rect { x: m3m(w), y: m3_send_top(w, h) + m3_send_card_h(w) + k(w, 50) + k(w, 60) + k(w, 40), w: m3cw(w), h: k(w, 128) };
+  return Rect { x: m3m(w), y: m3_send_top(w, h) + m3_send_card_h(w) + k(w, 50) + m3_send_hint_h(w) + k(w, 40), w: m3cw(w), h: k(w, 128) };
 }
 // The digest band is reserved whether or not the digest has arrived yet. A control that jumps while
 // an operation is running is a control a thumb misses.
@@ -1004,7 +1008,7 @@ pub fn send_m3(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &st
   let row2 = k(w, 260);
   let card_h = m3_send_card_h(w);
   let hsize = dp(w, m3::body_medium());
-  let hint_h = fonts::ar_line(f, hsize) * 2;
+  let hint_h = m3_send_hint_h(w);
   let btn_h = k(w, 128);
   let top = m3_send_top(w, h);
 
@@ -1180,7 +1184,14 @@ pub fn result_m3(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &
     else { m3::icon_cross(c, w / 2, k(w, 560), k(w, 40), k(w, 15), okink); }
   }
 
-  fonts::ar_center(c, f, if received { "وصل الملف" } else { "تم الإرسال" }, w / 2, k(w, 780) + fonts::ar_base(f, 0, dp(w, m3::headline_small())), dp(w, m3::headline_small()), m3::on_surface());
+  // Two outcomes, two headings. A red cross under the words "the send completed" reads as the app
+  // not knowing what it just did, so a mismatch never gets a heading that says the job was done.
+  let head = if a.matched {
+    if received { "وصل الملف" } else { "تم الإرسال" }
+  } else {
+    if received { "الملف وصل بس التحقق فشل" } else { "الملف اتنقل بس التحقق فشل" }
+  };
+  fonts::ar_center(c, f, head, w / 2, k(w, 780) + fonts::ar_base(f, 0, dp(w, m3::headline_small())), dp(w, m3::headline_small()), m3::on_surface());
   let line = if a.matched { "البصمة متطابقة على الجهازين" } else { "البصمة مختلفة" };
   fonts::ar_center(c, f, line, w / 2, k(w, 900) + fonts::ar_base(f, 0, dp(w, m3::body_medium())), dp(w, m3::body_medium()), if a.matched { m3::primary() } else { m3::error() });
 
