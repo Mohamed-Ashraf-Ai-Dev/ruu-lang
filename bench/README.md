@@ -13,6 +13,26 @@ node bench/run.mjs --no-interp    # skip the interpreter column
 node bench/run.mjs --reps=9       # more repetitions (min is reported)
 ```
 
+## Against C on one shape of work
+
+`bench/vs_c.mjs` answers a narrower question than the suite above: how much
+slower is Ruu than C at the same arithmetic in a tight loop. It times one shape
+at a time (`arith_int`, `arith_float`), prints the iteration count, the compiler
+and the flags beside the ratio, and is pinned by
+`tests/bench_vs_c_ratio.test.js`.
+
+```
+node bench/vs_c.mjs --quick          # 20M iterations, 3 reps, ~5 s
+node bench/vs_c.mjs                  # 200M iterations, 5 reps
+node bench/vs_c.mjs --with-interp    # also time the interpreter (slow)
+```
+
+It needs zig for the llvm backend (`RUU_ZIG`, or zig on PATH). There are two C
+baselines - `gcc -O2`, and `zig cc -O2`, which is the C toolchain the llvm
+backend links with - because the ratio moves with the C compiler as much as with
+anything else. Neither uses `-ffast-math`. Current numbers, the sensitivity
+across C baselines and the 10.4x correction are in docs/PERFORMANCE.md.
+
 ## Layout
 
 - `kernels/*.ruu` — the Ruu programs. Each accepts `quick` in os::args and

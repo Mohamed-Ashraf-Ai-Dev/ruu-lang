@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Benchmark kernel: a tight loop of INTEGER arithmetic - no calls, no allocation,
+// no memory traffic beyond the loop counter. Two independent Park-Miller LCG
+// chains so the loop is throughput-bound rather than one dependency chain.
+// Prints "RESULT <checksum>" so bench/vs_c.mjs can cross-check implementations.
+fn main() {
+  var n: uint64 = 200000000;
+  let args = os::args();
+  for a in args {
+    if a == "quick" { n = 20000000; }
+  }
+  var x: uint64 = 123456789;
+  var y: uint64 = 987654321;
+  var i: uint64 = 0;
+  while i < n {
+    x = (x + 1) % 2147483647;
+    y = (y * 48271) % 2147483647;
+    i += 1;
+  }
+  print("RESULT {(x + y) % 1000003}");
+}
