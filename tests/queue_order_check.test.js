@@ -1,0 +1,56 @@
+// A QUEUE ENTRY THAT IS NOT IN THE ORDER IS NOT A QUEUE POSITION, IT IS A NOTE. canvas-units was
+// routed, written into QUEUE.md and then sat below the fold while 65 commits went past, because the
+// list the lane executes from is the ORDER line and the entry was not on it. So the two lists are
+// checked against each other, and the check is proved in both directions here.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const dir = mkdtempSync(join(tmpdir(), 'queue-order-'));
+test.after(() => rmSync(dir, { recursive: true, force: true }));
+
+let n = 0;
+function check(text) {
+  const file = join(dir, `q-${n++}.md`);
+  writeFileSync(file, text);
+  const r = spawnSync(process.execPath, [join(root, 'tools/ci/queue-order-check.mjs'), '--file', file], { encoding: 'utf8' });
+  return { status: r.status, out: `${r.stdout}${r.stderr}` };
+}
+
+const live = (order, entries) => `# Queue\n\nORDER: ${order}\n\n${entries}\n\n## History from 25 Dec (below)\n- feat/already-landed 1234abcd\n`;
+
+test('RED when a live entry is not in the ORDER line, and the message names it', () => {
+  const v = check(live('fix/aaa -> fix/bbb', '- READY: fix/aaa 1111aaaa\n- READY: fix/bbb 2222bbbb\n- READY: canvas-units-recut 2af650eb'));
+  assert.equal(v.status, 1, v.out);
+  assert.match(v.out, /1 of 3 live entries/);
+  assert.match(v.out, /canvas-units-recut/);
+});
+
+test('GREEN when every live entry appears in the ORDER line', () => {
+  const v = check(live('fix/aaa -> fix/bbb -> canvas-units-recut', '- READY: fix/aaa\n- READY: fix/bbb\n- READY: canvas-units-recut'));
+  assert.equal(v.status, 0, v.out);
+  assert.match(v.out, /OK - all 3 live entries/);
+});
+
+test('GREEN on an entry matched by its sha, and on a landed or held one, because neither is an omission', () => {
+  const v = check(live('fix/aaa 1111aaaa1111', '- READY: fix/aaa 1111aaaa1111bbbb\n- LANDED 26 Dec: fix/zzz\n- HELD BY THE PARENT: guard/nope, do not open'));
+  assert.equal(v.status, 0, v.out);
+  assert.match(v.out, /settled {2}fix\/zzz/);
+});
+
+test('RED when there is no ORDER line at all, because then every entry is a note', () => {
+  const v = check(`# Queue\n\n- READY: fix/aaa\n`);
+  assert.equal(v.status, 1, v.out);
+  assert.match(v.out, /no ORDER line/);
+});
+
+test('RED when it cannot see any entries, because that is not the same as the queue being empty', () => {
+  const v = check(`# Queue\n\nORDER: nothing\n\nNo bullets here.\n`);
+  assert.equal(v.status, 1, v.out);
+  assert.match(v.out, /no entries found/);
+});
