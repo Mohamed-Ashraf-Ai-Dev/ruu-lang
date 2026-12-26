@@ -361,28 +361,28 @@ fn tap(a: &mut state::App, w: int32, h: int32, x: int64, y: int64) {
     else if ui::hit(ui::home_recv_rect(w, h), x, y) { start_receive(a); }
     else if ui::hit(ui::m3_exit_rect(w, h), x, y) { a.screen = state::EXIT; }
   } else if a.screen == state::SEND {
-    if ui::hit(ui::back_rect(w, h), x, y) { go_home(a); }
-    else if ui::hit(ui::send_file_rect(w, h), x, y) { pick_file(a); }
-    else if ui::hit(ui::send_addr_rect(w, h), x, y) {
+    if ui::hit(ui::m3_back_rect(w, h), x, y) { go_home(a); }
+    else if ui::hit(ui::m3_send_file_rect(w, h), x, y) { pick_file(a); }
+    else if ui::hit(ui::m3_send_addr_rect(w, h), x, y) {
       a.editing = true;
       android::keyboard_clear();
       android::keyboard_show();
-    } else if ui::hit(ui::send_go_rect(w, h), x, y) {
+    } else if ui::hit(ui::m3_send_go_rect(w, h), x, y) {
       if string::byte_len(a.file_name) > 0 && string::byte_len(a.peer) > 0 { start_send(a); }
     }
   } else if a.screen == state::SENT || a.screen == state::RECEIVED {
-    if ui::hit(ui::result_done_rect(w, h), x, y) { go_home(a); }
+    if ui::hit(ui::m3_result_done_rect(w, h), x, y) { go_home(a); }
   } else if a.screen == state::RECEIVE {
-    if ui::hit(ui::back_rect(w, h), x, y) { go_home(a); }
+    if ui::hit(ui::m3_back_rect(w, h), x, y) { go_home(a); }
   } else if a.screen == state::EXIT {
-    if ui::hit(ui::exit_confirm_rect(w, h), x, y) {
+    if ui::hit(ui::m3_exit_confirm_rect(w, h), x, y) {
       // the only way out of the app is this screen, and it says so before it does it
       match channel::finish() { Ok(b) => {}, Err(e) => {} }
-    } else if ui::hit(ui::exit_cancel_rect(w, h), x, y) {
+    } else if ui::hit(ui::m3_exit_cancel_rect(w, h), x, y) {
       a.screen = state::HOME;
     }
   } else if a.screen == state::SENDING || a.screen == state::RECEIVING {
-    if ui::hit(ui::cancel_rect(w, h), x, y) { cancel_transfer(a); }
+    if ui::hit(ui::m3_cancel_rect(w, h, string::byte_len(a.digest) > 0), x, y) { cancel_transfer(a); }
   }
 }
 

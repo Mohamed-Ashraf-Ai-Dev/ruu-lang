@@ -145,7 +145,7 @@ fn main() {
   else if which == "b" { ui::home_b(&mut c, &f, w, h, &a, &recent, &ip); }
   else if which == "c" { ui::home_c(&mut c, &f, w, h, &a, &recent, &ip); }
   else if which == "m3" { ui::home_m3(&mut c, &f, w, h, &a, &recent, &ip); }
-  else if which == "m3exit" { ui::exit_m3(&mut c, &f, w, h, &a); }
+  else if which == "m3exit" { ui::exit_m3(&mut c, &f, w, h, &a, &recent, &ip); }
   else if which == "m3send" { ui::send_m3(&mut c, &f, w, h, &a); }
   else if which == "m3sending" { ui::sending_m3(&mut c, &f, w, h, &a); }
   else if which == "m3sent" { ui::result_m3(&mut c, &f, w, h, &a, false, now); }
