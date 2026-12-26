@@ -15,8 +15,11 @@ struct WeatherArgs {
 
 fn weather(a: WeatherArgs) -> string { return a.city + " for " + to_string(a.days) + " days"; }
 
-let description = agent_tool::tool("weather", "Forecast for a city",
-  WeatherArgs { city: "", days: 0, celsius: true, note: none });
+fn main() {
+  let description = agent_tool::tool("weather", "Forecast for a city",
+    WeatherArgs { city: "", days: 0, celsius: true, note: none });
+  print(description);
+}
 ```
 
 gives

@@ -6,12 +6,26 @@ and replays it from the transcript alone, without calling the model or running t
 ```ruu
 import agent_replay;
 
-var s = agent_replay::record("run.txt")?;          // or agent_replay::replay("run.txt")?
-let n = agent_replay::request(&mut s, "tool:add", "2 3")?;
-var out = "";
-if agent_replay::recording(&s) { out = agent_replay::response(&mut s, n, add("2 3"))?; }
-else { out = agent_replay::response(&mut s, n, "")?; }
-agent_replay::finish(&s)?;
+fn add(payload: string) -> string { return payload; }
+
+fn run(path: string) -> Result<string> {
+  var s = agent_replay::replay(path)?;               // or agent_replay::record(path)?
+  let n = agent_replay::request(&mut s, "tool:add", "2 3")?;
+  // The mode is read once, before the response: `recording(&s)` borrows the session shared, and
+  // `response(&mut s, ...)` borrows it mutably, so the flag cannot be asked for inside the branch.
+  let recording = agent_replay::recording(&s);
+  var out = agent_replay::response(&mut s, n, "")?;   // a replay returns what was recorded
+  if recording { out = agent_replay::response(&mut s, n, add("2 3"))?; }
+  agent_replay::finish(&mut s)?;
+  return core::ok(out);
+}
+
+fn main() {
+  match run("run.txt") {
+    Ok(out) => print(out),
+    Err(e) => print(e.code + ": " + e.message),
+  }
+}
 ```
 
 - `record(path)` empties the transcript and appends one line per step: `<kind>\t<payload>\t<result>`.
