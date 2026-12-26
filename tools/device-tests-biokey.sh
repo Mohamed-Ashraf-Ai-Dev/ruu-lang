@@ -41,7 +41,7 @@ APK="${RUU_DEVICE_APK:-}"
 WAIT_S="${RUU_WAIT_S:-180}"
 if [ -n "${RUU_DEVICE_OUT:-}" ]; then SHOTS="$RUU_DEVICE_OUT/biokey"
 elif [ -n "${SHOTS_DIR:-}" ]; then SHOTS="$SHOTS_DIR"
-else SHOTS="shots-biokey"; fi
+else SHOTS="$(mktemp -d "${TMPDIR:-/tmp}/ruu-device-XXXXXX")"; fi
 mkdir -p "$SHOTS"
 LOG="$SHOTS/log.txt"
 : > "$LOG"
