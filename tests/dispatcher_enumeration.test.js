@@ -280,6 +280,12 @@ const EXPECTED = [
     "t.k",
     "SILENT",
     1
+  ],
+  [
+    "compiler/types/types.js",
+    "t.type",
+    "SILENT",
+    1
   ]
 ];
 

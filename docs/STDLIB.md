@@ -138,8 +138,8 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 410 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
-img 10, io 7, json 23, math 41, mz 16, net 17, os 9, path 9, process 2, rand 6, reflect 2, rx 7, sdl 7,
+function. 411 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
+img 10, io 7, json 23, math 41, mz 16, net 17, os 9, path 9, process 2, rand 6, reflect 3, rx 7, sdl 7,
 sql 24, string 46, testing 11, text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
@@ -517,6 +517,11 @@ slots and int64 arrays for programs built with the wasm or html target. They are
 `reflect::variant_name(e) -> string` gives the name of the variant an enum value holds:
 `Color::Blue(3)` is `"Blue"`, `Color::Red` is `"Red"`, a `Result` is `"Ok"` or `"Err"`. That is all
 of the variant half.
+
+`reflect::field_types(s) -> Vec<string>` gives the static type of each field, in the same order, as
+the compiler decided it: `?string`, `Vec<string>`, `[int64; 3]`. It answers on the interpreter and
+`js` as well as the compiled backends, and it is what `agent_tool` builds a JSON schema from, so a
+tool's description and its handler cannot disagree.
 
 `reflect::field_names(s) -> Vec<string>` gives a struct value's field names in declaration order,
 whatever order the literal wrote them in (`P { m: true, z: 1 }` still gives `z`, `m`). A generic

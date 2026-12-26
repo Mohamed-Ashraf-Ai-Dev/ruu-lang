@@ -51,7 +51,10 @@ test('MODULES lists every module file and each one registers functions', () => {
   // mz:: (16: gzip, gunzip, zlib, deflate, inflate and the zip reader/writer) and rx:: (7: compile,
   // match, groups, start, end, name_index, free) came with the two vendored binds, taking 378 to 401.
   // Both are registered on every backend even where they answer Err, so a program typechecks there.
-  assert.equal(names.length, 410, `expected the 410 documented functions, got ${names.length}`);
+  // reflect::field_types was the 411th: the static type of each struct field, on the interpreter and
+  // js as well as the compiled backends, documented in docs/STDLIB.md's reflect section, whose tally
+  // says reflect 3.
+  assert.equal(names.length, 411, `expected the 411 documented functions, got ${names.length}`);
   for (const prefix of ['core::', 'collections::', 'math::', 'string::', 'io::', 'fs::', 'time::', 'json::', 'binary::', 'testing::', 'img::', 'text::', 'sql::', 'process::', 'ffi::', 'float::', 'path::', 'rand::', 'mz::', 'rx::', 'sdl3::']) {
     assert.ok(names.some((n) => n.startsWith(prefix)), `no functions registered for ${prefix}`);
   }

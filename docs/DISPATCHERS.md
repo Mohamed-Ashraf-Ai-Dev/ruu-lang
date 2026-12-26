@@ -6,8 +6,8 @@ the borrow checker never saw it. Eight kinds were being skipped that way. The fi
 the same shape is now in the checker, the interpreter and the ownership pass.
 
 This is the rest of them. Every `switch` in `compiler/` whose subject is a node kind - `X.type`,
-`t.k`, `t.kind` - is listed below: 47 sites in all, 28 that stop an unknown kind and
-19 that answer it with a default. `tests/dispatcher_enumeration.test.js` re-derives this list from
+`t.k`, `t.kind` - is listed below: 48 sites in all, 28 that stop an unknown kind and
+20 that answer it with a default. `tests/dispatcher_enumeration.test.js` re-derives this list from
 the source and fails when it changes, so a new dispatcher or a removed guard cannot land quietly.
 
 Two verdicts need a word. CAUGHT means an unknown kind stops the compiler or is refused. SILENT means
@@ -63,6 +63,7 @@ default that refuses is a missing feature and a default that allows is a hole.
 | 45 | `compiler/audit/audit.js:91` | `switch (node.type)` | SILENT | walks the children: the switch adds the findings this pass knows and the generic loop after it recurses into everything else, so an unknown node kind is still visited and its children are still audited. The audit is advisory, not a gate. |
 | 46 | `compiler/audit/audit.js:321` | `switch (s.type)` | SILENT | default walks the statement, so children are still visited and nothing is skipped. |
 | 47 | `compiler/audit/audit.js:411` | `switch (e.type)` | SILENT | default walks the expression and returns null: children visited, no taint carried. |
+| 48 | `compiler/types/types.js:41` | `switch (t.type)` | SILENT | renders a syntax type for a message: `default` answers `t.type ?? 'unknown'`, so an unknown syntax type prints its own name instead of nothing. Diagnostic text only, and it is what lets `reflect::field_types` say `?string` or `Vec<string>` at all. |
 
 ## What this list says is worth fixing
 
