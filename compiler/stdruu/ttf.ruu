@@ -610,6 +610,39 @@ pub struct PosAdj {
                          // decides which glyph of the pair is the child that carries the offset
 }
 
+// One glyph's adjustment, as a value rather than as a view into the twelve arrays. This exists so a
+// program, a test or a diagnostic can print what the GPOS walk decided for glyph k without PosAdj
+// exposing its parallel lists: the lists are one value split twelve ways, and handing them out is how a
+// caller ends up building one the shaper cannot read. Copying the numbers out is the whole contract, so
+// every field here is readable and nothing in the module builds an Adj it does not mean.
+pub struct Adj {
+  pub xadv: int64,   // XAdvance: added to the glyph's own advance
+  pub xpl: int64,    // XPlacement
+  pub ypl: int64,    // YPlacement
+  pub att: int64,    // mark: index of the glyph it attaches to, -1 for none
+  pub adx: int64,    // mark: base anchor x minus mark anchor x
+  pub ady: int64,    // mark: base anchor y minus mark anchor y
+  pub cur: int64,    // cursive: index of the glyph whose exit this glyph's entry meets, -1 none
+  pub cex: int64,    // cursive: the parent's exit anchor (x, y)
+  pub cey: int64,
+  pub cenx: int64,   // cursive: this glyph's entry anchor (x, y)
+  pub ceny: int64,
+  pub crtl: int64,   // cursive: 1 when the lookup carried RightToLeft, 0 when it did not
+}
+
+// The adjustment for glyph k, copied out. Out of range answers the same zeros an unpositioned glyph gets,
+// so a caller walking past the end of a run sees "no adjustment" rather than a trap.
+pub fn pos_adj_at(a: &PosAdj, k: int64) -> Adj {
+  if k < 0 || k >= a.xadv.len() as int64 {
+    return Adj { xadv: 0, xpl: 0, ypl: 0, att: 0, adx: 0, ady: 0, cur: 0, cex: 0, cey: 0, cenx: 0, ceny: 0, crtl: 0 };
+  }
+  let i = k as uint64;
+  return Adj {
+    xadv: a.xadv[i], xpl: a.xpl[i], ypl: a.ypl[i], att: a.att[i], adx: a.adx[i], ady: a.ady[i],
+    cur: a.cur[i], cex: a.cex[i], cey: a.cey[i], cenx: a.cenx[i], ceny: a.ceny[i], crtl: a.crtl[i],
+  };
+}
+
 // A positioned sequence. x runs left from the right edge (rtl) or right from the left edge, y is
 // screen-down from the baseline, both in 1/256 px; adv is each glyph's advance plus XAdvance; w is
 // the whole sequence's advance. xpl/att/adx/ady are exposed for a caller that has to place one
