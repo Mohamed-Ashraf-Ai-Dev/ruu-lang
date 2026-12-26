@@ -1419,6 +1419,14 @@ pub fn share_text() -> string {
 // when a program reaches loc_watch, and both a runtime grant - ask with perm_request("location").
 // A watch stops when the app leaves the foreground: a GPS listener behind another app is a battery
 // drain nobody asked for.
+//
+// THE FIRST FIX AFTER A WATCH STARTS MAY BE A POSITION THE DEVICE ALREADY HAD. A newly registered
+// LocationManager listener receives the provider's cached fix before any real update, so the first
+// fix can be a correct coordinate about a place the device left an hour ago - not an error, and not a
+// missing value, which is the worst pair. It carries its own age: Fix.age_ms is field 5 of the
+// loc.txt line, and a program that needs a fresh position must check it rather than trusting the
+// first fix it reads. Measured on an emulator: the first fix after loc_watch was Alexandria while
+// every fix pushed in that run was Cairo.
 
 pub struct Fix { pub count: int64, pub lat: float64, pub lon: float64, pub accuracy_m: int64, pub age_ms: int64, pub provider: string }
 

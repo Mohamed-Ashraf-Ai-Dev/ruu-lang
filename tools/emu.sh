@@ -717,11 +717,17 @@ arabic_stage() {
     FAILED=1
     return 1
   fi
-  # The picture this stage paints, best effort. A screencap that fails is logged and the stage
-  # carries on: a missing screenshot is not a failing assertion about Arabic.
-  if ! adb exec-out screencap -p > "$SHOTS/arabic.png" 2>/dev/null || [ ! -s "$SHOTS/arabic.png" ]; then
-    rm -f "$SHOTS/arabic.png"
-    echo "arabic: screencap produced no file; the stage has no picture and the assertions are unaffected" | tee -a "$SHOTS/taps.txt"
+  # The picture this stage paints, and its absence FAILS this stage. A capture whose failure is only
+  # logged is a capture nobody has looked at since the day it started failing, and the same adb
+  # produces every other picture in this file, all of them required. The assertions below read the
+  # logcat capture rather than this file, which is an argument for the assertions and not against the
+  # capture: if the picture proves nothing they do not, it should be deleted rather than tolerated.
+  # The same check shoot() applies to the app capture, and the same words.
+  adb exec-out screencap -p > "$SHOTS/arabic.png" || true
+  if ! python3 tools/png_ok.py "$SHOTS/arabic.png"; then
+    echo "::error::no usable screenshot of $pkg for 'arabic.png': $SHOTS/arabic.png is missing, empty, unreadable or a solid frame, so this stage has no picture to show for itself" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+    return 1
   fi
   log=$(wrapper_log "$pkg")
   printf '%s\n' "$log" > "$SHOTS/arabic.log"
