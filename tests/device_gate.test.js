@@ -297,3 +297,25 @@ test('every device script in the tree is one the runner actually runs', () => {
       `${f} is in the runner's list but has no case entry naming the example it drives`);
   }
 });
+
+// INVALID PASSES THE DEVICE JOB AND MUST NOT READ AS A PASS ANYWHERE ELSE. The job keeps not failing -
+// an emulator that refuses to be measured is not the program's fault - but a success is a claim, and
+// the only state GitHub renders as "not a pass" without failing is a SKIPPED job. So the device job
+// publishes the verdict word and a second job carries the claim, skipping itself on INVALID.
+test('the device verdict leaves the job, and the claim job is skipped on INVALID', () => {
+  const yml = readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8');
+  const job = yml.slice(yml.indexOf('  device-tests:'), yml.indexOf('  device-verdict-claim:'));
+  assert.match(job, /outputs:\s*\n\s*verdict: \$\{\{ steps\.devicegate\.outputs\.verdict \}\}/,
+    'the device job must publish the verdict word it read; a word that stays in a log can only be seen by a person');
+  assert.match(job, /id: devicegate/, 'the gate step must have the id the output names');
+  assert.match(job, /echo "verdict=\$state" >> "\$GITHUB_OUTPUT"/, 'the gate step must write the word to its output');
+
+  const claimAt = yml.indexOf('  device-verdict-claim:');
+  assert.ok(claimAt > 0, 'ci.yml must carry a device-verdict-claim job');
+  const claim = yml.slice(claimAt, claimAt + 1200);
+  assert.match(claim, /needs: \[device-tests\]/, 'the claim must depend on the device job');
+  assert.match(claim, /if: needs\.device-tests\.outputs\.verdict != 'INVALID'/,
+    'the claim job must be SKIPPED on INVALID: that is the only state that is visibly not a pass without failing');
+  assert.match(claim, /GREEN\) echo/, 'the claim job must pass only on GREEN');
+  assert.match(claim, /::error::/, 'any other verdict reaching the claim job must be a failure, not a silence');
+});
