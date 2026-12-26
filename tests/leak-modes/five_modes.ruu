@@ -1,0 +1,57 @@
+// The five-mode fixture: one program, five shapes, so the shapes are compared on one binary and one
+// counter rather than across five files that can drift apart.
+//
+// THE MODE NAMES SAY WHAT THEY DIFFER IN, which is the point of renaming them here. The fixture was
+// first written with `vec` and `veclocal`, and those two labels do not say what separates them: one
+// binds a local to a CALL that returns a Vec, the other builds the Vec in the same block. Two readings
+// were spent on that ambiguity before it was fixed, so the names now carry the distinction:
+//
+//   plain            a struct with no owned field: the runtime floor, flat at both sizes
+//   vec_inline       `Vec::from([...])` built in this block, dropped in this block
+//   vec_from_call    a local bound to a call that returns a Vec - the shape this fixture was written for
+//   struct_inline    a struct literal holding a Vec built in this block
+//   struct_from_call a local bound to a call that returns a struct with an owned field
+//
+// MEASURED on de424013, host x86_64, llvm, exact counter (tools/leak/mtrack_live.c), n=2000 against
+// n=4000, the floor subtracted by reporting plain beside the rest:
+//   plain             8 blocks / 4,232 B flat    0.00 / 0.00
+//   vec_inline        8 / 4,235 flat             0.00 / 0.00
+//   vec_from_call     8 / 4,230 flat             0.00 / 0.00   CLOSED by ab09f233 on 14 Dec
+//   struct_inline     4,008 / 100,238 -> 8,008 / 196,238   2.00 blocks / 48.00 B
+//   struct_from_call  8,008 / 164,233 -> 16,008 / 324,233  4.00 blocks / 80.00 B
+// `vec_from_call` read 2.00 blocks / 48.00 B on 11 Dec and reads zero now; bisected to ab09f233
+// "llvm: a returned Vec is the caller's, so a binding of one frees its header and its buffer", not
+// attributed by eye. The other three are untouched since 11 Dec.
+struct Holder { n: int32, xs: Vec<int32> }
+struct Plain { n: int32 }
+fn make_struct() -> Holder { return Holder { n: 1, xs: Vec::from([1 as int32, 2 as int32, 3 as int32]) }; }
+fn make_vec() -> Vec<int32> { return Vec::from([1 as int32, 2 as int32, 3 as int32]); }
+fn make_plain() -> Plain { return Plain { n: 7 }; }
+fn main() -> Result<()> {
+  let args = os::args();
+  let mode = args[0];
+  let n = string::parse_int(args[1])?;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    if mode == "struct_from_call" {
+      let h = make_struct();
+      if h.xs.len() > 0 { acc += 1; }
+    } else if mode == "vec_from_call" {
+      let v = make_vec();
+      if v.len() > 0 { acc += 1; }
+    } else if mode == "vec_inline" {
+      let v = Vec::from([1 as int32, 2 as int32, 3 as int32]);
+      if v.len() > 0 { acc += 1; }
+    } else if mode == "struct_inline" {
+      let h = Holder { n: 1, xs: Vec::from([1 as int32, 2 as int32, 3 as int32]) };
+      if h.xs.len() > 0 { acc += 1; }
+    } else if mode == "plain" {
+      let p = make_plain();
+      if p.n == 7 { acc += 1; }
+    }
+    i += 1;
+  }
+  print("{acc}");
+  return core::ok(());
+}
