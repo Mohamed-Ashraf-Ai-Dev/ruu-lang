@@ -17,9 +17,14 @@
 //   stmt=ExprStmt" and "RESULT field=name writes=1 bad=true ret=false stmts=2" - the local binding
 //   is a statement, so the store's value is judged as not built and both the box and the field stay.
 //
-// THE POST-0014 READING IS NOT TAKEN YET, so this file carries NO row in tools/leak/shapes.mjs: a pin
-// would be a number nobody measured. When 0014's bytes are measured on both trees the row goes in
-// with the reading that tree gives.
+// MEASURED ON 009b5674 WITH 0014 APPLIED (commit 3b084951), n=4000 and n=8000, the same instrument:
+//   n=4000 LIVE total=8007 bytes=48242      n=8000 LIVE total=16007 bytes=92242
+// IDENTICAL TO THE TREE WITHOUT 0014, so the predicate does not reach this shape at all: the store's
+// value here is a NAME, and the rule's built() excludes a Path by construction
+// ("const built = (v) => !!v && v.type !== 'Path' && freshStringValue(g, null, v, 0)"), so a field
+// assigned a local that holds a freshly built string is always bad, whatever the local holds.
+// That is why this shape leaks TWO blocks - the box and the field's own block - where the literal
+// shape leaks one, and why the direct form (b.name = k + "c", a Binary, not a Path) is flat.
 //
 // build: node bin/ruu.js build examples/leak/generic_field_local_bound_box.ruu --backend=llvm --cap=args --out=DIR
 // usage: generic_field_local_bound_box <n>
