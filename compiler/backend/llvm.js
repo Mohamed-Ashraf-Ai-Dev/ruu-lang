@@ -25789,9 +25789,14 @@ char* ruu_std_fs_read_text(const char* p, const char* file, int32_t line, int32_
   int ok = fs_read_all(a, &b, &n, &en);
   free(a);
   if (!ok) return fs_errno(en, p);
+  // THE NUL CHECK COMES FIRST, because the reference does. runtime.js's fs::read_text refuses a NUL
+  // before it decodes, so a file holding 00 ff 10 80 7f answers std::nul_in_string there; with the
+  // UTF-8 check in front, llvm and wasm answered fs::not_utf8 for the same bytes and the conformance
+  // lane read it as a mismatch (conformance/programs/67_fs_bytes.ruu, 26 Dec). A NUL is valid UTF-8,
+  // so this order costs nothing and the two backends now answer what the reference answers.
+  if (memchr(b, 0, n)) { free(b); return std_err("std::nul_in_string", "fs::read_text: " RUU_NUL_IN_STRING " - read the file with fs::read_bytes"); }
   if (!fs_valid_utf8(b, n)) { free(b); return fs_errv("fs::not_utf8", "file is not valid UTF-8: %s", p); }
   size_t from = (n >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF) ? 3 : 0;
-  if (memchr(b + from, 0, n - from)) { free(b); return std_err("std::nul_in_string", "fs::read_text: " RUU_NUL_IN_STRING " - read the file with fs::read_bytes"); }
   char* t = dup_range((const char*)b + from, n - from);
   free(b);
   return std_ok_ptr(t);
