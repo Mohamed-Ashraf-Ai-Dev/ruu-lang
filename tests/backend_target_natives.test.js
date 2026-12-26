@@ -7,11 +7,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { getBackend } from '../compiler/backend/index.js';
+// The reason sentences come from the std modules, not from a copy here. This file asserts what the
+// js build says when it refuses a trap-class call, and the whole point of std_refusals.js is that
+// there is one sentence per module; a second copy in a test would drift from it exactly the way the
+// hand-kept trap lists did.
+import { UNAVAILABLE_REASON as IMG_REASON } from '../std/image.js';
+import { UNAVAILABLE_REASON as TEXT_REASON } from '../std/text.js';
 
 const zig = getBackend('wasm').available().ok;
 const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
@@ -39,9 +45,9 @@ function build(src, backend, extra = []) {
   return { ...b, out };
 }
 
-for (const [name, src, cname, what] of [
-  ['img::decode', IMG, 'img::decode', 'img:: decodes with the vendored stb_image'],
-  ['text::font_load', TEXT, 'text::font_load', 'text:: shapes and rasterizes with vendored FreeType'],
+for (const [name, src, cname, what, reason] of [
+  ['img::decode', IMG, 'img::decode', 'img:: decodes with the vendored stb_image', IMG_REASON],
+  ['text::font_load', TEXT, 'text::font_load', 'text:: shapes and rasterizes with vendored FreeType', TEXT_REASON],
 ]) {
   test(`wasm refuses ${name} at the call, not at the linker`, { skip: !zig }, () => {
     const b = build(src, 'wasm');
@@ -51,7 +57,14 @@ for (const [name, src, cname, what] of [
     assert.doesNotMatch(b.stderr, /wasm-ld/, 'no linker output should reach the user');
   });
 
-  test(`${name}: the interpreter and the js backend trap with ${name.split('::')[0]}::unsupported_backend`, () => {
+  // TWO ANSWERS, AND THEY ARE DIFFERENT ON PURPOSE. The interpreter traps at the call with
+  // <ns>::unsupported_backend, because it has a registry native that throws. The js backend REFUSES
+  // THE BUILD, because this is the trap class - a plain return type, so the only possible outcome
+  // there is a trap - and a program whose every run ends in a trap should not build. The sentence the
+  // refusal carries is the module's own, read through std_refusals.js, so it cannot drift from the
+  // trap's text. Until this row was updated it still asserted the js trap, which is how two rows kept
+  // passing judgement on behaviour the ruling had already changed.
+  test(`${name}: the interpreter traps with ${name.split('::')[0]}::unsupported_backend, and the js backend refuses the build`, () => {
     const code = `${name.split('::')[0]}::unsupported_backend`;
     const p = join(dir, `t${n++}.ruu`);
     writeFileSync(p, src);
@@ -60,9 +73,10 @@ for (const [name, src, cname, what] of [
     assert.match(interp.stderr, new RegExp(code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     const out = join(dir, `o${n++}`);
     const b = spawnSync('node', [ruu, 'build', p, '--backend=js', `--out=${out}`], { encoding: 'utf8', env: process.env });
-    assert.equal(b.status, 0, b.stderr);
-    const js = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' });
-    assert.notEqual(js.status, 0);
-    assert.match(js.stderr, new RegExp(code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.notEqual(b.status, 0, 'the js build must refuse a trap-class call instead of building a program that can only trap');
+    const want = `'${cname}' is not in this backend: ${reason}`;
+    assert.ok(b.stderr.includes(want), `the refusal must carry the module's own sentence; wanted ${JSON.stringify(want)} in: ${b.stderr}`);
+    assert.match(b.stderr, /:\d+:\d+: error\[E-BACKEND\]/, 'the refusal must be located: a file, a line and a column');
+    assert.ok(!existsSync(join(out, 'program.mjs')), 'a refused build must not leave a program to run');
   });
 }

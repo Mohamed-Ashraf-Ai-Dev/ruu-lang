@@ -18,7 +18,13 @@
 
 import { safe, err } from './values.js';
 
-const REFUSED = 'ffi:: needs the llvm backend (dlopen is native there; the interpreter and the js backend cannot load a library)';
+// The functions this module cannot serve on the interpreter or the js backend, and why. ONE
+// place for the sentence: the run-time trap and the build refusal both read this list, so the
+// two cannot drift apart.
+export const UNAVAILABLE_REASON = "dlopen is native there; the interpreter and the js backend cannot load a library";
+export const UNAVAILABLE = ['ffi::open', 'ffi::sym', 'ffi::close', 'ffi::call_i64', 'ffi::call_f64'];
+
+const REFUSED = `ffi:: needs the llvm backend (${UNAVAILABLE_REASON})`;
 
 // name -> arity, so a wrong argument count is still a std::arity error here.
 const ARITY = {
@@ -29,8 +35,10 @@ const ARITY = {
   'ffi::call_f64': 2,
 };
 
+
 export function register(reg) {
   for (const [name, arity] of Object.entries(ARITY)) {
     reg.define(name, arity, safe(() => err('ffi::unsupported_backend', REFUSED)));
   }
 }
+

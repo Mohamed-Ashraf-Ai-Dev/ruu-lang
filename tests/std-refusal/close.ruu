@@ -1,0 +1,8 @@
+// net::tcp_close and net::ws_close on a backend with no sockets. They were bound to `() => 0`, so a
+// program that checked the return value was told the socket closed - and got a float where the
+// signature says int64 (0.0 on the interpreter and js, 0 on llvm). A close that cannot happen must
+// not report that it did.
+fn main() {
+  let r = net::tcp_close(999);
+  print("tcp_close returned {r}");
+}
