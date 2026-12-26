@@ -7,9 +7,18 @@
 // that frees the field as well frees the same block twice and this program aborts; a rule that leaves
 // the field alone leaves the block to its one owner.
 //
-// Expected: flat and alive. The block of the struct is the caller's now, so the count is 0.00 and the
-// answer is the same on every run - the answer is asserted as well as the count, because a
-// use-after-free can survive a block count and change what the program prints.
+// MEASURED, and it is NOT flat: 2.00 blocks / 31.00 B per iteration on 1c24d5a6 (4,001 blocks /
+// 64,986 B at n=2,000 and 8,001 / 126,986 at n=4,000), with the answer moving with n so the program
+// runs. The FIELD free is refused exactly as the rule intends - RUU_DBG_FIELD=1 prints
+// "[structfree] main h - free=false veto=no-fresh-return" - and what is left is the block and the
+// string it owns, which nothing frees. The fixture was written expecting "flat and alive" and nothing
+// read it, so the fixture's own claim was the thing unasserted; the number below is the measurement,
+// not the expectation.
+// OWNING ROW: todo-01MARYDAFXJAYDHGECZQVGDBZR - "A fresh local the callee stores and the caller reads
+// again costs 2.00 blocks / 31.00 B an iteration, and the field free is correctly refused".
+// The guard asserts this as a DECLARED leak with a floor AND a ceiling, plus the two answers
+// (23,780 at n=2,000 and 49,780 at n=4,000), so a rise fails as loudly as a fall and a run that
+// never executed cannot pass by printing nothing.
 struct S {
   n: int32,
   s: string,

@@ -1,0 +1,27 @@
+// THE FIELD FREE TAKEN, which is the other half of the pair share and share_heap refuse: a struct
+// literal whose string field holds a block THIS BLOCK BUILT (`"a" + to_string(...)`), read once
+// through the field and then dropped. The block and the field are both freed at the end of the
+// iteration, so the row is flat - and the IR carries the field free as the three-instruction triple
+//   getelementptr i8, ptr <block>, i64 <slot>
+//   load ptr, ptr <slot>
+//   call void @ruu_rt_free(ptr <field>)
+// which is the fact tests/leak_struct_fields.test.js asserts separately from the block decision.
+// Without this fixture the guard could only say "the field free was refused" and never show that it
+// can see a field free at all.
+struct S {
+  n: int32,
+  s: string,
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let s = "a" + to_string(i * 0);
+    let h = S { n: 1, s: s };
+    acc = acc + (h.n as int64);
+    acc = acc + (len(h.s) as int64);
+    i += 1;
+  }
+  print("done heap-field-freed " + to_string(acc));
+}

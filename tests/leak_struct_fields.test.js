@@ -64,7 +64,9 @@ function build(name, iterations, so) {
   assert.equal(r.status, 0, `${name} crashed: ${r.stdout}${r.stderr}`);
   const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
   assert.ok(m, `${name}: no counter line: ${r.stderr}`);
-  return { blocks: Number(m[1]), bytes: Number(m[2]) };
+  // The answer travels with the numbers: a declared-leak row that only reads a rate cannot tell a
+  // running program from one that never executed.
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout.trim() };
 }
 
 function perIteration(name, so) {
@@ -187,6 +189,70 @@ test('the free path is taken for a literal field and a Vec path, and refused for
     assert.match(d, /free=false/, `${name}: the free must stay refused`);
     assert.doesNotMatch(d, /free=true/, `${name}: a free was taken where no rule exists`);
   }
+});
+
+// THE BLOCK FREE AND THE FIELD FREE ARE TWO FACTS, asserted from two different places, because the
+// guard used to read one as the other: a change that separated "the callee built the block" from
+// "which fields that block owns" registered the block free, and this file went red saying the field
+// free had been refused. They are not the same decision and they do not come from the same evidence.
+//
+//   BLOCK   the [structfree] line's own words. A fresh block carries its field plan (`fields=[...]`);
+//           a refused one carries `veto=<reason>` and never `free=true`. The words are asserted, not
+//           the dash that stands in the type slot, because the dash is formatting: a change to it
+//           must not change what the guard believes about ownership.
+//   FIELD   the IR's own free of the field pointer - the three-instruction triple
+//             getelementptr i8, ptr <block>, i64 <slot> / load ptr, ptr <slot> / call void @ruu_rt_free
+//           which is the only thing that can say a field's block was released. heap_field_freed is
+//           the positive control: without it the guard could only ever say "refused" and never show
+//           it can see a free at all.
+test('the block free and the field free are asserted as separate facts', { timeout: 600000 }, () => {
+  requireToolchain();
+  const decisions = (name) => {
+    const d = tempDir();
+    const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(fixtures, `${name}.ruu`), '--backend=llvm', '--emit-ir', `--out=${join(d, 'out')}`],
+      { encoding: 'utf8', env: { ...process.env, RUU_DBG_FIELD: '1' } });
+    assert.equal(b.status, 0, `${name}: ${b.stdout}${b.stderr}`);
+    return b.stderr.split('\n').filter((l) => l.startsWith('[structfree]')).join('\n');
+  };
+  const mainBody = (name) => {
+    const d = tempDir();
+    const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(fixtures, `${name}.ruu`), '--backend=llvm', '--emit-ir', `--out=${join(d, 'out')}`], { encoding: 'utf8' });
+    assert.equal(b.status, 0, `${name}: ${b.stdout}${b.stderr}`);
+    const ir = readFileSync(join(d, 'out/program.ll'), 'utf8');
+    const at = ir.indexOf('define void @ruuf_main');
+    return ir.slice(at, ir.indexOf('\ndefine ', at + 10));
+  };
+  const FIELD_FREE = /= getelementptr i8, ptr %\w+, i64 \d+\n\s*%\w+ = load ptr, ptr %\w+\n\s*call void @ruu_rt_free\(ptr %\w+\)/;
+  for (const name of ['share', 'share_heap']) {
+    const d = decisions(name);
+    assert.match(d, /veto=no-fresh-return/, `${name}: the BLOCK free must stay refused, and the veto is the word that says so:\n${d}`);
+    assert.doesNotMatch(d, /free=true/, `${name}: a block free was registered where no rule exists:\n${d}`);
+    assert.doesNotMatch(mainBody(name), FIELD_FREE, `${name}: the FIELD free must stay refused, and the IR carries a field free`);
+  }
+  const d = decisions('heap_field_freed');
+  assert.match(d, /fields=\[/, `heap_field_freed: a fresh block must carry its field plan:\n${d}`);
+  assert.match(mainBody('heap_field_freed'), FIELD_FREE, 'heap_field_freed: no field free in the IR, so this guard cannot see one and its "refused" assertions mean nothing');
+});
+
+// share_heap IS A DECLARED LEAK, NOT A FLAT FIXTURE. It was written expecting "flat and alive" and
+// nothing read it, so the fixture's own claim was the thing unasserted - and it has been leaking
+// 2.00 blocks / 31.00 B an iteration while both decisions read as intended. The pin has a floor AND
+// a ceiling, because a declared leak with a floor alone passes when the leak grows, and it carries
+// the owning row so "declared" cannot become "forgotten".
+//   OWNING ROW: todo-01MARYDAFXJAYDHGECZQVGDBZR
+test('share_heap is a declared leak inside its band, and its answer is asserted', { timeout: 600000 }, () => {
+  requireToolchain();
+  const so = shim();
+  const a = build('share_heap', 2000, so), b = build('share_heap', 4000, so);
+  const blocks = (b.blocks - a.blocks) / 2000;
+  const bytes = (b.bytes - a.bytes) / 2000;
+  assert.ok(blocks >= 1.8 && blocks <= 2.2,
+    `share_heap: ${blocks} blocks per iteration, declared 2.00 with a band of 1.8-2.2 (owning row todo-01MARYDAFXJAYDHGECZQVGDBZR)`);
+  assert.ok(bytes >= 28 && bytes <= 34,
+    `share_heap: ${bytes} bytes per iteration, declared 31.00 with a band of 28-34 (owning row todo-01MARYDAFXJAYDHGECZQVGDBZR)`);
+  // The answer is the other half: it is what proves the program ran rather than exited.
+  assert.equal(a.out, 'acc 23780', `share_heap at n=2,000 answered "${a.out}"`);
+  assert.equal(b.out, 'acc 49780', `share_heap at n=4,000 answered "${b.out}"`);
 });
 
 // A Vec local whose element type is not a scalar: the 24-byte header is one allocation with no
