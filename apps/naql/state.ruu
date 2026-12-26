@@ -57,6 +57,7 @@ pub const SENT: int64 = 3;
 pub const RECEIVE: int64 = 4;
 pub const RECEIVING: int64 = 5;
 pub const RECEIVED: int64 = 6;
+pub const EXIT: int64 = 7;
 
 // transfer phases
 pub const PH_HEADER: int64 = 0;
