@@ -74,6 +74,9 @@ pub fn send_addr_rect(w: int32, h: int32) -> Rect {
 pub fn send_go_rect(w: int32, h: int32) -> Rect {
   return Rect { x: margin(w), y: (h - k(w, 340)) as int32, w: content(w), h: k(w, 150) };
 }
+pub fn cancel_rect(w: int32, h: int32) -> Rect {
+  return Rect { x: margin(w), y: h - k(w, 300), w: content(w), h: k(w, 140) };
+}
 pub fn result_done_rect(w: int32, h: int32) -> Rect {
   return Rect { x: margin(w), y: (h - k(w, 340)) as int32, w: content(w), h: k(w, 150) };
 }
@@ -182,8 +185,6 @@ fn progress_block(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, a: &state::Ap
   } else {
     name_text(c, f, w, a.file_name, right(w), name_y, state::t_label(), ink());
   }
-  let sub = proto::fmt_size(a.total) + "  /  " + proto::fmt_size(a.done);
-  fonts::en_left(c, f, sub, margin(w), name_y + fonts::en_base(f, 0, px(w, state::t_caption())) + px(w, state::t_label()), px(w, state::t_caption()), muted());
 
   let elapsed: int64 = if a.started > 0 { os::monotonic_ms() - a.started } else { 0 };
   var y = k(w, 820);
@@ -195,9 +196,21 @@ fn progress_block(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, a: &state::Ap
   y += k(w, 140);
   stat_row(c, f, w, y, "الوقت", proto::fmt_seconds(elapsed));
 
-  let dig = if string::byte_len(a.digest) > 0 { proto::short_digest(a.digest) } else { "" };
+  // The fingerprint, labelled and with both ends of it: a bare hex fragment on its own reads as a
+  // bug, and the two ends are what a person compares between two screens.
+  let dig = proto::short_digest(a.digest);
   if string::byte_len(dig) > 0 {
-    fonts::en_left(c, f, dig, margin(w), (h_of(c) - k(w, 200)), px(w, state::t_caption()), muted());
+    let dy = y + k(w, 120);
+    fonts::ar_right(c, f, "البصمة", right(w), dy + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+    fonts::en_left(c, f, dig, margin(w), dy + fonts::en_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+  }
+  // Cancel, in the space that would otherwise be empty: a 48 MB transfer started by mistake has to
+  // be stoppable. The peer address sits beside it, so the space holds two useful things.
+  let cr = cancel_rect(w, h_of(c));
+  gfx::fill_round_rect(c, cr.x, cr.y, cr.w, cr.h, rad(w), surface());
+  fonts::ar_center(c, f, "إلغاء", (cr.x + cr.w / 2), cr.y + k(w, 40) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), bad());
+  if string::byte_len(a.peer) > 0 {
+    fonts::en_center(c, f, a.peer, (w / 2), cr.y - k(w, 40), px(w, state::t_caption()), muted());
   }
 }
 
@@ -205,17 +218,10 @@ fn h_of(c: &gfx::Canvas) -> int32 { return c.h; }
 
 // ---- screens -----------------------------------------------------------------------------
 
-pub fn home(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App) {
+pub fn home(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App, recent: &Vec<string>) {
   gfx::clear(c, bg());
-  // the name, and the fact that this is a local-network tool rather than a cloud one
+  // the name, and the line under it on the SAME right edge: one axis, no floating text
   fonts::ar_right(c, f, "نقل", right(w), k(w, 120) + fonts::ar_base(f, 0, px(w, state::t_hero())), px(w, state::t_hero()), ink());
-  // the pill is measured from its own text, not a guessed width: a fixed box is how a label ends up
-  // touching its own edge
-  let label = "محلي";
-  let tw = fonts::ar_width(f, label, px(w, state::t_caption()));
-  let pill_w = tw + k(w, 64);
-  gfx::fill_round_rect(c, margin(w), k(w, 96), pill_w, k(w, 68), k(w, 34), accent_soft());
-  fonts::ar_center(c, f, label, (margin(w) + pill_w / 2), k(w, 96) + k(w, 12) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), accent());
 
   fonts::ar_right(c, f, "ملفات بين جهازين على نفس الشبكة", right(w), k(w, 260) + fonts::ar_base(f, 0, px(w, state::t_body())), px(w, state::t_body()), muted());
 
@@ -236,9 +242,35 @@ pub fn home(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state
   fonts::ar_right(c, f, "استقبال ملف", (icx - k(w, 120)), (y2 + k(w, 110)) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), ink());
   fonts::ar_right(c, f, "استنى حد يبعتلك على الشبكة", (icx - k(w, 120)), (y2 + k(w, 190)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
 
-  // the footer: what this is, in Latin, small
-  let fy = (h - k(w, 120));
-  fonts::en_center(c, f, "NAQL / Ruu", (w / 2), fy, px(w, state::t_caption()), muted());
+  // What this app has actually done, in the space the two cards leave: the last three transfers, or
+  // an empty state that says there is nothing yet. A screen that ends two thirds up is a screen that
+  // was not finished.
+  let ry = y2 + ch + k(w, 60);
+  fonts::ar_right(c, f, "آخر عمليات النقل", right(w), ry + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+  var y = ry + k(w, 70);
+  if recent.len() == 0 {
+    card_outlined(c, w, margin(w), y, content(w), k(w, 200), surface(), border());
+    fonts::ar_center(c, f, "مفيش نقل لسه", (w / 2), y + k(w, 70) + fonts::ar_base(f, 0, px(w, state::t_body())), px(w, state::t_body()), muted());
+    fonts::ar_center(c, f, "أول ملف تنقله هيظهر هنا", (w / 2), y + k(w, 130) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+  } else {
+    var i: uint64 = 0;
+    while i < recent.len() && i < 3 {
+      let parts = string::split(recent[i], "|");
+      if parts.len() >= 3 {
+        card(c, w, margin(w), y, content(w), k(w, 150), surface());
+        name_text(c, f, w, parts[0], right(w) - k(w, 40), y + k(w, 40), state::t_body(), ink());
+        var sz: int64 = 0;
+        match string::parse_int(parts[1]) { Ok(n) => { sz = n; }, Err(e) => {} }
+        fonts::en_left(c, f, proto::fmt_size(sz), margin(w) + k(w, 40), y + k(w, 40) + fonts::en_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+        fonts::ar_right(c, f, if parts[2] == "ok" { "وصل" } else { "فشل" }, right(w) - k(w, 40), y + k(w, 100) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), if parts[2] == "ok" { ok() } else { bad() });
+      }
+      y += k(w, 170);
+      i += 1;
+    }
+  }
+
+  // the signature, on the same right edge as everything else
+  fonts::en_left(c, f, "NAQL / Ruu", margin(w), (h - k(w, 90)), px(w, state::t_caption()), muted());
 }
 
 pub fn send(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App) {
@@ -256,6 +288,9 @@ pub fn send(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state
     name_text(c, f, w, a.file_name, right(w) - k(w, 40), fy + k(w, 60), state::t_label(), ink());
     fonts::en_left(c, f, proto::fmt_size(a.file_size), margin(w) + k(w, 40), (fy + k(w, 150)) + fonts::en_base(f, 0, px(w, state::t_body())), px(w, state::t_body()), muted());
     fonts::ar_right(c, f, "تغيير", (right(w) - k(w, 40)), (fy + k(w, 200)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), accent());
+    if string::starts_with(a.file_path, "outbox/") {
+      fonts::ar_right(c, f, "من مجلد التطبيق", (right(w) - k(w, 40) - fonts::ar_width(f, "تغيير", px(w, state::t_caption())) - k(w, 40)), (fy + k(w, 200)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+    }
   }
 
   // the address
@@ -366,8 +401,8 @@ pub fn result(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &sta
   fonts::ar_center(c, f, "تمام", (w / 2), by + k(w, 40) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), ink());
 }
 
-pub fn draw(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App, ip: string, now: int64) {
-  if a.screen == state::HOME { home(c, f, w, h, a); }
+pub fn draw(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App, ip: string, now: int64, recent: &Vec<string>) {
+  if a.screen == state::HOME { home(c, f, w, h, a, recent); }
   else if a.screen == state::SEND { send(c, f, w, h, a); }
   else if a.screen == state::SENDING { sending(c, f, w, h, a); }
   else if a.screen == state::RECEIVE { receive(c, f, w, h, a, ip, now); }

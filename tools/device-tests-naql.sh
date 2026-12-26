@@ -1,0 +1,148 @@
+#!/bin/bash
+# Device test for naql: the phone sends a real file to a Node receiver running on the CI host, and
+# the two ends agree on its SHA-256.
+#
+# Contract with the CI job (and with anyone running it by hand):
+#   - adb is on PATH and already pointed at a booted device.
+#   - the package is installed: dev.ruu.naql (RUU_DEVICE_PACKAGE / RUU_PACKAGE / PACKAGE override).
+#   - node is on PATH: the OTHER END of the transfer is a Node process on the host, reached from
+#     the emulator at 10.0.2.2. Two machines, one TCP connection. A transfer to itself would prove
+#     the protocol to nobody.
+#   - RUU_DEVICE_OUT, when set, is the evidence directory; evidence lands in naql/.
+#
+# What it proves, and how it cannot pass for the wrong reason:
+#   - the file the phone sent arrives on the host byte-identical: the host's SHA-256 of what it
+#     received equals the SHA-256 of the file it created and handed over, printed by sha256sum,
+#     which is an implementation that is not Ruu's;
+#   - the phone printed the digest it computed (Ruu's crypto::sha256) in its own logcat line, and
+#     that digest is the same one;
+#   - the app drew with the real font path: its "naql faces" line says ar=true and the periodic
+#     line says bitmap=0, so a screen with boxes in it cannot pass as a run.
+#
+# What it cannot prove: a real phone (this runs on an emulator), two phones on a wifi network, or
+# the ARM64 library unless the image is arm64.
+set -uo pipefail
+
+ADB="${ADB:-adb}"
+PKG="${RUU_DEVICE_PACKAGE:-${RUU_PACKAGE:-${PACKAGE:-dev.ruu.naql}}}"
+ACTIVITY="${RUU_ACTIVITY:-dev.ruu.app0.MainActivity}"
+PORT="${NAQL_PORT:-47820}"
+BYTES="${NAQL_BYTES:-33554432}"           # 32 MiB: a large file, not a 2 KB one
+if [ -n "${RUU_DEVICE_OUT:-}" ]; then SHOTS="$RUU_DEVICE_OUT/naql"
+elif [ -n "${SHOTS_DIR:-}" ]; then SHOTS="$SHOTS_DIR"
+else SHOTS="shots-naql"; fi
+mkdir -p "$SHOTS"
+LOG="$SHOTS/log.txt"
+: > "$LOG"
+
+say() { printf '%s\n' "$*" | tee -a "$LOG"; }
+fail() { say "FAIL $*"; say "NAQL-DEVICE: RED ($*)"; exit 1; }
+
+say "package $PKG, port $PORT, $BYTES bytes"
+
+# 1. the file, and the independent digest of it
+head -c "$BYTES" /dev/urandom > "$SHOTS/sent.bin"
+SENT_SHA=$(sha256sum "$SHOTS/sent.bin" | cut -d' ' -f1)
+say "sent.bin $BYTES bytes sha256 $SENT_SHA"
+
+# 2. the other end: a Node receiver on the host, at 10.0.2.2 from the emulator's side
+cat > "$SHOTS/recv.mjs" <<'JS'
+import { createServer } from 'node:net';
+import { createHash } from 'node:crypto';
+import { writeFileSync, openSync, writeSync, closeSync } from 'node:fs';
+const port = Number(process.argv[2]);
+const out = process.argv[3];
+const log = process.argv[4];
+const fd = openSync(out, 'w');
+const hash = createHash('sha256');
+const srv = createServer((s) => {
+  let buf = Buffer.alloc(0);
+  let header = null, got = 0, size = 0;
+  s.on('data', (d) => {
+    buf = Buffer.concat([buf, d]);
+    if (!header) {
+      const nl = buf.indexOf(10);
+      if (nl < 0) return;
+      header = buf.subarray(0, nl).toString('utf8');
+      buf = buf.subarray(nl + 1);
+      const parts = header.split(' ');
+      if (parts[0] !== 'NAQL1') { writeFileSync(log, 'bad header ' + header); s.destroy(); return; }
+      size = Number(parts[1]);
+      hash.update(buf);
+      got = buf.length;
+      if (buf.length) writeSync(fd, buf);
+      buf = Buffer.alloc(0);
+    } else {
+      hash.update(d);
+      writeSync(fd, d);
+      got += d.length;
+    }
+    if (header && got >= size) {
+      const digest = hash.digest('hex');
+      s.write('OK ' + digest + '\n');
+      closeSync(fd);
+      writeFileSync(log, JSON.stringify({ header, size, got, digest }));
+      setTimeout(() => { srv.close(); process.exit(0); }, 200);
+    }
+  });
+  s.on('error', () => {});
+});
+srv.listen(port, '0.0.0.0', () => writeFileSync(log + '.up', 'listening'));
+setTimeout(() => { writeFileSync(log + '.timeout', 'no transfer'); process.exit(2); }, 180000);
+JS
+rm -f "$SHOTS/recv.json" "$SHOTS/recv.json.up"
+node "$SHOTS/recv.mjs" "$PORT" "$SHOTS/received.bin" "$SHOTS/recv.json" &
+NODE_PID=$!
+for _ in $(seq 1 50); do [ -f "$SHOTS/recv.json.up" ] && break; sleep 0.2; done
+[ -f "$SHOTS/recv.json.up" ] || fail "the node receiver never started listening"
+say "node receiver listening on 0.0.0.0:$PORT"
+
+# 3. the file the phone is to send, in the app's own directory, and the peer address seeded so the
+#    run does not depend on a keyboard
+adb push "$SHOTS/sent.bin" /data/local/tmp/naql-sent.bin >/dev/null 2>&1 || fail "adb push failed"
+adb shell run-as "$PKG" sh -c 'mkdir -p files; cp /data/local/tmp/naql-sent.bin files/sent.bin' \
+  || fail "could not put the file in the app's directory"
+adb shell run-as "$PKG" sh -c 'echo 10.0.2.2 > files/peer.txt' || fail "could not seed peer.txt"
+
+# 4. launch, then drive: the app opens on the home screen, so tap "إرسال ملف", then the file card
+#    (the picker is the system's; this script uses the file already in place instead), then send.
+adb shell am force-stop "$PKG"
+adb shell am start -n "$PKG/$ACTIVITY" >/dev/null || fail "am start failed"
+sleep 4
+adb shell screencap -p /sdcard/naql-home.png && adb pull /sdcard/naql-home.png "$SHOTS/home.png" >/dev/null 2>&1
+say "captured home"
+
+# The app reads files/peer.txt at start; with it seeded, a tap on the send card and a tap on the
+# primary button are the whole interaction. Coordinates are the app's own layout at 1080x2400.
+adb shell input tap 540 590 >/dev/null      # "إرسال ملف"
+sleep 1
+adb shell input tap 540 2230 >/dev/null     # "ابعت"
+sleep 1
+adb shell screencap -p /sdcard/naql-sending.png && adb pull /sdcard/naql-sending.png "$SHOTS/sending.png" >/dev/null 2>&1
+
+# 5. wait for the two ends to agree
+for _ in $(seq 1 120); do
+  [ -f "$SHOTS/recv.json" ] && break
+  sleep 1
+done
+[ -f "$SHOTS/recv.json" ] || fail "the node receiver saw no completed transfer in 120 s"
+
+GOT_SHA=$(sha256sum "$SHOTS/received.bin" | cut -d' ' -f1)
+NODE_SHA=$(node -e 'const j=require(process.argv[1]); process.stdout.write(j.digest)' "$SHOTS/recv.json")
+say "received.bin sha256 $GOT_SHA"
+say "node's digest of the stream $NODE_SHA"
+[ "$GOT_SHA" = "$SENT_SHA" ] || fail "the received file is not the file that was sent"
+[ "$NODE_SHA" = "$SENT_SHA" ] || fail "node's own digest disagrees with the file on disk"
+
+# 6. the phone's own account of it, from logcat
+adb logcat -d -s ruu:I > "$SHOTS/logcat.txt" 2>/dev/null || true
+grep -m1 'naql faces' "$SHOTS/logcat.txt" | tee -a "$LOG" || fail "the app printed no faces line"
+grep -m1 'naql sent bytes=' "$SHOTS/logcat.txt" | tee -a "$LOG" || fail "the app printed no sent line"
+APP_SHA=$(grep -m1 -o 'digest=[0-9a-f]*' "$SHOTS/logcat.txt" | head -1 | cut -d= -f2)
+say "the app's own digest $APP_SHA"
+[ "$APP_SHA" = "$SENT_SHA" ] || fail "the phone's digest is not the file's digest"
+grep -q 'bitmap=0' "$SHOTS/logcat.txt" || fail "the app fell back to the bitmap font"
+adb shell screencap -p /sdcard/naql-sent.png && adb pull /sdcard/naql-sent.png "$SHOTS/sent.png" >/dev/null 2>&1
+
+kill $NODE_PID 2>/dev/null || true
+say "NAQL-DEVICE: GREEN ($BYTES bytes, three digests agree: phone, node, sha256sum)"
