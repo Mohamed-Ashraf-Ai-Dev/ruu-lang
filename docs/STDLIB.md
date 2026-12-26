@@ -138,8 +138,8 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 411 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
-img 10, io 7, json 23, math 41, mz 16, net 17, os 9, path 9, process 2, rand 6, reflect 3, rx 7, sdl 7,
+function. 416 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 25,
+img 10, io 7, json 23, math 41, mz 16, net 21, os 9, path 9, process 2, rand 6, reflect 3, rx 7, sdl 7,
 sql 24, string 46, testing 11, text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
@@ -451,7 +451,9 @@ is the wait above (10 seconds by default) for the whole call, and 16 MiB of repl
 wait in the message), `net::protocol`,
 `net::status` (any non-2xx, message `HTTP <code>`, the body is not returned), `net::not_utf8`,
 `std::nul_in_string` (a NUL in the body), `net::too_large` and, for https, `net::tls` (no trust anchors, a rejected certificate, a name
-mismatch, or a peer that is not speaking TLS).
+mismatch, or a peer that is not speaking TLS). The listener adds `net::bind` (the address could not
+be bound, with the operating system's message) and `net::local_ip` reports `net::no_addr` when the
+device has no IPv4 address on a network.
 
 The interpreter and `js` (on Node) run the socket work in a short-lived child process of the same
 Node, so the call blocks like any other. The native `llvm` backend on Linux and macOS uses POSIX

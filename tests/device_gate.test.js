@@ -293,7 +293,7 @@ test('every device script in the tree is one the runner actually runs', () => {
   // unproven (skipped)" and was read as a pass.
   for (const f of inTree) {
     const label = f.replace(/^tools\//, '').replace(/\./g, '\\.');
-    assert.match(runner, new RegExp(`\\n\\s+${label}\\) script_example="examples/`),
+    assert.match(runner, new RegExp(`\\n\\s+${label}\\) script_example="(?:examples|apps)/`),
       `${f} is in the runner's list but has no case entry naming the example it drives`);
   }
 });

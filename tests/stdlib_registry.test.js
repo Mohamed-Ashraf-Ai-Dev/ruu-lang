@@ -54,7 +54,10 @@ test('MODULES lists every module file and each one registers functions', () => {
   // reflect::field_types was the 411th: the static type of each struct field, on the interpreter and
   // js as well as the compiled backends, documented in docs/STDLIB.md's reflect section, whose tally
   // says reflect 3.
-  assert.equal(names.length, 411, `expected the 411 documented functions, got ${names.length}`);
+  // Five more took it to 416, all of them counted in the doc's per-module tally in the same commit:
+  // net::tcp_listen, net::tcp_accept, net::tcp_recv_ms and net::local_ip (net 17 -> 21, which is the
+  // listener the file-transfer app sends over) and fs::append_bytes (fs 24 -> 25).
+  assert.equal(names.length, 416, `expected the 416 documented functions, got ${names.length}`);
   for (const prefix of ['core::', 'collections::', 'math::', 'string::', 'io::', 'fs::', 'time::', 'json::', 'binary::', 'testing::', 'img::', 'text::', 'sql::', 'process::', 'ffi::', 'float::', 'path::', 'rand::', 'mz::', 'rx::', 'sdl3::']) {
     assert.ok(names.some((n) => n.startsWith(prefix)), `no functions registered for ${prefix}`);
   }
