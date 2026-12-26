@@ -115,7 +115,9 @@ export function signApkV2(zipBuf, cdStart, cdEnd, keyObj, certDer) {
   return Buffer.concat([entriesBytes, block, cdBytes, eocdFinal]);
 }
 
-export function generateRsaKey() {
-  const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicExponent: 0x10001 });
+// 2048 is the platform's minimum and the right default for throwaway build keys. An app's own
+// long-lived signing key can be asked for larger: `ruu keygen --bits=4096`.
+export function generateRsaKey(bits = 2048) {
+  const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: bits, publicExponent: 0x10001 });
   return privateKey;
 }

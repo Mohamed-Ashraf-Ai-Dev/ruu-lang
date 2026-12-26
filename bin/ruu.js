@@ -150,7 +150,7 @@ const FLAGS = {
   value: ['--backend', '--out', '--mode', '--target', '--jni-class', '--link', '--advisories', '--allow',
     '--fs-root', '--cap', '--net-allow', '--module-root', '--registry', '--rev', '--name', '--port',
     '--package', '--icon', '--permission', '--type', '--keystore', '--key-alias', '--keystore-pass-file',
-    '--version-code', '--version-name', '--cn', '--alias', '--test-steps', '--test-timeout-ms',
+    '--version-code', '--version-name', '--cn', '--alias', '--bits', '--test-steps', '--test-timeout-ms',
     '--links', '--queries', '--soft-input'],
   // exact spellings that carry their value in the flag itself
   literal: ['--emit-ir=raw'],
@@ -668,7 +668,7 @@ try {
     const out = flagValue('--out') ?? keystoreDefaultPath();
     let r;
     try {
-      r = keygen({ out, alias: flagValue('--alias') ?? 'debug', cn: flagValue('--cn') ?? 'Ruu Debug', passFile: flagValue('--keystore-pass-file'), force: argv.includes('--force') });
+      r = keygen({ out, alias: flagValue('--alias') ?? 'debug', cn: flagValue('--cn') ?? 'Ruu Debug', passFile: flagValue('--keystore-pass-file'), force: argv.includes('--force'), bits: flagValue('--bits') ? Number(flagValue('--bits')) : 2048 });
     } catch (e) {
       console.error(`ruu keygen: ${e.message}`);
       process.exit(1);
