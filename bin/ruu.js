@@ -11,7 +11,7 @@ import { printIr } from '../compiler/ir/print.js';
 import { LexError } from '../compiler/lexer/lexer.js';
 import { ParseError } from '../compiler/parser/parser.js';
 import { describeInternalError, installCrashHandlers, writeCrashReport, exitAfterDrain } from '../compiler/tools/internal-error.js';
-import { getBackend, listBackends, BackendError } from '../compiler/backend/index.js';
+import { getBackend, getBackendLoaded, listBackends, BackendError } from '../compiler/backend/index.js';
 import { BackendEnvironmentRefusal } from '../compiler/backend/errors.js';
 import { SURFACE_BY_TARGET } from '../compiler/modules/loader.js';
 import { PackageError, renderPackageError } from '../compiler/package/errors.js';
@@ -686,7 +686,7 @@ try {
           keystorePath: flagValue('--keystore'), keyAlias: flagValue('--key-alias'), passFile: flagValue('--keystore-pass-file'),
           lto: flags.has('--lto'),
           links: listFlags('--links'), queries: listFlags('--queries'),
-          compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed'), log: (m) => console.log(m),
+          compileFileToIr, getBackend: getBackendLoaded, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed'), log: (m) => console.log(m),
         });
         // writeSync, not console.log: process.exit() does not wait for a piped stdout to flush, so
         // the two lines that name the artifact - the whole point of a build - were the first to be
@@ -730,7 +730,7 @@ try {
         // The launch screen comes from ruu.json only: it is a declaration about the app, not a build
         // flag, and the image path is relative to the file that declares it.
         splash: bm?.splash ? { color: bm.splash.color, iconPath: bm.splash.icon ? join(bdir, bm.splash.icon) : null } : null,
-        compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed') || !!bm?.fullBleed, log: (m) => console.log(m),
+        compileFileToIr, getBackend: getBackendLoaded, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed') || !!bm?.fullBleed, log: (m) => console.log(m),
       }));
       // See the note above: a synchronous write before exit, or the lines are lost to the pipe.
       writeSync(1, `apk built: ${r.outPath}\nsha256 ${r.sha256}\n`);
@@ -739,7 +739,7 @@ try {
   }
 
   if (cmd === 'backends') {
-    for (const b of listBackends()) {
+    for (const b of await listBackends()) {
       const a = b.available();
       console.log(`${b.id.padEnd(12)} ${b.status.padEnd(18)} ${a.ok ? 'ready' : `unavailable: ${a.reason}`}`);
       console.log(`${' '.repeat(12)} target: ${b.target}`);
@@ -752,8 +752,9 @@ try {
     noExtra(2, '`ruu build <file.ruu>` builds one program; a second one is not built by accident');
     if (!file) usage();
     const id = flagValue('--backend') ?? 'js';
-    if (!listBackends().some((b) => b.id === id)) {
-      console.error(`ruu build: unknown backend '${id}' (known backends: ${listBackends().map((b) => b.id).join(', ')})`);
+    const known = await listBackends();
+    if (!known.some((b) => b.id === id)) {
+      console.error(`ruu build: unknown backend '${id}' (known backends: ${known.map((b) => b.id).join(', ')})`);
       process.exit(2);
     }
     // --mode=debug|release|audit|hardened and --lto choose link and compile flags for the llvm
@@ -763,7 +764,7 @@ try {
     const lto = flags.has('--lto');
     const modes = await import('../compiler/backend/modes.js');
     try { modes.checkMode(mode, lto); } catch (e) { console.error(`ruu build: ${e.message}`); process.exit(2); }
-    const backend = getBackend(id);
+    const backend = await getBackend(id);
     const avail = backend.available();
     if (!avail.ok) {
       console.error(`ruu build: backend '${id}' is not available here: ${avail.reason}`);
