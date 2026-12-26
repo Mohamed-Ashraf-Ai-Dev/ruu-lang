@@ -1994,6 +1994,10 @@ jobs:
   # device job that silently ran nothing is worse than no device job.
   device-tests:
     name: device tests (emulator)
+    # The verdict word, so the claim can live in a job that is allowed to be SKIPPED: a job that does
+    # not run is the only state GitHub renders as "not a pass" without also failing.
+    outputs:
+      verdict: ${{ steps.devicegate.outputs.verdict }}
     # No needs: on android-examples. Twice the device verdict was skipped because one example in that
     # matrix failed - run 47608874714 was the second - and each time the frame gate fix, the lifecycle
     # assertion and the orientation lock went unproven for a reason that had nothing to do with them.
@@ -2273,6 +2277,7 @@ jobs:
       # difference. One success in 34 attempts on this job is why the bar is written this way: a gate
       # that needs a reroll to pass is measuring the emulator's mood, not the product.
       - name: device gate
+        id: devicegate
         if: always()
         run: |
           set -uo pipefail
@@ -2298,6 +2303,7 @@ jobs:
           state=$(cut -d' ' -f1 "$vf")
           reason=$(cut -d' ' -f2- "$vf")
           echo "verdict: $state ($reason)"
+          echo "verdict=$state" >> "$GITHUB_OUTPUT"
           {
             echo "## Device gate: $state"
             echo ""
@@ -2331,6 +2337,29 @@ jobs:
           name: device-tests-evidence
           path: ${{ runner.temp }}/device
           if-no-files-found: warn
+
+  # THE CLAIM, IN A JOB THAT CAN BE SKIPPED. The device job maps INVALID to success on purpose - an
+  # emulator that refuses to be measured is not the program's fault - but success is a claim, and a
+  # run that measured nothing must not make one. GitHub has pass, fail and skipped, and until this job
+  # existed INVALID was rendered as the one thing it is not: a pass. So the device job publishes its
+  # verdict word and this job carries the claim. GREEN -> this job runs and passes. INVALID -> it is
+  # SKIPPED, which is visibly not a pass, and nothing fails, which keeps the emulator's mood out of the
+  # product's record. RED, PRECONDITION, UNPROVEN and NO VERDICT -> the device job already failed and
+  # this job is skipped with it, so there is one failure and not two.
+  device-verdict-claim:
+    name: device verdict claim [device]
+    needs: [device-tests]
+    if: needs.device-tests.outputs.verdict != 'INVALID'
+    runs-on: ubuntu-latest
+    steps:
+      - name: the device run made a claim
+        run: |
+          set -euo pipefail
+          verdict="${{ needs.device-tests.outputs.verdict }}"
+          case "$verdict" in
+            GREEN) echo "GREEN: the device run measured, and the product passed." ;;
+            *) echo "::error::the device verdict was '$verdict', which is not a green measurement"; exit 1 ;;
+          esac
 
   # The physics bench is the only place a native number can exist: a developer machine may have no
   # zig, this runner does. It builds the same pile benchmark for every backend and prints the cost
