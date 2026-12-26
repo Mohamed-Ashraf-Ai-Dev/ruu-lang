@@ -233,10 +233,28 @@ export function compareFile(file, opts, expected, unitNames) {
   const res = { units: unitNames ?? [], findings: [], refused: {}, slow: {}, file };
 
   const ck = check(file, opts.timeout);
+  const wantRefusal = expected && expected.checkRefused ? expected.checkRefused : null;
   if (ck.status !== 0) {
+    if (wantRefusal) {
+      // THE UNIT DECLARES THE CODE, and the code is what is checked: "it refused" would be satisfied
+      // by refusing for the wrong reason, which is the same defect as a test that passes on the
+      // wrong error. A different code is a finding, not a pass and not an invalid corpus entry.
+      const got = (String(ck.stderr).match(/error\[(E\d+)\]/) || [])[1] ?? null;
+      if (got === wantRefusal.code) { res.checkRefused = wantRefusal.code; return res; }
+      res.findings.push({ cls: 'check-refused-wrong-code',
+        detail: `the unit declares a check refusal with ${wantRefusal.code}; the check refused with ${got ?? 'no code'}: ${String(ck.stderr).split('\n')[0]}` });
+      return res;
+    }
     if (ck.timedOut) res.findings.push({ cls: 'check-hang', detail: 'ruu check timed out' });
     else if (!isLocated(ck.stderr)) res.findings.push({ cls: 'check-crash', detail: ck.stderr.split('\n').slice(0, 4).join(' | ') });
     else res.findings.push({ cls: 'invalid', detail: ck.stderr.split('\n').slice(0, 2).join(' | ') });
+    return res;
+  }
+  if (wantRefusal) {
+    // A GUARD THAT STOPS FIRING IS WHAT NOBODY NOTICES: the program passed the check the unit says
+    // must refuse it, so the guard either moved or was bypassed.
+    res.findings.push({ cls: 'check-refused-missing',
+      detail: `the unit declares a check refusal with ${wantRefusal.code} and the program PASSED the check, so the guard that was supposed to fire did not` });
     return res;
   }
 
@@ -433,7 +451,7 @@ const opts = parseArgs(process.argv.slice(2));
   let coverage = {};
   try { coverage = JSON.parse(readFileSync(covFile, 'utf8')); } catch { coverage = {}; }
   const bump = (units) => { for (const u of units) { const k = String(u).split('#')[0]; coverage[k] = (coverage[k] ?? 0) + 1; } };
-  const counts = { clean: 0, refused: 0, slow: 0, findings: 0, invalid: 0, dropped: 0, known: 0 };
+  const counts = { clean: 0, refused: 0, checkRefused: 0, slow: 0, findings: 0, invalid: 0, dropped: 0, known: 0 };
   const knownFired = new Set();
   const unitsSeen = new Set();
   const dropList = [];
@@ -451,8 +469,9 @@ const opts = parseArgs(process.argv.slice(2));
     const real = res.findings.filter((f) => f.cls !== 'invalid' && !f.known);
     if (res.findings.some((f) => f.cls === 'invalid')) counts.invalid++;
     if (Object.keys(res.refused).length) counts.refused++;
+    if (res.checkRefused) { counts.checkRefused++; if (!opts.quiet) console.log(`seed ${s}: check-refused ${res.checkRefused} as declared (${(res.units ?? []).join(', ')})`); }
     if (Object.keys(res.slow).length) counts.slow++;
-    if (!real.length) counts.clean++;
+    if (!real.length && !res.checkRefused) counts.clean++;  // a check-refused program is not a clean run: nothing executed
     for (const f of res.findings) {
       if (f.known) { counts.known++; if (!opts.quiet) console.log(`KNOWN ${f.known}${f.target ? ` [${f.target}]` : ''} seed ${s} (${(res.units ?? []).join(', ')}): ${f.detail}`); continue; }
       counts.findings++;
@@ -473,7 +492,7 @@ const opts = parseArgs(process.argv.slice(2));
       writeFileSync(join(d, 'meta.json'), JSON.stringify({ seed: s, class: f.cls, target: f.target ?? null, detail: f.detail, units: res.units, refused: res.refused, model: res.program.expected, got: { exit: res.ref?.status, lines: res.ref ? linesOf(res.ref.stdout) : null, backend: res.backends?.[f.target] ? linesOf(res.backends[f.target].stdout) : null }, repro: `node tools/indep/run.mjs --seed ${s} --count 1 --backends ${opts.backends.join(',')}` }, null, 2));
       if (!opts.quiet) console.log(`FINDING ${f.cls}${f.target ? ` [${f.target}]` : ''} seed ${s} (${(res.units ?? []).join(', ')}): ${f.detail}`);
     }
-    if (!opts.quiet && !real.length && !Object.keys(res.refused).length) process.stdout.write(`seed ${s}: clean (${res.units.join(', ')})\n`);
+    if (!opts.quiet && !real.length && !res.checkRefused && !Object.keys(res.refused).length) process.stdout.write(`seed ${s}: clean (${res.units.join(', ')})\n`);
     else if (!opts.quiet && !real.length) process.stdout.write(`seed ${s}: ${Object.keys(res.refused).map((b) => `${b}=REFUSED`).join(' ')}\n`);
   }
   const classes = {};
@@ -494,7 +513,7 @@ const opts = parseArgs(process.argv.slice(2));
   // DISTINCT SIGNATURES (duplicates are merged and not printed), so one line used to report "findings
   // 44" beside "(model-refusal:2)" - two different units under one word, which is the probe defect
   // this board spent 25 Dec fixing. Each number now says what it counts.
-  console.log(`clean ${counts.clean}, with a REFUSED column ${counts.refused}, slow ${counts.slow}, invalid ${counts.invalid}, ` +
+  console.log(`clean ${counts.clean}, with a REFUSED column ${counts.refused}, check-refused as declared ${counts.checkRefused}, slow ${counts.slow}, invalid ${counts.invalid}, ` +
     `findings ${counts.findings} occurrence(s) in ${seen.size} distinct signature(s) (${Object.entries(classes).map(([k, v]) => `${k}:${v}`).join(', ') || 'none'} by signature), ` +
     `known divergences ${counts.known} occurrence(s), units dropped while generating ${counts.dropped}`);
   // An entry in known.mjs whose units appeared here and did not fire is a fixed defect with a stale

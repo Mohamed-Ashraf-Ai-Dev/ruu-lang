@@ -1578,6 +1578,31 @@ function unitTraitEnum(rng, uid) {
   return { decls, body, lines: [`circ ${r}`, 'dot', `circ ${r}`], refuse: REFUSED_TRATOBJ };
 }
 
+// EQUALITY ON A TRAIT OBJECT, which is a construct the CHECKER refuses with E0301 ("a trait object
+// cannot be compared with '=='"). It was a four-way divergence on 25 Dec - the interpreter crashed,
+// js said false, llvm and wasm said true for two values that were not equal - and the checker guard
+// that landed at 2ceabecd7 closed it. Nothing in the set could see that guard fire or stop firing,
+// because a located refusal from the check was classified as an INVALID CORPUS ENTRY, so this unit
+// is the first user of the check-refused expectation: the program must fail the check with E0301,
+// a refusal with a different code is a finding, and a program that passes the check is a finding.
+function unitDynEq(rng, uid) {
+  const a = int(rng, 0, 9), b = int(rng, 10, 19);
+  const tr = `Shape${uid}`;
+  const ty = `Sq${uid}`;
+  const decls = [
+    `trait ${tr} { fn area(&self) -> int32; }`,
+    `struct ${ty} { s: int32 }`,
+    `impl ${tr} for ${ty} { fn area(&self) -> int32 { return self.s * self.s; } }`,
+  ];
+  const body = [
+    `let a${uid}: &${tr} = &${ty} { s: ${a} };`,
+    `let b${uid}: &${tr} = &${ty} { s: ${b} };`,
+    printStr(`to_string(a${uid} == b${uid})`),
+  ];
+  // No expected lines: this program is never run. The expectation is the refusal itself.
+  return { decls, body, lines: [], checkRefused: { code: 'E0301', unit: `dyneq` } };
+}
+
 function unitTraitPrim(rng, uid) {
   const n = int(rng, 0, 40);
   const tr = `Show${uid}`;
@@ -1713,6 +1738,7 @@ const UNITS = [
   ['traitenum', unitTraitEnum, 4],
   ['traitprim', unitTraitPrim, 4],
   ['dynvecelem', unitDynVecElem, 4],
+  ['dyneq', unitDynEq, 3],
   ['iter', unitIter, 4],
 ];
 
@@ -1743,6 +1769,7 @@ export function genProgram(seed, opts = {}) {
   const lines = [];
   const units = [];
   let refuse = null;
+  let checkRefused = null;
   const drops = [];
   let trap = null;
   for (let i = 0; i < chosen.length; i++) {
@@ -1760,6 +1787,14 @@ export function genProgram(seed, opts = {}) {
       continue;
     }
     if (trap) continue; // nothing after a trap runs
+    if (u.checkRefused) {
+      // A PROGRAM THAT MUST FAIL THE CHECK IS GENERATED ALONE. The check stops at the first error, so
+      // any other unit in the same program would be counted as drawn and never exercised - coverage
+      // that is claimed rather than measured. So the earlier draws are discarded and the loop ends
+      // with this one.
+      checkRefused = mergeCheckRefused(checkRefused, u.checkRefused);
+      decls.length = 0; bodies.length = 0; lines.length = 0; units.length = 0;
+    }
     if (u.refuse) refuse = mergeRefuse(refuse, u.refuse);
     const fnName = `unit_${i}_${name}`;
     units.push({ name: `${name}#${i}`, fn: fnName, src: `fn ${fnName}() {\n  ${u.body.join('\n  ')}\n}`, lines: u.lines, decls: u.decls, call: `  ${fnName}();` });
@@ -1767,6 +1802,7 @@ export function genProgram(seed, opts = {}) {
     bodies.push(`  ${fnName}();`);
     lines.push(...u.lines);
     if (u.trap) trap = u.trap;
+    if (u.checkRefused) break;
   }
   if (!units.length) {
     const u = unitArith(rng, '0');
@@ -1786,11 +1822,21 @@ export function genProgram(seed, opts = {}) {
   const termination = refuse
     ? { kind: 'refused', code: refuse.code, backends: refuse.backends }
     : trap ? { kind: 'trap', code: trap.code, message: trap.message } : { kind: 'clean' };
-  return { seed, source, units, drops, expected: { lines, exit: trap ? 1 : 0, trap, termination } };
+  return { seed, source, units, drops, expected: { lines, exit: trap ? 1 : 0, trap, termination, ...(checkRefused ? { checkRefused } : {}) } };
 }
 
 // Two units in one program may refuse on different backends; the program refuses on the union. Two
 // different codes in one program is a generator defect, not something to paper over.
+// A CHECK REFUSAL IS A DIFFERENT EXPECTATION FROM A BACKEND REFUSAL, and it needs its own merger
+// because it is asserted at a different stage: the program must fail `ruu check` WITH THIS CODE, and
+// a program that passes the check is a guard that stopped firing. Two units that each expect a check
+// refusal cannot be combined into one program - the check stops at the first error - so the second
+// one is a generator bug rather than a merge.
+function mergeCheckRefused(a, b) {
+  if (!a) return { code: b.code, unit: b.unit };
+  throw new Error(`gen: two units both expect a check refusal (${a.unit}, ${b.unit}); a program that must fail the check cannot carry two of them`);
+}
+
 function mergeRefuse(a, b) {
   if (!a) return { code: b.code, backends: [...b.backends] };
   if (a.code !== b.code) throw new Error(`gen: two units refuse with different codes (${a.code}, ${b.code})`);
