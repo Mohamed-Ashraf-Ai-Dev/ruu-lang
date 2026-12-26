@@ -130,7 +130,17 @@ adb shell run-as "$PKG" sh -c 'echo 10.0.2.2 > files/peer.txt' || fail "could no
 #    (the picker is the system's and is not driven here: the file is placed in the app's own outbox/
 #    folder first, which the send screen offers before the picker opens), then send.
 adb shell am force-stop "$PKG"
-adb shell am start -n "$PKG/$ACTIVITY" >/dev/null || fail "am start failed"
+# -W waits for the first frame and prints TotalTime: what the launcher measured, from process start
+# through dex load, the .so load and the wrapper, to the activity being drawn. The app prints its own
+# naql open_ms for the part after Ruu code starts. The two numbers answer two different questions and
+# the difference is the slice nobody in this repository can shorten: everything before Ruu runs.
+launch=$("$ADB" shell am start -W -n "$PKG/$ACTIVITY" 2>&1 | tr -d '\r')
+printf '%s\n' "$launch" >> "$LOG"
+case "$launch" in
+  *Error*) fail "am start failed: $(printf '%s' "$launch" | head -1)" ;;
+esac
+TOTAL_TIME=$(printf '%s\n' "$launch" | sed -n 's/^TotalTime: *\([0-9][0-9]*\)$/\1/p' | head -1)
+[ -n "$TOTAL_TIME" ] || say "OPEN SPLIT: am start -W printed no TotalTime line, so the launcher half is unmeasured"
 sleep 4
 adb shell screencap -p /sdcard/naql-home.png && adb pull /sdcard/naql-home.png "$SHOTS/home.png" >/dev/null 2>&1
 say "captured home"
@@ -165,6 +175,21 @@ APP_SHA=$(grep -m1 -o 'digest=[0-9a-f]*' "$SHOTS/logcat.txt" | head -1 | cut -d=
 say "the app's own digest $APP_SHA"
 [ "$APP_SHA" = "$SENT_SHA" ] || fail "the phone's digest is not the file's digest"
 grep -q 'bitmap=0' "$SHOTS/logcat.txt" || fail "the app fell back to the bitmap font"
+
+# the open split, written to the evidence directory so it survives the log: a number for what the
+# launcher measured and a number for what the app measured, never one number standing for both, and
+# the word NOT MEASURED rather than a blank when one of them did not appear.
+OPEN_MS=$(grep -m1 -o 'naql open_ms=[0-9]*' "$SHOTS/logcat.txt" | head -1 | cut -d= -f2)
+{
+  echo "TotalTime (launcher: process start, dex load, .so load, wrapper, first frame): ${TOTAL_TIME:-unmeasured} ms"
+  echo "naql open_ms (the app, from the first frame after Ruu code starts):            ${OPEN_MS:-unmeasured} ms"
+  if [ -n "${TOTAL_TIME:-}" ] && [ -n "${OPEN_MS:-}" ]; then
+    echo "before any Ruu code runs:                                                    $((TOTAL_TIME - OPEN_MS)) ms"
+  else
+    echo "before any Ruu code runs:                                                    NOT MEASURED - one of the two numbers above is missing"
+  fi
+} > "$SHOTS/open-split.txt"
+tee -a "$LOG" < "$SHOTS/open-split.txt"
 adb shell screencap -p /sdcard/naql-sent.png && adb pull /sdcard/naql-sent.png "$SHOTS/sent.png" >/dev/null 2>&1
 
 kill $NODE_PID 2>/dev/null || true
