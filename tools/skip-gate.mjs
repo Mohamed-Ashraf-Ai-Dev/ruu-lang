@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Fails a lane that skipped a test for a reason nobody has allowed.
 //
-//   node tools/skip-gate.mjs <lane.tap> [<lane.tap> ...]
+//   node tools/skip-gate.mjs <lane.tap> [<lane.tap> ...] --files <lane.files>
 //
 // A skip is a decision not to test, and a lane that quietly decides not to test still reports
 // green. That is how "we forgot to install the toolchain" reads as proof. The rule here: a skip is
@@ -19,6 +19,15 @@
 // The one way out in CI is to say what is really missing: a reason naming something a hosted runner
 // genuinely cannot have carries `# ci-exempt: <why>` in the allowlist, and the gate prints every
 // exemption it uses, so an exemption stays visible instead of becoming furniture.
+//
+// The same gate fails a lane whose file registered NO TESTS. A file that registers nothing still
+// loads and still runs: node then reports ONE PASSING TEST, named after the file itself, with no
+// skip line to read, so the lane is green over a file whose cases never executed. The signal is
+// already in the TAP - node names the FILE as the test only when the file contributed no cases of
+// its own - so the rule is a set lookup against the list the lane was actually handed, and it
+// cannot be tripped by a real test whose NAME happens to be a path. A rule that cannot see must not
+// read as a rule that passed, so lane TAP given without --files is refused rather than audited
+// halfway: the alternative is the skip gate's green with the case count silently missing.
 //
 // Node's TAP reporter prints a skipped test as `ok 12 - name # SKIP reason`, at any indent, so the
 // reason is read from there. A skip with no reason is itself an offender.
@@ -212,7 +221,15 @@ function checkAllowlistProbes(allow) {
   return expired.length + unproven.length;
 }
 
-const lanes = process.argv.slice(2);
+// ---- what this lane was asked to run -------------------------------------------------------
+//
+// The empty-file rule is matched against the list the runner was given, never against a list
+// written here: a gate that computes its own idea of the pool audits a lane nobody ran.
+const argv = process.argv.slice(2);
+const filesAt = argv.indexOf('--files');
+const dropped = new Set(filesAt === -1 ? [] : [filesAt, filesAt + 1]);
+const lanes = argv.filter((_, i) => !dropped.has(i));
+const filesList = filesAt === -1 ? null : argv[filesAt + 1];
 
 const { allow, todos } = readAllowlist();
 const probeFailures = checkAllowlistProbes(allow);
@@ -221,6 +238,31 @@ if (!lanes.length) {
   console.log('skip-gate: no TAP files given, so only the allowlist probes were checked');
   process.exit(0);
 }
+if (!filesList || filesList.startsWith('--')) {
+  console.error('skip-gate: a lane TAP was given without --files, so this gate cannot tell a file that');
+  console.error('registered no tests from one that did, and it will not report a half-audited lane as a');
+  console.error('clean one. Pass the list the runner was given, e.g.');
+  console.error('  node tools/skip-gate.mjs lane.tap --files "$RUNNER_TEMP/lane.files"');
+  process.exit(2);
+}
+if (!existsSync(filesList)) {
+  console.error(`skip-gate: ${filesList} does not exist, so the files this lane ran cannot be known`);
+  process.exit(2);
+}
+const asked = new Set();
+for (const raw of readFileSync(filesList, 'utf8').split('\n')) {
+  const f = raw.trim();
+  if (f) asked.add(f);
+}
+// One file named two ways is one file. node prints the path it was handed, and a job may hand it an
+// absolute one while the list holds the relative form.
+const normalise = (name) => {
+  let n = name.trim().replace(/^file:\/\//, '');
+  if (n.startsWith(`${ROOT}/`)) n = n.slice(ROOT.length + 1);
+  if (n.startsWith('./')) n = n.slice(2);
+  return n;
+};
+const askedByNormal = new Set([...asked].map(normalise));
 const offenders = new Map();
 const envOffenders = new Map();
 const exempted = new Set();
@@ -229,10 +271,15 @@ const exempted = new Set();
 // test passes now - is the same lie as a skip whose capability arrived.
 const todoOffenders = new Map();
 const todoStale = new Map();
+// A file this lane was asked to run that node reported as the test itself. `failed` separates the
+// two ways that happens: a clean `ok` means nothing inside the file registered, a `not ok` means the
+// file never got as far as registering.
+const emptyFiles = new Map();
 let total = 0;
 let allowed = 0;
 let todosSeen = 0;
 let todosNamed = 0;
+let topLevel = 0;
 
 for (const lane of lanes) {
   if (!existsSync(lane)) {
@@ -241,6 +288,18 @@ for (const lane of lanes) {
   }
   const text = readFileSync(lane, 'utf8');
   for (const line of text.split('\n')) {
+    // A top-level entry - no indent - is where node puts a file that WAS the test, which it does
+    // only when the file registered nothing of its own. A nested entry naming a file is a case
+    // inside it and says nothing about whether the file registered.
+    const top = /^(ok|not ok) \d+ - (.+?)\s*$/.exec(line);
+    if (top) {
+      topLevel++;
+      const named = normalise(top[2]);
+      if (askedByNormal.has(named)) {
+        if (!emptyFiles.has(named)) emptyFiles.set(named, []);
+        emptyFiles.get(named).push({ lane: basename(lane), failed: top[1] === 'not ok' });
+      }
+    }
     // A TODO, before the skip branch: `not ok 1 - name # TODO reason`. The marker is required, so a
     // plain failure is not mistaken for one.
     const td = /^\s*not ok \d+ - (.*?) # TODO(?: (.*))?\s*$/.exec(line);
@@ -309,6 +368,20 @@ for (const lane of lanes) {
   }
 }
 
+console.log(
+  `skip-gate: read ${topLevel} top-level entr${topLevel === 1 ? 'y' : 'ies'} across ${lanes.length} lane file(s), against ${asked.size} file(s) this lane was asked to run`,
+);
+if (emptyFiles.size) {
+  console.error('skip-gate: these files registered NO TESTS. node named the file itself as the test,');
+  console.error('which it does only when nothing inside the file registered, so the run is green and');
+  console.error("none of the file's cases ran. Fix the registration - a condition that is never true, a");
+  console.error('describe that throws, an await that never settles - and do not delete the file to quiet');
+  console.error('this: a file removed to make a gate green is the coverage gone with a cleaner log.');
+  for (const [file, where] of emptyFiles) {
+    const how = where.map((w) => (w.failed ? `${w.lane}, as a failure` : w.lane)).join(', ');
+    console.error(`  - ${file} (${how})`);
+  }
+}
 if (total) {
   console.log(`skip-gate: ${total} skip${total === 1 ? '' : 's'} across ${lanes.length} lane file(s), ${allowed} allowed`);
 }
@@ -359,7 +432,7 @@ if (offenders.size) {
     if (where.length > 5) console.error(`      ... and ${where.length - 5} more`);
   }
 }
-if (!offenders.size && !envOffenders.size && !probeFailures && !todoOffenders.size && !todoStale.size) {
+if (!offenders.size && !envOffenders.size && !probeFailures && !todoOffenders.size && !todoStale.size && !emptyFiles.size) {
   console.log('skip-gate: every skip is accounted for in tests/skip-allowlist.txt, and every entry there proves its own absence');
   if (todosSeen) console.log('skip-gate: every todo is named there too, and no entry outlived its todo');
   process.exit(0);

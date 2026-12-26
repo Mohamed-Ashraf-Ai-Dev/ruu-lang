@@ -330,6 +330,8 @@ jobs:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
         run: |
           set -o pipefail
+          printf '%s\n' tests/backend-wasm.test.js tests/conformance-sweep.test.js \
+            tests/backend-wasm-canvas.test.js tests/gfx_wasm_apps.test.js > "$RUNNER_TEMP/wasm.files"
           npm run test:wasm:tap 2>&1 | tee "$RUNNER_TEMP/wasm.tap"
 
       - name: Test (everything else)
@@ -340,6 +342,7 @@ jobs:
         run: |
           set -o pipefail
           mapfile -t rest < <(find tests -maxdepth 1 -type f -name '*.test.js' | sort | grep -vE 'backend-wasm|gfx_wasm_apps|std_differential')
+          printf '%s\n' "${rest[@]}" > "$RUNNER_TEMP/rest.files"
           node --test --test-reporter=tap "${rest[@]}" \
             2>&1 | tee "$RUNNER_TEMP/rest.tap"
 
@@ -354,6 +357,7 @@ jobs:
         run: |
           set -uo pipefail
           : > "$RUNNER_TEMP/stddiff.tap"
+          printf '%s\n' tests/std_differential.test.js > "$RUNNER_TEMP/stddiff.files"
           bad=0
           for slice in 0 1 2; do
             echo "== slice $slice/3"
@@ -371,7 +375,12 @@ jobs:
         id: skips
         continue-on-error: true
         if: always()
-        run: node tools/skip-gate.mjs "$RUNNER_TEMP/wasm.tap" "$RUNNER_TEMP/rest.tap" "$RUNNER_TEMP/stddiff.tap"
+        run: |
+          set -euo pipefail
+          cat "$RUNNER_TEMP/wasm.files" "$RUNNER_TEMP/rest.files" "$RUNNER_TEMP/stddiff.files" \
+            > "$RUNNER_TEMP/release.files"
+          node tools/skip-gate.mjs "$RUNNER_TEMP/wasm.tap" "$RUNNER_TEMP/rest.tap" "$RUNNER_TEMP/stddiff.tap" \
+            --files "$RUNNER_TEMP/release.files"
 
       # A red in this job cannot be diagnosed from outside it: the job log needs admin rights, the
       # run publishes no artifacts, and the check run carries no summary, so three readings of the

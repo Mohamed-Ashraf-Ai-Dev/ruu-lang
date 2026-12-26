@@ -222,6 +222,9 @@ jobs:
           echo "suites: $(wc -l < tests/smoke.txt)"
           set -o pipefail
           mapfile -t smoke < <(sed 's|^|tests/|; s|$|.test.js|' tests/smoke.txt)
+          # The list is written once and handed to both the runner and the skip gate, so the gate
+          # audits exactly the files this job was asked to run and cannot be given a different set.
+          printf '%s\n' "${smoke[@]}" > "$RUNNER_TEMP/smoke.files"
           node --test --test-reporter=tap "${smoke[@]}" \
             2>&1 | tee "$RUNNER_TEMP/smoke.tap"
 
@@ -229,7 +232,7 @@ jobs:
       # dispatch that does, only cheaper. If this goes red the answer is the missing capability, not
       # a softer gate.
       - name: Skip gate
-        run: node tools/skip-gate.mjs "$RUNNER_TEMP/smoke.tap"
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/smoke.tap" --files "$RUNNER_TEMP/smoke.files"
 
       # A tracked .pyc is a cache that drifts with whoever ran the generator, and this tree carried
       # one until it was removed with the Arabic landing. The rule lives in a required context so the
@@ -418,11 +421,12 @@ jobs:
         run: |
           set -o pipefail
           echo "slice: $RUU_STD_DIFF_SLICE"
+          printf '%s\n' tests/std_differential.test.js > "$RUNNER_TEMP/stddiff.files"
           node --test --test-reporter=tap tests/std_differential.test.js 2>&1 | tee "$RUNNER_TEMP/stddiff.tap"
 
       - name: Skip gate
         if: always()
-        run: node tools/skip-gate.mjs "$RUNNER_TEMP/stddiff.tap"
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/stddiff.tap" --files "$RUNNER_TEMP/stddiff.files"
 
   test-lanes:
     name: test lane ${{ matrix.lane }} of 6 (node ${{ matrix.node }})
@@ -780,7 +784,7 @@ jobs:
         # read success while its outcome was failure, and the lane gate was the only thing that said
         # so. A gate whose own line reads green is the defect it exists to catch.
         if: always()
-        run: node tools/skip-gate.mjs "$RUNNER_TEMP/lane.tap"
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/lane.tap" --files "$RUNNER_TEMP/lane.files"
 
       # The release's leak floor stays on one lane: it takes 0.1 minutes, and moving it into `test`
       # would give the gate job a toolchain it otherwise does not need. n is a LOAD POINT, not a
@@ -961,6 +965,7 @@ jobs:
         id: tests
         run: |
           set -o pipefail
+          printf '%s\n' tests/kitfont_device.test.js > "$RUNNER_TEMP/kitfont-device.files"
           node --test --test-reporter=tap tests/kitfont_device.test.js 2>&1 | tee "$RUNNER_TEMP/kitfont-device.tap"
 
       # Not continue-on-error: a skip here is a failure, not a note, and this step's own badge has to
@@ -968,7 +973,7 @@ jobs:
       - name: Skip gate
         id: skips
         if: always()
-        run: node tools/skip-gate.mjs "$RUNNER_TEMP/kitfont-device.tap"
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/kitfont-device.tap" --files "$RUNNER_TEMP/kitfont-device.files"
 
       - name: Gate
         if: always()
@@ -1141,12 +1146,13 @@ jobs:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
         run: |
           set -o pipefail
+          printf '%s\n' tests/sdl.test.js > "$RUNNER_TEMP/sdl3.files"
           node --test --test-reporter=tap tests/sdl.test.js 2>&1 | tee "$RUNNER_TEMP/sdl3.tap"
 
       - name: Skip gate
         id: skips
         if: always()
-        run: node tools/skip-gate.mjs "$RUNNER_TEMP/sdl3.tap"
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/sdl3.tap" --files "$RUNNER_TEMP/sdl3.files"
 
       - name: Gate
         if: always()
@@ -1353,12 +1359,13 @@ jobs:
       - name: Run the bridge harness and the wrapper dex check
         run: |
           set -o pipefail
+          printf '%s\n' tests/bridge_jvm.test.js tests/apk_wrapper_dex.test.js > "$RUNNER_TEMP/bridge.files"
           node --test --test-reporter=tap tests/bridge_jvm.test.js tests/apk_wrapper_dex.test.js \
             2>&1 | tee "$RUNNER_TEMP/bridge.tap"
 
       - name: Skip gate
         if: always()
-        run: node tools/skip-gate.mjs "$RUNNER_TEMP/bridge.tap"
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/bridge.tap" --files "$RUNNER_TEMP/bridge.files"
 
   conformance:
     name: conformance (node 22)
@@ -1545,11 +1552,12 @@ jobs:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
         run: |
           set -o pipefail
+          ls tests/site/*.test.js > "$RUNNER_TEMP/site.files"
           npm run test:site:tap 2>&1 | tee "$RUNNER_TEMP/site.tap"
 
       - name: Skip gate
         if: always()
-        run: node tools/skip-gate.mjs "$RUNNER_TEMP/site.tap"
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/site.tap" --files "$RUNNER_TEMP/site.files"
 
   # conformance/native covers what the interpreter-referenced matrix cannot: the namespaces the
   # interpreter refuses, built with the llvm backend. Nothing ran it, so it was one commit away from
@@ -1850,6 +1858,7 @@ jobs:
       - name: Android surface tests
         run: |
           set -o pipefail
+          ls tests/android_*.test.js tests/apk_*.test.js tests/aab_*.test.js > "$RUNNER_TEMP/android.files"
           node --test --test-reporter=tap \
             tests/android_*.test.js tests/apk_*.test.js tests/aab_*.test.js \
             2>&1 | tee "$RUNNER_TEMP/android.tap"
@@ -1857,7 +1866,7 @@ jobs:
       # Not continue-on-error: a skip here is a failure, not a note.
       - name: Skip gate
         if: always()
-        run: node tools/skip-gate.mjs "$RUNNER_TEMP/android.tap"
+        run: node tools/skip-gate.mjs "$RUNNER_TEMP/android.tap" --files "$RUNNER_TEMP/android.files"
 
   android-examples:
     name: every example compiles for android
@@ -2467,10 +2476,25 @@ jobs:
           node-version: 22
 
       - name: Every documented program compiles, and every refusal prints what the page says
-        run: node tests/docs_examples.test.js
+        run: |
+          set -o pipefail
+          node tests/docs_examples.test.js 2>&1 | tee "$RUNNER_TEMP/docs_examples.tap"
 
       - name: The reference page's examples compile and run
-        run: node tests/reference.test.js
+        run: |
+          set -o pipefail
+          node tests/reference.test.js 2>&1 | tee "$RUNNER_TEMP/reference.tap"
+
+      # This job's green has to mean what a lane's green means. Both files already print TAP, so the
+      # gate reads them here rather than this job standing beside a gated lane with no audit of its
+      # own: a skip or a file that registered nothing in either of them was invisible before this.
+      - name: Skip gate (docs and reference)
+        if: always()
+        run: |
+          set -euo pipefail
+          printf '%s\n' tests/docs_examples.test.js tests/reference.test.js > "$RUNNER_TEMP/docs.files"
+          node tools/skip-gate.mjs "$RUNNER_TEMP/docs_examples.tap" "$RUNNER_TEMP/reference.tap" \
+            --files "$RUNNER_TEMP/docs.files"
 
   arabic-gate:
     name: arabic positioning against the font
@@ -2555,7 +2579,18 @@ jobs:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
         run: |
           set -euo pipefail
-          node --test tests/arabic.test.js tests/arabic_hb.test.js
+          node --test --test-reporter=tap tests/arabic.test.js tests/arabic_hb.test.js 2>&1 \
+            | tee "$RUNNER_TEMP/arabic.tap"
+
+      # The two suites above are also in the lane pool, so a skip in them is caught there. This job
+      # runs them on its own as well, and a reader looking at this job had no way to know its green
+      # was narrower than a lane's: a skip here, or a file that registered nothing, was invisible.
+      - name: Skip gate (arabic suites)
+        if: always()
+        run: |
+          set -euo pipefail
+          printf '%s\n' tests/arabic.test.js tests/arabic_hb.test.js > "$RUNNER_TEMP/arabic.files"
+          node tools/skip-gate.mjs "$RUNNER_TEMP/arabic.tap" --files "$RUNNER_TEMP/arabic.files"
 
       - name: Judge every Arabic position against the font, then prove the gate can fail
         run: |
