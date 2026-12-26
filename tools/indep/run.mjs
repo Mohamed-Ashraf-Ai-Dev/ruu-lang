@@ -490,7 +490,13 @@ const opts = parseArgs(process.argv.slice(2));
   // distribution it left behind was missing a whole budget's worth of slots. A counter that loses
   // the thing it counted on one exit path is the same defect as a check that certifies a fallback.
   writeFileSync(covFile, JSON.stringify(coverage, null, 2));
-  console.log(`clean ${counts.clean}, with a REFUSED column ${counts.refused}, slow ${counts.slow}, invalid ${counts.invalid}, findings ${counts.findings}, known divergences ${counts.known}, units dropped while generating ${counts.dropped} (${Object.entries(classes).map(([k, v]) => `${k}:${v}`).join(', ') || 'none'})`);
+  // THREE NUMBERS, THREE UNITS, NAMED. counts.findings counts OCCURRENCES while the class tally counts
+  // DISTINCT SIGNATURES (duplicates are merged and not printed), so one line used to report "findings
+  // 44" beside "(model-refusal:2)" - two different units under one word, which is the probe defect
+  // this board spent 25 Dec fixing. Each number now says what it counts.
+  console.log(`clean ${counts.clean}, with a REFUSED column ${counts.refused}, slow ${counts.slow}, invalid ${counts.invalid}, ` +
+    `findings ${counts.findings} occurrence(s) in ${seen.size} distinct signature(s) (${Object.entries(classes).map(([k, v]) => `${k}:${v}`).join(', ') || 'none'} by signature), ` +
+    `known divergences ${counts.known} occurrence(s), units dropped while generating ${counts.dropped}`);
   // An entry in known.mjs whose units appeared here and did not fire is a fixed defect with a stale
   // excuse attached, and the excuse has to go. Both directions, or the registry is a hiding place.
   // The targets this run could observe: a js-only budget cannot witness an llvm divergence, so it

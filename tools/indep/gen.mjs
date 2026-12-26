@@ -1548,9 +1548,11 @@ function unitDynVecElem(rng, uid) {
     printStr(`p${uid}.${m}()`),
     printStr(`describe${uid}(&v${uid}[1])`),
   ];
-  // Refused by llvm and wasm (E-BACKEND on the borrow of a Vec element into a trait object),
-  // measured on seed 900; the interpreter and js run it.
-  return { decls, body, lines: [`i32 ${a}`, `i32 ${b}`], refuse: REFUSED_TRATOBJ };
+  // NO REFUSAL ANY MORE, and this is measured rather than assumed: on 26 Dec, at 1304a655, a program
+  // built from this unit alone BUILDS on llvm and on wasm (exit 0, both). The declaration that they
+  // refuse it with E-BACKEND was measured on seed 900 and has since stopped being true; leaving it in
+  // made the harness report "model-refusal" on seeds it should have been comparing output on.
+  return { decls, body, lines: [`i32 ${a}`, `i32 ${b}`] };
 }
 
 function unitTraitEnum(rng, uid) {
@@ -1597,11 +1599,13 @@ function unitTraitPrim(rng, uid) {
     `let h${uid}: ${holder} = ${holder} { w: &n${uid} };`,
     printStr(`h${uid}.w.${m}()`),
   ];
-  // Refused by llvm and wasm (E-BACKEND on the borrow of an int32 into a trait object), measured on
-  // seed 900. This unit is also the evidence for an open defect: js ACCEPTS a primitive-backed trait
-  // object and dies at run time, while llvm and wasm refuse it at build. The declaration below is
-  // what that defect rests on, so if it changes, the defect entry changes with it.
-  return { decls, body, lines: [`i32 ${n}`, `i32 ${n}`, `i32 ${n}`], refuse: REFUSED_TRATOBJ };
+  // NO REFUSAL ANY MORE, measured 26 Dec at 1304a655: this unit alone BUILDS on llvm and on wasm
+  // (exit 0, both), so the E-BACKEND refusal it declared was stale. The js half of the old note still
+  // holds and is what the known-divergence entry rests on - js accepts the program at build and traps
+  // at run - so that entry stays; what changed is that llvm and wasm are no longer on the refusing
+  // side of it. traitenum and dynopt DO still refuse on both (measured the same way), so their
+  // declarations stay.
+  return { decls, body, lines: [`i32 ${n}`, `i32 ${n}`, `i32 ${n}`] };
 }
 
 // Iterators. The unit is written from the doc lines section 15 states - `range(lo, hi)` with hi
