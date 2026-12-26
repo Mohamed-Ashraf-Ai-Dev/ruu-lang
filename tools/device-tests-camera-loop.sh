@@ -36,7 +36,7 @@ ROUND_S="${RUU_CAMERA_ROUND_S:-150}"
 ITERS=60
 if [ -n "${SHOTS_DIR:-}" ]; then SHOTS="$SHOTS_DIR"
 elif [ -n "${RUU_DEVICE_OUT:-}" ]; then SHOTS="$RUU_DEVICE_OUT/camera-loop"
-else SHOTS="shots-camera-loop"; fi
+else SHOTS="$(mktemp -d "${TMPDIR:-/tmp}/ruu-device-XXXXXX")"; fi
 mkdir -p "$SHOTS"
 LOG="$SHOTS/log.txt"
 : > "$LOG"
