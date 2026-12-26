@@ -5,7 +5,7 @@
 // buffer are both allocated once, at first use, and both are alive for the program's whole life.
 // Every rate the gate has is blind to them, because the total at n and at 2n differs by nothing.
 //
-// Measured on db394747b at n=10,000 and n=20,000 through tools/leak/mtrack_live.c, llvm, --cap=args.
+// Measured with the gate at n=10,000 and n=20,000 through tools/leak/mtrack_live.c, llvm, --cap=args.
 // The argument is PADDED to a constant width by the runner, which is worth 14 B over a hand run of the
 // same binary with `10000`: the counter reads 4,330 B here and 4,316 B from a bare command line.
 //   4,330 B at both sizes with the push, 4,266 B at both with it removed. The 64 bytes between them
