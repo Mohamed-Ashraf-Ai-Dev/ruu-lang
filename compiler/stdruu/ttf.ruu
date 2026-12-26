@@ -295,12 +295,32 @@ pub fn rdiv(a: int64, b: int64) -> int64 {
 // One glyph's resolved outline in font units: every contour's points in order, the on-curve
 // flag per point, and the last point index of every contour. Composites are resolved by
 // recursion, so a caller never sees a component list.
+// One contour point list: xs/ys/on are parallel BY INDEX, and ends holds the last index of each contour.
+// Private, so a caller cannot pass three lists of different lengths to the path builder.
 pub struct GlyphPts {
-  pub xs: Vec<int64>,
-  pub ys: Vec<int64>,
-  pub on: Vec<int64>,
-  pub ends: Vec<int64>,
+  xs: Vec<int64>,
+  ys: Vec<int64>,
+  on: Vec<int64>,
+  ends: Vec<int64>,
 }
+
+pub fn glyph_pts_consistent(p: &GlyphPts) -> bool {
+  if p.xs.len() != p.ys.len() || p.xs.len() != p.on.len() { return false; }
+  var i: uint64 = 0;
+  while i < p.ends.len() {
+    if p.ends[i] < 0 || p.ends[i] >= p.xs.len() as int64 { return false; }
+    i += 1;
+  }
+  return true;
+}
+
+// Read access, because the fields are private and ttfpath walks the points.
+pub fn pts_len(p: &GlyphPts) -> int64 { return p.xs.len() as int64; }
+pub fn pts_x(p: &GlyphPts, i: int64) -> int64 { return p.xs[i as uint64]; }
+pub fn pts_y(p: &GlyphPts, i: int64) -> int64 { return p.ys[i as uint64]; }
+pub fn pts_on(p: &GlyphPts, i: int64) -> int64 { return p.on[i as uint64]; }
+pub fn pts_end(p: &GlyphPts, c: int64) -> int64 { return p.ends[c as uint64]; }
+pub fn pts_contours(p: &GlyphPts) -> int64 { return p.ends.len() as int64; }
 
 fn empty_pts() -> GlyphPts {
   return GlyphPts { xs: Vec::new(), ys: Vec::new(), on: Vec::new(), ends: Vec::new() };
@@ -593,20 +613,24 @@ pub fn cmap_count(f: &Font) -> int64 {
 // excluded and absent-set cases are pinned by tests/arabic_marksets.test.js.
 
 // What the font asks for, per glyph, in font units (y up), before any scale.
+// The GPOS adjustments for a run, twelve arrays parallel BY INDEX, one entry per glyph. `ok` says
+// whether the face carried a table this reader could walk, and is configuration rather than part of the
+// invariant, so it stays readable. The arrays are private: every consumer here walks one and indexes the
+// rest, so a caller with a short list is a trap waiting to happen.
 pub struct PosAdj {
   pub ok: bool,          // the face carries a GPOS table this reader could walk
-  pub xadv: Vec<int64>,  // XAdvance: added to the glyph's own advance
-  pub xpl: Vec<int64>,   // XPlacement
-  pub ypl: Vec<int64>,   // YPlacement
-  pub att: Vec<int64>,   // mark: index of the glyph it attaches to, -1 for none
-  pub adx: Vec<int64>,   // mark: base anchor x minus mark anchor x
-  pub ady: Vec<int64>,   // mark: base anchor y minus mark anchor y
-  pub cur: Vec<int64>,   // cursive: index of the glyph whose exit this glyph's entry meets, -1 none
-  pub cex: Vec<int64>,   // cursive: the parent's exit anchor (x, y)
-  pub cey: Vec<int64>,
-  pub cenx: Vec<int64>,  // cursive: this glyph's entry anchor (x, y)
-  pub ceny: Vec<int64>,
-  pub crtl: Vec<int64>,  // cursive: 1 when the lookup carried RightToLeft, 0 when it did not - this
+  xadv: Vec<int64>,  // XAdvance: added to the glyph's own advance
+  xpl: Vec<int64>,   // XPlacement
+  ypl: Vec<int64>,   // YPlacement
+  att: Vec<int64>,   // mark: index of the glyph it attaches to, -1 for none
+  adx: Vec<int64>,   // mark: base anchor x minus mark anchor x
+  ady: Vec<int64>,   // mark: base anchor y minus mark anchor y
+  cur: Vec<int64>,   // cursive: index of the glyph whose exit this glyph's entry meets, -1 none
+  cex: Vec<int64>,   // cursive: the parent's exit anchor (x, y)
+  cey: Vec<int64>,
+  cenx: Vec<int64>,  // cursive: this glyph's entry anchor (x, y)
+  ceny: Vec<int64>,
+  crtl: Vec<int64>,  // cursive: 1 when the lookup carried RightToLeft, 0 when it did not - this
                          // decides which glyph of the pair is the child that carries the offset
 }
 
@@ -615,6 +639,24 @@ pub struct PosAdj {
 // the whole sequence's advance. xpl/att/adx/ady are exposed for a caller that has to place one
 // piece of the sequence itself (an LTR run inside an RTL line), so it can honour a mark's
 // attachment instead of re-deriving it.
+// A positioned run: seven arrays that are parallel BY INDEX, one entry per glyph. `w` is the run's
+// total advance. The arrays are public because the shaper reads them, so a caller CAN build one whose
+// halves disagree - `consistent` is how a test says it did not, and gpos_place and pos_adj build them
+// in one run with no early return between two pushes. Nothing on the shaping path calls it.
+// Read access for the one program outside this module that reads an adjustment (examples/kit-demo-ar/
+// posdump.ruu). Out of range reads 0, the same "no adjustment" value an empty table gives.
+pub fn pos_adj_xadv(a: &PosAdj, k: int64) -> int64 {
+  if k < 0 || k >= a.xadv.len() as int64 { return 0; }
+  return a.xadv[k as uint64];
+}
+
+pub fn pos_adj_consistent(a: &PosAdj) -> bool {
+  let n = a.xadv.len();
+  return a.xpl.len() == n && a.ypl.len() == n && a.att.len() == n && a.adx.len() == n
+    && a.ady.len() == n && a.cur.len() == n && a.cex.len() == n && a.cey.len() == n
+    && a.cenx.len() == n && a.ceny.len() == n && a.crtl.len() == n;
+}
+
 pub struct PosLay {
   pub x: Vec<int64>,
   pub y: Vec<int64>,
@@ -624,6 +666,11 @@ pub struct PosLay {
   pub att: Vec<int64>,
   pub adx: Vec<int64>,
   pub ady: Vec<int64>,
+}
+
+pub fn pos_lay_consistent(p: &PosLay) -> bool {
+  let n = p.x.len();
+  return p.y.len() == n && p.adv.len() == n && p.xpl.len() == n && p.att.len() == n && p.adx.len() == n && p.ady.len() == n;
 }
 
 fn tag4(d: bytes, o: int64) -> int64 {
