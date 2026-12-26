@@ -2891,3 +2891,35 @@ jobs:
           name: leak-gate-nightly-${{ github.sha }}
           path: ${{ runner.temp }}/leak-nightly-*.json
           if-no-files-found: warn
+
+  # THE PHONE-FACE LABEL, ONCE A NIGHT, AS A GATE RATHER THAN A DISPATCH. The app stage can install any
+  # app, launch it, capture a frame and assert lines from it - and until this job existed, nothing ran
+  # it unless a human dispatched the emulator workflow with app_entry set. A stage whose assertions only
+  # run when somebody remembers is a stage that rots, and it rots silently, because nothing goes red
+  # when it stops running.
+  #
+  # physlab is the app that draws with the PHONE'S OWN face: kitfont::build_device resolves the chain
+  # from /system/fonts and the app bundles no font at all (examples/physlab/main.ruu:37-41). Its header
+  # "PHYSLAB" is drawn at 20 px and the app prints the laid-out width beside one glyph's advance, with
+  # the verdict computed in the app - seven characters cannot be one glyph wide, so the test is
+  # width > advance and it needs no threshold and no ratio.
+  #
+  # WHAT THIS PROVES AND WHAT IT DOES NOT, because the difference is the whole point: it proves a label
+  # drawn in the phone's face is a label and not one letter, which was the defect. It does NOT exercise
+  # the Noto class that maps U+0000 - the chain is whatever the image's /system/fonts gives - so the
+  # U+0000 guard is covered by its own generated fixture, not by this frame.
+  #
+  # Nightly and dispatch only, never on a push: an emulator on every PR buys nothing this does not, and
+  # the name says so in the checks list.
+  physlab-device:
+    name: physlab device [nightly]
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    uses: ./.github/workflows/android-emulator.yml
+    with:
+      app_entry: examples/physlab/main.ruu
+      # physlab's ruu.json declares no package, so it builds as the default one
+      # (compiler/backend/apk/project.js:151) and that is the package the app stage installs.
+      app_package: dev.ruu.app0
+      app_name: PhysLab
+      require_kitface: "true"
+      require_line: physlab label .*seven_wide=true
