@@ -17,6 +17,7 @@ import gfx;
 import m3;
 import proto;
 import state;
+import text;
 
 // ---- the palette, for a LIGHT ground -----------------------------------------------------
 // He asked for a lighter screen. This is not the dark palette inverted: on a light ground the ink
@@ -885,6 +886,38 @@ fn m3_stat(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, lx: int32, rx: int32
   fonts::en_left(c, f, value, lx, base + fonts::en_base(f, 0, size), size, m3::on_surface());
 }
 
+// A line of Arabic that does not fit runs off the edge and is clipped, and on a failure screen the
+// message is the only thing the screen has to say. So it is split on spaces into as many lines as it
+// needs, right-aligned, and it never draws more than the caller reserved for it.
+fn ar_wrap(c: &mut gfx::Canvas, f: &fonts::Faces, s: string, rx: int32, top: int32, px: int32, col: uint32, max_w: int32, max_lines: int32) -> int32 {
+  let ws = text::words(s);
+  let lh = fonts::ar_line(f, px);
+  var line = "";
+  var y = top;
+  var drawn: int32 = 0;
+  var i: uint64 = 0;
+  while i < ws.len() {
+    let word = ws[i];
+    let cand = if string::byte_len(line) == 0 { word } else { line + " " + word };
+    if fonts::ar_width(f, cand, px) > max_w && string::byte_len(line) > 0 {
+      if drawn < max_lines {
+        fonts::ar_right(c, f, line, rx, y + fonts::ar_base(f, 0, px), px, col);
+        drawn += 1;
+        y += lh;
+      }
+      line = word;
+    } else {
+      line = cand;
+    }
+    i = i + 1;
+  }
+  if string::byte_len(line) > 0 && drawn < max_lines {
+    fonts::ar_right(c, f, line, rx, y + fonts::ar_base(f, 0, px), px, col);
+    drawn += 1;
+  }
+  return drawn;
+}
+
 // A hairline between two rows of one card. Home separates with space alone; a list of measured
 // values needs the line so the eye can pair a label with its number.
 fn m3_rule(c: &mut gfx::Canvas, w: int32, x: int32, y: int32, ww: int32) {
@@ -970,7 +1003,8 @@ pub fn send_m3(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &st
   let row1 = k(w, 260);
   let row2 = k(w, 260);
   let card_h = m3_send_card_h(w);
-  let hint_h = k(w, 60);
+  let hsize = dp(w, m3::body_medium());
+  let hint_h = fonts::ar_line(f, hsize) * 2;
   let btn_h = k(w, 128);
   let top = m3_send_top(w, h);
 
@@ -1002,12 +1036,15 @@ pub fn send_m3(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &st
     gfx::fill_rect(c, lx + k(w, 4) + cw2, ay + k(w, 140), k(w, 4), k(w, 62), m3::primary());
   }
 
-  let hsize = dp(w, m3::body_medium());
-  let hy = top + card_h + k(w, 60) + fonts::ar_base(f, 0, hsize);
+  let hy = top + card_h + k(w, 60);
   if string::byte_len(a.error) > 0 {
-    fonts::ar_right(c, f, a.error, m3rt(w), hy, hsize, m3::error());
+    // the failure takes the whole band: it is the only thing worth reading on this screen when it is there
+    let used = ar_wrap(c, f, a.error, m3rt(w), hy, hsize, m3::error(), m3cw(w), 2);
+    if used < 2 {
+      ar_wrap(c, f, "لازم التطبيق مفتوح على الجهاز التاني وفي شاشة الاستقبال", m3rt(w), hy + fonts::ar_line(f, hsize) * used, hsize, m3::on_surface_variant(), m3cw(w), 1);
+    }
   } else {
-    fonts::ar_right(c, f, "لازم التطبيق مفتوح على الجهاز التاني وفي شاشة الاستقبال", m3rt(w), hy, hsize, m3::on_surface_variant());
+    ar_wrap(c, f, "لازم التطبيق مفتوح على الجهاز التاني وفي شاشة الاستقبال", m3rt(w), hy, hsize, m3::on_surface_variant(), m3cw(w), 2);
   }
 
   let by = m3_send_go_rect(w, h).y;
@@ -1077,7 +1114,7 @@ fn progress_m3(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &st
   let cr = m3_cancel_rect(w, h);
   m3_text_button(c, f, w, cr, "إلغاء", m3::error());
   if string::byte_len(a.error) > 0 {
-    fonts::ar_right(c, f, a.error, m3rt(w), cr.y + cr.h + k(w, 50), dp(w, m3::body_medium()), m3::error());
+    ar_wrap(c, f, a.error, m3rt(w), cr.y + cr.h + k(w, 50), dp(w, m3::body_medium()), m3::error(), m3cw(w), 2);
   }
 }
 
@@ -1118,7 +1155,7 @@ pub fn receive_m3(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: 
   fonts::ar_right(c, f, "بانتظار الاتصال…", m3rt(w) - k(w, 110), py + k(w, 70) + fonts::ar_base(f, 0, dp(w, m3::title_medium())) / 2, dp(w, m3::title_medium()), m3::on_secondary_container());
 
   if string::byte_len(a.error) > 0 {
-    fonts::ar_right(c, f, a.error, m3rt(w), h - k(w, 240), dp(w, m3::body_medium()), m3::error());
+    ar_wrap(c, f, a.error, m3rt(w), h - k(w, 300), dp(w, m3::body_medium()), m3::error(), m3cw(w), 3);
   }
 }
 
@@ -1133,8 +1170,15 @@ pub fn result_m3(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &
   var grow: int64 = 320;
   if since >= 0 && since < 320 { grow = since; }
   let rr = k(w, 110) * (grow as int32) / 320;
-  if rr > k(w, 8) { gfx::fill_circle(c, w / 2, k(w, 560), rr, m3::primary_container()); }
-  if since >= 120 { m3::icon_check(c, w / 2, k(w, 560), k(w, 42), k(w, 15), m3::primary()); }
+  // the mark says what happened: a check when the digests agreed, a cross when they did not. A tick
+  // over the words "the fingerprints differ" is the screen lying about its own result.
+  let okfill = if a.matched { m3::primary_container() } else { m3::error_container() };
+  let okink = if a.matched { m3::primary() } else { m3::error() };
+  if rr > k(w, 8) { gfx::fill_circle(c, w / 2, k(w, 560), rr, okfill); }
+  if since >= 120 {
+    if a.matched { m3::icon_check(c, w / 2, k(w, 560), k(w, 42), k(w, 15), okink); }
+    else { m3::icon_cross(c, w / 2, k(w, 560), k(w, 40), k(w, 15), okink); }
+  }
 
   fonts::ar_center(c, f, if received { "وصل الملف" } else { "تم الإرسال" }, w / 2, k(w, 780) + fonts::ar_base(f, 0, dp(w, m3::headline_small())), dp(w, m3::headline_small()), m3::on_surface());
   let line = if a.matched { "البصمة متطابقة على الجهازين" } else { "البصمة مختلفة" };
