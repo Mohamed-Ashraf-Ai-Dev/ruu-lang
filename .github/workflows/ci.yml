@@ -2921,5 +2921,5 @@ jobs:
       # (compiler/backend/apk/project.js:151) and that is the package the app stage installs.
       app_package: dev.ruu.app0
       app_name: PhysLab
-      require_kitface: "true"
+      require_kitface: true
       require_line: physlab label .*seven_wide=true

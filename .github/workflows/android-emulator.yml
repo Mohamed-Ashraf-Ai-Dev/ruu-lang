@@ -62,11 +62,9 @@ on:
           Android package of app_entry. It is the package the app stage installs and launches, so it
           has to be the one the APK was built with.
         default: dev.ruu.kitdemo
-        type: string
       app_name:
         description: App label of the built APK (the launcher name, not the package).
         default: Ruu Kit
-        type: string
       require_kitface:
         description: >-
           "true" makes the app stage require that the app built a device font chain and that it
@@ -75,7 +73,6 @@ on:
           fall back). Set this for an app that draws with kitfont::build_device. Left "false" for the
           demos that never touch kitfont, which would have nothing to assert.
         default: "false"
-        type: string
       require_log:
         description: >-
           Extended regular expression(s) the app's own output must match, or empty for no check.
@@ -90,7 +87,6 @@ on:
           Example for a console program that prints four lines:
           words 18 distinct 12 capacity 16;;consistent true
         default: ""
-        type: string
       require_line:
         description: >-
           Extended regular expression(s) the app's own output must match, or empty for no check. Same
@@ -100,7 +96,6 @@ on:
           satisfy the exit assertion, and a check that fails every interactive app is a check nobody
           would leave switched on. Example: physlab label .*seven_wide=true
         default: ""
-        type: string
   # Nightly, alongside the rest of the battery: a 27/27 from a manual dispatch is a number from
   # a day nobody recorded. This is the ubuntu x86_64 run, which records the ABIs and whether the
   # arm64-only APK installs through translation.
@@ -141,14 +136,14 @@ on:
         description: App label of the built APK (the launcher name, not the package).
         default: Ruu Kit
       require_kitface:
-        type: string
+        type: boolean
         description: >-
           "true" makes the app stage require that the app built a device font chain and that it
           resolved a face: it fails when the app printed no kitface line at all (it never reached the
           kit path) and when the line says ok=false (a platform with /system/fonts had no reason to
           fall back). Set this for an app that draws with kitfont::build_device. Left "false" for the
           demos that never touch kitfont, which would have nothing to assert.
-        default: "false"
+        default: false
       require_log:
         type: string
         description: >-
