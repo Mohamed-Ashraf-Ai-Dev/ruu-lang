@@ -1,8 +1,10 @@
 # Stability
 
 This page says what this build is good for, what it is not, and what it does not have. It is
-written to be useful before it is flattering: this is version 1.0.0 (the build id is printed by
-`ruu --version`), and nothing here is a promise about a later version.
+written to be useful before it is flattering. It describes the tree at commit `770d648a`; the
+version and build id are whatever `ruu --version` prints for the tree you are holding, and nothing
+here is a promise about a later version. This line used to say "this is version 1.0.0", which was
+true when it was written and was two releases out of date when it was found.
 
 Before 1.0.0 a minor bump could break source compatibility on purpose
 (docs/RELEASING.md). "Stable" below means: it is tested, several parts of the compiler and
@@ -221,12 +223,13 @@ Three gates matter, and they are the three the release workflow runs:
 is why a run without zig is not a release check. The browser tests need Chrome and are skipped
 when no `google-chrome`, `chromium` or `chromium-browser` is installed.
 
-On this tree `tests/` holds 410 `*.test.js` files (398 at the top level, 12 under `tests/site/`),
-counted with `find tests -name '*.test.js' | wc -l`: files, not test cases, and the four `*.e2e.mjs`
-harnesses under `tests/site/`, the programs in `conformance/programs/` and `examples/`, and
-`tools/` are outside the count
-and `conformance/programs/` holds 224 `.ruu` programs; with the 18 programs in `examples/`,
-`node conformance/run.js` has 242 programs to compare. The file count is counted from the tree
+On this tree, at commit `770d648a` (25 December 2026), `tests/` holds 743 `*.test.js` files
+(729 at the top level, 12 under `tests/site/`), counted with
+`find tests -name '*.test.js' | wc -l`: files, not test cases, and the `*.e2e.mjs` harnesses
+under `tests/site/`, the programs in `conformance/programs/` and `examples/`, and `tools/` are
+outside that count. `conformance/programs/` holds 225 `.ruu` programs. Both numbers are the
+ones those commands print at the commit named, because a count written without the commit it
+was taken at is wrong within a week. The file count is counted from the tree
 (`find tests -name '*.test.js' | wc -l`); the totals below come from the recorded release run,
 which was made before the last of those files were added, so re-run the suite for a current
 total. The `conformance/MATRIX.md` in this tree
@@ -270,14 +273,29 @@ zig 0.17.1 the pair passes, 3 of 3, and arabic_hb reports "positions: 0 of 360 s
 glyph positions outside 0.5 px". A run without zig therefore shows one failure and one skip, not two
 passes, and any shaping claim has to say which run it came from.
 
-The font and Arabic coverage itself does not depend on that toolchain. `tests/font_copies.test.js`
-(3 tests), `tests/arabic_exta.test.js` and `tests/arabic_ayah.test.js` (8 more) compare the shaper
-against committed HarfBuzz references (`tests/arabic_hb/exta_reference.txt`, `ayah_reference.txt`)
-and run with no zig at all: 11 of 11 pass with `RUU_ZIG` unset, measured on this tree. font_copies
-also holds that all nine shipped copies of the Amiri subset are one face - four `amiri_subset.ttf`
-and five `font_data.ruu` - that each decoded `font_data.ruu` equals that TTF, and that the APK's own
-file shapes an Extended-A string. `shape.ruu` uses the glyph count (`AMIRI_GLYPHS`, 5387) as the
-identity of the face its tables were built from: a face with a different count or units/em prints
-one line on stderr saying so and falls back to the font's own cmap instead of substituting glyph ids
-from the wrong font. Arabic Extended-A U+08A0-08FF is covered to the extent Amiri 1.002 carries it,
-38 of the 96 code points; the other 58 are not in the font and stay absent rather than approximated.
+The font and Arabic coverage itself does not depend on that toolchain, and the tests that read
+committed HarfBuzz references run with `RUU_ZIG` unset: `tests/arabic_corpus.test.js` 1 passed,
+`tests/arabic_cursive_chain.test.js` 3 passed, `tests/arabic_chainctx.test.js` 2 passed,
+`tests/font_copies.test.js` 4 passed, none failed, measured on this tree with the toolchain unset.
+`tests/arabic_hb.test.js` is the one that needs zig, and it refuses by name rather than skipping,
+which was a deliberate choice after a skip left a backend unshaped.
+
+`font_copies` holds that the thirteen shipped copies of the Amiri subset are one face - five
+`amiri_subset.ttf`, all sha256 `7ed3a068...`, and eight `font_data.ruu` - that each decoded
+`font_data.ruu` equals that TTF, and that the APK's own file shapes an Extended-A string. The page
+points at the test rather than restating its findings, because a count of copies in prose is the
+number that was wrong here.
+
+`shape.ruu` does not compare against a glyph count written into this page. It compares the face it
+loaded with the count baked into the generated tables: `f.upe == 1000 &&
+f.num_glyphs == liga_data::font_glyphs()`, where `compiler/stdruu/liga_data.ruu` derives that number
+from the shipped subset (4,324 glyphs, 1,287 cmap entries, 319,412 bytes; the full Amiri face is
+5,681 glyphs). A mismatch means the tables do not belong to the face, and the program says so on
+stderr and falls back to the font's own cmap instead of substituting glyph ids from the wrong font.
+Arabic Extended-A U+08A0-08FF is covered to the extent Amiri 1.002 carries it, 38 of the 96 code
+points; the other 58 are not in the font and stay absent rather than approximated.
+
+Two shaping tests this paragraph used to name - `tests/arabic_exta.test.js` (5 tests) and
+`tests/arabic_ayah.test.js` (3 tests) - are on the `pr/274` branch and have never been on main. The
+paragraph said "measured on this tree" about a tree that was not this one. When #274 lands they
+belong here with the commit they landed at; until then this page describes only what main runs.

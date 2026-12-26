@@ -18,7 +18,9 @@ against.
 The result runs on plain `node` with no Ruu installed, and needs only what node itself
 provides: `node:crypto`, `node:fs` and `node:path`, on node 20 or newer.
 
-This is the widest compiled target. It accepts structs, enums and `match` on every pattern
+This is the widest compiled target for a program that does not call C: `llvm` is wider in exactly
+one direction, an `extern "C"` declaration, which `js` refuses with "needs the native llvm
+backend ... JavaScript cannot call C libraries". It accepts structs, enums and `match` on every pattern
 shape (guards may read the pattern's own bindings), tuples, fixed
 arrays, decimals and money, floats, `Vec` through its native methods, references (`&T` and
 `&mut T`, including field and index places), closures and function values, `?` and `?.`,
