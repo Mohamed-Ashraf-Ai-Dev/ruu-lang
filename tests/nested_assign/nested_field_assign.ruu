@@ -1,0 +1,24 @@
+// THE ASSIGNMENT FORM OF A NESTED OWNED FIELD, measured on one program at two sizes.
+// `x = v[0].inner` assigns a nested owned field read out of a Vec element into an existing binding.
+// It is not a clone and it does not go through the binding registration that b1468c8e fixed, so the
+// question this fixture answers is what the ASSIGNMENT site does with the value it replaces and with
+// the value it stores. It prints the value as well as counting blocks, because a free of the wrong
+// block changes the answer and a count alone cannot see that.
+struct Inner { s: string }
+struct Outer { inner: Inner }
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])?;
+  var v: Vec<Outer> = Vec::new();
+  v.push(Outer { inner: Inner { s: "seed" } });
+  var x: Inner = Inner { s: "start" };
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    x = v[0].inner;
+    acc += len(x.s) as int64;
+    i += 1;
+  }
+  print("done {n} {acc} {x.s}");
+  return core::ok(());
+}
