@@ -66,6 +66,16 @@ const kit = readFileSync(join(root, KIT));
 const marklig = readFileSync(join(root, MARKLIG));
 const one = collection([kit]);
 const two = collection([marklig, kit]);
+// THE PAIR THAT ACTUALLY COLLIDED, in one file. These two faces are the same length and agree on
+// numTables and searchRange - the two numbers the old identity key folded in - and their advances
+// differ, so a key made of the length plus the first four directory bytes cannot tell them apart.
+const ZA = readFileSync(join(root, 'tests/ligature_sentinel/nulcmap_zero_adv.ttf'));
+const ZB = readFileSync(join(root, 'tests/ligature_sentinel/zero_adv.ttf'));
+const zeros = collection([ZA, ZB]);
+// The key the identity used to be: the file's length and the first four bytes of the face's
+// directory. Written out here so the fixture proves it still reproduces the collision rather than
+// assuming it, and so a face that stops reproducing it fails here instead of passing quietly.
+const oldKey = (bytes, base) => `${bytes.length}:${bytes.subarray(base + 4, base + 8).toString('hex')}`;
 
 // Codepoints, so this test needs no shaping module: lam+alef, which the kit face substitutes into one
 // ligature glyph.
@@ -115,12 +125,20 @@ fn shaped_face0(f: &ttf::Font) -> string {
 fn report(tag: string, f: &ttf::Font) {
   print("{tag} face {f.face} gsub {gsub::find_table(f.data, 1196643650)} gdef_field {f.gdef} gdef_own {gsub::find_table_at(f.data, f.face, 1195656518)}");
   print("{tag} shaped [{shaped(f)}] face0 [{shaped_face0(f)}] unshaped [{unshaped(f)}]");
+  // The identity every per-face cache keys on: the length plus the whole table directory. Printed on
+  // its own line so the assertions above keep matching the lines they were written against.
+  print("ident {tag} {f.identity}");
 }
 fn main() {
   report("plain", &load("${b64(kit)}", 0));
   report("one", &load("${b64(one.bytes)}", 0));
   report("two0", &load("${b64(two.bytes)}", 0));
   report("two1", &load("${b64(two.bytes)}", 1));
+  // The same bytes parsed twice: an identity is a cache KEY, so it has to be stable across parses or
+  // every lookup would miss and the number would mean nothing.
+  print("ident again1 {load("${b64(two.bytes)}", 1).identity}");
+  print("ident zero0 {load("${b64(zeros.bytes)}", 0).identity}");
+  print("ident zero1 {load("${b64(zeros.bytes)}", 1).identity}");
 }`;
 
 let rows;
@@ -149,6 +167,11 @@ const line = (tag, which) => {
   return hits[which];
 };
 const report = tag => line(tag, 0);
+const ident = (tag) => {
+  const hits = run().filter((l) => l.startsWith(`ident ${tag} `));
+  assert.equal(hits.length, 1, `expected one "ident ${tag}" line`);
+  return hits[0].slice(`ident ${tag} `.length);
+};
 const shapes = tag => line(tag, 1);
 const between = (s, a, b) => s.slice(s.indexOf(a) + a.length, s.indexOf(b, s.indexOf(a)));
 
@@ -197,4 +220,35 @@ test('the fixture is live: shaping substitutes, it is not just the unshaped glyp
     const s = shapes(tag);
     assert.notEqual(between(s, 'shaped [', ']'), between(s, 'unshaped [', ']'), `${tag}: shaped nothing`);
   }
+});
+
+// THE OTHER HALF OF THE COLLECTION DEFECT, and it is the half find_table does not cover. ttf::face_identity
+// is what every per-face cache keys on - the LTR width memo and the RTL layout memo in shape.ruu,
+// shapedraw's glyph atlas, kittext's width cache, kitfont's face lookup. It used to fold in the file
+// length and the FIRST FOUR BYTES of the sfnt directory, which are numTables and searchRange: two faces
+// of one collection share those, so the second face measured in a process was answered with the first
+// one's number and the answer depended on which face ran first. The key is now the length plus every
+// table record's tag and checksum, and this case is the assertion that the collection's two faces get
+// DIFFERENT keys - which is the same statement as "they cannot share a cache entry".
+test('two faces of one collection get different identity keys, and one face keeps its own', () => {
+  const a = ident('two0');
+  const b = ident('two1');
+  assert.notEqual(a, b, 'two faces of one collection shared an identity, so a per-face cache would answer the second with the first one\'s number');
+  assert.equal(ident('again1'), b, 'the identity of the same bytes moved between two parses, so it is not a key');
+  // The same face alone and inside a collection are different FILES, so they must not collide either:
+  // a collection's table offsets are absolute, which changes what the directory records point at.
+  assert.notEqual(ident('one'), ident('plain'), 'the same face alone and in a collection shared an identity');
+});
+
+// AND THE FIXTURE THAT WOULD HAVE FAILED BEFORE THE KEY CHANGED. The two faces above are a different
+// number of tables apart, so the old key told them apart by accident. These two do not: same length,
+// same numTables, same searchRange, different advances - which is the pair the width cache answered
+// wrongly. The first assertion is on the OLD key computed from the bytes, so this case fails if the
+// fixture ever stops being the shape that collided; the second is on the identity the compiler now
+// reports, which must differ because it folds in every table record's tag and checksum.
+test('a collection of the two colliding faces: the old key collides and the identity does not', () => {
+  assert.equal(oldKey(zeros.bytes, zeros.bases[0]), oldKey(zeros.bytes, zeros.bases[1]),
+    'this fixture no longer reproduces the collision: the two faces differ in length or in the first four directory bytes, so it cannot show what the identity key fixed');
+  assert.notEqual(ident('zero0'), ident('zero1'),
+    'the two colliding faces of one collection share an identity, so a per-face cache still answers the second with the first one\'s number');
 });
