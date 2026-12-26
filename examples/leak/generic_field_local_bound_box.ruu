@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// THE LOCAL-BOUND-ONCE SHAPE, which the direct runtime control does NOT cover: the field's value is a
+// runtime concatenation that goes through a local first.
+//   let s = k + "c";     // k is a parameter, so this block is built at runtime
+//   b.name = s;
+// Patch 0014 accepts "any static string value" as a store that keeps the box, and staticStringValue
+// also accepts a concatenation of literals reached through a local bound once. This shape is the one
+// that says whether that predicate over-accepts: if it treats `s` as static, the box is freed while
+// the field still points at a heap block.
+//
+// MEASURED ON 009b5674, the tree BEFORE 0014, mtrack from tools/leak/mtrack_live.c,
+// MALLOC_CHECK_=3 MALLOC_PERTURB_=165:
+//   n=4000 LIVE total=8007 bytes=48242      n=8000 LIVE total=16007 bytes=92242
+//   2.00 blocks / 11.00 B per iteration - IT ALREADY LEAKS BEFORE THE FIX, so it is not a flat
+//   control and must not be read as one. RUU_DBG_STORE on the same tree: "SETBAD notBuilt@top
+//   stmt=ExprStmt" and "RESULT field=name writes=1 bad=true ret=false stmts=2" - the local binding
+//   is a statement, so the store's value is judged as not built and both the box and the field stay.
+//
+// THE POST-0014 READING IS NOT TAKEN YET, so this file carries NO row in tools/leak/shapes.mjs: a pin
+// would be a number nobody measured. When 0014's bytes are measured on both trees the row goes in
+// with the reading that tree gives.
+//
+// build: node bin/ruu.js build examples/leak/generic_field_local_bound_box.ruu --backend=llvm --cap=args --out=DIR
+// usage: generic_field_local_bound_box <n>
+struct Box<T> { name: T }
+
+fn step(k: string) {
+  var b: Box<string> = Box { name: k };
+  let s = k + "c";
+  b.name = s;
+  if string::char_len(b.name) == 0 { print("never"); }
+}
+
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 1 {
+    print("usage: generic_field_local_bound_box <n>");
+    return core::err("usage", "generic_field_local_bound_box <n>");
+  }
+  let n = string::parse_int(args[0])? as int32;
+  var i: int32 = 0;
+  while i < n { step("z"); i += 1; }
+  print("done generic-field-local-bound-box {n}");
+  return core::ok(());
+}
