@@ -75,7 +75,7 @@ pub fn send_go_rect(w: int32, h: int32) -> Rect {
   return Rect { x: margin(w), y: (h - k(w, 340)) as int32, w: content(w), h: k(w, 150) };
 }
 pub fn cancel_rect(w: int32, h: int32) -> Rect {
-  return Rect { x: margin(w), y: h - k(w, 300), w: content(w), h: k(w, 140) };
+  return Rect { x: margin(w), y: h - k(w, 460), w: content(w), h: k(w, 140) };
 }
 pub fn result_done_rect(w: int32, h: int32) -> Rect {
   return Rect { x: margin(w), y: (h - k(w, 340)) as int32, w: content(w), h: k(w, 150) };
@@ -204,14 +204,17 @@ fn progress_block(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, a: &state::Ap
     fonts::ar_right(c, f, "البصمة", right(w), dy + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
     fonts::en_left(c, f, dig, margin(w), dy + fonts::en_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
   }
-  // Cancel, in the space that would otherwise be empty: a 48 MB transfer started by mistake has to
-  // be stoppable. The peer address sits beside it, so the space holds two useful things.
+  // The bottom of the screen is ONE block: where this is going, and the way to stop it. A 48 MB
+  // transfer started by mistake has to be stoppable, and an address floating on its own is neither
+  // information nor a control.
   let cr = cancel_rect(w, h_of(c));
-  gfx::fill_round_rect(c, cr.x, cr.y, cr.w, cr.h, rad(w), surface());
-  fonts::ar_center(c, f, "إلغاء", (cr.x + cr.w / 2), cr.y + k(w, 40) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), bad());
+  card_outlined(c, w, margin(w), cr.y - k(w, 150), content(w), k(w, 330), surface(), border());
+  fonts::ar_right(c, f, "بيروح لـ", (right(w) - k(w, 40)), (cr.y - k(w, 110)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
   if string::byte_len(a.peer) > 0 {
-    fonts::en_center(c, f, a.peer, (w / 2), cr.y - k(w, 40), px(w, state::t_caption()), muted());
+    fonts::en_left(c, f, a.peer, margin(w) + k(w, 40), (cr.y - k(w, 110)) + fonts::en_base(f, 0, px(w, state::t_body())), px(w, state::t_body()), ink());
   }
+  gfx::fill_round_rect(c, cr.x, cr.y, cr.w, cr.h, rad(w), surface2());
+  fonts::ar_center(c, f, "إلغاء", (cr.x + cr.w / 2), cr.y + k(w, 40) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), bad());
 }
 
 fn h_of(c: &gfx::Canvas) -> int32 { return c.h; }
@@ -257,20 +260,22 @@ pub fn home(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state
     while i < recent.len() && i < 3 {
       let parts = string::split(recent[i], "|");
       if parts.len() >= 3 {
-        card(c, w, margin(w), y, content(w), k(w, 150), surface());
+        card(c, w, margin(w), y, content(w), k(w, 190), surface());
         name_text(c, f, w, parts[0], right(w) - k(w, 40), y + k(w, 40), state::t_body(), ink());
         var sz: int64 = 0;
         match string::parse_int(parts[1]) { Ok(n) => { sz = n; }, Err(e) => {} }
         fonts::en_left(c, f, proto::fmt_size(sz), margin(w) + k(w, 40), y + k(w, 40) + fonts::en_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
-        fonts::ar_right(c, f, if parts[2] == "ok" { "وصل" } else { "فشل" }, right(w) - k(w, 40), y + k(w, 100) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), if parts[2] == "ok" { ok() } else { bad() });
+        fonts::ar_right(c, f, if parts[2] == "ok" { "وصل" } else { "فشل" }, right(w) - k(w, 40), y + k(w, 128) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), if parts[2] == "ok" { ok() } else { bad() });
       }
-      y += k(w, 170);
+      y += k(w, 210);
       i += 1;
     }
   }
 
   // the signature, on the same right edge as everything else
-  fonts::en_left(c, f, "NAQL / Ruu", margin(w), (h - k(w, 90)), px(w, state::t_caption()), muted());
+  let sig_w = fonts::en_width(f, "NAQL / Ruu", px(w, state::t_caption()));
+  fonts::en_left(c, f, "NAQL / Ruu", right(w) - sig_w, (h - k(w, 90)), px(w, state::t_caption()), muted());
+  gfx::hline(c, margin(w), (h - k(w, 150)), content(w), border());
 }
 
 pub fn send(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App) {
