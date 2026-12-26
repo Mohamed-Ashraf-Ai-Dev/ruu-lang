@@ -368,9 +368,16 @@ export function androidBuildArgs(raw) {
     link: raw.link ?? [],
     links: raw.links ?? [],
     queries: raw.queries ?? [],
-    // android:allowBackup, android:largeHeap and android:windowSoftInputMode are opt-in: a Ruu app
-    // ships without them unless the project asks, so the platform default stands (manifest-attrs.js).
-    allowBackup: raw.allowBackup,
+    // android:largeHeap and android:windowSoftInputMode are opt-in: a Ruu app ships without them
+    // unless the project asks, so the platform default stands (manifest-attrs.js).
+    //
+    // allowBackup is NOT opt-in, and the reason is the wrapper's own files directory: it holds
+    // kbd_text.txt, the file a program receives keyboard text through, written on every change. The
+    // platform default is true, which makes that file - a keystroke log - Auto Backup material, and
+    // with it whatever the program wrote beside it. So a project that says nothing gets
+    // allowBackup="false"; a project that wants its state to follow the user to a new phone sets
+    // "allowBackup": true in ruu.json or passes --allow-backup, and owns that decision.
+    allowBackup: raw.allowBackup ?? false,
     largeHeap: raw.largeHeap,
     windowSoftInputMode: softInputMode(raw.windowSoftInputMode),
     outDir: raw.outDir ?? 'build',
@@ -605,7 +612,8 @@ export function manifestSpec(raw) {
     // Whether the program reaches the network by name (net::, android::http); manifestViolations
     // uses it to insist on INTERNET.
     network: !!raw.network,
-    allowBackup: raw.allowBackup,
+    // Same default as androidBuildArgs, for the same reason: no backup unless the project asks.
+    allowBackup: raw.allowBackup ?? false,
     largeHeap: raw.largeHeap,
     windowSoftInputMode: raw.windowSoftInputMode,
     orientation: raw.orientation ?? null,

@@ -325,6 +325,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     atomicWrite("kbd_text.txt", (++kbSeq) + " " + (done ? 1 : 0) + "\n" + text);
   }
 
+  // Nothing of the keyboard stays on disk once the field is hidden or cleared. kbd_text.txt is how a
+  // program receives text at all, so it is written on every change - which also makes it a keystroke
+  // log in the app's files directory, and that directory is Auto Backup material unless the build says
+  // otherwise (it now does: build_android.js defaults allowBackup to false). Deleting it on hide and
+  // after clear is the other half: a field the user has left is not a field still being logged.
+  //
+  // A password field's characters never reach this file in the first place - see the keyboard branch's
+  // kbWrite, which writes an empty body for one and answers the characters over the direct bridge.
+  private void kbForget() {
+    try { deleteFile("kbd_text.txt"); } catch (Throwable ignored) { }
+  }
+
   // ---- sfx: sound-file playback. One MediaPlayer per handle; every call runs on its own
   // thread so a synchronous prepare() (decode) never stalls the 150 ms poll loop.
   private final Map<Integer, MediaPlayer> sfxPlayers = new HashMap<>();
@@ -430,8 +442,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       try {
         InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
         if (p[1].equals("show")) { kb.requestFocus(); imm.showSoftInput(kb, InputMethodManager.SHOW_FORCED); }
-        else if (p[1].equals("hide")) imm.hideSoftInputFromWindow(kb.getWindowToken(), 0);
-        else if (p[1].equals("clear")) { kb.setText(""); kbWrite("", false); }
+        else if (p[1].equals("hide")) { imm.hideSoftInputFromWindow(kb.getWindowToken(), 0); kbForget(); }
+        else if (p[1].equals("clear")) { kb.setText(""); kbWrite("", false); kbForget(); }
       } catch (Throwable ignored) { }
     });
   }
