@@ -4,7 +4,7 @@
 // repository, it is only worth having if it has been seen to fail. Each case below is one way it can.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, copyFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -99,6 +99,44 @@ test('a range that names no commits is a failure, because silence is not a pass'
   const r = check(dir, ['--range', `${shas[0]}..${shas[0]}`]);
   assert.equal(r.code, 1, r.out);
   assert.match(r.out, /names no commits/, r.out);
+});
+
+test('a check that could not run is exit 2, which is not the same answer as a clean range', () => {
+  const { dir } = repo([['only', WANT, WANT]]);
+  const bogus = check(dir, ['--range', 'nosuchref..HEAD']);
+  assert.equal(bogus.code, 2, bogus.out);
+  assert.match(bogus.out, /git log nosuchref\.\.HEAD failed/, bogus.out);
+  // and the distinction that matters: the same non-repository, asked for a range, is exit 2 rather
+  // than the exit 0 a reader would take for "nothing to report"
+  const notARepo = mkdtempSync(join(tmpdir(), 'ruu-notrepo-'));
+  const r = check(notARepo, ['--range', 'HEAD~1..HEAD']);
+  assert.equal(r.code, 2, r.out);
+  assert.doesNotMatch(r.out, /OK - all/, r.out);
+});
+
+test('the hook refuses a ref whose commits do not carry the identity, and allows one that does', () => {
+  // The hook is fed the same stdin git feeds it, so its own decision is what is tested: git invokes
+  // it with <local ref> <local sha> <remote ref> <remote sha> per ref, and a zero remote sha means
+  // the ref is new. Running it directly also keeps this test free of a real remote.
+  const hook = new URL('../.githooks/pre-push', import.meta.url).pathname;
+  const { dir, base, shas } = repo([
+    ['bad', 'Mohamed-Ashraf-Ai-Dev@users.noreply.github.com', WANT],
+    ['good', WANT, WANT],
+  ]);
+  // A real clone has the checker in it, and the hook resolves it from the repository root, so the
+  // fixture gets a copy at the same path rather than a second way of finding it.
+  mkdirSync(join(dir, 'tools', 'ci'), { recursive: true });
+  copyFileSync(script, join(dir, 'tools', 'ci', 'identity-check.mjs'));
+  const zero = '0'.repeat(40);
+  const runHook = (localSha, remoteSha) =>
+    spawnSync('sh', [hook], { cwd: dir, encoding: 'utf8', input: `refs/heads/main ${localSha} refs/heads/main ${remoteSha}\n` });
+  const refused = runHook(shas[0], zero);
+  assert.notEqual(refused.status, 0, `a bad commit must be refused: ${refused.stdout}${refused.stderr}`);
+  assert.match(`${refused.stdout}${refused.stderr}`, /identity-check: FAIL/, 'the hook must say which check refused it');
+  assert.match(`${refused.stdout}${refused.stderr}`, /refusing the push of refs\/heads\/main/, 'the hook must say it is refusing the push');
+  const allowed = runHook(shas[1], shas[0]);
+  assert.equal(allowed.status, 0, `${allowed.stdout}${allowed.stderr}`);
+  assert.match(`${allowed.stdout}`, /OK - all 1 commit /, allowed.stdout);
 });
 
 test('no range at all is a refusal, not a pass', () => {
