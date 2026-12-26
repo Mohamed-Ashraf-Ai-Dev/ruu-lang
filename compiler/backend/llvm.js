@@ -1215,17 +1215,24 @@ function onlyCalled(name, nodes) {
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (n.type === 'Call' && isP(n.callee)) {
       mentions++; allowed++;
       for (const x of n.args ?? []) walk(x);
       return;
     }
     if (n.type === 'Closure') { ok = false; return; } // another closure capturing it could escape
+    // A MENTION IS A PATH, NOT A STRING THAT HAPPENS TO EQUAL THE NAME. This walk compared every
+    // string in the subtree, so a struct literal's field LABEL counted as a use of the closure:
+    // `let f = |x| x + k` beside `let t = T { f: 2 }` refused the environment's free and leaked two
+    // blocks / 40.00 B an iteration (tests/called-name/collision.ruu). A one-segment Path contributes
+    // exactly one string today - its segment - so counting the Path counts the same real uses and
+    // drops only the non-uses; tests/called-name/plain.ruu stays flat, which proves the real call is
+    // still counted.
+    if (n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name) { mentions++; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (typeof v === 'string') { if (v === name) mentions++; }
-      else walk(v);
+      if (typeof v !== 'string') walk(v);
     }
   };
   walk(nodes);

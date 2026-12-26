@@ -1,0 +1,20 @@
+// A CLOSURE LOCAL WHOSE NAME IS ALSO A FIELD LABEL IN THE SAME BLOCK. `f` is only ever called; the
+// label `f` of `T { f: 2 }` names a field of T and is not a use of the closure. A proof that counts
+// every string equal to the name refuses the closure environment's free and leaks its block.
+struct T {
+  f: int32,
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let k = i;
+    let f = |x: int64| x + k;
+    acc = acc + f(1);
+    let t = T { f: 2 };
+    acc = acc + (t.f as int64);
+    i += 1;
+  }
+  print("done called-collision " + to_string(acc));
+}

@@ -1,0 +1,23 @@
+// THE OTHER DIRECTION: the closure ESCAPES - it is returned from mk - so its environment must NOT be
+// freed when mk's block ends. main calls through it and checks the captured value; under
+// MALLOC_PERTURB_=165 a freed environment reads as 0xA5 bytes and the sum is wrong, so a wrong free
+// exits 3 instead of passing quietly.
+fn mk(k: int64) -> fn(int64) -> int64 {
+  let f = |x: int64| x + k;
+  return f;
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let h = mk(7);
+    acc = acc + h(1);
+    i += 1;
+  }
+  if acc == 16000 {
+    print("done called-keeps kept");
+    return;
+  }
+  os::exit(3);
+}
