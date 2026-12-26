@@ -31,6 +31,22 @@ extern "C" fn ruu_gfx_sleep(ms: int64);
 extern "C" fn ruu_gfx_width() -> int64;
 extern "C" fn ruu_gfx_height() -> int64;
 
+// Files in the app's own "outbox" folder are offered on the send screen before the system picker is
+// opened. That is how a file another app shared into this one arrives, and it is what lets a device
+// run send a file without a person driving a picker.
+fn pick_from_outbox(a: &mut state::App) {
+  match fs::list_dir("outbox") {
+    Ok(names) => {
+      if names.len() > 0 {
+        a.file_path = "outbox/" + names[0];
+        a.file_name = names[0];
+        match fs::size(a.file_path) { Ok(n) => { a.file_size = n as int64; }, Err(e) => { a.file_size = 0; } }
+      }
+    }
+    Err(e) => {}
+  }
+}
+
 fn save_peer(p: string) {
   match fs::write_text("peer.txt", p) { Ok(u) => {}, Err(e) => {} }
 }
@@ -153,6 +169,7 @@ fn step_send(a: &mut state::App) {
                   a.screen = state::SENT;
                   net::tcp_close(a.fd);
                   a.fd = -1;
+                  log_transfer(a.file_name, a.total, a.matched);
                   print("naql sent bytes=" + to_string(a.total) + " ms=" + to_string(now - a.started) + " digest=" + a.digest + " remote=" + a.remote + " match=" + to_string(a.matched));
                 }
                 Err(e) => { fail(a, "الجهاز التاني رد بشيء مش مفهوم"); }
@@ -285,6 +302,7 @@ fn finish_recv(a: &mut state::App, now: int64) {
       a.matched = d == a.remote;
       let reply = "OK " + d + "\n";
       match net::tcp_send(a.fd, crypto::utf8(reply)) { Ok(n) => {}, Err(e) => {} }
+      log_transfer(a.incoming, a.done, a.matched);
       print("naql received bytes=" + to_string(a.done) + " ms=" + to_string(now - a.started) + " digest=" + d + " remote=" + a.remote + " match=" + to_string(a.matched) + " path=" + a.out_path);
     }
     Err(e) => { a.error = "مش قادر أحسب بصمة الملف"; }
@@ -293,6 +311,34 @@ fn finish_recv(a: &mut state::App, now: int64) {
   a.fd = -1;
   a.arrived_at = now;
   a.screen = state::RECEIVED;
+}
+
+// The last few transfers, newest first: what the home screen shows in the space under the cards.
+fn recent() -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  match fs::read_text("transfers.txt") {
+    Ok(t) => {
+      let lines = string::split(string::trim(t), "\n");
+      var i = lines.len();
+      while i > 0 && out.len() < 3 {
+        i -= 1;
+        if string::byte_len(lines[i]) > 0 { out.push(lines[i]); }
+      }
+    }
+    Err(e) => {}
+  }
+  return out;
+}
+
+fn log_transfer(name: string, size: int64, okd: bool) {
+  let line = name + "|" + to_string(size) + "|" + (if okd { "ok" } else { "bad" }) + "\n";
+  match fs::append_text("transfers.txt", line) { Ok(u) => {}, Err(e) => {} }
+}
+
+fn cancel_transfer(a: &mut state::App) {
+  if a.fd >= 0 { net::tcp_close(a.fd); a.fd = -1; }
+  log_transfer(a.file_name, a.done, false);
+  go_home(a);
 }
 
 fn go_home(a: &mut state::App) {
@@ -327,6 +373,8 @@ fn tap(a: &mut state::App, w: int32, h: int32, x: int64, y: int64) {
     if ui::hit(ui::result_done_rect(w, h), x, y) { go_home(a); }
   } else if a.screen == state::RECEIVE {
     if ui::hit(ui::back_rect(w, h), x, y) { go_home(a); }
+  } else if a.screen == state::SENDING || a.screen == state::RECEIVING {
+    if ui::hit(ui::cancel_rect(w, h), x, y) { cancel_transfer(a); }
   }
 }
 
@@ -357,6 +405,8 @@ fn main() {
     Ok(s) => { ip = s; }
     Err(e) => { ip = ""; }
   }
+
+  pick_from_outbox(&mut a);
 
   var c = gfx::new_canvas(w, h);
   var last_report = t_open;
@@ -390,7 +440,7 @@ fn main() {
     a.shown += diff / 3;
 
     let t0 = os::monotonic_ms();
-    ui::draw(&mut c, &f, w, h, &a, ip, now);
+    ui::draw(&mut c, &f, w, h, &a, ip, now, &recent());
     unsafe {
       ruu_gfx_blit(0, 0);
       ruu_gfx_swap();
