@@ -73,16 +73,30 @@ function refuse(lib, why) {
 // download runs in a child node process with its own fetch: synchronous, no curl to find, no
 // library to install. It writes to a temporary path and the caller verifies before anything reaches
 // the cache.
+// A 5xx, a 429 and a dropped connection are the network asking again, not an answer: a build that
+// gave up on the first one failed on somebody else's load rather than on anything in this project.
+// Three attempts with a growing pause, and a 4xx other than 429 is final - a moved URL or a typo does
+// not improve by being asked twice.
 const FETCH = `
 import { writeFileSync } from 'node:fs';
 const [url, out] = process.argv.slice(1);
-const r = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(30000) });
-if (!r.ok) { console.error('HTTP ' + r.status + ' ' + r.statusText); process.exit(3); }
-writeFileSync(out, Buffer.from(await r.arrayBuffer()));
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+let last = 'the download failed';
+for (let attempt = 0; attempt < 3; attempt++) {
+  if (attempt) await pause(1000 * attempt);
+  try {
+    const r = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(30000) });
+    if (r.ok) { writeFileSync(out, Buffer.from(await r.arrayBuffer())); process.exit(0); }
+    last = 'HTTP ' + r.status + ' ' + r.statusText;
+    if (r.status < 500 && r.status !== 429) { console.error(last + ' (not retried: a 4xx is an answer)'); process.exit(3); }
+  } catch (e) { last = String((e && e.message) || e); }
+}
+console.error(last + ' after 3 attempts');
+process.exit(3);
 `;
 
 function fetchTo(url, out) {
-  execFileSync(process.execPath, ['--input-type=module', '-e', FETCH, url, out], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 45000 });
+  execFileSync(process.execPath, ['--input-type=module', '-e', FETCH, url, out], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 150000 });
 }
 
 // One file of a library, in the cache directory: fetched and verified, or copied from the project.
