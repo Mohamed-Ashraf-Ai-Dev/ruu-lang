@@ -615,6 +615,10 @@ pub struct PosAdj {
 // the whole sequence's advance. xpl/att/adx/ady are exposed for a caller that has to place one
 // piece of the sequence itself (an LTR run inside an RTL line), so it can honour a mark's
 // attachment instead of re-deriving it.
+// A positioned run: seven arrays that are parallel BY INDEX, one entry per glyph. `w` is the run's
+// total advance. The arrays are public because the shaper reads them, so a caller CAN build one whose
+// halves disagree - `consistent` is how a test says it did not, and gpos_place and pos_adj build them
+// in one run with no early return between two pushes. Nothing on the shaping path calls it.
 pub struct PosLay {
   pub x: Vec<int64>,
   pub y: Vec<int64>,
@@ -624,6 +628,11 @@ pub struct PosLay {
   pub att: Vec<int64>,
   pub adx: Vec<int64>,
   pub ady: Vec<int64>,
+}
+
+pub fn pos_lay_consistent(p: &PosLay) -> bool {
+  let n = p.x.len();
+  return p.y.len() == n && p.adv.len() == n && p.xpl.len() == n && p.att.len() == n && p.adx.len() == n && p.ady.len() == n;
 }
 
 fn tag4(d: bytes, o: int64) -> int64 {
