@@ -433,7 +433,7 @@ if [ -n "$device_scripts" ]; then
   done
   battery="${battery# }"
 else
-  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh"
+  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh tools/device-tests-asset.sh"
 fi
 for s in $battery; do
   if [ ! -f "$s" ]; then
@@ -467,6 +467,8 @@ for s in $battery; do
     # PCRE2 are exercised on the phone's own linker.
     device-tests-zip.sh) script_example="examples/android-zip" ;;
     device-tests-regex.sh) script_example="examples/android-regex" ;;
+    # The app's own packaged files: assets/ in the APK, read back through the wrapper.
+    device-tests-asset.sh) script_example="examples/asset-probe" ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"

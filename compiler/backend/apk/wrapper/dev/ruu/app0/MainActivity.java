@@ -526,7 +526,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     + "torch immersive media jobsvc biometric call_screen "
     + "work_enqueue work_periodic work_cancel work_list reflect "
     + "camera_open camera_seq camera_grab camera_still camera_close "
-    + "loc video tts contacts sms biokey shortcut widget app_icon app_icon_rgba apps_list app_apk call";
+    + "loc video tts asset contacts sms biokey shortcut widget app_icon app_icon_rgba apps_list app_apk call";
 
   // The sha256 of the APK this process is running from, computed once from the installed file. It is
   // the one identity a device run cannot get wrong: the script reads the same number off the
@@ -1182,6 +1182,82 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // launcher's own process, so a program cannot run code there: it writes the text it wants shown and
   // this method stores it and asks the provider to push it. With no widget placed, "ok 0" is the
   // answer and nothing is an error: text written before the widget exists is text waiting for one.
+  // The app's own packaged files: `assets/` in the APK, which Android gives to Java and to nobody
+  // else. compiler/stdruu/asset.ruu is the other half of this bridge, and its header is the contract:
+  // "<name>" for the whole file or "<name> <offset> <length>" for a range (a negative length means
+  // "to the end"), answered with "<file> <bytes>" after the bytes are written into the app
+  // directory, because a channel reply is one line of text. The module deletes the file it was given
+  // after reading it; a delete that fails is reported there, not here.
+  //
+  // The name is validated on this side too: a name with ".." in it or a leading "/" is refused rather
+  // than resolved, so a program cannot walk out of assets/.
+  //
+  // One reply is capped at 64 MiB, which is the limit asset.ruu documents (asset::too_large): the
+  // whole answer is held in memory on both sides of the bridge, so a larger asset has to be read in
+  // ranges.
+  private void svcAsset(String id, String rest) {
+    String body = rest.trim();
+    String[] f = body.split(" ");
+    String name = f.length > 0 ? f[0].trim() : "";
+    if (name.length() == 0 || name.startsWith("/") || name.contains("..")) {
+      atomicWrite("chan_resp.txt", id + " error bad_name " + name);
+      return;
+    }
+    long offset = 0;
+    long want = -1;
+    try {
+      if (f.length >= 3) { offset = Long.parseLong(f[1].trim()); want = Long.parseLong(f[2].trim()); }
+    } catch (NumberFormatException e) {
+      atomicWrite("chan_resp.txt", id + " error bad_payload " + body);
+      return;
+    }
+    if (offset < 0) { atomicWrite("chan_resp.txt", id + " error bad_payload " + body); return; }
+    final long cap = 64L * 1024L * 1024L;
+    java.io.InputStream in = null;
+    try {
+      in = getAssets().open(name);
+      long skipped = 0;
+      while (skipped < offset) {
+        long n = in.skip(offset - skipped);
+        if (n <= 0) break;
+        skipped += n;
+      }
+      java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+      byte[] chunk = new byte[64 * 1024];
+      long total = 0;
+      while (want < 0 || total < want) {
+        int room = chunk.length;
+        if (want >= 0) room = (int) Math.min((long) room, want - total);
+        if (room <= 0) break;
+        int n = in.read(chunk, 0, room);
+        if (n <= 0) break;
+        total += n;
+        if (total > cap) { atomicWrite("chan_resp.txt", id + " error too_large " + name); return; }
+        buf.write(chunk, 0, n);
+      }
+      // A range that asked for more than the asset holds is a short read, and the caller has to be
+      // told: an empty or partial value that looks whole is how a truncated file becomes a wrong
+      // answer rather than an error.
+      if (want >= 0 && total < want) {
+        atomicWrite("chan_resp.txt", id + " error short " + total + " of " + want);
+        return;
+      }
+      String fn = "asset_" + System.currentTimeMillis() + "_" + (assetSeq++) + ".bin";
+      java.io.FileOutputStream out = new java.io.FileOutputStream(new java.io.File(getFilesDir(), fn));
+      try { out.write(buf.toByteArray()); } finally { out.close(); }
+      atomicWrite("chan_resp.txt", id + " ok " + fn + " " + total);
+    } catch (java.io.FileNotFoundException e) {
+      atomicWrite("chan_resp.txt", id + " error not_found " + name);
+    } catch (Throwable t) {
+      atomicWrite("chan_resp.txt", id + " error " + reason(t));
+    } finally {
+      try { if (in != null) in.close(); } catch (Throwable t) { }
+    }
+  }
+
+  // One temp file per reply; the counter keeps two reads in the same millisecond apart.
+  private static volatile long assetSeq = 0;
+
   private void svcWidget(String id, String rest) {
     String body = rest.trim();
     if (body.equals("state")) {
@@ -2128,6 +2204,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     if (svc.equals("loc")) { svcLoc(id, rest); return; }
     if (svc.equals("video")) { svcVideo(id, rest); return; }
     if (svc.equals("tts")) { svcTts(id, rest); return; }
+    if (svc.equals("asset")) { svcAsset(id, rest); return; }
     if (svc.equals("contacts")) { svcContacts(id, rest); return; }
     if (svc.equals("sms")) { svcSms(id, rest); return; }
     if (svc.equals("biokey")) { svcBiokey(id, rest); return; }
