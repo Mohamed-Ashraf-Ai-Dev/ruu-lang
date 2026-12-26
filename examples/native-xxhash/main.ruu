@@ -1,7 +1,11 @@
 // xxHash, a C library this project declares in its own ruu.json and the build brings in.
 //
-// Nothing about xxHash is in the Ruu tree: the two files come from the URL the manifest pins, the
-// build compiles them for the target with zig cc and links the archive, and the program calls it
+// Nothing about xxHash is in the compiler: the two files sit beside this program and the manifest
+// names them as relative paths, so the build needs no network - the example is built by a required CI
+// gate for Android, and a gate that reaches out to a host fails on that host's load rather than on
+// anything here. (A `files` entry may also be `{"url", "sha256"}`; that path is proved by
+// tests/native_libs.test.js against a local server, which is where a fetch belongs.) The build
+// compiles the files for the target with zig cc and links the archive, and the program calls it
 // through an ordinary `extern "C"` declaration. `bytes(len)` is the parameter shape for a C buffer
 // and its count in one argument.
 //

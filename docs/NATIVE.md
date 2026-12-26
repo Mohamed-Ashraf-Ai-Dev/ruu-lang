@@ -24,8 +24,8 @@ the backend.
       "sources": ["xxhash.c"],
       "include": ["."],
       "files": {
-        "xxhash.c": { "url": "https://raw.githubusercontent.com/Cyan4973/xxHash/v0.8.2/xxhash.c", "sha256": "685ac6e9…" },
-        "xxhash.h": { "url": "https://raw.githubusercontent.com/Cyan4973/xxHash/v0.8.2/xxhash.h", "sha256": "be275e9d…" }
+        "xxhash.c": "xxhash.c",
+        "xxhash.h": "xxhash.h"
       }
     }
   }
@@ -38,6 +38,15 @@ the backend.
 | `include` | Directories added with `-I`, relative to the library's own files. Defaults to `["."]`. |
 | `defines` | `-D` values, such as `["XXH_NO_STDLIB"]`. Optional. |
 | `files` | Every file the build may read. A value is either a relative path (vendored in the project, no digest needed) or `{"url", "sha256"}`. |
+
+**`examples/native-xxhash` vendors its two files as relative paths, and that is deliberate.**
+A required CI gate builds every example for Android, and a gate that has to reach
+`raw.githubusercontent.com` fails on somebody else's load rather than on anything in the project -
+it did, with `HTTP 503 Backend.max_conn reached` from the runner's shared IP. So the example is
+hermetic: the two files are in the tree and the build never touches the network. The `url` path is
+not left untested by that - `tests/native_libs.test.js` drives a local HTTP server for all three of
+its cases (an unpinned url, a digest mismatch, and an offline build), which is where a fetch belongs:
+in a test that controls the server, not in a gate that depends on one.
 
 A `url` **must** carry a `sha256`. An unpinned fetch is refused at manifest validation with
 `E-PKG-0005`, because a build that takes whatever the network hands it and calls it a dependency is a
