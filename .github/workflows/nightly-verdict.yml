@@ -1,0 +1,42 @@
+name: nightly verdict
+# A REPORTER FOR THE NIGHTLY'S SILENCE, because silence is the one outcome nothing reports. Every
+# daily CI schedule run from 19 to 25 Dec 2026 was cancelled, the conformance job runs only on the
+# schedule (ci.yml: `if: workflow_dispatch || schedule || tags`), and no pull-request gate could see it:
+# the suite was green for a week while the only lane that runs conformance learned nothing each night.
+# A cancelled run is not a zero and it is not a red - it is time spent to learn nothing - so this job
+# fails when the last completed scheduled CI run was cancelled, is older than 36 hours, or does not
+# exist at all. It says which of those it is, in those words.
+on:
+  workflow_dispatch:
+  schedule:
+    # After the nightly suite has had time to finish, and off the hour so it does not queue behind it.
+    - cron: '30 6 * * *'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: nightly-verdict
+  cancel-in-progress: false
+
+jobs:
+  verdict:
+    name: the scheduled suite produced a verdict
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the last scheduled CI runs and judge them
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=schedule&per_page=20" > "$RUNNER_TEMP/runs.json"
+          {
+            echo "| scheduled CI runs | id | conclusion | finished |"
+            echo "| --- | --- | --- | --- |"
+            node -e 'const b=require(process.argv[1]);for(const r of (b.workflow_runs||[]).filter(r=>r.event==="schedule").slice(0,8))console.log(`| ${r.status} | ${r.id} | ${r.conclusion ?? "-"} | ${r.updated_at} |`)' "$RUNNER_TEMP/runs.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+          node tools/ci/schedule-verdict.mjs --runs "$RUNNER_TEMP/runs.json"
