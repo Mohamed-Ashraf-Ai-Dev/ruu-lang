@@ -90,6 +90,32 @@ fn main() {
     a.matched = true;
     a.digest = "a91f3c2b7d01e4f8a6c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4";
     a.remote = a.digest;
+  } else if which == "m3sendempty" {
+    // the first ten minutes: nothing chosen yet, and the button is dead because of it
+    a.screen = state::SEND;
+    a.file_name = "";
+    a.file_size = 0;
+    a.peer = "192.168.1.23";
+  } else if which == "m3senderr" {
+    // an address that is not listening: the failure the device script never walks into
+    a.screen = state::SEND;
+    a.file_name = "script-ep12.txt";
+    a.file_size = 24117248;
+    a.peer = "192.168.1.99";
+    a.error = "مش قادر أوصل لـ 192.168.1.99 — اتأكد إن الجهاز التاني بيعرض عنوانه";
+  } else if which == "m3sentbad" {
+    // the transfer finished and the digests did not agree
+    a.screen = state::SENT;
+    a.total = 24117248;
+    a.done = 24117248;
+    a.shown = 1000;
+    a.started = now - 5600;
+    a.arrived_at = now - 400;
+    a.matched = false;
+    a.digest = "a91f3c2b7d01e4f8a6c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4";
+    a.remote = "0000000000000000000000000000000000000000000000000000000000000000";
+  } else if which == "m3receivenonet" {
+    a.screen = state::RECEIVE;
   } else if which == "m3receive" { a.screen = state::RECEIVE; }
   else if which == "m3receiving" {
     a.screen = state::RECEIVING;
@@ -150,6 +176,10 @@ fn main() {
   else if which == "m3sending" { ui::sending_m3(&mut c, &f, w, h, &a); }
   else if which == "m3sent" { ui::result_m3(&mut c, &f, w, h, &a, false, now); }
   else if which == "m3receive" { ui::receive_m3(&mut c, &f, w, h, &a, ip, now); }
+  else if which == "m3receivenonet" { ui::receive_m3(&mut c, &f, w, h, &a, "", now); }
+  else if which == "m3sendempty" { ui::send_m3(&mut c, &f, w, h, &a); }
+  else if which == "m3senderr" { ui::send_m3(&mut c, &f, w, h, &a); }
+  else if which == "m3sentbad" { ui::result_m3(&mut c, &f, w, h, &a, false, now); }
   else if which == "m3receiving" { ui::receiving_m3(&mut c, &f, w, h, &a); }
   else if which == "m3received" { ui::result_m3(&mut c, &f, w, h, &a, true, now); }
   else { ui::draw(&mut c, &f, w, h, &a, ip, now, &recent); }
