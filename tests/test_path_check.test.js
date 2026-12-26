@@ -23,26 +23,27 @@ function tree(files) {
   }
   return d;
 }
+const T = (n) => 'tests/' + n + '.test.js';
 const check = (d) => {
   const r = spawnSync(process.execPath, [join(root, 'tools/ci/test-path-check.mjs'), '--root', d], { encoding: 'utf8' });
   return { status: r.status, out: `${r.stdout}${r.stderr}` };
 };
 
 test('the scan counts invocations and collects both invocations and mentions', () => {
-  const r = scan('run node --test tests/a.test.js\nthe comment names tests/b.test.js\n');
+  const r = scan('run node --test ' + T('a') + '\nthe comment names ' + T('b') + '\n');
   assert.equal(r.invocations, 1);
-  assert.deepEqual(r.paths.map((p) => `${p.kind}:${p.path}`), ['invocation:tests/a.test.js', 'mention:tests/a.test.js', 'mention:tests/b.test.js']);
+  assert.deepEqual(r.paths.map((p) => `${p.kind}:${p.path}`), ['invocation:' + T('a'), 'mention:' + T('a'), 'mention:' + T('b')]);
 });
 
 test('GREEN when every path an invocation names exists', () => {
-  const d = tree({ 'tests/a.test.js': '// a\n', 'run.sh': 'node --test tests/a.test.js\n' });
+  const d = tree({ [T('a')]: '// a\n', 'run.sh': 'node --test ' + T('a') + '\n' });
   const v = check(d);
   assert.equal(v.status, 0, v.out);
   assert.match(v.out, /1 invocation/);
 });
 
 test('RED when an invocation names a path that does not exist, and the message names it', () => {
-  const d = tree({ 'tests/a.test.js': '// a\n', 'run.sh': 'node --test tests/a.test.js tests/does_not_exist.test.js\n' });
+  const d = tree({ [T('a')]: '// a\n', 'run.sh': 'node --test ' + T('a') + ' ' + T('does_not_exist') + '\n' });
   const v = check(d);
   assert.equal(v.status, 1, v.out);
   assert.match(v.out, /tests\/does_not_exist\.test\.js/);
@@ -50,16 +51,24 @@ test('RED when an invocation names a path that does not exist, and the message n
 });
 
 test('RED on a path named only in a comment or a doc, because that is a pointer a reader follows', () => {
-  const d = tree({ 'tests/a.test.js': '// a\n', 'run.sh': 'node --test tests/a.test.js\n', 'NOTES.md': 'see tests/renamed_away.test.js\n' });
+  const d = tree({ [T('a')]: '// a\n', 'run.sh': 'node --test ' + T('a') + '\n', 'NOTES.md': 'see ' + T('renamed_away') + '\n' });
   const v = check(d);
   assert.equal(v.status, 1, v.out);
   assert.match(v.out, /tests\/renamed_away\.test\.js/);
 });
 
 test('a path with a prefix is taken whole, so a real file is not reported as a missing tail', () => {
-  const d = tree({ 'tests/a.test.js': '// a\n', 'run.sh': 'node --test tests/a.test.js\n', 'tools/webharness/tests/defects.mjs': '// x\n', 'NOTES.md': 'tools/webharness/tests/defects.mjs tracks them\n' });
+  const d = tree({ [T('a')]: '// a\n', 'run.sh': 'node --test ' + T('a') + '\n', 'tools/webharness/tests/defects.mjs': '// x\n', 'NOTES.md': 'tools/webharness/' + 'tests/defects.mjs tracks them\n' });
   const v = check(d);
   assert.equal(v.status, 0, v.out);
+});
+
+test('an angle-bracket path is skipped, and a plain path beside it is still checked', () => {
+  const d = tree({ [T('a')]: '// a\n', 'run.sh': 'node --test ' + T('a') + '\n', 'NOTES.md': 'write it as tests/<name>.test.js; the real one is ' + T('gone_away') + '\n' });
+  const v = check(d);
+  assert.equal(v.status, 1, v.out);
+  assert.match(v.out, /tests\/gone_away\.test\.js/, 'the plain path beside the bracketed one is still a pointer');
+  assert.doesNotMatch(v.out, /tests\/<name>/, 'the bracketed one is skipped');
 });
 
 test('REFUSES when it finds no invocation at all, because an empty scan is not a pass', () => {

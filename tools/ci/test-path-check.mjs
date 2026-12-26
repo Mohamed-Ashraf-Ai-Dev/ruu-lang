@@ -32,7 +32,10 @@ export function scan(text) {
     // file and matching only its tail (`tests/defects.mjs`) invented a missing path. A token that starts
     // after a word character or a slash is a fragment of a longer path, not a path of its own.
     for (const m of line.matchAll(/(?:^|[\s`'"(\[])((?:[A-Za-z0-9._@-]+\/)*tests\/[A-Za-z0-9._@/-]+\.(?:test\.js|js|mjs|ruu))\b/g)) {
-      if (m[1].includes('*')) continue;
+      // An angle bracket can never be a real path: `tests/<name>.test.js` is how an illustrative
+      // example is written, and it is skipped by a property of the TEXT rather than by an entry on a
+      // list. A glob is skipped for the same reason - `tests/*.test.js` names a set, not a file.
+      if (m[1].includes('*') || m[1].includes('<')) continue;
       out.paths.push({ path: m[1], line: i + 1, kind: 'mention' });
     }
   });
