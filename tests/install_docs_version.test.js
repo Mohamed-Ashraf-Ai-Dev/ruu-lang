@@ -27,6 +27,9 @@ const PATTERNS = [
   /--branch v(\d+\.\d+\.\d+)/g,
   /releases\/tag\/v(\d+\.\d+\.\d+)/g,
   /\bruu (\d+\.\d+\.\d+) \(build/g,
+  // Prose that pins the release without naming a tarball: "this is version 1.0.0" was how
+  // docs/STABILITY.md sat a release behind the tree with nothing to notice it.
+  /this is version (\d+\.\d+\.\d+)/g,
 ];
 
 // The record pages. Each of these describes what a named past release was or did, so pinning is the
