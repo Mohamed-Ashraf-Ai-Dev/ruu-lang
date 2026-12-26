@@ -1,0 +1,241 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Dense, row-major float64 tensors. Rank zero is a scalar; dimensions are positive.
+import fmath;
+
+pub struct Tensor {
+  shape: Vec<uint64>,
+  data: Vec<float64>,
+}
+
+fn element_count(shape: &Vec<uint64>) -> Result<uint64> {
+  // Bound the per-tensor allocation and check the product before multiplying.
+  let limit: uint64 = 16777216;
+  var n: uint64 = 1;
+  for i in 0..shape.len() {
+    let d = shape[i];
+    if d == 0 || d > limit / n {
+      return core::err("tensor::shape", "dimensions must be positive and contain at most 16777216 elements");
+    }
+    n *= d;
+  }
+  return core::ok(n);
+}
+
+pub fn from(shape: Vec<uint64>, data: Vec<float64>) -> Result<Tensor> {
+  let n = element_count(&shape)?;
+  if n != data.len() { return core::err("tensor::shape", "shape does not match data length"); }
+  return core::ok(Tensor { shape: shape, data: data });
+}
+
+pub fn full(shape: Vec<uint64>, value: float64) -> Result<Tensor> {
+  let n = element_count(&shape)?;
+  var data: Vec<float64> = Vec::new();
+  for i in 0..n { data.push(value); }
+  return core::ok(Tensor { shape: shape, data: data });
+}
+
+pub fn reshape(t: Tensor, shape: Vec<uint64>) -> Result<Tensor> {
+  return from(shape, t.data);
+}
+
+pub fn rank(t: &Tensor) -> uint64 { return t.shape.len(); }
+pub fn dim(t: &Tensor, axis: uint64) -> ?uint64 { return t.shape.get(axis); }
+pub fn len(t: &Tensor) -> uint64 { return t.data.len(); }
+pub fn flat_at(t: &Tensor, index: uint64) -> ?float64 { return t.data.get(index); }
+
+pub fn at(t: &Tensor, index: &Vec<uint64>) -> ?float64 {
+  if index.len() != t.shape.len() { return none; }
+  var p: uint64 = 0;
+  for i in 0..index.len() {
+    if index[i] >= t.shape[i] { return none; }
+    p = p * t.shape[i] + index[i];
+  }
+  return t.data.get(p);
+}
+
+fn copy_shape(t: &Tensor) -> Vec<uint64> {
+  var shape: Vec<uint64> = Vec::new();
+  for i in 0..t.shape.len() { shape.push(t.shape[i]); }
+  return shape;
+}
+
+fn equal_shape(a: &Tensor, b: &Tensor) -> bool {
+  if a.shape.len() != b.shape.len() { return false; }
+  for i in 0..a.shape.len() { if a.shape[i] != b.shape[i] { return false; } }
+  return true;
+}
+
+fn elementwise(a: &Tensor, b: &Tensor, operation: int64) -> Result<Tensor> {
+  if !equal_shape(a, b) { return core::err("tensor::shape", "elementwise operands must have the same shape"); }
+  var data: Vec<float64> = Vec::new();
+  for i in 0..a.data.len() {
+    let x = a.data[i];
+    let y = b.data[i];
+    if operation == 0 { data.push(x + y); }
+    else if operation == 1 { data.push(x - y); }
+    else if operation == 2 { data.push(x * y); }
+    else {
+      // A zero divisor is refused, not answered with an infinity that then spreads.
+      if y == 0.0 { return core::err("tensor::zero_division", "division by zero"); }
+      data.push(x / y);
+    }
+  }
+  return core::ok(Tensor { shape: copy_shape(a), data: data });
+}
+pub fn add(a: &Tensor, b: &Tensor) -> Result<Tensor> { return elementwise(a, b, 0); }
+pub fn sub(a: &Tensor, b: &Tensor) -> Result<Tensor> { return elementwise(a, b, 1); }
+pub fn mul(a: &Tensor, b: &Tensor) -> Result<Tensor> { return elementwise(a, b, 2); }
+pub fn div(a: &Tensor, b: &Tensor) -> Result<Tensor> { return elementwise(a, b, 3); }
+
+pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor> {
+  if a.shape.len() != 2 || b.shape.len() != 2 || a.shape[1] != b.shape[0] {
+    return core::err("tensor::shape", "matmul needs [m,k] and [k,n]");
+  }
+  let m = a.shape[0];
+  let k = a.shape[1];
+  let n = b.shape[1];
+  let shape: Vec<uint64> = Vec::from([m, n]);
+  let count = element_count(&shape)?;
+  var data: Vec<float64> = Vec::new();
+  for i in 0..count { data.push(0.0); }
+  // i,t,j keeps the inner loop on contiguous rows of B and the output.
+  for i in 0..m {
+    let dst = i * n;
+    for t in 0..k {
+      let x = a.data[i * k + t];
+      let src = t * n;
+      for j in 0..n { data[dst + j] = data[dst + j] + x * b.data[src + j]; }
+    }
+  }
+  return core::ok(Tensor { shape: shape, data: data });
+}
+
+pub fn softmax(t: &Tensor) -> Result<Tensor> {
+  let r = t.shape.len();
+  if r == 0 { return core::err("tensor::shape", "softmax needs a last axis"); }
+  let width = t.shape[r - 1];
+  var data: Vec<float64> = Vec::new();
+  for row in 0..(t.data.len() / width) {
+    let base = row * width;
+    var peak = t.data[base];
+    for j in 0..width {
+      let x = t.data[base + j];
+      if !fmath::is_finite(x) { return core::err("tensor::non_finite", "softmax needs finite inputs"); }
+      if x > peak { peak = x; }
+    }
+    var sum: float64 = 0.0;
+    for j in 0..width {
+      let e = fmath::exp(t.data[base + j] - peak);
+      data.push(e);
+      sum += e;
+    }
+    for j in 0..width { data[base + j] = data[base + j] / sum; }
+  }
+  return core::ok(Tensor { shape: copy_shape(t), data: data });
+}
+
+// Layer normalization over the last axis, without learned scale and bias.
+pub fn layernorm(t: &Tensor, epsilon: float64) -> Result<Tensor> {
+  let r = t.shape.len();
+  if r == 0 { return core::err("tensor::shape", "layernorm needs a last axis"); }
+  if epsilon <= 0.0 || !fmath::is_finite(epsilon) {
+    return core::err("tensor::epsilon", "layernorm epsilon must be positive and finite");
+  }
+  let width = t.shape[r - 1];
+  let inv = 1.0 / (width as float64);
+  var data: Vec<float64> = Vec::new();
+  for row in 0..(t.data.len() / width) {
+    let base = row * width;
+    var mean: float64 = 0.0;
+    for j in 0..width { mean += t.data[base + j] * inv; }
+    var variance: float64 = 0.0;
+    for j in 0..width {
+      let d = t.data[base + j] - mean;
+      variance += (d * inv) * d;
+    }
+    let denom = fmath::sqrt(variance + epsilon);
+    if !fmath::is_finite(denom) { return core::err("tensor::non_finite", "layernorm variance must be finite"); }
+    for j in 0..width { data.push((t.data[base + j] - mean) / denom); }
+  }
+  return core::ok(Tensor { shape: copy_shape(t), data: data });
+}
+
+// A small scalar reverse-mode tape. IDs are indices local to their originating tape.
+// Leaves may be constants or variables; gradients are available for both. Every backward
+// run clears old gradients and seeds the chosen scalar with one.
+pub struct Tape {
+  value: Vec<float64>,
+  grad: Vec<float64>,
+  op: Vec<int64>,
+  left: Vec<uint64>,
+  right: Vec<uint64>,
+}
+
+pub fn tape() -> Tape {
+  return Tape { value: Vec::new(), grad: Vec::new(), op: Vec::new(), left: Vec::new(), right: Vec::new() };
+}
+
+fn node(t: &mut Tape, value: float64, op: int64, a: uint64, b: uint64) -> uint64 {
+  let id = t.value.len();
+  t.value.push(value);
+  t.grad.push(0.0);
+  t.op.push(op);
+  t.left.push(a);
+  t.right.push(b);
+  return id;
+}
+
+pub fn scalar(t: &mut Tape, value: float64) -> uint64 { return node(t, value, 0, 0, 0); }
+pub fn value(t: &Tape, id: uint64) -> ?float64 { return t.value.get(id); }
+pub fn grad(t: &Tape, id: uint64) -> ?float64 { return t.grad.get(id); }
+
+fn scalar_op(t: &mut Tape, a: uint64, b: uint64, op: int64) -> Result<uint64> {
+  if a >= t.value.len() || b >= t.value.len() { return core::err("tensor::node", "invalid tape index"); }
+  let x = t.value[a];
+  let y = t.value[b];
+  var v = x * y;
+  if op == 1 { v = x + y; }
+  if op == 2 { v = x - y; }
+  if op == 4 {
+    if y == 0.0 { return core::err("tensor::zero_division", "division by zero"); }
+    v = x / y;
+  }
+  return core::ok(node(t, v, op, a, b));
+}
+
+pub fn scalar_add(t: &mut Tape, a: uint64, b: uint64) -> Result<uint64> { return scalar_op(t, a, b, 1); }
+pub fn scalar_sub(t: &mut Tape, a: uint64, b: uint64) -> Result<uint64> { return scalar_op(t, a, b, 2); }
+pub fn scalar_mul(t: &mut Tape, a: uint64, b: uint64) -> Result<uint64> { return scalar_op(t, a, b, 3); }
+pub fn scalar_div(t: &mut Tape, a: uint64, b: uint64) -> Result<uint64> { return scalar_op(t, a, b, 4); }
+
+pub fn backward(t: &mut Tape, loss: uint64) -> Result<bool> {
+  if loss >= t.value.len() { return core::err("tensor::node", "invalid loss index"); }
+  for i in 0..t.grad.len() { t.grad[i] = 0.0; }
+  t.grad[loss] = 1.0;
+  var i = loss + 1;
+  while i > 0 {
+    i -= 1;
+    let g = t.grad[i];
+    // Do not multiply zero by a disconnected branch's NaN/Infinity.
+    if t.op[i] != 0 && g != 0.0 {
+      let a = t.left[i];
+      let b = t.right[i];
+      if t.op[i] == 1 {
+        t.grad[a] = t.grad[a] + g;
+        t.grad[b] = t.grad[b] + g;
+      } else if t.op[i] == 2 {
+        t.grad[a] = t.grad[a] + g;
+        t.grad[b] = t.grad[b] - g;
+      } else if t.op[i] == 3 {
+        t.grad[a] = t.grad[a] + g * t.value[b];
+        t.grad[b] = t.grad[b] + g * t.value[a];
+      } else {
+        // d(x/y)/dx = 1/y and d(x/y)/dy = -x/y^2.
+        let y = t.value[b];
+        t.grad[a] = t.grad[a] + g / y;
+        t.grad[b] = t.grad[b] - (g * t.value[a]) / (y * y);
+      }
+    }
+  }
+  return core::ok(true);
+}

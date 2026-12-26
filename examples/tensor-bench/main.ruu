@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+import tensor;
+
+fn measure() -> Result<bool> {
+  let sa: Vec<uint64> = Vec::from([128, 128]);
+  let sb: Vec<uint64> = Vec::from([128, 128]);
+  let a = tensor::full(sa, 0.5)?;
+  let b = tensor::full(sb, 0.25)?;
+  for i in 0..3 {
+    let start = os::monotonic_ms();
+    let c = tensor::matmul(&a, &b)?;
+    let elapsed = os::monotonic_ms() - start;
+    if (tensor::flat_at(&c, 0) ?? -1.0) != 16.0 || (tensor::flat_at(&c, 16383) ?? -1.0) != 16.0 {
+      return core::err("bench", "wrong matmul result");
+    }
+    print("128x128x128 " + to_string(elapsed) + " ms; corners 16.0 16.0");
+  }
+  return core::ok(true);
+}
+fn main() {
+  match measure() { Ok(done) => { }, Err(e) => print(e.code + ": " + e.message) }
+}
