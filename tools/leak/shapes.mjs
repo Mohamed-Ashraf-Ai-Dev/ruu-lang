@@ -28,6 +28,17 @@ export const SHAPES = [
   // it, both measured on b1abf9bd. A re-measurement of this cap carries one line saying what changed
   // and why the new total is the honest one: a cap that moves without a sentence is a leak absorbed.
   { shape: 'once-at-module-scope', expect: 'leak', kind: 'bounded', capBytes: 4330, atN: 10000, src: 'examples/leak/once_at_module_scope.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done once-at-module-scope ${k}`, what: 'a module-level Vec filled once and never dropped: 64 B of one-time allocation, invisible to every rate, 4,330 B at n=10,000 against 4,266 B with the push removed' },
+  // THE SECOND ONE-TIME ALLOCATION, and a different container from the row above: a module-level
+  // Vec<string> with one element pushed at first use. Measured with the gate at n=10,000 and 20,000:
+  // 4,330 B with the push, 4,266 B with it removed, flat at both sizes, so the 64 bytes between them
+  // are invisible to every rate in this table and the cap is the only judgement that can see them.
+  // A module-level const string allocates NOTHING (4,228 B with and without it) and a const-from-const
+  // does not compile on llvm, which is why this fixture is a heap container and not a const.
+  // AND THE CAP IS THE TOOL'S NUMBER, NOT A COMMAND LINE'S: the runner pads a numeric argument to a
+  // constant width, so this binary reads 4,330 B under the gate and 4,316 B from a bare command line
+  // - the 14 bytes are the longer argv string. A command-line reading that differs by that much is
+  // not the cap being wrong; the gate is what judges the row.
+  { shape: 'module-vec-string', expect: 'leak', kind: 'bounded', capBytes: 4330, atN: 10000, src: 'examples/leak/module_vec_string.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done module-vec-string ${k} 1`, what: 'a module-level Vec<string> filled once at first use and never dropped: the Vec buffer and the element s character buffer, 64 B of one-time allocation, 4,330 B at n=10,000 against 4,266 B with the push removed' },
   { shape: 'vecint', expect: 'freed', capBytes: 4262, atN: 10000, what: 'Vec<int32> local, 8 pushes, dropped (measured 4,262 B at n=10,000, and the cap IS the measurement)' },
   { shape: 'vecgrow', expect: 'freed', what: 'Vec<int32> grown to 64, old buffers dropped' },
   { shape: 'string', expect: 'freed', what: 'concat string compared right away' },

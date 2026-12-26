@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// THE SECOND ONE-TIME ALLOCATION, AND A DIFFERENT CONTAINER FROM once_at_module_scope. A module-level
+// Vec<string> with one element pushed before the loop: the Vec's buffer and the element's character
+// buffer are both allocated once, at first use, and both are alive for the program's whole life.
+// Every rate the gate has is blind to them, because the total at n and at 2n differs by nothing.
+//
+// Measured on db394747b at n=10,000 and n=20,000 through tools/leak/mtrack_live.c, llvm, --cap=args.
+// The argument is PADDED to a constant width by the runner, which is worth 14 B over a hand run of the
+// same binary with `10000`: the counter reads 4,330 B here and 4,316 B from a bare command line.
+//   4,330 B at both sizes with the push, 4,266 B at both with it removed. The 64 bytes between them
+//   are the whole one-time allocation, and the per-iteration rate reads 0.00 at both sizes.
+// Its row in tools/leak/shapes.mjs carries that total as its cap at n=10,000.
+//
+// WHY NOT A MODULE-LEVEL const OR A const-FROM-const, which the row this fixture belongs to named:
+// measured the same day, a module-level `const A: string` and a module-level `var held: string` both
+// read 4,228 B with the declaration AND with it removed - they are rodata and allocate nothing, so a
+// cap on them would pin the runtime floor and not a defect. `const B: string = A` does not compile on
+// llvm at all: E-BACKEND "const 'B' is not a literal; only literal const values are in the llvm
+// backend yet". A heap container at module scope is the shape this family can actually measure.
+//
+// usage: module_vec_string <n>        (needs --cap=args)
+var held: Vec<string> = Vec::new();
+
+fn step() {
+  var v: Vec<int32> = Vec::new();
+  var i: int32 = 0;
+  while i < 8 { v.push(i); i += 1; }
+  if v.len() == 0 { print("never"); }
+}
+
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 1 {
+    print("usage: module_vec_string <n>");
+    return core::err("usage", "module_vec_string <n>");
+  }
+  let n = string::parse_int(args[0])? as int32;
+  held.push("alpha-beta-gamma-delta");
+  var i: int32 = 0;
+  while i < n { step(); i += 1; }
+  print("done module-vec-string {n} {held.len()}");
+  return core::ok(());
+}
