@@ -71,6 +71,46 @@ fn main() {
     a.remote = a.digest;
   } else if which == "receive" { a.screen = state::RECEIVE; }
   else if which == "exit" { a.screen = state::EXIT; }
+  else if which == "m3exit" { a.screen = state::EXIT; }
+  else if which == "m3send" { a.screen = state::SEND; }
+  else if which == "m3sending" {
+    a.screen = state::SENDING;
+    a.total = 24117248;
+    a.done = 9412520;
+    a.shown = 390;
+    a.started = now - 2140;
+    a.digest = "a91f3c2b7d01e4f8a6c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4";
+  } else if which == "m3sent" {
+    a.screen = state::SENT;
+    a.total = 24117248;
+    a.done = 24117248;
+    a.shown = 1000;
+    a.started = now - 5600;
+    a.arrived_at = now - 400;
+    a.matched = true;
+    a.digest = "a91f3c2b7d01e4f8a6c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4";
+    a.remote = a.digest;
+  } else if which == "m3receive" { a.screen = state::RECEIVE; }
+  else if which == "m3receiving" {
+    a.screen = state::RECEIVING;
+    a.incoming = "family-video.mp4";
+    a.total = 96468992;
+    a.done = 41238241;
+    a.shown = 427;
+    a.started = now - 7300;
+    a.digest = "";
+  } else if which == "m3received" {
+    a.screen = state::RECEIVED;
+    a.incoming = "family-video.mp4";
+    a.total = 96468992;
+    a.done = 96468992;
+    a.shown = 1000;
+    a.started = now - 14200;
+    a.arrived_at = now - 400;
+    a.matched = true;
+    a.digest = "5c2e91a0d3f7b842c1e5a9f3d7b2c8e4a1f5d9b3c7e2a6f0d4b8c2e6a1f5d9b3";
+    a.remote = a.digest;
+  }
   else if which == "receiving" {
     a.screen = state::RECEIVING;
     a.incoming = "family-video.mp4";
@@ -92,13 +132,27 @@ fn main() {
     a.remote = a.digest;
   }
 
-  // three real transfers on the home screen, so the space under the cards shows what it is for
+  // five real transfers on the home screen, so the space under the cards shows what it is for
   var recent: Vec<string> = Vec::new();
   recent.push("family-video.mp4|96468992|ok");
   recent.push("script-ep12.txt|24117248|ok");
   recent.push("photos.zip|4718592|bad");
+  recent.push("voice-note.m4a|1887436|ok");
+  recent.push("receipts-2026.pdf|7340032|ok");
+  recent.push("backup-2026-12.zip|52428800|ok");
   var c = gfx::new_canvas(w, h);
-  ui::draw(&mut c, &f, w, h, &a, ip, now, &recent);
+  if which == "a" { ui::home_a(&mut c, &f, w, h, &a, &recent, &ip); }
+  else if which == "b" { ui::home_b(&mut c, &f, w, h, &a, &recent, &ip); }
+  else if which == "c" { ui::home_c(&mut c, &f, w, h, &a, &recent, &ip); }
+  else if which == "m3" { ui::home_m3(&mut c, &f, w, h, &a, &recent, &ip); }
+  else if which == "m3exit" { ui::exit_m3(&mut c, &f, w, h, &a); }
+  else if which == "m3send" { ui::send_m3(&mut c, &f, w, h, &a); }
+  else if which == "m3sending" { ui::sending_m3(&mut c, &f, w, h, &a); }
+  else if which == "m3sent" { ui::result_m3(&mut c, &f, w, h, &a, false, now); }
+  else if which == "m3receive" { ui::receive_m3(&mut c, &f, w, h, &a, ip, now); }
+  else if which == "m3receiving" { ui::receiving_m3(&mut c, &f, w, h, &a); }
+  else if which == "m3received" { ui::result_m3(&mut c, &f, w, h, &a, true, now); }
+  else { ui::draw(&mut c, &f, w, h, &a, ip, now, &recent); }
   unsafe {
     ruu_gfx_blit(0, 0);
     ruu_gfx_swap();
