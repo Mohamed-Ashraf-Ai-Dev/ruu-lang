@@ -640,8 +640,12 @@ wrapper_log() { # <pkg>
 # purpose: an input nobody set must not fail every device job, which is a different thing from an
 # input that looks set and asserts nothing. The Map example is the case this exists for, four lines:
 #   'words 18 distinct 12 capacity 16;;the=5 fox=2 dog=2 cat=0;;consistent true;;first the quick brown fox'
-require_log() { # <pkg>
-  local pkg="$1" log hit stopped pat piece missing=""
+require_log() { # <pkg> [need-stopped]
+  # The second argument is whether the wrapper must ALSO have reported "program stopped: code 0".
+  # An app that runs until it is killed cannot satisfy that, and it is still a program whose
+  # printed lines are a contract - physlab is one: it draws and loops forever. So the caller says
+  # which check it wants rather than the function assuming every app returns.
+  local pkg="$1" need_stopped="${2:-true}" log hit stopped pat piece missing=""
   local -a pats=()
   log=$(adb logcat -d -s ruu:I 2>/dev/null || true)
   while IFS= read -r piece; do
@@ -667,6 +671,10 @@ require_log() { # <pkg>
     echo "::error::$pkg printed no line matching$missing on the ruu logcat tag, so its expected output is absent" | tee -a "$SHOTS/taps.txt"
     printf '%s\n' "$log" | tail -20 | tee -a "$SHOTS/taps.txt"
     return 1
+  fi
+  if [ "$need_stopped" != "true" ]; then
+    echo "required log: $pkg's lines are present; this app is not expected to return, so no exit status is asserted" | tee -a "$SHOTS/taps.txt"
+    return 0
   fi
   stopped=$(printf '%s\n' "$log" | grep -o 'program stopped: code [0-9][0-9]*' | tail -1)
   if [ "$stopped" != "program stopped: code 0" ]; then
@@ -1042,6 +1050,13 @@ app_stage() {
   # after the capture so the log it reads is the one the picture was taken against.
   if [ -n "${RUU_REQUIRE_LOG:-}" ]; then
     require_log "$pkg" || return 1
+  fi
+  # AND DID IT PRINT THE LINE THIS RUN IS ABOUT, without the exit status RUU_REQUIRE_LOG demands?
+  # Same patterns, same "every one must match" rule, but for an app that draws and then runs until it
+  # is killed: RUU_REQUIRE_LOG also asserts "program stopped: code 0", which such an app can never
+  # satisfy, so using it here would fail every interactive app for the one thing it is not.
+  if [ -n "${RUU_REQUIRE_LINE:-}" ]; then
+    RUU_REQUIRE_LOG="$RUU_REQUIRE_LINE" require_log "$pkg" false || return 1
   fi
   return 0
 }

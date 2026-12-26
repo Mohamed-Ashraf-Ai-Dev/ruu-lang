@@ -87,6 +87,15 @@ on:
           Example for a console program that prints four lines:
           words 18 distinct 12 capacity 16;;consistent true
         default: ""
+      require_line:
+        description: >-
+          Extended regular expression(s) the app's own output must match, or empty for no check. Same
+          syntax and the same every-pattern-must-match rule as require_log, with one difference that is
+          the reason it exists: it does NOT assert "program stopped: code 0". Use it for an app that
+          draws and then runs until it is killed - physlab is one - because such an app can never
+          satisfy the exit assertion, and a check that fails every interactive app is a check nobody
+          would leave switched on. Example: physlab label .*seven_wide=true
+        default: ""
   # Nightly, alongside the rest of the battery: a 27/27 from a manual dispatch is a number from
   # a day nobody recorded. This is the ubuntu x86_64 run, which records the ABIs and whether the
   # arm64-only APK installs through translation.
@@ -387,6 +396,7 @@ jobs:
           RUU_APP_PACKAGE: ${{ steps.app.outputs.requested }}
           RUU_REQUIRE_KITFACE: ${{ inputs.require_kitface }}
           RUU_REQUIRE_LOG: ${{ inputs.require_log }}
+          RUU_REQUIRE_LINE: ${{ inputs.require_line }}
           # Seconds between launch and capture. The app stage fails if no usable PNG comes back.
           RUU_APP_WAIT: "8"
         run: |
