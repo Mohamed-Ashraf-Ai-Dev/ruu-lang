@@ -3,11 +3,17 @@
 // scalars, so the local fell back to the header-only free and every element block was left behind -
 // 16 bytes per element pushed, and a Vec of structs with a name in it is an ordinary shape.
 //
-// The element walk is the right free for a string field that points into constant data: it frees the
-// element block and nothing else, so the literal's bytes are not touched. The element-FIELDS walk
-// frees the pointer at each offset, which is wrong for constant data and right for a heap string
-// this block built and handed to the element - the two cases the fourth test below separates, and
-// the push proof is what tells them apart.
+// THE STORE COPIES, SO THE ELEMENT OWNS A HEAP STRING EVEN WHEN THE LITERAL WAS STATIC. The first
+// three tests below used to require the plain element walk and forbid the fields walk, on the
+// reading that a literal's bytes are constant data and must never be freed. Under the container
+// ownership rule the store duplicates the string, so the element's field points at a block the
+// container owns and the element-FIELDS walk is the right free - it frees the copy, then the element
+// blocks. Measured, both sides, with the LD_PRELOAD counter on the shape test 1 builds:
+// before the rule, 8 allocations and LIVE total=1 (the process constant), elems 1 / elemFields 0;
+// after it, 10 allocations - the two string copies - and LIVE total=1, elemFields 1 / elems 0, no
+// abort under MALLOC_CHECK_=3. The pair is flat on both sides, so this is not a leak either way: it
+// is a different block, owned by a different holder. The fourth test below separates the shape where
+// the element does NOT own the string, and the push proof is what tells them apart.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
@@ -39,26 +45,26 @@ function build(src) {
 const HEAD = 'struct P { name: string, a: int64 }\n';
 const PUSH = '  v.push(P { name: "ab", a: 1 });\n  v.push(P { name: "cd", a: 2 });\n';
 
-test('a Vec of structs with a string field frees each element block', () => {
+test('a Vec of structs with a string field frees each element block and the string copy it owns', () => {
   const r = build(`${HEAD}fn main() {\n  var v: Vec<P> = Vec::new();\n${PUSH}  print("len={v.len()}");\n}\n`);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.elems, 1, 'the element walk must be emitted once');
-  assert.equal(r.elemFields, 0, 'the fields walk would free the literal string bytes');
+  assert.equal(r.elemFields, 1, 'the fields walk frees the string copy the store made, then the element blocks');
+  assert.equal(r.elems, 0, 'the fields walk is the superset: the fields first, then the element blocks');
   assert.equal(r.shallow, 0, 'the header-only free leaves every element block behind');
 });
 
 test('reading the string field does not change the free', () => {
   const r = build(`${HEAD}fn main() {\n  var v: Vec<P> = Vec::new();\n${PUSH}  let s = v[0].name;\n  print("s={s}");\n}\n`);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.elems, 1);
-  assert.equal(r.elemFields, 0);
+  assert.equal(r.elemFields, 1);
+  assert.equal(r.elems, 0);
 });
 
 test('reading the scalar field does not change the free either', () => {
   const r = build(`${HEAD}fn main() {\n  var v: Vec<P> = Vec::new();\n${PUSH}  print("a={v[0].a}");\n}\n`);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.elems, 1);
-  assert.equal(r.elemFields, 0);
+  assert.equal(r.elemFields, 1);
+  assert.equal(r.elems, 0);
 });
 
 // THIS TEST'S OLD ANSWER WAS A LEAK, AND THE MEASUREMENT IS WHY IT MOVED.
