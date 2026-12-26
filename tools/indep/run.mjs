@@ -506,18 +506,23 @@ const opts = parseArgs(process.argv.slice(2));
   if (stale.length) process.exit(2);
   const all = UNIT_NAMES.slice().sort();
   const seenTypes = all.filter((n) => (coverage[n] ?? 0) > 0).length;
-  console.log(`coverage: ${seenTypes}/${all.length} unit types exercised so far (counts accumulate in ${covFile})`);
+  // WHAT FILE, OVER WHAT WINDOW. The counts are cumulative across invocations on purpose - a budget
+  // split over several runs is judged as one budget, which is how a 400-program set ran as two - but
+  // "so far" read as a claim about THIS run to anyone who did not write it. So the line now names the
+  // file, the window, and this run's own draw count, and the minimum below is labelled with the same
+  // window because it is judged against the file and not against this run.
+  console.log(`coverage: this run drew ${unitsSeen.size}/${all.length} unit types; ${covFile} holds ${seenTypes}/${all.length} cumulative over every run that has written it`);
   if (opts.minPerUnit > 0) {
     const short = all.filter((n) => (coverage[n] ?? 0) < opts.minPerUnit);
     const lowest = all.slice().sort((a, b) => (coverage[a] ?? 0) - (coverage[b] ?? 0) || a.localeCompare(b)).slice(0, 8);
     console.log('answer: the coverage lines below (lowest coverage, then SHORTFALL or minimum met); DROPPED and INVALID after them say what this run did not test');
-console.log(`lowest coverage: ${lowest.map((n) => `${n}=${coverage[n] ?? 0}`).join(', ')}`);
+    console.log(`lowest coverage (cumulative, ${covFile}): ${lowest.map((n) => `${n}=${coverage[n] ?? 0}`).join(', ')}`);
     if (short.length) {
       console.log(`SHORTFALL: ${short.length} of ${all.length} unit types are below the declared minimum of ${opts.minPerUnit}: ${short.map((n) => `${n}=${coverage[n] ?? 0}`).join(', ')}`);
       console.log('A run that never exercised a construct has not tested it; this budget is not evidence about the units named above.');
       process.exit(2);
     }
-    console.log(`coverage minimum met: every one of ${all.length} unit types appeared at least ${opts.minPerUnit} times`);
+    console.log(`coverage minimum met (cumulative, ${covFile}): every one of ${all.length} unit types appeared at least ${opts.minPerUnit} times across the runs that wrote that file`);
   }
   // A dropped unit is a construct that was never tested. It is a hard failure, not a count: the
   // try/catch that swallows a throwing generator is how 8.7% of draws vanished while every run
