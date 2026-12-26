@@ -50,7 +50,7 @@ function elem(name, attrs, children, nsDecls) {
 
 // android attr resource ids (framework public.xml, stable). Checked against android-35's
 // android.jar: android:screenOrientation is 0x0101001e (0x01010227 is privateImeOptions).
-const A_NAME = 0x01010003, A_LABEL = 0x01010001, A_ICON = 0x01010002;
+const A_NAME = 0x01010003, A_LABEL = 0x01010001, A_ICON = 0x01010002, A_ROUND_ICON = 0x0101052c;
 const A_VERSION_CODE = 0x0101021b, A_VERSION_NAME = 0x0101021c;
 const A_MIN_SDK = 0x0101020c, A_TARGET_SDK = 0x01010270;
 const A_EXPORTED = 0x01010010, A_THEME = 0x01010000, A_FOREGROUND_SERVICE_TYPE = 0x01010599;
@@ -94,6 +94,7 @@ export function writeManifestPb(spec) {
   if (spec.themeResId) appEntries.push({ id: A_THEME, buf: attr(ANDROID_NS, 'theme', '@android:style/Theme.DeviceDefault.NoActionBar', A_THEME, itemRef(spec.themeResId)) });
   appEntries.push({ id: A_LABEL, buf: attr(ANDROID_NS, 'label', spec.label, A_LABEL, itemStr(spec.label)) });
   if (spec.iconResId) appEntries.push({ id: A_ICON, buf: attr(ANDROID_NS, 'icon', '@mipmap/ic_launcher', A_ICON, itemRef(spec.iconResId)) });
+  if (spec.iconResId) appEntries.push({ id: A_ROUND_ICON, buf: attr(ANDROID_NS, 'roundIcon', '@mipmap/ic_launcher', A_ROUND_ICON, itemRef(spec.iconResId)) });
   for (const a of applicationAttributes(spec)) {
     appEntries.push({
       id: a.id,

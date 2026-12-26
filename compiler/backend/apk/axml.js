@@ -42,6 +42,9 @@ function stringPool(strings) {
 const A_THEME = 0x01010000;
 const A_LABEL = 0x01010001;
 const A_ICON = 0x01010002;
+// android:roundIcon: the launcher's round variant. Declared alongside the icon so a launcher that
+// asks for it does not fall back to a mask over the square artwork.
+const A_ROUND_ICON = 0x0101052c;
 import { withStorageSplit } from './permissions.js';
 import { applicationAttributes, usesFeatures, queryIntents, SHARE_FILTER } from './manifest-attrs.js';
 
@@ -166,9 +169,9 @@ export function writeManifest(spec) {
     // by its resource id, so the <queries> entries for share, camcap and pick matched nothing. The
     // AAB writer had the id; the parity test compared values and never ids, which is how a whole
     // attribute could be present in one output and dead in the other.
-    A_MIME_TYPE, A_RESOURCE];
+    A_MIME_TYPE, A_RESOURCE, A_ROUND_ICON];
   const nameStrs = ['theme', 'name', 'label', 'icon', 'versionCode', 'versionName', 'minSdkVersion', 'targetSdkVersion', 'exported', 'screenOrientation', 'extractNativeLibs', 'debuggable', 'foregroundServiceType', 'configChanges', 'launchMode', 'scheme', 'host', 'pathPrefix', 'permission', 'maxSdkVersion', 'required',
-    'enableOnBackInvokedCallback', 'supportsRtl', 'allowBackup', 'largeHeap', 'requestLegacyExternalStorage', 'windowSoftInputMode', 'mimeType', 'resource'];
+    'enableOnBackInvokedCallback', 'supportsRtl', 'allowBackup', 'largeHeap', 'requestLegacyExternalStorage', 'windowSoftInputMode', 'mimeType', 'resource', 'roundIcon'];
   const all = [...nameStrs, ...strings.filter((s) => !nameStrs.includes(s))];
   const sp2 = stringPool(all);
   const j = (s) => sp2.idx.get(s);
@@ -250,7 +253,10 @@ export function writeManifest(spec) {
   const appEntries = [];
   if (spec.themeResId) appEntries.push({ id: A_THEME, buf: A('theme', 0xffffffff, T_REF, spec.themeResId) });
   appEntries.push({ id: A_LABEL, buf: A('label', j(spec.label), T_STRING, j(spec.label)) });
-  if (spec.iconResId) appEntries.push({ id: A_ICON, buf: A('icon', 0xffffffff, T_REF, spec.iconResId) });
+  if (spec.iconResId) {
+    appEntries.push({ id: A_ICON, buf: A('icon', 0xffffffff, T_REF, spec.iconResId) });
+    appEntries.push({ id: A_ROUND_ICON, buf: A('roundIcon', 0xffffffff, T_REF, spec.iconResId) });
+  }
   for (const a of applicationAttributes(spec)) {
     appEntries.push({ id: a.id, buf: A(a.name, 0xffffffff, a.kind === 'bool' ? T_INT_BOOL : T_INT_DEC, a.kind === 'bool' ? (a.value ? 0xffffffff : 0) : a.value) });
   }
