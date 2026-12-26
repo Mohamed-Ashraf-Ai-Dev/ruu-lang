@@ -24115,6 +24115,16 @@ static int net_ws_send_frame(net_fd_t fd, int op, const unsigned char* d, int64_
   }
   return 0;
 }
+// A frame that stopped part way. One rule for every read inside a frame: a stall (the wait ran out)
+// and a close (the peer left) are different answers, and NEITHER is std::timeout - that one belongs to
+// a wait at a FRAME BOUNDARY, where the next thing to arrive is a whole frame. Returning -1 without
+// setting g_net_msg, which is what these reads used to do, hands the caller whatever the previous
+// operation left in the message.
+static int ws_short(const char* where, int pr) {
+  if (pr == 0) snprintf(g_net_msg, sizeof g_net_msg, "the frame stalled in its %s: the rest of it did not arrive within 10 seconds", where);
+  else snprintf(g_net_msg, sizeof g_net_msg, "the connection closed mid-frame");
+  return -1;
+}
 // Read one whole data message (text or binary), answering pings and skipping pongs. Returns
 // 1 with *out/*outlen, 0 on a clean close, -1 on error (g_net_msg set), -2 on timeout, -3 too large.
 static int net_ws_recv_msg(net_fd_t fd, unsigned char** out, int64_t* outlen) {
@@ -24128,11 +24138,24 @@ static int net_ws_recv_msg(net_fd_t fd, unsigned char** out, int64_t* outlen) {
     int fin = h[0] & 0x80, op = h[0] & 0x0f;
     uint64_t ln = h[1] & 0x7f;
     int masked = h[1] & 0x80;
-    if (ln == 126) { unsigned char e[2]; if (ws_read_n(fd, e, 2, deadline) != 1) { free(buf); return -1; } ln = ((uint64_t)e[0] << 8) | e[1]; }
-    else if (ln == 127) { unsigned char e[8]; if (ws_read_n(fd, e, 8, deadline) != 1) { free(buf); return -1; } ln = 0; for (int i = 0; i < 8; i++) ln = (ln << 8) | e[i]; }
+    if (ln == 126) {
+      unsigned char e[2]; int pr = ws_read_n(fd, e, 2, deadline);
+      if (pr != 1) { free(buf); return ws_short("length", pr); }
+      ln = ((uint64_t)e[0] << 8) | e[1];
+    } else if (ln == 127) {
+      unsigned char e[8]; int pr = ws_read_n(fd, e, 8, deadline);
+      if (pr != 1) { free(buf); return ws_short("length", pr); }
+      ln = 0; for (int i = 0; i < 8; i++) ln = (ln << 8) | e[i];
+    }
     if (ln > (uint64_t)NET_MAX_REPLY || len + ln > (uint64_t)NET_MAX_REPLY) { free(buf); snprintf(g_net_msg, sizeof g_net_msg, "the message is over 16 MiB"); return -3; }
     unsigned char mask[4] = { 0, 0, 0, 0 };
-    if (masked && ws_read_n(fd, mask, 4, deadline) != 1) { free(buf); return -1; }
+    if (masked) {
+      // A server MUST NOT mask (RFC 6455 5.1), so this is only reachable from a peer that breaks the
+      // rule - which is exactly when a caller needs to be told what happened rather than handed a
+      // stale message from an earlier call.
+      int pr = ws_read_n(fd, mask, 4, deadline);
+      if (pr != 1) { free(buf); return ws_short("mask key", pr); }
+    }
     if (op == 8 || op == 9 || op == 10) {
       unsigned char tmp[125];
       if (ln > 125 || (ln && ws_read_n(fd, tmp, (size_t)ln, deadline) != 1)) { free(buf); return -1; }
@@ -24146,7 +24169,10 @@ static int net_ws_recv_msg(net_fd_t fd, unsigned char** out, int64_t* outlen) {
     if (op == 1 || op == 2) { if (started) { free(buf); snprintf(g_net_msg, sizeof g_net_msg, "a new message started before the last one finished"); return -1; } started = 1; }
     else if (op != 0 || !started) { free(buf); snprintf(g_net_msg, sizeof g_net_msg, "bad frame opcode %d", op); return -1; }
     if (len + ln > cap) { size_t nc = cap ? cap * 2 : 4096; while (nc < len + ln) nc *= 2; unsigned char* nb = (unsigned char*)realloc(buf, nc); if (!nb) { free(buf); return -1; } buf = nb; cap = nc; }
-    if (ln && ws_read_n(fd, buf + len, (size_t)ln, deadline) != 1) { free(buf); return -1; }
+    if (ln) {
+      int pr = ws_read_n(fd, buf + len, (size_t)ln, deadline);
+      if (pr != 1) { free(buf); return ws_short("payload", pr); }
+    }
     if (masked) for (uint64_t i = 0; i < ln; i++) buf[len + i] ^= mask[i % 4];
     len += (size_t)ln;
     if (fin) { *out = buf; *outlen = (int64_t)len; return 1; }
