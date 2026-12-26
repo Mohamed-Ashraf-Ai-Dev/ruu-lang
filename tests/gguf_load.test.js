@@ -8,13 +8,22 @@
 // own buffer accumulation, which is a second ceiling and not the load path's.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
 
-const real = process.env.RUU_GGUF_SAMPLE && resolve(process.env.RUU_GGUF_SAMPLE);
+// The fixtures are committed, so a required gate never depends on a download. The three variables
+// still win when they are set, which is how a different model is tried without editing a test.
+const FIXTURES = resolve('tests/fixtures/gguf');
+function fixture(name, envVar) {
+  const fromEnv = process.env[envVar];
+  if (fromEnv) return resolve(fromEnv);
+  const path = join(FIXTURES, name);
+  return existsSync(path) ? path : null;
+}
+const real = fixture('stories260K.gguf', 'RUU_GGUF_SAMPLE');
 const dir = mkdtempSync(join(tmpdir(), 'ruu-gguf-load-'));
 test.after(() => rmSync(dir, { force: true, recursive: true }));
 const expected = JSON.parse(readFileSync('tests/fixtures/gguf/stories260k-weights.json', 'utf8'));
@@ -30,7 +39,7 @@ function run(exe, args, cwd) {
 
 for (const b of ['interp', 'js', 'llvm', 'wasm']) {
   const available = b === 'interp' ? { ok: true } : getBackend(b).available();
-  const skip = !real ? 'set RUU_GGUF_SAMPLE to official stories260K' : !available.ok && available.reason;
+  const skip = !real ? 'no fixture at tests/fixtures/gguf/stories260K.gguf (set RUU_GGUF_SAMPLE to use another model)' : !available.ok && available.reason;
   test(`GGUF load path reads the model once and slices all 48 tensors on ${b}`, { skip }, () => {
     const out = join(dir, b);
     if (b !== 'interp') run(process.execPath, [cmd, 'build', program, `--backend=${b}`, `--out=${out}`, '--cap=args'], dir);

@@ -2,13 +2,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
 
-const real = process.env.RUU_GGUF_SAMPLE && resolve(process.env.RUU_GGUF_SAMPLE);
+// The fixtures are committed, so a required gate never depends on a download. The three variables
+// still win when they are set, which is how a different model is tried without editing a test.
+const FIXTURES = resolve('tests/fixtures/gguf');
+function fixture(name, envVar) {
+  const fromEnv = process.env[envVar];
+  if (fromEnv) return resolve(fromEnv);
+  const path = join(FIXTURES, name);
+  return existsSync(path) ? path : null;
+}
+const real = fixture('stories260K.gguf', 'RUU_GGUF_SAMPLE');
 const dir = mkdtempSync(join(tmpdir(), 'ruu-weights-'));
 test.after(() => rmSync(dir, { force: true, recursive: true }));
 const cmd = resolve('bin/ruu.js');
@@ -35,7 +44,7 @@ function run(exe, args, cwd) {
 }
 for (const b of ['interp', 'js', 'llvm', 'wasm']) {
   const available = b === 'interp' ? { ok: true } : getBackend(b).available();
-  test(`stories260K weight ranges and F32 values on ${b}`, { skip: !real ? 'set RUU_GGUF_SAMPLE to official stories260K' : !available.ok && available.reason }, () => {
+  test(`stories260K weight ranges and F32 values on ${b}`, { skip: !real ? 'no fixture at tests/fixtures/gguf/stories260K.gguf (set RUU_GGUF_SAMPLE to use another model)' : !available.ok && available.reason }, () => {
     const out = join(dir, b);
     if (b !== 'interp') run(process.execPath, [cmd, 'build', program, `--backend=${b}`, `--out=${out}`, '--cap=args'], dir);
     const inspect = (path, ...names) => {

@@ -4,7 +4,7 @@
 // red with the check's own name in the output.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -48,9 +48,18 @@ for (const backend of ['interp', 'js', 'llvm', 'wasm']) {
 // llama-quantize made from RUU_GGUF_SAMPLE; without them this case is skipped, because a quantised
 // file cannot be produced by the compiler.
 import { copyFileSync } from 'node:fs';
-const q8 = process.env.RUU_GGUF_Q8 && resolve(process.env.RUU_GGUF_Q8);
-const q4 = process.env.RUU_GGUF_Q4 && resolve(process.env.RUU_GGUF_Q4);
-const sample = process.env.RUU_GGUF_SAMPLE && resolve(process.env.RUU_GGUF_SAMPLE);
+// The fixtures are committed, so a required gate never depends on a download. The three variables
+// still win when they are set, which is how a different model is tried without editing a test.
+const FIXTURES = resolve('tests/fixtures/gguf');
+function fixture(name, envVar) {
+  const fromEnv = process.env[envVar];
+  if (fromEnv) return resolve(fromEnv);
+  const path = join(FIXTURES, name);
+  return existsSync(path) ? path : null;
+}
+const q8 = fixture('model-q8.gguf', 'RUU_GGUF_Q8');
+const q4 = fixture('model-q4.gguf', 'RUU_GGUF_Q4');
+const sample = fixture('stories260K.gguf', 'RUU_GGUF_SAMPLE');
 const app2 = resolve('examples/gguf-quant-compare/main.ruu');
 
 test('F32, Q8_0 and Q4_0 of one model generate the same text', {

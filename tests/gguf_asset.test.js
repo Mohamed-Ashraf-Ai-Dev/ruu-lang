@@ -9,7 +9,7 @@
 // with the model's own shape.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -65,10 +65,19 @@ for (const b of ['interp', 'js', 'llvm', 'wasm']) {
   });
 }
 
-const realModel = process.env.RUU_GGUF_SAMPLE && resolve(process.env.RUU_GGUF_SAMPLE);
+// The fixtures are committed, so a required gate never depends on a download. The three variables
+// still win when they are set, which is how a different model is tried without editing a test.
+const FIXTURES = resolve('tests/fixtures/gguf');
+function fixture(name, envVar) {
+  const fromEnv = process.env[envVar];
+  if (fromEnv) return resolve(fromEnv);
+  const path = join(FIXTURES, name);
+  return existsSync(path) ? path : null;
+}
+const realModel = fixture('stories260K.gguf', 'RUU_GGUF_SAMPLE');
 const fakeWrapper = resolve('tests/android_asset/fake_asset.js');
 
-test('load_asset parses a real model that arrives from assets/', { skip: !realModel ? 'set RUU_GGUF_SAMPLE to the official stories260K GGUF' : false }, async () => {
+test('load_asset parses a real model that arrives from assets/', { skip: !realModel ? 'no fixture at tests/fixtures/gguf/stories260K.gguf (set RUU_GGUF_SAMPLE to use another model)' : false }, async () => {
   const app = mkdtempSync(join(tmpdir(), 'ruu-asset-model-'));
   mkdirSync(join(app, 'assets'));
   copyFileSync(realModel, join(app, 'assets', 'model.gguf'));

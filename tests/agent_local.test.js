@@ -5,13 +5,22 @@
 // all four backends, because a replay reads a file and must not depend on the backend that wrote it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
 
-const real = process.env.RUU_GGUF_SAMPLE && resolve(process.env.RUU_GGUF_SAMPLE);
-const skip = !real ? 'set RUU_GGUF_SAMPLE to the official stories260K GGUF' : false;
+// The fixtures are committed, so a required gate never depends on a download. The three variables
+// still win when they are set, which is how a different model is tried without editing a test.
+const FIXTURES = resolve('tests/fixtures/gguf');
+function fixture(name, envVar) {
+  const fromEnv = process.env[envVar];
+  if (fromEnv) return resolve(fromEnv);
+  const path = join(FIXTURES, name);
+  return existsSync(path) ? path : null;
+}
+const real = fixture('stories260K.gguf', 'RUU_GGUF_SAMPLE');
+const skip = !real ? 'no fixture at tests/fixtures/gguf/stories260K.gguf (set RUU_GGUF_SAMPLE to use another model)' : false;
 // The run's filesystem root is its working directory, so the model and the transcript both live
 // inside a scratch directory under the repository root.
 const work = mkdtempSync(join(process.cwd(), 'agent-local-'));
