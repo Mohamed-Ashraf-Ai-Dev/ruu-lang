@@ -251,6 +251,10 @@ export const SIGNATURES = {
   'reflect::variant_name': { params: ['any'], ret: 'string' },
   'reflect::field_names': { params: ['any'], ret: 'Vec<string>' },
   'reflect::field_types': { params: ['any'], ret: 'Vec<string>' },
+  // No value argument: the type argument is the whole input, so a nested type can be described
+  // from its name alone. The backends read it from the call's type arguments.
+  'reflect::fields': { params: [], ret: 'Vec<string>', typeArgs: 1 },
+  'reflect::field_types_of': { params: [], ret: 'Vec<string>', typeArgs: 1 },
 
   // ---- network (client only; denied unless --net-allow names the host) ----
   'net::http_get': { params: ['string'], ret: 'Result<string>' },
