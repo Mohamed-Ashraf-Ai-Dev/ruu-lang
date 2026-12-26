@@ -85,3 +85,17 @@ test('GREEN when an OWED block names work that has no branch yet, because owed i
   const v = check(`${live('fix/aaa', '- READY: fix/aaa')}\nOWED, NO REF YET:\n- a thing nobody has cut yet\n\nBASE CHECK: fine\n`);
   assert.equal(v.status, 0, v.out);
 });
+
+test('RED when a segment of the ORDER names no live entry, whatever the name looks like', () => {
+  // A ghost whose name matches no pattern is invisible to the ref comparison, so the segment itself is
+  // the unit: the ORDER must point at something the queue carries, and the question needs no vocabulary.
+  const v = check(live('fix/aaa -> some-position-nobody-wrote', '- READY: fix/aaa'));
+  assert.equal(v.status, 1, v.out);
+  assert.match(v.out, /name no live entry/);
+  assert.match(v.out, /some-position-nobody-wrote/);
+});
+
+test('an arrow inside a parenthesis does not split the ORDER, because that is prose', () => {
+  const v = check(live('fix/aaa (the route string -> binary::from_utf8 -> binary::get) -> fix/bbb', '- READY: fix/aaa\n- READY: fix/bbb'));
+  assert.equal(v.status, 0, v.out);
+});
