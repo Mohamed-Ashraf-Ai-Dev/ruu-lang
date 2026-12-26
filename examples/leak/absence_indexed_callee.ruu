@@ -15,6 +15,18 @@
 // not decide the free looks exactly like a denial that does. Keep it next to any fixture where the
 // same denial DOES decide the free - the pair is the difference.
 //
+// THE CONTROL FOR: the only shape in the corpus that makes noBody non-zero. Do not delete it as
+// redundant with absence_method_receiver - that one reaches the branch with a body in the tree and
+// answers retains; this one reaches it with no callee name at all.
+//
+// BUILD IT WITH --cap=args, or it measures nothing. Without the flag os::args() is empty, main
+// returns usage before the loop, and this same run reads LIVE total=1 bytes=288 instead of the flat
+// 7 above. With it:
+//   cc -shared -fPIC -O2 -o /tmp/mtrack_live.so tools/leak/mtrack_live.c -ldl
+//   node bin/ruu.js build examples/leak/absence_indexed_callee.ruu --backend=llvm --cap=args --out=/tmp/aic
+//   MALLOC_CHECK_=3 MALLOC_PERTURB_=165 LD_PRELOAD=/tmp/mtrack_live.so /tmp/aic/program 4000
+// (4000 and 8000 are the two sizes to compare; the counter prints its line on stderr.)
+//
 // usage: absence_indexed_callee <n>      (needs --cap=args)
 fn takes(v: &Vec<int32>) -> int64 { return v.len() as int64; }
 

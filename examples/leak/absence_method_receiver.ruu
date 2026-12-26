@@ -15,6 +15,17 @@
 // worth keeping: it is the control that says "the branch ran and the answer came from a body", next
 // to any fixture that denies for want of a body.
 //
+// THE CONTROL FOR: the branch that is entered and answered from a body (retains=2). Pair it with
+// absence_indexed_callee, which reaches a deny with no body to read at all.
+//
+// BUILD IT WITH --cap=args, or it measures nothing. Without the flag os::args() is empty, main
+// returns usage before the loop, and this same run reads LIVE total=1 bytes=288 - a flat number that
+// looks like a clean shape. With it, the numbers above:
+//   cc -shared -fPIC -O2 -o /tmp/mtrack_live.so tools/leak/mtrack_live.c -ldl
+//   node bin/ruu.js build examples/leak/absence_method_receiver.ruu --backend=llvm --cap=args --out=/tmp/amr
+//   MALLOC_CHECK_=3 MALLOC_PERTURB_=165 LD_PRELOAD=/tmp/mtrack_live.so /tmp/amr/program 4000
+// (4000 and 8000 are the two sizes to compare; the counter prints its line on stderr.)
+//
 // usage: absence_method_receiver <n>     (needs --cap=args)
 struct Held { s: string }
 
