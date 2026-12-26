@@ -1,0 +1,43 @@
+// Shapes a list of strings through our gsub on the candidate face the test embeds, with arabicpos's
+// post-pass (bidi runs, mirror, default ignorables hidden as the space glyph) so the comparison is
+// about shaping. Prints "S <i> <gid...>" per string, logical order.
+import ttf;
+import gsub;
+import shape;
+import bidi;
+import cand_font;
+import cand_strings;
+
+fn load() -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  let chunks = cand_font::chunks();
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) { Ok(d) => { return ttf::parse(d); }, Err(e) => { return ttf::parse(binary::zero(0)); } }
+}
+
+fn main() {
+  let f = load();
+  let g = gsub::find_table(f.data, 1196643650);
+  let gd = gsub::find_table(f.data, 1195656518);
+  let lang = gsub::lang_tag("ar");
+  let space_gid = ttf::glyph_id(&f, 32);
+  let c = cand_strings::all();
+  var i: uint64 = 0;
+  while i < c.len() {
+    let cps = shape::codepoints(c[i]);
+    let lv = bidi::bidi_levels(&cps);
+    let mc = bidi::mirror_rtl(&cps, &lv);
+    var hidg: Vec<int64> = Vec::new();
+    var hj: uint64 = 0;
+    while hj < mc.len() { if bidi::bidi_hidden(mc[hj]) { hidg.push(ttf::glyph_id(&f, mc[hj])); } hj += 1; }
+    var gl = gsub::shape_arabic(f.data, g, gd, &f, mc, lang);
+    var j: uint64 = 0;
+    while j < gl.len() { var h2: uint64 = 0; while h2 < hidg.len() { if gl[j] == hidg[h2] { gl[j] = space_gid; } h2 += 1; } j += 1; }
+    var line = "S " + to_string(i);
+    j = 0;
+    while j < gl.len() { line = line + " " + to_string(gl[j]); j += 1; }
+    print(line);
+    i += 1;
+  }
+}

@@ -1,0 +1,23 @@
+// Reads MarkGlyphSetsDef out of a hand-built GDEF 1.2 header placed at offset 4 (the parser refuses
+// offset 0). Two cases, both with one mark set holding glyph 42: one whose ligCaretList offset is 0
+// and one whose ligCaretList offset is nonzero. gdef_mark_set_has must find glyph 42 in both - the
+// offset it needs is markGlyphSetsDef@12, and reading @8 gives ligCaretList, which is 0 in a font
+// with no caret list and made every mark look like it was outside every filtering set.
+import gsub;
+
+fn show(tag: string, b64: string) {
+  match binary::base64_decode(b64) {
+    Ok(d) => {
+      let a = gsub::gdef_mark_set_has(d, 4, 0, 42);
+      let b = gsub::gdef_mark_set_has(d, 4, 0, 43);
+      let c = gsub::gdef_mark_set_has(d, 4, 1, 42);
+      print(tag + " gid42=" + to_string(a) + " gid43=" + to_string(b) + " set1=" + to_string(c));
+    }
+    Err(e) => { print(tag + " decode failed"); }
+  }
+}
+
+fn main() {
+  show("flat", "AAAAAAABAAIAAAAAAAAAAAAOAAEAAQAAAAgAAQABACo=");
+  show("caret", "AAAAAAABAAIAAAAAAB4AAAAOAAEAAQAAAAgAAQABACoAAQAA");
+}
