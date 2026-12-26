@@ -1380,9 +1380,15 @@ function handsOutBlockPointer(g, fieldNode) {
   let t = fieldNode && fieldNode.object ? fieldNode.object.ty : null;
   while (t && t.k === 'ref') t = t.inner;
   if (!t || t.k !== 'named' || t.kind !== 'struct') return false;
+  // AN UNRESOLVED TYPE IS NOT A VALUE. A struct whose fields cannot be read, and a field the struct
+  // does not have, used to answer false here - "keeps nothing" - so the caller's free went ahead while
+  // the callee may be holding the pointer. The answer that keeps the block alive is true, so every
+  // unresolved case takes it. The comment here used to call this the leak direction; it was the crash
+  // direction, and this is the correction.
   let info;
-  try { info = g.structInfo(t.name); } catch { return false; }
+  try { info = g.structInfo(t.name); } catch { return true; }
   const f = (info?.fields ?? []).find((x) => x.name === fieldNode.name);
+  if (!f) return true;
   const rendered = String(typeName(f?.ty) ?? f?.ty?.name ?? '');
   return rendered === 'string' || rendered === 'bytes';
 }
@@ -1415,11 +1421,19 @@ function methodSelfKeepsNothing(g, callee, depth, seen) {
   while (t && t.k === 'ref') t = t.inner;
   const owner = t && t.k === 'named' && t.kind === 'struct' ? t.name : null;
   const name = callee && callee.name;
-  if (!owner || !name) return true;
+  // AN ABSENCE IS NOT A PERMISSION. Each line below used to return true - "keeps nothing" - which
+  // cleared the call and let the caller free the receiver on the strength of a body that was never
+  // read: a Vec method, a std native, a string method, or a receiver whose type this proof cannot
+  // name. nonRetainingBorrowParam0 was changed the same way for the same reason, and this is that
+  // policy reaching the method call. The true is kept for one case only: a Ruu method body that was
+  // read and shown to keep nothing. Every absence is counted under its own reason, so the gate line
+  // says how often a method call was refused for want of a body rather than for what the body did.
+  if (!owner || !name) { summaryDeny(g, 'noSig', `${name ?? '(receiver)'} @methodSelfKeepsNothing`); return false; }
   const key = owner + '::' + name;
-  if (!g.fnTypes?.get(key)) return true;
+  if (!g.fnTypes?.get(key)) { summaryDeny(g, 'noSig', `${key} @methodSelfKeepsNothing`); return false; }
   const decl = g.fnByName?.get(name);
-  if (!decl || decl.kind !== 'method' || decl.owner !== owner) return true;
+  if (!decl || decl.kind !== 'method' || decl.owner !== owner) { summaryDeny(g, 'noDecl', `${key} @methodSelfKeepsNothing`); return false; }
+  if (decl.extern || decl.isAsync || !decl.body) { summaryDeny(g, 'noBody', `${key} @methodSelfKeepsNothing`); return false; }
   return nonRetainingBorrowParam(g, key, -1, depth + 1, seen, null, decl) === true;
 }
 
