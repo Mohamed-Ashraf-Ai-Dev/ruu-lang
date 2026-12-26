@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// THE FACE, ASKED TWO QUESTIONS, ON A HOST.
+//   node bin/ruu.js run apps/mawaqit/proof/form_probe.ruu --module-root=apps/mawaqit --module-root=engine/gpu/android
+//
+// The device dump of 0020's tree printed six glyphs for الشروق, one shaping call, and then this:
+// ب is gid 40 in "بعد", where a joined word needs the INITIAL form, and gid 40 again in "جنوب",
+// where it needs the FINAL form. A face with positional forms answers those two requests with two
+// different glyph ids. That face answered both with the same id, so either the shaper never asked
+// for a substitution, or it asked a face whose substitution table it cannot reach.
+//
+// This is the control for the instrument the app now carries (kitfont::face_facts and
+// kitfont::form_probe, printed by the app's glyph dump on the device). The embedded Amiri joins on
+// the host, so the same lines printed here for it are what a face that CAN substitute looks like;
+// the Latin subset is the red direction, a face with no GSUB at all, where every glyph comes back
+// at its cmap id and same_cmap equals the glyph count.
+import ttf;
+import font_plex;
+import font_data;
+import kitfont;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn main() {
+  let plex = load(font_plex::font_b64());
+  let amiri = load(font_data::font_b64());
+  print("probe face=amiri " + kitfont::face_facts(&amiri));
+  print("probe face=plex " + kitfont::face_facts(&plex));
+  // بب: the first letter must take the initial form and the second the final form, so a face that
+  // substitutes answers with two different ids. A face that does not answers with one id twice.
+  print("probe word=bb " + kitfont::form_probe(&amiri, "بب", 40));
+  print("probe word=bdb " + kitfont::form_probe(&amiri, "ببب", 40));
+  print("probe word=baad " + kitfont::form_probe(&amiri, "بعد", 40));
+  print("probe word=janoob " + kitfont::form_probe(&amiri, "جنوب", 40));
+  print("probe word=shuruq " + kitfont::form_probe(&amiri, "الشروق", 40));
+  print("probe word=latin " + kitfont::form_probe(&plex, "Ab", 40));
+}

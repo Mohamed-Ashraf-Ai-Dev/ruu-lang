@@ -1,0 +1,614 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// mawaqit: prayer times for Egypt, computed on the phone, offline, in Arabic.
+//
+// What it does: shows today's six times for the place you pick, counts down to the next one, shows
+// the qibla bearing, and arms an exact alarm for each remaining prayer so the phone says
+// "حان الآن وقت صلاة..." when the time comes - with the app closed.
+//
+// What it does not do: no network (there is no server to trust for a time the sun already answers),
+// no hijri date yet, no adhan audio of its own (the notification is the system's), no location
+// permission - the place is chosen from a list, so the app asks for nothing but notifications.
+//
+//   node bin/ruu.js run apps/mawaqit/proof/selftest.ruu --module-root=apps/mawaqit    host proof
+//   node bin/ruu.js build android apps/mawaqit/main.ruu --package=dev.ruu.mawaqit --name="مواقيت" ...
+//
+// The frame loop draws at the surface's real size: the canvas IS the screen (1080x2340 on a
+// Pixel-class phone), every size is a logical unit multiplied by k = width/360, and the frame is
+// blitted 1:1. Nothing here is a 360-px canvas stretched up.
+import gfx;
+import touch;
+import channel;
+import kitfont;
+import kittext;
+import ttf;
+import font;
+import shape;
+import bidi;
+import fittext;
+import startup;
+import prayer;
+import places;
+import fixture;
+import app;
+import screen;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+// PER-FRAME INSTRUMENTATION, AND WHICH BUILD HAS IT. A screenshot says what the app looks like; it
+// says nothing about how the app feels, and on a prayer app opened five times a day the drag of the
+// list and the response to a tap are most of the experience. So the frame loop can report a frame
+// rate and name its own slow frames - but only in a build that asked for it: the shipped release
+// build carries this false and writes nothing per frame beyond the three lines below.
+//
+// THE FLAG IS THIS CONSTANT. A measurement build is this line flipped to true; the launch line then
+// reads `mawaqit perf=1`, so a run always knows which build it photographed.
+const PERF: bool = false;
+// A frame that takes longer than this is named rather than averaged away. 24 ms is one frame and a
+// half at 60 Hz: late enough that a healthy frame never trips it, early enough to catch a hitch.
+const SLOW_FRAME_MS: int64 = 24;
+
+// ---- alarms: the platform calls, over the plan app:: made -------------------------------------
+
+struct AlarmState { pub line: string, pub armed: int64, pub cancelled: int64 }
+
+fn schedule_alarms(pl: &prayer::Place, meth: &prayer::Method, n: &app::Now, enabled: bool) -> AlarmState {
+  // Cancel what this app armed before, read from the platform's own list: a fixed per-slot id used to
+  // be cancelled by name, which cannot work once tomorrow's alarms exist beside today's.
+  var cancelled: int64 = 0;
+  match channel::alarm_list() {
+    Ok(list) => {
+      var k: uint64 = 0;
+      while k < list.len() {
+        if app::is_ours(list[k].id) {
+          match channel::alarm_cancel(list[k].id) { Ok(_) => { cancelled += 1; }, Err(e) => { } }
+        }
+        k += 1;
+      }
+    }
+    Err(e) => { print("mawaqit alarm_list_error=" + e.code); }
+  }
+  if !enabled { return AlarmState { line: "off cancelled=" + to_string(cancelled), armed: 0, cancelled: cancelled }; }
+  var armed: int64 = 0;
+  var kind = "";
+  // Today's remaining prayers, then tomorrow whole: a phone that is not opened tomorrow still gets
+  // its adhan, and the daily job re-arms the day after.
+  var day: int64 = 0;
+  while day < 2 {
+    let plans = app::plan_day(pl, meth, n, day);
+    var i2: uint64 = 0;
+    while i2 < plans.len() {
+      let p = plans[i2];
+      let id = app::alarm_id_on(n.days + day, p.slot);
+      match channel::alarm_set(p.at_ms, id, app::alarm_title(p.slot, pl.name), app::alarm_body(p.slot)) {
+        Ok(k) => {
+          // EVERY alarm is sampled, and the word is the worst of them: one alarm answering "exact"
+          // and the rest "inexact" used to be reported as "exact", a line true of the first prayer
+          // and false of the other four.
+          if armed == 0 { kind = k; }
+          else if k != "exact" { kind = "mixed"; }
+          armed += 1;
+        }
+        Err(e) => { print("mawaqit alarm_error=" + e.code + " " + e.message); }
+      }
+      i2 += 1;
+    }
+    day += 1;
+  }
+  return AlarmState { line: "armed=" + to_string(armed) + " kind=" + kind + " cancelled=" + to_string(cancelled), armed: armed, cancelled: cancelled };
+}
+
+// ---- permissions: asked once, and reported ------------------------------------------------------
+
+// The app cannot post a notification without POST_NOTIFICATIONS on API 33+, and it cannot hold an
+// exact alarm without the user allowing "Alarms & reminders" on API 31+. Both are asked for here,
+// on launch, and both answers are printed: an app that silently posts nothing because a permission
+// was never requested is the failure this exists to prevent.
+fn notify_state() -> string {
+  match channel::perm_state("notify") { Ok(st) => { return st; }, Err(e) => { return "unknown"; } }
+}
+
+fn alarm_perm_state() -> string {
+  match channel::perm_state("alarm") { Ok(st) => { return st; }, Err(e) => { return "unknown"; } }
+}
+
+// Reading the states is not asking: a dialog at launch is a dialog over the app on the first frame,
+// and on a lane's screenshot that is the app looking broken. The request happens where a person can
+// see why - on the notifications row in settings - and the main screen says so in one line until then.
+fn print_permissions() {
+  print("mawaqit perm notify=" + notify_state() + " alarm=" + alarm_perm_state());
+  // Which build this is, so a run never has to guess whether the frame lines it is looking for
+  // exist in the APK it photographed.
+  print("mawaqit perf=" + (if PERF { "1" } else { "0" }));
+}
+
+// ---- the device harness hook -------------------------------------------------------------------
+
+// `files/mawaqit_test.txt` holding the line "fire <minutes>" arms one throwaway alarm that far out,
+// under its own id, and prints what the platform said. It exists because "the notification arrives
+// with the app closed" is this app's headline feature and waiting for a real prayer time is not
+// something a lane can do; proof/alarm-fire.sh writes this file and asserts the result. With no
+// file the app behaves exactly as it does in a person's hand: nothing here runs.
+fn test_hook() -> string {
+  let d = os::env("GFX_DIR") ?? "";
+  if string::char_len(d) == 0 { return "none"; }
+  match fs::read_text(d + "/mawaqit_test.txt") {
+    Ok(t) => {
+      let f = string::split(string::trim(t), " ");
+      if f.len() >= 2 && f[0] == "fire" {
+        let mins: int64 = match string::parse_int(f[1]) { Ok(v) => { v }, Err(e) => { 0 as int64 } };
+        if mins > 0 {
+          let at = time::now_millis() + mins * 60000;
+          match channel::alarm_set(at, "mawaqit_test", "اختبار التنبيه", "حان الآن وقت صلاة الفجر") {
+            Ok(k) => { print("mawaqit test_fire armed at=" + to_string(at) + " kind=" + k); return "armed"; }
+            Err(e) => { print("mawaqit test_fire error=" + e.code + " " + e.message); return "error"; }
+          }
+        }
+      }
+      return "none";
+    }
+    Err(e) => { return "none"; }
+  }
+}
+
+// The screen lives in screen.ruu: palette, text, the two screens and the hit boxes. It is a
+// module so a host program can draw a real frame and look at it - see proof/frame_render.ruu.
+
+// WHETHER THE DUMP RUNS. Two routes, because the harness can only do one of them: an environment
+// variable is what a host run sets, and a file in the app's own files directory is what `adb shell
+// run-as` can write before launch. There is no way to set an env var in an app's process from adb,
+// so the file is the route a device run takes.
+fn glyph_dump_on() -> bool {
+  if (os::env("RUU_GLYPH_DUMP") ?? "") == "1" { return true; }
+  match fs::read_text("mawaqit_glyph_dump.txt") {
+    Ok(t) => { return string::trim(t) == "1"; }
+    Err(e) => { return false; }
+  }
+}
+
+// One line per word: the shaped run as (index, gid, advance, cumulative x). Read it beside the
+// frame: a word whose glyph count exceeds its code point count has a substituted or duplicated
+// glyph, and the gid that repeats is the one to look up in the face.
+fn dump_glyphs(fk: &kitfont::FontKit, px: int64) {
+  if !fk.ok_rtl { print("mawaqit glyph_dump no_rtl_face"); return; }
+  // 0. WHAT THE FACE IS, BEFORE ANYTHING IS SHAPED WITH IT. A face whose substitution table the
+  // shaper cannot reach answers every letter with its isolated form, and no picture can say whether
+  // that is the face or the shaper. These lines say it: the bytes the shaper has, the glyph count,
+  // the tables the parser recorded, and the GSUB offset the shaper's own lookup finds next to the
+  // offset the face's own directory declares. gsub_shaper=0 with gsub_declared>0 is the whole defect
+  // in one line - a table that is there and out of reach.
+  print("mawaqit face rtl " + kitfont::face_facts(&fk.fr));
+  print("mawaqit face ltr " + kitfont::face_facts(&fk.f));
+  var ci: uint64 = 0;
+  while ci < fk.chain.len() {
+    print("mawaqit face chain i=" + to_string(ci as int64) + " " + kitfont::face_facts(&fk.chain[ci]));
+    ci += 1;
+  }
+  // 0b. TWO POSITIONS, TWO GLYPHS OR ONE. "بب" is the smallest word in which the same letter must
+  // take the initial form and then the final form, so a face that substitutes answers with two
+  // different ids. This is the line that says whether a joined word failed because the face cannot
+  // answer the question, before anything in the app is blamed for it.
+  var forms: Vec<string> = Vec::new();
+  forms.push("بب");
+  forms.push("ببب");
+  forms.push("بعد");
+  forms.push("جنوب");
+  var fi: uint64 = 0;
+  while fi < forms.len() {
+    print("mawaqit form word=" + forms[fi] + " " + kitfont::form_probe(&fk.fr, forms[fi], px));
+    fi += 1;
+  }
+  var words: Vec<string> = Vec::new();
+  words.push("الفجر");
+  words.push("الظهر");
+  words.push("العصر");
+  words.push("الشروق");
+  words.push("جنوب");
+  words.push("شرق");
+  words.push("المنصورة");
+  words.push("الإعدادات");
+  words.push("بعد 1 س 22 د");
+  words.push("بعد ١ س ٢٢ د");
+  var w: uint64 = 0;
+  while w < words.len() {
+    // 0. THE RUNS THE DRAWING PATH ACTUALLY PRODUCES, FIRST, because this is the question that
+    // matters: one run per word means the chain shaped it whole, and one run per LETTER means the
+    // itemizer split it and each letter can only be drawn in its isolated form.
+    print("mawaqit runs word=" + words[w] + " " + kitfont::run_report(fk, words[w], true));
+    let cps = kittext::codepoints(words[w]);
+    // 1. PER CODE POINT, WHICH GLYPH THE FACE ANSWERS. A face whose cmap carries one code point in
+    // both a format-4 and a format-12 subtable can answer two different ids; if the itemizer
+    // collected both and emitted each with its own advance, the word would draw one extra glyph,
+    // fully formed, beside the original - which is what a device frame showed for some words and not
+    // others. gid12 and chosen side by side is what tests that.
+    var k: uint64 = 0;
+    while k < cps.len() {
+      let cp = cps[k];
+      let g12 = ttf::glyph_id12(&fk.fr, cp);
+      let gc = ttf::glyph_id(&fk.fr, cp);
+      let split = if g12 != 0 && gc != g12 { " two_subtables" } else { "" };
+      print("mawaqit cp word=" + words[w] + " i=" + to_string(k as int64) + " cp=" + to_string(cp) + " gid12=" + to_string(g12) + " chosen=" + to_string(gc) + split);
+      k += 1;
+    }
+    // 2. THE SHAPED RUN as the renderer draws it: index, gid, advance, cumulative x.
+    let lay = shape::layout_rtl(&fk.fr, words[w], 0, 0, px);
+    var line = "mawaqit glyphs word=" + words[w] + " glyphs=" + to_string(lay.len() as int64 / 3) + " |";
+    var i: uint64 = 0;
+    var x: int64 = 0;
+    while i < lay.len() {
+      line = line + " (" + to_string(i as int64 / 3) + " gid=" + to_string(lay[i]) + " dx=" + to_string(lay[i + 1]) + " x=" + to_string(x) + ")";
+      x = x + lay[i + 1];
+      i += 3;
+    }
+    print(line);
+    w += 1;
+  }
+}
+
+// ---- the frame loop ---------------------------------------------------------------------------
+
+fn run_ui() {
+  let t0 = time::now_millis();
+  // THE COLD START'S TWO ENDS. The start comes from the wrapper (process start on the monotonic
+  // clock, emitted on the channel); the end is read immediately after the first swap below. enter_ms
+  // is this instant, so the split pre_main_ms + app_ms = cold_start_ms is an identity rather than
+  // three numbers that happen to agree, which is what tools/startup_reconcile.js holds the language's
+  // own instrument to.
+  let boot_ms = startup::start_ms();
+  let enter_ms = os::monotonic_ms();
+  var up: int64 = 0;
+  var tries: int64 = 0;
+  while up == 0 && tries < 400 {
+    up = unsafe { ruu_gfx_ready() };
+    if up == 0 { unsafe { ruu_gfx_sleep(10); } }
+    tries += 1;
+  }
+  if up == 0 {
+    // NO SURFACE: the wrapper started the program with no activity, which is what a periodic job
+    // does. Arm the next day's alarms, say so, and leave. Drawing into nothing and looping forever
+    // is the one thing a job must not do.
+    let st0 = app::load_settings();
+    let pl0 = places::at(st0.city);
+    let meth0 = app::method_at(st0.method);
+    let n0 = app::now_local();
+    let state0 = schedule_alarms(&pl0, &meth0, &n0, st0.notify);
+    print("mawaqit headless=1 city=" + pl0.key + " alarm " + state0.line);
+    return;
+  }
+  var raw_w = unsafe { ruu_gfx_width() };
+  var raw_h = unsafe { ruu_gfx_height() };
+  var sw = raw_w;
+  var sh = raw_h;
+  var fallback: int64 = 0;
+  if sw < 240 { sw = 1080; fallback = 1; }
+  if sh < 240 { sh = 2340; fallback = 1; }
+  var k = app::k_for(sw, sh);
+  // THE RAW SIZE AND THE FALLBACK ARE SEPARATE FACTS. A single "surface=1080x2340" line was what a
+  // dead surface printed, because 2340 is the fallback - so the one number that proved nothing drew
+  // was also the number a reader would take for the expected size. `fallback=1` is now the word that
+  // says it, and the raw size is reported even when it is zero.
+  print("mawaqit surface raw=" + to_string(raw_w) + "x" + to_string(raw_h) + " ready=" + to_string(up) + " fallback=" + to_string(fallback) + " draw=" + to_string(sw) + "x" + to_string(sh) + " k=" + to_string(k as int64));
+
+  // The phone's own faces: no font ships in this APK.
+  var no_titles: Vec<string> = Vec::new();
+  var fk = kitfont::build_device(&no_titles, screen::r(k, 27.0) as int64, screen::r(k, 20.0) as int64, screen::r(k, 34.0) as int64, screen::r(k, 26.0) as int64);
+  print("mawaqit timing font_ms=" + to_string(time::now_millis() - t0));
+  if !fk.ok { print("mawaqit no_face=1 (the device gave no font; nothing can be drawn)"); }
+
+
+  var st = app::load_settings();
+  var page: int64 = screen::SCREEN_MAIN;
+  var n = app::now_local();
+  var pl = places::at(st.city);
+  var meth = app::method_at(st.method);
+  var t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
+  var next = prayer::next_slot(&t, n.minute);
+  // NOTHING IS ARMED BEFORE THE FIRST FRAME. The first device run took 3,613 ms from onCreate to the
+  // first frame, and 1,627 ms of that was this: loading settings, computing the day's times and
+  // calling alarm_set five times, all before anything was drawn. The times are needed to paint the
+  // screen; the alarms are not. So the screen is drawn first and the alarms are armed immediately
+  // after the first frame - the same work, in the same order, one frame later.
+  var alarm_state = AlarmState { line: "pending", armed: 0, cancelled: 0 };
+  var armed_now: int64 = 0;
+  var armed_once: bool = false;
+  print("mawaqit start city=" + pl.key + " method=" + meth.key + " date=" + to_string(n.y) + "-" + to_string(n.m) + "-" + to_string(n.d) + " minute=" + to_string(n.minute) + " next=" + to_string(next) + " alarm pending");
+
+  print_permissions();
+  var perm = notify_state();
+  var alarm_perm = alarm_perm_state();
+  // A daily job that runs the program with no surface, so the alarms are re-armed on a phone that is
+  // not opened. Twelve hours, not twenty-four: two chances a day to notice a device that dropped them.
+  match channel::work_periodic("mawaqit_rearm", 720) {
+    Ok(b) => { print("mawaqit work rearm=" + to_string(b)); }
+    Err(e) => { print("mawaqit work rearm_error=" + e.code + " " + e.message); }
+  }
+  let hook = test_hook();
+  if hook != "none" { print("mawaqit hook=" + hook); }
+
+  // The host's own fixture check, on the device, but AFTER the first frame: a lane screenshots the
+  // app a fixed number of seconds after launch, and a check that runs before the first frame is a
+  // check that can turn a working app into a blank screenshot. The numbers are printed either way.
+  var frames: int64 = 0;
+  var last_fps_ms = time::now_millis();
+  var last_day = n.days;
+  var checked: bool = false;
+  // ONE CANVAS FOR THE LIFE OF THE APP, NOT ONE PER FRAME. This was `gfx::new_canvas(sw, sh)` inside
+  // the loop, and on a 1080x2268 surface that is a 9.8 MB surface allocated sixty times a second.
+  // The seam mallocs a fresh surface per call (compiler/backend/llvm.js ruu_gfx_fb_new_canvas), and
+  // the app then filled it once on creation and once with the background colour - so every frame paid
+  // a 9.8 MB malloc and two full-surface fills, and the surface from the frame before stayed
+  // allocated: at the time there was no way to free a canvas from Ruu at all - the seam has
+  // ruu_gfx_fb_free and no Ruu function reached it, which is the gap gfx::free_canvas closes in the
+  // commit after this one. A frame that costs 9.8 MB is not a slow frame, it is a frame that runs the
+  // process out of memory: the API 34 run's 60 frames are 590 MB of surfaces. The canvas is created
+  // once here, and each frame clears it.
+  var c = gfx::new_canvas(sw as int32, sh as int32);
+  var cold_ms: int64 = 0 - 1;
+  // WHICH SETTINGS ROW IS UNDER A FINGER, and until when. A pressed state that can stick is worse
+  // than none - a cancel or a window that loses the touch would leave a row lit for the session - so
+  // the press carries an expiry and is cleared on the way up as well.
+  var press_row: int64 = 0 - 1;
+  var press_until: int64 = 0;
+  while true {
+    // A SURFACE THAT CHANGES SIZE IS RE-LAID OUT, NOT DRAWN AT THE OLD ONE. The size used to be read
+    // once at launch and never again, so a window that shrank (split screen), a surface that came up
+    // late, or a display that changed under the app kept every coordinate where it was - the rows and
+    // the buttons ended up outside the surface, and nothing said so. The phone is locked to portrait
+    // on purpose (ruu.json "orientation"), so a sensor rotation does not reach here; a resized window
+    // does, and this is what answers it.
+    let now_w = unsafe { ruu_gfx_width() };
+    let now_h = unsafe { ruu_gfx_height() };
+    if now_w != raw_w || now_h != raw_h {
+      raw_w = now_w;
+      raw_h = now_h;
+      sw = now_w;
+      sh = now_h;
+      fallback = 0;
+      if sw < 240 { sw = 1080; fallback = 1; }
+      if sh < 240 { sh = 2340; fallback = 1; }
+      k = app::k_for(sw, sh);
+      fk = kitfont::build_device(&no_titles, screen::r(k, 27.0) as int64, screen::r(k, 20.0) as int64, screen::r(k, 34.0) as int64, screen::r(k, 26.0) as int64);
+      // A NEW SIZE IS A NEW CANVAS, AND THE OLD ONE IS GIVEN BACK. A surface's pixel dimensions are
+      // fixed when it is created, so the one canvas above cannot grow with the window; this is the only
+      // place a second one is made, and it happens when the surface changes size, not every frame.
+      gfx::free_canvas(&mut c);
+      c = gfx::new_canvas(sw as int32, sh as int32);
+      print("mawaqit resize raw=" + to_string(raw_w) + "x" + to_string(raw_h) + " draw=" + to_string(sw) + "x" + to_string(sh) + " fallback=" + to_string(fallback) + " k=" + to_string(k as int64) + " frame=" + to_string(frames));
+    }
+    let n2 = app::now_local();
+    if n2.minute != n.minute {
+      n = n2;
+      next = prayer::next_slot(&t, n.minute);
+      if n.days != last_day {
+        last_day = n.days;
+        t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
+        alarm_state = schedule_alarms(&pl, &meth, &n, st.notify);
+        armed_now = alarm_state.armed;
+        print("mawaqit day_roll " + to_string(n.y) + "-" + to_string(n.m) + "-" + to_string(n.d) + " alarm " + alarm_state.line);
+      }
+    }
+
+    // WHICH SCREEN IS ON, SAID OUT LOUD, on both transitions. A frame diff cannot tell this screen
+    // from a tap that missed: settings_rect is 150x54 units in the bottom-right corner, 24 units from
+    // the change-city button at the bottom left, so a tap that misses either lands on that button -
+    // which changes the city, re-arms the alarms and changes the frame just as much - or lands on
+    // nothing, and both leave a picture that differs from the main screen. These two lines are what
+    // a capture harness can count.
+    let evs = touch::poll();
+    var i: uint64 = 0;
+    while i < evs.len() {
+      let e = evs[i];
+      if e.kind == "down" && page == screen::SCREEN_SETTINGS {
+        var rr: int64 = 0;
+        while rr < 4 {
+          if screen::inside(&screen::settings_row(sw, sh, k, rr), e.x, e.y) {
+            press_row = rr;
+            press_until = time::now_millis() + 150;
+          }
+          rr += 1;
+        }
+      }
+      if e.kind == "up" {
+        press_row = 0 - 1;
+        if page == screen::SCREEN_MAIN {
+          if screen::inside(&screen::status_rect(sw, sh, k), e.x, e.y) && app::status_is_action(st.notify, perm, alarm_perm) {
+            // ASK, THEN RE-ARM. The exact-alarm grant is a settings screen, so a person can come back
+            // with it granted while this app was in the background; the state is read again after the
+            // request returns, and again once a second in the frame loop.
+            if perm != "granted" {
+              var after = perm;
+              match channel::perm_request("notify") { Ok(a) => { after = a; }, Err(er) => { } }
+              perm = after;
+              print("mawaqit perm_request notify=" + perm);
+            } else if alarm_perm != "granted" {
+              var after2 = alarm_perm;
+              match channel::perm_request("alarm") { Ok(a) => { after2 = a; }, Err(er) => { } }
+              alarm_perm = after2;
+              print("mawaqit perm_request alarm=" + alarm_perm);
+            }
+            if st.notify {
+              alarm_state = schedule_alarms(&pl, &meth, &n, st.notify);
+              armed_now = alarm_state.armed;
+              print("mawaqit rearm reason=permission " + alarm_state.line);
+            }
+          } else if screen::inside(&screen::city_rect(sw, sh, k), e.x, e.y) {
+            st.city = (st.city + 1) % (places::all().len() as int64);
+            app::save_settings(&st);
+            pl = places::at(st.city);
+            t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
+            next = prayer::next_slot(&t, n.minute);
+            alarm_state = schedule_alarms(&pl, &meth, &n, st.notify);
+            armed_now = alarm_state.armed;
+            print("mawaqit city=" + pl.key + " alarm " + alarm_state.line);
+          } else if screen::inside(&screen::settings_rect(sw, sh, k), e.x, e.y) {
+            page = screen::SCREEN_SETTINGS;
+            print("mawaqit screen=settings");
+          }
+        } else {
+          if screen::inside(&screen::back_rect(sw, sh, k), e.x, e.y) {
+            page = screen::SCREEN_MAIN;
+            print("mawaqit screen=main");
+          } else if screen::inside(&screen::settings_row(sw, sh, k, 0), e.x, e.y) {
+            st.city = (st.city + 1) % (places::all().len() as int64);
+            app::save_settings(&st);
+            pl = places::at(st.city);
+            t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
+            next = prayer::next_slot(&t, n.minute);
+            alarm_state = schedule_alarms(&pl, &meth, &n, st.notify);
+            armed_now = alarm_state.armed;
+            print("mawaqit city=" + pl.key + " alarm " + alarm_state.line);
+          } else if screen::inside(&screen::settings_row(sw, sh, k, 1), e.x, e.y) {
+            st.method = (st.method + 1) % app::method_count();
+            app::save_settings(&st);
+            meth = app::method_at(st.method);
+            t = prayer::times_for(&pl, &meth, n.y, n.m, n.d);
+            next = prayer::next_slot(&t, n.minute);
+            alarm_state = schedule_alarms(&pl, &meth, &n, st.notify);
+            armed_now = alarm_state.armed;
+            print("mawaqit method=" + meth.key + " alarm " + alarm_state.line);
+          } else if screen::inside(&screen::settings_row(sw, sh, k, 2), e.x, e.y) {
+            // The one place the app puts a dialog in front of a person, and it says what it is for.
+            if !st.notify {
+              var after = notify_state();
+              if after != "granted" {
+                match channel::perm_request("notify") { Ok(a) => { after = a; }, Err(er) => { after = "request_failed"; } }
+              }
+              st.notify = after == "granted";
+              perm = after;
+              print("mawaqit perm_request notify=" + after);
+            } else {
+              st.notify = false;
+            }
+            app::save_settings(&st);
+            alarm_state = schedule_alarms(&pl, &meth, &n, st.notify);
+            armed_now = alarm_state.armed;
+            print("mawaqit notify=" + to_string(st.notify) + " alarm " + alarm_state.line);
+          } else if screen::inside(&screen::settings_row(sw, sh, k, 3), e.x, e.y) {
+            st.twelve = !st.twelve;
+            app::save_settings(&st);
+            print("mawaqit twelve=" + to_string(st.twelve));
+          }
+        }
+      }
+      i += 1;
+    }
+    if press_row >= 0 && time::now_millis() > press_until { press_row = 0 - 1; }
+
+    let draw_t0 = time::now_millis();
+    // A CLEARED CANVAS IS A FRESH CANVAS. The clip is set back to the whole surface first and then the
+    // whole surface is filled opaque, which is the state new_canvas left behind: nothing from the
+    // frame before survives, because every pixel is written before anything is drawn over it. The
+    // clip reset is not decoration - a drawing routine that narrowed the clip and did not restore it
+    // would otherwise keep that narrow clip for every later frame, where a fresh canvas dropped it.
+    // (Nothing in this app calls set_clip today; the reset makes the invariant true rather than
+    // assumed.) gfx::clear saves and restores the clip itself, so the order is clip first, clear
+    // second, and the canvas is left with a full clip.
+    gfx::clear_clip(&mut c);
+    gfx::clear(&mut c, screen::bg());
+    if page == screen::SCREEN_MAIN {
+      screen::draw_main(&mut c, &fk, &st, &pl, &t, &n, next, sw, sh, k, alarm_perm, perm, armed_now);
+    } else {
+      screen::draw_settings(&mut c, &fk, &st, &pl, sw, sh, k, perm, cold_ms, press_row);
+    }
+    unsafe {
+      ruu_gfx_clear(10, 15, 24);
+      ruu_gfx_blit(0, 0);
+      ruu_gfx_swap();
+      ruu_gfx_sleep(16);
+    }
+    // THE FIRST SWAP IS THE END OF THE COLD START, read here and not later: the number is process
+    // start to this instant, and every millisecond spent before the read is a millisecond the launch
+    // did not spend. os::monotonic_ms, not time::now_millis: the latter is CLOCK_REALTIME, and
+    // subtracting it from a monotonic process start would produce a plausible-looking number in the
+    // trillions - which is why startup::plausible exists and the row asserts it.
+    if frames == 0 {
+      let now_mono = os::monotonic_ms();
+      cold_ms = startup::cold_of(now_mono, boot_ms);
+      var pre_main: int64 = 0 - 1;
+      var app_ms: int64 = 0 - 1;
+      if boot_ms > 0 { pre_main = enter_ms - boot_ms; app_ms = now_mono - enter_ms; }
+      print(startup::report(cold_ms, pre_main, app_ms));
+    }
+    let draw_ms = time::now_millis() - draw_t0;
+    frames += 1;
+    if frames == 1 && !armed_once {
+      // THE FIRST FRAME IS ON THE SCREEN; NOW ASK, THEN ARM. Nothing that can take the window runs
+      // before the first swap: on Android 13+ a permission dialog takes focus, and a windowed app
+      // that loses focus before it has presented has presented nothing - the API 34 run photographed
+      // pure black with the dialog on it, and this app's own lines never reached `frame=1`.
+      //
+      // So: draw, present, ask, arm. The dialog then has the app behind it, and a person who
+      // dismisses it is left with a drawn app rather than with nothing.
+      armed_once = true;
+      // A GLYPH DUMP OF THE WORDS THE SCREEN SHOWS, on the device's own face. Set RUU_GLYPH_DUMP=1
+      // and logcat carries one line per code point and one per shaped word. It runs AFTER the first
+      // swap on purpose: a diagnostic that prints before the frame is the black-screen bug again.
+      if glyph_dump_on() {
+        print("mawaqit glyph_dump " + kitfont::device_stats());
+        dump_glyphs(&fk, screen::r(k, 20.0) as int64);
+      }
+      if st.notify && perm != "granted" {
+        var after = perm;
+        match channel::perm_request("notify") { Ok(a) => { after = a; }, Err(er) => { } }
+        perm = after;
+        print("mawaqit perm_request notify=" + perm + " after_frame=1");
+      }
+      alarm_state = schedule_alarms(&pl, &meth, &n, st.notify);
+      armed_now = alarm_state.armed;
+      print("mawaqit alarm " + alarm_state.line + " t_ms=" + to_string(time::now_millis() - t0));
+    }
+    if PERF {
+      // The frame rate, in the unit a log carries: frames and the time they took. One line a second
+      // is not a hot-path write, but it is still behind the flag, because a shipped build has no
+      // business writing anything a person did not ask for.
+      if frames % 60 == 0 {
+        let now_ms = time::now_millis();
+        let dt = now_ms - last_fps_ms;
+        last_fps_ms = now_ms;
+        print("mawaqit fps n=" + to_string(frames) + " dt_ms=" + to_string(dt) + " fps100=" + to_string((6000000 as int64) / (if dt > 0 { dt } else { 1 as int64 })));
+      }
+      if draw_ms > SLOW_FRAME_MS {
+        print("mawaqit slow_frame n=" + to_string(frames) + " draw_ms=" + to_string(draw_ms));
+      }
+    }
+    if frames % 60 == 0 {
+      let now_perm = alarm_perm_state();
+      if now_perm != alarm_perm {
+        let was = alarm_perm;
+        alarm_perm = now_perm;
+        print("mawaqit perm_changed alarm " + was + " -> " + now_perm);
+        // Granted from the settings screen while this app was in the background: re-arm so the next
+        // prayer is exact instead of waiting for the next launch to notice.
+        if st.notify && now_perm == "granted" {
+          alarm_state = schedule_alarms(&pl, &meth, &n, st.notify);
+          armed_now = alarm_state.armed;
+          print("mawaqit rearm reason=exact_granted " + alarm_state.line);
+        }
+      }
+    }
+    if frames == 1 || frames == 10 || frames == 60 {
+      // Three lines, not per frame: the first frame is the one a run measures against the launcher's
+      // own start line, and draw_ms is what the drawing itself cost. Always printed - a launch whose
+      // first frame took 300 ms should say so in every build.
+      print("mawaqit frame=" + to_string(frames) + " screen=" + to_string(page) + " draw_ms=" + to_string(draw_ms) + " t_ms=" + to_string(time::now_millis() - t0));
+    }
+    if frames == 2 && !checked {
+      checked = true;
+      let rep = fixture::check_all();
+      print("mawaqit fixture rows=" + to_string(rep.rows) + " bad=" + to_string(rep.bad) + " worst=" + to_string(rep.worst) + " " + rep.detail + " t_ms=" + to_string(time::now_millis() - t0));
+    }
+  }
+}
+
+fn main() {
+  match channel::ping("mawaqit") {
+    Ok(p) => { run_ui(); }
+    Err(e) => { print("mawaqit host=1 (no wrapper: this build draws only inside the Android wrapper)"); }
+  }
+}

@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// THE COLD START, MEASURED BY THE APP ITSELF, ON EVERY LAUNCH.
+//
+// The number is process start to first presented frame, which is the same quantity the language's own
+// instrument measures (examples/android-startup/main.ruu) and the same one the emulator bar of 2.525 s
+// is about. Two ends, and neither is a guess:
+//
+//   start   the wrapper emits it on the channel it already uses for touch and permissions:
+//           `startup start <ms>`, from android.os.Process.getStartUptimeMillis(), which is the
+//           kernel's process start (field 22 of /proc/self/stat) on CLOCK_MONOTONIC. The program
+//           cannot read /proc itself without the build granting filesystem access, and widening an
+//           app's reach for one number is the wrong trade when the wrapper already knows it.
+//   now     os::monotonic_ms(), read immediately after the app's first ruu_gfx_swap() returned - the
+//           same clock, so the two subtract with no conversion and no skew.
+//
+// WHY THIS LIVES IN THE APP AND NOT IN THE WRAPPER: the wrapper can see the first frame, but it polls
+// its frame counter every 100 ms, so a number computed there can be up to 100 ms late. The program
+// knows the instant its own swap returned. The wrapper supplies the start; the program supplies the
+// end; the interval is the one the bar is about.
+//
+// THE PLAUSIBILITY BOUND IS A CLOCK CHECK AS WELL AS A HANG CHECK. If either end ever comes from
+// CLOCK_REALTIME - the app's older t_ms lines use time::now_millis(), which is realtime - the
+// subtraction lands in the trillions (a realtime clock is ~1.7e12 ms since 1970) and `plausible`
+// answers false. So the bound catches a mixed clock and a hung device with the same assertion, which
+// is why it is 10 s and not "some long time".
+import channel;
+
+pub const PLAUSIBLE_MAX_MS: int64 = 10000;
+
+// The process start, in milliseconds on the monotonic clock, from the wrapper's channel event.
+// -1 when the wrapper did not send one: an older wrapper, or a launch where the event was lost. A
+// missing start is -1 and not 0, because 0 would subtract to the whole uptime and look like a number.
+// One line of the wrapper's payload, as a number: `start 12345` is 12345 and anything else is -1.
+// Split out of the channel read so the parsing has known answers on a host - the channel itself is
+// the wrapper's session-numbered file, and a fixture for it would be testing the wrapper's numbering
+// rather than this app's arithmetic.
+pub fn parse_start(line: string) -> int64 {
+  if !string::starts_with(line, "start ") { return -1; }
+  let tail = match string::slice(line, 6, string::byte_len(line)) { Ok(v) => { v }, Err(e) => { return -1; } };
+  match string::parse_int(tail) {
+    Ok(n) => { return n; }
+    Err(e) => { return -1; }
+  }
+}
+
+pub fn start_ms() -> int64 {
+  let lines = string::split(channel::claim(Vec::from(["startup"])), "\n");
+  var i: uint64 = 0;
+  while i < lines.len() {
+    let v = parse_start(lines[i]);
+    if v > 0 { return v; }
+    i += 1;
+  }
+  return -1;
+}
+
+// The interval itself, and -1 rather than arithmetic on a failed read: a failed read that produced a
+// huge number would look like a slow start, and a negative one would look like a bug in the clock.
+pub fn cold_of(now_ms: int64, start_ms: int64) -> int64 {
+  if start_ms <= 0 || now_ms <= 0 { return -1; }
+  let d = now_ms - start_ms;
+  if d < 0 { return -1; }
+  return d;
+}
+
+// Exists, and is a plausible cold start on any device: positive, and under ten seconds. Not a
+// threshold on a phone we do not control - a number above ten seconds is either a hung device or two
+// clocks being subtracted, and both are worth a red.
+pub fn plausible(ms: int64) -> bool {
+  if ms <= 0 { return false; }
+  return ms < PLAUSIBLE_MAX_MS;
+}
+
+// The one line the app prints and a device row reads. Every field is named so a row can require each
+// instead of reading a missing one as a zero, the same shape the language's own startup line uses.
+pub fn report(cold_ms: int64, pre_main_ms: int64, app_ms: int64) -> string {
+  var ok: int64 = 0;
+  if plausible(cold_ms) { ok = 1; }
+  return "mawaqit cold_start_ms=" + to_string(cold_ms)
+    + " pre_main_ms=" + to_string(pre_main_ms)
+    + " app_ms=" + to_string(app_ms)
+    + " plausible=" + to_string(ok)
+    + " max_ms=" + to_string(PLAUSIBLE_MAX_MS);
+}

@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// THE COLD-START NUMBER'S ARITHMETIC, WITH KNOWN ANSWERS.
+//   node bin/ruu.js run apps/mawaqit/proof/startup_test.ruu --module-root=apps/mawaqit --module-root=engine/gpu/android
+//
+// The number itself needs a device; the arithmetic that turns two clock readings into it does not, and
+// every way it can go wrong is a case here:
+//   a normal interval, a start after the end (a wrong scale or a swapped argument), a missing start
+//   (-1 from the channel), a missing end, and THE CLOCK MIX - a realtime end against a monotonic start
+//   lands in the trillions, which is what plausible() is for. That last case is why the bound is ten
+//   seconds and not "some long time": it catches two clocks being subtracted, not just a slow phone.
+import startup;
+
+var pass: int64 = 0;
+var fail: int64 = 0;
+
+fn want(name: string, got: int64, expect: int64) {
+  if got == expect { pass += 1; print("startup_test ok " + name + " = " + to_string(got)); return; }
+  fail += 1;
+  print("startup_test FAIL " + name + " want=" + to_string(expect) + " got=" + to_string(got));
+}
+
+fn wantb(name: string, got: bool, expect: bool) {
+  var g: int64 = 0;
+  if got { g = 1; }
+  var e: int64 = 0;
+  if expect { e = 1; }
+  want(name, g, e);
+}
+
+fn main() {
+  // a normal interval: 1000 ms process start, 2500 ms first frame
+  want("cold_normal", startup::cold_of(2500, 1000), 1500);
+  // the two clocks: a realtime end (1.7e12 ms since 1970) against a monotonic start
+  want("cold_realtime_end", startup::cold_of(1760000000000, 1000), 1759999999000);
+  wantb("plausible_normal", startup::plausible(1500), true);
+  wantb("plausible_clock_mix", startup::plausible(1759999999000), false);
+  // a start after the end is not a number
+  want("cold_start_after_end", startup::cold_of(1000, 2500), 0 - 1);
+  // a missing start (the channel had no event) and a missing end
+  want("cold_no_start", startup::cold_of(2500, 0 - 1), 0 - 1);
+  want("cold_zero_start", startup::cold_of(2500, 0), 0 - 1);
+  want("cold_no_end", startup::cold_of(0, 1000), 0 - 1);
+  // the wrapper's payload, as parsed: the good line, and the shapes that must not become a number
+  want("parse_ok", startup::parse_start("start 12345"), 12345);
+  want("parse_no_digits", startup::parse_start("start "), 0 - 1);
+  want("parse_not_a_number", startup::parse_start("start abc"), 0 - 1);
+  want("parse_wrong_service", startup::parse_start("touch down 1 1"), 0 - 1);
+  want("parse_empty", startup::parse_start(""), 0 - 1);
+  want("parse_prefix_only", startup::parse_start("started 1000"), 0 - 1);
+  // the plausibility edges: zero and negative are not a launch, ten seconds and over is not plausible
+  wantb("plausible_zero", startup::plausible(0), false);
+  wantb("plausible_negative", startup::plausible(0 - 1), false);
+  wantb("plausible_at_bound", startup::plausible(startup::PLAUSIBLE_MAX_MS), false);
+  wantb("plausible_under_bound", startup::plausible(startup::PLAUSIBLE_MAX_MS - 1), true);
+  print("startup_test pass=" + to_string(pass) + " fail=" + to_string(fail));
+}
