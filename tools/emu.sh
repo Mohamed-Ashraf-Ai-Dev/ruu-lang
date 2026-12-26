@@ -47,6 +47,13 @@ FAILED=0
 # the other eleven - the arabic stage is 9 seconds of device time, and the job around it is an AVD,
 # a boot and one APK build.
 EMU_ONLY="${EMU_ONLY:-}"
+# adb_t <args...> : one adb call with a ceiling. A wedged emulator blocks an adb command for as
+# long as the job timeout allows, and the capture stage is where that costs a morning: adb root, the
+# clock read, the relaunch and wm size all go through here now, so a stuck call is a missed capture -
+# which the assertion step names and fails on - rather than a run that holds a runner until the job
+# cap cancels it and decides nothing.
+adb_t() { timeout "${ADB_TIMEOUT:-120}" adb "$@"; }
+
 emu_wants() {                      # emu_wants <stage> -> 0 if this run should run it
   [ -z "$EMU_ONLY" ] && return 0
   case ",$EMU_ONLY," in *",$1,"*) return 0 ;; esac
@@ -169,7 +176,7 @@ input_cmd() {
 
 # Try to put the emulator on a phone-sized screen so the captures are comparable with device
 # captures. Report what actually took effect rather than what was asked for.
-adb shell wm size 1080x2400 >/dev/null 2>&1 || true
+adb_t shell wm size 1080x2400 >/dev/null 2>&1 || true
 adb shell wm density 440 >/dev/null 2>&1 || true
 sleep 3
 
@@ -180,7 +187,7 @@ input_cmd keyevent 82 || true
   echo "abilist: $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
   echo "sdk: $(adb shell getprop ro.build.version.sdk | tr -d '\r')"
   echo "model: $(adb shell getprop ro.product.model | tr -d '\r')"
-  echo "wm size: $(adb shell wm size | tr -d '\r')"
+  echo "wm size: $(adb_t shell wm size | tr -d '\r')"
   echo "wm density: $(adb shell wm density | tr -d '\r')"
 } | tee "$SHOTS/abilist.txt"
 
@@ -272,7 +279,7 @@ tap_label() {
     fi
   fi
   # Fallback: the buttons sit in the lower third; "3. Run the program" is the last one.
-  size=$(adb shell wm size | tr -d '\r' | sed -n 's/.*: \([0-9]*\)x\([0-9]*\).*/\1 \2/p')
+  size=$(adb_t shell wm size | tr -d '\r' | sed -n 's/.*: \([0-9]*\)x\([0-9]*\).*/\1 \2/p')
   set -- $size
   echo "tap '$label' by proportion (uiautomator dump unavailable)" | tee -a "$SHOTS/taps.txt"
   input_cmd tap $(( $1 / 2 )) $(( $2 * 95 / 100 ))
@@ -314,7 +321,7 @@ shoot() {
   local pkg=$1
   local png=$2
   local wait_s=$3
-  adb exec-out screencap -p > "$SHOTS/$png" || true
+  timeout "${ADB_TIMEOUT:-90}" adb exec-out screencap -p > "$SHOTS/$png" || true
   if ! python3 tools/png_ok.py "$SHOTS/$png"; then
     echo "::error::no usable screenshot of $pkg for '$png': $SHOTS/$png is missing, empty, unreadable or a solid frame, so this stage has no picture to show for itself" | tee -a "$SHOTS/taps.txt"
     FAILED=1
@@ -351,10 +358,10 @@ launch() {
     # debuggable APK). If either arrives, the stage starts; steps.txt records which.
     adb shell "run-as $pkg sh -c 'echo $mode > files/autorun.txt'" >/dev/null 2>&1 || \
       echo "::warning::could not write files/autorun.txt for $pkg (not debuggable?)" | tee -a "$SHOTS/taps.txt"
-    adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" --es ruu_mode "$mode" 2>&1 | tee -a "$SHOTS/launch.txt"
+    adb_t shell am start -n "$pkg/dev.ruu.app0.MainActivity" --es ruu_mode "$mode" 2>&1 | tee -a "$SHOTS/launch.txt"
   else
     adb shell "run-as $pkg sh -c 'rm -f files/autorun.txt'" >/dev/null 2>&1 || true
-    adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" 2>&1 | tee -a "$SHOTS/launch.txt"
+    adb_t shell am start -n "$pkg/dev.ruu.app0.MainActivity" 2>&1 | tee -a "$SHOTS/launch.txt"
   fi
   sleep 5
 }
@@ -668,6 +675,23 @@ require_log() { # <pkg>
     printf '%s\n' "$log" | tail -20 | tee -a "$SHOTS/taps.txt"
     return 1
   fi
+  # THE EXIT LINE IS AN ASSERTION ABOUT A PROGRAM THAT EXITS. `program stopped: code 0` is right for
+  # a console example and this check was written for one. A windowed app never returns - its main is
+  # still on the render thread when the capture is taken - so requiring that line failed every app
+  # that draws, which is what mawaqit hit: it printed surface=, kitface ok=true, frame=1 and its
+  # fixture rows, and this check would still have called it unclean. What is true of a windowed app
+  # is that it is STILL UP after drawing, so that is what is asserted for it, and a `program stopped`
+  # line, if it printed one, must still say code 0. When the pid is gone the app exited and the
+  # console rule applies unchanged, so an app that died is caught, windowed or not.
+  if [ -n "$(adb_t shell pidof "$pkg" 2>/dev/null | tr -d '\r')" ]; then
+    stopped=$(printf '%s\n' "$log" | grep -o 'program stopped: code [0-9][0-9]*' | tail -1)
+    if [ -n "$stopped" ] && [ "$stopped" != "program stopped: code 0" ]; then
+      echo "::error::$pkg is still running but printed '$stopped', so it restarted after a failure" | tee -a "$SHOTS/taps.txt"
+      return 1
+    fi
+    echo "running: $pkg is still up after printing its lines (${stopped:-no exit line, which is what a windowed app does})" | tee -a "$SHOTS/taps.txt"
+    return 0
+  fi
   stopped=$(printf '%s\n' "$log" | grep -o 'program stopped: code [0-9][0-9]*' | tail -1)
   if [ "$stopped" != "program stopped: code 0" ]; then
     echo "::error::$pkg printed its required lines but did not finish cleanly (${stopped:-no 'program stopped' line on the ruu tag at all})" | tee -a "$SHOTS/taps.txt"
@@ -850,7 +874,7 @@ menu_stage() {
   fi
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
   adb shell "run-as $pkg sh -c 'rm -f files/autorun.txt'" >/dev/null 2>&1 || true
-  adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" 2>&1 | tee -a "$SHOTS/launch.txt"
+  adb_t shell am start -n "$pkg/dev.ruu.app0.MainActivity" 2>&1 | tee -a "$SHOTS/launch.txt"
   sleep 6
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
   local xml="$SHOTS/$tag-menu.xml"
@@ -886,7 +910,7 @@ emu_stage menu-gpu menu_stage dev.ruu.gpu2 gpu
 gate_centre_tap() { # <pkg> <tag> <label> <step text>
   local pkg=$1 tag=$2 label=$3 want=$4 xml node b x1 y1 x2 y2 cx cy dy hit=""
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-  adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" >/dev/null 2>&1
+  adb_t shell am start -n "$pkg/dev.ruu.app0.MainActivity" >/dev/null 2>&1
   sleep 5
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
   xml="$SHOTS/$tag-gate-tap.xml"
@@ -903,7 +927,7 @@ EOF2
   for dy in 0 40 80 120 160 200; do
     adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
     adb logcat -c >/dev/null 2>&1 || true
-    adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" >/dev/null 2>&1
+    adb_t shell am start -n "$pkg/dev.ruu.app0.MainActivity" >/dev/null 2>&1
     sleep 5
     adb shell input tap "$cx" "$((cy - dy))"
     sleep 3

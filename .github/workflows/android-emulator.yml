@@ -65,6 +65,13 @@ on:
       app_name:
         description: App label of the built APK (the launcher name, not the package).
         default: Ruu Kit
+      extra_captures:
+        description: >-
+          Also capture the four extra frames (settings, sunrise, late, calm) and the 720-wide frame.
+          The assertion step names every one of them, so a run dispatched with this true and a run
+          that took none of them cannot both be green.
+        type: boolean
+        default: false
       require_kitface:
         description: >-
           "true" makes the app stage require that the app built a device font chain and that it
@@ -79,10 +86,12 @@ on:
           Several are separated by ";;", and every one must match a line - a list that stopped at
           its first hit would assert one line and look like it asserted all of them. The patterns are
           matched with grep -E against `adb logcat -d -s ruu:I`, which is where print goes on Android
-          (an app has no stdout). Setting this also asserts that the wrapper reported
-          "program stopped: code 0" - an app that printed the right lines and then died has not
-          passed. Use it for a console example whose point is its printed output; a demo that never
-          returns leaves it empty. A value that is only whitespace is treated as empty and FAILS, because
+          (an app has no stdout). Setting this also asserts what "finished" means for the program it
+          names, and the two cases are different: a console example must report "program stopped:
+          code 0", while a windowed app never returns, so a pid that is still up after printing its
+          lines is what counts, and the stage says "is still up after printing its lines". An app
+          that printed the right lines and then died fails in both cases. Use it for a console
+          example whose point is its printed output; a demo that never returns leaves it empty. A value that is only whitespace is treated as empty and FAILS, because
           grep -E would otherwise match the logcat line's own column padding and assert nothing.
           Example for a console program that prints four lines:
           words 18 distinct 12 capacity 16;;consistent true
@@ -424,6 +433,31 @@ jobs:
             exit 1
           fi
 
+      # A RUN THAT ENDED WITH NO PICTURE IS RED, BY CONSTRUCTION AND NOT BY LUCK. This upload used to
+      # say if-no-files-found: warn, so an emulator job that died before its first screenshot still
+      # reported success and the artifact was simply absent - the same shape as the run that went
+      # green having taken none of the captures it was dispatched for. The assertion below runs even
+      # when the emulator step failed, names every picture that was asked for and is missing, and
+      # exits non-zero; the upload then refuses to pass with nothing to upload.
+      - name: Assert the run produced the pictures it was dispatched for
+        if: always()
+        run: |
+          set -uo pipefail
+          missing=""
+          want="app.png"
+          if [ "${{ inputs.extra_captures }}" = "true" ]; then
+            want="$want app-settings.png app-sunrise.png app-late.png app-calm.png app-720.png"
+          fi
+          for f in $want; do
+            if [ ! -s "shots/$f" ]; then missing="$missing $f"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::the run was dispatched for these pictures and does not have them:$missing. A run without the pictures it was asked for is not a green run."
+            find shots -maxdepth 1 -type f -printf '%10s %p\n' 2>/dev/null | sort -k2 | head -30 || true
+            exit 1
+          fi
+          echo "every requested picture exists: $want"
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -432,4 +466,4 @@ jobs:
             shots
             /tmp/emulator.log
             /tmp/abi.txt
-          if-no-files-found: warn
+          if-no-files-found: error
