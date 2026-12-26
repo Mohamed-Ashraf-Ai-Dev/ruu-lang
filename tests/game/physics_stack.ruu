@@ -41,7 +41,7 @@ fn check(name: string, ok: bool, detail: string) -> int64 {
 
 // Returns (slide of the top box, final y of the top box, final angle of the top box, top box
 // asleep, largest |x| or |y| over the whole stack).
-fn run_stack(nb: int64, vel: int64, pos: int64, steps: int64) -> (float64, float64, float64, bool, float64) {
+fn run_stack(nb: int64, vel: int64, pos: int64, steps: int64) -> (float64, float64, float64, bool, float64, int64, int64) {
   var w = physics::new(0.0, 10.0);
   physics::set_iterations(&mut w, vel, pos);
   physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
@@ -69,13 +69,15 @@ fn run_stack(nb: int64, vel: int64, pos: int64, steps: int64) -> (float64, float
     if ay > maxabs { maxabs = ay; }
     k += 1;
   }
+  let budget = physics::iterations(&w);
   return (glmath::abs(physics::x(&w, top) - x0), physics::y(&w, top),
-    physics::angle(&w, top), physics::is_sleeping(&w, top), maxabs);
+    physics::angle(&w, top), physics::is_sleeping(&w, top), maxabs, budget.0, budget.1);
 }
 
-fn detail(tag: string, r: (float64, float64, float64, bool, float64)) -> string {
+fn detail(tag: string, r: (float64, float64, float64, bool, float64, int64, int64)) -> string {
   return tag + " slide=" + to_string(r.0) + " top_y=" + to_string(r.1) + " angle=" + to_string(r.2)
-    + " asleep=" + to_string(r.3) + " maxabs=" + to_string(r.4);
+    + " asleep=" + to_string(r.3) + " maxabs=" + to_string(r.4)
+    + " budget=" + to_string(r.5) + "/" + to_string(r.6);
 }
 
 fn main() {
@@ -114,16 +116,32 @@ fn main() {
   // THE SIX- AND TEN-BOX ROWS IS NOT EVIDENCE OF A HEALTHY COLUMN: they pass because they are shorter,
   // and the row above them fails at the same budget. Read the three detail lines together, never the
   // verdicts alone.
+  // The rows below assert the budget the world actually solved with, read back from the world rather than
+  // the literals they passed in: a sixteen-box slide is a function of that budget, so a row that cannot see
+  // its own budget is asserting a number against whatever the default happens to be that day.
   let s16a = run_stack(16, 16, 4, steps);
-  fails += check("stack 16 holds and sleeps at 16/4", s16a.0 < 0.05 && s16a.3 && glmath::abs(s16a.2) < 0.1, detail("16/4", s16a));
+  fails += check("stack 16 holds and sleeps at 16/4",
+    s16a.5 == 16 && s16a.6 == 4 && s16a.0 < 0.05 && s16a.3 && glmath::abs(s16a.2) < 0.1, detail("16/4", s16a));
   let s16b = run_stack(16, 16, 8, steps);
-  fails += check("stack 16 holds and sleeps at 16/8", s16b.0 < 0.05 && s16b.3 && glmath::abs(s16b.2) < 0.1, detail("16/8", s16b));
+  fails += check("stack 16 holds and sleeps at 16/8",
+    s16b.5 == 16 && s16b.6 == 8 && s16b.0 < 0.05 && s16b.3 && glmath::abs(s16b.2) < 0.1, detail("16/8", s16b));
+
+  // RECORDED CURRENT BEHAVIOUR, NOT A TARGET. Sixteen boxes at the default 10/4, which is what a game author
+  // gets without reading anything. It is still awake at 600 steps, settles asleep by 900, and slides 0.0670 -
+  // past the 0.05 bar the rows above hold at 16/4. Pinned at 1e-6 because this row exists to notice change,
+  // not to assert correctness: if this moved, the solver changed and this may be an improvement. Check before
+  // changing the number.
+  let s16d = run_stack(16, 10, 4, steps);
+  fails += check("stack 16 at the default 10/4 is recorded behaviour, not a target",
+    s16d.5 == 10 && s16d.6 == 4 && glmath::abs(s16d.0 - 0.067006470986181) <= 1.0e-6 && s16d.3, detail("10/4", s16d));
 
   // 7-10. twenty and twenty-four boxes used to be past what this solver held at EITHER iteration
   // count: the pile was thrown out of the world (bodies 85 to 206 units away), not merely slid.
   // That defect stopped reproducing with adaptive per-island iterations, and these four were the
-  // red test the header above asks for: 20 boxes now end 9.97 from the origin asleep at both
-  // counts (slides 0.281 and 0.214), 24 boxes end 13.96 and 13.95 asleep (slides 0.121 and 0.328).
+  // red test the header above asks for: 20 boxes now end 9.98 from the origin asleep at both
+  // counts (slides 0.0643 and 0.0290), 24 boxes end 13.98 and 13.98 asleep (slides 0.1355 and 0.0667).
+  // Those four slides are the detail lines this file prints on 849dbdf5; the earlier pair (0.281, 0.214,
+  // 0.121, 0.328) came from a tree before d6057ecb and had gone stale inside a comment no assertion reads.
   // So the assertion is the defect read backwards - inside the world, not toppled, asleep - and
   // the measured slide stays in the detail line.
   let s20a = run_stack(20, 10, 4, steps);

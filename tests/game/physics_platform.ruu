@@ -2096,10 +2096,14 @@ fn main() {
   if !az_ok { fails += 1; }
 
 
-  // (ca) A save written before a body carried a conveyor still loads. The values below were written by commit
-  // cfe6b85, this branch before conv_speed existed: format version 1, 198 values, a static floor and one moving
-  // box. Loading it has to give the world back with the conveyor at its defaults, and saving that world again
-  // has to say the current version, 4 - a format that grows silently is how someone's save is lost months later.
+  // (ca) A version 1 save is refused, deliberately. Version 1 was never one layout: d66fbb87 (8 Dec 22:13)
+  // wrote the 226-value shape and cfe6b85 (9 Dec 06:10) wrote this 198-value shape, both stamped 1.0, and the
+  // loader only ever read the cfe6b85 shape - the d66fbb87 dump in (cb) is refused on the tree before this
+  // change too, so that green was asserting one of the two shapes rather than the version. Neither release tag
+  // carries save or load at all (rel-1.0.0 92d61914 and rel-1.0.1 b057fa28, both 7 Dec, both before save
+  // existed), so no save in anyone's hands is in either shape. The reader now starts at 4 and refuses the
+  // rest; a format change that only deleted a case would be uncheckable, so both shapes are pinned as refusals
+  // and (cb) carries a control that proves the same loader still accepts a save it wrote itself.
   var ca_v1: Vec<float64> = Vec::new();
   ca_v1.push(1.0);
   ca_v1.push(1.0);
@@ -2303,18 +2307,258 @@ fn main() {
   let ca_loaded = physics::load(&mut wca, &ca_v1);
   let ca_x = physics::x(&wca, 1);
   let ca_y = physics::y(&wca, 1);
-  let ca_speed = physics::conveyor(&wca, 1);
-  let ca_dirx = physics::conveyor_dir_x(&wca, 1);
-  let ca_diry = physics::conveyor_dir_y(&wca, 1);
   let ca_again = physics::save(&wca);
   let ca_ver = ca_again[0 as uint64];
-  let ca_ok = ca_loaded && fmath::abs(ca_x - 1.5000000000000004) < 1.0e-12 && fmath::abs(ca_y + 0.850125) < 1.0e-12 &&
-    ca_speed == 0.0 && ca_dirx == 1.0 && ca_diry == 0.0 && ca_ver == 4.0;
+  let ca_ok = !ca_loaded && ca_x == 0.0 && ca_y == 0.0 && ca_ver == 4.0;
   print((if ca_ok { "PASS " } else { "FAIL " }) +
-    "a version 1 save loads and saves again as version 4: load " + yn(ca_loaded) + ", the box came back at (" +
-    to_string(ca_x) + ", " + to_string(ca_y) + "), its conveyor is " + to_string(ca_speed) + " along (" +
-    to_string(ca_dirx) + ", " + to_string(ca_diry) + "), and the save written back says version " + to_string(ca_ver));
+    "a version 1 save of the cfe6b85 shape is refused and leaves the world alone: load " + yn(ca_loaded) +
+    ", the box is at (" + to_string(ca_x) + ", " + to_string(ca_y) + "), and saving it back says version " + to_string(ca_ver));
   if !ca_ok { fails += 1; }
+
+  // (cb) The other shape the word version 1 covered, written eight hours earlier at d66fbb87: refused for the same
+  // reason, with a control - a world this loader wrote and read back - so that a refusal cannot pass by the loader
+  // being broken.
+  var cb_v1: Vec<float64> = Vec::new();
+  cb_v1.push(1.0);
+  cb_v1.push(1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(10.0);
+  cb_v1.push(10.0);
+  cb_v1.push(4.0);
+  cb_v1.push(50.0);
+  cb_v1.push(55.0);
+  cb_v1.push(-1.0);
+  cb_v1.push(0.05);
+  cb_v1.push(0.05);
+  cb_v1.push(0.016666666666666666);
+  cb_v1.push(0.0);
+  cb_v1.push(8.0);
+  cb_v1.push(0.0);
+  cb_v1.push(1.0);
+  cb_v1.push(0.05);
+  cb_v1.push(0.05);
+  cb_v1.push(0.5);
+  cb_v1.push(200.0);
+  cb_v1.push(1.0);
+  cb_v1.push(2.0);
+  cb_v1.push(0.0);
+  cb_v1.push(1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(1.0);
+  cb_v1.push(2.0);
+  cb_v1.push(1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(1.0);
+  cb_v1.push(-1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(10.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.4);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(-20.0);
+  cb_v1.push(9.5);
+  cb_v1.push(20.0);
+  cb_v1.push(10.5);
+  cb_v1.push(1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(1.0);
+  cb_v1.push(1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(1.0);
+  cb_v1.push(-1.0);
+  cb_v1.push(1.0);
+  cb_v1.push(2.975734446436825);
+  cb_v1.push(9.0039843455725);
+  cb_v1.push(0.0018643258515367042);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(1.0);
+  cb_v1.push(1.0);
+  cb_v1.push(0.16666666666666666);
+  cb_v1.push(6.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.4);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(1.0);
+  cb_v1.push(2.416666666666663);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(2.4748031529785135);
+  cb_v1.push(8.503053052114188);
+  cb_v1.push(3.4766657398951364);
+  cb_v1.push(9.504915639030811);
+  cb_v1.push(2.0);
+  cb_v1.push(1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(4.0);
+  cb_v1.push(-20.0);
+  cb_v1.push(20.0);
+  cb_v1.push(20.0);
+  cb_v1.push(-20.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(-0.5);
+  cb_v1.push(-0.5);
+  cb_v1.push(0.5);
+  cb_v1.push(0.5);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(-1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(-1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(20.006249023742555);
+  cb_v1.push(1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(4.0);
+  cb_v1.push(-0.5);
+  cb_v1.push(0.5);
+  cb_v1.push(0.5);
+  cb_v1.push(-0.5);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(-0.5);
+  cb_v1.push(-0.5);
+  cb_v1.push(0.5);
+  cb_v1.push(0.5);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(-1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(-1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.7071067811865476);
+  cb_v1.push(1.0);
+  cb_v1.push(1.0);
+  cb_v1.push(0.0);
+  cb_v1.push(1.0);
+  cb_v1.push(1.0);
+  cb_v1.push(2.0);
+  cb_v1.push(0.0);
+  cb_v1.push(-1.0);
+  cb_v1.push(3.474801415123576);
+  cb_v1.push(2.4748031529785135);
+  cb_v1.push(9.5);
+  cb_v1.push(9.5);
+  cb_v1.push(3.474801415123576);
+  cb_v1.push(2.4748031529785135);
+  cb_v1.push(9.504915639030811);
+  cb_v1.push(9.50305131425925);
+  cb_v1.push(3.474801415123576);
+  cb_v1.push(2.4748031529785135);
+  cb_v1.push(-0.5);
+  cb_v1.push(-0.5);
+  cb_v1.push(0.5000000000000001);
+  cb_v1.push(-0.4999999999999996);
+  cb_v1.push(0.4999999999999996);
+  cb_v1.push(0.5000000000000001);
+  cb_v1.push(-0.0049156390308109366);
+  cb_v1.push(-0.003051314259250759);
+  cb_v1.push(120.0);
+  cb_v1.push(121.0);
+  cb_v1.push(0.08346509066299009);
+  cb_v1.push(0.0832015760036764);
+  cb_v1.push(0.012660507068484608);
+  cb_v1.push(-0.012660507068484608);
+  cb_v1.push(0.40089688082426295);
+  cb_v1.push(0.3991071231961563);
+  cb_v1.push(0.3991071231961563);
+  cb_v1.push(0.40089688082426295);
+  cb_v1.push(0.0);
+  cb_v1.push(0.0);
+  cb_v1.push(0.4);
+  cb_v1.push(0.0);
+  cb_v1.push(2.4944070354050965);
+  cb_v1.push(-0.49998957287943746);
+  cb_v1.push(2.5055929645949018);
+  cb_v1.push(0.4176002788886353);
+  cb_v1.push(0.08333188511711052);
+  cb_v1.push(0.4157359508771435);
+  cb_v1.push(0.0);
+  var wcb = physics::new(0.0, 0.0);
+  let cb_loaded = physics::load(&mut wcb, &cb_v1);
+  var wcbctl = physics::new(0.0, 0.0);
+  let cb_fresh = physics::save(&wcbctl);
+  var wcbctl2 = physics::new(0.0, 0.0);
+  let cb_control = physics::load(&mut wcbctl2, &cb_fresh);
+  let cb_again = physics::save(&wcb);
+  let cb_ver = cb_again[0 as uint64];
+  let cb_ok = !cb_loaded && cb_control && cb_ver == 4.0;
+  print((if cb_ok { "PASS " } else { "FAIL " }) +
+    "a version 1 save from d66fbb87, the other shape that word covered, is refused: load " + yn(cb_loaded) +
+    " over " + to_string(cb_v1.len()) + " values, control load " + yn(cb_control) +
+    ", and saving the untouched world back says version " + to_string(cb_ver));
+  if !cb_ok { fails += 1; }
 
   print("FAILS " + to_string(fails));
 }
