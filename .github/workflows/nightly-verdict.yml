@@ -37,6 +37,9 @@ jobs:
           {
             echo "| scheduled CI runs | id | conclusion | finished |"
             echo "| --- | --- | --- | --- |"
-            node -e 'const b=require(process.argv[1]);for(const r of (b.workflow_runs||[]).filter(r=>r.event==="schedule").slice(0,8))console.log(`| ${r.status} | ${r.id} | ${r.conclusion ?? "-"} | ${r.updated_at} |`)' "$RUNNER_TEMP/runs.json"
+            # Concatenation, not a JS template literal: a ${...} inside the single-quoted program is
+            # what shellcheck reads as an expression that cannot expand (SC2016), and the lint job in
+            # ci.yml fails on any finding. The program says the same thing either way.
+            node -e 'const b=require(process.argv[1]);for(const r of (b.workflow_runs||[]).filter(r=>r.event==="schedule").slice(0,8))console.log("| "+r.status+" | "+r.id+" | "+(r.conclusion ?? "-")+" | "+r.updated_at+" |")' "$RUNNER_TEMP/runs.json"
           } >> "$GITHUB_STEP_SUMMARY"
           node tools/ci/schedule-verdict.mjs --runs "$RUNNER_TEMP/runs.json"
