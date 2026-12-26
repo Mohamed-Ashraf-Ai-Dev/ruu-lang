@@ -100,12 +100,13 @@ say "node receiver listening on 0.0.0.0:$PORT"
 # 3. the file the phone is to send, in the app's own directory, and the peer address seeded so the
 #    run does not depend on a keyboard
 adb push "$SHOTS/sent.bin" /data/local/tmp/naql-sent.bin >/dev/null 2>&1 || fail "adb push failed"
-adb shell run-as "$PKG" sh -c 'mkdir -p files; cp /data/local/tmp/naql-sent.bin files/sent.bin' \
-  || fail "could not put the file in the app's directory"
+adb shell run-as "$PKG" sh -c 'mkdir -p files/outbox; cp /data/local/tmp/naql-sent.bin files/outbox/sent.bin' \
+  || fail "could not put the file in the app's outbox"
 adb shell run-as "$PKG" sh -c 'echo 10.0.2.2 > files/peer.txt' || fail "could not seed peer.txt"
 
 # 4. launch, then drive: the app opens on the home screen, so tap "إرسال ملف", then the file card
-#    (the picker is the system's; this script uses the file already in place instead), then send.
+#    (the picker is the system's and is not driven here: the file is placed in the app's own outbox/
+#    folder first, which the send screen offers before the picker opens), then send.
 adb shell am force-stop "$PKG"
 adb shell am start -n "$PKG/$ACTIVITY" >/dev/null || fail "am start failed"
 sleep 4
@@ -116,7 +117,7 @@ say "captured home"
 # primary button are the whole interaction. Coordinates are the app's own layout at 1080x2400.
 adb shell input tap 540 590 >/dev/null      # "إرسال ملف"
 sleep 1
-adb shell input tap 540 2230 >/dev/null     # "ابعت"
+adb shell input tap 540 2135 >/dev/null     # "ابعت"
 sleep 1
 adb shell screencap -p /sdcard/naql-sending.png && adb pull /sdcard/naql-sending.png "$SHOTS/sending.png" >/dev/null 2>&1
 
