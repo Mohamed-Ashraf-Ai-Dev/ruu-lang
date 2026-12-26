@@ -96,6 +96,16 @@ on:
           satisfy the exit assertion, and a check that fails every interactive app is a check nobody
           would leave switched on. Example: physlab label .*seven_wide=true
         default: ""
+      device_script:
+        description: >-
+          A script to run inside the emulator job after the requested app is installed, for an app
+          whose proof is more than a screenshot. It runs with RUU_DEVICE_PACKAGE set to the package
+          that was installed and RUU_DEVICE_OUT set to a directory it may fill with evidence, which
+          is uploaded as the device-evidence artifact whether the script passes or fails. A non-zero
+          exit fails the job. Empty is a no-op, so a dispatch that names no script behaves exactly as
+          it did before this input existed.
+        default: ""
+
   # Nightly, alongside the rest of the battery: a 27/27 from a manual dispatch is a number from
   # a day nobody recorded. This is the ubuntu x86_64 run, which records the ABIs and whether the
   # arm64-only APK installs through translation.
@@ -169,6 +179,17 @@ on:
           satisfy the exit assertion, and a check that fails every interactive app is a check nobody
           would leave switched on. Example: physlab label .*seven_wide=true
         default: ""
+      device_script:
+        type: string
+        description: >-
+          A script to run inside the emulator job after the requested app is installed, for an app
+          whose proof is more than a screenshot. It runs with RUU_DEVICE_PACKAGE set to the package
+          that was installed and RUU_DEVICE_OUT set to a directory it may fill with evidence, which
+          is uploaded as the device-evidence artifact whether the script passes or fails. A non-zero
+          exit fails the job. Empty is a no-op, so a dispatch that names no script behaves exactly as
+          it did before this input existed.
+        default: ""
+
   # Nightly, alongside the rest of the battery: a 27/27 from a manual dispatch is a number from
   # a day nobody recorded. This is the ubuntu x86_64 run, which records the ABIs and whether the
   # arm64-only APK installs through translation.
@@ -514,6 +535,62 @@ jobs:
             exit 1
           fi
 
+      # A GENERIC HOOK, NOT ONE APP'S HOOK. An app whose proof is more than a screenshot names a
+      # script here and the script decides what passing means: the emulator exists only inside this
+      # job, so a device proof that needs two ends, a large file or a digest comparison has nowhere
+      # else to run. Empty is a no-op and no existing dispatch changes behaviour.
+      - name: Run the requested device script
+        id: device
+        if: ${{ inputs.device_script != '' }}
+        env:
+          RUU_DEVICE_PACKAGE: ${{ steps.app.outputs.requested }}
+          RUU_DEVICE_OUT: ${{ github.workspace }}/device-evidence
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUU_DEVICE_OUT"
+          LOG="$RUU_DEVICE_OUT/device-script.log"
+          {
+            echo "device_script: ${{ inputs.device_script }}"
+            echo "package: $RUU_DEVICE_PACKAGE"
+            echo "evidence: $RUU_DEVICE_OUT"
+          } | tee "$LOG"
+          # A SECOND END MAY BE A HOST PROCESS, so say what it has to work with. A missing node must
+          # not surface as an app failure; the script itself decides that and exits 2 for it.
+          command -v node >/dev/null 2>&1 && echo "node: $(node --version)" | tee -a "$LOG" || echo "::warning::node is not on PATH for the device script"
+          # THREE STATES, NOT TWO, because the three preconditions are not the app: node on PATH, the
+          # receiver binding, adb pointed at a booted device. tools/ci-device-run.sh already has this
+          # convention - 0 PASS, 2 PRECONDITION, anything else RED - and the hook honours it rather
+          # than letting each script invent its own. A run where node was missing measured NOTHING
+          # about the app, and calling that RED says the product failed when the wiring did.
+          set +e
+          bash "${{ inputs.device_script }}" 2>&1 | tee -a "$LOG"
+          code=${PIPESTATUS[0]}
+          set -e
+          echo "exit: $code" | tee -a "$LOG"
+          precondition=$(grep -iE 'precondition' "$LOG" | tail -1 || true)
+          case "$code" in
+            0) verdict="PASS - the app did what the script requires" ;;
+            2) verdict="PRECONDITION - the run measured NOTHING about the app; a precondition failed, so this is wiring and not the app"
+               echo "::error::device script PRECONDITION: measured nothing about the app. ${precondition:-see $LOG}" ;;
+            *) verdict="RED - the app failed a check the script makes"
+               echo "::error::device script RED: the app failed. See $LOG and the device-evidence artifact." ;;
+          esac
+          echo "DEVICE VERDICT: $verdict" | tee -a "$LOG"
+          {
+            echo "### device script: \`${{ inputs.device_script }}\`"
+            echo ""
+            echo "| field | value |"
+            echo "| --- | --- |"
+            echo "| exit | \`$code\` |"
+            echo "| verdict | $verdict |"
+            echo "| package | \`$RUU_DEVICE_PACKAGE\` |"
+            echo "| evidence | \`device-evidence\` artifact |"
+            if [ -n "$precondition" ]; then echo "| precondition | ${precondition} |"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          # The job fails on anything but 0; only the annotation and the summary differ, which is the
+          # whole point - a red run has to be readable at a glance as wiring or as the app.
+          exit "$code"
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -522,4 +599,5 @@ jobs:
             shots
             /tmp/emulator.log
             /tmp/abi.txt
+            device-evidence
           if-no-files-found: warn
