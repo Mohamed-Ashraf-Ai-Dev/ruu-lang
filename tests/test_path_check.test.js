@@ -58,7 +58,7 @@ test('RED on a path named only in a comment or a doc, because that is a pointer 
 });
 
 test('a path with a prefix is taken whole, so a real file is not reported as a missing tail', () => {
-  const d = tree({ [T('a')]: '// a\n', 'run.sh': 'node --test ' + T('a') + '\n', 'tools/webharness/tests/defects.mjs': '// x\n', 'NOTES.md': 'tools/webharness/' + 'tests/defects.mjs tracks them\n' });
+  const d = tree({ [T('a')]: '// a\n', 'run.sh': 'node --test ' + T('a') + '\n', ['tools/webharness/' + 'tests/' + 'defects.mjs']: '// x\n', 'NOTES.md': 'tools/webharness/' + 'tests/defects.mjs tracks them\n' });
   const v = check(d);
   assert.equal(v.status, 0, v.out);
 });

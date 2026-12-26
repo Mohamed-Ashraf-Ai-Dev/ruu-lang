@@ -168,18 +168,18 @@ test('the scan bites on a silent ratio-1 rendering test, and accepts the two hon
   const matrix = `import { dumpPageWhenReady } from './_chrome_page.mjs';\nimport { ratioCases } from './_render_ratios.mjs';\nfor (const { dpr, name } of ratioCases('a page')) test(name, () => { void dpr; void dumpPageWhenReady('file://x'); });\n`;
   const plain = `test('a compiler test', () => {});\n`;
 
-  const bad = scan(new Map([['tests/silent.test.js', silent], ['tests/plain.test.js', plain]]));
-  assert.deepEqual(bad.silent, ['tests/silent.test.js'], 'a rendering test that names no ratio must be reported');
+  const bad = scan(new Map([['tests/<silent>.test.js', silent], ['tests/<plain>.test.js', plain]]));
+  assert.deepEqual(bad.silent, ['tests/<silent>.test.js'], 'a rendering test that names no ratio must be reported');
 
   const good = scan(new Map([
-    ['tests/silent.test.js', silent],
-    ['tests/declared.test.js', declared],
-    ['tests/matrix.test.js', matrix],
+    ['tests/<silent>.test.js', silent],
+    ['tests/<declared>.test.js', declared],
+    ['tests/<matrix>.test.js', matrix],
   ]));
-  assert.deepEqual(good.silent, ['tests/silent.test.js'], 'a declaration or the matrix must clear the file');
-  assert.deepEqual(good.declared.map((d) => d.path), ['tests/declared.test.js']);
-  assert.deepEqual(good.matrix, ['tests/matrix.test.js']);
-  assert.deepEqual(scan(new Map([['tests/plain.test.js', plain]])).rendering, [], 'a test that renders nothing is not in scope');
+  assert.deepEqual(good.silent, ['tests/<silent>.test.js'], 'a declaration or the matrix must clear the file');
+  assert.deepEqual(good.declared.map((d) => d.path), ['tests/<declared>.test.js']);
+  assert.deepEqual(good.matrix, ['tests/<matrix>.test.js']);
+  assert.deepEqual(scan(new Map([['tests/<plain>.test.js', plain]])).rendering, [], 'a test that renders nothing is not in scope');
 
   // AND A BROWSER REACHED THROUGH A WRAPPER IS STILL A BROWSER. This is the file that will exist next
   // month: it imports a helper this scan has never heard of, and the helper spawns Chrome. A scan that
@@ -188,10 +188,10 @@ test('the scan bites on a silent ratio-1 rendering test, and accepts the two hon
   const viaWrapper = `import { openPage } from './_brand_new_helper.mjs';\ntest('a page', async () => { await openPage('file://x'); });\n`;
   const wrapper = `import { spawn } from 'node:child_process';\nexport const openPage = (url) => spawn('google-chrome', ['--headless=new', '--remote-debugging-port=0', url]);\n`;
   const wrapped = scan(
-    new Map([['tests/via_wrapper.test.js', viaWrapper]]),
+    new Map([['tests/<via_wrapper>.test.js', viaWrapper]]),
     { files: (abs) => (abs.endsWith('/tests/_brand_new_helper.mjs') ? wrapper : null) },
   );
-  assert.deepEqual(wrapped.silent, ['tests/via_wrapper.test.js'],
+  assert.deepEqual(wrapped.silent, ['tests/<via_wrapper>.test.js'],
     'a test that launches a browser through an unlisted wrapper must be reported, not waved through');
 });
 

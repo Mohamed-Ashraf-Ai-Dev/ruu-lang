@@ -29,7 +29,7 @@ export function scan(text) {
       }
     }
     // The path is taken WHOLE, including any prefix: `tools/webharness/tests/defects.mjs` is a real
-    // file and matching only its tail (`tests/defects.mjs`) invented a missing path. A token that starts
+    // file and matching only its tail (`tests/<defects>.mjs`) invented a missing path. A token that starts
     // after a word character or a slash is a fragment of a longer path, not a path of its own.
     for (const m of line.matchAll(/(?:^|[\s`'"(\[])((?:[A-Za-z0-9._@-]+\/)*tests\/[A-Za-z0-9._@/-]+\.(?:test\.js|js|mjs|ruu))\b/g)) {
       // An angle bracket can never be a real path: `tests/<name>.test.js` is how an illustrative

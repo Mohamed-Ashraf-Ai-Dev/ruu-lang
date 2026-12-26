@@ -42,7 +42,7 @@ correct and an app that did looked empty.
 
 ## The test that should have caught it could not see
 
-`tests/kit/gfxtext.ruu` drew its text in `0x000000FF` on a canvas that `new_canvas` fills with `255`,
+`tests/kit/gfxtext_dispatch.ruu` drew its text in `0x000000FF` on a canvas that `new_canvas` fills with `255`,
 which is the same opaque black. Every checksum it compared was a checksum of an untouched canvas, so
 the comparisons were equal for any content at all. Three things changed:
 

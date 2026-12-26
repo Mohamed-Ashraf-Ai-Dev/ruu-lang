@@ -48,7 +48,7 @@ test('an ordinary union failure still reports the union, and does not claim noth
   try {
     // A record that parses but describes a lane that ran the wrong set: this is a real check failure,
     // and the "no test ran" sentence must not appear for it or the two cases are indistinguishable.
-    writeFileSync(join(dir, 'lane-0.json'), JSON.stringify({ lane: 0, files: ['tests/nope.test.js'], tests: 1, pass: 1, fail: 0, complete: true }));
+    writeFileSync(join(dir, 'lane-0.json'), JSON.stringify({ lane: 0, files: ['tests/<nope>.test.js'], tests: 1, pass: 1, fail: 0, complete: true }));
     const r = run(['--lanes', '2', '--check', '--records', dir]);
     assert.equal(r.status, 1, `a bogus record was accepted: ${r.out}`);
     assert.match(r.out, /did not run the set this tree computes for it/, `the union failure is not named: ${r.out}`);
