@@ -14,6 +14,7 @@ import { check } from '../semantic/checker.js';
 import { loadModules } from '../modules/loader.js';
 import * as ty from '../types/types.js';
 import { STD_IMPL as CRYPTO_IMPL } from '../../std/crypto.js';
+import { STD as STD_DECLARED } from '../semantic/stdlib.js';
 import { VALUE_ONLY } from '../backend/value_only.js';
 import { pipeGone } from '../backend/pipe_gone.js';
 
@@ -667,6 +668,15 @@ export class Interp {
       if (stdKey === 'reflect::fields') return () => ({ $vec: fields.map((f) => f.name) });
       return () => ({ $vec: fields.map((f) => ty.syntaxTypeText(f.ty)) });
     }
+    // A native the compiler was told about and the runtime never got: declared in the table
+    // std/signatures.js feeds (which is how the checker resolved the call), and defined by no
+    // std/ module. That is the state reflect::fields was in before its implementation landed.
+    // The call used to reach `undefined(args)` and die with "Cannot read properties of undefined
+    // (reading 'get')" - the interpreter reporting a property of its own tables instead of the
+    // native the program called. Name it.
+    if (segs.length >= 2 && !Object.hasOwn(STD_IMPL, stdKey) && Object.hasOwn(STD_DECLARED, stdKey)) {
+      throw new Trap('std', `no implementation for '${stdKey}' in this build: it is declared in std/signatures.js and no std module defines it`, e);
+    }
     if (segs.length >= 2 && Object.hasOwn(STD_IMPL, stdKey)) {
       return (args) => {
         try {
@@ -705,8 +715,8 @@ export class Interp {
         };
         return fields.length ? (args) => mk(args) : mk([]);
       }
-      const ms = this.env.methods.get(tn).get(vn);
-      return (args) => this.callFn(ms, args);
+      const ms = this.env.methods?.get(tn)?.get(vn);
+      if (ms) return (args) => this.callFn(ms, args);
     }
     const name = segs[0];
     const b = this.find(name);
@@ -1024,6 +1034,15 @@ export class Interp {
     const f = this.eval(c);
     const args = e.args.map((a) => { const v = this.eval(a); return isRef(v) ? v : take(a, v); });
     if (f && typeof f === 'object' && f.$fn) return f.$fn(args); // a closure value
+    // A name the checker accepted but this build cannot resolve - a native declared in the
+    // signature table with no runtime entry, which is the state reflect::fields was in before its
+    // implementation - used to fall through to `undefined(args)` and die with a TypeError about a
+    // property of undefined. That is the compiler answering about itself instead of about the
+    // program. Name the native instead.
+    if (typeof f !== 'function') {
+      const p = c && c.type === 'Path' ? c.segments.join('::') : '<expression>';
+      throw new Trap('std', `no implementation for '${p}' in this build`, e);
+    }
     return f(args);
   }
 
