@@ -20,6 +20,31 @@ this repo and never goes through chat.
   --cn="Ruu Device"`), store it in the vault again, and reinstall the apps on the device
   once (the old key's installs cannot be upgraded).
 
+## What an APK's sha256 identifies
+
+A build is deterministic, but the APK's own sha256 is not a property of the tree alone: it is a
+function of (tree + toolchain + signing key). Two builds of one commit on two machines differ
+because each machine signs with its own key, and they differ only there. Measured on one tree,
+one app, one machine: two builds with the same keystore gave byte-identical APKs, and a build with
+a fresh keystore changed exactly 1,027 bytes, all inside the APK Signing Block, with every zip
+entry, the central directory and the EOCD identical. The signing material is per machine by
+construction: the default keystore `~/.ruu/keystore/debug.json` is created on the first build from
+a locally generated RSA-2048 key and a self-signed certificate whose validity starts at that
+moment. So an APK sha256 is comparable only where the keystore is pinned, which in CI means the
+cached keystore under cache key `ruu-debug-keystore-v1` (or `secrets.RUU_KEYSTORE_JSON` when set),
+and where the toolchain is pinned too: the workflows install zig 0.17.1 and NDK `r27c`, and a box
+without `RUU_NDK` links against Ruu's synthesized bionic stubs instead of the NDK's, so its
+`libprogram.so` cannot match a CI build even with the same key.
+
+`ruu build android` therefore prints three lines, and each answers a different question.
+`sha256` is the APK's own hash: the artifact, comparable only under the pins above.
+`content sha256` is a digest over every entry, the central directory and the EOCD as the zip
+writer produced them, with no signing block, so it is the same on any machine that built the same
+sources with the same toolchain whatever key signed it: that is the identity to compare between
+machines. `cert sha256` is the signing certificate, the signer's identity, to be checked
+separately against the key you expect. `tests/apk_content_digest.test.js` holds the pair: two
+keystores give one content digest, two APK sha256 values and two cert sha256 values.
+
 The emulator workflows boot the AVD with `.github/ci/emu-boot.sh` instead of the
 reactivecircus action's built-in boot, whose post-boot `input keyevent 82` races the input
 service and fails runs with ServiceNotFoundException before the script gets a chance to

@@ -692,7 +692,8 @@ try {
         // the two lines that name the artifact - the whole point of a build - were the first to be
         // lost when the command ran with its output captured. A build that writes an APK and does
         // not say where is an answer nobody can use.
-        writeSync(1, `apk built: ${r.outPath}\nsha256 ${r.sha256}\n`);
+        writeSync(1, `apk built: ${r.outPath}\nsha256 ${r.sha256}\n`
+        + `content sha256 ${r.contentSha256}\ncert sha256 ${r.certSha256}\n`);
         await exitAfterDrain(0);
       } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
     }
@@ -733,7 +734,8 @@ try {
         compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed') || !!bm?.fullBleed, log: (m) => console.log(m),
       }));
       // See the note above: a synchronous write before exit, or the lines are lost to the pipe.
-      writeSync(1, `apk built: ${r.outPath}\nsha256 ${r.sha256}\n`);
+      writeSync(1, `apk built: ${r.outPath}\nsha256 ${r.sha256}\n`
+        + `content sha256 ${r.contentSha256}\ncert sha256 ${r.certSha256}\n`);
       await exitAfterDrain(0);
     } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
   }

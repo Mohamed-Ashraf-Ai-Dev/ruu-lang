@@ -870,8 +870,25 @@ export async function buildAndroid(opts) {
   mkdirSync(outDir, { recursive: true });
   const outPath = join(outDir, `${pkg}-${type === 'debug-apk' ? 'debug' : 'release'}.apk`);
   writeFileSync(outPath, signed);
-  const sha = createHash('sha256').update(signed).digest('hex');
-  return { outPath, sha256: sha, pkg, type, keystore: ksPath, alias, abis: soFiles.map((s) => s.abi) };
+  const { sha256: sha, contentSha256, certSha256 } = apkDigests(zip, signed, cert);
+  return { outPath, sha256: sha, contentSha256, certSha256, pkg, type, keystore: ksPath, alias, abis: soFiles.map((s) => s.abi) };
+}
+
+// The three hashes a build reports, in one place so a test can hold them and the build cannot drift
+// from what the docs promise.
+//
+// `zip` is the archive exactly as writeZip produced it - every entry, the central directory and the
+// EOCD - so it carries no signing block and no cd offset that a signing block moved. Its digest is
+// therefore the same on any machine that built the same sources with the same toolchain, whatever
+// key signed the result: the identity that travels between machines. `signed` is the APK as it
+// ships, so its digest is a function of the signing key too and identifies (tree, toolchain, key).
+// `cert` is the signing certificate, the signer's identity, checked separately.
+export function apkDigests(zip, signed, cert) {
+  return {
+    sha256: createHash('sha256').update(signed).digest('hex'),
+    contentSha256: createHash('sha256').update(zip).digest('hex'),
+    certSha256: createHash('sha256').update(cert).digest('hex'),
+  };
 }
 
 // release-aab: base module with proto manifest + resources.pb, JAR (v1) signed. Bundletool turns it into split/universal APKs.
