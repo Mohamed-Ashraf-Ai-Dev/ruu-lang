@@ -4,6 +4,16 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased
 
+- **A `move` closure can capture a concurrency handle.** `let f = move || concurrent::mutex_update(&m,
+  bump);` now compiles and shares the one lock: a `move` closure owns a copy of each capture, so the
+  handle it holds is the same lock, queue or cell, and calling it twice is two uses of one handle.
+  Measured on the interpreter, `js` and `llvm` (a mutex captured by a move closure, called twice,
+  then locked from outside: 1, 2, 3), and `wasm` refuses the program by name because it has no
+  threads. The refusal is narrowed rather than lifted: a closure that is not `move` still cannot
+  capture a handle, and no closure may capture a join handle, because a copy of a join handle is a
+  second join of the same worker. Both refusals are `E0800` and name the capture. No program in the
+  tree changed verdict (1,064 checked: 643 compile, 421 refused, identical before and after).
+
 - **A `hash` module: FNV-1a 32-bit and Adler-32, in pure Ruu.** `import hash;` gives
   `hash::fnv1a32(s)` and `hash::adler32(s)`, written in the language so every backend computes the
   same number with no emitter work. Each is checked against its published vector on all four
