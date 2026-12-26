@@ -45,14 +45,20 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const headSha = git(repo, ['rev-parse', head]);
   if (!mainSha || !headSha) { console.error(`ancestry-check: FAIL - cannot resolve ${!mainSha ? main : head}`); process.exit(2); }
   const anc = spawnSync('git', ['merge-base', '--is-ancestor', mainSha, headSha], { cwd: repo }).status === 0;
-  if (anc) { console.log(`ancestry-check: OK - ${headSha.slice(0, 12)} already contains ${mainSha.slice(0, 12)}`); process.exit(0); }
+  if (anc) { console.log(`${args.includes('--report') ? 'landing: ' : 'ancestry-check: '}OK - ${headSha.slice(0, 12)} already contains ${mainSha.slice(0, 12)}`); process.exit(0); }
   const base = git(repo, ['merge-base', mainSha, headSha]);
   const landedFiles = base ? names(repo, `${base}..${mainSha}`) : null;
   const branchFiles = base ? names(repo, `${base}..${headSha}`) : null;
   const d = decide({ landedFiles, branchFiles, baseAncestor: Boolean(base) });
-  if (d.verdict === 'refuse') { console.error(`ancestry-check: REFUSE - ${d.why}`); process.exit(1); }
-  if (d.verdict === 'rebase-safe') { console.log(`ancestry-check: OK - ${d.why}; rebase onto ${mainSha.slice(0, 12)} before spending a gate on this head`); process.exit(0); }
-  console.error(`ancestry-check: FAIL - ${d.why}`);
+  // --report is the landing-path form: ONE line, always printed, whatever the outcome, because it goes
+  // into the landing report. "Main moved on N files, none of them ours" is the line that tells the next
+  // reader why a rebase was done; without it the rebase looks arbitrary a week later. The exit code is
+  // unchanged: this decides whether a gate may be queued, and the line is the explanation.
+  const report = args.includes('--report');
+  const p = report ? 'landing: ' : 'ancestry-check: ';
+  if (d.verdict === 'refuse') { console.error(`${p}REFUSE - ${d.why}`); process.exit(1); }
+  if (d.verdict === 'rebase-safe') { console.log(`${p}OK - ${d.why}; rebase onto ${mainSha.slice(0, 12)} before spending a gate on this head`); process.exit(0); }
+  console.error(`${p}FAIL - ${d.why}`);
   for (const f of d.overlap) console.error(`  ${f}`);
   process.exit(1);
 }

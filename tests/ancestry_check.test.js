@@ -54,3 +54,12 @@ test('GREEN when the head already contains main', { skip: !has('db394747') }, ()
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
   assert.match(r.stdout, /already contains/);
 });
+
+test('--report prints one landing line for every outcome, because it goes into the landing report', { skip: !(has('143e4e15') && has('c34a9c36')) }, () => {
+  const ok = spawnSync(process.execPath, [join(root, 'tools/ci/ancestry-check.mjs'), '--main', 'db394747', '--head', 'db394747', '--repo', root, '--report'], { encoding: 'utf8' });
+  assert.equal(ok.status, 0);
+  assert.match(ok.stdout, /^landing: OK - /m, 'the contained case prints a landing line too, not only the failing one');
+  const bad = spawnSync(process.execPath, [join(root, 'tools/ci/ancestry-check.mjs'), '--main', '143e4e15', '--head', 'c34a9c36', '--repo', root, '--report'], { encoding: 'utf8' });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /^landing: FAIL - /m);
+});
