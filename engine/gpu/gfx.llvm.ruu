@@ -844,12 +844,34 @@ fn rr_scan(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, x: int32,
 pub fn fill_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, color: uint32) {
   if w <= 0 || h <= 0 { return; }
   let rr = imin(r, imin(w, h) / 2);
-  if rr >= 2 && w > 2 * rr + 4 && h > 2 * rr + 4 && alpha(color) == 255 {
+  if rr >= 2 && w > 2 * rr + 4 && h > 2 * rr + 4 {
     // Exact fast path: outside the 1px outer ring and the (rr+1)px corner boxes the
     // SDF is <= -1, i.e. full cover, so those pixels are plain fills. The ring and
     // corners run the exact per-pixel SDF. Same pixels, a small fraction of the work.
-    px_fill_rect(c, x + rr + 1, y + 1, x + w - rr - 1, y + h - 1, color);
-    px_fill_rect(c, x + 1, y + rr + 1, x + w - 1, y + h - rr - 1, color);
+    //
+    // A TRANSLUCENT COLOUR TAKES THIS PATH TOO, but it may not take it in the same
+    // rectangles. "Full cover" is a fact about the shape, not the colour - the inside of
+    // the outline is covered whole at any alpha, and the only thing the colour changes is
+    // which writer the interior uses (px_fill_rect for opaque, blend_span for translucent,
+    // both native span calls). What changes is that the two interior rects OVERLAP each
+    // other in the middle and each of them overlaps a corner box by one column: harmless
+    // when the writer replaces pixels, a double blend when it composites them. So an
+    // opaque fill keeps the two big rects, and a translucent one partitions the same
+    // interior into three disjoint pieces - the band between the top corner boxes, the
+    // band between the bottom ones, and the block between those bands - and every
+    // full-cover pixel is written exactly once, as it was when the whole rectangle went
+    // through the distance field. That is what makes the pixels identical rather than
+    // nearly identical; the checksum of a frame is the test, not the eye.
+    if alpha(color) == 255 {
+      px_fill_rect(c, x + rr + 1, y + 1, x + w - rr - 1, y + h - 1, color);
+      px_fill_rect(c, x + 1, y + rr + 1, x + w - 1, y + h - rr - 1, color);
+    } else {
+      // rows y+1 .. y+rr+1 are shared with the corner boxes, so the band there runs only
+      // between them; the same at the bottom; the middle block owns every other column.
+      fill_rect(c, x + rr + 2, y + 1, w - 2 * rr - 4, rr + 1, color);
+      fill_rect(c, x + rr + 2, y + h - rr - 2, w - 2 * rr - 4, rr + 1, color);
+      fill_rect(c, x + 1, y + rr + 2, w - 2, h - 2 * rr - 4, color);
+    }
     let t = imax(w, h);
     rr_scan(c, x, y, x + w, y + 1, x, y, w, h, rr, t, color);
     rr_scan(c, x, y + h - 1, x + w, y + h, x, y, w, h, rr, t, color);
