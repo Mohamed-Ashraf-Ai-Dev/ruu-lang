@@ -74,6 +74,20 @@ test('physics_stack.ruu: the measured stacking thresholds hold (js)', { timeout:
   assert.equal((got.out.match(/^PASS /gm) || []).length, 10, got.out);
 });
 
+// physics_velocity_cap.ruu states the property nobody had asserted: w.vel_cap is a correctness knob,
+// not a speed knob. At the default cap the adaptive per-island top-up fires 4340 times over this
+// scene and the pile settles at 66.66666666666667 contact points per step; at cap 10 there is no room
+// to top up, the counter stays 0, and the same scene settles at 63.666666666666664 with a different
+// checksum. The same numbers at 406dd63d, at b6187251 and at 783e2f6f, which is why they are pinned.
+// A game that lowers the cap for speed gets different physics, silently.
+test('physics_velocity_cap.ruu: the velocity cap changes the simulation, not just the cost (js)', { timeout: LONG }, () => {
+  const got = built(P('physics_velocity_cap.ruu'), 'js', dir, LONG);
+  assert.ok(!got.buildFailed, got.err);
+  assert.equal(got.status, 0, got.err);
+  assert.match(got.out, /^FAILS 0$/m, got.out);
+  assert.equal((got.out.match(/^PASS /gm) || []).length, 3, got.out);
+});
+
 // physics_sleep.ruu states the requirement that every grid of boxes at rest sleeps within 300 steps.
 // It used to print 3 PASS and 2 FAIL: 4x10 and 10x10 (10 bodies tall) never slept because the
 // residual velocity that grows up a stack (0.00198 at the bottom row to 0.18732 at the top) stayed

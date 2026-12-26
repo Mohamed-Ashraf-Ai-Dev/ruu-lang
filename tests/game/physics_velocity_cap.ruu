@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// THE VELOCITY CAP IS A CORRECTNESS KNOB, and this file is the only place that says so.
+//
+// `w.vel_cap` bounds the adaptive per-island velocity top-up: after the base iterations, an island
+// whose worst residual is still above the quiet threshold gets ten more at a time, up to the cap. At
+// the default cap of 50 the top-up fires - 4340 times over this scene's 60 steps - and the scene
+// settles where the solver has always settled it. At cap 10 there is no room to top up, the counter
+// stays at 0, and the scene settles somewhere else: 63.666666666666664 contact points per step
+// instead of 66.66666666666667, and a checksum of 672.09440937038 instead of 676.4425984021451.
+//
+// So a game that lowers the cap for speed gets different physics, silently, and finds out by watching
+// a box land in the wrong place. That is not a tuning knob and this file is what stops anyone
+// describing it as one. The numbers are pinned rather than bounded because they are the identity of
+// two runs of a deterministic scene: a checksum that moves is a change in the solver that somebody
+// has to look at, not a tolerance to widen.
+//
+// Same numbers at 406dd63d, at b6187251 and at 783e2f6f, which is why they are worth pinning.
+import physics;
+import glmath;
+
+fn near(a: float64, b: float64, tol: float64) -> bool { return glmath::abs(a - b) < tol; }
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+// The bench's scene: a 100-box pile, 20 columns, falling onto a static floor at y=10, one step of
+// 1/60 s each round. Returns (top-up firings, mean contact points per step, coordinate checksum).
+fn run(steps: int64, cap: int64) -> (int64, float64, float64) {
+  var w = physics::new(0.0, 10.0);
+  physics::set_iterations(&mut w, 10, 4);
+  w.vel_cap = cap;
+  physics::add_static_box(&mut w, 0.0, 10.0, 60.0, 1.0);
+  var i: int64 = 0;
+  while i < 100 {
+    let col = i % 20;
+    let row = i / 20;
+    let bx = ((col as float64) - 20.0 * 0.5) * 1.0;
+    let by = 7.0 - (row as float64) * 1.0;
+    physics::add_box(&mut w, bx, by, 0.9, 0.9, 1.0);
+    i += 1;
+  }
+  var acc: float64 = 0.0;
+  i = 0;
+  while i < steps {
+    physics::step(&mut w, 1.0 / 60.0);
+    acc = acc + (physics::contact_points(&w) as float64);
+    i += 1;
+  }
+  var sum: float64 = 0.0;
+  i = 0;
+  while i < 100 {
+    sum = sum + physics::x(&w, i + 1) + physics::y(&w, i + 1);
+    i += 1;
+  }
+  return (physics::cap_hits(&w), acc / (steps as float64), sum);
+}
+
+fn main() {
+  var fails: int64 = 0;
+  let steps: int64 = 60;
+  let at50 = run(steps, 50);
+  let at10 = run(steps, 10);
+
+  fails += check("at the default cap the top-up fires and the scene settles where it always has",
+    at50.0 == 4340 && near(at50.1, 66.66666666666667, 1.0e-9) && near(at50.2, 676.4425984021451, 1.0e-9),
+    "cap 50 cap_hits=" + to_string(at50.0) + " contacts_per_step=" + to_string(at50.1)
+      + " checksum=" + to_string(at50.2));
+
+  fails += check("at cap 10 there is no top-up and the scene settles somewhere else",
+    at10.0 == 0 && near(at10.1, 63.666666666666664, 1.0e-9) && near(at10.2, 672.09440937038, 1.0e-9),
+    "cap 10 cap_hits=" + to_string(at10.0) + " contacts_per_step=" + to_string(at10.1)
+      + " checksum=" + to_string(at10.2));
+
+  // The row that names the defect rather than the values: lowering the cap changes the simulation.
+  fails += check("the cap is a correctness knob, not a speed knob: cap 10 resolves fewer contacts",
+    at10.1 < at50.1 && near(at50.1 - at10.1, 3.0, 1.0e-9),
+    "contacts_per_step " + to_string(at50.1) + " at cap 50 against " + to_string(at10.1)
+      + " at cap 10, a difference of " + to_string(at50.1 - at10.1));
+
+  print("FAILS " + to_string(fails));
+}
