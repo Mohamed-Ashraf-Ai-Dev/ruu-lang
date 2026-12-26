@@ -74,7 +74,14 @@ seen=""
 i=0
 while [ "$i" -lt 90 ]; do
   seen=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'fontprobe ' | tail -30)
-  if printf '%s\n' "$seen" | grep -qE 'fontprobe (PASS|FAIL)'; then break; fi
+  # THE HERE-STRING SHAPE THE SITE BELOW ALREADY USES. `printf ... | grep -q` under pipefail is the
+  # defect this row was opened for: grep exits at its first match, the writer takes SIGPIPE, pipefail
+  # reports the pipeline failed, and a string that IS there reads as missing. Measured on this site:
+  # 1 failure in 200 iterations against a 2,817-byte `seen` with the match on its first line, 0 in
+  # 200 with the match last, and 0 in 200 in the here-string shape either way. The cost here is a
+  # missed break, not a wrong verdict - the loop simply polls again - but it is the same class as the
+  # arabic reader's 141, and the fix is the one the file already uses eight lines down.
+  if grep -qE 'fontprobe (PASS|FAIL)' <<<"$seen"; then break; fi
   _pf=$(adb shell "run-as $PKG sh -c 'cat files/crashlog.txt'" 2>/dev/null  || true)
   if grep -qE 'fontprobe (PASS|FAIL)' <<<"$_pf"; then
     seen=$(adb shell "run-as $PKG sh -c 'cat files/crashlog.txt'" 2>/dev/null | grep -F 'fontprobe ')
