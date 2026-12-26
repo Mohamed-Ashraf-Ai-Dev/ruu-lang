@@ -321,6 +321,44 @@ is not a patch: it changes value representation across the runtime and every
 stdlib signature, so it belongs in a later release. Written down here so the
 measurement is not lost.
 
+## The drawing path, 26 Dec 2026 (apps/naql, branch app-naql)
+
+What a person feels as "the language is slow" in a Ruu app is the CPU rasterizer, and inside it one
+shape. Measured with the app's own `ui.ruu` on the host, using the build line `apps/naql/shots.ruu`
+already documents (`--backend=llvm` through zig, `--android-gfx`, 1080x2400, min of 5, one 1-vCPU
+box). An emulator cannot boot on that box, so treat the ratios as the result and the absolute
+milliseconds as box-local:
+
+| primitive or frame | before | after |
+| --- | --- | --- |
+| clear, full screen (2.6 Mpx) | 1 ms | 1 ms |
+| `fill_rect`, full screen, opaque | 0-1 ms | 0-1 ms (2.6 Gpx/s) |
+| `fill_round_rect`, card, opaque | 0-1 ms | 0-1 ms |
+| `depth::shadow` 1000x300, 6 layers | 67 ms | 3 ms |
+| `depth::raised` 1000x400, one card | 92 ms | 5 ms |
+| the home screen, one full frame | 281 ms | 35 ms |
+| the exit screen, one full frame | 178 ms | 22 ms |
+
+The cause: `fill_round_rect`'s exact interior fast path was gated on `alpha(color) == 255`, so a
+translucent rounded rect - which is what every shadow layer is, since the language has no blur
+primitive - fell through to the whole-rectangle float64 distance field with a `plot()` per pixel
+(an FFI get, a language-level blend, an FFI set). The inside of a translucent shape is full cover
+exactly like the inside of an opaque one; the fast path now takes both, and a translucent interior
+is written as three disjoint fills so no pixel is blended twice. The two opaque interior rects
+overlap each other by a column and the corner boxes overlap them, which is harmless when the writer
+replaces pixels and a double blend when it composites them.
+
+Pixel-identical is the bar and it was checked, not assumed: the framebuffer checksum of all seven
+deterministic screens of the app is unchanged (home 3734914924, send 1220561350, sending
+1404447706, sent 2706036371, receiving 1774747256, received 113686983, exit 764111869). The
+receive screen is an animated pulse and its checksum varies run to run on the unmodified engine
+too, which is how it was ruled out as noise rather than taken for a regression. `tests/gfx`,
+`alpha_dense`, `alpha_blend_unit`, `gfx_line_aa`, `gfx_coverage_ramp`, `blend_row_vs_ruu` and
+`gfx_pixel_zero` are 15 pass, 0 fail with the change.
+
+The lesson worth keeping: the fast path that existed was correct, and the gate that excluded
+translucency was not a limitation of the shape but a limitation of the writer chosen for it.
+
 ## Honest limits of this page
 
 - One host, one run of each configuration; C is gcc -O2, not zig cc.
