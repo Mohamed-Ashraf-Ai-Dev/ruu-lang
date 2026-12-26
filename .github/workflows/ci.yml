@@ -2783,6 +2783,28 @@ jobs:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
         run: node tools/leak-gate.mjs --backend=llvm --n=100000 --log "$RUNNER_TEMP/leak-pr-llvm.json"
 
+      # THE OTHER HALF OF THE LEAK GATE, and it is here because a leak count cannot see it: a double
+      # free LOWERS the live-block count, so the row above reads as a better result right up to the
+      # abort. `e3c2cfb6` merged two ownership records for one binding by concatenating their field
+      # lists, freeing index 12 and index 13 twice each, and every leak row stayed green while
+      # theme_rtl aborted. tools/leak/dfree.c is the detector; this step is the first CI lane to run
+      # it. Proved red on that commit (theme_rtl fires) and green on main before it landed.
+      - name: "Double free, every event: the fixtures that free struct fields"
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: node --test tests/dfree_gate.test.js
+
+      # THE SEVEN PINNED FIXTURES, in the job that already has the toolchain, on every event. Until
+      # this step they were named by no workflow and were not in tests/smoke.txt, so a push to main
+      # did not check them - which is how b743cdb6, a fix that worked, stopped being on main with
+      # nothing going red. Not a smoke.txt edit: smoke.txt promises suites under 20 s and leak_zero
+      # alone is 44 s. A number that got WORSE fails; one that got BETTER is announced, because a
+      # silent improvement nobody records is how a pin becomes a lie.
+      - name: "Leak fixtures, every event: the pinned numbers, worse fails and better announces"
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: node tools/leak-fixtures.mjs
+
       - name: Keep the leak gate's log
         if: always()
         uses: actions/upload-artifact@v4
