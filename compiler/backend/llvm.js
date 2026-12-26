@@ -4189,7 +4189,7 @@ function onlyOwnStoresAndVecReads(name, nodes, g, allowReturn = true, handoff = 
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (n.type === 'Closure') { ok = false; return; }
     if (n.type === 'Assign' && isV(n.target)) { mentions++; allowed++; walk(n.value); return; }
     // The handoff itself: this local's header is stored into another slot, and the store transfers
@@ -4199,15 +4199,23 @@ function onlyOwnStoresAndVecReads(name, nodes, g, allowReturn = true, handoff = 
     if (n.type === 'Break' || n.type === 'Continue') return;
     if (FREE_DENY.has(n.type)) { ok = false; return; }
     // A read that keeps no pointer: an element index, a length, or a method call on the Vec itself.
-    if (n.type === 'Index' && isV(n.object)) { mentions++; allowed++; for (const [k, v] of Object.entries(n)) { if (k === 'object' || k === 'ty' || k === 'resolved') continue; if (typeof v === 'string') { if (v === name) mentions++; } else walk(v); } return; }
+    if (n.type === 'Index' && isV(n.object)) { mentions++; allowed++; for (const [k, v] of Object.entries(n)) { if (k === 'object' || k === 'ty' || k === 'resolved') continue; if (typeof v !== 'string') walk(v); } return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isV(n.callee.object)) { mentions++; allowed++; for (const a of (n.args ?? [])) walk(a); return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
         (n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isV(n.args[0])) { allowed++; return; }
+    // A MENTION IS A PATH, NOT A STRING THAT HAPPENS TO EQUAL THE NAME. These walks compared every
+    // string in the subtree, so a string LITERAL equal to the Vec's name counted as a use of it: a
+    // reassigned Vec local called `out` beside `print("out")` refused the free of the header it holds
+    // and leaked 4.00 blocks / 136.00 B an iteration (tests/vec-own-name/collision.ruu). A one-segment
+    // Path contributes exactly one string today - its segment - so counting the Path counts the same
+    // real uses and drops only the non-uses; tests/vec-own-name/plain.ruu stays flat, which proves the
+    // stores and the reads are still counted. The `name` exclusion below stays: a declaration's own
+    // name is a binding being introduced, and the label case is covered by it.
+    if (isV(n)) { mentions++; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved') continue;
       if (k === 'name' && v === name && n.type !== 'Path') continue;
-      if (typeof v === 'string') { if (v === name) mentions++; }
-      else walk(v);
+      if (typeof v !== 'string') walk(v);
     }
   };
   walk(nodes);
