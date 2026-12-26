@@ -2,7 +2,12 @@
 # Device test for naql: the phone sends a real file to a Node receiver running on the CI host, and
 # the two ends agree on its SHA-256.
 #
-# Contract with the CI job (and with anyone running it by hand):
+# Contract with the CI job (and with anyone running it by hand). THREE EXITS, NOT TWO, because the
+# three preconditions below are wiring and not the app, and a run that measured nothing about the app
+# must not read as the app failing:
+#   0  PASS          the app did what this script requires
+#   2  PRECONDITION  a precondition failed; nothing about the app was measured
+#   other            RED, the app failed a check this script makes
 #   - adb is on PATH and already pointed at a booted device.
 #   - the package is installed: dev.ruu.naql (RUU_DEVICE_PACKAGE / RUU_PACKAGE / PACKAGE override).
 #   - node is on PATH: the OTHER END of the transfer is a Node process on the host, reached from
@@ -37,8 +42,22 @@ LOG="$SHOTS/log.txt"
 
 say() { printf '%s\n' "$*" | tee -a "$LOG"; }
 fail() { say "FAIL $*"; say "NAQL-DEVICE: RED ($*)"; exit 1; }
+# A precondition is not the app: it is the harness being unable to measure it. exit 2 is the contract
+# the CI hook reads (tools/ci-device-run.sh uses the same three states), and the word PRECONDITION is
+# in the line so the job's summary can quote it.
+precondition() { say "PRECONDITION $*"; say "NAQL-DEVICE: PRECONDITION ($*)"; exit 2; }
 
 say "package $PKG, port $PORT, $BYTES bytes"
+
+# precondition 1: adb, pointed at a device that has finished booting
+command -v "$ADB" >/dev/null 2>&1 || precondition "adb is not on PATH (ADB=$ADB)"
+state=$("$ADB" get-state 2>&1 | tr -d '\r')
+[ "$state" = "device" ] || precondition "adb is not pointed at a booted device (adb get-state: ${state:-no output})"
+boot=$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+[ "$boot" = "1" ] || precondition "the device has not finished booting (sys.boot_completed=${boot:-empty})"
+
+# precondition 2: node, because the other end of the transfer is a Node process on this host
+command -v node >/dev/null 2>&1 || precondition "node is not on PATH, and the receiving end of the transfer is a Node process on the host"
 
 # 1. the file, and the independent digest of it
 head -c "$BYTES" /dev/urandom > "$SHOTS/sent.bin"
@@ -94,7 +113,10 @@ rm -f "$SHOTS/recv.json" "$SHOTS/recv.json.up"
 node "$SHOTS/recv.mjs" "$PORT" "$SHOTS/received.bin" "$SHOTS/recv.json" &
 NODE_PID=$!
 for _ in $(seq 1 50); do [ -f "$SHOTS/recv.json.up" ] && break; sleep 0.2; done
-[ -f "$SHOTS/recv.json.up" ] || fail "the node receiver never started listening"
+if [ ! -f "$SHOTS/recv.json.up" ]; then
+  kill "$NODE_PID" 2>/dev/null
+  precondition "the node receiver never started listening on 0.0.0.0:$PORT, so the phone had nothing to send to"
+fi
 say "node receiver listening on 0.0.0.0:$PORT"
 
 # 3. the file the phone is to send, in the app's own directory, and the peer address seeded so the
