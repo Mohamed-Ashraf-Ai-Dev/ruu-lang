@@ -89,7 +89,15 @@ export function readZip(buf, limits = {}) {
   return files;
 }
 
-const KNOWN_KEYS = new Set(['name', 'package', 'version', 'versionCode', 'versionName', 'entry', 'icon', 'permissions', 'fullscreen', 'fullBleed', 'orientation', 'caps', 'minSdk', 'targetSdk', 'sign', 'keystore', 'keyAlias', 'keystorePassFile', 'type', 'links', 'queries', 'allowBackup', 'largeHeap', 'windowSoftInputMode', 'services', 'receivers', 'splash']);
+// `native` is here because it is a project-level declaration like every other key in this list, and
+// because leaving it out made an Android build of a project that declares a C library fail at the
+// manifest with "unknown field native" - a field the package manifest already accepts. Nothing in
+// this file reads it: compiler/package/native.js does, from the same ruu.json, and compiler/backend/
+// llvm.js builds and links the library for each Android ABI (aarch64-linux-android, x86_64-linux-android)
+// on the way to the .so. Accepting the key here is what lets that path run at all, and an unknown
+// key is still refused, so a misspelled "nativ" is still a refusal rather than a library that
+// silently compiles nothing.
+const KNOWN_KEYS = new Set(['name', 'package', 'version', 'versionCode', 'versionName', 'entry', 'icon', 'permissions', 'fullscreen', 'fullBleed', 'orientation', 'caps', 'minSdk', 'targetSdk', 'sign', 'keystore', 'keyAlias', 'keystorePassFile', 'type', 'links', 'queries', 'allowBackup', 'largeHeap', 'windowSoftInputMode', 'services', 'receivers', 'splash', 'native']);
 
 // The components a project may declare for itself. The wrapper's own (the job service, the alarm and
 // boot receivers, the foreground service) are generated from what the program calls; these are the
