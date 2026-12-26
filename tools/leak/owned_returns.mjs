@@ -16,8 +16,8 @@
 // stop the next reader looking again; 'unknown' is a debt, and the check refuses an entry that
 // moves to 'fresh' without an evidence field.
 //
-// Counts are asserted by tools/leak/owned_returns_check.mjs, which also fails if a native with a
-// string return is in no class at all.
+// Counts are asserted by tests/owned_returns_rule.test.js, which fails if a native with a string
+// return is in no class at all, and if the table and the emitted IR disagree about a fresh result.
 export const OWNED_STRING_RETURNS = new Map([
   ['string::trim', { kind: 'fresh', verified: 'body-read', why: 'std_trim ends in dup_range, so every path copies' }],
   ['string::trim_start', { kind: 'fresh', verified: 'body-read', why: 'std_trim ends in dup_range' }],

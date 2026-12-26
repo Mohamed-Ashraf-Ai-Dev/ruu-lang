@@ -709,33 +709,6 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ow
   return { ok: ok && mentions === allowed, pushed };
 }
 
-// True when every use of `nm` in `nodes` is a read of a field that is not one of the element's owned
-// fields. The binding copied the element shallowly, so the copy shares the pointers the element walk
-// frees: a scalar read through it keeps the copy harmless, anything else lets it outlive the walk.
-function onlyScalarFieldReadsOf(nm, nodes, ownedNames) {
-  if (!nm) return false;
-  let ok = true;
-  const seen = new Set();
-  const isN = (n) => !!n && n.type === 'Path' && Array.isArray(n.segments) && n.segments.length === 1 && n.segments[0] === nm;
-  const walk = (n) => {
-    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
-    seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === nm) ok = false; } else walk(x); } return; }
-    if (n.type === 'Let' && !n.pattern && n.name === nm) { walk(n.init); return; }
-    if (n.type === 'Field' && isN(n.object)) {
-      if (ownedNames.includes(n.name)) { ok = false; return; }
-      return;
-    }
-    for (const [k, v] of Object.entries(n)) {
-      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (typeof v === 'string') { if (v === nm) ok = false; }
-      else walk(v);
-    }
-  };
-  walk(nodes);
-  return ok;
-}
-
 // True when every use of `nm` in `nodes` is a read of one of its fields - the binding borrows the
 // element block, so nothing may write through it and nothing may carry it out of the block. A bare
 // mention, a write to the binding or to one of its fields, and an argument position all refuse.
@@ -825,14 +798,15 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
     if (VEC_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'For') {
       // `for x in v` reads v's scalars; the only other mentions allowed are the whitelisted uses in the body.
-      // The loop variable may not shadow v (that counts as a mention below), and any other iterable is a
-      // different expression that the generic walk handles.
+      // The loop variable is not counted as a mention: this arm walks with walk(), which ignores strings,
+      // and returns before the branch below that counts them. A shadowing element binding cannot reach the
+      // Vec block, so not counting it is sound. Any other iterable is a different expression the generic
+      // walk handles.
       if (isV(n.iter) && n.iterKind !== 'range') {
         mentions++; allowed++;
         for (const [k, v] of Object.entries(n)) {
           if (k === 'iter' || k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-          if (typeof v !== 'string') walk(v);
-          else walk(v);
+          walk(v);
         }
         return;
       }
