@@ -127,6 +127,14 @@ export const SHAPES = [
   // STRING keep the string's bytes, which is a DIFFERENT allocation this table does not cover. The two
   // residuals are declared leaks with the attribution in the row, so the improvement is pinned and the
   // remaining shape has a number rather than a footnote.
+  // A GENERIC STRUCT'S FIELD ASSIGNED A CONSTANT-FOLDED LITERAL, AND ITS CONTROL. The pair is the
+  // claim: the literal form leaks the struct's box because the store rule's `bad` flag - correct
+  // about the static bytes it protects - also suppresses the exit free; the runtime form builds the
+  // value, the rule says built, and the same program is flat. Named by RUU_DBG_STORE on 009b5674:
+  // "SETBAD notBuilt@top stmt=ExprStmt" and "RESULT field=name writes=1 bad=true ret=false" for the
+  // literal form, "bad=false ret=true" for the runtime one. todo-01MASRGKRA926DHS6EZ0DJHRSR.
+  { shape: 'generic-field-literal-box', kind: 'linear', n: 2000, expect: 'leak', floorBlocks: 0.9, floor: 6, ceilBlocks: 1.1, ceil: 10, src: 'examples/leak/generic_field_literal_box.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done generic-field-literal-box ${k}`, what: 'a generic struct whose string field is assigned a literal the front end folds: the VALUE is correctly never freed and the BOX is never freed either, because one flag decides both (measured 1.00 block / 8.00 B an iteration at 009b5674; todo-01MASRGKRA926DHS6EZ0DJHRSR)' },
+  { shape: 'generic-field-runtime-box', expect: 'freed', n: 2000, src: 'examples/leak/generic_field_runtime_box.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done generic-field-runtime-box ${k}`, what: 'THE CONTROL for generic-field-literal-box: the same generic struct, built and assigned in the same loop, with the assigned value built at runtime so the store rule says built. 7 blocks / 4,242 B at n=2,000 and 4,000, flat. A fix that frees the field static bytes moves or crashes this row; a fix that only stops vetoing the box leaves it exactly here, which is what must happen when the leak half goes flat' },
   { shape: 'result-rand-int-in', expect: 'freed', src: 'examples/leak/resultprobe.ruu', args: (k) => ['rand-int-in', String(k)], what: 'rand::int_in matched at the call site: the Result block is freed, nothing retained (was 1 block / 16 B per iteration)' },
   { shape: 'result-rand-pick', expect: 'freed', src: 'examples/leak/resultprobe.ruu', args: (k) => ['rand-pick', String(k)], what: 'rand::pick matched at the call site: the Result block is freed, nothing retained (was 1 block / 16 B per iteration)' },
   { shape: 'result-str-insert', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 6, src: 'examples/leak/resultprobe.ruu', args: (k) => ['str-insert', String(k)], what: 'string::insert matched at the call site: the RESULT block is freed; the returned string bytes are a separate allocation the freshness table does not cover (measured 1 block / 7 B per iteration, was 2 / 23)' },
