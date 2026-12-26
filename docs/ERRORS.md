@@ -972,6 +972,8 @@ Emitted from: `compiler/semantic/checker.js`
 Messages:
 
 - `... is not supported in async functions yet`
+- `a move closure cannot capture '...': a copy of a join handle is a second join of the same worker; join it where it was spawned`
+- `a reusable closure cannot capture a concurrency handle: a handle can be consumed by one call and used by the next, and a closure that is called more than once cannot promise it will not; make it a move closure`
 - `async destructuring is not supported in this gate`
 - `async functions must be called directly in this gate`
 - `async gate requires int64 parameters/results, unit main and no contracts`
@@ -984,7 +986,6 @@ Messages:
 - `await-containing blocks must be statements in this gate`
 - `await-containing if must be a statement in this gate`
 - `blocking concurrency operations cannot run inside async functions in this gate`
-- `closures cannot capture concurrency handles until consuming closures are implemented`
 - `concurrency handles are opaque and cannot be constructed`
 - `concurrency handles cannot be cloned`
 - `concurrency operations are not allowed in contracts`

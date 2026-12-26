@@ -1490,7 +1490,10 @@ A closure that falls through without a value returns `()`.
 
 A closure captures the variables it uses by reference, so it sees later changes to them and can
 write to them when the enclosing binding is a `var`. `move |...|` copies what it captures at the
-moment it is created, so later changes are invisible to it.
+moment it is created, so later changes are invisible to it. A closure that is not `move` cannot capture a concurrency handle, because it
+shares the capture cell and one call could consume the handle before the next; a `move` closure
+can, except a join handle, whose copy would be a second join (`E0800`, and
+`docs/CONCURRENCY.md`).
 
 ```ruu
 fn main() {

@@ -252,6 +252,15 @@ in aggregates or references. A consuming-closure type is not implemented, and
 allowing a reusable closure to consume a captured join/endpoint would defeat the
 move check. Pass handles to ordinary functions instead.
 
+A `move` closure can. It owns a copy of each capture - `move` copies at the moment
+the closure is made - so the handle it holds is the same lock, the same queue or
+the same cell, and calling it twice is two uses of one handle, which is what a
+handle is for. Measured: a move closure that captures a mutex, called twice, then
+the outer scope locking the same mutex, prints 1, 2, 3 on the interpreter, `js`
+and `llvm`. The one handle a move closure may not capture is a join handle: a copy
+of a join handle is a second join of the same worker, so join it where it was
+spawned. Both refusals are `E0800`, and the sentence names the capture.
+
 The first move checker conservatively refuses consuming an outer concurrency
 handle inside a repeating loop. Create/receive the owned handle inside that loop,
 or consume it outside. Borrowed send/recv/atomic operations are unaffected. This

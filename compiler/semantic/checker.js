@@ -397,6 +397,22 @@ export class Checker {
       : [...(this.enums.get(t.name)?.variants.values() ?? [])].flat();
     return fields.some(x => this.containsBorrowedVec(x, borrowed, seen));
   }
+  // Whether a type holds a join handle anywhere. Narrower than containsJoin: the move-closure
+  // capture rule allows every other handle, because a copy of a lock or a queue endpoint is the same
+  // lock or the same queue, and a copy of a join handle is a second join.
+  containsJoinHandle(t, seen=new Set()) {
+    if(!t)return false;
+    if(t.name==='JoinInt64')return true;
+    if(t.inner)return this.containsJoinHandle(t.inner,seen);
+    if(t.elem)return this.containsJoinHandle(t.elem,seen);
+    if(t.elems)return t.elems.some(x=>this.containsJoinHandle(x,seen));
+    if(t.k==='named'&&!seen.has(t.name)){
+      seen.add(t.name);
+      const fields=t.kind==='struct'?[...(this.structs.get(t.name)?.fields.values()??[])]:[...(this.enums.get(t.name)?.variants.values()??[])].flat();
+      return fields.some(x=>this.containsJoinHandle(x,seen));
+    }
+    return false;
+  }
   containsJoin(t, seen=new Set()) {
     if(!t)return false;
     // NOT for a trait object, and the reason is mechanical rather than a preference: a dyn value is
@@ -2281,7 +2297,20 @@ export class Checker {
       }
     };
     collect(e.body, new Set(e.params.map((p) => p.name)));
-    for(const c of captures)if(this.containsJoin(c.ty))this.err('E0800','closures cannot capture concurrency handles until consuming closures are implemented',e);
+    // A move closure OWNS a copy of each capture (docs/REFERENCE.md: `move` copies at the moment the
+    // closure is made), so a handle it captures is a copy of that handle: the same lock, the same
+    // queue, the same cell. Calling the closure twice is two uses of one handle, which is what a
+    // handle is for, so a move closure may capture one. A reusable closure shares the capture cell
+    // instead, and a handle reached through a shared cell can be consumed by one call and then used
+    // by the next, so it stays refused. A join handle is refused in both: a copy of a join handle is
+    // a second join of the same worker.
+    for (const c of captures) {
+      if (e.isMove) {
+        if (this.containsJoinHandle(c.ty)) this.err('E0800', `a move closure cannot capture '${c.name}': a copy of a join handle is a second join of the same worker; join it where it was spawned`, e);
+      } else if (this.containsJoin(c.ty)) {
+        this.err('E0800', 'a reusable closure cannot capture a concurrency handle: a handle can be consumed by one call and used by the next, and a closure that is called more than once cannot promise it will not; make it a move closure', e);
+      }
+    }
     e.captures = captures;
     e.params.forEach((p, i) => { p.tyResolved = params[i]; });
     return ty.fnType(params, ret);
