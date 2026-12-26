@@ -73,10 +73,10 @@ pub fn home_exit_rect(w: int32, h: int32) -> Rect {
   return Rect { x: margin(w), y: k(w, 90), w: k(w, 110), h: k(w, 110) };
 }
 pub fn exit_confirm_rect(w: int32, h: int32) -> Rect {
-  return Rect { x: margin(w) + k(w, 40), y: k(w, 1360), w: content(w) - k(w, 80), h: k(w, 150) };
+  return Rect { x: margin(w) + k(w, 40), y: k(w, 1300), w: content(w) - k(w, 80), h: k(w, 150) };
 }
 pub fn exit_cancel_rect(w: int32, h: int32) -> Rect {
-  return Rect { x: margin(w) + k(w, 40), y: k(w, 1560), w: content(w) - k(w, 80), h: k(w, 150) };
+  return Rect { x: margin(w) + k(w, 40), y: k(w, 1500), w: content(w) - k(w, 80), h: k(w, 150) };
 }
 pub fn back_rect(w: int32, h: int32) -> Rect {
   return Rect { x: right(w) - k(w, 100), y: k(w, 80), w: k(w, 120), h: k(w, 130) };
@@ -265,7 +265,7 @@ pub fn home(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state
 
   // the exit control: a raised disc with a thin cross
   let ex = home_exit_rect(w, h);
-  depth::raised(c, ex.x, ex.y, ex.w, ex.h, ex.w / 2, surface(), border(), k(w, 5), 3);
+  depth::raised(c, ex.x, ex.y, ex.w, ex.h, ex.w / 2, surface(), border(), k(w, 12), 4);
   gfx::stroke_line(c, ex.x + ex.w / 2 - k(w, 18), ex.y + ex.h / 2 + k(w, 5) - k(w, 18), ex.x + ex.w / 2 + k(w, 18), ex.y + ex.h / 2 + k(w, 5) + k(w, 18), k(w, 7), muted());
   gfx::stroke_line(c, ex.x + ex.w / 2 + k(w, 18), ex.y + ex.h / 2 + k(w, 5) - k(w, 18), ex.x + ex.w / 2 - k(w, 18), ex.y + ex.h / 2 + k(w, 5) + k(w, 18), k(w, 7), muted());
 
@@ -279,42 +279,46 @@ pub fn home(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state
   let ry = h - k(w, 780);
   var ch = (ry - k(w, 60) - y1 - k(w, 60)) / 2;
   if ch > k(w, 540) { ch = k(w, 540); }
-  let lift = k(w, 8);
+  let lift = k(w, 24);
 
   // SEND: a raised card, its icon in an accent well
   depth::raised(c, margin(w), y1, content(w), ch, rad(w), surface(), border(), lift, 5);
-  depth::gloss(c, margin(w), y1, content(w), ch, rad(w), 70);
-  gfx::fill_circle(c, right(w) - k(w, 170), y1 + ch / 2, k(w, 74), accent_soft());
-  gfx::stroke_line(c, right(w) - k(w, 170), y1 + ch / 2 + k(w, 30), right(w) - k(w, 170), y1 + ch / 2 - k(w, 30), k(w, 9), accent());
-  gfx::stroke_line(c, right(w) - k(w, 170), y1 + ch / 2 - k(w, 30), right(w) - k(w, 170) - k(w, 22), y1 + ch / 2 - k(w, 8), k(w, 9), accent());
-  gfx::stroke_line(c, right(w) - k(w, 170), y1 + ch / 2 - k(w, 30), right(w) - k(w, 170) + k(w, 22), y1 + ch / 2 - k(w, 8), k(w, 9), accent());
-  fonts::ar_right(c, f, "إرسال ملف", (right(w) - k(w, 300)), (y1 + k(w, 110)) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), ink());
-  fonts::ar_right(c, f, "اختار ملف وابعته لجهاز تاني", (right(w) - k(w, 300)), (y1 + k(w, 200)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+  let fy1 = y1 + lift;
+  // THE CONTENT BLOCK IS CENTRED ON THE FACE, not hung from its top edge: at 535 tall the old fixed
+  // offsets put both lines in the upper half and left the bottom third empty.
+  let m1 = fy1 + ch / 2;
+  gfx::fill_circle(c, right(w) - k(w, 170), m1, k(w, 74), accent_soft());
+  gfx::stroke_line(c, right(w) - k(w, 170), m1 + k(w, 30), right(w) - k(w, 170), m1 - k(w, 30), k(w, 9), accent());
+  gfx::stroke_line(c, right(w) - k(w, 170), m1 - k(w, 30), right(w) - k(w, 170) - k(w, 22), m1 - k(w, 8), k(w, 9), accent());
+  gfx::stroke_line(c, right(w) - k(w, 170), m1 - k(w, 30), right(w) - k(w, 170) + k(w, 22), m1 - k(w, 8), k(w, 9), accent());
+  fonts::ar_right(c, f, "إرسال ملف", (right(w) - k(w, 300)), (m1 - k(w, 14)) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), ink());
+  fonts::ar_right(c, f, "اختار ملف وابعته لجهاز تاني", (right(w) - k(w, 300)), (m1 + k(w, 76)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
 
   // RECEIVE: the same card, its icon a tray with an arrow coming down into it
   let y2 = y1 + ch + k(w, 60);
   depth::raised(c, margin(w), y2, content(w), ch, rad(w), surface(), border(), lift, 5);
-  depth::gloss(c, margin(w), y2, content(w), ch, rad(w), 70);
-  gfx::fill_circle(c, right(w) - k(w, 170), y2 + ch / 2, k(w, 74), ok_soft());
-  gfx::stroke_line(c, right(w) - k(w, 170), y2 + ch / 2 - k(w, 34), right(w) - k(w, 170), y2 + ch / 2 + k(w, 14), k(w, 9), ok());
-  gfx::stroke_line(c, right(w) - k(w, 170) - k(w, 18), y2 + ch / 2 - k(w, 4), right(w) - k(w, 170), y2 + ch / 2 + k(w, 16), k(w, 9), ok());
-  gfx::stroke_line(c, right(w) - k(w, 170) + k(w, 18), y2 + ch / 2 - k(w, 4), right(w) - k(w, 170), y2 + ch / 2 + k(w, 16), k(w, 9), ok());
-  fonts::ar_right(c, f, "استقبال ملف", (right(w) - k(w, 300)), (y2 + k(w, 110)) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), ink());
-  fonts::ar_right(c, f, "استنى حد يبعتلك على الشبكة", (right(w) - k(w, 300)), (y2 + k(w, 200)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+  let fy2 = y2 + lift;
+  let m2 = fy2 + ch / 2;
+  gfx::fill_circle(c, right(w) - k(w, 170), m2, k(w, 74), ok_soft());
+  gfx::stroke_line(c, right(w) - k(w, 170), m2 - k(w, 34), right(w) - k(w, 170), m2 + k(w, 14), k(w, 9), ok());
+  gfx::stroke_line(c, right(w) - k(w, 170) - k(w, 18), m2 - k(w, 4), right(w) - k(w, 170), m2 + k(w, 16), k(w, 9), ok());
+  gfx::stroke_line(c, right(w) - k(w, 170) + k(w, 18), m2 - k(w, 4), right(w) - k(w, 170), m2 + k(w, 16), k(w, 9), ok());
+  fonts::ar_right(c, f, "استقبال ملف", (right(w) - k(w, 300)), (m2 - k(w, 14)) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), ink());
+  fonts::ar_right(c, f, "استنى حد يبعتلك على الشبكة", (right(w) - k(w, 300)), (m2 + k(w, 76)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
 
   // what this app has actually done
 
   fonts::ar_right(c, f, "آخر عمليات النقل", right(w), ry + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
   var y = ry + k(w, 56);
   if recent.len() == 0 {
-    depth::raised(c, margin(w), y, content(w), k(w, 170), k(w, 34), surface(), border(), k(w, 5), 3);
+    depth::raised(c, margin(w), y, content(w), k(w, 170), k(w, 34), surface(), border(), k(w, 12), 4);
     fonts::ar_center(c, f, "مفيش نقل لسه — أول ملف هيظهر هنا", (w / 2), y + k(w, 60) + fonts::ar_base(f, 0, px(w, state::t_body())) + k(w, 6), px(w, state::t_body()), muted());
   } else {
     var i: uint64 = 0;
     while i < recent.len() && i < 3 {
       let parts = string::split(recent[i], "|");
       if parts.len() >= 3 {
-        depth::raised(c, margin(w), y, content(w), k(w, 170), k(w, 34), surface(), border(), k(w, 5), 3);
+        depth::raised(c, margin(w), y, content(w), k(w, 170), k(w, 34), surface(), border(), k(w, 12), 4);
         name_text(c, f, w, parts[0], right(w) - k(w, 40), y + k(w, 26), state::t_body(), ink());
         var sz: int64 = 0;
         match string::parse_int(parts[1]) { Ok(n) => { sz = n; }, Err(e) => {} }
@@ -334,23 +338,24 @@ pub fn home(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state
 // EXIT: a screen, not a vanishing. It says what will stop, and both answers are thumb-sized.
 pub fn exit_screen(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App) {
   depth::ground(c, w, h, bg_top(), bg_bottom());
-  let cy = k(w, 520);
-  depth::raised(c, margin(w), cy, content(w), k(w, 700), rad(w), surface(), border(), k(w, 10), 6);
-  depth::gloss(c, margin(w), cy, content(w), k(w, 700), rad(w), 90);
+  // the card is as tall as its content and no taller, and the block inside it is centred on the face
+  let cy = k(w, 640);
+  depth::raised(c, margin(w), cy, content(w), k(w, 560), rad(w), surface(), border(), k(w, 24), 6);
+  let fy = cy + k(w, 24);
   // a warning mark, drawn: a rounded triangle with a stroke inside it
   let tx = w / 2;
-  let ty = cy + k(w, 180);
+  let ty = fy + k(w, 190);
   gfx::fill_circle(c, tx, ty, k(w, 78), gfx::rgb(255, 241, 214));
   gfx::stroke_line(c, tx, ty - k(w, 34), tx, ty + k(w, 10), k(w, 10), warn());
   gfx::fill_circle(c, tx, ty + k(w, 34), k(w, 7), warn());
-  fonts::ar_center(c, f, "تخرج من نقل؟", (w / 2), cy + k(w, 340) + fonts::ar_base(f, 0, px(w, state::t_title())), px(w, state::t_title()), ink());
-  fonts::ar_center(c, f, "أي نقل شغّال هيتوقف", (w / 2), cy + k(w, 420) + fonts::ar_base(f, 0, px(w, state::t_body())), px(w, state::t_body()), muted());
+  fonts::ar_center(c, f, "تخرج من نقل؟", (w / 2), fy + k(w, 370) + fonts::ar_base(f, 0, px(w, state::t_title())), px(w, state::t_title()), ink());
+  fonts::ar_center(c, f, "أي نقل شغّال هيتوقف", (w / 2), fy + k(w, 480) + fonts::ar_base(f, 0, px(w, state::t_body())), px(w, state::t_body()), muted());
 
   let yes = exit_confirm_rect(w, h);
-  depth::button(c, yes.x, yes.y, yes.w, yes.h, rad(w), bad(), k(w, 7));
+  depth::button(c, yes.x, yes.y, yes.w, yes.h, rad(w), bad(), k(w, 14));
   fonts::ar_center(c, f, "أيوه، اخرج", (w / 2), yes.y + k(w, 40) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), gfx::rgb(255, 255, 255));
   let no = exit_cancel_rect(w, h);
-  depth::raised(c, no.x, no.y, no.w, no.h, rad(w), surface(), border(), k(w, 7), 4);
+  depth::raised(c, no.x, no.y, no.w, no.h, rad(w), surface(), border(), k(w, 14), 5);
   fonts::ar_center(c, f, "لا، رجّعني", (w / 2), no.y + k(w, 40) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), ink());
 }
 
