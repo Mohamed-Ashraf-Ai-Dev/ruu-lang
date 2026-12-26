@@ -28,7 +28,7 @@ export const SHAPES = [
   // it, both measured on b1abf9bd. A re-measurement of this cap carries one line saying what changed
   // and why the new total is the honest one: a cap that moves without a sentence is a leak absorbed.
   { shape: 'once-at-module-scope', expect: 'leak', kind: 'bounded', capBytes: 4330, atN: 10000, src: 'examples/leak/once_at_module_scope.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done once-at-module-scope ${k}`, what: 'a module-level Vec filled once and never dropped: 64 B of one-time allocation, invisible to every rate, 4,330 B at n=10,000 against 4,266 B with the push removed' },
-  { shape: 'vecint', expect: 'freed', capBytes: 9999, atN: 10000, what: 'Vec<int32> local, 8 pushes, dropped (measured 4,262 B at n=10,000, and the cap IS the measurement)' },
+  { shape: 'vecint', expect: 'freed', capBytes: 100, atN: 10000, what: 'Vec<int32> local, 8 pushes, dropped (measured 4,262 B at n=10,000, and the cap IS the measurement)' },
   { shape: 'vecgrow', expect: 'freed', what: 'Vec<int32> grown to 64, old buffers dropped' },
   { shape: 'string', expect: 'freed', what: 'concat string compared right away' },
   { shape: 'vecstring', expect: 'freed', what: 'Vec<string> with one push' },
