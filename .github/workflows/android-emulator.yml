@@ -244,6 +244,21 @@ jobs:
             exit 1
           fi
           echo "requested=$APP_PACKAGE" >> "$GITHUB_OUTPUT"
+          # WHAT THE PROGRAM IS SUPPOSED TO SAY. An example may carry an expect.txt beside its
+          # entry point: one required line per line, matched against a capture taken after the
+          # program finished and only against lines printed by the app's own pid. The app stage
+          # fails naming whatever never appeared, and prints "probe keys: N of M" either way.
+          #
+          # It is derived from the entry path rather than added as another input, because an input
+          # is something a dispatch can forget - and a dispatch that forgets it is exactly how run
+          # 50784933474 came to measure a font probe and report success about a keyboard.
+          expect_file="$(dirname "$APP_ENTRY")/expect.txt"
+          if [ -f "$expect_file" ]; then
+            echo "RUU_APP_EXPECT=$expect_file" >> "$GITHUB_ENV"
+            echo "the requested app declares $(grep -cvE '^\s*(#|$)' "$expect_file") required lines in $expect_file"
+          else
+            echo "the requested app declares no expectation file; the stage will judge it by its frame alone"
+          fi
 
       # The gate is opt-in, and that promise is checked here, where the APKs are actually made:
       # the gated demos must carry assets/ruu_gate, and a plain build must carry neither the asset

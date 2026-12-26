@@ -990,6 +990,38 @@ app_stage() {
   fi
   echo "app.png is a usable frame of $pkg (pid $pid)" | tee -a "$SHOTS/taps.txt"
 
+  # A PICTURE IS NOT A RESULT. Every check above this line is true of an app that launched, drew a
+  # frame, and then hung inside its program: run 50796155725 on 21 Dec passed all three while the
+  # keyboard probe had printed five of its lines and none of its ten answers, and the stage called it
+  # SUCCESS. When the requested example carries an expectation file, the stage now reads the
+  # program's own account of itself - from a capture taken after it finished, and only from lines
+  # printed by this app's pid - and fails naming each line it never printed. The count is printed
+  # whether it passes or fails, so "2 of 12" is a red a reader can see rather than a curiosity
+  # somebody has to notice.
+  local expect_file="${RUU_APP_EXPECT:-}"
+  if [ -n "$expect_file" ]; then
+    if [ ! -f "$expect_file" ]; then
+      echo "::error::RUU_APP_EXPECT=$expect_file does not exist, so the stage cannot say what $pkg was supposed to print" | tee -a "$SHOTS/taps.txt"
+      dump_state "$pkg" app-expect
+      return 1
+    fi
+    local cap="$SHOTS/logcat-$pkg-app-expect.txt"
+    local ceiling="${RUU_APP_EXPECT_WAIT:-90}"
+    local waited=0
+    while :; do
+      adb logcat -d > "$cap" 2>&1 || true
+      if node tools/app_expect.mjs "$cap" "$pid" "$expect_file" >/dev/null 2>&1; then break; fi
+      if [ "$waited" -ge "$ceiling" ]; then break; fi
+      sleep 2
+      waited=$((waited + 2))
+    done
+    if ! node tools/app_expect.mjs "$cap" "$pid" "$expect_file" 2>&1 | tee -a "$SHOTS/taps.txt"; then
+      echo "::error::$pkg (pid $pid) did not answer within ${ceiling}s: the capture is $cap, and the frame beside it is not evidence of anything the program was asked" | tee -a "$SHOTS/taps.txt"
+      dump_state "$pkg" app-expect
+      return 1
+    fi
+  fi
+
   # DID THE KIT PATH DRAW? A screen with text on it cannot say. Both failures below are failures:
   # the line ABSENT means the app never built a device chain at all (the state before a migration),
   # and the line with ok=false means a platform that ships Roboto and Noto Arabic resolved no face.
