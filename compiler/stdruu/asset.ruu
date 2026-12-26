@@ -6,35 +6,26 @@
 //   let part = asset::read_range("definitions.ndjson", off, len)?;
 //   if asset::exists("licence.txt") { ... }
 //
-// An app's own files live in the APK's assets/. The build does not copy a project's `assets/`
-// directory into the APK yet - there is no projectAssets step in
-// compiler/backend/apk/build_android.js - so on a phone today the only assets in the APK are the
-// wrapper's own markers. This module reads whatever is there; tests/gguf_asset.test.js serves a
-// real GGUF through the wrapper stand-in so the read path is measured before the packaging exists. Android gives
-// those bytes to Java and nobody else, so this module is a call on the wrapper's file bridge:
-// the wrapper writes the bytes it read into the app directory as a temp file, answers with that
-// file's name and the byte count, and this module reads it, deletes it and hands back the bytes.
+// An app's own files live in the APK's assets/, written by the build from the `assets/` directory
+// beside the entry program (compiler/backend/apk/build_android.js, projectAssets); the release
+// bundle carries the same files under base/assets/, which is where bundletool copies them from.
+// Android gives those bytes to Java and nobody else, so reading one is a call on the wrapper's
+// `asset` service: the wrapper writes the bytes it read into the app directory as a temp file,
+// answers with that file's name and the byte count, and this module reads it, deletes it and hands
+// back the bytes.
 //
-// Rules:
-// - `read_range` seeks in the asset itself, so a 20 MB data file can be read 200 bytes at a time
-//   and never held in memory whole. The wrapper does the seek; nothing is extracted to disk.
-// - A missing asset is `asset::not_found` with the name in the message, never an empty value.
-//   `exists` is a real read of one byte, so a name that exists but cannot be opened (a directory
-//   in assets/, a corrupt zip entry) is not reported as present.
-// - Outside the wrapper - the interpreter, js, wasm, a host llvm build - every call answers
-//   `asset::no_wrapper` at once. A program that must run in both places should fall back to fs
-//   on that code, which is what apps/dictionary/store.ruu does.
-// - The temp file is deleted after it is read. A delete that fails AFTER a successful read does
-//   not fail the read: the caller asked for bytes and gets them, and the leftover is recorded in
-//   `left_behind_count()` and `left_behind_path()` so a program that cares can report or retry it.
-//   A delete that fails on a call that was already failing is `asset::left_behind`, because there
-//   the error is the whole outcome and nothing is lost by naming it. Either way it is never
-//   silence: a file the wrapper wrote stays on the user's storage, and the caller is the only
-//   thing that can act on it. A call that fails before its reply names a file sweeps whatever the
-//   wrapper had already written under its temp prefix, so a failed call leaves nothing behind.
-// - `read` and `read_range` are bounded by what the app may allocate: the wrapper caps a single
-//   reply at 64 MiB and answers `asset::too_large` beyond it, so a program cannot ask for a range
-//   that would take the process down.
+// The wrapper's half is `svcAsset` in MainActivity: it opens getAssets().open(name), seeks for a
+// range, writes the bytes into the app directory and answers "<file> <bytes>". The name is checked on
+// both sides - no leading "/", no ".." - and one reply is capped at 64 MiB, which is where
+// asset::too_large comes from.
+//
+// WHAT IS PROVEN AND WHAT IS NOT (25 December 2026). Proven: the packaging (a project's assets/ ships
+// in the APK byte for byte, tests/android_project_assets.test.js), this side of the read against a
+// stand-in for the service (tests/android_asset.test.js), and that the wrapper dispatches `asset` and
+// that the shipped dex carries the branch (tests/docs_claims.test.js, tests/apk_wrapper_dex.test.js).
+// NOT proven: the Java half has never run. tools/device-tests-asset.sh drives examples/asset-probe
+// against a device and asserts every line below; until the emulator workflow is dispatched on that
+// head, the branch is written and unrun, and this paragraph is the only thing that says so.
 import channel;
 
 fn dir_of() -> Result<string> {

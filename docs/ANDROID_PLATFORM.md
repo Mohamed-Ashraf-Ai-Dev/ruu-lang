@@ -826,6 +826,36 @@ a present does not move it. A present must not move it, or an app that polls the
 decide whether to repaint would repaint on every frame and never stop. `tests/gfx_surface_gen.test.js`
 pins the contract on the host, and `fb/shim_env.c` implements it the same way.
 
+## A project's own files: `assets/`
+
+A file a program needs at run time - a model, a dictionary, a font - lives in `assets/` beside the
+entry program. `ruu build android` walks that directory and writes every file into the APK's
+`assets/`, keeping the tree, so `assets/fonts/face.bin` is the name the program asks for
+(`asset::read("fonts/face.bin")`). The release bundle carries the same files under `base/assets/`,
+which is where bundletool copies them into every APK it builds from it. A project with no `assets/`
+directory, or an `assets/` directory with nothing in it, packages nothing and builds: neither case
+changes a byte of the output.
+
+Proven by `tests/android_project_assets.test.js`: an APK built from `tests/android_assets/project`
+lists `assets/data.txt` and `assets/nested/note.txt` in `unzip -l`, the extracted entries carry the
+source files' sha256 (`a7b80aca...f63f65d8` for `data.txt`), and the program reads them back and
+prints values derived from their contents. Before that function existed, this section's packaging
+claim was a sentence naming a function that did not exist, and a 19,072,344-byte model in
+`examples/android-llm/assets/` shipped as an APK with no `assets/` entry at all.
+
+The other half is the wrapper's `asset` service, `svcAsset` in `MainActivity`: it opens
+`getAssets().open(name)`, seeks for a range, writes the bytes into the app directory and answers
+`<file> <bytes>`, refusing a name with `..` or a leading `/` and capping one reply at 64 MiB. Until
+25 December 2026 that branch did not exist - the dispatch answered `error unknown_service`, so a
+program could ship its assets and read none of them - and `tests/android_asset/fake_asset.js`, the
+stand-in the module's tests use, claimed in its header to mirror a Java branch that was not there.
+
+What is still not proven: the Java half has never run. `tools/device-tests-asset.sh` drives
+`examples/asset-probe` on a device and asserts the length, the first line, the line count, a 5-byte
+range, a nested name and `asset::not_found` for a name that is not packaged, and it names
+`channel::unknown_service` as its own failure so a stale wrapper cannot pass. It is in the battery;
+it has not been dispatched, so the branch is written and unrun.
+
 ## Verifying a debug APK before you hand it to anyone
 
 Debug APKs from this toolchain carry only the APK Signature Scheme v2 block (no v1 META-INF
