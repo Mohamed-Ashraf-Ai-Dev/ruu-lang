@@ -2610,6 +2610,16 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       // skipped on an exit path because a literal may still hold static bytes, and this field holds
       // a heap block from the moment the struct is bound.
       if (!proofBacked && src && src.type === 'Path' && src.segments?.length === 1 && freshStringLocal(g, src.segments[0])) out.push({ index, kind: 'litstring' });
+      // A string field the LITERAL filled from an EXPRESSION THAT BUILDS A BLOCK - a call the
+      // string-return proof clears (to_string, a Ruu function whose every return is fresh, an
+      // extern "js" fn), an interpolation, a concatenation. The literal takes the block and nothing
+      // else can name it, so the struct's drop frees it. Before this, only a PATH was granted and
+      // the two shapes that are not a path leaked: `S { s: t_const() }` read 48 B a call on wasm and
+      // `S { s: "k" + to_string(i) }` read 32 B, over 20000 iterations, while the same string built
+      // into a local and moved in was freed. freshStringValue is the proof, and it is the same one
+      // the caller-side free uses: it refuses a StringLit, whose bytes are the program's static
+      // data, so a literal field is never freed.
+      if (!proofBacked && src && src.type !== 'Path' && freshStringValue(g, null, src, 0)) out.push({ index, kind: 'litstring' });
     }
   });
   return out;
