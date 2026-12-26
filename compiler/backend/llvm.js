@@ -2034,7 +2034,7 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (n.type === 'Field' && isP(n.object)) { mentions++; allowed++; return; }
     // A destructuring let that takes this local as its source copies the parts out and keeps no
     // pointer to the block, so it is a read of the whole value and the block is still this
@@ -2114,10 +2114,17 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
       return;
     }
     if ((n.type === 'Borrow' || n.type === 'Closure') && mentionsName(name, n)) { ok = false; return; }
+    // A MENTION IS A PATH, NOT A STRING THAT HAPPENS TO EQUAL THE NAME. This walk compared every
+    // string in the subtree, so a struct literal's field LABEL and another struct's field NAME
+    // counted as uses of this local: `let x = S { a: 1, b: 2 }` beside `let t = T { x: "k" }` refused
+    // x's free and leaked 1.00 block / 16.00 B an iteration (tests/field-name/collision.ruu). A
+    // one-segment Path contributes exactly one string today - its segment - so counting the Path
+    // counts the same real uses and drops only the non-uses. The control tests/field-name/plain.ruu
+    // stays flat, which proves the real read is still counted and the `mentions > 0` floor still met.
+    if (isP(n)) { mentions++; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (typeof v === 'string') { if (v === name) mentions++; }
-      else walk(v);
+      if (typeof v !== 'string') walk(v);
     }
   };
   walk(nodes);

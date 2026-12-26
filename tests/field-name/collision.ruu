@@ -1,0 +1,25 @@
+// A STRUCT LOCAL WHOSE NAME IS ALSO A FIELD NAME OF ANOTHER STRUCT BUILT IN THE SAME BLOCK.
+// `let x = S { a: 1, b: 2 }` followed by `let t = T { x: "k" }`: the label `x` names a field of T,
+// it does not read the local `x`, and the local's only use is `x.a`. A proof that counts every
+// string equal to the name refuses the local's scope-end free and leaks one block an iteration.
+struct S {
+  a: int32,
+  b: int32,
+}
+
+struct T {
+  x: string,
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let x = S { a: 1, b: 2 };
+    acc = acc + (x.a as int64);
+    let t = T { x: "k" };
+    acc = acc + (len(t.x) as int64);
+    i += 1;
+  }
+  print("done field-name-collision " + to_string(acc));
+}

@@ -1,0 +1,19 @@
+// THE CONTROL for collision.ruu: the same struct local, the same field read, and no other node
+// carrying its name. This is the ordinary shape the rule exists for, and it must keep being freed -
+// the proof also requires at least one mention, so a conversion that stopped counting the real read
+// would turn this into a leak.
+struct S {
+  a: int32,
+  b: int32,
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let x = S { a: 1, b: 2 };
+    acc = acc + (x.a as int64);
+    i += 1;
+  }
+  print("done field-name-plain " + to_string(acc));
+}

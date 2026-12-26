@@ -1,0 +1,25 @@
+// THE OTHER DIRECTION, and it is the one that crashes if the conversion goes too far: the struct
+// local IS kept - handed to a function that stores it in a global - so its block must NOT be freed
+// when the block ends. The program reads the stored field back and exits 0 only if the bytes the
+// callee kept are intact; MALLOC_PERTURB_=165 turns a freed block into 0xA5 bytes, so a wrong free
+// exits 3 instead of passing quietly.
+struct S {
+  a: int32,
+  b: int32,
+}
+
+var g: S = S { a: 0, b: 0 };
+
+fn keeps(s: S) {
+  g = s;
+}
+
+fn main() {
+  let x = S { a: 7, b: 9 };
+  keeps(x);
+  if g.a == 7 && g.b == 9 {
+    print("done field-name-keeps kept");
+    return;
+  }
+  os::exit(3);
+}
