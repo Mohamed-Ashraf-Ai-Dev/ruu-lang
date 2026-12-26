@@ -8532,6 +8532,29 @@ function typeKey(ty) {
 // allocas, so no SSA construction is needed for variables. this.curStmt tracks the
 // statement being compiled: every trap the emitted code can raise names that statement's
 // position, which is what the interpreter and the js backend report.
+
+// ONE FREE PER FIELD, AND A UNION RATHER THAN TWO ENTRIES. A binding can collect more than one free
+// record - the block record, the owned-copy record and the tuple record each push their own - and two
+// of them can name the same field. Emitting both frees that field twice: measured on the PR's branch,
+// binding `w` in tests/kit/theme_rtl.ruu came out with index 12 and index 13 twice and the program died
+// "free(): double free detected in tcache 2". A free list is a SET, so the merge is a union by index.
+//
+// IT RECURSES, because two entries at one index can both be a nested struct with their own sub-lists,
+// and keeping either would drop the other's sub-fields - a double free turned into a leak, which no
+// slope would show. Where the kinds differ the richer one wins: an entry that walks into a block frees
+// more than one that does not, and the two cannot disagree about the field itself.
+export function mergeFieldFrees(a, b) {
+  const out = a.map((e) => (e.sub && e.sub.length ? { ...e, sub: [...e.sub] } : { ...e }));
+  for (const e of b) {
+    const i = out.findIndex((x) => x.index === e.index);
+    if (i < 0) { out.push(e.sub && e.sub.length ? { ...e, sub: [...e.sub] } : { ...e }); continue; }
+    const cur = out[i];
+    if (e.sub && e.sub.length) cur.sub = mergeFieldFrees(cur.sub ?? [], e.sub);
+    if ((!cur.kind || cur.kind === 'string') && e.kind && e.kind !== 'string') cur.kind = e.kind;
+  }
+  return out;
+}
+
 class FnGen {
   constructor(gen) {
     this.g = gen;
@@ -9215,6 +9238,20 @@ class FnGen {
   // Names of marked fresh-string lets awaiting the free at their block's end. Created on first
   // use because closure bodies run in a FnGen that skips the constructor.
   frees() { return (this._endFrees ??= []); }
+
+  // A binding may collect several free records and two of them can name the same field, so a record
+  // that carries field frees joins the one already there by mergeFieldFrees rather than standing
+  // beside it. Two records, one free per field; the block is still freed once, by whichever record
+  // the block half names.
+  pushStructFieldFree(entry) {
+    const ex = this.frees().find((e) => e.name === entry.name && Array.isArray(e.structFields));
+    if (ex && Array.isArray(entry.structFields) && entry.structFields.length) {
+      ex.structFields = mergeFieldFrees(ex.structFields, entry.structFields);
+      if (entry.fillFlags) ex.fillFlags = entry.fillFlags;
+      return;
+    }
+    this.frees().push(entry);
+  }
 
   // Marks the `let s = <expr>` statements of one block whose string may be freed when the
   // block falls through: the rest of the block reads s only in ways that keep no pointer.
@@ -10360,21 +10397,21 @@ class FnGen {
         // literal may still be in the field; the per-field flag is what answers that question at run
         // time, so the exit free reads it instead of skipping the field. One entry, one free site,
         // so the two paths cannot free the same block.
-        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [], borrowCleared: !!s.freeStructBorrowCleared, fillFlags: this.scope.get(s.name)?.fieldFillFlags ?? null });
+        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.pushStructFieldFree({ name: s.name, structFields: s.freeStructFields ?? [], borrowCleared: !!s.freeStructBorrowCleared, fillFlags: this.scope.get(s.name)?.fieldFillFlags ?? null });
         // The copy the initializer handed over is this binding's, so it is released where the
         // binding dies, under the reads-only proof markFreeLets already ran (s.freeOwnedCopy is that
         // proof's answer). The emitter's own mark is the second gate: no clone, no free.
         if (s.freeOwnedCopy && v.ownsClone && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) {
           const ownScope = this.letScopes?.get(s) ?? [];
           const bco = (cn, i) => borrowClearedAt(this.g, cn, i);
-          this.frees().push({ name: s.name, structFields: ownedStructFieldFreesFromType(this.g, s.freeOwnedCopy, s.name, ownScope, bco), borrowCleared: true });
+          this.pushStructFieldFree({ name: s.name, structFields: ownedStructFieldFreesFromType(this.g, s.freeOwnedCopy, s.name, ownScope, bco), borrowCleared: true });
         }
         // A tuple whose parts are all copies owns nothing but its own block, so the block is the
         // whole free. It is pushed before the string branch because a tuple is never a string.
         // A tuple whose parts are copies owns only its block; one that holds an owned string owns
         // that string too, and the field frees run before the block, the same order the struct path
         // uses, so a skipped free can only ever leak.
-        if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, structFields: s.freeTupleStringSlots ?? [] });
+        if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.pushStructFieldFree({ name: s.name, structFields: s.freeTupleStringSlots ?? [] });
         // `bytes` as well as `string`: both are one heap block this binding owns, and the reads-only
         // proof above is what decides whether anything else can still name it. A bytes local was
         // never freed at all, so every fs::read_bytes in a loop leaked its payload.
