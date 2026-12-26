@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// shots: the app's own screens, drawn at a phone's size on a desk, for looking at before a person
+// looks at them. It imports the same ui.ruu the app draws with, so a screen that is wrong here is
+// wrong there - the only thing this program adds is a filled-in state.
+//
+//   ruu build apps/naql/shots.ruu --backend=llvm --module-root=engine/gpu \
+//       --link=fb/shim_env.c --link=apps/naql/host_bridge_stub.c --android-gfx --cap=args --out=/tmp/shots
+//   SHIM_W=1080 SHIM_H=2400 FB_DUMP=1 SHIM_FB_DUMP_PATH=/tmp/home.ppm /tmp/shots/program home
+//
+// The names are the screens: home, send, sending, sent, receive, receiving, received.
+import font;
+import fonts;
+import gfx;
+import state;
+import ui;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+
+fn sample() -> state::App {
+  var a = state::new();
+  a.file_name = "script-ep12.txt";
+  a.file_path = "script-ep12.txt";
+  a.file_size = 24117248;
+  a.peer = "192.168.1.23";
+  return a;
+}
+
+fn main() {
+  let f = fonts::load();
+  var w: int32 = 0;
+  var h: int32 = 0;
+  unsafe {
+    w = ruu_gfx_width() as int32;
+    h = ruu_gfx_height() as int32;
+  }
+  if w <= 0 || h <= 0 { w = 1080; h = 2400; }
+
+  // The screen comes from a file, not a command-line argument: the same program is run seven times
+  // and an argument would need a capability the app itself never has.
+  var which = "home";
+  match fs::read_text("shot.txt") {
+    Ok(t) => { which = string::trim(t); }
+    Err(e) => {}
+  }
+
+  var a = sample();
+  var ip = "192.168.1.7";
+  let now = os::monotonic_ms();
+  if which == "home" { a.screen = state::HOME; }
+  else if which == "send" { a.screen = state::SEND; }
+  else if which == "sending" {
+    a.screen = state::SENDING;
+    a.total = 24117248;
+    a.done = 9412520;
+    a.shown = 390;
+    a.started = now - 2140;
+    a.digest = "a91f3c2b7d01e4f8a6c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4";
+  } else if which == "sent" {
+    a.screen = state::SENT;
+    a.total = 24117248;
+    a.done = 24117248;
+    a.shown = 1000;
+    a.started = now - 5600;
+    a.arrived_at = now;
+    a.matched = true;
+    a.digest = "a91f3c2b7d01e4f8a6c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4";
+    a.remote = a.digest;
+  } else if which == "receive" { a.screen = state::RECEIVE; }
+  else if which == "receiving" {
+    a.screen = state::RECEIVING;
+    a.incoming = "family-video.mp4";
+    a.total = 96468992;
+    a.done = 41238241;
+    a.shown = 427;
+    a.started = now - 7300;
+    a.digest = "";
+  } else if which == "received" {
+    a.screen = state::RECEIVED;
+    a.incoming = "family-video.mp4";
+    a.total = 96468992;
+    a.done = 96468992;
+    a.shown = 1000;
+    a.started = now - 14200;
+    a.arrived_at = now;
+    a.matched = true;
+    a.digest = "5c2e91a0d3f7b842c1e5a9f3d7b2c8e4a1f5d9b3c7e2a6f0d4b8c2e6a1f5d9b3";
+    a.remote = a.digest;
+  }
+
+  var c = gfx::new_canvas(w, h);
+  ui::draw(&mut c, &f, w, h, &a, ip, now);
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+  }
+  print("shot " + which + " " + to_string(w) + "x" + to_string(h) + " bitmap_fallbacks=" + to_string(font::bitmap_fallbacks()));
+}
