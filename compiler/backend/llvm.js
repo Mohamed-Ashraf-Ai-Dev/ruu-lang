@@ -815,7 +815,7 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (n.type === 'Closure') {
       // A closure that does not capture this name cannot reach it, so it does not block the free;
       // one that does capture it could outlive the block, and does.
@@ -831,7 +831,7 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
         mentions++; allowed++;
         for (const [k, v] of Object.entries(n)) {
           if (k === 'iter' || k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-          if (typeof v === 'string') { if (v === name) mentions++; }
+          if (typeof v !== 'string') walk(v);
           else walk(v);
         }
         return;
@@ -914,10 +914,17 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
     // here it is a use of the local rather than an escape a caller could keep.
     if (allowReturn && n.type === 'Return' && isV(n.value)) { mentions++; allowed++; return; }
     if (n.type === 'Field') { walk(n.object); if (n.computed) walk(n.index); return; }
+    // A MENTION IS A PATH, NOT A STRING THAT HAPPENS TO EQUAL THE NAME. These walks compared every
+    // string in the subtree, so a struct literal's field LABEL counted as a use of the Vec: a
+    // Vec<int32> called `v` beside `let t = T { v: 2 }` refused the header and buffer free and leaked
+    // 2.00 blocks / 88.00 B an iteration (tests/vec-scalar-name/collision.ruu). A one-segment Path
+    // contributes exactly one string today - its segment - so counting the Path counts the same real
+    // uses and drops only the non-uses; tests/vec-scalar-name/plain.ruu stays flat, which proves the
+    // push and the element read are still counted.
+    if (isV(n)) { mentions++; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (typeof v === 'string') { if (v === name) mentions++; }
-      else walk(v);
+      if (typeof v !== 'string') walk(v);
     }
   };
   walk(nodes);
