@@ -1,0 +1,23 @@
+// THE OTHER DIRECTION: the Vec ESCAPES - it is returned from mk - so its elements must NOT be freed
+// when mk's block ends. main reads the element it kept and checks the bytes; under
+// MALLOC_PERTURB_=165 a freed element reads as 0xA5, so a wrong free exits 3 instead of passing.
+fn mk(i: int64) -> Vec<string> {
+  var v: Vec<string> = Vec::new();
+  v.push("a" + to_string(i * 0));
+  return v;
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let w = mk(i);
+    acc = acc + (len(w[0]) as int64);
+    i += 1;
+  }
+  if acc == 4000 {
+    print("done vec-name-keeps kept");
+    return;
+  }
+  os::exit(3);
+}

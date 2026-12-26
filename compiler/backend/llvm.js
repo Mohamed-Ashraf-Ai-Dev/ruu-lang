@@ -521,7 +521,7 @@ function onlyVecOwnedStringSafe(g, name, nodes) {
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (n.type === 'Closure') { ok = false; return; }
     if (VEC_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isV(n.callee.object) &&
@@ -553,10 +553,17 @@ function onlyVecOwnedStringSafe(g, name, nodes) {
       if (n.index) walk(n.index);
       return;
     }
+    // A MENTION IS A PATH, NOT A STRING THAT HAPPENS TO EQUAL THE NAME. This walk compared every
+    // string in the subtree, so a struct literal's field LABEL counted as a use of the Vec: a
+    // Vec<string> called `v` beside `let t = T { v: 2 }` refused the element free and leaked three
+    // blocks / 91.00 B an iteration (tests/vec-name/collision.ruu). A one-segment Path contributes
+    // exactly one string today - its segment - so counting the Path counts the same real uses and
+    // drops only the non-uses; tests/vec-name/plain.ruu stays flat, which proves the push and the
+    // length read are still counted.
+    if (isV(n)) { mentions++; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (typeof v === 'string') { if (v === name) mentions++; }
-      else walk(v);
+      if (typeof v !== 'string') walk(v);
     }
   };
   walk(nodes);
