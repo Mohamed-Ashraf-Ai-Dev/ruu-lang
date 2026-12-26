@@ -60,7 +60,7 @@ pub fn shadow(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: in
   while i > 0 {
     let g = grow * i;
     let a = a0 * (layers - i + 1) / layers;
-    gfx::fill_round_rect(c, x - g, y + i * 3, w + g * 2, h + g + i * 3, r + g, alpha(col, a));
+    gfx::fill_round_rect(c, x - g, y + i, w + g * 2, h + g + i, r + g, alpha(col, a));
     i -= 1;
   }
 }
@@ -73,9 +73,16 @@ pub fn raised(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: in
   // under a card is a card lying on paper. Thickness is a darker shape with a hard edge, offset down
   // from the face by `lift`, with the soft shadow underneath that and larger than it. So: shadow,
   // then the side, then the face on top. The side shows as a band exactly `lift` tall under the face.
-  let fy = y + lift;
-  shadow(c, x, fy, w, h, r, shadow_layers, 6, 20, gfx::rgb(0, 0, 0));
-  gfx::fill_round_rect(c, x, fy, w, h + lift, r, edge);
+  // THE SIDE IS A FRACTION OF THE OBJECT, NOT A CONSTANT. A 24 px side on a 124 px tile is a fifth of
+  // the object, and at that size the eye reads two objects, one white and one grey, instead of one
+  // thick one. So the depth comes from the height: about 7 percent, never less than 4 px and never
+  // more than 16, and the shadow starts under the side rather than under the face, straight down.
+  var side = h / 14;
+  if side < 4 { side = 4; }
+  if side > 16 { side = 16; }
+  let fy = y + side;
+  shadow(c, x, fy + side, w, h, r, shadow_layers, 4, 24, gfx::rgb(0, 0, 0));
+  gfx::fill_round_rect(c, x, fy, w, h + side, r, edge);
   // the face: a gradient, lighter at the top where the light is
   gfx::fill_linear_gradient(c, x, fy, w, h, lighten(face, 45), darken(face, 60), true);
   // the gloss sits on the FACE, not on the surface's slot: it used to be drawn at y and land on the
@@ -87,6 +94,55 @@ pub fn raised(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: in
   gfx::stroke_round_rect(c, x, fy, w, h, r, 2, alpha(lighten(face, 120), 60));
 }
 
+// ---- the bevel ---------------------------------------------------------------------------
+// A bevelled object models its own edge: the side is the object's own colour made darker, the top
+// inner edge catches the light and the bottom inner edge does not, the face falls away from the
+// light, and a specular band sits just under the top rim and is gone before the middle. Nothing
+// here is grey and nothing here is a drop shadow: a white card with a grey side reads as a white
+// card with a shadow behind it, and a white card with a darker white side reads as a solid object.
+//
+// Pressed is not a colour change. The face drops into the side by the side's full height, the
+// specular dims and the lit edge loses its light, so the object visibly loses height.
+pub fn bevel(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, face: uint32, pressed: bool) {
+  var side = h / 14;
+  if side < 4 { side = 4; }
+  if side > 16 { side = 16; }
+  var fy = y;
+  if pressed { fy = y + side; }
+
+  // the fall on the ground: two pixels of the object's own colour, darker, and nothing more
+  if pressed {
+  } else {
+    gfx::fill_round_rect(c, x - 2, fy + side + 2, w + 4, h + 2, r + 2, alpha(darken(face, 520), 22));
+    gfx::fill_round_rect(c, x - 1, fy + side, w + 2, h + 2, r + 1, alpha(darken(face, 520), 34));
+  }
+
+  // the side: the same colour, darker, sitting under the face
+  gfx::fill_round_rect(c, x, y + side, w, h, r, darken(face, 330));
+  // the face falls away from the light
+  gfx::fill_linear_gradient(c, x, fy, w, h, lighten(face, 95), darken(face, 155), true);
+  // the lit top edge, inside the object
+  var lit = 180;
+  if pressed { lit = 55; }
+  gfx::fill_round_rect(c, x + r / 2, fy + 1, w - r, 3, 1, alpha(lighten(face, 270), lit));
+  // the shadowed bottom edge, inside the object
+  gfx::fill_round_rect(c, x + r / 2, fy + h - 4, w - r, 3, 1, alpha(darken(face, 430), 85));
+  // the specular: brightest under the rim, a fall, gone before the middle
+  // THE SPECULAR IS A FALL, NOT A STRIPE. Three wide bands at three alphas drew a visible edge where
+  // each one ended, which is a stripe. Sixteen thin bands stepping down by nine alpha read as light
+  // falling off, because no single edge carries a step big enough to see.
+  var spec = 150;
+  if pressed { spec = 45; }
+  var i = 0;
+  while i < 16 {
+    let a = spec - spec * i / 16;
+    gfx::fill_round_rect(c, x + r / 2, fy + 4 + i * 3, w - r, 3, 1, alpha(lighten(face, 400), a));
+    i += 1;
+  }
+  // one hairline, from the face, so the object has an edge of its own
+  gfx::stroke_round_rect(c, x, fy, w, h, r, 2, alpha(darken(face, 160), 80));
+}
+
 // A button: a raised surface whose face is the accent, with a glow under it so the action sits in
 // light rather than on it.
 pub fn button(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: int32,
@@ -96,7 +152,7 @@ pub fn button(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: in
   // showed a pink cloud across the exit screen. Light in the ground is only worth drawing where the
   // ground is dark enough to receive it, so the button keeps its shadow and its gloss and nothing
   // else.
-  raised(c, x, y, w, h, r, face, darken(face, 380), lift, 4);
+  raised(c, x, y, w, h, r, face, darken(face, 380), lift, 5);
 }
 
 // A gloss along the top of a raised face: a translucent white band over the upper part, inset so it

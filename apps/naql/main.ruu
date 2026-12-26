@@ -359,7 +359,7 @@ fn tap(a: &mut state::App, w: int32, h: int32, x: int64, y: int64) {
   if a.screen == state::HOME {
     if ui::hit(ui::home_send_rect(w, h), x, y) { a.screen = state::SEND; a.error = ""; }
     else if ui::hit(ui::home_recv_rect(w, h), x, y) { start_receive(a); }
-    else if ui::hit(ui::home_exit_rect(w, h), x, y) { a.screen = state::EXIT; }
+    else if ui::hit(ui::m3_exit_rect(w, h), x, y) { a.screen = state::EXIT; }
   } else if a.screen == state::SEND {
     if ui::hit(ui::back_rect(w, h), x, y) { go_home(a); }
     else if ui::hit(ui::send_file_rect(w, h), x, y) { pick_file(a); }

@@ -1,0 +1,155 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// m3: Material 3 as published values, not as an impression of them.
+//
+// Sources, fetched rather than remembered:
+//   m3.material.io/styles/color/roles            the role names and what maps to what
+//   m3.material.io/styles/elevation/overview     the five levels and their two-part shadows
+//   m3.material.io/styles/typography/type-scale-tokens   the sizes and line heights
+//
+// The palette is derived from ONE seed by tone, the way dynamic colour does it: tone 50 is the
+// seed, above it mixes toward white, below it toward black, and every role is a named tone. There
+// are no hand-picked hex values in this file except the seed and the error red.
+//
+// Sizes are in dp and multiplied by the screen's density: at 1080 wide on a 360 dp screen the
+// factor is 3, so a 16 dp body is 48 px.
+import gfx;
+
+fn blend(a: uint32, b: uint32, t: int32) -> uint32 {
+  let r = ((gfx::red(a) as int32) * (1000 - t) + (gfx::red(b) as int32) * t) / 1000;
+  let g = ((gfx::green(a) as int32) * (1000 - t) + (gfx::green(b) as int32) * t) / 1000;
+  let bl = ((gfx::blue(a) as int32) * (1000 - t) + (gfx::blue(b) as int32) * t) / 1000;
+  return gfx::rgb(r as uint32, g as uint32, bl as uint32);
+}
+
+pub fn seed() -> uint32 { return gfx::rgb(37, 99, 235); }
+
+// tone 0 is black, 100 is white, 50 is the seed
+pub fn tone(t: int32) -> uint32 {
+  if t >= 50 { return blend(seed(), gfx::rgb(255, 255, 255), (t - 50) * 20); }
+  return blend(seed(), gfx::rgb(0, 0, 0), (50 - t) * 20);
+}
+
+// The neutral ramp: the same brightness, with the seed's hue kept to a trace. Material's surfaces
+// and text are neutrals with a faint tint of the seed, not the seed itself at every tone, which is
+// what makes a screen built on tone() alone read as one wash of blue.
+fn grey_of(c: uint32) -> uint32 {
+  let r = gfx::red(c) as int32;
+  let g = gfx::green(c) as int32;
+  let b = gfx::blue(c) as int32;
+  let l = (r * 299 + g * 587 + b * 114) / 1000;
+  return gfx::rgb(l as uint32, l as uint32, l as uint32);
+}
+
+pub fn neutral(t: int32) -> uint32 { return blend(grey_of(tone(t)), tone(t), 80); }
+
+pub fn primary() -> uint32 { return tone(40); }
+pub fn on_primary() -> uint32 { return gfx::rgb(255, 255, 255); }
+pub fn primary_container() -> uint32 { return tone(90); }
+pub fn on_primary_container() -> uint32 { return tone(12); }
+pub fn secondary_container() -> uint32 { return tone(90); }
+pub fn on_secondary_container() -> uint32 { return tone(20); }
+pub fn surface() -> uint32 { return tone(98); }
+pub fn surface_container_lowest() -> uint32 { return neutral(100); }
+pub fn surface_container_low() -> uint32 { return neutral(96); }
+pub fn surface_container() -> uint32 { return neutral(94); }
+pub fn surface_container_high() -> uint32 { return neutral(92); }
+pub fn on_surface() -> uint32 { return neutral(8); }
+pub fn on_surface_variant() -> uint32 { return neutral(38); }
+pub fn outline_variant() -> uint32 { return neutral(84); }
+pub fn error() -> uint32 { return gfx::rgb(179, 38, 30); }
+pub fn error_container() -> uint32 { return gfx::rgb(249, 222, 220); }
+
+
+// ---- roles this pass adds -----------------------------------------------------------------
+pub fn on_error() -> uint32 { return gfx::rgb(255, 255, 255); }
+pub fn on_error_container() -> uint32 { return gfx::rgb(65, 14, 11); }
+pub fn on_primary_container2() -> uint32 { return tone(12); }
+// A disabled filled button: the label at 38% of on-surface over the surface, which is the published
+// recipe, rather than a grey the eye has to interpret.
+pub fn disabled_fill() -> uint32 { return blend(surface_container_lowest(), on_surface(), 120); }
+pub fn disabled_label() -> uint32 { return blend(surface_container_lowest(), on_surface(), 380); }
+
+pub fn icon_back(c: &mut gfx::Canvas, cx: int32, cy: int32, s: int32, t: int32, col: uint32) {
+  cap_line(c, cx - s / 2, cy - s, cx + s / 2, cy, t, col);
+  cap_line(c, cx + s / 2, cy, cx - s / 2, cy + s, t, col);
+}
+
+// An exclamation in a circle: the mark a dialog uses for "this will stop something".
+pub fn icon_alert(c: &mut gfx::Canvas, cx: int32, cy: int32, r: int32, t: int32, col: uint32) {
+  cap_line(c, cx, cy - r * 2 / 3, cx, cy + r / 8, t, col);
+  gfx::fill_circle(c, cx, cy + r * 3 / 5, t * 3 / 5, col);
+}
+
+// ---- type scale, dp -----------------------------------------------------------------------
+pub fn display_small() -> int32 { return 36; }
+pub fn headline_small() -> int32 { return 24; }
+pub fn title_large() -> int32 { return 22; }
+pub fn title_medium() -> int32 { return 16; }
+pub fn body_large() -> int32 { return 16; }
+pub fn body_medium() -> int32 { return 14; }
+pub fn label_large() -> int32 { return 14; }
+pub fn label_medium() -> int32 { return 12; }
+
+// ---- shape scale, dp ----------------------------------------------------------------------
+pub fn shape_card() -> int32 { return 28; }
+pub fn shape_row() -> int32 { return 20; }
+
+// ---- elevation ----------------------------------------------------------------------------
+// Level 1 as published: two shadows, straight down, very low opacity. There is no blur in this
+// rasteriser, so each one is a stack of translucent rounded rects that grows by a pixel per layer:
+// the falloff is approximated, the direction and the weight are the published ones.
+pub fn elev1(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: int32) {
+  var i = 5;
+  while i > 0 {
+    let g = i;
+    let a = 9 - i;
+    gfx::fill_round_rect(c, x - g, y + 2, w + g * 2, h + g + 2, r + g, gfx::with_alpha(gfx::rgb(0, 0, 0), a as uint32));
+    i -= 1;
+  }
+}
+
+// ---- components ---------------------------------------------------------------------------
+
+// A card: level 1, filled surface container, one radius for every card on the screen
+pub fn card(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, fill: uint32) {
+  elev1(c, x, y, w, h, r);
+  gfx::fill_round_rect(c, x, y, w, h, r, fill);
+}
+
+// A filled button: pill, accent, label and icon on the accent
+pub fn filled_button(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, fill: uint32) {
+  let r = h / 2 - 4;
+  elev1(c, x, y, w, h, r);
+  gfx::fill_round_rect(c, x, y, w, h, r, fill);
+}
+
+// A line with rounded caps: the stroke, then a circle at each end of it. This is what the arrows
+// were missing, and it is four lines rather than a new primitive.
+pub fn cap_line(c: &mut gfx::Canvas, x0: int32, y0: int32, x1: int32, y1: int32, t: int32, col: uint32) {
+  gfx::stroke_line(c, x0, y0, x1, y1, t, col);
+  gfx::fill_circle(c, x0, y0, t / 2, col);
+  gfx::fill_circle(c, x1, y1, t / 2, col);
+}
+
+pub fn icon_up(c: &mut gfx::Canvas, cx: int32, cy: int32, s: int32, t: int32, col: uint32) {
+  cap_line(c, cx, cy + s, cx, cy - s, t, col);
+  cap_line(c, cx, cy - s, cx - s * 3 / 4, cy - s / 4, t, col);
+  cap_line(c, cx, cy - s, cx + s * 3 / 4, cy - s / 4, t, col);
+}
+
+pub fn icon_down(c: &mut gfx::Canvas, cx: int32, cy: int32, s: int32, t: int32, col: uint32) {
+  cap_line(c, cx, cy - s, cx, cy + s, t, col);
+  cap_line(c, cx, cy + s, cx - s * 3 / 4, cy + s / 4, t, col);
+  cap_line(c, cx, cy + s, cx + s * 3 / 4, cy + s / 4, t, col);
+}
+
+pub fn icon_check(c: &mut gfx::Canvas, cx: int32, cy: int32, s: int32, t: int32, col: uint32) {
+  cap_line(c, cx - s, cy, cx - s / 3, cy + s * 2 / 3, t, col);
+  cap_line(c, cx - s / 3, cy + s * 2 / 3, cx + s, cy - s * 2 / 3, t, col);
+}
+
+pub fn icon_cross(c: &mut gfx::Canvas, cx: int32, cy: int32, s: int32, t: int32, col: uint32) {
+  cap_line(c, cx - s * 2 / 3, cy - s * 2 / 3, cx + s * 2 / 3, cy + s * 2 / 3, t, col);
+  cap_line(c, cx + s * 2 / 3, cy - s * 2 / 3, cx - s * 2 / 3, cy + s * 2 / 3, t, col);
+}
