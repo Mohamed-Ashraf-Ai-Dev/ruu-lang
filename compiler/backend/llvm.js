@@ -4074,7 +4074,22 @@ function onlyPlainReads(name, nodes, argOk = null) {
     }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved') continue;
-      if (typeof v === 'string') { if (v === name) mentions++; }
+      // A FIELD NAME IS NOT A MENTION OF A LOCAL WITH THE SAME TEXT. `S { s: t }` names the field `s`
+      // and reads `t`; `p.s` names the field `s` of the local `p`. Neither is a use of a local called
+      // `s`, but this walk compares every string in the subtree, so both counted - mentions 3 against
+      // allowed 1 for a program whose only real read was one `len(s)` - and the scope-end free of `s`
+      // was refused. Measured on a colliding label: 1.00 block / 3.00 B an iteration, while the same
+      // program with the label renamed `txt` read 0.00, which is how a leak comes to depend on what a
+      // variable is CALLED. The two exclusions are the struct literal's field key (walk the VALUE) and
+      // a Field node's `name` (the base is a Path and is walked anyway). This is the rule mentionsPath
+      // applies at 1140-1154 by matching Path nodes only; this proof counts strings, so it has to
+      // exclude them by name.
+      // DO NOT DELETE THE COUNT ITSELF. It is load-bearing for the accounting: a Path's own segments
+      // entry is what makes a real read a mention, and removing the string comparison outright grants
+      // a free to a local whose block a struct field's drop also frees - measured, `free(): double free
+      // detected in tcache 2`. The narrow exclusions are the fix; the rule stays.
+      if (n.type === 'StructLit' && k === 'fields') { for (const f of v ?? []) walk(f.value); continue; }
+      if (typeof v === 'string') { if (v === name && !(n.type === 'Field' && k === 'name')) mentions++; }
       else walk(v);
     }
   };

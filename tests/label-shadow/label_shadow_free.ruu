@@ -1,0 +1,28 @@
+// A STRUCT LITERAL WHOSE FIELD LABEL IS THE SAME TEXT AS A LOCAL'S NAME. The label is a field name,
+// not a use of the local: `S { s: t }` names the field `s` and reads `t`, and nothing in it touches
+// the local `s` declared above. The escape/ownership proofs read the AST, so a proof that counts a
+// string equal to the name anywhere in the subtree would refuse the local's scope-end free and leak
+// one block an iteration - and the leak would depend on what a variable is CALLED, which is a
+// language nobody can reason about.
+// FIELDLABEL is substituted by the test: `s` collides with the local's name, `txt` does not, and
+// the pair is the point - the two runs must cost the same, so the answer cannot depend on the label.
+// The summary line prints the answer the test declares (4 a call: two 2-byte strings read once
+// each, so 4 x n), and the loop bound is substituted by the test - so a shape that did not run to
+// its n cannot read as a flat one.
+struct S {
+  FIELDLABEL: string,
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let s = "a" + to_string(i * 0);
+    acc = acc + (len(s) as int64);
+    let t = "b" + to_string(i * 0);
+    let p = S { FIELDLABEL: t };
+    acc = acc + (len(p.FIELDLABEL) as int64);
+    i += 1;
+  }
+  print("done label-shadow " + to_string(acc));
+}
