@@ -123,7 +123,7 @@ function workflowLiterals() {
   return literals;
 }
 
-const decl = { defaults: workflowInputDefaults(), bindings: workflowInputBindings(), literals: workflowLiterals() };
+const decl = { defaults: workflowInputDefaults(), bindings: workflowInputBindings(), literals: workflowLiterals(), text: readFileSync(wf, 'utf8') };
 
 function resolveWorkflowLine(cmd, d = decl) {
   return cmd.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (whole, braced, bare) => {
@@ -132,6 +132,14 @@ function resolveWorkflowLine(cmd, d = decl) {
       const input = d.bindings.get(name);
       const value = d.defaults.get(input);
       if (value === null || value === undefined) {
+        // AN INPUT WITH NO DEFAULT IS FINE WHEN THE STEP APPLIES THE FALLBACK ITSELF. app_entry and
+        // app_package are required on dispatch so that a dispatch cannot omit them and measure the
+        // demo, and the push and schedule paths get the same value from a literal through
+        // ${NAME:-$NAME_DEFAULT}. That is accepted only when the workflow actually applies it: an
+        // input with no default and no fallback still fails here, which is what this check is for.
+        const fb = `${name}_DEFAULT`;
+        const applied = new RegExp(`\\$\\{${name}:-\\$${fb}\\}`).test(d.text || '');
+        if (d.literals.has(fb) && applied) return d.literals.get(fb);
         throw new Error(`${name} is bound to input '${input}', and '${input}' has no default in ${wf}: a build line cannot be run without one`);
       }
       return value;
@@ -208,3 +216,26 @@ for (const r of resolved) {
     }
   });
 }
+
+// A DISPATCH THAT OMITS THE APP INPUTS MUST NOT BE ABLE TO RUN. android-emulator.yml defaulted
+// app_entry to the kit demo, so a dispatch that forgot it built and launched a different app and
+// reported SUCCESS - run 50784933474 was dispatched for the keyboard probe and measured the font
+// probe that way. The inputs are required now, and this asserts the two properties that make the
+// omission a failure rather than a default: no default, and required.
+test('the app inputs are required on dispatch and carry no default', { skip: skipWorkflow }, () => {
+  const text = readFileSync(wf, 'utf8');
+  const block = (name) => {
+    const at = text.indexOf(`\n      ${name}:`);
+    assert.ok(at >= 0, `${name} must be a declared input of ${wf}`);
+    const rest = text.slice(at + 1);
+    const next = rest.slice(1).search(/\n {6}[a-z_]+:/);
+    return next < 0 ? rest : rest.slice(0, next + 1);
+  };
+  for (const name of ['app_entry', 'app_package']) {
+    const b = block(name);
+    assert.match(b, /^\s+required: true$/m, `${name} must be required, or a dispatch can omit it and measure the default app`);
+    assert.doesNotMatch(b, /^\s+default:/m, `${name} must not have a default: with one, omitting it silently measures that default`);
+  }
+  // And the run says which app it measured, before it launches anything.
+  assert.match(text, /echo "measuring app_entry=\$APP_ENTRY package=\$APP_PACKAGE/, 'the build step must print the entry and package it is about to measure');
+});
