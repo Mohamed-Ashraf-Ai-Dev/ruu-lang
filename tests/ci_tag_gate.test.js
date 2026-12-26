@@ -47,6 +47,7 @@ const GATED = {
   'unowned-suite-issue': 'the issue a red nightly opens, which only a failed schedule can produce - a tag, a dispatch and a pull request have no nightly result to report',
   'kitfont-device': 'the kitfont device artifact, off the pull_request path so a sixth test lane has a slot',
   physlab: 'the physlab build and its tests, off the pull_request path so a sixth test lane has a slot',
+  'physlab-device': 'the phone-face label frame: it calls the emulator workflow with physlab every night, so the app stage asserts a face and a width without a human dispatch - and a release tag is the run that should carry it',
   sdl3: 'the sdl3 archive, off the pull_request path so a sixth test lane has a slot',
 };
 

@@ -99,6 +99,79 @@ on:
   # Nightly, alongside the rest of the battery: a 27/27 from a manual dispatch is a number from
   # a day nobody recorded. This is the ubuntu x86_64 run, which records the ABIs and whether the
   # arm64-only APK installs through translation.
+  # A CALLER PASSES THE INPUTS EXPLICITLY, which is the only way a nightly run can name an app: a
+  # scheduled event cannot see `inputs` at all, and the env literals below exist because of that. A
+  # caller job in ci.yml uses this to run the physlab frame every night, so the app stage's
+  # assertions are exercised by something other than a human dispatch.
+  workflow_call:
+    inputs:
+      system_image:
+        description: >-
+          System image to run on. google_atd is the point of the x86_64 ABI: a lighter image with
+          no launcher to ANR and no ARM translation layer, so it installs the APK only when the
+          x86_64 library is there, and runs it natively.
+        type: string
+        default: google_apis
+      api_level:
+        type: string
+        description: Android API level of the system image (google_atd exists for 30, 31 and 33).
+        default: "30"
+      app_entry:
+        type: string
+        description: >-
+          Entry file of the app to run on the emulator, e.g. examples/physlab/main.ruu. The default is
+          the first entry of the demo set, which the build step below already builds, so a dispatch
+          with no inputs does exactly what it did before this input existed. Any other entry is built
+          here, installed, launched and screenshotted, and a missing entry, a failed build, an APK for
+          the wrong package or no usable screenshot FAILS the job.
+        default: examples/kit-demo/kitdemo.ruu
+      app_package:
+        type: string
+        description: >-
+          Android package of app_entry. It is the package the app stage installs and launches, so it
+          has to be the one the APK was built with.
+        default: dev.ruu.kitdemo
+      app_name:
+        type: string
+        description: App label of the built APK (the launcher name, not the package).
+        default: Ruu Kit
+      require_kitface:
+        type: string
+        description: >-
+          "true" makes the app stage require that the app built a device font chain and that it
+          resolved a face: it fails when the app printed no kitface line at all (it never reached the
+          kit path) and when the line says ok=false (a platform with /system/fonts had no reason to
+          fall back). Set this for an app that draws with kitfont::build_device. Left "false" for the
+          demos that never touch kitfont, which would have nothing to assert.
+        default: "false"
+      require_log:
+        type: string
+        description: >-
+          Extended regular expression(s) the app's own output must match, or empty for no check.
+          Several are separated by ";;", and every one must match a line - a list that stopped at
+          its first hit would assert one line and look like it asserted all of them. The patterns are
+          matched with grep -E against `adb logcat -d -s ruu:I`, which is where print goes on Android
+          (an app has no stdout). Setting this also asserts that the wrapper reported
+          "program stopped: code 0" - an app that printed the right lines and then died has not
+          passed. Use it for a console example whose point is its printed output; a demo that never
+          returns leaves it empty. A value that is only whitespace is treated as empty and FAILS, because
+          grep -E would otherwise match the logcat line's own column padding and assert nothing.
+          Example for a console program that prints four lines:
+          words 18 distinct 12 capacity 16;;consistent true
+        default: ""
+      require_line:
+        type: string
+        description: >-
+          Extended regular expression(s) the app's own output must match, or empty for no check. Same
+          syntax and the same every-pattern-must-match rule as require_log, with one difference that is
+          the reason it exists: it does NOT assert "program stopped: code 0". Use it for an app that
+          draws and then runs until it is killed - physlab is one - because such an app can never
+          satisfy the exit assertion, and a check that fails every interactive app is a check nobody
+          would leave switched on. Example: physlab label .*seven_wide=true
+        default: ""
+  # Nightly, alongside the rest of the battery: a 27/27 from a manual dispatch is a number from
+  # a day nobody recorded. This is the ubuntu x86_64 run, which records the ABIs and whether the
+  # arm64-only APK installs through translation.
   schedule:
     - cron: '30 2 * * *'
 
@@ -393,6 +466,13 @@ jobs:
           EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated
           # Empty means "no app was requested": the app stage is skipped and the demo stages run as
           # they always did. Set, it is the package the app stage installs and screenshots.
+          #
+          # THE DEFAULT PAIR IS A COST DECISION, NOT A CLAIM THAT THE STAGE DOES NOTHING. When this
+          # input was added, the step below had nothing to build for the demo set's first entry, so the
+          # default was free. Since then app_stage grew assertions - a face, and a required line - and
+          # the default now means a default run exercises none of them. That is why ci.yml calls this
+          # workflow with physlab every night (job physlab-device) instead of changing the default:
+          # the nightly carries the assertion, and a dispatch still defaults to the cheapest run.
           RUU_APP_PACKAGE: ${{ steps.app.outputs.requested }}
           RUU_REQUIRE_KITFACE: ${{ inputs.require_kitface }}
           RUU_REQUIRE_LOG: ${{ inputs.require_log }}
