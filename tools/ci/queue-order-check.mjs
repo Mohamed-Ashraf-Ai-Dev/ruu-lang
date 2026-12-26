@@ -68,6 +68,28 @@ const missing = entries.filter((e) => !order.includes(e.token) && !e.shas.some((
 // from the ORDER line, so a ghost is executed.
 const liveTokens = new Set([...entries.map((e) => e.token), ...settled]);
 const ghosts = [...new Set([...(order.match(REF) ?? []), ...(order.match(FILE) ?? [])])].filter((t) => !liveTokens.has(t));
+// AND THE PART THE PATTERN CANNOT SEE: the ORDER line is split into its segments and EVERY segment
+// must name a live entry - by ref, by file or by sha. A ghost whose name matches no pattern at all is
+// invisible to the check above, and an ORDER that points at nothing is the same defect whether or not
+// its name looks like a ref. Asking whether an entry carries the segment needs no vocabulary.
+const allTokens = [...entries, ...settled.map((t) => ({ token: t, shas: [] }))];
+// A parenthesis holds prose, and prose uses an arrow: "the route string -> binary::from_utf8 -> binary::get".
+// Only a top-level arrow separates one ORDER position from the next, so the split tracks depth.
+function splitTopLevel(text) {
+  const out = [];
+  let depth = 0, cur = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    if (depth === 0 && text.startsWith('->', i)) { out.push(cur); cur = ''; i++; continue; }
+    cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+const orphans = splitTopLevel(order).map((seg) => seg.trim()).filter(Boolean)
+  .filter((seg) => !allTokens.some((e) => seg.includes(e.token) || (e.shas ?? []).some((sh) => seg.includes(sh))));
 for (const r of settled) console.log(`settled  ${r}`);
 for (const e of entries) console.log(`${missing.includes(e) ? 'MISSING' : 'in order'}  ${e.token}`);
 if (unexamined.length) {
@@ -80,6 +102,12 @@ if (ghosts.length) {
   console.error(`queue-order-check: FAIL - ${ghosts.length} refs in the ORDER line match no live entry, so the ORDER points at a ghost position:`);
   for (const g of ghosts) console.error(`  ${g}`);
   console.error('a deleted or renamed entry must leave the ORDER line with it');
+  process.exit(1);
+}
+if (orphans.length) {
+  console.error(`queue-order-check: FAIL - ${orphans.length} segments of the ORDER line name no live entry, so the ORDER points at something the queue does not carry:`);
+  for (const o of orphans) console.error(`  "${o.slice(0, 120)}"`);
+  console.error('every segment of the ORDER must name an entry, by ref, by file or by sha');
   process.exit(1);
 }
 if (missing.length) {
