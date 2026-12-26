@@ -541,7 +541,16 @@ jobs:
       # else to run. Empty is a no-op and no existing dispatch changes behaviour.
       - name: Run the requested device script
         id: device
-        if: ${{ inputs.device_script != '' }}
+        # ALWAYS, when a script is named. The stage walk before this step exercises the DEMOS - kit,
+        # gpu, image, sound, alarm - and a demo stage that fails is not the app under test. On
+        # 52024808911 and 52026624287 the demo stage "alarm" failed and the job ended with this step
+        # SKIPPED, so the named script never ran and the run reported nothing about the app it was
+        # dispatched for. A skipped proof is the one outcome this hook exists to prevent.
+        # The job still fails: the step above failed and its outcome stands. What changes is that the
+        # script's verdict is MEASURED and its evidence is uploaded, instead of being lost behind an
+        # unrelated demo. A script that finds nothing installed exits 2 and says so, which is the
+        # PRECONDITION the contract already has for exactly this case.
+        if: ${{ always() && inputs.device_script != '' }}
         env:
           RUU_DEVICE_PACKAGE: ${{ steps.app.outputs.requested }}
           RUU_DEVICE_OUT: ${{ github.workspace }}/device-evidence
