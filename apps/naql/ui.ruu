@@ -11,24 +11,31 @@
 // measured on the captures, not judged: see apps/naql/README.md for the numbers.
 //
 // Every function takes the canvas and the state and returns nothing: the caller blits and swaps.
+import depth;
 import fonts;
 import gfx;
 import proto;
 import state;
 
-// ---- the palette -------------------------------------------------------------------------
-pub fn bg() -> uint32 { return gfx::rgb(10, 13, 19); }          // #0A0D13
-pub fn surface() -> uint32 { return gfx::rgb(19, 26, 36); }      // #131A24
-pub fn surface2() -> uint32 { return gfx::rgb(27, 36, 49); }     // #1B2431
-pub fn border() -> uint32 { return gfx::rgb(37, 48, 65); }       // #253041
-pub fn ink() -> uint32 { return gfx::rgb(242, 246, 252); }       // #F2F6FC
-pub fn muted() -> uint32 { return gfx::rgb(154, 168, 188); }     // #9AA8BC
-pub fn accent() -> uint32 { return gfx::rgb(47, 107, 238); }     // #2F6BEE
-pub fn accent_soft() -> uint32 { return gfx::rgb(24, 42, 82); }  // #182A52
-pub fn ok() -> uint32 { return gfx::rgb(53, 200, 139); }         // #35C88B
-pub fn ok_soft() -> uint32 { return gfx::rgb(17, 52, 40); }      // #113428
-pub fn bad() -> uint32 { return gfx::rgb(228, 89, 78); }         // #E4594E
-pub fn warn() -> uint32 { return gfx::rgb(240, 180, 41); }       // #F0B429
+// ---- the palette, for a LIGHT ground -----------------------------------------------------
+// He asked for a lighter screen. This is not the dark palette inverted: on a light ground the ink
+// has to carry the contrast (dark on light, not light on dark), the shadows are navy rather than
+// black so they stay cool, the accent has to darken to keep its contrast against white, and the
+// hairlines become the main structure because a shadow alone reads as dirt on white.
+pub fn bg_top() -> uint32 { return gfx::rgb(246, 248, 252); }      // #F6F8FC
+pub fn bg_bottom() -> uint32 { return gfx::rgb(228, 234, 244); }   // #E4EAF4
+pub fn surface() -> uint32 { return gfx::rgb(255, 255, 255); }
+pub fn surface2() -> uint32 { return gfx::rgb(241, 244, 250); }
+pub fn border() -> uint32 { return gfx::rgb(214, 222, 235); }      // #D6DEEB
+pub fn ink() -> uint32 { return gfx::rgb(14, 21, 34); }            // #0E1522, 16.9:1 on white
+pub fn muted() -> uint32 { return gfx::rgb(90, 107, 132); }        // #5A6B84, 5.6:1 on #F6F8FC
+pub fn accent() -> uint32 { return gfx::rgb(37, 99, 235); }        // #2563EB
+pub fn accent_soft() -> uint32 { return gfx::rgb(226, 236, 255); }
+pub fn ok() -> uint32 { return gfx::rgb(18, 164, 106); }           // #12A46A
+pub fn ok_soft() -> uint32 { return gfx::rgb(223, 246, 236); }
+pub fn bad() -> uint32 { return gfx::rgb(217, 58, 43); }           // #D93A2B
+pub fn warn() -> uint32 { return gfx::rgb(184, 122, 0); }
+pub fn shadow_ink() -> uint32 { return gfx::rgb(23, 43, 77); }     // navy, not black
 
 // ---- geometry ----------------------------------------------------------------------------
 fn k(w: int32, v: int32) -> int32 { return v * w / 1080; }
@@ -61,6 +68,15 @@ pub fn home_send_rect(w: int32, h: int32) -> Rect {
 }
 pub fn home_recv_rect(w: int32, h: int32) -> Rect {
   return Rect { x: margin(w), y: home_cards(w) + home_card_h(w) + k(w, 40), w: content(w), h: home_card_h(w) };
+}
+pub fn home_exit_rect(w: int32, h: int32) -> Rect {
+  return Rect { x: margin(w), y: k(w, 90), w: k(w, 110), h: k(w, 110) };
+}
+pub fn exit_confirm_rect(w: int32, h: int32) -> Rect {
+  return Rect { x: margin(w) + k(w, 40), y: k(w, 1360), w: content(w) - k(w, 80), h: k(w, 150) };
+}
+pub fn exit_cancel_rect(w: int32, h: int32) -> Rect {
+  return Rect { x: margin(w) + k(w, 40), y: k(w, 1560), w: content(w) - k(w, 80), h: k(w, 150) };
 }
 pub fn back_rect(w: int32, h: int32) -> Rect {
   return Rect { x: right(w) - k(w, 100), y: k(w, 80), w: k(w, 120), h: k(w, 130) };
@@ -240,65 +256,106 @@ fn digest_block(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, top: int32, dig
 
 // ---- screens -----------------------------------------------------------------------------
 
+// HOME. Depth is carried by the components: every surface is a stack of translucent shadows, a
+// white face with a vertical gradient, a rim that catches the light along its top edge, and a gloss
+// band. Nothing here is a face or a mascot - he does not want emoji - so the pictograms are geometric
+// and sharp, drawn from strokes.
 pub fn home(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App, recent: &Vec<string>) {
-  gfx::clear(c, bg());
-  // the name, and the line under it on the SAME right edge: one axis, no floating text
-  fonts::ar_right(c, f, "نقل", right(w), k(w, 120) + fonts::ar_base(f, 0, px(w, state::t_hero())), px(w, state::t_hero()), ink());
+  depth::ground(c, w, h, bg_top(), bg_bottom());
 
-  fonts::ar_right(c, f, "ملفات بين جهازين على نفس الشبكة", right(w), k(w, 260) + fonts::ar_base(f, 0, px(w, state::t_body())), px(w, state::t_body()), muted());
+  // the exit control: a raised disc with a thin cross
+  let ex = home_exit_rect(w, h);
+  depth::raised(c, ex.x, ex.y, ex.w, ex.h, ex.w / 2, surface(), border(), k(w, 5), 3);
+  gfx::stroke_line(c, ex.x + ex.w / 2 - k(w, 18), ex.y + ex.h / 2 + k(w, 5) - k(w, 18), ex.x + ex.w / 2 + k(w, 18), ex.y + ex.h / 2 + k(w, 5) + k(w, 18), k(w, 7), muted());
+  gfx::stroke_line(c, ex.x + ex.w / 2 + k(w, 18), ex.y + ex.h / 2 + k(w, 5) - k(w, 18), ex.x + ex.w / 2 - k(w, 18), ex.y + ex.h / 2 + k(w, 5) + k(w, 18), k(w, 7), muted());
 
-  let ch = home_card_h(w);
-  let y1 = home_cards(w);
-  card_outlined(c, w, margin(w), y1, content(w), ch, surface(), border());
-  let icx = right(w) - k(w, 150);
-  let icy = y1 + ch / 2;
-  gfx::fill_circle(c, icx, icy, k(w, 74), accent_soft());
-  arrow(c, w, icx, icy, true, accent());
-  fonts::ar_right(c, f, "إرسال ملف", (icx - k(w, 120)), (y1 + k(w, 110)) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), ink());
-  fonts::ar_right(c, f, "اختار ملف وابعته لجهاز تاني", (icx - k(w, 120)), (y1 + k(w, 190)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+  // the name and the line under it, both on the right edge
+  fonts::ar_right(c, f, "نقل", right(w), k(w, 130) + fonts::ar_base(f, 0, px(w, state::t_hero())), px(w, state::t_hero()), ink());
+  fonts::ar_right(c, f, "ملفات بين جهازين على نفس الشبكة", right(w), k(w, 300) + fonts::ar_base(f, 0, px(w, state::t_body())), px(w, state::t_body()), muted());
 
-  let y2 = home_cards(w) + ch + k(w, 40);
-  card_outlined(c, w, margin(w), y2, content(w), ch, surface(), border());
-  gfx::fill_circle(c, icx, y2 + ch / 2, k(w, 74), ok_soft());
-  arrow(c, w, icx, y2 + ch / 2, false, ok());
-  fonts::ar_right(c, f, "استقبال ملف", (icx - k(w, 120)), (y2 + k(w, 110)) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), ink());
-  fonts::ar_right(c, f, "استنى حد يبعتلك على الشبكة", (icx - k(w, 120)), (y2 + k(w, 190)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+  // The two cards own the space between the header and the list, so no band of the screen is
+  // empty: the list is anchored to the footer and the cards grow to meet it.
+  let y1 = k(w, 430);
+  let ry = h - k(w, 780);
+  var ch = (ry - k(w, 60) - y1 - k(w, 60)) / 2;
+  if ch > k(w, 540) { ch = k(w, 540); }
+  let lift = k(w, 8);
 
-  // What this app has actually done, in the space the two cards leave: the last three transfers, or
-  // an empty state that says there is nothing yet. A screen that ends two thirds up is a screen that
-  // was not finished.
-  let ry = y2 + ch + k(w, 60);
+  // SEND: a raised card, its icon in an accent well
+  depth::raised(c, margin(w), y1, content(w), ch, rad(w), surface(), border(), lift, 5);
+  depth::gloss(c, margin(w), y1, content(w), ch, rad(w), 70);
+  gfx::fill_circle(c, right(w) - k(w, 170), y1 + ch / 2, k(w, 74), accent_soft());
+  gfx::stroke_line(c, right(w) - k(w, 170), y1 + ch / 2 + k(w, 30), right(w) - k(w, 170), y1 + ch / 2 - k(w, 30), k(w, 9), accent());
+  gfx::stroke_line(c, right(w) - k(w, 170), y1 + ch / 2 - k(w, 30), right(w) - k(w, 170) - k(w, 22), y1 + ch / 2 - k(w, 8), k(w, 9), accent());
+  gfx::stroke_line(c, right(w) - k(w, 170), y1 + ch / 2 - k(w, 30), right(w) - k(w, 170) + k(w, 22), y1 + ch / 2 - k(w, 8), k(w, 9), accent());
+  fonts::ar_right(c, f, "إرسال ملف", (right(w) - k(w, 300)), (y1 + k(w, 110)) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), ink());
+  fonts::ar_right(c, f, "اختار ملف وابعته لجهاز تاني", (right(w) - k(w, 300)), (y1 + k(w, 200)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+
+  // RECEIVE: the same card, its icon a tray with an arrow coming down into it
+  let y2 = y1 + ch + k(w, 60);
+  depth::raised(c, margin(w), y2, content(w), ch, rad(w), surface(), border(), lift, 5);
+  depth::gloss(c, margin(w), y2, content(w), ch, rad(w), 70);
+  gfx::fill_circle(c, right(w) - k(w, 170), y2 + ch / 2, k(w, 74), ok_soft());
+  gfx::stroke_line(c, right(w) - k(w, 170), y2 + ch / 2 - k(w, 34), right(w) - k(w, 170), y2 + ch / 2 + k(w, 14), k(w, 9), ok());
+  gfx::stroke_line(c, right(w) - k(w, 170) - k(w, 18), y2 + ch / 2 - k(w, 4), right(w) - k(w, 170), y2 + ch / 2 + k(w, 16), k(w, 9), ok());
+  gfx::stroke_line(c, right(w) - k(w, 170) + k(w, 18), y2 + ch / 2 - k(w, 4), right(w) - k(w, 170), y2 + ch / 2 + k(w, 16), k(w, 9), ok());
+  fonts::ar_right(c, f, "استقبال ملف", (right(w) - k(w, 300)), (y2 + k(w, 110)) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), ink());
+  fonts::ar_right(c, f, "استنى حد يبعتلك على الشبكة", (right(w) - k(w, 300)), (y2 + k(w, 200)) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+
+  // what this app has actually done
+
   fonts::ar_right(c, f, "آخر عمليات النقل", right(w), ry + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
-  var y = ry + k(w, 70);
+  var y = ry + k(w, 56);
   if recent.len() == 0 {
-    card_outlined(c, w, margin(w), y, content(w), k(w, 200), surface(), border());
-    fonts::ar_center(c, f, "مفيش نقل لسه", (w / 2), y + k(w, 70) + fonts::ar_base(f, 0, px(w, state::t_body())), px(w, state::t_body()), muted());
-    fonts::ar_center(c, f, "أول ملف تنقله هيظهر هنا", (w / 2), y + k(w, 130) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+    depth::raised(c, margin(w), y, content(w), k(w, 170), k(w, 34), surface(), border(), k(w, 5), 3);
+    fonts::ar_center(c, f, "مفيش نقل لسه — أول ملف هيظهر هنا", (w / 2), y + k(w, 60) + fonts::ar_base(f, 0, px(w, state::t_body())) + k(w, 6), px(w, state::t_body()), muted());
   } else {
     var i: uint64 = 0;
     while i < recent.len() && i < 3 {
       let parts = string::split(recent[i], "|");
       if parts.len() >= 3 {
-        card(c, w, margin(w), y, content(w), k(w, 190), surface());
-        name_text(c, f, w, parts[0], right(w) - k(w, 40), y + k(w, 40), state::t_body(), ink());
+        depth::raised(c, margin(w), y, content(w), k(w, 170), k(w, 34), surface(), border(), k(w, 5), 3);
+        name_text(c, f, w, parts[0], right(w) - k(w, 40), y + k(w, 26), state::t_body(), ink());
         var sz: int64 = 0;
         match string::parse_int(parts[1]) { Ok(n) => { sz = n; }, Err(e) => {} }
-        fonts::en_left(c, f, proto::fmt_size(sz), margin(w) + k(w, 40), y + k(w, 40) + fonts::en_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
-        fonts::ar_right(c, f, if parts[2] == "ok" { "وصل" } else { "فشل" }, right(w) - k(w, 40), y + k(w, 128) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), if parts[2] == "ok" { ok() } else { bad() });
+        fonts::en_left(c, f, proto::fmt_size(sz), margin(w) + k(w, 40), y + k(w, 44) + fonts::en_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
+        let okd = parts[2] == "ok";
+        fonts::ar_right(c, f, if okd { "وصل" } else { "فشل" }, right(w) - k(w, 40), y + k(w, 100) + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), if okd { ok() } else { bad() });
       }
-      y += k(w, 210);
+      y += k(w, 200);
       i += 1;
     }
   }
 
-  // the signature, on the same right edge as everything else
   let sig_w = fonts::en_width(f, "NAQL / Ruu", px(w, state::t_caption()));
   fonts::en_left(c, f, "NAQL / Ruu", right(w) - sig_w, (h - k(w, 90)), px(w, state::t_caption()), muted());
-  gfx::hline(c, margin(w), (h - k(w, 150)), content(w), border());
+}
+
+// EXIT: a screen, not a vanishing. It says what will stop, and both answers are thumb-sized.
+pub fn exit_screen(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App) {
+  depth::ground(c, w, h, bg_top(), bg_bottom());
+  let cy = k(w, 520);
+  depth::raised(c, margin(w), cy, content(w), k(w, 700), rad(w), surface(), border(), k(w, 10), 6);
+  depth::gloss(c, margin(w), cy, content(w), k(w, 700), rad(w), 90);
+  // a warning mark, drawn: a rounded triangle with a stroke inside it
+  let tx = w / 2;
+  let ty = cy + k(w, 180);
+  gfx::fill_circle(c, tx, ty, k(w, 78), gfx::rgb(255, 241, 214));
+  gfx::stroke_line(c, tx, ty - k(w, 34), tx, ty + k(w, 10), k(w, 10), warn());
+  gfx::fill_circle(c, tx, ty + k(w, 34), k(w, 7), warn());
+  fonts::ar_center(c, f, "تخرج من نقل؟", (w / 2), cy + k(w, 340) + fonts::ar_base(f, 0, px(w, state::t_title())), px(w, state::t_title()), ink());
+  fonts::ar_center(c, f, "أي نقل شغّال هيتوقف", (w / 2), cy + k(w, 420) + fonts::ar_base(f, 0, px(w, state::t_body())), px(w, state::t_body()), muted());
+
+  let yes = exit_confirm_rect(w, h);
+  depth::button(c, yes.x, yes.y, yes.w, yes.h, rad(w), bad(), k(w, 7));
+  fonts::ar_center(c, f, "أيوه، اخرج", (w / 2), yes.y + k(w, 40) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), gfx::rgb(255, 255, 255));
+  let no = exit_cancel_rect(w, h);
+  depth::raised(c, no.x, no.y, no.w, no.h, rad(w), surface(), border(), k(w, 7), 4);
+  fonts::ar_center(c, f, "لا، رجّعني", (w / 2), no.y + k(w, 40) + fonts::ar_base(f, 0, px(w, state::t_label())), px(w, state::t_label()), ink());
 }
 
 pub fn send(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App) {
-  gfx::clear(c, bg());
+  depth::ground(c, w, h_of(c), bg_top(), bg_bottom());
   topbar(c, f, w, "إرسال ملف", true);
 
   // the file
@@ -345,20 +402,20 @@ pub fn send(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state
 }
 
 pub fn sending(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App) {
-  gfx::clear(c, bg());
+  depth::ground(c, w, h_of(c), bg_top(), bg_bottom());
   topbar(c, f, w, "بيبعت", false);
   progress_block(c, f, w, a);
 }
 
 pub fn receiving(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App) {
-  gfx::clear(c, bg());
+  depth::ground(c, w, h_of(c), bg_top(), bg_bottom());
   topbar(c, f, w, "بيستقبل", false);
   progress_block(c, f, w, a);
 }
 
 // Waiting for a sender: the address to type, and a dot that moves so the screen is not a freeze.
 pub fn receive(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App, ip: string, now: int64) {
-  gfx::clear(c, bg());
+  depth::ground(c, w, h_of(c), bg_top(), bg_bottom());
   topbar(c, f, w, "استقبال ملف", true);
 
   let cy = k(w, 420);
@@ -388,7 +445,7 @@ pub fn receive(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &st
 
 // The end of either direction: what moved, how fast, and whether the two digests agreed.
 pub fn result(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state::App, received: bool, now: int64) {
-  gfx::clear(c, bg());
+  depth::ground(c, w, h_of(c), bg_top(), bg_bottom());
   topbar(c, f, w, if received { "استقبال ملف" } else { "إرسال ملف" }, false);
 
   // the check arrives over 320 ms rather than appearing: a state that resolves reads as done
@@ -431,5 +488,6 @@ pub fn draw(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &state
   else if a.screen == state::SENDING { sending(c, f, w, h, a); }
   else if a.screen == state::RECEIVE { receive(c, f, w, h, a, ip, now); }
   else if a.screen == state::RECEIVING { receiving(c, f, w, h, a); }
+  else if a.screen == state::EXIT { exit_screen(c, f, w, h, a); }
   else { result(c, f, w, h, a, a.screen == state::RECEIVED, now); }
 }
