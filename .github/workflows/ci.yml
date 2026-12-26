@@ -876,6 +876,7 @@ jobs:
       sdl3: ${{ steps.paths.outputs.sdl3 }}
       physlab: ${{ steps.paths.outputs.physlab }}
       kitfont: ${{ steps.paths.outputs.kitfont }}
+      device: ${{ steps.paths.outputs.device }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -888,12 +889,12 @@ jobs:
           # every event, so the run says what it decided instead of leaving a reader to infer it.
           set -uo pipefail
           all_true() {
-            for k in sdl3 physlab kitfont; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
-            echo "changes: could not compute the path filter ($1), so all three suites run"
+            for k in sdl3 physlab kitfont device; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
+            echo "changes: could not compute the path filter ($1), so all four suites run"
           }
           if [ "${{ github.event_name }}" != "pull_request" ]; then
-            for k in sdl3 physlab kitfont; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
-            echo "changes: ${{ github.event_name }} is not a pull request, so all three suites run"
+            for k in sdl3 physlab kitfont device; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
+            echo "changes: ${{ github.event_name }} is not a pull request, so all four suites run"
             exit 0
           fi
           git fetch --no-tags --depth=200 origin "${{ github.base_ref }}" \
@@ -904,8 +905,14 @@ jobs:
           sdl3=$(hit '^compiler/backend/vendor/sdl3/|^tests/sdl\.test\.js$')
           physlab=$(hit '^examples/physlab/')
           kitfont=$(hit '^examples/physlab/|^tests/kitfont_device\.test\.js$|^examples/kit-demo/|^compiler/stdruu/kitfont')
-          { echo "sdl3=$sdl3"; echo "physlab=$physlab"; echo "kitfont=$kitfont"; } >> "$GITHUB_OUTPUT"
-          echo "changes: sdl3=$sdl3 physlab=$physlab kitfont=$kitfont on a pull request against ${{ github.base_ref }}, over $(printf '%s\n' "$changed" | wc -l) changed files"
+          # THE DEVICE JOB'S OWN PATHS, because it had no pull_request clause at all. A pull request
+          # that changed the device scripts, the wrapper's Java or an example a device row builds was
+          # never run on a device: the first run was the post-merge cert, which is the most expensive
+          # and least reversible place to find out. That is how four device rows reached main red on
+          # 25 Dec. The filter is the class of change that can break the job, not every PR.
+          device=$(hit '^tools/device-tests-.*\.sh$|^tools/ci-device-run\.sh$|^compiler/backend/apk/wrapper/|^compiler/stdruu/(channel|androidapi|gps|loc|contacts)|^examples/.*-probe/|^\.github/workflows/ci\.yml$')
+          { echo "sdl3=$sdl3"; echo "physlab=$physlab"; echo "kitfont=$kitfont"; echo "device=$device"; } >> "$GITHUB_OUTPUT"
+          echo "changes: sdl3=$sdl3 physlab=$physlab kitfont=$kitfont device=$device on a pull request against ${{ github.base_ref }}, over $(printf '%s\n' "$changed" | wc -l) changed files"
 
   # tests/kitfont_device.test.js reads an APK: "the APK that ships carries no font bytes either" is a
   # claim about an artifact, and no host lane has one, so the suite skipped there. The skip gate
@@ -1975,8 +1982,24 @@ jobs:
           unzip -l "$apk" | grep -E 'lib/.*\.so' || echo "no .so in the APK"
           echo
           echo "== the wrapper dex, so a stale one cannot pass as this head's"
-          unzip -p "$apk" classes.dex | sha256sum
-          sha256sum compiler/backend/apk/wrapper/classes.dex 2>/dev/null || true
+          # PRINTED IS COMPARED. These two digests were printed one above the other and nothing
+          # compared them, so a reader saw two numbers and assumed something was checking them. The
+          # APK builder does refuse to ship a dex its own Java did not produce
+          # (compiler/backend/apk/build_android.js wrapperDex), and that is exactly why this
+          # comparison is easy to lose: the guard that makes it always pass lives in another file, so
+          # a change there would leave this pair looking like a check while checking nothing.
+          apk_dex=$(unzip -p "$apk" classes.dex | sha256sum | cut -d" " -f1)
+          tree_dex=$(sha256sum compiler/backend/apk/wrapper/classes.dex | cut -d" " -f1)
+          echo "apk dex   $apk_dex"
+          echo "tree dex  $tree_dex"
+          if [ -z "$apk_dex" ] || [ -z "$tree_dex" ]; then
+            echo "::error::one of the wrapper dex digests is empty (apk '$apk_dex', tree '$tree_dex'): an unreadable digest is not a match"
+            exit 1
+          fi
+          if [ "$apk_dex" != "$tree_dex" ]; then
+            echo "::error::the APK carries a wrapper dex that is not the tree's (apk $apk_dex, tree $tree_dex), so the phone would run bytes this head does not have"
+            exit 1
+          fi
           # The artifact name carries the sha, so an APK from another head cannot be handed over
           # as this one's by mistake.
           echo "RUU_APK_SHA=${GITHUB_SHA}" >> "$GITHUB_ENV"
@@ -2001,7 +2024,12 @@ jobs:
     # own. A device verdict that any single example can veto is not a device verdict.
     # The release branch and a manual dispatch, as agreed: a device run pays for an emulator boot,
     # so it does not gate every push or pull request.
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    # A CHANGE TO WHAT THIS JOB TESTS RUNS THIS JOB. It carried no pull_request clause, so the device
+    # scripts, the wrapper's Java and the probe examples were first executed on a device AFTER they
+    # landed - and on 25 Dec four of them were red there. The path filter is the changes job's device
+    # output; it is fail-open, so a filter that cannot compute runs the job rather than skipping it.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'pull_request' && needs.changes.outputs.device == 'true')
+    needs: [changes]
     runs-on: ubuntu-latest
     # PROVISIONAL, and the number is not derived from anything: 60 is chosen so that ONE complete
     # device run can happen and be measured. The battery measures 27:06 on its own; this job reached
