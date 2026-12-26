@@ -405,9 +405,11 @@ pub fn result(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &sta
   fonts::ar_center(c, f, line, (w / 2), k(w, 740) + fonts::ar_base(f, 0, px(w, state::t_body())), px(w, state::t_body()), if a.matched { ok() } else { bad() });
 
   var y = k(w, 860);
+  // The name gets its own row, right-aligned on the label axis: drawn beside a label it collided
+  // with it, which the capture showed and the code did not.
   let name = if string::byte_len(a.incoming) > 0 { a.incoming } else { a.file_name };
-  stat_row(c, f, w, y, "الملف", proto::fmt_size(a.total));
-  name_text(c, f, w, name, right(w), y + k(w, 10), state::t_caption(), muted());
+  name_text(c, f, w, name, right(w), y + k(w, 6), state::t_body(), ink());
+  gfx::hline(c, margin(w), y + k(w, 96), content(w), border());
   y += k(w, 140);
   stat_row(c, f, w, y, "الحجم", proto::fmt_size(a.total));
   y += k(w, 140);
