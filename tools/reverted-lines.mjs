@@ -81,9 +81,11 @@ export function collect(rootDir, base, head) {
   for (const [file, lines] of removals) {
     if (!lines.length) continue;
     const blame = blameAt(rootDir, base, file);
+    const own = git(rootDir, ['log', '--format=%h %s', `${base}..${head}`, '--', file])
+      .split('\n').filter(Boolean);
     for (const { line, text } of lines) {
       const who = blame.get(line) ?? { sha: null, subject: null };
-      rows.push({ file, line, text, sha: who.sha, subject: who.subject });
+      rows.push({ file, line, text, sha: who.sha, subject: who.subject, own });
     }
   }
   return rows;
@@ -123,8 +125,18 @@ function main(argv) {
   }
   const groups = byCommit(rows);
   console.log(`reverted-lines: ${rows.length} line(s) removed between ${base.slice(0, 8)} and ${head.slice(0, 8)}, added by ${groups.length} commit(s). Read the subjects.`);
+  // Every line that exists in the base was added by an ANCESTOR of the base, so none of them can be
+  // "added by a commit in this branch's own series": that list is empty by construction. What a
+  // reviewer needs instead is the pairing - who wrote the line being removed, and what this branch's
+  // own commits say they are doing in the same file. The judgement between the two subjects is the
+  // reviewer's, and printing them side by side is what makes it possible.
   for (const g of groups) {
     console.log(`  ${(g.sha ?? '(unknown)').slice(0, 8)} ${g.subject ?? '(no subject)'} - ${g.rows.length} line(s)`);
+    const files = [...new Set(g.rows.map((r) => r.file))];
+    for (const f of files) {
+      const own = g.rows.find((r) => r.file === f)?.own ?? [];
+      console.log(`      ${f}: this branch's own commits on it - ${own.length ? own.join('; ') : '(none, the branch removes a line from a file it does not otherwise change)'}`);
+    }
     if (argv.includes('--lines')) {
       for (const r of g.rows) console.log(`      ${r.file}:${r.line}  ${r.text.trim().slice(0, 100)}`);
     }
