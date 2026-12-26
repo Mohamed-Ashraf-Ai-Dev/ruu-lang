@@ -126,6 +126,7 @@ const CORE = new Set([
   'core::to_bool', 'core::ok', 'core::err', 'core::is_ok', 'core::is_err',
   'core::unwrap_or', 'core::error_code', 'core::error_message', 'core::is_none',
   'core::or_else', 'reflect::variant_name', 'reflect::field_names', 'reflect::field_types',
+  'reflect::fields', 'reflect::field_types_of',
 ]);
 
 function typeName(t) {
@@ -1519,6 +1520,13 @@ class Generator {
       if (name) {
         const ext=this.env?.fns?.get(t.fn)?.node?.extern;
         return `${name}(${args}${ext ? (args ? ', ' : '') + this.where(e.callee) : ''})`;
+      }
+      // The type-argument forms take no value: the type name is the argument, so it is passed as
+      // a literal and the runtime answers from the struct tables it already holds.
+      if (t.fn === 'reflect::fields' || t.fn === 'reflect::field_types_of') {
+        const targ = e.callee && e.callee.typeArgs && e.callee.typeArgs[0];
+        const tname = targ && (targ.name ?? targ.type ?? null);
+        return `R.coreCall(${JSON.stringify(t.fn)}, [${JSON.stringify(tname ?? '')}], ${this.where(e)})`;
       }
       if (CORE.has(t.fn)) return `R.coreCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e)})`;
       if (CRYPTO.has(t.fn)) return `R.cryptoCall(${JSON.stringify(t.fn)}, [${args}], ${this.where(e.callee)})`;

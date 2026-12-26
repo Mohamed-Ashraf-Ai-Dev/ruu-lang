@@ -1172,6 +1172,18 @@ export const core = {
     if (!types) throw new BadArg('std::bad_arg', 'reflect::field_types needs a struct value');
     return { $vec: types.slice() };
   },
+  // The type-argument forms: the type is the whole input, so the caller passes its name and the
+  // struct tables - which are keyed by the same name the runtime tags a struct value with - answer.
+  'reflect::fields': ([name]) => {
+    const names = structFieldTable[name];
+    if (!names) throw new BadArg('std::bad_arg', `reflect::fields needs a struct type, and '${name}' is not one`);
+    return { $vec: names.slice() };
+  },
+  'reflect::field_types_of': ([name]) => {
+    const types = structFieldTypeTable[name];
+    if (!types) throw new BadArg('std::bad_arg', `reflect::field_types_of needs a struct type, and '${name}' is not one`);
+    return { $vec: types.slice() };
+  },
   'reflect::variant_name': ([v]) => {
     const x = deref(v);
     if (x && typeof x === 'object' && x.$e && typeof x.tag === 'string') return x.tag;

@@ -12758,7 +12758,7 @@ FnGen.prototype.enumConstruct = function (enumName, variantName, args, node) {
 
 // core:: functions that take any type. Each is lowered for the argument types it can
 // handle exactly; any other argument type is refused with a located error.
-const CORE_LOWERED = new Set(['core::is_none', 'core::is_ok', 'core::is_err', 'core::clone', 'core::error_code', 'core::error_message', 'core::unwrap_or', 'core::ok', 'core::err', 'core::type_name', 'core::equal', 'core::to_int', 'core::to_float', 'core::to_bool', 'core::or_else', 'reflect::variant_name', 'reflect::field_names', 'reflect::field_types']);
+const CORE_LOWERED = new Set(['core::is_none', 'core::is_ok', 'core::is_err', 'core::clone', 'core::error_code', 'core::error_message', 'core::unwrap_or', 'core::ok', 'core::err', 'core::type_name', 'core::equal', 'core::to_int', 'core::to_float', 'core::to_bool', 'core::or_else', 'reflect::variant_name', 'reflect::field_names', 'reflect::field_types', 'reflect::fields', 'reflect::field_types_of']);
 const isResultTy = (t) => !!t && t.k === 'named' && t.kind === 'enum' && String(t.name).startsWith('Result<');
 // The interpreter's core::type_name, decided from the static type. An optional is "none" or
 // the name of what it holds at run time, and a reference has its own name, so those are refused.
@@ -12803,6 +12803,38 @@ FnGen.prototype.coreAny = function (e, name) {
     if (ta === 'secret') return new V('i1', '0', 'bool', e.ty); // secrets compare false, by design
     if (ta === 'int' && (typeName(a.ty) === 'uint64') !== (typeName(b.ty) === 'uint64')) refuse('between uint64 and a signed integer is not in the llvm backend');
     return this.binary({ type: 'Binary', op: '==', left: l, right: r, ty: e.ty, line: e.line, col: e.col }, a);
+  }
+  // reflect::fields::<T>() and reflect::field_types_of::<T>(): the type argument is the whole
+  // input, so there is no value argument to read a static type from. The declared fields come from
+  // the struct item the type argument names, which is the same table field_names uses for a value.
+  if (name === 'reflect::fields' || name === 'reflect::field_types_of') {
+    const t = e.callee && e.callee.typeArgs ? e.callee.typeArgs[0] : null;
+    const typeArgName = t && (t.name ?? null);
+    const item = typeArgName ? (this.g.items.structs.get(typeArgName) ?? this.g.items.structs.get(parseInstanceName(typeArgName).base)) : null;
+    if (!item || !item.fields || isVecTy({ k: 'named', kind: 'struct', name: typeArgName })) {
+      refuse(`needs a user struct as its type argument, and '${typeArgName ?? '?'}' is not one`);
+    }
+    const renderType = (ty) => {
+      if (!ty) return 'unknown';
+      if (ty.k === 'prim') return ty.name;
+      if (ty.k === 'opt') return '?' + renderType(ty.inner);
+      if (ty.k === 'ref') return '&' + (ty.mut ? 'mut ' : '') + renderType(ty.inner);
+      if (ty.k === 'array') return '[' + renderType(ty.elem) + (ty.len === null || ty.len === undefined ? '' : '; ' + ty.len) + ']';
+      if (ty.k === 'named') return ty.name;
+      if (ty.k === 'tuple') return '(' + (ty.elems ?? []).map(renderType).join(', ') + ')';
+      if (ty.type === 'NamedType') return ty.args && ty.args.length ? `${ty.name}<${ty.args.map(renderType).join(', ')}>` : ty.name;
+      if (ty.type === 'OptionalType') return '?' + renderType(ty.inner);
+      if (ty.type === 'RefType') return '&' + (ty.mut ? 'mut ' : '') + renderType(ty.inner);
+      if (ty.type === 'ArrayType') return '[' + renderType(ty.elem) + (ty.len === null || ty.len === undefined ? '' : '; ' + ty.len) + ']';
+      if (ty.type === 'TupleType') return '(' + (ty.elems ?? []).map(renderType).join(', ') + ')';
+      if (ty.type === 'DynType') return 'dyn ' + ty.name;
+      return ty.name ?? 'unknown';
+    };
+    const parts = name === 'reflect::fields' ? item.fields.map((f) => f.name) : item.fields.map((f) => renderType(f.ty));
+    const r = this.reg();
+    if (parts.length === 0) this.ins(`  ${r} = call ptr @ruu_std_str_lines(ptr ${this.g.stringGlobal('')})`);
+    else this.ins(`  ${r} = call ptr @ruu_std_str_split(ptr ${this.g.stringGlobal(parts.join(','))}, ptr ${this.g.stringGlobal(',')})`);
+    return new V('ptr', r, typeName(e.ty), e.ty);
   }
   const a = this.expr(unBorrow(e.args[0]));
   const tn = coreTypeName(a.ty);
@@ -12947,7 +12979,7 @@ FnGen.prototype.testingEq = function (e) {
   return new V('ptr', out, typeName(e.ty), e.ty);
 };
 FnGen.prototype.coreCall = function (e, name) {
-  if (['reflect::variant_name', 'reflect::field_names', 'reflect::field_types', 'core::type_name', 'core::equal', 'core::to_int', 'core::to_float', 'core::to_bool', 'core::or_else'].includes(name)) return this.coreAny(e, name);
+  if (['reflect::variant_name', 'reflect::field_names', 'reflect::field_types', 'reflect::fields', 'reflect::field_types_of', 'core::type_name', 'core::equal', 'core::to_int', 'core::to_float', 'core::to_bool', 'core::or_else'].includes(name)) return this.coreAny(e, name);
   const refuse = (why) => { throw new UnsupportedByBackend('llvm', e, `'${name}' ${why}`); };
   const bool = (r) => new V('i1', r, 'bool', e.ty);
   if (name === 'core::clone') {

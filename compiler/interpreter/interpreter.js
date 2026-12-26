@@ -655,6 +655,18 @@ export class Interp {
       if (local) return local.v;
     }
     const stdKey = segs.length === 1 ? segs[0] : segs.join('::');
+    // reflect::fields::<T>() and reflect::field_types_of::<T>(): the type argument is the whole
+    // input, so there is no value to read the type from. The interpreter has the declared fields
+    // in its own struct table, so the name in the type argument is enough.
+    if (stdKey === 'reflect::fields' || stdKey === 'reflect::field_types_of') {
+      const t = e.typeArgs && e.typeArgs[0];
+      const name = t && (t.name ?? t.type ?? null);
+      const info = name && this.env && this.env.structs ? this.env.structs.get(name) : null;
+      const fields = info && info.node && info.node.fields ? info.node.fields : null;
+      if (!fields) throw new Trap('reflect', `${stdKey} needs a struct type, and '${name ?? '?'}' is not one`, e);
+      if (stdKey === 'reflect::fields') return () => ({ $vec: fields.map((f) => f.name) });
+      return () => ({ $vec: fields.map((f) => ty.syntaxTypeText(f.ty)) });
+    }
     if (segs.length >= 2 && Object.hasOwn(STD_IMPL, stdKey)) {
       return (args) => {
         try {
