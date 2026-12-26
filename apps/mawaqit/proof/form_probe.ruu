@@ -9,7 +9,7 @@
 // for a substitution, or it asked a face whose substitution table it cannot reach.
 //
 // This is the control for the instrument the app now carries (kitfont::face_facts and
-// kitfont::form_probe, printed by the app's glyph dump on the device). The embedded Amiri joins on
+// formprobe::form_probe, printed by the app's glyph dump on the device). The embedded Amiri joins on
 // the host, so the same lines printed here for it are what a face that CAN substitute looks like;
 // the Latin subset is the red direction, a face with no GSUB at all, where every glyph comes back
 // at its cmap id and same_cmap equals the glyph count.
@@ -17,6 +17,7 @@ import ttf;
 import font_plex;
 import font_data;
 import kitfont;
+import formprobe;
 
 fn load(chunks: Vec<string>) -> ttf::Font {
   var s = "";
@@ -35,10 +36,10 @@ fn main() {
   print("probe face=plex " + kitfont::face_facts(&plex));
   // بب: the first letter must take the initial form and the second the final form, so a face that
   // substitutes answers with two different ids. A face that does not answers with one id twice.
-  print("probe word=bb " + kitfont::form_probe(&amiri, "بب", 40));
-  print("probe word=bdb " + kitfont::form_probe(&amiri, "ببب", 40));
-  print("probe word=baad " + kitfont::form_probe(&amiri, "بعد", 40));
-  print("probe word=janoob " + kitfont::form_probe(&amiri, "جنوب", 40));
-  print("probe word=shuruq " + kitfont::form_probe(&amiri, "الشروق", 40));
-  print("probe word=latin " + kitfont::form_probe(&plex, "Ab", 40));
+  print("probe word=bb " + formprobe::form_probe(&amiri, "بب", 40));
+  print("probe word=bdb " + formprobe::form_probe(&amiri, "ببب", 40));
+  print("probe word=baad " + formprobe::form_probe(&amiri, "بعد", 40));
+  print("probe word=janoob " + formprobe::form_probe(&amiri, "جنوب", 40));
+  print("probe word=shuruq " + formprobe::form_probe(&amiri, "الشروق", 40));
+  print("probe word=latin " + formprobe::form_probe(&plex, "Ab", 40));
 }

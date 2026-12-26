@@ -27,6 +27,7 @@ import shape;
 import bidi;
 import fittext;
 import startup;
+import formprobe;
 import prayer;
 import places;
 import fixture;
@@ -201,7 +202,7 @@ fn dump_glyphs(fk: &kitfont::FontKit, px: int64) {
   forms.push("جنوب");
   var fi: uint64 = 0;
   while fi < forms.len() {
-    print("mawaqit form word=" + forms[fi] + " " + kitfont::form_probe(&fk.fr, forms[fi], px));
+    print("mawaqit form word=" + forms[fi] + " " + formprobe::form_probe(&fk.fr, forms[fi], px));
     fi += 1;
   }
   var words: Vec<string> = Vec::new();

@@ -148,29 +148,6 @@ pub fn face_facts(f: &ttf::Font) -> string {
     + " cmap4=" + to_string(f.cmap4) + " cmap12=" + to_string(f.cmap12);
 }
 
-// One word, every glyph the renderer gets, with the cmap's own id for the same code point beside
-// it. same_cmap counts the glyphs the shaper left at the face's own id: a word where that equals
-// the glyph count is a word nothing substituted - the face answered the isolated form for every
-// letter, which is what an unjoined line looks like at the glyph level.
-pub fn form_probe(f: &ttf::Font, word: string, px: int64) -> string {
-  if !f.ok { return "no_face"; }
-  let lay = shape::layout_rtl(f, word, 0, 0, px);
-  let cps = kittext::codepoints(word);
-  var same: int64 = 0;
-  var s = "glyphs=" + to_string(lay.len() as int64 / 3) + " cps=" + to_string(cps.len() as int64) + " |";
-  var i: uint64 = 0;
-  while i < lay.len() {
-    let gid = lay[i];
-    let idx = i / 3;
-    var cm: int64 = 0 - 1;
-    if idx < cps.len() { cm = ttf::glyph_id(f, cps[idx]) as int64; }
-    if gid == cm { same += 1; }
-    s = s + " (" + to_string(idx as int64) + " gid=" + to_string(gid) + " cmap=" + to_string(cm) + ")";
-    i += 3;
-  }
-  return s + " same_cmap=" + to_string(same);
-}
-
 pub fn itemize_fonts(k: &FontKit, t: string) -> string {
   let ch = chain_of(k);
   let cps = kittext::codepoints(t);

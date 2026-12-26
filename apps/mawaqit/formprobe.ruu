@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// form_probe: one word, every glyph the renderer gets, with the cmap's own id beside it.
+//
+// THIS LIVES IN THE APP, NOT IN kitfont, and the reason is a rule this repository enforces:
+// tests/one_text_path.test.js scans compiler/stdruu and engine/gpu for direct calls to the text layer
+// and requires each one to go through font:: or be named in its NAMED map with a reason. A glyph dump
+// is not a draw and cannot go through font:: - it needs the glyph ids the shaper produced - so naming
+// the whole of kitfont.ruu would have exempted the text-metrics module from the rule about text. The
+// diagnostic moved here instead, where the rule does not apply and where the only caller lives.
+import ttf;
+import kittext;
+import shape;
+
+// One word, every glyph the renderer gets, with the cmap's own id for the same code point beside
+// it. same_cmap counts the glyphs the shaper left at the face's own id: a word where that equals
+// the glyph count is a word nothing substituted - the face answered the isolated form for every
+// letter, which is what an unjoined line looks like at the glyph level.
+pub fn form_probe(f: &ttf::Font, word: string, px: int64) -> string {
+  if !f.ok { return "no_face"; }
+  let lay = shape::layout_rtl(f, word, 0, 0, px);
+  let cps = kittext::codepoints(word);
+  var same: int64 = 0;
+  var s = "glyphs=" + to_string(lay.len() as int64 / 3) + " cps=" + to_string(cps.len() as int64) + " |";
+  var i: uint64 = 0;
+  while i < lay.len() {
+    let gid = lay[i];
+    let idx = i / 3;
+    var cm: int64 = 0 - 1;
+    if idx < cps.len() { cm = ttf::glyph_id(f, cps[idx]) as int64; }
+    if gid == cm { same += 1; }
+    s = s + " (" + to_string(idx as int64) + " gid=" + to_string(gid) + " cmap=" + to_string(cm) + ")";
+    i += 3;
+  }
+  return s + " same_cmap=" + to_string(same);
+}
