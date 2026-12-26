@@ -7,8 +7,14 @@
 // field's type and the schema changes with it; change the handler's parameter and it stops
 // compiling.
 //
-// LIMIT, and it is the first thing a caller will hit: the parameter struct must be FLAT. A nested
-// struct reports its own name, not its fields, so its shape cannot be described yet.
+// A field whose type is another struct is described from that struct's own declaration, once the
+// caller names it in the registry: `describe("Filter", reflect::fields::<Filter>(),
+// reflect::field_types_of::<Filter>())`. That is the whole of what a nested type costs - one line
+// per type, no schema text, nothing that can drift from the declaration. A type the caller has not
+// named is still described as a bare object, and the schema says so rather than guessing.
+//
+// A type that contains itself (directly or through another registered type) stops at a depth of
+// four rather than recursing forever: past that the field is described as a bare object.
 
 fn base(t: string) -> string {
   let parts = string::split(t, "<");
@@ -60,7 +66,71 @@ pub fn schema_for(t: string) -> string {
   return "\{\"type\":\"" + kind + "\"\}";
 }
 
-// The JSON Schema object for a flat parameter struct, built from its declared fields in order.
+// One nested type, described from its own declaration. The caller builds these with
+// reflect::fields::<T>() and reflect::field_types_of::<T>(), which read the type and not a value.
+pub struct TypeInfo {
+  name: string,
+  fields: Vec<string>,
+  types: Vec<string>,
+}
+
+pub fn describe(name: string, fields: Vec<string>, types: Vec<string>) -> TypeInfo {
+  return TypeInfo { name: name, fields: fields, types: types };
+}
+
+fn lookup_type(registry: &Vec<TypeInfo>, name: string) -> ?TypeInfo {
+  for i in 0..registry.len() {
+    if registry[i].name == name { return registry[i]; }
+  }
+  return none;
+}
+
+// The schema for a type that may be registered, at a bounded depth. An unregistered struct is a
+// bare object; a registered one is expanded field by field, and its own fields recurse the same way.
+fn schema_deep(t: string, registry: &Vec<TypeInfo>, depth: uint64) -> string {
+  var declared = t;
+  if string::contains(declared, "?") { declared = string::replace(declared, "?", ""); }
+  let kind = json_type(declared);
+  let element = inner(declared);
+  if kind == "array" && element != "" {
+    return "\{\"type\":\"array\",\"items\":" + schema_deep(element, registry, depth) + "\}";
+  }
+  if kind == "object" {
+    let found = lookup_type(registry, declared);
+    if found != none {
+      let info = found ?? TypeInfo { name: declared, fields: Vec::new(), types: Vec::new() };
+      if depth < 4 { return object_schema(&info.fields, &info.types, registry, depth + 1); }
+    }
+  }
+  return "\{\"type\":\"" + kind + "\"\}";
+}
+
+// An object schema from a list of names and declared types, which is the same shape whether the
+// list came from a value's struct or from a registered type.
+pub fn object_schema(names: &Vec<string>, types: &Vec<string>, registry: &Vec<TypeInfo>, depth: uint64) -> string {
+  var props = "";
+  var req = "";
+  for i in 0..names.len() {
+    if i > 0 { props += ","; }
+    props += "\"" + names[i] + "\":" + schema_deep(types[i], registry, depth);
+    if required_field(types[i]) {
+      if len(req) > 0 { req += ","; }
+      req += "\"" + names[i] + "\"";
+    }
+  }
+  return "\{\"type\":\"object\",\"properties\":\{" + props + "\},\"required\":[" + req + "]}";
+}
+
+// The tool description with nested types described: the parameter struct's own fields, and any
+// registered type it names expanded in place.
+pub fn tool_with<T>(name: string, description: string, args: T, registry: &Vec<TypeInfo>) -> string {
+  let names = reflect::field_names(args);
+  let types = reflect::field_types(args);
+  return "\{\"name\":\"" + name + "\",\"description\":\"" + description + "\",\"parameters\":" + object_schema(&names, &types, registry, 0) + "\}";
+}
+
+// The JSON Schema object for a parameter struct on its own, without a registry: a field whose type
+// is another struct stays a bare object. tool_with is the one that expands nested types.
 pub fn parameters<T>(args: T) -> string {
   let names = reflect::field_names(args);
   let types = reflect::field_types(args);

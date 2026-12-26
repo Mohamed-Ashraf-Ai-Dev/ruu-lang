@@ -62,10 +62,23 @@ and types come from `reflect::field_types` on the argument struct:
 | `Vec<Vec<int64>>` | `{"type":"array","items":{"type":"array","items":{"type":"integer"}}}` |
 | `?uint64` | `{"type":"integer"}`, and the field is not in `required` |
 
-**The limit, stated:** the parameter struct must be flat. A field whose type is another struct is
-described as `{"type":"object"}` with no properties, because the field names of a nested type are
-not available at the point the schema is built. Describing nested structs needs reflection over a
-value's fields at depth, which the language does not have yet.
+**A nested struct is described from its own declaration**, once the caller names it:
+
+    var reg: Vec<agent_tool::TypeInfo> = Vec::new();
+    reg.push(agent_tool::describe("Filter", reflect::fields::<Filter>(), reflect::field_types_of::<Filter>()));
+    print(agent_tool::tool_with("search", "Search with filters", SearchArgs { query: "", filters: Vec::new(), limit: none }, &reg));
+
+`reflect::fields::<T>()` and `reflect::field_types_of::<T>()` take the type itself and no value, which
+is what makes this possible: the schema builder has a field whose declared type is `Filter` and no
+`Filter` to hand the language. The result expands the type in place, with the same rules as the top
+level:
+
+    "filters":{"type":"array","items":{"type":"object","properties":{"field":{"type":"string"},
+    "value":{"type":"string"},"negate":{"type":"boolean"}},"required":["field","value"]}}
+
+One line per nested type, no schema text, nothing that can drift from the declaration. A type the
+caller has not named is still described as a bare object, and the schema says so rather than
+guessing. A type that contains itself stops at a depth of four instead of recursing forever.
 
 ## What has run, and what has not
 
