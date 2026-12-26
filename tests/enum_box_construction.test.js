@@ -5,10 +5,15 @@
 // question for any enum: if every mention is a match scrutinee or a field read, nothing can carry the
 // box out of the block, so the block's end frees it.
 //
-// THE TWELVE ROWS ARE THE ITEM, and the two plain-local controls are the sharpest line in it:
-//   `let e: P = P::A(i)` in a loop  1.00 block / 16.00 B before this commit, 0.00 / 0.00 after
-//   `let e: E = E::A` in a loop     2.00 blocks / 16.00 B before, 1.00 / 8.00 after - the box goes,
-//                                   and what is left is the CLONE, which is the next change
+// THE TWELVE ROWS ARE THE ITEM, and the two plain-local controls are the sharpest line in it. Two
+// commits moved them, and the rows below are what both did together:
+//   `let e: E = E::A` in a loop     2.00 blocks / 16.00 B  ->  1.00 / 8.00  ->  0.00 / 0.00
+//   `let e: P = P::A(i)` in a loop  1.00 block  / 16.00 B  ->  0.00 / 0.00  ->  0.00 / 0.00
+// The first arrow is the box free at the end of the block. The second is a construction being fresh, so
+// the unit variant is not cloned - and it moved THREE rows, not the seven that carry a clone call: the
+// four left at 1.00 clone a CALL RESULT at the let (`let e: E = mkE(i)`), which is a different
+// freshness question and a different site. The rows that are not bindings still carry the box and are
+// pinned here so the field, argument and element owners see them move.
 // A row that reads zero has to be shown to allocate, and for `payload_plain_local` that evidence is the
 // RED-BEFORE measurement in the commit that moved it - the same fixture reads 1.00 block / 16.00 B on
 // the parent tree - not an assertion in this file: mtrack_live.c reports the blocks still live, not the
@@ -40,18 +45,18 @@ const zigOk = (() => { try { execFileSync(process.env.RUU_ZIG || 'zig', ['versio
 // n=4000; allocs is asserted to GROW, so a zero slope cannot come from a program that allocated
 // nothing.
 const ROWS = {
-  unit_plain_local:    { blocks: 1, bytes: 8,  note: 'the box goes; the 1.00 left is the clone' },
-  unit_field_init:     { blocks: 2, bytes: 16, note: 'not a binding: the box goes into a struct field' },
-  unit_call_arg:       { blocks: 2, bytes: 16, note: 'not a binding: the box is passed to a callee' },
-  unit_vec_push:       { blocks: 1, bytes: 8,  note: 'not a binding: the box is stored in a Vec element' },
-  unit_return_let:     { blocks: 1, bytes: 8,  note: 'the box goes; the 1.00 left is the clone' },
-  unit_if_let:         { blocks: 1, bytes: 8,  note: 'the box goes; the 1.00 left is the clone' },
-  payload_plain_local: { blocks: 0, bytes: 0,  note: 'THE CONTROL THAT MOVED TO ZERO: box freed, nothing else allocated' },
+  unit_plain_local:    { blocks: 0, bytes: 0,  note: 'box freed AND not cloned: flat at both sizes' },
+  unit_field_init:     { blocks: 1, bytes: 8,  note: 'not a binding: the box goes into a struct field; the clone of it is gone' },
+  unit_call_arg:       { blocks: 1, bytes: 8,  note: 'not a binding: the box is passed to a callee; the clone of it is gone' },
+  unit_vec_push:       { blocks: 1, bytes: 8,  note: 'not a binding: the box is stored in a Vec element, and nothing cloned it' },
+  unit_return_let:     { blocks: 1, bytes: 8,  note: 'the box is freed; what is left is the clone of the CALL RESULT, a different freshness question' },
+  unit_if_let:         { blocks: 1, bytes: 8,  note: 'the box is freed; what is left is the clone of the CALL RESULT, a different freshness question' },
+  payload_plain_local: { blocks: 0, bytes: 0,  note: 'box freed; never cloned' },
   payload_field_init:  { blocks: 1, bytes: 16, note: 'not a binding: the box goes into a struct field' },
   payload_call_arg:    { blocks: 1, bytes: 16, note: 'not a binding: the box is passed to a callee' },
   payload_vec_push:    { blocks: 1, bytes: 16, note: 'not a binding: the box is stored in a Vec element' },
-  payload_return_let:  { blocks: 1, bytes: 16, note: 'the box goes; the 1.00 left is the clone' },
-  payload_if_let:      { blocks: 1, bytes: 16, note: 'the box goes; the 1.00 left is the clone' },
+  payload_return_let:  { blocks: 1, bytes: 16, note: 'the box is freed; what is left is the clone of the CALL RESULT' },
+  payload_if_let:      { blocks: 1, bytes: 16, note: 'the box is freed; what is left is the clone of the CALL RESULT' },
 };
 
 test('an enum local owns its box: twelve rows, two sizes, and the program allocates', { timeout: 600000 }, () => {
