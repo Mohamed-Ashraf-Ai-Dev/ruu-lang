@@ -54,3 +54,24 @@ test('RED when it cannot see any entries, because that is not the same as the qu
   assert.equal(v.status, 1, v.out);
   assert.match(v.out, /no entries found/);
 });
+
+test('RED when a live entry names no branch ref and no .patch/.bundle, because a note is not a position', () => {
+  // The check cannot tell whether the ORDER names something it cannot see, so it must say so rather
+  // than skip it. This is the defect that let an entry called "tools/identity-check" go unexamined.
+  const v = check(live('fix/aaa', '- READY: fix/aaa\n- READY: the identity rule at branch-cut time'));
+  assert.equal(v.status, 1, v.out);
+  assert.match(v.out, /could not examine them/);
+  assert.match(v.out, /the identity rule at branch-cut time/);
+});
+
+test('RED when the ORDER names a ref that no live entry names, because that is a ghost position', () => {
+  const v = check(live('fix/aaa -> fix/ghost', '- READY: fix/aaa'));
+  assert.equal(v.status, 1, v.out);
+  assert.match(v.out, /ghost position/);
+  assert.match(v.out, /fix\/ghost/);
+});
+
+test('GREEN when an OWED block names work that has no branch yet, because owed is not a position', () => {
+  const v = check(`${live('fix/aaa', '- READY: fix/aaa')}\nOWED, NO REF YET:\n- a thing nobody has cut yet\n\nBASE CHECK: fine\n`);
+  assert.equal(v.status, 0, v.out);
+});

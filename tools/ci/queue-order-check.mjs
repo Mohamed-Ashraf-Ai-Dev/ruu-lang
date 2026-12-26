@@ -24,7 +24,7 @@ const order = lines.filter((l) => /^ORDER\b/.test(l)).join('\n');
 // A branch ref has a slash (fix/..., feat/...), and a few entries are named without one (the canvas
 // re-cut is canvas-units-recut). Both count: what matters is that the ORDER line names the thing the
 // entry line names, not the shape of the name.
-const REF = /\b(?:(?:fix|feat|leak|indep|libs|guard)\/[A-Za-z0-9._\/-]+[A-Za-z0-9]|canvas-units[A-Za-z0-9._-]*)/g;
+const REF = /\b(?:(?:fix|feat|leak|indep|libs|guard)[-\/][A-Za-z0-9._\/-]+[A-Za-z0-9]|canvas-units[A-Za-z0-9._-]*)/g;
 const FILE = /\b[A-Za-z0-9._-]+\.(?:patch|bundle)\b/g;
 
 // A landed or explicitly held item is not a queue position, so it is not an omission: the ORDER line
@@ -33,11 +33,24 @@ const SETTLED = /\b(LANDED|HELD|refuted|SUPERSEDED|DO NOT)\b/i;
 const SHA = /\b[0-9a-f]{12,40}\b/g;
 const entries = [];
 const settled = [];
+const unexamined = [];
+// THE OWED BLOCK IS PROSE, NOT POSITIONS. Items there have no branch yet - that is what "owed" means -
+// so the no-ref rule does not apply to them; it applies to the LIVE ENTRIES list, which is where a
+// queue position lives. The block ends at the next line that is neither blank nor a bullet.
+let owed = false;
 for (const line of live) {
+  if (/^OWED\b/.test(line)) { owed = true; continue; }
+  if (owed && line.trim() && !/^\s*-\s/.test(line)) owed = false;
+  if (owed) continue;
   if (!/^\s*-\s/.test(line)) continue;
   if (SETTLED.test(line)) { for (const r of new Set([...(line.match(REF) ?? []), ...(line.match(FILE) ?? [])])) settled.push(r); continue; }
   const refs = [...(line.match(REF) ?? []), ...(line.match(FILE) ?? [])];
-  if (refs.length === 0) continue;
+  // AN ENTRY WITH NO REF IS NOT CHECKED, AND PASSING OVER SOMETHING UNEXAMINED IS THE DEFECT THIS
+  // FILE EXISTS TO CATCH. A live bullet that names no branch ref and no .patch/.bundle is a NOTE: the
+  // check cannot tell whether the ORDER names it, so it says so out loud instead of skipping it. Not
+  // hypothetical - an entry written as "tools/identity-check" was invisible to this check, and the
+  // count went from 24 to 25 only when the branch was renamed fix/identity-check.
+  if (refs.length === 0) { unexamined.push(line.trim().slice(0, 110)); continue; }
   const shas = line.match(SHA) ?? [];
   for (const r of new Set(refs)) entries.push({ token: r, shas, line: line.trim().slice(0, 110) });
 }
@@ -50,8 +63,25 @@ if (!order) {
   process.exit(1);
 }
 const missing = entries.filter((e) => !order.includes(e.token) && !e.shas.some((sh) => order.includes(sh)));
+// THE SAME DISAGREEMENT FROM THE OTHER END: a ref the ORDER names that no live entry names is a ghost
+// position - the entry was deleted or renamed and the ORDER still points at it, and the queue is read
+// from the ORDER line, so a ghost is executed.
+const liveTokens = new Set([...entries.map((e) => e.token), ...settled]);
+const ghosts = [...new Set([...(order.match(REF) ?? []), ...(order.match(FILE) ?? [])])].filter((t) => !liveTokens.has(t));
 for (const r of settled) console.log(`settled  ${r}`);
 for (const e of entries) console.log(`${missing.includes(e) ? 'MISSING' : 'in order'}  ${e.token}`);
+if (unexamined.length) {
+  console.error(`queue-order-check: FAIL - ${unexamined.length} live entries name no branch ref and no .patch/.bundle, so this check could not examine them:`);
+  for (const u of unexamined) console.error(`  "${u}"`);
+  console.error('name the branch or the file the entry is about; an entry this check cannot examine is not a pass');
+  process.exit(1);
+}
+if (ghosts.length) {
+  console.error(`queue-order-check: FAIL - ${ghosts.length} refs in the ORDER line match no live entry, so the ORDER points at a ghost position:`);
+  for (const g of ghosts) console.error(`  ${g}`);
+  console.error('a deleted or renamed entry must leave the ORDER line with it');
+  process.exit(1);
+}
 if (missing.length) {
   console.error(`queue-order-check: FAIL - ${missing.length} of ${entries.length} live entries are not in the ORDER line, so they are notes and not positions:`);
   for (const e of missing) console.error(`  ${e.token}  <- "${e.line}"`);
