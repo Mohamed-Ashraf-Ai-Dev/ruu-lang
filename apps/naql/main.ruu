@@ -382,7 +382,7 @@ fn tap(a: &mut state::App, w: int32, h: int32, x: int64, y: int64) {
       a.screen = state::HOME;
     }
   } else if a.screen == state::SENDING || a.screen == state::RECEIVING {
-    if ui::hit(ui::m3_cancel_rect(w, h, string::byte_len(a.digest) > 0), x, y) { cancel_transfer(a); }
+    if ui::hit(ui::m3_cancel_rect(w, h), x, y) { cancel_transfer(a); }
   }
 }
 

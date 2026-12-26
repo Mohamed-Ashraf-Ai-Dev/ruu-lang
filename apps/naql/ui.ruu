@@ -107,30 +107,33 @@ pub fn cancel_rect(w: int32, h: int32) -> Rect {
 }
 // The M3 screens measure themselves from their content, so their targets come from the same
 // arithmetic the drawing uses. A rect that is written twice is a rect that drifts.
+pub fn m3_send_card_h(w: int32) -> int32 {
+  return k(w, 260) + k(w, 260) + k(w, 2);
+}
 pub fn m3_send_top(w: int32, h: int32) -> int32 {
-  let card_h = k(w, 260) + k(w, 240) + k(w, 2);
-  let block_h = card_h + k(w, 50) + k(w, 60) + k(w, 40) + k(w, 128);
+  let block_h = m3_send_card_h(w) + k(w, 50) + k(w, 60) + k(w, 40) + k(w, 128);
   return k(w, 144) + (h - k(w, 144) - k(w, 160) - block_h) / 2;
 }
 pub fn m3_send_file_rect(w: int32, h: int32) -> Rect {
   return Rect { x: m3m(w), y: m3_send_top(w, h), w: m3cw(w), h: k(w, 260) };
 }
 pub fn m3_send_addr_rect(w: int32, h: int32) -> Rect {
-  return Rect { x: m3m(w), y: m3_send_top(w, h) + k(w, 260), w: m3cw(w), h: k(w, 240) };
+  return Rect { x: m3m(w), y: m3_send_top(w, h) + k(w, 260), w: m3cw(w), h: k(w, 260) };
 }
 pub fn m3_send_go_rect(w: int32, h: int32) -> Rect {
-  return Rect { x: m3m(w), y: m3_send_top(w, h) + k(w, 260) + k(w, 240) + k(w, 2) + k(w, 50) + k(w, 60) + k(w, 40), w: m3cw(w), h: k(w, 128) };
+  return Rect { x: m3m(w), y: m3_send_top(w, h) + m3_send_card_h(w) + k(w, 50) + k(w, 60) + k(w, 40), w: m3cw(w), h: k(w, 128) };
 }
-pub fn m3_prog_card_h(w: int32, has_dig: bool) -> int32 {
-  let dh = if has_dig { k(w, 260) } else { 0 as int32 };
-  return k(w, 40) + k(w, 130) + k(w, 132) * 4 + dh + k(w, 40);
+// The digest band is reserved whether or not the digest has arrived yet. A control that jumps while
+// an operation is running is a control a thumb misses.
+pub fn m3_prog_card_h(w: int32) -> int32 {
+  return k(w, 40) + k(w, 130) + k(w, 132) * 4 + k(w, 260) + k(w, 40);
 }
-pub fn m3_prog_top(w: int32, h: int32, has_dig: bool) -> int32 {
-  let block_h = k(w, 300) + m3_prog_card_h(w, has_dig) + k(w, 60) + k(w, 144);
+pub fn m3_prog_top(w: int32, h: int32) -> int32 {
+  let block_h = k(w, 300) + m3_prog_card_h(w) + k(w, 60) + k(w, 144);
   return k(w, 144) + (h - k(w, 144) - k(w, 140) - block_h) / 2;
 }
-pub fn m3_cancel_rect(w: int32, h: int32, has_dig: bool) -> Rect {
-  return Rect { x: m3m(w), y: m3_prog_top(w, h, has_dig) + k(w, 300) + m3_prog_card_h(w, has_dig) + k(w, 60), w: m3cw(w), h: k(w, 144) };
+pub fn m3_cancel_rect(w: int32, h: int32) -> Rect {
+  return Rect { x: m3m(w), y: m3_prog_top(w, h) + k(w, 300) + m3_prog_card_h(w) + k(w, 60), w: m3cw(w), h: k(w, 144) };
 }
 pub fn m3_result_done_rect(w: int32, h: int32) -> Rect {
   return Rect { x: m3m(w), y: h - k(w, 180) - k(w, 128), w: m3cw(w), h: k(w, 128) };
@@ -965,8 +968,8 @@ pub fn send_m3(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &st
   let lx = m3m(w) + pad;
   let rx = m3rt(w) - pad;
   let row1 = k(w, 260);
-  let row2 = k(w, 240);
-  let card_h = row1 + row2 + k(w, 2);
+  let row2 = k(w, 260);
+  let card_h = m3_send_card_h(w);
   let hint_h = k(w, 60);
   let btn_h = k(w, 128);
   let top = m3_send_top(w, h);
@@ -990,13 +993,13 @@ pub fn send_m3(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &st
   let ay = top + row1;
   fonts::ar_right(c, f, "عنوان الجهاز المستلم", rx, ay + k(w, 60) + fonts::ar_base(f, 0, dp(w, m3::label_medium())), dp(w, m3::label_medium()), m3::on_surface_variant());
   if string::byte_len(a.peer) == 0 {
-    fonts::ar_right(c, f, if a.editing { "اكتب العنوان…" } else { "اضغط واكتب العنوان" }, rx, ay + k(w, 158) + fonts::ar_base(f, 0, dp(w, m3::title_medium())), dp(w, m3::title_medium()), m3::on_surface_variant());
+    fonts::ar_right(c, f, if a.editing { "اكتب العنوان…" } else { "اضغط واكتب العنوان" }, rx, ay + k(w, 168) + fonts::ar_base(f, 0, dp(w, m3::headline_small())), dp(w, m3::headline_small()), m3::on_surface_variant());
   } else {
-    fonts::en_left(c, f, a.peer, lx, ay + k(w, 158) + fonts::en_base(f, 0, dp(w, m3::title_medium())), dp(w, m3::title_medium()), m3::on_surface());
+    fonts::en_left(c, f, a.peer, lx, ay + k(w, 168) + fonts::en_base(f, 0, dp(w, m3::headline_small())), dp(w, m3::headline_small()), m3::on_surface());
   }
   if a.editing {
-    let cw2 = fonts::en_width(f, a.peer, dp(w, m3::title_medium()));
-    gfx::fill_rect(c, lx + k(w, 4) + cw2, ay + k(w, 134), k(w, 4), k(w, 56), m3::primary());
+    let cw2 = fonts::en_width(f, a.peer, dp(w, m3::headline_small()));
+    gfx::fill_rect(c, lx + k(w, 4) + cw2, ay + k(w, 140), k(w, 4), k(w, 62), m3::primary());
   }
 
   let hsize = dp(w, m3::body_medium());
@@ -1029,10 +1032,10 @@ fn progress_m3(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &st
   let name_row = k(w, 130);
   let rh = k(w, 132);
   let has_dig = string::byte_len(a.digest) > 0;
-  let dh = if has_dig { k(w, 260) } else { 0 as int32 };
-  let card_h = m3_prog_card_h(w, has_dig);
+  let dh = k(w, 260);
+  let card_h = m3_prog_card_h(w);
   let above = k(w, 300);
-  let top = m3_prog_top(w, h, has_dig);
+  let top = m3_prog_top(w, h);
 
   // the number, then the bar, then the same card of measured values that home would use
   let psize = dp(w, m3::display_small());
@@ -1071,7 +1074,7 @@ fn progress_m3(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &st
   }
 
   // cancel belongs with the thing it cancels, and it is a button with a target, not a red word
-  let cr = m3_cancel_rect(w, h, has_dig);
+  let cr = m3_cancel_rect(w, h);
   m3_text_button(c, f, w, cr, "إلغاء", m3::error());
   if string::byte_len(a.error) > 0 {
     fonts::ar_right(c, f, a.error, m3rt(w), cr.y + cr.h + k(w, 50), dp(w, m3::body_medium()), m3::error());
