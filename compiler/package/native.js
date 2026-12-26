@@ -30,6 +30,10 @@ import { execFileSync } from 'node:child_process';
 import { readManifest } from './manifest.js';
 import { findProjectRoot } from './project.js';
 import { BackendEnvironmentRefusal } from '../backend/errors.js';
+import { fileURLToPath } from 'node:url';
+
+// The bionic header set the vendored archives are built against (compiler/backend/vendor/bionic/include).
+const BIONIC_INCLUDE = fileURLToPath(new URL('../backend/vendor/bionic/include/', import.meta.url));
 
 // The same cache root the vendored archives use, in the same order, so a machine has one place to
 // look, to fill, or to clear.
@@ -51,6 +55,11 @@ const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 function cacheKey(lib, triple, projectDir) {
   const h = createHash('sha256');
   h.update('triple\0' + triple + '\0');
+  // The build RECIPE is part of what the archive is, not just the declaration: an Android archive
+  // built freestanding against the bionic headers is a different library from one that somehow
+  // found another libc, so a changed recipe has to be a different cache directory rather than a
+  // stale hit.
+  h.update('recipe\0android-bionic-1\0');
   h.update('sources\0' + lib.sources.join('\0') + '\0');
   h.update('include\0' + lib.include.join('\0') + '\0');
   h.update('defines\0' + lib.defines.join('\0') + '\0');
@@ -158,6 +167,14 @@ function buildLibrary(lib, triple, suffix, projectDir, zig) {
       const obj = join(dir, src.replace(/[\\/]/g, '_') + '.o');
       const args = ['cc'];
       if (triple !== 'native') args.push('-target', triple);
+      // ZIG SHIPS NO BIONIC HEADERS, so an Android target has no <stdlib.h> of its own and a library
+      // that includes one fails with "fatal error: 'stdlib.h' file not found" - which is what the
+      // android example gate found. The tree already carries the answer the vendored archives use:
+      // one hand-written set of bionic declarations at compiler/backend/vendor/bionic/include, read
+      // freestanding, with the device's real libc.so resolving the symbols at load. Same flags as
+      // compiler/backend/vendor/stb/build.sh, so a project library and a vendored one are built the
+      // same way for the same target.
+      if (/-android$/.test(triple)) args.push('-ffreestanding', '-isystem', BIONIC_INCLUDE);
       args.push('-O2', '-fPIC', '-c', join(dir, src), '-o', obj);
       for (const inc of lib.include) args.push('-I' + join(dir, inc));
       for (const d of lib.defines) args.push('-D' + d);
