@@ -5,9 +5,15 @@ module, updated as gaps close. The rule for this file: every line is either **cl
 commit that closed it, or **open** with what a program cannot do today. A module that is fine gets
 one line saying so, so the absence of a gap is as visible as the gap.
 
-Last inventory: 401 functions across 23 `std/` modules, plus the bundled Ruu modules below. The registry
+Last inventory: 410 functions across 24 `std/` modules, plus the bundled Ruu modules below. The registry
 test in tests/stdlib_registry.test.js asserts this number, so it is a count and not an estimate.
 Counts come from `reg.define(` in `std/*.js` and `pub fn` in `compiler/stdruu/*.ruu`.
+
+EVERY NUMBER AND EVERY ABSENCE IN THIS FILE IS CHECKED. tests/stdlib_gaps.test.js reads the registry
+and the Ruu modules, then reads this file: a `**module (N)**` whose N is not the count the registry
+reports is a failure, and so is a `missing:` name that EXISTS. That direction is the point - the batch
+that adds a missing function turns this file red until the entry moves up to Closed, so the file cannot
+say a program cannot do something it can.
 
 ## Closed since this work started
 
@@ -71,47 +77,69 @@ two generators to agree.
 
 ## Open
 
+Each entry states the count the registry reports today and, where something is missing, the names a
+program would call to reach it. A `missing:` name is a claim that the function does not exist, and the
+check above holds it: the batch that adds one reds this file.
+
 ### Thin, in the order I would take them
 
-- **net (14).** No timeouts, no TLS story. `net::http_get`/`https_get`/`http_post` exist but a
-  program cannot bound how long they take, and there is no statement of what https actually does.
-  This is its own piece of work: timeouts that cancel, and a TLS answer that is stated rather than
-  assumed, or an explicit "cannot do it" instead of a socket that talks plaintext.
-- **os (5).** `args`, `env`, `exit`, `sleep`, `platform`. Still no `os::cwd`, no `os::home_dir`,
-  no `os::cpu_count`, no monotonic clock. A wasm build has no blocking sleep: that limitation is
-  stated in STDLIB.md rather than hidden.
-- **binary (20) plus `binio`.** Little endian, LEB128 varint with zigzag and crc32 now live in the
-  pure-Ruu `binio` module, so a file format or a frame can be read and written. Deflate and gzip are
-  closed (see the row above: `zip::`), so an HTTP body with `Content-Encoding: gzip` decodes. Still
-  missing: no base32, no bit-level read/write cursor.
-- **io (7).** `print`, `print_line`, `eprint`, `eprint_line`, `read_line`, `read_all`, `flush`.
-  No binary read/write from a file descriptor, no buffered reader for a large file.
-- **string (45).** The listed gaps are closed: normalization, case-insensitive compare and search, `split_whitespace`, `trim_matches`, `insert` and `remove` all exist now (see above and the `nfc` and `casefold` sections). Still missing: nothing that a program calls early; the remaining wants are `string::format` beyond the int form, and a `trim_matches`-style predicate variant that takes a function.
-  Grapheme clusters live in `unicode`, normalization in `nfc`, case-insensitive compare and search
-  in `casefold` (see above). Out of scope for now, with the reason: full case folding
-  (CaseFolding.txt status F, where one letter becomes two) and the Turkic mappings (status T) are
-  not what a program reaches for before the functions above, and adding them changes what
-  `fold` promises; NFKC/NFKD are compatibility normalization, a different transformation from the
-  NFC/NFD the string row asked for, and neither is called before the plain ones.
+- **net (17).** The three bounded waits landed - `net::http_get_ms`, `net::http_post_ms` and
+  `net::https_get_ms` (c58671c) - so a program can bound a request now, and `std::timeout` carries the
+  wait in its message. What is still missing is TLS: `net::https_get` and `net::https_get_ms` exist,
+  and what they do is stated in STDLIB.md rather than proven, so there is no surface a program can ask
+  whether the peer's certificate was checked.
+  missing: `net::tls_verify`, `net::tls_peer`
+- **binary (21) plus `binio` (13).** Little endian, LEB128 varint with zigzag and crc32 live in the
+  pure-Ruu `binio` module, so a file format or a frame can be read and written, and `zip::` closed
+  deflate and gzip. Still missing: base32, and a bit-level read/write cursor for the formats that are
+  not byte-aligned.
+  missing: `binary::base32_encode`, `binary::base32_decode`, `binary::bit_read`, `binary::bit_write`
 - **json (23).** `parse`, `stringify`, `stringify_pretty`, `get`, `at`, the typed accessors and the
-  constructors are all there. Missing: mutation (`set`/`remove`/`merge`), a path that writes, and
-  anything for a file too large to hold as a tree.
-- **image (8).** `decode`, `width`, `height`, `px`, `blit`, `blit_rect`, `blit_rect_scaled`, `free`.
-  No encode/save, no resize/filter, no pixel format conversion.
-- **rand (6).** `seed`, `int_in`, `pick`, `float01`, `bool`, `shuffle_int`. No float range, no
-  `shuffle` for strings or arbitrary values, no byte fill, no stated distribution beyond uniform.
-- **process (2).** `run`, `spawn`. No capture of stdout/stderr, no timeout, no kill, no wait with a
-  status. A program cannot supervise what it starts.
-- **time (13).** Clock and formatting; the date arithmetic now lives in `calendar`. Still no
-  duration type, no monotonic instant, no parsing of times other than ISO.
+  constructors are all there. Missing: mutation, so a tree cannot be edited after it is parsed.
+  missing: `json::set`, `json::remove`, `json::merge`
+- **io (7).** `print`, `print_line`, `eprint`, `eprint_line`, `read_line`, `read_all`, `flush`.
+  No binary read or write on a file descriptor, and no buffered reader for a file too large to read
+  at once.
+  missing: `io::read_bytes`, `io::write_bytes`, `io::buffered_reader`
+- **string (46).** The listed gaps closed: normalization, case-insensitive compare and search,
+  `split_whitespace`, `trim_matches`, `insert` and `remove` all exist (see the `nfc` and `casefold`
+  rows). Remaining wants: a general `format`, and a `trim_matches` that takes a predicate rather than
+  a set of characters.
+  missing: `string::format`, `string::trim_matches_if`
+  Grapheme clusters live in `unicode`, normalization in `nfc`, case-insensitive compare and search in
+  `casefold`. Out of scope for now, with the reason: full case folding (CaseFolding.txt status F,
+  where one letter becomes two) and the Turkic mappings (status T) are not what a program reaches for
+  before the functions above, and adding them changes what `fold` promises; NFKC/NFKD are
+  compatibility normalization, a different transformation from the NFC/NFD the string row asked for.
+- **image (10).** `decode`, `width`, `height`, `px`, `blit`, `blit_rect`, `blit_rect_scaled`,
+  `encode_png`, `encode_jpg`, `free`. Encoding is there; what is missing is geometry and format:
+  no resize, no filter, no pixel format conversion.
+  missing: `img::resize`, `img::convert`
+- **process (2).** `run`, `spawn`. A program can start something but cannot supervise it: no capture
+  of its output, no timeout, no kill, no wait that returns a status.
+  missing: `process::run_capture`, `process::kill`, `process::wait`
+- **rand (6).** `seed`, `int_in`, `pick`, `float01`, `bool`, `shuffle_int`. No float range, no shuffle
+  for strings or arbitrary values, no byte fill, and no stated distribution beyond uniform.
+  missing: `rand::float_in`, `rand::shuffle`, `rand::bytes`
+- **time (13).** Clock, ISO 8601 formatting and parsing, and the date arithmetic in `calendar` (17).
+  A duration type exists as its own module (`duration`, 22: `Duration`, `from_*`, `in_*`,
+  `plus`/`minus`/`negate`/`abs`/`compare`, `to_string`/`to_compact`), and the monotonic clock is
+  `os::monotonic_ms`. Still missing: an instant type that pairs a clock reading with a zone, and
+  parsing of any time form other than ISO 8601.
+  missing: `time::instant`, `time::parse_rfc2822`
 - **reflect (2).** `field_names`, `variant_name`. Thin by nature; note it and move on.
 
 ### Fine as they are
 
 - **math (41)** integers, decimals, money, the exact division and remainder family. No gap found.
-- **collections (51)**, plus `colls` (57), `iter` (35) and `heap` in Ruu. The map/set natives are
+- **collections (51)**, plus `colls` (64), `iter` (34) and `heap` (11) in Ruu. The map/set natives are
   O(1) and tested; the Ruu side has the algorithms a program writes by hand.
-- **sqlite (24)**, **fs (19)** with `files` on top, **path (9)**, **testing (11)**, **core (15)**.
+- **os (9).** `args`, `env`, `exit`, `sleep`, `platform`, and then `cwd`, `home_dir`, `cpu_count` and
+  `monotonic_ms` (54a8055), each answer checked against the process that produced it. A wasm build has
+  no blocking sleep and answers `os::no_cwd`: stated differences in STDLIB.md, not gaps.
+- **sqlite (24)**, **fs (24)** with `files` (10) on top, **path (9)**, **testing (11)**, **core (15)**.
+- **ffi (5)**, **mz (16)**, **rx (7)**, **sdl3 (7)**: the four binds, each as wide as the vendored
+  surface it exposes, and each with its backend story in STDLIB.md.
 - **text (23)** is not a string-helper module: it is the font and shaping surface (`font_load`,
   `shape`, the `run_*` accessors, glyph rendering). It is as wide as a font engine needs to be.
 
@@ -119,3 +147,9 @@ two generators to agree.
 
 Every batch of library work ends by adding its closed row and updating the open list, so the
 distance to "everything" is a list that shrinks rather than a feeling.
+
+And it is not kept by remembering to do that. tests/stdlib_gaps.test.js reads the registry, the Ruu
+modules and this file, and fails on a count that is not the count the source reports, on a `missing:`
+name that exists, and on a module named here that resolves to nothing. The direction that matters is
+the second one: the batch that adds a missing function turns this file red until the entry moves to
+Closed, so "a program cannot do this" cannot survive the commit that lets it.
