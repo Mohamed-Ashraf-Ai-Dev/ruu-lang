@@ -114,10 +114,14 @@ pub fn fmt_pct(done: int64, total: int64) -> string {
 
 // The first twelve hex characters of a digest, for a screen that has room for a fingerprint and
 // not for a proof.
+// First eight and last four, with an ellipsis between them: a fingerprint that is visibly SHORTENED
+// rather than silently cut, and whose two ends are what a person compares across two screens.
 pub fn short_digest(d: string) -> string {
-  if string::byte_len(d) <= 12 { return d; }
-  match string::slice(d, 0, 12) {
-    Ok(s) => { return s; }
-    Err(e) => { return d; }
-  }
+  let n = string::byte_len(d);
+  if n <= 14 { return d; }
+  var head = "";
+  var tail = "";
+  match string::slice(d, 0, 8) { Ok(s) => { head = s; }, Err(e) => {} }
+  match string::slice(d, n - 4, n) { Ok(s) => { tail = s; }, Err(e) => {} }
+  return head + ".." + tail;
 }
