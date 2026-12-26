@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// The interior of a rounded rect is full cover at any alpha, so filling it must cost the same per
+// pixel whether the colour is opaque or translucent. When it does not, the opaque interior has a
+// fast path the translucent one is not taking - and since a shadow in this language is a stack of
+// translucent rounded rects, every shadow in every app pays for it. That was true until 26 Dec
+// 2026: 13-14 ms against 0 ms on a 972x400 card, because the fast path was gated on
+// alpha(color) == 255. tests/draw_ratio.test.js is the guard; this is the program it times.
+import gfx;
+
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+
+fn main() {
+  var w: int32 = 0;
+  var h: int32 = 0;
+  unsafe { w = ruu_gfx_width() as int32; h = ruu_gfx_height() as int32; }
+  if w <= 0 || h <= 0 { w = 1080; h = 2400; }
+  let cw = (w * 9) / 10;
+  let ch = h / 6;
+  let card = gfx::rgb(241, 244, 250);
+  let shade = gfx::rgba(30, 40, 60, 20);
+  let reps: int64 = 20;
+  var c = gfx::new_canvas(w, h);
+  // one of each first, so a first-call cost lands outside the timed sections
+  gfx::fill_round_rect(&mut c, w / 20, 100, cw, ch, 24, card);
+  gfx::fill_round_rect(&mut c, w / 20, 400, cw, ch, 24, shade);
+  var i: int64 = 0;
+  let t0 = os::monotonic_ms();
+  while i < reps {
+    gfx::fill_round_rect(&mut c, w / 20, 100, cw, ch, 24, card);
+    i += 1;
+  }
+  let t1 = os::monotonic_ms();
+  var j: int64 = 0;
+  while j < reps {
+    gfx::fill_round_rect(&mut c, w / 20, 400, cw, ch, 24, shade);
+    j += 1;
+  }
+  let t2 = os::monotonic_ms();
+  print("fills reps=" + to_string(reps) + " opaque_ms=" + to_string(t1 - t0) + " translucent_ms=" + to_string(t2 - t1) + " px=" + to_string(cw * ch));
+}
