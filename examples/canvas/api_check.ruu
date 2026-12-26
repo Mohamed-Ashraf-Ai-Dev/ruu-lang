@@ -20,23 +20,12 @@ fn check_r1(name: string, ok: bool) {
   if canvas::device_pixel_ratio() == 1.0 { check(name, ok); } else { print("ratio-blind " + name); }
 }
 
-// THE NAMES ABOVE RATIO 1, and what each one means. Above ratio 1 this program prints
-// "ratio-blind <name>" for these and the test requires exactly this set, so the list is checked in
-// every run at 2 and 3 rather than trusted to a comment:
-//   draw_image canvas, draw_image_sub, draw_image decoded - the source bitmap of a drawn canvas or a
-//     decoded PNG is DEVICE sized, so draw_image draws it at device size through a context that scales
-//     by the ratio: at 2x the picture is twice as large as the logical rectangle it was given. A unit
-//     mismatch in the drawing path, not a property of this fixture, and the canvas-units work owns it.
-//   shadow drawn offset - shadowOffsetX/Y are applied in DEVICE space and are not scaled by the
-//     transform, so a shadow offset written in logical units lands at 1/ratio of where it was asked.
-//     Same class, same owner. (shadowBlur is device-space the same way and has its own row.)
-//   pattern tile 1, pattern repeats, pattern_transform scales tiles - THE SAME UNIT MISMATCH IN THE
-//     PATTERN PATH, and this is the argument, not a restatement: the pattern's source is a canvas made
-//     with create(10, 10), so its bitmap is 10 times the ratio device pixels wide, and a pattern paints
-//     that bitmap at one bitmap pixel per user unit. At 2x a tile meant to be ten logical pixels wide
-//     is twenty, so the red half covers logical 0..10 instead of 0..5 and the probe at (7,2) reads red
-//     where the scene says blue. If the canvas-units fix does not reach the pattern path, this is the
-//     same defect in a second place and belongs with it rather than here.
+// THE NAMES ABOVE RATIO 1: there are none now. This program prints "ratio-blind <name>" for a check
+// it cannot assert at a ratio, and tests/canvas_host.test.js requires that set to match the list it
+// declares, so a gap has to be named here rather than pass quietly. The three that used to be named -
+// the two pattern rows and pattern_transform - were a pattern painting a device-sized tile at one
+// bitmap pixel per user unit; the 1/ratio lives on the pattern's transform now and composes with a
+// program's own transform.
 //
 // WHAT USED TO BE ON THIS LIST AND IS NOT: in_path, in_stroke on line, path_contains and path_in_stroke.
 // They failed above ratio 1 because a hit test reads its point in the CANVAS's coordinate space - the
@@ -273,8 +262,8 @@ fn patterns() {
   let p = canvas::pattern(c, tile, "repeat");
   canvas::set_fill_pattern(c, p);
   canvas::fill_rect(c, 0.0, 0.0, 100.0, 100.0);
-  check_r1("pattern tile 1", red(px(c, 2, 2)) == 255 && blue(px(c, 7, 2)) == 255);
-  check_r1("pattern repeats", red(px(c, 52, 42)) == 255 && blue(px(c, 57, 42)) == 255);
+  check("pattern tile 1", red(px(c, 2, 2)) == 255 && blue(px(c, 7, 2)) == 255);
+  check("pattern repeats", red(px(c, 52, 42)) == 255 && blue(px(c, 57, 42)) == 255);
   let d = new_canvas();
   let q = canvas::pattern(d, tile, "no-repeat");
   canvas::set_fill_pattern(d, q);
@@ -283,7 +272,29 @@ fn patterns() {
   canvas::pattern_transform(p, 2.0, 0.0, 0.0, 2.0, 0.0, 0.0);
   canvas::clear(c);
   canvas::fill_rect(c, 0.0, 0.0, 100.0, 100.0);
-  check_r1("pattern_transform scales tiles", red(px(c, 8, 2)) == 255 && blue(px(c, 15, 2)) == 255);
+  check("pattern_transform scales tiles", red(px(c, 8, 2)) == 255 && blue(px(c, 15, 2)) == 255);
+  // THE ORDER OF THE TWO CALLS IS NOT PART OF THE CONTRACT. A program may set a pattern's transform
+  // before it hands the pattern to a context, or after; both orders mean the same thing to the
+  // program and must mean the same thing on the page. They are not one code path in the host - one
+  // composes before assignment, one mutates a pattern the context already holds - and a composition
+  // that only works when the transform arrives second is a bug no ratio check sees, because at
+  // ratio 1 the assignment's own scale is the identity and the transform is either kept or lost
+  // with nothing in between. So this asserts the pixels of both orders against each other, at every
+  // ratio: any host that overwrites a transform it was given first turns this row red at 1.
+  let o1 = new_canvas();
+  let p1 = canvas::pattern(o1, tile, "repeat");
+  canvas::pattern_transform(p1, 2.0, 0.0, 0.0, 2.0, 0.0, 0.0);
+  canvas::set_fill_pattern(o1, p1);
+  canvas::fill_rect(o1, 0.0, 0.0, 100.0, 100.0);
+  let o2 = new_canvas();
+  let p2 = canvas::pattern(o2, tile, "repeat");
+  canvas::set_fill_pattern(o2, p2);
+  canvas::pattern_transform(p2, 2.0, 0.0, 0.0, 2.0, 0.0, 0.0);
+  canvas::fill_rect(o2, 0.0, 0.0, 100.0, 100.0);
+  var same: bool = true;
+  var sx: int32 = 0;
+  while sx < 100 { if px(o1, sx, 25) != px(o2, sx, 25) { same = false; } sx += 1; }
+  check("pattern transform before or after assignment agree", same);
 }
 
 fn paths() {
@@ -458,6 +469,23 @@ fn shadows_and_compose() {
   canvas::fill_rect(c, 10.0, 10.0, 20.0, 20.0);
   check("shadow drawn offset", alpha(px(c, 40, 40)) == 255 && red(px(c, 40, 40)) == 0);
   canvas::clear_shadow(c);
+  // THE PENUMBRA IS LOGICAL PIXELS TOO. blur is applied in the output bitmap's space like the offset,
+  // so an unconverted value gives a penumbra 1/ratio of its width. This walks the row the rect's
+  // middle is on and measures how far the shadow still has ink past the rect's right edge, counting
+  // only where alpha is above 8 (3% of opaque), in LOGICAL pixels. blur 20 puts Chrome's own curve
+  // at 16 logical pixels at every ratio - measured 16 at 1, 2, 3 and 1.5 - while the same blur left
+  // unconverted reaches 16 at 1 (nothing to convert), 8 at 2, 5 at 3 and 11 at 1.5. The band is
+  // 13..20: it holds the curve with 3 px of slack at every ratio and excludes every defect value.
+  // At ratio 1 this row cannot fail - there is no conversion - so the ratios are what it asserts.
+  let sb = canvas::create_with(220, 120, true, true);
+  canvas::set_shadow(sb, "#000000", 20.0, 0.0, 0.0);
+  canvas::set_fill(sb, "#ff0000");
+  canvas::fill_rect(sb, 20.0, 20.0, 40.0, 40.0);
+  var reach: int32 = 0;
+  var bx: int32 = 60;
+  while bx < 180 { if alpha(px(sb, bx, 40)) > 8 { reach = bx - 60; } bx += 1; }
+  check("shadow blur is logical", reach > 13 && reach < 20);
+  canvas::clear_shadow(sb);
   canvas::clear(c);
   canvas::fill_rect(c, 10.0, 10.0, 20.0, 20.0);
   check("clear_shadow", px(c, 40, 40) == 0);

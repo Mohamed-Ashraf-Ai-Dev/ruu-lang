@@ -49,16 +49,23 @@ export function installCanvasHost(host, doc) {
   //     draw_image_sub's source rectangle. A bitmap's pixels are DEVICE pixels - a canvas's backing
   //     store, the PNG a canvas encodes, the PNG a decoder returns - so its logical size is its
   //     pixel size over the ratio. intrinsicOf/toLogical below are that conversion, once.
-  //   shadowOffsetX/Y                       logical -> device. The shadow offset is applied in the
-  //     output bitmap's space and NOT through the transform, so it has to be scaled by hand; an
-  //     unscaled logical offset landed at 1/ratio of where it was asked.
+  //   shadowOffsetX/Y and shadowBlur        logical -> device. Both are applied in the output
+  //     bitmap's space and NOT through the transform, so both have to be scaled by hand; an unscaled
+  //     logical offset landed at 1/ratio of where it was asked, and an unscaled blur is a penumbra
+  //     at 1/ratio of its width - measured at ratio 2 with blur 10, alpha 37/1/0 at logical
+  //     152/156/160 past the edge where ratio 1 gives 82/27/4. One rule, one place, both properties.
+  //   a pattern's tile                      device -> logical. A pattern is created from a canvas,
+  //     whose bitmap is ratio times its logical size, and it paints one bitmap pixel per user unit -
+  //     so a tile meant to be ten logical pixels wide is ten times the ratio. The pattern's own
+  //     transform carries 1/ratio, and a program's pattern_transform composes with it rather than
+  //     replacing it, so a program asking for a 2x tile still gets a 2x LOGICAL tile.
   //
   // canvas.ruu converts nothing. A wrapper there doing arithmetic on a coordinate would be a second
   // rule meeting this one in the middle, which is the thing this file exists to prevent.
   const intrinsicOf = (o) => [o.naturalWidth ?? o.width ?? 0, o.naturalHeight ?? o.height ?? 0];
   const toLogical = (c, n) => n / dprOf(cv(c));
   // Properties the browser applies in device space, so a program's logical value has to be scaled.
-  const DEVICE_PROPS = new Set(['shadowOffsetX', 'shadowOffsetY']);
+  const DEVICE_PROPS = new Set(['shadowOffsetX', 'shadowOffsetY', 'shadowBlur']);
   const sizeCanvas = (c, w, h) => {
     const r = ratio();
     // $c2w/$c2h, NOT $w/$h: the ui host keeps a node's handle index in `$h` (ui_host.js:48), so a
@@ -209,8 +216,22 @@ export function installCanvasHost(host, doc) {
     c2d_radial_gradient: (c, x0, y0, r0, x1, y1, r1) => keep(ctx(c).createRadialGradient(x0, y0, r0, x1, y1, r1)),
     c2d_conic_gradient: (c, a, x, y) => keep(ctx(c).createConicGradient(a, x, y)),
     c2d_gradient_stop: (g, off, css) => { grad(g).addColorStop(off, css); },
-    c2d_pattern: (c, src, rep) => keep(ctx(c).createPattern(el(src), rep)),
-    c2d_pattern_transform: (p, a, b, c1, d, e, f) => { of(p, CanvasPattern, 'a pattern').setTransform(new DOMMatrix([a, b, c1, d, e, f])); },
+    // A pattern's tile is a canvas, so it is ratio times its logical size; the 1/ratio lives on the
+    // pattern's transform, and a program's own transform composes with it (post-multiplied), so both
+    // orders - transform before the pattern is assigned and after - give the same result.
+    c2d_pattern: (c, src, rep) => {
+      const pat = ctx(c).createPattern(el(src), rep);
+      const r = dprOf(el(src));
+      // the ratio rides on the pattern object: the handle a program holds is a number, and a number
+      // is not a key a WeakMap takes.
+      if (pat) { pat.$c2r = r; pat.setTransform(new DOMMatrix().scale(1 / r)); }
+      return keep(pat);
+    },
+    c2d_pattern_transform: (p, a, b, c1, d, e, f) => {
+      const o = of(p, CanvasPattern, 'a pattern');
+      const r = o.$c2r ?? ratio();
+      o.setTransform(new DOMMatrix([a, b, c1, d, e, f]).scale(1 / r));
+    },
     // images
     c2d_image_load: (url) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.onerror = () => { i.$failed = true; }; i.src = url; return keep(i); },
     c2d_image_from_bytes: (b, mime) => { const i = new Image(); const u = URL.createObjectURL(new Blob([b], { type: mime })); i.$objUrl = u; i.onerror = () => { i.$failed = true; }; i.src = u; return keep(i); },

@@ -14,6 +14,15 @@
 // Path functions take either a canvas (its current path) or a path handle from path_new().
 // `ruu run` has no page: the first c2d_ call stops with a located host error.
 //
+// UNITS: every number a program gives or gets is a LOGICAL pixel. The host owns the device pixel
+// ratio and converts at the four places the two units meet - the backing store and the transform,
+// the pointer, a bitmap's own pixel size, and the two style properties Chrome applies in the output
+// bitmap's space instead of through the transform (shadowOffsetX/Y and shadowBlur) - plus a pattern's
+// tile, which is a bitmap like any other. So set_shadow(c, "#000", 20.0, 0.0, 0.0) draws a penumbra
+// 20 logical pixels wide at ratio 1, 2, 3 and 1.5, and a pattern made from a 10x10 canvas tiles 10
+// logical pixels at every ratio. get_image_data and put_image_data are the exception and stay in
+// DEVICE pixels by design: their argument is a pixel array, and a pixel is not a logical unit.
+//
 // Drawing text through font:: takes a sink (see the bottom of this file). A canvas::buffer_sink
 // batches into one upload per draw at a whole-number device ratio - 1, 2, 3, what a screen reports.
 // At a FRACTIONAL ratio (1.5 on a Windows display, or a zoomed browser) it draws through the
@@ -185,11 +194,11 @@ pub fn set_miter_limit(c: int32, v: float64) { c2d_set_num(c, "miterLimit", v); 
 pub fn set_line_dash(c: int32, csv: string) { c2d_set_line_dash(c, csv); }
 pub fn line_dash(c: int32) -> string { return c2d_get_line_dash(c); }
 pub fn set_line_dash_offset(c: int32, v: float64) { c2d_set_num(c, "lineDashOffset", v); }
-// dx and dy are LOGICAL pixels: the browser applies a shadow offset in the output bitmap's space,
-// not through the transform, so the host scales them by the ratio. blur is NOT converted - Chrome
-// applies a blur in device space too, so a logical blur radius comes out at 1/ratio of its size
-// (measured: a blur of 10 at ratio 2 is 5 logical pixels of penumbra). That is the same class of
-// defect as the offset was, and it is left alone here: a logical blur is its own row.
+// blur, dx and dy are all LOGICAL pixels. Chrome applies all three in the output bitmap's space and
+// not through the transform, so the host scales each by the ratio itself; an unconverted blur is a
+// penumbra at 1/ratio of its width, which is how it was wrong before. Measured with blur 20 on the
+// api_check page, the shadow's ink reaches 16 logical pixels past the rect at ratio 1, 2, 3 and 1.5,
+// and 8, 5 and 11 past it at ratios 2, 3 and 1.5 with the conversion removed.
 pub fn set_shadow(c: int32, css: string, blur: float64, dx: float64, dy: float64) {
   c2d_set_str(c, "shadowColor", css);
   c2d_set_num(c, "shadowBlur", blur);
@@ -313,6 +322,10 @@ pub fn conic_gradient(c: int32, start: float64, x: float64, y: float64) -> int32
 // offset runs 0.0 to 1.0.
 pub fn color_stop(g: int32, offset: float64, css: string) { c2d_gradient_stop(g, offset, css); }
 // src is a canvas or a loaded image. repeat: "repeat" | "repeat-x" | "repeat-y" | "no-repeat".
+// The tile is LOGICAL: a pattern made from a 10x10 canvas tiles every 10 logical pixels at any ratio,
+// because the host puts the 1/ratio on the pattern's own transform (a pattern paints one bitmap pixel
+// per user unit). pattern_transform composes with that 1/ratio rather than replacing it, and the two
+// calls may come in either order - transform before set_fill_pattern or after - with the same result.
 pub fn pattern(c: int32, src: int32, repeat: string) -> int32 { return c2d_pattern(c, src, repeat); }
 pub fn pattern_transform(p: int32, a: float64, b: float64, cc: float64, d: float64, e: float64, f: float64) { c2d_pattern_transform(p, a, b, cc, d, e, f); }
 

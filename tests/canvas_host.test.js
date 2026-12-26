@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { dumpPageWhenReady, GL_ARGS } from './_chrome_page.mjs';
-import { RATIOS, ratioName, chromeArgsForRatio } from './_render_ratios.mjs';
+import { RATIOS, FRACTIONAL_RATIOS, ratioName, chromeArgsForRatio } from './_render_ratios.mjs';
 import { classifyCanvasFailure, captureCanvasDump } from './_canvas_failure.mjs';
 import { mkdtempSync, copyFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -123,6 +123,8 @@ const EXPECTED_CHECKS = [
   'stroke_text draws',
   'letter spacing widens',
   'shadow drawn offset',
+  'shadow blur is logical',
+  'pattern transform before or after assignment agree',
   'clear_shadow',
   'destination-out erases',
   'composite getter',
@@ -155,24 +157,34 @@ const EXPECTED_CHECKS = [
   'pattern from image',
 ];
 
-// THE CHECKS THIS PAGE CANNOT ASSERT ABOVE RATIO 1, and why - the fixture prints exactly these as
-// "ratio-blind <name>" when the ratio is not 1, and this file requires that set at 2 and 3. Every one
-// of them is a call whose argument is in the OTHER unit from the one the program laid out in (a
-// device-sized source bitmap, a shadow offset the transform does not scale), or a probe whose cause
-// is not established yet. Naming them is the point: 83 of the 94 checks do run at every ratio, and
-// the eleven that do not are a list a reader can act on instead of a silence.
-// FOUR LEFT THIS LIST when the canvas started handing out logical units: draw_image takes a logical
-// bitmap and the shadow offset is logical, so 'draw_image canvas', 'draw_image decoded', 'draw_image_sub'
-// and 'shadow drawn offset' now assert at every ratio. THE THREE PATTERN CHECKS STAY: a pattern made
-// from a canvas still paints a device-sized bitmap one pixel per user unit, so that gap is real and
-// this list is where it is named.
-const BLIND_AT_RATIO = [
-  'pattern repeats',
-  'pattern tile 1',
-  'pattern_transform scales tiles',
-];
+// THE CHECKS THIS PAGE CANNOT ASSERT ABOVE RATIO 1. It is empty, and that is the point of the list
+// existing at all: the fixture prints "ratio-blind <name>" for anything it cannot assert at a ratio,
+// and this file requires that set to match, so a gap has to be declared in one place instead of
+// passing silently. Every entry that used to be here was a call whose argument was in the OTHER unit
+// from the one the program laid out in, and each left when the conversion reached its API:
+//   draw_image, draw_image_sub, draw_image decoded - a bitmap's pixels are device pixels; intrinsicOf
+//     and toLogical in canvas_host.js convert once, and these assert at every ratio now;
+//   shadow drawn offset - the offset is applied in the output bitmap's space, so it is scaled by hand
+//     at the DOM edge; the same rule now covers shadowBlur, and both assert at 1, 2, 3 and 1.5;
+//   pattern tile 1, pattern repeats, pattern_transform scales tiles - a pattern paints a device-sized
+//     tile one bitmap pixel per user unit; the 1/ratio lives on the pattern's transform and composes
+//     with a program's own pattern_transform, so a ten-logical-pixel tile is ten logical pixels at
+//     every ratio.
+// The same substitution appeared four times on this tree in one day - the sink, the hit-test checks,
+// the shadow, the pattern path - each one API further along. A reader looking for the fifth should
+// start here.
+const BLIND_AT_RATIO = [];
 
-for (const backend of ['js', 'wasm']) for (const dpr of RATIOS) {
+// THE RATIOS THIS PAGE RUNS AT. 1, 2 and 3 are the suite's whole-number set; 1.5 is here because a
+// fractional ratio is where a conversion that is right at whole numbers can still be wrong: a
+// logical pixel covers 1.5 device pixels, so a rule that assumed it could multiply by an integer -
+// a rounded blur radius, a tile snapped to whole device pixels - breaks here and nowhere else. The
+// rule these rows assert is the same 1/ratio at a fractional ratio; see the header of canvas.ruu
+// for what that costs (a penumbra a fraction of a device pixel wide, which is why the blur row's
+// band is a range and not an equality).
+const CANVAS_RATIOS = [...RATIOS, FRACTIONAL_RATIOS[0]];
+
+for (const backend of ['js', 'wasm']) for (const dpr of CANVAS_RATIOS) {
   test(ratioName(`canvas api_check in headless Chrome (${backend})`, dpr), { skip: backend === 'wasm' ? !(zig && chrome) : !chrome, timeout: 120000 }, async () => {
     const out = build('examples/canvas/api_check.ruu', backend, 'html');
     // Wait for the page's own completion signal, not a wall clock. The page sets
