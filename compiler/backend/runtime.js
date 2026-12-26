@@ -3209,6 +3209,11 @@ const fsNatives = {
     if (typeof s !== 'string') throw new BadArg('std::bad_arg', 'text must be a string');
     return attempt(p, () => { appendFileSync(path, s, 'utf8'); return undefined; });
   }),
+  'fs::append_bytes': safeNative((p, b) => {
+    const path = fullPath(p);
+    if (!(b instanceof Uint8Array)) throw new BadArg('std::bad_arg', 'bytes must be a bytes value');
+    return attempt(p, () => { appendFileSync(path, b); return undefined; });
+  }),
   'fs::exists': safeNative((p) => probe(p, (path) => existsSync(path))),
   'fs::is_file': safeNative((p) => probe(p, (path) => {
     try { return statSync(path).isFile(); } catch { return false; }
@@ -3456,6 +3461,10 @@ const netNatives = {
   'net::tcp_send': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::tcp_send needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
   'net::tcp_recv': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::tcp_recv needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
   'net::tcp_close': () => 0,
+  'net::tcp_listen': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::tcp_listen needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
+  'net::tcp_accept': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::tcp_accept needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
+  'net::tcp_recv_ms': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::tcp_recv_ms needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
+  'net::local_ip': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::local_ip needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
   'net::ws_connect': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::ws_connect needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
   'net::ws_send_text': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::ws_send_text needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),
   'net::ws_send': safeNative(() => { throw new BadArg('net::unsupported_backend', 'net::ws_send needs the llvm backend (interactive sockets are native there; the interpreter and the js backend have only one-shot http)'); }),

@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// state: everything the screen draws and the loop changes.
+//
+
+// One struct, because the screens are one tool: the file picked on the send screen is the file the
+// progress screen is moving, and the digest on the result screen is the digest the transfer
+// computed. Splitting that across globals is how a screen ends up showing a number from the
+// previous run.
+//
+// The type and spacing scales live here too, in one place: every screen measures with these, so a
+// gap that is "almost the same" as another cannot creep in screen by screen.
+pub struct App {
+  // which screen (the constants below)
+  pub screen: int64,
+  // the file being sent
+  pub file_path: string,
+  pub file_name: string,
+  pub file_size: int64,
+  pub data: bytes,
+  // the address typed on the send screen, and whether the keyboard is up
+  pub peer: string,
+  pub editing: bool,
+  // the transfer
+  pub fd: int64,
+  pub listener: int64,
+  pub done: int64,
+  pub total: int64,
+  pub started: int64,
+  pub phase: int64,
+  pub phase_at: int64,
+  pub inbuf: string,
+  // the two digests, and whether they agreed
+  pub digest: string,
+  pub remote: string,
+  pub matched: bool,
+  // what went wrong, in the app's own words
+  pub error: string,
+  // the receiving side
+  pub out_path: string,
+  pub incoming: string,
+  // motion: the bar eases toward the real number, the dot pulses
+  pub shown: int64,
+  pub arrived_at: int64,
+  // numbers the app prints for its own run
+  pub open_at: int64,
+  pub frame_ms_sum: int64,
+  pub frame_count: int64,
+  pub frame_max: int64,
+  pub first_frame_at: int64,
+}
+
+pub const HOME: int64 = 0;
+pub const SEND: int64 = 1;
+pub const SENDING: int64 = 2;
+pub const SENT: int64 = 3;
+pub const RECEIVE: int64 = 4;
+pub const RECEIVING: int64 = 5;
+pub const RECEIVED: int64 = 6;
+pub const EXIT: int64 = 7;
+
+// transfer phases
+pub const PH_HEADER: int64 = 0;
+pub const PH_BODY: int64 = 1;
+pub const PH_REPLY: int64 = 2;
+
+pub fn new() -> App {
+  return App {
+    screen: HOME,
+    file_path: "", file_name: "", file_size: 0, data: binary::zero(0),
+    peer: "", editing: false,
+    fd: -1, listener: -1, done: 0, total: 0, started: 0, phase: PH_HEADER, phase_at: 0, inbuf: "",
+    digest: "", remote: "", matched: false, error: "",
+    out_path: "", incoming: "",
+    shown: 0, arrived_at: 0,
+    open_at: 0, frame_ms_sum: 0, frame_count: 0, frame_max: 0, first_frame_at: 0,
+  };
+}
+
+// The scales, in pixels at a 1080-wide screen. One scale, used everywhere; the drawing functions
+// scale them for another width rather than each screen inventing its own number.
+pub fn sp1() -> int32 { return 12; }
+pub fn sp2() -> int32 { return 24; }
+pub fn sp3() -> int32 { return 36; }
+pub fn sp4() -> int32 { return 48; }
+pub fn sp5() -> int32 { return 72; }
+pub fn sp6() -> int32 { return 96; }
+pub fn radius() -> int32 { return 40; }
+
+pub fn t_caption() -> int32 { return 30; }
+pub fn t_body() -> int32 { return 36; }
+pub fn t_label() -> int32 { return 44; }
+pub fn t_title() -> int32 { return 56; }
+pub fn t_hero() -> int32 { return 92; }
+pub fn t_numeral() -> int32 { return 132; }

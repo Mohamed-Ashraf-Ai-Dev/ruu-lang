@@ -1,0 +1,237 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// depth: the app's visual system - surfaces that have thickness, light that comes from above, and
+// pictograms that have a face on them.
+//
+// WHY THIS FILE EXISTS. The first version of this app was flat panels on a flat ground, and flat
+// reads as cheap. What follows is depth built out of what the language actually has, checked in
+// engine/gpu/gfx.llvm.ruu before anything was drawn:
+//
+//   fill_linear_gradient(c,x,y,w,h,c0,c1,vertical)   a real two-stop gradient, dithered, no banding
+//   fill_round_rect / stroke_round_rect / fill_circle / ring / stroke_line / plot(cover)
+//   blend(dst,src,cover)                             per-pixel alpha, which is what a shadow is
+//
+// There is NO blur, no shadow primitive, no multi-stop gradient and no transform in the CPU
+// rasterizer the app draws with. So:
+//
+//   shadow   a stack of translucent rounded rects, each one lower and wider than the last. At these
+//            radii that reads as a soft shadow, and it is a real stack of blended pixels rather than
+//            a lighter rectangle pretending to be one.
+//   edge     a darker rounded rect offset down: the side of the card you would see if it had a side.
+//   face     a vertical gradient from a lighter top to a darker bottom, plus a one-pixel specular
+//            line along the top edge, which is the whole trick of a raised surface.
+//   pressed  the face drops onto the edge and the shadow tightens: the button moves, so the finger
+//            sees it move.
+//   glow     concentric circles at low alpha behind a focal element, for light in the ground.
+//
+// What is NOT reachable and is not faked: a true gaussian blur (a blurred edge is a different shape
+// from a stack of rounded rects), colour emoji (the text path draws outline glyphs from a TrueType
+// face; a colour-bitmap face has no route through it), and any 3D rotation. The pictograms here are
+// drawn from primitives and they have faces on them, which is what "ايموشن" is served with until a
+// colour-font path exists.
+import gfx;
+
+// ---- colour arithmetic -------------------------------------------------------------------
+fn mixc(a: uint32, b: uint32, t: int32) -> uint32 {
+  // t is 0..1000: integer only, so the same colour is the same colour on every frame
+  let r = ((gfx::red(a) as int32) * (1000 - t) + (gfx::red(b) as int32) * t) / 1000;
+  let g = ((gfx::green(a) as int32) * (1000 - t) + (gfx::green(b) as int32) * t) / 1000;
+  let bl = ((gfx::blue(a) as int32) * (1000 - t) + (gfx::blue(b) as int32) * t) / 1000;
+  return gfx::rgb(r as uint32, g as uint32, bl as uint32);
+}
+
+pub fn lighten(c: uint32, t: int32) -> uint32 { return mixc(c, gfx::rgb(255, 255, 255), t); }
+pub fn darken(c: uint32, t: int32) -> uint32 { return mixc(c, gfx::rgb(0, 0, 0), t); }
+pub fn alpha(c: uint32, a: int32) -> uint32 { return gfx::with_alpha(c, a as uint32); }
+
+// ---- the depth model ---------------------------------------------------------------------
+
+// A soft shadow under a rounded rect: `layers` rounded rects, each 1 px lower and `grow` px wider
+// than the last, at a falling alpha. Drawn before the surface, so only the part outside the surface
+// is visible - which is exactly what a shadow is.
+pub fn shadow(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, layers: int32, grow: int32, a0: int32, col: uint32) {
+  // LIGHT COMES FROM ABOVE, SO A SHADOW GOES DOWN. The first version spread the layers evenly around
+  // the surface, which put a grey halo over the top edge as well as under the bottom one, and on a
+  // light ground that halo is what made the cards read as paper lying on the ground. Here every layer
+  // starts at or below the surface top and only grows downward and sideways, and the alpha runs the
+  // other way round: the tightest layer is the darkest, so there is a hard dark core right under the
+  // object and a faint wide spread beyond it.
+  var i = layers;
+  while i > 0 {
+    let g = grow * i;
+    let a = a0 * (layers - i + 1) / layers;
+    gfx::fill_round_rect(c, x - g, y + i, w + g * 2, h + g + i, r + g, alpha(col, a));
+    i -= 1;
+  }
+}
+
+// A raised surface: shadow, the visible edge below it, the gradient face, and a specular line on
+// the top edge. `lift` is how far the face sits above its edge; 0 means pressed.
+pub fn raised(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: int32,
+              face: uint32, edge: uint32, lift: int32, shadow_layers: int32) {
+  // THE SIDE IS WHAT MAKES IT THICK. A shadow alone is a soft grey band with no edge, and a soft band
+  // under a card is a card lying on paper. Thickness is a darker shape with a hard edge, offset down
+  // from the face by `lift`, with the soft shadow underneath that and larger than it. So: shadow,
+  // then the side, then the face on top. The side shows as a band exactly `lift` tall under the face.
+  // THE SIDE IS A FRACTION OF THE OBJECT, NOT A CONSTANT. A 24 px side on a 124 px tile is a fifth of
+  // the object, and at that size the eye reads two objects, one white and one grey, instead of one
+  // thick one. So the depth comes from the height: about 7 percent, never less than 4 px and never
+  // more than 16, and the shadow starts under the side rather than under the face, straight down.
+  var side = h / 14;
+  if side < 4 { side = 4; }
+  if side > 16 { side = 16; }
+  let fy = y + side;
+  shadow(c, x, fy + side, w, h, r, shadow_layers, 4, 24, gfx::rgb(0, 0, 0));
+  gfx::fill_round_rect(c, x, fy, w, h + side, r, edge);
+  // the face: a gradient, lighter at the top where the light is
+  gfx::fill_linear_gradient(c, x, fy, w, h, lighten(face, 45), darken(face, 60), true);
+  // the gloss sits on the FACE, not on the surface's slot: it used to be drawn at y and land on the
+  // side, which is why the top of every card was bare.
+  gloss(c, x, fy, w, h, r, 110);
+  // the top edge catches the light: one line, inset by the corner radius
+  gfx::fill_round_rect(c, x + r / 2, fy, w - r, 2, 1, alpha(lighten(face, 240), 90));
+  // and a hairline all the way round, so the surface has an outline rather than a fade
+  gfx::stroke_round_rect(c, x, fy, w, h, r, 2, alpha(lighten(face, 120), 60));
+}
+
+// ---- the bevel ---------------------------------------------------------------------------
+// A bevelled object models its own edge: the side is the object's own colour made darker, the top
+// inner edge catches the light and the bottom inner edge does not, the face falls away from the
+// light, and a specular band sits just under the top rim and is gone before the middle. Nothing
+// here is grey and nothing here is a drop shadow: a white card with a grey side reads as a white
+// card with a shadow behind it, and a white card with a darker white side reads as a solid object.
+//
+// Pressed is not a colour change. The face drops into the side by the side's full height, the
+// specular dims and the lit edge loses its light, so the object visibly loses height.
+pub fn bevel(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, face: uint32, pressed: bool) {
+  var side = h / 14;
+  if side < 4 { side = 4; }
+  if side > 16 { side = 16; }
+  var fy = y;
+  if pressed { fy = y + side; }
+
+  // the fall on the ground: two pixels of the object's own colour, darker, and nothing more
+  if pressed {
+  } else {
+    gfx::fill_round_rect(c, x - 2, fy + side + 2, w + 4, h + 2, r + 2, alpha(darken(face, 520), 22));
+    gfx::fill_round_rect(c, x - 1, fy + side, w + 2, h + 2, r + 1, alpha(darken(face, 520), 34));
+  }
+
+  // the side: the same colour, darker, sitting under the face
+  gfx::fill_round_rect(c, x, y + side, w, h, r, darken(face, 330));
+  // the face falls away from the light
+  gfx::fill_linear_gradient(c, x, fy, w, h, lighten(face, 95), darken(face, 155), true);
+  // the lit top edge, inside the object
+  var lit = 180;
+  if pressed { lit = 55; }
+  gfx::fill_round_rect(c, x + r / 2, fy + 1, w - r, 3, 1, alpha(lighten(face, 270), lit));
+  // the shadowed bottom edge, inside the object
+  gfx::fill_round_rect(c, x + r / 2, fy + h - 4, w - r, 3, 1, alpha(darken(face, 430), 85));
+  // the specular: brightest under the rim, a fall, gone before the middle
+  // THE SPECULAR IS A FALL, NOT A STRIPE. Three wide bands at three alphas drew a visible edge where
+  // each one ended, which is a stripe. Sixteen thin bands stepping down by nine alpha read as light
+  // falling off, because no single edge carries a step big enough to see.
+  var spec = 150;
+  if pressed { spec = 45; }
+  var i = 0;
+  while i < 16 {
+    let a = spec - spec * i / 16;
+    gfx::fill_round_rect(c, x + r / 2, fy + 4 + i * 3, w - r, 3, 1, alpha(lighten(face, 400), a));
+    i += 1;
+  }
+  // one hairline, from the face, so the object has an edge of its own
+  gfx::stroke_round_rect(c, x, fy, w, h, r, 2, alpha(darken(face, 160), 80));
+}
+
+// A button: a raised surface whose face is the accent, with a glow under it so the action sits in
+// light rather than on it.
+pub fn button(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: int32,
+              face: uint32, lift: int32) {
+  // NO COLOURED GLOW UNDER A BUTTON ON A LIGHT GROUND. The first version put one there, and at a
+  // 500 px radius on a near-white ground it did not read as light, it read as a stain: the capture
+  // showed a pink cloud across the exit screen. Light in the ground is only worth drawing where the
+  // ground is dark enough to receive it, so the button keeps its shadow and its gloss and nothing
+  // else.
+  raised(c, x, y, w, h, r, face, darken(face, 380), lift, 5);
+}
+
+// A gloss along the top of a raised face: a translucent white band over the upper part, inset so it
+// never touches the rim. This is what makes a button look like it is under a light rather than
+// painted.
+pub fn gloss(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, strength: int32) {
+  // A BAND ACROSS THE MIDDLE IS A SEAM, NOT A GLOSS. The first version filled the top 45% and its
+  // bottom edge drew a hard line across every card - the capture showed it as a crease. A gloss is
+  // a thin catch of light just under the top rim, so it is 3 px and it fades with a second, weaker
+  // line under it.
+  gfx::fill_round_rect(c, x + r / 3, y + 3, w - (r / 3) * 2, 3, 1, alpha(gfx::rgb(255, 255, 255), strength));
+  gfx::fill_round_rect(c, x + r / 2, y + 7, w - r, 2, 1, alpha(gfx::rgb(255, 255, 255), strength / 2));
+}
+
+// Concentric circles at low alpha: light in the ground behind a focal element.
+pub fn glow(c: &mut gfx::Canvas, cx: int32, cy: int32, r: int32, col: uint32, layers: int32) {
+  var i = layers;
+  while i > 0 {
+    let rr = r * i / layers;
+    gfx::fill_circle(c, cx, cy, rr, alpha(col, 5 + (layers - i) * 2));
+    i -= 1;
+  }
+}
+
+// The ground: a vertical gradient, so the screen is a room rather than a fill.
+pub fn ground(c: &mut gfx::Canvas, w: int32, h: int32, top: uint32, bottom: uint32) {
+  gfx::fill_linear_gradient(c, 0, 0, w, h, top, bottom, true);
+}
+
+// ---- pictograms with a face on them ------------------------------------------------------
+// Drawn from circles and strokes. A face is two eyes and a mouth: that is the whole grammar of an
+// emoji, and it is what makes a pictogram read as expression rather than as an icon.
+
+pub fn face_happy(c: &mut gfx::Canvas, cx: int32, cy: int32, r: int32, col: uint32, eye: uint32) {
+  gfx::fill_circle(c, cx, cy, r, col);
+  gfx::fill_circle(c, cx - r / 3, cy - r / 6, r / 9, eye);
+  gfx::fill_circle(c, cx + r / 3, cy - r / 6, r / 9, eye);
+  // the smile: a chord of a circle, drawn as short strokes so it curves
+  var a = -40;
+  while a <= 40 {
+    let x1 = cx + (r * 5 / 9) * a / 50;
+    let y1 = cy + r / 5 + (a * a) / (r * 12);
+    let a2 = a + 10;
+    let x2 = cx + (r * 5 / 9) * a2 / 50;
+    let y2 = cy + r / 5 + (a2 * a2) / (r * 12);
+    gfx::stroke_line(c, x1, y1, x2, y2, r / 12, eye);
+    a += 10;
+  }
+}
+
+// A paper plane with a motion trail: sending, with a bit of joy in it.
+pub fn plane(c: &mut gfx::Canvas, cx: int32, cy: int32, s: int32, col: uint32, trail: uint32) {
+  // the trail: three dashes falling away behind the plane
+  gfx::stroke_line(c, cx - s * 3 / 2, cy + s / 3, cx - s * 5 / 6, cy + s / 6, s / 8, alpha(trail, 70));
+  gfx::stroke_line(c, cx - s * 7 / 6, cy + s * 2 / 3, cx - s * 2 / 3, cy + s / 2, s / 9, alpha(trail, 45));
+  // the body: two triangles that meet at the nose, which is what a paper plane is
+  gfx::stroke_line(c, cx - s, cy + s / 2, cx + s, cy - s / 2, s / 6, col);
+  gfx::stroke_line(c, cx - s, cy + s / 2, cx, cy + s / 5, s / 6, col);
+  gfx::stroke_line(c, cx, cy + s / 5, cx + s, cy - s / 2, s / 6, col);
+}
+
+// A tray with a happy face: receiving, and pleased about it.
+pub fn tray(c: &mut gfx::Canvas, cx: int32, cy: int32, s: int32, col: uint32, face: uint32) {
+  gfx::stroke_line(c, cx - s, cy - s / 3, cx - s, cy + s / 2, s / 6, col);
+  gfx::stroke_line(c, cx + s, cy - s / 3, cx + s, cy + s / 2, s / 6, col);
+  gfx::stroke_line(c, cx - s, cy + s / 2, cx + s, cy + s / 2, s / 6, col);
+  face_happy(c, cx, cy - s / 4, s * 2 / 5, face, gfx::rgb(10, 13, 19));
+}
+
+// A sparkle: four strokes from a point. Used where a thing has just worked.
+pub fn sparkle(c: &mut gfx::Canvas, cx: int32, cy: int32, s: int32, col: uint32) {
+  gfx::stroke_line(c, cx - s, cy, cx + s, cy, s / 4, col);
+  gfx::stroke_line(c, cx, cy - s, cx, cy + s, s / 4, col);
+  gfx::stroke_line(c, cx - s * 2 / 3, cy - s * 2 / 3, cx + s * 2 / 3, cy + s * 2 / 3, s / 6, alpha(col, 140));
+  gfx::stroke_line(c, cx + s * 2 / 3, cy - s * 2 / 3, cx - s * 2 / 3, cy + s * 2 / 3, s / 6, alpha(col, 140));
+}
+
+// A close cross for the exit control: two strokes, thick, rounded by the line join.
+pub fn cross(c: &mut gfx::Canvas, cx: int32, cy: int32, s: int32, t: int32, col: uint32) {
+  gfx::stroke_line(c, cx - s, cy - s, cx + s, cy + s, t, col);
+  gfx::stroke_line(c, cx + s, cy - s, cx - s, cy + s, t, col);
+}

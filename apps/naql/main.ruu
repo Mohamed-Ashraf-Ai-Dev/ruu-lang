@@ -1,0 +1,470 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// naql: send a file from this phone to another device on the same network, and receive one.
+//
+// This is the Android application: Ruu draws every pixel into the surface, the wrapper delivers
+// touches and the system keyboard, net:: carries the bytes, and fs:: writes what arrived. The
+// protocol is proto.ruu, the screen is ui.ruu, and both are shared with the host harnesses that
+// prove the transfer between two machines.
+//
+//   ruu build android apps/naql/main.ruu --out=build     installable APK
+//   SHIM_W=1080 SHIM_H=2400 FB_DUMP=1 ./program          one frame, dumped, on a desk
+//
+// The frame loop is the whole app: a tap changes the state, the transfer moves one 64 KiB chunk
+// per frame, the bar eases toward the real number, and the screen is drawn from the state. A
+// transfer never blocks the drawing, which is what makes the progress a measurement rather than a
+// guess - the sender's speed is the bytes that actually went out, per the time they took.
+import android;
+import channel;
+import font;
+import fonts;
+import gfx;
+import proto;
+import screen;
+import state;
+import touch;
+import ui;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+
+// Files in the app's own "outbox" folder are offered on the send screen before the system picker is
+// opened. That is how a file another app shared into this one arrives, and it is what lets a device
+// run send a file without a person driving a picker.
+fn pick_from_outbox(a: &mut state::App) {
+  match fs::list_dir("outbox") {
+    Ok(names) => {
+      if names.len() > 0 {
+        a.file_path = "outbox/" + names[0];
+        a.file_name = names[0];
+        match fs::size(a.file_path) { Ok(n) => { a.file_size = n as int64; }, Err(e) => { a.file_size = 0; } }
+      }
+    }
+    Err(e) => {}
+  }
+}
+
+fn save_peer(p: string) {
+  match fs::write_text("peer.txt", p) { Ok(u) => {}, Err(e) => {} }
+}
+
+// A name that arrived over the wire is not a path: strip everything that could walk out of the
+// app's own directory before it becomes one.
+fn safe_name(n: string) -> string {
+  var out = "";
+  var i: uint64 = 0;
+  let lim = string::byte_len(n);
+  while i < lim {
+    var ch = "_";
+    match string::slice(n, i, 1) { Ok(c) => { ch = c; }, Err(e) => {} }
+    if ch == "/" || ch == "\\" || ch == ":" { out += "_"; } else { out += ch; }
+    i += 1;
+  }
+  if string::byte_len(out) == 0 { out = "file"; }
+  return out;
+}
+
+fn fail(a: &mut state::App, why: string) {
+  a.error = why;
+  if a.fd >= 0 { net::tcp_close(a.fd); a.fd = -1; }
+  a.screen = if a.listener >= 0 { state::RECEIVE } else { state::SEND };
+}
+
+fn pick_file(a: &mut state::App) {
+  match channel::pick("*/*") {
+    Ok(s) => {},
+    Err(e) => { a.error = "مش قادر أفتح اختيار الملفات"; }
+  }
+}
+
+// The system file picker answers later, as a "pick <path> <bytes>" event. claim() reads only that
+// service, so a pick cannot eat the touches the same frame.
+fn take_pick(a: &mut state::App) {
+  let line = channel::claim(Vec::from(["pick"]));
+  if string::byte_len(line) == 0 { return; }
+  let parts = string::split(string::trim(line), " ");
+  if parts.len() >= 2 {
+    if parts[0] == "pick" {
+      a.file_path = parts[1];
+      a.file_name = fs::basename(parts[1]);
+      if parts.len() >= 3 {
+        match string::parse_int(parts[2]) {
+          Ok(n) => { a.file_size = n; }
+          Err(e) => { a.file_size = 0; }
+        }
+      }
+      a.error = "";
+    } else if parts[0] == "canceled" || parts[0] == "pick_canceled" {
+      a.error = "";
+    }
+  }
+}
+
+fn start_send(a: &mut state::App) {
+  a.error = "";
+  a.digest = "";
+  a.remote = "";
+  a.matched = false;
+  match fs::read_bytes(a.file_path) {
+    Ok(b) => { a.data = b; a.total = binary::len(b) as int64; },
+    Err(e) => { a.error = "مش قادر أقرا الملف"; return; }
+  }
+  a.digest = proto::digest_hex(a.data);
+  match net::tcp_connect(a.peer, proto::PORT) {
+    Ok(fd) => {
+      a.fd = fd;
+      let h = proto::Header { size: a.total, digest: a.digest, name: a.file_name };
+      match net::tcp_send(fd, crypto::utf8(proto::header_text(h))) {
+        Ok(n) => {
+          a.done = 0;
+          a.shown = 0;
+          a.phase = state::PH_BODY;
+          a.phase_at = os::monotonic_ms();
+          a.started = os::monotonic_ms();
+          a.screen = state::SENDING;
+        }
+        Err(e) => { a.error = "الاتصال اتقطع قبل ما يبدأ"; fail(a, "الاتصال اتقطع"); }
+      }
+    }
+    Err(e) => {
+      a.error = "مش قادر أوصل لـ " + a.peer + " — اتأكد إن الجهاز التاني بيعرض عنوانه";
+    }
+  }
+}
+
+fn step_send(a: &mut state::App) {
+  let now = os::monotonic_ms();
+  if a.phase == state::PH_BODY {
+    if a.done < a.total {
+      let n = if a.total - a.done < proto::CHUNK { a.total - a.done } else { proto::CHUNK };
+      match binary::slice(a.data, a.done as uint64, (a.done + n) as uint64) {
+        Ok(b) => {
+          match net::tcp_send(a.fd, b) {
+            Ok(sent) => { a.done += sent; }
+            Err(e) => { fail(a, "الجهاز التاني قطع الاتصال في النص"); }
+          }
+        }
+        Err(e) => { fail(a, "مش قادر أقرا جزء من الملف"); }
+      }
+    } else {
+      a.phase = state::PH_REPLY;
+      a.phase_at = now;
+    }
+    return;
+  }
+  if a.phase == state::PH_REPLY {
+    match net::tcp_recv_ms(a.fd, 256, 60) {
+      Ok(b) => {
+        if binary::len(b) > 0 {
+          match binary::to_utf8(b) {
+            Ok(s) => {
+              match proto::parse_reply(s) {
+                Ok(d) => {
+                  a.remote = d;
+                  a.matched = d == a.digest;
+                  a.arrived_at = now;
+                  a.screen = state::SENT;
+                  net::tcp_close(a.fd);
+                  a.fd = -1;
+                  log_transfer(a.file_name, a.total, a.matched);
+                  print("naql sent bytes=" + to_string(a.total) + " ms=" + to_string(now - a.started) + " digest=" + a.digest + " remote=" + a.remote + " match=" + to_string(a.matched));
+                }
+                Err(e) => { fail(a, "الجهاز التاني رد بشيء مش مفهوم"); }
+              }
+            }
+            Err(e) => { fail(a, "رد غير مقروء"); }
+          }
+        }
+      }
+      Err(e) => {
+        if e.code == "std::timeout" {
+          if now - a.phase_at > 8000 { fail(a, "الجهاز التاني مبعتش تأكيد الاستلام"); }
+        } else {
+          fail(a, "الاتصال اتقطع قبل التأكيد");
+        }
+      }
+    }
+  }
+}
+
+fn start_receive(a: &mut state::App) {
+  a.error = "";
+  a.inbuf = "";
+  a.done = 0;
+  a.total = 0;
+  a.digest = "";
+  a.remote = "";
+  a.matched = false;
+  a.phase = state::PH_HEADER;
+  if a.listener < 0 {
+    match net::tcp_listen(proto::PORT) {
+      Ok(l) => { a.listener = l; a.screen = state::RECEIVE; }
+      Err(e) => { a.error = "مش قادر أفتح المنفذ " + to_string(proto::PORT) + " — يمكن تطبيق تاني واخده"; }
+    }
+  } else {
+    a.screen = state::RECEIVE;
+  }
+}
+
+// The receiving side. One accept per frame while waiting (40 ms of patience, so the pulse keeps
+// moving), then the header line, then the body, then the digest of what was written, which is what
+// goes back to the sender.
+fn step_recv(a: &mut state::App) {
+  let now = os::monotonic_ms();
+  if a.screen == state::RECEIVE {
+    match net::tcp_accept(a.listener, 40) {
+      Ok(c) => {
+        a.fd = c;
+        a.phase = state::PH_HEADER;
+        a.inbuf = "";
+        a.done = 0;
+        a.total = 0;
+        a.started = now;
+        a.phase_at = now;
+        a.screen = state::RECEIVING;
+      }
+      Err(e) => {}
+    }
+    return;
+  }
+  if a.phase == state::PH_HEADER {
+    match net::tcp_recv_ms(a.fd, 512, 60) {
+      Ok(b) => {
+        if binary::len(b) == 0 {
+          fail(a, "الجهاز التاني قفل قبل ما يبعت البيانات");
+          return;
+        }
+        match binary::to_utf8(b) {
+          Ok(s) => { a.inbuf += s; }
+          Err(e) => { fail(a, "بيانات غير مقروءة"); return; }
+        }
+        if string::contains(a.inbuf, "\n") {
+          let parts = string::split(a.inbuf, "\n");
+          match proto::parse_header(parts[0]) {
+            Ok(h) => {
+              a.total = h.size;
+              a.remote = h.digest;
+              a.incoming = h.name;
+              a.out_path = "incoming/" + safe_name(h.name);
+              match fs::create_dir_all("incoming") {
+                Ok(u) => {}
+                Err(e) => { fail(a, "مش قادر أعمل مجلد الاستقبال"); return; }
+              }
+              match fs::write_bytes(a.out_path, binary::zero(0)) {
+                Ok(u) => {}
+                Err(e) => { fail(a, "مش قادر أكتب الملف"); return; }
+              }
+              a.phase = state::PH_BODY;
+              a.phase_at = now;
+            }
+            Err(e) => { fail(a, "ترويسة غير مفهومة من الجهاز التاني"); }
+          }
+        }
+      }
+      Err(e) => {
+        if e.code != "std::timeout" { fail(a, "الاتصال اتقطع في الترويسة"); }
+        else if now - a.phase_at > 8000 { fail(a, "مفيش بيانات وصلت"); }
+      }
+    }
+    return;
+  }
+  if a.phase == state::PH_BODY {
+    match net::tcp_recv_ms(a.fd, proto::CHUNK, 60) {
+      Ok(b) => {
+        let n = binary::len(b) as int64;
+        if n == 0 {
+          if a.done >= a.total { finish_recv(a, now); }
+          else { fail(a, "الاتصال اتقطع قبل آخر الملف"); }
+          return;
+        }
+        match fs::append_bytes(a.out_path, b) {
+          Ok(u) => { a.done += n; }
+          Err(e) => { fail(a, "مش قادر أكتب على الملف"); return; }
+        }
+        if a.done >= a.total { finish_recv(a, now); }
+      }
+      Err(e) => {
+        if e.code != "std::timeout" { fail(a, "الاتصال اتقطع في النص"); }
+        else if now - a.phase_at > 15000 { fail(a, "الجهاز التاني وقف عن الإرسال"); }
+      }
+    }
+  }
+}
+
+fn finish_recv(a: &mut state::App, now: int64) {
+  a.phase = state::PH_REPLY;
+  match proto::file_digest(a.out_path) {
+    Ok(d) => {
+      a.digest = d;
+      a.matched = d == a.remote;
+      let reply = "OK " + d + "\n";
+      match net::tcp_send(a.fd, crypto::utf8(reply)) { Ok(n) => {}, Err(e) => {} }
+      log_transfer(a.incoming, a.done, a.matched);
+      print("naql received bytes=" + to_string(a.done) + " ms=" + to_string(now - a.started) + " digest=" + d + " remote=" + a.remote + " match=" + to_string(a.matched) + " path=" + a.out_path);
+    }
+    Err(e) => { a.error = "مش قادر أحسب بصمة الملف"; }
+  }
+  net::tcp_close(a.fd);
+  a.fd = -1;
+  a.arrived_at = now;
+  a.screen = state::RECEIVED;
+}
+
+// The last few transfers, newest first: what the home screen shows in the space under the cards.
+fn recent() -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  match fs::read_text("transfers.txt") {
+    Ok(t) => {
+      let lines = string::split(string::trim(t), "\n");
+      var i = lines.len();
+      while i > 0 && out.len() < 3 {
+        i -= 1;
+        if string::byte_len(lines[i]) > 0 { out.push(lines[i]); }
+      }
+    }
+    Err(e) => {}
+  }
+  return out;
+}
+
+fn log_transfer(name: string, size: int64, okd: bool) {
+  let line = name + "|" + to_string(size) + "|" + (if okd { "ok" } else { "bad" }) + "\n";
+  match fs::append_text("transfers.txt", line) { Ok(u) => {}, Err(e) => {} }
+}
+
+fn cancel_transfer(a: &mut state::App) {
+  if a.fd >= 0 { net::tcp_close(a.fd); a.fd = -1; }
+  log_transfer(a.file_name, a.done, false);
+  go_home(a);
+}
+
+fn go_home(a: &mut state::App) {
+  if a.listener >= 0 { net::tcp_close(a.listener); a.listener = -1; }
+  if a.fd >= 0 { net::tcp_close(a.fd); a.fd = -1; }
+  a.screen = state::HOME;
+  a.error = "";
+  a.done = 0;
+  a.total = 0;
+  a.shown = 0;
+  a.incoming = "";
+  a.digest = "";
+  a.remote = "";
+  a.matched = false;
+}
+
+fn tap(a: &mut state::App, w: int32, h: int32, x: int64, y: int64) {
+  if a.screen == state::HOME {
+    if ui::hit(ui::home_send_rect(w, h), x, y) { a.screen = state::SEND; a.error = ""; }
+    else if ui::hit(ui::home_recv_rect(w, h), x, y) { start_receive(a); }
+    else if ui::hit(ui::m3_exit_rect(w, h), x, y) { a.screen = state::EXIT; }
+  } else if a.screen == state::SEND {
+    if ui::hit(ui::m3_back_rect(w, h), x, y) { go_home(a); }
+    else if ui::hit(ui::m3_send_file_rect(w, h), x, y) { pick_file(a); }
+    else if ui::hit(ui::m3_send_addr_rect(w, h), x, y) {
+      a.editing = true;
+      android::keyboard_clear();
+      android::keyboard_show();
+    } else if ui::hit(ui::m3_send_go_rect(w, h), x, y) {
+      if string::byte_len(a.file_name) > 0 && string::byte_len(a.peer) > 0 { start_send(a); }
+    }
+  } else if a.screen == state::SENT || a.screen == state::RECEIVED {
+    if ui::hit(ui::m3_result_done_rect(w, h), x, y) { go_home(a); }
+  } else if a.screen == state::RECEIVE {
+    if ui::hit(ui::m3_back_rect(w, h), x, y) { go_home(a); }
+  } else if a.screen == state::EXIT {
+    if ui::hit(ui::m3_exit_confirm_rect(w, h), x, y) {
+      // the only way out of the app is this screen, and it says so before it does it
+      match channel::finish() { Ok(b) => {}, Err(e) => {} }
+    } else if ui::hit(ui::m3_exit_cancel_rect(w, h), x, y) {
+      a.screen = state::HOME;
+    }
+  } else if a.screen == state::SENDING || a.screen == state::RECEIVING {
+    if ui::hit(ui::m3_cancel_rect(w, h, string::byte_len(a.digest) > 0), x, y) { cancel_transfer(a); }
+  }
+}
+
+fn main() {
+  let t_open = os::monotonic_ms();
+  let f = fonts::load();
+  print("naql faces ar=" + to_string(f.ar_ok) + " en=" + to_string(f.en.ok) + " rtl=" + to_string(f.ar_ok));
+  var a = state::new();
+  a.open_at = t_open;
+
+  // The last address typed is remembered: a person types it once, and a device run can seed it
+  // without a keyboard.
+  match fs::read_text("peer.txt") {
+    Ok(t) => { a.peer = string::trim(t); }
+    Err(e) => {}
+  }
+
+  var w: int32 = 0;
+  var h: int32 = 0;
+  let ar = screen::area();
+  if ar.w > 0 { w = ar.w as int32; h = ar.h as int32; }
+  if w <= 0 { unsafe { w = ruu_gfx_width() as int32; h = ruu_gfx_height() as int32; } }
+  if w <= 0 || h <= 0 { w = 1080; h = 2400; }
+  print("naql screen " + to_string(w) + "x" + to_string(h));
+
+  var ip = "";
+  match net::local_ip() {
+    Ok(s) => { ip = s; }
+    Err(e) => { ip = ""; }
+  }
+
+  pick_from_outbox(&mut a);
+
+  var c = gfx::new_canvas(w, h);
+  var last_report = t_open;
+
+  loop {
+    let now = os::monotonic_ms();
+    let evs = touch::poll();
+    var i: uint64 = 0;
+    while i < evs.len() {
+      if touch::is_tap(evs[i], 32) { tap(&mut a, w, h, evs[i].x, evs[i].y); }
+      i += 1;
+    }
+    take_pick(&mut a);
+
+    if a.editing {
+      let txt = android::keyboard_text();
+      if string::byte_len(txt) > 0 { a.peer = string::trim(txt); }
+      if android::keyboard_done() {
+        android::keyboard_hide();
+        a.editing = false;
+        save_peer(a.peer);
+      }
+    }
+
+    if a.screen == state::SENDING { step_send(&mut a); }
+    if a.screen == state::RECEIVING || a.screen == state::RECEIVE { step_recv(&mut a); }
+
+    // the bar eases toward the truth; a bar that jumps reads as a hang, a bar that moves reads
+    let target: int64 = if a.total > 0 { a.done * 1000 / a.total } else { 0 };
+    let diff = target - a.shown;
+    a.shown += diff / 3;
+
+    let t0 = os::monotonic_ms();
+    ui::draw(&mut c, &f, w, h, &a, ip, now, &recent());
+    unsafe {
+      ruu_gfx_blit(0, 0);
+      ruu_gfx_swap();
+    }
+    let t1 = os::monotonic_ms();
+    a.frame_ms_sum += t1 - t0;
+    a.frame_count += 1;
+    if t1 - t0 > a.frame_max { a.frame_max = t1 - t0; }
+    if a.first_frame_at == 0 {
+      a.first_frame_at = t1;
+      print("naql open_ms=" + to_string(t1 - t_open));
+    }
+    if t1 - last_report > 10000 && a.frame_count > 0 {
+      last_report = t1;
+      print("naql frames=" + to_string(a.frame_count) + " avg_us=" + to_string(a.frame_ms_sum * 1000 / a.frame_count) + " max_ms=" + to_string(a.frame_max) + " bitmap=" + to_string(font::bitmap_fallbacks()));
+    }
+    unsafe { ruu_gfx_sleep(16); }
+  }
+}

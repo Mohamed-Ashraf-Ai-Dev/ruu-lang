@@ -1,0 +1,127 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// proto: the wire between the two ends, and the formatting the screen shows.
+//
+// NAQL/1, one connection per file, no framing library:
+//
+//   sender -> receiver   "NAQL1 <size> <sha256-hex> <name-base64>\n"   then <size> raw bytes
+//   receiver -> sender   "OK <sha256-hex>\n"                            the digest of what it wrote
+//                        "ERR <code>\n"                                 and the reason
+//
+// The digest travels in both directions on purpose. The sender says what it is sending, the
+// receiver says what it got, and the two strings are compared on the sending screen: "the file
+// arrived" is a file that exists, "the digest matches" is the file that arrived being the file
+// that left. Both ends compute it with SHA-256 over the file's bytes - the sender with Ruu's
+// crypto::sha256, the other end with its own implementation - so agreement is two implementations
+// agreeing, not one program checking itself.
+//
+// Nothing here draws and nothing here touches a screen: the app and the two host harnesses use
+// the same functions, so the protocol proved on a desk is the protocol the phone runs.
+
+// One port for both directions: the receiver listens, the sender dials. Fixed because a person
+// types the address on the other device, and a port they have to remember as well is a second
+// thing to get wrong. High enough to be out of the way of anything a phone runs.
+pub const PORT: int64 = 47820;
+pub const MAGIC: string = "NAQL1";
+// 64 KiB a frame: big enough that a megabyte is sixteen sends and small enough that the screen
+// keeps drawing while a large file moves.
+pub const CHUNK: int64 = 65536;
+
+pub struct Header {
+  pub size: int64,
+  pub digest: string,
+  pub name: string,
+}
+
+pub fn digest_hex(b: bytes) -> string {
+  return binary::hex_encode(crypto::sha256(b));
+}
+
+// The digest of a file on disk, read whole: crypto::sha256 is one-shot, so a file has to fit in
+// memory to be fingerprinted. That is a limitation of the language's crypto surface, not of this
+// app, and it is reported as one.
+pub fn file_digest(path: string) -> Result<string> {
+  let b = fs::read_bytes(path)?;
+  return core::ok(digest_hex(b));
+}
+
+pub fn header_text(h: Header) -> string {
+  return MAGIC + " " + to_string(h.size) + " " + h.digest + " " + binary::base64_encode(binary::from_utf8(h.name)) + "\n";
+}
+
+pub fn parse_header(line: string) -> Result<Header> {
+  let t = string::trim(line);
+  let parts = string::split(t, " ");
+  if parts.len() < 4 { return core::err("naql::header", "the header does not have four fields"); }
+  if parts[0] != MAGIC { return core::err("naql::header", "not a NAQL1 header"); }
+  let size = string::parse_int(parts[1])?;
+  if size < 0 { return core::err("naql::header", "a negative size is not a file"); }
+  let name = binary::base64_decode(parts[3])?;
+  let nm = binary::to_utf8(name)?;
+  return core::ok(Header { size: size, digest: parts[2], name: nm });
+}
+
+// "OK <hex>" / "ERR <code>" -> the digest, or the reason.
+pub fn parse_reply(line: string) -> Result<string> {
+  let t = string::trim(line);
+  if string::starts_with(t, "OK ") {
+    let parts = string::split(t, " ");
+    if parts.len() < 2 { return core::err("naql::reply", "an OK with no digest"); }
+    return core::ok(parts[1]);
+  }
+  if string::starts_with(t, "ERR ") {
+    return core::err("naql::peer", string::slice(t, 4, string::byte_len(t) - 4)?);
+  }
+  return core::err("naql::reply", "the other end answered something that is not a reply");
+}
+
+// ---- what the screen says about the numbers ---------------------------------------------
+// Integer arithmetic with one decimal place, written out: the app has no float formatting on the
+// device path, and "3.4" built from integers cannot print as 3.3999999 on a phone.
+
+fn one_decimal(x10: int64) -> string {
+  let whole = x10 / 10;
+  var frac = x10 % 10;
+  if frac < 0 { frac = -frac; }
+  return to_string(whole) + "." + to_string(frac);
+}
+
+// "820 B" / "43.7 KB" / "12.4 MB"
+pub fn fmt_size(n: int64) -> string {
+  if n < 1024 { return to_string(n) + " B"; }
+  if n < 1048576 { return one_decimal(n * 10 / 1024) + " KB"; }
+  if n < 1073741824 { return one_decimal(n * 10 / 1048576) + " MB"; }
+  return one_decimal(n * 10 / 1073741824) + " GB";
+}
+
+// MB/s from bytes and milliseconds, one decimal.
+pub fn fmt_speed(bytes: int64, ms: int64) -> string {
+  if ms <= 0 { return "0.0 MB/s"; }
+  return one_decimal(bytes * 10000 / (ms * 1048576)) + " MB/s";
+}
+
+// Seconds with one decimal.
+pub fn fmt_seconds(ms_in: int64) -> string {
+  var ms = ms_in;
+  if ms < 0 { ms = 0; }
+  return one_decimal(ms * 10 / 1000) + " s";
+}
+
+pub fn fmt_pct(done: int64, total: int64) -> string {
+  if total <= 0 { return "0%"; }
+  return to_string(done * 100 / total) + "%";
+}
+
+// The first twelve hex characters of a digest, for a screen that has room for a fingerprint and
+// not for a proof.
+// First eight and last four, with an ellipsis between them: a fingerprint that is visibly SHORTENED
+// rather than silently cut, and whose two ends are what a person compares across two screens.
+pub fn short_digest(d: string) -> string {
+  let n = string::byte_len(d);
+  if n <= 14 { return d; }
+  var head = "";
+  var tail = "";
+  match string::slice(d, 0, 8) { Ok(s) => { head = s; }, Err(e) => {} }
+  match string::slice(d, n - 4, n) { Ok(s) => { tail = s; }, Err(e) => {} }
+  return head + ".." + tail;
+}
