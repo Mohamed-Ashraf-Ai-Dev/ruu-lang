@@ -1,0 +1,22 @@
+// colls::map_update with the closure written inline at the call site, which is how a program writes it:
+// `m = colls::map_update(m, k, 1, |x: int64| x + 1)`. The closure value is built per call, and at 100
+// and 500 entries the counter reads one extra block per entry against the named-function form (2.00
+// against 1.00 at 100). It is measured so that difference is pinned rather than discovered later.
+import colls;
+
+const ENTRIES: int64 = 100;
+
+fn fill() {
+  var m = collections::map_new();
+  var i: int64 = 0;
+  while i < ENTRIES {
+    m = colls::map_update(m, "k" + to_string(i), 1, |x: int64| x + 1);
+    i = i + 1;
+  }
+  print(to_string(collections::map_len(&m)));
+}
+
+fn main() {
+  var i: int64 = 0;
+  while i < 2000 { fill(); i = i + 1; }
+}

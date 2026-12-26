@@ -1,0 +1,26 @@
+// The cost of N DISTINCT entries through colls::map_add, the counter idiom that landed after the put
+// pin. It reaches the container by a different door - map_get for the previous value, then map_set with
+// the sum - so a pin that only measured put would leave it unpinned.
+//
+// THE CONTAINER IS NOT THE ONE map_distinct MEASURES, and this comment is here so the two numbers are
+// never read as one: colls::map_add takes a collections::Map, the builtin ordered map with string keys
+// and int64 values, not map::Map<K, V> (the open-addressing map in compiler/stdruu/map.ruu). Its
+// per-entry cost is its own number, and the test asserts it on its own terms.
+import colls;
+
+const ENTRIES: int64 = 100;
+
+fn fill() {
+  var m = collections::map_new();
+  var i: int64 = 0;
+  while i < ENTRIES {
+    m = colls::map_add(m, "k" + to_string(i), 1);
+    i = i + 1;
+  }
+  print(to_string(collections::map_len(&m)));
+}
+
+fn main() {
+  var i: int64 = 0;
+  while i < 2000 { fill(); i = i + 1; }
+}

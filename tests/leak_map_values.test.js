@@ -12,6 +12,11 @@
 //   map_owned        the Map filled with 100 owned keys and 100 owned values: 200 blocks, one per
 //                    owned string, plus the container's constant
 //
+// The last three lines are a DIFFERENT CONTAINER: colls::map_add and colls::map_update take a
+// collections::Map (the builtin ordered map, string keys and int64 values), not the map::Map<K, V> the
+// four lines above measure. They landed after this pin was written, so they are pinned here too, on
+// their own numbers - about one block and four hundred bytes an entry, not the forty bytes above.
+//
 // The 200 is the language's: a by-value owned parameter that the callee moves into a local leaks the
 // caller's block (four lines, in forward_control's header). It is pinned as a cost per owned argument
 // rather than as a ceiling on the container, and it falls to zero when that row closes.
@@ -29,6 +34,11 @@ const forward = join(root, 'tests/leak-map-values/forward_control.ruu');
 const structControl = join(root, 'tests/leak-map-values/struct_control.ruu');
 const literal = join(root, 'tests/leak-map-values/map_literal.ruu');
 const distinct = join(root, 'tests/leak-map-values/map_distinct.ruu');
+// The two entry points that landed after the put pin, on the collections::Map the colls idioms take -
+// NOT the map::Map<K, V> above, so their per-entry number is their own and is asserted on its own terms.
+const addDistinct = join(root, 'tests/leak-map-values/map_add_distinct.ruu');
+const updateDistinct = join(root, 'tests/leak-map-values/map_update_distinct.ruu');
+const updateClosure = join(root, 'tests/leak-map-values/map_update_closure.ruu');
 const have = (cmd) => { try { execFileSync(cmd, ['--version'], { stdio: 'ignore' }); return true; } catch { return false; } };
 const zigOk = (() => { try { execFileSync(process.env.RUU_ZIG || 'zig', ['version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 
@@ -65,7 +75,7 @@ function perIteration(so, which, entries) {
   return { blocks: (b.blocks - a.blocks) / 1800, bytes: (b.bytes - a.bytes) / 1800 };
 }
 
-test('a Map of N distinct entries costs one block and about forty bytes per entry, and repeated puts on one key cost a constant', () => {
+test('a Map of N distinct entries costs one block and about forty bytes per entry, repeated puts on one key cost a constant, and the colls idioms that land entries cost one block too', () => {
   // Not a skip when the toolchain is missing: a skipped test exits 0, and a green suite with the
   // guard absent is the failure this file exists to prevent.
   assert.ok(zigOk, 'zig is missing: this is the only regression guard for owned values inside a Map and must not be skipped silently');
@@ -78,11 +88,20 @@ test('a Map of N distinct entries costs one block and about forty bytes per entr
   const lit1000 = perIteration(so, literal, 1000);
   const dis100 = perIteration(so, distinct, 100);
   const dis1000 = perIteration(so, distinct, 1000);
+  const add100 = perIteration(so, addDistinct, 100);
+  const add1000 = perIteration(so, addDistinct, 1000);
+  const upd100 = perIteration(so, updateDistinct, 100);
+  const upd1000 = perIteration(so, updateDistinct, 1000);
+  const clo100 = perIteration(so, updateClosure, 100);
+  const clo1000 = perIteration(so, updateClosure, 1000);
   console.log(`# map owned values: ${map.blocks.toFixed(2)} blocks and ${map.bytes.toFixed(2)} B per fill (100 keys + 100 values)`);
   console.log(`# forwarding control, no container: ${ctrl.blocks.toFixed(2)} blocks and ${ctrl.bytes.toFixed(2)} B per fill`);
   console.log(`# struct of two Vec<string> control: ${struct.blocks.toFixed(2)} blocks per fill`);
   console.log(`# map, one key put N times (the map holds ONE entry): ${lit100.blocks.toFixed(2)} blocks per fill at 100 puts, ${lit1000.blocks.toFixed(2)} at 1000`);
   console.log(`# map of N distinct entries: ${dis100.blocks.toFixed(2)} blocks / ${dis100.bytes.toFixed(2)} B per fill at 100, ${dis1000.blocks.toFixed(2)} blocks / ${dis1000.bytes.toFixed(2)} B at 1000`);
+  console.log(`# colls::map_add, collections::Map: ${(add100.blocks / 100).toFixed(4)} blocks / ${(add100.bytes / 100).toFixed(1)} B per entry at 100, ${(add1000.blocks / 1000).toFixed(4)} / ${(add1000.bytes / 1000).toFixed(1)} at 1000`);
+  console.log(`# colls::map_update, named function: ${(upd100.blocks / 100).toFixed(4)} blocks / ${(upd100.bytes / 100).toFixed(1)} B per entry at 100, ${(upd1000.blocks / 1000).toFixed(4)} / ${(upd1000.bytes / 1000).toFixed(1)} at 1000`);
+  console.log(`# colls::map_update, inline closure: ${(clo100.blocks / 100).toFixed(4)} blocks / ${(clo100.bytes / 100).toFixed(1)} B per entry at 100, ${(clo1000.blocks / 1000).toFixed(4)} / ${(clo1000.bytes / 1000).toFixed(1)} at 1000`);
 
   // The two language controls. If either reads above zero the Map's number below is not the Map's.
   assert.equal(ctrl.blocks, 0,
@@ -121,4 +140,35 @@ test('a Map of N distinct entries costs one block and about forty bytes per entr
     `the Map costs ${map.blocks.toFixed(2)} blocks per fill for 200 owned strings: fewer than the strings it was given, so it is not keeping them`);
   assert.ok(map.bytes <= ctrl.bytes + lit1000.bytes + 16384,
     `the Map costs ${map.bytes.toFixed(2)} B per fill: more than the arguments it was given plus its own buffers`);
+
+  // THE TWO ENTRY POINTS THAT LANDED AFTER THIS PIN, measured through the same counter. They take a
+  // collections::Map - the builtin ordered map, string keys and int64 values - not map::Map<K, V>, so
+  // this is a different container's per-entry cost and it is NOT the 38.9 B/entry above. What is
+  // asserted is the same shape: one block per entry (the owned key handed to the call, the language's
+  // row), linear in N, and no second block per entry from the container.
+  for (const [label, m100, m1000] of [['colls::map_add', add100, add1000], ['colls::map_update with a named function', upd100, upd1000]]) {
+    const perEntry100 = m100.blocks / 100;
+    const perEntry1000 = m1000.blocks / 1000;
+    assert.ok(perEntry100 <= 1.05,
+      `${label} costs ${perEntry100.toFixed(4)} blocks per entry at 100 entries: more than the one block the owned key already costs`);
+    assert.ok(perEntry1000 <= 1.05,
+      `${label} costs ${perEntry1000.toFixed(4)} blocks per entry at 1000 entries: more than the one block the owned key already costs`);
+    const bytes100 = m100.bytes / 100;
+    const bytes1000 = m1000.bytes / 1000;
+    assert.ok(bytes100 >= 128 && bytes100 <= 640,
+      `${label} costs ${bytes100.toFixed(1)} B per entry at 100 entries, outside the 128-640 B an entry of this map occupies: the fixture is not inserting what it claims, or the container is copying each entry`);
+    assert.ok(bytes1000 >= 128 && bytes1000 <= 640,
+      `${label} costs ${bytes1000.toFixed(1)} B per entry at 1000 entries, outside the 128-640 B an entry of this map occupies`);
+  }
+  // The inline closure allocates a closure value per call, and the counter reads one extra block per
+  // entry at 100 and 500 against the named-function form (2.0003 against 1.0003 at 100). Pinned as a
+  // ceiling of two blocks per entry rather than as the container's one, so that difference stays
+  // visible: it is the call site's cost, not the map's.
+  for (const [n, m] of [[100, clo100], [1000, clo1000]]) {
+    const perEntry = m.blocks / n;
+    assert.ok(perEntry <= 2.05,
+      `colls::map_update with an inline closure costs ${perEntry.toFixed(4)} blocks per entry at ${n} entries: more than the closure value plus the owned key`);
+  }
+  assert.ok(add1000.blocks <= add100.blocks * 12,
+    `colls::map_add costs ${add100.blocks.toFixed(2)} blocks per fill at 100 entries and ${add1000.blocks.toFixed(2)} at 1000: ten times the entries costing more than twelve times the blocks is a container that grows faster than its entries`);
 });

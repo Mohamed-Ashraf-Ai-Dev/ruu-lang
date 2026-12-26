@@ -1,0 +1,24 @@
+// The same measurement through colls::map_update with a NAMED function: read the current value, apply
+// f, store the result. The named function is the point - the inline-closure form is measured separately
+// in map_update_closure.ruu, because it allocates a closure value per call and that shows up in the
+// counter as an extra block per entry at the smaller sizes.
+import colls;
+
+const ENTRIES: int64 = 100;
+
+fn inc(x: int64) -> int64 { return x + 1; }
+
+fn fill() {
+  var m = collections::map_new();
+  var i: int64 = 0;
+  while i < ENTRIES {
+    m = colls::map_update(m, "k" + to_string(i), 1, inc);
+    i = i + 1;
+  }
+  print(to_string(collections::map_len(&m)));
+}
+
+fn main() {
+  var i: int64 = 0;
+  while i < 2000 { fill(); i = i + 1; }
+}
