@@ -39,7 +39,16 @@ const cases = [
   ['payload_missing', padded.subarray(0, 192), 'gguf::offset'],
 ];
 for (const [name, data] of cases) writeFileSync(join(dir, name + '.gguf'), data);
-const real = process.env.RUU_GGUF_SAMPLE && resolve(process.env.RUU_GGUF_SAMPLE);
+// The fixtures are committed, so a required gate never depends on a download. The variable still
+// wins when it is set, which is how a different model is tried without editing a test.
+const FIXTURES = resolve('tests/fixtures/gguf');
+function fixture(name, envVar) {
+  const fromEnv = process.env[envVar];
+  if (fromEnv) return resolve(fromEnv);
+  const path = join(FIXTURES, name);
+  return existsSync(path) ? path : null;
+}
+const real = fixture('stories260K.gguf', 'RUU_GGUF_SAMPLE');
 const gpt = process.env.RUU_GGUF_GPT2_VOCAB && resolve(process.env.RUU_GGUF_GPT2_VOCAB);
 const cmd = resolve('bin/ruu.js');
 const program = resolve('examples/gguf-inspect/main.ruu');

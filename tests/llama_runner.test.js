@@ -3,13 +3,27 @@
 // changes the answer is not an optimisation, and a tolerance would hide the difference that matters.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
 
-const real = process.env.RUU_GGUF_SAMPLE && resolve(process.env.RUU_GGUF_SAMPLE);
+// The fixtures are committed, so a required gate never depends on a download. The variable still
+// wins when it is set, which is how a different model is tried without editing a test.
+const FIXTURES = resolve('tests/fixtures/gguf');
+function fixture(name, envVar) {
+  const fromEnv = process.env[envVar];
+  if (fromEnv) return resolve(fromEnv);
+  const path = join(FIXTURES, name);
+  return existsSync(path) ? path : null;
+}
+const real = fixture('stories260K.gguf', 'RUU_GGUF_SAMPLE');
+// The example opens a file named model.gguf in its working directory, so the fixture is staged
+// under that name in a temp dir rather than the example being taught a second path.
+const work = mkdtempSync(join(tmpdir(), 'ruu-llama-runner-model-'));
+test.after(() => rmSync(work, { recursive: true, force: true }));
+if (real) copyFileSync(real, join(work, 'model.gguf'));
 const app = resolve('examples/llama-runner/main.ruu');
 const exe = resolve('bin/ruu.js');
 const dir = mkdtempSync(join(tmpdir(), 'ruu-runner-'));
@@ -25,9 +39,9 @@ function run(cmd, args, cwd) {
 for (const backend of ['interp', 'js', 'llvm', 'wasm']) {
   const available = backend === 'interp' ? { ok: true } : getBackend(backend).available();
   test(`the cached runner matches the whole-prefix forward on ${backend}`, {
-    skip: !real ? 'set RUU_GGUF_SAMPLE to the official stories260K GGUF' : (!available.ok && available.reason)
+    skip: !real ? "no fixture at tests/fixtures/gguf/stories260K.gguf (set RUU_GGUF_SAMPLE to use another model)" : (!available.ok && available.reason)
   }, () => {
-    const cwd = resolve(real, '..');
+    const cwd = work;
     let out;
     if (backend === 'interp') {
       out = run(process.execPath, ['--no-warnings', exe, 'run', app, '--module-root=compiler/stdruu'], cwd);

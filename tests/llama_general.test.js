@@ -4,16 +4,31 @@
 // staged reference graph uses, on every backend.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
 
-const real = process.env.RUU_GGUF_SAMPLE && resolve(process.env.RUU_GGUF_SAMPLE);
+// The fixtures are committed, so a required gate never depends on a download. The variable still
+// wins when it is set, which is how a different model is tried without editing a test.
+const FIXTURES = resolve('tests/fixtures/gguf');
+function fixture(name, envVar) {
+  const fromEnv = process.env[envVar];
+  if (fromEnv) return resolve(fromEnv);
+  const path = join(FIXTURES, name);
+  return existsSync(path) ? path : null;
+}
+const real = fixture('stories260K.gguf', 'RUU_GGUF_SAMPLE');
+// The example opens a file named model.gguf in its working directory, so the fixture is staged
+// under that name in a temp dir rather than the example being taught a second path.
+const work = mkdtempSync(join(tmpdir(), 'ruu-llama-general-'));
+test.after(() => rmSync(work, { recursive: true, force: true }));
+if (real) copyFileSync(real, join(work, 'model.gguf'));
 const known = JSON.parse(readFileSync('tests/fixtures/gguf/stories260k-logits.json', 'utf8'));
 const app = resolve('examples/llama-logits/main.ruu');
 const exe = resolve('bin/ruu.js');
-const skip = !real ? 'set RUU_GGUF_SAMPLE to the official stories260K GGUF' : false;
+const skip = !real ? "no fixture at tests/fixtures/gguf/stories260K.gguf (set RUU_GGUF_SAMPLE to use another model)" : false;
 
 function run(cmd, args, cwd) {
   const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 110000 });
@@ -25,7 +40,7 @@ function run(cmd, args, cwd) {
 for (const backend of ['interp', 'js', 'llvm', 'wasm']) {
   const available = backend === 'interp' ? { ok: true } : getBackend(backend).available();
   test(`the general Llama loader matches llama.cpp on ${backend}`, { skip: skip || (!available.ok && available.reason) }, () => {
-    const cwd = resolve(real, '..');
+    const cwd = work;
     let out;
     if (backend === 'interp') {
       out = run(process.execPath, ['--no-warnings', exe, 'run', app, '--module-root=compiler/stdruu'], cwd);
