@@ -65,7 +65,7 @@ fn main() {
     a.done = 24117248;
     a.shown = 1000;
     a.started = now - 5600;
-    a.arrived_at = now;
+    a.arrived_at = now - 400;   // the check's 320 ms entrance is over: a still shows the finished state
     a.matched = true;
     a.digest = "a91f3c2b7d01e4f8a6c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4";
     a.remote = a.digest;
@@ -85,7 +85,7 @@ fn main() {
     a.done = 96468992;
     a.shown = 1000;
     a.started = now - 14200;
-    a.arrived_at = now;
+    a.arrived_at = now - 400;   // the check's 320 ms entrance is over: a still shows the finished state
     a.matched = true;
     a.digest = "5c2e91a0d3f7b842c1e5a9f3d7b2c8e4a1f5d9b3c7e2a6f0d4b8c2e6a1f5d9b3";
     a.remote = a.digest;
