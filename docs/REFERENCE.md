@@ -728,6 +728,21 @@ The use that makes it worth having is a hash or a table you would otherwise comp
 FNV-1a 32-bit loop written as an ordinary function, called once as
 `comptime const FORMAT_ID: int64 = fnv1a32("order:v1:item,qty,price")`, costs nothing at run time
 and can be checked against the published vectors for the empty string and for `"foobar"`.
+
+A comptime constant whose declared type is a fixed-size array is a TABLE: the function may build the
+values with a `Vec` and a loop, and the result is baked in as an array literal, element by element.
+`comptime const CRC32: [int64; 256] = crc32_table();` generates the CRC-32 table while compiling, so
+the program reads the table and never generates it. The length must match the declared type exactly
+(a short or long table is refused naming both numbers), every element must be a literal (an element
+that is not is refused by its index), and a sequence that cannot be produced while compiling refuses
+the whole constant rather than falling back to building it at start-up.
+
+A table is a constant block in the program's data, not something built at start-up: every backend
+emits it as a block of the same eight-byte slots a runtime array allocates, so the program reads it
+and nothing runs. Numbers, bools and floats work on all four backends. A table of STRINGS works on
+the interpreter, js and llvm, and the wasm backend refuses it by name, because a pointer cannot go
+into a static initializer there (`ptrtoint` in one is rejected by the C compiler under it); a table
+of numbers, bools or floats is the way to carry data to wasm.
 ## 4. Functions, parameters, references and `&mut`
 
 A function is `fn name(params) -> Ret { body }`; without `-> Ret` it returns `()`. Parameters

@@ -1074,6 +1074,32 @@ export function resolveComptime(program) {
       diags.push({ severity: 'error', code: 'E0245', message: `the comptime constant '${it.name}' could not be evaluated while the program was compiled: ${why}`, ...at });
       continue;
     }
+    // A table: when the declared type is a fixed-size array, the computed sequence is baked as an
+    // array literal, element by element. One rule covers both a Vec the function built with push and
+    // an array it built directly - the second is the degenerate case of the first, not a second path.
+    const declared = pre.env?.consts?.get(it.name);
+    const seq = Array.isArray(value) ? value : (value && typeof value === 'object' && Array.isArray(value.$vec) ? value.$vec : null);
+    if (seq && declared && declared.k === 'array') {
+      const want = declared.len === null ? null : Number(declared.len);
+      if (want !== null && want !== seq.length) {
+        diags.push({ severity: 'error', code: 'E0245', message: `the comptime constant '${it.name}' computed ${seq.length} element${seq.length === 1 ? '' : 's'}, but its type says ${want}: a table is baked at the length it declares, never truncated and never padded`, ...at });
+        continue;
+      }
+      const elems = [];
+      let bad = -1;
+      for (let k = 0; k < seq.length; k++) {
+        const one = comptimeLiteral(seq[k], at.line, at.col, at.file);
+        if (!one) { bad = k; break; }
+        elems.push(one);
+      }
+      if (bad >= 0) {
+        diags.push({ severity: 'error', code: 'E0245', message: `element ${bad} of the comptime constant '${it.name}' is ${comptimeKind(seq[bad])}, and every element of a table has to be a number, a string, a bool or none: the table is baked into the program as literals`, ...at });
+        continue;
+      }
+      it.value = { type: 'ArrayLit', elems, ...at };
+      it.comptime = false;
+      continue;
+    }
     const lit = comptimeLiteral(value, at.line, at.col, at.file);
     if (!lit) {
       diags.push({ severity: 'error', code: 'E0245', message: `the comptime constant '${it.name}' computed ${comptimeKind(value)}, and a comptime constant has to be a number, a string, a bool or none: it is baked into the program as a literal`, ...at });

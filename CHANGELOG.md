@@ -19,7 +19,20 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   or the network: that is refused by name and position (`E0245`) rather than deferred to run time,
   because a comptime value the author believes is free and is not is worse than none. A comptime
   value is a number, a string, a bool or `none`, since it becomes a literal, and it is an ordinary
-  constant afterwards, so no backend knows the feature exists.
+  constant afterwards, so no backend knows the feature exists. An FNV-1a 32-bit loop written as an
+  ordinary function and called once as `comptime const ID: int64 = fnv1a32("...")` is the shape it
+  is for, and the test checks it against the published vectors (empty -> 2166136261, "foobar" ->
+  3214735720) on all four backends.
+
+- **A comptime constant can be a table.** When the declared type is a fixed-size array, a function
+  that builds the values with a `Vec` and a loop is baked in as an array literal:
+  `comptime const CRC32: [int64; 256] = crc32_table();` generates the published CRC-32 table while
+  compiling, and the program only reads it. The length must match the declaration exactly - a table
+  one element short is refused naming both numbers, never truncated or padded - and an element that
+  is not a literal is refused by its index. A table is emitted as a constant block of the same
+  eight-byte slots a runtime array allocates - nothing is built at start-up - so numbers, bools and
+  floats work on all four backends. A table of strings works on the interpreter, js and llvm; wasm
+  refuses it by name, because a pointer cannot go into a static initializer there.
 
 - **A call can name the parameter it fills.** `greet(greeting = "sabah", name = "mona")` fills the
   same two parameters in any order, and a named argument works on a function, a method, and a call

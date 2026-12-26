@@ -7451,9 +7451,73 @@ export class Generator {
 
   globalConst(it) {
     const v = literalOf(it.value);
+    // The resolved type lives in the checker's env; `it.ty` is still the syntax node here, so an
+    // array constant is recognised by the env's answer and not by `it.ty.k`.
+    const arrTy = it.ty && it.ty.k === 'array' ? it.ty : (this.env?.consts?.get(it.name) ?? null);
+    if (!v && it.value?.type === 'ArrayLit' && arrTy && arrTy.k === 'array') return this.constArray(it);
     if (!v) throw new UnsupportedByBackend('llvm', it, `const '${it.name}' is not a literal; only literal const values are in the llvm backend yet`);
     if (v.lty === 'ptr') this.consts.set(it.name, new V('ptr', this.stringGlobal(v.text), 'string', it.value.ty));
     else this.consts.set(it.name, v);
+  }
+
+  // A CONST WHOSE VALUE IS A TABLE, which is what a comptime constant of a fixed-size array type
+  // becomes: the interpreter bakes the computed sequence into an array literal, and this emits it.
+  //
+  // NO RUNTIME INITIALIZER, because the layout is already the layout. A `[T; N]` value in this
+  // backend is a flat block of N eight-byte slots (the ArrayLit case allocates `len * 8` and
+  // storeSlot writes one slot per element), and a read is `getelementptr i8` plus a load of the
+  // element's own type at that offset. So the table is a private constant block of the same N slots
+  // and the const is a pointer to it; the read path is untouched and there is nothing to run at
+  // start-up.
+  //
+  // EVERY SLOT IS AN i64 whatever the element type is. That is the one detail that cannot be got
+  // wrong quietly: a `[N x i1]` initializer is N BYTES and a `[N x ptr]` one is 4N on a 32-bit
+  // target, while every load expects eight-byte strides - so the first element would read correctly
+  // and every one after it would read the wrong slot. A string's slot holds the pointer's bits, a
+  // double's slot its bit pattern, and the existing loads read each back correctly.
+  constArray(it) {
+    // The RESOLVED type, not the syntax node: `it.ty` here is still `{ type: 'ArrayType', elem, len }`
+    // and the checker's resolved form - `{ k: 'array', len, elem }` - is what the interpreter's own
+    // table branch reads out of the env, so the two agree on the same object rather than on two
+    // spellings of it.
+    const ty = it.ty && it.ty.k === 'array' ? it.ty : (this.env?.consts?.get(it.name) ?? null);
+    if (!ty || ty.k !== 'array') throw new UnsupportedByBackend('llvm', it, `const '${it.name}' is an array constant whose type is not resolved here`);
+    const elems = it.value.elems ?? [];
+    const len = Number(ty.len);
+    if (!Number.isFinite(len)) throw new UnsupportedByBackend('llvm', it, `const '${it.name}' is an array whose length is not known here`);
+    if (elems.length !== len) throw new UnsupportedByBackend('llvm', it, `const '${it.name}' has ${elems.length} elements and its type wants ${len}: a table is baked at the length it declares`);
+    const elem = ty.elem;
+    const elemName = typeName(elem) ?? '';
+    if (isWideTy(elem)) throw new UnsupportedByBackend('llvm', it, `a const array of ${elemName} is not in the llvm backend yet: a table slot is 8 bytes here`);
+    const parts = elems.map((el, i) => {
+      const why = (what) => new UnsupportedByBackend('llvm', el, `element ${i} of the const '${it.name}' ${what}`);
+      if (el.type === 'StringLit') {
+        if (elemName !== 'string') throw why(`is a string literal and the array's element type is ${elemName}`);
+        // WASM CANNOT EXPRESS THIS, and it says so rather than emitting IR clang rejects: a pointer
+        // in a static initializer needs `ptrtoint (ptr @.str to i64)`, which the wasm backend refuses
+        // with "unsupported expression in static initializer". The llvm target accepts it and becomes
+        // a relocation, so a table of strings works there. Refused by name here instead of at the
+        // compiler's error message, and the message names what does work.
+        if (this.wasm) throw new UnsupportedByBackend('llvm', it, `a const table of strings is not in the wasm backend yet: a pointer cannot go into a static initializer there, so use a table of numbers, bools or floats`);
+        return `i64 ptrtoint (ptr ${this.stringGlobal(el.value)} to i64)`;
+      }
+      if (el.type === 'NoneLit' || (el.ty && el.ty.k === 'opt')) throw why('is an optional, and a table of optionals is not in the llvm backend yet');
+      const v = literalOf(el);
+      if (!v) throw why('is not a literal, and a table is baked into the program as literals');
+      if (v.lty === 'i128') throw why('is a 128-bit integer, and a table slot is 8 bytes here');
+      if (v.lty === 'double') {
+        // literalOf gives the bits of the double inside a bitcast expression, which is not valid in
+        // an initializer. The slot holds those same 8 bytes, so the bits go in directly.
+        const m = /^bitcast \(i64 (-?\d+) to double\)$/.exec(v.text);
+        if (!m) throw why('is a float this backend cannot write as a constant');
+        return `i64 ${BigInt.asIntN(64, BigInt(m[1])).toString()}`;
+      }
+      if (v.lty === 'i1') return `i64 ${v.text === '1' ? '1' : '0'}`;
+      return `i64 ${v.text}`;
+    });
+    const name = this.mangle('@.arr', it.name);
+    this.globals.push(`${name} = private unnamed_addr constant [${len} x i64] [${parts.join(', ')}]`);
+    this.consts.set(it.name, new V('ptr', name, null, ty));
   }
 
   mangle(prefix, name) {

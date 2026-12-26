@@ -642,6 +642,8 @@ Emitted from: `compiler/interpreter/interpreter.js`
 
 Messages:
 
+- `element ... of the comptime constant '...' is ..., and every element of a table has to be a number, a string, a bool or none: the table is baked into the program as literals`
+- `the comptime constant '...' computed ... element..., but its type says ...: a table is baked at the length it declares, never truncated and never padded`
 - `the comptime constant '...' computed ..., and a comptime constant has to be a number, a string, a bool or none: it is baked into the program as a literal`
 - `the comptime constant '...' could not be evaluated while the program was compiled: ...`
 
