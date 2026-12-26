@@ -172,6 +172,7 @@ body="$(file_from_outside)"
 printf '%s\n' "$body" | tee -a "$SHOTS/kbd_text_after_password.txt" >/dev/null
 case "$body" in
   *Secret123*) fail "kbd_text.txt read through run-as CONTAINS the password: the characters are on disk" ;;
+  "")          pass "kbd_text.txt is not on disk at all after the field was hidden (kbForget deletes it), and run-as found no characters" ;;
   *)           pass "kbd_text.txt read through run-as from outside the program does not contain the password" ;;
 esac
 
