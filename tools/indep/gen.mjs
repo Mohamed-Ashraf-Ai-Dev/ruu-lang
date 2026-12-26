@@ -1529,17 +1529,23 @@ function unitDynVecElem(rng, uid) {
   const a = int(rng, 0, 30);
   const b = int(rng, 31, 60);
   const tr = `Show${uid}`;
+  // THE METHOD NAME IS PER INSTANCE, because a method name is unique per receiver type in this
+  // language (the checker refuses two impls of one name for int32 on all four backends, measured
+  // 26 Dec), so a unit that declares one on a SHARED type cannot be composed with a copy of itself
+  // while the name is fixed. The name is incidental to what this unit measures - the trait object
+  // and the borrow - so it carries the uid like every other declaration here.
+  const m = `show${uid}`;
   const decls = [
-    `trait ${tr} { fn show(&self) -> string; }`,
-    `impl ${tr} for int32 { fn show(&self) -> string { return "i32 " + to_string(*self); } }`,
-    `fn describe${uid}(v: &${tr}) -> string { return v.show(); }`,
+    `trait ${tr} { fn ${m}(&self) -> string; }`,
+    `impl ${tr} for int32 { fn ${m}(&self) -> string { return "i32 " + to_string(*self); } }`,
+    `fn describe${uid}(v: &${tr}) -> string { return v.${m}(); }`,
   ];
   const body = [
     `var v${uid}: Vec<int32> = Vec::new();`,
     `v${uid}.push(${a});`,
     `v${uid}.push(${b});`,
     `let p${uid}: &${tr} = &v${uid}[0];`,
-    printStr(`p${uid}.show()`),
+    printStr(`p${uid}.${m}()`),
     printStr(`describe${uid}(&v${uid}[1])`),
   ];
   // Refused by llvm and wasm (E-BACKEND on the borrow of a Vec element into a trait object),
@@ -1574,19 +1580,22 @@ function unitTraitPrim(rng, uid) {
   const n = int(rng, 0, 40);
   const tr = `Show${uid}`;
   const holder = `Hold${uid}`;
+  // Per instance for the same reason as dynvecelem above: int32 is a shared receiver type, and two
+  // instances of this unit in one program would otherwise declare the method twice.
+  const m = `show${uid}`;
   const decls = [
-    `trait ${tr} { fn show(&self) -> string; }`,
-    `impl ${tr} for int32 { fn show(&self) -> string { return "i32 " + to_string(*self); } }`,
-    `fn describe${uid}(v: &${tr}) -> string { return v.show(); }`,
+    `trait ${tr} { fn ${m}(&self) -> string; }`,
+    `impl ${tr} for int32 { fn ${m}(&self) -> string { return "i32 " + to_string(*self); } }`,
+    `fn describe${uid}(v: &${tr}) -> string { return v.${m}(); }`,
     `struct ${holder} { w: &${tr} }`,
   ];
   const body = [
     `let n${uid}: int32 = ${n};`,
     printStr(`describe${uid}(&n${uid})`),
     `let p${uid}: &${tr} = &n${uid};`,
-    printStr(`p${uid}.show()`),
+    printStr(`p${uid}.${m}()`),
     `let h${uid}: ${holder} = ${holder} { w: &n${uid} };`,
-    printStr(`h${uid}.w.show()`),
+    printStr(`h${uid}.w.${m}()`),
   ];
   // Refused by llvm and wasm (E-BACKEND on the borrow of an int32 into a trait object), measured on
   // seed 900. This unit is also the evidence for an open defect: js ACCEPTS a primitive-backed trait
