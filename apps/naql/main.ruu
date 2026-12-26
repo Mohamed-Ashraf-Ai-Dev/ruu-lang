@@ -359,6 +359,7 @@ fn tap(a: &mut state::App, w: int32, h: int32, x: int64, y: int64) {
   if a.screen == state::HOME {
     if ui::hit(ui::home_send_rect(w, h), x, y) { a.screen = state::SEND; a.error = ""; }
     else if ui::hit(ui::home_recv_rect(w, h), x, y) { start_receive(a); }
+    else if ui::hit(ui::home_exit_rect(w, h), x, y) { a.screen = state::EXIT; }
   } else if a.screen == state::SEND {
     if ui::hit(ui::back_rect(w, h), x, y) { go_home(a); }
     else if ui::hit(ui::send_file_rect(w, h), x, y) { pick_file(a); }
@@ -373,6 +374,13 @@ fn tap(a: &mut state::App, w: int32, h: int32, x: int64, y: int64) {
     if ui::hit(ui::result_done_rect(w, h), x, y) { go_home(a); }
   } else if a.screen == state::RECEIVE {
     if ui::hit(ui::back_rect(w, h), x, y) { go_home(a); }
+  } else if a.screen == state::EXIT {
+    if ui::hit(ui::exit_confirm_rect(w, h), x, y) {
+      // the only way out of the app is this screen, and it says so before it does it
+      match channel::finish() { Ok(b) => {}, Err(e) => {} }
+    } else if ui::hit(ui::exit_cancel_rect(w, h), x, y) {
+      a.screen = state::HOME;
+    }
   } else if a.screen == state::SENDING || a.screen == state::RECEIVING {
     if ui::hit(ui::cancel_rect(w, h), x, y) { cancel_transfer(a); }
   }
