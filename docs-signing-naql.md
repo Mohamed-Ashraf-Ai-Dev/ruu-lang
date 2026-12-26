@@ -28,8 +28,14 @@ Verify what was actually signed, from the APK rather than the keystore:
 
     node tools/apk-fingerprint.mjs <apk>     # prints the certificate the installer sees
 
-A release build with no `--keystore` refuses to sign rather than falling back to the
-debug key: `keystore .../debug.json has no alias 'release'`.
+**When the key cannot be found, the build refuses.** A `--type=release-apk` build with
+no `--keystore` fails with `keystore ~/.ruu/keystore/debug.json has no alias 'release'`
+and writes no APK: it does not fall back to the debug key. That refusal is the only
+thing standing between a forgotten flag and a release signed with the wrong key, which
+on a phone he has installed is an app that can never be updated, only uninstalled.
+
+The password is also in the user's Instinct vault, entry **naql release signing
+keystore** (kind login, username `naql`), which is the copy that survives this machine.
 
 If this fingerprint ever appears in `tools/apk-fingerprint.mjs` as a pin, the pin is
 this app's and not PhysLab's.
