@@ -61,7 +61,16 @@ int64_t ruu_gfx_fb_new_canvas(int64_t w, int64_t h) {
   s_cx0 = 0; s_cy0 = 0; s_cx1 = 1 << 30; s_cy1 = 1 << 30;
   return id;
 }
-void ruu_gfx_fb_use(int64_t id) { ruu_surf_select(id); }
+// SELECTING IS PER OPERATION, NOT PER PIXEL - the table's comment above says so - but the two
+// accessors call this on EVERY access, so in practice it is per pixel: 1,681 selections to draw a
+// 30 px sprite, five per pixel on the filtered paths. The call is idempotent, so the common case is
+// one compare: when id is already current, the four loads and four stores below would write back
+// the values they just read. Every table write that changes what the current id means also sets
+// s_cur (new_canvas selects, free clears it, the id-less init sets it), so the compare cannot go
+// stale.
+void ruu_gfx_fb_use(int64_t id) {
+  if (id != s_cur) ruu_surf_select(id);
+}
 void ruu_gfx_fb_free(int64_t id) {
   if (id < 1 || id > s_nsurf) return;
   free(s_px[id - 1]); s_px[id - 1] = 0; s_pw[id - 1] = 0; s_ph[id - 1] = 0;
