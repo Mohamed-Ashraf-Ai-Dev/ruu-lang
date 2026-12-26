@@ -196,14 +196,10 @@ fn progress_block(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, a: &state::Ap
   y += k(w, 140);
   stat_row(c, f, w, y, "الوقت", proto::fmt_seconds(elapsed));
 
-  // The fingerprint, labelled and with both ends of it: a bare hex fragment on its own reads as a
-  // bug, and the two ends are what a person compares between two screens.
-  let dig = proto::short_digest(a.digest);
-  if string::byte_len(dig) > 0 {
-    let dy = y + k(w, 120);
-    fonts::ar_right(c, f, "البصمة", right(w), dy + fonts::ar_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
-    fonts::en_left(c, f, dig, margin(w), dy + fonts::en_base(f, 0, px(w, state::t_caption())), px(w, state::t_caption()), muted());
-  }
+  // THE WHOLE FINGERPRINT, not a fragment of it. Hex is 0-9a-f, which every face has, so nothing on
+  // this row can fail to draw; and a value a person can read out in full is the only form that is
+  // useful when the point of the row is comparing two devices.
+  digest_block(c, f, w, y + k(w, 120), a.digest);
   // The bottom of the screen is ONE block: where this is going, and the way to stop it. A 48 MB
   // transfer started by mistake has to be stoppable, and an address floating on its own is neither
   // information nor a control.
@@ -218,6 +214,29 @@ fn progress_block(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, a: &state::Ap
 }
 
 fn h_of(c: &gfx::Canvas) -> int32 { return c.h; }
+
+// The fingerprint: its label at the right edge, then the full value in two halves of 32 characters,
+// LTR, under it. A 64-character hex string is 32 characters more than fits one line at this size,
+// and splitting it in the middle is the only wrap that needs no measuring.
+fn digest_block(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, top: int32, dig: string) {
+  if string::byte_len(dig) == 0 { return; }
+  let size = px(w, state::t_caption());
+  fonts::ar_right(c, f, "البصمة", right(w), top + fonts::ar_base(f, 0, size), size, muted());
+  let lh = fonts::en_line(f, size);
+  var head = dig;
+  var tail = "";
+  match string::slice(dig, 0, 32) {
+    Ok(h) => {
+      head = h;
+      match string::slice(dig, 32, string::byte_len(dig)) { Ok(t) => { tail = t; }, Err(e) => {} }
+    }
+    Err(e) => {}
+  }
+  fonts::en_left(c, f, head, margin(w), top + fonts::en_base(f, 0, size) + k(w, 10), size, muted());
+  if string::byte_len(tail) > 0 {
+    fonts::en_left(c, f, tail, margin(w), top + fonts::en_base(f, 0, size) + k(w, 10) + lh + k(w, 6), size, muted());
+  }
+}
 
 // ---- screens -----------------------------------------------------------------------------
 
@@ -397,9 +416,7 @@ pub fn result(c: &mut gfx::Canvas, f: &fonts::Faces, w: int32, h: int32, a: &sta
   y += k(w, 140);
   stat_row(c, f, w, y, "السرعة", proto::fmt_speed(a.total, el));
 
-  let dig = proto::short_digest(a.digest);
-  fonts::ar_right(c, f, "البصمة", right(w), (y + k(w, 190)), px(w, state::t_caption()), muted());
-  fonts::en_left(c, f, dig, margin(w), (y + k(w, 190)), px(w, state::t_caption()), muted());
+  digest_block(c, f, w, y + k(w, 190), a.digest);
 
   let by = (h - k(w, 340)) as int32;
   gfx::fill_round_rect(c, margin(w), by, content(w), k(w, 150), rad(w), accent());
