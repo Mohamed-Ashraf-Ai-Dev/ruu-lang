@@ -1,0 +1,219 @@
+# Builds the RELEASE APK for apps/naql in CI, from the signing key held as an Actions secret.
+#
+# WHY THIS EXISTS. The release key for this app was made on one machine, and a key that is only ever
+# used on that machine has never been shown to work anywhere else. This workflow is the second place it
+# is used and the one that will be used for every future version, so it proves the key end to end: the
+# keystore arrives as a secret, the build signs with it, and the certificate is read back OUT OF THE
+# BUILT APK and compared with the pin below. A release signed by a different key is an app that can
+# never be updated over the one already on the phone, only uninstalled, so the assertion is the point
+# of the job rather than a step in it.
+#
+# THE SECRETS, AND WHAT HAPPENS WHEN THEY ARE MISSING. Two repository secrets carry the key:
+#   NAQL_KEYSTORE_B64   the keystore JSON, base64-encoded
+#   NAQL_KEYSTORE_PASS  its passphrase
+# Neither is repo content: a secret is not in any clone and is readable only by a workflow run. The
+# first step checks BOTH are present and fails by name when one is not. That is deliberate and it is
+# the whole difference between a safe workflow and a dangerous one: a release build that falls back to
+# the debug key, or that writes no APK and reports success, produces an artifact nobody can install
+# over the current app and no red anywhere to say so. This job refuses instead.
+#
+# THE PIN. C8:33:CE:47:...:68:1B is the certificate of the key the app was first signed with. A
+# rotation is therefore a visible edit to this file, exactly as tools/apk-fingerprint.mjs argues for
+# the PhysLab key. The step prints the fingerprint the build ACTUALLY produced, both on a pass and on
+# a mismatch: "it matched" without the number is not evidence, and a mismatch without both values is
+# a hunt.
+name: naql release
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_ref:
+        description: commit to build the app from (this workflow and tools/ still come from the dispatched ref)
+        required: true
+      app_dir:
+        description: project directory inside that commit
+        required: false
+        default: apps/naql
+      app_entry:
+        description: entry file inside the project directory
+        required: false
+        default: main.ruu
+      key_alias:
+        description: alias inside the keystore that signs the release
+        required: false
+        default: release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: naql-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: naql signed release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # The certificate this app must be signed with, and the only one it may be signed with.
+      EXPECT_CERT: 'C8:33:CE:47:EE:12:B8:D7:01:96:23:6E:86:47:AB:9F:50:D1:0E:A5:0C:64:9F:A4:D7:99:0D:95:B6:66:68:1B'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.build_ref }}
+          fetch-depth: 0
+
+      # The app comes from build_ref; the tool that judges the APK comes from the ref this was
+      # dispatched on, so a branch cannot change the assertion that checks it.
+      - name: Take the harness from the dispatched ref
+        run: |
+          set -euo pipefail
+          git fetch -q origin "${GITHUB_REF_NAME}"
+          git checkout -q FETCH_HEAD -- tools/apk-fingerprint.mjs
+          echo "building: $(git log --oneline -1)"
+          echo "building tree: $(git rev-parse 'HEAD^{tree}')"
+          echo "harness from: ${GITHUB_REF_NAME}"
+
+      # secrets cannot be read from an `if:` expression, so the check is a step that exits non-zero
+      # with an annotation naming the missing secret. Both are named at once, because a run that
+      # reports one and stops costs a second dispatch to find the other.
+      - name: The signing secrets exist, and are named when they do not
+        env:
+          KS_B64: ${{ secrets.NAQL_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.NAQL_KEYSTORE_PASS }}
+        run: |
+          set -euo pipefail
+          missing=0
+          if [ -z "${KS_B64:-}" ]; then
+            echo "::error::repository secret NAQL_KEYSTORE_B64 is not set. A release build with no keystore signs with the debug key, or writes no APK at all, and either way the artifact cannot be installed over the app on the phone. Set the secret to the base64 of the naql keystore JSON and dispatch again."
+            missing=1
+          fi
+          if [ -z "${KS_PASS:-}" ]; then
+            echo "::error::repository secret NAQL_KEYSTORE_PASS is not set. The naql keystore's alias is passphrase-protected, so the build would stop at 'is passphrase-protected: pass --keystore-pass-file <path>' with no APK. Set the secret and dispatch again."
+            missing=1
+          fi
+          if [ "$missing" -ne 0 ]; then
+            echo "::error::this job refuses rather than producing an unsigned or debug-signed release"
+            exit 1
+          fi
+          echo "both signing secrets are present; neither value is printed anywhere in this log"
+
+      - name: Materialise the keystore inside the runner
+        env:
+          KS_B64: ${{ secrets.NAQL_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.NAQL_KEYSTORE_PASS }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/naql-keys"
+          mkdir -p "$d"
+          chmod 700 "$d"
+          printf '%s' "$KS_B64" | base64 -d > "$d/keystore.json"
+          printf '%s' "$KS_PASS" > "$d/keystore.pass"
+          chmod 600 "$d/keystore.json" "$d/keystore.pass"
+          python3 - "$d/keystore.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as f:
+              ks = json.load(f)
+          keys = sorted((ks.get('keys') or {}))
+          print('keystore format:', ks.get('type', '(none)'))
+          print('aliases:', ', '.join(keys) if keys else '(none)')
+          if not keys:
+              raise SystemExit('::error::the keystore secret decodes to a file with no keys in it')
+          PY
+          echo "KEYSTORE_PATH=$d/keystore.json" >> "$GITHUB_ENV"
+          echo "PASS_PATH=$d/keystore.pass" >> "$GITHUB_ENV"
+
+      # The keystore's own certificate, checked BEFORE the build: a wrong keystore in the secret is a
+      # configuration error, and finding it here costs a second instead of a six-minute build and a
+      # signed artifact that must then be thrown away.
+      - name: The keystore holds the pinned certificate
+        run: |
+          set -euo pipefail
+          python3 - "$KEYSTORE_PATH" "${{ inputs.key_alias }}" "$EXPECT_CERT" <<'PY'
+          import base64, hashlib, json, sys
+          path, alias, expect = sys.argv[1], sys.argv[2], sys.argv[3]
+          with open(path) as f:
+              ks = json.load(f)
+          rec = (ks.get('keys') or {}).get(alias)
+          if rec is None:
+              have = sorted((ks.get('keys') or {}))
+              raise SystemExit(f"::error::the keystore has no alias '{alias}'; it holds: {', '.join(have) if have else '(none)'}. Pass key_alias=<alias> or fix the secret.")
+          der = base64.b64decode(rec['cert_b64'])
+          got = ':'.join(f'{b:02X}' for b in hashlib.sha256(der).digest())
+          print('alias      ', alias)
+          print('subject    ', rec.get('cn', '(no CN)'))
+          print('keystore sha256', got)
+          print('expected   ', expect)
+          if got != expect:
+              raise SystemExit('::error::the keystore in NAQL_KEYSTORE_B64 does not hold the pinned certificate: a build from it would be signed by a different key and the phone would refuse it as an update. This is a stop, not a retry.')
+          print('the keystore holds the pinned certificate')
+          PY
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: ./.github/actions/android-toolchain
+
+      - name: Build the release APK
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          args=(--type=release-apk --out=out --keystore="$KEYSTORE_PATH" --key-alias='${{ inputs.key_alias }}' --keystore-pass-file="$PASS_PATH")
+          node bin/ruu.js build android "${{ inputs.app_dir }}/${{ inputs.app_entry }}" "${args[@]}" 2>&1 | tee out/build.log
+          apk=""
+          for f in out/*.apk; do
+            if [ -e "$f" ]; then apk="$f"; break; fi
+          done
+          if [ -z "$apk" ]; then
+            echo "::error::the build exited 0 but wrote no APK in out/: a green with no artifact is worse than a red"
+            exit 1
+          fi
+          {
+            echo "APK: $apk"
+            stat -c 'size: %s bytes' "$apk"
+            sha256sum "$apk"
+            echo "built from: $(git rev-parse HEAD)"
+            echo "built from tree: $(git rev-parse 'HEAD^{tree}')"
+          } | tee -a out/build.log
+          echo "APK=$apk" >> "$GITHUB_ENV"
+
+      # The certificate read out of the bytes that will be handed over, which is the only place it can
+      # be read from. The step prints the fingerprint the build produced whether it passes or fails.
+      - name: The built APK carries the pinned certificate
+        run: |
+          set -euo pipefail
+          node tools/apk-fingerprint.mjs "$APK" --expect="$EXPECT_CERT" | tee out/cert.txt
+
+      - name: Say what was built, in the run summary
+        if: always()
+        run: |
+          set -uo pipefail
+          {
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| app | \`${{ inputs.app_dir }}/${{ inputs.app_entry }}\` |"
+            echo "| commit | \`$(git rev-parse HEAD)\` |"
+            echo "| tree | \`$(git rev-parse 'HEAD^{tree}')\` |"
+            if [ -f out/cert.txt ]; then
+              echo "| certificate | \`$(grep -m1 'sha256' out/cert.txt | sed 's/.*sha256 *//')\` |"
+            else
+              echo "| certificate | not measured: the APK was never built |"
+            fi
+            if [ -n "${APK:-}" ] && [ -f "${APK:-/nonexistent}" ]; then
+              echo "| apk sha256 | \`$(sha256sum "$APK" | cut -d' ' -f1)\` |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the signed APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: naql-release-apk
+          path: |
+            out/*.apk
+            out/build.log
+            out/cert.txt
+          if-no-files-found: error
+          retention-days: 30
