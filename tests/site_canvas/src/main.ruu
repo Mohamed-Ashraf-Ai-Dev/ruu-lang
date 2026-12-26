@@ -1,0 +1,16 @@
+// A canvas program for the site builder's prerender test, and nothing else. It creates a canvas,
+// mounts it and fills it, which is the whole shape that used to ship two canvases: the builder
+// snapshots the ui document while this program has already created one, and at runtime the canvas
+// host creates the real one. The built page must therefore contain NO canvas element, so that the
+// only canvas on the page is the one the runtime makes.
+import canvas;
+
+var g_cv: int32 = 0;
+
+fn main() {
+  g_cv = canvas::create(320, 800);
+  canvas::mount(g_cv);
+  canvas::set_fill(g_cv, "#1C5C3C");
+  canvas::fill_rect(g_cv, 0.0, 0.0, 320.0, 800.0);
+  print("site-canvas ready");
+}
