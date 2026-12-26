@@ -21,7 +21,7 @@
 // Shapes outside the subset (a Vec or array of int128, trait objects by value, Result of
 // a user enum and the rest of the list in docs/BACKENDS.md) are refused with a located error.
 
-import { OWNED_STRING_RETURNS, ownedAggReturn, nonRetainingCallee, freshResultReturn } from '../../tools/leak/owned_returns.mjs';
+import { OWNED_STRING_RETURNS, ownedAggReturn, nonRetainingCallee, freshResultReturn, borrowedResultPayload } from '../../tools/leak/owned_returns.mjs';
 import { profile, ModeError } from './modes.js';
 import { writeFileSync, readFileSync, copyFileSync, mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -3984,7 +3984,9 @@ function isFreshResultCall(g, n, depth = 0) {
       && (cp.segments[1] === 'Ok' || cp.segments[1] === 'Err')) return true;
   const key = cp.segments.join('::');
   const nat = STD_NATIVES[key];
-  if (nat) return FRESH_RESULT_NATIVES.has(nat.c);
+  // The wrapper is fresh; the payload may not be. A native on the borrowed-payload list hands back a
+  // pointer into the value the caller passed, so freeing the result would free that value's block.
+  if (nat) return FRESH_RESULT_NATIVES.has(nat.c) && !borrowedResultPayload(key);
   const fd = cp.segments.length === 1 ? g.fnByName?.get(cp.segments[0]) : null;
   // A TWO-SEGMENT CALLEE IS NOT ITS MODULE. Recording segments[0] wrote `core` where the callee was
   // `core::X`, so the census named a module that is never a function and the row could not be
@@ -4373,6 +4375,19 @@ export function parseShownType(name, isStruct = () => false, isEnum = () => fals
 // listed here is refused, never approximated.
 // Native entry points proven to hand back a freshly allocated Result block.
 //
+// THE TABLE IS THE DERIVATION'S OUTPUT, NOT A READING LIST. compiler/backend/fresh-result-natives.mjs
+// proves, from RUU_RT_C itself, that every return path of a char* function builds a new Result block
+// (std_res / std_ok_* / std_err*, or a helper it proves the same way). This set is that output, filtered
+// to the natives whose declared return is a Result, and `--check` fails when the two disagree in either
+// direction. It listed 41 of the 90 names the runtime proves before that check existed; the other 49
+// leaked their wrapper and the payload it owns on every call, in math, json, testing, string, time, sql,
+// net, ffi, img and mz, with no test able to see it because a leak does not fail.
+//
+// THE PAYLOAD IS A SEPARATE QUESTION. This set claims the WRAPPER. A native whose Ok payload points into
+// an argument (json::as_string hands back js_ptr(v, 1)) is still listed here - it does build its wrapper -
+// and tools/leak/owned_returns.mjs's BORROWED_RESULT_PAYLOAD vetoes the free at both call sites that
+// consult this set. A row there without a row here is refused by the test, so the veto cannot rot.
+//
 // A Result value is a 16-byte block that `std_res` mallocs. A native returning one is only safe to
 // free at the call site if EVERY return path in its C body builds a new block - a native that
 // returns a cached or static Result would be freed twice. This list is generated from the runtime
@@ -4395,44 +4410,95 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_bin_u64_from_be',
   'ruu_std_bin_xor',
   'ruu_std_clamp_int',
+  'ruu_std_dec_parse',
   'ruu_std_dec_trunc',
+  'ruu_std_div_ceil',
+  'ruu_std_div_euclid',
+  'ruu_std_div_floor',
   'ruu_std_div_rem',
+  'ruu_std_div_trunc',
   'ruu_std_ffi_call_f64',
   'ruu_std_ffi_call_i64',
+  'ruu_std_ffi_close',
+  'ruu_std_ffi_open',
+  'ruu_std_ffi_sym',
   'ruu_std_gcd',
+  'ruu_std_img_encode_jpg',
+  'ruu_std_img_encode_png',
   'ruu_std_io_read_all',
   'ruu_std_io_read_line',
+  'ruu_std_json_array_len',
+  'ruu_std_json_as_bool',
+  'ruu_std_json_as_decimal',
+  'ruu_std_json_as_float',
+  'ruu_std_json_as_int',
+  'ruu_std_json_as_string',
+  'ruu_std_json_object_keys',
+  'ruu_std_json_object_len',
   'ruu_std_json_parse',
+  'ruu_std_json_stringify',
+  'ruu_std_json_stringify_pretty',
   'ruu_std_lcm',
+  'ruu_std_net_dns_resolve',
   'ruu_std_net_tcp_connect',
   'ruu_std_net_tcp_recv',
   'ruu_std_net_tcp_send',
+  'ruu_std_net_ws_connect',
   'ruu_std_net_ws_recv',
   'ruu_std_net_ws_recv_text',
   'ruu_std_net_ws_send',
   'ruu_std_net_ws_send_text',
+  'ruu_std_os_cwd',
   'ruu_std_pow_int',
-  'ruu_std_sql_changes',
-  'ruu_std_sql_last_insert_id',
-  'ruu_std_sql_prepare',
-  'ruu_std_str_slice',
-  'ruu_std_testing_fail',
-  'ruu_std_time_add_millis',
-  'ruu_std_time_days_in_month',
   'ruu_std_rand_int_in',
   'ruu_std_rand_pick',
+  'ruu_std_rem_euclid',
+  'ruu_std_rem_trunc',
+  'ruu_std_rx_compile',
+  'ruu_std_rx_match',
+  'ruu_std_sql_changes',
+  'ruu_std_sql_exec',
+  'ruu_std_sql_last_insert_id',
+  'ruu_std_sql_prepare',
   'ruu_std_str_insert',
+  'ruu_std_str_parse_float',
+  'ruu_std_str_parse_int',
   'ruu_std_str_remove',
+  'ruu_std_str_slice',
+  'ruu_std_testing_check',
+  'ruu_std_testing_eq_bool',
+  'ruu_std_testing_eq_bytes',
+  'ruu_std_testing_eq_decimal',
+  'ruu_std_testing_eq_int',
+  'ruu_std_testing_eq_string',
+  'ruu_std_testing_fail',
+  'ruu_std_testing_fail3',
+  'ruu_std_testing_ok',
+  'ruu_std_time_add_millis',
+  'ruu_std_time_days_in_month',
+  'ruu_std_time_parse_iso',
   'ruu_std_vec_get',
   'ruu_std_vec_slice',
   'ruu_std_vec_sum_int',
-]);
+  'ruu_std_zip_add',
+  'ruu_std_zip_create',
+  'ruu_std_zip_deflate',
+  'ruu_std_zip_finish',
+  'ruu_std_zip_gunzip',
+  'ruu_std_zip_gzip',
+  'ruu_std_zip_inflate',
+  'ruu_std_zip_open',
+  'ruu_std_zip_read',
+  'ruu_std_zip_zlib',
+]);;
 // The same rule for a bytes block: a `char*` native whose EVERY return builds a new block
 // (bin_from / bin_new / crypto_block / ruu_rt_alloc) hands its caller a block nobody else holds, so the
 // caller's binding may free it at scope end. Derived by compiler/backend/fresh-result-natives.mjs,
 // which diffs this table against the runtime source and reports every difference by name.
 //
-// Eight entries, and the table is still a subset of what allocates on purpose. The derivation now
+// 35 entries, derived by the same script with the same rule, filtered to the natives whose declared
+// return is `bytes` (a function that builds a char* block for a `string` or a `Result<...>` return is
+// governed by that family's table instead - the family is the declared type, not the block's shape). The derivation now
 // follows a block built in a local and returned (`char* o = bin_new(n); ... return o;`) and a helper's
 // block, so bin_concat, bin_repeat, bin_zero and sql::column_bytes are proved and listed. The other
 // 71 functions it proves are natives whose Ruu return is not `bytes`, so this table never sees them.
@@ -4454,10 +4520,34 @@ const FRESH_BYTES_NATIVES = new Set([
   'ruu_std_bin_u64_be',
   'ruu_std_bin_u8',
   'ruu_std_bin_zero',
+  'ruu_std_crypto_aead_seal',
+  'ruu_std_crypto_aes_gcm_seal',
+  'ruu_std_crypto_argon2id',
+  'ruu_std_crypto_blake2b',
+  'ruu_std_crypto_copy_block',
+  'ruu_std_crypto_ed25519_generate',
+  'ruu_std_crypto_ed25519_public',
+  'ruu_std_crypto_ed25519_sign',
+  'ruu_std_crypto_from_hex',
+  'ruu_std_crypto_hkdf_sha256',
+  'ruu_std_crypto_hmac_sha256',
   'ruu_std_crypto_proof_to_bytes',
+  'ruu_std_crypto_prove',
+  'ruu_std_crypto_random_bytes',
+  'ruu_std_crypto_random_secret',
+  'ruu_std_crypto_reveal',
+  'ruu_std_crypto_secret_copy',
+  'ruu_std_crypto_secure_id',
+  'ruu_std_crypto_sha256',
+  'ruu_std_crypto_sha3_256',
+  'ruu_std_crypto_sha512',
+  'ruu_std_crypto_to_hex',
+  'ruu_std_crypto_utf8',
   'ruu_std_crypto_verified_payload',
   'ruu_std_sql_column_bytes',
-]);
+  'ruu_std_testing_show_bytes',
+  'ruu_std_testing_show_str',
+]);;
 
 const STD_NATIVES = {
   'math::abs_int': { c: 'ruu_std_abs_int', args: ['i64'], ret: 'ptr' },
@@ -13413,6 +13503,11 @@ FnGen.prototype.call = function (e) {
     // payload inside it is what `?` hands on. Without this the wrapper and the payload both leak,
     // which on wasm is not a leak but a read budget - 2,096 bytes a read out of a fixed region.
     if (n.ret === 'ptr' && freshResultReturn(t.fn)) return fresh(rv);
+    // The derived Result table proves the WRAPPER: every return path builds a new Result block. It
+    // says nothing about the payload, which for a few natives points into an argument (json::as_string
+    // hands back js_ptr(v, 1)). The veto below is the payload half; without it the mark would free the
+    // caller's own block. Before this line the table only decided a match on a call result.
+    if (n.ret === 'ptr' && isResultTyName(e.ty) && FRESH_RESULT_NATIVES.has(n.c) && !borrowedResultPayload(t.fn)) return fresh(rv);
     return rv;
   }
   if (t.native) throw new UnsupportedByBackend('llvm', e, `native '${t.native}' is not in the llvm backend yet`);

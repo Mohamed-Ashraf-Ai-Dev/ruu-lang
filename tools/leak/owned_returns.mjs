@@ -16,8 +16,9 @@
 // stop the next reader looking again; 'unknown' is a debt, and the check refuses an entry that
 // moves to 'fresh' without an evidence field.
 //
-// Counts are asserted by tools/leak/owned_returns_check.mjs, which also fails if a native with a
-// string return is in no class at all.
+// Counts are asserted by tests/owned_returns_rule.test.js, which also fails if a native with a string
+// return is in no class at all. (This comment used to name tools/leak/owned_returns_check.mjs, which is
+// not in the tree: a citation to a file nobody can open is a claim with no reader.)
 export const OWNED_STRING_RETURNS = new Map([
   ['string::trim', { kind: 'fresh', verified: 'body-read', why: 'std_trim ends in dup_range, so every path copies' }],
   ['string::trim_start', { kind: 'fresh', verified: 'body-read', why: 'std_trim ends in dup_range' }],
@@ -103,6 +104,25 @@ export const FRESH_RESULT_RETURNS = new Map([
   ['core::ok', { evidence: 'body-read', why: 'ruu_std_core_ok_i64 is std_ok_i64 -> std_res(0,&v) and ruu_std_core_ok_f/_f_i/_f_u call std_res directly; std_res allocates the 16-byte Result block with ruu_rt_alloc and memcpys the tag and the payload word into it, so every path returns a block the callee built' }],
   ['fs::read_bytes', { evidence: 'body-read', why: 'ruu_std_fs_read_bytes allocates the payload with crypto_block(n) and wraps it with std_ok_ptr, which allocates the Result block; neither aliases an argument and the temp read buffer is libc memory freed before the return' }],
 ]);
+
+// THE OTHER HALF OF A FRESH RESULT: the payload. FRESH_RESULT_NATIVES proves the wrapper - every return
+// path builds a new Result block - and says nothing about the word inside it. For most natives that
+// word is a scalar or a block the same call built, so taking it as the binding's own is right. For the
+// rows below it is a POINTER INTO AN ARGUMENT, and a caller that frees it frees the value it passed in.
+// This table is the veto that keeps those names out of the free while leaving them in the table: the
+// wrapper they build is still nobody else's, and refusing both halves would leak it for no reason.
+//
+// A row here is a body read of the return expression, and the same evidence discipline applies: no
+// evidence, no veto, and the gate refuses a name that no table marks (a veto on a name nobody frees
+// is a comment, not a rule).
+export const BORROWED_RESULT_PAYLOAD = new Map([
+  ['json::as_string', { evidence: 'body-read', why: 'ruu_std_json_as_string is std_ok_ptr(js_ptr(v, 1)): the Ok payload is the string stored inside the JsonValue the caller passed, so the caller owns the wrapper and not the payload' }],
+]);
+
+export function borrowedResultPayload(name, table = BORROWED_RESULT_PAYLOAD) {
+  const row = table.get(name);
+  return !!(row && row.evidence);
+}
 
 export function freshResultReturn(name, table = FRESH_RESULT_RETURNS) {
   const row = table.get(name);

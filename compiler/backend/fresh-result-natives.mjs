@@ -10,6 +10,9 @@
 // comment above the tables stops being a claim and becomes a description.
 //
 //   node compiler/backend/fresh-result-natives.mjs                       diff against the tables in llvm.js
+//   node compiler/backend/fresh-result-natives.mjs --check               the same diff, but any name the
+//                                                                        runtime proves fresh and the
+//                                                                        tables do not list exits 1
 //   node compiler/backend/fresh-result-natives.mjs --write --accept=a,b  add the entries a person named
 //
 // THE DIFF IS THE SAFETY CHECK, and it is reported in both directions by name:
@@ -46,6 +49,8 @@ import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { llvmInternals } from './llvm.js';
+import { STD_TYPES } from '../../std/signatures.js';
+import * as ty from '../types/types.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const file = join(here, 'llvm.js');
@@ -236,6 +241,27 @@ for (const [key, n] of Object.entries(llvmInternals.STD_NATIVES || {})) {
   usedBy.get(n.c).push(key);
 }
 
+// A C FUNCTION'S FAMILY IS ITS NATIVE'S DECLARED RETURN TYPE, not the shape of the block it builds.
+// ruu_std_str_repeat builds a char* block, but string::repeat is declared `string`, so the string table
+// governs it and the bytes table must not be asked about it. Without this filter the bytes diff listed
+// 68 names no bytes-returning native maps to - a red line no change could ever clear, which is how a
+// gate stops being read. Same rule for Result: the table is about natives declared to return one.
+const retOf = (key) => {
+  const t = STD_TYPES[key] && STD_TYPES[key].ret;
+  return t ? ty.show(t) : null;
+};
+const bytesNatives = new Set();
+const resultNatives = new Set();
+for (const [key, n] of Object.entries(llvmInternals.STD_NATIVES || {})) {
+  const r = retOf(key);
+  if (r === 'bytes') bytesNatives.add(n.c);
+  else if (r && /^Result</.test(r)) resultNatives.add(n.c);
+  // A native with no signature in this table is an internal helper ($testing_ok, $testing_fail) or a
+  // crypto native whose signature lives in the compiler's own CRYPTO_STD. Its family cannot be read
+  // here, so it stays eligible for both tables rather than being called dead on a missing lookup.
+  else if (!r) { bytesNatives.add(n.c); resultNatives.add(n.c); }
+}
+
 // THE OTHER DIRECTION, and the one that is easy to miss: the interpreter hands the argument back while
 // the C body allocates. That is the safe direction for memory (an extra block that leaks) but it is the
 // same class of divergence, and a native that silently became a copy on one backend and not the other
@@ -346,8 +372,8 @@ const report = (label, hand, got) => {
   return { extra, missing, dangerous, dead };
 };
 
-const r = report('FRESH_RESULT_NATIVES', handResult, derived.result);
-const b = report('FRESH_BYTES_NATIVES', handBytes, derived.bytes);
+const r = report('FRESH_RESULT_NATIVES', handResult, new Set([...derived.result].filter((n) => resultNatives.has(n))));
+const b = report('FRESH_BYTES_NATIVES', handBytes, new Set([...derived.bytes].filter((n) => bytesNatives.has(n))));
 
 console.log(`scope: every C definition inline in llvm.js (${BODIES.size} functions), filtered to the C function each of the ${new Set(Object.values(llvmInternals.STD_NATIVES || {}).map((n) => n.c)).size} mapped natives routes to;`);
 console.log(`defined outside RUU_RT_C (${derived.otherChunk.size}): ${[...derived.otherChunk].sort().join(', ') || 'none'}`);
@@ -411,5 +437,14 @@ if (process.argv.includes('--write')) {
 
 // A dead entry is not dangerous, but it is a false claim in a table that exists to be evidence, and
 // once removed it must not creep back: the check fails on both.
-const bad = (r.dangerous || []).length + (b.dangerous || []).length + (r.dead || []).length + (b.dead || []).length;
+//
+// --check is the DRIFT direction, and it is the one that let 49 proven names sit unmarked: a table
+// that only fails on dangerous or dead entries passes while every new native the derivation proves is
+// silently left out. With --check a name the runtime proves fresh and the table does not list is a
+// FAILURE, so the table cannot fall behind the runtime without a test going red.
+const check = process.argv.includes('--check');
+const missingCount = (r.missing || []).length + (b.missing || []).length;
+if (check && missingCount) console.log(`--check: ${missingCount} native(s) are fresh by derivation and unmarked in the tables`);
+const bad = (r.dangerous || []).length + (b.dangerous || []).length + (r.dead || []).length + (b.dead || []).length
+  + (check ? missingCount : 0);
 process.exit(bad ? 1 : 0);
