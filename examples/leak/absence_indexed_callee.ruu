@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// A CALL THROUGH A CALLEE THE SUMMARY CANNOT NAME: `fs[0](&v)`, where fs is a Vec of function values.
+// The callee arrives as an Index node, so escapeSummary has no name to key a summary to and counts
+// it under noBody - the reason the summary-deny line reports for "there is no body to read" rather
+// than "a body was read and it keeps nothing".
+//
+// THIS IS THE ONLY SHAPE FOUND THAT MAKES noBody NON-ZERO. Every shape in the corpus the repo lane
+// swept reads noBody=0, because none of them calls through a callee that is not a path.
+//
+// WHAT IT READS, identical on 009b5674 and with 0013 applied:
+//   summary-deny noBody=1 ambiguous=0 fieldCallable=0 retains=0 noDecl=0 noSig=0
+//   n=4000: LIVE total=7 bytes=4242       n=8000: LIVE total=7 bytes=4242
+// Flat: the borrowed Vec is freed every iteration and nothing is left alive, so a denial that does
+// not decide the free looks exactly like a denial that does. Keep it next to any fixture where the
+// same denial DOES decide the free - the pair is the difference.
+//
+// usage: absence_indexed_callee <n>      (needs --cap=args)
+fn takes(v: &Vec<int32>) -> int64 { return v.len() as int64; }
+
+fn step() {
+  var v: Vec<int32> = Vec::new();
+  var i: int32 = 0;
+  while i < 8 { v.push(i); i += 1; }
+  var fs: Vec<fn(&Vec<int32>) -> int64> = Vec::new();
+  fs.push(takes);
+  let acc = fs[0](&v);
+  if acc == 0 { print("never"); }
+}
+
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 1 {
+    print("usage: absence_indexed_callee <n>");
+    return core::err("usage", "absence_indexed_callee <n>");
+  }
+  let n = string::parse_int(args[0])? as int32;
+  var i: int32 = 0;
+  while i < n { step(); i += 1; }
+  print("done absence-indexed-callee {n}");
+  return core::ok(());
+}

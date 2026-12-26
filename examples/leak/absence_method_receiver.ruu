@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// A METHOD CALL ON A BORROWED RECEIVER, INSIDE THE CALLEE. `takes` never mentions its parameter as a
+// value: its only use is `b.fill()`, a method call whose receiver is the borrowed parameter. That is
+// the branch methodSelfKeepsNothing answers, and it is the branch patch 0013 ("an absence is not a
+// permission") changes - so this fixture exists to make the next change there measurable instead of
+// argued.
+//
+// WHAT IT REACHES, on 009b5674 and again with 0013 applied, identical on both trees:
+//   summary-deny noBody=0 ambiguous=0 fieldCallable=0 retains=2 noDecl=0 noSig=0
+//   n=4000: LIVE total=4007 bytes=36242    n=8000: LIVE total=8007 bytes=68242
+// 1 block / 16 B per iteration, and it does not move when 0013 is applied: fill's body IS in the
+// tree, so the walk reads it and the patch's absence paths never fire. The retains=2 is the proof
+// the branch was entered, which is what makes this fixture worth keeping: it is the control that
+// says "the branch ran and the answer came from a body", next to any fixture that denies for want
+// of a body.
+//
+// usage: absence_method_receiver <n>     (needs --cap=args)
+struct Held { s: string }
+
+impl Held {
+  fn fill(&mut self) { self.s = "x" + "y"; }
+}
+
+fn takes(b: &mut Held) {
+  b.fill();
+}
+
+fn step() {
+  var b: Held = Held { s: "a" + "b" };
+  takes(&mut b);
+  if string::char_len(b.s) == 0 { print("never"); }
+}
+
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 1 {
+    print("usage: absence_method_receiver <n>");
+    return core::err("usage", "absence_method_receiver <n>");
+  }
+  let n = string::parse_int(args[0])? as int32;
+  var i: int32 = 0;
+  while i < n { step(); i += 1; }
+  print("done absence-method-receiver {n}");
+  return core::ok(());
+}
