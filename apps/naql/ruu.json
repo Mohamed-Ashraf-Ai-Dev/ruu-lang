@@ -1,7 +1,7 @@
 {
   "name": "naql",
-  "package": "dev.ruu.naql",
-  "version": "0.1.0",
+  "package": "com.moashraf.naql",
+  "version": "1.0.0",
   "versionCode": 1,
   "entry": "main.ruu",
   "icon": "icon.png",
@@ -16,5 +16,7 @@
   "netLan": true,
   "modules": [
     "../../engine/gpu"
-  ]
+  ],
+  "label": "نقل",
+  "versionName": "1.0.0"
 }
