@@ -60,15 +60,35 @@ test('regex: the shared core works, a PCRE2-only construct compiles, a bad patte
     'bad pattern -> regex::bad_pattern\n');
 });
 
-test('regex: the interpreter and the js backend refuse with rx::unsupported_backend', () => {
+test('regex: the same ten lines on the interpreter, which runs node\'s RegExp through std/regex.js', () => {
   const r = spawnSync(process.execPath, [ruu, 'run', example], { encoding: 'utf8', timeout: 60000 });
-  assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.ok(r.stderr.includes('rx::unsupported_backend'), r.stderr);
-  assert.ok(!r.stderr.includes('internal error'), r.stderr);
-  const out = join(dir, 'js');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.stdout, EXPECTED, 'the interpreter output differs from the host\'s');
+});
+
+test('regex: the same ten lines on the js backend, which runs the same engine through the runtime', () => {
+  const out = join(dir, 'js-example');
   const b = spawnSync(process.execPath, [ruu, 'build', example, '--backend=js', `--out=${out}`], { encoding: 'utf8', timeout: 120000 });
   assert.equal(b.status, 0, b.stderr);
   const j = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8', timeout: 60000 });
-  assert.equal(j.status, 1, j.stdout + j.stderr);
-  assert.ok(j.stderr.includes('rx::unsupported_backend'), j.stderr);
+  assert.equal(j.status, 0, j.stdout + j.stderr);
+  assert.equal(j.stdout, EXPECTED, 'the js output differs from the host\'s');
+});
+
+// The other half of the dialect answer: the ten constructs ECMAScript does not have are refused BY
+// NAME on the two backends that run node's engine, rather than matched differently or reported as a
+// generic bad pattern. tests/regex/dialect.ruu compiles a possessive quantifier and an unclosed
+// pattern and PRINTS what each answered, so this asserts the code a program actually receives - the
+// Err is catchable and it names the construct class, which is the contract.
+test('regex: on js and the interpreter a PCRE2-only construct is a named code, not a different match', () => {
+  const want = 'core true\npossessive -> regex::unsupported_syntax\nbad pattern -> regex::bad_pattern\n';
+  const interp = spawnSync(process.execPath, [ruu, 'run', dialect], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(interp.status, 0, interp.stdout + interp.stderr);
+  assert.equal(interp.stdout, want, 'the interpreter answers something else for the two halves of the dialect');
+  const out = join(dir, 'js-dialect');
+  const b = spawnSync(process.execPath, [ruu, 'build', dialect, '--backend=js', `--out=${out}`], { encoding: 'utf8', timeout: 120000 });
+  assert.equal(b.status, 0, b.stderr);
+  const j = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(j.status, 0, j.stdout + j.stderr);
+  assert.equal(j.stdout, want, 'the js backend answers something else for the two halves of the dialect');
 });
