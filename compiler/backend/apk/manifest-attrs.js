@@ -38,7 +38,11 @@ export function applicationAttributes(spec) {
   // Unpack lib/<abi>/*.so on install. Without it a library can end up never extracted and
   // System.loadLibrary fails at run time with nothing at install time to show for it.
   add('extractNativeLibs', ATTR.EXTRACT_NATIVE_LIBS, 'bool', true);
-  add('debuggable', ATTR.DEBUGGABLE, 'bool', spec.debuggable !== false);
+  // Only when it is true. A release manifest carries no android:debuggable at all: absent is what
+  // the platform's default (not debuggable) looks like, and `debuggable="false"` is a manifest
+  // that says something about debugging in a build that should not mention it. A debug APK still
+  // needs the attribute, because `adb shell run-as` is the only way to read the app's files.
+  if (spec.debuggable) add('debuggable', ATTR.DEBUGGABLE, 'bool', true);
   // The app's own state following the user to a new phone is the app author's call: the platform
   // default stays unless the project says otherwise, either way.
   if (spec.allowBackup !== undefined) add('allowBackup', ATTR.ALLOW_BACKUP, 'bool', !!spec.allowBackup);
