@@ -285,6 +285,23 @@ static int64_t ruu_gfx_blit_rect_impl(int64_t x, int64_t y, int64_t dw, int64_t 
 // unchanged; the filtered one is what a logical-size canvas scaled up asks for.
 int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) { return ruu_gfx_blit_rect_impl(x, y, dw, dh, 0); }
 int64_t ruu_gfx_blit_rect_filtered(int64_t x, int64_t y, int64_t dw, int64_t dh, int64_t linear) { return ruu_gfx_blit_rect_impl(x, y, dw, dh, linear); }
+// The host has one buffer and no surface, so the two hashes the device compares are the same hash
+// here. That is the point of the pair: on the host they cannot disagree, which is why a green host
+// checksum never said anything about a phone. The device is where they mean something.
+static char* ruu_shim_hash_fb(void) {
+  // Ruu adopts the returned pointer and frees it, so this is a fresh allocation, like the device's.
+  char* out = (char*)malloc(24);
+  if (!out) return 0;
+  out[0] = '0'; out[1] = 0;
+  if (!fb || fw <= 0 || fh <= 0) return out;
+  size_t n = (size_t)fw * (size_t)fh * 4;
+  unsigned long long h = 1469598103934665603ULL;
+  for (size_t i = 0; i < n; i++) { h ^= fb[i]; h *= 1099511628211ULL; }
+  snprintf(out, 24, "%016llx", h);
+  return out;
+}
+char* ruu_gfx_fb_hash(void) { return ruu_shim_hash_fb(); }
+char* ruu_gfx_hash(void) { return ruu_shim_hash_fb(); }
 char* ruu_gfx_hash_rgb(int64_t x, int64_t y, int64_t w, int64_t h) {
   // Ruu adopts the returned pointer as the string and frees it at scope end,
   // so this MUST be a fresh allocation, never a static buffer.

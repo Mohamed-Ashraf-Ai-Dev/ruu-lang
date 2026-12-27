@@ -27,6 +27,14 @@ import ui;
 
 extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_swap() -> int64;
+// First-frame parity: three hashes over the same picture, taken at the one moment they can be
+// compared. canvas is what the drawing code left in its own buffer, fb is what the runtime's writers
+// put in the framebuffer they write, surface is what the display surface held after the blit and
+// before the swap. On a phone the first two can agree and the third differ, and that difference is
+// the whole question: it means the fault is between the buffer and the surface, not in the drawing.
+// Equal all three moves the fault to the swap or the compositor. Nothing here changes the picture.
+extern "C" fn ruu_gfx_fb_hash() -> owned string;
+extern "C" fn ruu_gfx_hash() -> owned string;
 extern "C" fn ruu_gfx_sleep(ms: int64);
 extern "C" fn ruu_gfx_width() -> int64;
 extern "C" fn ruu_gfx_height() -> int64;
@@ -449,8 +457,18 @@ fn main() {
 
     let t0 = os::monotonic_ms();
     ui::draw(&mut c, &f, w, h, &a, ip, now, &recent());
+    var first_canvas: uint64 = 0;
+    var first_fb = "";
+    var first_surface = "";
     unsafe {
       ruu_gfx_blit(0, 0);
+      if a.first_frame_at == 0 {
+        // Before the swap, so the surface still holds the frame that is about to be presented: after
+        // a swap the back buffer's contents are undefined and this line would say nothing.
+        first_canvas = gfx::checksum(&c);
+        first_fb = ruu_gfx_fb_hash();
+        first_surface = ruu_gfx_hash();
+      }
       ruu_gfx_swap();
     }
     let t1 = os::monotonic_ms();
@@ -459,7 +477,10 @@ fn main() {
     if t1 - t0 > a.frame_max { a.frame_max = t1 - t0; }
     if a.first_frame_at == 0 {
       a.first_frame_at = t1;
-      print("naql open_ms=" + to_string(t1 - t_open));
+      print("naql open_ms=" + to_string(t1 - t_open)
+        + " first_frame canvas=" + to_string(first_canvas)
+        + " fb=" + first_fb + " surface=" + first_surface
+        + " size=" + to_string(w) + "x" + to_string(h));
     }
     if t1 - last_report > 10000 && a.frame_count > 0 {
       last_report = t1;
