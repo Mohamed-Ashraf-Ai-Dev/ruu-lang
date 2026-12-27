@@ -4264,6 +4264,15 @@ const STRING_VALUE_READS = new Set(['string::byte_len', 'string::char_len', 'bin
 // these is still the block's owner at the end of its block.
 const TAG_PREDICATES = new Set(['core::is_ok', 'core::is_err', 'core::is_none']);
 
+// The nodes a match arm's binding lives in: its body, statements and tail together, which is what
+// the reads-only proof has to see before the binding may own its block.
+function armNodes(arm) {
+  const b = arm && arm.body;
+  if (!b) return [];
+  if (b.type !== 'Block') return [b];
+  return [...b.stmts, b.tail ?? null].filter(Boolean);
+}
+
 function onlyPlainReads(name, nodes, argOk = null) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
@@ -9707,6 +9716,44 @@ class FnGen {
     this.frees().push(entry);
   }
 
+  // A binding made outside a plain `let` - a match arm's payload, a catch-all, a destructuring
+  // element - was invisible to markFreeLets: its Let loop skips any let carrying a pattern and
+  // never sees an arm at all, so the block the binding received was never entered in any free
+  // list and leaked. Measured at db6c384c with the LD_PRELOAD counter: a catch-all binding 1.00
+  // block a call, an enum payload 1.00 of its 2.00, a `some(v)` payload the same, a tuple
+  // destructuring 2.00. This is the same free a plain let gets, under the same reads-only proof
+  // over the nodes the name lives in, and only when the binding OWNS the block: a Vec element is
+  // a borrow the vector's element walk frees, so ownership is tested first and a borrow gets
+  // nothing. String and bytes only for now - a struct payload would need its fields walked, which
+  // is a different free.
+  markOwnedBinding(name, v, owned) {
+    if (!name || !v || v.lty !== 'ptr' || !owned) return false;
+    const tn = typeName(v.ty);
+    if (tn !== 'string' && tn !== 'bytes') return false;
+    if (this.promote?.has(name) || this.borrowedLocals?.has(name)) return false;
+    if (this.scope.get(name)?.lty !== 'ptr') return false;
+    if (!onlyPlainReads(name, this.curArmNodes ?? [], (cn, i) => !!this.g.fnTypes?.get(cn)?.borrowParams?.has(i))) return false;
+    (this._armBindings ??= []).push(name);
+    return true;
+  }
+
+  // The mark/free pair a binding site uses around the arm body it belongs to. A mark rather than
+  // a bare list, so an arm nested in another arm's body frees only its own bindings.
+  armScopeStart() { return (this._armBindings ??= []).length; }
+
+  armScopeFree(mark) {
+    const st = (this._armBindings ??= []);
+    if (this.terminated) { st.length = mark; return; } // a return inside the arm already ran the drop stack
+    while (st.length > mark) {
+      const name = st.pop();
+      const slot = this.scope.get(name);
+      if (!slot || slot.lty !== 'ptr') continue;
+      const r = this.reg();
+      this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
+      this.ins(`  call void @ruu_rt_free(ptr ${r})`);
+    }
+  }
+
   // Marks the `let s = <expr>` statements of one block whose string may be freed when the
   // block falls through: the rest of the block reads s only in ways that keep no pointer.
   markFreeLets(stmts, tail, vecOnly = false) {
@@ -9769,6 +9816,17 @@ class FnGen {
       if (assignsName(base, tail ? [after, tail] : after)) continue;
       if (!onlyFieldReadsOfBinding(mv.name, after, tail)) continue;
       (this.elemBorrowLets ??= new Set()).add(mv);
+    }
+    // `let (a, b) = pair;` binds its elements at the destructuring site, not in the Let loop
+    // below, so the same reads-only proof has to run here and that site reads the flag when it
+    // binds them. Two element strings leaked a call before this: 2.00 blocks / 14.0 B measured.
+    for (let di = 0; di < stmts.length; di++) {
+      const ds = stmts[di];
+      if (ds.type !== 'Let' || !ds.pattern || ds.pattern.type !== 'TuplePattern' || !ds.init) continue;
+      const drest = stmts.slice(di + 1);
+      const dnames = ds.pattern.elems.filter((el) => el.type === 'BindingPattern').map((el) => el.name);
+      const downed = dnames.filter((nm) => onlyPlainReads(nm, tail ? [drest, tail] : drest, (cn, i) => !!this.g.fnTypes?.get(cn)?.borrowParams?.has(i)));
+      if (downed.length) ds.freeElemsAtEnd = downed;
     }
     for (let i = 0; i < stmts.length; i++) {
       const st = stmts[i];
@@ -11142,6 +11200,7 @@ class FnGen {
     if (s.pattern.type !== 'TuplePattern') throw new UnsupportedByBackend('llvm', s.pattern, 'only tuple destructuring is in the llvm backend yet');
     const v = this.expr(s.init);
     if (!v.ty || v.ty.k !== 'tuple') throw new UnsupportedByBackend('llvm', s, 'destructuring a non-tuple is not in the llvm backend yet');
+    const builtTuple = !!s.init && (s.init.type === 'TupleLit' || s.init.type === 'Call');
     s.pattern.elems.forEach((el, i) => {
       if (el.type === 'WildcardPattern') return;
       if (el.type !== 'BindingPattern') throw new UnsupportedByBackend('llvm', el, 'this pattern element is not in the llvm backend yet');
@@ -11151,6 +11210,10 @@ class FnGen {
       const val = this.reg();
       this.ins(`  ${val} = load ${lty}, ptr ${addr}`);
       this.bindLocal(el.name, this.maybeClone(placeRead(new V(lty, val, typeName(elTy), elTy)))); // the tuple may be a live place
+      // The elements of a tuple this block built are the block's own, and markFreeLets recorded
+      // the names whose reads-only proof holds over the rest of the block.
+      const dtn = typeName(elTy);
+      if (builtTuple && (dtn === 'string' || dtn === 'bytes') && s.freeElemsAtEnd?.includes(el.name)) this.frees().push({ name: el.name });
     });
     // The parts are copied out, so the block they came from is dead here. When the source is a
     // block this statement built - a tuple literal, or a call whose result type is a tuple, which
@@ -12094,7 +12157,13 @@ class FnGen {
         this.startBlock(headB);
         const saved = this.scope;
         this.scope = new Map(saved);
-        if (p.type === 'BindingPattern') this.bindLocal(p.name, this.maybeClone(scrut));
+        const amark = this.armScopeStart();
+        this.curArmNodes = armNodes(arm);
+        if (p.type === 'BindingPattern') {
+          const bv = this.maybeClone(scrut);
+          this.bindLocal(p.name, bv);
+          this.markOwnedBinding(p.name, bv, !!(scrut.owned || bv.owned || bv.fresh));
+        }
         if (guarded) {
           const g = this.expr(arm.guard);
           this.ins(`  br i1 ${this.asBool(g, arm.guard)}, label %${bodyB}, label %${nextB}`);
@@ -12102,6 +12171,7 @@ class FnGen {
           this.startBlock(bodyB);
         }
         this.armBody(arm, slot, resultLty, asValue, m.ty);
+        this.armScopeFree(amark);
         this.scope = saved;
         if (!this.terminated) this.br(endB);
         if (!guarded) break;
@@ -12113,10 +12183,20 @@ class FnGen {
       const bodyB = this.block('match.arm');
       const nextB = this.block('match.next');
       const recs = [];
+      // The mark and the arm's nodes come first: the pattern's own bindPayload runs inside
+      // patMatch and binds the payload there, so a mark taken afterwards sits above the binding
+      // it was meant to cover and the free never happens.
+      const amark = this.armScopeStart();
+      this.curArmNodes = armNodes(arm);
       this.patMatch(p, scrut, nextB, recs);
       const saved = this.scope;
       this.scope = new Map(saved);
-      for (const r of recs) { if (scrut.owned) r.v.owned = true; this.bindLocal(r.name, this.maybeClone(r.v)); }
+      for (const r of recs) {
+        if (scrut.owned) r.v.owned = true;
+        const rv = this.maybeClone(r.v);
+        this.bindLocal(r.name, rv);
+        this.markOwnedBinding(r.name, rv, !!(r.v.owned || rv.owned || rv.fresh));
+      }
       if (arm.guard) {
         const g = this.expr(arm.guard);
         this.ins(`  br i1 ${this.asBool(g, arm.guard)}, label %${bodyB}, label %${nextB}`);
@@ -12126,6 +12206,7 @@ class FnGen {
       }
       this.startBlock(bodyB);
       this.armBody(arm, slot, resultLty, asValue, m.ty);
+      this.armScopeFree(amark);
       this.scope = saved;
       if (!this.terminated) this.br(endB);
       this.startBlock(nextB);
@@ -14476,7 +14557,9 @@ FnGen.prototype.patternCond = function (p, scrut, enumI, tag) {
             this.ins(`  ${val} = load ${lty}, ptr ${addr}`);
             const pv = new V(lty, val, typeName(pt), pt);
             if (scrut.owned) pv.owned = true;
-            this.bindLocal(el.name, this.maybeClone(pv));
+            const pev = this.maybeClone(pv);
+            this.bindLocal(el.name, pev);
+            this.markOwnedBinding(el.name, pev, !!(pv.owned || pev.owned || pev.fresh));
           });
         }
       : null;
@@ -14516,7 +14599,7 @@ FnGen.prototype.patternCond = function (p, scrut, enumI, tag) {
     if (sp.type === 'WildcardPattern') return { cond: isSome, bindPayload: null };
     if (sp.type === 'BindingPattern') {
       if (this.scope.has(sp.name)) throw new UnsupportedByBackend('llvm', sp, `optional pattern binding '${sp.name}' shadows an existing local`);
-      return { cond: isSome, bindPayload: () => { const { pv } = loadPayload(); if (scrut.owned) pv.owned = true; this.bindLocal(sp.name, this.maybeClone(pv)); } };
+      return { cond: isSome, bindPayload: () => { const { pv } = loadPayload(); if (scrut.owned) pv.owned = true; const oev = this.maybeClone(pv); this.bindLocal(sp.name, oev); this.markOwnedBinding(sp.name, oev, !!(pv.owned || oev.owned || oev.fresh)); } };
     }
     const fromB = this.curLabel;
     const testB = this.block('optp.test'), joinB = this.block('optp.join');
