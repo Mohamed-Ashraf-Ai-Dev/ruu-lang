@@ -249,7 +249,26 @@ jobs:
         run: |
           set -euo pipefail
           : "${ANDROID_HOME:?ANDROID_HOME is not set - the command-line tools step above did not run}"
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "system-images;android-30;google_apis;arm64-v8a" >/dev/null
+          # `yes | sdkmanager` under `set -o pipefail` fails this step whatever sdkmanager did: `yes`
+          # dies of SIGPIPE when sdkmanager stops reading, the pipeline returns 141, and that is how
+          # run 52137904828 ended 21 seconds in, with "yes: stdout: Broken pipe" and exit 1, before
+          # avdmanager ran and before the emulator was touched. The question that run was meant to
+          # ask was never asked. The x86_64 workflow accepts the licences the same way, with
+          # `|| true`, and installs its packages with no pipe at all.
+          #
+          # The emulator package is named explicitly: on linux-aarch64 its absence is what failed the
+          # ubuntu arm64 probe ("Warning: Dependant package with key emulator not found"), and this
+          # run should answer the same question for macOS rather than leave it to the image.
+          # sdkmanager output goes to a log, not /dev/null, so a package this host does not have
+          # names itself instead of disappearing.
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          if ! "$SDKMANAGER" "emulator" "system-images;android-30;google_apis;arm64-v8a" > /tmp/sdkmanager-arm64.log 2>&1; then
+            echo "::error::sdkmanager could not install the emulator and the arm64 system image on this host; its output is below"
+            sed -n 1,80p /tmp/sdkmanager-arm64.log
+            exit 1
+          fi
+          grep -iE 'warning|error|not found|not available' /tmp/sdkmanager-arm64.log | head -20 || true
           mkdir -p "$HOME/.android/avd"
           export ANDROID_AVD_HOME="$HOME/.android/avd"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n emu -k "system-images;android-30;google_apis;arm64-v8a" --device pixel_5 --force
