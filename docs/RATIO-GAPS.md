@@ -13,7 +13,7 @@ here rather than being worded more confidently.
 
 | test | what it measures at 1, 2 and 3 |
 | --- | --- |
-| `tests/canvas_host.test.js` | the 94-check api_check page, both backends. 87 checks assert at every ratio; the seven that cannot are named by the fixture and required by the test. |
+| `tests/canvas_host.test.js` | the 96-check api_check page, both backends, at 1, 2, 3 and the fractional 1.5. Every check asserts at every ratio: the test's ratio-blind list is empty, and it requires that list to stay in step with whatever the page actually names. |
 | `tests/canvas_host_dpr.test.js` | the host's ratio arithmetic itself - backing store, CSS box, composed transform, resize, reset. |
 | `tests/gl.test.js` | every GL scene: the program's read-back is the same picture at each ratio, and the screenshot is the same picture once its coordinates are scaled. |
 | `tests/gl_dpr_probe.test.js` | the GL surface's sizing, plus the two fractional ratios 1.5 and 1.25. |
