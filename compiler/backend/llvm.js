@@ -21396,6 +21396,22 @@ int64_t ruu_gfx_fb_get(int64_t x, int64_t y) {
   const unsigned char* p = g_fb + ((size_t)y * (size_t)g_fb_w + (size_t)x) * 4;
   return ((int64_t)p[0] << 24) | ((int64_t)p[1] << 16) | ((int64_t)p[2] << 8) | (int64_t)p[3];
 }
+// FNV-1a over the FRAMEBUFFER the writers wrote, in the same format and the same algorithm as
+// ruu_gfx_hash over the surface, so the two strings are directly comparable. Comparing them answers
+// the question a host checksum cannot: is what reached the display the same picture the writers drew?
+// Equal means the writers, the blit and the upload agree, and a wrong screen is downstream of all
+// three. Different names the blit or the upload, and nothing else.
+char* ruu_gfx_fb_hash(void) {
+  char* out = (char*)malloc(24);
+  if (!out) return 0;
+  out[0] = '0'; out[1] = 0;
+  if (!g_fb || g_fb_w <= 0 || g_fb_h <= 0) return out;
+  size_t n = (size_t)g_fb_w * (size_t)g_fb_h * 4;
+  unsigned long long h = 1469598103934665603ULL;
+  for (size_t i = 0; i < n; i++) { h ^= g_fb[i]; h *= 1099511628211ULL; }
+  snprintf(out, 24, "%016llx", h);
+  return out;
+}
 // Row blend for img::blit: the single implementation lives in fbrow/blend_row.h, which the host
 // framebuffer seam (fb/shim_env.c) includes too.
 ${FB_BLEND_ROW_SRC}

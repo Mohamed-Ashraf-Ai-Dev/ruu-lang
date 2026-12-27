@@ -1,0 +1,109 @@
+#!/bin/bash
+# Runs tests/draw_writers/main.ruu twice - on the host and, when a device is attached, on the phone -
+# and compares the two runs field by field.
+#
+# WHY THIS EXISTS. A change that made the anti-aliased shapes emit spans instead of per-pixel plots
+# rendered identically on the host and striped a phone. Every check we had was computed on the host, so
+# every check compared the host renderer with itself: "pixel-identical" was true of the instrument and
+# false of the product. This script is the check that would have caught it, because it compares the two
+# machines instead of one of them against itself.
+#
+# The program prints one line:
+#   draw_writers size=WxH plot=<c> rect=<c> span=<c> bad_rows=<n> first_bad_row=<n> fb=<hex> surface=<hex>
+#     plot/rect/span  a checksum of the framebuffer after the same picture was drawn through each
+#                     writer. plot and rect MUST agree: both are opaque, and an opaque span has to
+#                     write what a full-coverage pixel writes. span draws the same picture with a
+#                     translucent colour, so its checksum is different by design and is compared
+#                     between the two machines, not against the other two.
+#     bad_rows        rows whose pixels did not read back as they were written (0 expected).
+#     fb              FNV-1a over the framebuffer the writers wrote.
+#     clip/fp         the same checksum for a picture drawn under a clip a third of the screen wide,
+#                     and under one whose edge falls inside a pixel. A full-width run cannot tell a row
+#                     stride from a clip width because at full width they are the same number; a
+#                     narrow clip can.
+#     surface         FNV-1a, same algorithm, over what the display surface held after the blit and
+#                     before the swap. On the host these are the same buffer and cannot disagree; on a
+#                     device, fb != surface names the blit or the upload and nothing else.
+#
+# Contract:
+#   - node on PATH; RUU_ZIG pointing at a zig, or zig on PATH (the LLVM backend needs it).
+#   - a device is optional: with adb and an installed app that runs this program, the phone's line is
+#     compared with the host's; without one the script proves the host half and says so.
+#   - RUU_PROBE_PKG / RUU_PROBE_ACTIVITY name the installed app; RUU_DEVICE_OUT is the evidence dir.
+#
+# What it cannot prove without a device: anything about the phone. It says UNPROVEN rather than PASS.
+set -uo pipefail
+
+ADB="${ADB:-adb}"
+PKG="${RUU_PROBE_PKG:-}"
+ACTIVITY="${RUU_PROBE_ACTIVITY:-dev.ruu.app0.MainActivity}"
+if [ -n "${RUU_DEVICE_OUT:-}" ]; then OUT="$RUU_DEVICE_OUT/drawwriters"; else OUT="shots-drawwriters"; fi
+mkdir -p "$OUT"
+LOG="$OUT/log.txt"
+: > "$LOG"
+say() { echo "$*" | tee -a "$LOG"; }
+
+ZIG="${RUU_ZIG:-$(command -v zig || true)}"
+if [ -z "$ZIG" ]; then say "FAIL: no zig (set RUU_ZIG)"; exit 1; fi
+export RUU_ZIG="$ZIG"
+
+BUILD=/tmp/drawwriters
+say "== host build"
+node bin/ruu.js build tests/draw_writers/main.ruu --backend=llvm --module-root=engine/gpu \
+  --link=fb/shim_env.c --link=apps/naql/host_bridge_stub.c --android-gfx --cap=args --out="$BUILD" \
+  >>"$LOG" 2>&1 || { say "FAIL: host build"; tail -5 "$LOG"; exit 1; }
+HOST_LINE=$(SHIM_W=1080 SHIM_H=2400 "$BUILD/program" 2>>"$LOG" | grep '^draw_writers ' | tail -1)
+if [ -z "$HOST_LINE" ]; then say "FAIL: the host run printed nothing"; exit 1; fi
+say "HOST  $HOST_LINE"
+field() { printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p"; }
+
+# The host can already prove one thing: the opaque span writes what a full-coverage pixel writes.
+if [ "$(field "$HOST_LINE" plot)" != "$(field "$HOST_LINE" rect)" ]; then
+  say "RED: host plot != rect ($(field "$HOST_LINE" plot) vs $(field "$HOST_LINE" rect)) - the opaque span writer does not agree with the pixel writer"
+  exit 1
+fi
+if [ "$(field "$HOST_LINE" bad_rows)" != "0" ]; then
+  say "RED: host readback found $(field "$HOST_LINE" bad_rows) wrong rows, first at $(field "$HOST_LINE" first_bad_row) - a writer is landing pixels at the wrong address on the host"
+  exit 1
+fi
+say "PASS: host plot == rect and every pixel read back as written"
+
+if [ -z "$PKG" ] || ! command -v "$ADB" >/dev/null 2>&1 || ! "$ADB" get-state >/dev/null 2>&1; then
+  say "UNPROVEN: no device (set RUU_PROBE_PKG with the app installed) - the phone half is the half that failed, so this run proves nothing about the phone"
+  exit 0
+fi
+
+say "== device run ($PKG)"
+"$ADB" logcat -c >>"$LOG" 2>&1 || true
+"$ADB" shell "run-as $PKG sh -c 'echo program > files/autorun.txt'" >>"$LOG" 2>&1 || \
+  say "WARN: could not write files/autorun.txt (not debuggable?)"
+"$ADB" shell am force-stop "$PKG" >>"$LOG" 2>&1 || true
+"$ADB" shell am start -n "$PKG/$ACTIVITY" --es ruu_mode program >>"$LOG" 2>&1 || true
+DEV_LINE=""
+for _ in $(seq 1 40); do
+  sleep 1
+  DEV_LINE=$("$ADB" logcat -d -s ruu:I 2>>"$LOG" | grep -o 'draw_writers .*' | tail -1)
+  [ -n "$DEV_LINE" ] && break
+done
+"$ADB" logcat -d -s ruu:I > "$OUT/logcat.txt" 2>>"$LOG" || true
+if [ -z "$DEV_LINE" ]; then
+  say "FAIL: the device printed no draw_writers line (see $OUT/logcat.txt) - nothing was measured"
+  exit 1
+fi
+say "DEVICE $DEV_LINE"
+
+rc=0
+for k in plot rect span bad_rows fb surface clip fb_clip surface_clip fp fb_fp surface_fp; do
+  h=$(field "$HOST_LINE" "$k"); d=$(field "$DEV_LINE" "$k")
+  if [ "$h" = "$d" ]; then say "PASS: $k agrees ($h)"; else say "RED: $k differs - host $h, device $d"; rc=1; fi
+done
+for pair in "fb:surface" "fb_clip:surface_clip" "fb_fp:surface_fp"; do
+  a=${pair%%:*}; b=${pair##*:}
+  if [ "$(field "$DEV_LINE" "$a")" != "$(field "$DEV_LINE" "$b")" ]; then
+    say "RED: on the device $a and $b differ - the writers drew one picture and the display was handed another, so the fault is the blit or the upload"
+    rc=1
+  else
+    say "PASS: on the device $a and $b hold the same picture"
+  fi
+done
+exit "$rc"
