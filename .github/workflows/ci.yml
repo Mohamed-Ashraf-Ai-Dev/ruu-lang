@@ -726,6 +726,11 @@ jobs:
         run: |
           set -euo pipefail
           node tools/test-lanes.mjs --lanes 6 --lane ${{ matrix.lane }} --list > "$RUNNER_TEMP/lane.files"
+          # PROOF ONLY - THIS COMMIT NEVER LANDS. Lane 3 is forced to ask for one file whose every
+          # test skips, so the lane executes nothing while every step inside it stays green.
+          if [ "${{ matrix.lane }}" = "3" ]; then
+            echo tests/lane_zero_probe.test.js > "$RUNNER_TEMP/lane.files"
+          fi
           node tools/test-lanes.mjs --lanes 6 --summary
           echo "lane ${{ matrix.lane }}: $(wc -l < "$RUNNER_TEMP/lane.files") files"
 
@@ -812,13 +817,32 @@ jobs:
           set -uo pipefail
           tests='${{ steps.tests.outcome }}'
           skips='${{ steps.skips.outcome }}'
+          # THE COUNT, IN THE SUMMARY, AS NUMBERS. This lane's own lane.json has carried tests, pass,
+          # fail, skipped and its file list all along, and the union check in `test` prints the same
+          # numbers - but the summary carried two outcome words and nothing about how much ran, so a
+          # lane that executed nothing read exactly like a lane that executed 956 tests. On 52120529342
+          # lane 0's summary said "| tests | success |" over 646 tests and lane 3's said the same over
+          # 956. The outcomes stay, beside the counts rather than in place of them, because the gate
+          # below reads them.
+          counts="$RUNNER_TEMP/lane.json"
+          read -r c_files c_tests c_pass c_fail c_skipped c_state < <(
+            node -e '
+              const fs = require("fs");
+              const p = process.argv[1];
+              if (!fs.existsSync(p)) { console.log("- - - - - MISSING"); process.exit(0); }
+              let r;
+              try { r = JSON.parse(fs.readFileSync(p, "utf8")); }
+              catch (e) { console.log("- - - - - UNREADABLE"); process.exit(0); }
+              const n = (v) => (typeof v === "number" ? v : "-");
+              console.log(`${(r.files || []).length} ${n(r.tests)} ${n(r.pass)} ${n(r.fail)} ${n(r.skipped)} MEASURED`);
+            ' "$counts"
+          )
           {
-            echo "| lane ${{ matrix.lane }} | outcome |"
-            echo "| --- | --- |"
-            echo "| tests | $tests |"
-            echo "| skip gate | $skips |"
+            echo "| lane ${{ matrix.lane }} | files | tests | pass | fail | skipped | tests | skip gate |"
+            echo "| --- | --- | --- | --- | --- | --- | --- | --- |"
+            echo "| ${{ matrix.lane }} | $c_files | $c_tests | $c_pass | $c_fail | $c_skipped | $tests | $skips |"
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "lane=${{ matrix.lane }} tests=$tests skips=$skips"
+          echo "lane=${{ matrix.lane }} files=$c_files tests=$c_tests pass=$c_pass fail=$c_fail skipped=$c_skipped count=$c_state tests_outcome=$tests skips_outcome=$skips"
           bad=0
           for lane in "tests:$tests" "skips:$skips"; do
             name="${lane%%:*}"
@@ -855,6 +879,22 @@ jobs:
                 fi ;;
             esac
           done
+          # A FILE MAY RUN NOTHING; A LANE MAY NOT. A file whose backend is not installed is a
+          # legitimate skip and stays green - that is why tests/run-tests.mjs still exits 0 for one and
+          # prints NOTHING RAN beside it. A lane that executed none of the tests it was asked for is not
+          # a skip, it is a broken lane: it asked for its whole file set and ran none of it, and every
+          # other guard here passes it. The union check in `test` cannot be that guard either: at run
+          # 52120529342 the six lanes reported 5,014 tests against a recorded floor of 3,715, so the
+          # largest lane going to zero leaves 3,830 and trips nothing. Measured, not assumed.
+          case "$c_pass$c_fail" in
+            ''|*[!0-9]*)
+              echo "::error::lane ${{ matrix.lane }} left no count to read ($c_state), so nothing proves this lane ran anything and it is not green"; bad=1 ;;
+            *)
+              executed=$(( c_pass + c_fail ))
+              if [ "$executed" -eq 0 ]; then
+                echo "::error::lane ${{ matrix.lane }} executed none of the tests it was asked to run: $c_tests tests, $c_pass passed, $c_fail fail, $c_skipped skipped, $c_files files asked. A lane that ran nothing is a broken lane, not a legitimate skip."; bad=1
+              fi ;;
+          esac
           exit $bad
 
   # WHICH OF THE THREE UNOWNED SUITES A PULL REQUEST CAN TOUCH.
