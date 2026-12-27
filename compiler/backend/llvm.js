@@ -13734,6 +13734,9 @@ FnGen.prototype.call = function (e) {
     // not, so the same ownership claim was made about a borrow.
     const calleeDecl = this.g.fnByName?.get(t.fn);
     const hostCallback = !!calleeDecl?.extern && calleeDecl.extern.abi === 'js';
+    // Environment blocks of closure literals written at a fn parameter the callee only calls; freed
+    // through ruu_rt_closure_free after the call, in the same place the string temporaries are freed.
+    const pendingClosureFrees = [];
     const args = sig.params.map((p, i) => {
       // A CLOSURE WRITTEN INLINE AT A HOST CALLBACK PARAMETER. The host allocates the string it hands
       // such a callback (putStr, the program's heap) and keeps nothing, and there is no Ruu caller to
@@ -13819,9 +13822,24 @@ FnGen.prototype.call = function (e) {
       if (p.lty === 'ptr' && typeName(p.ty) === 'string' && !handBackHere
         && freshStringValue(this.g, null, e.args[i], 0)
         && nonRetainingBorrowParam(this.g, t.fn, i, 0, new Set(), null, calleeDeclForArg) === true) pendingFrees.push(v.text);
+      // A CLOSURE WRITTEN INLINE AT A fn PARAMETER, WHEN THE CALLEE ONLY EVER CALLS IT. The literal
+      // allocates its environment block here, at the call, and nothing else owns it: a callee that
+      // only calls the parameter cannot keep it, so the block is this expression's to release once
+      // the call returns. The proof is onlyCalled - every mention of the parameter in the callee's
+      // body is a call target - which refuses a callee that stores it in a field, returns it, or
+      // hands it to another call, so a closure the callee keeps is never freed under it.
+      // The release is ruu_rt_closure_free, not ruu_rt_free: the block carries a flags word and the
+      // cells of what the closure captured, and that helper reads the word before it frees.
+      if (p.lty === 'ptr' && p.ty?.k === 'fn' && v.lty === 'ptr' && e.args[i]?.type === 'Closure') {
+        const pd = calleeDeclForArg?.params?.[i];
+        if (pd && pd.name && calleeDeclForArg?.body && onlyCalled(pd.name, [calleeDeclForArg.body])) pendingClosureFrees.push(v.text);
+      }
       return `${p.lty} ${v.text}`;
     }).join(', ');
-    const freeTemps = () => { for (const f of pendingFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`); };
+    const freeTemps = () => {
+      for (const f of pendingFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`);
+      for (const f of pendingClosureFrees) this.ins(`  call void @ruu_rt_closure_free(ptr ${f})`);
+    };
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
       freeTemps();
