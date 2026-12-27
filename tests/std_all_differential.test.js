@@ -102,13 +102,30 @@ export const CASES = [
   ['rand::int_in reversed', '', 'core::error_code(rand::int_in(5, 1))'],
   ['rand::pick zero', '', 'core::error_code(rand::pick(0))'],
   ['rand::seeded shuffle', 'rand::seed(42);', 'to_string(rand::shuffle_int(Vec::from([1, 2, 3, 4, 5])))'],
+  // fs:: had no case in this table at all until these lines, and that is where the one real
+  // divergence lived: a file that is both invalid UTF-8 and NUL-bearing answered fs::not_utf8 on
+  // the native backends and std::nul_in_string on the interpreter, and the js backend - which runs
+  // its own copy of std, compiler/backend/runtime.js - answered the old way too. A namespace with
+  // no case is a namespace nobody has compared. Each case writes its own file so the order of
+  // cases cannot decide the answer.
+  ['fs::read_text bytes that are not utf8', 'let _ = fs::write_bytes("u.bin", crypto::from_hex("ff10807f"));', 'core::error_code(fs::read_text("u.bin"))'],
+  ['fs::read_text a NUL in text that decodes', 'let _ = fs::write_bytes("n.bin", crypto::from_hex("00616263"));', 'core::error_code(fs::read_text("n.bin"))'],
+  ['fs::read_text not utf8 and a NUL', 'let _ = fs::write_bytes("b.bin", crypto::from_hex("00ff10807f"));', 'core::error_code(fs::read_text("b.bin"))'],
+  ['fs::read_text missing file', '', 'core::error_code(fs::read_text("nope.bin"))'],
+  ['fs::read_text ok', 'let _ = fs::write_text("ok.txt", "hi");', 'core::error_code(fs::read_text("ok.txt"))'],
+  ['fs::read_bytes round trip', 'let _ = fs::write_bytes("rb.bin", crypto::from_hex("00ff10807f"));', 'core::error_code(fs::read_bytes("rb.bin"))'],
+  ['fs::read_range negative offset', 'let _ = fs::write_bytes("r.bin", crypto::from_hex("0102030405"));', 'core::error_code(fs::read_range("r.bin", -1, 2))'],
+  ['fs::read_range past the end', 'let _ = fs::write_bytes("r2.bin", crypto::from_hex("0102030405"));', 'core::error_code(fs::read_range("r2.bin", 4, 100))'],
+  ['fs::size of a missing file', '', 'core::error_code(fs::size("nope.bin"))'],
+  ['fs::remove a missing file', '', 'core::error_code(fs::remove_file("nope.bin"))'],
 ];
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-stddiff-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 const RUU = join(process.cwd(), 'bin', 'ruu.js');
 const sh = (args) => new Promise((res) => {
-  const c = spawn(process.execPath, args);
+  // cwd is the case directory, so a case that writes a file writes it here and not in the tree.
+  const c = spawn(process.execPath, args, { cwd: dir });
   let o = '', e = '';
   c.stdout.on('data', (d) => { o += d; });
   c.stderr.on('data', (d) => { e += d; });
