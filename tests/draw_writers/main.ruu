@@ -26,8 +26,10 @@ extern "C" fn ruu_gfx_width() -> int64;
 extern "C" fn ruu_gfx_height() -> int64;
 extern "C" fn ruu_gfx_fb_hash() -> owned string;
 extern "C" fn ruu_gfx_hash() -> owned string;
+extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> owned string;
 extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
 // The texture-reuse pair: presents whose upload went into the texture the previous draw sampled,
 // out of all presents. One texture reuses every frame; two reuse none.
 extern "C" fn ruu_gfx_tex_presents() -> int64;
@@ -101,10 +103,22 @@ fn grade_shape(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: i
 }
 
 fn main() {
+  // WAIT FOR THE SURFACE, do not guess it. On a device the surface arrives after main() starts, so
+  // the first ruu_gfx_width() is 0 and the old fallback below sized the canvas 1080x2400 while the
+  // window was 1080x2063 - a probe that draws into one rectangle and reads back another is measuring
+  // two pictures, and its fb/surface pair can never agree. The fallback stays only for the case
+  // where no surface ever appears, and the line says which happened.
   var w: int32 = 0;
   var h: int32 = 0;
-  unsafe { w = ruu_gfx_width() as int32; h = ruu_gfx_height() as int32; }
-  if w <= 0 || h <= 0 { w = 1080; h = 2400; }
+  var waited: int64 = 0;
+  while waited < 400 {
+    unsafe { w = ruu_gfx_width() as int32; h = ruu_gfx_height() as int32; }
+    if w > 0 && h > 0 { break; }
+    unsafe { ruu_gfx_sleep(50); }
+    waited += 1;
+  }
+  var guessed = 0;
+  if w <= 0 || h <= 0 { w = 1080; h = 2400; guessed = 1; }
   var c = gfx::new_canvas(w, h);
   let ink = gfx::rgb(20, 30, 60);
   let wash = gfx::rgba(20, 30, 60, 40);
@@ -175,6 +189,7 @@ fn main() {
   let hbuf = unsafe { ruu_gfx_fb_hash() };
   unsafe { ruu_gfx_blit(0, 0); }
   let hsurf = unsafe { ruu_gfx_hash() };
+  let hrgb = unsafe { ruu_gfx_hash_rgb(0, 0, w as int64, h as int64) };
   unsafe { ruu_gfx_swap(); }
 
   // 6. THE NARROW CLIP, which is how a real screen uses these writers and how the tearing was
@@ -197,6 +212,7 @@ fn main() {
   let hbuf_clip = unsafe { ruu_gfx_fb_hash() };
   unsafe { ruu_gfx_blit(0, 0); }
   let hsurf_clip = unsafe { ruu_gfx_hash() };
+  let hrgb_clip = unsafe { ruu_gfx_hash_rgb(0, 0, w as int64, h as int64) };
   unsafe { ruu_gfx_swap(); }
 
   gfx::clear(&mut c, bg);
@@ -212,6 +228,7 @@ fn main() {
   let hbuf_fp = unsafe { ruu_gfx_fb_hash() };
   unsafe { ruu_gfx_blit(0, 0); }
   let hsurf_fp = unsafe { ruu_gfx_hash() };
+  let hrgb_fp = unsafe { ruu_gfx_hash_rgb(0, 0, w as int64, h as int64) };
   unsafe { ruu_gfx_swap(); }
 
   // 7. THE SHAPES THEMSELVES, graded against the distance field instead of against another render.
@@ -226,12 +243,18 @@ fn main() {
   shapes_bad += grade_shape(&mut c, 700, 1900, 200, 200, 3, -1, ink, bg, "small_square");
   print("draw_shapes total_mismatches=" + to_string(shapes_bad));
 
+  var sw: int32 = 0;
+  var sh: int32 = 0;
+  unsafe { sw = ruu_gfx_width() as int32; sh = ruu_gfx_height() as int32; }
   print("draw_writers size=" + to_string(w) + "x" + to_string(h)
+    + " surface_size=" + to_string(sw) + "x" + to_string(sh)
+    + " guessed=" + to_string(guessed)
     + " plot=" + to_string(c_plot) + " rect=" + to_string(c_rect) + " span=" + to_string(c_span)
     + " bad_rows=" + to_string(bad_rows) + " first_bad_row=" + to_string(first_bad)
     + " fb=" + hbuf + " surface=" + hsurf
     + " clip=" + to_string(c_clip) + " fb_clip=" + hbuf_clip + " surface_clip=" + hsurf_clip
     + " fp=" + to_string(c_fp) + " fb_fp=" + hbuf_fp + " surface_fp=" + hsurf_fp
+    + " rgb=" + hrgb + " rgb_clip=" + hrgb_clip + " rgb_fp=" + hrgb_fp
     + " tex_presents=" + to_string(unsafe { ruu_gfx_tex_presents() })
     + " tex_reuse=" + to_string(unsafe { ruu_gfx_tex_reuse() }));
 }

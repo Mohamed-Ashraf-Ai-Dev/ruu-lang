@@ -74,8 +74,13 @@ fi
 say "PASS: host plot == rect and every pixel read back as written"
 
 if [ -z "$PKG" ] || ! command -v "$ADB" >/dev/null 2>&1 || ! "$ADB" get-state >/dev/null 2>&1; then
-  say "UNPROVEN: no device (set RUU_PROBE_PKG with the app installed) - the phone half is the half that failed, so this run proves nothing about the phone"
-  exit 0
+  # EXIT 2, NOT 0. This said UNPROVEN and exited 0, so the emulator job printed a green tick over a
+  # run that compared nothing: on 27 Dec 2026 that is exactly what happened, in the harness built to
+  # catch greens that mean nothing. A run that could not measure is a PRECONDITION, the third state
+  # this repository already uses (0 PASS, 2 PRECONDITION, anything else RED), and the workflow fails
+  # on 2 as well as on 1.
+  say "PRECONDITION: no device (set RUU_PROBE_PKG, or RUU_DEVICE_PACKAGE as the emulator workflow does) - the phone half is the half that failed, so this run proves nothing about the phone"
+  exit 2
 fi
 
 say "== device run ($PKG)"

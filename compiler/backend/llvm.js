@@ -21151,8 +21151,17 @@ char* ruu_gfx_hash(void) {
   if (!buf) return out;
   ruu_gfx_bind_draw();
   glReadPixels(0, 0, (int)g_gfx_w, (int)g_gfx_h, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, buf);
+  // GL ROWS COME BACK BOTTOM-UP and g_fb is top-down, so the readback is hashed in reverse row
+  // order - the same flip ruu_gfx_hash_rgb does below, and the same reason. Without it this hash
+  // can never equal ruu_gfx_fb_hash for any picture that is not vertically symmetric, which is what
+  // it is compared against; the two disagreed on a device for exactly that reason on 27 Dec 2026 and
+  // the disagreement read like a broken present.
   unsigned long long h = 1469598103934665603ULL;
-  for (size_t i = 0; i < n; i++) { h ^= buf[i]; h *= 1099511628211ULL; }
+  size_t rowbytes = (size_t)g_gfx_w * 4;
+  for (size_t row = 0; row < (size_t)g_gfx_h; row++) {
+    const unsigned char* r = buf + ((size_t)g_gfx_h - 1 - row) * rowbytes;
+    for (size_t i = 0; i < rowbytes; i++) { h ^= r[i]; h *= 1099511628211ULL; }
+  }
   free(buf);
   snprintf(out, 24, "%016llx", h);
   return out;
