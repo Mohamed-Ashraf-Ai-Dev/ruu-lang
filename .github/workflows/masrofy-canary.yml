@@ -105,13 +105,20 @@ jobs:
             -f build_ref="$DELIVERY_COMMIT" \
             -f expect_sha256="$DELIVERY_SHA256"
           # The dispatch is asynchronous and gives back no id, so poll for an id that was not there before.
+          #
+          # jq IS THE BINARY, NOT gh's --jq, AND THIS IS WHY. gh run list has no --argjson flag, and
+          # gh's --jq takes exactly one argument, so `--jq --argjson before "$before" '...'` made gh read
+          # "--argjson" as the jq program and "before" as a command: "unknown command \"before\" for
+          # \"gh run list\"". The dispatch had already started a run by then, so every night from 19 Dec
+          # 2026 the canary dispatched a delivery rebuild and then failed on the line that would have
+          # found it, and the run it started was never checked. Run 51938278547 on 26 Dec is that
+          # failure, at the step named "Dispatch the delivery rebuild on masrofy-app".
           run_id=""
           for i in $(seq 1 30); do
             sleep 10
-            # shellcheck disable=SC2016  # $before here is a jq variable, not a shell one
-            run_id=$(gh run list --workflow=masrofy.yml --branch=masrofy-app --event=workflow_dispatch \
-              --limit=20 --json databaseId \
-              --jq --argjson before "$before" '[.[].databaseId] - $before | .[0] // empty')
+            ids=$(gh run list --workflow=masrofy.yml --branch=masrofy-app --event=workflow_dispatch \
+              --limit=20 --json databaseId)
+            run_id=$(printf '%s' "$ids" | jq -r --argjson before "$before" '[.[].databaseId] - $before | .[0] // empty')
             if [ -n "$run_id" ]; then break; fi
             echo "poll $i of 30: the dispatch has produced no run yet"
           done
