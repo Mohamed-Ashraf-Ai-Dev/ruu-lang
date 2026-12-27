@@ -57,11 +57,14 @@ as usable with a fallback, not as load-bearing.
   crypto entropy included, except that a program needing a vendored archive (TLS in `net::`,
   `sql::`, `text::`) is refused for a cross target until that target's archive is built from the
   vendored sources (docs/ANDROID_PLATFORM.md, docs/CI.md). The Windows and macOS artifacts have
-  never been run (macOS runtime verification needs a Mac). Android artifacts run in two API 30
-  emulators in CI, and they are different ABIs: android-emulator.yml runs
+  never been run (macOS runtime verification needs a Mac). Android artifacts run in one API 30
+  emulator in CI, not two: android-emulator.yml runs
   sdk_gphone_x86_64-userdebug (abilist x86_64,x86,arm64-v8a,armeabi-v7a,armeabi, primaryCpuAbi
   x86_64) and is the lane that runs the demos, the sqlite probes and the startup numbers, and
-  android-emulator-arm64.yml runs system-images;android-30;google_apis;arm64-v8a. A defect can
+  android-emulator-arm64.yml declares system-images;android-30;google_apis;arm64-v8a but has
+  never run a job - its runner label is not a supported label any more and every fire since
+  6 December 2026 was cancelled without a runner - so the arm64-v8a artifact is built and asserted
+  to be inside the APK, and it has never been installed anywhere. A defect can
   belong to one ABI alone - the sqlite shim's struct stat did, until it declared both layouts - so
   a claim about Android says which lane ran it. Per the project owner they also run on a realme
   RMX5070 on API 36 for networking, text input, the menu and

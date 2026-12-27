@@ -6,6 +6,11 @@ name: nightly verdict
 # A cancelled run is not a zero and it is not a red - it is time spent to learn nothing - so this job
 # fails when the last completed scheduled CI run was cancelled, is older than 36 hours, or does not
 # exist at all. It says which of those it is, in those words.
+#
+# scheduled-lane: reporter
+# A red here is this lane's output: it fails when the nightly's own scheduled run was cancelled or is
+# missing, which is the verdict it was built to produce. tools/ci/lane-silence.mjs holds it to "it ran
+# and completed", and the nightly's own state is named separately by the CI lane.
 on:
   workflow_dispatch:
   schedule:

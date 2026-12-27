@@ -1,12 +1,14 @@
 # Continuous integration
 
-Seven workflows live in `.github/workflows/`.
+Nineteen workflows live in `.github/workflows/`. The ones below carry a verdict or a report that somebody acts on.
 
 | workflow | runner | what it proves |
 | --- | --- | --- |
 | `ci.yml` | ubuntu | on a push: the smoke suite (`tests/smoke.txt`, every suite that finishes in about 20 seconds or less) and the packed tarball installing and running from a throwaway prefix. On `workflow_dispatch` or the nightly schedule: the full suite on node 22, plus the conformance suite. Every workflow pins node 22 and the test matrices are `node: [22]`: node 20 was dropped when the browser suites began needing node 22's global WebSocket. The product still supports node 20 (README has the measured sentence), but no job runs it |
 | `release.yml` | ubuntu | tag `v*`: the same checks, then the tarball and its sha256 attached to the release. Nothing goes to the npm registry (`package.json` is private) |
-| `android-emulator.yml`, `android-emulator-arm64.yml` | ubuntu (x86_64 image), macOS (arm64 image) | the two demo APKs build from source and run in an emulator, with screenshots and logcat uploaded as the `android-emulator-shots` artifact |
+| `android-emulator.yml` | ubuntu (x86_64 image) | the two demo APKs build from source and run in an emulator, with screenshots and logcat uploaded as the `android-emulator-shots` artifact |
+| `android-emulator-arm64.yml` | macOS (arm64 image) | **never run.** The file declares `macos-14`, which is not a supported runner label any more, so every fire since 2026-12-06 is `cancelled` with no runner and no job has ever started. It is the only lane that would install the arm64-v8a artifact without ARM translation, and it has never installed anything |
+| `scheduled-lane-watch.yml` | ubuntu | daily: every workflow with a `schedule:` trigger must have produced what it claims inside its own window, and no job may exceed its declared `timeout-minutes` without being killed. It names the lane, the last conclusion and the annotation (`tools/ci/lane-silence.mjs`) |
 | `wrapper-dex.yml` | ubuntu | rebuilds `compiler/backend/apk/wrapper/classes.dex` with `tools/build-wrapper.sh` on the battery's runner image and runs the two wrapper-dex tests against the tree |
 | `physlab-apk.yml` | ubuntu | builds the `examples/physlab` APK on demand and on a push that touches it |
 | `wasm-crash-bisect.yml` | ubuntu | not a gate: a two-minute instrument that builds a short list of minimal programs to wasm and reports which one dies |
@@ -87,8 +89,10 @@ device check as the separate, stronger claim.
 
 The APK the Android backend produces is `arm64-v8a` only. On an x86_64 system image the
 install either works through ARM translation or fails with `INSTALL_FAILED_NO_MATCHING_ABIS`;
-`shots/abilist.txt` and `shots/install.txt` say which happened. The arm64 workflow runs a
-native arm64 image on a macOS runner and does not depend on that translation.
+`shots/abilist.txt` and `shots/install.txt` say which happened. The arm64 workflow would run a
+native arm64 image on an Apple Silicon runner and would not depend on that translation, but it has
+never started: its runner label is not supported any more (see the table above), so the translation
+path is the only path the arm64-v8a artifact has ever been through in CI.
 
 ## Vendored C libraries
 
