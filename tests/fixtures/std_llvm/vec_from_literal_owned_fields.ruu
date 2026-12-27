@@ -18,4 +18,10 @@ fn main() {
   var d: Vec<E> = Vec::new();
   d.push(E { n: 5, name: "five" });
   print("d=" + to_string(d.len()) + " " + d[0].name);
+  // 5. THE SCALAR CASE, beside the owned-field ones on purpose: a Vec<int64> from a literal has no
+  //    per-element block, so the element walk has nothing to free and the boundary is the element
+  //    type, not the literal. Without this row a fix that freed an element field unconditionally
+  //    would look correct on all four shapes above.
+  let e: Vec<int64> = Vec::from([6, 7, 8]);
+  print("e=" + to_string(e.len()) + " " + to_string(e[0]) + " " + to_string(e[2]));
 }
