@@ -149,6 +149,9 @@ const isJoinHandleTy = (t) => !!t && t.k === 'named' && t.kind === 'struct' && C
 // the callee receives, not something its type carries. A window parameter takes one hidden extra
 // argument - its length - because `Number(ty.len)` on it is 0 and every index would trap.
 const isWindowTy = (t) => !!t && t.k === 'array' && (t.len === null || t.len === undefined);
+// A window parameter can also be borrowed: `&mut [int64]` is how a function writes into the caller's
+// buffer, and it carries its length the same way.
+const isWindowParamTy = (t) => isWindowTy(t) || (!!t && t.k === 'ref' && isWindowTy(t.inner));
 
 const isAggType = (t) => !!t && !isStdBlockTy(t) && !isJoinHandleTy(t) && ((t.k === 'named' && (t.kind === 'struct' || t.kind === 'enum')) || t.k === 'tuple' || t.k === 'array');
 
@@ -8065,7 +8068,7 @@ export class Generator {
     sub.ins(`  store ptr %p_self, ptr ${da}`);
     sub.bindLocal('self', new V('ptr', blk, null, selfTy));
     rest.forEach((p, i) => sub.bindLocal(p.name, new V(paramLtys[i], `%p_${p.name}`, typeName(p.ty), p.ty)));
-    rest.forEach((p) => { if (isWindowTy(p.ty)) { sub.windowLen ??= new Map(); sub.windowLen.set(p.name, `%n_${p.name}`); } });
+    rest.forEach((p) => { if (isWindowParamTy(p.ty)) { sub.windowLen ??= new Map(); sub.windowLen.set(p.name, `%n_${p.name}`); } });
     sub.enterCall(msig.node);
     sub.body(msig.node.body);
     if (!sub.terminated) {
@@ -8075,7 +8078,7 @@ export class Generator {
     sub.blocks.push(`${sub.curLabel}:`);
     sub.blocks.push(...sub.cur);
     const paramsText = ['ptr %p_self', ...rest.map((p, i) => `${paramLtys[i]} %p_${p.name}`),
-      ...rest.filter((p, i) => isWindowTy(p.ty)).map((p) => `i64 %n_${p.name}`)].join(', ');
+      ...rest.filter((p, i) => isWindowParamTy(p.ty)).map((p) => `i64 %n_${p.name}`)].join(', ');
     this.helpers.push(`define ${retLty} @${fname}(${paramsText}) {\n${sub.finishText()}\n}`);
     return fname;
   }
@@ -9259,7 +9262,7 @@ class FnGen {
     // this function's entry block, so a var the body walk never saw is placed correctly too.
     this.tlsCache = new Map();
     const params = [...f.params.map((p, i) => `${this.sig.params[i].lty} %p_${p.name}`),
-      ...f.params.filter((p, i) => isWindowTy(this.sig.params[i]?.ty)).map((p) => `i64 %n_${p.name}`)].join(', ');
+      ...f.params.filter((p, i) => isWindowParamTy(this.sig.params[i]?.ty)).map((p) => `i64 %n_${p.name}`)].join(', ');
     f.params.forEach((p, i) => {
       const { lty, ty } = this.sig.params[i];
       const ptr = this.reg();
@@ -9267,8 +9270,13 @@ class FnGen {
       if (this.promote.has(p.name)) this.ins(`  ${ptr} = call ptr @ruu_rt_alloc(i64 ${lty === 'i128' ? 16 : 8})`);
       else this.ins(`  ${ptr} = alloca ${lty}`);
       this.ins(`  store ${lty} %p_${p.name}, ptr ${ptr}`);
-      this.scope.set(p.name, { ptr, lty, ruuTy: typeName(ty), ty });
-      if (isWindowTy(ty)) { this.windowLen ??= new Map(); this.windowLen.set(p.name, `%n_${p.name}`); }
+      // A BORROWED WINDOW ARRIVES AS THE BUFFER ITSELF: `&mut [int64]` is passed as the element
+      // pointer, not as a pointer to a window, so the binding's type is the window and not the
+      // reference. Without this the first index dereferenced the buffer and read an element as a
+      // pointer, which segfaults.
+      const bindTy = ty && ty.k === 'ref' && isWindowTy(ty.inner) ? ty.inner : ty;
+      this.scope.set(p.name, { ptr, lty, ruuTy: typeName(bindTy), ty: bindTy });
+      if (isWindowParamTy(ty)) { this.windowLen ??= new Map(); this.windowLen.set(p.name, `%n_${p.name}`); }
     });
     // S1b: the parameters this function owns and frees on every exit (the caller passes an owned Vec).
     // THE EXIT PATH ASKS WHETHER THE PARAMETER WAS BORROWED, and a Vec parameter read through a
@@ -11128,9 +11136,12 @@ class FnGen {
     if (t && t.k === 'array' && t.len !== null && t.len !== undefined) return String(Number(t.len));
     const pass = this.windowLenOf(arg);
     if (pass) return pass;
-    if (t && isVecTy(t)) {
-      // A Vec keeps its length in the first eight bytes of its header, the same word len reads.
-      const v = this.expr(arg);
+    if (t && (isVecTy(t) || (t.k === 'ref' && isVecTy(t.inner)))) {
+      // A Vec keeps its length in the first eight bytes of its header, the same word len reads. A
+      // `&mut Vec<T>` argument is a reference TO the Vec, so the header is one dereference further:
+      // reading the reference's own slot gives the Vec pointer's low word, which is not a length.
+      let v = this.expr(arg);
+      if (t.k === 'ref') v = this.derefV(v, arg);
       const addr = this.reg();
       this.ins(`  ${addr} = getelementptr i8, ptr ${v.text}, i64 0`);
       const n = this.reg();
@@ -13666,7 +13677,7 @@ FnGen.prototype.call = function (e) {
     });
     const freeTemps = () => { for (const f of pendingFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`); };
     // A window parameter takes its length after it, in declaration order.
-    const winRest = sig.params.slice(1).map((p, i) => (isWindowTy(p.ty) ? `, i64 ${this.windowArgLen(e.args[i], e)}` : '')).join('');
+    const winRest = sig.params.slice(1).map((p, i) => (isWindowParamTy(p.ty) ? `, i64 ${this.windowArgLen(e.args[i], e)}` : '')).join('');
     const args = [`${selfP.lty} ${recv}`, ...rest].join(', ') + winRest;
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
@@ -13845,10 +13856,21 @@ FnGen.prototype.call = function (e) {
       }
       // A WINDOW IS BORROWED, NOT OWNED: cloning it hands the callee a copy sized by a length the
       // type does not carry, which is how a window passed on to a second function read garbage.
-      if (!isWindowTy(p.ty)) v = this.maybeClone(v); // by-value arguments are copies
+      if (!isWindowParamTy(p.ty)) v = this.maybeClone(v); // by-value arguments are copies
       // A window parameter takes the Vec's buffer: the window is borrowed, so nothing is copied and
       // the callee's bounds check runs against the length the caller passes beside it.
       else if (isVecTy(v.ty)) v = this.vecAsWindow(v);
+      // A `&mut Vec<T>` argument to a `&mut [T]` parameter: the callee gets the buffer, so a write
+      // through the window lands in the caller's Vec.
+      else if (p.ty.k === 'ref' && v.ty && v.ty.k === 'ref' && isVecTy(v.ty.inner)) {
+        // Dereference first: `&mut v` is a pointer to the local, and the Vec header is what it points at.
+        const hdr = this.derefV(v, e.args[i]);
+        const addr = this.reg();
+        this.ins(`  ${addr} = getelementptr i8, ptr ${hdr.text}, i64 16`);
+        const data = this.reg();
+        this.ins(`  ${data} = load ptr, ptr ${addr}`);
+        v = new V('ptr', data, null, p.ty);
+      }
       if (sig.dropParams?.has(i) && !aliasedArg && isVecTy(v.ty)) {
         // The callee frees this Vec. Pass the block itself only when it is provably ours and this is the
         // only use: a Vec::new()/from() expression, or a local made by one (or by an S0 copy) that is never
@@ -13901,7 +13923,7 @@ FnGen.prototype.call = function (e) {
         if (pd && pd.name && calleeDeclForArg?.body && onlyCalled(pd.name, [calleeDeclForArg.body])) pendingClosureFrees.push(v.text);
       }
       return `${p.lty} ${v.text}`;
-    }).join(', ') + sig.params.map((p, i) => (isWindowTy(p.ty) ? `, i64 ${this.windowArgLen(e.args[i], e)}` : '')).join('');
+    }).join(', ') + sig.params.map((p, i) => (isWindowParamTy(p.ty) ? `, i64 ${this.windowArgLen(e.args[i], e)}` : '')).join('');
     const freeTemps = () => {
       for (const f of pendingFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`);
       for (const f of pendingClosureFrees) this.ins(`  call void @ruu_rt_closure_free(ptr ${f})`);

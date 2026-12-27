@@ -43,6 +43,15 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   parameter sums a struct's array to 24. A window still cannot be made from a `Vec` - that is the
   next step, and it lands second so nobody is handed a trap.
 
+- **A window can be written through.** `fn fill(w: &mut [int64])` called as `fill(&mut v)` writes
+  into the caller's Vec: a mutable window is the half of a slice that real programs reach for - fill
+  this buffer, scale this array in place - and it is how a function stops returning a new collection.
+  Measured on the interpreter, `js`, `llvm` and `wasm`: three elements become 0, 10 and 20 through a
+  second function, and the caller's Vec holds them with its length still 3. Nothing is copied: the
+  callee receives the Vec's buffer and writes land there. The borrow checker refuses a `&mut` window
+  beside a read of the same Vec in one call (E0702, "cannot borrow 'v' again while it is already
+  borrowed mutably"), so the write cannot race a read the caller still holds.
+
 - **A `hash` module: FNV-1a 32-bit and Adler-32, in pure Ruu.** `import hash;` gives
   `hash::fnv1a32(s)` and `hash::adler32(s)`, written in the language so every backend computes the
   same number with no emitter work. Each is checked against its published vector on all four

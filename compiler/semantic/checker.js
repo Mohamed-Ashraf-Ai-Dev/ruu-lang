@@ -891,6 +891,15 @@ export class Checker {
       const el = this.vecElem(from);
       if (el) return this.fits(el, to.elem);
     }
+    // AND A BORROW OF ONE: `&mut Vec<int64>` fits `&mut [int64]`, which is how a function writes into
+    // the caller's buffer instead of returning a new one. A `&mut` window needs a `&mut` argument - a
+    // shared borrow cannot be written through - and a shared window takes either.
+    if (to.k === 'ref' && to.inner.k === 'array' && to.inner.len === null
+      && from.k === 'ref' && (!to.mut || from.mut)) {
+      const el = this.vecElem(from.inner);
+      if (el) return this.fits(el, to.inner.elem);
+      if (from.inner.k === 'array' && from.inner.len !== null) return this.fits(from.inner.elem, to.inner.elem);
+    }
     if (to.k === 'ref' && to.inner.k === 'dyn' && from.k === 'ref') {
       const src = from.inner;
       if (to.mut && !from.mut) return false;
