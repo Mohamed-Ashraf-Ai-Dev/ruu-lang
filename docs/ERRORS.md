@@ -658,13 +658,13 @@ Messages:
 
 **What to do:** A comptime constant is computed while the program is compiled, so it can only use what is available then: pure computation over values and other constants. Reading a file, the clock, the program's arguments or the network happens at run time, so move that work into the program or make the value an ordinary constant.
 
-#### `E0246` an associated constant cannot be declared on an impl with type parameters
+#### `E0246` an associated constant whose type names a type parameter has no value to declare
 
 Emitted from: `compiler/semantic/checker.js`
 
-Message: `constant '...' cannot be declared on an impl with type parameters: its type would only be known once the type is instantiated`
+Message: `constant '...' cannot be declared on an impl with type parameters: its type names a type parameter, so it would only have a value once the type is instantiated. Give it a type that names no parameter, or make it a function`
 
-**What to do:** An associated constant is written once for the type, and an impl with type parameters stands for many types at once, so there is no single value to give: write the constant on a concrete type, or give the generic type a parameter that carries the value.
+**What to do:** A constant on an impl with type parameters has to be a value the declaration can supply on its own, so its type cannot name one of those parameters: give it a type that names none (`const CAP: int32 = 64`), or make it a function that takes the parameter. A constant whose type names no parameter is the same value for every instance, and it is read as `Box::CAP`.
 
 ### E03xx: mutability, secret values, unsafe
 

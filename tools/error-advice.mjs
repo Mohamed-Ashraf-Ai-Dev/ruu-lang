@@ -60,7 +60,7 @@ export const ADVICE = {
   E0242: 'A trait and the implementation of its method must use the same parameter names, because a caller that holds the trait writes the name the trait declares: rename one side to match the other.',
   E0243: "A trait and the implementation of its method must declare the same default for a parameter, because a caller that holds the trait fills in the trait's default and a caller holding the concrete type fills in the implementation's: give both the same value, or neither.",
   E0244: "An associated constant belongs to the type, so its value is fixed while the program is compiled: give it a literal (`const N: int32 = 4;`), and if the value is computed at run time make it an ordinary constant or a function instead.",
-  E0246: "An associated constant is written once for the type, and an impl with type parameters stands for many types at once, so there is no single value to give: write the constant on a concrete type, or give the generic type a parameter that carries the value.",
+  E0246: "A constant on an impl with type parameters has to be a value the declaration can supply on its own, so its type cannot name one of those parameters: give it a type that names none (`const CAP: int32 = 64`), or make it a function that takes the parameter. A constant whose type names no parameter is the same value for every instance, and it is read as `Box::CAP`.",
   E0245: "A comptime constant is computed while the program is compiled, so it can only use what is available then: pure computation over values and other constants. Reading a file, the clock, the program's arguments or the network happens at run time, so move that work into the program or make the value an ordinary constant.",
 
   // mutability, secret values, unsafe
