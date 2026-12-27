@@ -28,6 +28,10 @@ extern "C" fn ruu_gfx_fb_hash() -> owned string;
 extern "C" fn ruu_gfx_hash() -> owned string;
 extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_swap() -> int64;
+// The texture-reuse pair: presents whose upload went into the texture the previous draw sampled,
+// out of all presents. One texture reuses every frame; two reuse none.
+extern "C" fn ruu_gfx_tex_presents() -> int64;
+extern "C" fn ruu_gfx_tex_reuse() -> int64;
 
 
 // ---- an independent reference for the shapes, so the probe knows what the pixels SHOULD be --------
@@ -227,5 +231,7 @@ fn main() {
     + " bad_rows=" + to_string(bad_rows) + " first_bad_row=" + to_string(first_bad)
     + " fb=" + hbuf + " surface=" + hsurf
     + " clip=" + to_string(c_clip) + " fb_clip=" + hbuf_clip + " surface_clip=" + hsurf_clip
-    + " fp=" + to_string(c_fp) + " fb_fp=" + hbuf_fp + " surface_fp=" + hsurf_fp);
+    + " fp=" + to_string(c_fp) + " fb_fp=" + hbuf_fp + " surface_fp=" + hsurf_fp
+    + " tex_presents=" + to_string(unsafe { ruu_gfx_tex_presents() })
+    + " tex_reuse=" + to_string(unsafe { ruu_gfx_tex_reuse() }));
 }

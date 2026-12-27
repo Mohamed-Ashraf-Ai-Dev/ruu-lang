@@ -118,6 +118,22 @@ int64_t ruu_gfx_surface_gen(void) { return s_gen; }
 // the host there is no window to adopt, so the shim records the one thing an app can observe.
 void ruu_gfx_set_surface(void* env, void* surf) { (void)env; (void)surf; s_gen++; }
 int64_t ruu_gfx_ready(void) { s_up = 1; return 1; }
+// The same two-texture alternation the Android runtime does, mirrored here with ids instead of GL
+// objects, so the rule that decides which texture a frame uploads into can be tested on the host.
+// The shim has no GPU: this proves the ORDER, not the driver. ruu_gfx_tex_presents and
+// ruu_gfx_tex_reuse are the pair a test reads, and they mean the same thing on both sides.
+static int g_tex_side = 0;
+static int g_tex_drawn = -1;
+static long g_tex_presents = 0;
+static long g_tex_reuse = 0;
+int64_t ruu_gfx_tex_presents(void) { return g_tex_presents; }
+int64_t ruu_gfx_tex_reuse(void) { return g_tex_reuse; }
+static void ruu_shim_tex_touch(void) {
+  g_tex_presents += 1;
+  if (g_tex_drawn == g_tex_side) g_tex_reuse += 1;
+  g_tex_drawn = g_tex_side;
+  g_tex_side = g_tex_side ? 0 : 1;
+}
 int64_t ruu_gfx_width(void) { if (!s_up && getenv("SHIM_LATE_SURFACE")) return 0; return env_dim("SHIM_W", 512); }
 int64_t ruu_gfx_height(void) { if (!s_up && getenv("SHIM_LATE_SURFACE")) return 0; return env_dim("SHIM_H", 512); }
 void ruu_gfx_clear(int64_t r, int64_t g, int64_t b) {
@@ -201,7 +217,7 @@ void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) {
     p += 4;
   }
 }
-int64_t ruu_gfx_blit(int64_t x, int64_t y) {
+int64_t ruu_gfx_blit(int64_t x, int64_t y) { ruu_shim_tex_touch();
   (void)x; (void)y;
   if (fb && getenv("FB_DUMP")) { FILE* f = fopen("/tmp/fb_dump.ppm", "wb"); fprintf(f, "P6\n%lld %lld\n255\n", (long long)fw, (long long)fh); for (int64_t i = 0; i < fw * fh; i++) fwrite(fb + i * 4, 1, 3, f); fclose(f); }
   return 1;
