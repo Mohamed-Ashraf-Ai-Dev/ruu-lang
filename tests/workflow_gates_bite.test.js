@@ -39,8 +39,19 @@ function runBlock(text, stepName) {
   return body.join('\n');
 }
 
-function runScript(script, env) {
+// A lane's record, exactly as the "This lane's counts" step writes it. The lane gate reads it now:
+// a lane green with no count is the defect that guard exists for, so every case supplies one unless
+// it is deliberately testing the absence.
+function laneRecord(over = {}) {
+  return JSON.stringify({
+    lane: 0, lanes: 6, files: ['tests/x.test.js'], tests: 3, pass: 3, fail: 0, skipped: 0,
+    complete: true, why: null, ...over,
+  });
+}
+
+function runScript(script, env, record) {
   const dir = mkdtempSync(join(tmpdir(), 'wf-'));
+  if (record !== null && record !== undefined) writeFileSync(join(dir, 'lane.json'), record);
   const r = spawnSync('bash', ['-c', script], {
     encoding: 'utf8',
     cwd: env.CWD || dir,
@@ -50,14 +61,14 @@ function runScript(script, env) {
 }
 
 // ---- ci.yml, the four-lane gate: a lane that never ran is not a lane that passed ----------------
-function laneGate(outcomes, text = readFileSync(CI, 'utf8')) {
+function laneGate(outcomes, text = readFileSync(CI, 'utf8'), record = laneRecord()) {
   const block = runBlock(text, 'Lane gate');
   assert.ok(block, 'ci.yml has no step named "Lane gate"');
   const script = block
     .replace(/\$\{\{ matrix\.lane \}\}/g, '0')
     .replace(/\$\{\{ steps\.tests\.outcome \}\}/g, outcomes.tests)
     .replace(/\$\{\{ steps\.skips\.outcome \}\}/g, outcomes.skips);
-  return runScript(script, {});
+  return runScript(script, {}, record);
 }
 
 test('ci.yml lane gate: success passes, a red lane fails, and a SKIPPED lane fails too', () => {
@@ -79,6 +90,22 @@ test('ci.yml lane gate, the control: with the skipped branch taken out, the same
   assert.notEqual(broken, text, 'the control could not remove the skipped branch');
   const r = laneGate({ tests: 'skipped', skips: 'success' }, broken);
   assert.equal(r.status, 0, 'the control did not go green with the branch removed, so the assertion above proves nothing');
+});
+
+// THE COUNT, NOT THE WORD. A lane's steps can all report success while the lane executed nothing,
+// because a file whose every test skipped stays green on purpose. The gate reads the lane's own
+// record now, so both halves of that rule get a case: a lane at zero executed is red with its own
+// message, and a lane that left no record at all is red as unmeasured rather than green.
+test('ci.yml lane gate: a lane that executed nothing fails with its own message', () => {
+  const zero = laneGate({ tests: 'success', skips: 'success' }, undefined,
+    laneRecord({ tests: 4, pass: 0, fail: 0, skipped: 4 }));
+  assert.notEqual(zero.status, 0, 'a lane whose every test skipped left the lane green');
+  assert.match(zero.out, /executed none of the tests it was asked to run/,
+    `the red did not name the zero count:\n${zero.out}`);
+  const missing = laneGate({ tests: 'success', skips: 'success' }, undefined, null);
+  assert.notEqual(missing.status, 0, 'a lane that left no record at all left the lane green');
+  assert.match(missing.out, /left no count to read/,
+    `the red did not say the count was missing:\n${missing.out}`);
 });
 
 // ---- release.yml, the vendored archives: checked where the check runs either way -----------------
