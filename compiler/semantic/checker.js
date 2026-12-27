@@ -743,6 +743,21 @@ export class Checker {
     }
   }
 
+  // Does a declared type name one of these type parameters? Used by the field-default rule, which
+  // refuses a default only where the type it would be checked against is not known yet.
+  mentionsParam(t, params) {
+    if (!t) return false;
+    switch (t.type) {
+      case 'NamedType': return (t.args.length === 0 && params.has(t.name)) || t.args.some((a) => this.mentionsParam(a, params));
+      case 'OptionalType': return this.mentionsParam(t.inner, params);
+      case 'RefType': return this.mentionsParam(t.inner, params);
+      case 'ArrayType': return this.mentionsParam(t.elem, params);
+      case 'TupleType': return t.elems.some((e) => this.mentionsParam(e, params));
+      case 'FnType': return t.params.some((p) => this.mentionsParam(p, params)) || this.mentionsParam(t.ret, params);
+      default: return false;
+    }
+  }
+
   resolveType(t) {
     switch (t.type) {
       case 'OptionalType': return ty.opt(this.resolveType(t.inner));
@@ -1125,9 +1140,27 @@ export class Checker {
     this.selfType = null;
     this.withEnv(env, () => {
       if (kind === 'struct') {
-        const info = { node: clone, fields: new Map(), pubFields: new Set(clone.fields.filter((f) => f.pub).map((f) => f.name)) };
+        const info = { node: clone, fields: new Map(), defaults: new Map(), pubFields: new Set(clone.fields.filter((f) => f.pub).map((f) => f.name)) };
         this.structs.set(key, info); // registered first so recursive types resolve
         for (const f of clone.fields) info.fields.set(f.name, this.resolveType(f.ty));
+        // THE FIELDS WHOSE TYPE NAMED NO PARAMETER KEPT THEIR DEFAULTS, and this is where the
+        // instance's field types are known, so this is where those defaults are checked and
+        // recorded - with the same two rules the ordinary path applies: a default must be a
+        // constant literal (E0237), and it must fit the field's type. Recording them here is what
+        // lets the literal fill them in; a default on a field whose type named a parameter was
+        // already refused at the declaration (E0238), and a generic struct that is never
+        // instantiated is only syntax-checked, like every other generic body.
+        for (const f of clone.fields) {
+          if (!f.def) continue;
+          const ft = info.fields.get(f.name);
+          if (!isConstDefault(f.def)) {
+            this.err('E0237', `the default for field '${f.name}' of '${key}' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the literal is written`, f.def);
+            continue;
+          }
+          const dt = this.expr(f.def, ft);
+          if (!this.fits(dt, ft)) this.mismatch(ft, dt, f.def);
+          else info.defaults.set(f.name, f.def);
+        }
         if (node.builtin === 'Vec') {
           info.fields.set('$items', ty.array(args[0])); // lets secret-containment see the element type
           this.installVec(key, args[0]);
@@ -1418,6 +1451,18 @@ export class Checker {
     const binds = new Map();
     if (!this.explicitArgs(g, e, binds, e)) { e.fields.forEach((f) => this.expr(f.value, null)); return ERR; }
     this.preBind(g, exp, params, binds);
+    // A FIELD WITH A DECLARED DEFAULT MAY BE OMITTED FROM A GENERIC LITERAL TOO. Filled here from
+    // the declaration, before the arguments are inferred, so inference and the field check see one
+    // complete literal exactly as they do for an ordinary struct. A field whose type names a
+    // parameter never reaches this point: the declaration refused its default (E0238).
+    // Only a constant literal is filled: a default that is an expression is refused by name (E0237)
+    // when the instance's signature is resolved, and typing it here would run it in a context the
+    // declaration never gave it.
+    for (const f of g.fields) {
+      if (!f.def || !isConstDefault(f.def) || this.mentionsParam(f.ty, params)) continue;
+      if (e.fields.some((x) => x.name === f.name)) continue;
+      e.fields.push({ name: f.name, value: defaultCopy(f.def), fromDefault: true });
+    }
     const fieldNode = new Map(g.fields.map((f) => [f.name, f.ty]));
     const types = this.inferArgs(e.fields.map((f) => f.value), e.fields.map((f) => fieldNode.get(f.name) ?? null), params, binds, null);
     const bad = this.unbound(g.generics, binds, g.name, e);
@@ -1430,7 +1475,7 @@ export class Checker {
     e.fields.forEach((f, i) => {
       const want = info.fields.get(f.name);
       if (!want) return void this.err('E0208', `struct '${g.name}' has no field '${f.name}'${this.didYouMeanField(inst.name, f.name)}`, e);
-      if (info.pubFields && !info.pubFields.has(f.name) && !this.sameModule(info.node, e)) { seen.add(f.name); return void this.memberPrivate(`field '${f.name}'`, g.name, e); }
+      if (!f.fromDefault && info.pubFields && !info.pubFields.has(f.name) && !this.sameModule(info.node, e)) { seen.add(f.name); return void this.memberPrivate(`field '${f.name}'`, g.name, e); }
       if (seen.has(f.name)) this.err('E0102', `field '${f.name}' given twice`, e);
       seen.add(f.name);
       if (!this.fits(types[i], want)) this.mismatch(want, types[i], f.value);
@@ -1620,11 +1665,14 @@ export class Checker {
     switch (it.type) {
       case 'Struct': {
         if (it.generics.length) {
-          // A default is a value the declaration supplies. A generic declaration's field types
-          // are not known until it is instantiated, so there is no type to check a default
-          // against and no order in which to instantiate one. Refuse it by name rather than
-          // inventing either.
-          for (const f of it.fields) if (f.def) this.err('E0238', `field '${f.name}' of generic struct '${it.name}' cannot have a default value: a default is a value the declaration supplies, and a generic declaration's field types are only known once it is instantiated`, f.def);
+          // A default is a value the declaration supplies. A field whose type NAMES A TYPE
+          // PARAMETER is not known until the struct is instantiated, so there is no type to check
+          // its default against and no order in which to instantiate one; that field is refused by
+          // name. A field whose type names no parameter (`n: int32 = 1`, `spare: ?int32 = none`) is
+          // known here like any other, so it is not refused: the instance's own signature resolves
+          // it, with the parameter substituted, exactly as it resolves the other fields.
+          const params = new Set(it.generics.map((g) => g.name));
+          for (const f of it.fields) if (f.def && this.mentionsParam(f.ty, params)) this.err('E0238', `field '${f.name}' of generic struct '${it.name}' cannot have a default value: a default is a value the declaration supplies, and a generic declaration's field types are only known once it is instantiated`, f.def);
           return;
         }
         const info = this.structs.get(it.name);
