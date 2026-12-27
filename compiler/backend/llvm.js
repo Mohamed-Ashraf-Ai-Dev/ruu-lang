@@ -4065,8 +4065,14 @@ function isFreshResultCall(g, n, depth = 0) {
   if (!isResultTyName(n.ty)) return false;
   const cp = n.callee;
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
-  if (cp.segments.length === 2 && cp.segments[0] === 'Result'
-      && (cp.segments[1] === 'Ok' || cp.segments[1] === 'Err')) return true;
+  // THE CONSTRUCTOR HAS TWO SPELLINGS. The proof only knew `Result::Ok`/`Result::Err`, which is
+  // what the source may write, while a body writes `core::ok`/`core::err` - so a scrutinee that IS
+  // the constructor answered "no declaration" (null) instead of "fresh", and neither the box nor a
+  // pointer payload read out of it had an owner: `match core::ok(x) { Ok(v) => ... }` leaked both,
+  // 2.00 blocks a call.
+  if (cp.segments.length === 2
+      && ((cp.segments[0] === 'Result' && (cp.segments[1] === 'Ok' || cp.segments[1] === 'Err'))
+        || (cp.segments[0] === 'core' && (cp.segments[1] === 'ok' || cp.segments[1] === 'err')))) return true;
   const key = cp.segments.join('::');
   const nat = STD_NATIVES[key];
   if (nat) return FRESH_RESULT_NATIVES.has(nat.c);
@@ -11548,6 +11554,20 @@ class FnGen {
     // binary::get(b, i)` per glyph byte, ~394k per frame, none of them freed before this.
     const freeScrut = isFreshResultCall(this.g, m.scrutinee);
     let scrut = this.expr(m.scrutinee);
+    // THE BOX IS THIS BLOCK'S, SO WHAT IT CARRIES IS TOO. freeScrut means the scrutinee is a call
+    // whose every return is core::ok/core::err - the caller owns that 16-byte wrapper - so a
+    // POINTER payload read out of it belongs to nobody else, and the arm that binds it is its
+    // owner. Without this the payload binding refused for want of an ownership proof and the
+    // string a `match mk(i) { Ok(v) => len(v) }` reads leaked once a call (2.00 blocks).
+    // THE BOX IS THIS BLOCK'S, SO WHAT IT CARRIES IS TOO - BUT ONLY WHEN THE CARRIER IS ITS OWN.
+    // freeScrut means the scrutinee is a call whose every return is a fresh core::ok/core::err box,
+    // so the wrapper belongs to this block. The PAYLOAD is a second allocation, and it belongs here
+    // only when the constructor's argument was itself built by this block: `match core::ok(s)`
+    // where s is a local hands the arm a BORROW of s's block, and freeing it at the arm's end
+    // freed a block the caller still reads - measured, `let s = "abc" + to_string(i); match
+    // core::ok(s) { Ok(v) => len(v) }; len(s)` printed 12 where the interpreter prints 24.
+    const payArg = m.scrutinee.args && m.scrutinee.args[0];
+    if (freeScrut && payArg && freshStringValue(this.g, null, payArg, 0)) scrut.owned = true;
     // A Result block nobody else holds: park it in a slot and register it for the block's frees, so
     // a return from inside an arm releases it (emitExitFrees) and a fall-through releases it at the
     // join. Without the slot the free would only ever exist in an unreachable join block.
