@@ -139,6 +139,13 @@ fn start_send(a: &mut state::App) {
     }
     Err(e) => {
       a.error = "مش قادر أوصل لـ " + a.peer + " — اتأكد إن الجهاز التاني بيعرض عنوانه";
+      // The sentence above is the same for every way a dial can fail, and they are not the same
+      // finding: net::denied means the build's allow-list refused the address before a socket
+      // existed, net::connect means a socket was made and the peer refused or was unreachable, and
+      // std::timeout means nothing answered inside the budget. Print the code and the runtime's own
+      // message, or a red cannot say which. Run 52154216421 read as "the app cannot reach the host"
+      // for exactly this reason.
+      print("naql connect FAIL " + a.peer + ":" + to_string(proto::PORT) + " " + e.code + ": " + e.message);
     }
   }
 }
