@@ -1465,14 +1465,23 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
   const pm = fnDecl.params[declIdx];
   if (!pm || !pm.name) return false;
   const key = fnName + ':' + paramIdx;
-  // A call cycle assumes itself. The question is whether ANY path out of the callee stores or
-  // returns the pointer, and a recursion is not a path out: it asks the same question again with
-  // the same argument, so the answer cannot depend on it. Every other use in every body of the
-  // cycle is still walked, so a store, a return or a hand-off deeper in the cycle still vetoes.
-  // Field mode had this from the start; the plain mode refused, and that refusal is what kept
-  // kitdraw::draw - which forwards `imgs` to a recursive draw_into - from clearing its borrow,
-  // one 24-byte Vec block per redraw on the kitweb page.
-  if (seen.has(key)) return true;
+  // A REPEAT IS NOT ALWAYS THE SAME QUESTION. This site used to answer true on every repeat, on
+  // the argument that a recursion "asks the same question again with the same argument, so the
+  // answer cannot depend on it". That holds only when the frame asking again is the one that asked
+  // before: draw_into forwarding its own parameter to itself has already had its body walked in the
+  // frame above, so nothing is hidden behind the assumption and the answer is true. A cycle of two
+  // bodies is the other case - `fn b(v) { if n <= 0 { return v; } return a(v, n - 1) }` and
+  // `fn a(v) { return b(v, n) }` each read as handing the block back because the other does, so the
+  // caller freed a block its callee still returned, and `a(make(), 2)` printed freed bytes where
+  // the interpreter prints 12x (tests/string_passthrough.test.js test 6). Nothing inside a cycle
+  // can answer for it, so a repeat of a key that is NOT the frame directly above says no. The set
+  // is insertion-ordered, so its last entry is the immediate caller's key.
+  //
+  // The self-recursion case this replaced was described in an earlier comment as costing "one
+  // 24-byte Vec block per redraw" on the kitweb page. No fixture, shapes row or test in the tree
+  // measures that figure, so it is dropped rather than carried: a number nothing asserts is a
+  // claim, and the row it belongs to is the prose-numbers one, not this comment.
+  if (seen.has(key)) return [...seen].pop() === key;
   seen.add(key);
   const isMut = byValueString ? false : !!ptyRaw.mut;
   // A BORROW PARAMETER HANDS BACK A POINTER, NOT A BLOCK: `&P`/`&mut P` in the declaration means the
