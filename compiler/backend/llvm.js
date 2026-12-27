@@ -8235,6 +8235,18 @@ export class Generator {
       if (accIsConcat) f.ins(`  call void @ruu_rt_free(ptr ${acc})`); // a previous concat result, private to this chain
       acc = r; accIsConcat = true;
     }
+    // A CHAIN OF ONE PART BUILT NOTHING, so it must hand back a copy rather than the literal itself.
+    // The caller marks a tos result fresh and a consumer frees it, and a single-part chain's "result"
+    // is the address of a private constant: freeing that is `memory access out of bounds` on wasm and
+    // nothing at all on the other backends. Measured on conformance/programs/adv2_b10_interp_nested.ruu
+    // (`to_string(E::A)`, a variant with no payloads, is exactly this shape) - it aborted at 308ee5cc
+    // and passes with this line. A dup keeps the contract the call site relies on - every tos helper
+    // hands back a block - without adding a concat for a string that has nothing to join.
+    if (!accIsConcat) {
+      const dup = f.reg();
+      f.ins(`  ${dup} = call ptr @ruu_rt_str_dup(ptr ${acc})`);
+      return dup;
+    }
     return acc;
   }
 
