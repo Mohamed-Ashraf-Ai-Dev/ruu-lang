@@ -22,6 +22,17 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   an arity error - and now names `binary::from_utf8` and `binary::get`. Measured, the conversion is
   not free: one `binary::from_utf8` of a 124,000,000-byte string raises peak RSS from 122,892 KB to
   244,204 KB, so the bytes are a copy of the string's buffer.
+- **An array parameter without a length carries its length on the native backends.** `fn sum(xs:
+  [int64]) -> int64` accepts an `[int64; N]` for any N, and `len(xs)` and `xs[i]` now read the length
+  the caller passed instead of reading it out of the type, where it was null. Before this the program
+  compiled, printed 6 and 15 on the interpreter and `js`, and aborted on `llvm` and `wasm` with
+  `runtime error [bounds] index 0 out of bounds for length 0` - a program the checker accepted that
+  died on the two backends a shipped app uses. A window parameter now takes one hidden length
+  argument; a window passed on to a second function keeps it, a method's window parameter works, and
+  a window is borrowed rather than cloned. Measured on all four backends: `[1,2,3]` sums to 6,
+  `[4,5,6]` to 15, `len` is 3, a window handed to a second function adds its 1, and a method's window
+  parameter sums a struct's array to 24. A window still cannot be made from a `Vec` - that is the
+  next step, and it lands second so nobody is handed a trap.
 
 - **A `hash` module: FNV-1a 32-bit and Adler-32, in pure Ruu.** `import hash;` gives
   `hash::fnv1a32(s)` and `hash::adler32(s)`, written in the language so every backend computes the

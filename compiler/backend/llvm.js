@@ -145,6 +145,11 @@ const blkKind = (t) => (t.name === 'Map' ? 0 : t.name === 'StrSet' ? 1 : 2);
 // JoinInt64, SenderInt64, ReceiverInt64, AtomicInt64 and MutexInt64 (concurrency handles) are opaque runtime pointer: copying the value copies the pointer, never a field block.
 const CONC_HANDLES = new Set(['JoinInt64', 'SenderInt64', 'ReceiverInt64', 'AtomicInt64', 'MutexInt64', 'SenderString', 'ReceiverString', 'SenderBytes', 'ReceiverBytes', 'AtomicBool', 'FutureInt64', 'TaskInt64']);
 const isJoinHandleTy = (t) => !!t && t.k === 'named' && t.kind === 'struct' && CONC_HANDLES.has(t.name);
+// A len-less array type is a WINDOW: a borrowed view of an array or a Vec whose length is a value
+// the callee receives, not something its type carries. A window parameter takes one hidden extra
+// argument - its length - because `Number(ty.len)` on it is 0 and every index would trap.
+const isWindowTy = (t) => !!t && t.k === 'array' && (t.len === null || t.len === undefined);
+
 const isAggType = (t) => !!t && !isStdBlockTy(t) && !isJoinHandleTy(t) && ((t.k === 'named' && (t.kind === 'struct' || t.kind === 'enum')) || t.k === 'tuple' || t.k === 'array');
 
 // The LLVM type for a Ruu type in the subset, resolved or in syntax form.
@@ -8060,6 +8065,7 @@ export class Generator {
     sub.ins(`  store ptr %p_self, ptr ${da}`);
     sub.bindLocal('self', new V('ptr', blk, null, selfTy));
     rest.forEach((p, i) => sub.bindLocal(p.name, new V(paramLtys[i], `%p_${p.name}`, typeName(p.ty), p.ty)));
+    rest.forEach((p) => { if (isWindowTy(p.ty)) { sub.windowLen ??= new Map(); sub.windowLen.set(p.name, `%n_${p.name}`); } });
     sub.enterCall(msig.node);
     sub.body(msig.node.body);
     if (!sub.terminated) {
@@ -8068,7 +8074,8 @@ export class Generator {
     }
     sub.blocks.push(`${sub.curLabel}:`);
     sub.blocks.push(...sub.cur);
-    const paramsText = ['ptr %p_self', ...rest.map((p, i) => `${paramLtys[i]} %p_${p.name}`)].join(', ');
+    const paramsText = ['ptr %p_self', ...rest.map((p, i) => `${paramLtys[i]} %p_${p.name}`),
+      ...rest.filter((p, i) => isWindowTy(p.ty)).map((p) => `i64 %n_${p.name}`)].join(', ');
     this.helpers.push(`define ${retLty} @${fname}(${paramsText}) {\n${sub.finishText()}\n}`);
     return fname;
   }
@@ -9251,7 +9258,8 @@ class FnGen {
     // No name list and no eager pass: tlsAddr defers each resolution and body() splices them into
     // this function's entry block, so a var the body walk never saw is placed correctly too.
     this.tlsCache = new Map();
-    const params = f.params.map((p, i) => `${this.sig.params[i].lty} %p_${p.name}`).join(', ');
+    const params = [...f.params.map((p, i) => `${this.sig.params[i].lty} %p_${p.name}`),
+      ...f.params.filter((p, i) => isWindowTy(this.sig.params[i]?.ty)).map((p) => `i64 %n_${p.name}`)].join(', ');
     f.params.forEach((p, i) => {
       const { lty, ty } = this.sig.params[i];
       const ptr = this.reg();
@@ -9260,6 +9268,7 @@ class FnGen {
       else this.ins(`  ${ptr} = alloca ${lty}`);
       this.ins(`  store ${lty} %p_${p.name}, ptr ${ptr}`);
       this.scope.set(p.name, { ptr, lty, ruuTy: typeName(ty), ty });
+      if (isWindowTy(ty)) { this.windowLen ??= new Map(); this.windowLen.set(p.name, `%n_${p.name}`); }
     });
     // S1b: the parameters this function owns and frees on every exit (the caller passes an owned Vec).
     // THE EXIT PATH ASKS WHETHER THE PARAMETER WAS BORROWED, and a Vec parameter read through a
@@ -11102,10 +11111,36 @@ class FnGen {
   }
 
   // A bounds-checked array offset in bytes, trapping exactly where the interpreter does.
+  // The length a window parameter carries, for the parameter named here. Null when this name is not
+  // a window, which is the case for every other value an index or a len can be asked about.
+  windowLenOf(expr) {
+    if (!this.windowLen || !expr) return null;
+    let e = expr;
+    while (e && (e.type === 'Paren' || e.type === 'Cast')) e = e.expr;
+    if (e.type !== 'Path' || !Array.isArray(e.segments) || e.segments.length !== 1) return null;
+    return this.windowLen.get(e.segments[0]) ?? null;
+  }
+
+  // The length to pass for a window parameter, from the argument at the call site: a fixed array
+  // carries its own N, and a window passed straight on carries the length this function received.
+  windowArgLen(arg, where) {
+    const t = arg && arg.ty;
+    if (t && t.k === 'array' && t.len !== null && t.len !== undefined) return String(Number(t.len));
+    const pass = this.windowLenOf(arg);
+    if (pass) return pass;
+    throw new UnsupportedByBackend('llvm', arg ?? where, 'a window parameter takes an array argument with a known length, or another window, in the llvm backend');
+  }
+
   checkedIndex(node, arrV) {
     const idxV = this.expr(node.index);
     if (idxV.lty !== 'i64') throw new UnsupportedByBackend('llvm', node.index, 'an array index that is not an integer');
-    const r = this.inlineBoundsCheck(node, idxV.text, `${Number(arrV.ty.len)}`);
+    // A window's length is a value, not a type fact: reading it out of the type gives 0 and traps
+    // every index, which is what a `[int64]` parameter did on this backend before it carried one.
+    const winLen = this.windowLenOf(node.object);
+    if (winLen === null && (arrV.ty.len === null || arrV.ty.len === undefined)) {
+      throw new UnsupportedByBackend('llvm', node.object, 'indexing a window that is not a parameter of this function is not in the llvm backend yet');
+    }
+    const r = this.inlineBoundsCheck(node, idxV.text, winLen ?? `${Number(arrV.ty.len)}`);
     const off = this.reg();
     this.ins(`  ${off} = mul i64 ${r}, 8`);
     return off;
@@ -13524,7 +13559,12 @@ FnGen.prototype.call = function (e) {
     let v = this.expr(lenArg); // len
     this.nonRetainingRead = lenPrev;
     if (v.ty && v.ty.k === 'ref') v = this.derefV(v, la);
-    if (v.ty && v.ty.k === 'array') return new V('i64', String(Number(v.ty.len)), 'uint64', { k: 'prim', name: 'uint64' });
+    if (v.ty && v.ty.k === 'array') {
+      const winLen = this.windowLenOf(lenArg);
+      if (winLen !== null) return new V('i64', winLen, 'uint64', { k: 'prim', name: 'uint64' });
+      if (v.ty.len === null || v.ty.len === undefined) throw new UnsupportedByBackend('llvm', lenArg, 'len of a window that is not a parameter of this function is not in the llvm backend yet');
+      return new V('i64', String(Number(v.ty.len)), 'uint64', { k: 'prim', name: 'uint64' });
+    }
     if (isVecTy(v.ty) || (v.lty === 'ptr' && typeName(v.ty) === 'bytes')) {
       // A Vec and a bytes block both keep their length in the first 8 bytes.
       const addr = this.reg();
@@ -13606,7 +13646,9 @@ FnGen.prototype.call = function (e) {
       return `${p.lty} ${v.text}`;
     });
     const freeTemps = () => { for (const f of pendingFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`); };
-    const args = [`${selfP.lty} ${recv}`, ...rest].join(', ');
+    // A window parameter takes its length after it, in declaration order.
+    const winRest = sig.params.slice(1).map((p, i) => (isWindowTy(p.ty) ? `, i64 ${this.windowArgLen(e.args[i], e)}` : '')).join('');
+    const args = [`${selfP.lty} ${recv}`, ...rest].join(', ') + winRest;
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
       freeTemps();
@@ -13782,7 +13824,9 @@ FnGen.prototype.call = function (e) {
       if (v.owned && argName && e.args.some((o, j) => j !== i && mentionsName(argName, o))) {
         v = new V(v.lty, v.text, v.ruuTy, v.ty);
       }
-      v = this.maybeClone(v); // by-value arguments are copies
+      // A WINDOW IS BORROWED, NOT OWNED: cloning it hands the callee a copy sized by a length the
+      // type does not carry, which is how a window passed on to a second function read garbage.
+      if (!isWindowTy(p.ty)) v = this.maybeClone(v); // by-value arguments are copies
       if (sig.dropParams?.has(i) && !aliasedArg && isVecTy(v.ty)) {
         // The callee frees this Vec. Pass the block itself only when it is provably ours and this is the
         // only use: a Vec::new()/from() expression, or a local made by one (or by an S0 copy) that is never
@@ -13835,7 +13879,7 @@ FnGen.prototype.call = function (e) {
         if (pd && pd.name && calleeDeclForArg?.body && onlyCalled(pd.name, [calleeDeclForArg.body])) pendingClosureFrees.push(v.text);
       }
       return `${p.lty} ${v.text}`;
-    }).join(', ');
+    }).join(', ') + sig.params.map((p, i) => (isWindowTy(p.ty) ? `, i64 ${this.windowArgLen(e.args[i], e)}` : '')).join('');
     const freeTemps = () => {
       for (const f of pendingFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`);
       for (const f of pendingClosureFrees) this.ins(`  call void @ruu_rt_closure_free(ptr ${f})`);
