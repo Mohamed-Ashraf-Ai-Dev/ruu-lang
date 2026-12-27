@@ -6425,7 +6425,7 @@ function pcre2WasmArchive() {
   }
   return null;
 }
-function netDefines(opts, ll) {
+export function netDefines(opts, ll) {
   const hosts = (opts.netAllow ?? []).filter((h) => /^[a-z0-9.-]+$/.test(h));
   // --net-lan is a policy, not a host list: it lets a literal private IPv4 through and refuses
   // everything else (see net_lan_literal in the runtime). It travels on its own because an app

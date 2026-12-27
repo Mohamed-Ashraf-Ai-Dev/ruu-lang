@@ -173,6 +173,12 @@ export function parseManifest(text, zipName) {
     type: m.type ?? null,
     links: m.links ?? [],
     queries: m.queries ?? [],
+    // netLan and netAllow are ACCEPTED by KNOWN_KEYS, so a project file that declares them validates -
+    // and until this line they were then dropped, which is the worst of both: no error, no effect.
+    // Run 52160195247 is what that costs: apps/naql/ruu.json says "netLan": true, the APK was built
+    // without RUU_NET_LAN, and the language's own allow-list refused 10.0.2.2 before a socket existed.
+    netLan: m.netLan ?? false,
+    netAllow: m.netAllow ?? [],
     // Left undefined unless the project says: the manifest then carries the platform default rather
     // than a value Ruu picked (manifest-attrs.js).
     allowBackup: m.allowBackup,

@@ -702,6 +702,7 @@ try {
       } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
     }
     const { buildAndroid, builtLine } = await import('../compiler/backend/apk/build_android.js');
+    const { mergeNetAllow } = await import('../compiler/backend/apk/net-grants.js');
     let perms = argv.filter((a) => a.startsWith('--permission=')).map((a) => a.slice(13));
     try {
       // A ruu.json beside the entry file is the app's manifest; a flag on the command line wins over it.
@@ -735,7 +736,7 @@ try {
         // The launch screen comes from ruu.json only: it is a declaration about the app, not a build
         // flag, and the image path is relative to the file that declares it.
         splash: bm?.splash ? { color: bm.splash.color, iconPath: bm.splash.icon ? join(bdir, bm.splash.icon) : null } : null,
-        compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), netLan: flags.has('--net-lan') || !!bm?.netLan, link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed') || !!bm?.fullBleed, log: (m) => console.log(m),
+        compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: mergeNetAllow(netAllowList(), bm?.netAllow), netLan: flags.has('--net-lan') || !!bm?.netLan, link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed') || !!bm?.fullBleed, log: (m) => console.log(m),
       }));
       // See the note above: a synchronous write before exit, or the lines are lost to the pipe, and
       // the word is builtLine's so an AAB is called an AAB.

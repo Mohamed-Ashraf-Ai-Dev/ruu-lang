@@ -51,6 +51,12 @@ fail() {
   adb logcat -d -s ruu:I > "$SHOTS/logcat-fail.txt" 2>/dev/null || true
   say "app logcat on failure: $SHOTS/logcat-fail.txt ($(wc -l < "$SHOTS/logcat-fail.txt" 2>/dev/null || echo 0) lines)"
   tail -n 20 "$SHOTS/logcat-fail.txt" 2>/dev/null | tee -a "$LOG" || true
+  # AND THE APP'S OWN LAST LINES IN THE ANNOTATION ITSELF. A RED whose reason is "no completed
+  # transfer" says nothing about why: net::denied, net::connect and std::timeout are three different
+  # findings and each is one line of the app's log. Behind an artifact that line costs a round trip to
+  # read, which is exactly what it cost on run 52160195247.
+  APP_TAIL=$(grep 'ruu *: ' "$SHOTS/logcat-fail.txt" 2>/dev/null | tail -n 3 | sed 's/^.*ruu *: //' | tr '\n' '|' | sed 's/|$//')
+  echo "::error::NAQL-DEVICE app last: ${APP_TAIL:-no app lines in the logcat}"
   exit 1
 }
 # A precondition is not the app: it is the harness being unable to measure it. exit 2 is the contract
@@ -143,11 +149,11 @@ PROBE_PID=$!
 for _ in $(seq 1 50); do [ -f "$SHOTS/probe.up" ] && break; sleep 0.2; done
 if [ ! -f "$SHOTS/probe.up" ]; then
   PROBE="no-listener"
-elif adb shell "nc -w 3 10.0.2.2 $PROBE_PORT < /dev/null" >/dev/null 2>&1; then
+elif "$ADB" shell "nc -w 3 10.0.2.2 $PROBE_PORT < /dev/null" >/dev/null 2>&1; then
   PROBE="connected"
-elif adb shell "toybox nc -w 3 10.0.2.2 $PROBE_PORT < /dev/null" >/dev/null 2>&1; then
+elif "$ADB" shell "toybox nc -w 3 10.0.2.2 $PROBE_PORT < /dev/null" >/dev/null 2>&1; then
   PROBE="connected"
-elif ! adb shell "command -v nc || toybox --long | grep -q nc" >/dev/null 2>&1; then
+elif ! "$ADB" shell "command -v nc || toybox --long | grep -q nc" >/dev/null 2>&1; then
   PROBE="unavailable"
 else
   PROBE="no-connection"

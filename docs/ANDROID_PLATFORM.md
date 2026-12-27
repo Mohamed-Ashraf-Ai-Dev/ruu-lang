@@ -62,7 +62,14 @@ test reads every object's `e_machine`, and the link refuses the archive by name 
 with the one ABI it could build rather than a library that is wrong in ways only the device shows.
 What is not proven: a handshake. No TLS request has been made from a phone by these tools, and the
 device record above does not say whether its https request went through `net::` or
-`android::http_get`. wss and the `tcp_*`/`ws_*` sockets have no device result yet.
+`android::http_get`. wss and the `tcp_*`/`ws_*` sockets have no device result yet, and the reason is
+not that they were tried and failed: every device run until 27 December 2026 was refused by the
+allow-list BEFORE a socket existed. A project file's `"netLan": true` was accepted (the key is in the
+manifest reader's KNOWN_KEYS) and then dropped by parseManifest, so the APK carried no
+`#define RUU_NET_LAN 1` and `net::tcp_connect` answered `net::denied: host not allowed` - the socket
+code was never called. Run 52160195247 is the record. A project file that names `netAllow` hosts was
+dropped the same way. Both are carried now, and `tests/project_net_grants.test.js` asserts the
+generated defines rather than the parsed object, because the object being right is not the claim.
 
 Device-confirmed so far (same phone, same API level, reported by the project owner, not run by the
 build tools): networking as above, the text-input widget, the three-button menu and SQLite.
