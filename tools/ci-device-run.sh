@@ -471,7 +471,12 @@ for s in $battery; do
     device-tests-asset.sh) script_example="examples/asset-probe" ;;
     # naql is an app rather than an example: it is the one entry whose project lives under apps/,
     # and the case entry is what tells the loop which package to install before the script runs.
-    device-tests-naql.sh) script_example="apps/naql" ;;
+    # --net-lan because apps/naql/ruu.json declares "netLan": true and parseManifest drops it
+    # (todo-01MAWHDCRJXRW907X3AGCEE3TV), so without the flag the build carries no RUU_NET_LAN and the
+    # app is refused by the allow-list before a socket exists - run 52160195247, "net::denied: host not
+    # allowed: 10.0.2.2". DELETE THIS FLAG when the producer fix lands: a stopgap that stays is the
+    # defect it worked around, one layer up.
+    device-tests-naql.sh) script_example="apps/naql"; script_flags="--net-lan" ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"

@@ -329,8 +329,31 @@ jobs:
             exit 1
           fi
           mkdir -p out/app
-          node bin/ruu.js build android "$APP_ENTRY" --package="$APP_PACKAGE" --name="$APP_NAME" \
-            --version-code=51 --type=debug-apk --out=out/app
+          # THE MANIFEST'S netLan IS READ HERE AND PASSED AS A FLAG, and that is a stopgap with a row
+          # behind it (todo-01MAWHDCRJXRW907X3AGCEE3TV). parseManifest accepts "netLan" and "netAllow"
+          # - they are in KNOWN_KEYS, so a project file validates - and then does not return them, so
+          # bin/ruu.js's netLan: flags.has('--net-lan') || !!bm?.netLan is always false and the build
+          # carries no RUU_NET_LAN. Run 52160195247 is what that looks like from the phone:
+          # "net::denied: host not allowed: 10.0.2.2", refused before a socket existed. Until the
+          # producer fix lands, the declaration is honoured here instead of being silently dropped.
+          # WHEN THAT FIX LANDS, DELETE THIS BLOCK: a stopgap that stays is the defect it worked
+          # around, one layer up.
+          netflags=""
+          appdir=$(dirname "$APP_ENTRY")
+          if [ -f "$appdir/ruu.json" ] && node -e 'process.exit(require(require("node:path").resolve(process.argv[1])).netLan ? 0 : 1)' "$appdir/ruu.json"; then
+            netflags="--net-lan"
+            echo "$APP_ENTRY declares netLan in its ruu.json; building with --net-lan until parseManifest carries it"
+          fi
+          # Two literal build lines rather than one with a flag variable: tests/workflow_builds.test.js
+          # refuses a build line whose variables are neither an input default nor a literal, and it is
+          # right to - a build line has to be reproducible from what the file declares.
+          if [ -n "$netflags" ]; then
+            node bin/ruu.js build android "$APP_ENTRY" --package="$APP_PACKAGE" --name="$APP_NAME" \
+              --version-code=51 --type=debug-apk --net-lan --out=out/app
+          else
+            node bin/ruu.js build android "$APP_ENTRY" --package="$APP_PACKAGE" --name="$APP_NAME" \
+              --version-code=51 --type=debug-apk --out=out/app
+          fi
           # The APK that has to exist is the one for THIS package. A build that reports success and
           # leaves an APK for something else installs the wrong app and screenshots it as if it were
           # the answer, so the package is read out of the artifact's manifest, not out of its name.
