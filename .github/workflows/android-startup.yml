@@ -41,11 +41,13 @@ on:
 permissions:
   contents: read
 
-# A pull request supersedes its own earlier run: the head it measured is gone. Nothing else cancels
-# anything - a push to main and a dispatch are runs whose number somebody is waiting for.
+# NOTHING CANCELS ANYTHING HERE, because nothing needs to: this workflow does not run on a pull
+# request (its `on:` declares push and workflow_dispatch), so there is no superseded head to cancel.
+# The expression used to be `github.event_name == 'pull_request'`, which was always false and read as
+# a rule about a case that cannot happen.
 concurrency:
   group: emu-startup-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 env:
   ZIG_VERSION: 0.17.1
@@ -59,10 +61,14 @@ jobs:
     # NOT ON A PULL REQUEST. None of the nine required contexts lives in this workflow - every one of
     # them is a job inside ci.yml - so a run here could never stop a landing. Every push used to fire
     # four runs (ci, this one, arabic device stage, device bridge) and three of them took slots from
-    # the one that decides the landing. It still runs on a push to main, on the nightly, on a tag, on
-    # a dispatch and on a merge_group, so a red here is still loud; what is lost is EARLINESS, not
-    # protection.
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    # the one that decides the landing. It still runs on a push to main, on a tag and on a dispatch,
+    # so a red here is still loud; what is lost is EARLINESS, not protection. It does NOT run on the
+    # nightly or on a merge_group, which this comment used to claim and the `on:` block never
+    # declared.
+    # NO merge_group CLAUSE: this workflow declares push and workflow_dispatch only, so a test for
+    # merge_group could never be true. A condition on an event the file does not declare is dead code
+    # that reads as a capability.
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:

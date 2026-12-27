@@ -39,6 +39,12 @@ on:
   # so the branch that lands is the branch that was tested without anybody re-cutting by hand. It is
   # inert until branch protection's merge queue is switched on: an event nothing fires cannot run.
   merge_group:
+  # DECLARED BECAUSE THE FILE ALREADY PROMISED IT. The comment above and the job's `if:` both said a
+  # dispatch runs this stage, and there was no workflow_dispatch trigger, so the branch of that `if:`
+  # could never be true: a documented capability that did not exist, which is the same defect as a
+  # lane read as a lane we have. A device stage is also the thing somebody wants to run on demand
+  # without pushing, which is why the promise was worth keeping rather than deleting.
+  workflow_dispatch:
 
 permissions:
   contents: read
