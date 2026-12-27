@@ -726,6 +726,11 @@ jobs:
         run: |
           set -euo pipefail
           node tools/test-lanes.mjs --lanes 6 --lane ${{ matrix.lane }} --list > "$RUNNER_TEMP/lane.files"
+          # PROOF ONLY - THIS COMMIT NEVER LANDS. Lane 3 is forced to ask for one file whose every
+          # test skips, so the lane executes nothing while every step inside it stays green.
+          if [ "${{ matrix.lane }}" = "3" ]; then
+            echo tests/lane_zero_probe.test.js > "$RUNNER_TEMP/lane.files"
+          fi
           node tools/test-lanes.mjs --lanes 6 --summary
           echo "lane ${{ matrix.lane }}: $(wc -l < "$RUNNER_TEMP/lane.files") files"
 
