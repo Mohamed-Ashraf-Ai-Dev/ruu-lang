@@ -161,6 +161,7 @@ Messages:
 
 - `'...' is already declared in this module`
 - `'...' is already declared in this scope`
+- `'...' is already defined for '...'`
 - `constant '...' is already defined`
 - `duplicate field '...'`
 - `duplicate variant '...'`
@@ -636,6 +637,14 @@ Messages:
 
 **What to do:** A trait and the implementation of its method must declare the same default for a parameter, because a caller that holds the trait fills in the trait's default and a caller holding the concrete type fills in the implementation's: give both the same value, or neither.
 
+#### `E0244` an associated constant value is not a constant literal
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `the value of constant '...' of '...' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a constant is a value the declaration supplies, not an expression evaluated where it is read`
+
+**What to do:** An associated constant belongs to the type, so its value is fixed while the program is compiled: give it a literal (`const N: int32 = 4;`), and if the value is computed at run time make it an ordinary constant or a function instead.
+
 #### `E0245` a comptime constant could not be evaluated while the program was compiled
 
 Emitted from: `compiler/interpreter/interpreter.js`
@@ -648,6 +657,14 @@ Messages:
 - `the comptime constant '...' could not be evaluated while the program was compiled: ...`
 
 **What to do:** A comptime constant is computed while the program is compiled, so it can only use what is available then: pure computation over values and other constants. Reading a file, the clock, the program's arguments or the network happens at run time, so move that work into the program or make the value an ordinary constant.
+
+#### `E0246` an associated constant cannot be declared on an impl with type parameters
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `constant '...' cannot be declared on an impl with type parameters: its type would only be known once the type is instantiated`
+
+**What to do:** An associated constant is written once for the type, and an impl with type parameters stands for many types at once, so there is no single value to give: write the constant on a concrete type, or give the generic type a parameter that carries the value.
 
 ### E03xx: mutability, secret values, unsafe
 
