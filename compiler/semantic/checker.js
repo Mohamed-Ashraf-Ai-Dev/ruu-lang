@@ -2067,6 +2067,10 @@ export class Checker {
         if (it.k === 'range') elem = it.elem;
         else if (it.k === 'array') elem = it.elem;
         else if (this.vecElem(it)) elem = this.vecElem(it);
+        // A bytes value is a sequence of bytes: walking it yields uint8, which is what
+        // binary::get returns and what a file's contents are. Without this the only way to read
+        // a byte was an index and a Result match per byte.
+        else if (it.k === 'prim' && it.name === 'bytes') elem = prim('uint8');
         else if (it.k === 'named' && this.instanceInfo.get(it.name)?.base === 'iter::Iter') {
           // `for x in it` over an iter::Iter<T> is the loop its next() closure describes.
           this.desugarIterFor(s);

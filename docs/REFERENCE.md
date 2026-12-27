@@ -307,6 +307,11 @@ is over a `string`'s bytes, so its elements are one byte apart; an array or a `V
 fit one, because eight-byte slots are not a packed run. Read a byte out of a byte container with
 `binary::get`.
 
+A `bytes` value is a sequence of bytes and can be walked: `for b in data { }` binds each byte in
+order as a `uint8`, so `for b in binary::from_utf8(s)` reads a string's bytes without an index and
+without a `Result` to match per byte. A string itself cannot be iterated or indexed (`E0214`,
+`E0209`); the loop is over bytes, not text.
+
 `+` on strings allocates a new string and copies both sides, every time. A loop that builds a
 string therefore has to assign the result back to the same local, as one `+` chain:
 `s = s + piece + "\n"`. That shape is the fast path: the compiler folds the whole chain into

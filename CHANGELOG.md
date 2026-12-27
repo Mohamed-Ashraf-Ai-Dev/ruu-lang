@@ -13,6 +13,18 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   capture a handle, and no closure may capture a join handle, because a copy of a join handle is a
   second join of the same worker. Both refusals are `E0800` and name the capture. No program in the
   tree changed verdict (1,064 checked: 643 compile, 421 refused, identical before and after).
+- **A `bytes` value can be walked.** `for b in data { }` yields each byte as a `uint8`, in order, on
+  the interpreter, `js`, `llvm` and `wasm`. Until now the shortest path to real data - `fs::read_bytes`
+  returns a `bytes` value - had no loop: the only route was an index and a `binary::get` per byte,
+  which returns a `Result` that has to be matched on every single byte, so the first file-reading
+  program in the language was a `while`, an index and a match. Measured on all four backends, the four
+  bytes of the tag "cmap" walk to 99, 109, 97, 112, a count of 4 and a sum of 417. On `llvm` the loop
+  is an index and a byte load - the block's first eight bytes are the length and the data follows -
+  so there is no call per element; `binary::get` allocates a `Result` block per byte, which is the
+  cost this loop removes. A string is still not iterable (`E0214`): this walks bytes, not text. It
+  does NOT remove the copy `binary::from_utf8` makes of a string, which is the borrowed-view
+  question (slices), not this.
+
 - **Reading a string byte by byte now has a documented route, and the refusal points at it.** A string
   is read as bytes rather than indexed: `binary::from_utf8(s)` gives its UTF-8 bytes,
   `binary::get(b, i)` reads one as a `Result<uint8>` with a `uint64` index, and `string::byte_len(s)`

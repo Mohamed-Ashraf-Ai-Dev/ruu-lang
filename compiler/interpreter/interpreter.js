@@ -505,11 +505,15 @@ export class Interp {
       case 'For': {
         const it = this.deref(this.eval(s.iter));
         const list = it.$vec ?? (Array.isArray(it) ? it : null);
+        // A bytes value is a Uint8Array: walking it yields the bytes as numbers, the same
+        // numbers binary::get returns. Integers are BigInt in this interpreter.
+        const raw = it instanceof Uint8Array ? it : null;
         const body = (v) => this.iteration(() => {
           this.scopes.push(new Map());
           try { this.bind(s.name, clone(v), false); this.evalBlock(s.body); } finally { this.scopes.pop(); }
         });
-        if (list) { for (const v of list.slice()) if (body(v)) break; }
+        if (raw) { for (const v of raw) if (body(BigInt(v))) break; }
+        else if (list) { for (const v of list.slice()) if (body(v)) break; }
         else {
           const hi = it.incl ? it.hi : it.hi - 1n;
           for (let i = it.lo; i <= hi; i++) if (body(i)) break;

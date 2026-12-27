@@ -732,7 +732,7 @@ class Generator {
   }
 
   forLines(s) {
-    if (s.iterKind === 'vec' || s.iterKind === 'array') return this.forOverCollection(s);
+    if (s.iterKind === 'vec' || s.iterKind === 'array' || s.iterKind === 'bytes') return this.forOverCollection(s);
     if (s.iterKind !== 'range') throw new UnsupportedByBackend('js', s, 'only `for x in a..b` and `for x in <collection>` are in this backend yet');
     const it = s.iter;
     if (it.type !== 'Range') throw new UnsupportedByBackend('js', it, 'the loop iterates something that is not a range');
@@ -760,7 +760,12 @@ class Generator {
   forOverCollection(s) {
     const pad = this.pad();
     const it = this.tmp('it'), el = this.tmp('el');
-    const src = s.iterKind === 'array'
+    // A bytes value is a Uint8Array in this runtime, and its elements are numbers, so the loop
+    // variable is built with BigInt: every integer in this backend is a BigInt.
+    const isBytes = s.iterKind === 'bytes';
+    const src = isBytes
+      ? `R.deref(${this.expr(s.iter)})`
+      : s.iterKind === 'array'
       ? `[...R.deref(${this.expr(s.iter)})]`
       : `R.deref(${this.expr(s.iter)}).$vec.slice()`;
     const outer = this.scope;
@@ -769,7 +774,7 @@ class Generator {
     const lines = [`${pad}{`];
     lines.push(`${pad}  const ${it} = ${src};`);
     lines.push(`${pad}  for (const ${el} of ${it}) {`);
-    lines.push(`${pad}    const ${v} = R.clone(${el});`);
+    lines.push(`${pad}    const ${v} = ${isBytes ? `BigInt(${el})` : `R.clone(${el})`};`);
     lines.push(...this.bodyLines(s.body, false).map((l) => `  ${l}`));
     lines.push(`${pad}  }`);
     lines.push(`${pad}}`);

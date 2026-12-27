@@ -10935,6 +10935,55 @@ class FnGen {
       this.scope = saved;
       return;
     }
+    if (s.iterKind === 'bytes') {
+      // A bytes value is a pointer to a block whose first eight bytes are the length and whose
+      // data follows - the layout crypto_len and crypto_data already rely on. So the loop is an
+      // index and a byte load, with no call per element: binary::get would allocate a Result
+      // block for every byte, which is exactly the cost this loop exists to remove.
+      const b = this.expr(s.iter);
+      if (b.lty !== 'ptr') throw new UnsupportedByBackend('llvm', s.iter, 'for over this value is not in the llvm backend yet');
+      const condB = this.block('for.cond'), bodyB = this.block('for.body'), stepB = this.block('for.step'), endB = this.block('for.end');
+      const saved = this.scope;
+      this.scope = new Map(saved);
+      const n = this.reg();
+      this.ins(`  ${n} = load i64, ptr ${b.text}`);
+      const iv = this.reg();
+      if (this.promote && this.promote.has(s.name)) this.ins(`  ${iv} = call ptr @ruu_rt_alloc(i64 8)`);
+      else this.ins(`  ${iv} = alloca i64`);
+      this.ins(`  store i64 0, ptr ${iv}`);
+      this.br(condB);
+      this.startBlock(condB);
+      const cur = this.reg();
+      this.ins(`  ${cur} = load i64, ptr ${iv}`);
+      const c = this.reg();
+      this.ins(`  ${c} = icmp ult i64 ${cur}, ${n}`);
+      this.ins(`  br i1 ${c}, label %${bodyB}, label %${endB}`);
+      this.terminated = true;
+      this.startBlock(bodyB);
+      const off = this.reg();
+      this.ins(`  ${off} = add i64 ${cur}, 8`);
+      const addr = this.reg();
+      this.ins(`  ${addr} = getelementptr i8, ptr ${b.text}, i64 ${off}`);
+      const rawv = this.reg();
+      this.ins(`  ${rawv} = load i8, ptr ${addr}`);
+      const val = this.reg();
+      this.ins(`  ${val} = zext i8 ${rawv} to i64`);
+      this.bindLocal(s.name, new V('i64', val, 'uint8', { k: 'prim', name: 'uint8' }));
+      this.loops.push({ freeMark: this.frees().length, breakTo: endB, continueTo: stepB, shieldDepth: this.shields.length });
+      this.scoped(() => this.loopBody(s.body));
+      this.loops.pop();
+      if (!this.terminated) this.br(stepB);
+      this.startBlock(stepB);
+      const cur2 = this.reg();
+      this.ins(`  ${cur2} = load i64, ptr ${iv}`);
+      const nxt = this.reg();
+      this.ins(`  ${nxt} = add i64 ${cur2}, 1`);
+      this.ins(`  store i64 ${nxt}, ptr ${iv}`);
+      this.br(condB);
+      this.startBlock(endB);
+      this.scope = saved;
+      return;
+    }
     if (s.iterKind === 'array') {
       let arr = this.expr(s.iter);
       if (!arr.ty || arr.ty.k !== 'array') throw new UnsupportedByBackend('llvm', s.iter, 'for over this value is not in the llvm backend yet');
