@@ -8502,15 +8502,42 @@ function walkOldNodes(n, out) {
 }
 
 // A canonical string for a type, used to memoize generated helpers.
+//
+// IT HAS TO BE INJECTIVE, because a helper is memoized under this key: two different types that
+// produce the same key means the second one gets the first one's generated code. It ended with
+// `return ty.k ?? 'unknown'`, so every optional type was the key "opt" and every reference was
+// "ref". A program needing a slot helper for both `Vec<?int64>` and `Vec<?string>` got whichever was
+// generated first: it printed 94102562325921 where the interpreter printed "hi", and with the two
+// declarations in the other order it segfaulted. Both were silent - the program exited 0 in the
+// first case, which is what kept it invisible.
+//
+// THE FALLBACK IS A REFUSAL, NOT A CONSTANT. Adding two more cases for 'opt' and 'ref' would have
+// fixed this instance and kept the shape: the next kind added to the type system would alias
+// silently in exactly the same way. So every kind the checker can produce is enumerated here and
+// anything else throws, which makes a new kind a loud failure at generation time that names itself
+// instead of a key that happens to already exist. The fixtures are in tests/fixtures/std_llvm/
+// (optional_type_key_int_first.ruu and optional_type_key_string_first.ruu), which asserts every
+// backend's printed output against the interpreter's.
 function typeKey(ty) {
   if (!ty) return 'unit';
-  if (ty.k === 'prim') return ty.name;
-  if (ty.k === 'named') return `${ty.kind}:${ty.name}`;
-  if (ty.k === 'tuple') return `(${ty.elems.map(typeKey).join(',')})`;
-  if (ty.k === 'array') return `[${typeKey(ty.elem)};${ty.len}]`;
-  if (ty.k === 'dyn') return `dyn ${ty.name}`;
-  if (ty.k === 'fn') return `fn(${ty.params.map(typeKey).join(',')})->${typeKey(ty.ret)}`;
-  return ty.k ?? 'unknown';
+  switch (ty.k) {
+    case 'prim': return ty.name;
+    case 'named': return `${ty.kind}:${ty.name}`;
+    case 'tuple': return `(${ty.elems.map(typeKey).join(',')})`;
+    case 'array': return `[${typeKey(ty.elem)};${ty.len}]`;
+    case 'dyn': return `dyn ${ty.name}`;
+    case 'fn': return `fn(${ty.params.map(typeKey).join(',')})->${typeKey(ty.ret)}`;
+    // THE TWO THAT WERE MISSING. An optional and a reference are keys of their INNER type, so the
+    // key carries the child's key rather than the kind alone.
+    case 'opt': return `?${typeKey(ty.inner)}`;
+    case 'ref': return `&${ty.mut ? 'mut ' : ''}${typeKey(ty.inner)}`;
+    case 'range': return `range<${typeKey(ty.elem)}>`;
+    case 'unit': return 'unit';
+    case 'never': return 'never';
+    case 'err': return 'err';
+    default:
+      throw new BackendRefusal(`typeKey has no case for a '${ty.k}' type: every kind needs its own key, or two types share a generated helper`);
+  }
 }
 
 // ---- one function body ----

@@ -1,0 +1,15 @@
+// The same two types with the OTHER one first, which is the other half of the same key collision:
+// with the string helper generated first, the int64 box's payload word was read as a pointer and the
+// llvm build segfaulted (exit 139) where the interpreter printed both vectors.
+fn main() {
+  var b: Vec<?string> = Vec::new();
+  b.insert(0, "hi");
+  b.insert(1, none);
+  var a: Vec<?int64> = Vec::new();
+  a.insert(0, 7);
+  a.insert(1, none);
+  print("b=" + to_string(b));
+  print("a=" + to_string(a));
+  print("b0=" + (b.remove(0) ?? "missing"));
+  print("a0=" + to_string(a.remove(0) ?? -1));
+}
