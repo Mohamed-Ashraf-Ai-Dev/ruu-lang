@@ -43,6 +43,9 @@ const PINNED = {
   fsRootDef: { params: ['opts'], length: 1 },
   fsRootGlobals: { params: ['opts'], length: 1 },
   hostShimObject: { params: [], length: 0 },
+  // keyFromParts became a module-level export with the memo-key register: the same function the
+  // vtable key is built from, so the table has to name it like every other function on the object.
+  keyFromParts: { params: ['parts'], length: 1 },
   minizLink: { params: ['target', 'll'], length: 2 },
   minizUses: { params: ['ll'], length: 1 },
   minizWasmArchive: { params: [], length: 0 },
@@ -58,6 +61,10 @@ const PINNED = {
   textArchives: { params: ['target', 'probe = vendorArchive'], length: 1 },
   textLink: { params: ['target', 'll', 'probe = vendorArchive'], length: 2 },
   textStackNote: { params: ['target', 'probe = vendorArchive'], length: 1 },
+  // typeKey and keyFromParts are exported with the memo-key register: the two functions every
+  // memo key in the emitter is built from, so the table names them like every other function
+  // on the object rather than leaving the register's own subject unpinned.
+  typeKey: { params: ['ty'], length: 1 },
   usesTextNative: { params: ['ll'], length: 1 },
   vendorDefines: { params: ['target', 'll', 'probe = vendorArchive'], length: 2 },
 };
