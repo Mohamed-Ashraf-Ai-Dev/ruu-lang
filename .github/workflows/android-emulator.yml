@@ -621,17 +621,17 @@ jobs:
           esac
           echo "DEVICE VERDICT: $verdict"
           {
-            echo "### device script: `${{ inputs.device_script }}`"
+            echo "### device script: \`${{ inputs.device_script }}\`"
             echo ""
             echo "| field | value |"
             echo "| --- | --- |"
-            echo "| exit | `$code` |"
+            echo "| exit | \`$code\` |"
             echo "| verdict | $verdict |"
-            echo "| device script | `$(sed -n 's/^device_script: //p' "$LOG" | tail -1)` |"
-            echo "| package | `$(sed -n 's/^package: //p' "$LOG" | tail -1)` |"
-            echo "| first line | `$(sed -n 1p "$LOG")` |"
-            echo "| last line | `$(tail -n 1 "$LOG")` |"
-            echo "| evidence | `device-evidence` artifact |"
+            echo "| device script | \`$(sed -n 's/^device_script: //p' "$LOG" | tail -1)\` |"
+            echo "| package | \`$(sed -n 's/^package: //p' "$LOG" | tail -1)\` |"
+            echo "| first line | \`$(sed -n 1p "$LOG")\` |"
+            echo "| last line | \`$(tail -n 1 "$LOG")\` |"
+            echo "| evidence | \`device-evidence\` artifact |"
             if [ -n "$precondition" ]; then echo "| precondition | ${precondition} |"; fi
           } >> "$GITHUB_STEP_SUMMARY"
           # The job fails on anything but 0; only the annotation and the summary differ, which is the

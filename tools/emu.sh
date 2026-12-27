@@ -1177,6 +1177,13 @@ echo "   a failed stage sets FAILED=1 and this is the status the job sees; no st
 echo "== end emu.sh contract"
 
 if [ "$code" = "1" ]; then
-  echo "::error::the emulator run did not show the scene; see $SHOTS/*-dump.txt" | tee -a "$SHOTS/taps.txt"
+  # A RED HERE IS NOT ALWAYS THE SCENE. The requested device script sets this exit too, and on run
+  # 52139755296 the scene was fine while the script failed on its own quoting bug: the log said
+  # "the emulator run did not show the scene" about an app that had drawn everything. Name which.
+  if [ "${DEVICE_CODE:-0}" != "0" ]; then
+    echo "::error::the requested device script failed with exit $DEVICE_CODE, so this red is the script and not the scene; its log is ${DS_LOG:-the device-evidence artifact}" | tee -a "$SHOTS/taps.txt"
+  else
+    echo "::error::the emulator run did not show the scene; see $SHOTS/*-dump.txt" | tee -a "$SHOTS/taps.txt"
+  fi
 fi
 exit "$code"

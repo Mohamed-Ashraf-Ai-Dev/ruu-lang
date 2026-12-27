@@ -121,10 +121,19 @@ say "node receiver listening on 0.0.0.0:$PORT"
 
 # 3. the file the phone is to send, in the app's own directory, and the peer address seeded so the
 #    run does not depend on a keyboard
-adb push "$SHOTS/sent.bin" /data/local/tmp/naql-sent.bin >/dev/null 2>&1 || fail "adb push failed"
-adb shell run-as "$PKG" sh -c 'mkdir -p files/outbox; cp /data/local/tmp/naql-sent.bin files/outbox/sent.bin' \
+# QUOTED FOR THE DEVICE, NOT FOR THIS SHELL. `adb shell run-as PKG sh -c 'a; b'` sends the argv
+# separately and adb joins them with spaces, so the device shell receives `sh -c mkdir -p
+# files/outbox; cp ...` and splits it: `sh -c mkdir` runs with no argument ("mkdir: Needs 1
+# argument"), then the cp runs as the shell user against a directory that was never created. That
+# is what run 52139755296 recorded, as "could not put the file in the app's outbox" - a RED about
+# the app for a bug in this script. One argument to adb shell, quoted for the device, is the fix.
+adb push "$SHOTS/sent.bin" /data/local/tmp/naql-sent.bin >/dev/null 2>&1 \
+  || precondition "adb push could not put the test file on the device, so the app never saw it"
+adb shell "run-as $PKG true" >/dev/null 2>&1 \
+  || precondition "run-as $PKG is refused on this device, so the file cannot be placed in the app's outbox"
+adb shell "run-as $PKG sh -c 'mkdir -p files/outbox && cp /data/local/tmp/naql-sent.bin files/outbox/sent.bin'" \
   || fail "could not put the file in the app's outbox"
-adb shell run-as "$PKG" sh -c 'echo 10.0.2.2 > files/peer.txt' || fail "could not seed peer.txt"
+adb shell "run-as $PKG sh -c 'echo 10.0.2.2 > files/peer.txt'" || fail "could not seed peer.txt"
 
 # 4. launch, then drive: the app opens on the home screen, so tap "إرسال ملف", then the file card
 #    (the picker is the system's and is not driven here: the file is placed in the app's own outbox/
