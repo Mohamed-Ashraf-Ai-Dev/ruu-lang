@@ -500,9 +500,55 @@ jobs:
           RUU_REQUIRE_LINE: ${{ inputs.require_line }}
           # Seconds between launch and capture. The app stage fails if no usable PNG comes back.
           RUU_APP_WAIT: "8"
+          # THE REQUESTED DEVICE SCRIPT RUNS IN THIS SHELL, NOT IN A STEP OF ITS OWN. The emulator
+          # lives only inside this step - tools/emu.sh's exit trap kills it - so a separate step after
+          # this one always talked to a machine that had been switched off: run 52043824607's device
+          # script exited 2 with "adb is not pointed at a booted device" and the primaryCpuAbi step
+          # recorded nothing, whatever the script or the app did. The abi record and the device script
+          # are the last two things tools/emu.sh does now, and the teardown happens after them.
+          RUU_DEVICE_SCRIPT: ${{ inputs.device_script }}
+          RUU_DEVICE_PACKAGE: ${{ steps.app.outputs.requested }}
+          RUU_DEVICE_OUT: ${{ github.workspace }}/device-evidence
+          RUU_DEVICE_ABI_OUT: /tmp/abi.txt
         run: |
+          set -uo pipefail
+          mkdir -p "$RUU_DEVICE_OUT"
           bash .github/ci/emu-boot.sh
+          boot=$?
+          if [ "$boot" != "0" ]; then
+            echo "::error::the emulator did not boot (exit $boot), so nothing below it measured anything"
+            exit "$boot"
+          fi
           bash tools/emu.sh
+          code=$?
+          # THREE STATES, NOT TWO, and the step's own conclusion is the script's: 0 PASS, 2
+          # PRECONDITION, anything else RED. A precondition inside a shell that also runs the emulator
+          # must not be swallowed by the emulator's result, so the exit is carried out explicitly.
+          DS_LOG="$RUU_DEVICE_OUT/device-script.log"
+          precondition=""
+          if [ -f "$DS_LOG" ]; then precondition=$(grep -iE 'precondition' "$DS_LOG" | tail -1 || true); fi
+          case "$code" in
+            0) verdict="PASS - the emulator run passed and every requested device check did too" ;;
+            2) verdict="PRECONDITION - the run measured NOTHING about the app; a precondition failed, so this is wiring and not the app"
+               echo "::error::device script PRECONDITION: measured nothing about the app. ${precondition:-see the device-script log}" ;;
+            *) verdict="RED - the emulator run or the requested device script failed"
+               echo "::error::the emulator run or the device script failed; see the shots and device-evidence artifacts" ;;
+          esac
+          {
+            echo "### emulator run"
+            echo ""
+            echo "| field | value |"
+            echo "| --- | --- |"
+            echo "| exit | \`$code\` |"
+            echo "| verdict | $verdict |"
+            echo "| device script | \`${RUU_DEVICE_SCRIPT:-none}\` |"
+            if [ -n "$precondition" ]; then echo "| precondition | ${precondition} |"; fi
+            if [ -f "$DS_LOG" ]; then
+              echo "| device script first line | \`$(sed -n 1p "$DS_LOG")\` |"
+              echo "| device script last line | \`$(tail -n 1 "$DS_LOG")\` |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
 
       # What the x86_64 library is for, checked where it matters: the installed app's
       # primaryCpuAbi. On an image with ARM translation an arm64-only APK installs and reports
