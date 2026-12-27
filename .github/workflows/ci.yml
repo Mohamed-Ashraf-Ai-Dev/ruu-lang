@@ -94,8 +94,35 @@ jobs:
   # A push gets the fast suites only: tests/smoke.txt is every suite that finishes in 20 seconds
   # or less on the reference machine, so a push is answered in about a minute. The full suite
   # runs on workflow_dispatch and on the nightly schedule.
+  # BEFORE ANY LANE, AND EVERY JOB WAITS FOR IT. A green about a head that cannot land is not a gate:
+  # on 27 Dec #654's gate 52142859033 came back SUCCESS at c64d0c48 - 33 jobs, 21 success, 12 skipped,
+  # 0 failed - and the landing was refused, because the head was cut on d3abeef6 and main had moved to
+  # 88b58d4f. A landing here is a fast-forward and nothing else, so that run measured a tree that could
+  # not be pushed. This job asks the one question the gate never asked, in about thirty seconds, and
+  # every job below needs it: a stale head skips the lanes instead of spending forty minutes on them.
+  #
+  # THE COMPARISON IS AGAINST THE LIVE REF. tools/ci/ff-check.mjs reads it with git ls-remote, prints
+  # the base sha it compared, and REFUSES (exit 2) rather than falling back to refs/remotes/origin/main,
+  # because a local tracking ref is a memory of main and the live ref is the fact.
+  #
+  # IT CHECKS OUT THE PULL REQUEST'S OWN HEAD, not the merge commit actions/checkout picks by default:
+  # a merge commit contains main by construction, so checking it would answer a different question and
+  # always answer yes. That is the defect this job exists to catch, and it would be sitting inside it.
+  ancestry:
+    name: the head contains current main
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: the head is a descendant of the live main
+        run: node tools/ci/ff-check.mjs --remote "${{ github.server_url }}/${{ github.repository }}.git" --head HEAD
+
   smoke:
     name: smoke (node 22)
+    needs: [ancestry]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -256,6 +283,7 @@ jobs:
   # not have to pass is decoration.
   workflows:
     name: workflow files (actionlint)
+    needs: [ancestry]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -368,6 +396,7 @@ jobs:
   # has to run wherever that gate runs, which is every event.
   std-differential:
     name: std differential ${{ matrix.slice }} of ${{ strategy.job-total }}
+    needs: [ancestry]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -426,6 +455,7 @@ jobs:
 
   test-lanes:
     name: test lane ${{ matrix.lane }} of 6 (node ${{ matrix.node }})
+    needs: [ancestry]
     # No event gate. This job was workflow_dispatch-and-schedule only, so a pull_request run skipped
     # it and reported green: on 47988704530 the job is completed/skipped while the PR read as
     # successful. test:rest is the only lane that runs tests/shape_split.test.js, tests/arabic_hb.test.js
@@ -905,6 +935,7 @@ jobs:
   # 03:00 nightly, and the verdict table says which three suites this gate did not read.
   changes:
     name: which unowned suite's paths changed
+    needs: [ancestry]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -956,7 +987,7 @@ jobs:
     # On a pull request ONLY when its paths changed (the changes job above), because it cannot block a
     # landing - it is not one of the required contexts - and it holds a slot a sixth test lane needs.
     # It runs on a push to main, on the 03:00 nightly, on a tag and on a dispatch as it always did.
-    needs: [changes]
+    needs: [ancestry, changes]
     # On a pull request only when the APK or the kitfont sources changed: the paths are named in the changes job above.
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'pull_request' && needs.changes.outputs.kitfont == 'true')
     runs-on: ubuntu-latest
@@ -1038,7 +1069,7 @@ jobs:
     # Not on a pull request: this is a device/artifact job that cannot block a landing (it is not one
     # of the nine required contexts), and it holds a slot that a sixth test lane needs. It still runs on
     # a push to main, on the nightly, on a tag and on a dispatch, so a red here is still loud.
-    needs: [changes]
+    needs: [ancestry, changes]
     # On a pull request only when examples/physlab changed: the paths are named in the changes job above.
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'pull_request' && needs.changes.outputs.physlab == 'true')
     runs-on: ubuntu-latest
@@ -1120,7 +1151,7 @@ jobs:
     # Not on a pull request: this is a device/artifact job that cannot block a landing (it is not one
     # of the nine required contexts), and it holds a slot that a sixth test lane needs. It still runs on
     # a push to main, on the nightly, on a tag and on a dispatch, so a red here is still loud.
-    needs: [changes]
+    needs: [ancestry, changes]
     # On a pull request only when the vendored SDL3 tree or tests/sdl.test.js changed.
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'pull_request' && needs.changes.outputs.sdl3 == 'true')
     runs-on: ubuntu-latest
@@ -1216,7 +1247,7 @@ jobs:
     # pull_request trigger is what makes the entries mean something: before it, nothing could put
     # those jobs on a pull request, so c54ba2a7 removed them as dead reads. A red in one of them on
     # a path-matching pull request now stops a merge; a skipped one does not, and the table says why.
-    needs: [test-lanes, workflows, leak-gate, std-differential, kitfont-device, physlab, sdl3]
+    needs: [ancestry, test-lanes, workflows, leak-gate, std-differential, kitfont-device, physlab, sdl3]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1340,6 +1371,7 @@ jobs:
   # own clock, so the matrix always gets to finish and write its line.
   bridge:
     name: bridge harness (jvm)
+    needs: [ancestry]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # The bridge's JVM harness is the only test of the wrapper's permission, handle and channel
@@ -1397,6 +1429,7 @@ jobs:
 
   conformance:
     name: conformance (node 22)
+    needs: [ancestry]
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -1531,6 +1564,7 @@ jobs:
   # and blocking, because a suite nobody runs is not a suite.
   site:
     name: site (node 22)
+    needs: [ancestry]
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1593,6 +1627,7 @@ jobs:
   # time goes in the summary so the cost of keeping it is visible.
   native:
     name: conformance (native lane)
+    needs: [ancestry]
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1680,6 +1715,7 @@ jobs:
   # disabled the first time it flakes. It fails the run on any new finding rather than reporting.
   fuzz:
     name: fuzz (grammar + differential)
+    needs: [ancestry]
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -1725,6 +1761,7 @@ jobs:
 
   package:
     name: pack and install from the tarball
+    needs: [ancestry]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1854,6 +1891,7 @@ jobs:
   # missing, this job turns red instead of reporting a green run that exercised nothing.
   android-tests:
     name: android surface (push)
+    needs: [ancestry]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1896,6 +1934,7 @@ jobs:
 
   android-examples:
     name: every example compiles for android
+    needs: [ancestry]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1972,6 +2011,7 @@ jobs:
   # names the artifact after the sha.
   game-bench-apk:
     name: game bench debug APK from this head
+    needs: [ancestry]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -2029,6 +2069,7 @@ jobs:
   # device job that silently ran nothing is worse than no device job.
   device-tests:
     name: device tests (emulator)
+    needs: [ancestry]
     # No needs: on android-examples. Twice the device verdict was skipped because one example in that
     # matrix failed - run 47608874714 was the second - and each time the frame gate fix, the lifecycle
     # assertion and the orientation lock went unproven for a reason that had nothing to do with them.
@@ -2374,6 +2415,7 @@ jobs:
   # runs only when the commit message carries [bench], because it is a measurement, not a gate.
   physics-bench:
     name: physics bench
+    needs: [ancestry]
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || contains(github.event.head_commit.message || '', '[bench]') || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -2489,6 +2531,7 @@ jobs:
 
   docs-suite:
     name: docs examples and reference
+    needs: [ancestry]
     # None of these three was in tests/smoke.txt, which is how docs_examples sat red on main with
     # nobody watching. docs_transcripts is cheap and lives in smoke; the other two take 36s and 47s,
     # which is too much for the fast lane, so they get their own job on every push and pull request.
@@ -2509,6 +2552,7 @@ jobs:
 
   arabic-gate:
     name: arabic positioning against the font
+    needs: [ancestry]
     # The gate reads the font's own GPOS and judges every position the build produced, so the build
     # has to run: --run compiles and runs examples/kit-demo-ar/arabicpos.ruu here, which takes about
     # 75 s. --prove then mutates the dump it just built, so the mutation table is checked against
@@ -2728,7 +2772,7 @@ jobs:
   unowned-suite-issue:
     name: nightly red on an unowned suite opens or updates an issue
     runs-on: ubuntu-latest
-    needs: [kitfont-device, physlab, sdl3]
+    needs: [ancestry, kitfont-device, physlab, sdl3]
     if: failure() && github.event_name == 'schedule'
     permissions:
       contents: read
@@ -2771,6 +2815,7 @@ jobs:
 
   leak-gate:
     name: leak gate
+    needs: [ancestry]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -2850,6 +2895,7 @@ jobs:
   # of leaving a hole in a shared table.
   leak-gate-nightly:
     name: leak gate [nightly]
+    needs: [ancestry]
     # The nightly leak run is the heaviest one, and a release tag is the run that should carry it:
     # before this clause a tag ran only leak-gate, and the tag gate's own suite refused the tree
     # because a job gated on the event name was neither admitted for a tag nor named as exempt.
@@ -2948,6 +2994,7 @@ jobs:
   # the name says so in the checks list.
   physlab-device:
     name: physlab device [nightly]
+    needs: [ancestry]
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     uses: ./.github/workflows/android-emulator.yml
     with:
