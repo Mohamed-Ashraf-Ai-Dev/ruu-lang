@@ -474,6 +474,35 @@ function isFreshVecNewInit(init) {
   const seg = init.callee.segments ?? [];
   return seg.length === 2 && seg[0] === 'Vec' && seg[1] === 'new' && (init.args ?? []).length === 0;
 }
+// collections::map and collections::filter hand back a Vec this expression built - a fresh header,
+// a fresh buffer, and element slots filled here - so the binding that holds it may free all three,
+// exactly as it may for `Vec::new()`. It is the same question isFreshVecNewInit asks, asked of a
+// call, and it is why the two are kept side by side rather than in two places.
+function isVecMapFilterInit(init) {
+  if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return false;
+  const seg = init.callee.segments ?? [];
+  return seg.length === 2 && seg[0] === 'collections' && (seg[1] === 'map' || seg[1] === 'filter');
+}
+// THE TAIL OF A CLOSURE THAT BUILDS A STRING. The map result owns its elements, so every element it
+// stores has to be a block the Vec may free; a closure body that ends in a literal hands back a
+// pointer into the private constant pool, and freeing that is `munmap_chunk(): invalid pointer`. The
+// question is the one freshStringValue already answers for a function body, asked of a closure's
+// tail: a concat, to_string, string::new, or a call to a function whose own return is fresh.
+//
+// BOUNDED ON PURPOSE, AND THE MISS IS A LEAK, NOT A BAD FREE. A tail the analysis cannot see - a
+// call through a function value, a field read, a local this closure did not build - answers no, so
+// the element is copied. Where that tail actually built a block, the copy orphans it: one block per
+// element, measured, and it is the direction to fail in.
+function closureTailFresh(g, fn) {
+  const body = fn && fn.type === 'Closure' ? fn.body : null;
+  if (!body) return false;
+  let last = body;
+  if (body.type === 'Block') last = body.tail ?? (body.stmts ?? [])[body.stmts ? body.stmts.length - 1 : 0];
+  if (last && last.type === 'ExprStmt') last = last.expr;
+  else if (last && last.type === 'Return') last = last.value;
+  if (!last || typeof last !== 'object' || last.type === 'Path') return false; // a parameter or a borrowed local is never a block of ours
+  return !!freshStringValue(g, null, last, 0);
+}
 // The whitelist for a Vec<Vec<scalar>> local that owns its elements: only push, len and
 // is_empty may mention it, and every push argument must be a Vec this block owns outright - a
 // fresh Vec::new() expression, or a local declared in the same block with a fresh Vec init that
@@ -522,7 +551,15 @@ function onlyVecOwnedStringSafe(g, name, nodes) {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
     if (Array.isArray(n)) { for (const x of n) walk(x); return; }
-    if (n.type === 'Closure') { ok = false; return; }
+    // A CLOSURE THAT DOES NOT CAPTURE THE VEC CANNOT REACH IT, and refusing every closure refused the
+    // shape this rule exists for: `collections::filter(&v, |x| ...)` puts a closure in the call, the
+    // walk reached it, and the proof stopped there - so no filter or map result was ever granted the
+    // element free and the leak this predicate is about could not be closed. A closure that DOES
+    // capture the local still refuses: it can outlive the block and read a slot after the walk.
+    if (n.type === 'Closure') {
+      if ((n.captures ?? []).some((c) => c && c.name === name)) { ok = false; }
+      return;
+    }
     if (VEC_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isV(n.callee.object) &&
         (n.callee.name === 'push' || n.callee.name === 'len' || n.callee.name === 'is_empty')) {
@@ -9446,6 +9483,25 @@ class FnGen {
         // resolved type at this point (st.ty is null), which is why the gate is the proof alone.
         if (pv) st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest, false, this.g);
       }
+      // A filter or map RESULT is a Vec this expression built - fresh header, fresh buffer - so the
+      // binding frees it at the block's end under the same reads-only rule as a fresh Vec::new(). The
+      // call is to a std native, so the branch above cannot see it: fnByName has no entry to ask for
+      // a fresh return, and a native is a fresh return by construction here.
+      if (isVecMapFilterInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
+        st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest, false, this.g);
+      }
+      // A FILTER OR MAP RESULT OWNS ITS ELEMENTS, not only its header and buffer: filter clones every
+      // element it keeps and map stores a block it owns (the closure's fresh return, or a copy), so
+      // the elements are this expression's to free exactly as a pushed literal's are. The let has no
+      // resolved type here, so the element type comes from the call the checker annotated.
+      if (isVecMapFilterInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
+        const rty = st.init.ty;
+        const elem = isVecTy(rty) ? this.g.vecElemOf(rty) : null;
+        if (elem && typeName(elem) === 'string'
+          && onlyVecOwnedStringSafe(this.g, st.name, tail ? [rest, tail] : rest).ok) {
+          st.freeVecStringElemsAtEnd = true;
+        }
+      }
       // A Vec<Vec<scalar>> local that owns every inner block: its own push, len and is_empty only,
       // and every pushed Vec a fresh local of this block that nothing else moves or keeps.
       if (vecOfVecScalar(st.ty) && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
@@ -9474,7 +9530,11 @@ class FnGen {
       // and the free it selects is ruu_rt_vec_free_elems, which walks the slots.
       const stringElem = st.ty && st.ty.type === 'NamedType' && st.ty.name === 'Vec' && Array.isArray(st.ty.args) &&
         st.ty.args.length === 1 && st.ty.args[0] && st.ty.args[0].name === 'string';
-      if (stringElem && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
+      // A filter or map RESULT is a fresh Vec whose slots hold blocks this expression built, so the
+      // same element free applies to it. The predicate says the Vec is the binding's own; the escape
+      // proof below still has to pass, which is what keeps an element that is read out and kept from
+      // being freed under the reader.
+      if (stringElem && (isFreshVecNewInit(st.init) || isVecMapFilterInit(st.init)) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
         st.freeVecStringElemsAtEnd = onlyVecOwnedStringSafe(this.g, st.name, tail ? [rest, tail] : rest).ok;
       }
       const elemName = vecOfScalarStructName(this.g, st.ty);
@@ -14373,9 +14433,16 @@ FnGen.prototype.vecMapFilter = function (e, which) {
   const r = this.reg();
   this.ins(`  ${r} = call ${retLty} ${fp}(ptr ${cv.text}, ${lty} ${arg.text})`);
   if (which === 'map') {
+    // THE RESULT OWNS ITS ELEMENTS, so what lands in a slot has to be a block the Vec may free. When
+    // the closure's tail builds a string, the returned block is the element and storing it is a move.
+    // When it does not - a literal in the body, a parameter, a call the tail analysis cannot see -
+    // the element is copied, because freeing a static pointer crashes and a needless copy only
+    // leaks. The size of that miss is in the commit that introduced this rule.
+    let rv = new V(retLty, r, typeName(fnty.ret), fnty.ret);
+    if (typeName(fnty.ret) === 'string' && !closureTailFresh(this.g, e.args[1])) rv = this.strDup(rv);
     const slot = this.reg();
     this.ins(`  ${slot} = call ptr @ruu_rt_vec_push_slot(ptr ${res})`);
-    this.ins(`  store ${retLty} ${r}, ptr ${slot}`);
+    this.ins(`  store ${retLty} ${rv.text}, ptr ${slot}`);
   } else {
     const keepB = this.block('mf.keep'), nextB = this.block('mf.next');
     this.ins(`  br i1 ${r}, label %${keepB}, label %${nextB}`);
