@@ -12,6 +12,16 @@ import { spawn } from 'node:child_process';
 // raw host error. A case that traps is fine as long as both trap alike. Add a case whenever a
 // std function is added or a new way to make one fail is found.
 // Each case is [label, setup, expression that prints as a string].
+//
+// WHICH PAIR THIS COMPARES, AND WHAT THAT CANNOT SEE. The two sides here are the interpreter and the
+// js BUILD, so a divergence between them is caught and a mistake BOTH make is not: a differential
+// cannot fail on a case where its two sides agree. When the fs:: cases were added, the interpreter and
+// the js build both answered std::nul_in_string for a file that was invalid UTF-8 and held a NUL, so
+// all ten fs cases passed at a tree where the interpreter and llvm disagreed - and this file does not
+// run llvm. What caught it was putting the fixed std/filesystem.js into that tree and leaving the js
+// copy old: 96 of 97 cases red. So when you add a case, know which pair you are comparing. Agreement
+// here is evidence about those two sides, not about every backend, and a case whose two sides can both
+// be wrong in the same way is a check that cannot fail for the thing it was built for.
 const NINES = '99999999999999999999999999999999999999d';
 const TINY = '0.00000000000000000000000000000000000001d';
 export const CASES = [
