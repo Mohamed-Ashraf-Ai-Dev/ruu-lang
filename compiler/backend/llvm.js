@@ -7744,7 +7744,7 @@ export class Generator {
   // parts and no pair can collide with another - a rule that holds for name forms nobody has
   // written yet, which escaping a fixed set of characters would not.
   nameKey(parts) {
-    return parts.map((p) => `${String(p).length}:${p}`).join('');
+    return keyFromParts(parts);
   }
 
   reg() { return `%t${++this.n}`; }
@@ -8693,6 +8693,16 @@ function walkOldNodes(n, out) {
 // instead of a key that happens to already exist. The fixtures are in tests/fixtures/std_llvm/
 // (optional_type_key_int_first.ruu and optional_type_key_string_first.ruu), which asserts every
 // backend's printed output against the interpreter's.
+// THE KEY A PAIR OR TRIPLE IS MEMOIZED UNDER, and the property it must hold: injective over its
+// parts, so two different inputs can never produce one key. Length-prefixing makes that true by
+// construction - a part containing ':' cannot be read as two parts - which is why this is one
+// function rather than a template literal at each site. Registered in docs/KEYS.md with its
+// property and a probe, and tests/key_injectivity.test.js drives two distinguishable inputs
+// through it.
+function keyFromParts(parts) {
+  return parts.map((p) => `${String(p).length}:${p}`).join('');
+}
+
 function typeKey(ty) {
   if (!ty) return 'unit';
   switch (ty.k) {
@@ -15101,7 +15111,7 @@ export function assertBranchConditionsDefined(header, body) {
   }
 }
 
-export const llvmInternals = { Generator, ownedFieldsOfType, escapeSummary, summaryDenyLine, bareNameCount, calleeShape, firstNodeWhere, firstUseOfModule, hostShimObject, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
+export const llvmInternals = { Generator, typeKey, keyFromParts, ownedFieldsOfType, escapeSummary, summaryDenyLine, bareNameCount, calleeShape, firstNodeWhere, firstUseOfModule, hostShimObject, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
 
 const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm backend.
 // Mirrors compiler/backend/runtime.js and the interpreter for the subset the backend
