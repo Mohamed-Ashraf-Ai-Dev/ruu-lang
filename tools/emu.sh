@@ -753,12 +753,20 @@ arabic_stage() {
   if ! wait_for_log "$pkg" "frame_shown" 180; then
     echo "arabic: the app never printed frame_shown, so the screenshot below is not the frame the app draws" | tee -a "$SHOTS/taps.txt"
   fi
-  # The picture this stage paints, best effort. A screencap that fails is logged and the stage
-  # carries on: a missing screenshot is not a failing assertion about Arabic.
-  if ! adb exec-out screencap -p > "$SHOTS/arabic.png" 2>/dev/null || [ ! -s "$SHOTS/arabic.png" ]; then
-    rm -f "$SHOTS/arabic.png"
-    echo "arabic: screencap produced no file; the stage has no picture and the assertions are unaffected" | tee -a "$SHOTS/taps.txt"
+  # THE PICTURE IS REQUIRED, checked the way shoot() checks every other one. It used to be best
+  # effort - a failed screencap was logged, the file removed and the stage carried on - on the
+  # argument that the assertions read the log, not the picture. That argument is about the assertions
+  # and not about the capture: if the picture proves nothing the log does not, it is decoration and
+  # should be deleted; if anyone will ever look at it, its absence has to be visible. Every other
+  # picture in this file is produced by the same adb and every one of them is required, so a capture
+  # that can fail silently here is a capture nobody has looked at since the day it started failing.
+  if ! adb exec-out screencap -p > "$SHOTS/arabic.png" 2>/dev/null || ! python3 tools/png_ok.py "$SHOTS/arabic.png"; then
+    echo "::error::arabic: the stage has no usable picture - $SHOTS/arabic.png is missing, empty, unreadable or a solid frame, so nobody can see what the assertions above were read from" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+    dump_state "$pkg" arabic-picture
+    return 1
   fi
+  echo "arabic.png is a usable frame of the Arabic stage" | tee -a "$SHOTS/taps.txt"
   log=$(wrapper_log "$pkg")
   printf '%s\n' "$log" > "$SHOTS/arabic.log"
   # A capture that produced nothing is a broken harness, not a failing product. This is what hid the
