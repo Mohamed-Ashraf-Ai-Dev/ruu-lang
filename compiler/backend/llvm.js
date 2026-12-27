@@ -1652,6 +1652,13 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
       }
       return;
     }
+    // A BARE RETURN OF THE PARAMETER IS A HAND-BACK, NOT A KEEP. `fn idf(s: string) -> string { return s }`
+    // gives the caller back the very block it was handed and keeps nothing. Without this case the walk
+    // recursed into the Return, the parameter path read as an escape at the `isP` branch below, and idf
+    // was recorded as KEEPING its parameter - a wrong fact handed to the veto, not a missing question.
+    // The consequence of the wrong fact was a leak of one block per call on
+    // `fn via(k: string) -> string { return idf(k); }` (tests/string_handback_return.test.js).
+    if (n.type === 'Return' && isP(n.value)) return;
     if (isP(n)) { ok = false; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
@@ -3202,6 +3209,28 @@ function freshStringValue(g, fnDecl, n, depth, exempt = null) {
 // value and another that returns the parameter does not qualify (every return must be the parameter),
 // a mention we do not recognise as a read does not qualify, and a call cycle terminates in
 // "does not qualify" rather than looping or assuming the best.
+// ONE HOP THROUGH A CALL THAT HANDS ITS PARAMETER BACK. `return f(k)` where f is itself a proven
+// passthrough of the index k sits at: f gives back the block it was handed, so the outer function
+// hands back k exactly as `return k` would. ONE hop, never more - each hop is a claim about a body
+// read somewhere else, and a chain of hops is a chain of assumptions. Returns the parameter name the
+// call hands back, or null. The caller passes the set of names that are its own parameters, so a call
+// that hands back some OTHER function's local is not mistaken for a hand-back of this one.
+function handBackThroughCall(g, callNode, params) {
+  if (!callNode || callNode.type !== 'Call' || !Array.isArray(callNode.args)) return null;
+  const cp = callNode.callee;
+  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return null;
+  const key = calleeKeyOf(g, callNode) ?? qkey(g, cp.segments);
+  const decl = declOrCount(g, key, 'handBackThroughCall');
+  if (!decl) return null;
+  const inner = passthroughParamReturn(g, decl, ['string', 'struct', 'vec']);
+  if (!inner || inner.index < 0) return null;
+  const a = callNode.args[inner.index];
+  const bare = a && a.type === 'Borrow' ? a.operand : a;
+  if (!bare || bare.type !== 'Path' || bare.segments?.length !== 1) return null;
+  if (!params.has(bare.segments[0])) return null;
+  return bare.segments[0];
+}
+
 function passthroughParam(g, fnDecl, depth = 0) {
   if (!fnDecl || depth > 6) return -1;
   if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return -1;
@@ -3228,9 +3257,14 @@ function passthroughParam(g, fnDecl, depth = 0) {
   walk(fnDecl.body);
   let idx = -1;
   if (rets.length) {
+    const params = new Set((fnDecl.params ?? []).map((p) => p && p.name).filter(Boolean));
     for (const r of rets) {
-      if (!r || r.type !== 'Path' || r.segments?.length !== 1) { idx = -1; break; }
-      const i = (fnDecl.params ?? []).findIndex((p) => p.name === r.segments[0]);
+      // A bare parameter path, or ONE hop through a call that hands that same parameter back.
+      let handed = null;
+      if (r && r.type === 'Path' && r.segments?.length === 1) handed = r.segments[0];
+      else if (r && r.type === 'Call') handed = handBackThroughCall(g, r, params);
+      if (!handed) { idx = -1; break; }
+      const i = (fnDecl.params ?? []).findIndex((p) => p.name === handed);
       if (i < 0 || (idx >= 0 && i !== idx)) { idx = -1; break; }
       idx = i;
     }
@@ -3243,7 +3277,16 @@ function passthroughParam(g, fnDecl, depth = 0) {
     const scan = (x, parent, key, inClosure = false) => {
       if (bad || !x || typeof x !== 'object' || seen2.has(x)) return;
       seen2.add(x);
-      if (Array.isArray(x)) { for (const y of x) scan(y, x, null, inClosure); return; }
+      // AN ARGUMENT'S PARENT IS THE CALL. Recursing into an array used to hand the element the ARRAY
+      // as its parent with a null key, so both clauses below that ask "is this a Call argument?"
+      // could never match - the read-call clause has been dead since it was written, and a hand-back
+      // call read as a mention the parameter was kept by. Only a Call's `args` array keeps the Call
+      // as the parent; every other array keeps the old shape.
+      if (Array.isArray(x)) {
+        const isArgs = parent && parent.type === 'Call' && key === 'args';
+        for (const y of x) scan(y, isArgs ? parent : x, isArgs ? 'args' : null, inClosure);
+        return;
+      }
       // A closure that mentions the parameter captures it, and the closure can outlive the call.
       const nested = inClosure || x.type === 'Closure' || x.type === 'Fn';
       if (x.type === 'Path' && x.segments?.length === 1 && x.segments[0] === name) {
@@ -3254,7 +3297,9 @@ function passthroughParam(g, fnDecl, depth = 0) {
           (parent && parent.type === 'If' && key === 'cond') ||
           (parent && parent.type === 'While' && key === 'cond') ||
           (parent && parent.type === 'Call' && key === 'args' && parent.callee?.type === 'Path' &&
-            READ_CALLS.has((parent.callee.segments ?? []).join('::')));
+            READ_CALLS.has((parent.callee.segments ?? []).join('::'))) ||
+          (parent && parent.type === 'Call' && key === 'args' &&
+            handBackThroughCall(g, parent, new Set([name])) === name);
         if (!ok) bad = true;
         return;
       }
@@ -13670,9 +13715,18 @@ FnGen.prototype.call = function (e) {
       // nonRetainingBorrowParam, the same walk that keeps a local's scope-end free alive, extended to
       // a by-value string parameter and to the operations that copy instead of keeping (len, print,
       // a push into a Vec<string>). A callee it cannot answer for simply does not get the free.
-      if (p.lty === 'ptr' && typeName(p.ty) === 'string'
+      // A HAND-BACK ARGUMENT IS NOT FREED HERE. When the callee returns this very parameter
+      // (passthroughParam), the block the result points at IS this temporary, and the result carries
+      // it: the statement path frees a discarded result and a binding frees a consumed one. Freeing
+      // the temporary as well is the double free the consumed form of
+      // tests/string_handback_return.test.js exists to catch.
+      const calleeDeclForArg = this.g.fnByName?.get(t.fn) ?? null;
+      const handBackHere = p.lty === 'ptr' && typeName(p.ty) === 'string'
+        && passthroughParam(this.g, calleeDeclForArg) === i
+        && freshStringValue(this.g, null, e.args[i], 0);
+      if (p.lty === 'ptr' && typeName(p.ty) === 'string' && !handBackHere
         && freshStringValue(this.g, null, e.args[i], 0)
-        && nonRetainingBorrowParam(this.g, t.fn, i, 0, new Set(), null, this.g.fnByName?.get(t.fn) ?? null) === true) pendingFrees.push(v.text);
+        && nonRetainingBorrowParam(this.g, t.fn, i, 0, new Set(), null, calleeDeclForArg) === true) pendingFrees.push(v.text);
       return `${p.lty} ${v.text}`;
     }).join(', ');
     const freeTemps = () => { for (const f of pendingFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`); };

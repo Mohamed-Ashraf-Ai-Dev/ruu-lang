@@ -1,0 +1,11 @@
+// THE CONSUMED FORM: the hand-back is bound and its length read. This is the row that catches the
+// obvious fix - freeing the caller's temporary while the result still points at it reads garbage
+// here (a wrong sum) or aborts under MALLOC_CHECK_=3, instead of showing up as a block count.
+fn idf(s: string) -> string { return s; }
+fn via(k: string) -> string { return idf(k); }
+fn main() {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while (i < 4000) { let r = via("k" + to_string(i)); acc = acc + (string::byte_len(r) as int64); i = i + 1; }
+  print(to_string(acc));
+}
