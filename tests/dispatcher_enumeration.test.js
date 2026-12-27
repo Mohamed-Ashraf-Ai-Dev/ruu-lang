@@ -121,6 +121,12 @@ const EXPECTED = [
   ],
   [
     "compiler/backend/llvm.js",
+    "ty.k",
+    "CAUGHT",
+    1
+  ],
+  [
+    "compiler/backend/llvm.js",
     "v.type",
     "SILENT",
     1
