@@ -753,6 +753,14 @@ arabic_stage() {
   if ! wait_for_log "$pkg" "frame_shown" 180; then
     echo "arabic: the app never printed frame_shown, so the screenshot below is not the frame the app draws" | tee -a "$SHOTS/taps.txt"
   fi
+  # WHAT "REQUIRED" MEANS HERE, in the words a reader needs rather than the ones that sound stronger:
+  # this requires a file to exist and not to be a solid frame. It does NOT and cannot say the app drew.
+  # A blank Android window - a status bar over an empty surface - passes png_ok, measured on run
+  # 52040772672's app.png on 27 Dec 2026, where the picture was blank and the predicate still said
+  # "ok, 1080x2340, more than one pixel value". Telling a drawn frame from a blank one needs a
+  # region-of-interest test or a comparison against a baseline, and that is its own row, not this
+  # comment's business.
+  #
   # THE PICTURE IS REQUIRED, checked the way shoot() checks every other one. It used to be best
   # effort - a failed screencap was logged, the file removed and the stage carried on - on the
   # argument that the assertions read the log, not the picture. That argument is about the assertions
