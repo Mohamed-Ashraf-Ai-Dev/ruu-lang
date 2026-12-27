@@ -41,11 +41,11 @@ LOG="$SHOTS/log.txt"
 : > "$LOG"
 
 say() { printf '%s\n' "$*" | tee -a "$LOG"; }
-fail() { say "FAIL $*"; say "NAQL-DEVICE: RED ($*)"; exit 1; }
+fail() { say "FAIL $*"; say "NAQL-DEVICE: exit 1 RED ($*)"; exit 1; }
 # A precondition is not the app: it is the harness being unable to measure it. exit 2 is the contract
 # the CI hook reads (tools/ci-device-run.sh uses the same three states), and the word PRECONDITION is
 # in the line so the job's summary can quote it.
-precondition() { say "PRECONDITION $*"; say "NAQL-DEVICE: PRECONDITION ($*)"; exit 2; }
+precondition() { say "PRECONDITION $*"; say "NAQL-DEVICE: exit 2 PRECONDITION ($*)"; exit 2; }
 
 say "package $PKG, port $PORT, $BYTES bytes"
 
@@ -146,10 +146,41 @@ adb shell screencap -p /sdcard/naql-home.png && adb pull /sdcard/naql-home.png "
 say "captured home"
 
 # The app reads files/peer.txt at start; with it seeded, a tap on the send card and a tap on the
-# primary button are the whole interaction. Coordinates are the app's own layout at 1080x2400.
-adb shell input tap 540 590 >/dev/null      # "إرسال ملف"
+# primary button are the whole interaction. The coordinates are computed from the app's own layout
+# below rather than written as literals, because a literal is a rect from a screen that may no
+# longer exist.
+#
+# The version before this tapped y 2135 for the send button. That is the centre of the LEGACY
+# send_go_rect (ui.ruu: y = h - k(w,340), h = k(w,150)) at a 2400-tall surface. The send screen is
+# now the M3 one - main.ruu tests ui::m3_send_go_rect - and on a 2123-tall surface that button is
+# y 1370..1498. A tap 500 px below a button lands on nothing, and a run that tapped nothing has
+# measured nothing.
+#
+# A tap that cannot be placed is a measurement that cannot be made, so a missing surface or window
+# frame is a PRECONDITION (exit 2) and not a guess.
+SURF=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'surface [0-9]*x[0-9]*' | tail -1)
+SURF_W=$(printf '%s' "$SURF" | sed -n 's/^surface \([0-9]*\)x[0-9]*$/\1/p')
+SURF_H=$(printf '%s' "$SURF" | sed -n 's/^surface [0-9]*x\([0-9]*\)$/\1/p')
+[ -n "${SURF_W:-}" ] && [ -n "${SURF_H:-}" ] || precondition "the app printed no 'surface WxH' line, so the tap targets cannot be computed"
+# The surface sits inside the screen and a tap is injected in SCREEN coordinates, so a surface
+# coordinate has to move down by the window's own top edge. Read it; do not assume it.
+FRAME_TOP=$(adb shell dumpsys window windows 2>/dev/null | grep -A80 "$PKG" | grep -m1 -o 'mFrame=\[[0-9]*,[0-9]*\]' | sed -n 's/^mFrame=\[[0-9]*,\([0-9]*\)\]$/\1/p')
+[ -n "${FRAME_TOP:-}" ] || precondition "dumpsys window printed no mFrame for $PKG, so a surface coordinate cannot be placed on the screen"
+# ui.ruu's own arithmetic, in its own order of operations, at the width the app is drawing at.
+kw() { echo $(( $2 * $1 / 1080 )); }
+CARD_H=$(( $(kw "$SURF_W" 260) + $(kw "$SURF_W" 260) + $(kw "$SURF_W" 2) ))
+HINT_H=$(kw "$SURF_W" 150)
+BLOCK_H=$(( CARD_H + $(kw "$SURF_W" 50) + HINT_H + $(kw "$SURF_W" 40) + $(kw "$SURF_W" 128) ))
+M3_TOP=$(( $(kw "$SURF_W" 144) + ( SURF_H - $(kw "$SURF_W" 144) - $(kw "$SURF_W" 160) - BLOCK_H ) / 2 ))
+GO_Y=$(( M3_TOP + CARD_H + $(kw "$SURF_W" 50) + HINT_H + $(kw "$SURF_W" 40) ))
+GO_H=$(kw "$SURF_W" 128)
+TAP_X=$(( SURF_W / 2 ))
+HOME_Y=$(( $(kw "$SURF_W" 420) + $(kw "$SURF_W" 340) / 2 + FRAME_TOP ))
+SEND_Y=$(( GO_Y + GO_H / 2 + FRAME_TOP ))
+say "surface ${SURF_W}x${SURF_H}, window top ${FRAME_TOP}: home send card (${TAP_X},${HOME_Y}), send button (${TAP_X},${SEND_Y}), button surface y ${GO_Y}..$(( GO_Y + GO_H ))"
+adb shell input tap "$TAP_X" "$HOME_Y" >/dev/null      # "إرسال ملف"
 sleep 1
-adb shell input tap 540 2135 >/dev/null     # "ابعت"
+adb shell input tap "$TAP_X" "$SEND_Y" >/dev/null      # "ابعت"
 sleep 1
 adb shell screencap -p /sdcard/naql-sending.png && adb pull /sdcard/naql-sending.png "$SHOTS/sending.png" >/dev/null 2>&1
 
@@ -193,4 +224,4 @@ tee -a "$LOG" < "$SHOTS/open-split.txt"
 adb shell screencap -p /sdcard/naql-sent.png && adb pull /sdcard/naql-sent.png "$SHOTS/sent.png" >/dev/null 2>&1
 
 kill $NODE_PID 2>/dev/null || true
-say "NAQL-DEVICE: GREEN ($BYTES bytes, three digests agree: phone, node, sha256sum)"
+say "NAQL-DEVICE: exit 0 GREEN ($BYTES bytes, three digests agree: phone, node, sha256sum)"
