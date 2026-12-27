@@ -7733,6 +7733,20 @@ export class Generator {
     return `${prefix}_${String(name).replace(/[^A-Za-z0-9_]/g, (c) => `$${c.charCodeAt(0).toString(16)}`)}`;
   }
 
+  // A NAME PAIR AS ONE KEY, where two pairs can never produce the same string. A struct may be
+  // module-qualified - a struct `B` in module `A` is named "A::B" - and so may a trait, so
+  // `vt_${struct}::${trait}` spelled two different pairs the same way: `impl C for A::B` (struct
+  // "A::B", trait "C") and `impl B::C for A` (struct "A", trait "B::C") both keyed `vt_A::B::C`.
+  // The second pair then hit the first pair's memo entry, got its vtable global back, and called
+  // the first pair's method: measured on a three-file program, llvm and wasm printed the wrong
+  // line where the interpreter and js printed the right one. Length-prefixing each part makes the
+  // separator part of the length rather than part of the name, so no name can be read as two
+  // parts and no pair can collide with another - a rule that holds for name forms nobody has
+  // written yet, which escaping a fixed set of characters would not.
+  nameKey(parts) {
+    return parts.map((p) => `${String(p).length}:${p}`).join('');
+  }
+
   reg() { return `%t${++this.n}`; }
   block(p) { return `${p}${++this.labelN}`; }
 
@@ -8038,10 +8052,11 @@ export class Generator {
   // trait-declaration order. Impl methods point at their compiled bodies; a method the
   // struct does not override points at a compiled default (see defaultMethodFn).
   vtableGlobal(structName, traitName, node, payloadTy = null) {
-    const key = `vt_${structName}::${traitName}`;
+    const pair = this.nameKey([structName, traitName]);
+    const key = `vt_${pair}`;
     const hit = this.helperMemo.get(key);
     if (hit) return hit;
-    const gname = this.mangle('ruuv', `${structName}::${traitName}`);
+    const gname = this.mangle('ruuv', pair);
     // Memoize before emitting: a default body can dispatch back through this vtable.
     this.helperMemo.set(key, gname);
     const methods = this.env?.traitSigs?.get?.(traitName);
@@ -8069,7 +8084,7 @@ export class Generator {
   // receives; method calls on self then dispatch through the vtable, which is what the
   // interpreter's late binding does.
   defaultMethodFn(structName, traitName, mname, msig) {
-    const key = `dm_${structName}::${traitName}::${mname}`;
+    const key = `dm_${this.nameKey([structName, traitName, mname])}`;
     const hit = this.helperMemo.get(key);
     if (hit) return hit;
     const fname = this.mangle('ruud', key);
