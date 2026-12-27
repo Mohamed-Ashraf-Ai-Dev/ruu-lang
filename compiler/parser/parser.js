@@ -435,12 +435,30 @@ class Parser {
     if (this.eatKw('for')) { trait = target; target = this.type(); }
     this.expectOp('{');
     const methods = [];
+    const consts = [];
     while (!this.isOp('}')) {
       const s = this.tok;
-      methods.push(this.fn(s, this.eatKw('pub')));
+      const pub = this.eatKw('pub');
+      // A CONSTANT BELONGS TO THE TYPE, so it is declared beside the methods rather than beside the
+      // type. `pub` means here what it means on a method: readable from another module.
+      if (this.tok.kind === T.Keyword && this.tok.value === 'const') { consts.push(this.constDecl(s, pub)); continue; }
+      methods.push(this.fn(s, pub));
     }
     this.expectOp('}');
-    return node('Impl', start, { generics, trait, target, methods });
+    return node('Impl', start, { generics, trait, target, methods, consts });
+  }
+
+  // `const NAME: Type = value;` - the same declaration a module carries, in the place a type
+  // carries it.
+  constDecl(start, pub) {
+    this.expectKw('const');
+    const name = this.ident().value;
+    this.expectOp(':');
+    const ty = this.type();
+    this.expectOp('=');
+    const value = this.expr();
+    this.expectOp(';');
+    return node('Const', start, { pub, name, ty, value });
   }
 
   // ---- types ----
