@@ -3005,3 +3005,34 @@ jobs:
       app_name: PhysLab
       require_kitface: true
       require_line: physlab label .*seven_wide=true
+
+  # AFTER THE VERDICT, AND IT RUNS EVEN WHEN THE VERDICT DID NOT. On 27 Dec three jobs were killed by
+  # the runners rather than by the change they measured: run 52148157845 at 3641348a lane 0 (17:58:44Z
+  # to 19:08:45Z, "The hosted runner lost communication with the server"), run 52150347016 at 769800f0
+  # lane 1 (18:11:46Z to 19:08:47Z, the same words) and the same run's lane 2 (18:11:15Z to 18:42:15Z,
+  # "Process completed with exit code 143"). Two of them ended two seconds apart on different runs and
+  # different heads. In a job list all three read as a red about the branch.
+  #
+  # A lane cannot report on its own death, so the reporter has to be a job that outlives the lanes, and
+  # that is why this is a job and not a step. It reads its own run's jobs and their annotations, matches
+  # every signature of a runner ending a job - exit 143, "lost communication with the server", a
+  # completed job whose steps carry no conclusion, and a red that names no subject - and annotates the
+  # sentence that matters: no verdict about this head. A count keyed on "143" alone finds one of the
+  # three above, which is the defect this job exists to catch and would have been inside it.
+  no-verdict:
+    name: no verdict is not a failure
+    needs: [ancestry, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: report every job that ended without measuring anything
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: node tools/ci/no-verdict.mjs
