@@ -1,7 +1,17 @@
 name: android-emulator-arm64
-# The same run on a macOS runner, which is arm64: the emulator then runs an arm64-v8a system
-# image natively, so the arm64-only APK installs with no ARM translation. Slower and pricier
-# than the ubuntu job, but it is the honest match for the artifact we ship.
+# The arm64-v8a artifact installed on an arm64 machine with no ARM translation: the emulator runs
+# an arm64-v8a system image natively instead of translating it.
+#
+# IT ASKED FOR macos-14 UNTIL 27 DEC 2026 AND NEVER RAN. GitHub records a job it cannot place on
+# any runner as CANCELLED, not as FAILED, so from 5 December the weekly fire produced no red, no
+# mail and no record: the lane looked like a lane we had. The runner label is ubuntu-24.04-arm now,
+# because that is a runner that exists; macOS arm64 is the documented unsupported case for nested
+# virtualization, and a cancelled job is not evidence either way.
+#
+# An arm64 Linux runner has no /dev/kvm, so the emulator runs under TCG and boots slowly. The step
+# that decides the accelerator says which one it got, and emu-boot.sh's caps scale with
+# EMU_BOOT_CAP_MULT, so "it did not boot within the cap" and "it cannot boot" are different lines
+# in the log rather than the same one.
 # Everything here is emulator-confirmed, never device-confirmed.
 on:
   workflow_dispatch:
@@ -21,24 +31,36 @@ concurrency:
 
 jobs:
   emulator:
-    runs-on: macos-14
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      # WHICH MACHINE THIS IS, in the log. A green from a job that fell back to another runner, or
+      # from one whose image was x86_64, is otherwise indistinguishable from a real arm64 run - and
+      # the whole point of this lane is that the artifact installs with no ARM translation.
+      - name: Say which machine this is
+        run: |
+          set -uo pipefail
+          echo "runner name: ${RUNNER_NAME:-<unset>}"
+          echo "runner os:   ${RUNNER_OS:-<unset>}   runner arch: ${RUNNER_ARCH:-<unset>}"
+          uname -a || true
+          echo "cpus: $(nproc 2>/dev/null || echo '?')"
+          if [ -e /dev/kvm ]; then echo "kvm: present ($(ls -l /dev/kvm))"; else echo "kvm: absent"; fi
 
       - name: Cache zig
         id: zig-cache
         uses: actions/cache@v4
         with:
           path: ~/zig
-          key: zig-0.17.1-macos-aarch64
+          key: zig-0.17.1-linux-aarch64
 
       - name: Install zig
         if: steps.zig-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p "$HOME/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$HOME/zig" --strip-components=1
 
       - name: Put zig on the path
@@ -53,13 +75,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/android-ndk-r27c
-          key: ndk-r27c-darwin
+          key: ndk-r27c-linux
 
       - name: Install the Android NDK
         if: steps.ndk-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          curl -fsSL -o "$RUNNER_TEMP/ndk.zip" https://dl.google.com/android/repository/android-ndk-r27c-darwin.zip
+          curl -fsSL -o "$RUNNER_TEMP/ndk.zip" https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
           unzip -q "$RUNNER_TEMP/ndk.zip" -d "$HOME"
 
       - name: Point the toolchain at the NDK
@@ -75,7 +97,7 @@ jobs:
             compiler/backend/vendor/sheenbidi/*.a
             compiler/backend/vendor/text/*.a
             compiler/backend/vendor/sqlite/*.a
-          key: vendor-macos-0.17.1-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
+          key: vendor-linux-arm64-0.17.1-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
 
       # text:: links vendored C libraries, and a cross target refuses to build without its
       # archive, so the archives are built here instead of being committed. stb (img::) is
@@ -141,7 +163,7 @@ jobs:
           # One APK built the way a real app is built: no --report-gate.
           node bin/ruu.js build android engine/gpu/android/gpu_main.ruu --package=dev.ruu.nogate --name="Ruu NoGate" --version-code=51 --out=out/nogate
           ls -l out out/nogate
-          shasum -a 256 out/*.apk out/nogate/*.apk
+          sha256sum out/*.apk out/nogate/*.apk
 
       - name: Assert the report gate is opt-in
         run: |
@@ -190,9 +212,27 @@ jobs:
           fi
           echo "avd present: $("$EMULATOR" -list-avds 2>/dev/null | tr '\n' ' ')"
 
+      # THE ACCELERATOR IS THE WHOLE QUESTION ON AN ARM64 LINUX RUNNER. An arm64 Linux runner has no
+      # /dev/kvm, and without being told the emulator tries KVM and dies instead of falling back.
+      # Told -accel off it runs under TCG: the same arm64 image, slowly. The choice is printed, so a
+      # boot that runs out of time names the accelerator it was under, and the caps in emu-boot.sh
+      # scale with EMU_BOOT_CAP_MULT so "too slow for the cap" is a different line from "cannot boot".
+      - name: Decide the emulator's accelerator
+        run: |
+          set -euo pipefail
+          opts="-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim"
+          if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            echo "accelerator: kvm (/dev/kvm is present and writable)"
+          else
+            opts="$opts -accel off"
+            echo "EMU_BOOT_CAP_MULT=4" >> "$GITHUB_ENV"
+            echo "accelerator: tcg (-accel off; /dev/kvm is absent or not writable)"
+          fi
+          echo "EMU_OPTS=$opts" >> "$GITHUB_ENV"
+          echo "EMU_OPTS=$opts"
+
       - name: Run both apps in the emulator and screenshot
         env:
-          EMU_OPTS: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           EMU_SYSIMG: system-images;android-30;google_apis;arm64-v8a
         run: |
           bash .github/ci/emu-boot.sh

@@ -33,6 +33,16 @@ TO() {
   fi
 }
 
+# THE CAPS BELOW ARE WRITTEN FOR A KVM BOOT and an arm64 Linux runner has no KVM, so the same image
+# boots under TCG and takes several times as long. EMU_BOOT_CAP_MULT scales every wait by the same
+# factor instead of raising one of them, so a slow-but-working boot and a boot that cannot happen are
+# different lines in the log: this run says which accelerator it was under, and how long it waited.
+CAP_MULT="${EMU_BOOT_CAP_MULT:-1}"
+case "$CAP_MULT" in
+  ''|*[!0-9]*) echo "::error::EMU_BOOT_CAP_MULT='$CAP_MULT' is not a whole number"; exit 1 ;;
+esac
+cap() { echo $(( $1 * CAP_MULT )); }
+
 boot_fail() {
   echo "::error::$1"
   echo "ANDROID_HOME=${ANDROID_HOME:-<empty>}"
@@ -93,8 +103,8 @@ boot_once() {
       echo "::warning::emulator process exited during boot"
       return 1
     fi
-    if [ "$i" -ge 60 ]; then
-      echo "::warning::adb device did not come online within 120s"
+    if [ "$i" -ge "$(cap 60)" ]; then
+      echo "::warning::adb device did not come online within $((120 * CAP_MULT))s"
       return 1
     fi
     sleep 2
@@ -108,8 +118,8 @@ boot_once() {
       echo "::warning::emulator process exited while waiting for sys.boot_completed"
       return 1
     fi
-    if [ "$i" -ge 180 ]; then
-      echo "::warning::emulator did not report sys.boot_completed within 360s"
+    if [ "$i" -ge "$(cap 180)" ]; then
+      echo "::warning::emulator did not report sys.boot_completed within $((360 * CAP_MULT))s"
       return 1
     fi
     sleep 2
@@ -124,8 +134,8 @@ boot_once() {
       echo "::warning::emulator process exited while waiting for the input service"
       return 1
     fi
-    if [ "$i" -ge 120 ]; then
-      echo "::warning::input service never reported 'found' within 120s"
+    if [ "$i" -ge "$(cap 120)" ]; then
+      echo "::warning::input service never reported 'found' within $((120 * CAP_MULT))s"
       return 1
     fi
     sleep 1
@@ -144,8 +154,8 @@ boot_once() {
       echo "::warning::emulator process exited while waiting for the package service"
       return 1
     fi
-    if [ "$i" -ge 120 ]; then
-      echo "::warning::package service never reported 'found' within 120s"
+    if [ "$i" -ge "$(cap 120)" ]; then
+      echo "::warning::package service never reported 'found' within $((120 * CAP_MULT))s"
       return 1
     fi
     sleep 1
@@ -159,8 +169,8 @@ boot_once() {
       echo "::warning::emulator process exited while waiting for the package manager to answer"
       return 1
     fi
-    if [ "$i" -ge 120 ]; then
-      echo "::warning::pm path android never answered within 120s"
+    if [ "$i" -ge "$(cap 120)" ]; then
+      echo "::warning::pm path android never answered within $((120 * CAP_MULT))s"
       return 1
     fi
     sleep 1
