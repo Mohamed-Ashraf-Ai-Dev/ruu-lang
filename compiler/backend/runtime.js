@@ -3165,23 +3165,23 @@ const tempDirInsideRoot = () => {
 const fsNatives = {
   'fs::read_text': safeNative((p) => {
     const path = fullPath(p);
-    // Strict, exactly as std/filesystem.js is: invalid UTF-8 is an error value, never text
-    // with replacement characters quietly substituted for the bytes.
     return attempt(p, () => {
       const bytes = readFileSync(path);
-      if (bytes.includes(0)) nulRefusal('fs::read_text', 'read the file with fs::read_bytes');
+      let text;
       try {
-        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
       } catch {
         throw new BadArg('fs::not_utf8', `file is not valid UTF-8: ${p}`);
       }
+      if (bytes.includes(0)) nulRefusal('fs::read_text', 'read the file with fs::read_bytes');
+      return text;
     });
   }),
   'fs::read_bytes': safeNative((p) => {
     const path = fullPath(p);
     return attempt(p, () => new Uint8Array(readFileSync(path)));
   }),
-  // Same contract as std/filesystem.js: a short read at the end of the file is not an error, and
+  // A short read at the end of the file is not an error, and
   // the length is bounded so a wrong size cannot ask for an unbounded allocation.
   'fs::read_range': safeNative((p, off, len) => {
     const path = fullPath(p);
