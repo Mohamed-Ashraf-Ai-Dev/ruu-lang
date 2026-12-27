@@ -142,6 +142,11 @@ const isConstDefault = (n) => CONST_DEFAULT_KINDS.has(n.type)
 // A copy of a default's declaration node, for the literal that omits the field. Only the kind and
 // the value travel: the checker's annotations (`.ty`) belong to the declaration site, and the
 // literal site types the copy itself.
+// ONE SHAPE OF PARAMETER-NAMING FIELD STILL HOLDS ONE VALUE: an optional defaulted to `none`. `none`
+// is the same value for every instantiation of the parameter, so the declaration supplies it on its
+// own. A bare `T = none` is not that shape: `none` fits `?X` for every X and fits no bare `T` at all.
+const isNoneOptional = (f) => f.def?.type === 'NoneLit' && f.ty?.type === 'OptionalType';
+
 const defaultCopy = (n) => {
   if (n.type === 'NoneLit') return { type: 'NoneLit', line: n.line, col: n.col };
   if (n.type === 'Unary') return { type: 'Unary', op: n.op, line: n.line, col: n.col, operand: defaultCopy(n.operand) };
@@ -1485,7 +1490,8 @@ export class Checker {
     // when the instance's signature is resolved, and typing it here would run it in a context the
     // declaration never gave it.
     for (const f of g.fields) {
-      if (!f.def || !isConstDefault(f.def) || this.mentionsParam(f.ty, params)) continue;
+      if (!f.def || !isConstDefault(f.def)) continue;
+      if (this.mentionsParam(f.ty, params) && !isNoneOptional(f)) continue;
       if (e.fields.some((x) => x.name === f.name)) continue;
       e.fields.push({ name: f.name, value: defaultCopy(f.def), fromDefault: true });
     }
@@ -1698,7 +1704,7 @@ export class Checker {
           // known here like any other, so it is not refused: the instance's own signature resolves
           // it, with the parameter substituted, exactly as it resolves the other fields.
           const params = new Set(it.generics.map((g) => g.name));
-          for (const f of it.fields) if (f.def && this.mentionsParam(f.ty, params)) this.err('E0238', `field '${f.name}' of generic struct '${it.name}' cannot have a default value: a default is a value the declaration supplies, and a generic declaration's field types are only known once it is instantiated`, f.def);
+          for (const f of it.fields) if (f.def && this.mentionsParam(f.ty, params) && !isNoneOptional(f)) this.err('E0238', `field '${f.name}' of generic struct '${it.name}' cannot have a default value: the field's type names a type parameter, so the value the declaration supplies would have to be a different one for each instantiation. Default an optional field to 'none' ('?T = none'), or fill the field where the struct is built`, f.def);
           return;
         }
         const info = this.structs.get(it.name);

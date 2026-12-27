@@ -582,13 +582,13 @@ Message: `the default for field '...' of '...' must be a constant literal - a nu
 
 **What to do:** A field default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`, `-1`), and build anything computed in a function that returns the struct instead.
 
-#### `E0238` a generic struct cannot have a field default
+#### `E0238` a field whose type names a type parameter cannot have a default value
 
 Emitted from: `compiler/semantic/checker.js`
 
-Message: `field '...' of generic struct '...' cannot have a default value: a default is a value the declaration supplies, and a generic declaration's field types are only known once it is instantiated`
+Message: `field '...' of generic struct '...' cannot have a default value: the field's type names a type parameter, so the value the declaration supplies would have to be a different one for each instantiation. Default an optional field to 'none' ('?T = none'), or fill the field where the struct is built`
 
-**What to do:** A generic struct cannot carry a default, because its field types are only known once it is instantiated: name the field in the literal, or give the concrete type a non-generic constructor that fills it.
+**What to do:** A default on a field whose type names a type parameter cannot be one value, because it would have to be a different one for each instantiation: default an optional field to `none` (`?T = none`), or fill the field where the struct is built. A field whose type names no parameter may carry a default.
 
 #### `E0239` parameter default value is not a constant literal
 

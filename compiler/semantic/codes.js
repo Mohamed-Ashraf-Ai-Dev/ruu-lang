@@ -75,7 +75,7 @@ export const CODES = {
   E0235: 'a Result value is thrown away, so its failure would be silent',
   E0236: 'a condition is fixed by the source, so the body never runs or always runs',
   E0237: 'struct field default value is not a constant literal',
-  E0238: 'a generic struct cannot have a field default',
+  E0238: 'a field whose type names a type parameter cannot have a default value',
   E0239: 'parameter default value is not a constant literal',
   E0240: 'a named argument does not name a parameter',
   E0241: 'named and positional arguments cannot be resolved together',

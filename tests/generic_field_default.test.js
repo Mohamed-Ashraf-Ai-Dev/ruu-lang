@@ -110,7 +110,7 @@ fn main() { let p: P<int32> = P { n: 2 }; print(to_string(p.n)); }
   const r = interp(file);
   assert.notEqual(r.status, 0, 'a field typed by the parameter has no type to check a default against');
   assert.match(r.err, /E0238/);
-  assert.match(r.err, /field 'x' of generic struct 'P' cannot have a default value: a default is a value the declaration supplies, and a generic declaration's field types are only known once it is instantiated/);
+  assert.match(r.err, /field 'x' of generic struct 'P' cannot have a default value: the field's type names a type parameter, so the value the declaration supplies would have to be a different one for each instantiation/);
 });
 
 // The narrowing must reach the REAL rule rather than replace it: a fixed Vec field is a fixed type,
