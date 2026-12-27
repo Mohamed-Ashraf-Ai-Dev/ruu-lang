@@ -40,8 +40,9 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   argument; a window passed on to a second function keeps it, a method's window parameter works, and
   a window is borrowed rather than cloned. Measured on all four backends: `[1,2,3]` sums to 6,
   `[4,5,6]` to 15, `len` is 3, a window handed to a second function adds its 1, and a method's window
-  parameter sums a struct's array to 24. A window still cannot be made from a `Vec` - that is the
-  next step, and it lands second so nobody is handed a trap.
+  parameter sums a struct's array to 24. At this commit a window still cannot be made from a `Vec`;
+  the next commit in this landing makes one fit, so no reader is handed a trap and no reader is
+  handed the older sentence either.
 
 - **A window can be written through.** `fn fill(w: &mut [int64])` called as `fill(&mut v)` writes
   into the caller's Vec: a mutable window is the half of a slice that real programs reach for - fill
