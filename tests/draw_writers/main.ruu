@@ -103,6 +103,12 @@ fn grade_shape(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: i
 }
 
 fn main() {
+  // FIRST LINE, BEFORE ANY DRAWING. The app stage looks for a required line about eight seconds
+  // after launch, and this probe draws a full-screen picture one pixel at a time before it can print
+  // anything else - on SwiftShader that is longer than the window, so on 27 Dec 2026 the stage failed
+  // with "printed no line matching draw_writers anim" while the program was working correctly. A line
+  // at entry says the program started; the numbers come later and the device driver polls for them.
+  print("draw_writers start");
   // WAIT FOR THE SURFACE, do not guess it. On a device the surface arrives after main() starts, so
   // the first ruu_gfx_width() is 0 and the old fallback below sized the canvas 1080x2400 while the
   // window was 1080x2063 - a probe that draws into one rectangle and reads back another is measuring

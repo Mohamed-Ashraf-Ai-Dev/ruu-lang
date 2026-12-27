@@ -34,7 +34,14 @@
 # What it cannot prove without a device: anything about the phone. It says UNPROVEN rather than PASS.
 set -uo pipefail
 
-ADB="${ADB:-adb}"
+ADB="${ADB:-}"
+if [ -z "$ADB" ]; then
+  if command -v adb >/dev/null 2>&1; then ADB=adb
+  elif [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/platform-tools/adb" ]; then ADB="$ANDROID_HOME/platform-tools/adb"
+  elif [ -n "${ANDROID_SDK_ROOT:-}" ] && [ -x "$ANDROID_SDK_ROOT/platform-tools/adb" ]; then ADB="$ANDROID_SDK_ROOT/platform-tools/adb"
+  else ADB=adb
+  fi
+fi
 PKG="${RUU_PROBE_PKG:-${RUU_DEVICE_PACKAGE:-}}"
 ACTIVITY="${RUU_PROBE_ACTIVITY:-dev.ruu.app0.MainActivity}"
 if [ -n "${RUU_DEVICE_OUT:-}" ]; then OUT="$RUU_DEVICE_OUT/drawwriters"; else OUT="shots-drawwriters"; fi
@@ -105,7 +112,7 @@ say "== device run ($PKG)"
 "$ADB" shell am force-stop "$PKG" >>"$LOG" 2>&1 || true
 "$ADB" shell am start -n "$PKG/$ACTIVITY" --es ruu_mode program >>"$LOG" 2>&1 || true
 DEV_LINE=""
-for _ in $(seq 1 40); do
+for _ in $(seq 1 150); do
   sleep 1
   DEV_LINE=$("$ADB" logcat -d -s ruu:I 2>>"$LOG" | grep -o 'draw_writers size=.*' | tail -1)
   [ -n "$DEV_LINE" ] && break
