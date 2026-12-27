@@ -12212,7 +12212,16 @@ class FnGen {
       const saved = this.scope;
       this.scope = new Map(saved);
       for (const r of recs) {
-        if (scrut.owned) r.v.owned = true;
+        // OWNERSHIP IS DECIDED WHERE THE PAYLOAD IS READ, NOT WHERE THE SCRUTINEE WAS BUILT. This
+        // loop used to set r.v.owned from scrut.owned for EVERY record the pattern produced, and a
+        // record can come from a payload nested inside the scrutinee: `match (a, b) { ((Inner::B(s),
+        // _), _) => ... }` has a fresh TUPLE for a scrutinee whose elements are the caller's, so s is
+        // a borrow of the caller's block that this line marked owned and the arm then freed -
+        // measured, `munmap_chunk(): invalid pointer` on patterns_nested.ruu and `double free or
+        // corruption (out)` on patterns_nested_more.ruu, where the base compiler prints what the
+        // interpreter prints. patMatch already marks a payload owned at the level it reads it, from
+        // that level's own scrutinee, so the blanket mark was both redundant for the direct case and
+        // wrong for the nested one.
         const rv = this.maybeClone(r.v);
         this.bindLocal(r.name, rv);
         this.markOwnedBinding(r.name, rv, !!(r.v.owned || rv.owned || rv.fresh));
