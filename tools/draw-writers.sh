@@ -35,7 +35,7 @@
 set -uo pipefail
 
 ADB="${ADB:-adb}"
-PKG="${RUU_PROBE_PKG:-}"
+PKG="${RUU_PROBE_PKG:-${RUU_DEVICE_PACKAGE:-}}"
 ACTIVITY="${RUU_PROBE_ACTIVITY:-dev.ruu.app0.MainActivity}"
 if [ -n "${RUU_DEVICE_OUT:-}" ]; then OUT="$RUU_DEVICE_OUT/drawwriters"; else OUT="shots-drawwriters"; fi
 mkdir -p "$OUT"
@@ -49,8 +49,13 @@ export RUU_ZIG="$ZIG"
 
 BUILD=/tmp/drawwriters
 say "== host build"
+# apps/naql/host_bridge_stub.c is naql's own host bridge and exists only on the branch that adds the
+# app; a tree without it must still build this probe, so the link is added only when the file is here.
+STUB=""
+[ -f apps/naql/host_bridge_stub.c ] && STUB="--link=apps/naql/host_bridge_stub.c"
+# shellcheck disable=SC2086
 node bin/ruu.js build tests/draw_writers/main.ruu --backend=llvm --module-root=engine/gpu \
-  --link=fb/shim_env.c --link=apps/naql/host_bridge_stub.c --android-gfx --cap=args --out="$BUILD" \
+  --link=fb/shim_env.c $STUB --android-gfx --cap=args --out="$BUILD" \
   >>"$LOG" 2>&1 || { say "FAIL: host build"; tail -5 "$LOG"; exit 1; }
 HOST_LINE=$(SHIM_W=1080 SHIM_H=2400 "$BUILD/program" 2>>"$LOG" | grep '^draw_writers ' | tail -1)
 if [ -z "$HOST_LINE" ]; then say "FAIL: the host run printed nothing"; exit 1; fi
