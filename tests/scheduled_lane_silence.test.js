@@ -61,7 +61,9 @@ test('RED on the incident: the arm64 lane has never run a job, and the finding q
 });
 
 test('GREEN once one scheduled run succeeded inside the window, and the lane is still named', () => {
-  const v = judge([arm64([{ id: 52100000001, event: 'schedule', status: 'completed', conclusion: 'success', created_at: '2026-12-27T02:40:00Z', updated_at: '2026-12-27T03:10:00Z' }, ...ARM64_RUNS])]);
+  // The fresh cancellation is deliberately not in this fixture: a cancelled scheduled run is its own
+  // finding now, and this case is about the window.
+  const v = judge([arm64([{ id: 52100000001, event: 'schedule', status: 'completed', conclusion: 'success', created_at: '2026-12-27T02:40:00Z', updated_at: '2026-12-27T03:10:00Z' }, ...ARM64_RUNS.slice(1)])]);
   assert.equal(v.status, 0, v.out);
   assert.match(v.out, /android-emulator-arm64: OK/);
   assert.match(v.out, /lane-silence: OK/);
@@ -124,6 +126,30 @@ test('GREEN on a job that finished inside its declared timeout, and on one a per
     jobs: [{ run_id: 52085379149, name: 'emulator', status: 'completed', conclusion: 'cancelled', started_at: '2026-12-27T09:04:12Z', completed_at: '2026-12-27T09:12:29Z' }],
   }]);
   assert.doesNotMatch(cancelled.out, /declared timeout-minutes/, 'a job somebody stopped is a job already dealt with');
+});
+
+test('RED on a scheduled run cancelled inside the last 36 hours, even when the lane succeeded in its window', () => {
+  const v = judge([{
+    name: 'CI',
+    path: '.github/workflows/ci.yml',
+    crons: ['0 3 * * *'],
+    runs: [
+      { id: 51926269139, event: 'schedule', status: 'completed', conclusion: 'success', created_at: '2026-12-26T09:10:05Z', updated_at: '2026-12-26T09:52:24Z' },
+      { id: 52085812840, event: 'schedule', status: 'completed', conclusion: 'cancelled', created_at: '2026-12-26T23:10:00Z', updated_at: '2026-12-26T23:47:00Z' },
+    ],
+  }]);
+  assert.equal(v.status, 1, v.out);
+  assert.match(v.out, /run 52085812840 was CANCELLED at 2026-12-26T23:47:00.000Z/);
+  assert.match(v.out, /created 2026-12-26T23:10:00.000Z/);
+  assert.match(v.out, /nothing in this repository can cancel a schedule run/);
+});
+
+test('the window finding is a diagnosis: it says how many runs were cancelled, with their instants, and how often the lane runs', () => {
+  const v = judge([arm64()]);
+  assert.equal(v.status, 1, v.out);
+  assert.match(v.out, /android-emulator-arm64 \(.github\/workflows\/android-emulator-arm64.yml, weekly\)/);
+  assert.match(v.out, /3 scheduled run\(s\) cancelled inside the window/, 'the 6 Dec fire is outside the 14-day window and must not be counted inside it');
+  assert.match(v.out, /50602241064 at 2026-12-20T08:33:46.000Z/);
 });
 
 test('a lane younger than its own window is named NEW, not reported as silent', () => {

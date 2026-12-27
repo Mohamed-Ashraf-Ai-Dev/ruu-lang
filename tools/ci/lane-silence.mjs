@@ -245,7 +245,9 @@ export function judgeLane(lane, nowMs) {
   const lastDone = done.slice().sort((a, b) => when(b) - when(a))[0];
   const lastAny = sched.slice().sort((a, b) => when(b) - when(a))[0];
 
-  const base = { lane, windowDays: w.days, periodDays: w.period, lastDone, lastAny, from };
+  const cancelledInWindow = done.filter((r) => r.conclusion === 'cancelled').filter((r) => when(r) >= from)
+    .sort((a, b) => when(b) - when(a));
+  const base = { lane, windowDays: w.days, periodDays: w.period, lastDone, lastAny, from, cancelledInWindow };
 
   if (lane.fileDate && nowMs - lane.fileDate < w.days * 864e5) {
     return { ...base, verdict: 'new', reason: `the file landed ${new Date(lane.fileDate).toISOString()}, less than its ${w.days}-day window ago; its first fire has not had time to fail` };
@@ -263,10 +265,24 @@ export function judgeLane(lane, nowMs) {
 const hms = (ms) => `${Math.floor(ms / 3600000)}h${String(Math.floor((ms % 3600000) / 60000)).padStart(2, '0')}m${String(Math.floor((ms % 60000) / 1000)).padStart(2, '0')}s`;
 const runWords = (r) => (r ? `run ${r.id} ended ${r.conclusion} at ${new Date(when(r)).toISOString()}` : 'no scheduled run exists');
 
+// How often the lane is supposed to run, in the words a reader can act on: a cancelled night costs a
+// day on a daily lane and a week on a weekly one, and the two are not the same finding.
+const periodWord = (days) => (days === 1 ? 'daily' : days === 7 ? 'weekly' : `every ${days} days`);
+
+// The cancellations inside the window, named by run id and instant. "No success in seven days" is a
+// symptom; "seven scheduled runs cancelled, 19 to 25 Dec, then one red on 26 Dec" is a diagnosis, and
+// the difference decides whether the reader goes looking for a canceller.
+function cancelledWords(runs) {
+  if (!runs || runs.length === 0) return '';
+  const shown = runs.slice(0, 5).map((r) => `${r.id} at ${new Date(when(r)).toISOString()}`);
+  const more = runs.length > shown.length ? ` and ${runs.length - shown.length} more` : '';
+  return `; ${runs.length} scheduled run(s) cancelled inside the window: ${shown.join(', ')}${more}`;
+}
+
 function findingLine(j, annotations) {
   const notes = (annotations || []).filter(Boolean).slice(0, 3);
   const tail = notes.length ? `; annotation: ${notes.join(' | ')}` : '';
-  return `${j.lane.name} (${j.lane.path}): ${j.reason}. Last scheduled ${runWords(j.lastDone ?? j.lastAny)}${tail}`;
+  return `${j.lane.name} (${j.lane.path}, ${periodWord(j.periodDays)}): ${j.reason}. Last scheduled ${runWords(j.lastDone ?? j.lastAny)}${cancelledWords(j.cancelledInWindow)}${tail}`;
 }
 
 // One job, one contract. `lane.jobs` are the job records the API returned for the lane's recent
@@ -300,6 +316,29 @@ export function judgeTimeouts(lane, nowMs) {
   return { findings, notes };
 }
 
+// A cancelled scheduled run is its own finding, not a gap. Before this, a cancelled night was
+// silently not-a-success and the lane only spoke once it had missed a whole window, which is how
+// seven cancelled nights in a row went unmentioned. The window is 36 hours: it covers a daily lane's
+// most recent fire and reaches back over the previous night, and it is short enough that the finding
+// arrives the morning after rather than a week later.
+const CANCELLED_RECENT_HOURS = 36;
+
+export function judgeCancelled(lane, nowMs) {
+  const findings = [];
+  const from = nowMs - CANCELLED_RECENT_HOURS * 3600e3;
+  const recent = (lane.runs || [])
+    .filter((r) => r.conclusion === 'cancelled' && completed(r) && when(r) >= from)
+    .sort((a, b) => when(b) - when(a));
+  for (const r of recent.slice(0, 3)) {
+    findings.push({
+      lane,
+      verdict: 'cancelled-run',
+      line: `${lane.name} (${lane.path}, ${periodWord(periodDays(lane.crons, nowMs).days || 1)}): scheduled run ${r.id} was CANCELLED at ${new Date(when(r)).toISOString()}${r.created_at ? ` (created ${new Date(r.created_at).toISOString()})` : ''}. A cancelled run is not a zero and not a red: it is time spent to learn nothing, and nothing in this repository can cancel a schedule run, so the canceller is a token outside the tree or a person`,
+    });
+  }
+  return findings;
+}
+
 export function judgeAll(lanes, nowMs) {
   const findings = [];
   const notes = [];
@@ -307,6 +346,7 @@ export function judgeAll(lanes, nowMs) {
   for (const lane of lanes) {
     const t = judgeTimeouts(lane, nowMs);
     findings.push(...t.findings);
+    findings.push(...judgeCancelled(lane, nowMs));
     notes.push(...t.notes.map((line) => ({ line })));
     const j = judgeLane(lane, nowMs);
     if (j.verdict === 'unmeasurable') preconditions.push({ ...j, line: `${lane.name} (${lane.path}): PRECONDITION - ${j.reason}` });
@@ -499,6 +539,35 @@ const SELFTEST_CASES = [
     mustNot: ['declared timeout-minutes of 20'],
   },
   {
+    name: 'a scheduled run cancelled in the last 36 hours is its own finding, even when the lane succeeded inside its window',
+    lane: {
+      name: 'CI',
+      path: '.github/workflows/ci.yml',
+      crons: ['0 3 * * *'],
+      runs: [
+        { id: 51926269139, event: 'schedule', status: 'completed', conclusion: 'success', created_at: '2026-12-26T09:10:05Z', updated_at: '2026-12-26T09:52:24Z' },
+        { id: 52085812840, event: 'schedule', status: 'completed', conclusion: 'cancelled', created_at: '2026-12-26T23:10:00Z', updated_at: '2026-12-26T23:47:00Z' },
+      ],
+    },
+    expect: 'finding',
+    must: ['CI (.github/workflows/ci.yml, daily)', 'run 52085812840 was CANCELLED at 2026-12-26T23:47:00.000Z', 'created 2026-12-26T23:10:00.000Z', 'token outside the tree or a person'],
+  },
+  {
+    name: 'a cancellation older than 36 hours is not a fresh finding, and the window still reports it as a diagnosis',
+    lane: {
+      name: 'CI',
+      path: '.github/workflows/ci.yml',
+      crons: ['0 3 * * *'],
+      runs: [
+        { id: 51926269139, event: 'schedule', status: 'completed', conclusion: 'failure', created_at: '2026-12-26T09:10:05Z', updated_at: '2026-12-26T09:52:24Z' },
+        { id: 51764033666, event: 'schedule', status: 'completed', conclusion: 'cancelled', created_at: '2026-12-25T09:36:03Z', updated_at: '2026-12-25T10:13:47Z' },
+      ],
+    },
+    expect: 'finding',
+    must: ['no successful run inside its 7-day window', '1 scheduled run(s) cancelled inside the window: 51764033666 at 2026-12-25T10:13:47.000Z'],
+    mustNot: ['was CANCELLED at'],
+  },
+  {
     name: 'a cron this guard cannot read is a precondition, not a pass',
     lane: { name: 'broken', path: '.github/workflows/broken.yml', crons: ['every so often'], runs: [] },
     expect: 'precondition',
@@ -664,7 +733,12 @@ for (const n of notes) say(`  ok    ${n.line}`);
 for (const f of findings) say(`  FIND  ${f.line}`);
 for (const p of preconditions) say(`  PRE   ${p.line}`);
 if (preconditions.length > 0) say(`lane-silence: PRECONDITION - ${preconditions.length} lane(s) could not be measured, which is not a pass`);
-else say(findings.length === 0 ? 'lane-silence: OK - every scheduled lane produced what it claims inside its own window' : `lane-silence: FAIL - ${findings.length} lane(s) named above`);
+else {
+  const named = [...new Set(findings.map((f) => f.lane.name))];
+  say(findings.length === 0
+    ? 'lane-silence: OK - every scheduled lane produced what it claims inside its own window'
+    : `lane-silence: FAIL - ${named.length} lane(s) named above (${findings.length} finding(s)): ${named.join(', ')}`);
+}
 
 if (process.env.GITHUB_STEP_SUMMARY) {
   writeFileSync(process.env.GITHUB_STEP_SUMMARY, `## scheduled lanes\n\n${summary.map((l) => `- ${l.trim()}`).join('\n')}\n`, { flag: 'a' });
