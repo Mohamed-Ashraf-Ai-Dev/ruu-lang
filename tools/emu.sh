@@ -1082,19 +1082,101 @@ done
 # `emu_stage arabic arabic_stage` cannot fail the script by its own status; the failure is recorded
 # here and this script exits 1 on it. That distinction used to live only in a comment beside a
 # `|| true`, and a `|| true` that is load-bearing for later stages reads as "cannot fail".
+# ---------------------------------------------------------------------------------------------
+# THE LAST TWO THINGS THAT TALK TO THE DEVICE, BEFORE THE TEARDOWN THAT KILLS IT.
+#
+# Both used to be workflow steps AFTER this one, and this script's exit trap runs `adb emu kill`.
+# So both ran against a machine that had already been switched off: on run 52043824607 the requested
+# device script exited 2 saying adb was not pointed at a booted device, and the primaryCpuAbi step
+# before it recorded nothing and said so. Neither could have measured anything, whatever the script
+# or the app did, and a flag to keep the emulator alive would only move that to whoever remembered to
+# set it. They run here instead, in the shell that owns the emulator, and the trap tears it down after
+# them. The three-exit contract is unchanged: 0 PASS, 2 PRECONDITION, anything else RED.
+ABI_OUT="${RUU_DEVICE_ABI_OUT:-/tmp/abi.txt}"
+DEVICE_CODE=0
+ABI_UNRECORDED=0
+# WHICH PACKAGE'S ABI, and it is the one this run dispatches. This used to read dev.ruu.nogate out of
+# out/nogate whatever the dispatch asked for, so a naql run could work perfectly and record some other
+# app's ABI - and a reader takes that line as the app's. It reads RUU_DEVICE_PACKAGE now and says in
+# the log which package and which APK it used.
+ABI_PKG="${RUU_DEVICE_PACKAGE:-dev.ruu.nogate}"
+if ! adb get-state >/dev/null 2>&1; then
+  echo "emulator not reachable: primaryCpuAbi not recorded for $ABI_PKG" | tee -a "$ABI_OUT"
+  ABI_UNRECORDED=1
+else
+  abilist=$(adb shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r')
+  echo "abilist: $abilist" | tee "$ABI_OUT"
+  echo "package: $ABI_PKG" | tee -a "$ABI_OUT"
+  # The dispatched app is already installed by the app stage; read it where it stands rather than
+  # installing a second copy over it.
+  abi=$(adb shell dumpsys package "$ABI_PKG" 2>/dev/null | tr -d '\r' | awk -F= '/primaryCpuAbi=/{print $2; exit}')
+  if [ -z "$abi" ]; then
+    apk=$(find out/app out/nogate -maxdepth 1 -type f -name "*.apk" 2>/dev/null | sort | sed -n "1p")
+    if [ -n "$apk" ] && adb install -r "$apk" >/tmp/abi-install.txt 2>&1; then
+      echo "installed $apk to read its ABI" | tee -a "$ABI_OUT"
+      abi=$(adb shell dumpsys package "$ABI_PKG" 2>/dev/null | tr -d '\r' | awk -F= '/primaryCpuAbi=/{print $2; exit}')
+    else
+      echo "note: no APK for $ABI_PKG installed and none found to install" | tee -a "$ABI_OUT"
+      sed -n 1,20p /tmp/abi-install.txt 2>/dev/null || true
+    fi
+  fi
+  if [ -z "$abi" ]; then
+    # A GREEN THAT MEANS NOTHING is what this step used to be: it printed "not recorded" and exited 0.
+    # It exits 2 now, the precondition state, and the job says so out loud.
+    echo "::error::primaryCpuAbi was not recorded for $ABI_PKG, so this run proves nothing about which ABI the app ran as" | tee -a "$ABI_OUT"
+    ABI_UNRECORDED=1
+  else
+    echo "primaryCpuAbi: $abi" | tee -a "$ABI_OUT"
+    case "$abilist:$abi" in
+      *x86_64*:x86_64) echo "the APK installed natively on x86_64" | tee -a "$ABI_OUT" ;;
+      *) echo "::warning::primaryCpuAbi is '$abi' on an image whose abilist is '$abilist'" | tee -a "$ABI_OUT" ;;
+    esac
+  fi
+fi
+
+if [ -n "${RUU_DEVICE_SCRIPT:-}" ]; then
+  DS_LOG="${RUU_DEVICE_OUT:-/tmp}/device-script.log"
+  mkdir -p "$(dirname "$DS_LOG")"
+  {
+    echo "device_script: $RUU_DEVICE_SCRIPT"
+    echo "package: ${RUU_DEVICE_PACKAGE:-<unset>}"
+    echo "evidence: ${RUU_DEVICE_OUT:-<unset>}"
+  } > "$DS_LOG"
+  command -v node >/dev/null 2>&1 && echo "node: $(node --version)" >> "$DS_LOG" \
+    || echo "::warning::node is not on PATH for the device script"
+  bash "$RUU_DEVICE_SCRIPT" 2>&1 | tee -a "$DS_LOG"
+  DEVICE_CODE=${PIPESTATUS[0]}
+  echo "exit: $DEVICE_CODE" >> "$DS_LOG"
+  echo "== device script"
+  echo "   script: $RUU_DEVICE_SCRIPT"
+  echo "   exit: $DEVICE_CODE"
+  echo "   first line: $(sed -n 1p "$DS_LOG")"
+  echo "   last line: $(tail -n 1 "$DS_LOG")"
+fi
+
 code=0
-if [ "$FAILED" != "0" ]; then code=1; fi
+if [ "$FAILED" != "0" ]; then code=1
+elif [ "$DEVICE_CODE" = "2" ]; then code=2
+elif [ "$DEVICE_CODE" != "0" ]; then code=1
+elif [ "$ABI_UNRECORDED" != "0" ]; then code=2
+fi
 echo ""
 echo "== emu.sh contract"
 echo "   EMU_ONLY: ${EMU_ONLY:-<unset: every stage runs>}"
 echo "   stages run:${RAN_STAGES:- none}"
 echo "   stages skipped:${SKIPPED_STAGES:- none}"
 echo "   stages failed:${FAILED_STAGES:- none}"
+echo "   device script:${RUU_DEVICE_SCRIPT:- none} (exit ${DEVICE_CODE:-n/a})"
+if [ "${ABI_UNRECORDED:-0}" = "0" ]; then
+  echo "   primaryCpuAbi: recorded for ${ABI_PKG:-<unset>}"
+else
+  echo "   primaryCpuAbi: NOT RECORDED for ${ABI_PKG:-<unset>}"
+fi
 echo "   exit code: $code"
 echo "   a failed stage sets FAILED=1 and this is the status the job sees; no stage is retried here"
 echo "== end emu.sh contract"
 
-if [ "$FAILED" != "0" ]; then
+if [ "$code" = "1" ]; then
   echo "::error::the emulator run did not show the scene; see $SHOTS/*-dump.txt" | tee -a "$SHOTS/taps.txt"
-  exit 1
 fi
+exit "$code"
