@@ -4478,17 +4478,24 @@ const FRESH_RESULT_NATIVES = new Set([
 // caller's binding may free it at scope end. Derived by compiler/backend/fresh-result-natives.mjs,
 // which diffs this table against the runtime source and reports every difference by name.
 //
-// Eight entries, and the table is still a subset of what allocates on purpose. The derivation now
+// Eleven entries, and the table is still a subset of what allocates on purpose. The derivation now
 // follows a block built in a local and returned (`char* o = bin_new(n); ... return o;`) and a helper's
 // block, so bin_concat, bin_repeat, bin_zero and sql::column_bytes are proved and listed. The other
 // 71 functions it proves are natives whose Ruu return is not `bytes`, so this table never sees them.
 //
 // What is outside it and must stay outside:
-//   binary::copy   returns its own ARGUMENT - `{ return (char*)a; }` - while the interpreter's
-//                  binary::copy is `bytesOf(b).slice()`. Marking it fresh would free the caller's
-//                  buffer under it, and the two backends also disagree about whether a copy is a copy.
 //   hex_encode, base64_encode   return `string`, not bytes: OWNED_STRING_RETURNS covers them.
 //   bin_xor, base64_decode      return `Result<bytes>`: the result block is FRESH_RESULT_NATIVES' job.
+//
+// binary::copy IS IN IT, through its routing rather than its name: the table sends it to
+// ruu_std_bin_concat0, which is in the set below. The paragraph that used to sit here said the
+// opposite - that copy returns its own argument, that marking it fresh would free the caller's
+// buffer, and that the two backends disagree about whether a copy is a copy - and it stayed here
+// after the fix moved into the table and into the C. The runtime's own note is the current fact:
+// "A COPY COPIES. This returned its own argument... Every backend copies now", and concat0 builds a
+// new block, so the copy is this expression's to free. The asymmetry the paragraph was written for
+// is still true of the table as a whole: an unmarked fresh native leaks, a wrongly marked one is
+// freed twice.
 // An unmarked fresh native leaks; a wrongly marked one is freed twice, and that asymmetry is why the
 // derivation refuses an alias rather than guessing at it.
 const FRESH_BYTES_NATIVES = new Set([
@@ -5660,13 +5667,21 @@ function fsRootDef(opts) {
 // the number eight, and the same code paths run at either cap; what changes is how much CPU the lane
 // spends proving it. The shipped value is 8, and a missing or unparseable value falls back to it.
 const RT_CACHE_CAP = (() => { const n = Number(process.env.RUU_RT_CACHE_CAP); return Number.isInteger(n) && n > 0 ? n : 8; })();
-// A directory that exists says only that someone claimed the key. The value that says the work is
-// done is ruu_rt.o, which arrives by rename from ruu_rt.<pid>.o, so readiness is that file and
-// never the directory. Two workers on the rest lane build the same key at once - three test
-// processes, one flag set - and the one that did not create the directory has to wait for the
-// object rather than hand the linker a path that may not exist yet. The wait is bounded so a worker
-// that dies mid-compile cannot hang the suite, and on timeout the waiter builds into a private
-// directory of its own instead of sharing a directory nobody is going to finish.
+// A directory that exists says only that someone claimed the key. The value that says the SOURCE is
+// in place is ruu_rt.o, which arrives by rename from ruu_rt.<pid>.o, so readiness is that file and
+// never the directory. Two workers on the rest lane reach the same key at once - three test
+// processes, one flag set - and the one that did not create the directory waits for that file
+// before it compiles.
+//
+// WHAT THE WAIT DOES NOT BUY: THE OBJECT. Nothing consumes the ruu_rt.o a waiter waited for. Both
+// callers - emit and crossEmit - compile the runtime themselves, unconditionally, to
+// ruu_rt.<pid>.o and rename it over ruu_rt.o on every build, so the file the wait watched for is
+// overwritten by the waiter's own object moments later. What the keyed directory is for is the
+// source path: the .c sits at a stable location for the (argv, zig version, source, headers) key,
+// which is what lets zig's own cache hit on the second build instead of recompiling 541 KB of C.
+// The wait is bounded so a worker that dies mid-compile cannot hang the suite, and on timeout the
+// waiter builds into a private directory of its own instead of sharing a directory nobody is going
+// to finish.
 const RT_WAIT_MS = 120000;
 const RT_POLL_MS = 25;
 // Eviction may only take a directory that holds a finished object and has not been touched for this
@@ -6230,11 +6245,18 @@ const minizBuildTried = new Map();
 // reason: the script already says what went wrong, and the compiler was throwing it away.
 const vendorBuildNotes = new Map();
 const vendorNote = (lib) => vendorBuildNotes.get(lib) ?? '';
-// THE ONE WAY A VENDORED ARCHIVE BUILD IS RUN. miniz and pcre2 grew this note and BearSSL did not,
-// because the fix was copied catch by catch and the third call site was left as it was - a file that
-// does the same thing two ways makes the third invisible. So the exec and the note live here: every
-// call site is one line, and a vendor added by hand without this helper is the only build in this
-// file that does not record why it failed, which is visible instead of plausible.
+// THE WAY A HOST AND CROSS VENDORED ARCHIVE BUILD IS RUN. miniz and pcre2 grew this note and BearSSL
+// did not, because the fix was copied catch by catch and the third call site was left as it was - a
+// file that does the same thing two ways makes the third invisible. So the exec and the note live
+// here, and BearSSL, miniz's host and cross builds and pcre2's go through it.
+//
+// TWO BUILDS IN THIS FILE ARE OUTSIDE IT, and this comment used to claim none were:
+// minizWasmArchive and pcre2WasmArchive call execFileSync('sh', ...) directly, inside a try whose
+// catch only unlinks the temporary, so a failing wasm32-wasi archive build leaves vendorBuildNotes
+// empty and vendorRefusal has nothing to add. They do record the OTHER failure - a zig that cannot
+// be run goes through noteVendorFailure - so the gap is the build itself, not the toolchain. Say it
+// here rather than imply a coverage this helper does not have; routing them through it is a
+// behaviour change (a new note on failure) and belongs in its own change.
 function runVendorBuild(lib, argv, opts) {
   try {
     return execFileSync(argv[0], argv.slice(1), opts);
@@ -7677,9 +7699,14 @@ export class Generator {
     }
     for (const f of fields) {
       if (!f.ty || !llvmType(f.ty)) throw new UnsupportedByBackend('llvm', item, `field '${f.name}' of '${name}' has a type this backend cannot represent (${describeType(f.ty)})`);
-      // A trait object stored inside an aggregate needs field-write coercion and
-      // per-field clone, which this backend does not lower yet: refuse, never store a
-      // raw struct pointer where a fat block is expected.
+      // A TRAIT OBJECT STORED INSIDE AN AGGREGATE IS NOT REFUSED HERE, and the line above is not
+      // that refusal: llvmType answers 'ptr' for a dyn field, so this loop accepts it. Where it
+      // actually goes depends on which helper the field is used through, and the three do not agree:
+      // makeEq refuses it outright ('comparing trait objects is not in the llvm backend yet'),
+      // makeClone has a path for it (a dyn slot clones its payload through the vtable,
+      // dynCloneName), and makeTos has none - printing such a field falls through to tosValue with a
+      // bare pointer and no vtable dispatch. So the honest statement is that the field is stored
+      // raw and the behaviour is per-helper, not that this backend refuses it.
     }
     const info = { name, fields, invariants: item?.invariants ?? [], node: item ?? null };
     this.structInfoMemo.set(name, info);
@@ -8555,8 +8582,15 @@ function typeKey(ty) {
 //
 // IT RECURSES, because two entries at one index can both be a nested struct with their own sub-lists,
 // and keeping either would drop the other's sub-fields - a double free turned into a leak, which no
-// slope would show. Where the kinds differ the richer one wins: an entry that walks into a block frees
-// more than one that does not, and the two cannot disagree about the field itself.
+// slope would show.
+//
+// WHERE THE KINDS DIFFER THE FIRST NON-STRING ONE WINS, and that is not the same rule as "the richer
+// one wins": a kind is taken only when the entry has none or has 'string', so between two non-string
+// kinds the entry already in the list keeps its own. 'vec' therefore beats 'elemfields' when 'vec'
+// arrives first, and that pair is not equivalent - 'elemfields' frees the elements' fields before the
+// buffer, 'vec' frees the buffer and the header only. The direction is a LEAK (the element fields stay
+// allocated), never a double free, which is why it is written down instead of being left to read as a
+// richer-wins rule that would have made the pair look safe.
 export function mergeFieldFrees(a, b) {
   const out = a.map((e) => (e.sub && e.sub.length ? { ...e, sub: [...e.sub] } : { ...e }));
   for (const e of b) {
@@ -9939,17 +9973,25 @@ class FnGen {
   }
 
   // The one question every path asks before it frees an owned slot: does the slot own what it
-  // holds right now? A slot with no ownership flag owns what it holds on every path that reaches
-  // it, so the free is unconditional. A slot with a flag owns it only when the flag says so - the
-  // store path clears the flag when the value it stored was not one this block built - so the
-  // answer is a runtime test. Both paths that free an owned slot call this, and the block labels
-  // carry the site, so the emitted IR says which path decided. A second copy of these lines at a
-  // third call site is how the next abort happens.
+  // holds right now? THE CALLERS HAVE ALREADY ANSWERED HALF OF IT. Both of them - emitExitFrees and
+  // flushFrees - skip a slot whose ownFlag is absent, with `if (!slot || !slot.ownFlag) continue`,
+  // before they reach this function. So it is only ever called for a slot that HAS a flag, and a
+  // slot without one is freed by nobody on any path: it is a slot the store path never armed, and
+  // freeing it would release a block this block does not own. What is left is the runtime question -
+  // a slot with a flag owns it only when the flag says so, and the store path clears the flag when
+  // the value it stored was not one this block built. The block labels carry the site, so the
+  // emitted IR says which path decided. A second copy of these lines at a third call site is how the
+  // next abort happens.
   emitOwnedSlotFree(slot, f, site) {
     const v = this.reg();
     this.ins(`  ${v} = load ptr, ptr ${slot.ptr}`);
     const call = () => this.ins(`  call void @${f.ownVec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${v})`);
-    if (!slot.ownFlag) { call(); return; }
+    // UNREACHABLE FROM BOTH CALL SITES, AND IT USED TO FREE UNCONDITIONALLY HERE - the opposite of
+    // what both callers do with the same slot. A third caller written from that line would have
+    // freed a slot whose flag was never set, which is the double free this function exists to
+    // prevent. It throws instead, because a caller that has not answered the question is a bug in
+    // the caller and not a reason to guess.
+    if (!slot.ownFlag) throw new Error(`emitOwnedSlotFree: slot '${f.name}' has no ownership flag; both call sites skip such a slot, so this caller has not asked the question`);
     const owns = this.reg(), cond = this.reg();
     this.ins(`  ${owns} = load i32, ptr ${slot.ownFlag}`);
     this.ins(`  ${cond} = icmp ne i32 ${owns}, 0`);
@@ -10007,7 +10049,7 @@ class FnGen {
         } else {
           const v0 = this.reg();
           this.ins(`  ${v0} = load ${slot.lty}, ptr ${slot.ptr}`);
-      this.ins(`  ${this.vecFreeCall(f, v0)}`);
+          this.ins(`  ${this.vecFreeCall(f, v0)}`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         }
         continue;
