@@ -11930,10 +11930,22 @@ class FnGen {
       const saved = this.scope;
       this.scope = new Map(saved);
       for (const r of recs) {
+        // THE FLAG DOES TWO JOBS AND THEY NEED DIFFERENT PROOFS. `owned` means TAKE THIS, DO NOT
+        // CLONE: true for any scrutinee this frame owns, and it is what stops a cons-list walk from
+        // deep-cloning its tail at every step - measured, without it 119_cons_list_linear does not
+        // finish on llvm and dies out of memory on wasm. The FREE is a stronger claim - this
+        // expression BUILT the box the payload sits in - and it is false when the scrutinee is a
+        // by-value parameter the callee already drops, which is the double free in
+        // /tmp/fmw/min_byval.ruu (`match o { Outer::P(Inner::B(t), q) => len(t) }`, aborts with
+        // munmap_chunk) and in tests/fixtures/std_llvm/patterns_nested.ruu.
+        // A TUPLE PATTERN NEVER CARRIES THE FREE: its elements are the CALLER's values, so a payload
+        // read out of one is a borrow - `match (a, b) { (Inner::A(p), Inner::A(q)) => ... }` freed
+        // the caller's block.
         if (scrut.owned) r.v.owned = true;
+        if (freeScrut && p.type === 'VariantPattern') r.v.armFree = true;
         const rv = this.maybeClone(r.v);
         this.bindLocal(r.name, rv);
-        this.markOwnedBinding(r.name, rv, !!(r.v.owned || rv.owned || rv.fresh));
+        this.markOwnedBinding(r.name, rv, !!(r.v.armFree || rv.armFree || rv.fresh));
       }
       if (arm.guard) {
         const g = this.expr(arm.guard);
