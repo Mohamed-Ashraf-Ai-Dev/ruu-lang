@@ -289,7 +289,15 @@ jobs:
         env:
           EMU_SYSIMG: system-images;android-30;google_apis;arm64-v8a
         run: |
-          bash .github/ci/emu-boot.sh
+          # THE BOOT'S STATUS IS THE STEP'S STATUS. Without this the step ran tools/emu.sh against a
+          # machine that had never booted: on run 52140313071 emu-boot.sh failed at 17:01:17 with "the
+          # system server never became usable after 2 boot attempts" and emu.sh then waited on adb
+          # until the job's 60-minute timeout cancelled the whole run - which is why that run reads
+          # "cancelled" instead of "failed at the boot", and why an hour of runner time bought nothing.
+          if ! bash .github/ci/emu-boot.sh; then
+            echo "::error::the emulator never booted on this host, so nothing below it measured anything; the run ends here rather than waiting on adb"
+            exit 1
+          fi
           bash tools/emu.sh
 
       # The weekly run's whole value is the record it leaves, so the ABI and the install result go
