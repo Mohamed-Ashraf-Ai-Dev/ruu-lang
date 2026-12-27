@@ -2,11 +2,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, copyFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostShim } from './_shim.js';
+import { withPage, sleep } from './chrome_driver.mjs';
 
 // THE TWO SURFACES DRAW THE SAME LINE, PIXEL FOR PIXEL, AND THIS KEEPS IT TRUE.
 //
@@ -73,40 +74,58 @@ function nativeFrame(dir) {
   return parseP3(r.stdout);
 }
 
-function browserFrame(dir) {
+// THE CLICK IS DRIVEN AND THE OUTPUT IS WAITED FOR, NOT DUMPED ON THE BROWSER'S SCHEDULE.
+//
+// This used to inject a click 80 ms after load and run Chrome with --dump-dom
+// --virtual-time-budget=60000, then read the output box out of whatever DOM the browser dumped. That
+// is a race: on a loaded runner the program had not written its output when the dump was taken, and
+// the test read an empty box and reported it as a disagreement between two surfaces it had never
+// compared. It did exactly that on 2026-12-27 in run 52086958171 lane 4, at 09:48:58Z, on a head that
+// had passed the same test in the same lane at 03:47:28Z.
+//
+// A check whose failure mode is "I could not measure" must not report the same word as one that
+// measured and failed. So the page is now driven over the DevTools protocol by tests/chrome_driver.mjs
+// - a real tap on the button, then a poll for the output box with a deadline - and an empty box is
+// reported as a measurement that did not happen, in those words, rather than as a pixel difference.
+async function browserFrame(dir) {
   const out = join(dir, 'web');
   const b = spawnSync('node', [ruu, 'build', 'tests/kit/twin_web.ruu', '--backend=wasm', '--target=html',
     `--out=${out}`, '--module-root=examples/gfx', '--module-root=examples/demo/kitweb'],
   { encoding: 'utf8', cwd: root, env: { ...process.env, RUU_ZIG: ZIG }, maxBuffer: 32 * 1024 * 1024 });
   assert.equal(b.status, 0, String(b.stdout) + String(b.stderr));
-  // The generated page has no ready marker: it puts a Run button on the page and waits for a click.
-  // The button is asserted to exist first, because a click that lands nowhere leaves an empty box and
-  // the empty box would otherwise be read as a frame. If the page ever grows a ready marker, stop
-  // clicking and wait for it - but until then the click is checked, not hoped for.
+  // The generated page puts a Run button on the page and waits for a click. The button is asserted to
+  // exist first, because a click that lands nowhere leaves an empty box and the empty box would
+  // otherwise be read as a frame. The page marks the output box data-done when the program finishes
+  // (compiler/backend/html.js), which is what page.run() waits for.
   const page = readFileSync(join(out, 'program.html'), 'utf8');
   assert.ok(page.includes('id="run"'),
     'the generated page carries the Run button this test clicks; without it the click lands nowhere');
-  const click = "<script>addEventListener('load',()=>setTimeout(()=>{const b=document.getElementById('run'); if(b) b.click();},80));</script>";
-  const auto = page.includes('</body>') ? page.replace('</body>', click + '</body>') : page + click;
-  assert.notEqual(auto, page, 'the generated page has a body to add the click to');
-  writeFileSync(join(out, 'auto.html'), auto);
-  const r = spawnSync(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu-sandbox',
-    '--virtual-time-budget=60000', '--dump-dom', `file://${join(out, 'auto.html')}`],
-  { encoding: 'utf8', timeout: 180000, maxBuffer: 64 * 1024 * 1024 });
-  const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(String(r.stdout));
-  assert.ok(m, 'the page printed an output box; stderr: ' + String(r.stderr).slice(0, 300));
-  const text = m[1].replace(/<[^>]+>/g, '').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&');
+  const deadline = 120000;
+  const text = await withPage(`file://${join(out, 'program.html')}`, async (p) => {
+    assert.equal(await p.ev("!!document.getElementById('run')"), true,
+      'the generated page carries the Run button this test clicks');
+    await p.run();
+    const started = Date.now();
+    let seen = '';
+    while (Date.now() - started < deadline) {
+      seen = await p.ev("(document.getElementById('out')||{}).textContent||''");
+      if (seen.trim()) return seen;
+      await sleep(100);
+    }
+    const done = await p.ev("!!(document.getElementById('out')||{}).dataset.done");
+    assert.fail(`the browser ran for ${deadline} ms and the output box stayed empty (data-done ${done ? 'set' : 'not set'}). That is a measurement that did not happen, not a disagreement between the two surfaces: nothing was compared.`);
+  }, { emulate: false });
   assert.notEqual(text.trim(), '',
     'the click on #run produced output: an empty box means the click did not land, not that the surfaces agree');
   return parseP3(text);
 }
 
-test('the native surface and the browser surface draw the same Arabic frame, pixel for pixel', { skip, timeout: 300000 }, () => {
+test('the native surface and the browser surface draw the same Arabic frame, pixel for pixel', { skip, timeout: 300000 }, async () => {
   assert.deepEqual(missing, [],
     `this gate is required here and cannot run: missing ${missing.join(', ')} - a job that cannot run the twin gate is not testing what it claims`);
   const dir = mkdtempSync(join(tmpdir(), 'ruu-twin-'));
   const a = nativeFrame(dir);
-  const b = browserFrame(dir);
+  const b = await browserFrame(dir);
   assert.equal(a.w, b.w, 'the two frames are the same width');
   assert.equal(a.h, b.h, 'the two frames are the same height');
   assert.equal(a.w, 340, 'the frame is the one the coverage row measured');
