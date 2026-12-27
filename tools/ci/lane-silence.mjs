@@ -45,6 +45,18 @@
 // its first fire is due at 06:30 UTC on the 27th; reporting it as silent before its first fire would
 // be the same class of error as reporting the arm64 lane as green.
 //
+// TWO DEFECTS THIS FILE HAD ON THE WAY IN, kept here because the next person to write a checker in
+// this tree will have them too, and both were found by the guard's own cases rather than by review:
+//   1. Matching a job to its declared timeout by key prefix attributed the matrix lanes of ci.yml's
+//      `test-lanes` job (180 minutes) to the `test` job (20 minutes) and reported fourteen jobs as
+//      overruns that were inside their contract. A key is not a name: the declared name is a
+//      template and has to be matched as one, with the more specific job winning.
+//   2. Dating a lane by its file's last edit exempted ci.yml, edited the day before, from a nightly
+//      that had produced no success since 19 December. What matters is when the schedule first
+//      existed, not when somebody last touched the file.
+// Both are the same shape as the lane this file was written for: a record that describes something
+// other than the thing it is attached to.
+//
 // Usage:
 //   node tools/ci/lane-silence.mjs --self-test          prove the detector on recorded cases only
 //   node tools/ci/lane-silence.mjs --live               self-test, then the live query

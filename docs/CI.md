@@ -16,6 +16,22 @@ Nineteen workflows live in `.github/workflows/`. The ones below carry a verdict 
 `ci.yml` and `release.yml` install zig 0.17.1, because the llvm backend drives the clang inside
 a zig distribution.
 
+### Two ways a checker in this tree describes something other than what it measured
+
+Both were made while writing `tools/ci/lane-silence.mjs`, both were caught by its own cases, and
+both are worth reading before writing the next checker here.
+
+- Matching a job to its declared `timeout-minutes` by key prefix attributed the matrix lanes of
+  `ci.yml`'s `test-lanes` job (180 minutes) to the `test` job (20 minutes), and reported fourteen
+  jobs as overruns that were inside their contract. A key is not a name: the declared name is a
+  template and has to be matched as one, with the more specific job winning.
+- Dating a lane by its file's last edit exempted `ci.yml`, edited the day before, from a nightly
+  that had produced no success since 19 December. What matters is when the schedule first existed,
+  not when somebody last touched the file.
+
+Both are the same shape as the arm64 lane the guard was written for: a record that describes
+something other than the thing it is attached to.
+
 ## Why a push runs only the smoke suite
 
 The full suite is the honest gate, but it is slow enough that a push spends its whole life in
