@@ -10396,7 +10396,16 @@ class FnGen {
             s.init.callbackOwnStrings = true;
             (this.cbOwnLocals ??= new Set()).add(s.name); // so the call site does not warn about it
           }
+          // THE ELEMENT-FIELD WALK FREES THIS BINDING'S ELEMENT FIELDS, so the literal that builds
+          // them has to give the Vec blocks it may free. A string field written as a literal is a
+          // pointer into a private constant, and freeing that is `munmap_chunk(): invalid pointer`;
+          // the flag makes the struct literal copy such a field into a block the Vec owns. It is set
+          // only when the walk is granted, so a Vec nothing walks keeps the static pointer and this
+          // costs no allocation there.
+          const savedOwns = this.vecLiteralOwnsElems;
+          this.vecLiteralOwnsElems = !!s.freeVecElemFieldsAtEnd;
           const v0 = this.expr(s.init);
+          this.vecLiteralOwnsElems = savedOwns;
           // A call that provably hands back a wholly fresh struct has already allocated the block
           // the binding owns, so the binding takes it: copying it orphans the callee's block, which
           // is the per-call leak the clone class named. Nothing else holds that block.
@@ -12875,6 +12884,12 @@ FnGen.prototype.structLit = function (e) {
     // does; a concrete value in a trait-typed field becomes a fat block.
     v = this.coerceForTarget(v, field.ty, src);
     v = this.maybeClone(v);
+    // AN ELEMENT OF A Vec::from([...]) LITERAL OWNS ITS FIELDS, so a field that is not a block this
+    // expression built is copied into one. The element-field walk frees every owned field of every
+    // element, and a string field written as a literal is a pointer into a private constant, so
+    // freeing it is `munmap_chunk(): invalid pointer` - the abort this rule was added for. The same
+    // applies to a field read from a local, which the local still owns.
+    if (this.vecLiteralOwnsElems && typeName(field.ty) === 'string' && !v.fresh) v = this.strDup(v);
     this.storeSlot(ptr, i, v, src);
   });
   if (info.invariants.length) this.invariantCheck(ty.name, ptr, e);
