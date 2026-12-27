@@ -884,6 +884,13 @@ export class Checker {
     // pair, so what is left here is the coercion - with the lengths still required to agree, or a
     // slice target (len null) which has no length to agree with.
     if (to.k === 'array' && from.k === 'array' && (to.len === null || to.len === from.len)) return this.fits(from.elem, to.elem);
+    // A VEC FITS A WINDOW. `fn sum(xs: [int64])` is the only way to hand a function a view of a Vec
+    // without the caller building a second Vec of the right shape; the window is borrowed, so the
+    // callee reads the Vec's buffer and length and neither owns nor frees either.
+    if (to.k === 'array' && to.len === null) {
+      const el = this.vecElem(from);
+      if (el) return this.fits(el, to.elem);
+    }
     if (to.k === 'ref' && to.inner.k === 'dyn' && from.k === 'ref') {
       const src = from.inner;
       if (to.mut && !from.mut) return false;

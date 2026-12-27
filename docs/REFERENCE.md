@@ -287,8 +287,9 @@ through a `{...}` hole in a literal.
 An array parameter written without a length is a window: `fn sum(xs: [int64]) -> int64` accepts an
 `[int64; N]` for any N, and `len(xs)` and `xs[i]` work against the length the caller passed, which
 the callee receives as a value rather than reading out of the type. Nothing is copied: the window is
-a borrowed view of the caller's array. A window cannot yet be made from a `Vec`, and it cannot be
-stored in a field or returned.
+a borrowed view of the caller's array. A `Vec<T>` fits a window parameter too, and passing one is
+borrowing rather than moving, so the caller can use the Vec again afterwards; the callee reads the
+Vec's buffer and length. A window cannot be stored in a field or returned.
 
 `+` on strings allocates a new string and copies both sides, every time. A loop that builds a
 string therefore has to assign the result back to the same local, as one `+` chain:

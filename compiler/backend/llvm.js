@@ -11128,7 +11128,26 @@ class FnGen {
     if (t && t.k === 'array' && t.len !== null && t.len !== undefined) return String(Number(t.len));
     const pass = this.windowLenOf(arg);
     if (pass) return pass;
-    throw new UnsupportedByBackend('llvm', arg ?? where, 'a window parameter takes an array argument with a known length, or another window, in the llvm backend');
+    if (t && isVecTy(t)) {
+      // A Vec keeps its length in the first eight bytes of its header, the same word len reads.
+      const v = this.expr(arg);
+      const addr = this.reg();
+      this.ins(`  ${addr} = getelementptr i8, ptr ${v.text}, i64 0`);
+      const n = this.reg();
+      this.ins(`  ${n} = load i64, ptr ${addr}`);
+      return n;
+    }
+    throw new UnsupportedByBackend('llvm', arg ?? where, 'a window parameter takes an array, a Vec or another window in the llvm backend');
+  }
+
+  // The buffer of a Vec, for a window parameter: a window is a borrowed view, so the callee gets
+  // the elements, not the header, and it neither owns nor frees the block.
+  vecAsWindow(v) {
+    const addr = this.reg();
+    this.ins(`  ${addr} = getelementptr i8, ptr ${v.text}, i64 16`);
+    const data = this.reg();
+    this.ins(`  ${data} = load ptr, ptr ${addr}`);
+    return new V('ptr', data, null, v.ty);
   }
 
   checkedIndex(node, arrV) {
@@ -13827,6 +13846,9 @@ FnGen.prototype.call = function (e) {
       // A WINDOW IS BORROWED, NOT OWNED: cloning it hands the callee a copy sized by a length the
       // type does not carry, which is how a window passed on to a second function read garbage.
       if (!isWindowTy(p.ty)) v = this.maybeClone(v); // by-value arguments are copies
+      // A window parameter takes the Vec's buffer: the window is borrowed, so nothing is copied and
+      // the callee's bounds check runs against the length the caller passes beside it.
+      else if (isVecTy(v.ty)) v = this.vecAsWindow(v);
       if (sig.dropParams?.has(i) && !aliasedArg && isVecTy(v.ty)) {
         // The callee frees this Vec. Pass the block itself only when it is provably ours and this is the
         // only use: a Vec::new()/from() expression, or a local made by one (or by an S0 copy) that is never

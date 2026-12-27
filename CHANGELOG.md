@@ -22,6 +22,15 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   an arity error - and now names `binary::from_utf8` and `binary::get`. Measured, the conversion is
   not free: one `binary::from_utf8` of a 124,000,000-byte string raises peak RSS from 122,892 KB to
   244,204 KB, so the bytes are a copy of the string's buffer.
+- **A `Vec` fits a window parameter.** `fn sum(xs: [int64]) -> int64` now takes a `Vec<int64>`
+  directly, so a function can read a caller's Vec without the caller building a second Vec of the
+  right shape - the thing a window exists for. Passing one is borrowing, not moving: the Vec is
+  still usable after the call, and the callee reads the Vec's own buffer and length, so nothing is
+  copied and no block is allocated. Measured on the interpreter, `js`, `llvm` and `wasm`: a Vec
+  holding 4, 5, 6 gives len 3, sum 15, and 16 through a second function that calls the first, then
+  22 after a push - the same numbers on all four. A `Vec` of another element type is still refused
+  (E0200), and a window still cannot be stored in a field or returned.
+
 - **An array parameter without a length carries its length on the native backends.** `fn sum(xs:
   [int64]) -> int64` accepts an `[int64; N]` for any N, and `len(xs)` and `xs[i]` now read the length
   the caller passed instead of reading it out of the type, where it was null. Before this the program
