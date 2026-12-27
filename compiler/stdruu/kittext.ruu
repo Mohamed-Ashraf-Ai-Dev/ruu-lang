@@ -194,7 +194,14 @@ pub fn codepoints(s: string) -> Vec<int64> {
 // cache of shaped widths is a leak with a nice name.
 const WC_SLOTS: int64 = 512;
 
-var wc_face: Vec<int64> = Vec::new();   // ttf::face_identity of the face the width came from
+// THE EMPTY SLOT IS -1, NOT 0. ttf::face_identity is `len % 2147483647` folded with eight bytes per
+// table record under the same modulus, so it takes values in [0, 2147483646] and CAN be 0 - about one
+// face in 2^31. Keyed on 0-as-empty, such a face would read every slot as vacant: every measure of it
+// would miss and width_cache_len() would report an empty table while it held widths. That was never a
+// wrong number, only a cache that never hits, which is why it stayed open for three weeks; -1 removes
+// the case instead of documenting it, because the identity cannot take that value.
+const EMPTY_FACE: int64 = 0 - 1;
+var wc_face: Vec<int64> = Vec::new();   // ttf::face_identity of the face the width came from; -1 = empty
 var wc_px: Vec<int64> = Vec::new();
 var wc_rtl: Vec<bool> = Vec::new();
 // The key is content-derived, not a string pointer: the table stores no borrowed pointer, so a
@@ -212,7 +219,7 @@ fn wc_ready() {
   if wc_face.len() > 0 { return; }
   var i: int64 = 0;
   while i < WC_SLOTS {
-    wc_face.push(0);
+    wc_face.push(EMPTY_FACE);
     wc_px.push(0);
     wc_rtl.push(false);
     wc_h1.push(0);
@@ -265,7 +272,7 @@ fn wc_slot(id: int64, px: int64, rtl: bool, k1: int64, k2: int64) -> int64 {
 pub fn width_cache_len() -> int64 {
   var n: int64 = 0;
   var i: uint64 = 0;
-  while i < wc_face.len() { if wc_face[i] != 0 { n += 1; } i += 1; }
+  while i < wc_face.len() { if wc_face[i] != EMPTY_FACE { n += 1; } i += 1; }
   return n;
 }
 
@@ -279,7 +286,7 @@ pub fn width_cache_clear() {
   wc_ready();
   var i: uint64 = 0;
   while i < wc_face.len() {
-    wc_face[i] = 0;
+    wc_face[i] = EMPTY_FACE;
     wc_px[i] = 0;
     wc_rtl[i] = false;
     wc_h1[i] = 0;
