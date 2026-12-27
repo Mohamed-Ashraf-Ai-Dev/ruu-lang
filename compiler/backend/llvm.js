@@ -1236,8 +1236,13 @@ function onlyCalled(name, nodes) {
 }
 
 // True when the callee at this call takes the argument at index `i` as a by-value struct
-// parameter it owns and frees (see markDropParams). The caller's copy is then a private copy the
-// callee releases, so passing the local by value does not hand the caller's block to anyone.
+// parameter it owns and frees (see markDropParams). What makes that safe is the MOVE rule, not a
+// copy: for a non-copy aggregate the argument is a move, so the checker refuses any later use of
+// the source (E0700, and E0701 for the same local in two argument positions) and no clone is made
+// at all - the block the callee frees is one the caller can no longer name.
+// tests/by_value_struct_move_pinned.test.js pins that rule. A COPY-TYPE aggregate is the other
+// branch: it is copied at the call and the caller keeps its own value
+// (tests/by_value_arg_copies.test.js).
 function droppedStructArg(g, callNode, i) {
   const cp = callNode && callNode.callee;
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
@@ -1681,14 +1686,19 @@ function borrowClearedForField(g, callNode, i, field) {
   return g._nonRetainCache.get(ck);
 }
 
-// A by-value aggregate argument is COPIED at the call site (maybeClone on the argument path clones
-// every aggregate: shallow when the value is not aliased, deep when it is). The only shape that
-// skips that copy is an $owned argument, which is the last use of a local and is moved instead.
-// So passing `s` to `f(s)` hands the callee its own block and the caller keeps its own - the call is
-// a READ of the local, not a transfer, and the local stays freeable at the end of its block.
-// Proved behaviourally in tests/by_value_arg_copies.test.js: a callee that mutates its parameter
-// leaves the caller's value alone for a local, a field read, an index read and an aggregate-alias
-// binding.
+// A by-value aggregate argument of a COPY TYPE (S3.7) is COPIED at the call site (maybeClone on the
+// argument path clones it: shallow when the value is not aliased, deep when it is), so passing `s`
+// to `f(s)` hands the callee its own block and the caller keeps its own - the call is a READ of the
+// local, not a transfer, and the local stays freeable at the end of its block. Proved behaviourally
+// in tests/by_value_arg_copies.test.js, whose `struct S { a: int64, pts: [float64; 8] }` is a copy
+// type: a callee that mutates its parameter leaves the caller's value alone for a local, a field
+// read, an index read and an aggregate-alias binding.
+// A by-value argument of a NON-copy aggregate is not copied at all: it is a MOVE, the checker
+// refuses a later use of the source (E0700, E0701 for the same local twice), and an $owned argument
+// is the same thing spelled out for the last use of a local. That is what makes the
+// struct-parameter exit free safe, and tests/by_value_struct_move_pinned.test.js pins it. The
+// shallow path above is not what carries that case, because a moved argument never reaches
+// maybeClone.
 //
 // One rule learned while writing the rule above, and it applies to every free in this file: when two
 // mechanisms could each explain a clean measurement, the clean measurement proves nothing about
@@ -2051,9 +2061,12 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
         // A dropped-arg read that carries $owned MOVES the block into the callee, which frees
         // it; the scope-end free must not fire on that block too. This is the exact place where
         // two rules about the same block disagree, and the veto keeps the leak over the crash.
-        // A dropped argument is a transfer the callee frees, and a by-value aggregate argument is a
-        // copy the call site made, so neither hands the caller's block out. An $owned argument is a
-        // move, and that one still vetoes: the caller must not free a block it handed over.
+        // A dropped argument is a transfer the callee frees. A by-value aggregate argument is
+        // either a copy the call site made (copy type) or a move (non-copy aggregate, E0700 on any
+        // later use of the source), and neither hands out a block the caller can still reach - which
+        // is why both count as a mention of the local rather than a freeable read. An $owned
+        // argument is a move, and that one still vetoes: the caller must not free a block it handed
+        // over.
         if (isP(n.args[i]) && !n.args[i].$owned && (droppedStructArg(g, n, i) || byValueAggArg(g, n, i, 'onlyFieldReadsOrDroppedArg/arg') === true)) { mentions++; allowed++; took = true; continue; }
         // A passthrough callee gives the block back unchanged and never frees the parameter, so the
         // $owned annotation on this argument is not a transfer the caller has to account for.
@@ -11516,9 +11529,12 @@ function placeRead(v) {
   return c;
 }
 
-// The interpreter copies aggregate values at well-defined points (let/var init,
-// assignment, call arguments, literal elements, pattern and loop bindings). Decimals it
-// shares, because they are immutable. maybeClone applies exactly that rule.
+// The interpreter copies aggregate values of a COPY TYPE at well-defined points (let/var init,
+// assignment, call arguments, literal elements, pattern and loop bindings). Decimals it shares,
+// because they are immutable. A non-copy aggregate is MOVED at those same points, not copied: the
+// checker refuses a later use of the source (E0700/E0701), and where such a value is read out of a
+// place that stays alive, maybeClone deep-copies it (see placeRead). maybeClone applies exactly that
+// rule.
 // A struct value built in this expression and named nowhere else: a literal, an if or match whose
 // every arm builds one, a block whose tail builds one, or a call whose callee provably builds the
 // value it returns. Such an argument is the statement's temporary - the call is its last use - so it
