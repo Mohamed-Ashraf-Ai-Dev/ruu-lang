@@ -328,6 +328,27 @@ The fix is `d43ebb1f`, an ancestor of the tree this release is cut from and not 
   position differences (`tests/arabic_exta.test.js`). `AMIRI_GLYPHS` in `shape.ruu` is a hardcoded glyph
   count, so a rebuild that changes it used to switch the Arabic tables off silently - the ligature test
   was the only thing that noticed. A mismatch now names itself once on stderr with both counts.
+## Unreleased (Arabic block)
+- **The ayah number is drawn inside its ring.** U+06DD followed by the ayah number drew the number
+  beside an empty space: the ring was listed as a default-ignorable codepoint, so the shaper deleted it
+  before the font's chain context (GSUB lookup 29, backtrack U+06DD, applying SingleSubst 25) could see
+  it, and the number came out as plain digits. U+06DD is a prepended concatenation mark, which Unicode
+  keeps out of Default_Ignorable_Code_Point, and the face draws it - glyph 237, a 1279-unit advance.
+  The same list was hiding U+0600-U+0604, the block's other drawn marks, which lost their marks the
+  same way. Proved against HarfBuzz from the same font: glyph ids exact and positions within 0.5 px at
+  64 px on the ayah and mark strings (`tests/arabic_ayah.test.js`), the 360-string corpus unchanged,
+  and `tests/bidi_hidden_list.test.js` now holds the hidden list to the property it claims.
+- **Arabic Extended-A (U+08A0-08FF) where the font has the glyphs.** `shape::is_mark` classifies the
+  they stack on their base instead of drawing at the pen. The `--font-full` build carries the 38 code
+  points of that block that Amiri 1.002 itself has (U+08A0, U+08AC, U+08B6-U+08BD, U+08D1, U+08E4-U+08FE);
+  the other 58 are not in the font and stay absent rather than approximated. Probe corpus
+  `examples/kit-demo-ar/extapos.ruu` (each Amiri mark on two bases, each assigned Amiri letter in a
+  joined context) with a HarfBuzz reference: 0 glyph-id and 0 position differences
+  (`tests/arabic_exta.test.js`).
+- **One face in every copy, and the tables say which face they belong to.** The font ships in nine
+  places and one copy left behind silently cost that app the table-keyed glyph ids; `build` now checks
+  every copy in the tree and refuses when they differ, `--sync-tree` writes them all, and
+  `tests/font_copies.test.js` shapes the copy an APK embeds against a HarfBuzz reference.
 
 ## 1.0.0
 
