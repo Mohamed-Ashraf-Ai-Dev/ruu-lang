@@ -1315,6 +1315,13 @@ fn inside_round_rect(px: float64, py: float64, x: int32, y: int32, w: int32, h: 
 // 200 frames, about 4.9 MB a frame). Ownership is this module's for all three, so nothing is dropped
 // and nothing needs a free.
 var SHADOW_SIL: Vec<uint32> = Vec::new();
+// THE MASK HAS ONE COLOUR AND A VARYING ALPHA. fill_shadow_sil writes rgba(cr, cg, cb, a) with
+// cr/cg/cb constant over the whole mask, so blurring red, green and blue is recomputing the same
+// number three times: the result of a weighted average of a constant is that constant. Carrying the
+// colour here and blurring the alpha alone is the same picture for a quarter of the work.
+var SHADOW_CR: uint32 = 0;
+var SHADOW_CG: uint32 = 0;
+var SHADOW_CB: uint32 = 0;
 var SHADOW_TMP: Vec<uint32> = Vec::new();
 // The nine tap offsets, their fractional parts, weights and inverses depend only on the tap index.
 var SHADOW_KOFF: Vec<int64> = Vec::new();
@@ -1408,7 +1415,7 @@ fn blur_shadow(w: int32, h: int32, radius: int32) {
   while yy < h {
     var xx: int32 = 0;
     while xx < w {
-      var ar: int64 = 0; var ag: int64 = 0; var ab: int64 = 0; var aa: int64 = 0;
+      var aa: int64 = 0;
       var k: int32 = 0 - 4;
       while k <= 4 {
         let kk = (k + 4) as uint64;
@@ -1420,13 +1427,10 @@ fn blur_shadow(w: int32, h: int32, radius: int32) {
         let v1 = SHADOW_SIL[(yy * w + sx1) as uint64];
         let wt = SHADOW_KWT[kk];
         let inv = SHADOW_KINV[kk];
-        ar += wt * (red(v0) as int64 * inv + red(v1) as int64 * fr);
-        ag += wt * (green(v0) as int64 * inv + green(v1) as int64 * fr);
-        ab += wt * (blue(v0) as int64 * inv + blue(v1) as int64 * fr);
         aa += wt * (alpha(v0) as int64 * inv + alpha(v1) as int64 * fr);
         k += 1;
       }
-      SHADOW_TMP[(yy * w + xx) as uint64] = rgba(blur_clamp_fp(ar), blur_clamp_fp(ag), blur_clamp_fp(ab), blur_clamp_fp(aa));
+      SHADOW_TMP[(yy * w + xx) as uint64] = blur_clamp_fp(aa);
       xx += 1;
     }
     yy += 1;
@@ -1436,7 +1440,7 @@ fn blur_shadow(w: int32, h: int32, radius: int32) {
   while yy < h {
     var xx: int32 = 0;
     while xx < w {
-      var ar: int64 = 0; var ag: int64 = 0; var ab: int64 = 0; var aa: int64 = 0;
+      var aa: int64 = 0;
       var k: int32 = 0 - 4;
       while k <= 4 {
         let kk = (k + 4) as uint64;
@@ -1448,13 +1452,10 @@ fn blur_shadow(w: int32, h: int32, radius: int32) {
         let v1 = SHADOW_TMP[(sy1 * w + xx) as uint64];
         let wt = SHADOW_KWT[kk];
         let inv = SHADOW_KINV[kk];
-        ar += wt * (red(v0) as int64 * inv + red(v1) as int64 * fr);
-        ag += wt * (green(v0) as int64 * inv + green(v1) as int64 * fr);
-        ab += wt * (blue(v0) as int64 * inv + blue(v1) as int64 * fr);
         aa += wt * (alpha(v0) as int64 * inv + alpha(v1) as int64 * fr);
         k += 1;
       }
-      SHADOW_BUF[(yy * w + xx) as uint64] = rgba(blur_clamp_fp(ar), blur_clamp_fp(ag), blur_clamp_fp(ab), blur_clamp_fp(aa));
+      SHADOW_BUF[(yy * w + xx) as uint64] = rgba(SHADOW_CR, SHADOW_CG, SHADOW_CB, blur_clamp_fp(aa));
       xx += 1;
     }
     yy += 1;
@@ -1486,6 +1487,7 @@ fn shadow_build(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int
   shadow_zero(0, n);
   shadow_zero(1, n);
   shadow_zero(2, n);
+  SHADOW_CR = red(color); SHADOW_CG = green(color); SHADOW_CB = blue(color);
   fill_shadow_sil(sw, sh, e, e, w, h, r, color);
   blur_shadow(sw, sh, blur);
   SHADOW_W = w; SHADOW_H = h; SHADOW_R = r; SHADOW_BLUR = blur; SHADOW_COLOR = color;
