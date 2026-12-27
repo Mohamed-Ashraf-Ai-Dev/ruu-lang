@@ -1475,6 +1475,10 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
   if (seen.has(key)) return true;
   seen.add(key);
   const isMut = byValueString ? false : !!ptyRaw.mut;
+  // A BORROW PARAMETER HANDS BACK A POINTER, NOT A BLOCK: `&P`/`&mut P` in the declaration means the
+  // callee was handed the caller's own binding to read, so a bare `return p` returns that pointer and
+  // keeps the copy alive - the opposite of the by-value case the Return rule below is about.
+  const borrowParam = !!ptyRaw && ptyRaw.k === 'ref';
   const name = pm.name;
   let ok = true;
   // THE PASS-BACK ALIAS. `let t = idf(k)` binds a name to the parameter's own block: idf hands the
@@ -1652,13 +1656,17 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
       }
       return;
     }
-    // A BARE RETURN OF THE PARAMETER IS A HAND-BACK, NOT A KEEP. `fn idf(s: string) -> string { return s }`
-    // gives the caller back the very block it was handed and keeps nothing. Without this case the walk
-    // recursed into the Return, the parameter path read as an escape at the `isP` branch below, and idf
-    // was recorded as KEEPING its parameter - a wrong fact handed to the veto, not a missing question.
-    // The consequence of the wrong fact was a leak of one block per call on
-    // `fn via(k: string) -> string { return idf(k); }` (tests/string_handback_return.test.js).
-    if (n.type === 'Return' && isP(n.value)) return;
+    // A BARE RETURN OF THE PARAMETER IS A HAND-BACK ONLY WHEN THE PARAMETER IS AN OWNED BY-VALUE VALUE.
+    // `fn idf(s: string) -> string { return s }` gives the caller back the very block it was handed and
+    // keeps nothing. `fn keep(p: &P) -> &P { return p }` gives the caller back a POINTER to a binding the
+    // caller still owns - the caller dereferences it after the callee returns, so the copy behind it has
+    // to be retained and the callee KEEPS it. Both are a bare `return p`, and a rule that reads "a bare
+    // return is a hand-back" is true of only one of them: the line as first written was right for the
+    // case the fixture had and wrong for the case it did not, and the case it did not is a
+    // use-after-free rather than a leak (tests/agg_alias_borrow_kept.test.js). So the question is asked
+    // of the DECLARED type: an owned by-value parameter hands its block back, a borrow hands the caller
+    // its own pointer and keeps it.
+    if (n.type === 'Return' && isP(n.value) && !borrowParam) return;
     if (isP(n)) { ok = false; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
