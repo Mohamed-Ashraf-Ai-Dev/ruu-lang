@@ -8242,12 +8242,21 @@ export class Generator {
     const f = new LLFn(this);
     if (ty.k === 'named' && ty.kind === 'struct') {
       const info = this.structInfo(ty.name);
+      // THE CLOSING BRACE IS PART OF THE RENDERING, NOT PART OF THE LAST FIELD. It used to be pushed
+      // inside the loop, so a struct with NO fields produced a parts list of one element - just
+      // `Name { ` - and the closing ` }` never existed. Measured on main at 9758ec01:
+      // `let s = to_string(Z { })` printed six characters on the interpreter and js and FOUR on llvm
+      // and wasm (8000 against 12000 over 2,000 iterations), because the helper returned that single
+      // literal's address. Pushing it after the loop fixes the character, and it fixes the second
+      // half of the same defect for free: the parts list is now never a single element, so
+      // concatChain always builds a block instead of handing back a pointer into the constant pool.
       const parts = [`@lit:${info.name} { `];
       info.fields.forEach((field, i) => {
         parts.push(`@lit:${field.name}: `);
         parts.push(this.tosSlot(f, '%v', i, field.ty));
-        parts.push(`@lit:${i === info.fields.length - 1 ? ' }' : ', '}`);
+        if (i !== info.fields.length - 1) parts.push('@lit:, ');
       });
+      parts.push('@lit: }');
       const out = this.concatChain(f, parts);
       f.ins(`  ret ptr ${out}`);
       this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
@@ -12896,7 +12905,13 @@ FnGen.prototype.toStringOf = function (v, node) {
   if (v.ty && isAggType(v.ty) && !isVecTy(v.ty)) {
     const r = this.reg();
     this.ins(`  ${r} = call ptr @${this.g.at(node, () => this.g.tosName(v.ty))}(ptr ${v.text})`);
-    return new V('ptr', r, 'string', { k: 'prim', name: 'string' });
+    // THE HELPER HANDS BACK A BLOCK, so the result is marked fresh and a consumer that keeps no
+    // pointer releases it. The parts list is never a single element now (the closing brace is pushed
+    // outside the field loop), so concatChain always builds - including for a struct with no fields,
+    // where the helper used to return the address of a global literal. Marking this fresh is what
+    // stops the fix from converting a wrong character into a leaked block: measured, the fixture
+    // reads 2.00 blocks an iteration without this line and 1.00 with it.
+    return fresh(new V('ptr', r, 'string', { k: 'prim', name: 'string' }));
   }
   if (isDecType(v.ty)) {
     const r = this.reg();
