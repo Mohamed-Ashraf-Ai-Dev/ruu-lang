@@ -1538,12 +1538,23 @@ pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
   if !SHADOW_OK || SHADOW_W != w || SHADOW_H != h || SHADOW_R != r || SHADOW_BLUR != blur || SHADOW_COLOR != color {
     shadow_build(w, h, r, blur, color, e, sw, sh);
   }
+  // ONE NATIVE ROW BLEND PER ROW, not plot() per pixel. The buffer is straight-alpha RGBA and
+  // img::blit_rect is the builtin that hands a row of exactly that to fbrow/blend_row.h - the same
+  // mix every other path uses, already compared against the per-pixel blend by blend_row_vs_ruu.
+  // The clip arithmetic stays here, the way comp::blit_img keeps it: a shadow outside the clip costs
+  // nothing and the rectangle handed to the native side is already inside it.
+  // Measured on a 1000x500 buffer: 500,000 plot() calls 10-11 ms, 500 row blits 2 ms.
   var yy: int32 = 0;
   while yy < sh {
-    var xx: int32 = 0;
-    while xx < sw {
-      plot(c, x - e + xx, y - e + yy, SHADOW_BUF[(yy * sw + xx) as uint64], 255);
-      xx += 1;
+    let ry = y - e + yy;
+    if ry >= c.cy0 && ry < c.cy1 {
+      var xa = x - e;
+      var xb = x - e + sw;
+      if xa < c.cx0 { xa = c.cx0; }
+      if xb > c.cx1 { xb = c.cx1; }
+      if xb > xa {
+        img::blit_rect(&SHADOW_BUF, sw as int64, (xa - (x - e)) as int64, yy as int64, (xb - xa) as int64, 1, xa as int64, ry as int64);
+      }
     }
     yy += 1;
   }

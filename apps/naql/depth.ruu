@@ -11,8 +11,18 @@
 //   fill_round_rect / stroke_round_rect / fill_circle / ring / stroke_line / plot(cover)
 //   blend(dst,src,cover)                             per-pixel alpha, which is what a shadow is
 //
-// There is NO blur, no shadow primitive, no multi-stop gradient and no transform in the CPU
-// rasterizer the app draws with. So:
+// THERE IS NO MULTI-STOP GRADIENT AND NO TRANSFORM in the CPU rasterizer the app draws with, so:
+//
+// CORRECTION, 27 Dec 2026: this header used to say there was also no blur and no shadow primitive,
+// and that was false when it was written. engine/gpu/gfx.llvm.ruu has had gfx::shadow_round_rect -
+// a silhouette, a two-pass gaussian blur and a geometry-keyed cache - and gfx::blur_region besides.
+// The app believed the sentence, hand-rolled the stack below, and paid 6.2 ms of a 24 ms frame for
+// it; after the shadow's blit became one native call per row, one gfx::shadow_round_rect costs
+// 1.1 ms where twenty of the hand-rolled stack cost 205 ms. The stack is kept because switching is
+// a visual decision for the app's owner, not a performance one: the primitive and the stack do not
+// produce identical pixels.
+//
+// So:
 //
 //   shadow   a stack of translucent rounded rects, each one lower and wider than the last. At these
 //            radii that reads as a soft shadow, and it is a real stack of blended pixels rather than
