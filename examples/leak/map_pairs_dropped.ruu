@@ -1,0 +1,26 @@
+// THE MAP'S KEYS SURVIVE A DROPPED PAIRS VEC. `collections::map_pairs` builds a 16-byte pair block per
+// entry and used to store the MAP's own key pointer in the pair's first word - a borrow one level
+// down inside a block the Vec does own, which is the hardest kind to see. It copies now, for the same
+// reason map_keys does: std_vec_push_ptr owns what it is given, with no borrowing caller to remember.
+// The assertion is the map's, not the Vec's: after the pairs Vec is dropped the keys are still right.
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  var m = collections::map_new();
+  m = collections::map_set(m, "alpha", 1);
+  m = collections::map_set(m, "beta", 2);
+  while i < n {
+    {
+      var ps = collections::map_pairs(m);
+      acc += len(ps) as int64;
+    };
+    var again: Vec<string> = collections::map_keys(m);
+    if again[0] == "alpha" { acc += 2; }
+    if again[1] == "beta" { acc += 4; }
+    i += 1;
+  }
+  print("done map-pairs {n} {acc}");
+  return core::ok(());
+}

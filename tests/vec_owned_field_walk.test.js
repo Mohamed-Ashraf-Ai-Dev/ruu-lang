@@ -76,7 +76,16 @@ test('a bound element read through its owned field gets the field walk', () => {
   assert.match(ll, /call void @ruu_rt_vec_free_elems_fields\(ptr/);
 });
 
-test('a string field keeps the conservative free', () => {
+// THIS TEST'S OLD ANSWER WAS "NO FIELDS WALK", AND THE STORE'S COPY IS WHY IT MOVED. A static
+// literal used to leave the element's string field pointing into constant data, so freeing it would
+// abort and the conservative element walk was right. The container ownership rule duplicates the
+// string at the store, so the element owns a heap copy and the element-FIELDS walk frees it and then
+// the element block. Measured, both sides, LD_PRELOAD exact counter on this shape:
+//   before (80a41756): elems 1, elemFields 0, 7 allocations, LIVE total=1 bytes=4096, exit 0
+//   after  (this tree): elems 0, elemFields 1, 8 allocations - the string copy - LIVE total=1
+//                       bytes=4096, exit 0, no abort under MALLOC_CHECK_=3
+// Flat on both sides: the same pair with a different holder, not a leak turned on.
+test('a string field gets the fields walk, because the store copied the string into a block the element owns', () => {
   const ll = ir([
     'struct S {',
     '  name: string,',
@@ -88,5 +97,6 @@ test('a string field keeps the conservative free', () => {
     '  print("n={v.len()}");',
     '}',
   ].join('\n'));
-  assert.doesNotMatch(ll, /call void @ruu_rt_vec_free_elems_fields\(ptr/);
+  assert.match(ll, /call void @ruu_rt_vec_free_elems_fields\(ptr/);
+  assert.doesNotMatch(ll, /call void @ruu_rt_vec_free_elems\(ptr/);
 });
