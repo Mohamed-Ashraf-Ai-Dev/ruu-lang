@@ -41,11 +41,22 @@ LOG="$SHOTS/log.txt"
 : > "$LOG"
 
 say() { printf '%s\n' "$*" | tee -a "$LOG"; }
-fail() { say "FAIL $*"; say "NAQL-DEVICE: exit 1 RED ($*)"; exit 1; }
+fail() {
+  say "FAIL $*"
+  say "NAQL-DEVICE: exit 1 RED ($*)"
+  echo "::error::NAQL-DEVICE RED: $*"
+  # THE APP'S OWN ACCOUNT, ON THE PATH THAT NEEDS IT. This dump used to happen only after a completed
+  # transfer, which is the one outcome that does not need it, so a RED on the transfer arrived with no
+  # app logcat at all and a failed dial could not be told from a refused one.
+  adb logcat -d -s ruu:I > "$SHOTS/logcat-fail.txt" 2>/dev/null || true
+  say "app logcat on failure: $SHOTS/logcat-fail.txt ($(wc -l < "$SHOTS/logcat-fail.txt" 2>/dev/null || echo 0) lines)"
+  tail -n 20 "$SHOTS/logcat-fail.txt" 2>/dev/null | tee -a "$LOG" || true
+  exit 1
+}
 # A precondition is not the app: it is the harness being unable to measure it. exit 2 is the contract
 # the CI hook reads (tools/ci-device-run.sh uses the same three states), and the word PRECONDITION is
 # in the line so the job's summary can quote it.
-precondition() { say "PRECONDITION $*"; say "NAQL-DEVICE: exit 2 PRECONDITION ($*)"; exit 2; }
+precondition() { say "PRECONDITION $*"; say "NAQL-DEVICE: exit 2 PRECONDITION ($*)"; echo "::error::NAQL-DEVICE PRECONDITION: $*"; exit 2; }
 
 say "package $PKG, port $PORT, $BYTES bytes"
 
@@ -119,6 +130,37 @@ if [ ! -f "$SHOTS/recv.json.up" ]; then
 fi
 say "node receiver listening on 0.0.0.0:$PORT"
 
+# 2b. IS THE HOST REACHABLE FROM INSIDE THE DEVICE AT ALL? A receiver listening on the host is not the
+# same fact as a connection to it: the emulator reaches the host at 10.0.2.2 through a NAT, and if that
+# path is closed a transfer cannot happen whatever the app does, and a RED would be about the machine.
+# The probe gets its OWN listener and its own port so it cannot disturb the receiver's connection state,
+# and it dials the same address the app will dial.
+PROBE_PORT=$(( PORT + 1 ))
+PROBE="unavailable"
+rm -f "$SHOTS/probe.up"
+node -e 'const net=require("node:net"),fs=require("node:fs");const p=Number(process.argv[1]),u=process.argv[2];const s=net.createServer(c=>c.destroy());s.listen(p,"0.0.0.0",()=>fs.writeFileSync(u+".up","listening"));setTimeout(()=>process.exit(0),30000)' "$PROBE_PORT" "$SHOTS/probe" &
+PROBE_PID=$!
+for _ in $(seq 1 50); do [ -f "$SHOTS/probe.up" ] && break; sleep 0.2; done
+if [ ! -f "$SHOTS/probe.up" ]; then
+  PROBE="no-listener"
+elif adb shell "nc -w 3 10.0.2.2 $PROBE_PORT < /dev/null" >/dev/null 2>&1; then
+  PROBE="connected"
+elif adb shell "toybox nc -w 3 10.0.2.2 $PROBE_PORT < /dev/null" >/dev/null 2>&1; then
+  PROBE="connected"
+elif ! adb shell "command -v nc || toybox --long | grep -q nc" >/dev/null 2>&1; then
+  PROBE="unavailable"
+else
+  PROBE="no-connection"
+fi
+kill "$PROBE_PID" 2>/dev/null || true
+say "reachability probe: tcp 10.0.2.2:$PROBE_PORT from inside the device = $PROBE"
+echo "::notice::NAQL-DEVICE probe: tcp 10.0.2.2:$PROBE_PORT from inside the emulator = $PROBE"
+case "$PROBE" in
+  connected) : ;;
+  unavailable) say "the device has no nc, so reachability was not measured; the transfer is attempted anyway and its result stands on its own" ;;
+  *) precondition "a plain TCP connect from inside the emulator to the host at 10.0.2.2:$PROBE_PORT did not succeed ($PROBE), so the transfer was never possible and nothing about the app was measured" ;;
+esac
+
 # 3. the file the phone is to send, in the app's own directory, and the peer address seeded so the
 #    run does not depend on a keyboard
 # QUOTED FOR THE DEVICE, NOT FOR THIS SHELL. `adb shell run-as PKG sh -c 'a; b'` sends the argv
@@ -146,9 +188,9 @@ adb shell am force-stop "$PKG"
 launch=$("$ADB" shell am start -W -n "$PKG/$ACTIVITY" 2>&1 | tr -d '\r')
 printf '%s\n' "$launch" >> "$LOG"
 case "$launch" in
-  *Error*) fail "am start failed: $(printf '%s' "$launch" | head -1)" ;;
+  *Error*) fail "am start failed: ${launch%%$'\n'*}" ;;
 esac
-TOTAL_TIME=$(printf '%s\n' "$launch" | sed -n 's/^TotalTime: *\([0-9][0-9]*\)$/\1/p' | head -1)
+TOTAL_TIME=$(printf '%s\n' "$launch" | awk 'match($0,/^TotalTime: *[0-9]+/){v=substr($0,RSTART,RLENGTH); sub(/^TotalTime: */,"",v)} END{print v}')
 [ -n "$TOTAL_TIME" ] || say "OPEN SPLIT: am start -W printed no TotalTime line, so the launcher half is unmeasured"
 sleep 4
 adb shell screencap -p /sdcard/naql-home.png && adb pull /sdcard/naql-home.png "$SHOTS/home.png" >/dev/null 2>&1
@@ -167,7 +209,10 @@ say "captured home"
 #
 # A tap that cannot be placed is a measurement that cannot be made, so a missing surface or window
 # frame is a PRECONDITION (exit 2) and not a guess.
-SURF=$(adb logcat -d -s ruu:I 2>/dev/null | grep -o 'surface [0-9]*x[0-9]*' | tail -1)
+# ONE read of logcat, then awk over the file: `adb logcat | grep | tail` and `grep | head` leave a
+# writer on a closed pipe, which is where "grep: write error: Broken pipe" came from.
+adb logcat -d -s ruu:I > "$SHOTS/logcat-start.txt" 2>/dev/null || true
+SURF=$(awk 'match($0,/surface [0-9]+x[0-9]+/){v=substr($0,RSTART,RLENGTH)} END{print v}' "$SHOTS/logcat-start.txt")
 SURF_W=$(printf '%s' "$SURF" | sed -n 's/^surface \([0-9]*\)x[0-9]*$/\1/p')
 SURF_H=$(printf '%s' "$SURF" | sed -n 's/^surface [0-9]*x\([0-9]*\)$/\1/p')
 [ -n "${SURF_W:-}" ] && [ -n "${SURF_H:-}" ] || precondition "the app printed no 'surface WxH' line, so the tap targets cannot be computed"
@@ -187,6 +232,8 @@ TAP_X=$(( SURF_W / 2 ))
 HOME_Y=$(( $(kw "$SURF_W" 420) + $(kw "$SURF_W" 340) / 2 + FRAME_TOP ))
 SEND_Y=$(( GO_Y + GO_H / 2 + FRAME_TOP ))
 say "surface ${SURF_W}x${SURF_H}, window top ${FRAME_TOP}: home send card (${TAP_X},${HOME_Y}), send button (${TAP_X},${SEND_Y}), button surface y ${GO_Y}..$(( GO_Y + GO_H ))"
+# An annotation as well as a line, because a line inside the artifact costs a round trip to read.
+echo "::notice::NAQL-DEVICE taps: surface ${SURF_W}x${SURF_H} top ${FRAME_TOP} home ${TAP_X},${HOME_Y} send ${TAP_X},${SEND_Y} button y ${GO_Y}..$(( GO_Y + GO_H )); all surface lines: $(awk 'match($0,/surface [0-9]+x[0-9]+/){printf "%s ", substr($0,RSTART,RLENGTH)}' "$SHOTS/logcat-start.txt")"
 adb shell input tap "$TAP_X" "$HOME_Y" >/dev/null      # "إرسال ملف"
 sleep 1
 adb shell input tap "$TAP_X" "$SEND_Y" >/dev/null      # "ابعت"
@@ -211,7 +258,7 @@ say "node's digest of the stream $NODE_SHA"
 adb logcat -d -s ruu:I > "$SHOTS/logcat.txt" 2>/dev/null || true
 grep -m1 'naql faces' "$SHOTS/logcat.txt" | tee -a "$LOG" || fail "the app printed no faces line"
 grep -m1 'naql sent bytes=' "$SHOTS/logcat.txt" | tee -a "$LOG" || fail "the app printed no sent line"
-APP_SHA=$(grep -m1 -o 'digest=[0-9a-f]*' "$SHOTS/logcat.txt" | head -1 | cut -d= -f2)
+APP_SHA=$(awk 'match($0,/digest=[0-9a-f]+/){if(v=="")v=substr($0,RSTART+7,RLENGTH-7)} END{print v}' "$SHOTS/logcat.txt")
 say "the app's own digest $APP_SHA"
 [ "$APP_SHA" = "$SENT_SHA" ] || fail "the phone's digest is not the file's digest"
 grep -q 'bitmap=0' "$SHOTS/logcat.txt" || fail "the app fell back to the bitmap font"
@@ -219,7 +266,7 @@ grep -q 'bitmap=0' "$SHOTS/logcat.txt" || fail "the app fell back to the bitmap 
 # the open split, written to the evidence directory so it survives the log: a number for what the
 # launcher measured and a number for what the app measured, never one number standing for both, and
 # the word NOT MEASURED rather than a blank when one of them did not appear.
-OPEN_MS=$(grep -m1 -o 'naql open_ms=[0-9]*' "$SHOTS/logcat.txt" | head -1 | cut -d= -f2)
+OPEN_MS=$(awk 'match($0,/naql open_ms=[0-9]+/){if(v=="")v=substr($0,RSTART+13,RLENGTH-13)} END{print v}' "$SHOTS/logcat.txt")
 {
   echo "TotalTime (launcher: process start, dex load, .so load, wrapper, first frame): ${TOTAL_TIME:-unmeasured} ms"
   echo "naql open_ms (the app, from the first frame after Ruu code starts):            ${OPEN_MS:-unmeasured} ms"
