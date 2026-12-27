@@ -31,7 +31,7 @@ concurrency:
 
 jobs:
   emulator:
-    runs-on: ubuntu-24.04-arm
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -57,13 +57,22 @@ jobs:
         run: |
           set -euo pipefail
           opts="-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim"
-          if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
-            echo "accelerator: kvm (/dev/kvm is present and writable)"
-          else
-            opts="$opts -accel off"
-            echo "EMU_BOOT_CAP_MULT=4" >> "$GITHUB_ENV"
-            echo "accelerator: tcg (-accel off; /dev/kvm is absent or not writable)"
-          fi
+          # THE ACCELERATOR IS A PROPERTY OF THE HOST, and this workflow now asks for two of them.
+          # Linux has no /dev/kvm on a hosted arm64 runner, so it is told -accel off and runs TCG.
+          # macOS does not use KVM at all: the emulator uses Hypervisor.framework, which is the
+          # default there, and -accel off would throw that away. So the fallback is Linux-only.
+          case "${RUNNER_OS:-}" in
+            Linux)
+              if [ -e /dev/kvm ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+                echo "accelerator: kvm (/dev/kvm is present and writable)"
+              else
+                opts="$opts -accel off"
+                echo "EMU_BOOT_CAP_MULT=4" >> "$GITHUB_ENV"
+                echo "accelerator: tcg (-accel off; /dev/kvm is absent or not writable)"
+              fi ;;
+            *)
+              echo "accelerator: the host default (RUNNER_OS=${RUNNER_OS:-<unset>}; no KVM on this platform, HVF on macOS)" ;;
+          esac
           echo "EMU_OPTS=$opts" >> "$GITHUB_ENV"
           echo "EMU_OPTS=$opts"
 
@@ -72,14 +81,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/zig
-          key: zig-0.17.1-linux-aarch64
+          key: zig-0.17.1-macos-aarch64
 
       - name: Install zig
         if: steps.zig-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p "$HOME/zig"
-          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$HOME/zig" --strip-components=1
 
       - name: Put zig on the path
@@ -94,13 +103,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/android-ndk-r27c
-          key: ndk-r27c-linux
+          key: ndk-r27c-darwin
 
       - name: Install the Android NDK
         if: steps.ndk-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          curl -fsSL -o "$RUNNER_TEMP/ndk.zip" https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
+          curl -fsSL -o "$RUNNER_TEMP/ndk.zip" https://dl.google.com/android/repository/android-ndk-r27c-darwin.zip
           unzip -q "$RUNNER_TEMP/ndk.zip" -d "$HOME"
 
       - name: Point the toolchain at the NDK
@@ -116,7 +125,7 @@ jobs:
             compiler/backend/vendor/sheenbidi/*.a
             compiler/backend/vendor/text/*.a
             compiler/backend/vendor/sqlite/*.a
-          key: vendor-linux-arm64-0.17.1-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
+          key: vendor-macos-0.17.1-${{ hashFiles('compiler/backend/vendor/**/build.sh', 'compiler/backend/vendor/**/*.c', 'compiler/backend/vendor/**/*.h', 'compiler/backend/vendor/**/*.cc', 'compiler/backend/vendor/**/*.hh') }}
 
       # text:: links vendored C libraries, and a cross target refuses to build without its
       # archive, so the archives are built here instead of being committed. stb (img::) is
@@ -182,7 +191,7 @@ jobs:
           # One APK built the way a real app is built: no --report-gate.
           node bin/ruu.js build android engine/gpu/android/gpu_main.ruu --package=dev.ruu.nogate --name="Ruu NoGate" --version-code=51 --out=out/nogate
           ls -l out out/nogate
-          sha256sum out/*.apk out/nogate/*.apk
+          shasum -a 256 out/*.apk out/nogate/*.apk
 
       - name: Assert the report gate is opt-in
         run: |
