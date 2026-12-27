@@ -257,4 +257,47 @@ fn main() {
     + " rgb=" + hrgb + " rgb_clip=" + hrgb_clip + " rgb_fp=" + hrgb_fp
     + " tex_presents=" + to_string(unsafe { ruu_gfx_tex_presents() })
     + " tex_reuse=" + to_string(unsafe { ruu_gfx_tex_reuse() }));
+
+  // ---- ANIMATION, because a static probe cannot see a tear -------------------------------------
+  // If every frame draws the identical picture then frame N and frame N+1 are the same bytes, and a
+  // fault that shows one frame's rows inside another's is INVISIBLE: the worst tearing driver in the
+  // world would photograph clean, and a probe that never changes cannot tell a stale frame from a
+  // correct one. So the probe animates - a band that moves a fixed number of rows per frame, a row of
+  // blocks whose count encodes the frame number, and a background that alternates - and for every
+  // frame it compares the framebuffer hash with the surface hash taken after the blit and before the
+  // swap. The moving band makes a wrongly uploaded frame show as a discontinuity in the photographs;
+  // the per-frame comparison makes a frame whose surface is not its buffer say so in a number.
+  var frame: int32 = 0;
+  var bad_frames: int32 = 0;
+  var first_bad_frame: int32 = -1;
+  while frame < 60 {
+    if frame % 2 == 0 { gfx::clear(&mut c, gfx::rgb(241, 244, 250)); } else { gfx::clear(&mut c, gfx::rgb(18, 22, 34)); }
+    let band_y: int32 = (frame * 37) % (h - 60);
+    gfx::px_fill_rect(&mut c, 0, band_y, w, band_y + 40, gfx::rgb(220, 40, 40));
+    var k: int32 = 0;
+    while k < (frame % 16) + 1 {
+      gfx::px_fill_rect(&mut c, 20 + k * 40, 20, 20 + k * 40 + 28, 68, gfx::rgb(40, 200, 120));
+      k += 1;
+    }
+    let fb_a = unsafe { ruu_gfx_fb_hash() };
+    unsafe { ruu_gfx_blit(0, 0); }
+    let su_a = unsafe { ruu_gfx_hash() };
+    unsafe { ruu_gfx_swap(); }
+    if fb_a != su_a {
+      bad_frames += 1;
+      if first_bad_frame < 0 { first_bad_frame = frame; }
+    }
+    frame += 1;
+  }
+  print("draw_writers anim frames=" + to_string(frame) + " mismatches=" + to_string(bad_frames)
+    + " first_bad_frame=" + to_string(first_bad_frame));
+
+  // STAY ALIVE, so the app stage's photograph has a frame to photograph. A program that returns the
+  // moment it has printed leaves an empty window: on 27 Dec 2026 the one picture this probe produced
+  // was of a dead app, so the slot that exists to catch a tear held nothing at all.
+  var hold: int64 = 0;
+  while hold < 140 {
+    unsafe { ruu_gfx_sleep(100); }
+    hold += 1;
+  }
 }

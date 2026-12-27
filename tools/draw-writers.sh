@@ -57,7 +57,9 @@ STUB=""
 node bin/ruu.js build tests/draw_writers/main.ruu --backend=llvm --module-root=engine/gpu \
   --link=fb/shim_env.c $STUB --android-gfx --cap=args --out="$BUILD" \
   >>"$LOG" 2>&1 || { say "FAIL: host build"; tail -5 "$LOG"; exit 1; }
-HOST_LINE=$(SHIM_W=1080 SHIM_H=2400 "$BUILD/program" 2>>"$LOG" | grep '^draw_writers ' | tail -1)
+HOST_OUT=$(SHIM_W=1080 SHIM_H=2400 "$BUILD/program" 2>>"$LOG")
+HOST_LINE=$(printf '%s\n' "$HOST_OUT" | grep '^draw_writers size=' | tail -1)
+HOST_ANIM=$(printf '%s\n' "$HOST_OUT" | grep '^draw_writers anim' | tail -1)
 if [ -z "$HOST_LINE" ]; then say "FAIL: the host run printed nothing"; exit 1; fi
 say "HOST  $HOST_LINE"
 field() { printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=//p"; }
@@ -72,6 +74,19 @@ if [ "$(field "$HOST_LINE" bad_rows)" != "0" ]; then
   exit 1
 fi
 say "PASS: host plot == rect and every pixel read back as written"
+
+# The animation on the host: it must be clean, because on the host the surface and the framebuffer
+# are the same buffer and cannot disagree. A mismatch here would mean the harness itself is broken,
+# and it is cheaper to find that out before a device run than during one.
+if [ -z "$HOST_ANIM" ]; then
+  say "RED: the host printed no animation line, so the moving-frame half of the probe did not run"
+  exit 1
+fi
+say "HOST ANIM $HOST_ANIM"
+case "$HOST_ANIM" in
+  *"mismatches=0 "*) say "PASS: every host animated frame had a surface equal to its buffer" ;;
+  *) say "RED: on the host, $HOST_ANIM - a frame's surface was not its buffer, which on one buffer means the harness is wrong"; exit 1 ;;
+esac
 
 if [ -z "$PKG" ] || ! command -v "$ADB" >/dev/null 2>&1 || ! "$ADB" get-state >/dev/null 2>&1; then
   # EXIT 2, NOT 0. This said UNPROVEN and exited 0, so the emulator job printed a green tick over a
@@ -92,7 +107,7 @@ say "== device run ($PKG)"
 DEV_LINE=""
 for _ in $(seq 1 40); do
   sleep 1
-  DEV_LINE=$("$ADB" logcat -d -s ruu:I 2>>"$LOG" | grep -o 'draw_writers .*' | tail -1)
+  DEV_LINE=$("$ADB" logcat -d -s ruu:I 2>>"$LOG" | grep -o 'draw_writers size=.*' | tail -1)
   [ -n "$DEV_LINE" ] && break
 done
 "$ADB" logcat -d -s ruu:I > "$OUT/logcat.txt" 2>>"$LOG" || true
@@ -103,7 +118,8 @@ fi
 say "DEVICE $DEV_LINE"
 
 rc=0
-for k in plot rect span bad_rows fb surface clip fb_clip surface_clip fp fb_fp surface_fp; do
+for k in plot rect span bad_rows fb surface clip fb_clip surface_clip fp fb_fp surface_fp \
+         surface_size guessed rgb rgb_clip rgb_fp tex_presents; do
   h=$(field "$HOST_LINE" "$k"); d=$(field "$DEV_LINE" "$k")
   if [ "$h" = "$d" ]; then say "PASS: $k agrees ($h)"; else say "RED: $k differs - host $h, device $d"; rc=1; fi
 done
@@ -116,4 +132,22 @@ for pair in "fb:surface" "fb_clip:surface_clip" "fb_fp:surface_fp"; do
     say "PASS: on the device $a and $b hold the same picture"
   fi
 done
+# THE ANIMATION. A static probe cannot see a tear: if every frame is the same bytes, a frame carrying
+# another frame's rows looks exactly like a correct one. The probe therefore draws 60 different frames
+# and compares the framebuffer hash with the surface hash for each, and the number that matters is
+# mismatches: a frame whose surface is not its buffer, named by index.
+DEV_ANIM=$("$ADB" logcat -d -s ruu:I 2>>"$LOG" | grep -o 'draw_writers anim .*' | tail -1)
+if [ -z "$DEV_ANIM" ]; then
+  say "RED: the device printed no animation line, so nothing about a moving frame was measured"
+  rc=1
+else
+  say "DEVICE ANIM $DEV_ANIM"
+  anim_field() { printf '%s\n' "$DEV_ANIM" | tr ' ' '\n' | sed -n "s/^$1=//p"; }
+  if [ "$(anim_field mismatches)" = "0" ]; then
+    say "PASS: every one of $(anim_field frames) animated frames had a surface equal to its buffer"
+  else
+    say "RED: $(anim_field mismatches) of $(anim_field frames) animated frames had a surface that was not their buffer, first at frame $(anim_field first_bad_frame)"
+    rc=1
+  fi
+fi
 exit "$rc"
