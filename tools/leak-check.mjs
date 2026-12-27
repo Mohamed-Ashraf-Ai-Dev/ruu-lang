@@ -353,7 +353,21 @@ function rowVerdict(r) {
     // rows from this tool's JSON and the two copies had already drifted. What stays here is the one
     // thing only this tool knows: peak RSS beside a zero row, which is a witness and not a verdict.
     : r.kind === 'bounded' && r.boundedBytes === null ? 'COULD NOT MEASURE EXACTLY'
-    : r.expect === 'freed' && pairIsZero && rssGrew ? 'zero (RSS grew - witness only, see the note below)'
+    // A WRONG ANSWER IS NOT A WITNESS CASE. This branch used to answer before judge() was consulted at
+    // all, so a freed row whose count was zero and whose RSS grew was called green without the shared
+    // judge ever reading its declared answer: `--rows=field-read-on-call-result` with the row declaring
+    // 1,999,001 where the fixture printed 1,999,000 exited 0 and printed "zero (RSS grew)", while the
+    // gate, which judges the same JSON through tools/leak/verdict.mjs, red it. A witness that answers
+    // IN PLACE OF the judge is a comparator that can pass without comparing. The witness still replaces
+    // the word "zero" on a clean row; it does not get to hide a red one.
+    //
+    // THE FLOOR, SAID OUT LOUD, because the filter below is a RATIO and a ratio of a quantity that can be
+    // zero has no floor: `perIter > WITNESS_RATIO * Math.max(bytesPer, 0)` reduces to `perIter > 0` on a
+    // freed row, whose counted bytes are zero by definition, so on those rows the only real floor is the
+    // 8 B/iteration bar. That is why the witness is a note about the instrument and never a verdict, and
+    // why it must not answer before the judge: on a clean row the same program read +30.7, +47.1, +92.2
+    // and -75.8 B/iteration across four runs against 9.2-9.7 MB peaks, so the bar is a coin toss there.
+    : r.expect === 'freed' && pairIsZero && rssGrew && !r.answerWrong ? 'zero (RSS grew - witness only, see the note below)'
     : judge(r);
 }
 for (const r of rows) r.verdict = rowVerdict(r);
@@ -490,7 +504,7 @@ const accounted = new Set([...vacuous, ...refused, ...didNotRun]);
 const unjudged = native.filter((r) => typeof r.verdict !== 'string');
 const programRed = native.filter((r) => typeof r.verdict === 'string' && !accounted.has(r) && !GREEN_VERDICT.test(r.verdict));
 for (const r of rssWitness) {
-  const note = `${r.shape}: peak RSS grew ${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} B counted - more than ${WITNESS_RATIO}x, so the two instruments describe different programs; the counter is the verdict for this row`;
+  const note = `${r.shape}: peak RSS grew ${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} B counted - ${r.bytesPer > 0 ? `more than ${WITNESS_RATIO}x the counted bytes` : `the ratio has no floor when the counted bytes are zero, so the ${threshold} B/iteration bar is the only floor here`}, so the two instruments describe different programs; the counter is the verdict for this row`;
   if (json) console.error(`note: ${note}`); else console.log(`note: ${note}`);
 }
 // A VACUOUS ROW IS NAMED, ON ITS OWN LINE. The summary said how many and the exit code said
