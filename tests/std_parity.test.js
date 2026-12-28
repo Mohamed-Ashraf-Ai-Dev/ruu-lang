@@ -384,7 +384,7 @@ async function one(i, [setup, obs]) {
   return { a: { ...a, o: norm(a.o), e: norm(a.e) }, j: { ...j, o: norm(j.o), e: norm(j.e) } };
 }
 
-// One program per native is 201 builds, which is more wall clock than one test file gets on a
+// One program per native is 243 builds, which is more wall clock than one test file gets on a
 // single-core box. RUU_PARITY_SHARD=a/b runs a slice; the coverage assertion below is unaffected
 // because it counts the TABLE, not the slice. Unset means every case.
 const ALL_KEYS = Object.keys(CASES).sort();
