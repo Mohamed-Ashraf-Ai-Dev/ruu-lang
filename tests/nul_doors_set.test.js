@@ -48,15 +48,27 @@ test('the fourteen conversions are all there, each with the shared sentence', ()
 test('the code appears at exactly the doors and in exactly the three shared definitions', () => {
   const code = 'std::nul_in_string';
   const count = (p) => read(p).split(code).length - 1;
+  // A CENSUS OVER SOURCE TEXT HAS TO KNOW WHAT IS CODE AND WHAT IS PROSE. The four assertions below
+  // say "this file must not carry its own literal", and a comment explaining the rule is not a door:
+  // the patch that put the NUL check after the UTF-8 decode explained itself in a comment that named
+  // the code, and this test counted the comment as a door and went red on the code it was protecting.
+  // Stripping comments before counting leaves every count above untouched - the comment in
+  // std/values.js is still counted by `count` - and makes the four "must be zero" assertions about
+  // code rather than about text. The alternative, rewording prose so a search stops seeing it, makes
+  // the census greener and the code no better, and visits the same wall on the next comment.
+  const codeOnly = (p) => read(p).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  const countCode = (p) => codeOnly(p).split(code).length - 1;
   assert.equal(count('compiler/backend/llvm.js'), 7, 'seven C doors, all naming the code once');
   assert.equal(count('compiler/backend/runtime.js'), 1, 'the runtime helper, and no door re-typing it');
   assert.equal(count('std/values.js'), 2, 'the std helper and the comment that names it');
   for (const p of ['std/binary.js', 'std/filesystem.js', 'std/network.js', 'std/registry.js']) {
-    assert.equal(count(p), 0, `${p} must go through nulRefusal, not carry its own literal`);
+    assert.equal(countCode(p), 0, `${p} must go through nulRefusal, not carry its own literal in code`);
   }
   // The whole tree, so a new file cannot slip a door in beside these.
-  const tree = ['std/binary.js', 'std/filesystem.js', 'std/network.js', 'std/registry.js', 'std/values.js',
-    'compiler/backend/runtime.js', 'compiler/backend/llvm.js'].reduce((n, p) => n + count(p), 0);
+  const tree = ['std/values.js', 'compiler/backend/runtime.js', 'compiler/backend/llvm.js']
+    .reduce((n, p) => n + count(p), 0)
+    + ['std/binary.js', 'std/filesystem.js', 'std/network.js', 'std/registry.js']
+      .reduce((n, p) => n + countCode(p), 0);
   assert.equal(tree, 10, 'seven C doors + the two JS helpers + the comment that names the code');
 });
 
