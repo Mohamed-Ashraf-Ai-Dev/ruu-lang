@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// tools_replay: the registry that records what a tool did, and the one that answers from the
+// transcript instead of doing it again.
+//
+// WHY THIS IS A MODULE AND NOT A PARAGRAPH IN THE DOCS. Replaying a tool run with the REAL registry
+// runs the real tool: a tool that sends an email or charges a card does it a second time, during what
+// looked like a harmless replay, and it will not look like a bug - it will look like the replay
+// worked. A comment saying "use a stub when replaying" is a guard someone has to remember; these two
+// functions are the guard, and the recipe is one call.
+//
+// IT LIVES HERE AND NOT IN `tools` BECAUSE IT NEEDS A TRANSCRIPT. `tools` imports `agents` and nothing
+// else, so a program that only wants a registry never links fs. This module imports agent_replay,
+// which reads and writes a file, and a program that wants deterministic tool runs imports it on
+// purpose.
+//
+// WHY THE STUB NEEDS THE SESSION: the recorded RESULT is what makes the replayed conversation
+// identical to the recorded one. A stub that answered with a fixed marker would hand the model a
+// different conversation than it saw, and the next model step would diverge - the replay would fail
+// at exactly the point it was supposed to prove. So a tool step is recorded like a model step: kind
+// "tool", payload the arguments, result what the handler returned.
+import agents;
+import tools;
+import agent_replay;
+
+// The registry that records: every handler runs for real, and its arguments and result are written to
+// the transcript, one step per call.
+pub fn record_registry(s: &mut agent_replay::Session, r: &tools::Registry) -> tools::Registry {
+  var out = tools::new();
+  let all = tools::all(r);
+  var i: uint64 = 0;
+  while i < all.len() {
+    let t = all[i];
+    let name = t.name;
+    let desc = t.description;
+    let schema = t.schema;
+    let inner = t.run;
+    tools::add(&mut out, tools::tool(name, desc, schema, |args: string| -> Result<string> {
+      let step = agent_replay::request(s, "tool", name + ":" + args)?;
+      let result = inner(args)?;
+      return agent_replay::response(s, step, result);
+    }));
+    i += 1;
+  }
+  return out;
+}
+
+// The registry that does NOT: every handler answers with what the transcript recorded and calls
+// nothing. Same names, descriptions and schemas, so the model is offered the same tools and sees the
+// same results; nothing outside the transcript happens.
+pub fn stub_registry(s: &mut agent_replay::Session, r: &tools::Registry) -> tools::Registry {
+  var out = tools::new();
+  let all = tools::all(r);
+  var i: uint64 = 0;
+  while i < all.len() {
+    let t = all[i];
+    let name = t.name;
+    let desc = t.description;
+    let schema = t.schema;
+    tools::add(&mut out, tools::tool(name, desc, schema, |args: string| -> Result<string> {
+      let step = agent_replay::request(s, "tool", name + ":" + args)?;
+      return agent_replay::response(s, step, "");
+    }));
+    i += 1;
+  }
+  return out;
+}

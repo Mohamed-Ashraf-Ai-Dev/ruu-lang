@@ -1092,10 +1092,72 @@ a step the transcript does not have, a transcript with steps the run never asked
 step named (`replay::diverged`, `replay::short`, `replay::extra`), because a replay that tolerated a
 mismatch would be a test that passes for the wrong run.
 
-WHAT THIS DOES NOT DO, so nobody assumes it is broken rather than absent: no streaming (the HTTP client
-returns a whole body, and a streamed reply is a client that writes its own transport), and no tool
-calling - `agent_tool` already turns a parameter struct into a schema, and wiring those into a
-completion loop is the next piece of work rather than a half-done one here.
+WHAT THIS DOES NOT DO, so nobody assumes it is broken rather than absent: no streaming - the HTTP client
+returns a whole body, and a streamed reply is a client that writes its own transport. Tool calling
+lives next door in `tools` (below), because a program that only wants to talk to a model should not
+link a registry.
+
+## Bundled Ruu modules: `tools`
+
+`tools` is the registry a model's tool calls run against, and the loop that runs them. It imports
+`agents` and never the other way, so the conversation type stays the base and a program that does not
+use tools never links this module.
+
+```ruu check
+import agents;
+import tools;
+
+fn add_run(args: string) -> Result<string> {
+  let v = json::parse(args)?;
+  let a = json::as_int(json::get(v, "a") ?? json::int(0))?;
+  let b = json::as_int(json::get(v, "b") ?? json::int(0))?;
+  return core::ok(to_string(a + b));
+}
+
+fn scripted(c: &agents::Conversation) -> Result<agents::Reply> {
+  if agents::len(c) == 1 {
+    var calls: Vec<agents::ToolCall> = Vec::new();
+    calls.push(agents::call("add", "\{\"a\":2,\"b\":40\}"));
+    return core::ok(agents::reply_calls("", calls));
+  }
+  return core::ok(agents::reply("the answer is 42"));
+}
+
+fn main() -> Result<()> {
+  var reg = tools::new();
+  tools::add(&mut reg, tools::tool("add", "add two integers", "SCHEMA", add_run));
+  var c = agents::new("be brief");
+  agents::user(&mut c, "what is 2 + 40?");
+  let answer = tools::run(&mut c, scripted, &reg, 4)?;
+  print(answer);
+  return core::ok(());
+}
+```
+
+ONE SHARED HANDLER SIGNATURE, AND IT IS THE WHOLE DESIGN: every handler is
+`fn(string) -> Result<string>` - the arguments arrive as the provider wrote them, the result leaves as
+text - so a registry is a `Vec<Tool>` whatever the tools' parameter structs are, and dispatch is a
+lookup by name. No trait object, which matters because a trait object over an enum does not build on
+llvm or wasm. The typed-ness lives inside each handler, where the checker still enforces it: a handler
+parses its own arguments with `json::` and calls its own function with a real struct. `agent_tool`
+builds the schema from that same struct, so the schema and the handler cannot drift.
+
+THE LOOP IS BOUNDED, and that is not a nicety: a loop with no bound is a hang, and a hang in an agent
+library is the worst failure shape there is because it looks like a slow model. `run(c, client,
+registry, max_steps)` refuses when the budget runs out and NAMES THE LAST CALL it made, and a tool that
+is not registered is refused with the list of what is registered - because a model calling a tool that
+does not exist is the most common failure in a loop, and "no such tool" alone leaves the reader
+guessing between a typo and a tool that was never added.
+
+EVERY TOOL CALL AND EVERY RESULT LANDS IN THE CONVERSATION as its own `Role::Tool` turn, which is what
+makes a recorded run replay end to end: a model call, a tool call, the tool's result, the next model
+call. `agents_replay` records the whole reply - its text and the calls it asked for - so a replay sees
+the same turns the model did. What a replay does NOT do is skip the tool: the handler runs again,
+because the transcript records what the model said, not what the tool did. Replaying with the real
+registry runs the real tool, so replaying a run that charged a card charges the card again; that is why
+`tools::all` exists and `tools_replay::stub_registry` builds a registry from it whose every handler
+answers with a recorded marker and calls nothing. A tool that touches no world needs no stub, and
+proves itself deterministic by producing the same turn twice.
 
 ## Bundled Ruu modules: `fmath`, `colls`
 

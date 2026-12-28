@@ -28,6 +28,11 @@ function program(name, source) {
 
 // cwd is the temp dir so a program that writes a transcript writes it inside the interpreter's
 // filesystem root: fs:: is confined to the runtime cwd, and a path outside it is refused (by design).
+// A transcript field is escaped (backslash, tab, newline) and, for a model step, holds the whole
+// reply as JSON. This reads one back the way a person would: unescape in ONE pass, then parse.
+const unescapeField = (s) => s.replace(/\\(.)/g, (m, c) => (c === 'n' ? '\n' : c === 't' ? '\t' : c));
+const resultField = (line) => unescapeField(line.split('\t')[2] ?? '');
+
 const run = (file) => spawnSync(process.execPath, [ruu, 'run', file], { encoding: 'utf8', timeout: 120000, cwd: dir });
 const build = (file, backend, out) => spawnSync(process.execPath, [ruu, 'build', file, `--backend=${backend}`, `--out=${out}`], { encoding: 'utf8', timeout: 180000 });
 
@@ -141,7 +146,11 @@ test('a recorded run replays from the transcript alone, and a different run dive
   const lines = readFileSync(transcript, 'utf8').trim().split('\n');
   assert.equal(lines.length, 1);
   assert.match(lines[0], /^model\t/, lines[0]);
-  assert.match(lines[0], /\treply one$/, lines[0]);
+  // The result is the whole reply as JSON: its text AND its calls, because a replay that dropped the
+  // calls would reproduce a conversation the model never had.
+  const recorded = JSON.parse(resultField(lines[0]));
+  assert.equal(recorded.text, 'reply one');
+  assert.deepEqual(recorded.calls, []);
 });
 
 // The shipped HTTP client, against a server this test starts. It is the one client that needs a
@@ -227,8 +236,212 @@ test('a reply with paragraphs, a tab and a backslash round-trips through record 
   // And the transcript itself is ONE line: the newlines and tabs are escaped, not raw.
   const text = readFileSync(transcript, 'utf8');
   assert.equal(text.trim().split('\n').length, 1, `the transcript must be one line, got:\n${text}`);
-  assert.match(text, /\\n\\nsecond\\tparagraph/, text);
-  assert.match(text, /third \\\\ backslash/, text);
+  // Read it back the way a person would and compare the exact string: three paragraphs, a tab, and a
+  // backslash, unchanged. This is the assertion that would fail if the escaping were lossy, and it
+  // is stronger than looking for the escape sequences in the file.
+  const line = text.trim();
+  assert.equal(JSON.parse(resultField(line)).text,
+    'first paragraph.\n\nsecond\tparagraph with a tab.\n\nthird \\ backslash.');
+});
+
+// ---- tool calling: the registry, the loop, and what a model can get wrong ----------------------
+//
+// Every tool test drives the loop with a SCRIPTED client, so the loop, the budget, the dispatch and
+// the unknown-tool refusal are all exercised with no model and no network. The conversation is the
+// script's state: a client that looks at how many turns it has been given needs no state of its own.
+
+const TOOLS_BASE = `import agents;
+import tools;
+
+fn add_run(args: string) -> Result<string> {
+  let v = json::parse(args)?;
+  let a = json::as_int(json::get(v, "a") ?? json::int(0))?;
+  let b = json::as_int(json::get(v, "b") ?? json::int(0))?;
+  return core::ok(to_string(a + b));
+}
+
+fn registry() -> tools::Registry {
+  var r = tools::new();
+  tools::add(&mut r, tools::tool("add", "add two integers", "S", add_run));
+  return r;
+}
+`;
+
+test('a tool call is dispatched, its result becomes a turn, and the loop answers', () => {
+  const r = run(program('tools-ok', TOOLS_BASE + `
+fn scripted(c: &agents::Conversation) -> Result<agents::Reply> {
+  if agents::len(c) == 1 {
+    var calls: Vec<agents::ToolCall> = Vec::new();
+    calls.push(agents::call("add", "\\{\\"a\\":2,\\"b\\":40\\}"));
+    return core::ok(agents::reply_calls("", calls));
+  }
+  return core::ok(agents::reply("the answer is 42"));
+}
+
+fn main() -> Result<()> {
+  let reg = registry();
+  var c = agents::new("be brief");
+  agents::user(&mut c, "what is 2 + 40?");
+  let answer = tools::run(&mut c, scripted, &reg, 4)?;
+  print("answer " + answer);
+  print(agents::transcript(&c));
+  return core::ok(());
+}
+`));
+  assert.equal(r.status, 0, r.stderr);
+  // The tool turn is IN the conversation, which is what makes a recorded run replay end to end.
+  assert.equal(r.stdout, [
+    'answer the answer is 42',
+    'system: be brief',
+    'user: what is 2 + 40?',
+    'assistant: ',
+    'tool: add -> 42',
+    'assistant: the answer is 42',
+    '',
+  ].join('\n'));
+});
+
+test('an unknown tool is refused, and the refusal lists the tools that exist', () => {
+  const r = run(program('tools-unknown', TOOLS_BASE + `
+fn typo(c: &agents::Conversation) -> Result<agents::Reply> {
+  var calls: Vec<agents::ToolCall> = Vec::new();
+  calls.push(agents::call("ad", "\\{\\}"));
+  return core::ok(agents::reply_calls("", calls));
+}
+
+fn main() -> Result<()> {
+  let reg = registry();
+  var c = agents::new("x");
+  agents::user(&mut c, "go");
+  match tools::run(&mut c, typo, &reg, 3) {
+    Ok(_) => { print("unexpected ok"); },
+    Err(e) => { print(e.code + ": " + e.message); },
+  };
+  return core::ok(());
+}
+`));
+  assert.equal(r.status, 0, r.stderr);
+  // A model calling a tool that is not there is the most common failure in a loop, so the refusal
+  // says what IS registered rather than leaving the reader to guess a typo from a missing tool.
+  assert.equal(r.stdout, "tools::unknown: no tool named 'ad' is registered; the registry has: add\n");
+});
+
+test('the loop stops at max_steps and names the last call it made', () => {
+  const r = run(program('tools-budget', TOOLS_BASE + `
+fn greedy(c: &agents::Conversation) -> Result<agents::Reply> {
+  var calls: Vec<agents::ToolCall> = Vec::new();
+  calls.push(agents::call("add", "\\{\\"a\\":1,\\"b\\":1\\}"));
+  return core::ok(agents::reply_calls("", calls));
+}
+
+fn main() -> Result<()> {
+  let reg = registry();
+  var c = agents::new("x");
+  agents::user(&mut c, "go");
+  match tools::run(&mut c, greedy, &reg, 3) {
+    Ok(_) => { print("unexpected ok"); },
+    Err(e) => { print(e.code + ": " + e.message); },
+  };
+  return core::ok(());
+}
+`));
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, "tools::budget: max_steps reached (3) after calling 'add': the model kept asking for tools and the loop stopped here rather than running forever\n");
+});
+
+test('a tool run replays end to end: the model steps come from the transcript', () => {
+  const r = run(program('tools-replay', `import agent_replay;
+import agents_replay;
+` + TOOLS_BASE + `
+fn scripted(c: &agents::Conversation) -> Result<agents::Reply> {
+  if agents::len(c) == 1 {
+    var calls: Vec<agents::ToolCall> = Vec::new();
+    calls.push(agents::call("add", "\\{\\"a\\":2,\\"b\\":40\\}"));
+    return core::ok(agents::reply_calls("", calls));
+  }
+  return core::ok(agents::reply("the answer is 42"));
+}
+
+fn main() -> Result<()> {
+  let reg = registry();
+  var rec = agent_replay::record("run.tsv")?;
+  var c = agents::new("be brief");
+  agents::user(&mut c, "what is 2 + 40?");
+  let a = tools::run(&mut c, agents_replay::record_client(&mut rec, scripted), &reg, 4)?;
+  agent_replay::finish(&mut rec)?;
+
+  var rep = agent_replay::replay("run.tsv")?;
+  var c2 = agents::new("be brief");
+  agents::user(&mut c2, "what is 2 + 40?");
+  let b = tools::run(&mut c2, agents_replay::replay_client(&mut rep), &reg, 4)?;
+  agent_replay::finish(&mut rep)?;
+  print("recorded " + a + " / replayed " + b);
+  print("same conversation " + to_string(agents::transcript(&c) == agents::transcript(&c2)));
+  return core::ok(());
+}
+`));
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'recorded the answer is 42 / replayed the answer is 42\nsame conversation true\n');
+});
+
+// A COMMENT IS NOT A GUARD. Replaying a tool run with the REAL registry runs the real tool - a tool
+// that sends an email does it twice - and it will not look like a bug, it will look like the replay
+// worked. So the stub is a function, and this test is what says it calls nothing: the handler counts
+// its own invocations and the count must not move during the replay.
+test('replaying with the stub registry runs no real tool, and the conversation is still identical', () => {
+  const r = run(program('tools-stub', `import agents;
+import tools;
+import tools_replay;
+import agent_replay;
+import agents_replay;
+
+var CALLS: int64 = 0;
+
+fn add_run(args: string) -> Result<string> {
+  CALLS = CALLS + 1;
+  let v = json::parse(args)?;
+  let a = json::as_int(json::get(v, "a") ?? json::int(0))?;
+  let b = json::as_int(json::get(v, "b") ?? json::int(0))?;
+  return core::ok(to_string(a + b));
+}
+
+fn scripted(c: &agents::Conversation) -> Result<agents::Reply> {
+  if agents::len(c) == 1 {
+    var calls: Vec<agents::ToolCall> = Vec::new();
+    calls.push(agents::call("add", "\\{\\"a\\":2,\\"b\\":40\\}"));
+    return core::ok(agents::reply_calls("", calls));
+  }
+  return core::ok(agents::reply("done"));
+}
+
+fn main() -> Result<()> {
+  var reg = tools::new();
+  tools::add(&mut reg, tools::tool("add", "add", "S", add_run));
+
+  var rec = agent_replay::record("t.tsv")?;
+  var c = agents::new("x");
+  agents::user(&mut c, "go");
+  let recReg = tools_replay::record_registry(&mut rec, &reg);
+  let a = tools::run(&mut c, agents_replay::record_client(&mut rec, scripted), &recReg, 4)?;
+  agent_replay::finish(&mut rec)?;
+
+  var rep = agent_replay::replay("t.tsv")?;
+  var c2 = agents::new("x");
+  agents::user(&mut c2, "go");
+  let stub = tools_replay::stub_registry(&mut rep, &reg);
+  let b = tools::run(&mut c2, agents_replay::replay_client(&mut rep), &stub, 4)?;
+  agent_replay::finish(&mut rep)?;
+  print("recorded " + a + " calls " + to_string(CALLS));
+  print("replayed " + b + " calls " + to_string(CALLS));
+  print("same conversation " + to_string(agents::transcript(&c) == agents::transcript(&c2)));
+  return core::ok(());
+}
+`));
+  assert.equal(r.status, 0, r.stderr);
+  // One real invocation, during the recording. The replay moved the counter by ZERO - that is the
+  // assertion the whole module exists for - and the conversation still came out identical, because
+  // the tool's result is in the transcript rather than in the world.
+  assert.equal(r.stdout, 'recorded done calls 1\nreplayed done calls 1\nsame conversation true\n');
 });
 
 test('agents imports nothing, so importing the conversation type never links a network stack', () => {
@@ -237,4 +450,11 @@ test('agents imports nothing, so importing the conversation type never links a n
   const source = readFileSync(join(root, 'compiler', 'stdruu', 'agents.ruu'), 'utf8');
   const imports = source.split('\n').filter((l) => /^\s*import\s/.test(l));
   assert.deepEqual(imports, [], `agents.ruu must not import anything, found: ${imports.join(', ')}`);
+  // And the tool machinery lives on the far side of that boundary: `tools` imports `agents`, never the
+  // other way, so a program that only wants to talk to a model never links a registry. The day a tool
+  // type moves into agents.ruu, this fails - which is the only thing that would notice.
+  assert.ok(!/struct\s+Tool\b|struct\s+Registry\b/.test(source), 'the tool types belong in tools.ruu, not agents.ruu');
+  const toolSource = readFileSync(join(root, 'compiler', 'stdruu', 'tools.ruu'), 'utf8');
+  const toolImports = toolSource.split('\n').filter((l) => /^\s*import\s/.test(l)).map((l) => l.trim());
+  assert.deepEqual(toolImports, ['import agents;'], `tools.ruu imports only agents, found: ${toolImports.join(', ')}`);
 });

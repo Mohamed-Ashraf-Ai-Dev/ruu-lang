@@ -60,12 +60,47 @@ pub fn unescape(s: string) -> string {
   return out;
 }
 
+// A reply is more than its text: a turn may also ask for tools, and a replay that dropped the calls
+// would reproduce a conversation the model never had - the loop would see an answer where the model
+// asked a question. So the recorded RESULT is the whole reply as JSON, escaped like any other text,
+// and the replay rebuilds it exactly: text and calls, in order.
+fn encode(r: agents::Reply) -> string {
+  var calls: Vec<JsonValue> = Vec::new();
+  var i: uint64 = 0;
+  while i < r.calls.len() {
+    let ck: Vec<string> = Vec::from(["name", "arguments"]);
+    let cv: Vec<JsonValue> = Vec::from([json::str(r.calls[i].name), json::str(r.calls[i].arguments)]);
+    calls.push(json::obj(ck, cv));
+    i += 1;
+  }
+  let keys: Vec<string> = Vec::from(["text", "calls"]);
+  let vals: Vec<JsonValue> = Vec::from([json::str(r.text), json::arr(calls)]);
+  return core::unwrap_or(json::stringify(json::obj(keys, vals)), "");
+}
+
+fn decode(s: string) -> agents::Reply {
+  let v = core::unwrap_or(json::parse(s), json::null());
+  let text = core::unwrap_or(json::as_string(json::get(v, "text") ?? json::str("")), "");
+  var calls: Vec<agents::ToolCall> = Vec::new();
+  let arr = json::get(v, "calls") ?? json::null();
+  var i: uint64 = 0;
+  let n = core::unwrap_or(json::array_len(arr), 0);
+  while i < n {
+    let one = json::at(arr, i) ?? json::null();
+    let nm = core::unwrap_or(json::as_string(json::get(one, "name") ?? json::str("")), "");
+    let args = core::unwrap_or(json::as_string(json::get(one, "arguments") ?? json::str("")), "");
+    calls.push(agents::ToolCall { name: nm, arguments: args });
+    i += 1;
+  }
+  return agents::reply_calls(text, calls);
+}
+
 pub fn record_client(s: &mut agent_replay::Session, inner: fn(&agents::Conversation) -> Result<agents::Reply>) -> fn(&agents::Conversation) -> Result<agents::Reply> {
   return |c: &agents::Conversation| -> Result<agents::Reply> {
     let step = agent_replay::request(s, "model", escape(agents::prompt(c)))?;
     let r = inner(c)?;
-    let recorded = agent_replay::response(s, step, escape(r.text))?;
-    return core::ok(agents::reply(unescape(recorded)));
+    let recorded = agent_replay::response(s, step, escape(encode(r)))?;
+    return core::ok(decode(unescape(recorded)));
   };
 }
 
@@ -73,6 +108,6 @@ pub fn replay_client(s: &mut agent_replay::Session) -> fn(&agents::Conversation)
   return |c: &agents::Conversation| -> Result<agents::Reply> {
     let step = agent_replay::request(s, "model", escape(agents::prompt(c)))?;
     let recorded = agent_replay::response(s, step, "")?;
-    return core::ok(agents::reply(unescape(recorded)));
+    return core::ok(decode(unescape(recorded)));
   };
 }

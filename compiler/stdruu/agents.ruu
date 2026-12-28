@@ -43,20 +43,41 @@ pub struct Conversation {
   turns: Vec<Message>,
 }
 
+// A tool the model asked to call: the name it used and the arguments it produced, as the provider
+// wrote them. The arguments are a JSON object in the provider's own encoding, kept as TEXT here on
+// purpose - this module does not parse a provider's arguments any more than it parses its replies.
+// A tool's handler is where the arguments become typed, and it is the handler that refuses a shape
+// it cannot read.
+pub struct ToolCall {
+  pub name: string,
+  pub arguments: string,
+}
+
 pub struct Reply {
-  // What the model said, which is what `complete` returns and what lands in the history.
+  // What the model said, which is what `complete` returns and what lands in the history. A turn that
+  // only asks for tools says nothing, and an empty text is a normal reply, not a missing one.
   pub text: string,
   // The whole body the client got, kept for a caller that needs the provider's own fields (a token
   // count, a finish reason). A canned client may leave it empty.
   pub raw: string,
+  // The tools the model asked for, in the order it asked. A client that does not understand tool
+  // calls leaves this empty, which is why the constructors below still take no calls.
+  pub calls: Vec<ToolCall>,
 }
 
 pub fn new(system: string) -> Conversation {
   return Conversation { system: system, turns: Vec::new() };
 }
 
-pub fn reply(text: string) -> Reply { return Reply { text: text, raw: "" }; }
-pub fn reply_raw(text: string, raw: string) -> Reply { return Reply { text: text, raw: raw }; }
+pub fn reply(text: string) -> Reply { return Reply { text: text, raw: "", calls: Vec::new() }; }
+pub fn reply_raw(text: string, raw: string) -> Reply { return Reply { text: text, raw: raw, calls: Vec::new() }; }
+
+// A reply that asks for tools. `text` may be empty: a turn that only calls a tool is a normal turn.
+pub fn reply_calls(text: string, calls: Vec<ToolCall>) -> Reply {
+  return Reply { text: text, raw: "", calls: calls };
+}
+
+pub fn call(name: string, arguments: string) -> ToolCall { return ToolCall { name: name, arguments: arguments }; }
 
 pub fn role_name(r: Role) -> string {
   return match r {
@@ -74,6 +95,14 @@ pub fn user(c: &mut Conversation, text: string) {
 // An assistant turn a program adds itself: importing a transcript, or replaying one.
 pub fn assistant(c: &mut Conversation, text: string) {
   c.turns.push(Message { role: Role::Assistant, text: text });
+}
+
+// What a tool answered, as its own turn. Every tool call and every result goes into the conversation
+// so a recorded run replays end to end - a model call, a tool call, the tool's result, the next model
+// call. A tool turn that lived outside the conversation would stop a replay at the first call, which
+// is exactly the point where replay stops being interesting.
+pub fn tool(c: &mut Conversation, name: string, result: string) {
+  c.turns.push(Message { role: Role::Tool, text: name + " -> " + result });
 }
 
 pub fn len(c: &Conversation) -> uint64 { return c.turns.len(); }
