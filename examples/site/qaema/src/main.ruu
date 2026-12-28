@@ -226,18 +226,24 @@ fn draw_card() {
   let bx = MARGIN + 16.0;
   let bw = W - 2.0 * MARGIN - 32.0;
   let by = 194.0;
-  canvas::set_fill(c, track());
-  canvas::fill_round_rect(c, bx, by, bw, 7.0, 3.5);
   let n = bought_count();
   let total = g_items.len() as int64;
-  if total > 0 && n > 0 {
-    let fw = bw * (n as float64) / (total as float64);
-    canvas::set_fill(c, fill_col());
-    canvas::fill_round_rect(c, bx + bw - fw, by, fw, 7.0, 3.5);
+  // NO ITEMS, NO BAR. A bar with nothing to count draws a track that claims a proportion it does not
+  // have - at zero items a reader sees a grey bar and has to work out that it means nothing, and a
+  // sliver of a track reads as a fill at the wrong end. "٠ من ٠" is the count line's job; the bar's is
+  // to show a fraction, and 0 of 0 is not one.
+  if total > 0 {
+    canvas::set_fill(c, track());
+    canvas::fill_round_rect(c, bx, by, bw, 7.0, 3.5);
+    if n > 0 {
+      let fw = bw * (n as float64) / (total as float64);
+      canvas::set_fill(c, fill_col());
+      canvas::fill_round_rect(c, bx + bw - fw, by, fw, 7.0, 3.5);
+    }
+    canvas::set_fill(c, muted());
+    canvas::set_font(c, "400 12px " + face());
+    canvas::fill_text(c, ar_num(n) + " من " + ar_num(total) + " اتشروا", right, 214.0);
   }
-  canvas::set_fill(c, muted());
-  canvas::set_font(c, "400 12px " + face());
-  canvas::fill_text(c, ar_num(n) + " من " + ar_num(total) + " اتشروا", right, 214.0);
 }
 
 fn draw_ring(cx: float64, cy: float64) {
