@@ -156,12 +156,19 @@ let next = 0;
 await Promise.all(Array.from({ length: 6 }, async () => {
   while (next < CASES.length) { const i = next++; results[i] = await one(i, CASES[i]); }
 }));
-// A leak is a Result or an optional reaching a plain value. Result::Ok is in this list because
-// a leak of an Ok is the one that got past it: core::unwrap did not unwrap on the js backend, so
-// `core::unwrap(string::insert(...))` printed `Result::Ok(aXYbc)` where the interpreter printed
-// `aXYbc`, and this regex listed Result::Err and not Result::Ok. Enumerating the shapes a leak can
-// take always misses the next one; this list is a net, not a proof, and the parity test in
-// std_parity.test.js compares the answers instead of looking for shapes.
+// A leak is a Result or an optional reaching a plain value.
+//
+// Result:: here is BELT AND BRACES, NOT A CAUGHT BUG, and it has NO WITNESS. That is deliberate and
+// it is written down so the next reader does not assume something proved it. The defect it was
+// widened for - core::unwrap did not unwrap on the js backend, so `core::unwrap(string::insert(...))`
+// printed `Result::Ok(aXYbc)` where the interpreter printed `aXYbc` - was caught by the stdout
+// comparison above, because the two sides DISAGREED. A case that would demonstrate this regex entry
+// has to be one where both sides leak an Ok identically, and a leak the two sides share is a leak in
+// std itself: a different finding, and none is known. Manufacturing one to justify a line of regex
+// would be backwards.
+// So: this list is a net, not a proof. What it is for is the leak both sides make at once, which no
+// comparison between the two sides can see. The parity test in std_parity.test.js compares answers
+// instead of looking for shapes, and it is the better instrument; this is the second net.
 const LEAK = /\[object Object\]|Result::|StdError|internal error|TypeError|Cannot read propert|undefined/;
 CASES.forEach(([label], i) => {
   test(`std differential: ${label}`, () => {
