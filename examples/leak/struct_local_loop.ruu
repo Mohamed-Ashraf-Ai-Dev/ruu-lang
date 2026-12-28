@@ -1,3 +1,6 @@
+// BUILD WITH --cap=args. This fixture reads os::args, and a build without the capability exits at
+// that call with os::denied and reads 1 block / 288 B, which looks exactly like a flat row. THE TELL:
+// two sizes an order of magnitude apart reading the same bytes is a refusal, not a result.
 // A PLAIN BLOCK'S DECLARED STRUCT LOCAL IS NEVER DROPPED - the smallest shape of the family.
 // Each iteration declares a struct local inside a nested block, reads one field, and lets it go out
 // of scope. Nothing is returned, nothing escapes, no Vec is involved: the only thing that can be

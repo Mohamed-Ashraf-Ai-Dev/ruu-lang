@@ -1,3 +1,6 @@
+// BUILD WITH --cap=args. This fixture reads os::args, and a build without the capability exits at
+// that call with os::denied and reads 1 block / 288 B, which looks exactly like a flat row. THE TELL:
+// two sizes an order of magnitude apart reading the same bytes is a refusal, not a result.
 // INTERACTION PROBE. Every other leak fixture in this suite measures one shape in a program of its
 // own, and that instrument cannot see a defect where a shape's count depends on code that is not the
 // shape. This fixture measures the SAME shape six ways, from one program:

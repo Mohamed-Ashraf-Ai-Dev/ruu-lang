@@ -1,3 +1,6 @@
+// BUILD WITH --cap=args. This fixture reads os::args, and a build without the capability exits at
+// that call with os::denied and reads 1 block / 288 B, which looks exactly like a flat row. THE TELL:
+// two sizes an order of magnitude apart reading the same bytes is a refusal, not a result.
 // THE STRING-FIELD STORE MUST TAKE ITS OWNERSHIP MARK FROM THE VALUE, NOT FROM THE ACT OF STORING.
 // The store arm keeps one flag per string field of a local struct: 0 while the field holds what the
 // declaration or a literal put there, 1 once it holds a heap block this block owns. Setting that flag

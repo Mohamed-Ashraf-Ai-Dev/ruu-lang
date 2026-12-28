@@ -1,3 +1,6 @@
+// BUILD WITH --cap=args. This fixture reads os::args, and a build without the capability exits at
+// that call with os::denied and reads 1 block / 288 B, which looks exactly like a flat row. THE TELL:
+// two sizes an order of magnitude apart reading the same bytes is a refusal, not a result.
 // THE CONTROL for returned_struct_assigned_field.ruu: the same struct, the same assignment, the
 // same read of the field - but built and dropped inside the caller's own loop, so no struct crosses
 // a return. It reads 0.00 blocks / 0.00 B per iteration on 142f4f01 (7 blocks / 4226 B at both

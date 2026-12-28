@@ -1,3 +1,6 @@
+// BUILD WITH --cap=args. This fixture reads os::args, and a build without the capability exits at
+// that call with os::denied and reads 1 block / 288 B, which looks exactly like a flat row. THE TELL:
+// two sizes an order of magnitude apart reading the same bytes is a refusal, not a result.
 // Four ways a bytes local ESCAPES the block it was built in. In each one the binding must NOT be freed
 // at scope end, because something outside still holds the block: freeing it would be a use-after-free,
 // which is worse than the leak. The counter proves the free was withheld: one block a call stays live.

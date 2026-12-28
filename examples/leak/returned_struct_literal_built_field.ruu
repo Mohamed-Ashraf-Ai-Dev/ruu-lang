@@ -1,3 +1,6 @@
+// BUILD WITH --cap=args. This fixture reads os::args, and a build without the capability exits at
+// that call with os::denied and reads 1 block / 288 B, which looks exactly like a flat row. THE TELL:
+// two sizes an order of magnitude apart reading the same bytes is a refusal, not a result.
 // THE SHAPE: a struct RETURNED from a function whose string field is built IN THE LITERAL from a
 // call - `return L { text: to_string(i), n: 0 }` - with no local in between. It is one point of the
 // returned-struct decomposition, and the only one of the four that leaks without an assignment:
