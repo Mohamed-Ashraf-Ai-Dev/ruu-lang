@@ -1,0 +1,11 @@
+// The shape: the big-endian helpers at their extremes. A backend that gets the shift widths wrong is
+// right for small values and wrong for the top bit, which is the worst kind of wrong.
+fn main() {
+  let h = binary::u32_be(4294967295);
+  print(binary::hex_encode(h));
+  print(to_string(binary::u32_from_be(h)));
+  let w = binary::u64_be(18446744073709551615);
+  print(binary::hex_encode(w));
+  print(to_string(binary::u64_from_be(w)));
+  print(binary::hex_encode(binary::u32_be(1)));
+}

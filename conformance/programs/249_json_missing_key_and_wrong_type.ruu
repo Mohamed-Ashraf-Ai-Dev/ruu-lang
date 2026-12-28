@@ -1,0 +1,12 @@
+// The shape: a missing key is none and a wrong type is an Err with a code, not a crash and not a zero.
+// The two are different answers and a backend that conflates them loses the distinction.
+fn main() {
+  match json::parse("{{\"n\": 1, \"s\": \"x\"}}") {
+    Result::Ok(j) => {
+      match json::get(j, "missing") { none => print("missing-none"), some(v) => print("found") }
+      match json::as_int(json::get(j, "s") ?? json::null()) { Result::Ok(n) => print(to_string(n)), Result::Err(e) => print(e.code) }
+      match json::as_string(json::get(j, "s") ?? json::null()) { Result::Ok(s) => print(s), Result::Err(e) => print(e.code) }
+    }
+    Result::Err(e) => print(e.code)
+  }
+}

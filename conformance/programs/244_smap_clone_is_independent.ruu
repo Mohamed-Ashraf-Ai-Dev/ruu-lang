@@ -1,0 +1,12 @@
+// The shape: cloning a string map and then setting a key in the clone leaves the original alone. This is
+// the deep-copy path: a shallow copy shares the entry storage and both maps change together.
+fn main() {
+  var a = collections::smap_new();
+  a = collections::smap_set(a, "x", "one");
+  let b = collections::smap_set(core::clone(&a), "x", "two");
+  let c = collections::smap_set(core::clone(&a), "y", "three");
+  print(collections::smap_get(a, "x") ?? "none");
+  print(collections::smap_get(b, "x") ?? "none");
+  print(to_string(collections::smap_len(a)));
+  print(to_string(collections::smap_len(c)));
+}
