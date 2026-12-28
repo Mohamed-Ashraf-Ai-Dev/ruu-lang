@@ -189,7 +189,7 @@ function isByteElem(t) {
   return !!t && t.k === 'prim' && (t.name === 'uint8' || t.name === 'int8');
 }
 
-class Checker {
+export class Checker {
   constructor(opts = {}) {
     this.file = opts.file ?? null;
     this.diags = [];
