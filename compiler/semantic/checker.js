@@ -3201,7 +3201,7 @@ export class Checker {
         if (LENGTHISH.has(c.name)) hint = '; use len(s) for bytes or string::char_len(s) for characters';
         // Before the near miss: a byte is not a method on a string, and the nearest library name
         // (`byte_len`) answers a different question with a different arity.
-        else if (BYTE_READERS.has(c.name)) hint = '; a string is read as bytes: binary::from_utf8(s) gives the bytes, binary::get(b, i) reads one as Result<uint8> (the index is uint64), and string::byte_len(s) is the byte count';
+        else if (BYTE_READERS.has(c.name)) hint = '; a string is read as bytes: binary::from_utf8(s) gives the bytes, binary::get(b, i) reads one as Result<uint8> (the index is uint64) - read it with a match on Ok and Err, since neither ?? nor unwrap_or applies - and string::byte_len(s) is the byte count. from_utf8 copies the string, so a loop over a large string\'s bytes should walk it through a [uint8] window instead';
         else if (lib.length) hint = `; strings use the library function ${lib[0]}(s, ...)`;
       }
       if (!hint) {

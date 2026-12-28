@@ -57,6 +57,12 @@ test('reading a byte off a string is refused with the route that works, not a le
   assert.match(r.stderr, /binary::from_utf8/);
   assert.match(r.stderr, /binary::get/);
   assert.doesNotMatch(r.stderr, /string::byte_len\(s, \.\.\.\)/);
+  // The three gates on the route, each asserted separately: a future edit that shortens the advice
+  // should fail here rather than send the next reader into the same arity error this row came from.
+  assert.match(r.stderr, /Result<uint8>/);
+  assert.match(r.stderr, /match on Ok and Err/);
+  assert.match(r.stderr, /neither \?\? nor unwrap_or/);
+  assert.match(r.stderr, /from_utf8 copies the string/);
 });
 
 test('the four bytes of a tag, read out of a string, on the interpreter', () => {
