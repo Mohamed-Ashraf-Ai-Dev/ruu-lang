@@ -81,6 +81,13 @@ const PER_FILE = {
     // native targets. The other three copies have no such entry point, so the same body there
     // would be a call to a symbol their target does not provide.
     'present_rect', 'present_rect_nearest',
+    // ring and its helpers are a deliberate difference since the row-at-a-time change: this copy
+    // emits a run of full-cover pixels as one span (px_fill_rect for opaque, blend_span for
+    // translucent) and calls plot() only for the fractional pixels at each end, because it is the
+    // copy that has a native span blend. examples/gfx/gfx.ruu has px_fill_rect and no blend_span, so
+    // the same body there would not compile; it keeps the per-pixel loop and is the reference the
+    // span form is checked against.
+    'ring', 'span_run', 'rr_scan_spans',
   ]),
   'examples/demo/kitweb/gfx.canvas.ruu': new Set(['blur_region', 'shadow_round_rect']),
   'examples/gfx/gfx_fb.ruu': new Set(['draw_ui']),

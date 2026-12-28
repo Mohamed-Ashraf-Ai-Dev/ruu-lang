@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// fonts: the two faces this app draws with, loaded once.
+//
+// WHY THE APP SHIPS ITS OWN. The language does not impose a font - an app draws with the device's
+// faces or with its own, and both are legitimate. This app ships them because its whole screen is
+// type: a transfer screen that names the file, the size and the speed is a page of text, and a
+// page of text that changes letterform between the machine it was designed on and the phone it
+// runs on is a design nobody can approve. Amiri for Arabic, IBM Plex Sans for Latin and digits.
+// Both are OFL; the Amiri license is in docs/fonts/OFL-amiri.txt.
+//
+// The Arabic face is chosen by CAPABILITY, not by position: ttf::parse says whether the face
+// parsed, and the app refuses to draw Arabic with a face that has no glyph for alef rather than
+// letting the shaper fall back to the 5x7 bitmap in silence. font::bitmap_fallbacks() is printed
+// with the app's other numbers, so a device run can assert the real path was taken.
+import amiri_data;
+import plex_data;
+import font;
+import gfx;
+import ttf;
+
+pub struct Faces {
+  pub ar: ttf::Font,   // Arabic, shaped right to left
+  pub en: ttf::Font,   // Latin and digits
+  pub ok: bool,        // both parsed
+  pub ar_ok: bool,     // the Arabic face parsed AND has alef: what "Arabic draws" rests on
+}
+
+fn load_one(chunks: Vec<string>) -> ttf::Font {
+  let b64 = string::join(chunks, "");
+  match binary::base64_decode(b64) {
+    Ok(bytes) => { return ttf::parse(bytes); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+pub fn load() -> Faces {
+  let ar = load_one(amiri_data::font_b64());
+  let en = load_one(plex_data::font_b64());
+  let ar_ok = ar.ok && ttf::glyph_id(&ar, 1575) != 0;
+  return Faces { ar: ar, en: en, ok: ar.ok && en.ok, ar_ok: ar_ok };
+}
+
+// ---- Arabic: right-aligned, shaped, baseline at y_base -----------------------------------
+pub fn ar_width(f: &Faces, s: string, px: int32) -> int32 {
+  return font::measure_face_right(&f.ar, s, px as int64) as int32;
+}
+
+pub fn ar_right(c: &mut gfx::Canvas, f: &Faces, s: string, x_right: int32, base: int32, px: int32, colour: uint32) {
+  font::draw_face_right(c, &f.ar, s, x_right as int64, base as int64, px as int64, colour);
+}
+
+pub fn ar_center(c: &mut gfx::Canvas, f: &Faces, s: string, cx: int32, base: int32, px: int32, colour: uint32) {
+  font::draw_face_right(c, &f.ar, s, (cx + ar_width(f, s, px) / 2) as int64, base as int64, px as int64, colour);
+}
+
+// ---- Latin and digits: left-aligned ------------------------------------------------------
+pub fn en_width(f: &Faces, s: string, px: int32) -> int32 {
+  return font::measure_face(&f.en, s, px as int64) as int32;
+}
+
+pub fn en_left(c: &mut gfx::Canvas, f: &Faces, s: string, x: int32, base: int32, px: int32, colour: uint32) {
+  font::draw_face(c, &f.en, s, x as int64, base as int64, px as int64, colour);
+}
+
+pub fn en_center(c: &mut gfx::Canvas, f: &Faces, s: string, cx: int32, base: int32, px: int32, colour: uint32) {
+  font::draw_face(c, &f.en, s, (cx - en_width(f, s, px) / 2) as int64, base as int64, px as int64, colour);
+}
+
+// The baseline that puts the top of a line at `top`, for each face.
+pub fn ar_base(f: &Faces, top: int32, px: int32) -> int32 { return top + ttf::ascent_px(&f.ar, px as int64) as int32; }
+pub fn en_base(f: &Faces, top: int32, px: int32) -> int32 { return top + ttf::ascent_px(&f.en, px as int64) as int32; }
+pub fn ar_line(f: &Faces, px: int32) -> int32 { return ttf::line_px(&f.ar, px as int64) as int32; }
+pub fn en_line(f: &Faces, px: int32) -> int32 { return ttf::line_px(&f.en, px as int64) as int32; }

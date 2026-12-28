@@ -792,9 +792,11 @@ pub fn ring(c: &mut Canvas, cx: int32, cy: int32, r: int32, t: int32, color: uin
   if r <= 0 || t <= 0 { return; }
   let outer = r as float64;
   let inner = (r - t) as float64;
+  let opaque = alpha(color) == 255;
   var y = cy - r - 1;
   while y <= cy + r + 1 {
     var x = cx - r - 1;
+    var run = -1;
     while x <= cx + r + 1 {
       let dx = (x - cx) as float64;
       let dy = (y - cy) as float64;
@@ -802,9 +804,15 @@ pub fn ring(c: &mut Canvas, cx: int32, cy: int32, r: int32, t: int32, color: uin
       var k = unit(outer - d + 0.5);
       if inner > 0.0 { k = k * unit(d - inner + 0.5); }
       let cv = (k * 255.0 + 0.5) as uint32;
-      plot(c, x, y, color, cv);
+      if cv >= 255 {
+        if run < 0 { run = x; }
+      } else {
+        if run >= 0 { span_run(c, run, x, y, color, opaque); run = -1; }
+        if cv > 0 { plot(c, x, y, color, cv); }
+      }
       x += 1;
     }
+    if run >= 0 { span_run(c, run, cx + r + 2, y, color, opaque); }
     y += 1;
   }
 }
@@ -826,6 +834,47 @@ fn round_rect_dist(px: float64, py: float64, x: int32, y: int32, w: int32, h: in
 
 // A filled rectangle with rounded corners of radius r, anti-aliased.
 // Per-pixel SDF scan of one sub-region: the exact original algorithm.
+// ---- row-at-a-time emission ---------------------------------------------------------------------
+//
+// The distance-field shapes below decide a coverage per pixel and used to call plot() for every one
+// of them: three crossings into the C seam each (fb_use, fb_get, fb_set), 499,025 of them for one
+// app screen and 12 ms of a 33 ms frame. A pixel whose coverage is FULL is not a fractional pixel -
+// it is a plain span - so the scans now emit a run of full-cover pixels as one span and call plot()
+// only for the one or two fractional pixels at each end of it.
+//
+// The pixels are identical: plot(cover=255) composites exactly what blend_span composites for the
+// same colour, and px_fill_rect writes exactly what plot(cover=255) writes for an opaque one. What
+// changes is how many times the language crosses into C, from once per pixel to once per run.
+fn span_run(c: &mut Canvas, x0: int32, x1: int32, y: int32, color: uint32, opaque: bool) {
+  if x1 <= x0 { return; }
+  if opaque { px_fill_rect(c, x0, y, x1, y + 1, color); }
+  else { blend_span(c, x0, y, x1 - x0, color); }
+}
+
+fn rr_scan_spans(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, x: int32, y: int32, w: int32, h: int32, rr: int32, t: int32, color: uint32) {
+  let opaque = alpha(color) == 255;
+  var yy = y0;
+  while yy < y1 {
+    var xx = x0;
+    var run = -1;
+    while xx < x1 {
+      let d = round_rect_dist((xx as float64) + 0.5, (yy as float64) + 0.5, x, y, w, h, rr);
+      let outer = unit(0.5 - d);
+      let inner = unit(0.5 + d + (t as float64));
+      let cv = cover_of(outer * inner);
+      if cv >= 255 {
+        if run < 0 { run = xx; }
+      } else {
+        if run >= 0 { span_run(c, run, xx, yy, color, opaque); run = -1; }
+        if cv > 0 { plot(c, xx, yy, color, cv); }
+      }
+      xx += 1;
+    }
+    if run >= 0 { span_run(c, run, x1, yy, color, opaque); }
+    yy += 1;
+  }
+}
+
 fn rr_scan(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, x: int32, y: int32, w: int32, h: int32, rr: int32, t: int32, color: uint32) {
   var yy = y0;
   while yy < y1 {
@@ -873,14 +922,14 @@ pub fn fill_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r
       fill_rect(c, x + 1, y + rr + 2, w - 2, h - 2 * rr - 4, color);
     }
     let t = imax(w, h);
-    rr_scan(c, x, y, x + w, y + 1, x, y, w, h, rr, t, color);
-    rr_scan(c, x, y + h - 1, x + w, y + h, x, y, w, h, rr, t, color);
-    rr_scan(c, x, y + 1, x + 1, y + h - 1, x, y, w, h, rr, t, color);
-    rr_scan(c, x + w - 1, y + 1, x + w, y + h - 1, x, y, w, h, rr, t, color);
-    rr_scan(c, x + 1, y + 1, x + rr + 2, y + rr + 2, x, y, w, h, rr, t, color);
-    rr_scan(c, x + w - rr - 2, y + 1, x + w - 1, y + rr + 2, x, y, w, h, rr, t, color);
-    rr_scan(c, x + 1, y + h - rr - 2, x + rr + 2, y + h - 1, x, y, w, h, rr, t, color);
-    rr_scan(c, x + w - rr - 2, y + h - rr - 2, x + w - 1, y + h - 1, x, y, w, h, rr, t, color);
+    rr_scan_spans(c, x, y, x + w, y + 1, x, y, w, h, rr, t, color);
+    rr_scan_spans(c, x, y + h - 1, x + w, y + h, x, y, w, h, rr, t, color);
+    rr_scan_spans(c, x, y + 1, x + 1, y + h - 1, x, y, w, h, rr, t, color);
+    rr_scan_spans(c, x + w - 1, y + 1, x + w, y + h - 1, x, y, w, h, rr, t, color);
+    rr_scan_spans(c, x + 1, y + 1, x + rr + 2, y + rr + 2, x, y, w, h, rr, t, color);
+    rr_scan_spans(c, x + w - rr - 2, y + 1, x + w - 1, y + rr + 2, x, y, w, h, rr, t, color);
+    rr_scan_spans(c, x + 1, y + h - rr - 2, x + rr + 2, y + h - 1, x, y, w, h, rr, t, color);
+    rr_scan_spans(c, x + w - rr - 2, y + h - rr - 2, x + w - 1, y + h - 1, x, y, w, h, rr, t, color);
     return;
   }
   stroke_round_rect(c, x, y, w, h, r, imax(w, h), color);
@@ -894,24 +943,13 @@ pub fn stroke_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
   if w > 2 * b && h > 2 * b {
     // Exact fast path: the rim has cover > 0 only within max(rr+1, t+2) of an edge,
     // so scan four bands instead of the whole rect. Identical pixels.
-    rr_scan(c, x, y, x + w, y + b, x, y, w, h, rr, t, color);
-    rr_scan(c, x, y + h - b, x + w, y + h, x, y, w, h, rr, t, color);
-    rr_scan(c, x, y + b, x + b, y + h - b, x, y, w, h, rr, t, color);
-    rr_scan(c, x + w - b, y + b, x + w, y + h - b, x, y, w, h, rr, t, color);
+    rr_scan_spans(c, x, y, x + w, y + b, x, y, w, h, rr, t, color);
+    rr_scan_spans(c, x, y + h - b, x + w, y + h, x, y, w, h, rr, t, color);
+    rr_scan_spans(c, x, y + b, x + b, y + h - b, x, y, w, h, rr, t, color);
+    rr_scan_spans(c, x + w - b, y + b, x + w, y + h - b, x, y, w, h, rr, t, color);
     return;
   }
-  var yy = y;
-  while yy < y + h {
-    var xx = x;
-    while xx < x + w {
-      let d = round_rect_dist((xx as float64) + 0.5, (yy as float64) + 0.5, x, y, w, h, rr);
-      let outer = unit(0.5 - d);
-      let inner = unit(0.5 + d + (t as float64));
-      plot(c, xx, yy, color, cover_of(outer * inner));
-      xx += 1;
-    }
-    yy += 1;
-  }
+  rr_scan_spans(c, x, y, x + w, y + h, x, y, w, h, rr, t, color);
 }
 
 // ---- 4. text ----
@@ -1594,12 +1632,23 @@ pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
   if !SHADOW_OK || SHADOW_W != w || SHADOW_H != h || SHADOW_R != r || SHADOW_BLUR != blur || SHADOW_COLOR != color {
     shadow_build(w, h, r, blur, color, e, sw, sh);
   }
+  // ONE NATIVE ROW BLEND PER ROW, not plot() per pixel. The buffer is straight-alpha RGBA and
+  // img::blit_rect is the builtin that hands a row of exactly that to fbrow/blend_row.h - the same
+  // mix every other path uses, already compared against the per-pixel blend by blend_row_vs_ruu.
+  // The clip arithmetic stays here, the way comp::blit_img keeps it: a shadow outside the clip costs
+  // nothing and the rectangle handed to the native side is already inside it.
+  // Measured on a 1000x500 buffer: 500,000 plot() calls 10-11 ms, 500 row blits 2 ms.
   var yy: int32 = 0;
   while yy < sh {
-    var xx: int32 = 0;
-    while xx < sw {
-      plot(c, x - e + xx, y - e + yy, SHADOW_BUF[(yy * sw + xx) as uint64], 255);
-      xx += 1;
+    let ry = y - e + yy;
+    if ry >= c.cy0 && ry < c.cy1 {
+      var xa = x - e;
+      var xb = x - e + sw;
+      if xa < c.cx0 { xa = c.cx0; }
+      if xb > c.cx1 { xb = c.cx1; }
+      if xb > xa {
+        img::blit_rect(&SHADOW_BUF, sw as int64, (xa - (x - e)) as int64, yy as int64, (xb - xa) as int64, 1, xa as int64, ry as int64);
+      }
     }
     yy += 1;
   }

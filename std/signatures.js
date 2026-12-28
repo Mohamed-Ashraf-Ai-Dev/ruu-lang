@@ -268,6 +268,15 @@ export const SIGNATURES = {
   'net::tcp_send': { params: ['int64', 'bytes'], ret: 'Result<int64>' },
   'net::tcp_recv': { params: ['int64', 'int64'], ret: 'Result<bytes>' },
   'net::tcp_close': { params: ['int64'], ret: 'int64' },
+  // A listener and the connection it accepts. The timeout on accept and on the read is not a
+  // convenience: tcp_recv waits a fixed 10 s, so a program that draws and then waits on a socket
+  // stops drawing for 10 s. A caller that passes its own budget stays a frame loop.
+  'net::tcp_listen': { params: ['int64'], ret: 'Result<int64>' },
+  'net::tcp_accept': { params: ['int64', 'int64'], ret: 'Result<int64>' },
+  'net::tcp_recv_ms': { params: ['int64', 'int64', 'int64'], ret: 'Result<bytes>' },
+  // The IPv4 address a peer on this network can reach: what a receiving screen shows so that
+  // somebody can send to it. Literal, no name lookup.
+  'net::local_ip': { params: [], ret: 'Result<string>' },
   'net::ws_connect': { params: ['string'], ret: 'Result<int64>' },
   'net::ws_send_text': { params: ['int64', 'string'], ret: 'Result<int64>' },
   'net::ws_send': { params: ['int64', 'bytes'], ret: 'Result<int64>' },
@@ -399,6 +408,7 @@ export const SIGNATURES = {
   'fs::write_text': { params: ['string', 'string'], ret: 'Result<()>', roles: ['path', 'text'] },
   'fs::write_bytes': { params: ['string', 'bytes'], ret: 'Result<()>', roles: ['path', 'bytes'] },
   'fs::append_text': { params: ['string', 'string'], ret: 'Result<()>', roles: ['path', 'text'] },
+  'fs::append_bytes': { params: ['string', 'bytes'], ret: 'Result<()>', roles: ['path', 'bytes'] },
   'fs::exists': { params: ['string'], ret: 'bool', roles: ['path'] },
   'fs::is_file': { params: ['string'], ret: 'bool', roles: ['path'] },
   'fs::is_dir': { params: ['string'], ret: 'bool', roles: ['path'] },

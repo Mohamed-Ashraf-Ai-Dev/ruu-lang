@@ -61,7 +61,29 @@ int64_t ruu_gfx_fb_new_canvas(int64_t w, int64_t h) {
   s_cx0 = 0; s_cy0 = 0; s_cx1 = 1 << 30; s_cy1 = 1 << 30;
   return id;
 }
-void ruu_gfx_fb_use(int64_t id) { ruu_surf_select(id); }
+// ---- boundary crossings, counted ---------------------------------------------------------------
+// Every call the drawing path makes into this file crosses the language/C boundary, and the
+// per-pixel ones (fb_get + fb_set behind one plot) are what a frame actually pays for. Counting them
+// is DETERMINISTIC - no clock, no tolerance, no flakiness on a loaded box - so a test can hold the
+// drawing path to a ceiling instead of to a duration. tests/draw_crossings.test.js does exactly
+// that, and it exists because a frame was found paying 1.5 million crossings for 12 milliseconds of
+// real work.
+//
+// Off unless a program turns it on, so no ordinary build pays for it: the increments sit behind one
+// predictable branch that is always false in a normal run.
+static int64_t s_x_get, s_x_set, s_x_rect, s_x_span, s_x_fill, s_x_use;
+static int s_x_on = 0;
+void ruu_gfx_fb_count_on(void) { s_x_on = 1; }
+void ruu_gfx_fb_count_off(void) { s_x_on = 0; }
+int64_t ruu_gfx_fb_crossings(void) { return s_x_get + s_x_set + s_x_rect + s_x_span + s_x_fill + s_x_use; }
+int64_t ruu_gfx_fb_crossings_get(void) { return s_x_get; }
+int64_t ruu_gfx_fb_crossings_set(void) { return s_x_set; }
+int64_t ruu_gfx_fb_crossings_rect(void) { return s_x_rect; }
+int64_t ruu_gfx_fb_crossings_span(void) { return s_x_span; }
+int64_t ruu_gfx_fb_crossings_fill(void) { return s_x_fill; }
+int64_t ruu_gfx_fb_crossings_use(void) { return s_x_use; }
+
+void ruu_gfx_fb_use(int64_t id) { if (s_x_on) s_x_use++; ruu_surf_select(id); }
 void ruu_gfx_fb_free(int64_t id) {
   if (id < 1 || id > s_nsurf) return;
   free(s_px[id - 1]); s_px[id - 1] = 0; s_pw[id - 1] = 0; s_ph[id - 1] = 0;
@@ -128,12 +150,12 @@ int64_t ruu_gfx_fb_init(int64_t w, int64_t h) {
   s_px[0] = fb; s_pw[0] = w; s_ph[0] = h; s_cur = 1;
   return 1;
 }
-void ruu_gfx_fb_fill(int64_t v) { unsigned char* p = fb; for (int64_t i = 0; i < fw * fh; i++) { *p++ = (v >> 24) & 255; *p++ = (v >> 16) & 255; *p++ = (v >> 8) & 255; *p++ = v & 255; } }
-void ruu_gfx_fb_set(int64_t x, int64_t y, int64_t v) { if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return; unsigned char* p = fb + (y * fw + x) * 4; p[0] = (v >> 24) & 255; p[1] = (v >> 16) & 255; p[2] = (v >> 8) & 255; p[3] = v & 255; }
-int64_t ruu_gfx_fb_get(int64_t x, int64_t y) { if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return 0; unsigned char* p = fb + (y * fw + x) * 4; return ((int64_t)p[0] << 24) | ((int64_t)p[1] << 16) | ((int64_t)p[2] << 8) | p[3]; }
+void ruu_gfx_fb_fill(int64_t v) { if (s_x_on) s_x_fill++; unsigned char* p = fb; for (int64_t i = 0; i < fw * fh; i++) { *p++ = (v >> 24) & 255; *p++ = (v >> 16) & 255; *p++ = (v >> 8) & 255; *p++ = v & 255; } }
+void ruu_gfx_fb_set(int64_t x, int64_t y, int64_t v) { if (s_x_on) s_x_set++; if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return; unsigned char* p = fb + (y * fw + x) * 4; p[0] = (v >> 24) & 255; p[1] = (v >> 16) & 255; p[2] = (v >> 8) & 255; p[3] = v & 255; }
+int64_t ruu_gfx_fb_get(int64_t x, int64_t y) { if (s_x_on) s_x_get++; if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return 0; unsigned char* p = fb + (y * fw + x) * 4; return ((int64_t)p[0] << 24) | ((int64_t)p[1] << 16) | ((int64_t)p[2] << 8) | p[3]; }
 #include "../compiler/backend/fbrow/blend_row.h"
 void ruu_gfx_fb_blend_row(int64_t x, int64_t y, int64_t len, const unsigned char* src) { ruu_fb_blend_row_impl(fb, fw, fh, x, y, len, src); }
-void ruu_gfx_fb_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) { if (!fb) return; if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; } if (x + w > fw) w = fw - x; if (y + h > fh) h = fh - y; if (w <= 0 || h <= 0) return; for (int64_t r = y; r < y + h; r++) { unsigned char* p = fb + (r * fw + x) * 4; for (int64_t i = 0; i < w; i++) { *p++ = (v >> 24) & 255; *p++ = (v >> 16) & 255; *p++ = (v >> 8) & 255; *p++ = v & 255; } } }
+void ruu_gfx_fb_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) { if (s_x_on) s_x_rect++; if (!fb) return; if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; } if (x + w > fw) w = fw - x; if (y + h > fh) h = fh - y; if (w <= 0 || h <= 0) return; for (int64_t r = y; r < y + h; r++) { unsigned char* p = fb + (r * fw + x) * 4; for (int64_t i = 0; i < w; i++) { *p++ = (v >> 24) & 255; *p++ = (v >> 16) & 255; *p++ = (v >> 8) & 255; *p++ = v & 255; } } }
 // A span is a row of pixels and every other primitive mixes in linear light, so this does too. It
 // lerped the ENCODED values, and one frame then held two rules: over black at a=64 the same
 // rgba(200,120,40,64) read (50,30,10) as a rect and (106,61,16) as a disc, which is
@@ -148,6 +170,7 @@ static unsigned char s_span_tab[3][256];
 static unsigned s_span_sr, s_span_sg, s_span_sb, s_span_sa;
 static int s_span_tab_valid = 0;
 void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) {
+  if (s_x_on) s_x_span++;
   if (!fb || len <= 0 || y < 0 || y >= fh) return;
   if (x < 0) { len += x; x = 0; }
   if (x + len > fw) len = fw - x;

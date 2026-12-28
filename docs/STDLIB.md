@@ -138,8 +138,8 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 411 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
-img 10, io 7, json 23, math 41, mz 16, net 17, os 9, path 9, process 2, rand 6, reflect 3, rx 7, sdl 7,
+function. 416 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 25,
+img 10, io 7, json 23, math 41, mz 16, net 21, os 9, path 9, process 2, rand 6, reflect 3, rx 7, sdl 7,
 sql 24, string 46, testing 11, text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
@@ -451,7 +451,9 @@ is the wait above (10 seconds by default) for the whole call, and 16 MiB of repl
 wait in the message), `net::protocol`,
 `net::status` (any non-2xx, message `HTTP <code>`, the body is not returned), `net::not_utf8`,
 `std::nul_in_string` (a NUL in the body), `net::too_large` and, for https, `net::tls` (no trust anchors, a rejected certificate, a name
-mismatch, or a peer that is not speaking TLS).
+mismatch, or a peer that is not speaking TLS). The listener adds `net::bind` (the address could not
+be bound, with the operating system's message) and `net::local_ip` reports `net::no_addr` when the
+device has no IPv4 address on a network.
 
 The interpreter and `js` (on Node) run the socket work in a short-lived child process of the same
 Node, so the call blocks like any other. The native `llvm` backend on Linux and macOS uses POSIX
@@ -488,6 +490,21 @@ build links; interactive sockets, `tcp_*` and `ws_*`, have no device result yet)
   handle. `net::tcp_send(fd, bytes) -> Result<int64>` sends, `net::tcp_recv(fd, max: int64) ->
   Result<bytes>` reads up to `max` bytes, `net::tcp_close(fd) -> int64` closes. A clean close by
   the peer reads as `Ok("")`.
+- `net::tcp_listen(port: int64) -> Result<int64>`: a listening socket on every interface
+  (`SO_REUSEADDR`), and `net::tcp_accept(listener: int64, timeout_ms: int64) -> Result<int64>`, the
+  connection it accepts. `Err(std::timeout)` from accept means nobody connected within the budget,
+  which is not a failure: the budget is the caller's so a program that draws can accept once a
+  frame. `net::tcp_recv_ms(fd, max: int64, timeout_ms: int64) -> Result<bytes>` is `tcp_recv` with
+  that same budget (`tcp_recv` waits a fixed 10 s). `net::local_ip() -> Result<string>` answers the
+  IPv4 address a peer on this network can reach, or `Err(net::no_addr)` when there is none.
+  These are native-only: the interpreter and the `js` backend answer
+  `Err(net::unsupported_backend)` naming the call, and the `wasm` backend refuses the build.
+- `--net-lan` is the grant a program needs when the peer address is a person's input rather than a
+  host the build can name: it allows a literal private IPv4 (10/8, 172.16/12, 192.168/16,
+  169.254/16, 127/8) and refuses every name and every public address, which still need
+  `--net-allow=<host>`. A `ruu.json` declares it as `"netLan": true`.
+- `fs::append_bytes(path, bytes) -> Result<()>` appends binary data, for a program that writes what
+  it receives as it arrives instead of holding the whole file in memory.
 - `net::ws_connect(url: string) -> Result<int64>`: a WebSocket client handshake over a `ws://` or
   `wss://` url. `wss` runs the same handshake and framing through the TLS client described above,
   with the same anchors and the same `--net-allow` host check, default port 443; a failed

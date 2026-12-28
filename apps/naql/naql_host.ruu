@@ -1,0 +1,152 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// naql_host: the same protocol, without a screen, so a file can be moved between two processes on
+// one machine and checked by a third reader.
+//
+//   ruu build apps/naql/naql_host.ruu --backend=llvm --net-lan --out=/tmp/nh
+//   echo recv > mode.txt; echo out.bin > path.txt; /tmp/nh/program     # listens, writes out.bin
+//   echo send > mode.txt; echo in.bin  > path.txt; /tmp/nh/program     # sends in.bin
+//
+// The two ends of the real proof are NOT both this program: the checksum that decides the file
+// arrived intact is computed by the other side of the transfer with its own implementation
+// (node's crypto, or sha256sum on the file), never by the same code that wrote it. What this
+// harness proves is that the protocol and the runtime move the bytes; the digest agreement is
+// what proves the bytes are the same bytes.
+//
+// mode.txt / path.txt / peer.txt are read from the working directory: a file, not a flag, so the
+// harness needs no capability the app does not already have.
+import proto;
+
+fn read_or(name: string, fallback: string) -> string {
+  match fs::read_text(name) {
+    Ok(t) => { return string::trim(t); }
+    Err(e) => { return fallback; }
+  }
+}
+
+fn main() {
+  let mode = read_or("mode.txt", "recv");
+  let path = read_or("path.txt", "out.bin");
+  let peer = read_or("peer.txt", "127.0.0.1");
+  let t0 = os::monotonic_ms();
+
+  if mode == "recv" {
+    match net::tcp_listen(proto::PORT) {
+      Ok(l) => {
+        print("recv listening " + to_string(proto::PORT));
+        var conn: int64 = -1;
+        var tries: int64 = 0;
+        while tries < 600 && conn < 0 {
+          match net::tcp_accept(l, 100) {
+            Ok(c) => { conn = c; }
+            Err(e) => { tries += 1; }
+          }
+        }
+        if conn < 0 { print("recv FAIL no connection"); return; }
+        // header
+        var inbuf = "";
+        var total: int64 = 0;
+        var remote = "";
+        var name = "";
+        while !string::contains(inbuf, "\n") {
+          match net::tcp_recv_ms(conn, 512, 5000) {
+            Ok(b) => {
+              if binary::len(b) == 0 { print("recv FAIL closed in header"); net::tcp_close(conn); return; }
+              match binary::to_utf8(b) { Ok(s) => { inbuf += s; }, Err(e) => {} }
+            }
+            Err(e) => { print("recv FAIL header " + e.code); net::tcp_close(conn); return; }
+          }
+        }
+        let parts = string::split(inbuf, "\n");
+        match proto::parse_header(parts[0]) {
+          Ok(h) => { total = h.size; remote = h.digest; name = h.name; }
+          Err(e) => { print("recv FAIL header parse " + e.message); net::tcp_close(conn); return; }
+        }
+        match fs::write_bytes(path, binary::zero(0)) {
+          Ok(u) => {}
+          Err(e) => { print("recv FAIL truncate " + e.message); net::tcp_close(conn); return; }
+        }
+        var got: int64 = 0;
+        while got < total {
+          match net::tcp_recv_ms(conn, proto::CHUNK, 5000) {
+            Ok(b) => {
+              let n = binary::len(b) as int64;
+              if n == 0 { print("recv FAIL closed at " + to_string(got) + "/" + to_string(total)); net::tcp_close(conn); return; }
+              match fs::append_bytes(path, b) {
+                Ok(u) => { got += n; }
+                Err(e) => { print("recv FAIL write " + e.message); net::tcp_close(conn); return; }
+              }
+            }
+            Err(e) => { print("recv FAIL body " + e.code); net::tcp_close(conn); return; }
+          }
+        }
+        let ms = os::monotonic_ms() - t0;
+        match proto::file_digest(path) {
+          Ok(d) => {
+            let reply = "OK " + d + "\n";
+            match net::tcp_send(conn, crypto::utf8(reply)) { Ok(n) => {}, Err(e) => {} }
+            print("recv bytes=" + to_string(got) + " ms=" + to_string(ms) + " digest=" + d + " remote=" + remote + " match=" + to_string(d == remote) + " name=" + name + " path=" + path);
+          }
+          Err(e) => { print("recv FAIL digest " + e.message); }
+        }
+        net::tcp_close(conn);
+        net::tcp_close(l);
+      }
+      Err(e) => { print("recv FAIL listen " + e.code + ": " + e.message); }
+    }
+    return;
+  }
+
+  // send
+  var data = binary::zero(0);
+  match fs::read_bytes(path) {
+    Ok(b) => { data = b; }
+    Err(e) => { print("send FAIL read " + e.message); return; }
+  }
+  let total = binary::len(data) as int64;
+  let digest = proto::digest_hex(data);
+  match net::tcp_connect(peer, proto::PORT) {
+    Ok(fd) => {
+      let h = proto::Header { size: total, digest: digest, name: fs::basename(path) };
+      match net::tcp_send(fd, crypto::utf8(proto::header_text(h))) {
+        Ok(n) => {}
+        Err(e) => { print("send FAIL header " + e.code); net::tcp_close(fd); return; }
+      }
+      var sent: int64 = 0;
+      while sent < total {
+        let n = if total - sent < proto::CHUNK { total - sent } else { proto::CHUNK };
+        match binary::slice(data, sent as uint64, (sent + n) as uint64) {
+          Ok(b) => {
+            match net::tcp_send(fd, b) {
+              Ok(w) => {
+                sent += w;
+                if sent % 1048576 == 0 { print("send progress " + to_string(sent)); }
+              }
+              Err(e) => { print("send FAIL body " + e.code); net::tcp_close(fd); return; }
+            }
+          }
+          Err(e) => { print("send FAIL slice " + e.message); net::tcp_close(fd); return; }
+        }
+      }
+      match net::tcp_recv_ms(fd, 256, 20000) {
+        Ok(b) => {
+          let ms = os::monotonic_ms() - t0;
+          match binary::to_utf8(b) {
+            Ok(s) => {
+              match proto::parse_reply(s) {
+                Ok(d) => {
+                  print("send bytes=" + to_string(sent) + " ms=" + to_string(ms) + " digest=" + digest + " remote=" + d + " match=" + to_string(d == digest) + " speed=" + proto::fmt_speed(sent, ms));
+                }
+                Err(e) => { print("send FAIL reply " + e.message); }
+              }
+            }
+            Err(e) => { print("send FAIL reply utf8"); }
+          }
+        }
+        Err(e) => { print("send FAIL reply " + e.code + ": " + e.message); }
+      }
+      net::tcp_close(fd);
+    }
+    Err(e) => { print("send FAIL connect " + e.code + ": " + e.message); }
+  }
+}
