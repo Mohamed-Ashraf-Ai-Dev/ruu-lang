@@ -58,7 +58,8 @@ checked by running it on the interpreter, the `js` backend, the `llvm` backend a
   `HH:MM:SS`; `weekday` is the full English name (`Tuesday`); `format_month_name` is the three-letter
   English name (`Nov`).
 - `parse_iso` accepts an ISO instant with a `Z` suffix and returns `Result<int64>` in milliseconds.
-- `days_between(a, b)` counts whole days between two instants; `diff_millis(a, b)` is `a - b`.
+- `days_between(a, b)` is `a - b` in whole days, with the sign kept: `days_between(0, 86400000)` is `-1`, not `1`. `diff_millis(a, b)` is `a - b` in milliseconds.
+- `json::object_len`, `json::object_keys` and `json::array_len` return `Result`, so printing one shows `Result::Ok(2)` and `Result::Ok([b, a])` rather than a bare value.
 
 ## `io::`
 
