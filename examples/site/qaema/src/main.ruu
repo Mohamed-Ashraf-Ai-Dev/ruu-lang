@@ -13,19 +13,26 @@
 import canvas;
 import js;
 import text;
+import web;
 
 // ---- the design, in CSS pixels, measured from the page it replaces -------------------------------
-const W: float64 = 360.0;
-const H: float64 = 800.0;
+// THE FRAME IS THE VIEWPORT, NOT A DESIGN BOX. A phone is not one size: his is 360x824 of CSS
+// viewport, a small one is 320x568, and a browser's own toolbar changes the height while the page is
+// open. A fixed 360x800 box with the body unable to scroll put the add bar below the bottom of the
+// small screen, where a finger cannot reach it, so W and H are read from the window and the bar is
+// measured from the bottom edge instead of from the top.
+var W: float64 = 360.0;
+var H: float64 = 800.0;
 const MARGIN: float64 = 18.0;
 const HEADER_H: float64 = 118.0;
 const CARD_Y: float64 = 118.0;
-const CARD_H: float64 = 96.0;
+const CARD_H: float64 = 104.0;
 const LIST_TOP: float64 = 236.0;
 const ROW_H: float64 = 74.0;
 const ROW_GAP: float64 = 10.0;
-const BAR_Y: float64 = 697.0;
-const FIELD_Y: float64 = 712.0;
+const BAR_H: float64 = 66.0;
+var BAR_Y: float64 = 697.0;
+var FIELD_Y: float64 = 712.0;
 const FIELD_H: float64 = 52.0;
 const RADIUS: float64 = 16.0;
 
@@ -93,10 +100,26 @@ fn two_digits(cents: int64) -> string {
   return ar_num(f);
 }
 
+// Arabic-Indic with the thousands separator, grouped from the right as the digits are built.
+// Ungrouped, a six-figure total is one unbroken run of glyphs that runs into the progress bar.
+fn ar_grouped(n: int64) -> string {
+  if n == 0 { return "٠"; }
+  var v = n;
+  var out = "";
+  var k: int64 = 0;
+  while v > 0 {
+    if k > 0 && k % 3 == 0 { out = "٬" + out; }
+    out = ar_digit(v % 10) + out;
+    v = v / 10;
+    k += 1;
+  }
+  return out;
+}
+
 // "٣٢.٠٠ ج.م": the page's own shape, two decimals and the currency after the number.
 fn money(cents: int64) -> string {
   let whole = cents / 100;
-  return ar_num(whole) + "." + two_digits(cents) + " ج.م";
+  return ar_grouped(whole) + "." + two_digits(cents) + " ج.م";
 }
 
 fn total_cents() -> int64 {
@@ -129,6 +152,29 @@ fn seed() {
 }
 
 // ---- geometry -----------------------------------------------------------------------------------
+// ---- the frame follows the screen ---------------------------------------------------------------
+// web::width() and web::height() are the viewport, in CSS pixels - the same units every coordinate
+// in this file is in. They used to be read by evaluating the JavaScript `innerWidth`/`innerHeight`
+// through js::eval, which is an escape hatch for the one fact a page cannot lay itself out without.
+fn view_w() -> float64 {
+  var w = web::width();
+  if w < 280.0 { w = 280.0; }
+  return w;
+}
+
+fn view_h() -> float64 {
+  var h = web::height();
+  if h < 420.0 { h = 420.0; }
+  return h;
+}
+
+fn layout() {
+  W = view_w();
+  H = view_h();
+  BAR_Y = H - BAR_H;
+  FIELD_Y = BAR_Y + 15.0;
+}
+
 fn row_h() -> float64 { return ROW_H; }
 fn list_bottom() -> float64 { return BAR_Y; }
 fn list_view_h() -> float64 { return list_bottom() - LIST_TOP; }
@@ -170,25 +216,29 @@ fn draw_card() {
   canvas::set_text_align(c, "right");
   canvas::set_fill(c, muted());
   canvas::set_font(c, "400 15px " + face());
-  canvas::fill_text(c, "المجموع", right, 150.0);
+  canvas::fill_text(c, "المجموع", right, 148.0);
   canvas::set_fill(c, ink());
   canvas::set_font(c, "700 26px " + face());
-  canvas::fill_text(c, money(total_cents()), right, 184.0);
-  // the bar: what fraction of the list is bought, left of the numbers
-  let bx = MARGIN + 22.0;
-  let bw = 156.0;
-  let by = 192.0;
+  canvas::fill_text(c, money(total_cents()), right, 182.0);
+  // THE BAR FILLS FROM THE RIGHT. Every label on this screen is right-aligned, so a bar that grows
+  // towards the left reads to an Arabic eye as one that is draining, not filling. It runs the full
+  // width of the card under the amount, and the count sits on its own line below it, inside the
+  // card instead of against its edge.
+  let bx = MARGIN + 16.0;
+  let bw = W - 2.0 * MARGIN - 32.0;
+  let by = 194.0;
   canvas::set_fill(c, track());
   canvas::fill_round_rect(c, bx, by, bw, 7.0, 3.5);
   let n = bought_count();
   let total = g_items.len() as int64;
   if total > 0 && n > 0 {
+    let fw = bw * (n as float64) / (total as float64);
     canvas::set_fill(c, fill_col());
-    canvas::fill_round_rect(c, bx, by, bw * (n as float64) / (total as float64), 7.0, 3.5);
+    canvas::fill_round_rect(c, bx + bw - fw, by, fw, 7.0, 3.5);
   }
   canvas::set_fill(c, muted());
   canvas::set_font(c, "400 12px " + face());
-  canvas::fill_text(c, ar_num(n) + " من " + ar_num(total) + " اتشروا", right, 212.0);
+  canvas::fill_text(c, ar_num(n) + " من " + ar_num(total) + " اتشروا", right, 214.0);
 }
 
 fn draw_ring(cx: float64, cy: float64) {
@@ -312,7 +362,7 @@ fn draw() {
 // this rebuild exists to remove. So the body is reset and the canvas is given the exact CSS size the
 // drawing was measured in.
 fn setup_page() {
-  let src = "(() => {{ document.body.style.margin = '0'; document.body.style.padding = '0'; document.body.style.overflow = 'hidden'; document.body.style.background = '#F4F1E8'; const c = document.querySelector('canvas'); if (c) {{ c.style.display = 'block'; c.style.width = '360px'; c.style.height = '800px'; }} return 1; }})()";
+  let src = "(() => {{ document.body.style.margin = '0'; document.body.style.padding = '0'; document.body.style.overflow = 'hidden'; document.body.style.background = '#F4F1E8'; const c = document.querySelector('canvas'); if (c) {{ c.style.display = 'block'; c.style.width = '" + to_string(W) + "px'; c.style.height = '" + to_string(H) + "px'; }} return 1; }})()";
   match js::eval(src) { Ok(v) => { }, Err(e) => { } }
 }
 
@@ -325,6 +375,17 @@ fn make_field() {
     Ok(v) => { g_input = v.h; }
     Err(e) => { g_input = 0; }
   }
+}
+
+// THE FIELD SITS ON THE CANVAS, WHATEVER THE CANVAS'S PAGE OFFSET IS. It used to be pinned at
+// page top 712, which was right only while the canvas began at page 0 and nothing was above it; a
+// prerendered canvas above the app, or any page chrome, put the field somewhere else entirely.
+fn place_field() {
+  let left = MARGIN + 82.0 + 10.0;
+  var width = W - left - MARGIN;
+  if width < 120.0 { width = 120.0; }
+  let src = "(() => {{ const i = document.getElementById('qaema-field'); if (!i) return 0; const c = document.querySelector('canvas'); const r = c ? c.getBoundingClientRect() : {{ left: 0, top: 0 }}; i.style.left = (r.left + " + to_string(left) + ") + 'px'; i.style.top = (r.top + " + to_string(FIELD_Y) + ") + 'px'; i.style.width = '" + to_string(width) + "px'; return 1; }})()";
+  match js::eval(src) { Ok(v) => { }, Err(e) => { } }
 }
 
 fn field_text() -> string {
@@ -340,6 +401,73 @@ fn field_clear() {
   if g_input == 0 { return; }
   let v = js::Value { h: g_input };
   let _ = v.set_str("value", "");
+}
+
+// ---- what the list remembers ---------------------------------------------------------------
+// The list is the whole point of the app, so it is written to the browser's own storage on every
+// change and read back before the seed list is considered: a shopping list that forgets is not one.
+fn items_to_text() -> string {
+  var s = "";
+  var i: uint64 = 0;
+  while i < g_items.len() {
+    let it = g_items[i];
+    s = s + it.name + "|" + to_string(it.cents) + "|";
+    if it.bought { s = s + "1\n"; } else { s = s + "0\n"; }
+    i += 1;
+  }
+  return s;
+}
+
+fn save_items() {
+  let st = web::local_storage();
+  let _ok = st.set("qaema/items", items_to_text());
+}
+
+// "name|cents|bought" per line. Only '|' and newline are split on, and both are single-byte, so a
+// byte-wise scan cannot cut an Arabic name in half.
+fn parse_items(raw: string) -> int64 {
+  var n: int64 = 0;
+  let total = len(raw);
+  var i: uint64 = 0;
+  // (the scan walks bytes; no separate start offset is needed)
+  var name = "";
+  var cents: int64 = 0;
+  var field: int64 = 0;
+  var bad = false;
+  var bought = false;
+  while i <= total {
+    var ch = "";
+    if i < total {
+      ch = match string::slice(raw, i, i + 1) { Ok(v) => { v } Err(e) => { "" } };
+    }
+    if i == total || ch == "\n" {
+      if field == 2 && !bad && len(name) > 0 {
+        g_items.push(Item { name: name, cents: cents, bought: bought });
+        n += 1;
+      }
+      name = ""; cents = 0; field = 0; bad = false; bought = false;
+    } else if ch == "|" {
+      field += 1;
+    } else if field == 0 {
+      name = name + ch;
+    } else if field == 1 {
+      let d = digit_value(ch);
+      if d < 0 { bad = true; } else { cents = cents * 10 + d; }
+    } else {
+      bought = ch == "1";
+    }
+    i += 1;
+  }
+  return n;
+}
+
+fn load_items() -> bool {
+  let st = web::local_storage();
+  let raw = st.get("qaema/items") ?? "";
+  if len(raw) == 0 { return false; }
+  let n = parse_items(raw);
+  if n > 0 { sort_items(); }
+  return n > 0;
 }
 
 // ---- adding ------------------------------------------------------------------------------------
@@ -408,7 +536,9 @@ fn add_from_field() {
   let cents = parse_cents(price);
   if cents < 0 { return; }
   g_items.push(Item { name: name, cents: cents, bought: false });
+  sort_items();
   field_clear();
+  save_items();
   g_scroll = max_scroll();
   draw();
 }
@@ -420,7 +550,15 @@ fn toggle(i: int64) {
   let it = g_items[i as uint64];
   let was = it.bought;
   g_items[i as uint64] = Item { name: it.name, cents: it.cents, bought: !was };
-  // stable order: unbought first, then bought, each in the order they were
+  sort_items();
+  save_items();
+  draw();
+}
+
+// Stable order: what is left to buy, then what is done, each in the order it was added. One
+// function because every change to the list has to end in this order - an item added while some are
+// bought used to land under the bought ones, which breaks the only heading this list has.
+fn sort_items() {
   var out: Vec<Item> = Vec::new();
   var k: uint64 = 0;
   while k < g_items.len() {
@@ -433,7 +571,6 @@ fn toggle(i: int64) {
     k += 1;
   }
   g_items = out;
-  draw();
 }
 
 fn remove_at(i: int64) {
@@ -444,6 +581,7 @@ fn remove_at(i: int64) {
     k += 1;
   }
   g_items = out;
+  save_items();
   if g_scroll > max_scroll() { g_scroll = max_scroll(); }
   draw();
 }
@@ -514,8 +652,19 @@ fn on_wheel() {
   if s != g_scroll { g_scroll = s; draw(); }
 }
 
+// The browser's toolbar slides away, the phone is turned, a keyboard opens: the frame is measured
+// again and the canvas is resized to it, so the add bar stays on the screen.
+fn on_resize(e: web::Event) {
+  layout();
+  canvas::resize(g_cv, W as int32, H as int32);
+  setup_page();
+  place_field();
+  if g_scroll > max_scroll() { g_scroll = max_scroll(); }
+  draw();
+}
+
 fn main() {
-  seed();
+  layout();
   g_cv = canvas::create(W as int32, H as int32);
   canvas::mount(g_cv);
   setup_page();
@@ -525,6 +674,9 @@ fn main() {
   canvas::on(g_cv, "pointercancel", on_up);
   canvas::on(g_cv, "wheel", on_wheel);
   make_field();
+  if !load_items() { seed(); save_items(); }
+  place_field();
+  let _resize = web::on(web::window(), "resize", on_resize);
   draw();
   print("qaema ready: " + to_string(W as int64) + "x" + to_string(H as int64) + " items=" + to_string(g_items.len() as int64));
 }
