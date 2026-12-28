@@ -52,6 +52,23 @@ walk(join(root, 'docs'));
 
 const TOKEN = /(?<![0-9a-fA-F])([0-9a-f]{8}|[0-9a-f]{40})(?![0-9a-fA-F])/g;
 
+// THE CLASSIFIER TAKES ITS REF SETS AS AN ARGUMENT. Reading them from the clone inside this function
+// would make the three classes testable only by having the right kind of clone, and a class that has
+// only ever printed zero is the same species as a lane that is green with no test in it. Everything
+// below is a set membership question, so it is a pure function over four sets and a predicate, and
+// the test after this one hands it a made-up set with a commit nothing but a pull ref holds.
+function classify(citations, { inHistory, inAnyRef, inPullRefs, explained }) {
+  const ok = citations.filter((c) => inHistory.has(c.oid));
+  const explainedOnes = citations.filter((c) => !inHistory.has(c.oid) && explained(c));
+  const flagged = citations.filter((c) => !inHistory.has(c.oid) && !explained(c));
+  // PRECEDENCE MATTERS: a commit on a branch ref is an ordinary branch citation even when a pull ref
+  // also holds it, so class 2 is asked first and class 3 only sees what class 2 did not claim.
+  const onBranch = flagged.filter((c) => inAnyRef.has(c.oid));
+  const fragile = flagged.filter((c) => !inAnyRef.has(c.oid) && inPullRefs.has(c.oid));
+  const dangling = flagged.filter((c) => !inAnyRef.has(c.oid) && !inPullRefs.has(c.oid));
+  return { ok, explainedOnes, flagged, onBranch, fragile, dangling };
+}
+
 test('every sha a document cites is in the history it describes, or the document says why not', { timeout: 600000 }, () => {
   const main = (() => {
     for (const ref of ['origin/main', 'main']) if (git('rev-parse', '--verify', '--quiet', ref).status === 0) return ref;
@@ -98,12 +115,8 @@ test('every sha a document cites is in the history it describes, or the document
   }
 
   const explained = (c) => new RegExp(`not-on-main:\\s*${c.sha}\\b`).test(c.text);
-  const ok = citations.filter((c) => inHistory.has(c.oid));
-  const explainedOnes = citations.filter((c) => !inHistory.has(c.oid) && explained(c));
-  const flagged = citations.filter((c) => !inHistory.has(c.oid) && !explained(c));
-  const onBranch = flagged.filter((c) => inAnyRef.has(c.oid));
-  const fragile = flagged.filter((c) => !inAnyRef.has(c.oid) && inPullRefs.has(c.oid));
-  const dangling = flagged.filter((c) => !inAnyRef.has(c.oid) && !inPullRefs.has(c.oid));
+  const { ok, explainedOnes, flagged, onBranch, fragile, dangling } =
+    classify(citations, { inHistory, inAnyRef, inPullRefs, explained });
 
   console.log(`docs citation check at ${git('rev-parse', '--short', main).stdout.trim()} against ${remoteBranches.length + tags.length + 1} refs:`);
   console.log(`  ${markdown.length} markdown files under docs/`);
@@ -128,4 +141,30 @@ test('every sha a document cites is in the history it describes, or the document
     [],
     'a document cites a commit that is not in main or a tag. Either cite the sha the change landed as, or say in the file why this one is not in the history it describes: <!-- not-on-main: <sha> <reason> -->',
   );
+});
+
+// THE CLASS THAT WOULD OTHERWISE ONLY EVER PRINT ZERO. Three commits, three ref sets: one in main, one
+// a branch holds, one nothing but a pull ref holds. If the pull-ref glob, the precedence or the
+// membership check is wrong, this test says so on every run rather than on the day a real citation
+// turns up fragile - which is the day it would matter and the day nobody would be looking.
+test('a citation only a pull ref holds is fragile, and a branch citation outranks it', () => {
+  const citations = [
+    { file: 'docs/a.md', line: 1, sha: '11111111', oid: 'a'.repeat(40), text: '' },
+    { file: 'docs/a.md', line: 2, sha: '22222222', oid: 'b'.repeat(40), text: '' },
+    { file: 'docs/a.md', line: 3, sha: '33333333', oid: 'c'.repeat(40), text: '' },
+    { file: 'docs/a.md', line: 4, sha: '44444444', oid: 'd'.repeat(40), text: '<!-- not-on-main: 44444444 measured elsewhere -->' },
+  ];
+  const sets = {
+    inHistory: new Set(['a'.repeat(40)]),
+    inAnyRef: new Set(['a'.repeat(40), 'b'.repeat(40)]),
+    inPullRefs: new Set(['b'.repeat(40), 'c'.repeat(40)]),
+    explained: (c) => /not-on-main:\s*44444444\b/.test(c.text),
+  };
+  const r = classify(citations, sets);
+  assert.deepEqual(r.ok.map((c) => c.sha), ['11111111'], 'in main is the only solid class');
+  assert.deepEqual(r.explainedOnes.map((c) => c.sha), ['44444444'], 'the file saying why is the fourth');
+  assert.deepEqual(r.onBranch.map((c) => c.sha), ['22222222'], 'a branch citation is class 2 even when a pull ref also holds it');
+  assert.deepEqual(r.fragile.map((c) => c.sha), ['33333333'], 'only a pull ref holds this one, so it is fragile');
+  assert.deepEqual(r.dangling.map((c) => c.sha), [], 'nothing here is dangling');
+  assert.equal(r.flagged.length, 2, 'both the branch citation and the fragile one are failures');
 });
