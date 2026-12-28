@@ -1,0 +1,40 @@
+#!/bin/sh
+# REFUSE A PUSH WHOSE COMMITS DO NOT CARRY THE NOREPLY IDENTITY IN BOTH COLUMNS.
+#
+# tools/check-identity.sh is the check, and ci.yml's "Every commit in this pull request carries the
+# noreply identity" step is the same check after the fact. This is the step between them. It exists
+# because a lane can push a branch straight to origin: a branch pushed that way never passes through
+# the patch path, where the check is run by hand before the push. One arrived on 28 December authored
+# and committed by a personal address, and the CI step could only name it after a full gate had been
+# spent on a head that could not land.
+#
+# Install it once per clone:  git config core.hooksPath tools/hooks
+#
+# git hands the refs being pushed on stdin, one "<local ref> <local sha> <remote ref> <remote sha>"
+# per line, with an all-zero local sha for a delete and an all-zero remote sha for a new ref. A delete
+# checks nothing. A new ref is checked from its merge-base with origin/main, because that is the set
+# of commits the push introduces.
+set -eu
+root=$(git rev-parse --show-toplevel)
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$local_sha" in
+    *[!0]*) ;;
+    *) continue ;;
+  esac
+  if [ "$remote_sha" = "0000000000000000000000000000000000000000" ]; then
+    base=$(git merge-base origin/main "$local_sha" 2>/dev/null || true)
+    if [ -z "$base" ]; then
+      echo "pre-push: $local_ref is new and has no merge-base with origin/main, so there is no range this hook can check; fetch main and push again." >&2
+      continue
+    fi
+  else
+    base=$remote_sha
+  fi
+  if ! "$root/tools/check-identity.sh" "$base..$local_sha"; then
+    echo "pre-push: REFUSED $local_ref - the commits above do not carry the noreply identity in both the author and the committer column." >&2
+    echo "pre-push: amend them, or push from a clone configured with the identity; tools/check-identity.sh names the override." >&2
+    status=1
+  fi
+done
+exit $status
