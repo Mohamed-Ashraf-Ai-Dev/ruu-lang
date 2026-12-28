@@ -61,8 +61,17 @@ export function validateManifest(raw, where) {
   }
   const deps = raw.dependencies ?? {};
   if (!deps || typeof deps !== 'object' || Array.isArray(deps)) throw bad('"dependencies" must be an object');
+  // `link`: C archives this project links, written by 'ruu add --c' and by hand. Each entry is a
+  // path - relative to the project root, or absolute for a system library - and the build appends
+  // them to the same list --link feeds, in this order, after the flags. A path here is not
+  // searched for: it is what gets linked, so a missing file is a located error rather than a
+  // library that silently came from somewhere else.
+  const links = raw.link ?? [];
+  if (!Array.isArray(links) || links.some((l) => typeof l !== 'string' || !l)) {
+    throw bad('"link" must be an array of paths, each a C archive (.a) or object (.o) to link');
+  }
   const native = validateNative(raw.native, where);
-  const out = { name: raw.name, version: raw.version, entry: raw.entry, modules: mods, native, nativeRaw: raw.native, dependencies: {} };
+  const out = { name: raw.name, version: raw.version, entry: raw.entry, modules: mods, link: links, native, nativeRaw: raw.native, dependencies: {} };
   for (const [name, spec] of Object.entries(deps)) {
     if (!NAME_RE.test(name)) throw bad(`dependency name ${JSON.stringify(name)} is not a package name`);
     out.dependencies[name] = validateSpec(spec, name, where);
@@ -194,6 +203,9 @@ export function writeManifest(dir, manifest) {
   // `native` is written back as the person wrote it (the validated form is derived data), so a
   // `ruu add` never rewrites a URL or a digest the project pinned.
   if (manifest.nativeRaw) out.native = manifest.nativeRaw;
+  // Same rule as `native`: written back only when set, so a project that links nothing stays
+  // byte-identical after a ruu add.
+  if (manifest.link?.length) out.link = manifest.link;
   out.dependencies = dependencies;
   writeFileSync(manifestPath(dir), `${JSON.stringify(out, null, 2)}\n`);
 }
