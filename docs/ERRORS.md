@@ -992,6 +992,7 @@ Messages:
 - `... is not supported in async functions yet`
 - `a move closure cannot capture '...': a copy of a join handle is a second join of the same worker; join it where it was spawned`
 - `a reusable closure cannot capture a concurrency handle: a handle can be consumed by one call and used by the next, and a closure that is called more than once cannot promise it will not; make it a move closure`
+- `a Vec<...> cannot travel to a worker: '...' is a runtime handle, not data. Share a handle instead - concurrent::clone_mutex, concurrent::clone_atomic or a channel endpoint - and send owned data through it`
 - `async destructuring is not supported in this gate`
 - `async functions must be called directly in this gate`
 - `async gate requires int64 parameters/results, unit main and no contracts`
@@ -1018,12 +1019,15 @@ Messages:
 - `opaque concurrency types cannot have user impl blocks`
 - `references in async functions are not supported in this gate`
 - `spawn_int64 takes a top-level worker and an int64 input`
+- `spawn_vec_int64 carries a Vec<int64> in this gate, found a Vec<...>`
+- `spawn_vec_int64 takes a top-level worker and a Vec<int64> input`
 - `this expression cannot contain await in the first async gate`
 - `this name is reserved for opaque concurrency handles`
 - `unknown concurrency operation '...'`
 - `Vec.get cannot copy a concurrency handle; use pop or remove`
 - `worker handles cannot be converted to strings`
 - `worker must be a top-level fn(...) -> int64; references and capturing closures are not Send in this gate`
+- `worker must be a top-level fn(Vec<int64>) -> int64; references and capturing closures are not Send in this gate`
 
 **What to do:** A concurrency handle is move-only and consumed once (`join`, `close`, `await`): pass it by value, do not clone or format it, and check the async gate in docs/CONCURRENCY.md.
 
