@@ -367,16 +367,12 @@ fn setup_page() {
   body.set_style("padding", "0");
   body.set_style("overflow", "hidden");
   body.set_style("background", "#F4F1E8");
-  // The canvas is a ui node, not a web node: a canvas handle and a web handle are different tables,
-  // so the element is found by selector rather than built from g_cv.
-  match web::query("canvas") {
-    some(c) => {
-      c.set_style("display", "block");
-      c.set_style("width", to_string(W) + "px");
-      c.set_style("height", to_string(H) + "px");
-    }
-    none => {}
-  }
+  // canvas::node is the element behind the handle the program already holds: no selector string
+  // standing in for it, and the right canvas if the page ever has more than one.
+  let c = canvas::node(g_cv);
+  c.set_style("display", "block");
+  c.set_style("width", to_string(W) + "px");
+  c.set_style("height", to_string(H) + "px");
 }
 
 fn make_field() {
@@ -411,7 +407,7 @@ fn place_field() {
   let left = MARGIN + 82.0 + 10.0;
   var width = W - left - MARGIN;
   if width < 120.0 { width = 120.0; }
-  let c = web::query("canvas") ?? web::root();
+  let c = canvas::node(g_cv);
   match web::by_id("qaema-field") {
     some(i) => {
       i.set_style("left", to_string(c.x() + left) + "px");
