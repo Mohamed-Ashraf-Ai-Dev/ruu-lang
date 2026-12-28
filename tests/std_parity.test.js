@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -25,6 +25,17 @@ import { spawn } from 'node:child_process';
 // COVERAGE IS ASSERTED, NOT PRINTED. A count in a log is a count nobody notices changing. Every
 // native the copy defines is either in CASES or in UNCATALLELED with a reason, and the two counts
 // are asserted below, so a new native fails this file until someone writes it a case or a reason.
+
+// WHAT IT COSTS, measured on the box this was written on (one core): 243 programs, roughly 1.8s for
+// an fs case and 0.6s for a pure one, so the whole file is most of a CI job on its own. A lane that
+// adds it should budget for that rather than discover it as a timeout, and should run it whole or in
+// both halves rather than in one shard.
+//
+// RUU_PARITY_SHARD=a/b runs a slice of the cases. ONE SHARD IS NOT A PASS: with the variable unset
+// the file runs whole, and a CI job must run the whole file or BOTH shards explicitly. A single
+// shard that reports success is the same instrument failure as a lane that ran nothing, and it
+// would arrive with a green number attached. The coverage assertion below counts the TABLE and
+// not the slice, which is what makes sharding safe at all.
 
 const RUNTIME = 'compiler/backend/runtime.js';
 const NAMES = (() => {
@@ -124,6 +135,37 @@ const CASES = {
   "float::sign": ["", "to_string(float::sign(-0.0))"],
   "float::sqrt": ["", "to_string(float::sqrt(9.0))"],
   "float::trunc": ["", "to_string(float::trunc(-2.9))"],
+  "fs::append_text": ["let _ = fs::write_text(\"a.txt\", \"hello\");", "core::error_code(fs::append_text(\"a.txt\", \"!\"))"],
+  "fs::basename": ["", "fs::basename(\"/x/y/z.txt\")"],
+  "fs::create_dir": ["", "core::error_code(fs::create_dir(\"nd\"))"],
+  "fs::create_dir_all": ["", "core::error_code(fs::create_dir_all(\"p/q/r\"))"],
+  "fs::dirname": ["", "fs::dirname(\"/x/y/z.txt\")"],
+  "fs::entry_kind": ["let _ = fs::write_text(\"a.txt\", \"hello\");", "to_string(fs::entry_kind(\"a.txt\"))"],
+  "fs::exists": ["let _ = fs::write_text(\"a.txt\", \"hello\");", "to_string(fs::exists(\"a.txt\"))"],
+  "fs::is_dir": ["let _ = fs::write_text(\"a.txt\", \"hello\");", "to_string(fs::is_dir(\"a.txt\"))"],
+  "fs::is_file": ["let _ = fs::write_text(\"a.txt\", \"hello\");", "to_string(fs::is_file(\"a.txt\"))"],
+  "fs::join": ["", "fs::join(\"a\", \"b\")"],
+  "fs::list_dir": ["let _ = fs::create_dir_all(\"d/e\");", "to_string(fs::list_dir(\"d\"))"],
+  "fs::read_bytes": ["let _ = fs::write_bytes(\"b.bin\", crypto::from_hex(\"00ff10807f\"));", "core::error_code(fs::read_bytes(\"b.bin\"))"],
+  "fs::read_link": ["let _ = fs::write_text(\"a.txt\", \"hello\");", "core::error_code(fs::read_link(\"a.txt\"))"],
+  "fs::read_range": ["let _ = fs::write_bytes(\"b.bin\", crypto::from_hex(\"00ff10807f\"));", "core::error_code(fs::read_range(\"b.bin\", 1, 3))"],
+  "fs::read_text": ["let _ = fs::write_text(\"a.txt\", \"hello\");", "core::error_code(fs::read_text(\"a.txt\"))"],
+  "fs::remove_dir": ["let _ = fs::create_dir_all(\"d/e\");", "core::error_code(fs::remove_dir(\"d\"))"],
+  "fs::remove_file": ["let _ = fs::write_text(\"a.txt\", \"hello\");", "core::error_code(fs::remove_file(\"a.txt\"))"],
+  "fs::rename": ["let _ = fs::write_text(\"a.txt\", \"hello\");", "core::error_code(fs::rename(\"a.txt\", \"c.txt\"))"],
+  "fs::size": ["let _ = fs::write_bytes(\"b.bin\", crypto::from_hex(\"00ff10807f\"));", "core::error_code(fs::size(\"b.bin\"))"],
+  "fs::temp_cleanup": ["", "to_string(fs::temp_cleanup())"],
+  "fs::temp_dir": ["", "core::error_code(fs::temp_dir())"],
+  "fs::temp_file": ["", "core::error_code(fs::temp_file(\"p\"))"],
+  "fs::write_bytes": ["", "core::error_code(fs::write_bytes(\"w.bin\", crypto::from_hex(\"6162\")))"],
+  "fs::write_text": ["", "core::error_code(fs::write_text(\"w.txt\", \"x\"))"],
+  "io::eprint": ["", "to_string(io::eprint(\"e\"))"],
+  "io::eprint_line": ["", "to_string(io::eprint_line(\"e\"))"],
+  "io::flush": ["", "to_string(io::flush())"],
+  "io::print": ["", "to_string(io::print(\"p\"))"],
+  "io::print_line": ["", "to_string(io::print_line(\"p\"))"],
+  "io::read_all": ["", "to_string(core::is_err(io::read_all()))"],
+  "io::read_line": ["", "to_string(core::is_err(io::read_line()))"],
   "json::arr": ["", "to_string(json::array_len(&json::arr(Vec::new())))"],
   "json::array_len": ["let j = core::unwrap(json::parse(\"{{\\\"a\\\":1,\\\"b\\\":[true,null]}}\"));", "to_string(json::array_len(&j))"],
   "json::as_bool": ["let j = core::unwrap(json::parse(\"{{\\\"a\\\":1,\\\"b\\\":[true,null]}}\"));", "to_string(json::as_bool(&j))"],
@@ -234,43 +276,23 @@ const CASES = {
   "string::trim_end": ["", "string::trim_end(\"  a  \")"],
   "string::trim_matches": ["", "string::trim_matches(\"xxabcxx\", \"x\")"],
   "string::trim_start": ["", "string::trim_start(\"  a  \")"],
+  "time::add_millis": ["", "to_string(time::add_millis(1000, 500))"],
+  "time::days_between": ["", "to_string(time::days_between(0, 172800000))"],
+  "time::days_in_month": ["", "to_string(time::days_in_month(2024, 2))"],
+  "time::diff_millis": ["", "to_string(time::diff_millis(2000, 1000))"],
+  "time::format_date": ["", "time::format_date(1700000000000)"],
+  "time::format_iso": ["", "time::format_iso(1700000000000)"],
+  "time::format_month_name": ["", "time::format_month_name(1700000000000)"],
+  "time::format_time": ["", "time::format_time(1700000000000)"],
+  "time::is_leap_year": ["", "to_string(time::is_leap_year(2024))"],
+  "time::parse_iso": ["", "to_string(time::parse_iso(\"2024-02-29T00:00:00Z\"))"],
+  "time::weekday": ["", "to_string(time::weekday(1700000000000))"],
 };
 
 // Every native the copy defines that this table does not call, with the reason it cannot be
 // called with a fixed set of arguments. The count below is asserted, so this list cannot grow
 // quietly: a new native with no case fails the coverage test until it gets one or a reason.
 const UNCATALLELED = {
-  "fs::append_text": "not written yet: needs a file written before the call",
-  "fs::basename": "not written yet: needs a file written before the call",
-  "fs::create_dir": "not written yet: needs a file written before the call",
-  "fs::create_dir_all": "not written yet: needs a file written before the call",
-  "fs::dirname": "not written yet: needs a file written before the call",
-  "fs::entry_kind": "not written yet: needs a file written before the call",
-  "fs::exists": "not written yet: needs a file written before the call",
-  "fs::is_dir": "not written yet: needs a file written before the call",
-  "fs::is_file": "not written yet: needs a file written before the call",
-  "fs::join": "not written yet: needs a file written before the call",
-  "fs::list_dir": "not written yet: needs a file written before the call",
-  "fs::read_bytes": "not written yet: needs a file written before the call",
-  "fs::read_link": "not written yet: needs a file written before the call",
-  "fs::read_range": "not written yet: needs a file written before the call",
-  "fs::read_text": "not written yet: needs a file written before the call",
-  "fs::remove_dir": "not written yet: needs a file written before the call",
-  "fs::remove_file": "not written yet: needs a file written before the call",
-  "fs::rename": "not written yet: needs a file written before the call",
-  "fs::size": "not written yet: needs a file written before the call",
-  "fs::temp_cleanup": "not written yet: needs a file written before the call",
-  "fs::temp_dir": "not written yet: needs a file written before the call",
-  "fs::temp_file": "not written yet: needs a file written before the call",
-  "fs::write_bytes": "not written yet: needs a file written before the call",
-  "fs::write_text": "not written yet: needs a file written before the call",
-  "io::eprint": "needs stdin piped into the case",
-  "io::eprint_line": "needs stdin piped into the case",
-  "io::flush": "needs stdin piped into the case",
-  "io::print": "needs stdin piped into the case",
-  "io::print_line": "needs stdin piped into the case",
-  "io::read_all": "needs stdin piped into the case",
-  "io::read_line": "needs stdin piped into the case",
   "net::_fetch_raw": "needs a live socket, and both sides refuse it by design; the refusal is already a case in std_differential.test.js",
   "net::dns_resolve": "needs a live socket, and both sides refuse it by design; the refusal is already a case in std_differential.test.js",
   "net::http_get": "needs a live socket, and both sides refuse it by design; the refusal is already a case in std_differential.test.js",
@@ -322,27 +344,19 @@ const UNCATALLELED = {
   "testing::eq_string": "belongs to the test harness, not to a program: it reports on the test in progress, so no fixed argument tuple has an answer that is a property of the copy",
   "testing::fail": "belongs to the test harness, not to a program: it reports on the test in progress, so no fixed argument tuple has an answer that is a property of the copy",
   "testing::passed": "belongs to the test harness, not to a program: it reports on the test in progress, so no fixed argument tuple has an answer that is a property of the copy",
-  "time::add_millis": "not written yet: now() is not a fixed input",
-  "time::days_between": "not written yet: now() is not a fixed input",
-  "time::days_in_month": "not written yet: now() is not a fixed input",
-  "time::diff_millis": "not written yet: now() is not a fixed input",
-  "time::format_date": "not written yet: now() is not a fixed input",
-  "time::format_iso": "not written yet: now() is not a fixed input",
-  "time::format_month_name": "not written yet: now() is not a fixed input",
-  "time::format_time": "not written yet: now() is not a fixed input",
-  "time::is_leap_year": "not written yet: now() is not a fixed input",
-  "time::now_millis": "not written yet: now() is not a fixed input",
-  "time::now_unix": "not written yet: now() is not a fixed input",
-  "time::parse_iso": "not written yet: now() is not a fixed input",
-  "time::weekday": "not written yet: now() is not a fixed input",
+  "time::now_millis": "reads the clock: a case for it fails at midnight and passes at noon",
+  "time::now_unix": "reads the clock: a case for it fails at midnight and passes at noon",
 };
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-parity-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 const RUU = join(process.cwd(), 'bin', 'ruu.js');
 
-const sh = (args) => new Promise((res) => {
-  const c = spawn(process.execPath, args, { cwd: dir });
+const sh = (args, cwd) => new Promise((res) => {
+  // stdin is /dev/null, not an open pipe: a case that calls io::read_all() or io::read_line() waits
+  // for input that never comes otherwise, and a harness that hangs on one case reports as a timeout
+  // on the whole shard rather than as a failing case.
+  const c = spawn(process.execPath, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
   let o = '', e = '';
   c.stdout.on('data', (d) => { o += d; });
   c.stderr.on('data', (d) => { e += d; });
@@ -351,13 +365,21 @@ const sh = (args) => new Promise((res) => {
 
 const source = (setup, obs) => `fn main() -> Result<()> {\n  ${setup}\n  print(${obs});\n  core::ok(())\n}\n`;
 
+// THE TWO SIDES GET SEPARATE DIRECTORIES. They ran in one directory until fs::create_dir failed on
+// the js side with fs::exists: the interpreter created "nd", and the js run then found it there. A
+// case with a side effect on the filesystem is not a divergence when the second side inherits the
+// first side's work, and a harness that lets one side see the other's files can invent a difference
+// as easily as it can hide one.
 async function one(i, [setup, obs]) {
+  const dirA = join(dir, `a${i}`), dirJ = join(dir, `j${i}`);
+  mkdirSync(dirA, { recursive: true });
+  mkdirSync(dirJ, { recursive: true });
   const p = join(dir, `p${i}.ruu`);
   writeFileSync(p, source(setup, obs));
-  const a = await sh([RUU, 'run', p]);
+  const a = await sh([RUU, 'run', p], dirA);
   const out = join(dir, `o${i}`);
-  const b = await sh([RUU, 'build', p, '--backend=js', `--out=${out}`]);
-  const j = b.code === 0 ? await sh([join(out, 'program.mjs')]) : { code: 'build failed', o: '', e: b.e + b.o };
+  const b = await sh([RUU, 'build', p, '--backend=js', `--out=${out}`], dirA);
+  const j = b.code === 0 ? await sh([join(out, 'program.mjs')], dirJ) : { code: 'build failed', o: '', e: b.e + b.o };
   const norm = (t) => t.split(p).join('P');
   return { a: { ...a, o: norm(a.o), e: norm(a.e) }, j: { ...j, o: norm(j.o), e: norm(j.e) } };
 }
@@ -373,6 +395,17 @@ const SHARD = (() => {
   return ALL_KEYS.filter((_, i) => i % n === k);
 })();
 const keys = SHARD;
+const SHARD_INFO = (() => {
+  const m = /^(\d+)\/(\d+)$/.exec(process.env.RUU_PARITY_SHARD || '');
+  if (!m) return null;
+  const k = Number(m[1]), n = Number(m[2]);
+  return { k, n, count: keys.length, first: keys[0], last: keys[keys.length - 1] };
+})();
+if (SHARD_INFO) {
+  console.log(`parity: shard ${SHARD_INFO.k} of ${SHARD_INFO.n}, cases ${SHARD_INFO.first}..${SHARD_INFO.last}, ${SHARD_INFO.count} of ${Object.keys(CASES).length}`);
+} else {
+  console.log(`parity: whole table, ${keys.length} cases, no shard set`);
+}
 const results = [];
 let next = 0;
 await Promise.all(Array.from({ length: 6 }, async () => {
@@ -386,10 +419,19 @@ test('coverage: every native the copy defines is either compared or named uncall
   const stale = [...Object.keys(CASES), ...Object.keys(UNCATALLELED)].filter((n) => !NAMES.includes(n));
   assert.deepEqual(stale, [], `these are in the table but the copy no longer defines them: ${stale.join(', ')}`);
   assert.equal(NAMES.length, 296, 'the copy defines 296 natives; this number is the denominator of the coverage below');
-  assert.equal(Object.keys(CASES).length, 201, 'compared natives');
-  assert.equal(Object.keys(UNCATALLELED).length, 95, 'natives named uncallable with a reason');
+  assert.equal(Object.keys(CASES).length, 243, 'compared natives');
+  assert.equal(Object.keys(UNCATALLELED).length, 53, 'natives named uncallable with a reason');
   // The number a reader should ask about, stated once: how much of the copy is compared.
   assert.ok(Object.keys(CASES).length / NAMES.length > 0.4, `compared ${Object.keys(CASES).length} of ${NAMES.length}`);
+  // THE COUNTS ABOVE DESCRIBE THE TABLE, NOT THE RUN. A run that executed a quarter of the table
+  // would satisfy every one of them and report success, so this file also asserts what it actually
+  // registered: unsharded, that is every case in the table, and a sharded run says so in words
+  // rather than leaving a reader to do arithmetic on a count. One source of truth: the CASES map.
+  if (SHARD_INFO) {
+    assert.ok(SHARD_INFO.count < Object.keys(CASES).length, `shard ${SHARD_INFO.k}/${SHARD_INFO.n} ran ${SHARD_INFO.count} of ${Object.keys(CASES).length}`);
+  } else {
+    assert.equal(keys.length, Object.keys(CASES).length, 'an unsharded run must register every case in the table');
+  }
 });
 
 keys.forEach((name, i) => {
