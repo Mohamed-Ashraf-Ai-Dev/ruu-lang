@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { runChild, describeExit } from './_child_run.js';
 
 // Differential test over every std function (the older std_differential.test.js covers a different set): each case is one std call (usually with input that
 // makes it fail) printed between two marker lines. The interpreter and the js build must give
@@ -133,14 +133,8 @@ export const CASES = [
 const dir = mkdtempSync(join(tmpdir(), 'ruu-stddiff-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 const RUU = join(process.cwd(), 'bin', 'ruu.js');
-const sh = (args) => new Promise((res) => {
-  // cwd is the case directory, so a case that writes a file writes it here and not in the tree.
-  const c = spawn(process.execPath, args, { cwd: dir });
-  let o = '', e = '';
-  c.stdout.on('data', (d) => { o += d; });
-  c.stderr.on('data', (d) => { e += d; });
-  c.on('close', (code) => res({ code, o, e }));
-});
+// cwd is the case directory, so a case that writes a file writes it here and not in the tree.
+const sh = (args) => runChild(args, { cwd: dir });
 async function one(i, [, setup, obs]) {
   const p = join(dir, `c${i}.ruu`);
   writeFileSync(p, `fn main() {\n  ${setup}\n  print("before");\n  print(${obs});\n  print("after");\n}\n`);
@@ -175,6 +169,9 @@ CASES.forEach(([label], i) => {
     const { a, j } = results[i];
     assert.equal(a.e.includes('error[E'), false, `the program compiles: ${a.e}`);
     assert.notEqual(j.code, 'build failed', j.e);
+    // A KILL IS NOT A DIVERGENCE, and the signal is named first so the case is not blamed for it.
+    assert.equal(a.signal, null, `${describeExit(a)} on case "${label}" (interpreter)`);
+    assert.equal(j.signal, null, `${describeExit(j)} on case "${label}" (js)`);
     assert.doesNotMatch(a.o + a.e, LEAK, 'interpreter output leaks an Err or a host error');
     assert.doesNotMatch(j.o + j.e, LEAK, 'js output leaks an Err or a host error');
     assert.equal(j.o, a.o, 'stdout differs between js and the interpreter');
