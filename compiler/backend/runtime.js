@@ -3897,9 +3897,15 @@ export function testingCall(name, args, where) {
 export class RuuReturn {
   constructor(value) { this.value = value; }
 }
+// `core::unwrap` is `?` with one difference: none TRAPS here instead of leaving the function.
+// For a Result it does what `?` does - the Ok payload comes back, and an Err leaves the function
+// with that Err - so this delegates rather than returning the value unchanged. It returned the
+// value unchanged until a parity case caught it: `core::unwrap(string::insert(...))` printed
+// `Result::Ok(aXYbc)` on the js backend and `aXYbc` on the interpreter, and the same wrapper then
+// reached binary::len, which refused it as "value must be a bytes value".
 export function unwrapOpt(value, where) {
   if (value === null || value === undefined) trap('unwrap', 'core::unwrap on none', where);
-  return value;
+  return propagate(value);
 }
 export function propagate(value) {
   if (value === null || (value && value.$e === 'Result' && value.tag === 'Err')) {

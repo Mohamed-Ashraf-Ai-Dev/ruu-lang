@@ -156,7 +156,13 @@ let next = 0;
 await Promise.all(Array.from({ length: 6 }, async () => {
   while (next < CASES.length) { const i = next++; results[i] = await one(i, CASES[i]); }
 }));
-const LEAK = /\[object Object\]|Result::Err|StdError|internal error|TypeError|Cannot read propert|undefined/;
+// A leak is a Result or an optional reaching a plain value. Result::Ok is in this list because
+// a leak of an Ok is the one that got past it: core::unwrap did not unwrap on the js backend, so
+// `core::unwrap(string::insert(...))` printed `Result::Ok(aXYbc)` where the interpreter printed
+// `aXYbc`, and this regex listed Result::Err and not Result::Ok. Enumerating the shapes a leak can
+// take always misses the next one; this list is a net, not a proof, and the parity test in
+// std_parity.test.js compares the answers instead of looking for shapes.
+const LEAK = /\[object Object\]|Result::|StdError|internal error|TypeError|Cannot read propert|undefined/;
 CASES.forEach(([label], i) => {
   test(`std differential: ${label}`, () => {
     const { a, j } = results[i];
