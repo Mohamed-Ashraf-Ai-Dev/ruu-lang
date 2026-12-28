@@ -76,6 +76,34 @@ jobs:
           echo "the tree this run will publish:"
           (cd "$d" && find . -type f | sort && echo "---" && du -sb . )
 
+      # THE PROOF THAT THE LIVE PAGE IS THIS BUILD, AND IT HAS TO BE A HASH RATHER THAN A GREP.
+      # Reading the live URL back for `assets/boot.js` discriminates today, against a single 214 KB
+      # document that has no boot.js at all. It stops discriminating the moment the previous publish
+      # IS a site-builder build: a deploy that fails silently and leaves yesterday's nine-file tree in
+      # place loads boot.js, works, and is a day old - and the grep passes it. That is the same shape
+      # as the four days the 214 KB page was believed to be a fix.
+      #
+      # So the artefact is hashed here, before it ships, and the live bytes are hashed after. boot.js
+      # carries the compiled program, so its bytes change whenever the site changes, and it is one
+      # stable file to fetch. A mismatch names the side that differed, because the person reading it
+      # is deciding between redeploying and fixing the build.
+      - name: Hash the artefact this run built
+        run: |
+          set -euo pipefail
+          d=examples/site/qaema/dist
+          f="$d/assets/boot.js"
+          if [ ! -f "$f" ]; then
+            echo "::error::the build produced no assets/boot.js, so there is nothing to prove the live page is this build - that is a BUILD problem, not a deploy problem"
+            exit 1
+          fi
+          built=$(sha256sum "$f" | cut -d' ' -f1)
+          echo "built assets/boot.js sha256 $built, $(wc -c < "$f") bytes"
+          echo "BUILT_BOOT_SHA=$built" >> "$GITHUB_ENV"
+          echo "BUILT_BOOT_BYTES=$(wc -c < "$f")" >> "$GITHUB_ENV"
+          n=$(cd "$d" && find . -type f | wc -l)
+          echo "the tree carries $n files"
+          echo "BUILT_FILE_COUNT=$n" >> "$GITHUB_ENV"
+
       - name: Publish to gh-pages
         run: |
           set -euo pipefail
@@ -104,3 +132,18 @@ jobs:
           echo "status $code, $(wc -c < /tmp/live.html) bytes"
           head -3 /tmp/live.html
           grep -q 'assets/boot.js' /tmp/live.html || { echo "::error::the live page does not load assets/boot.js, so it is not this build"; exit 1; }
+
+          # AND THE BYTES, not just the reference to them. See the note above the hashing step.
+          live_code=$(curl -s -o /tmp/live-boot.js -w '%{http_code}' "$url/assets/boot.js") || live_code=000
+          if [ "$live_code" != "200" ]; then
+            echo "::error::the live site serves no assets/boot.js (status $live_code) - the DEPLOY did not land, and the page in front of it is not this build; the build produced one at ${BUILT_BOOT_BYTES} bytes"
+            exit 1
+          fi
+          live=$(sha256sum /tmp/live-boot.js | cut -d' ' -f1)
+          echo "live  assets/boot.js sha256 $live, $(wc -c < /tmp/live-boot.js) bytes"
+          echo "built assets/boot.js sha256 ${BUILT_BOOT_SHA}, ${BUILT_BOOT_BYTES} bytes"
+          if [ "$live" != "${BUILT_BOOT_SHA}" ]; then
+            echo "::error::the live boot.js is not the one this run built - the DEPLOY did not land or served a stale tree; built ${BUILT_BOOT_SHA} (${BUILT_BOOT_BYTES} bytes), live $live ($(wc -c < /tmp/live-boot.js) bytes)"
+            exit 1
+          fi
+          echo "the live bytes are the bytes this run built: $live" 
