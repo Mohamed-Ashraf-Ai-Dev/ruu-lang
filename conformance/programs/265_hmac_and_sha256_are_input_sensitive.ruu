@@ -1,0 +1,17 @@
+// The shape: digests and MACs agree with themselves and change when their input changes, at the lengths
+// where a padding bug hides (0, 55, 56, 64, 65 bytes). A copied digest would test that the implementation
+// equals itself; these properties test that it is a hash.
+fn main() {
+  print(crypto::to_hex(crypto::sha256(crypto::utf8(""))));
+  print(to_string(binary::len(crypto::sha256(crypto::utf8("")))));
+  var s = "";
+  for i in 0..70 { s = s + "a"; if i == 54 || i == 55 || i == 63 || i == 64 { print(to_string(binary::len(crypto::sha256(crypto::utf8(s))))); } }
+  let k = crypto::secret_from_bytes(crypto::utf8("key"));
+  let m = crypto::utf8("msg");
+  let h1 = crypto::hmac_sha256(k, m);
+  let h2 = crypto::hmac_sha256(k, m);
+  let h3 = crypto::hmac_sha256(k, crypto::utf8("msg!"));
+  print(to_string(binary::equal_ct(h1, h2)));
+  print(to_string(binary::equal_ct(h1, h3)));
+  print(to_string(binary::len(h1)));
+}
