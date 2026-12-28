@@ -8156,13 +8156,23 @@ export class Generator {
 
   // Renders one slot of a value: how a field, payload or element becomes a string.
   tosSlot(f, ptrText, offset, ty) {
-    if (ty && ty.k === 'unit') return this.stringGlobal('()'); // the payload of Ok(()) has no slot
-    if (ty && ty.k === 'never') return this.stringGlobal('never'); // uninhabited: the variant holding it can never exist
+    if (ty && ty.k === 'unit') return { text: this.stringGlobal('()'), owned: false }; // the payload of Ok(()) has no slot
+    if (ty && ty.k === 'never') return { text: this.stringGlobal('never'), owned: false }; // uninhabited: the variant holding it can never exist
     const lty = llvmType(ty);
     const addr = slotAddr(f, ptrText, offset, ty);
     const val = f.reg();
     f.ins(`  ${val} = load ${lty}, ptr ${addr}`);
-    return this.tosValue(f, val, lty, ty);
+    return { text: this.tosValue(f, val, lty, ty), owned: this.tosValueOwned(lty, ty) };
+  }
+
+  // What tosValue hands back: the value's own pointer (a string field, a secure_id) or a block it
+  // built. A built block is the chain's to free - nothing else holds it - and a borrowed one is the
+  // value's, so freeing it here is a double free. Read off the same ladder tosValue walks.
+  tosValueOwned(lty, ty) {
+    if (lty !== 'ptr') return true; // every scalar arm formats into a fresh block
+    const tn = typeName(ty);
+    if (tn === 'string' || tn === 'secure_id') return false;
+    return true; // bytes to hex, opt, vec, dec, and the struct/enum/tuple/array helpers all build
   }
 
   tosValue(f, valText, lty, ty) {
@@ -8226,14 +8236,23 @@ export class Generator {
   }
 
   concatChain(f, parts) {
-    let acc = null, accIsConcat = false;
+    // A part is either a literal (a global, borrowed) or { text, owned } from tosSlot. The chain
+    // frees every owned part once the concat that consumed it has copied it, and every concat
+    // result once the next concat has copied that: a field's to_string used to be allocated inside
+    // the helper and left to nobody, which is what made `to_string(P { a: 7, b: 8 })` leak two
+    // blocks a call before the returned string was even considered.
+    let acc = null, accOwned = false;
     for (const p of parts) {
-      const operand = typeof p === 'string' && p.startsWith('@lit:') ? this.stringGlobal(p.slice(5)) : p;
-      if (acc === null) { acc = operand; continue; }
+      const operand = typeof p === 'string'
+        ? (p.startsWith('@lit:') ? this.stringGlobal(p.slice(5)) : p)
+        : p.text;
+      const owned = typeof p === 'string' ? false : !!p.owned;
+      if (acc === null) { acc = operand; accOwned = owned; continue; }
       const r = f.reg();
       f.ins(`  ${r} = call ptr @ruu_rt_concat(ptr ${acc}, ptr ${operand})`);
-      if (accIsConcat) f.ins(`  call void @ruu_rt_free(ptr ${acc})`); // a previous concat result, private to this chain
-      acc = r; accIsConcat = true;
+      if (accOwned) f.ins(`  call void @ruu_rt_free(ptr ${acc})`); // a previous concat result or field block, private to this chain
+      if (owned) f.ins(`  call void @ruu_rt_free(ptr ${operand})`);
+      acc = r; accOwned = true;
     }
     // A CHAIN OF ONE PART BUILT NOTHING, so it must hand back a copy rather than the literal itself.
     // The caller marks a tos result fresh and a consumer frees it, and a single-part chain's "result"
@@ -8242,12 +8261,29 @@ export class Generator {
     // (`to_string(E::A)`, a variant with no payloads, is exactly this shape) - it aborted at 308ee5cc
     // and passes with this line. A dup keeps the contract the call site relies on - every tos helper
     // hands back a block - without adding a concat for a string that has nothing to join.
-    if (!accIsConcat) {
+    // THE PREDICATE IS accOwned, NOT THE OLD accIsConcat. This commit renamed the accumulator's
+    // "is it a concat" flag to "is it a block we own" and main grew this block in between, still
+    // reading the old name: the merge kept both and the generator threw `accIsConcat is not defined`
+    // on the FIRST struct to_string it was asked to build, while the pre-send ownership check passed
+    // because no row in its set formats a struct. accOwned is also the truer test of the two: a
+    // single-part chain hands back a literal (not owned, so dup it) or a block this chain owns
+    // (owned, so hand it back rather than copy it and leak the original). With tosChain padding a
+    // singleton to two parts no tos helper reaches this line at all; it stays for a direct caller.
+    if (!accOwned) {
       const dup = f.reg();
       f.ins(`  ${dup} = call ptr @ruu_rt_str_dup(ptr ${acc})`);
       return dup;
     }
     return acc;
+  }
+
+  // The to_string contract is a block the caller owns. A chain of one part is that part itself,
+  // and for a struct with no fields or a variant with no payload that part is a global literal:
+  // `to_string(Z { })` handed back the address of @.str, which nothing frees today only because
+  // the reads-only proof refuses `let s = to_string(z)`. One empty part makes the concat real, so
+  // the result is a block either way and the text is unchanged.
+  tosChain(f, parts) {
+    return this.concatChain(f, parts.length === 1 ? [...parts, '@lit:'] : parts);
   }
 
   makeTos(fname, ty) {
@@ -8268,8 +8304,19 @@ export class Generator {
         parts.push(this.tosSlot(f, '%v', i, field.ty));
         if (i !== info.fields.length - 1) parts.push('@lit:, ');
       });
+      // THE BRACE IS PUSHED AFTER THE LOOP, WHICH IS MAIN'S 69f19c4e AND NOT THIS COMMIT'S
+      // CONDITIONAL ONE. The two render identically - `Z {  }` for an empty struct, `Name { a: 1 }`
+      // for one field - so this is not a decision about text; it is a decision about where the rule
+      // lives. Main states it once, as "the closing brace is part of the rendering, not part of the
+      // last field", and the empty case then falls out of the general rule with no special case at
+      // all. This commit's own version put the brace inside the loop for non-empty structs and added
+      // a zero-field branch for the empty one, which is the same text written in two places that can
+      // drift apart. The zero-field branch is dropped here because the line above already pushes the
+      // brace for it. What survives from this commit is tosChain: the parts list is now never a
+      // single element for a struct, but the shapes that can still be a singleton - and any future
+      // one - get a real block instead of a pointer into the constant pool.
       parts.push('@lit: }');
-      const out = this.concatChain(f, parts);
+      const out = this.tosChain(f, parts);
       f.ins(`  ret ptr ${out}`);
       this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
       return;
@@ -8299,7 +8346,7 @@ export class Generator {
             parts.push(`@lit:${i === variant.types.length - 1 ? ')' : ', '}`);
           });
         }
-        const out = this.concatChain(f, parts);
+        const out = this.tosChain(f, parts);
         const fromB = f.curLabel;
         f.br(endB);
         incoming.push(`[ ${out}, %${fromB} ]`);
@@ -8322,7 +8369,7 @@ export class Generator {
         parts.push(this.tosSlot(f, '%v', i, el));
         parts.push(`@lit:${i === ty.elems.length - 1 ? ')' : ', '}`);
       });
-      const out = this.concatChain(f, parts);
+      const out = this.tosChain(f, parts);
       f.ins(`  ret ptr ${out}`);
       this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
       return;
@@ -8334,7 +8381,7 @@ export class Generator {
         parts.push(this.tosSlot(f, '%v', i, ty.elem));
         parts.push(`@lit:${i === len - 1 ? ']' : ', '}`);
       }
-      const out = this.concatChain(f, parts);
+      const out = this.tosChain(f, parts);
       f.ins(`  ret ptr ${out}`);
       this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
       return;
