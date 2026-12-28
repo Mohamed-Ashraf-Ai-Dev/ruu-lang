@@ -40,7 +40,7 @@ phone's first frame. A phone number needs a phone, and the same instrument.
 
 The 340 ms swing between two medians of one tree is unresolved. The largest spread in the recorded
 set is in the graphics phase, which is not ours, but that does not attribute the swing in the
-language share: it is unattributed, and "The 340 ms swing on `4d8e5429`" below says exactly why the
+language share: it is unattributed, and "The 340 ms swing on `a818e40b`" below says exactly why the
 runs cannot settle it and what would.
 
 ## The two ends, exactly
@@ -161,7 +161,7 @@ the test cannot move the number it is testing.
 
 Two bars, because the total here is two things.
 
-On the run that first produced a number (49252239872, PR #248, head 6dfcb587, API 30, x86_64,
+On the run that first produced a number (49252239872, PR #248, head 95cfb22f, API 30, x86_64,
 `google_apis`), `cold_start_ms=1961` split like this:
 
 | field | ms | what it is |
@@ -187,7 +187,7 @@ the line's arithmetic holds (`lang_ms == pre_main_ms + draw_ms`) before it judge
 
 ### The first run whose five launches were five launches
 
-Run 49264274147 (base `4d8e5429`, API 30, x86_64, `google_apis`, five runs) is the first whose five
+Run 49264274147 (base `a818e40b`, API 30, x86_64, `google_apis`, five runs) is the first whose five
 launches were proved distinct before its median was computed: `start_ticks` 7043, 7846, 8476, 9026,
 9528, each with its own pid, which the driver prints beside it (`startup run=... pid=... live_pid=...`)
 and summarises on one line (`startup launches start_ticks=... pids=... distinct_start_ticks=5
@@ -203,15 +203,15 @@ The run before it reported 757 ms for `lang_ms` and failed the bar, and that sam
 stale-line defect inflated. Neither bar was re-derived from it, which is why the language bar is
 still the provisional 650 ms rather than a number fitted to a measurement that could not be trusted.
 
-**The same head then failed the same bar.** Run 49265304053 (the same base `4d8e5429`) reported a
+**The same head then failed the same bar.** Run 49265304053 (the same base `a818e40b`) reported a
 `lang_ms` median of 679 ms against the 650 ms bar, with a per-run value at 843 ms, and five distinct
 launches again. Two runs of one tree, medians 565 and 679 ms, one green and
 one red: the instrument is sound and the bar is the thing that is wrong. That is why the derivation
 rule above changed to the maximum per-run value.
 
-### The 340 ms swing on `4d8e5429` is unattributed, and the runs cannot settle it
+### The 340 ms swing on `a818e40b` is unattributed, and the runs cannot settle it
 
-Two runs, one tree: 49264274147 and 49265304053, both base `4d8e5429`, five launches each with
+Two runs, one tree: 49264274147 and 49265304053, both base `a818e40b`, five launches each with
 distinct `start_ticks` and `pid`. Their `lang_ms` medians are 565 ms and 679 ms, and the second
 carried a single launch at 843 ms. The bar these were judged against was 650 ms, so one run passed and
 the next failed on the same code. That is what made the bar wrong, and the bar is now derived above
@@ -254,8 +254,8 @@ question answerable and neither of which needs a new instrument:
    guest's `/proc/loadavg`) sampled at launch time gives the load hypothesis a column, and then the
    correlation is something a reader can check instead of a story about a runner.
 
-Neither can be applied to `4d8e5429`. The two runs predate the marks, and the commit is no longer an
-object in this repository - `git fetch origin 4d8e5429` answers `couldn't find remote ref` and
+Neither can be applied to `a818e40b`. The two runs predate the marks, and the commit is no longer an
+object in this repository - `git fetch origin a818e40b` answers `couldn't find remote ref` and
 `git cat-file -t` says it is not a valid object name - so a re-run measures a different tree and its
 numbers belong to a different row. That is why this is written as unattributed and not as
 "environmental noise": noise is the name of the gap, and naming a gap is not the same as explaining
@@ -337,11 +337,11 @@ proved distinct by `start_ticks` and `pid`, both printed):
 
 | run | base | `cold_start_ms` per run | max | `lang_ms` per run | max |
 | --- | --- | --- | --- | --- | --- |
-| 49264274147 | `4d8e5429` | 2020 1520 1496 1379 1414 | 2020 | 367 680 760 417 565 | 760 |
-| 49265304053 | `4d8e5429` | 1793 1892 1576 1498 1352 | 1892 | 777 843 641 679 559 | 843 |
-| 49266221869 | `a9663912` | 1580 1893 1650 1882 1593 | 1893 | 767 937 631 725 634 | 937 |
-| 49267894445 | `72fa6d7a` | 2183 1864 1107 1223 1081 | 2183 | 987 871 451 766 507 | 987 |
-| 49268907149 | `217e7a0d` | 2815 1830 1696 1490 1869 | 2815 | 1628 786 898 645 1040 | 1628 |
+| 49264274147 | `a818e40b` | 2020 1520 1496 1379 1414 | 2020 | 367 680 760 417 565 | 760 |
+| 49265304053 | `a818e40b` | 1793 1892 1576 1498 1352 | 1892 | 777 843 641 679 559 | 843 |
+| 49266221869 | `b137dc4a` | 1580 1893 1650 1882 1593 | 1893 | 767 937 631 725 634 | 937 |
+| 49267894445 | `0037d0d8` | 2183 1864 1107 1223 1081 | 2183 | 987 871 451 766 507 | 987 |
+| 49268907149 | `6acd83b7` | 2815 1830 1696 1490 1869 | 2815 | 1628 786 898 645 1040 | 1628 |
 
 The first three rows are the ones the bars were derived from. The last two were recorded after the
 derivation and are shown beside it rather than folded into it: a run inside the bar is not a reason to
@@ -369,7 +369,7 @@ exactly `wait_ms + blit_ms + swap_ms`, the emulator's graphics bring-up, because
 The largest single swing in the whole set is the emulator's graphics bring-up inside run
 49264274147 - 917 ms between its own five runs - and that is SwiftShader, not the language. That puts
 most of the total's variance in a phase that is not ours; it does not attribute the 340 ms between the
-two language medians, which is the question in "The 340 ms swing on `4d8e5429`" above, and the
+two language medians, which is the question in "The 340 ms swing on `a818e40b`" above, and the
 hypothesis worth one cheap test there is runner CPU contention read through the split's `platform_ms`
 and `library_load_ms`. This is recorded as evidence, not as a conclusion, and it does not change
 either bar: the bars are set from the maximum per-run value, which is what a noisy machine requires.
@@ -387,7 +387,7 @@ back is to shrink the swing - which is why the open investigation above is the t
 this gate good rather than merely green - and not to narrow the bar below the spread it has to
 survive.
 
-**A fourth run, recorded and not used to move anything.** Run 49267894445 (head `72fa6d7a`, the first
+**A fourth run, recorded and not used to move anything.** Run 49267894445 (head `0037d0d8`, the first
 run under the derived bars) reported `lang_ms` 987 871 451 766 507 - a largest per-run value of 987
 against the 937 the bars were derived from, with a median of 766 inside 1175 and a total median of
 1223 inside 2525. So the swing is wider than three runs showed (451 to 987 on one tree) and the 1175

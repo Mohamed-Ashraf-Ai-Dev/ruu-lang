@@ -1,24 +1,30 @@
-// A SHA A DOCUMENT NAMES IS A CLAIM IN THE VOICE OF A CITATION, and it is the one claim in this
-// tree whose test cannot drift: the document names an object and the object store either holds it in
-// main's history or it does not. Prose can rot quietly; a citation to a commit that is not in the
-// history it describes is wrong the moment it is written and stays wrong.
+// A SHA A DOCUMENT NAMES IS A CLAIM IN THE VOICE OF A CITATION, and it is the one claim in this tree
+// whose test cannot drift: the document names an object and the object store either holds it in
+// main's history or it does not.
 //
-// THE RULE. Every token in docs/*.md that resolves to a commit in this clone must be an ancestor of
-// main or of a tag. A citation that is legitimately not in main's history - a pre-re-cut twin, a
-// branch head whose change landed under another sha - must SAY SO IN THE DOCUMENT:
+// THE RULE. Every token in docs/*.md that resolves to a commit must be an ancestor of main or of a
+// tag. A citation that is legitimately not in that history - a pre-re-cut twin, a branch commit whose
+// change landed under another sha, a measured tree - must SAY SO IN THE DOCUMENT:
 //
 //     <!-- not-on-main: 560d6768 the pre-re-cut twin of e1727cac -->
 //
 // anywhere in the same file. The escape lives in the document because the next reader of that
 // sentence is the person who needs the explanation, and an exception list inside this test would be
-// invisible to them.
+// invisible to them. It is per FILE per sha, so a table that names one tree in forty rows needs one
+// declaration, not forty.
 //
-// WHAT IT WILL NOT DO: read as a pass when it could not measure. In a shallow clone ancestry cannot
-// be decided past the shallow boundary, so the test skips with the counts and the reason rather than
-// reporting a number it did not take. A token that resolves to no object at all is counted in a
-// bucket of its own and printed - eight hex digits is also a colour literal, a decimal number and a
-// content digest, so most of them are not citations; a FORTY-hex token that resolves to nothing is a
-// failure, because a full sha1 is either an object here or a claim about an object somewhere else.
+// THREE OUTCOMES, KEPT APART, because collapsing them is how two clones disagreed about the same
+// documents and both reported a number:
+//
+//   judged, in main or a tag   the citation resolves and main's history contains it     pass
+//   judged, NOT in main        the citation resolves to a commit main does not have     FAIL
+//   not judged                 no commit of that name here: a colour literal, a decimal
+//                              number, a content digest, or a sha this clone cannot see  counted, printed
+//
+// WHAT IT WILL NOT DO: read as a pass when it could not measure. The verdict depends on which refs
+// the clone has - a clone with only main cannot tell a branch citation from a typo - so the test
+// REFUSES to run when it can see no branch refs, and says which command gives them. It does not skip:
+// a skip is the same hole one step along, and this tree's skip gate would fail the lane for it anyway.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -27,7 +33,8 @@ import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 });
+const lines = (s) => s.split('\n').map((x) => x.trim()).filter(Boolean);
 
 const markdown = [];
 const walk = (dir) => {
@@ -41,62 +48,59 @@ walk(join(root, 'docs'));
 
 const TOKEN = /(?<![0-9a-fA-F])([0-9a-f]{8}|[0-9a-f]{40})(?![0-9a-fA-F])/g;
 
-test('every sha a document cites is in the history it describes, or the document says why not', { timeout: 600000 }, (t) => {
-  const shallow = git('rev-parse', '--is-shallow-repository').stdout.trim() === 'true';
+test('every sha a document cites is in the history it describes, or the document says why not', { timeout: 600000 }, () => {
   const main = (() => {
     for (const ref of ['origin/main', 'main']) if (git('rev-parse', '--verify', '--quiet', ref).status === 0) return ref;
     return null;
   })();
   assert.ok(main, 'no main ref in this clone: the citation check cannot run, and it will not report a pass it did not take');
-  const refs = [main, ...git('tag').stdout.split('\n').filter(Boolean)];
 
-  const citations = [];      // {file, line, sha}
-  const notCommits = [];     // tokens that resolve to nothing
-  const digests = [];        // tokens that resolve to a blob or tree: a content hash, not a citation
+  const tags = lines(git('tag').stdout);
+  const remoteBranches = lines(git('for-each-ref', '--format=%(refname)', 'refs/remotes/origin').stdout).filter((r) => !r.endsWith('/HEAD'));
+  // THE CLONE HAS TO BE ABLE TO SEE THE BRANCHES. With only main, a citation to a branch commit is
+  // indistinguishable from a typo, and the two would land in one bucket and read the same.
+  assert.ok(remoteBranches.length > 1,
+    `this clone sees ${remoteBranches.length} remote branch ref(s): a citation to a branch commit cannot be told from a typo, so the check refuses rather than reporting a number it did not take. Fetch them with: git fetch origin '+refs/heads/*:refs/remotes/origin/*'`);
+
+  // Reachability is a set question, so ask it once: every commit in main or a tag, and every commit
+  // any ref can reach. One rev-list each, not one merge-base per token.
+  const inHistory = new Set(lines(git('rev-list', main, ...tags).stdout));
+  const inAnyRef = new Set(lines(git('rev-list', '--remotes=origin', ...tags).stdout));
+
+  const citations = [];
+  const unjudged = [];
   for (const file of markdown) {
     const text = readFileSync(file, 'utf8');
     const rel = relative(root, file);
     text.split('\n').forEach((line, i) => {
       for (const m of line.matchAll(TOKEN)) {
         const sha = m[1];
-        if (/^[0-9]+$/.test(sha)) continue; // a decimal number that happens to be 8 hex digits wide
-        const commit = git('rev-parse', '--verify', '--quiet', `${sha}^{commit}`);
-        if (commit.status === 0) { citations.push({ file: rel, line: i + 1, sha, text }); continue; }
-        const kind = git('cat-file', '-t', sha);
-        if (kind.status === 0) digests.push({ file: rel, line: i + 1, sha, type: kind.stdout.trim() });
-        else notCommits.push({ file: rel, line: i + 1, sha });
+        if (/^[0-9]+$/.test(sha)) continue; // a decimal number that happens to be eight hex digits wide
+        const full = git('rev-parse', '--verify', '--quiet', `${sha}^{commit}`);
+        if (full.status !== 0) { unjudged.push({ file: rel, line: i + 1, sha, text }); continue; }
+        citations.push({ file: rel, line: i + 1, sha, oid: full.stdout.trim(), text });
       }
     });
   }
 
-  // A citation is explained when the file says so, once, for that sha.
   const explained = (c) => new RegExp(`not-on-main:\\s*${c.sha}\\b`).test(c.text);
-  const unresolved = [];
-  const onMain = [];
-  for (const c of citations) {
-    if (refs.some((r) => git('merge-base', '--is-ancestor', c.sha, r).status === 0)) { onMain.push(c); continue; }
-    if (explained(c)) continue;
-    unresolved.push(c);
-  }
+  const ok = citations.filter((c) => inHistory.has(c.oid));
+  const explainedOnes = citations.filter((c) => !inHistory.has(c.oid) && explained(c));
+  const flagged = citations.filter((c) => !inHistory.has(c.oid) && !explained(c));
 
-  // The counts, always printed: a number in the log, not only in a report.
-  console.log(`docs citation check at ${git('rev-parse', '--short', main).stdout.trim()} (${shallow ? 'SHALLOW CLONE' : 'full history'}):`);
+  console.log(`docs citation check at ${git('rev-parse', '--short', main).stdout.trim()} against ${remoteBranches.length + tags.length + 1} refs:`);
   console.log(`  ${markdown.length} markdown files under docs/`);
-  console.log(`  ${citations.length} citations that resolve to a commit: ${onMain.length} in main or a tag, ${citations.length - onMain.length - unresolved.length} explained by the document, ${unresolved.length} unexplained`);
-  console.log(`  ${digests.length} tokens that resolve to a blob or tree (a content hash, not a citation)`);
-  console.log(`  ${notCommits.length} eight-hex tokens that resolve to nothing (colour literals, sizes, short shas of objects not here)`);
+  console.log(`  JUDGED: ${citations.length} citations - ${ok.length} in main or a tag, ${explainedOnes.length} explained by their file, ${flagged.length} not in the history they describe`);
+  console.log(`  NOT JUDGED: ${unjudged.length} tokens that resolve to no commit here - colour literals, decimal numbers, content digests, and shas this clone cannot see`);
+  assert.ok(citations.length > 0, 'no citation was judged: every token under docs/ resolved to nothing, so this run measured nothing and must not read as a pass');
 
-  // A full sha1 that is not an object here is a claim about something this clone cannot see, and the
-  // document has to say what - an upstream commit, a tree hash, a digest of a file.
-  const fullUnresolved = notCommits.filter((x) => x.sha.length === 40 && !explained({ ...x, text: readFileSync(join(root, x.file), 'utf8') }));
-  assert.deepEqual(fullUnresolved.map((x) => `${x.file}:${x.line} ${x.sha}`), [], 'a 40-hex citation that is not an object in this clone and that the file does not explain');
+  // A full sha1 that resolves to nothing and is not explained is a claim about an object this clone
+  // cannot see: an upstream commit, a tree, a digest. The document has to say which.
+  const fullUnresolved = unjudged.filter((x) => x.sha.length === 40 && !explained({ ...x, text: readFileSync(join(root, x.file), 'utf8') }));
+  assert.deepEqual(fullUnresolved.map((x) => `${x.file}:${x.line} ${x.sha}`), [], 'a 40-hex citation that is not an object here and that the file does not explain');
 
-  if (shallow && unresolved.length > 0) {
-    t.skip(`shallow clone: ancestry of ${unresolved.length} citations cannot be decided past the shallow boundary - fetch with --unshallow (actions/checkout fetch-depth: 0) to measure this, and until then this is not a pass`);
-    return;
-  }
   assert.deepEqual(
-    unresolved.map((c) => `${c.file}:${c.line} ${c.sha}`),
+    flagged.map((c) => `${c.file}:${c.line} ${c.sha}${inAnyRef.has(c.oid) ? ' (a branch commit)' : ' (not reachable from any ref)'}`),
     [],
     'a document cites a commit that is not in main or a tag. Either cite the sha the change landed as, or say in the file why this one is not in the history it describes: <!-- not-on-main: <sha> <reason> -->',
   );
