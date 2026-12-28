@@ -362,19 +362,46 @@ fn draw() {
 // this rebuild exists to remove. So the body is reset and the canvas is given the exact CSS size the
 // drawing was measured in.
 fn setup_page() {
-  let src = "(() => {{ document.body.style.margin = '0'; document.body.style.padding = '0'; document.body.style.overflow = 'hidden'; document.body.style.background = '#F4F1E8'; const c = document.querySelector('canvas'); if (c) {{ c.style.display = 'block'; c.style.width = '" + to_string(W) + "px'; c.style.height = '" + to_string(H) + "px'; }} return 1; }})()";
-  match js::eval(src) { Ok(v) => { }, Err(e) => { } }
+  let body = web::body();
+  body.set_style("margin", "0");
+  body.set_style("padding", "0");
+  body.set_style("overflow", "hidden");
+  body.set_style("background", "#F4F1E8");
+  // The canvas is a ui node, not a web node: a canvas handle and a web handle are different tables,
+  // so the element is found by selector rather than built from g_cv.
+  match web::query("canvas") {
+    some(c) => {
+      c.set_style("display", "block");
+      c.set_style("width", to_string(W) + "px");
+      c.set_style("height", to_string(H) + "px");
+    }
+    none => {}
+  }
 }
 
 fn make_field() {
-  // ONE STRING, WITH THE QUOTES ESCAPED. A Ruu string is double-quoted, so the JavaScript's own
-  // quotes are \" here; building it by concatenation a fragment at a time was unreadable and the
-  // lexer did not survive it.
-  let src = "(() => {{ const i = document.createElement(\"input\"); i.type = \"text\"; i.id = \"qaema-field\"; i.placeholder = \"مثال: طماطم ٢٥\"; i.setAttribute(\"inputmode\", \"text\"); i.style.cssText = \"position:absolute;left:110px;top:712px;width:234px;height:52px;box-sizing:border-box;border:1px solid #857F6C;border-radius:10px;background:#FBF9F2;color:#1C1E1C;font:15px system-ui, 'Noto Sans Arabic', sans-serif;padding:0 14px;text-align:right;direction:rtl;outline:none\"; document.body.style.margin = \"0\"; document.body.style.background = \"#F4F1E8\"; document.body.appendChild(i); return i; }})()";
-  match js::eval(src) {
-    Ok(v) => { g_input = v.h; }
-    Err(e) => { g_input = 0; }
-  }
+  let i = web::create("input");
+  i.set_attr("type", "text");
+  i.set_attr("id", "qaema-field");
+  i.set_attr("placeholder", "مثال: طماطم ٢٥");
+  i.set_attr("inputmode", "text");
+  i.set_style("position", "absolute");
+  i.set_style("left", "110px");
+  i.set_style("top", "712px");
+  i.set_style("width", "234px");
+  i.set_style("height", "52px");
+  i.set_style("box-sizing", "border-box");
+  i.set_style("border", "1px solid #857F6C");
+  i.set_style("border-radius", "10px");
+  i.set_style("background", "#FBF9F2");
+  i.set_style("color", "#1C1E1C");
+  i.set_style("font", "15px system-ui, 'Noto Sans Arabic', sans-serif");
+  i.set_style("padding", "0 14px");
+  i.set_style("text-align", "right");
+  i.set_style("direction", "rtl");
+  i.set_style("outline", "none");
+  web::body().append(i);
+  g_input = i.h;
 }
 
 // THE FIELD SITS ON THE CANVAS, WHATEVER THE CANVAS'S PAGE OFFSET IS. It used to be pinned at
@@ -384,23 +411,27 @@ fn place_field() {
   let left = MARGIN + 82.0 + 10.0;
   var width = W - left - MARGIN;
   if width < 120.0 { width = 120.0; }
-  let src = "(() => {{ const i = document.getElementById('qaema-field'); if (!i) return 0; const c = document.querySelector('canvas'); const r = c ? c.getBoundingClientRect() : {{ left: 0, top: 0 }}; i.style.left = (r.left + " + to_string(left) + ") + 'px'; i.style.top = (r.top + " + to_string(FIELD_Y) + ") + 'px'; i.style.width = '" + to_string(width) + "px'; return 1; }})()";
-  match js::eval(src) { Ok(v) => { }, Err(e) => { } }
+  let c = web::query("canvas") ?? web::root();
+  match web::by_id("qaema-field") {
+    some(i) => {
+      i.set_style("left", to_string(c.x() + left) + "px");
+      i.set_style("top", to_string(c.y() + FIELD_Y) + "px");
+      i.set_style("width", to_string(width) + "px");
+    }
+    none => {}
+  }
 }
 
 fn field_text() -> string {
   if g_input == 0 { return ""; }
-  let v = js::Value { h: g_input };
-  match v.get("value") {
-    Ok(val) => { return val.to_str(); }
-    Err(e) => { return ""; }
-  }
+  let v = web::Node { h: g_input };
+  return v.value();
 }
 
 fn field_clear() {
   if g_input == 0 { return; }
-  let v = js::Value { h: g_input };
-  let _ = v.set_str("value", "");
+  let v = web::Node { h: g_input };
+  v.set_value("");
 }
 
 // ---- what the list remembers ---------------------------------------------------------------
