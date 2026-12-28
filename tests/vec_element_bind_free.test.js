@@ -75,3 +75,35 @@ test('an element handed to a call keeps the conservative free', () => {
   assert.doesNotMatch(ll, /call void @ruu_rt_vec_free_elems\(ptr/, 'an escaped element must not get the walk');
   assert.match(ll, /call void @ruu_rt_vec_free\(ptr/);
 });
+
+// THE BINDING ITSELF HANDED TO A CALL, AS A PAIR. The proof refuses the element walk when the bound
+// name is used bare, and that refusal is the safety argument: an element the callee may keep must not
+// have its owned fields walked at scope end. `take(v[k])` above does NOT exercise it - the argument
+// there is an expression, not the binding, and that case stays green with the proof's bare-Path branch
+// deleted. This pair has to DISAGREE: the escaping binding gets no element walk, the safe one does, and
+// a single count could be satisfied by the wrong call site moving.
+// Measured 2026-12-28 at 1d10fb15c: with the branch removed the escaping fixture's IR carries one call
+// to ruu_rt_vec_free_elems_fields where with the branch it carries none.
+test('a binding passed bare refuses the element walk and a field read keeps it', () => {
+  const prelude = [
+    'struct P { xs: Vec<int64>, n: float64 }',
+    'fn take(p: P) -> int64 { return p.n as int64; }',
+    'fn main() {',
+    '  var v: Vec<P> = Vec::new();',
+    '  var i: int64 = 0;',
+    '  while i < 3 {',
+    '    var inner: Vec<int64> = Vec::new();',
+    '    inner.push(1);',
+    '    v.push(P { xs: inner, n: 1.5 });',
+    '    i = i + 1;',
+    '  }',
+    '  let b = v[0];',
+  ];
+  const escaping = [...prelude, '  print("x={take(b)}");', '  print("len={v.len()}");', '}'].join('\n');
+  const safe = [...prelude, '  print("x={b.xs.len()}");', '  print("n={b.n}");', '}'].join('\n');
+  const esc = ir(escaping);
+  const ok = ir(safe);
+  assert.doesNotMatch(esc, /call void @ruu_rt_vec_free_elems_fields\(/, 'a binding passed bare must not get the element walk');
+  assert.match(esc, /call void @ruu_rt_vec_free\(ptr/, 'the conservative free must still run for the escaping binding');
+  assert.match(ok, /call void @ruu_rt_vec_free_elems_fields\(/, 'a field read on the binding must keep the element walk');
+});
