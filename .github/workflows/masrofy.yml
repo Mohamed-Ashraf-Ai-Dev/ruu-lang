@@ -220,6 +220,17 @@ jobs:
         with:
           path: base
           ref: ${{ inputs.base_ref }}
+      # THE BENCH SCRIPT IS PART OF THE HARNESS, NOT PART OF THE TREE IT MEASURES. It used to be run
+      # out of the head checkout, so a run that measured an older tree died with "No such file or
+      # directory" for a script that exists on this branch and not on the tree being measured: on 28
+      # December the bench was measuring bb19ab0f, which predates the script. The script now comes from
+      # the ref this workflow runs at, and the step prints which sha it came from beside the sha it
+      # measured, because those are two different facts and the old form assumed they were the same one.
+      - name: Check out the harness this workflow runs at
+        uses: actions/checkout@v4
+        with:
+          path: harness
+          ref: ${{ github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -247,10 +258,20 @@ jobs:
           echo "copied the bench program into base; base keeps its own gfx, its own app and its own fill"
       - name: Bench this head
         working-directory: head
-        run: bash .github/ci/masrofy-bench.sh "$(git rev-parse --short=12 HEAD)" . require
+        run: |
+          set -euo pipefail
+          harness_sha=$(git -C ../harness rev-parse --short=12 HEAD)
+          measured=$(git rev-parse --short=12 HEAD)
+          echo "bench script from $harness_sha, measuring $measured"
+          bash ../harness/.github/ci/masrofy-bench.sh "$measured" . require
       - name: Bench the tree to compare against
         working-directory: head
-        run: bash .github/ci/masrofy-bench.sh "$(git -C ../base rev-parse --short=12 HEAD)" ../base skip
+        run: |
+          set -euo pipefail
+          harness_sha=$(git -C ../harness rev-parse --short=12 HEAD)
+          measured=$(git -C ../base rev-parse --short=12 HEAD)
+          echo "bench script from $harness_sha, measuring $measured"
+          bash ../harness/.github/ci/masrofy-bench.sh "$measured" ../base skip
       # The disc comparison carries its own reference algorithm, so one run of it in the head tree is the
       # before and the after together. The tree to compare against runs it as a CONTROL: there the new path
       # is the old code, so a fixture that reports a win on it is measuring itself, and that is refused.
