@@ -180,7 +180,10 @@ fn layout() {
   W = view_w();
   H = view_h();
   BAR_Y = H - BAR_H;
-  FIELD_Y = BAR_Y + 15.0;
+  // 15 + a 52 px field in a 66 px bar put the field's bottom edge one pixel below the viewport, which
+  // gave a canvas page that never scrolls a 1 px scroll and a document height of viewport + 1. The
+  // field sits one pixel higher and its bottom edge lands exactly on the viewport's.
+  FIELD_Y = BAR_Y + 14.0;
 }
 
 fn row_h() -> float64 { return ROW_H; }
