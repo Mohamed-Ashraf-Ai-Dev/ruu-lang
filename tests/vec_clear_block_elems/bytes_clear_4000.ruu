@@ -1,0 +1,20 @@
+// A Vec<bytes> that is cleared and then read. clear() keeps the buffer and the header and drops
+// every element, so the two blocks pushed here are unreachable after it and clear() must free them.
+fn body(n: int64) -> int64 {
+  var i: int64 = 0;
+  var total: int64 = 0;
+  while i < n {
+    {
+      var v: Vec<bytes> = Vec::new();
+      v.push(crypto::from_hex("0102"));
+      v.push(crypto::from_hex("010203"));
+      v.clear();
+      total = total + v.len() as int64;
+    }
+    i = i + 1;
+  }
+  return total;
+}
+fn main() {
+  print(to_string(body(4000)));
+}
