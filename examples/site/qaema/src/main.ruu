@@ -340,6 +340,18 @@ fn draw_bar() {
   canvas::fill_text(c, "أضف", MARGIN + 41.0, FIELD_Y + 33.0);
 }
 
+// THE EMPTY LIST SAYS SO. A list with nothing on it used to be five hundred pixels of blank paper
+// under the total card, which reads as a page that failed to load rather than a list that is done.
+fn draw_empty() {
+  let c = g_cv;
+  canvas::set_text_align(c, "center");
+  canvas::set_fill(c, muted());
+  canvas::set_font(c, "600 17px " + face());
+  canvas::fill_text(c, "مفيش حاجة على القايمة", W / 2.0, LIST_TOP + 46.0);
+  canvas::set_font(c, "400 14px " + face());
+  canvas::fill_text(c, "اكتب اللي محتاجه في الخانة تحت", W / 2.0, LIST_TOP + 74.0);
+}
+
 fn draw() {
   let c = g_cv;
   canvas::set_fill(c, page_bg());
@@ -347,6 +359,7 @@ fn draw() {
   draw_list();
   draw_header();
   draw_card();
+  if g_items.len() == 0 { draw_empty(); }
   draw_bar();
 }
 
@@ -487,13 +500,21 @@ fn parse_items(raw: string) -> int64 {
   return n;
 }
 
+// THE KEY EXISTING IS THE SIGNAL, NOT WHAT IT HOLDS. A list the user emptied is stored as an empty
+// string, and "empty string" is also what a first visit finds - so seeding on an empty string cannot
+// tell the two apart, and it made the seventh tap of the cross pointless: the next page load put the
+// seven demo items back. The key's presence is what says "this person has a list"; its contents being
+// empty is a list with nothing on it, which is a state worth keeping.
 fn load_items() -> bool {
   let st = web::local_storage();
-  let raw = st.get("qaema/items") ?? "";
-  if len(raw) == 0 { return false; }
-  let n = parse_items(raw);
-  if n > 0 { sort_items(); }
-  return n > 0;
+  match st.get("qaema/items") {
+    some(raw) => {
+      let n = parse_items(raw);
+      if n > 0 { sort_items(); }
+      return true;
+    }
+    none => { return false; }
+  }
 }
 
 // ---- adding ------------------------------------------------------------------------------------
