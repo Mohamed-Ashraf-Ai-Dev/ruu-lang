@@ -1,0 +1,121 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// agents: the conversation a program keeps, and the one call that advances it.
+//
+// WHY THE CLIENT IS A PARAMETER AND NOT A TYPE. `complete` takes `fn(&Conversation) -> Result<Reply>`,
+// so a program supplies the part that talks to a model and this module owns the part that outlives
+// it. That split is deliberate and it is not a convenience:
+//
+//   - A provider changes (a URL, a JSON shape, an auth header) and the change lands in one small
+//     function, not in the program and not here.
+//   - A client with state - a retry count, a cache - is a closure that captures it, so the language
+//     already covers the case a trait object would be reached for.
+//   - A trait object over an enum does not build on llvm or wasm today. A core library whose
+//     extension point compiles on two of four backends is not a core library.
+//   - Every path here, including the failure path, is driven by a canned function with no network
+//     and no key, which is how this module's own tests run.
+//
+// The signature is the contract: the client sees the conversation and returns a reply, and can do
+// nothing else. It is not widened - not for a config, not for a context, not for a stream. A client
+// that needs more captures it.
+//
+// WHAT THIS DOES NOT DO, stated here rather than discovered:
+//   - No streaming. net::http_post returns a whole body, so a streamed reply is a later stage and a
+//     client that wants one writes its own transport.
+//   - No tool calling. agent_tool already turns a parameter struct into a schema; wiring those into
+//     a completion loop is a separate piece of work rather than a half-done one here.
+//   - No HTTP. This module imports nothing, so a program that brings its own client never links a
+//     network stack it does not use. The HTTP client lives in agents_http and the replay client in
+//     agents_replay.
+//
+// `complete` appends the assistant turn itself on success, so the history a program keeps cannot
+// drift from the calls it made. On a failure it appends nothing: a conversation that recorded a
+// reply it never got would replay as a different run.
+
+pub enum Role { System, User, Assistant, Tool }
+
+pub struct Message {
+  pub role: Role,
+  pub text: string,
+}
+
+pub struct Conversation {
+  system: string,
+  turns: Vec<Message>,
+}
+
+pub struct Reply {
+  // What the model said, which is what `complete` returns and what lands in the history.
+  pub text: string,
+  // The whole body the client got, kept for a caller that needs the provider's own fields (a token
+  // count, a finish reason). A canned client may leave it empty.
+  pub raw: string,
+}
+
+pub fn new(system: string) -> Conversation {
+  return Conversation { system: system, turns: Vec::new() };
+}
+
+pub fn reply(text: string) -> Reply { return Reply { text: text, raw: "" }; }
+pub fn reply_raw(text: string, raw: string) -> Reply { return Reply { text: text, raw: raw }; }
+
+pub fn role_name(r: Role) -> string {
+  return match r {
+    Role::System => "system",
+    Role::User => "user",
+    Role::Assistant => "assistant",
+    Role::Tool => "tool",
+  };
+}
+
+pub fn user(c: &mut Conversation, text: string) {
+  c.turns.push(Message { role: Role::User, text: text });
+}
+
+// An assistant turn a program adds itself: importing a transcript, or replaying one.
+pub fn assistant(c: &mut Conversation, text: string) {
+  c.turns.push(Message { role: Role::Assistant, text: text });
+}
+
+pub fn len(c: &Conversation) -> uint64 { return c.turns.len(); }
+pub fn system(c: &Conversation) -> string { return c.system; }
+
+pub fn history(c: &Conversation) -> Vec<Message> {
+  var out: Vec<Message> = Vec::new();
+  var i: uint64 = 0;
+  while i < c.turns.len() { out.push(c.turns[i]); i += 1; }
+  return out;
+}
+
+// The conversation as a person reads it, one turn a line. For a replay payload use prompt() below:
+// a replay line is one line per step, so a payload cannot carry a newline.
+pub fn transcript(c: &Conversation) -> string {
+  var out = "system: " + c.system;
+  var i: uint64 = 0;
+  while i < c.turns.len() {
+    out = out + "\n" + role_name(c.turns[i].role) + ": " + c.turns[i].text;
+    i += 1;
+  }
+  return out;
+}
+
+// The conversation on ONE line, which is what a replay step records. The separator is " | " because
+// a replay line is <kind>\t<payload>\t<result> and a tab would end the field.
+pub fn prompt(c: &Conversation) -> string {
+  var out = "system: " + c.system;
+  var i: uint64 = 0;
+  while i < c.turns.len() {
+    out = out + " | " + role_name(c.turns[i].role) + ": " + c.turns[i].text;
+    i += 1;
+  }
+  return out;
+}
+
+// Ask the client for a reply and record it. The client gets the conversation as it stands; on
+// success its text becomes the next assistant turn and is returned. On failure nothing is appended
+// and the client's error comes back unchanged, because this module has nothing to add to a
+// transport's own message.
+pub fn complete(c: &mut Conversation, client: fn(&Conversation) -> Result<Reply>) -> Result<string> {
+  let r = client(c)?;
+  c.turns.push(Message { role: Role::Assistant, text: r.text });
+  return core::ok(r.text);
+}

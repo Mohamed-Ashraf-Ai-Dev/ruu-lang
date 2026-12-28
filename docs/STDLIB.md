@@ -1032,6 +1032,71 @@ prefix, suffix or separator is `none`, never an error.
 `count_where`, `position`, `chunks`, `sum_float`, `min_float`, `max_float`. The last two give
 `none` for an empty Vec. `examples/lib/text_vecs.ruu` uses every function.
 
+## Bundled Ruu modules: `agents`, `agents_http`, `agents_replay`
+
+`agents` is the conversation a program keeps and the one call that advances it. It imports nothing, so
+a program that brings its own model client never links a network stack it does not use - and on js and
+wasm a network dependency is one a program may not have.
+
+```ruu check
+import agents;
+
+fn canned(c: &agents::Conversation) -> Result<agents::Reply> {
+  return core::ok(agents::reply("the answer is 42"));
+}
+
+fn main() -> Result<()> {
+  var c = agents::new("you are terse");
+  agents::user(&mut c, "what is the answer?");
+  let text = agents::complete(&mut c, canned)?;
+  print(text);
+  print(to_string(agents::len(&c)));
+  return core::ok(());
+}
+```
+
+THE CLIENT IS A PARAMETER: `complete(&mut c, client)` takes `fn(&Conversation) -> Result<Reply>`, and
+that signature is the whole contract - the client sees the conversation and returns a reply, and can do
+nothing else. Four reasons, and the first two are the ones that matter:
+
+- A provider changes - a URL, a JSON shape, an auth header - and the change lands in one small function,
+  not in the program and not in this module.
+- A client with state (a retry count, a cache) is a closure that captures it, so the language already
+  covers the case a trait object would be reached for - and a trait object over an enum does not build
+  on llvm or wasm today, so a core library built on one would be a library with two backends missing.
+- Every path, the failure path included, is driven by a canned function with no network and no key.
+- A program can keep several clients and pick one per call.
+
+`complete` appends the assistant turn itself on success, so the history a program keeps cannot drift
+from the calls it made. On a failure it appends NOTHING and returns the client's error unchanged: a
+conversation that recorded a reply it never got would replay as a different run.
+
+`history(&c)` gives a `Vec<agents::Message>` (`role` and `text`, both public), `role_name(r)` gives the
+word for a role, `transcript(&c)` renders the conversation one turn a line for a person, and
+`prompt(&c)` renders the same conversation on ONE line - which is what a replay step records, because a
+replay line is `<kind>\t<payload>\t<result>` and a tab or a newline in a field is refused by the format.
+A model answers in paragraphs, so `agents_replay` escapes backslash, tab and newline on the way into a
+step and unescapes on the way out (`agents_replay::escape` / `unescape`), and the round trip is
+byte-identical: a three-paragraph reply with a tab in it replays exactly.
+
+`agents_http::client(url)` is the one client that uses the network: it posts `agents::prompt(c)` as
+text/plain and hands back the body as both the reply text and the raw body. That is deliberate - every
+hosted provider wants a JSON request and a JSON reply, and encoding one here would be a client that is
+wrong for every provider at once. It is the worked example a provider module is written from.
+
+`agents_replay` is the pair that makes an agent run deterministic, and it is why this library can be
+tested with no model at all: `record_client(session, inner)` runs a real client and records the
+conversation it saw and the reply it got, one step per model call; `replay_client(session)` answers
+from the transcript and calls nothing. A replay that diverges - a different conversation at that step,
+a step the transcript does not have, a transcript with steps the run never asked for - fails with the
+step named (`replay::diverged`, `replay::short`, `replay::extra`), because a replay that tolerated a
+mismatch would be a test that passes for the wrong run.
+
+WHAT THIS DOES NOT DO, so nobody assumes it is broken rather than absent: no streaming (the HTTP client
+returns a whole body, and a streamed reply is a client that writes its own transport), and no tool
+calling - `agent_tool` already turns a parameter struct into a schema, and wiring those into a
+completion loop is the next piece of work rather than a half-done one here.
+
 ## Bundled Ruu modules: `fmath`, `colls`
 
 Two more plain-Ruu libraries (`import fmath;`, `import colls;`), identical on all four backends.

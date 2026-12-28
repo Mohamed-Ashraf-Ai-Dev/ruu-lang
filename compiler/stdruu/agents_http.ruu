@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// agents_http: the one client that talks over the network, kept out of `agents` on purpose.
+//
+// `agents` imports nothing, so a program that brings its own client never links a network stack it
+// does not use - and on js and wasm a network dependency is one a program may not have. This module
+// is where that dependency lives, so importing it is a decision a program makes rather than one it
+// inherits.
+//
+// WHAT IT DOES AND DOES NOT DO: it posts `agents::prompt(c)` to the URL as text/plain and hands back
+// the body unchanged, as both the reply text and the raw body. That is the whole client. A provider
+// that wants a JSON request and a JSON reply - which is every hosted model - needs its own client in
+// its own module: encoding a request and decoding a response is the provider's shape, and inventing
+// one here would be a client that is wrong for every provider at once. This one is for an endpoint
+// that takes text and answers text (a local model server, a proxy, a test double), and it is the
+// worked example a provider module is written from.
+import agents;
+
+pub fn client(url: string) -> fn(&agents::Conversation) -> Result<agents::Reply> {
+  return |c: &agents::Conversation| -> Result<agents::Reply> {
+    let body = net::http_post(url, agents::prompt(c))?;
+    return core::ok(agents::reply_raw(body, body));
+  };
+}
