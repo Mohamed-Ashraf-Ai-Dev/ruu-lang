@@ -652,6 +652,7 @@ Emitted from: `compiler/interpreter/interpreter.js`
 Messages:
 
 - `element ... of the comptime constant '...' is ..., and every element of a table has to be a number, a string, a bool or none: the table is baked into the program as literals`
+- `the comptime constant '...' calls '...', which needs the '...' capability: a comptime expression is evaluated while the program is compiled, so it can only compute from values and other constants - a file, the clock, the arguments, the network or a random source would make the build depend on something that is not one of its sources`
 - `the comptime constant '...' computed ... element..., but its type says ...: a table is baked at the length it declares, never truncated and never padded`
 - `the comptime constant '...' computed ..., and a comptime constant has to be a number, a string, a bool or none: it is baked into the program as a literal`
 - `the comptime constant '...' could not be evaluated while the program was compiled: ...`
