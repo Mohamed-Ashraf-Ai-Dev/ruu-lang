@@ -557,6 +557,15 @@ jobs:
         lane: [0, 1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
+        with:
+          # FULL HISTORY AND EVERY BRANCH, because tests/docs_citations.test.js asks the object store a
+          # question prose cannot answer: is the sha this document names an ancestor of main? At the
+          # default depth a clone sees only the tip, and a citation to a branch commit is then
+          # indistinguishable from a typo - which is how two clones reported different numbers for the
+          # same documents. The test refuses to run without branch refs rather than reporting that
+          # number; this is the checkout that gives it the refs. About 90 MB against the 4.4 min of
+          # fixed per-lane cost this job already pays.
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
