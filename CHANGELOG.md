@@ -4,6 +4,15 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased
 
+- **A byte buffer is walked, and a window can be walked at all.** `for b in string::bytes(s)` walks a
+  string's own bytes, and `for b in w` walks a `[uint8]` window: one lowering, a pointer and a length
+  with a one-byte load, so nothing is copied and the borrow never leaves the loop. Measured on the
+  interpreter, `js`, `llvm` and `wasm`: 795 for the bytes of "héllo" through a window and 795 through
+  a string, with 6 for the byte count - five characters, six bytes. Before this the window form was a
+  program the checker accepted that answered 0 on `llvm` and `wasm` and crashed the compiler on the
+  interpreter and `js`; the two forms are one test file so that fixing one cannot quietly break the
+  other. `string::bytes(s)` is a loop's iterator and not a value, and says so if used as one (E0225).
+
 - **A `move` closure can capture a concurrency handle.** `let f = move || concurrent::mutex_update(&m,
   bump);` now compiles and shares the one lock: a `move` closure owns a copy of each capture, so the
   handle it holds is the same lock, queue or cell, and calling it twice is two uses of one handle.

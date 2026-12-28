@@ -503,6 +503,21 @@ export class Interp {
         while (!this.iteration(() => this.evalBlock(s.body)));
         return;
       case 'For': {
+        // A BYTE WALK over a string's own bytes or a window of bytes: the bytes are read where they
+        // are, converted once per loop on this backend (never per byte), and the loop variable is the
+        // uint8 the checker declared.
+        if (s.iterBytes) {
+          const raw = this.deref(this.eval(s.iter));
+          const bytes = typeof raw === 'string' ? new TextEncoder().encode(raw) : (raw?.$vec ?? raw);
+          for (const b of bytes) {
+            const stop = this.iteration(() => {
+              this.scopes.push(new Map());
+              try { this.bind(s.name, BigInt(b), false); this.evalBlock(s.body); } finally { this.scopes.pop(); }
+            });
+            if (stop) break;
+          }
+          return;
+        }
         const it = this.deref(this.eval(s.iter));
         const list = it.$vec ?? (Array.isArray(it) ? it : null);
         // A bytes value is a Uint8Array: walking it yields the bytes as numbers, the same

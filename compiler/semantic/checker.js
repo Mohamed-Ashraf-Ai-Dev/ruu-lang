@@ -2135,8 +2135,38 @@ export class Checker {
       // checks the statements it carries, it does not skip them.
       case 'Splice': for (const part of s.stmts) this.stmt(part); break;
       case 'For': {
+        // A BYTE WALK: `for b in string::bytes(s)` and `for b in <window of bytes>`. The loop reads
+        // the bytes where they already are - a string's own char pointer on the native backends - so
+        // nothing is copied and nothing escapes the statement, which is why this needs no view type.
+        // The call node is replaced by its argument here, so no backend ever sees `string::bytes`.
+        const sb = (s.iter && s.iter.type === 'Call' && s.iter.callee && s.iter.callee.type === 'Path'
+          && Array.isArray(s.iter.callee.segments) && s.iter.callee.segments.join('::') === 'string::bytes') ? s.iter : null;
+        if (sb) {
+          if (!sb.args || sb.args.length !== 1) this.err('E0200', 'string::bytes takes one string', sb);
+          const st = this.expr(sb.args[0], null);
+          if (!ty.isPrim(st, 'string')) this.mismatch(prim('string'), st, sb.args[0]);
+          s.iter = sb.args[0];
+          s.iterBytes = true;
+          this.push();
+          this.declare(s.name, prim('uint8'), false, s);
+          this.loopBody(s.body);
+          this.pop();
+          break;
+        }
         let it = this.expr(s.iter, null);
         if (it.k === 'ref') it = it.inner;
+        // A window of bytes carries no length in its type and its elements are bytes: the loop walks
+        // the buffer it borrowed. Without this the `for` fell through to the array path, where the
+        // length came out of a type that has none - 0 on llvm and wasm, and a crash on the other two.
+        if (it.k === 'array' && (it.len === null || it.len === undefined) && it.elem && it.elem.k === 'prim'
+          && (it.elem.name === 'uint8' || it.elem.name === 'int8')) {
+          s.iterBytes = true;
+          this.push();
+          this.declare(s.name, prim('uint8'), false, s);
+          this.loopBody(s.body);
+          this.pop();
+          break;
+        }
         let elem = ERR;
         if (it.k === 'range') elem = it.elem;
         else if (it.k === 'array') elem = it.elem;
@@ -2574,6 +2604,11 @@ export class Checker {
       if (renamed) return this.err('E0100', `'${key}' was renamed to '${renamed.to}': ${renamed.why}`, e);
       const sig = STD[key];
       if (sig) return this.stdSignature(key, sig);
+      // `string::bytes` is the iterator of a for loop, not a value: a value that outlived the loop
+      // would be a borrow of the string, which is the machinery this design exists to avoid.
+      if (key === 'string::bytes') {
+        return this.err('E0225', 'string::bytes is the iterator of a for loop, not a value: write `for b in string::bytes(s)` to walk the bytes where they are, without copying them', e);
+      }
       if (segs[0] === 'crypto') return this.err('E0100', `unknown standard library function '${segs.join('::')}'`, e);
       const near = Object.keys(STD).filter((k) => k.startsWith(segs[0] + '::')).map((k) => k.slice(segs[0].length + 2))
         .filter((n) => nameNear(n, segs[1]))

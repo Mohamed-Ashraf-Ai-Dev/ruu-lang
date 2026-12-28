@@ -763,8 +763,10 @@ class Generator {
     // A bytes value is a Uint8Array in this runtime, and its elements are numbers, so the loop
     // variable is built with BigInt: every integer in this backend is a BigInt.
     const isBytes = s.iterKind === 'bytes';
+    // toBytes leaves a bytes value alone and encodes a string once, at the loop, never per byte:
+    // a string's own storage is walked here, not a copy per element.
     const src = isBytes
-      ? `R.deref(${this.expr(s.iter)})`
+      ? `R.toBytes(R.deref(${this.expr(s.iter)}))`
       : s.iterKind === 'array'
       ? `[...R.deref(${this.expr(s.iter)})]`
       : `R.deref(${this.expr(s.iter)}).$vec.slice()`;
