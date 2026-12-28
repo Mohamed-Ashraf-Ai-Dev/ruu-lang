@@ -137,7 +137,7 @@ ruu.json: modules += "c", link += "/usr/lib/x86_64-linux-gnu/libz.a"
 
 The binding file is one line per symbol, `#` starting a comment:
 
-```
+```text
 # what this project uses of zlib
 zlibVersion: borrowed string()
 crc32: uint64(crc: uint64, buf: bytes(len), len: uint32)
