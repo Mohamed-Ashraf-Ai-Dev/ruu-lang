@@ -17,6 +17,14 @@
     "head_sha": "7d8b8fe266828a24ea13ed5152790ae74c9fb15f",
     "detail": "RUU-RUN: ok tests/width_fp.test.js - 1 tests, 0 fail, 260.3s in CI run 49995752959, job 154109872880 (test lane 2 of 4, node 22) at head 7d8b8fe2. It replaced a local 167.7 s taken on the same tree: the runner was SLOWER on this file by 92.6 s, the opposite of tests/std_all_differential.test.js, where this box takes 113 s and CI took 78 s and 66 s in jobs 150559140214 and 150604100789. Box-versus-runner is per file, not per box, and the first number here was local.",
     "why": "a new test file with no weight takes the 300 s floor, and 260.3 s under a 300 s floor is a forty-second margin - the std_llvm shape exactly. The cap this produces is 651 s."
+   },
+   "tests/std_parity.test.js": {
+    "seconds": 71.3,
+    "run_id": 52277282792,
+    "job_id": 161672083798,
+    "head_sha": "0ca7ba71fbd05be0a8b1d4a1c2429da3170d5fd5",
+    "detail": "RUU-RUN: ok tests/std_parity.test.js - 244 tests, 0 fail, 71.3s in CI run 52277282792, job 161672083798 (test lane 3 of 6, node 22) at head 0ca7ba71, logged 11:31:53Z. MEASURED, not defaulted: this row is the first measurement the file has ever had.",
+    "why": "the file arrived with 668 and had no weight, so the splitter charged it the 20 s default. It measured 71.3 s, 3.6x the default, and the 244 tests are the parity table 668 added. A file 3.6x its default in one lane is the shape that makes six lanes finish 40 minutes apart instead of together."
    }
   },
   "job_id": 148186031222,
