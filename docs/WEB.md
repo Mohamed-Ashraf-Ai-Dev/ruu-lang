@@ -120,11 +120,16 @@ A canvas handle and a web node handle are two tables. A program that holds a can
 `web::query("canvas")` answers the first canvas on the page whatever canvas the program meant, so on
 a page with two canvases it silently styles the wrong one.
 
-```ruu
-let c2 = canvas::create(200, 120);
-canvas::mount(c2);
-let n = canvas::node(c2);
-n.set_style("border", "6px solid #000");
+```ruu check
+import canvas;
+import web;
+
+fn main() {
+  let c2 = canvas::create(200, 120);
+  canvas::mount(c2);
+  let n = canvas::node(c2);
+  n.set_style("border", "6px solid #000");
+}
 ```
 
 `examples/web/two_canvas.ruu` is the fixture: two canvases, each marked through its own handle, plus
