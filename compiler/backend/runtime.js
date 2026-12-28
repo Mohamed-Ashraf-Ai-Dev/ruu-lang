@@ -2158,8 +2158,7 @@ function decFromText(text) {
 }
 
 const checkMode = (mode) => {
-  if (typeof mode !== 'string') throw new BadArg('std::bad_arg', 'rounding mode must be a string');
-  if (!ROUNDING_MODES.includes(mode)) throw new BadArg('std::bad_rounding_mode', `unknown rounding mode "${mode}"`);
+  if (typeof mode !== 'string' || !ROUNDING_MODES.includes(mode)) throw new BadArg('std::bad_rounding_mode', `unknown rounding mode "${mode}"`);
   return mode;
 };
 
