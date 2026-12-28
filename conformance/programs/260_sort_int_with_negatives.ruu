@@ -1,0 +1,12 @@
+// The shape: sorting integers with negatives, duplicates and the extremes of the type. A comparison that
+// subtracts instead of comparing overflows exactly at the extremes.
+fn main() {
+  var v: Vec<int64> = Vec::new();
+  v.push(3); v.push(-1); v.push(0); v.push(-9223372036854775807); v.push(3);
+  print(to_string(collections::sort_int(core::clone(&v))));
+  var w: Vec<int64> = Vec::new();
+  w.push(9223372036854775807); w.push(-9223372036854775807); w.push(1);
+  print(to_string(collections::sort_int(core::clone(&w))));
+  print(to_string(collections::max_int(core::clone(&w)) ?? 0));
+  print(to_string(collections::min_int(core::clone(&w)) ?? 0));
+}
