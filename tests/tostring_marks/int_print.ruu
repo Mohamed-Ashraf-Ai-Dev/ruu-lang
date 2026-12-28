@@ -1,0 +1,13 @@
+// the control: the int path was already marked, so this is flat before and after.
+fn body(n: int64) -> int64 {
+  var i: int64 = 0;
+  var total: int64 = 0;
+  while i < n {
+    print(to_string(1));
+    i = i + 1;
+  }
+  return total;
+}
+fn main() {
+  print(to_string(body(2000)));
+}

@@ -1,0 +1,14 @@
+// the LET consumer: the binding owns the result and the block-end free reads the mark.
+fn body(n: int64) -> int64 {
+  var i: int64 = 0;
+  var total: int64 = 0;
+  while i < n {
+    let s: string = to_string(1.5);
+    total = total + len(s) as int64;
+    i = i + 1;
+  }
+  return total;
+}
+fn main() {
+  print(to_string(body(2000)));
+}

@@ -13025,24 +13025,32 @@ FnGen.prototype.logic = function (e) {
   return new V('i1', r, 'bool', { k: 'prim', name: 'bool' });
 };
 
+// EVERY RETURN PATH OF THIS LADDER IS MARKED OR DECLARED, and that is the rule rather than a detail:
+// ten paths coexisted with three marks, so `print(to_string(1.5))` leaked a block a call while
+// `print(to_string(1))` was flat - measured, 2,001 blocks at n=2000 against 1, and the same for
+// decimal, bytes-to-hex and a Vec. A consumer frees a to_string result only when the mark is set, so
+// a path that mallocs and does not mark is a leak and a path that returns a borrowed pointer and
+// does mark is a double free. Both directions are stated here, at the return, where the next path
+// added will be read.
 FnGen.prototype.toStringOf = function (v, node) {
+  // NOT OWNED: the block is the constant pool's, so no consumer may free it.
   if (v.ty && v.ty.k === 'never') return new V('ptr', this.g.stringGlobal('never'), 'string', { k: 'prim', name: 'string' }); // a never value cannot exist; this code is unreachable
   if (isStdBlockTy(v.ty)) {
     const r = this.reg();
     this.ins(`  ${r} = call ptr @ruu_std_blk_tos(ptr ${v.text}, i64 ${blkKind(v.ty)})`);
-    return new V('ptr', r, 'string', { k: 'prim', name: 'string' });
+    return fresh(new V('ptr', r, 'string', { k: 'prim', name: 'string' })); // OWNED: the walker builds the string
   }
   if (isVecTy(v.ty)) {
     const elem = this.g.vecElemOf(v.ty);
     if (!elem) throw new UnsupportedByBackend('llvm', node, `to_string for ${describeType(v.ty)} is not in the llvm backend yet`);
     const r = this.reg();
     this.ins(`  ${r} = call ptr @ruu_rt_vec_tos(ptr ${v.text}, ptr @${this.g.at(node, () => this.g.slotTosName(elem))})`);
-    return new V('ptr', r, 'string', { k: 'prim', name: 'string' });
+    return fresh(new V('ptr', r, 'string', { k: 'prim', name: 'string' })); // OWNED: the walker builds the string
   }
   if (v.ty && v.ty.k === 'opt') {
     const r = this.reg();
     this.ins(`  ${r} = call ptr @ruu_rt_opt_tos(ptr ${v.text}, ptr @${this.g.at(node, () => this.g.slotTosName(v.ty.inner))})`);
-    return new V('ptr', r, 'string', { k: 'prim', name: 'string' });
+    return fresh(new V('ptr', r, 'string', { k: 'prim', name: 'string' })); // OWNED: the walker builds the string
   }
   if (v.ty && isAggType(v.ty) && !isVecTy(v.ty)) {
     const r = this.reg();
@@ -13058,19 +13066,22 @@ FnGen.prototype.toStringOf = function (v, node) {
   if (isDecType(v.ty)) {
     const r = this.reg();
     this.ins(`  ${r} = call ptr @ruu_rt_dec_to_string(ptr ${v.text})`);
-    return new V('ptr', r, 'string', { k: 'prim', name: 'string' });
+    return fresh(new V('ptr', r, 'string', { k: 'prim', name: 'string' })); // OWNED: it builds the digits
   }
   if (v.lty === 'double') {
     const r = this.reg();
     this.ins(`  ${r} = call ptr @ruu_rt_f64_to_string(double ${v.text})`);
-    return new V('ptr', r, 'string', { k: 'prim', name: 'string' });
+    return fresh(new V('ptr', r, 'string', { k: 'prim', name: 'string' })); // OWNED: dup_range, not a static buffer
   }
   if (v.lty === 'ptr' && BYTES_LIKE.has(typeName(v.ty))) {
     const r = this.reg();
     this.ins(`  ${r} = call ptr @ruu_std_crypto_to_hex(ptr ${v.text})`);
-    return new V('ptr', r, 'string', { k: 'prim', name: 'string' });
+    return fresh(new V('ptr', r, 'string', { k: 'prim', name: 'string' })); // OWNED: it builds the hex string
   }
   if (v.lty === 'ptr' && typeName(v.ty) === 'secret') throw new UnsupportedByBackend('llvm', node, 'to_string for a secret is not in the llvm backend');
+  // NOT OWNED: a secure_id IS a string block, and this hands back the value's own pointer rather
+  // than a copy, so a consumer that freed it would free the binding's block. Same for any other
+  // pointer this ladder does not recognize: the value it was given is what it returns.
   if (v.lty === 'ptr' && typeName(v.ty) === 'secure_id') return new V('ptr', v.text, 'string', { k: 'prim', name: 'string' });
   if (v.lty === 'ptr') return v;
   if (v.lty === 'i1') {
@@ -13089,7 +13100,7 @@ FnGen.prototype.toStringOf = function (v, node) {
     const [sLo, sHi] = this.split128(v.text);
     const r = this.reg();
     this.ins(`  ${r} = call ptr @ruu_rt_to_string_i128(i64 ${sLo}, i64 ${sHi}, ptr ${this.g.stringGlobal(v.ruuTy ?? 'int128')})`);
-    return new V('ptr', r, 'string', { k: 'prim', name: 'string' });
+    return fresh(new V('ptr', r, 'string', { k: 'prim', name: 'string' })); // OWNED: it builds the digits
   }
   throw new UnsupportedByBackend('llvm', node, 'to_string on this value is not in the llvm backend yet');
 };

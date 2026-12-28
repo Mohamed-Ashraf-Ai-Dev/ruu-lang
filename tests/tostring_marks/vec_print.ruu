@@ -1,0 +1,13 @@
+// a Vec to_string: the walker builds the string.
+fn body(n: int64) -> int64 {
+  var i: int64 = 0;
+  var total: int64 = 0;
+  while i < n {
+    print(to_string(Vec::from([1, 2])));
+    i = i + 1;
+  }
+  return total;
+}
+fn main() {
+  print(to_string(body(2000)));
+}
