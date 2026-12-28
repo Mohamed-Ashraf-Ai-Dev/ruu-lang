@@ -33,6 +33,11 @@ const BAR_H: float64 = 66.0;
 var BAR_Y: float64 = 697.0;
 var FIELD_Y: float64 = 712.0;
 const FIELD_H: float64 = 52.0;
+// DELETE IS A GESTURE, NOT A BUTTON ON THE ROW. A row slides aside to reveal a strip that says حذف,
+// and only that strip deletes; nothing on a row at rest is destructive. REVEAL_AT is how far the row
+// has to travel before it stays open - a short drag springs back.
+const REVEAL_W: float64 = 78.0;
+const REVEAL_AT: float64 = 40.0;
 const RADIUS: float64 = 16.0;
 
 fn header_bg() -> string { return "#1C5C3C"; }
@@ -44,7 +49,7 @@ fn muted() -> string { return "#55594E"; }
 fn track() -> string { return "#E6E2D5"; }
 fn fill_col() -> string { return "#2C7A52"; }
 fn ring_col() -> string { return "#6F7869"; }
-fn del_col() -> string { return "#A83E30"; }
+fn strip_bg() -> string { return "#E6E1D2"; }
 fn field_bg() -> string { return "#FBF9F2"; }
 fn field_border() -> string { return "#857F6C"; }
 fn on_header() -> string { return "#FAF8F0"; }
@@ -66,6 +71,10 @@ var g_down: bool = false;
 var g_down_y: float64 = 0.0;
 var g_down_scroll: float64 = 0.0;
 var g_moved: bool = false;
+var g_down_x: float64 = 0.0;
+var g_open: int64 = -1;      // the row that is slid aside, or -1
+var g_drag_row: int64 = -1;  // the row being dragged right now, or -1
+var g_dx: float64 = 0.0;     // how far it has travelled
 
 // ---- numbers, in the digits the page uses -------------------------------------------------------
 fn ar_digit(d: int64) -> string {
@@ -271,26 +280,32 @@ fn draw_check(cx: float64, cy: float64) {
   canvas::stroke(c);
 }
 
-fn draw_cross(cx: float64, cy: float64) {
+fn draw_row(it: &Item, top: float64, idx: int64) {
   let c = g_cv;
-  canvas::set_stroke(c, del_col());
-  canvas::set_line_width(c, 2.6);
-  canvas::set_line_cap(c, "round");
-  let s = 9.0;
-  canvas::begin_path(c);
-  canvas::move_to(c, cx - s, cy - s);
-  canvas::line_to(c, cx + s, cy + s);
-  canvas::move_to(c, cx + s, cy - s);
-  canvas::line_to(c, cx - s, cy + s);
-  canvas::stroke(c);
-}
-
-fn draw_row(it: &Item, top: float64) {
-  let c = g_cv;
-  canvas::set_fill(c, if it.bought { bought_bg() } else { card_bg() });
-  canvas::fill_round_rect(c, MARGIN, top, W - 2.0 * MARGIN, ROW_H, RADIUS);
   let cy = top + ROW_H / 2.0;
-  let text_right = W - MARGIN - 44.0;
+  var dx: float64 = 0.0;
+  if g_open == idx || g_drag_row == idx { dx = g_dx; }
+  // THE STRIP IS WHERE THE CROSS WAS, and it only exists while the row is slid aside. Nothing on a
+  // row at rest is destructive, and a red mark on every line reads as a fault to anyone glancing at
+  // the list.
+  if dx > 0.0 {
+    canvas::set_fill(c, strip_bg());
+    canvas::fill_round_rect(c, MARGIN, top, dx + RADIUS, ROW_H, RADIUS);
+    canvas::set_fill(c, muted());
+    canvas::set_text_align(c, "center");
+    canvas::set_text_baseline(c, "alphabetic");
+    canvas::set_font(c, "600 15px " + face());
+    canvas::fill_text(c, "حذف", MARGIN + dx / 2.0, cy + 5.0);
+  }
+  // The row slides inside its own slot: the clip is the slot, so the card's right edge goes under it
+  // rather than over the page's margin.
+  canvas::save(c);
+  canvas::begin_path(c);
+  canvas::rect(c, MARGIN, top, W - 2.0 * MARGIN, ROW_H);
+  canvas::clip(c);
+  canvas::set_fill(c, if it.bought { bought_bg() } else { card_bg() });
+  canvas::fill_round_rect(c, MARGIN + dx, top, W - 2.0 * MARGIN, ROW_H, RADIUS);
+  let text_right = W - MARGIN - 44.0 + dx;
   canvas::set_text_align(c, "right");
   canvas::set_text_baseline(c, "alphabetic");
   canvas::set_font(c, "700 17px " + face());
@@ -309,8 +324,8 @@ fn draw_row(it: &Item, top: float64) {
   canvas::set_font(c, "400 12px " + face());
   canvas::set_fill(c, muted());
   canvas::fill_text(c, money(it.cents), text_right, top + 57.0);
-  if it.bought { draw_check(ring_cx(), cy); } else { draw_ring(ring_cx(), cy); }
-  draw_cross(del_cx(), cy);
+  if it.bought { draw_check(ring_cx() + dx, cy); } else { draw_ring(ring_cx() + dx, cy); }
+  canvas::restore(c);
 }
 
 fn draw_list() {
@@ -324,7 +339,7 @@ fn draw_list() {
     let top = row_top(i);
     if top < list_bottom() && top + ROW_H > LIST_TOP - ROW_H {
       let it = g_items[i as uint64];
-      draw_row(&it, top);
+      draw_row(&it, top, i);
     }
     i += 1;
   }
@@ -389,6 +404,11 @@ fn setup_page() {
   // standing in for it, and the right canvas if the page ever has more than one.
   let c = canvas::node(g_cv);
   c.set_style("display", "block");
+  // THE FINGER OWNS THE CANVAS. Without this the browser claims a horizontal pan for its own
+  // overscroll/back gesture and cancels the pointer stream, so the swipe that reveals حذف works with
+  // a mouse and does nothing under a thumb - measured: card left edge 18 before and after a touch
+  // drag, 96 (open) with a mouse drag. The page does not scroll, so nothing is lost by taking it.
+  c.set_style("touch-action", "none");
   c.set_style("width", to_string(W) + "px");
   c.set_style("height", to_string(H) + "px");
 }
@@ -656,7 +676,26 @@ fn on_down() {
   g_down = true;
   g_moved = false;
   g_down_y = y;
+  g_down_x = x;
   g_down_scroll = g_scroll;
+  // A ROW THAT IS OPEN OWNS THE NEXT TAP: the strip deletes, anywhere else closes the row and does
+  // nothing else - so no tap on this page can delete a row the person did not open first.
+  if g_open >= 0 {
+    let open_top = row_top(g_open);
+    if x >= MARGIN && x <= MARGIN + REVEAL_W && y >= open_top && y <= open_top + ROW_H {
+      let target = g_open;
+      g_open = -1;
+      g_dx = 0.0;
+      remove_at(target);
+      g_down = false;
+      return;
+    }
+    g_open = -1;
+    g_dx = 0.0;
+    draw();
+    g_down = false;
+    return;
+  }
   // the add button first: it is outside the list and must not start a drag
   if y >= FIELD_Y && y <= FIELD_Y + FIELD_H && x >= MARGIN && x <= MARGIN + 82.0 {
     add_from_field();
@@ -673,18 +712,38 @@ fn on_down() {
     g_down = false;
     return;
   }
-  if x >= MARGIN && x <= MARGIN + 44.0 && y >= cy - 22.0 && y <= cy + 22.0 {
-    remove_at(i);
-    g_down = false;
-    return;
-  }
 }
 
 fn on_move() {
   if !g_down { return; }
+  let x = canvas::ev_num(g_cv, "x");
   let y = canvas::ev_num(g_cv, "y");
+  let dx = x - g_down_x;
   let dy = y - g_down_y;
-  if dy > 6.0 || dy < 0.0 - 6.0 { g_moved = true; }
+  var ady = dy;
+  if ady < 0.0 { ady = 0.0 - ady; }
+  var adx = dx;
+  if adx < 0.0 { adx = 0.0 - adx; }
+  // WHICH GESTURE IS IT, decided once on the first movement: mostly horizontal on a row slides that
+  // row aside, anything else scrolls the list. A vertical scroll that starts on a row must never be
+  // read as a delete - that was the old control's worst case.
+  if g_drag_row < 0 && !g_moved {
+    if adx > 6.0 || ady > 6.0 {
+      g_moved = true;
+      if adx > 6.0 && adx > ady {
+        let i = row_at(g_down_y);
+        if i >= 0 { g_drag_row = i; }
+      }
+    }
+  }
+  if g_drag_row >= 0 {
+    var v = dx;
+    if v < 0.0 { v = 0.0; }
+    if v > REVEAL_W { v = REVEAL_W; }
+    g_dx = v;
+    draw();
+    return;
+  }
   if !g_moved { return; }
   var s = g_down_scroll - dy;
   if s < 0.0 { s = 0.0; }
@@ -693,6 +752,17 @@ fn on_move() {
 }
 
 fn on_up() {
+  if g_drag_row >= 0 {
+    if g_dx >= REVEAL_AT {
+      g_open = g_drag_row;
+      g_dx = REVEAL_W;
+    } else {
+      g_open = -1;
+      g_dx = 0.0;
+    }
+    g_drag_row = -1;
+    draw();
+  }
   g_down = false;
   g_moved = false;
 }
