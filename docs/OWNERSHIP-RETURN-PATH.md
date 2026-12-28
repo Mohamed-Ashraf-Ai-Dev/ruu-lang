@@ -214,7 +214,8 @@ infer it from a proof that answers a narrower question: `passthroughParamReturn`
 `fn pass(e: E) -> E { return e; }`, so "not a passthrough" cannot be read out of it. Measured on a
 branch on 16 Dec (commit 8951502e, not yet on main): a returned enum bound at a `let` went from 1.00
 block an iteration to flat at both sizes, while the passthrough control stayed at 1.00 with its copy
-still emitted. It closes:
+still emitted. <!-- not-on-main: 8951502e measured on a branch on 16 Dec, as the sentence above says;
+     the citation stays because the measurement is the evidence and the branch is where it was taken --> It closes:
 - the returned enum,
 - the returned value COPIED AT A LET - the clone is at the caller's binding, upstream of `retValue`,
 - the returned field block that `f1e` hands the caller and the caller does not free.
