@@ -28,6 +28,10 @@ export const SHAPES = [
   // it, both measured on b1abf9bd. A re-measurement of this cap carries one line saying what changed
   // and why the new total is the honest one: a cap that moves without a sentence is a leak absorbed.
   { shape: 'once-at-module-scope', expect: 'leak', kind: 'bounded', capBytes: 4330, atN: 10000, src: 'examples/leak/once_at_module_scope.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done once-at-module-scope ${k}`, what: 'a module-level Vec filled once and never dropped: 64 B of one-time allocation, invisible to every rate, 4,330 B at n=10,000 against 4,266 B with the push removed' },
+  // A tos CHAIN OF ONE PART: `to_string` of a variant with no payloads builds no concat, so 31f17e54
+  // made it hand back a COPY. The enum is held at module scope so the only per-iteration allocation
+  // is that dup, which is what this row measures; the box is allocated once and a rate cannot see it.
+  { shape: 'tos-single-part', expect: 'freed', n: 2000, src: 'examples/leak/tos_single_part.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done tos-single-part ${k}`, what: 'a tos chain of one part in a loop: the dup is built and released every iteration, so the row is flat (8 blocks / 4,258 B at n=4,000 and 8,000, the extra block over the floor being the one box the module built). Written because 68 rows asked nothing about tos and the copy 31f17e54 added was unpinned in both directions' },
   { shape: 'vecint', expect: 'freed', capBytes: 4262, atN: 10000, what: 'Vec<int32> local, 8 pushes, dropped (measured 4,262 B at n=10,000, and the cap IS the measurement)' },
   { shape: 'vecgrow', expect: 'freed', what: 'Vec<int32> grown to 64, old buffers dropped' },
   { shape: 'string', expect: 'freed', what: 'concat string compared right away' },
