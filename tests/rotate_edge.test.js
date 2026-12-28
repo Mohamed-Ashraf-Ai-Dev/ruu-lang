@@ -23,14 +23,15 @@ const ZIG = process.env.RUU_ZIG, SHIM = hostShim();
 // NOT the rounding - it is the centre convention, hs = size/2 = 15 for a 30 px source against
 // hd = dst_side/2 = 21 for a 43 px destination, which puts the two centres half a pixel apart on a
 // 30 px square. It is a separate question with its own row; these are the numbers this tree gives.
-const WHITE = { 0: 900, 15: 900, 16: 896, 30: 901, 45: 882 };
+const WHITE = { 0: 900, 15: 897, 16: 905, 30: 901, 45: 925 };
 
-// THE TRUNCATING BUILD'S NUMBERS, measured on this tree by reverting the two nearest lines to
-// `fx >> 16` - the sampler main had before the rounding fix, and the one tile 8 quoted: 900, 897,
-// 905, 901, 925. They are here so the sentence in this file is a GUARD and not a count. The white
-// area MOVES under truncation at 15, 16 and 45 degrees, while the distinct count stays at 2 - which
-// is why "exactly 2 values at every non-zero angle" could never have failed on a truncating sampler.
-const WHITE_TRUNCATING = { 0: 900, 15: 897, 16: 905, 30: 901, 45: 925 };
+// THE HYBRID'S NUMBERS, measured on this tree by swapping the two nearest lines to
+// `(fx + 32768) >> 16` - rounding while the source centre stays at size/2, which is neither the
+// square model nor the point model and is what main carried between 17 and 28 December. They are
+// here so the sentence in this file is a GUARD and not a count. The white area MOVES under that
+// swap at 15, 16 and 45 degrees, while the distinct count stays at 2 - which is why "exactly 2
+// values at every non-zero angle" could never have failed on it.
+const WHITE_HYBRID = { 0: 900, 15: 900, 16: 896, 30: 901, 45: 882 };
 
 function buildAndRun(moduleRoot, dir) {
   const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
@@ -50,7 +51,7 @@ function rowsOf(out) {
       white: Number(m[5]), prof: m[6].split(',').filter(Boolean).map(Number) }));
 }
 
-test('rotation: bbox destinations, no crop, 6 filtered values, 15 vs 16 within 1 px, and the nearest area moves when the sampler truncates',
+test('rotation: bbox destinations, no crop, 6 filtered values, 15 vs 16 within 1 px, and the nearest area moves when the sampler rounds',
   { skip: (!ZIG || !SHIM || !existsSync(SHIM)) && 'needs RUU_ZIG and the host shim' }, () => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-rotate-'));
   const gpu = new URL('../engine/gpu', import.meta.url).pathname;
@@ -94,33 +95,35 @@ test('rotation: bbox destinations, no crop, 6 filtered values, 15 vs 16 within 1
       diff.push(i);
     }
   }
-  // RE-PINNED with the rounding fix: 8 -> 7 rows. The claim is unchanged in kind - one degree moves the
-  // boundary at a fifth of the rows and nowhere else - and the row count moved by one because the sampler
-  // no longer takes the floor of the coordinate.
-  assert.equal(diff.length, 7,
+  // BACK TO 8. It was 8 with the floor sampler, 7 while main rounded between 17 and 28 December, and 8
+  // again now that the square model is restored - the claim is unchanged in kind (one degree moves the
+  // boundary at a fifth of the rows and nowhere else) and the count follows the sampler, which is why
+  // it is written down with its history rather than quietly re-pinned.
+  assert.equal(diff.length, 8,
     `15 and 16 degrees differ in ${diff.length} rows of 38, not 7 - one degree of rotation moves the boundary at a fifth of the rows and nowhere else`);
   // THE GUARD, and the reason the distinct count above cannot be it. The same tree with the two
-  // nearest lines reverted to truncation - the sampler that was in main before the rounding fix -
-  // has to move a number in this test, or nothing here would notice the fix being undone.
-  const mut = join(d, 'gpu-truncating');
+  // nearest lines swapped to rounding while the centre stays at size/2 - the hybrid main carried
+  // between 17 and 28 December - has to move a number in this test, or nothing here would notice it
+  // coming back.
+  const mut = join(d, 'gpu-hybrid');
   cpSync(gpu, mut, { recursive: true });
   const file = join(mut, 'gfx.llvm.ruu');
   const before = readFileSync(file, 'utf8');
   const after = before
-    .replace('let xnr = ((fx + 32768) >> 16) as int32;', 'let xnr = (fx >> 16) as int32;')
-    .replace('let ynr = ((fy + 32768) >> 16) as int32;', 'let ynr = (fy >> 16) as int32;');
+    .replace('let xnr = (fx >> 16) as int32;', 'let xnr = ((fx + 32768) >> 16) as int32;')
+    .replace('let ynr = (fy >> 16) as int32;', 'let ynr = ((fy + 32768) >> 16) as int32;');
   assert.notEqual(after, before, 'the two nearest lines were not found, so the mutation changed nothing');
   writeFileSync(file, after);
 
   const mrows = rowsOf(buildAndRun(mut, join(d, 'mut'))).filter((x) => x.tag === 'near');
-  assert.equal(mrows.length, 5, 'the truncating build must print the same five nearest rows');
+  assert.equal(mrows.length, 5, 'the hybrid build must print the same five nearest rows');
   for (const row of mrows) {
     assert.equal(row.distinct, row.deg === 0 ? 1 : 2,
-      `deg ${row.deg}: the truncating sampler holds ${row.distinct} values, the same count as the rounded one - which is exactly why the count cannot catch it`);
-    assert.equal(row.white, WHITE_TRUNCATING[row.deg],
-      `deg ${row.deg}: truncation gives ${row.white} white pixels here, not ${WHITE_TRUNCATING[row.deg]} - if this stops matching, the guard has stopped measuring the sampler`);
+      `deg ${row.deg}: the hybrid holds ${row.distinct} values, the same count as the square-model picture - which is exactly why the count cannot catch it`);
+    assert.equal(row.white, WHITE_HYBRID[row.deg],
+      `deg ${row.deg}: the hybrid gives ${row.white} white pixels here, not ${WHITE_HYBRID[row.deg]} - if this stops matching, the guard has stopped measuring the sampler`);
   }
   const moved = mrows.filter((row) => row.white !== WHITE[row.deg]).map((row) => row.deg);
   assert.deepEqual(moved, [15, 16, 45],
-    `truncation moved the white area at ${JSON.stringify(moved)} degrees; the guard needs it to move at 15, 16 and 45`);
+    `the hybrid moved the white area at ${JSON.stringify(moved)} degrees; the guard needs it to move at 15, 16 and 45`);
 });

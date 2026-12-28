@@ -311,14 +311,17 @@ pub fn rotate_region_into(c: &mut Canvas, cx: int32, cy: int32, size: int32, cos
       let fy = v + (hs as int64) * 65536;
       let x0 = (fx >> 16) as int32;
       let y0 = (fy >> 16) as int32;
-      // THE NEAREST PATH ROUNDS; the filtered one does not, and must not: it needs the FLOOR of the
-      // coordinate as its top-left tap and the fraction between the taps, so rounding there would move
-      // the sample and lose the interpolation. Truncating the nearest path was what fell out of the
-      // fixed-point shift rather than a choice - at 15 degrees it takes a different source cell than
-      // the nearest neighbour for 703 of 1849 destination pixels, a systematic half-pixel shift of the
-      // whole rotated image (tests/rotate_nearest/main.ruu).
-      let xnr = ((fx + 32768) >> 16) as int32;
-      let ynr = ((fy + 32768) >> 16) as int32;
+      // A PIXEL IS THE UNIT SQUARE [i, i+1), SO A SAMPLER TAKES THE PIXEL THE COORDINATE FALLS
+      // INSIDE - the floor - and not the nearest integer. Rounding here reads a square-model
+      // coordinate as if a pixel were the point at i, which shifts the whole rotated image by half a
+      // pixel; the anti-aliased coverage arithmetic in the drawing path is the same square model, so
+      // floor is the spelling that agrees with the rest of the language. Moving the source centre to
+      // (size-1)/2 and rounding instead gives the IDENTICAL picture, because floor(x) == round(x-0.5);
+      // that is the point model and it is not used here. Between 17 and 28 December this line rounded
+      // while the centre stayed at size/2, which is neither model - the guard in
+      // tests/rotate_edge.test.js reverts exactly that pair and proves the picture moves.
+      let xnr = (fx >> 16) as int32;
+      let ynr = (fy >> 16) as int32;
       if filter == 0 {
         if xnr < 0 || ynr < 0 || xnr >= size || ynr >= size {
           px_set(c, dx + i, dy + j, rgb(0, 0, 0));

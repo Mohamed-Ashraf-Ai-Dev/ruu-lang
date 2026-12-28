@@ -61,7 +61,7 @@ function refMap(cosfp, sinfp) {
       const u = ox * BigInt(cosfp) + oy * BigInt(sinfp);
       const v = -ox * BigInt(sinfp) + oy * BigInt(cosfp);
       const fx = u + BigInt(HS) * 65536n, fy = v + BigInt(HS) * 65536n;
-      const x = Number((fx + 32768n) >> 16n), y = Number((fy + 32768n) >> 16n);
+      const x = Number(fx >> 16n), y = Number(fy >> 16n);
       map.push(x < 0 || y < 0 || x >= SIZE || y >= SIZE ? 0 : srcValue(x, y));
     }
   }
@@ -118,7 +118,7 @@ test('the nearest rotate lands on the cell the geometry says, rounded, at every 
   }
 });
 
-test('a truncating sampler fails this test, and by the documented number', { skip }, () => {
+test('a rounding sampler fails this test, and by the documented number', { skip }, () => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-rot-mut-'));
   test.after(() => rmSync(d, { recursive: true, force: true }));
   const gpu = join(d, 'gpu');
@@ -126,8 +126,8 @@ test('a truncating sampler fails this test, and by the documented number', { ski
   const file = join(gpu, 'gfx.llvm.ruu');
   const before = readFileSync(file, 'utf8');
   const after = before
-    .replace('let xnr = ((fx + 32768) >> 16) as int32;', 'let xnr = (fx >> 16) as int32;')
-    .replace('let ynr = ((fy + 32768) >> 16) as int32;', 'let ynr = (fy >> 16) as int32;');
+    .replace('let xnr = (fx >> 16) as int32;', 'let xnr = ((fx + 32768) >> 16) as int32;')
+    .replace('let ynr = (fy >> 16) as int32;', 'let ynr = ((fy + 32768) >> 16) as int32;');
   assert.notEqual(after, before, 'the two nearest lines were not found, so the mutation changed nothing');
   writeFileSync(file, after);
 
@@ -136,7 +136,7 @@ test('a truncating sampler fails this test, and by the documented number', { ski
     'the mutation must leave the 0-degree control alone: a straight copy does not sample between cells');
   // 703 of 1849 was measured when the defect was found; the same number is what a revert produces.
   assert.equal(mismatches(seen.get('15'), 63367, 16962), 703,
-    'reverting the two lines to truncation must produce the 703 mismatches this defect was measured with');
+    'swapping the floor for a round - the hybrid main carried between 17 and 28 December - must produce the 703 mismatches this picture is 703 pixels away from');
   assert.ok(mismatches(seen.get('45'), 46341, 46341) > 0,
-    'a truncating sampler must fail at 45 degrees too, or the defect is not being reproduced');
+    'the rounding sampler must fail at 45 degrees too, or the mutation is not being reproduced');
 });
