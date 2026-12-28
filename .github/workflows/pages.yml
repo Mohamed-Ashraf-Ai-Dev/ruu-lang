@@ -1,0 +1,106 @@
+name: pages
+
+# WHAT PUBLISHED THIS PAGE BEFORE, RECORDED SO THE HISTORY IS NOT REWRITTEN: nothing did. The site
+# at https://mohamed-ashraf-ai-dev.github.io/ruu-lang/ was a single index.html, 214,519 bytes, pushed
+# to the gh-pages branch BY HAND on 25 December 2026 (commit 40e57e14, subject "pages: the final
+# qaema page, 214,519 B raw"). No workflow in this repository mentioned pages or gh-pages at all, so
+# the page was frozen at whatever a person last pushed, and nothing would ever have said so. This
+# file is now the only thing that publishes it.
+#
+# REPRODUCIBLE FROM MAIN AND NOTHING ELSE. There is no branch input and no hand-pushed artefact: the
+# published tree is the output of `node bin/ruu.js site build examples/site/qaema` at the commit that
+# triggered the run, so what is live can be read off this file and the run list.
+#
+# THE OLD ARTEFACT IS NOT LOST. It is still in the gh-pages history at 40e57e14. If a published build
+# is worse than the page it replaced, restoring the old one is one command and no rebuild:
+#   git push --force origin 40e57e14:gh-pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'examples/site/qaema/**'
+      - 'compiler/site/**'
+      - 'compiler/**'
+      - 'bin/ruu.js'
+      - 'package.json'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: build the site and publish it
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Straight from the archive rather than through a cache: a publish that silently used a
+      # different zig would ship a site built by a toolchain nobody chose.
+      - name: Install zig 0.17.1
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz" -o /tmp/zig.tar.xz
+          mkdir -p "$HOME/zig"
+          tar -xJf /tmp/zig.tar.xz -C "$HOME/zig" --strip-components=1
+          v="$("$HOME/zig/zig" version)"
+          [ "$v" = "0.17.1" ] || { echo "::error::zig $v, asked for 0.17.1"; exit 1; }
+          echo "zig $v"
+          echo "RUU_ZIG=$HOME/zig/zig" >> "$GITHUB_ENV"
+          echo "$HOME/zig" >> "$GITHUB_PATH"
+
+      - name: Build the site from main
+        run: node bin/ruu.js site build examples/site/qaema
+
+      # THE BUILD OUTPUT AND ONLY THE BUILD OUTPUT goes to gh-pages, and it is checked here rather
+      # than trusted: the artefact this replaces was one 214,519-byte document, while the site
+      # builder writes a document with its runtime beside it. A tree without app.mjs is the wrong
+      # artefact and must not ship.
+      - name: Refuse a tree that is not the site builder's output
+        run: |
+          set -euo pipefail
+          d=examples/site/qaema/dist
+          [ -f "$d/index.html" ] || { echo "::error::the build produced no index.html"; exit 1; }
+          [ -f "$d/assets/app.mjs" ] || { echo "::error::no assets/app.mjs beside the document: this is not the site builder's output"; exit 1; }
+          echo "the tree this run will publish:"
+          (cd "$d" && find . -type f | sort && echo "---" && du -sb . )
+
+      - name: Publish to gh-pages
+        run: |
+          set -euo pipefail
+          d=examples/site/qaema/dist
+          cd "$d"
+          git init -q -b gh-pages .
+          git config user.name 'Mohamed Ashraf'
+          git config user.email '255666083+Mohamed-Ashraf-Ai-Dev@users.noreply.github.com'
+          git add -A
+          git commit -q -m "pages: the site builder's output for ${GITHUB_SHA}"
+          git push --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:gh-pages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Read the live page back
+        run: |
+          set -euo pipefail
+          url="https://mohamed-ashraf-ai-dev.github.io/ruu-lang/"
+          # Pages takes a moment to serve a new push; poll rather than fail on the first 404.
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /tmp/live.html -w '%{http_code}' "$url") || code=000
+            if [ "$code" = "200" ]; then break; fi
+            echo "poll $i of 30: $code from $url"
+            sleep 10
+          done
+          echo "status $code, $(wc -c < /tmp/live.html) bytes"
+          head -3 /tmp/live.html
+          grep -q 'assets/boot.js' /tmp/live.html || { echo "::error::the live page does not load assets/boot.js, so it is not this build"; exit 1; }
