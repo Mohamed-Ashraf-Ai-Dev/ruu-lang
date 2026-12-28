@@ -73,12 +73,18 @@ A program that draws on a canvas sizes it from the viewport at startup and again
 because a phone is not one size and a browser's own toolbar changes the height while the page is
 open:
 
-```ruu
+```ruu check
 import canvas;
 import web;
 
 var W: float64 = web::width();
 var H: float64 = web::height();
+var g_cv: int32 = 0;
+
+fn draw() {
+  canvas::set_fill(g_cv, "#1C5C3C");
+  canvas::fill_rect(g_cv, 0.0, 0.0, W, H);
+}
 
 fn layout() {
   W = web::width();
@@ -88,9 +94,10 @@ fn layout() {
 }
 
 fn main() {
+  g_cv = canvas::create(W as int32, H as int32);
   canvas::mount(g_cv);
   layout();
-  let _resize = web::on(web::window(), "resize", fn(e: web::Event) { layout(); });
+  let _resize = web::on(web::window(), "resize", |e: web::Event| { layout(); });
 }
 ```
 
