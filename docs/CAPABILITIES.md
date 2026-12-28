@@ -41,6 +41,18 @@ math, string, json, collections) need nothing. Grants may be an area wildcard (`
 A violation is `error[E-C001]` with the file, line and column of the first mention, and nothing
 runs or builds.
 
+## What a denial says, and why the remedy is not the same everywhere
+
+The check is the same on every backend and it happens at RUN time: the interpreter and a built
+artifact (js, llvm or wasm) all report `os::denied` or `process::denied` and exit 1. The REMEDY is
+not the same, because the fact is not the same.
+
+* The interpreter takes the capability on the command line (`--cap=env`), so its message names the
+  flag to run with.
+* A built artifact had the capability compiled in or it did not, whatever backend produced it. It
+  cannot be granted one at run time, so its message says it was built without the capability and
+  names the flag to rebuild with.
+
 ## Why a static check is enough, and where it is not
 
 A native can only be called by writing its name: there is no reflection, no eval, and `import`
