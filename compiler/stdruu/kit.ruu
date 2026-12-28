@@ -545,3 +545,80 @@ pub fn hit(root: &Box, x: int64, y: int64) -> int64 {
 }
 
 
+
+// ---------------------------------------------------------------- money and progress, with a direction
+// Two things every card draws and every card got wrong once: a total that grew a thousands separator
+// and landed on the line below it, and a progress bar that filled from the left on a page whose text
+// runs right to left. Both live here so a card asks the kit instead of repeating the arithmetic.
+//
+// THE FIXED SLOT: money() returns one line, always "grouped whole" + "." + two digits, whatever the
+// magnitude - 0.00 and 99,999.99 are the same shape. Draw it right-aligned at a fixed baseline and the
+// layout cannot move when the number grows; the currency goes beside it at a size you choose, not
+// inside the string, so the number keeps the weight and the unit does not compete with it.
+fn ar_digit(d: int64) -> string {
+  if d == 0 { return "٠"; }
+  if d == 1 { return "١"; }
+  if d == 2 { return "٢"; }
+  if d == 3 { return "٣"; }
+  if d == 4 { return "٤"; }
+  if d == 5 { return "٥"; }
+  if d == 6 { return "٦"; }
+  if d == 7 { return "٧"; }
+  if d == 8 { return "٨"; }
+  return "٩";
+}
+
+// A count in Arabic-Indic digits: 7 -> "٧".
+pub fn num(n: int64) -> string {
+  if n == 0 { return "٠"; }
+  var v = n;
+  var out = "";
+  while v > 0 {
+    out = ar_digit(v % 10) + out;
+    v = v / 10;
+  }
+  return out;
+}
+
+// Whole units grouped with the Arabic thousands separator (U+066C): 1234 -> "١٬٢٣٤".
+pub fn grouped(n: int64) -> string {
+  if n == 0 { return "٠"; }
+  var v = n;
+  var out = "";
+  var k: int64 = 0;
+  while v > 0 {
+    if k > 0 && k % 3 == 0 { out = "٬" + out; }
+    out = ar_digit(v % 10) + out;
+    v = v / 10;
+    k += 1;
+  }
+  return out;
+}
+
+// Money in cents, in one fixed shape: 99999 -> "٩٩٩.٩٩", 100000 -> "١٬٠٠٠.٠٠", 123456 -> "١٬٢٣٤.٥٦".
+pub fn money(cents: int64) -> string {
+  var c = cents;
+  if c < 0 { c = -c; }
+  let whole = c / 100;
+  let frac = c % 100;
+  var f = ar_digit(frac / 10);
+  f = f + ar_digit(frac % 10);
+  let s = grouped(whole) + "." + f;
+  if cents < 0 { return "-" + s; }
+  return s;
+}
+
+// THE FILLED END FOLLOWS THE PAGE. A bar is a fraction, so it returns the rect to paint for num/den in
+// a track at (bx, by, bw, bh), growing from the right when rtl is true and from the left otherwise.
+// Nothing to count (den <= 0) or nothing counted (num <= 0) returns a ZERO-WIDTH rect at the track's
+// start: 0 of 0 is not a fraction, and a track drawn alone claims a proportion the data does not have.
+pub fn bar_fill(bx: int64, by: int64, bw: int64, bh: int64, num: int64, den: int64, rtl: bool) -> Rect {
+  if den <= 0 || num <= 0 { return Rect { x: bx, y: by, w: 0, h: bh }; }
+  var n = num;
+  if n > den { n = den; }
+  // Rounded to whole pixels so the fill never spills past the track's end at any width.
+  let w = (bw * n + den / 2) / den;
+  var x = bx;
+  if rtl { x = bx + bw - w; }
+  return Rect { x: x, y: by, w: w, h: bh };
+}
