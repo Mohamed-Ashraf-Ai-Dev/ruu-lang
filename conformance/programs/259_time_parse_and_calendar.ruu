@@ -1,0 +1,11 @@
+// The shape: parsing an ISO instant and the calendar arithmetic around it - leap years, month lengths,
+// day differences. These are table lookups in one implementation and date arithmetic in another.
+fn main() {
+  match time::parse_iso("2026-12-25T12:00:00Z") { Result::Ok(v) => print(to_string(v)), Result::Err(e) => print(e.code) }
+  print(to_string(time::is_leap_year(2024)));
+  print(to_string(time::is_leap_year(2100)));
+  match time::days_in_month(2024, 2) { Result::Ok(d) => print(to_string(d)), Result::Err(e) => print(e.code) }
+  match time::days_in_month(2023, 2) { Result::Ok(d) => print(to_string(d)), Result::Err(e) => print(e.code) }
+  print(to_string(time::days_between(0, 86400000)));
+  print(to_string(time::diff_millis(5, 3)));
+}

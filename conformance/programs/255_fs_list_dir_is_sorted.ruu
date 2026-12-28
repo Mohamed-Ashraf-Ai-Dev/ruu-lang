@@ -1,0 +1,20 @@
+// The shape: a directory listing comes back in one defined order on every backend. The OS hands entries
+// back in its own order; a backend that passes that through makes a program's output depend on the
+// filesystem it runs on.
+fn main() {
+  match fs::temp_dir() {
+    Result::Ok(base) => {
+      let dir = base + "/ruu-conformance-255";
+      match fs::create_dir_all(dir) { Result::Ok(_) => print("dir"), Result::Err(e) => print(e.code) }
+      for name in ["c.txt", "a.txt", "b.txt"] {
+        match fs::write_text(dir + "/" + name, "x") { Result::Ok(_) => { }, Result::Err(e) => print(e.code) }
+      }
+      match fs::list_dir(dir) { Result::Ok(names) => print(string::join(names, ",")), Result::Err(e) => print(e.code) }
+      for name in ["c.txt", "a.txt", "b.txt"] {
+        match fs::remove_file(dir + "/" + name) { Result::Ok(_) => { }, Result::Err(e) => print(e.code) }
+      }
+      match fs::remove_dir(dir) { Result::Ok(_) => print("cleaned"), Result::Err(e) => print(e.code) }
+    }
+    Result::Err(e) => print(e.code)
+  }
+}

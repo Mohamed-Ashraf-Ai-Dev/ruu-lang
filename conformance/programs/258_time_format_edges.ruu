@@ -1,0 +1,10 @@
+// The shape: formatting instants at and before the epoch. A formatter built on a calendar library and
+// one built on integer arithmetic differ at the boundary, and a negative instant is where.
+fn main() {
+  print(time::format_iso(0));
+  print(time::format_iso(-1000));
+  print(time::format_date(1700000000000));
+  print(time::format_time(1700000000000));
+  print(time::weekday(1700000000000));
+  print(time::format_month_name(1700000000000));
+}
