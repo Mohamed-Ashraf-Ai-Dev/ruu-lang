@@ -369,11 +369,21 @@ jobs:
           # four and died with "accepts 1 arg(s), received 4" on its first real run - the static lint
           # could not see it, because a wrong argument list is a fact about the tool, not about the text.
           # The filter is evaluated by jq instead, which does bind --arg.
+          # WHICH COLUMN IS WRONG, AND WHERE EACH COLUMN COMES FROM. A red here is read by someone
+          # looking at a patch they cannot see anything wrong with, because the two columns have two
+          # different sources: the AUTHOR travels in the patch header, and the COMMITTER is set by
+          # whichever clone runs `git am`, from its own config - `git am` has no flag for it. The lane
+          # proved both directions on 28 December: in a clone configured as another identity the author
+          # was right and the committer was that other address, and nothing in the patch could have
+          # changed it; with user.name and user.email set to the noreply identity both columns were
+          # right. So the message names the column and says which side to fix.
           bad=$(gh api "/repos/$GH_REPO/pulls/$PR/commits?per_page=100" \
-            | jq -r --arg want "$want" '.[] | select((.commit.author.email != $want) or (.commit.committer.email != $want)) | "\(.sha[0:8]) author=\(.commit.author.email) committer=\(.commit.committer.email)"')
+            | jq -r --arg want "$want" '.[] | select((.commit.author.email != $want) or (.commit.committer.email != $want)) | "\(.sha[0:8])\t\(if .commit.author.email != $want then "AUTHOR is \(.commit.author.email) - the AUTHOR travels in the patch header, so the patch that carried this commit named that address" else "author ok" end)\t\(if .commit.committer.email != $want then "COMMITTER is \(.commit.committer.email) - the COMMITTER is set by the clone that ran git am, not by the patch: set user.name and user.email in the clone, or GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL in its environment" else "committer ok" end)"')
           if [ -n "$bad" ]; then
             echo "::error::these commits do not carry the noreply identity, so they are not landable:"
-            printf '%s\n' "$bad"
+            while IFS=$'\t' read -r sha author committer; do
+              echo "::error::$sha: $author; $committer"
+            done <<< "$bad"
             echo "the rule is Mohamed Ashraf <$want> on BOTH the author and the committer column, and never a personal address"
             exit 1
           fi
