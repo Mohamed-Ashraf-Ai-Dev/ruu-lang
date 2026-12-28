@@ -4,6 +4,17 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased
 
+- **A worker can carry owned data.** `concurrent::spawn_vec_int64(worker, v)` starts a top-level
+  `fn(Vec<int64>) -> int64` with a COPY of the Vec: the worker pushes to its own block and the
+  caller's Vec is unchanged, so the two cannot race over one buffer. Before this a worker could only
+  be handed a scalar - the call was refused with "worker must be a top-level fn(int64) -> int64" and
+  "expected int64, found Vec<int64>". Measured on the interpreter, `js` and `llvm`: a two-element Vec
+  gives 3 (the worker's copy after its push) and 2 (the caller's Vec, unchanged); with the clone
+  removed from the `llvm` path the same program gives 3 and 3, which is why the second number is the
+  assertion. `wasm` refuses the call by name, because it has no native threads. A handle cannot
+  travel: a `Vec<MutexInt64>` payload is refused with a sentence naming the handle and pointing at
+  `clone_mutex`, a channel endpoint, or owned data instead.
+
 - **A `move` closure can capture a concurrency handle.** `let f = move || concurrent::mutex_update(&m,
   bump);` now compiles and shares the one lock: a `move` closure owns a copy of each capture, so the
   handle it holds is the same lock, queue or cell, and calling it twice is two uses of one handle.

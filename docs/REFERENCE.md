@@ -979,7 +979,8 @@ scheduler and no second thread, so a trap inside the body reports the same messa
 source position as anywhere else. The structured task extension (`concurrent::start_int64`,
 `concurrent::task_result`, `concurrent::cancel_task`) is a separate gate: the interpreter and
 `js` run it, `llvm` and `wasm` refuse it at build time. For actual parallelism use
-`concurrent::spawn_int64` and `join_int64`, described in `docs/CONCURRENCY.md`.
+`concurrent::spawn_int64`, `spawn_vec_int64` (a worker that carries an owned `Vec<int64>`, copied) and
+`join_int64`, described in `docs/CONCURRENCY.md`.
 
 ## 5. Structs and invariants
 

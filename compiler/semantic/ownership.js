@@ -1388,7 +1388,13 @@ export class Ownership {
     }
     this.expr(c, false);
     const win = this.windowArgs(e);
-    e.args.forEach((a, i) => this.expr(a, !(win && win.has(i))));
+    // A TRANSFER COPIES, so the payload is not consumed: the worker gets its own block (a structured
+    // clone on the hosted backends, ruu_rt_vec_clone on llvm) and the parent's Vec is still the
+    // parent's afterwards. Consuming it here would make the design's own fixture - the worker mutates
+    // its copy and the parent's Vec is unchanged - impossible to write at all.
+    const segs = c.type === 'Path' ? (c.resolvedSegs ?? c.segments) : null;
+    const transferred = !!segs && segs.join('::') === 'concurrent::spawn_vec_int64';
+    e.args.forEach((a, i) => this.expr(a, !((win && win.has(i)) || (transferred && i === 1))));
     // A callee that stores its reference parameter outlives this frame, so a reference to a value
     // THIS call owns may not be handed to it. The fact is per callee and computed to a fixed point,
     // so a chain of any depth is refused at the first hand-off, which is where the borrow is made.

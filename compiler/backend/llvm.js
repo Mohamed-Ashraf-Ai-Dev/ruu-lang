@@ -13633,7 +13633,7 @@ FnGen.prototype.concurrentOp = function (e, op) {
 FnGen.prototype.concurrentCall = function (e) {
   const op = e.callee.segments.length === 2 ? e.callee.segments[1] : '';
   if (this.g.wasm || this.g.noThreads) throw new UnsupportedByBackend('llvm', e, `concurrent::${op || e.callee.segments.join('::')} needs native threads: the wasm target refuses it (the native llvm targets, including Windows and Android, have it, as does the js backend)`);
-  if (CONC_OPS[op] === undefined && op !== 'spawn_int64' && op !== 'join_int64') throw new UnsupportedByBackend('llvm', e, `concurrent::${e.callee.segments.slice(1).join('::')} is not in the llvm backend yet (native threads cover spawn_int64, join_int64, int64, string and bytes channels, atomics and mutexes; the structured async task extension is refused)`);
+  if (CONC_OPS[op] === undefined && op !== 'spawn_int64' && op !== 'spawn_vec_int64' && op !== 'join_int64') throw new UnsupportedByBackend('llvm', e, `concurrent::${e.callee.segments.slice(1).join('::')} is not in the llvm backend yet (native threads cover spawn_int64, join_int64, int64, string and bytes channels, atomics and mutexes; the structured async task extension is refused)`);
   // NOT YET, not never. The language has decided the meaning: a module var is a per-worker copy
   // (REFERENCE.md, module variables and workers). The js backend and the interpreter give a worker
   // its own copy by running the module initializers again in the new worker; the native-thread
@@ -13641,6 +13641,24 @@ FnGen.prototype.concurrentCall = function (e) {
   // explaining a future the language has decided against.
   if (this.g.globalVars.size) throw new UnsupportedByBackend('llvm', e, 'concurrent workers are refused in a program with module-level variables for now: a module var is a per-worker copy, and the native-thread lowering that would give a worker its own copy is not written yet');
   if (CONC_OPS[op] !== undefined) return this.concurrentOp(e, op);
+  if (op === 'spawn_vec_int64') {
+    // A WORKER THAT CARRIES OWNED DATA, and the copy is the whole point: native threads share an
+    // address space, so a Vec pointer handed straight to a worker would be the parent's buffer and a
+    // push inside the worker would change the parent's Vec. The clone gives the worker its own block,
+    // and the worker's frame frees it as it does for any by-value Vec.
+    const w = e.args[0];
+    const sig = w && w.type === 'Path' && w.segments.length === 1 ? this.g.fnTypes.get(w.segments[0]) : null;
+    if (!sig || sig.cabi || sig.params.length !== 1 || sig.params[0].lty !== 'ptr' || sig.ret.lty !== 'i64' || this.scope.has(w.segments[0])) {
+      throw new UnsupportedByBackend('llvm', e, 'spawn_vec_int64 on the llvm backend takes a top-level fn(Vec<int64>) -> int64');
+    }
+    const v = this.expr(e.args[1]);
+    if (v.lty !== 'ptr') throw new UnsupportedByBackend('llvm', e, 'spawn_vec_int64 takes a Vec');
+    const cp = this.reg();
+    this.ins(`  ${cp} = call ptr @ruu_rt_vec_clone(ptr ${v.text}, ptr null)`);
+    const r = this.reg();
+    this.ins(`  ${r} = call ptr @ruu_rt_spawn_ptr(ptr @${sig.name}, ptr ${cp}, i32 0)`);
+    return new V('ptr', r, typeName(e.ty), e.ty);
+  }
   if (op === 'spawn_int64') {
     const w = e.args[0];
     const sig = w && w.type === 'Path' && w.segments.length === 1 ? this.g.fnTypes.get(w.segments[0]) : null;

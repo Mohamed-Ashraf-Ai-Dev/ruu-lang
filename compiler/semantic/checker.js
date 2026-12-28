@@ -25,7 +25,7 @@ const BYTE_READERS = new Set(['byte_at', 'byte', 'at', 'get', 'bytes', 'byte_len
 // check, so a name added there and missing here makes the compiler quieter and never wrong.
 const CONCURRENT_NAMES = [
   'spawn_int64', 'join_int64', 'spawn_sender_int64', 'spawn_receiver_int64', 'spawn_atomic_int64',
-  'spawn_mutex_int64', 'spawn_string', 'spawn_bytes', 'spawn_sender_string', 'spawn_receiver_string',
+  'spawn_mutex_int64', 'spawn_string', 'spawn_bytes', 'spawn_vec_int64', 'spawn_sender_string', 'spawn_receiver_string',
   'spawn_sender_bytes', 'spawn_receiver_bytes', 'spawn_atomic_bool', 'channel_int64', 'send_int64',
   'recv_int64', 'try_send_int64', 'try_recv_int64', 'close_sender', 'close_receiver', 'clone_sender',
   'channel_string', 'send_string', 'recv_string', 'try_send_string', 'try_recv_string',
@@ -3010,6 +3010,30 @@ export class Checker {
     const payloadWant={spawn_atomic_bool:ty.named('struct','AtomicBool'),spawn_string:str,spawn_bytes:byt,spawn_sender_string:ty.named('struct','SenderString'),spawn_receiver_string:ty.named('struct','ReceiverString'),spawn_sender_bytes:ty.named('struct','SenderBytes'),spawn_receiver_bytes:ty.named('struct','ReceiverBytes')};
     const abool=ty.named('struct','AtomicBool'),boolean=prim('bool');
     const ops={...payloadOps,atomic_bool:[[boolean],abool],clone_atomic_bool:[[ty.ref(false,abool)],abool],atomic_load_bool:[[ty.ref(false,abool)],boolean],atomic_store_bool:[[ty.ref(false,abool),boolean],UNIT],atomic_swap_bool:[[ty.ref(false,abool),boolean],boolean],atomic_compare_swap_bool:[[ty.ref(false,abool),boolean,boolean],boolean],clone_sender:[[ty.ref(false,sender)],sender],try_send_int64:[[ty.ref(false,sender),integer],prim('bool')],try_recv_int64:[[ty.ref(false,receiver)],ty.opt(integer)],start_int64:[[future],task],task_result:[[task],future],cancel_task:[[task],UNIT],sleep_int64:[[integer],ty.named('struct','FutureInt64')],atomic_int64:[[integer],atomic],clone_atomic:[[ty.ref(false,atomic)],atomic],atomic_load:[[ty.ref(false,atomic)],integer],atomic_store:[[ty.ref(false,atomic),integer],UNIT],atomic_add:[[ty.ref(false,atomic),integer],integer],mutex_int64:[[integer],mutex],clone_mutex:[[ty.ref(false,mutex)],mutex],channel_int64:[[integer],ty.tuple([sender,receiver])],send_int64:[[ty.ref(false,sender),integer],UNIT],recv_int64:[[ty.ref(false,receiver)],integer],close_sender:[[sender],UNIT],close_receiver:[[receiver],UNIT]};
+    // A WORKER THAT CARRIES OWNED DATA: `spawn_vec_int64(worker, data)` with
+    // `worker: fn(Vec<int64>) -> int64`. The payload type is read off the argument because a Vec's
+    // element lives in its instance, not in a name; the worker's parameter must be the same Vec.
+    if(name==='concurrent::spawn_vec_int64'){
+      if(e.args.length!==2){for(const a of e.args)this.expr(a,null);return this.err('E0800','spawn_vec_int64 takes a top-level worker and a Vec<int64> input',e);}
+      const worker=e.args[0];
+      this.expr(worker,null);
+      const input=this.expr(e.args[1],null);
+      const el=this.vecElem(input);
+      if(!el)return this.mismatch(input,input,e.args[1]);
+      // A HANDLE DOES NOT TRAVEL. It is a runtime object - a mutex, an atomic, a channel endpoint, a
+      // join handle - not data, so a Vec of them cannot cross to a worker. Its own sentence, because
+      // "not int64" would send a reader looking for a cast that does not exist.
+      const HANDLE_NAMES=new Set(['MutexInt64','AtomicInt64','AtomicBool','SenderInt64','ReceiverInt64','SenderString','ReceiverString','SenderBytes','ReceiverBytes','JoinInt64','TaskInt64','FutureInt64']);
+      if(el.k==='named'&&HANDLE_NAMES.has(el.name)){
+        return this.err('E0800',`a Vec<${el.name}> cannot travel to a worker: '${el.name}' is a runtime handle, not data. Share a handle instead - concurrent::clone_mutex, concurrent::clone_atomic or a channel endpoint - and send owned data through it`,e.args[1]);
+      }
+      if(!ty.isPrim(el,'int64'))return this.err('E0800',`spawn_vec_int64 carries a Vec<int64> in this gate, found a Vec<${ty.show(el)}>`);
+      const sig=worker.type==='Path'&&worker.segments.length===1&&!this.lookup(worker.segments[0])?this.fns.get(worker.segments[0]):null;
+      const pel=sig&&sig.params.length===1?this.vecElem(sig.params[0].ty):null;
+      if(!sig||(sig.node?.extern||sig.node?.isAsync)||!pel||!ty.isPrim(pel,'int64')||!ty.isPrim(sig.ret,'int64'))this.err('E0800','worker must be a top-level fn(Vec<int64>) -> int64; references and capturing closures are not Send in this gate',worker);
+      e.concurrentWorker=sig?.node?.name??null;
+      return handle;
+    }
     const op=e.callee.segments.length===2?ops[e.callee.segments[1]]:null;if(op)return this.builtin(e,op[0],op[1]);
     if((['spawn_int64','spawn_sender_int64','spawn_receiver_int64','spawn_atomic_int64','spawn_mutex_int64'].includes(e.callee.segments[1])||payloadWant[e.callee.segments[1]])&&e.callee.segments.length===2){
       if(e.args.length!==2){for(const a of e.args)this.expr(a,null);return this.err('E0800','spawn_int64 takes a top-level worker and an int64 input',e);}
