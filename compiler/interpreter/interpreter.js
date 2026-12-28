@@ -11,6 +11,7 @@ import {setEntryDir,spawnInt64,atomicBool,cloneAtomicBool,atomicLoadBool,atomicS
 import { parse } from '../parser/parser.js';
 import { withPrelude } from '../semantic/prelude.js';
 import { check } from '../semantic/checker.js';
+import { CAPABILITY_OF, RESERVED_NAMESPACES } from '../audit/native-use.js';
 import { loadModules } from '../modules/loader.js';
 import * as ty from '../types/types.js';
 import { STD_IMPL as CRYPTO_IMPL } from '../../std/crypto.js';
@@ -1065,6 +1066,47 @@ const comptimeKind = (v) => (typeof v === 'bigint' || typeof v === 'number' ? 'a
 // A comptime expression that cannot be evaluated is refused by name and position (E0245) and never
 // quietly deferred to run time: a table that the author believes is free and is not is worse than
 // no comptime at all.
+// WHAT A COMPTIME EXPRESSION MAY REACH, and it is a rule about the build rather than about purity
+// for its own sake: a build must be a function of its sources. A value that came from a file, the
+// clock, the program's arguments, the network, a random source, a process or foreign code makes the
+// same sources produce different binaries, and a binary nobody can reproduce is a binary nobody can
+// bisect - "it worked yesterday" stops being a statement about the code.
+//
+// The rule is the CAPABILITY TABLE, not a list of function names: a call is refused when the
+// function it names has a capability at all, so a new fs or time entry point is refused the day it
+// is added rather than the day someone remembers this check. The walk follows calls into the
+// program's own functions, because `comptime const S = helper()` where helper reads a file is the
+// same read one frame down, and a check that only looked at the expression would miss it.
+function comptimeImpure(expr, program) {
+  const fns = new Map();
+  for (const it of program.items ?? []) if (it.type === 'Fn' && it.name) fns.set(it.name, it);
+  const seen = new Set();
+  const hits = [];
+  const collect = (n, out) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) collect(x, out); return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path') out.push(n.callee);
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc') continue;
+      if (v && typeof v === 'object') collect(v, out);
+    }
+  };
+  const queue = [expr];
+  while (queue.length) {
+    const calls = [];
+    collect(queue.pop(), calls);
+    for (const callee of calls) {
+      const segments = callee.segments ?? [];
+      const name = segments.join('::');
+      const cap = CAPABILITY_OF[name] ?? RESERVED_NAMESPACES[segments[0]];
+      if (cap) { hits.push({ name, cap, line: callee.line, col: callee.col, file: callee.file }); continue; }
+      const fn = fns.get(name);
+      if (fn && fn.body && !seen.has(name)) { seen.add(name); queue.push(fn.body); }
+    }
+  }
+  return hits;
+}
+
 export function resolveComptime(program) {
   const items = (program.items ?? []).filter((it) => it.type === 'Const' && it.comptime);
   if (!items.length) return [];
@@ -1080,6 +1122,19 @@ export function resolveComptime(program) {
   const interp = new Interp(scratch, pre.env, () => {}, {});
   for (const it of items) {
     const at = { line: it.value?.line ?? it.line, col: it.value?.col ?? it.col, file: it.value?.file ?? it.file };
+    // The build must be a function of its sources: refuse anything that reaches outside them, at the
+    // call, before the evaluator runs - so the message names the function the author wrote rather
+    // than whatever the evaluator was doing when it failed.
+    const impure = comptimeImpure(scratchItems.get(it.name)?.value ?? it.value, scratch);
+    if (impure.length) {
+      const h = impure[0];
+      diags.push({
+        severity: 'error', code: 'E0245',
+        message: `the comptime constant '${it.name}' calls '${h.name}', which needs the '${h.cap}' capability: a comptime expression is evaluated while the program is compiled, so it can only compute from values and other constants - a file, the clock, the arguments, the network or a random source would make the build depend on something that is not one of its sources`,
+        line: h.line ?? at.line, col: h.col ?? at.col, file: h.file ?? at.file,
+      });
+      continue;
+    }
     let value;
     try {
       value = interp.eval(scratchItems.get(it.name)?.value ?? it.value);
