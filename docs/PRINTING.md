@@ -8,7 +8,8 @@ output is part of its behaviour, and until now the only way to learn these shape
 | value | written as | example |
 | --- | --- | --- |
 | integer (`int8`..`int128`, `uint8`..`uint128`) | decimal digits, no suffix, no separator | `42`, `-7` |
-| `float64` / `float32`, whole value | digits with one decimal place | `3.0`, `-0.0` |
+| `float64` / `float32`, whole value below 1e21 | digits with one decimal place | `3.0`, `100000000000000000000.0` |
+| `float64` / `float32`, whole value at or above 1e21 | exponent form, because the fixed form stops there | `1e+21` |
 | `float64` / `float32`, other | the shortest text that reads back to the same value | `0.30000000000000004`, `1e-7` |
 | `float64` not finite | `NaN`, `Infinity`, `-Infinity` | `NaN` |
 | `bool` | `true` / `false` | `true` |
