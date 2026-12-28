@@ -16131,6 +16131,14 @@ __attribute__((export_name("ruu_gc"))) int32_t ruu_gc(const uint32_t* roots, int
   return (int32_t)freed;
 }
 #endif
+// THE POSITION OF THIS LINE IS LOAD-BEARING, and nothing else in the file says so. ruu_xfree's
+// foreign-pointer fallback (ruu_xfree, ~150 lines above) calls libc free for a pointer the arena
+// does not own, and it is only libc free because this #define comes AFTER that function body.
+// Move it above ruu_xfree, or put any free() call before it that ends up inside that function's
+// reach, and the fallback becomes ruu_xfree calling itself: unbounded recursion on every pointer
+// the arena does not own, which on a GC build is every static string handed to a free. Nothing
+// here runs locally - RUU_WASM_GC is opt-in - so the symptom would arrive on a build nobody tests
+// on the way in. tests/gc_free_define_order.test.js pins the order and says why.
 #define free ruu_xfree
 #else
 static void* ruu_xmalloc(size_t n) {

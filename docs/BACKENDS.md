@@ -405,6 +405,16 @@ Generated code allocates through `ruu_rt_alloc` rather than calling libc malloc
 directly, so the same `program.ll` assembles on 64-bit native targets and on wasm32,
 where libc's malloc takes a 32-bit size.
 
+On a wasm build with `RUU_WASM_GC=1` the allocator is an arena with a free list and `free`
+is renamed to it. Two consequences for anyone reading a result from that configuration.
+A double free does not abort there: it puts one block on the free list twice and hands the
+same address to two live objects, so a wrong ownership decision shows up as silent aliasing
+rather than as a crash, and "no abort" does not mean "no bug". And the rename is placed
+after the allocator's own function bodies on purpose, because the fallback that hands a
+foreign pointer (a static string) to libc `free` would otherwise recurse into itself;
+`tests/gc_free_define_order.test.js` pins that order. Neither effect is visible in a native
+build, which is where every row in this repository is measured.
+
 ### Proof
 
 `tests/backend-llvm.test.js` and `tests/backend-llvm-stdlib.test.js` compile every example and a
