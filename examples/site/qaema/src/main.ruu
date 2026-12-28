@@ -11,7 +11,6 @@
 // canvas::ev_num reports are in the same units. The page this replaces read one of the two spaces
 // and wrote the other, which is why a tap at a ring's visual position missed it on a DPR-3 phone.
 import canvas;
-import js;
 import text;
 import web;
 
@@ -154,8 +153,8 @@ fn seed() {
 // ---- geometry -----------------------------------------------------------------------------------
 // ---- the frame follows the screen ---------------------------------------------------------------
 // web::width() and web::height() are the viewport, in CSS pixels - the same units every coordinate
-// in this file is in. They used to be read by evaluating the JavaScript `innerWidth`/`innerHeight`
-// through js::eval, which is an escape hatch for the one fact a page cannot lay itself out without.
+// in this file is in. They were once read by evaluating the JavaScript `innerWidth`/`innerHeight`
+// through the js module's eval; that call is gone, and this file imports neither js nor an escape.
 fn view_w() -> float64 {
   var w = web::width();
   if w < 280.0 { w = 280.0; }
