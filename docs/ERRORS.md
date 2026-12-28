@@ -656,7 +656,7 @@ Messages:
 - `the comptime constant '...' computed ..., and a comptime constant has to be a number, a string, a bool or none: it is baked into the program as a literal`
 - `the comptime constant '...' could not be evaluated while the program was compiled: ...`
 
-**What to do:** A comptime constant is computed while the program is compiled, so it can only use what is available then: pure computation over values and other constants. Reading a file, the clock, the program's arguments or the network happens at run time, so move that work into the program or make the value an ordinary constant.
+**What to do:** A comptime constant is computed while the program is compiled, so it can only use what is available then: pure computation over values and other constants. Reading a file, the clock, the program's arguments or the network happens at run time, so move that work into the program or make the value an ordinary constant. The refusal is decided by the capability table (`fs.read`, `fs.write`, `time.clock`, `os.args`, `net.connect`, `random`, `process.spawn`, `ffi`) and reported at the call, including a call inside a helper function: a build must be a function of its sources, and a value that came from outside them makes two builds of the same sources differ.
 
 #### `E0246` an associated constant cannot be declared on an impl with type parameters
 

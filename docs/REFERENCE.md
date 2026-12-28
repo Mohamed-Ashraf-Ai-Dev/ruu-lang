@@ -756,6 +756,16 @@ clock, the program's arguments or the network: that work happens at run time, an
 constant that needs it is refused by name and position (E0245) rather than quietly deferred. A
 comptime value must be a number, a string, a bool or `none`, because it becomes a literal.
 
+THE RULE IS THE CAPABILITY TABLE, and it is a rule about the build rather than about purity for its
+own sake: a build must be a function of its sources, and a value that came from a file, the clock, the
+arguments, the network or a random source makes the same sources produce different binaries. So a
+call is refused when the function it names carries a capability at all - `fs.read`, `fs.write`,
+`time.clock`, `os.args`, `net.connect`, `random`, `process.spawn`, `ffi` - which means a new entry
+point is covered the day it is added rather than the day someone remembers this check. The refusal is
+reported at the CALL, not at the constant, and the check follows calls into the program's own
+functions: `comptime const S = helper()` where `helper` reads a file is refused at the line that
+reads. Two builds of the same source are byte-identical, which is the property this exists for.
+
 The use that makes it worth having is a hash or a table you would otherwise compute by hand: an
 FNV-1a 32-bit loop written as an ordinary function, called once as
 `comptime const FORMAT_ID: int64 = fnv1a32("order:v1:item,qty,price")`, costs nothing at run time

@@ -11,7 +11,7 @@
 // all of them.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { interp, built, tmp, clean, RUU, ROOT } from './_fourway.js';
@@ -84,6 +84,16 @@ fn main() { print(to_string(SIZE)); print(to_string(SIZE * 2)); }
 `, '42\n84\n');
 });
 
+// WHAT A COMPTIME EXPRESSION MAY REACH IS A RULE ABOUT THE BUILD, NOT ABOUT PURITY: a build must be
+// a function of its sources, and a value that came from a file, the clock, the arguments, the network
+// or a random source makes the same sources produce different binaries.
+//
+// THIS TEST USED TO PIN A DIFFERENT REFUSAL. It asserted that os::args failed with "os::args needs
+// the capability", which was the capability gate catching it while the evaluator ran - true for
+// arguments by luck, and false for files and the clock, which were quietly allowed. The refusal now
+// comes from the comptime rule itself, before the evaluator runs, so the message names the reason
+// that is actually the reason and the check covers every capability rather than the one that
+// happened to fail on its own.
 test('an expression that needs a capability at run time is refused, naming it and its position', () => {
   const { code, out } = diagnostics(`
 comptime const N: int64 = os::args().len() as int64;
@@ -91,8 +101,89 @@ fn main() { print(to_string(N)); }
 `);
   assert.notEqual(code, 0);
   assert.match(out, /error\[E0245\]/, out);
-  assert.match(out, /comptime constant 'N' could not be evaluated while the program was compiled/, out);
-  assert.match(out, /os::args needs the capability/, out);
+  assert.match(out, /comptime constant 'N' calls 'os::args', which needs the 'os\.args' capability/, out);
+  // The position is the CALL, not the constant: a refusal that points at the declaration sends a
+  // person to the line above the one they have to change.
+  assert.match(out, /:2:27:/, out);
+});
+
+test('a comptime constant cannot read a file, and the refusal names the call and its position', () => {
+  const { code, out } = diagnostics(`
+comptime const S: string = core::unwrap(fs::read_text("note.txt"));
+fn main() { print(S); }
+`);
+  assert.notEqual(code, 0);
+  assert.match(out, /error\[E0245\]/, out);
+  assert.match(out, /calls 'fs::read_text', which needs the 'fs\.read' capability/, out);
+  assert.match(out, /:2:41:/, out);
+});
+
+test('a comptime constant cannot read the clock', () => {
+  const { code, out } = diagnostics(`
+comptime const N: int64 = time::now_millis() as int64;
+fn main() { print(to_string(N)); }
+`);
+  assert.notEqual(code, 0);
+  assert.match(out, /calls 'time::now_millis', which needs the 'time\.clock' capability/, out);
+  assert.match(out, /:2:27:/, out);
+});
+
+test('a comptime constant cannot reach the network', () => {
+  const { code, out } = diagnostics(`
+comptime const S: string = net::http_get("http://127.0.0.1:1/") ?? "x";
+fn main() { print(S); }
+`);
+  assert.notEqual(code, 0);
+  assert.match(out, /calls 'net::http_get', which needs the 'net\.connect' capability/, out);
+});
+
+// The check follows calls into the program's own functions, because a read one frame down is the
+// same read. Without this the rule would be a rule about spelling rather than about the build.
+test('a read hidden behind a helper function is still refused, at the line that reads', () => {
+  const { code, out } = diagnostics(`
+fn peek() -> string { return core::unwrap(fs::read_text("note.txt")); }
+fn helper() -> string { return peek(); }
+comptime const S: string = helper();
+fn main() { print(S); }
+`);
+  assert.notEqual(code, 0);
+  assert.match(out, /calls 'fs::read_text', which needs the 'fs\.read' capability/, out);
+  // The position is inside peek(), where the read is - not the comptime declaration.
+  assert.match(out, /:2:43:/, out);
+});
+
+// And the other half of the change: refusing the impure must not cost the pure. A build that is
+// reproducible because nothing interesting is allowed at compile time would be a trade nobody asked
+// for.
+test('the feature the refusal guards still works: a pure function and a table, on every backend', () => {
+  everyBackend(`
+fn squares(n: int64) -> Vec<int64> {
+  var out: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < n { out.push(i * i); i += 1; }
+  return out;
+}
+comptime const T: [int64; 4] = squares(4);
+fn main() { print(to_string(T[0]) + " " + to_string(T[3])); }
+`);
+});
+
+// The property the whole rule exists for, checked the only cheap way there is: build the same source
+// twice and compare the bytes. A build that is a function of its sources produces the same binary.
+test('two builds of the same source are byte-identical', () => {
+  const file = write('fn main() { print("stable"); }\n');
+  const outs = [];
+  for (const name of ['a', 'b']) {
+    const d = tmp();
+    dirs.push(d);
+    const b = spawnSync(process.execPath, [RUU, 'build', file, '--backend=llvm', `--out=${d}`], { encoding: 'utf8', cwd: ROOT });
+    assert.equal(b.status, 0, b.stdout + b.stderr);
+    outs.push(join(d, 'program'));
+  }
+  const a = readFileSync(outs[0]);
+  const b = readFileSync(outs[1]);
+  assert.equal(a.length, b.length, 'the two builds are different lengths');
+  assert.ok(a.equals(b), 'the two builds differ');
 });
 
 test('a value that is not a literal is refused by name, not deferred to run time', () => {
