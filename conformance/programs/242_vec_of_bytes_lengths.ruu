@@ -1,0 +1,13 @@
+// The shape: a Vec<bytes>, iterated, with each element's length read. An element read that treats the
+// element as a scalar (or the length word as a pointer) shows up as a wrong number here rather than as
+// a crash, which is the quieter half of the same family as 241.
+fn main() {
+  var w: Vec<bytes> = Vec::new();
+  w.push(binary::from_utf8("ab"));
+  w.push(binary::from_utf8("xyz"));
+  var total: int64 = 0;
+  for e in w { total = total + (binary::len(e) as int64); }
+  print(to_string(total));
+  print(to_string(binary::len(w[1])));
+  print(to_string(w.len()));
+}
