@@ -1,0 +1,13 @@
+// print of a float: the to_string result is a block the printer frees only when it is marked.
+fn body(n: int64) -> int64 {
+  var i: int64 = 0;
+  var total: int64 = 0;
+  while i < n {
+    print(to_string(1.5));
+    i = i + 1;
+  }
+  return total;
+}
+fn main() {
+  print(to_string(body(2000)));
+}
