@@ -1495,7 +1495,14 @@ class Generator {
       return `${callee}(${args.join(', ')})`;
     }
     if (t.fn) {
-      const args = e.args.map((a) => this.take(a, this.expr(a))).join(', ');
+      const calleeParams = this.env?.fns?.get(t.fn)?.params;
+      const args = e.args.map((a, i) => {
+        const pt = calleeParams?.[i]?.ty;
+        // A `[uint8]` window takes a string's BYTES, converted once here.
+        if (pt && pt.k === 'array' && pt.len === null && pt.elem && pt.elem.k === 'prim' && pt.elem.name === 'uint8'
+          && a.ty && a.ty.k === 'prim' && a.ty.name === 'string') return `R.toBytes(${this.expr(a)})`;
+        return this.take(a, this.expr(a));
+      }).join(', ');
       // Split at the last '::' outside any <...>, so 'Result<lib::Db>::Ok' is ('Result<lib::Db>', 'Ok') and 'mod::Shape::Circle' is ('mod::Shape', 'Circle').
       const fnText = String(t.fn);
       let depth = 0, cut = -1;

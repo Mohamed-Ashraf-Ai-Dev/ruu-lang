@@ -184,7 +184,12 @@ const CHECKER_MENTIONS_KINDS = new Set(['ArrayType', 'FnType', 'NamedType', 'Opt
 // purpose rather than by falling out of the switch.
 const CHECKER_SIGNATURE_KINDS = new Set(['Const', 'Enum', 'Fn', 'GlobalVar', 'Impl', 'Import', 'Module', 'Struct', 'Trait', 'TypeAlias']);
 
-export class Checker {
+export // A byte element: the two primitive names whose storage a byte window treats as packed.
+function isByteElem(t) {
+  return !!t && t.k === 'prim' && (t.name === 'uint8' || t.name === 'int8');
+}
+
+class Checker {
   constructor(opts = {}) {
     this.file = opts.file ?? null;
     this.diags = [];
@@ -883,13 +888,27 @@ export class Checker {
     // the length is consumed for (E0218). ty.assignable above has already refused a mismatched
     // pair, so what is left here is the coercion - with the lengths still required to agree, or a
     // slice target (len null) which has no length to agree with.
-    if (to.k === 'array' && from.k === 'array' && (to.len === null || to.len === from.len)) return this.fits(from.elem, to.elem);
+    if (to.k === 'array' && from.k === 'array' && (to.len === null || to.len === from.len)) {
+      // A BYTE WINDOW IS OVER A STRING'S BYTES, and only a string's: a string is a packed run of
+      // bytes, while an array (and a Vec) is a block of eight-byte slots whatever the element type
+      // is, so a byte window over one would read the byte after the element instead of the next one.
+      // Refused rather than answered wrongly; `binary::get` reads a byte out of a byte container.
+      if (to.len === null && isByteElem(to.elem) && from.len !== null) return false;
+      return this.fits(from.elem, to.elem);
+    }
     // A VEC FITS A WINDOW. `fn sum(xs: [int64])` is the only way to hand a function a view of a Vec
     // without the caller building a second Vec of the right shape; the window is borrowed, so the
     // callee reads the Vec's buffer and length and neither owns nor frees either.
     if (to.k === 'array' && to.len === null) {
       const el = this.vecElem(from);
-      if (el) return this.fits(el, to.elem);
+      if (el) {
+        if (isByteElem(to.elem)) return false; // the same reason as the array case above
+        return this.fits(el, to.elem);
+      }
+      // A STRING FITS A WINDOW OF BYTES, the same way a Vec fits a window of its elements. The window
+      // is over BYTES, not characters: five Arabic letters are ten bytes, and a window over letters
+      // is not this.
+      if (ty.isPrim(from, 'string') && ty.isPrim(to.elem, 'uint8')) return true;
     }
     // AND A BORROW OF ONE: `&mut Vec<int64>` fits `&mut [int64]`, which is how a function writes into
     // the caller's buffer instead of returning a new one. A `&mut` window needs a `&mut` argument - a
@@ -898,6 +917,7 @@ export class Checker {
       && from.k === 'ref' && (!to.mut || from.mut)) {
       const el = this.vecElem(from.inner);
       if (el) return this.fits(el, to.inner.elem);
+      if (ty.isPrim(from.inner, 'string') && ty.isPrim(to.inner.elem, 'uint8')) return true;
       if (from.inner.k === 'array' && from.inner.len !== null) return this.fits(from.inner.elem, to.inner.elem);
     }
     if (to.k === 'ref' && to.inner.k === 'dyn' && from.k === 'ref') {
@@ -1918,6 +1938,12 @@ export class Checker {
       return ty.isFloat(expected) ? '; parse the text with `string::parse_float(...)`' : '; parse the text with `string::parse_int(...)`';
     }
     if (expected?.k !== 'ref' && found?.k === 'ref' && ty.show(found.inner) === ty.show(expected)) return '; dereference it with `*value`';
+    const win = (t) => (t?.k === 'array' && t.len === null) ? t : (t?.k === 'ref' && t.inner?.k === 'array' && t.inner.len === null ? t.inner : null);
+    const ew = win(expected);
+    if (ew && isByteElem(ew.elem)) {
+      const el = this.vecElem(found) ?? (found?.k === 'array' && found.len !== null ? found.elem : null);
+      if (el && isByteElem(el)) return '; a [uint8] window is over a string\'s bytes, which are one byte apart, and an array or a Vec is a block of eight-byte slots: pass a string, and read a byte out of a byte container with `binary::get`';
+    }
     return '';
   }
   expectBool(e) {

@@ -52,6 +52,22 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   beside a read of the same Vec in one call (E0702, "cannot borrow 'v' again while it is already
   borrowed mutably"), so the write cannot race a read the caller still holds.
 
+- **A `string` fits a `[uint8]` window, over its bytes.** `fn tag(s: [uint8]) -> int64` now takes a
+  `string` directly, by the same rule that lets a `Vec<T>` take `[T]`: a container fits a window of
+  its elements, and a string's elements are its bytes. So the window is over BYTES, not characters:
+  `len(s)` of `"héllo"` is 6, and `s[2]` is 169, the continuation byte in the middle of `é`. Measured
+  on the interpreter, `js`, `llvm` and `wasm`: byte sum 417 for `"cmap"`, 795 for `"héllo"`, callee
+  length 4 and 6, and bytes 195 and 169 at offsets 1 and 2 - the same six numbers on all four
+  backends. On `llvm` and `wasm` this is free: a string is already a byte pointer and the window's
+  length is its `strlen`, measured on llvm at 122,852 KB peak to walk a 124,000,000-byte string's
+  bytes through a window against 244,204 KB for the same walk through `binary::from_utf8`. On the
+  interpreter and `js` the call site CONVERTS the string to bytes once per call, not per index.
+  A byte window is over a `string`'s bytes and only those: an array or a `Vec` of bytes is refused,
+  because a slot is eight bytes and a string's byte is one. Every other element keeps its eight-byte
+  slot, and an index reads the element at its own width out of it - an `int32` slot as an int32, a
+  `bool` slot as a bool - so `[int32; 3]` holding `[1, 20, 3]` still prints `[1, 20, 3]` on all four
+  backends and a `[bool; 4]` still prints `true` and `false`.
+
 - **A `hash` module: FNV-1a 32-bit and Adler-32, in pure Ruu.** `import hash;` gives
   `hash::fnv1a32(s)` and `hash::adler32(s)`, written in the language so every backend computes the
   same number with no emitter work. Each is checked against its published vector on all four

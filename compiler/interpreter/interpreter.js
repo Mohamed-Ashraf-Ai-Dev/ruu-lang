@@ -334,6 +334,16 @@ export class Interp {
     this.journal = null;
     try {
       f.params.forEach((p, i) => this.bind(p.name, args[i], p.mut));
+      // A WINDOW OF BYTES OVER A STRING. This interpreter holds a string as a JS string, so a
+      // `[uint8]` parameter needs the bytes: without this the callee's len was 0 and s[i] produced
+      // characters. The conversion happens ONCE here, at the call, not per index.
+      f.params.forEach((p, i) => {
+        const t = (sig.params && sig.params[i] && sig.params[i].ty) || p.tyResolved || p.ty;
+        if (t && t.k === 'array' && t.len === null && t.elem && t.elem.k === 'prim' && t.elem.name === 'uint8'
+          && typeof args[i] === 'string') {
+          this.bind(p.name, new TextEncoder().encode(args[i]), p.mut);
+        }
+      });
       f.requires.forEach((r) => {
         if (this.eval(r) !== true) throw new Trap('contract', `precondition failed in '${contractName}'`, r);
       });

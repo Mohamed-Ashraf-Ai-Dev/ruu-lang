@@ -293,6 +293,20 @@ Vec's buffer and length. A window can be written through: `fn fill(w: &mut [int6
 `fill(&mut v)` writes into the caller's Vec, and the borrow checker refuses a `&mut` window beside a
 read of the same Vec in one call (E0702). A window cannot be stored in a field or returned.
 
+A `string` fits a `[uint8]` window by the same rule, and the window is over the string's BYTES, not
+its characters: `fn count(s: [uint8]) -> int64` called as `count("héllo")` returns 6, not 5, and
+`s[2]` is the continuation byte of `é`. On `llvm` and `wasm` this costs nothing, because a string
+there is already a byte pointer and the window's length is its `strlen`. On the interpreter and
+`js`, whose strings are JS strings, the call site converts the string to bytes once per call, an
+allocation the size of the string, and never per index.
+
+An array and a `Vec` are blocks of eight-byte slots whatever the element type is, so an index reads
+the element at its own width out of that slot: an `int32` slot is read as an int32 and widened, a
+`bool` slot as a bool. A `[uint8]` window is the one packed buffer in the compiled code, because it
+is over a `string`'s bytes, so its elements are one byte apart; an array or a `Vec` of bytes does not
+fit one, because eight-byte slots are not a packed run. Read a byte out of a byte container with
+`binary::get`.
+
 `+` on strings allocates a new string and copies both sides, every time. A loop that builds a
 string therefore has to assign the result back to the same local, as one `+` chain:
 `s = s + piece + "\n"`. That shape is the fast path: the compiler folds the whole chain into

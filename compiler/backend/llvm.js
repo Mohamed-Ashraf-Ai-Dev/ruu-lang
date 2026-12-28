@@ -179,6 +179,30 @@ function llvmType(t) {
   return null;
 }
 
+// A PACKED BYTE WINDOW: a window (no length in the type) over bytes. That is the one buffer in this
+// backend whose elements are one byte apart, because it is a string's char pointer; an array or a
+// Vec is a block of eight-byte slots for every element type. The checker keeps the two apart by
+// refusing an array or a Vec argument to a byte window, so a byte window is a string's bytes.
+function packedByteElem(ty, elemName) {
+  if (!ty || ty.k !== 'array') return false;
+  if (ty.len !== null && ty.len !== undefined) return false;
+  return elemName === 'uint8' || elemName === 'int8';
+}
+
+// An integer element narrower than eight bytes loads at its own width and widens to the i64 this
+// program's arithmetic uses: `sext` for a signed one, `zext` for an unsigned one.
+function narrowIntLoad(elemName) {
+  switch (elemName) {
+    case 'int8': return { lty: 'i8', wide: 'sext' };
+    case 'uint8': return { lty: 'i8', wide: 'zext' };
+    case 'int16': return { lty: 'i16', wide: 'sext' };
+    case 'uint16': return { lty: 'i16', wide: 'zext' };
+    case 'int32': return { lty: 'i32', wide: 'sext' };
+    case 'uint32': return { lty: 'i32', wide: 'zext' };
+    default: return null;
+  }
+}
+
 // Names every closure literal inside this body captures, without descending into the
 // closures' own bodies (a nested closure re-binds its captures from its own env).
 // Those locals are heap-promoted so a closure that outlives the frame still works.
@@ -11029,7 +11053,11 @@ class FnGen {
       const idx = this.checkedIndex(t, obj);
       const addr = this.reg();
       this.ins(`  ${addr} = getelementptr i8, ptr ${obj.text}, i64 ${idx}`);
-      return { addr, lty: llvmType(obj.ty.elem), ty: obj.ty.elem, struct: null };
+      // The store's width is the slot's, as the load's is: a byte of a packed string window is one
+      // byte, and every other element is a full eight-byte slot.
+      const stElem = typeName(obj.ty.elem);
+      const lty = packedByteElem(obj.ty, stElem) ? 'i8' : llvmType(obj.ty.elem);
+      return { addr, lty, ty: obj.ty.elem, struct: null };
     }
     throw new UnsupportedByBackend('llvm', t, 'cannot assign to this kind of place in the llvm backend yet');
   }
@@ -11136,6 +11164,15 @@ class FnGen {
     if (t && t.k === 'array' && t.len !== null && t.len !== undefined) return String(Number(t.len));
     const pass = this.windowLenOf(arg);
     if (pass) return pass;
+    // A STRING WINDOW IS FREE HERE: a Ruu string is a NUL-terminated char pointer, so the buffer is
+    // the pointer itself and the byte count is strlen, which the runtime already has.
+    if (t && (typeName(t) === 'string' || (t.k === 'ref' && typeName(t.inner) === 'string'))) {
+      let v = this.expr(arg);
+      if (t.k === 'ref') v = this.derefV(v, arg);
+      const n = this.reg();
+      this.ins(`  ${n} = call i64 @ruu_std_str_byte_len(ptr ${v.text})`);
+      return n;
+    }
     if (t && (isVecTy(t) || (t.k === 'ref' && isVecTy(t.inner)))) {
       // A Vec keeps its length in the first eight bytes of its header, the same word len reads. A
       // `&mut Vec<T>` argument is a reference TO the Vec, so the header is one dereference further:
@@ -11171,8 +11208,17 @@ class FnGen {
       throw new UnsupportedByBackend('llvm', node.object, 'indexing a window that is not a parameter of this function is not in the llvm backend yet');
     }
     const r = this.inlineBoundsCheck(node, idxV.text, winLen ?? `${Number(arrV.ty.len)}`);
+    // THE STRIDE IS THE LAYOUT'S, and there are exactly two. An array or a Vec is a block of EIGHT
+    // BYTE SLOTS whatever the element type is (the ArrayLit allocates `len * 8`, storeSlot writes one
+    // slot per element, and vecSlotAddr multiplies by 8), so the stride is eight. A window over a
+    // string is the ONE packed buffer in the backend - a Ruu string is a NUL-terminated char pointer -
+    // so its byte elements are one byte apart. Multiplying a byte index by eight read past the string;
+    // multiplying an int32 index by four read the high half of one slot and the low half of the next,
+    // which is how a [int32; 3] holding [1, 20, 3] printed 85899345921.
+    const en = arrV.ty.elem ? typeName(arrV.ty.elem) : 'int64';
+    const stride = packedByteElem(arrV.ty, en) ? 1 : 8;
     const off = this.reg();
-    this.ins(`  ${off} = mul i64 ${r}, 8`);
+    this.ins(`  ${off} = mul i64 ${r}, ${stride}`);
     return off;
   }
 
@@ -12109,12 +12155,30 @@ FnGen.prototype.exprInner = function (e) {
       }
       if (!obj.ty || obj.ty.k !== 'array') throw new UnsupportedByBackend('llvm', e, 'indexing is only supported for fixed arrays by the llvm backend yet');
       const off = this.checkedIndex(e, obj);
-      const lty = llvmType(obj.ty.elem);
+      // THE LOAD'S WIDTH IS THE ELEMENT'S, the same way the stride now is. Two shapes:
+      //
+      // A packed byte window (a string's bytes) loads one byte and widens, because the byte IS the
+      // element: a uint8 is an i64 in this program's arithmetic and one byte in the string.
+      //
+      // Every other element is a value in an eight-byte slot, so the load is the element's own
+      // width at an eight-byte stride, widened to the i64 the arithmetic uses: an int32 slot holds
+      // a full-width value and the low four bytes are the same number, and a negative int32 is
+      // sign-extended rather than read with its neighbour's bits. A bool slot loads as i1, which is
+      // what `true` and `false` print from.
+      const elemName = typeName(obj.ty.elem);
+      const packedByte = packedByteElem(obj.ty, elemName);
+      const narrow = packedByte ? { lty: 'i8', wide: elemName === 'int8' ? 'sext' : 'zext' } : narrowIntLoad(elemName);
+      const lty = narrow ? narrow.lty : llvmType(obj.ty.elem);
       const addr = this.reg();
       this.ins(`  ${addr} = getelementptr i8, ptr ${obj.text}, i64 ${off}`);
-      const r = this.reg();
-      this.ins(`  ${r} = load ${lty}, ptr ${addr}`);
-      return placeRead(new V(lty, r, typeName(obj.ty.elem), obj.ty.elem));
+      const raw = this.reg();
+      this.ins(`  ${raw} = load ${lty}, ptr ${addr}`);
+      if (narrow) {
+        const wide = this.reg();
+        this.ins(`  ${wide} = ${narrow.wide} ${lty} ${raw} to i64`);
+        return placeRead(new V('i64', wide, elemName, obj.ty.elem));
+      }
+      return placeRead(new V(lty, raw, elemName, obj.ty.elem));
     }
     case 'Pre': return e.v; // a value already computed (the right side of a compound assignment)
     case 'Binary': return this.binary(e, null);

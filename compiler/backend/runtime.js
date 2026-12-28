@@ -205,6 +205,11 @@ function fdPow(x, y) {
   return s * z;
 }
 
+// A STRING HANDED TO A `[uint8]` WINDOW. This backend holds a string as a JS string, so a byte window
+// needs its bytes: the conversion happens ONCE at the call site, never per index, and a value that is
+// already bytes comes back unchanged.
+export const toBytes = (v) => (v instanceof Uint8Array ? v : utf8Encoder.encode(String(v)));
+
 export class RuuTrap extends Error {
   constructor(kind, message, where) {
     super(message);
@@ -642,6 +647,11 @@ export const vec_is_empty = (self) => deref(self).$vec.length === 0;
 // index is an error rather than `none` or `undefined`.
 export function indexGet(target, i, where) {
   const arr = target && target.$vec ? target.$vec : target;
+  // A BYTES WINDOW: a Uint8Array, whose elements are numbers where every Ruu integer is a BigInt.
+  if (arr instanceof Uint8Array) {
+    if (i < 0n || i >= BigInt(arr.length)) trap('bounds', `index ${i} out of bounds for length ${arr.length}`, where);
+    return BigInt(arr[Number(i)]);
+  }
   if (!Array.isArray(arr)) trap('internal', 'indexing a value that is not a vector or array', where);
   if (i < 0n || i >= BigInt(arr.length)) trap('bounds', `index ${i} out of bounds for length ${arr.length}`, where);
   return arr[Number(i)];
@@ -652,6 +662,11 @@ export function indexGet(target, i, where) {
 // backends trap.
 export function indexSet(target, i, value, where) {
   const arr = target && target.$vec ? target.$vec : target;
+  if (arr instanceof Uint8Array) {
+    if (i < 0n || i >= BigInt(arr.length)) trap('bounds', `index ${i} out of bounds for length ${arr.length}`, where);
+    arr[Number(i)] = Number(value);
+    return;
+  }
   if (!Array.isArray(arr)) trap('internal', 'indexing a value that is not a vector or array', where);
   if (i < 0n || i >= BigInt(arr.length)) trap('bounds', `index ${i} out of bounds for length ${arr.length}`, where);
   arr[Number(i)] = value;

@@ -91,7 +91,14 @@ export function assignable(from, to) {
   if (equal(from, to)) return true;
   if (to.k === 'opt' && assignable(from, to.inner)) return true;
   if (from.k === 'ref' && to.k === 'ref' && from.mut && !to.mut) return equal(from.inner, to.inner);
-  if (from.k === 'array' && to.k === 'array' && to.len === null) return equal(from.elem, to.elem);
+  // A BYTE WINDOW IS OVER A STRING'S BYTES, and only a string's: a string is a packed run of bytes,
+  // while an array is a block of eight-byte slots whatever the element type is, so a byte window over
+  // an array would read the byte after the element instead of the next one. Refused here rather than
+  // answered at the wrong address.
+  if (from.k === 'array' && to.k === 'array' && to.len === null) {
+    if (to.elem && to.elem.k === 'prim' && (to.elem.name === 'uint8' || to.elem.name === 'int8') && from.len !== null) return false;
+    return equal(from.elem, to.elem);
+  }
   return false;
 }
 
