@@ -1,0 +1,12 @@
+// The shape: concat and copy where the destination overlaps the source. A memcpy-based copy gives a
+// different answer from a memmove-based one exactly here, and the compiled backends and the js backend
+// are written by different hands.
+fn main() {
+  let a = binary::from_utf8("abcd");
+  let b = binary::from_utf8("XY");
+  print(binary::hex_encode(binary::concat(a, b)));
+  print(to_string(binary::len(binary::concat(a, b))));
+  print(binary::hex_encode(binary::repeat(a, 2)));
+  match binary::xor(a, b) { Result::Ok(x) => print(binary::hex_encode(x)), Result::Err(e) => print(e.code) }
+  print(to_string(binary::compare(a, b)));
+}
