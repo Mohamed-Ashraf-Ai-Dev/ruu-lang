@@ -164,6 +164,62 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # WHICH INSTRUMENTS THE MEASURED BUILD CARRIES, said out loud on every run. On 28 December the whole
+  # path had been red for fifteen days for one reason: the drive script asserts that the app prints a
+  # pre-main split, and the build being measured predated that print. A run that cannot measure
+  # something must say so in its own output rather than fail on it or skip it quietly, so this job
+  # lists every instrument by name, says whether the measured build carries it, and when it does not,
+  # names the commit that added it. It never fails the run: a missing instrument is a fact about the
+  # measurement, and the emulator job is where that fact is acted on.
+  instruments:
+    name: which instruments the measured build carries
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the harness this workflow runs at
+        uses: actions/checkout@v4
+        with:
+          path: harness
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Check out the build this run measures
+        uses: actions/checkout@v4
+        with:
+          path: measured
+          ref: ${{ inputs.build_ref || github.sha }}
+      - name: Report every instrument, present or absent, with the sha that added a missing one
+        run: |
+          set -uo pipefail
+          msha=$(git -C measured rev-parse --short=12 HEAD)
+          hsha=$(git -C harness rev-parse --short=12 HEAD)
+          echo "measured build $msha, harness $hsha"
+          echo "| instrument | in the measured build | added by |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          missing=0
+          report() {
+            name=$1; marker=$2; path=$3
+            if grep -rq -- "$marker" "measured/$path" 2>/dev/null; then
+              echo "instrument: $name - PRESENT in $msha"
+              echo "| $name | present | - |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              missing=$(( missing + 1 ))
+              added=$(git -C harness log -1 --format='%h %s' -S"$marker" HEAD -- "$path" 2>/dev/null | head -1)
+              echo "instrument: $name - ABSENT from $msha; added by ${added:-no commit found in this branch's history}"
+              echo "::warning::$name is not in the measured build $msha, so this run cannot report what it measures"
+              echo "| $name | ABSENT | ${added:-no commit found} |" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          }
+          # The pre-main split, which is what the drive script asserts on and what made this path red
+          # from 13 December to 28 December.
+          report "pre-main split print" "masrofy premain" "examples/masrofy/main.ruu"
+          # The instruments the harness itself needs in the measured tree: the bench program it copies
+          # into the comparison tree, and the app the emulator drives.
+          report "bench program" "framebench" "examples/masrofy/framebench.ruu"
+          echo "instruments missing from the measured build: $missing"
+          if [ "$missing" -gt 0 ]; then
+            echo "::notice::$missing instrument(s) are absent from $msha; the run continues, and the jobs that need them will say so rather than pass quietly"
+          fi
   # The two counts the surface assertion rests on, proved in both directions on crafted device logs:
   # the app-instance count must ignore another process's onCreate and still see two real instances, and
   # the padding rule must allow a launch with no inset dispatch while failing one instance applied twice.
