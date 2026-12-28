@@ -26,7 +26,12 @@ fn one(c: &mut gfx::Canvas, cx: int32, cy: int32, size: int32, cosfp: int32, sin
 fn main() {
   let SIZE: int32 = 30;
   let SIDE: int32 = 43;
-  var c = gfx::new_canvas(80, 80);
+  // 96 wide, not 80: the destination rect starts at dx=40 and is 43 px across, so the last three
+  // columns fall outside an 80 px canvas and are silently dropped by px_set. Graded against a
+  // reference computed from the geometry, those three columns read as background and look like a
+  // sampling error at 30 and 45 degrees (4 and 6 pixels); they are a probe too narrow for its own
+  // destination, which this width removes.
+  var c = gfx::new_canvas(96, 96);
   gfx::clear(&mut c, gfx::rgb(0, 0, 0));
   // a distinct value per source cell, so a wrong tap cannot coincide with a right one
   var y: int32 = 0;
