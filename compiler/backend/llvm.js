@@ -6581,13 +6581,17 @@ function pcre2WasmArchive() {
   }
   return null;
 }
-function netDefines(opts, ll) {
+export function netDefines(opts, ll) {
   const hosts = (opts.netAllow ?? []).filter((h) => /^[a-z0-9.-]+$/.test(h));
-  if (!hosts.length) return '';
+  // --net-lan is a policy, not a host list: it lets a literal private IPv4 through and refuses
+  // everything else (see net_lan_literal in the runtime). It travels on its own because an app
+  // whose peer address a person types at run time cannot name that host at build time.
+  const lan = opts.netLan ? '#define RUU_NET_LAN 1\n' : '';
+  if (!hosts.length) return lan;
   // RUU_NET_TLS is what pulls BearSSL in, so it follows the program's calls, not the flag: a
   // plain http program with --net-allow must not need the TLS archive.
   const tls = ll && usesTls(ll) ? '\n#define RUU_NET_TLS 1' : '';
-  return `#define RUU_NET_ALLOW "${hosts.join(',')},"${tls}\n`;
+  return `${lan}#define RUU_NET_ALLOW "${hosts.join(',')},"${tls}\n`;
 }
 // A cross target with no vendored archive links none (gc-sections would drop them anyway), so
 // programs that do not use img::, text:: or net TLS build as before. A program that does use one
@@ -24037,6 +24041,9 @@ static const br_x509_class ruu_x509_vtable = {
 // success with *out/*outn set, an error Result otherwise. net_call below adds the checks the
 // string api promises; net::_fetch_raw hands the same bytes to compiler/stdruu/http.ruu, so the
 // reply is read in one place instead of once per backend.
+// net_fetch_raw is the HTTP path and it has its own allow loop, so it asks this before the
+// definition further down: declared here, defined below net_host_allowed.
+static int net_lan_literal(const char* h);
 static char* net_fetch_raw(const char* method, const char* url, const char* body, long long timeout_ms, unsigned char** out, size_t* outn) {
   const char* p = url;
   char scheme[32]; size_t sl = 0;
@@ -24087,12 +24094,19 @@ static char* net_fetch_raw(const char* method, const char* url, const char* body
   for (size_t i = 0; i < o; i++) { unsigned char c = (unsigned char)pbuf[i]; if (c <= 0x20 || c >= 0x7f) { free(pbuf); return std_err("net::bad_url", "the path contains a space, control or non-ASCII character"); } }
   const char* allow = RUU_NET_ALLOW;
   int ok = 0;
+  // THE HTTP PATH HAS ITS OWN ALLOW LOOP, so the LAN grant has to be asked here too: the socket
+  // path goes through net_host_allowed and this one does not, which is why a --net-lan build denied
+  // its own local address until this line existed. Two checks for one policy is the defect; the
+  // second one is the one a person hits.
+#if RUU_NET_LAN
+  if (net_lan_literal(host)) ok = 1;
+#endif
   while (*allow) {
     const char* e = allow; while (*e && *e != ',') e++;
     if ((size_t)(e - allow) == hl && memcmp(allow, host, hl) == 0) ok = 1;
     allow = *e ? e + 1 : e;
   }
-  if (!ok) { free(pbuf); snprintf(g_net_msg, sizeof g_net_msg, "host not allowed: %s (allow it with --net-allow=%s)", host, host); return std_err("net::denied", g_net_msg); }
+  if (!ok) { free(pbuf); snprintf(g_net_msg, sizeof g_net_msg, "host not allowed: %s (allow it with --net-allow=%s, or build with --net-lan to reach a literal address on the local network)", host, host); return std_err("net::denied", g_net_msg); }
   size_t bl = body ? strlen(body) : 0;
   char hosthdr[300];
   if (port == 80) snprintf(hosthdr, sizeof hosthdr, "%s", host); else snprintf(hosthdr, sizeof hosthdr, "%s:%d", host, port);
@@ -24456,8 +24470,36 @@ static int ws_read_some(net_fd_t fd, unsigned char* out, size_t len, long long d
 #endif
   return ws_read_some_plain(fd, out, len, deadline);
 }
+// A literal private IPv4 and nothing else: what --net-lan grants. Parsed from the source text rather
+// than through inet_addr, because the grant is about the address a person typed and not about what
+// DNS answers today: a NAME is refused even when it resolves into a private range. 10/8, 172.16/12,
+// 192.168/16, 169.254/16 and 127/8, and no other shape - a public address, a hostname, a port or any
+// trailing text all answer 0.
+static int net_lan_literal(const char* h) {
+  unsigned int parts[4] = {0, 0, 0, 0};
+  int np = 0;
+  const char* p = h;
+  while (*p && np < 4) {
+    if (*p < '0' || *p > '9') return 0;
+    unsigned int v = 0;
+    while (*p >= '0' && *p <= '9') { v = v * 10u + (unsigned int)(*p - '0'); if (v > 255u) return 0; p++; }
+    parts[np++] = v;
+    if (*p == '.') { p++; continue; }
+    break;
+  }
+  if (np != 4 || *p != 0) return 0;
+  if (parts[0] == 10) return 1;
+  if (parts[0] == 172 && parts[1] >= 16 && parts[1] <= 31) return 1;
+  if (parts[0] == 192 && parts[1] == 168) return 1;
+  if (parts[0] == 169 && parts[1] == 254) return 1;
+  if (parts[0] == 127) return 1;
+  return 0;
+}
 static int net_host_allowed(const char* host) {
   size_t hl = strlen(host);
+#if RUU_NET_LAN
+  if (net_lan_literal(host)) return 1;
+#endif
   const char* allow = RUU_NET_ALLOW;
   while (*allow) {
     const char* e = allow; while (*e && *e != ',') e++;
@@ -24471,7 +24513,7 @@ static int net_check_host(const char* hostin, char* host, size_t hcap) {
   if (hl == 0 || hl > 253 || hl >= hcap) { snprintf(g_net_msg, sizeof g_net_msg, "the host must be a name or an IPv4 address"); return -1; }
   for (size_t i = 0; i < hl; i++) { char c = hostin[i]; host[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
   host[hl] = 0;
-  if (!net_host_allowed(host)) { snprintf(g_net_msg, sizeof g_net_msg, "host not allowed: %s (allow it with --net-allow=%s)", host, host); return -2; }
+  if (!net_host_allowed(host)) { snprintf(g_net_msg, sizeof g_net_msg, "host not allowed: %s (allow it with --net-allow=%s, or build with --net-lan to reach a literal address on the local network)", host, host); return -2; }
   return 0;
 }
 // Connect with a deadline. Returns NET_BAD_FD with g_net_msg set on failure.

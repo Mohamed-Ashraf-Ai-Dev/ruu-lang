@@ -145,7 +145,7 @@ const FLAGS = {
   // a switch: no value, and `--name=<anything>` is refused
   switch: ['-v', '-h', '--help', '--wasm', '--version', '--emit-ir', '--lto', '--check', '--quiet',
     '--deps-only', '--fs-open', '--include-dependencies', '--android-gfx', '--no-fullscreen',
-    '--report-gate', '--full-bleed', '--force', '--warn', '--no-warn', '--allow-backup', '--no-allow-backup', '--large-heap'],
+    '--report-gate', '--full-bleed', '--force', '--warn', '--no-warn', '--allow-backup', '--no-allow-backup', '--large-heap', '--net-lan'],
   // a value flag: written `--name=<value>`, and a bare `--name` is refused by name
   value: ['--backend', '--out', '--mode', '--target', '--jni-class', '--link', '--advisories', '--allow',
     '--fs-root', '--cap', '--net-allow', '--module-root', '--registry', '--rev', '--name', '--port',
@@ -211,6 +211,10 @@ function netAllowList() {
   return out;
 }
 
+// --net-lan: net:: may reach a literal private IPv4 typed at run time (10/8, 172.16/12, 192.168/16,
+// 169.254/16, 127/8) and nothing else. It is a policy rather than a host list because the peer
+// address of a device on the local network is chosen by a person, not by the build. It is a build
+// flag like --net-allow, and a bare `--net-lan` after `--` is the program's argument, not this.
 // --links=scheme://host[,scheme://host] and --queries=pkg[,pkg]: repeatable lists for the Android
 // manifest (deep links and the packages the app may look up). Only flags before a bare `--` count.
 function listFlags(name) {
@@ -687,7 +691,7 @@ try {
           keystorePath: flagValue('--keystore'), keyAlias: flagValue('--key-alias'), passFile: flagValue('--keystore-pass-file'),
           lto: flags.has('--lto'),
           links: listFlags('--links'), queries: listFlags('--queries'),
-          compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed'), log: (m) => console.log(m),
+          compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), netLan: flags.has('--net-lan'), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed'), log: (m) => console.log(m),
         });
         // writeSync, not console.log: process.exit() does not wait for a piped stdout to flush, so
         // the two lines that name the artifact - the whole point of a build - were the first to be
@@ -732,7 +736,7 @@ try {
         // The launch screen comes from ruu.json only: it is a declaration about the app, not a build
         // flag, and the image path is relative to the file that declares it.
         splash: bm?.splash ? { color: bm.splash.color, iconPath: bm.splash.icon ? join(bdir, bm.splash.icon) : null } : null,
-        compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed') || !!bm?.fullBleed, log: (m) => console.log(m),
+        compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), netLan: flags.has('--net-lan'), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed') || !!bm?.fullBleed, log: (m) => console.log(m),
       }));
       // See the note above: a synchronous write before exit, or the lines are lost to the pipe, and
       // the word is builtLine's so an AAB is called an AAB.
@@ -805,7 +809,7 @@ try {
     const link = argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7));
     if (link.some((l) => !l)) { console.error('ruu build: --link needs a path, as --link=<library.a>'); process.exit(2); }
     if (link.length && backend.id !== 'llvm') { console.error(`ruu build: --link applies to --backend=llvm only (the ${backend.id} backend cannot link C libraries)`); process.exit(2); }
-    const artifact = backend.emit(optimized, { link, target, jniClass, androidGfx: flags.has('--android-gfx'), fsRoot, fsOpen, netAllow: netAllowList(), caps: capList(), mode, lto, title: basename(file).replace(/\.ruu$/, '') });
+    const artifact = backend.emit(optimized, { link, target, jniClass, androidGfx: flags.has('--android-gfx'), fsRoot, fsOpen, netAllow: netAllowList(), netLan: flags.has('--net-lan'), caps: capList(), mode, lto, title: basename(file).replace(/\.ruu$/, '') });
     const outDir = flagValue('--out') ?? 'build';
     for (const f of artifact.files) {
       const path = join(outDir, f.path);

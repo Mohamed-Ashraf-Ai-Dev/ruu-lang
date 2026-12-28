@@ -97,7 +97,7 @@ export function readZip(buf, limits = {}) {
 // on the way to the .so. Accepting the key here is what lets that path run at all, and an unknown
 // key is still refused, so a misspelled "nativ" is still a refusal rather than a library that
 // silently compiles nothing.
-const KNOWN_KEYS = new Set(['name', 'package', 'version', 'versionCode', 'versionName', 'entry', 'icon', 'permissions', 'fullscreen', 'fullBleed', 'orientation', 'caps', 'minSdk', 'targetSdk', 'sign', 'keystore', 'keyAlias', 'keystorePassFile', 'type', 'links', 'queries', 'allowBackup', 'largeHeap', 'windowSoftInputMode', 'services', 'receivers', 'splash', 'native']);
+const KNOWN_KEYS = new Set(['name', 'package', 'version', 'versionCode', 'versionName', 'entry', 'icon', 'permissions', 'fullscreen', 'fullBleed', 'orientation', 'caps', 'minSdk', 'targetSdk', 'sign', 'keystore', 'keyAlias', 'keystorePassFile', 'type', 'links', 'queries', 'allowBackup', 'largeHeap', 'windowSoftInputMode', 'services', 'receivers', 'splash', 'native', 'netLan', 'netAllow']);
 
 // The components a project may declare for itself. The wrapper's own (the job service, the alarm and
 // boot receivers, the foreground service) are generated from what the program calls; these are the
@@ -182,6 +182,14 @@ export function parseManifest(text, zipName) {
     // The launch screen: a colour, and optionally an image of the app's own. Parsed here so a bad
     // colour fails the build with the field named, not inside the resource writer.
     splash: splashOf(m.splash),
+    // netLan and netAllow are ACCEPTED by KNOWN_KEYS, so a project file that declares them
+    // validates - and until this line they were also in NEITHER the object returned here, so a
+    // project said "netLan": true, got no error, and got no effect: the APK was built with the
+    // network closed and the app failed on the phone with a message about a host not allowed.
+    // A field that is accepted and then dropped is worse than an unknown field, because the
+    // unknown field is a refusal and this is silence.
+    netLan: m.netLan ?? false,
+    netAllow: m.netAllow ?? [],
   };
   if (typeof out.label !== 'string' || !out.label) fail('manifest.bad_name', '"name" must be a non-empty string');
   // One rule, shared with the command-line build (manifest-attrs.js packageProblem): dot-separated
@@ -273,7 +281,7 @@ export async function buildProjectZip(opts) {
     outDir,
     compileFileToIr: opts.compileFileToIr, getBackend: opts.getBackend, projectFor: opts.projectFor,
     capabilityErrors: opts.capabilityErrors, loadFile: opts.loadFile,
-    netAllow: opts.netAllow ?? [], link: opts.link ?? [], gate: !!opts.gate, fullBleed: !!(opts.fullBleed || m.fullBleed),
+    netAllow: opts.netAllow ?? [], netLan: !!(opts.netLan || m.netLan), link: opts.link ?? [], gate: !!opts.gate, fullBleed: !!(opts.fullBleed || m.fullBleed),
     // --lto is the llvm emit's flag and applies to a zip project the same way (see crossEmit's
     // android branch): the .so carries all of the app's code, so it is where LTO pays on Android.
     lto: !!opts.lto,
