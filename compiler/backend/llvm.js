@@ -2108,7 +2108,7 @@ function assignedOwnedStringField(g, tyName, name, field, nodes) {
   return !bad && writes === 1;
 }
 
-// onlyFieldReads, plus one more use that cannot carry the block out: the value passed by value to
+// The same rule as the struct field-free pass, plus one more use that cannot carry the block out: the value passed by value to
 // a callee that owns and frees that parameter. Everything else vetoes exactly as before.
 // Developer diagnostic for the struct field-free pass. Set RUU_DBG_FIELD=1 and a build prints, on
 // stderr, one line per struct local the pass decided about - the function, the local, whether it was
@@ -2234,52 +2234,6 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
       if (typeof v !== 'string') walk(v);
-    }
-  };
-  walk(nodes);
-  return ok && mentions === allowed && mentions > 0;
-}
-
-// True when every mention of `name` is a field read on it (`p.x`). A struct value is a heap block
-// built fresh by its literal, so when nothing keeps it - it is not returned, stored, passed,
-// borrowed, captured or reassigned - the block can be freed at the end of the block. Field reads
-// copy the value out; a string field hands back the string, never a pointer into the block.
-function onlyFieldReads(name, nodes) {
-  let mentions = 0, allowed = 0, ok = true;
-  const seen = new Set();
-  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
-  // The variable an assignment target roots at: `s`, `s.x`, `s.v[i]` all root at `s`.
-  const rootsAtName = (t) => {
-    let x = t;
-    while (x && ['Index', 'Field', 'Paren'].includes(x.type)) x = x.object ?? x.expr;
-    return isP(x);
-  };
-  const walk = (n) => {
-    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
-    seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
-    if (n.type === 'Field' && isP(n.object)) { mentions++; allowed++; return; }
-    // Only what can carry the value out vetoes: an assignment whose target is the struct or a
-    // field of it, a return, a borrow or a closure that mentions it. An assignment to some other
-    // variable (`i += 1` in the loop around it) says nothing about this value, and treating it as
-    // a reason to keep the block is what kept every struct local in every loop alive forever.
-    if (n.type === 'Assign' && rootsAtName(n.target)) { ok = false; return; }
-    // A return hands the block out only when the returned value IS the struct. Returning a field
-    // read copies the field out, which is what any other field read does - a parameter whose body
-    // ends in `return s.a` owns nothing on the way out.
-    if (n.type === 'Return') {
-      const rv = n.value;
-      if (!rv) return; // a bare `return;` carries nothing out
-      if (isP(rv) || rv.type === 'Borrow') { ok = false; return; }
-      if (rv.type === 'Index' && mentionsName(name, rv)) { ok = false; return; }
-      walk(rv);
-      return;
-    }
-    if ((n.type === 'Borrow' || n.type === 'Closure') && mentionsName(name, n)) { ok = false; return; }
-    for (const [k, v] of Object.entries(n)) {
-      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (typeof v === 'string') { if (v === name) mentions++; }
-      else walk(v);
     }
   };
   walk(nodes);
