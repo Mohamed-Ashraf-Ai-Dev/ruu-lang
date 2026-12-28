@@ -113,6 +113,24 @@ until something re-runs it. `examples/site/qaema` shows the difference - it re-p
 `main()` at the real viewport, so the field sits at y 773 on a 360x824 screen and y 517 on a
 320x568 one, from the same source.
 
+## A canvas as a web node: `canvas::node(c)`
+
+A canvas handle and a web node handle are two tables. A program that holds a canvas from
+`canvas::create` can reach that exact element through `web::` with `canvas::node(c)`, and should:
+`web::query("canvas")` answers the first canvas on the page whatever canvas the program meant, so on
+a page with two canvases it silently styles the wrong one.
+
+```ruu
+let c2 = canvas::create(200, 120);
+canvas::mount(c2);
+let n = canvas::node(c2);
+n.set_style("border", "6px solid #000");
+```
+
+`examples/web/two_canvas.ruu` is the fixture: two canvases, each marked through its own handle, plus
+the selector call that lands on the first one only. On a page with a canvas but no web host the call
+stops with a located error naming it, rather than handing back a handle to nothing.
+
 ## Host contract (what a port must provide)
 
 The host functions are the `extern "js" fn web_*` declarations at the top of `web.ruu`; the
