@@ -1,0 +1,5 @@
+ffffffff
+Result::Ok(4294967295)
+ffffffffffffffff
+Result::Ok(18446744073709551615)
+00000001
