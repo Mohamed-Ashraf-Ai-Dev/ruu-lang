@@ -35,7 +35,7 @@ chose the other direction on a guess.
 
 ### 1. The string-field store flag, taken from the act of storing
 
-`df5df416` - *llvm: a string field's ownership flag comes from the value, not from the store.*
+`f6058aef` - *llvm: a string field's ownership flag comes from the value, not from the store.*
 
 **The claim.** The store arm keeps one flag per string field saying the field holds a heap block this
 block owns, so a later store may free the copy it replaces. It set that flag to 1 after any store.
@@ -55,7 +55,7 @@ measuring when the flag goes back to being a claim about nothing.
 
 ### 2. The inline callback closure, marked owner because of where it was written
 
-`f936cb9d` - *llvm: a host-handed callback string is freed by the closure that receives it.*
+`99df7b1f` - *llvm: a host-handed callback string is freed by the closure that receives it.*
 
 **The claim.** A closure written inline at a `fn(string) ...` parameter owns its string parameter,
 because the host allocates that block in the program's heap and keeps nothing.
@@ -67,7 +67,7 @@ closure freed it. The closure's body is generated at the call, but the callee is
 premise of the claim was false.
 
 **The line that would have prevented it.** Ask the same question of the callee that the binding path
-(`closureOnlyAtCallbackArgs`) already asked: `decl.extern && decl.extern.abi === 'js'`. `6781ee05` adds
+(`closureOnlyAtCallbackArgs`) already asked: `decl.extern && decl.extern.abi === 'js'`. `82b96c1c` adds
 that test to the inline path and to the warning beside it.
 
 **Why it survived a reading.** The binding path had the extern test and the inline path did not, four
@@ -76,7 +76,7 @@ as entry 3.
 
 ### 3. The exit free that did not ask the flag
 
-`2cd91499` - *llvm: one predicate for freeing an owned slot, asked by both paths that free one.*
+`43f70648` - *llvm: one predicate for freeing an owned slot, asked by both paths that free one.*
 
 **The claim.** The reassigned-string store path asked the ownership flag before freeing what it
 replaced. The early-exit free path loaded the slot and called `ruu_rt_free` unconditionally.
@@ -94,7 +94,7 @@ name, so a reader can see which path decided.
 
 **Not a commit.** The attempt was built and measured: exit 134 on the stored-once control and exit 139
 on two further shapes, all three the same `free(): invalid pointer`. It was thrown away before it was
-committed, and the record of it is the message of `df5df416`, which names it as the rejected shape and
+committed, and the record of it is the message of `f6058aef`, which names it as the rejected shape and
 gives the reason.
 
 **The claim it made.** That an assigned local owns what it held at the end of the block, because an

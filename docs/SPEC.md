@@ -27,7 +27,7 @@ do not allow MUST be refused with the code named there, before it runs. Section 
 with what it refuses and what to do about it, generated from the compiler's own registry so the list
 cannot drift from the messages a reader meets.
 
-**S0.4** This document is written against one tree and says which: commit `92d6aee9` of the main
+**S0.4** This document is written against one tree and says which: commit `94612032` of the main
 branch with the documentation branch merged in, December 2026. Every clause whose evidence is a run
 names the test that runs it (S1.7). Where the implementation and this document disagree, section 15 says which side this
 document considers defective. A divergence that section 15 does not name is a defect in this
