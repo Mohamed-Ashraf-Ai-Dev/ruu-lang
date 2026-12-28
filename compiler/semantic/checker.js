@@ -127,7 +127,7 @@ const CHECKER_EXPR_KINDS = new Set(['ArrayLit', 'Assign', 'AtomicBlock', 'Await'
 
 // The type kinds this switch dispatches. A kind in neither this set nor the cases below
 // stops the compiler instead of being skipped.
-const CHECKER_TYPEWALK_KINDS = new Set(['ArrayType', 'DynType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
+const CHECKER_TYPEWALK_KINDS = new Set(['CBytesType', 'CStrType', 'ArrayType', 'DynType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
 
 // The literal kinds a struct field default may be. A default is copied into every literal that
 // omits the field, so it has to be a value with no names in it: anything that names a function,
@@ -658,6 +658,13 @@ export class Checker {
           case 'ArrayType': go(t.elem); return;
           case 'TupleType': (t.elems ?? []).forEach(go); return;
           case 'FnType': (t.params ?? []).forEach(go); go(t.ret); return;
+          // `bytes(len)` and `cstr` carry no nested TYPE: bytes names the PARAMETER that carries
+          // its length, and cstr is a spelling of string at the C boundary. Returning here is
+          // complete rather than a skip, and it is what a `pub extern "C"` declaration in a module
+          // needs: without these two cases every such declaration stopped the compiler with
+          // "does not handle a 'CBytesType' type", which is the shape a generated binding module
+          // has - one pub extern per symbol, several of them taking a buffer.
+          case 'CBytesType': case 'CStrType': return;
         }
     // A kind with no case here is not a no-op: whatever it holds is not looked at. Fail loudly.
     if (!CHECKER_TYPEWALK_KINDS.has(t.type)) {
