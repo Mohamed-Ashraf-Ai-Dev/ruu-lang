@@ -208,6 +208,7 @@ Messages:
 - `expected ..., found ...`
 - `expected a ... value after 'return'`
 - `integer literal used as ...; write ....0`
+- `string::bytes takes one string`
 - `testing::eq cannot compare functions: the argument is ...; compare the values the function returns`
 - `testing::require takes a Result as its first argument, not ...; use testing::check(condition, "message") to fail on a plain bool, or pass the Result a call returned`
 
@@ -467,6 +468,7 @@ Messages:
 - `... has no methods`
 - `'...' is a field of '...' that holds a function, not a method; call it as (value....)(...)`
 - `'...' is not available on '...' (an impl bound is not satisfied)`
+- `string::bytes is the iterator of a for loop, not a value: write `for b in string::bytes(s)` to walk the bytes where they are, without copying them`
 - `trait '...' has no method '...'...`
 - `type '...' has no method '...'...`
 
