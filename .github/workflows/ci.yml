@@ -283,7 +283,10 @@ jobs:
   # not have to pass is decoration.
   workflows:
     name: workflow files (actionlint)
-    needs: [ancestry]
+    needs: [ancestry, changes]
+    # A documentation change cannot change what the compiler does; the scope job decides, and it
+    # fails closed. Everything this job would measure is unaffected by markdown.
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -406,7 +409,10 @@ jobs:
   # has to run wherever that gate runs, which is every event.
   std-differential:
     name: std differential ${{ matrix.slice }} of ${{ strategy.job-total }}
-    needs: [ancestry]
+    needs: [ancestry, changes]
+    # A documentation change cannot change what the compiler does; the scope job decides, and it
+    # fails closed. Everything this job would measure is unaffected by markdown.
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -465,7 +471,10 @@ jobs:
 
   test-lanes:
     name: test lane ${{ matrix.lane }} of 6 (node ${{ matrix.node }})
-    needs: [ancestry]
+    needs: [ancestry, changes]
+    # A documentation change cannot change what the compiler does; the scope job decides, and it
+    # fails closed. Everything this job would measure is unaffected by markdown.
+    if: needs.changes.outputs.docs_only != 'true'
     # No event gate. This job was workflow_dispatch-and-schedule only, so a pull_request run skipped
     # it and reported green: on 47988704530 the job is completed/skipped while the PR read as
     # successful. test:rest is the only lane that runs tests/shape_split.test.js, tests/arabic_hb.test.js
@@ -1018,7 +1027,7 @@ jobs:
     # It runs on a push to main, on the 03:00 nightly, on a tag and on a dispatch as it always did.
     needs: [ancestry, changes]
     # On a pull request only when the APK or the kitfont sources changed: the paths are named in the changes job above.
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'pull_request' && needs.changes.outputs.kitfont == 'true')
+    if: (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'pull_request' && needs.changes.outputs.kitfont == 'true')) && needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1100,7 +1109,7 @@ jobs:
     # a push to main, on the nightly, on a tag and on a dispatch, so a red here is still loud.
     needs: [ancestry, changes]
     # On a pull request only when examples/physlab changed: the paths are named in the changes job above.
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'pull_request' && needs.changes.outputs.physlab == 'true')
+    if: (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'pull_request' && needs.changes.outputs.physlab == 'true')) && needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1182,7 +1191,7 @@ jobs:
     # a push to main, on the nightly, on a tag and on a dispatch, so a red here is still loud.
     needs: [ancestry, changes]
     # On a pull request only when the vendored SDL3 tree or tests/sdl.test.js changed.
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'pull_request' && needs.changes.outputs.sdl3 == 'true')
+    if: (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'pull_request' && needs.changes.outputs.sdl3 == 'true')) && needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -1276,8 +1285,8 @@ jobs:
     # pull_request trigger is what makes the entries mean something: before it, nothing could put
     # those jobs on a pull request, so c54ba2a7 removed them as dead reads. A red in one of them on
     # a path-matching pull request now stops a merge; a skipped one does not, and the table says why.
-    needs: [ancestry, test-lanes, workflows, leak-gate, std-differential, kitfont-device, physlab, sdl3]
-    if: always()
+    needs: [ancestry, test-lanes, workflows, leak-gate, std-differential, kitfont-device, physlab, sdl3, changes]
+    if: (always()) && needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -1400,7 +1409,10 @@ jobs:
   # own clock, so the matrix always gets to finish and write its line.
   bridge:
     name: bridge harness (jvm)
-    needs: [ancestry]
+    needs: [ancestry, changes]
+    # A documentation change cannot change what the compiler does; the scope job decides, and it
+    # fails closed. Everything this job would measure is unaffected by markdown.
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # The bridge's JVM harness is the only test of the wrapper's permission, handle and channel
@@ -1458,8 +1470,8 @@ jobs:
 
   conformance:
     name: conformance (node 22)
-    needs: [ancestry]
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
+    needs: [ancestry, changes]
+    if: (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')) && needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -1656,8 +1668,8 @@ jobs:
   # time goes in the summary so the cost of keeping it is visible.
   native:
     name: conformance (native lane)
-    needs: [ancestry]
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
+    needs: [ancestry, changes]
+    if: (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')) && needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1744,8 +1756,8 @@ jobs:
   # disabled the first time it flakes. It fails the run on any new finding rather than reporting.
   fuzz:
     name: fuzz (grammar + differential)
-    needs: [ancestry]
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
+    needs: [ancestry, changes]
+    if: (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')) && needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -1790,7 +1802,10 @@ jobs:
 
   package:
     name: pack and install from the tarball
-    needs: [ancestry]
+    needs: [ancestry, changes]
+    # A documentation change cannot change what the compiler does; the scope job decides, and it
+    # fails closed. Everything this job would measure is unaffected by markdown.
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1920,7 +1935,10 @@ jobs:
   # missing, this job turns red instead of reporting a green run that exercised nothing.
   android-tests:
     name: android surface (push)
-    needs: [ancestry]
+    needs: [ancestry, changes]
+    # A documentation change cannot change what the compiler does; the scope job decides, and it
+    # fails closed. Everything this job would measure is unaffected by markdown.
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1963,7 +1981,10 @@ jobs:
 
   android-examples:
     name: every example compiles for android
-    needs: [ancestry]
+    needs: [ancestry, changes]
+    # A documentation change cannot change what the compiler does; the scope job decides, and it
+    # fails closed. Everything this job would measure is unaffected by markdown.
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -2040,7 +2061,10 @@ jobs:
   # names the artifact after the sha.
   game-bench-apk:
     name: game bench debug APK from this head
-    needs: [ancestry]
+    needs: [ancestry, changes]
+    # A documentation change cannot change what the compiler does; the scope job decides, and it
+    # fails closed. Everything this job would measure is unaffected by markdown.
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -2098,7 +2122,7 @@ jobs:
   # device job that silently ran nothing is worse than no device job.
   device-tests:
     name: device tests (emulator)
-    needs: [ancestry]
+    needs: [ancestry, changes]
     # No needs: on android-examples. Twice the device verdict was skipped because one example in that
     # matrix failed - run 47608874714 was the second - and each time the frame gate fix, the lifecycle
     # assertion and the orientation lock went unproven for a reason that had nothing to do with them.
@@ -2106,7 +2130,7 @@ jobs:
     # own. A device verdict that any single example can veto is not a device verdict.
     # The release branch and a manual dispatch, as agreed: a device run pays for an emulator boot,
     # so it does not gate every push or pull request.
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    if: (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     # PROVISIONAL, and the number is not derived from anything: 60 is chosen so that ONE complete
     # device run can happen and be measured. The battery measures 27:06 on its own; this job reached
@@ -2444,8 +2468,8 @@ jobs:
   # runs only when the commit message carries [bench], because it is a measurement, not a gate.
   physics-bench:
     name: physics bench
-    needs: [ancestry]
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || contains(github.event.head_commit.message || '', '[bench]') || startsWith(github.ref, 'refs/tags/')
+    needs: [ancestry, changes]
+    if: (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || contains(github.event.head_commit.message || '', '[bench]') || startsWith(github.ref, 'refs/tags/')) && needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -2581,7 +2605,10 @@ jobs:
 
   arabic-gate:
     name: arabic positioning against the font
-    needs: [ancestry]
+    needs: [ancestry, changes]
+    # A documentation change cannot change what the compiler does; the scope job decides, and it
+    # fails closed. Everything this job would measure is unaffected by markdown.
+    if: needs.changes.outputs.docs_only != 'true'
     # The gate reads the font's own GPOS and judges every position the build produced, so the build
     # has to run: --run compiles and runs examples/kit-demo-ar/arabicpos.ruu here, which takes about
     # 75 s. --prove then mutates the dump it just built, so the mutation table is checked against
@@ -3023,8 +3050,8 @@ jobs:
   # the name says so in the checks list.
   physlab-device:
     name: physlab device [nightly]
-    needs: [ancestry]
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    needs: [ancestry, changes]
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) && needs.changes.outputs.docs_only != 'true'
     uses: ./.github/workflows/android-emulator.yml
     with:
       app_entry: examples/physlab/main.ruu
@@ -3050,7 +3077,7 @@ jobs:
   # three above, which is the defect this job exists to catch and would have been inside it.
   no-verdict:
     name: no verdict is not a failure
-    needs: [ancestry, test]
+    needs: [ancestry, test, changes]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -3059,6 +3086,18 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      # A DOCS-ONLY CHANGE RUNS THIS JOB AND ITS LINE IS THE VERDICT. This is not a manufactured green:
+      # a manufactured green is a step that says "not required" and measures nothing. This one NAMES
+      # what did not run, which is the same principle as the lane counts - a green that carries no
+      # record of what it skipped is the defect. The job still runs on every other change, and the
+      # report below still reads the run.
+      - name: a docs-only change says what it did not run
+        if: needs.changes.outputs.docs_only == 'true'
+        run: |
+          echo "docs-only change; the six test lanes, the differential, conformance, the device jobs,"
+          echo "the android builds, the physics bench, the path-filtered suites and \`test\` did not run."
+          echo "What ran: ancestry, changes, docs-suite (docs examples and reference), smoke (docs"
+          echo "transcripts), the leak gate and this job. A markdown change cannot affect a backend."
       - name: report every job that ended without measuring anything
         env:
           GH_TOKEN: ${{ github.token }}
