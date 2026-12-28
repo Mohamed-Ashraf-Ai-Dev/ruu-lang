@@ -18,6 +18,7 @@
 //
 // Usage (in the workflow): GH_TOKEN=... REPO=owner/name RUN_ID=123 node tools/ci/no-verdict.mjs
 import { spawnSync } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
 
 // The signatures, in the order they are checked. Each one is a way a runner ends a job without the job
 // having measured anything.
@@ -76,10 +77,46 @@ function diedAt(steps) {
   return null;
 }
 
+// EVERY CALL IS A MEASUREMENT THAT CAN FAIL, and a failed measurement is neither a pass nor a red about
+// the change. The first version threw a TypeError out of `.map` when the annotations endpoint answered
+// with an object instead of an array - run 52183255097, job "no verdict is not a failure" - which is the
+// defect this file exists to catch, committed by the file itself: an instrument that reports a
+// conclusion about something it did not measure. So `api` never throws and never guesses: it returns
+// what the HTTP status and the body actually were, and the caller decides.
 function api(path, token) {
-  const r = spawnSync('curl', ['-s', '-H', `Authorization: Bearer ${token}`, '-H', 'Accept: application/vnd.github+json', `https://api.github.com${path}`], { encoding: 'utf8' });
-  if (r.status !== 0) throw new Error(`curl failed for ${path}`);
-  return JSON.parse(r.stdout);
+  const r = spawnSync('curl', ['-s', '-w', '\n%{http_code}', '-H', `Authorization: Bearer ${token}`, '-H', 'Accept: application/vnd.github+json', `https://api.github.com${path}`], { encoding: 'utf8' });
+  if (r.status !== 0) return { ok: false, status: 0, body: null, why: `curl exited ${r.status}` };
+  const cut = r.stdout.lastIndexOf('\n');
+  const status = Number(r.stdout.slice(cut + 1).trim());
+  let body = null;
+  try { body = JSON.parse(r.stdout.slice(0, cut)); } catch { return { ok: false, status, body: null, why: 'the body is not JSON' }; }
+  if (!(status >= 200 && status < 300)) {
+    const msg = body && typeof body.message === 'string' ? body.message : 'no message';
+    return { ok: false, status, body, why: `HTTP ${status}: ${msg}` };
+  }
+  return { ok: true, status, body };
+}
+
+// WHICH CHECK RUN BELONGS TO WHICH JOB, and why this is not `j.id`. A job id and a check-run id are two
+// namespaces; the annotations endpoint takes a CHECK-RUN id, so asking it with a job id answers 404 with
+// an object, which is exactly the shape that crashed the first version. The check runs for the head are
+// fetched once and matched to jobs by name, and a job with no matching check run is a refusal rather
+// than an empty annotation list - an absent annotation is not evidence that there was none.
+export function annotationsByJobName({ jobs, checkRuns, fetchAnnotations }) {
+  const byName = new Map();
+  for (const c of checkRuns) if (c && typeof c.name === 'string' && c.id != null) byName.set(c.name, c);
+  const out = new Map();
+  for (const j of jobs) {
+    if (j.conclusion !== 'failure' && j.conclusion !== 'cancelled') continue;
+    const cr = byName.get(j.name);
+    if (!cr) return { refused: `${j.name}: no check run with that name on this head, so its annotations cannot be read` };
+    const got = fetchAnnotations(cr.id);
+    if (!got || !Array.isArray(got.body)) {
+      return { refused: `${j.name}: the annotations for check run ${cr.id} came back as ${got && got.why ? got.why : 'something that is not an array'}, so this job cannot be classified` };
+    }
+    out.set(j.name, got.body.map((a) => (a && typeof a.message === 'string' ? a.message : '')));
+  }
+  return { annotations: out };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -90,18 +127,47 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.error('no-verdict: REFUSE - GH_TOKEN, REPO and RUN_ID are all required; this job never guesses what run it is in');
     process.exit(2);
   }
-  const jobs = api(`/repos/${repo}/actions/runs/${runId}/jobs?per_page=100`, token).jobs ?? [];
+  // THE WORD IS THE POINT. A job that could not measure must not read as a test that failed, so its
+  // line in the run summary says "not measured", not "failed", and names itself: an instrument, not a
+  // test. The job is still red - a check that could not measure must never read as green - but a reader
+  // who sees red has to be able to tell which kind of red they are looking at, which is the whole reason
+  // this file exists.
+  const summarise = (line) => {
+    const f = process.env.GITHUB_STEP_SUMMARY;
+    if (!f) return;
+    try { appendFileSync(f, `${line}\n`); } catch { /* a missing summary is not a reason to fail the check */ }
+  };
+  const refuse = (why) => {
+    summarise(`| not measured: no-verdict (precondition) | ${why} - this instrument did not run, so its red is not a statement about the change |`);
+    console.error(`::error::no-verdict: NOT MEASURED (precondition) - ${why}. This instrument did not measure the run, so its red is not a statement about the change`);
+    console.error(`no-verdict: REFUSE - ${why}`);
+    process.exit(2);
+  };
+  const run = api(`/repos/${repo}/actions/runs/${runId}`, token);
+  if (!run.ok || !run.body || typeof run.body.head_sha !== 'string') refuse(`the run ${runId} could not be read (${run.why || 'no head_sha'})`);
+  const jobsRes = api(`/repos/${repo}/actions/runs/${runId}/jobs?per_page=100`, token);
+  if (!jobsRes.ok || !Array.isArray(jobsRes.body?.jobs)) refuse(`the job list for run ${runId} is not an array (${jobsRes.why || 'no jobs'})`);
+  const jobs = jobsRes.body.jobs;
+  const crRes = api(`/repos/${repo}/commits/${run.body.head_sha}/check-runs?per_page=100`, token);
+  if (!crRes.ok || !Array.isArray(crRes.body?.check_runs)) refuse(`the check runs for ${run.body.head_sha} are not an array (${crRes.why || 'no check_runs'})`);
+  const mapped = annotationsByJobName({
+    jobs,
+    checkRuns: crRes.body.check_runs,
+    fetchAnnotations: (id) => api(`/repos/${repo}/check-runs/${id}/annotations`, token),
+  });
+  if (mapped.refused) refuse(mapped.refused);
   const found = [];
   for (const j of jobs) {
     if (j.conclusion !== 'failure' && j.conclusion !== 'cancelled') continue;
-    const annotations = (api(`/check-runs/${j.id}/annotations`, token) ?? []).map((a) => a.message ?? '');
-    const c = classify({ name: j.name, conclusion: j.conclusion, steps: j.steps ?? [], annotations });
+    const c = classify({ name: j.name, conclusion: j.conclusion, steps: j.steps ?? [], annotations: mapped.annotations.get(j.name) ?? [] });
     if (c) found.push(c);
   }
   for (const c of found) console.log(`::error::${c.message}`);
   if (found.length) {
+    summarise(`| not measured: ${found.map((c) => c.kind).join(', ')} | ${found.length} of ${jobs.length} jobs ended without a verdict about this head |`);
     console.log(`no-verdict: ${found.length} of ${jobs.length} jobs in run ${runId} ended without a verdict (${[...new Set(found.map((c) => c.kind))].join(', ')}); none of them is a statement about the change`);
     process.exit(1);
   }
+  summarise(`| measured: no-verdict | every one of the ${jobs.length} jobs in run ${runId} either concluded or did not run |`);
   console.log(`no-verdict: every one of the ${jobs.length} jobs in run ${runId} either concluded or did not run; nothing here was killed by a runner`);
 }

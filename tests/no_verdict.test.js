@@ -5,7 +5,7 @@
 // instrument than none.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classify } from '../tools/ci/no-verdict.mjs';
+import { classify, annotationsByJobName } from '../tools/ci/no-verdict.mjs';
 
 // run 52150347016, job 161259572694, "test lane 2 of 6 (node 22)", 18:11:15Z -> 18:42:15Z
 const exit143 = {
@@ -93,4 +93,39 @@ test('a red that names no subject is reported as a red without a subject, not as
 
 test('CONTROL: a green is never classified', () => {
   assert.equal(classify(green), null);
+});
+
+// THE INSTRUMENT'S OWN CRASH, from run 52183255097, job "no verdict is not a failure", 2026-12-28:
+// `(api(...) ?? []).map is not a function`. The annotations endpoint was asked with a JOB id where it
+// takes a CHECK-RUN id, answered 404 with an object, and the job died with a TypeError - a red that
+// says nothing about the change, produced by the check that exists to say when a red says nothing.
+// These three cases are the three ways that call can come back wrong, and each one must be a refusal
+// (a precondition) rather than a classification or a crash.
+test('a job whose check run cannot be found is a refusal, not an empty annotation list', () => {
+  const r = annotationsByJobName({
+    jobs: [{ name: 'test lane 1 of 6 (node 22)', conclusion: 'failure' }],
+    checkRuns: [{ id: 11, name: 'some other job' }],
+    fetchAnnotations: () => ({ ok: true, body: [] }),
+  });
+  assert.match(r.refused, /no check run with that name/);
+});
+
+test('annotations that come back as an object are a refusal, not a crash', () => {
+  const r = annotationsByJobName({
+    jobs: [{ name: 'test lane 1 of 6 (node 22)', conclusion: 'failure' }],
+    checkRuns: [{ id: 11, name: 'test lane 1 of 6 (node 22)' }],
+    fetchAnnotations: () => ({ ok: false, status: 404, body: { message: 'Not Found' }, why: 'HTTP 404: Not Found' }),
+  });
+  assert.match(r.refused, /HTTP 404: Not Found/);
+});
+
+test('the check-run id is the one the annotations are asked for, not the job id', () => {
+  const asked = [];
+  const r = annotationsByJobName({
+    jobs: [{ id: 999, name: 'test lane 1 of 6 (node 22)', conclusion: 'failure' }],
+    checkRuns: [{ id: 11, name: 'test lane 1 of 6 (node 22)' }],
+    fetchAnnotations: (id) => { asked.push(id); return { ok: true, body: [{ message: 'not ok 1 - something' }] }; },
+  });
+  assert.deepEqual(asked, [11]);
+  assert.deepEqual(r.annotations.get('test lane 1 of 6 (node 22)'), ['not ok 1 - something']);
 });
