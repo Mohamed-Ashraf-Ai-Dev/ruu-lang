@@ -53,14 +53,14 @@ export const ADVICE = {
   E0235: 'A `Result` is being dropped, so a failure would be silent: handle it with `?`, `match`, or say it is deliberate with `let _ = ...`.',
   E0236: 'The condition cannot change, so one arm is dead: delete the branch, or say in a comment why it is there; a value that came back from a call, a parameter and a mutable binding never reach this check.',
   E0237: 'A field default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`, `-1`), and build anything computed in a function that returns the struct instead.',
-  E0238: 'A generic struct cannot carry a default, because its field types are only known once it is instantiated: name the field in the literal, or give the concrete type a non-generic constructor that fills it.',
+  E0238: 'A default on a field whose type names a type parameter cannot be one value, because it would have to be a different one for each instantiation: default an optional field to `none` (`?T = none`), or fill the field where the struct is built. A field whose type names no parameter may carry a default.',
   E0239: 'A parameter default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`), and compute anything else inside the function.',
   E0240: 'A named argument has to name a parameter the function declares: check the spelling against the declaration, or pass the value by position.',
   E0241: 'Positional arguments come first and each parameter is given once: move the positional values to the front, or name every argument after the first named one.',
   E0242: 'A trait and the implementation of its method must use the same parameter names, because a caller that holds the trait writes the name the trait declares: rename one side to match the other.',
   E0243: "A trait and the implementation of its method must declare the same default for a parameter, because a caller that holds the trait fills in the trait's default and a caller holding the concrete type fills in the implementation's: give both the same value, or neither.",
   E0244: "An associated constant belongs to the type, so its value is fixed while the program is compiled: give it a literal (`const N: int32 = 4;`), and if the value is computed at run time make it an ordinary constant or a function instead.",
-  E0246: "An associated constant is written once for the type, and an impl with type parameters stands for many types at once, so there is no single value to give: write the constant on a concrete type, or give the generic type a parameter that carries the value.",
+  E0246: "A constant on an impl with type parameters has to be a value the declaration can supply on its own, so its type cannot name one of those parameters: give it a type that names none (`const CAP: int32 = 64`), or make it a function that takes the parameter. A constant whose type names no parameter is the same value for every instance, and it is read as `Box::CAP`.",
   E0245: "A comptime constant is computed while the program is compiled, so it can only use what is available then: pure computation over values and other constants. Reading a file, the clock, the program's arguments or the network happens at run time, so move that work into the program or make the value an ordinary constant.",
 
   // mutability, secret values, unsafe

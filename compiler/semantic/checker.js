@@ -142,6 +142,11 @@ const isConstDefault = (n) => CONST_DEFAULT_KINDS.has(n.type)
 // A copy of a default's declaration node, for the literal that omits the field. Only the kind and
 // the value travel: the checker's annotations (`.ty`) belong to the declaration site, and the
 // literal site types the copy itself.
+// ONE SHAPE OF PARAMETER-NAMING FIELD STILL HOLDS ONE VALUE: an optional defaulted to `none`. `none`
+// is the same value for every instantiation of the parameter, so the declaration supplies it on its
+// own. A bare `T = none` is not that shape: `none` fits `?X` for every X and fits no bare `T` at all.
+const isNoneOptional = (f) => f.def?.type === 'NoneLit' && f.ty?.type === 'OptionalType';
+
 const defaultCopy = (n) => {
   if (n.type === 'NoneLit') return { type: 'NoneLit', line: n.line, col: n.col };
   if (n.type === 'Unary') return { type: 'Unary', op: n.op, line: n.line, col: n.col, operand: defaultCopy(n.operand) };
@@ -838,16 +843,55 @@ export class Checker {
     return { params, ret: f.ret ? this.resolveType(f.ret) : UNIT, node: f };
   }
 
+  // One place where an associated constant is checked and recorded, for a type and for a generic
+  // type's own constants alike: the value must be a constant literal (E0244) and it must fit the
+  // declared type, which is read at the declaration.
+  registerAssocConsts(typeName, consts, methodTable = null) {
+    if (!consts || !consts.length) return;
+    let table = this.assocConsts.get(typeName);
+    if (!table) { table = new Map(); this.assocConsts.set(typeName, table); }
+    for (const c of consts) {
+      if (table.has(c.name) || methodTable?.has(c.name)) { this.err('E0102', `'${c.name}' is already defined for '${typeName}'`, c); continue; }
+      const ct = this.resolveType(c.ty);
+      if (!isConstDefault(c.value)) {
+        this.err('E0244', `the value of constant '${c.name}' of '${typeName}' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a constant is a value the declaration supplies, not an expression evaluated where it is read`, c.value);
+        continue;
+      }
+      const vt = this.expr(c.value, ct);
+      if (!this.fits(vt, ct)) { this.mismatch(ct, vt, c.value); continue; }
+      table.set(c.name, { ty: ct, node: c });
+    }
+  }
+
+  // A reference to an associated constant IS the declared literal, typed against the declared type -
+  // the same place and the same trick a field default uses, so no backend sees the constant at all.
+  assocConstValue(e, typeName, ac, exp) {
+    if (!ac.node.pub && !this.sameModule(ac.node, e)) return this.memberPrivate(`constant '${ac.node.name}'`, typeName, e);
+    const v = defaultCopy(ac.node.value);
+    for (const k of Object.keys(e)) if (k !== 'type') delete e[k];
+    Object.assign(e, v);
+    return this.expr(e, ac.ty);
+  }
+
   resolveImpl(it) {
     if (it.generics.length) {
       if (!(it.target.type === 'NamedType' && this.genericTypes.has(it.target.name))) {
         this.err('E0234', 'an impl with type parameters must target a generic struct or enum', it);
       }
-      // A constant is a value the declaration supplies, and its type is read at the declaration:
-      // on an impl with type parameters that type is only known once the type is instantiated, so
-      // there is nothing to check the value against. Refuse it by name, as a field default whose
-      // type names a parameter is refused.
-      for (const c of it.consts ?? []) this.err('E0246', `constant '${c.name}' cannot be declared on an impl with type parameters: its type would only be known once the type is instantiated`, c);
+      // A CONSTANT WHOSE OWN TYPE NAMES NO PARAMETER IS THE SAME VALUE FOR EVERY INSTANCE, so it
+      // belongs to the type rather than to an instantiation and is read as `Box::CAP`, without type
+      // arguments. One whose type NAMES a parameter has no value until the type is instantiated, so
+      // it is refused by name - the same narrowing a field default gets, for the same reason.
+      const cparams = new Set(it.generics.map((g) => g.name));
+      const allowed = [];
+      for (const c of it.consts ?? []) {
+        if (this.mentionsParam(c.ty, cparams)) {
+          this.err('E0246', `constant '${c.name}' cannot be declared on an impl with type parameters: its type names a type parameter, so it would only have a value once the type is instantiated. Give it a type that names no parameter, or make it a function`, c);
+          continue;
+        }
+        allowed.push(c);
+      }
+      this.registerAssocConsts(it.target.name, allowed, null);
       return; // a template: instantiated together with each instance of its type
     }
     const target = this.resolveType(it.target);
@@ -865,24 +909,7 @@ export class Checker {
       if (m.generics.length) { this.templateFor(target.name, m); continue; }
       table.set(m.name, this.sigOf(m));
     }
-    if ((it.consts ?? []).length) {
-      let consts = this.assocConsts.get(target.name);
-      if (!consts) { consts = new Map(); this.assocConsts.set(target.name, consts); }
-      for (const c of it.consts) {
-        if (consts.has(c.name) || table.has(c.name)) { this.err('E0102', `'${c.name}' is already defined for '${target.name}'`, c); continue; }
-        const ct = this.resolveType(c.ty);
-        // Only a constant literal: it names nothing, so a reference cannot resolve a name in the
-        // wrong module, and there is no evaluation order to define - the rule a field default and a
-        // parameter default already follow.
-        if (!isConstDefault(c.value)) {
-          this.err('E0244', `the value of constant '${c.name}' of '${target.name}' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a constant is a value the declaration supplies, not an expression evaluated where it is read`, c.value);
-          continue;
-        }
-        const vt = this.expr(c.value, ct);
-        if (!this.fits(vt, ct)) { this.mismatch(ct, vt, c.value); continue; }
-        consts.set(c.name, { ty: ct, node: c });
-      }
-    }
+    this.registerAssocConsts(target.name, it.consts, table);
     if (it.trait) { this.conform(it, table); this.noteImpl(target.name, it.trait.name); }
     this.selfType = saved;
   }
@@ -1485,7 +1512,8 @@ export class Checker {
     // when the instance's signature is resolved, and typing it here would run it in a context the
     // declaration never gave it.
     for (const f of g.fields) {
-      if (!f.def || !isConstDefault(f.def) || this.mentionsParam(f.ty, params)) continue;
+      if (!f.def || !isConstDefault(f.def)) continue;
+      if (this.mentionsParam(f.ty, params) && !isNoneOptional(f)) continue;
       if (e.fields.some((x) => x.name === f.name)) continue;
       e.fields.push({ name: f.name, value: defaultCopy(f.def), fromDefault: true });
     }
@@ -1698,7 +1726,7 @@ export class Checker {
           // known here like any other, so it is not refused: the instance's own signature resolves
           // it, with the parameter substituted, exactly as it resolves the other fields.
           const params = new Set(it.generics.map((g) => g.name));
-          for (const f of it.fields) if (f.def && this.mentionsParam(f.ty, params)) this.err('E0238', `field '${f.name}' of generic struct '${it.name}' cannot have a default value: a default is a value the declaration supplies, and a generic declaration's field types are only known once it is instantiated`, f.def);
+          for (const f of it.fields) if (f.def && this.mentionsParam(f.ty, params) && !isNoneOptional(f)) this.err('E0238', `field '${f.name}' of generic struct '${it.name}' cannot have a default value: the field's type names a type parameter, so the value the declaration supplies would have to be a different one for each instantiation. Default an optional field to 'none' ('?T = none'), or fill the field where the struct is built`, f.def);
           return;
         }
         const info = this.structs.get(it.name);
@@ -2604,6 +2632,10 @@ export class Checker {
       const tn = this.typeName(segs[0]);
       const gen = this.genericTypes.get(tn);
       if (gen) {
+        // A generic type's own constant, read without type arguments: `Box::CAP`. It is the same
+        // value for every instance, which is why it can be read here at all.
+        const gc = this.assocConsts.get(tn)?.get(segs[1]);
+        if (gc) return this.assocConstValue(e, tn, gc, exp);
         const v = gen.type === 'Enum' ? gen.variants.find((x) => x.name === segs[1]) : null;
         if (!v) return this.err('E0100', `type '${tn}' has no variant '${segs[1]}'${this.didYouMeanVariant(tn, segs[1])}`, e);
         if (v.fields.length) return this.err('E0217', `variant '${segs[1]}' carries data; call it like a function`, e);
@@ -2619,18 +2651,7 @@ export class Checker {
         return fields.length ? ty.fnType(fields, en) : en;
       }
       const ac = this.assocConsts.get(tn)?.get(segs[1]);
-      if (ac) {
-        if (!ac.node.pub && !this.sameModule(ac.node, e)) return this.memberPrivate(`constant '${segs[1]}'`, tn, e);
-        // THE REFERENCE IS THE DECLARED LITERAL. Replaced here, so every backend reads a value and
-        // none of them has to know that associated constants exist - the same place and the same
-        // trick a field default uses.
-        const v = defaultCopy(ac.node.value);
-        for (const k of Object.keys(e)) if (k !== 'type') delete e[k];
-        Object.assign(e, v);
-        // Typed against the DECLARED type, so `const N: int64 = 3` reads as int64 and `= none`
-        // reads as the optional the declaration named.
-        return this.expr(e, ac.ty);
-      }
+      if (ac) return this.assocConstValue(e, tn, ac, exp);
       const m = this.methods.get(tn)?.get(segs[1]);
       if (m) {
         if (!this.memberVisible(m.node, e)) return this.memberPrivate(`associated function '${segs[1]}'`, tn, e);

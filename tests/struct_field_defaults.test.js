@@ -284,7 +284,12 @@ fn main() { let s = S { }; print(to_string(s.n)); }
 // used to be refused on ANY field of a generic struct. It is now refused only where it cannot be a
 // single value: a field whose type names a type parameter, because the value would have to differ per
 // instantiation. A field whose type names no parameter has one value for every instantiation, so it
-// may carry a default - and the two tests below are the two halves of that sentence.
+// may carry a default - and the tests below are the halves of that sentence.
+//
+// ONE SHAPE OF PARAMETER-NAMING FIELD IS STILL A SINGLE VALUE: an optional. `?T = none` is the same
+// `none` for every instantiation of T, so the declaration supplies it on its own; a bare `T = 0` is
+// not, because the value would have to be a different one for each T. That is why the refusal below
+// stays and the case after it does not.
 test('a generic struct may default a field whose type names no parameter, and the default is used', () => {
   agree(`
 struct G<T> { pub x: T, pub n: int32 = 0 }
@@ -300,4 +305,34 @@ fn main() { let p: P<int32> = P { }; print(to_string(p.x)); }
   assert.notEqual(code, 0);
   assert.match(out, /error\[E0238\]/);
   assert.match(out, /field 'x' of generic struct 'P'/);
+});
+
+// THE SAME VALUE ON TWO TYPES, ONE ALLOWED AND ONE REFUSED, side by side so that the rule reads as
+// what it is. `none` is the same value for every instantiation of T, so an OPTIONAL field can carry
+// it - that is an ordinary linked list or tree node. A bare `T` is not an optional, and `none` fits
+// `?X` for every X and fits no bare `T` at all, so the same value on that type is still refused. A
+// reader who saw only the allowed case would think the blanket rule had been relaxed; these two show
+// it narrowed to the one shape where the declaration can supply the value itself.
+test('none on an optional field that names the parameter is allowed, and the default is used', () => {
+  agree(`
+struct Node<T> { pub value: T, pub next: ?Node<T> = none }
+fn main() {
+  let n: Node<int32> = Node { value: 1 };
+  match n.next {
+    none => { print("none"); }
+    some(v) => { print(to_string(v.value)); }
+  }
+}
+`, 'none\n');
+});
+
+test('the same none on a bare parameter field is refused, because it fits no bare T', () => {
+  const { code, out } = diagnostics(`
+struct P<T> { pub x: T = none }
+fn main() { let p: P<int32> = P { }; print(to_string(p.x)); }
+`);
+  assert.notEqual(code, 0);
+  assert.match(out, /error\[E0238\]/);
+  assert.match(out, /field 'x' of generic struct 'P'/);
+  assert.match(out, /the field's type names a type parameter/);
 });

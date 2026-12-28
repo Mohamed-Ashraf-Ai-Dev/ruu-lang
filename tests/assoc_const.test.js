@@ -136,16 +136,31 @@ fn main() { print(to_string(Counter::START)); }
   assert.match(r.err, /START/);
 });
 
-// CONTROL: an impl whose target names a type parameter has no constant, for the reason a generic
-// field default has none - the constant's type would only be known once the type is instantiated.
-test('control: a constant on a generic impl is refused by name', () => {
+// TWO CONSTANTS ON ONE GENERIC IMPL, ONE ALLOWED AND ONE REFUSED, side by side. A constant whose own
+// type names no parameter is the same value for every instance, so it belongs to the type and is read
+// without type arguments: `Box::CAP`. A constant whose type names a parameter has no value until the
+// type is instantiated, so it is refused by name - the same narrowing a field default gets, and for
+// the same reason.
+test('a constant whose type names no parameter lives on the generic type and is read as Box::CAP', () => {
+  const out = everyBackend(`struct Box<T> { x: T }
+impl<T> Box<T> { const CAP: int32 = 4; const LABEL: string = "box"; }
+fn main() {
+  let b: Box<int32> = Box { x: 1 };
+  print(to_string(b.x) + " " + to_string(Box::CAP) + " " + Box::LABEL);
+}
+`);
+  assert.deepEqual(lines(out), ['1 4 box']);
+});
+
+test('a constant whose type names the parameter is still refused, and the refusal names it', () => {
   const file = write(`struct Box<T> { x: T }
-impl<T> Box<T> { const LIMIT: int32 = 4; }
+impl<T> Box<T> { const ZERO: T = none; }
 fn main() { let b: Box<int32> = Box { x: 1 }; print(to_string(b.x)); }
 `);
   const r = interp(file);
-  assert.notEqual(r.status, 0);
+  assert.notEqual(r.status, 0, 'a constant typed by the parameter has no value until instantiation');
   assert.match(r.err, /E0246/);
+  assert.match(r.err, /'ZERO'/);
 });
 
 // CONTROL: associated functions and methods are untouched - a constant is an addition, not a

@@ -75,7 +75,7 @@ export const CODES = {
   E0235: 'a Result value is thrown away, so its failure would be silent',
   E0236: 'a condition is fixed by the source, so the body never runs or always runs',
   E0237: 'struct field default value is not a constant literal',
-  E0238: 'a generic struct cannot have a field default',
+  E0238: 'a field whose type names a type parameter cannot have a default value',
   E0239: 'parameter default value is not a constant literal',
   E0240: 'a named argument does not name a parameter',
   E0241: 'named and positional arguments cannot be resolved together',
@@ -83,7 +83,7 @@ export const CODES = {
   E0243: 'a trait method and its implementation disagree about a parameter default',
   E0244: 'an associated constant value is not a constant literal',
   E0245: 'a comptime constant could not be evaluated while the program was compiled',
-  E0246: 'an associated constant cannot be declared on an impl with type parameters',
+  E0246: 'an associated constant whose type names a type parameter has no value to declare',
 
   E0300: 'cannot mutate or borrow through a shared reference',
   E0301: "values containing 'secret' cannot be compared with '=='",
