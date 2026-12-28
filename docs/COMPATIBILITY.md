@@ -16,12 +16,12 @@ a test file that this lane ran on the tree below, it says so; where there is no 
 says untested rather than leaving a blank to be read as support.
 
 This document itself is committed on `b742c11c` (current main when it was written). That is where it
-is written, not what it measures: the rows below name the tree each one was measured on.
+is written, not what it measures: the rows below name the tree each one was measured on. <!-- not-on-main: b742c11c a branch merge, not a landed change; the same tree is on main at e98b8981 -->
 
 Two measured trees, and every row names the one it belongs to.
 
 **`7ee7631f`** is the newest commit this lane can build; it has no credentials to fetch a newer main.
-A row on `7ee7631f` is a claim about `7ee7631f` and nothing above it.
+A row on `7ee7631f` is a claim about `7ee7631f` and nothing above it. <!-- not-on-main: 7ee7631f the measured tree for the rows below, not a landed change; it is a branch commit this lane could build, and its landed twin is 2902ce67 -->
 
 **`6d12186e`** is `7ee7631f` plus five commits of this lane's own tests and one product fix (the
 interpreter's `callFn` name resolution and the llvm contract site). Rows whose evidence is the

@@ -249,7 +249,7 @@ limit of that machine, it is not shrunk or hidden, and it is the only failure. `
 78 tests, 78 passed; `backend-wasm.test.js`: 51 tests, 51 passed. THE 78 WAS WRONG WHEN IT WAS
 WRITTEN, not merely stale by the time the file was split: `tests/backend-llvm.test.js` holds 81
 `test(` calls at 6edc0473, the commit that first recorded "78 tests, 78 passed", and 80 at
-88d0ff6c. The file has since been split into `tests/backend-llvm.test.js` (66 tests) and
+0d99bcea. The file has since been split into `tests/backend-llvm.test.js` (66 tests) and
 `tests/backend-llvm-stdlib.test.js` (14), which are the same 80 rows; see docs/BACKENDS.md for which
 half holds what. Conformance (`conformance/MATRIX.md`): 693 cells
 (231 programs on js, llvm and wasm against the interpreter), 693 PASS, 0 NONDETERMINISTIC,

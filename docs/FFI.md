@@ -10,7 +10,7 @@ Ruu reaches foreign code through three boundaries, and they are not interchangea
 | A JavaScript host | `extern "js" fn ...;` | `js`, `wasm` (and the page) | scalars, `string`, `bytes`, scalar callbacks |
 | A library chosen while the program runs | `ffi::open` / `ffi::sym` / `ffi::call_i64` | native `llvm` targets | `int64` or `float64`, up to six arguments |
 
-`extern "C"` is llvm only, and the other three refuse it by name. Measured on 7f040489:
+`extern "C"` is llvm only, and the other three refuse it by name. Measured on 7f040489: <!-- not-on-main: 7f040489 a branch merge; the same tree is on main at 725ea542 -->
 `ruu build --backend=js` gives `E-BACKEND` at `1:1` - "extern \"C\" function 'mylib_add' needs the
 native llvm backend (--backend=llvm --link=<library>); JavaScript cannot call C libraries" - and
 `--backend=wasm` refuses the same declaration at `1:1`. The interpreter does not build, so it traps

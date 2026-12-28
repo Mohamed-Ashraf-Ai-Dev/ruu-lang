@@ -7,7 +7,7 @@ node bin/ruu.js run examples/stories-logits/main.ruu --cap=args -- model.gguf 3 
 RUU_GGUF_SAMPLE=./model.gguf node --test tests/stories_graph.test.js
 ```
 
-All four host backends used the same F32 model and tokens `[1, 403, 407]`. Reference is llama.cpp b13171 commit `88405c1afe4557e6e90e078650d94d61a3a568aa`, CPU, one thread, Flash Attention disabled, F32 K/V. The test compares each stage separately and asserts every entry. Maximum absolute errors from that host run:
+All four host backends used the same F32 model and tokens `[1, 403, 407]`. Reference is llama.cpp b13171 commit `88405c1afe4557e6e90e078650d94d61a3a568aa`, CPU, one thread, Flash Attention disabled, F32 K/V. The test compares each stage separately and asserts every entry. Maximum absolute errors from that host run: <!-- not-on-main: 88405c1afe4557e6e90e078650d94d61a3a568aa an upstream llama.cpp commit (b13171), not an object in this repository -->
 
 | Stage | Values | Max abs error | Tolerance |
 |---|---:|---:|---:|

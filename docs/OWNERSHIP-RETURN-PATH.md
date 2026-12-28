@@ -19,7 +19,7 @@ place; it is a missing owner at an edge, and that is why three items describe it
 
 ## The three edges, as they are today
 
-All three converge on `retValue` (`compiler/backend/llvm.js`, read at origin/main 8994fae2):
+All three converge on `retValue` (`compiler/backend/llvm.js`, read at origin/main 8994fae2): <!-- not-on-main: 8994fae2 a branch merge; the same tree is on main at 8ba4f9f6 -->
 
 - `return e` reaches it directly.
 - A block tail reaches it from `body()` (`llvm.js:7454`), which evaluates the tail and calls
