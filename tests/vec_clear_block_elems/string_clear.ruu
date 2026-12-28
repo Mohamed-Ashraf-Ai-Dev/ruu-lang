@@ -1,0 +1,21 @@
+// A Vec<string> that is cleared and then read. clear() keeps the buffer and the header and drops
+// every element, so the two strings pushed here are unreachable after it: they must be freed by
+// clear() itself, because the block-end free walks the length and the length is now zero.
+fn body(n: int64) -> int64 {
+  var i: int64 = 0;
+  var total: int64 = 0;
+  while i < n {
+    {
+      var v: Vec<string> = Vec::new();
+      v.push("a" + to_string(i));
+      v.push("bb" + to_string(i));
+      v.clear();
+      total = total + v.len() as int64;
+    }
+    i = i + 1;
+  }
+  return total;
+}
+fn main() {
+  print(to_string(body(2000)));
+}

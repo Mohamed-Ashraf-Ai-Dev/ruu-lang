@@ -12,6 +12,13 @@
 // What it accepts is the subset listed in `coverage` below. Anything outside it raises
 // UnsupportedByBackend with the node and the reason; nothing is approximated.
 //
+// THIS FILE'S LEAKS ARE FIXES APPLIED WHERE THE LEAK WAS MEASURED AND NOT AT THE SIBLING SITE: a
+// Vec's element free landed at the block end and not in clear(); a to_string result was marked fresh
+// on three of thirteen return paths; an element-family test named string and not the six other prims
+// that are one block each. The corollary is worth carrying: the next defect is more likely to sit
+// beside the last fix than in code nobody has touched, so a fix is not finished until the site
+// beside it has been asked the same question.
+//
 // Value representation: integers, bools and strings are single words (i64, i1, ptr to
 // immutable NUL-terminated UTF-8). Aggregates (structs, enums, tuples, arrays) and
 // decimals are pointers to heap blocks of 8-byte slots; a decimal block is { i128
@@ -158,6 +165,23 @@ const isAggType = (t) => !!t && !isStdBlockTy(t) && !isJoinHandleTy(t) && ((t.k 
 // The LLVM type for a Ruu type in the subset, resolved or in syntax form.
 // proof and verified are held as byte blocks and print and compare as bytes do.
 const BYTES_LIKE = new Set(['bytes', 'proof', 'verified']);
+
+// THE ELEMENT FAMILY THE ELEMENT WALKS FREE, decided in one place so that clear() and the block-end
+// element free cannot drift apart again. Every member is a prim whose value IS one heap block, so a
+// walk over a Vec's slots frees each one with a flat free. A string was the only member either walk
+// knew, and the other six leaked on BOTH paths: measured, a Vec<bytes> that pushes and clears read
+// 4 blocks an iteration and a Vec<decimal> read 7, and removing the clear() changed neither number,
+// because the block-end free was gated on the same string test.
+//
+// THE LIMIT, stated here rather than discovered later: opt, dyn and fn elements are not prims, so
+// Vec<?int32>.clear() and Vec<dyn T>.clear() keep the silent fall-through to the bare length store.
+function ownsBlockPrimName(name) {
+  return name === 'string' || name === 'bytes' || name === 'secure_id' || name === 'proof'
+    || name === 'verified' || name === 'secret' || DEC_TYPES.has(name);
+}
+function ownsBlockPrim(t) {
+  return !!t && t.k === 'prim' && ownsBlockPrimName(t.name);
+}
 function llvmType(t) {
   const name = syntaxTypeName(t);
   if (name) {
@@ -9584,9 +9608,9 @@ class FnGen {
       if (isVecMapFilterInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
         const rty = st.init.ty;
         const elem = isVecTy(rty) ? this.g.vecElemOf(rty) : null;
-        if (elem && typeName(elem) === 'string'
+        if (elem && ownsBlockPrim(elem)
           && onlyVecOwnedStringSafe(this.g, st.name, tail ? [rest, tail] : rest).ok) {
-          st.freeVecStringElemsAtEnd = true;
+          st.freeVecBlockElemsAtEnd = true;
         }
       }
       // A Vec<Vec<scalar>> local that owns every inner block: its own push, len and is_empty only,
@@ -9612,17 +9636,27 @@ class FnGen {
       }
       // A Vec<S> of scalar-only structs whose every push is a struct literal: each element is a
       // fresh private block, so the elements are freed one by one before the buffer and header.
-      // A Vec<string>: the header and the buffer were always freed, the element strings were not.
-      // The element kind is what was missing, so the proof is about the elements (onlyVecOwnedStringSafe)
-      // and the free it selects is ruu_rt_vec_free_elems, which walks the slots.
-      const stringElem = st.ty && st.ty.type === 'NamedType' && st.ty.name === 'Vec' && Array.isArray(st.ty.args) &&
-        st.ty.args.length === 1 && st.ty.args[0] && st.ty.args[0].name === 'string';
+      // A Vec of a block prim: the header and the buffer were always freed, the element blocks were
+      // not. The element kind is what was missing, so the proof is about the elements
+      // (onlyVecOwnedStringSafe) and the free it selects is ruu_rt_vec_free_elems, which walks the
+      // slots. The TYPE gate is ownsBlockPrimName, the SAME predicate clearPlan's clear() arm reads:
+      // an arm in one place and a string test in the other is how this family leaked on both paths.
+      //
+      // THE SECOND GATE IS STILL STRING-SHAPED, and it is why this site does not yet free a
+      // Vec<bytes> or a Vec<decimal> at the block's end: the proof requires every push argument to
+      // be a block this block built (freshStringValue), and freshStringValue does not recognize
+      // crypto::from_hex or math::decimal_mul as building one, so the proof refuses. Measured, a
+      // Vec<bytes> that pushes and is dropped reads 4 blocks an iteration and a Vec<decimal> 7, the
+      // same with and without a clear() - the block-end half of this row is the freshness proof, not
+      // the type test, and widening the type alone would free elements the proof has not cleared.
+      const blockElem = st.ty && st.ty.type === 'NamedType' && st.ty.name === 'Vec' && Array.isArray(st.ty.args) &&
+        st.ty.args.length === 1 && st.ty.args[0] && ownsBlockPrimName(st.ty.args[0].name);
       // A filter or map RESULT is a fresh Vec whose slots hold blocks this expression built, so the
       // same element free applies to it. The predicate says the Vec is the binding's own; the escape
       // proof below still has to pass, which is what keeps an element that is read out and kept from
       // being freed under the reader.
-      if (stringElem && (isFreshVecNewInit(st.init) || isVecMapFilterInit(st.init)) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
-        st.freeVecStringElemsAtEnd = onlyVecOwnedStringSafe(this.g, st.name, tail ? [rest, tail] : rest).ok;
+      if (blockElem && (isFreshVecNewInit(st.init) || isVecMapFilterInit(st.init)) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
+        st.freeVecBlockElemsAtEnd = onlyVecOwnedStringSafe(this.g, st.name, tail ? [rest, tail] : rest).ok;
       }
       const elemName = vecOfScalarStructName(this.g, st.ty);
       if (elemName && isFreshVecElemsInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
@@ -10715,7 +10749,7 @@ class FnGen {
         else if (s.freeVecDeepAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, deep: true });
         // The element free also beats the shallow one, for the same reason as the deep one: a
         // Vec<S> that qualifies for the header-only free would leave every element block behind.
-        else if (s.freeVecStringElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
+        else if (s.freeVecBlockElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
         // The element-FIELD free beats the plain element free for the same reason deep beats
         // shallow: a Vec<S> whose elements own a field qualifies for both, and the plain one frees
         // the element blocks while every field under them becomes unreachable - one string block an
@@ -14972,6 +15006,13 @@ FnGen.prototype.fround32 = function (valText) {
 // anything the caller still owns. Which walker runs depends on what the elements own; when they own
 // nothing there is nothing to walk and the length store is the whole of clear().
 FnGen.prototype.clearPlan = function (elem) {
+  // A Vec of a block prim (ownsBlockPrim): every slot is a block the Vec owns, so the walk frees
+  // each slot flat and zeroes the length. That is verbatim what ruu_rt_vec_clear_elems already does
+  // for a Vec of scalar structs, so this arm selects it rather than widening the named guard: a
+  // non-prim element still takes the path it takes today. Before this arm a Vec<string> clear()
+  // fell through to the bare length store and leaked both pushed strings, measured at 2 blocks an
+  // iteration, and the same held for bytes at 4 and decimal at 7.
+  if (ownsBlockPrim(elem)) return 'call void @ruu_rt_vec_clear_elems(ptr $V)';
   if (!elem || elem.k !== 'named' || typeof elem.name !== 'string') return null;
   const name = elem.name;
   // A Vec of Vecs: each inner block and its buffer.
