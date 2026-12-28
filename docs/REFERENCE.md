@@ -312,6 +312,12 @@ order as a `uint8`, so `for b in binary::from_utf8(s)` reads a string's bytes wi
 without a `Result` to match per byte. A string itself cannot be iterated or indexed (`E0214`,
 `E0209`); the loop is over bytes, not text.
 
+Two more walks, one lowering: `for b in w` over a `[uint8]` window, and `for b in string::bytes(s)`
+over a string's own storage, which is the same loop without `binary::from_utf8`'s copy. Both are a
+pointer and a length with a one-byte load, so nothing is copied and nothing escapes the loop.
+`string::bytes(s)` is a loop's iterator and not a value: as a value it is refused (E0225), because a
+value that outlived the loop would be a borrow of the string.
+
 `+` on strings allocates a new string and copies both sides, every time. A loop that builds a
 string therefore has to assign the result back to the same local, as one `+` chain:
 `s = s + piece + "\n"`. That shape is the fast path: the compiler folds the whole chain into

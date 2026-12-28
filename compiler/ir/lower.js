@@ -187,7 +187,8 @@ class Lowerer {
 
   forLoop(e) {
     const t = e.iter.ty;
-    const kind = !t ? 'unknown'
+    const kind = e.iterBytes ? 'bytes'
+      : !t ? 'unknown'
       : t.k === 'range' ? 'range'
       : t.k === 'array' ? 'array'
       : t.k === 'ref' && t.inner && t.inner.k === 'array' ? 'array'

@@ -10940,13 +10940,33 @@ class FnGen {
       // data follows - the layout crypto_len and crypto_data already rely on. So the loop is an
       // index and a byte load, with no call per element: binary::get would allocate a Result
       // block for every byte, which is exactly the cost this loop exists to remove.
+      //
+      // THREE SOURCES, ONE WALK. A `bytes` value is a pointer to a block whose first eight bytes are
+      // the length and whose data follows - the layout crypto_len and crypto_data rely on. A string is
+      // a NUL-terminated char pointer: the pointer IS the data and the length is its strlen. A [uint8]
+      // window is the pointer the caller passed with the hidden length beside it. In all three the
+      // loop is an index and a byte load, with no call per element.
       const b = this.expr(s.iter);
       if (b.lty !== 'ptr') throw new UnsupportedByBackend('llvm', s.iter, 'for over this value is not in the llvm backend yet');
+      const itTy = s.iter.ty;
+      const isStr = !!itTy && (typeName(itTy) === 'string' || (itTy.k === 'ref' && typeName(itTy.inner) === 'string'));
+      const winLen = isStr ? null : this.windowLenOf(s.iter);
       const condB = this.block('for.cond'), bodyB = this.block('for.body'), stepB = this.block('for.step'), endB = this.block('for.end');
       const saved = this.scope;
       this.scope = new Map(saved);
-      const n = this.reg();
-      this.ins(`  ${n} = load i64, ptr ${b.text}`);
+      let n, skip;
+      if (isStr) {
+        n = this.reg();
+        this.ins(`  ${n} = call i64 @ruu_std_str_byte_len(ptr ${b.text})`);
+        skip = '0';
+      } else if (winLen !== null) {
+        n = winLen;
+        skip = '0';
+      } else {
+        n = this.reg();
+        this.ins(`  ${n} = load i64, ptr ${b.text}`);
+        skip = '8';
+      }
       const iv = this.reg();
       if (this.promote && this.promote.has(s.name)) this.ins(`  ${iv} = call ptr @ruu_rt_alloc(i64 8)`);
       else this.ins(`  ${iv} = alloca i64`);
@@ -10961,7 +10981,7 @@ class FnGen {
       this.terminated = true;
       this.startBlock(bodyB);
       const off = this.reg();
-      this.ins(`  ${off} = add i64 ${cur}, 8`);
+      this.ins(`  ${off} = add i64 ${cur}, ${skip}`);
       const addr = this.reg();
       this.ins(`  ${addr} = getelementptr i8, ptr ${b.text}, i64 ${off}`);
       const rawv = this.reg();
