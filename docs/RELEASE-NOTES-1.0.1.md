@@ -11,7 +11,7 @@ Closing the camera could kill the app. The close path freed the frame buffers wh
 thread could still be reading them, so a close that raced a capture read freed memory that was still
 in use. It now waits for that thread before it frees them.
 
-The fix is `d43ebb1f`, an ancestor of the tree this release is cut from and not an ancestor of the
+The fix is `d982e3dd`, an ancestor of the tree this release is cut from and not an ancestor of the
 `v1.0.0` tag: 1.0.0 does not have it and every 1.0.1 tree does.
 
 `ruu build android` produces an app with the fix because the wrapper dex in this tree was rebuilt from

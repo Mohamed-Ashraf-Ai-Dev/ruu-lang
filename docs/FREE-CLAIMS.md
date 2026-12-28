@@ -6,7 +6,7 @@ the end of a statement is freed instead of stranded", it was true of a let bindi
 as a statement about every path - so a Result in a loop leaked 1.00 block / 16.0 B a call for as long
 as nobody asked the question. This file asks it of every such line.
 
-**Tree: 2894b4a0** (`2894b4a02d8abba08f617e9511d2a22f9fdefbeb`), `compiler/backend/llvm.js`, 26264
+**Tree: 2894b4a0** (`2894b4a02d8abba08f617e9511d2a22f9fdefbeb`), `compiler/backend/llvm.js`, 26264 <!-- not-on-main: 2894b4a02d8abba08f617e9511d2a22f9fdefbeb a tree hash, not a commit: the content digest this row was measured against -->
 lines. Every line number below is a line on that tree. 0016's net edits all sit past line 22490, so
 none of these numbers move when it lands.
 
@@ -203,7 +203,7 @@ unfalsifiable, and each one carries the fixture that would settle it.
   only path? NO. The bare-local and unused-name checks below are the sentence's implementation.
 - **L2355 SOUND** - a tuple arriving as a path in a struct field
   claim: "as a path is a borrowed pointer into a block a binding still owns, so it is NOT freed here -"
-  only path? NO. The TupleLit-only branch below is the sentence's implementation; its cited number (1.00 block at edc66974) names no fixture.
+  only path? NO. The TupleLit-only branch below is the sentence's implementation; its cited number (1.00 block at edc66974) names no fixture. <!-- not-on-main: edc66974 a branch merge; the same tree is on main at f980122e -->
 - **L2364 SOUND** - the single predicate behind the string-field veto and free
   claim: "free, so a field can never be freed by a rule that would not have allowed the write."
   only path? NO. assignedOwnedStringField decides both, as stated.

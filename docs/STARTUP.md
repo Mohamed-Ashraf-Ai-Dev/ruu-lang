@@ -105,7 +105,7 @@ image, five healthy unprobed runs (run `50290104948`) read **307, 623, 671, -169
 spread against `CROSS_MS = 600`, with a sign that is not stable either (`-169` means the platform's
 window appeared to begin before the fork on a healthy run). A bound inside its own noise does not
 detect a wrong clock; it reports which side of the noise the run landed on. That is what the red at
-`3be4f185` was: a small-ish `pre_main_ms` meeting a large-ish `pre_activity_ms` from that spread.
+`3be4f185` was: a small-ish `pre_main_ms` meeting a large-ish `pre_activity_ms` from that spread. <!-- not-on-main: 3be4f185 a branch merge; the same tree is on main at 8ef5b144 -->
 
 So the two numbers are still printed per run, and the difference is printed once per job with its
 distribution (`startup two_clocks values_ms=... min_ms=... median_ms=... max_ms=... spread_ms=...
