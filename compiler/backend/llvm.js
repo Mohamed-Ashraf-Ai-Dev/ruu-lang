@@ -4263,7 +4263,13 @@ function onlyOwnStoresAndPlainReads(name, nodes) {
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    // A MENTION IS A PATH, not a string that happens to equal the name. The sweep used to compare every
+    // string in the subtree, so a field label, a field's name or a string literal equal to the local's
+    // name counted as a mention the rules below never allow, and the scope-end free was refused.
+    // Measured on /tmp/fmw/os3_collide.ruu (a reassigned string read once by `len`, with one
+    // `print("s")` in the loop): 2,001 blocks / 12,096 B live against 1 block / 4,096 B for the same
+    // program with the literal renamed - 1.00 block / 4.0 B an iteration for a name nobody read.
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     // The write half of an assignment: the name is stored, and `s = s + x` reads it in the value.
     // This case comes before FREE_DENY, which refuses the statement precisely because a write to
     // the name is what it cannot see past.
@@ -4278,16 +4284,22 @@ function onlyOwnStoresAndPlainReads(name, nodes) {
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
         (n.callee.segments[0] === 'print' || n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
     else if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) { if (isS(n.left)) allowed++; if (isS(n.right)) allowed++; }
+    // A hole holding more than the bare name, or a read the rules above do not recognise, is
+    // refused today; whether that is right is a separate question, pinned by
+    // tests/only_own_stores_path_match.test.js rather than decided here.
     else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 2) {
       for (const p of n.parts) if (p.kind !== 'text' && isS(p.expr)) allowed++;
     }
+    // A bare use of the local is a mention none of the rules above allowed. Without this the sweep
+    // counts nothing at all and the proof would grant the free for a name handed to a call it cannot
+    // see - the opposite failure, and the one that corrupts rather than leaks.
+    if (isS(n)) { mentions++; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved') continue;
       // A declaration's own `name` field holds the binding's name as a string; it is the binding
       // being introduced, not a read of it, and counting it would make every reassigned local fail.
-      if (k === 'name' && v === name && n.type !== 'Path') continue;
-      if (typeof v === 'string') { if (v === name) mentions++; }
-      else walk(v);
+      if (typeof v === 'string') continue;
+      walk(v);
     }
   };
   walk(nodes);
