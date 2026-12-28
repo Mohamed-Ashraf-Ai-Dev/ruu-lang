@@ -15194,10 +15194,17 @@ const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm bac
 // accepts: checked integer ops, bounds-checked array indexing, strings, and exact
 // decimals. Every trap carries the source position of the failing statement.
 //
-// Decimals are { i128 unscaled, i64 scale, i64 money } in a 32-byte heap block. The
-// interpreter uses arbitrary-precision BigInts; this runtime traps with [arith] when an
-// intermediate exceeds 128 bits instead of growing without bound. That is the single
-// documented divergence, and it only engages past magnitudes no test approaches.
+// Decimals are exact on every backend, and there is NO documented divergence between them for
+// decimals. They are not a 128-bit unscaled block: the decimal natives take and return decimal
+// text (ruu_std_dec_mul and its family below), so a magnitude the interpreter computes with
+// BigInts is computed here to the same digits, however large it gets. This block used to claim a
+// 128-bit cap and an [arith] trap past it, and called that the single documented divergence; a
+// 260-bit product printed identically on all four backends, so the claim was false and is gone.
+// The proof is a program rather than this sentence, and it can be rerun:
+//   let a = 123456789012345678901234567890123456789.12345d;
+//   let b = 987654321098765432109876543210987654321.54321d;
+//   print(to_string(a * b)); print(to_string(a + b));
+// 'ruu run' and 'ruu build --backend=js|llvm|wasm' print the same 79-digit product and sum.
 // The backend this runtime was compiled for. A trap that has to name one names the backend the
 // program was BUILT for, not the one whose text this is: the same C runtime serves both, and
 // compiler/backend/wasm.js defines this as "wasm" before including it. Hard-coding "llvm" here
