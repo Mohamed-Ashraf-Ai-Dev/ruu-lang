@@ -1,0 +1,15 @@
+// The shape: a signature verifies against its own key and message, and fails against a different key and
+// against a changed message. A verifier that returns true too often still produces a 64-byte signature.
+fn main() {
+  let sk1 = crypto::secret_from_bytes(crypto::from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"));
+  let sk2 = crypto::secret_from_bytes(crypto::from_hex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"));
+  let pk1 = crypto::ed25519_public(sk1);
+  let pk2 = crypto::ed25519_public(sk2);
+  let msg = crypto::utf8("ruu");
+  let sig = crypto::ed25519_sign(sk1, msg);
+  print(to_string(binary::len(sig)));
+  print(to_string(crypto::ed25519_verify(pk1, msg, sig)));
+  print(to_string(crypto::ed25519_verify(pk2, msg, sig)));
+  print(to_string(crypto::ed25519_verify(pk1, crypto::utf8("ruu!"), sig)));
+  print(to_string(binary::equal_ct(pk1, pk2)));
+}
