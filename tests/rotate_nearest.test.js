@@ -38,7 +38,9 @@ const SIZE = 30, SIDE = 43, HS = Math.floor(SIZE / 2), HD = Math.floor(SIDE / 2)
 // 65536 = 1.0 in 16.16; 63367 = cos15, 16962 = sin15, 56756 = cos30, 32768 = sin30, 46341 = cos45.
 // The probe tags two of these "15" and "16" and passes the SAME cos and sin for both, so this file
 // grades them as what they are - one angle measured twice - rather than pretending 16 degrees is
-// a separate case.
+// a separate case. A real 16 degrees would be cosfp 62981, sinfp 18024 (16 * 65536 / 360 * 2pi, the
+// same way 63367/16962 was derived for 15); the probe's "16" row carries 15's numbers, which is why
+// it matches 15 exactly and why changing it would move numbers other rows cite.
 const ANGLES = [
   { tag: '0', cosfp: 65536, sinfp: 0 },
   { tag: '15', cosfp: 63367, sinfp: 16962 },
