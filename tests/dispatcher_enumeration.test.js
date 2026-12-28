@@ -237,7 +237,7 @@ const EXPECTED = [
     "compiler/semantic/checker.js",
     "t.type",
     "CAUGHT",
-    2
+    3
   ],
   [
     "compiler/semantic/checker.js",
