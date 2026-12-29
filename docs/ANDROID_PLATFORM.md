@@ -850,11 +850,33 @@ The other half is the wrapper's `asset` service, `svcAsset` in `MainActivity`: i
 program could ship its assets and read none of them - and `tests/android_asset/fake_asset.js`, the
 stand-in the module's tests use, claimed in its header to mirror a Java branch that was not there.
 
-What is still not proven: the Java half has never run. `tools/device-tests-asset.sh` drives
-`examples/asset-probe` on a device and asserts the length, the first line, the line count, a 5-byte
-range, a nested name and `asset::not_found` for a name that is not packaged, and it names
-`channel::unknown_service` as its own failure so a stale wrapper cannot pass. It is in the battery;
-it has not been dispatched, so the branch is written and unrun.
+`tools/device-tests-asset.sh` drives `examples/asset-probe` on a device and asserts the length, the
+first line, the line count, a 5-byte range, a nested name and `asset::not_found` for a name that is
+not packaged, and it names `channel::unknown_service` as its own failure so a stale wrapper cannot
+pass. It ran on the emulator in run 52213725493 (job 161466994402, 28 December 2026) and its evidence
+file lists what the device printed: `asset_len=800`, `asset_first=ruu asset line 0001`,
+`asset_lines=41`, `asset_range=ruu a`, `asset_nested=nested asset, one line`,
+`asset_missing=asset::not_found`, six PASS lines and `== 6 assertions, 0 failed, 0 skipped,
+0 unproven`. So a program on a phone reads a file out of its own APK's `assets/` and prints what it
+read. That is the read half. It says nothing about the model runner.
+
+## The model runner on a phone
+
+`examples/android-llm` loads a GGUF and generates tokens with `llama`, and it draws them rather than
+printing them, so a device run of it left nothing in logcat to assert. It now prints every fact it
+learns under the wrapper's tag as well: `llm_model_from`, `llm_model_bytes`, `llm_shape`,
+`llm_tokens`, `llm_text` (bracketed, so an empty result is visible) and `llm_model_err` when there
+are no weights at all.
+
+`tools/device-tests-llm.sh` pushes the committed fixture `tests/fixtures/gguf/stories260K.gguf` to
+`files/model.gguf`, checks the bytes that arrived, starts the program and asserts the token line and
+the decoded text. It keeps four failures apart: no weights (`llm_model_err`), weights loaded and no
+token line, tokens and no text, and no lines at all (unproven). The claim this row makes is the token
+text printed on the device - not that a model loads, and not that a file was read out of the APK,
+which is the row above. A host run of the same program on the same fixture printed
+`llm_tokens=8 ms=1603 per=200` and `llm_text=[ there was a little girl named]`; the device is
+expected to print the same text, and a different one is reported as a note rather than a failure.
+It is in the battery and has not been dispatched.
 
 ## Verifying a debug APK before you hand it to anyone
 

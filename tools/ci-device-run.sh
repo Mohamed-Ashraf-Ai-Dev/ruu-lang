@@ -433,7 +433,7 @@ if [ -n "$device_scripts" ]; then
   done
   battery="${battery# }"
 else
-  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh tools/device-tests-asset.sh"
+  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh tools/device-tests-asset.sh tools/device-tests-llm.sh"
 fi
 for s in $battery; do
   if [ ! -f "$s" ]; then
@@ -469,6 +469,9 @@ for s in $battery; do
     device-tests-regex.sh) script_example="examples/android-regex" ;;
     # The app's own packaged files: assets/ in the APK, read back through the wrapper.
     device-tests-asset.sh) script_example="examples/asset-probe" ;;
+    # The model runner: a pushed GGUF, tokens generated on the phone, the decoded text asserted.
+    # Its own wall clock because generating tokens on an emulator is slower than a read.
+    device-tests-llm.sh) script_example="examples/android-llm"; script_timeout=1500 ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"
