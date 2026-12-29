@@ -1,7 +1,15 @@
-// A filter or map RESULT owns its header, its buffer and its element blocks. The source is built and
-// dropped inside the same block, and the result is read after it: a result that shared its source's
-// blocks would read freed memory here, and one that owns nothing leaks the blocks this program
-// allocates once per iteration.
+// A filter or map RESULT owns its header and its buffer. The source is built and dropped inside the
+// same block, and the result is read after it: a result that shared its source's blocks would read
+// freed memory here.
+//
+// ITS ELEMENT BLOCKS ARE NOT FREED, and this header used to say they were. Measured through the real
+// allocator at n=2000 and n=4000 the program retains 4.00 blocks / 136 B an iteration (82ed9867's own
+// table: filter 3.00, map 5.00, both together 4.00, against 12.00 before that fix). The fix stopped
+// there on purpose - copying an element whose freshness is not provable leaks one block, and freeing
+// a pointer into the constant pool is an invalid free - so the number is declared rather than
+// described away. tests/swept_fixture_claims.test.js pins it with a floor and a ceiling: this file is
+// a conformance example in a differential sweep, and a sweep that compares four backends passes while
+// all four leak.
 fn main() {
   var n: int64 = 2000;
   var i: int64 = 0;
