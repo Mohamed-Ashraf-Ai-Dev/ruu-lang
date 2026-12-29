@@ -33,13 +33,13 @@ const CASES = [
     backend: 'wasm',
     src: 'trait Shape { fn area(&self) -> int32; }\nstruct Sq { s: int32 }\nimpl Shape for Sq { fn area(&self) -> int32 { return self.s; } }\nfn mk() -> dyn Shape { return Sq { s: 2 }; }\nfn main() { let d = mk(); print(to_string(d.area())); }',
   },
-  {
-    // This one's text contains the phrase "llvm backend" because the shared lowering wrote it, so the
-    // wasm backend has to rewrite the phrase itself. Delete that replace and this case reds.
-    name: 'core::clone of a top-level optional',
-    backend: 'wasm',
-    src: 'struct P { x: int32 }\nfn main() { let o: ?P = P { x: 1 }; let q = core::clone(&o); print(to_string(q?.x ?? -1)); }',
-  },
+  // THE clone-of-an-optional CASE IS GONE, and it went because the behaviour changed rather than
+  // because the case was inconvenient. It pinned `error[E-BACKEND]: ... clone of an optional holding
+  // an aggregate is not in the ... backend yet`, which llvm and wasm raised and which the optional
+  // clone fix removed: that program builds and prints on all four backends now. A refusal matrix
+  // that keeps a case for a refusal nobody raises any more is a red that says nothing about the
+  // compiler, so the accept side is where this belongs - tests/optional_clone/ and the four-backend
+  // assertion in tests/backend_refusal_location.test.js are that side.
   {
     name: 'channels on wasm',
     backend: 'wasm',

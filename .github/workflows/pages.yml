@@ -1,0 +1,161 @@
+name: pages
+
+# WHAT PUBLISHED THIS PAGE BEFORE, RECORDED SO THE HISTORY IS NOT REWRITTEN: nothing did. The site
+# at https://mohamed-ashraf-ai-dev.github.io/ruu-lang/ was a single index.html, 214,519 bytes, pushed
+# to the gh-pages branch BY HAND on 25 December 2026 (commit 40e57e14, subject "pages: the final
+# qaema page, 214,519 B raw"). No workflow in this repository mentioned pages or gh-pages at all, so
+# the page was frozen at whatever a person last pushed, and nothing would ever have said so. This
+# file is now the only thing that publishes it.
+#
+# REPRODUCIBLE FROM MAIN AND NOTHING ELSE. There is no branch input and no hand-pushed artefact: the
+# published tree is the output of `node bin/ruu.js site build examples/site/qaema` at the commit that
+# triggered the run, so what is live can be read off this file and the run list.
+#
+# THE OLD ARTEFACT IS NOT LOST. It is still in the gh-pages history at 40e57e14. If a published build
+# is worse than the page it replaced, restoring the old one is one command and no rebuild:
+#   git push --force origin 40e57e14:gh-pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'examples/site/qaema/**'
+      - 'compiler/site/**'
+      - 'compiler/**'
+      - 'bin/ruu.js'
+      - 'package.json'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: build the site and publish it
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Straight from the archive rather than through a cache: a publish that silently used a
+      # different zig would ship a site built by a toolchain nobody chose.
+      - name: Install zig 0.17.1
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz" -o /tmp/zig.tar.xz
+          mkdir -p "$HOME/zig"
+          tar -xJf /tmp/zig.tar.xz -C "$HOME/zig" --strip-components=1
+          v="$("$HOME/zig/zig" version)"
+          [ "$v" = "0.17.1" ] || { echo "::error::zig $v, asked for 0.17.1"; exit 1; }
+          echo "zig $v"
+          echo "RUU_ZIG=$HOME/zig/zig" >> "$GITHUB_ENV"
+          echo "$HOME/zig" >> "$GITHUB_PATH"
+
+      - name: Build the site from main
+        run: node bin/ruu.js site build examples/site/qaema
+
+      # THE BUILD OUTPUT AND ONLY THE BUILD OUTPUT goes to gh-pages, and it is checked here rather
+      # than trusted: the artefact this replaces was one 214,519-byte document, while the site
+      # builder writes a document with its runtime beside it. A tree without app.mjs is the wrong
+      # artefact and must not ship.
+      - name: Refuse a tree that is not the site builder's output
+        run: |
+          set -euo pipefail
+          d=examples/site/qaema/dist
+          [ -f "$d/index.html" ] || { echo "::error::the build produced no index.html"; exit 1; }
+          [ -f "$d/assets/app.mjs" ] || { echo "::error::no assets/app.mjs beside the document: this is not the site builder's output"; exit 1; }
+          echo "the tree this run will publish:"
+          (cd "$d" && find . -type f | sort && echo "---" && du -sb . )
+
+      # THE PROOF THAT THE LIVE PAGE IS THIS BUILD, AND IT HAS TO BE A HASH RATHER THAN A GREP.
+      # Reading the live URL back for `assets/boot.js` discriminates today, against a single 214 KB
+      # document that has no boot.js at all. It stops discriminating the moment the previous publish
+      # IS a site-builder build: a deploy that fails silently and leaves yesterday's nine-file tree in
+      # place loads boot.js, works, and is a day old - and the grep passes it. That is the same shape
+      # as the four days the 214 KB page was believed to be a fix.
+      #
+      # So the artefact is hashed here, before it ships, and the live bytes are hashed after. boot.js
+      # carries the compiled program, so its bytes change whenever the site changes, and it is one
+      # stable file to fetch. A mismatch names the side that differed, because the person reading it
+      # is deciding between redeploying and fixing the build.
+      - name: Hash the artefact this run built
+        run: |
+          set -euo pipefail
+          d=examples/site/qaema/dist
+          f="$d/assets/boot.js"
+          if [ ! -f "$f" ]; then
+            echo "::error::the build produced no assets/boot.js, so there is nothing to prove the live page is this build - that is a BUILD problem, not a deploy problem"
+            exit 1
+          fi
+          built=$(sha256sum "$f" | cut -d' ' -f1)
+          echo "built assets/boot.js sha256 $built, $(wc -c < "$f") bytes"
+          echo "BUILT_BOOT_SHA=$built" >> "$GITHUB_ENV"
+          echo "BUILT_BOOT_BYTES=$(wc -c < "$f")" >> "$GITHUB_ENV"
+          n=$(cd "$d" && find . -type f | wc -l)
+          echo "the tree carries $n files"
+          echo "BUILT_FILE_COUNT=$n" >> "$GITHUB_ENV"
+
+      - name: Publish to gh-pages
+        run: |
+          set -euo pipefail
+          d=examples/site/qaema/dist
+          cd "$d"
+          git init -q -b gh-pages .
+          git config user.name 'Mohamed Ashraf'
+          git config user.email '255666083+Mohamed-Ashraf-Ai-Dev@users.noreply.github.com'
+          git add -A
+          git commit -q -m "pages: the site builder's output for ${GITHUB_SHA}"
+          git push --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:gh-pages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Read the live page back
+        run: |
+          set -euo pipefail
+          url="https://mohamed-ashraf-ai-dev.github.io/ruu-lang/"
+          # WAIT FOR THE BYTES, NOT FOR A 200. The page this replaces is also a 200: on the first
+          # publish (run 52418838819, 29 Dec) this step polled for a status, got 200 two seconds after
+          # the push from the OLD 214 KB document, broke out of the loop and failed with "the live page
+          # does not load assets/boot.js" - while the deploy had in fact landed and Pages served the new
+          # build about two minutes later. A status says the host is answering; only the served bytes
+          # say which build it is answering with. So the poll now waits until the served assets/boot.js
+          # hashes to the one this run built, and it prints every attempt.
+          attempts=40
+          code=000
+          live=""
+          for i in $(seq 1 "$attempts"); do
+            code=$(curl -s -o /tmp/live.html -w '%{http_code}' "$url") || code=000
+            lb=$(curl -s -o /tmp/live-boot.js -w '%{http_code}' "$url/assets/boot.js") || lb=000
+            live=""
+            if [ "$lb" = "200" ]; then live=$(sha256sum /tmp/live-boot.js | cut -d' ' -f1); fi
+            echo "poll $i of $attempts: page $code, assets/boot.js $lb, live ${live:-none}, built ${BUILT_BOOT_SHA}"
+            if [ "$code" = "200" ] && [ "$live" = "${BUILT_BOOT_SHA}" ]; then break; fi
+            sleep 10
+          done
+          echo "status $code, $(wc -c < /tmp/live.html) bytes"
+          head -3 /tmp/live.html
+          grep -q 'assets/boot.js' /tmp/live.html || { echo "::error::the live page does not load assets/boot.js, so it is not this build"; exit 1; }
+
+          # AND THE BYTES, not just the reference to them. See the note above the hashing step.
+          live_code=$(curl -s -o /tmp/live-boot.js -w '%{http_code}' "$url/assets/boot.js") || live_code=000
+          if [ "$live_code" != "200" ]; then
+            echo "::error::the live site serves no assets/boot.js (status $live_code) - the DEPLOY did not land, and the page in front of it is not this build; the build produced one at ${BUILT_BOOT_BYTES} bytes"
+            exit 1
+          fi
+          live=$(sha256sum /tmp/live-boot.js | cut -d' ' -f1)
+          echo "live  assets/boot.js sha256 $live, $(wc -c < /tmp/live-boot.js) bytes"
+          echo "built assets/boot.js sha256 ${BUILT_BOOT_SHA}, ${BUILT_BOOT_BYTES} bytes"
+          if [ "$live" != "${BUILT_BOOT_SHA}" ]; then
+            echo "::error::the live boot.js is not the one this run built - the DEPLOY did not land or served a stale tree; built ${BUILT_BOOT_SHA} (${BUILT_BOOT_BYTES} bytes), live $live ($(wc -c < /tmp/live-boot.js) bytes)"
+            exit 1
+          fi
+          echo "the live bytes are the bytes this run built: $live" 

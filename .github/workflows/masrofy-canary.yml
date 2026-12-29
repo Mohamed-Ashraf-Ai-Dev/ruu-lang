@@ -19,13 +19,25 @@ name: masrofy reproducibility canary
 # is never pushed to again; what it builds is DELIVERY_COMMIT, whatever that branch's tip says. That
 # is also why the branch is a branch and not a tag: a tag ref cannot restore a branch-scoped cache.
 #
-# THE BASELINE MAY MOVE EXACTLY ONCE, AND ONLY WHEN THE CACHE SCOPE MOVES. The claim this canary
-# makes is not "this sha is the truth" but "the same source plus the same key gives the same bytes",
-# and that is proved by measuring a baseline once and rebuilding it on different runner instances from
-# then on. A new cache scope would mean a new keystore and therefore a new baseline, once. The
-# baseline below (065230eb) was measured on this branch, in run 49003204078, and it has not moved
-# since; any other move of DELIVERY_SHA256 is the defect this canary exists to find, not a number to
-# update. A canary whose baseline is easy to refresh is not a canary; it is a nightly that says yes.
+# THE BASELINE MOVES FOR TWO REASONS AND NO OTHERS. The claim this canary makes is not "this sha is
+# the truth" but "the same source plus the same key gives the same bytes", and that is proved by
+# measuring a baseline once and rebuilding it on different runner instances from then on.
+#   (1) THE CACHE SCOPE MOVES. A new scope means a new keystore and therefore a new baseline, once.
+#   (2) THE INSTRUMENTS ADVANCE PAST THE MEASURED BUILD. This is the second reason and it is the one
+#       that fired on 28 December 2026: the drive script asserts that the app prints a pre-main split,
+#       and the baseline build bb19ab0f predates that print, so every run from 13 December was red for
+#       a reason that had nothing to do with the bytes being reproducible. Relaxing the assertion
+#       would have been the wrong repair - a check that reports a gap as a pass is the same class as a
+#       guard that is never run - so the measured build moved to one that carries the instrument.
+#       The old baseline is RETIRED BY NAME below, not deleted, because a baseline that vanishes
+#       teaches the next person nothing.
+# Any other move of DELIVERY_SHA256 is the defect this canary exists to find, not a number to update.
+# A canary whose baseline is easy to refresh is not a canary; it is a nightly that says yes.
+#
+# RETIRED BASELINES, kept so the history of what was measured is readable:
+#   065230ebf9a1d1684927a25a0d0dfd986c7f8b25141d59e9b7a573910152e0b8
+#     at build_ref bb19ab0f45b6191b20948e2ed0f02d6659cf9d37, measured in run 49003204078. Retired 28 December 2026 because the instruments advanced past it (see reason 2
+#     above), NOT because it was wrong: the bytes were reproducible for fifteen days of red runs.
 #
 # The keystore this depends on exists in exactly one place: the Actions cache entry for
 # ruu-masrofy-keystore-v1 on this branch. Cache entries are deleted after seven days without a read,
@@ -46,8 +58,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  DELIVERY_COMMIT: bb19ab0f45b6191b20948e2ed0f02d6659cf9d37
-  DELIVERY_SHA256: 065230ebf9a1d1684927a25a0d0dfd986c7f8b25141d59e9b7a573910152e0b8
+  # Measured on 28 December 2026 by run 52364341119 at masrofy-app 925e877e7: the first run of this
+  # path that was green since 13 December, and green for the right reasons - the bench found its
+  # script, the pre-main split passed, and the split was stable across two launches. See the two
+  # reasons the baseline may move, above.
+  DELIVERY_COMMIT: 925e877e7f892bf1ef42bac6385de45a7058e171
+  DELIVERY_SHA256: 49f4612687ac8baf79e9d714ec4f4153db887e99b9a5c9df990551214bb7e4db
 
 jobs:
   rebuild:

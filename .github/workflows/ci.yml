@@ -81,7 +81,17 @@ permissions:
 # stopped.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A PUSH SUPERSEDES THE PREVIOUS PUSH ON THE SAME REF, so a cascade of landings certifies the tree
+  # that is actually main rather than queueing a full matrix for every tree it already replaced.
+  #
+  # Measured 29 Dec: eight landings in thirty minutes left run 52418848117 at 3835d258 - a tree
+  # superseded twice - still running fifty-two minutes later and holding this group, while the
+  # certification of 141b323f could not register a single job. Certifying a tree nobody will build
+  # from is worth nothing, and only current main is what anyone builds from.
+  #
+  # The event name stays in the group, so a dispatch or a tag at a branch still gets its own run and
+  # is never killed by a push: that was the reason for the split and it still holds.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 env:
   # One source of truth for the zig version: it appears in ZIG_URL, it is the version each job
@@ -3032,7 +3042,13 @@ jobs:
   no-verdict:
     name: no verdict is not a failure
     needs: [ancestry, test]
-    if: always()
+    # `always()` so it outlives a killed lane, `!cancelled()` so it does NOT run for a run that was
+    # cancelled on purpose. Both halves are load-bearing. A cancelled run's remaining jobs are
+    # cancelled by GitHub, so there is nothing here to report; and a queued job in a cancelled run
+    # keeps the RUN alive, which is what held this concurrency group for eight minutes on 29 Dec
+    # after 52418848117 was cancelled - the reporter meant to catch a silent death was the thing
+    # keeping a dead run standing.
+    if: always() && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

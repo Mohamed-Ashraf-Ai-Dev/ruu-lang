@@ -246,6 +246,13 @@ class Element {
   set value(v) { this.props.value = String(v); }
   // A canvas reflects width/height to content attributes (default 300x150), like the browser;
   // on any other element they are plain expando properties.
+  // There is no layout while prerendering, so a rect is zeros and scrolling is nothing - not an
+  // exception. A program that positions from a rect computes it again at the real viewport; one that
+  // bakes the zero is wrong either way, but a build must not fail on a question the browser answers
+  // later (qaema's field placement was the first caller to hit this).
+  getBoundingClientRect() { return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
+  getClientRects() { return []; }
+  scrollIntoView() {}
   get width() { return this.localName === 'canvas' ? Number(this.attrs.get('width') ?? 300) : this.props.width; }
   set width(v) { if (this.localName === 'canvas') this.attrs.set('width', String(Math.max(0, v | 0))); else this.props.width = v; }
   get height() { return this.localName === 'canvas' ? Number(this.attrs.get('height') ?? 150) : this.props.height; }

@@ -13,6 +13,16 @@ const { UNIT, NEVER, ERR } = ty;
 const prim = ty.prim;
 const LITERALS = new Set(['IntLit', 'FloatLit', 'DecimalLit', 'NoneLit']);
 const COMPARE = new Set(['<', '>', '<=', '>=']);
+// WHICH TRAIT AN OPERATOR IS, and the method that trait declares. An operator on a user type is the
+// trait's method: `a + b` is `a.add(b)`. Only the operators a program can define today are listed;
+// one line here is the whole of what a new one costs in this file.
+const OP_TRAITS = {
+  '+': { trait: 'Add', method: 'add' },
+  '*': { trait: 'Mul', method: 'mul' },
+  '-': { trait: 'Sub', method: 'sub' },
+  '/': { trait: 'Div', method: 'div' },
+  '%': { trait: 'Rem', method: 'rem' },
+};
 // Names a reader reaches for when they want the length of a string, none of which is a method.
 const LENGTHISH = new Set(['len', 'length', 'lenght', 'size', 'char_count', 'len_chars', 'count_chars']);
 // The names people reach for when they want one byte of a string. They have no method, and the
@@ -25,7 +35,7 @@ const BYTE_READERS = new Set(['byte_at', 'byte', 'at', 'get', 'bytes', 'byte_len
 // check, so a name added there and missing here makes the compiler quieter and never wrong.
 const CONCURRENT_NAMES = [
   'spawn_int64', 'join_int64', 'spawn_sender_int64', 'spawn_receiver_int64', 'spawn_atomic_int64',
-  'spawn_mutex_int64', 'spawn_string', 'spawn_bytes', 'spawn_sender_string', 'spawn_receiver_string',
+  'spawn_mutex_int64', 'spawn_string', 'spawn_bytes', 'spawn_vec_int64', 'spawn_sender_string', 'spawn_receiver_string',
   'spawn_sender_bytes', 'spawn_receiver_bytes', 'spawn_atomic_bool', 'channel_int64', 'send_int64',
   'recv_int64', 'try_send_int64', 'try_recv_int64', 'close_sender', 'close_receiver', 'clone_sender',
   'channel_string', 'send_string', 'recv_string', 'try_send_string', 'try_recv_string',
@@ -127,7 +137,7 @@ const CHECKER_EXPR_KINDS = new Set(['ArrayLit', 'Assign', 'AtomicBlock', 'Await'
 
 // The type kinds this switch dispatches. A kind in neither this set nor the cases below
 // stops the compiler instead of being skipped.
-const CHECKER_TYPEWALK_KINDS = new Set(['ArrayType', 'DynType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
+const CHECKER_TYPEWALK_KINDS = new Set(['CBytesType', 'CStrType', 'ArrayType', 'DynType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
 
 // The literal kinds a struct field default may be. A default is copied into every literal that
 // omits the field, so it has to be a value with no names in it: anything that names a function,
@@ -658,6 +668,13 @@ export class Checker {
           case 'ArrayType': go(t.elem); return;
           case 'TupleType': (t.elems ?? []).forEach(go); return;
           case 'FnType': (t.params ?? []).forEach(go); go(t.ret); return;
+          // `bytes(len)` and `cstr` carry no nested TYPE: bytes names the PARAMETER that carries
+          // its length, and cstr is a spelling of string at the C boundary. Returning here is
+          // complete rather than a skip, and it is what a `pub extern "C"` declaration in a module
+          // needs: without these two cases every such declaration stopped the compiler with
+          // "does not handle a 'CBytesType' type", which is the shape a generated binding module
+          // has - one pub extern per symbol, several of them taking a buffer.
+          case 'CBytesType': case 'CStrType': return;
         }
     // A kind with no case here is not a no-op: whatever it holds is not looked at. Fail loudly.
     if (!CHECKER_TYPEWALK_KINDS.has(t.type)) {
@@ -854,6 +871,14 @@ export class Checker {
     if(['JoinInt64','SenderInt64','ReceiverInt64','AtomicInt64','MutexInt64','FutureInt64','TaskInt64','AtomicBool','SenderString','ReceiverString','SenderBytes','ReceiverBytes'].includes(target.name))return void this.err('E0800','opaque concurrency types cannot have user impl blocks',it);
     if (target.k === 'err') return;
     if (target.k !== 'named' && target.k !== 'prim') return void this.err('E0223', 'impl blocks are only supported for structs, enums and primitive types', it);
+    // `Eq` ON A PRIMITIVE IS REFUSED, and the refusal says why: structural equality on an `int64` is
+    // its value, so letting a program redefine it would let two equal numbers compare unequal - which
+    // does not give a type its own meaning, it breaks arithmetic. Its own class of refusal rather
+    // than a generic one, so a reader who tries it is told the rule and not that the trait is
+    // unknown. Nothing is registered, so `1 == 1` keeps meaning what it means.
+    if (it.trait?.name === 'Eq' && target.k === 'prim') {
+      return void this.err('E0247', `'Eq' cannot be implemented for the primitive type '${target.name}': its equality is its value, so redefining it would let two equal numbers compare unequal. Implement Eq on a struct or an enum, where equality is your own rule`, it.trait);
+    }
     it.targetTy = target;
     const saved = this.selfType;
     this.selfType = target;
@@ -2150,6 +2175,19 @@ export class Checker {
           this.desugarIterFor(s);
           for (const part of s.stmts) this.stmt(part);
           break;
+        } else if (it.k === 'named' && this.methods.get(it.name)?.has('iter')) {
+          // `for x in v` WHERE v IS THE PROGRAM'S OWN TYPE. A type that offers a method named `iter`
+          // can be walked, and the loop is the one that method returns: the node becomes
+          // `for x in v.iter()`, which is an iter::Iter<T> and reaches the branch above. Nothing new
+          // is built here - no trait, no second loop, no backend - and a method whose result is not
+          // an iterator still fails with the same E0214, from the same place, on the next pass.
+          s.iter = {
+            type: 'Call', line: s.iter.line, col: s.iter.col, file: s.iter.file,
+            callee: { type: 'Field', object: s.iter, name: 'iter', line: s.iter.line, col: s.iter.col, file: s.iter.file },
+            args: [],
+          };
+          this.stmt(s);
+          break;
         } else if (it.k !== 'err') this.err('E0214', `cannot iterate over ${ty.show(it)}`, s.iter);
         if (this.containsJoin(elem)) this.err('E0800', 'iteration cannot copy concurrency handles; consume endpoints explicitly', s);
         this.push();
@@ -2853,6 +2891,23 @@ export class Checker {
 
   binResult(op, lt, rt, n) {
     if (lt.k === 'err' || rt.k === 'err') return COMPARE.has(op) || op === '==' || op === '!=' ? prim('bool') : ERR;
+    // A USER OPERATOR. `a + b` where both sides are the same struct that impls Add is `a.add(b)`, and
+    // the node is rewritten into that call here so no backend learns that operators can be
+    // overloaded - the precedent named arguments set, where NamedArg becomes a positional argument
+    // and the four backends never hear of names. The impl is consulted through the registry that
+    // already existed for trait bounds; nothing about impl parsing or method dispatch is new.
+    const opTrait = OP_TRAITS[op];
+    if (opTrait && lt && lt.k === 'named' && lt.kind === 'struct' && ty.equal(lt, rt) && this.implements(lt, opTrait.trait)) {
+      const call = {
+        type: 'Call', line: n.line, col: n.col, file: n.file,
+        callee: { type: 'Field', object: n.left, name: opTrait.method, line: n.line, col: n.col, file: n.file },
+        args: [n.right],
+      };
+      const t = this.expr(call, null);
+      for (const k of Object.keys(n)) delete n[k];
+      Object.assign(n, call);
+      return t;
+    }
     // string against a number is the first mistake a beginner makes with operators, and the old
     // sentence named the two types without naming either way out. Both conversions are named.
     const convert = () => {
@@ -2870,6 +2925,32 @@ export class Checker {
       } else if (this.containsSecret(lt)) {
         this.err('E0301', "values containing a 'secret' cannot be compared with '=='; use crypto::secret_eq", n);
       } else if (lt.k === 'fn') this.err('E0201', 'functions cannot be compared', n);
+      // A USER `==`. A type that implements Eq answers for itself: the node is rewritten into that
+      // call - `a == b` becomes `a.eq(b)` - the way `a + b` becomes `a.add(b)`, so no backend learns
+      // that equality can be overloaded. `!=` is THE NEGATION OF THE SAME CALL and never a second
+      // method: a type cannot be given two ways to disagree with itself, so the `!` is written here.
+      //
+      // `fn eq(self, o: Self) -> bool` MUST ANSWER FOR EVERY PAIR of values of the type. A `==` that
+      // can trap is unusable in a match arm, and a match arm is half of why this exists. A type that
+      // implements Eq is also ASSERTING ITS EQUALITY IS AN EQUIVALENCE RELATION - reflexive,
+      // symmetric, transitive - and a collection that keys on equality (Map) is entitled to assume
+      // so. That cannot be checked while compiling, so it is a contract the type author takes on; it
+      // is written here because the assumption is real whether or not it is written down.
+      //
+      // Structural comparison is the fall-through when no impl exists, so nothing that compiled
+      // before this changes meaning: only a type that declares the impl is consulted.
+      if (lt.k === 'named' && this.implements(lt, 'Eq')) {
+        const call = {
+          type: 'Call', line: n.line, col: n.col, file: n.file,
+          callee: { type: 'Field', object: n.left, name: 'eq', line: n.line, col: n.col, file: n.file },
+          args: [n.right],
+        };
+        const node = op === '!=' ? { type: 'Unary', op: '!', operand: call, line: n.line, col: n.col, file: n.file } : call;
+        const t = this.expr(node, null);
+        for (const k of Object.keys(n)) delete n[k];
+        Object.assign(n, node);
+        return prim('bool');
+      }
       return prim('bool');
     }
     if (COMPARE.has(op)) {
@@ -3003,6 +3084,30 @@ export class Checker {
     const payloadWant={spawn_atomic_bool:ty.named('struct','AtomicBool'),spawn_string:str,spawn_bytes:byt,spawn_sender_string:ty.named('struct','SenderString'),spawn_receiver_string:ty.named('struct','ReceiverString'),spawn_sender_bytes:ty.named('struct','SenderBytes'),spawn_receiver_bytes:ty.named('struct','ReceiverBytes')};
     const abool=ty.named('struct','AtomicBool'),boolean=prim('bool');
     const ops={...payloadOps,atomic_bool:[[boolean],abool],clone_atomic_bool:[[ty.ref(false,abool)],abool],atomic_load_bool:[[ty.ref(false,abool)],boolean],atomic_store_bool:[[ty.ref(false,abool),boolean],UNIT],atomic_swap_bool:[[ty.ref(false,abool),boolean],boolean],atomic_compare_swap_bool:[[ty.ref(false,abool),boolean,boolean],boolean],clone_sender:[[ty.ref(false,sender)],sender],try_send_int64:[[ty.ref(false,sender),integer],prim('bool')],try_recv_int64:[[ty.ref(false,receiver)],ty.opt(integer)],start_int64:[[future],task],task_result:[[task],future],cancel_task:[[task],UNIT],sleep_int64:[[integer],ty.named('struct','FutureInt64')],atomic_int64:[[integer],atomic],clone_atomic:[[ty.ref(false,atomic)],atomic],atomic_load:[[ty.ref(false,atomic)],integer],atomic_store:[[ty.ref(false,atomic),integer],UNIT],atomic_add:[[ty.ref(false,atomic),integer],integer],mutex_int64:[[integer],mutex],clone_mutex:[[ty.ref(false,mutex)],mutex],channel_int64:[[integer],ty.tuple([sender,receiver])],send_int64:[[ty.ref(false,sender),integer],UNIT],recv_int64:[[ty.ref(false,receiver)],integer],close_sender:[[sender],UNIT],close_receiver:[[receiver],UNIT]};
+    // A WORKER THAT CARRIES OWNED DATA: `spawn_vec_int64(worker, data)` with
+    // `worker: fn(Vec<int64>) -> int64`. The payload type is read off the argument because a Vec's
+    // element lives in its instance, not in a name; the worker's parameter must be the same Vec.
+    if(name==='concurrent::spawn_vec_int64'){
+      if(e.args.length!==2){for(const a of e.args)this.expr(a,null);return this.err('E0800','spawn_vec_int64 takes a top-level worker and a Vec<int64> input',e);}
+      const worker=e.args[0];
+      this.expr(worker,null);
+      const input=this.expr(e.args[1],null);
+      const el=this.vecElem(input);
+      if(!el)return this.mismatch(input,input,e.args[1]);
+      // A HANDLE DOES NOT TRAVEL. It is a runtime object - a mutex, an atomic, a channel endpoint, a
+      // join handle - not data, so a Vec of them cannot cross to a worker. Its own sentence, because
+      // "not int64" would send a reader looking for a cast that does not exist.
+      const HANDLE_NAMES=new Set(['MutexInt64','AtomicInt64','AtomicBool','SenderInt64','ReceiverInt64','SenderString','ReceiverString','SenderBytes','ReceiverBytes','JoinInt64','TaskInt64','FutureInt64']);
+      if(el.k==='named'&&HANDLE_NAMES.has(el.name)){
+        return this.err('E0800',`a Vec<${el.name}> cannot travel to a worker: '${el.name}' is a runtime handle, not data. Share a handle instead - concurrent::clone_mutex, concurrent::clone_atomic or a channel endpoint - and send owned data through it`,e.args[1]);
+      }
+      if(!ty.isPrim(el,'int64'))return this.err('E0800',`spawn_vec_int64 carries a Vec<int64> in this gate, found a Vec<${ty.show(el)}>`);
+      const sig=worker.type==='Path'&&worker.segments.length===1&&!this.lookup(worker.segments[0])?this.fns.get(worker.segments[0]):null;
+      const pel=sig&&sig.params.length===1?this.vecElem(sig.params[0].ty):null;
+      if(!sig||(sig.node?.extern||sig.node?.isAsync)||!pel||!ty.isPrim(pel,'int64')||!ty.isPrim(sig.ret,'int64'))this.err('E0800','worker must be a top-level fn(Vec<int64>) -> int64; references and capturing closures are not Send in this gate',worker);
+      e.concurrentWorker=sig?.node?.name??null;
+      return handle;
+    }
     const op=e.callee.segments.length===2?ops[e.callee.segments[1]]:null;if(op)return this.builtin(e,op[0],op[1]);
     if((['spawn_int64','spawn_sender_int64','spawn_receiver_int64','spawn_atomic_int64','spawn_mutex_int64'].includes(e.callee.segments[1])||payloadWant[e.callee.segments[1]])&&e.callee.segments.length===2){
       if(e.args.length!==2){for(const a of e.args)this.expr(a,null);return this.err('E0800','spawn_int64 takes a top-level worker and an int64 input',e);}

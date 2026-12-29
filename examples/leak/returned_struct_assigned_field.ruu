@@ -1,3 +1,6 @@
+// BUILD WITH --cap=args. This fixture reads os::args, and a build without the capability exits at
+// that call with os::denied and reads 1 block / 288 B, which looks exactly like a flat row. THE TELL:
+// two sizes an order of magnitude apart reading the same bytes is a refusal, not a result.
 // THE SHAPE: a struct local whose string field is ASSIGNED after the literal, and the struct is
 // RETURNED to the caller. `l.text = to_string(i)` stores a copy the assignment owns; the caller
 // binds the returned struct and reads the field, then the binding dies.
