@@ -42,6 +42,25 @@
 # success, and refused at the end instead of publishing. That is a quarter of an hour of silence that
 # produced nothing, which is what these rules are for.
 #
+# FIVE: "NEVER CONCLUDED" WAS A VERDICT ABOUT THE APK AND IT WAS NOT ONE. Run 52575743069, 29 December:
+# the bench job was created at 17:32:24 and did not START until 18:32:50 - sixty minutes in the queue,
+# with the runner pool saturated - and then concluded success in three minutes ten seconds. This gate
+# polled for fifteen minutes, gave up while the bench was still QUEUED, and said "the bench on this tree
+# never concluded, so this APK is not a delivery". The APK was the delivered APK (its sha256 matched) and
+# the bench was green. What the gate had actually measured was QUEUE TIME, and it reported it as a
+# property of the artifact.
+#
+# The outcome is now three states, and the budget is unchanged on purpose:
+#   THE WAIT     fifteen minutes, which is the same window as before. It is NOT widened, because this gate
+#                runs INSIDE the emulator job and that job's own timeout is the real ceiling: a gate that
+#                waits longer than its job can live turns a NOT MEASURED into a timed-out job, which reads
+#                as a failure of the run rather than of the pool.
+#   THE MESSAGE  it names which phase it was in. A bench still QUEUED has not been given a runner: that is
+#                queue time. A bench IN PROGRESS started and did not finish: that is the bench. The two are
+#                different facts and the old single sentence flattened them into one verdict about the APK.
+#   EXIT 3       DID NOT MEASURE, for either phase. The artifact's delivery status is unknown, which is a
+#                different sentence from "not a delivery", and the caller reports it as a third state.
+#
 # Usage: delivery-gate.sh <run id> <owner/repo> [tries]
 set -uo pipefail
 run=${1:?usage: delivery-gate.sh <run id> <owner/repo> [tries]}
@@ -54,6 +73,8 @@ prog='[.jobs[] | select(.name | test("frame bench")) | "\(.status):\(.conclusion
 tmpd=$(mktemp -d)
 trap 'rm -rf "$tmpd"' EXIT
 i=0
+last=""
+started_poll=0
 while [ "$i" -lt "$tries" ]; do
   i=$((i + 1))
   # R1. The read is separate from the judgement: what it said on stderr is kept for the refusal.
@@ -105,6 +126,11 @@ while [ "$i" -lt "$tries" ]; do
       echo "::error::the bench was skipped for this run, so this APK is not a delivery: dispatch with build_ref set (a delivery) or bench=true"
       exit 1;;
     queued:*|in_progress:*|requested:*|waiting:*|pending:*)
+      last="$st"
+      case "$st" in
+        in_progress:*) : ;;
+        *) started_poll=$i;;
+      esac
       echo "bench: $st ($i)"
       sleep "$nap";;
     "")
@@ -121,5 +147,17 @@ while [ "$i" -lt "$tries" ]; do
       exit 1;;
   esac
 done
-echo "::error::the bench on this tree never concluded, so this APK is not a delivery"
-exit 1
+# EXHAUSTED, AND WHICH PHASE IT EXHAUSTED IN DECIDES WHAT THE SENTENCE IS.
+case "$last" in
+  in_progress:*)
+    echo "::error::the bench job started and did not conclude inside this gate's budget, so this run measured NOTHING about the APK's delivery status - that is NOT MEASURED, not a verdict on the artifact. The bench was running the whole time; a bench that started and did not finish is the bench's own problem and its last step is in its log."
+    echo "::warning::delivery status: NOT MEASURED - the bench started (last state $last) and had not concluded when this gate's window closed"
+    exit 3;;
+  queued:*|requested:*|waiting:*|pending:*|"")
+    echo "::error::the bench job never STARTED inside this gate's budget (last state ${last:-unreadable}), so this run measured NOTHING about the APK's delivery status - that is NOT MEASURED, not a verdict on the artifact. A bench waiting for a runner is queue time, and queue time is not a property of the APK. Measured on 29 December: the bench waited sixty minutes for a runner in run 52575743069 and then concluded success in three minutes ten seconds."
+    echo "::warning::delivery status: NOT MEASURED - the bench was ${last:-never read} when this gate's window closed, which is queue time"
+    exit 3;;
+  *)
+    echo "::error::the bench on this tree never concluded (last state $last), so this APK's delivery status is NOT MEASURED"
+    exit 3;;
+esac

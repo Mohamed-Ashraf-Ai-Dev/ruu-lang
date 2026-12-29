@@ -1007,7 +1007,14 @@ jobs:
 
       # The APK is the delivery, so it does not get published unless the bench on the same tree passed. The
       # bench is the job this pipeline already has; this waits for its conclusion rather than re-running it,
-      # and refuses the artifact when the bench was skipped, failed, or never concluded.
+      # and refuses the artifact when the bench was skipped or failed.
+      #
+      # "NEVER CONCLUDED" IS NOT THE SAME AS "NOT A DELIVERY", and on 29 December it was reported as if it
+      # were: run 52575743069's bench sat QUEUED for sixty minutes waiting for a runner and then passed in
+      # three minutes ten seconds, while this step's fifteen-minute window closed and called the APK "not a
+      # delivery". So the gate exits 3 when it did not measure, and this step turns that into a THIRD STATE
+      # in the summary: NOT MEASURED. The artifact is still not published - an unknown delivery status is
+      # not a pass - but the sentence says which of the two things happened.
       - name: Refuse to publish an APK whose tree has not been benched
         if: ${{ inputs.apk_run_id == '' }}
         env:
@@ -1015,7 +1022,17 @@ jobs:
         # The read and the decision live in .github/ci/delivery-gate.sh so they can be tested against a
         # stubbed gh; the gate has been blind three times, and the third one set the rule that an
         # unparseable state fails instead of falling through to another sleep.
-        run: bash .github/ci/delivery-gate.sh "$GITHUB_RUN_ID" "$GITHUB_REPOSITORY"
+        run: |
+          set -uo pipefail
+          rc=0
+          bash .github/ci/delivery-gate.sh "$GITHUB_RUN_ID" "$GITHUB_REPOSITORY" || rc=$?
+          case "$rc" in
+            0) echo "| APK delivery | benched: PASS |" >> "$GITHUB_STEP_SUMMARY"; exit 0;;
+            3) echo "| APK delivery | **NOT MEASURED** |" >> "$GITHUB_STEP_SUMMARY"
+               echo "::error::the APK's delivery status is NOT MEASURED: the bench had not concluded when the gate's window closed. That is a fact about the queue or the bench, not a verdict on the artifact - and the artifact is withheld because its status is unknown, not because it failed."
+               exit 3;;
+            *) exit "$rc";;
+          esac
 
       - uses: actions/upload-artifact@v4
         if: success()

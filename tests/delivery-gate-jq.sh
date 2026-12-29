@@ -186,5 +186,30 @@ export GATE_STUB_NOVERDICT=1
 gate_case log-without-verdict "$green" 1
 unset GATE_STUB_NOVERDICT
 
+# FIVE. A BENCH THAT HAS NOT CONCLUDED IS NOT MEASURED, AND THE PHASE DECIDES THE SENTENCE.
+# The incident: run 52575743069 on 29 December. The bench job was created at 17:32:24, did not START
+# until 18:32:50 - sixty minutes waiting for a runner while the pool was saturated - and then concluded
+# success in three minutes ten seconds. The gate polled fifteen minutes, gave up while the bench was
+# still QUEUED, and said "the bench on this tree never concluded, so this APK is not a delivery" about an
+# APK whose sha256 was the delivered one. Queue time was reported as a property of the artifact.
+queued='{"jobs":[{"name":"frame bench, this head and 0855e36","status":"queued","conclusion":null}]}'
+running='{"jobs":[{"name":"frame bench, this head and 0855e36","status":"in_progress","conclusion":null}]}'
+gate_case_text() { # name, payload, expected exit, must-contain
+  local name=$1 payload=$2 expect=$3 must=$4 out rc
+  want=$((want + 1)); ran=$((ran + 1))
+  printf '%s' "$payload" > "$stub/payload.json"
+  out=$(GATE_SLEEP=0 PATH="$stub:$PATH" bash "$gate" 1 owner/repo 3 2>&1); rc=$?
+  if [ "$rc" = "$expect" ] && printf '%s' "$out" | grep -qF -- "$must"; then
+    echo "PASS gate-run $name -> exit $rc, says [$must]"
+  else
+    echo "FAIL gate-run $name -> exit $rc (wanted $expect) without [$must]: $out"
+    failed=$((failed + 1))
+  fi
+}
+gate_case_text bench-queued "$queued" 3 "never STARTED"
+gate_case_text bench-queued-says-queue-time "$queued" 3 "queue time is not a property of the APK"
+gate_case_text bench-running "$running" 3 "started and did not conclude"
+gate_case_text bench-running-says-not-measured "$running" 3 "NOT MEASURED"
+
 echo "delivery gate read: $ran ran, expected $want, $failed failed"
 [ "$failed" = "0" ] || exit 1
