@@ -122,11 +122,23 @@ jobs:
         run: |
           set -euo pipefail
           url="https://mohamed-ashraf-ai-dev.github.io/ruu-lang/"
-          # Pages takes a moment to serve a new push; poll rather than fail on the first 404.
-          for i in $(seq 1 30); do
+          # WAIT FOR THE BYTES, NOT FOR A 200. The page this replaces is also a 200: on the first
+          # publish (run 52418838819, 29 Dec) this step polled for a status, got 200 two seconds after
+          # the push from the OLD 214 KB document, broke out of the loop and failed with "the live page
+          # does not load assets/boot.js" - while the deploy had in fact landed and Pages served the new
+          # build about two minutes later. A status says the host is answering; only the served bytes
+          # say which build it is answering with. So the poll now waits until the served assets/boot.js
+          # hashes to the one this run built, and it prints every attempt.
+          attempts=40
+          code=000
+          live=""
+          for i in $(seq 1 "$attempts"); do
             code=$(curl -s -o /tmp/live.html -w '%{http_code}' "$url") || code=000
-            if [ "$code" = "200" ]; then break; fi
-            echo "poll $i of 30: $code from $url"
+            lb=$(curl -s -o /tmp/live-boot.js -w '%{http_code}' "$url/assets/boot.js") || lb=000
+            live=""
+            if [ "$lb" = "200" ]; then live=$(sha256sum /tmp/live-boot.js | cut -d' ' -f1); fi
+            echo "poll $i of $attempts: page $code, assets/boot.js $lb, live ${live:-none}, built ${BUILT_BOOT_SHA}"
+            if [ "$code" = "200" ] && [ "$live" = "${BUILT_BOOT_SHA}" ]; then break; fi
             sleep 10
           done
           echo "status $code, $(wc -c < /tmp/live.html) bytes"
