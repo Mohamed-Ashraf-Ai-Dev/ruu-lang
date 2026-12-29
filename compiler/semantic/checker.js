@@ -1384,7 +1384,17 @@ export class Checker {
         return true;
       }
       case 'OptionalType': return actual.k === 'opt' && this.infer(tn.inner, actual.inner, params, binds, selfNode);
-      case 'RefType': return actual.k === 'ref' && this.infer(tn.inner, actual.inner, params, binds, selfNode);
+      // A reference parameter takes a borrow, and that borrow is inserted AFTER inference, so an
+      // argument written bare - `first(v)` for a `&Vec<T>` parameter - arrives here as the value
+      // rather than as a `&`. Inferring through the reference is the rule `fits` already applies when
+      // it accepts a place for a `&T` parameter; without it, every generic function whose only
+      // parameter is a reference had to be called with an explicit type argument. This decides the
+      // TYPE only: whether the borrow is allowed - an immutable place for `&mut`, a moved value for
+      // `&` - is still decided afterwards by the borrow check, which is not touched here.
+      case 'RefType':
+        return actual.k === 'ref'
+          ? this.infer(tn.inner, actual.inner, params, binds, selfNode)
+          : this.infer(tn.inner, actual, params, binds, selfNode);
       case 'ArrayType': return actual.k === 'array' && this.infer(tn.elem, actual.elem, params, binds, selfNode);
       case 'TupleType':
         return actual.k === 'tuple' && actual.elems.length === tn.elems.length &&
