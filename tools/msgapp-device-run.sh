@@ -29,6 +29,16 @@ if [ ! -f "${EXAMPLE%/}/ruu.json" ]; then
 fi
 
 alive() { [ -n "$($ADB shell pidof "$PKG" 2>/dev/null | tr -d '\r')" ]; }
+# THE APP'S OWN THREAD IS SAVED, NOT JUST THE LAST 60 LINES OF EVERYTHING. Run 52604769446 waited
+# sixty seconds for a state line, failed, and its evidence carried only a 60-line tail of the whole
+# buffer taken after the wait - so the app's own lines had scrolled out and nothing in the artifact said
+# whether the wrapper ever reached onCreate. The filtered buffer is written to $OUT/app.log before any
+# verdict, and the unfiltered one too, so the artifact can answer "where did it stop" without another
+# device run.
+save_app_log() {
+  $ADB logcat -d -s ruu:I AndroidRuntime:E ActivityTaskManager:I ActivityManager:I 2>/dev/null > "$OUT/app.log"
+  $ADB logcat -d 2>/dev/null > "$OUT/logcat.txt"
+}
 tail_logcat() { $ADB logcat -d -t 400 2>/dev/null | tail -60; }
 
 if ! $ADB install -r "$APK" > "$OUT/install.log" 2>&1; then
@@ -38,14 +48,25 @@ if ! $ADB install -r "$APK" > "$OUT/install.log" 2>&1; then
 fi
 echo "installed $(basename "$APK") as package $PKG"
 
+# THE LAUNCH ACTIVITY IS ASKED FOR, NOT ASSUMED. This line said "$PKG/.MainActivity" and the app is a
+# Ruu APK: every one of them declares dev.ruu.app0.MainActivity, so run 52601157268 installed the
+# messenger and then reported
+#   Error: Activity class {dev.ruu.msg/dev.ruu.msg.MainActivity} does not exist
+# - a launch that never happened, reported as the app not coming up. `cmd package resolve-activity`
+# answers with the activity the manifest actually declares, so the launcher and the run agree, and the
+# fallback names the wrapper's own class rather than a guess about the app's package.
+ACT=$($ADB shell cmd package resolve-activity --brief "$PKG" 2>/dev/null | tail -1 | tr -d '\r')
+[ -n "$ACT" ] && [ "$ACT" != "No activity found" ] || ACT="$PKG/dev.ruu.app0.MainActivity"
+echo "launch activity: $ACT" | tee "$OUT/launch.log"
 $ADB logcat -c >/dev/null 2>&1
-$ADB shell am start -n "$PKG/.MainActivity" > "$OUT/launch.log" 2>&1 || true
+$ADB shell am start -n "$ACT" >> "$OUT/launch.log" 2>&1 || true
 up=""
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   sleep 1
   if alive; then up=yes; break; fi
 done
 if [ -z "$up" ]; then
+  save_app_log
   echo "FAIL the APK installed but the app did not come up: package $PKG has no process ten seconds after launch"
   echo "== am start said:"; cat "$OUT/launch.log" 2>/dev/null
   echo "== logcat, last 60 lines:"; tail_logcat
@@ -64,15 +85,39 @@ echo "launched: package $PKG is running, pid $($ADB shell pidof "$PKG" | tr -d '
 #                                       unchanged, which is the failure liveness cannot see
 #   it is on the screen it claims    -> the state line names screen=1 after the tap, and the app's
 #                                       own script is the thing that asserts the screens
-state_now() { $ADB logcat -d -s Ruu:I 2>/dev/null | grep -o 'frame=[0-9]* screen=[0-9]* status=[^ ]* tap11=[^ ]*' | tail -1; }
+# THE TAG IS "ruu", LOWER CASE - the wrapper writes __android_log_write(4, "ruu", ...), and logcat's
+# tag filter is case-sensitive. This line and its sibling in tools/device-tests-msgapp.sh asked for
+# "Ruu:I", matched nothing, and reported the app as having printed no state line. Run 52606831533's own
+# logcat shows the line that was there all along:
+#   20:29:29.177  2617  3029 I ruu     : frame=1 screen=0 status= tap11=829,2268
+# Every other device script in this tree already filters on ruu:I (alarm-run.sh, device-tests-asset.sh,
+# device-tests-biokey.sh); these two were the only ones that did not.
+state_now() { $ADB logcat -d -s ruu:I 2>/dev/null | grep -o 'frame=[0-9]* screen=[0-9]* status=[^ ]* tap11=[^ ]*' | tail -1; }
 frame_now() { state_now | sed -n 's/^frame=\([0-9]*\).*/\1/p'; }
 
-S0=$(state_now)
+# WAIT FOR THE FIRST FRAME, AND SAY HOW LONG IT TOOK. This check used to run the instant the process
+# appeared and failed the app if no state line was there yet - and on run 52602910894 the app had been
+# alive for well under a second, had just loaded libEGL, and was reported as "has a process but never
+# drew a frame". A measurement taken before the thing could possibly have happened is not a
+# measurement, and it costs a device run every time it fires.
+#
+# The budget is generous on purpose: the first frame on SwiftShader includes instantiating the wasm
+# module and the GL context, and a number nobody has measured is not a reason to fail. What it prints
+# is the number that makes the budget checkable next time.
+FIRST_FRAME_WAIT=${FIRST_FRAME_WAIT:-60}
+S0=""; waited=0
+while [ "$waited" -lt "$FIRST_FRAME_WAIT" ]; do
+  S0=$(state_now)
+  [ -n "$S0" ] && break
+  sleep 1; waited=$((waited + 1))
+done
 if [ -z "$S0" ]; then
-  echo "FAIL the app has a process but never drew a frame: it printed no state line at all"
+  save_app_log
+  echo "FAIL the app has a process but printed no state line in ${FIRST_FRAME_WAIT}s, so it never drew a frame"
   echo "== logcat, last 60 lines:"; tail_logcat
   exit 1
 fi
+echo "first frame after ${waited}s: $S0"
 echo "state at launch: $S0"
 F0=$(frame_now)
 
