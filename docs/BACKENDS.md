@@ -224,12 +224,16 @@ report honestly when none of them exists.
 
 ### What it refuses, and why
 
+`core::clone` of an optional that holds an aggregate used to be refused here on llvm and wasm. It
+builds and prints on all four backends since 29 December 2026; the deep clone gives the optional its
+own box with the payload cloned into it, and null stays null. `tests/optional_clone/` holds the
+fixtures that would catch a shallow copy handing back an alias.
+
 - a `Vec` or a fixed array of int128/uint128. A 128-bit value inside a struct, tuple, enum
   payload or optional is lowered: its slot holds a pointer to a 16-byte cell the aggregate
   owns, and a clone copies the cell;
-- `core::clone` of an optional that holds an aggregate, and a closure that captures a
-  shielded local. A closure can capture a 128-bit local or parameter, by reference or with
-  `move`: the capture cell is 16 bytes;
+- a closure that captures a shielded local. A closure can capture a 128-bit local or
+  parameter, by reference or with `move`: the capture cell is 16 bytes;
 - on the Android target, `os::exit` (the program is a library inside an app);
 - standard-library calls the backend has no lowering for: refused with a located diagnostic
   naming the call.
