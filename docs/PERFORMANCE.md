@@ -366,3 +366,41 @@ translucency was not a limitation of the shape but a limitation of the writer ch
   native Ruu numbers yet; the sqlite kernel is baselined in Node only.
 - Ratios on the small quick sizes are dominated by process startup and are
   not reported here.
+
+## The shadow cache, 29 Dec 2026 (engine, host shim, 1080x2400)
+
+A cached shadow mask was held for ONE geometry. An app that draws ten cards in three sizes therefore
+rebuilt the gaussian for every card whose geometry differed from the card drawn before it, and the
+app's own five-layer translucent stack was the cheaper of the two - which is the opposite of why the
+primitive exists. Measured with `bench/draw/shadowslots.ruu` (ten cards, three sizes, min of five
+frames, one run each, host shim at 1080x2400), and with `bench/draw/shadowbench.ruu` for the single
+card:
+
+| tree | ten cards, three sizes | one geometry ten times | warm draw of one mask |
+|---|---|---|---|
+| the app's own stack | 21 ms | 44 ms | - |
+| one slot | 149 ms | 85 ms | 8,550 us |
+| one slot, row blit | 128 ms | 6 ms | 700 us |
+| four slots, row blit | 2 ms | 6 ms | 700 us |
+
+Two changes, and the table separates them because the middle row is one of them alone. The **row
+blit** (a mask row goes through `img::blit_rect` instead of a `plot()` per pixel) is 12x on a warm
+draw and is what the "one geometry ten times" column is about: with a perfect cache the one-slot tree
+still cost 85 ms, so the slot count was never the whole difference. The **four slots** are what stops
+a per-frame rebuild, and they only show up on a screen with more than one card size.
+
+The key was already right and it is worth saying so, because "one slot" reads like a key bug. It was
+`(w, h, r, blur, colour)` - every input the mask's pixels depend on - and the defect was capacity
+against key count. Colour and blur are in it because they change the mask, and both vary per card on
+a real screen, so the key space is unbounded and four slots is a bet on the screen that is drawing:
+three card sizes plus the dialog, measured, with nothing spare. A screen with more geometries than
+that still rebuilds; the number to watch is keys per frame.
+
+The pixels are unchanged: `bench/draw/shadowbench.ruu` prints checksum 2051310251 on every tree in
+the table, and `tests/gfx/shadow_slots/main.ruu` prints the same four checksums on the one-slot and
+four-slot trees (3885733766 forward and backward, 3315301679 five colours forward and backward,
+4138294918 five geometries through four slots forward and backward).
+
+The memory cost is real and it is the other side of the trade: four masks stay resident instead of
+one, and the largest measured mask (the home card at 936x535 r40 blur20) is 980x579 pixels, about
+2.3 MB. Slots are only filled by geometries actually drawn.
