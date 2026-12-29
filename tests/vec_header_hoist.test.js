@@ -221,3 +221,59 @@ test('the hoisted loop body loads the length once, not once per element', () => 
   assert.equal((body.match(/load i64, ptr/g) ?? []).length, 0, `the hoisted loop body must not reload the length:\n${body}`);
   assert.equal((body.match(/load ptr, ptr/g) ?? []).length, 0, `the hoisted loop body must not reload the data pointer:\n${body}`);
 });
+
+// A closure that captured a borrow of the Vec before the loop can move the header from inside the
+// body, and the call that runs it takes NO arguments, so every check that reads an argument - a Vec
+// passed by value, a borrow reaching a header, a Vec method spelled on the receiver - sees nothing.
+// The hoist then read v[0] against a length of 3 while the live length was 0. The interpreter is the
+// source of truth here: both lanes must refuse the same read at the same place.
+const CAPTURED_BORROW_CLEAR = `fn main() {
+  var v: Vec<int64> = Vec::new();
+  v.push(1); v.push(2); v.push(3);
+  let b = &mut v;
+  let grow = || b.clear();
+  var i: uint64 = 0;
+  var total: int64 = 0;
+  while i < v.len() { grow(); total = total + (v[i] as int64); i = i + 1; }
+  print("total=" + to_string(total) + " len now=" + to_string(v.len()));
+}
+`;
+
+// The same hazard in the growth direction: the closure pushes, the vector reallocates, and a hoisted
+// data pointer reads freed memory. Before the rule this printed a garbage total (measured
+// 3950033614108314496 at one build, 3861902056195560606 at another) and the interpreter printed 6.
+const CAPTURED_BORROW_PUSH = `fn main() {
+  var v: Vec<int64> = Vec::new();
+  v.push(1); v.push(2); v.push(3);
+  let b = &mut v;
+  let grow = || b.push(9);
+  var i: uint64 = 0;
+  var total: int64 = 0;
+  while i < 3 {
+    var g: uint64 = 0;
+    while g < 20 { grow(); g = g + 1; }
+    total = total + (v[i] as int64);
+    i = i + 1;
+  }
+  print("total=" + to_string(total) + " len now=" + to_string(v.len()));
+}
+`;
+
+test('a no-argument call in the body refuses the hoist: a captured borrow is not visible to the argument checks', () => {
+  const r = build(CAPTURED_BORROW_CLEAR, { RUU_HOIST_REPORT: '1' });
+  assert.match(r.buildStderr, /with no arguments, which this proof treats as opaque/);
+  assert.doesNotMatch(r.buildStderr, /v hoisted/);
+  const i = interpreted(CAPTURED_BORROW_CLEAR);
+  assert.equal(r.stdout, i.stdout, 'the built lane and the interpreter must print the same thing');
+  assert.equal(r.stderr, i.stderr, 'the built lane and the interpreter must refuse at the same place');
+  assert.equal(r.code, i.code, 'the built lane and the interpreter must agree on the exit code');
+});
+
+test('a closure that grows the vector through a captured borrow no longer reads a stale data pointer', () => {
+  const r = build(CAPTURED_BORROW_PUSH, { RUU_HOIST_REPORT: '1' });
+  assert.equal(r.code, 0, r.stderr);
+  assert.doesNotMatch(r.buildStderr, /v hoisted/);
+  const i = interpreted(CAPTURED_BORROW_PUSH);
+  assert.equal(r.stdout, i.stdout);
+  assert.equal(r.stdout, 'total=6 len now=63\n');
+});
