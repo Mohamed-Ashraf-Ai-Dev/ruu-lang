@@ -18,7 +18,7 @@ The other half of the release is that the instruments stopped reporting verdicts
 
 ## What was broken and is fixed
 
-- **The double free.** A binding passed twice to a callee is copied for both arguments, so the callee's two releases no longer free one block twice: `own_arg_alias` 1 pass, `vec_field_string_literal` 1 pass, certified on the device battery at `bd11c4cd`. `560d6768`
+- **The double free.** A binding passed twice to a callee is copied for both arguments, so the callee's two releases no longer free one block twice: `own_arg_alias` 1 pass, `vec_field_string_literal` 1 pass, certified on the device battery at `bd11c4cd`. `e1727cac`
 - **Scope exit.** A block expression drops its own `let`s when the tail value cannot point into them, and a `Vec<string>` field of a struct local frees its element strings when the block built them. `8e8c60e4`
 - **The device stage stopped reporting a verdict it had not earned.** `save_document` compared a screenshot taken after its poll against the reference and called the match a product failure; it now compares the frame the poll actually saw, and the dialog is captured. The stage skips, honestly, when the dump carries no node labelled `Save` - the save itself is still untested, and that is its own row rather than a claim. `bd11c4cd`
 - **The startup gate stopped failing runs over two clocks.** It reported a `pre_main`/`TotalTime` difference as a defect one run in five on branches that could not touch it; it now reports both numbers and the spread, and the bound and its environment variable are gone. `f67c3475`
