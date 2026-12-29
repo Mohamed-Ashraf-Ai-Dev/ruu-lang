@@ -4,6 +4,12 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased
 
+- **A type can be walked by `for`.** A struct or enum with a method `fn iter(&self) -> iter::Iter<T>`
+  can be used as `for x in v`, and the collection is still usable after the loop, which is what a
+  `Vec`, a string, bytes and a range already do. The loop becomes `for x in v.iter()`, so no new
+  syntax, no new trait and no backend work: the existing `iter::Iter` loop does the walking, and the
+  type decides the order it yields. A type with no `iter` method is refused with the same
+  "cannot iterate over ..." (E0214) it gave before.
 - **A type can define `==` and `!=`.** `impl Eq for V { fn eq(self, o: V) -> bool { ... } }` makes
   `a == b` mean `a.eq(b)` and `a != b` mean `!(a.eq(b))`, so a type whose equality is its own rule -
   a complex number kept normalised, a money type that rounds to the cent, a string compared without

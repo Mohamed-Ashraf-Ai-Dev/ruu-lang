@@ -597,3 +597,63 @@ fn main() {
   assert.notEqual(r2.status, 0);
   assert.match(r2.stderr, /mulscalarleft\.ruu:12:13: error\[E0201\]: operator '\*' cannot be applied to int64 and V/);
 });
+
+// `for x in v` WHERE v IS THE PROGRAM'S OWN TYPE. A type that offers `fn iter(&self) -> iter::Iter<T>`
+// can be walked: the loop is the one that method returns, so the checker rewrites `for x in b` into
+// `for x in b.iter()` and the existing iter::Iter loop does the rest. Nothing new is built - no
+// trait, no second loop, no backend work.
+//
+// The order is the type's own: a Bag walks its items in the order it holds them, and the five
+// numbers here are the ones a reader sees in the literal. The loop BORROWS: `b` is used after it,
+// which is the rule the four built-in kinds already follow - a Vec, a string, bytes and a range all
+// survive their loop, so a user type that consumed would make `for` mean two different things.
+const FOR_PROGRAM = `import iter;
+
+struct Bag { items: Vec<int64> }
+
+impl Bag {
+  fn iter(&self) -> iter::Iter<int64> {
+    return iter::from_vec(&self.items);
+  }
+}
+
+fn main() {
+  let b: Bag = Bag { items: Vec::from([1, 3, 4, 5, 8]) };
+  var s: int64 = 0;
+  for x in b { print(to_string(x)); s = s + x; }
+  print(to_string(s));
+  print(to_string(b.items.len()));
+}
+`;
+
+test('for over a user type on the interpreter, and the collection survives the loop', () => {
+  const p = write('foruser.ruu', FOR_PROGRAM);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.equal(r.stderr, '', r.stderr);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '1\n3\n4\n5\n8\n21\n5');
+});
+
+for (const backend of ['js', 'llvm', 'wasm']) {
+  test(`for over a user type on ${backend}`, () => {
+    const r = buildAndRun(backend, 'foruser', FOR_PROGRAM);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), '1\n3\n4\n5\n8\n21\n5');
+  });
+}
+
+// THE REFUSAL THE DESUGAR REMOVES, so the fixture measures the feature: a type with no `iter` is
+// still refused with the same E0214 the language gave before, at the same place.
+test('a type with no iter method is still refused, with the same refusal', () => {
+  const prog = `struct Tree { root: int64 }
+
+fn main() {
+  let t: Tree = Tree { root: 1 };
+  for x in t { print(to_string(x)); }
+}
+`;
+  const p = write('fornone.ruu', prog);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /fornone\.ruu:5:12: error\[E0214\]: cannot iterate over Tree/);
+});
