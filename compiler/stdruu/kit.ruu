@@ -43,6 +43,7 @@ pub struct Box {
   pub gap: int64,
   pub pad: Insets,
   pub cross: string,        // "start" | "center" | "end" | "stretch"
+  pub main: string,         // along the parent's main axis: "start" | "center" | "end" | "space_between"
   pub rtl: bool,            // right-to-left: rows run right-to-left, column cross start/end swap
   pub main_size: Size,      // size in the parent's direction (ignored on the root)
   pub cross_size: Size,     // size across the parent's direction
@@ -78,19 +79,19 @@ pub fn dark() -> Theme {
 }
 
 pub fn box_row(gap: int64, p: Insets) -> Box {
-  return Box { stroke_w: 0, stroke_c: 0, id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", gap: gap, pad: p, cross: "start", rtl: false,
+  return Box { stroke_w: 0, stroke_c: 0, id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", main: "start", gap: gap, pad: p, cross: "start", rtl: false,
     main_size: hug(), cross_size: hug(), text: "", min_w: 0, text_align: "start", children: Vec::new(),
     rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
 }
 
 pub fn box_col(gap: int64, p: Insets) -> Box {
-  return Box { stroke_w: 0, stroke_c: 0, id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "column", gap: gap, pad: p, cross: "start", rtl: false,
+  return Box { stroke_w: 0, stroke_c: 0, id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "column", main: "start", gap: gap, pad: p, cross: "start", rtl: false,
     main_size: hug(), cross_size: hug(), text: "", min_w: 0, text_align: "start", children: Vec::new(),
     rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
 }
 
 pub fn leaf(text: string, w: Size, h: Size) -> Box {
-  return Box { stroke_w: 0, stroke_c: 0, id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", gap: 0, pad: pad(0), cross: "start", rtl: false,
+  return Box { stroke_w: 0, stroke_c: 0, id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", main: "start", gap: 0, pad: pad(0), cross: "start", rtl: false,
     main_size: w, cross_size: h, text: text, min_w: 0, text_align: "start", children: Vec::new(),
     rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
 }
@@ -463,9 +464,23 @@ fn layout_into(b: &mut Box) {
   var gaps: int64 = 0;
   if b.children.len() > 0 { gaps = b.gap * ((b.children.len() as int64) - 1); }
   let left = imax(0, main_avail - total_fixed - gaps);
+  // Main-axis alignment. "start" leaves the placement exactly as it was, which is why every
+  // existing tree draws the same pixels; the others move the whole run of children, and
+  // space_between spreads the slack between them. With one child space_between is "start":
+  // there is no gap to spread, and pretending otherwise would put a lone label in the middle.
+  var main_start: int64 = 0;
+  var main_extra: int64 = 0;
+  let nkids = b.children.len() as int64;
+  if b.main == "end" {
+    main_start = imax(0, left);
+  } else if b.main == "center" {
+    main_start = imax(0, left / 2);
+  } else if b.main == "space_between" && nkids > 1 {
+    main_extra = left / (nkids - 1);
+  }
 
   // pass 2: assign rects, then recurse
-  var pos: int64 = 0;
+  var pos: int64 = main_start;
   i = 0;
   while i < b.children.len() {
     var cm = nat[i];
@@ -516,7 +531,7 @@ fn layout_into(b: &mut Box) {
     // rows inside it stayed left-to-right, which is the left-anchored tree the device capture showed.
     if b.rtl { b.children[i].rtl = true; }
     layout_into(&mut b.children[i]);
-    pos = pos + cm + b.gap;
+    pos = pos + cm + b.gap + main_extra;
     i += 1;
   }
 }
