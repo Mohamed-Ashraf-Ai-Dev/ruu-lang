@@ -1,0 +1,12 @@
+// THE BASELINE THE PIN IS MEASURED OVER: the same program without the push loop. Every allocation
+// this makes is the runtime's own - os::args, the parse, the print - so the difference between it and
+// push_loop is what pushing n elements costs and nothing else. The compiler lane measured 8 / 12 / 15
+// growth allocations at 1,000 / 10,000 / 100,000 pushes over a Vec::new baseline, with 2 live blocks
+// at exit at every size; this fixture is how the pin re-derives that instead of remembering it.
+fn main() -> Result<()> {
+  let args = os::args(); let n = string::parse_int(args[0])? as int32;
+  var v: Vec<int32> = Vec::new();
+  v.push(0);
+  print("done base {n} {v.len()}");
+  return core::ok(());
+}
