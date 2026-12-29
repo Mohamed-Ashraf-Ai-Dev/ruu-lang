@@ -148,6 +148,7 @@ export class Ownership {
   // ---- driver ----
   program(program) {
     this.storingRefParams = computeStoringRefParams(program);
+    this.returnedRefParams = computeReturnedRefParams(program);
     for (const it of program.items) {
       if(it.type==='GlobalVar')this.fn({params:[],body:{type:'Block',stmts:[{type:'Let',name:'$global_init',init:it.value}],tail:null}});
       else if (it.type === 'Fn') this.fn(it);
@@ -708,6 +709,7 @@ export class Ownership {
           // would hold a reference to a parameter that dies with the call. Reading it in the same
           // frame stays legal, which is why the refusal is here and not at the store.
           this.returnFrameContainer(s.value);
+          this.returnRefThroughCall(s.value);
         }
         this.state.borrows = [];
         this.state.diverged = true;
@@ -962,6 +964,45 @@ export class Ownership {
   // `var v: Vec<&P> = Vec::new(); v.push(&p); return v;` - the callee's own container carrying a
   // borrow of a parameter out of the frame. Accepted until now, and on llvm the caller's read of it
   // segfaulted (exit 139) while the interpreter printed a value.
+  // A RETURN VALUE THAT IS AN AGGREGATE BUILT BY A CALLEE CAN CARRY A REFERENCE OUT OF THIS FRAME.
+  // `return make(&p)` with `fn make(p: &P) -> Holder` returns a struct whose field points at the
+  // parameter this call owns: at 2b926aaf0 that compiled and llvm printed an address (measured
+  // `read 140150935909952`) where the interpreter printed `read 7`. The return-site rule already
+  // refuses a borrow written into the aggregate HERE (`return Holder { p: &p }`); what it could not
+  // see was the same reference coming back out of a callee, which is what returnedRefParams says.
+  returnRefThroughCall(e) {
+    const seen = new Set();
+    const walk = (n) => {
+      if (!n || typeof n !== 'object' || seen.has(n)) return;
+      seen.add(n);
+      if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+      if (n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.args)) {
+        const cs = n.callee.resolvedSegs ?? n.callee.segments;
+        const key = Array.isArray(cs) ? cs.join('::') : cs;
+        const set = this.returnedRefParams?.get(key) ?? (Array.isArray(cs) && cs.length === 1 ? this.returnedRefParams?.get(cs[0]) : null);
+        if (set && set.size) {
+          for (const j of set) {
+            const a = n.args[j];
+            if (!a) continue;
+            const origin = this.frameBorrow(a);
+            if (!origin || !origin.place) continue;
+            const root = this.locals.get(origin.place.split('.')[0]);
+            if (!root || root.isGlobal || root.isRef) continue;
+            const pname = (this.curFn?.params ?? [])[j]?.name ?? `#${j}`;
+            this.report('E0703',
+              `cannot return what '${key}' builds from '${origin.place}': its parameter '${pname}' holds a reference into a place this call owns, so the aggregate would outlive the frame that owns that place`,
+              a);
+          }
+        }
+      }
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (v && typeof v === 'object') walk(v);
+      }
+    };
+    walk(e);
+  }
+
   returnFrameContainer(e) {
     let root = e;
     for (;;) {
@@ -1585,6 +1626,115 @@ function computeStoringRefParams(program) {
     }
   }
   return stores;
+}
+
+// WHICH PARAMETERS' REFERENCES A FUNCTION HANDS BACK INSIDE ITS RETURN VALUE, to a fixed point.
+// This is the set-valued sibling of computeStoringRefParams, and it exists because that one's
+// `returns` map is single-indexed: it answers "this function returns parameter 3", while an
+// aggregate can carry several parameters' references at once and the map has no way to say so.
+// Extending it would have been the wrong shape, not just the wrong size.
+//
+// The set is built from the references the returned value CONTAINS: a bare reference parameter,
+// a local bound from one, a field of an aggregate literal, an element of a tuple, and a call to a
+// function already in the set (its argument at that index). A reference the function creates into
+// its own frame - `return Holder { p: &q }` - is not this map's business: the return-site rule
+// already refuses it by name.
+function computeReturnedRefParams(program) {
+  const fns = new Map();
+  for (const it of program.items) {
+    if (it.type === 'Fn' && it.body) fns.set(it.name, it);
+    else if (it.type === 'Impl') {
+      for (const m of it.methods) {
+        if (!m.body) continue;
+        const owner = it.targetTy?.name ?? it.target;
+        fns.set(owner ? `${owner}::${m.name}` : m.name, m);
+      }
+    }
+  }
+  const out = new Map([...fns.keys()].map((k) => [k, new Set()]));
+  const returnsOf = (n) => {
+    const rets = [];
+    const seen = new Set();
+    const walk = (x) => {
+      if (!x || typeof x !== 'object' || seen.has(x)) return;
+      seen.add(x);
+      if (Array.isArray(x)) { for (const y of x) walk(y); return; }
+      if (x.type === 'Closure' || x.type === 'Fn') return;
+      if (x.type === 'Return') { rets.push(x.value ?? null); return; }
+      for (const [k, v] of Object.entries(x)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (v && typeof v === 'object') walk(v);
+      }
+    };
+    walk(n.body);
+    if (n.body.tail) rets.push(n.body.tail);
+    return rets;
+  };
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [key, f] of fns) {
+      const names = (f.params ?? []).map((p) => p.name);
+      const indexOfParam = (nm) => (nm === 'self' ? -1 : names.indexOf(nm));
+      const prov = new Map();
+      const addAll = (set, from) => { for (const i of from) set.add(i); };
+      const refsIn = (n) => {
+        const acc = new Set();
+        if (!n || typeof n !== 'object') return acc;
+        switch (n.type) {
+          case 'Path': {
+            if (Array.isArray(n.segments) && n.segments.length === 1) {
+              const i = indexOfParam(n.segments[0]);
+              if (i >= 0) acc.add(i);
+              else { const p = prov.get(n.segments[0]); if (p) addAll(acc, p); }
+            }
+            return acc;
+          }
+          case 'Paren': return refsIn(n.expr);
+          case 'Cast': return refsIn(n.expr ?? n.value);
+          case 'StructLit': { for (const fld of n.fields ?? []) addAll(acc, refsIn(fld.value)); return acc; }
+          case 'TupleLit': { for (const el of n.elems ?? []) addAll(acc, refsIn(el)); return acc; }
+          case 'Call': {
+            if (n.callee?.type !== 'Path' || !Array.isArray(n.args)) return acc;
+            const cs = n.callee.resolvedSegs ?? n.callee.segments;
+            const ck = Array.isArray(cs) ? cs.join('::') : cs;
+            const set = out.get(ck) ?? (Array.isArray(cs) && cs.length === 1 ? out.get(cs[0]) : null);
+            if (set && set.size) for (const j of set) if (n.args[j]) addAll(acc, refsIn(n.args[j]));
+            return acc;
+          }
+          default: return acc;
+        }
+      };
+      for (let again = true; again;) {
+        again = false;
+        const seenB = new Set();
+        const scan = (n) => {
+          if (!n || typeof n !== 'object' || seenB.has(n)) return;
+          seenB.add(n);
+          if (Array.isArray(n)) { for (const x of n) scan(x); return; }
+          if (n.type === 'Let' && typeof n.name === 'string' && n.init) {
+            const r = refsIn(n.init);
+            if (r.size) {
+              const cur = prov.get(n.name) ?? new Set();
+              const before = cur.size;
+              addAll(cur, r);
+              prov.set(n.name, cur);
+              if (cur.size !== before) again = true;
+            }
+          }
+          for (const [k, v] of Object.entries(n)) {
+            if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+            if (v && typeof v === 'object') scan(v);
+          }
+        };
+        scan(f.body);
+      }
+      const set = out.get(key);
+      for (const r of returnsOf(f)) {
+        for (const i of refsIn(r)) if (!set.has(i)) { set.add(i); changed = true; }
+      }
+    }
+  }
+  return out;
 }
 
 // Container methods that STORE the argument they are given.

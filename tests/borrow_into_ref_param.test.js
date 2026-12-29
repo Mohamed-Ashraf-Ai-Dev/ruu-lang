@@ -92,6 +92,23 @@ test('the completion does not refuse a container this frame owns', () => {
   assert.equal(r.stdout.trim(), 'inside 7');
 });
 
+test('an aggregate built by a callee does not carry a reference out of the frame', () => {
+  // At 2b926aaf0 this compiled and llvm printed an address where the interpreter printed 7. The
+  // return-site rule saw a borrow written into a returned aggregate and not the same reference
+  // coming back out of a callee; returnedRefParams is the set-valued summary that says which
+  // parameters a function hands back inside its return value.
+  const r = ruu('check', 'returned_holder.ruu');
+  assert.notEqual(r.status, 0, 'returned_holder.ruu was accepted: the returned-ref summary is not refusing it');
+  assert.match(r.stderr, /error\[E0703\]/);
+  assert.match(r.stderr, /cannot return what 'make' builds from 'p'/, `the message must name the callee and the place\n${r.stderr}`);
+});
+
+test('an aggregate holding a reference the caller owns is still accepted', () => {
+  const r = ruu('run', 'returned_holder_caller_owned.ruu');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'read 7');
+});
+
 test('the two destinations that were already refused still are', () => {
   for (const file of ['returned_store.ruu', 'module_var.ruu']) {
     const r = ruu('check', file);
