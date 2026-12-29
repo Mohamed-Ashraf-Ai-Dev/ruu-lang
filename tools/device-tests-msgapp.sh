@@ -18,25 +18,42 @@ mkdir -p "$OUT"
 
 state() { $ADB logcat -d -s Ruu:I | grep -o 'frame=[0-9]* screen=[0-9]* status=[^ ]* tap11=[0-9,]*' | tail -1; }
 
-# The seed is sealed with an AndroidKeyStore key that requires a fresh biometric, so on an AVD with
-# no enrolled fingerprint the app refuses to create an identity and says so. That is an emulator
-# fact, not an app failure: enrol if the image allows it, otherwise report the tap as untested
-# rather than as a red app.
+# The seed is sealed with an AndroidKeyStore key that requires a fresh biometric, so the app cannot
+# create an identity until the device has an enrolled fingerprint. On an emulator that means two
+# documented things and one that is not: the console command `finger touch <id>` injects a sensor
+# touch (Emulator console, `finger touch` / `finger remove`, SDK Tools 24.3+, API 23+), biometrics
+# need a secure lock screen, but ENROLMENT itself is documented only as a Settings flow - there is no
+# documented shell command that creates a fingerprint. So this asks the device whether a print exists
+# instead of trusting an exit code, and says `unverified` when it cannot tell.
+set_pin() { $ADB shell locksettings set-pin 1234 >/dev/null 2>&1; $ADB shell locksettings set-disabled false >/dev/null 2>&1; }
+enrolled_prints() { $ADB shell dumpsys fingerprint 2>/dev/null | grep -ciE 'enrolled|fingerprint id|FingerprintId' ; }
 enrol_fingerprint() {
-  $ADB shell settings put secure systemui.keyguard_requires_unlock 1 >/dev/null 2>&1
-  $ADB shell locksettings set-disabled false >/dev/null 2>&1
-  $ADB shell cmd fingerprint enroll 1 >/dev/null 2>&1 && return 0
-  $ADB shell am broadcast -a android.intent.action.SET_FINGERPRINT >/dev/null 2>&1 && return 0
-  return 1
+  set_pin
+  $ADB shell cmd fingerprint enroll 1 >/dev/null 2>&1
+  if [ "$(enrolled_prints)" -gt 0 ]; then return 0; fi
+  # The documented path: Settings > Security > Fingerprint, with the sensor fed from the console.
+  $ADB shell am start -a android.settings.FINGERPRINT_ENROLL >/dev/null 2>&1
+  sleep 3
+  i=0
+  while [ "$i" -lt 12 ]; do $ADB emu finger touch 1 >/dev/null 2>&1; sleep 1; i=$((i+1)); done
+  [ "$(enrolled_prints)" -gt 0 ]
 }
 BIOMETRIC=no
 if enrol_fingerprint; then BIOMETRIC=yes; fi
-echo "biometric=$BIOMETRIC"
+echo "biometric=$BIOMETRIC enrolled_prints=$(enrolled_prints)"
 
 $ADB shell am force-stop $PKG >/dev/null 2>&1
 $ADB logcat -c >/dev/null 2>&1
 $ADB shell am start -n "$PKG/.MainActivity" >/dev/null 2>&1
 sleep 4
+# The identity screen blocks on a Keystore key that needs a fresh fingerprint, so the prompt is up
+# while the app waits: inject a touch here, then removal, which is what a person would do.
+if [ "$BIOMETRIC" = "yes" ]; then
+  $ADB emu finger touch 1 >/dev/null 2>&1
+  sleep 1
+  $ADB emu finger remove >/dev/null 2>&1
+  sleep 1
+fi
 
 $ADB exec-out screencap -p > "$OUT/identity.png"
 
@@ -58,7 +75,7 @@ case "$S1" in
   *)
     if [ "$BIOMETRIC" = "no" ]; then
       echo "biometric unavailable, identity not created, tap untested"
-      echo "SKIP (not a pass and not a failure: the emulator has no fingerprint to seal the seed with)"
+      echo "SKIP the tap and the friends screen were NOT tested, and the screenshot is of the identity screen rather than of a working app: this emulator has no enrolled fingerprint, so the seed cannot be sealed and nothing past the identity screen can be exercised. Not a pass and not a failure - the app is not broken, the runner is unequipped."
       exit 0
     fi
     echo "FAIL the app did not open on the identity screen"; exit 1;;

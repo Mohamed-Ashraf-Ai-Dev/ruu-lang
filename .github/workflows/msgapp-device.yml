@@ -201,14 +201,22 @@ jobs:
             echo
             echo "ref \`$WANT_REF\`, example \`$WANT_EXAMPLE\`, head \`$(git rev-parse HEAD)\`"
             echo
+            # THE BIOMETRIC PROBE, OUTSIDE THE LOG BLOCK. A SKIP that says the runner was unequipped
+            # has to be evidenced rather than asserted, and the evidence is the device's own answer
+            # to `dumpsys fingerprint`, not the exit code of a shell command that claims to enrol.
+            probe=$(grep -m1 '^biometric=' "$OUT/script.log" 2>/dev/null || echo 'biometric=unknown (no script log)')
+            echo "**Biometric probe.** \`$probe\` - read from the device with \`dumpsys fingerprint\`, not from an enrolment command's exit code."
+            echo
             echo '```'
             cat "$OUT/script.log" 2>/dev/null || echo "(no script log: the device step did not run)"
             echo '```'
             echo
             echo "**What these numbers are.** An emulator reading, drawn through SwiftShader with no"
             echo "Vulkan device. They answer \"does it run, and does its memory grow between launch and"
-            echo "300 drawn frames\". They are not evidence about how fast the app is on a phone, and"
-            echo "they must not be reported as if they were."
+            echo "the end of the tap sequence\". The frame count is a count of CHANGES, not a rate:"
+            echo "this app redraws when something changes, so an idle screen prints nothing and a"
+            echo "frame rate computed from it would be a number about the script, not the app. They are"
+            echo "not evidence about how fast the app is on a phone, and must not be reported as if."
             echo
             echo "**Biometric.** If the run says \`biometric=no\`, the AVD has no fingerprint to seal the"
             echo "seed with, the identity is not created, and the tap is UNTESTED. That is a SKIP, not a"
