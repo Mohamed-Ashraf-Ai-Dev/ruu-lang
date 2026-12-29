@@ -61,10 +61,6 @@ fn await_word(id: int64, ms: int64) -> string {
   return "";
 }
 
-fn app_dir() -> string {
-  return os::env("GFX_DIR") ?? "";
-}
-
 fn main() {
   match channel::biokey_state("ruu-probe") {
     Ok(s) => { line("state0", s); }
@@ -79,12 +75,16 @@ fn main() {
     Err(e) => { line("state1", err_of(e)); }
   }
 
-  let d = app_dir();
+  // Relative paths, the same ones the seal and open calls use: on a device they resolve inside
+  // the app's own files directory. An earlier version built the path from GFX_DIR, which is the
+  // host shim's variable and is unset on a phone - so the plaintext would have gone to
+  // "/biokey_in.txt" and the seal would have failed with a file error before reaching the
+  // prompt, which is a failure a reader has to explain rather than a measurement.
   let src = "biokey_in.txt";
   let sealed = "biokey_sealed.bin";
   let opened = "biokey_out.txt";
   let text = "ruu biokey probe 25 December 2026";
-  match fs::write_text(d + "/" + src, text) {
+  match fs::write_text("files/" + src, text) {
     Ok(_) => { }
     Err(e) => { line("write", err_of(e)); }
   }
@@ -103,7 +103,7 @@ fn main() {
                 let w2 = await_word(2, 25000);
                 line("open_word", w2);
                 if string::starts_with(w2, "opened ") {
-                  match fs::read_text(d + "/" + opened) {
+                  match fs::read_text("files/" + opened) {
                     Ok(back) => { line("same", to_string(back == text)); }
                     Err(e) => { line("same", err_of(e)); }
                   }

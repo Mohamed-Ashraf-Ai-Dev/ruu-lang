@@ -114,6 +114,21 @@ say "== $PKG on sdk $( "$ADB" shell getprop ro.build.version.sdk 2>/dev/null | t
 say "== permissions this APK declares:"
 "$ADB" shell dumpsys package "$PKG" 2>/dev/null | grep -A6 'requested permissions' | head -8 | tee -a "$LOG" || true
 
+# AN ENROLLED FINGERPRINT IS OPTIONAL AND ASKED FOR BY NAME. An emulator boots with nothing
+# enrolled, so the prompt answers "unavailable" - a real answer, and the one this row reports by
+# default. RUU_BIOMETRIC_ENROLL=1 drives tools/device-biometric-enroll.sh first, so the success path
+# (a key that seals and opens) can be exercised. A failed enrollment is a NOTE and not a FAIL: the
+# row still measures the prompt's answer, and a setup step that breaks should not erase a
+# measurement - it should say it did not happen.
+if [ "${RUU_BIOMETRIC_ENROLL:-0}" = "1" ]; then
+  say "== enrolling a fingerprint first (RUU_BIOMETRIC_ENROLL=1)"
+  if bash "$(dirname "$0")/device-biometric-enroll.sh" 2>&1 | tee -a "$LOG"; then
+    say "   enrollment driven; whether it took is the program's answer below"
+  else
+    say "NOTE: the fingerprint enrollment did not complete, so the prompt will most likely answer 'unavailable'. The measurement below still stands."
+  fi
+fi
+
 "$ADB" logcat -c >/dev/null 2>&1 || true
 "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1 || true
 "$ADB" shell "run-as $PKG sh -c 'echo program > files/autorun.txt'" >/dev/null 2>&1 || \
@@ -140,6 +155,7 @@ case "$create" in
   created\ *) pass "the keystore created the key ($create)" ;;
   exists\ *)  pass "the key was already there ($create), which is the documented second-run answer" ;;
   ERR*security*|ERR*Security*) fail "the keystore refused the key: $create - if this names USE_BIOMETRIC, the manifest owes that permission" ;;
+  ERR*no_dir*|ERR*unknown_service*|ERR*unknown*) fail "the wrapper cannot serve biokey at all ($create): the channel directory or the service is missing, so this is a stale wrapper and not an answer about the keystore" ;;
   ERR*)      fail "biokey_create answered '$create'" ;;
   *)         fail "biokey_create answered '$create'" ;;
 esac

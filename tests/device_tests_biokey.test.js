@@ -27,6 +27,13 @@ const REFUSED = lines([
   'state0=nokey', 'create=ERR channel::biokey java.lang.SecurityException: Must have USE_BIOMETRIC permission.',
   'state1=nokey', 'seal=ERR channel::biokey no key', 'ready=1',
 ]);
+const NO_WRAPPER = lines([
+  'state0=ERR channel::no_dir GFX_DIR is not set: not running inside the Android wrapper',
+  'create=ERR channel::no_dir GFX_DIR is not set: not running inside the Android wrapper',
+  'state1=ERR channel::no_dir GFX_DIR is not set: not running inside the Android wrapper',
+  'seal=ERR channel::no_dir GFX_DIR is not set: not running inside the Android wrapper',
+  'ready=1',
+]);
 const LOST = lines([
   'state0=nokey', 'create=created ruu-probe', 'state1=key',
   'seal=asked 1', 'seal_word=sealed 42',
@@ -46,6 +53,7 @@ case "$*" in
       nobio) printf '%s\\n' '${NO_BIOMETRIC.replace(/\n/g, "' '")}' ;;
       refused) printf '%s\\n' '${REFUSED.replace(/\n/g, "' '")}' ;;
       lost) printf '%s\\n' '${LOST.replace(/\n/g, "' '")}' ;;
+      nowrapper) printf '%s\\n' '${NO_WRAPPER.replace(/\n/g, "' '")}' ;;
       silent) : ;;
     esac ;;
   *) : ;;
@@ -66,6 +74,12 @@ function run(mode, extraEnv = {}) {
   });
   return { code: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
+
+test('a wrapper that cannot serve biokey is named as a stale wrapper, not as a keystore answer', () => {
+  const r = run('nowrapper');
+  assert.notEqual(r.code, 0, r.stdout);
+  assert.match(r.stdout, /FAIL: the wrapper cannot serve biokey at all \(ERR channel::no_dir GFX_DIR is not set: not running inside the Android wrapper\): the channel directory or the service is missing, so this is a stale wrapper and not an answer about the keystore/);
+});
 
 test('a key created, sealed, opened and compared is a pass', () => {
   const r = run('sealed');
