@@ -349,12 +349,21 @@ drawn (kitdraw.ruu:129) only when one of these is missing:
 A bold leaf draws with the bold pair when the app shipped one (`build3`) and with the regular face
 when it did not; it does not fall back to the bitmap.
 
-Two things this path does NOT do, so you can see them before they surprise you. Direction is chosen
-once per BOX, so a mixed label - "3 رسائل", "WhatsApp ١٢" - is drawn as one run in one direction; split
-it into two boxes if the runs matter. And the kit has no device scale factor: `current_px` is the px
-you passed, so a canvas laid out at 360 logical pixels and blitted up by k renders the text at the
-logical size and upscales it, which is soft on any screen above k=1. Lay the tree out at device pixels
-and pass the device px if you want the glyphs drawn at the screen's own resolution.
+Two things this path does NOT do, so you can see them before they surprise you.
+
+THE FACE IS PER BOX, NOT PER RUN. `draw_label_with` passes one face for the whole label - `fr` for a
+right-to-left label, `fl` for a left-to-right one - and the shaper's bidi pass then splits the runs and
+draws each in the correct order with that one face. The order is right; the FACE is not. An
+Arabic-dominant label such as "WhatsApp 3 رسائل" draws its Latin words in the Arabic face (cosmetic -
+the wrong typeface). An LTR-dominant label containing an Arabic word is not cosmetic: "Hello مرحبا"
+draws the Arabic run with the Latin face, whose subset carries no Arabic, and the word comes out as
+FIVE EMPTY BOXES. Rendered and measured, not inferred. If a label mixes scripts, give it the box whose
+direction matches the script you cannot afford to lose, or split it into two boxes - one per face.
+
+AND THE KIT HAS NO DEVICE SCALE FACTOR. `current_px` is the px you passed, so a canvas laid out at 360
+logical pixels and blitted up by k renders the text at the logical size and upscales it, which is soft
+on any screen above k=1. Lay the tree out at device pixels and pass the device px if you want the
+glyphs drawn at the screen's own resolution.
 
 ### Coordinates: what you draw at is what you hit at
 
