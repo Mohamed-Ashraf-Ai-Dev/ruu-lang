@@ -1,0 +1,21 @@
+// The command line over msgcore: the same calls the screens make.
+import msgcore;
+
+fn arg_at(args: &Vec<string>, i: uint64) -> string {
+  let g = args.get(i);
+  match g { some(s) => { return s; } none => { return ""; } }
+}
+
+fn main() -> Result<bool> {
+  let args = os::args();
+  if args.len() == 0 { return core::err("msg::usage", "init|invite|accept|requests|approve|send|recv"); }
+  let cmd = args[0];
+  if cmd == "init" { return msgcore::cmd_init(arg_at(&args, 1)); }
+  if cmd == "invite" { return msgcore::cmd_invite(); }
+  if cmd == "accept" { return msgcore::cmd_accept(arg_at(&args, 1)); }
+  if cmd == "requests" { return msgcore::cmd_requests(); }
+  if cmd == "approve" { return msgcore::cmd_approve(arg_at(&args, 1)); }
+  if cmd == "send" { return msgcore::cmd_send(arg_at(&args, 1), arg_at(&args, 2)); }
+  if cmd == "recv" { return msgcore::cmd_recv(); }
+  return core::err("msg::usage", "unknown command " + cmd);
+}

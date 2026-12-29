@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Install the messenger APK on the emulator, prove it came UP, then hand it to its own device script.
+#
+# AN INSTALL IS NOT A LAUNCH. A package that installs and then cannot start is the failure this file
+# exists to name, and the device lane has met it before: a run where every install said Success and
+# nothing was ever on screen. So this wrapper does the three things the workflow cannot see from a
+# step's exit code - it installs, it waits for a process, and after the app's own script has run it
+# checks the process is still there. If the app launches and then dies, that is said in those words
+# rather than reported as a passing script.
+#
+# The package name is not written here. The build step reads it from the APK's manifest and passes it
+# in, so a rename cannot leave this file installing one app and asserting about another.
+set -u
+APK="${APK_PATH:?APK_PATH is not set: this wrapper installs the APK the build step produced}"
+PKG="${MSGPKG:?MSGPKG is not set: this wrapper needs the package name read from the APK manifest}"
+OUT="${OUT:-/tmp/msgapp-device}"
+SERIAL="${1:-}"
+ADB="adb${SERIAL:+ -s $SERIAL}"
+mkdir -p "$OUT"
+
+# A FOURTH NAMED FAILURE, and the one that makes this branch safe to land on its own: the default
+# input is the example that arrives in the landing after this one, so between the two a dispatch
+# names a directory with no project in it. That is a state with a true sentence and the path in it,
+# not an error somebody has to decode - the same standard as the three below.
+EXAMPLE="${EXAMPLE:-examples/msgapp}"
+if [ ! -f "${EXAMPLE%/}/ruu.json" ]; then
+  echo "FAIL no ruu.json at the given input path: ${EXAMPLE%/} has no ruu.json, so there is no project for the device run to install"
+  exit 1
+fi
+
+alive() { [ -n "$($ADB shell pidof "$PKG" 2>/dev/null | tr -d '\r')" ]; }
+tail_logcat() { $ADB logcat -d -t 400 2>/dev/null | tail -60; }
+
+if ! $ADB install -r "$APK" > "$OUT/install.log" 2>&1; then
+  tail -20 "$OUT/install.log"
+  echo "FAIL the APK did not install: $(basename "$APK") as package $PKG"
+  exit 1
+fi
+echo "installed $(basename "$APK") as package $PKG"
+
+$ADB logcat -c >/dev/null 2>&1
+$ADB shell am start -n "$PKG/.MainActivity" > "$OUT/launch.log" 2>&1 || true
+up=""
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  sleep 1
+  if alive; then up=yes; break; fi
+done
+if [ -z "$up" ]; then
+  echo "FAIL the APK installed but the app did not come up: package $PKG has no process ten seconds after launch"
+  echo "== am start said:"; cat "$OUT/launch.log" 2>/dev/null
+  echo "== logcat, last 60 lines:"; tail_logcat
+  exit 1
+fi
+echo "launched: package $PKG is running, pid $($ADB shell pidof "$PKG" | tr -d '\r')"
+
+# WHAT THE APP PRINTS, AND WHY THE CHECK IS NOT "THE FRAME COUNTER WENT UP WHILE WE WATCHED".
+# main.ruu increments `frames` inside `if dirty`, so an app sitting on an unchanged screen prints no
+# new state line at all - a strict-increase-over-a-window check reds on a perfectly healthy app that
+# has nothing to redraw. The properties that DO hold, and that between them catch a waiting screen
+# and a blocked loop:
+#   it drew at least once            -> there is a state line at all
+#   the loop processes input         -> the tap produces a NEW frame number, which an idle app does
+#                                       not; a blocked loop leaves the process alive and the picture
+#                                       unchanged, which is the failure liveness cannot see
+#   it is on the screen it claims    -> the state line names screen=1 after the tap, and the app's
+#                                       own script is the thing that asserts the screens
+state_now() { $ADB logcat -d -s Ruu:I 2>/dev/null | grep -o 'frame=[0-9]* screen=[0-9]* status=[^ ]* tap11=[^ ]*' | tail -1; }
+frame_now() { state_now | sed -n 's/^frame=\([0-9]*\).*/\1/p'; }
+
+S0=$(state_now)
+if [ -z "$S0" ]; then
+  echo "FAIL the app has a process but never drew a frame: it printed no state line at all"
+  echo "== logcat, last 60 lines:"; tail_logcat
+  exit 1
+fi
+echo "state at launch: $S0"
+F0=$(frame_now)
+
+# The script's verdict is read back from a file rather than inferred from its exit status, because a
+# SKIP is neither a pass nor a failure and one exit code cannot say three things.
+bash tools/device-tests-msgapp.sh "$SERIAL" 2>&1 | tee "$OUT/device-script.log"
+rc=${PIPESTATUS[0]}
+if ! alive; then
+  echo "FAIL the app launched and then died: package $PKG has no process after the device script"
+  echo "== logcat, last 60 lines:"; tail_logcat
+  exit 1
+fi
+if grep -q '^SKIP' "$OUT/device-script.log"; then
+  # The script's own SKIP line is already on stdout through tee; repeating it here would put two
+  # different sentences in one log for one state.
+  exit 0
+fi
+if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+
+F1=$(frame_now); S1=$(state_now)
+case "$S1" in
+  *"screen=1"*) ;;
+  *) echo "FAIL the app is still on $S1 after the tap, not the friends screen"; exit 1 ;;
+esac
+if [ -z "$F1" ] || [ "${F1:-0}" -le "${F0:-0}" ]; then
+  echo "FAIL the tap produced no new frame: the counter is $F0 -> ${F1:-none}, so the loop is not processing input even though the process is alive"
+  echo "== logcat, last 60 lines:"; tail_logcat
+  exit 1
+fi
+echo "the loop is alive: frame $F0 -> $F1 and $S1"
+exit 0

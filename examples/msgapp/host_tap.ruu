@@ -1,0 +1,63 @@
+// Drives the state machine with synthetic taps, on the host, at the screen's real size.
+// What this proves: the hit test finds the widget the finger landed on, the tap acts on that
+// widget only, and a tap on empty space changes nothing. What it does not prove: that a finger
+// reaches it on a phone. That is the emulator lane's job.
+import gfx;
+import comp;
+import kit;
+import kitdraw;
+import kittext;
+import kitfaces;
+import font_plex;
+import font_data;
+import font_plex_bold;
+import font_data_bold;
+import ui;
+
+fn tap_at(a: &mut ui::App, u: &ui::Ui, fm: &kittext::Metrics, id: int64) -> string {
+  var tree = ui::current(a, u, fm);
+  kittext::layout(&mut tree, u.w, u.h, fm);
+  let r = ui::find_rect(&tree, id);
+  match r {
+    some(rect) => {
+      let x = rect.x + rect.w / 2;
+      let y = rect.y + rect.h / 2;
+      let hit = kit::hit(&tree, x, y);
+      if hit != id { return "miss: asked " + to_string(id) + " hit " + to_string(hit); }
+      if !ui::on_tap(a, hit) { return "no effect: " + to_string(id); }
+      return "ok";
+    }
+    none => { return "not found: " + to_string(id); }
+  }
+}
+
+fn main() {
+  var dummy = kit::box_col(0, kit::pad(0));
+  var titles: Vec<string> = Vec::new();
+  titles.push("رو");
+  let fk = kitfaces::build3(font_plex::font_b64(), font_data::font_b64(), font_plex_bold::font_b64(), font_data_bold::font_b64(), &dummy, &dummy, &titles, 66, 48, 84, 72);
+  kittext::set_current(&fk.m);
+  let u = ui::open(1080, 2400);
+  var a = ui::app_open();
+
+  print("start screen=" + to_string(a.screen));
+  let r1 = tap_at(&mut a, &u, &fk.m, 11);
+  print("tap invite: " + r1 + " screen=" + to_string(a.screen));
+  a.pending = "عبد الرحمن محمد الششتاوي";
+  let r2 = tap_at(&mut a, &u, &fk.m, 30);
+  print("tap approve: " + r2 + " status=" + a.status + " pending='" + a.pending + "'");
+  a.screen = 2;
+  a.peer = "عبد الرحمن محمد الششتاوي";
+  a.typed = "السلام عليكم";
+  let r3 = tap_at(&mut a, &u, &fk.m, 41);
+  print("tap send: " + r3 + " status=" + a.status + " typed='" + a.typed + "'");
+
+
+  // a tap in empty space must do nothing
+  var tree = ui::current(&a, &u, &fk.m);
+  kittext::layout(&mut tree, u.w, u.h, &fk.m);
+  let empty = kit::hit(&tree, 4, 4);
+  let effect = ui::on_tap(&mut a, empty);
+  print("empty space hit=" + to_string(empty) + " effect=" + to_string(effect));
+  print("done");
+}

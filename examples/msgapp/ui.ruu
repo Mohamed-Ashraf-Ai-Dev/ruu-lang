@@ -1,0 +1,470 @@
+// The three screens, light, in the official Android (Material 3) direction he approved on the
+// naql app: a light surface, a real top app bar, filled and tonal buttons with rounded ends,
+// cards with a soft elevation, and text at sizes a thumb can read. No faded text anywhere:
+// secondary text is on-surface-variant (#49454F), not a low-alpha grey.
+import kit;
+import kittext;
+import msgcore;
+
+// Material 3 baseline light tokens. Written as rgb() so a wrong hand-computed number cannot
+// turn a colour into something else: these are the exact values of the M3 light scheme.
+fn rgb(r: int64, g: int64, b: int64) -> int64 { return r * 65536 + g * 256 + b; }
+
+fn SURFACE() -> int64 { return rgb(255, 255, 255); }        // #FFFFFF
+fn BG() -> int64 { return rgb(247, 242, 250); }             // #F7F2FA
+fn ON_SURFACE() -> int64 { return rgb(29, 27, 32); }        // #1D1B20
+fn ON_SURFACE_VAR() -> int64 { return rgb(73, 69, 79); }    // #49454F
+fn PRIMARY() -> int64 { return rgb(103, 80, 164); }         // #6750A4
+fn ON_PRIMARY() -> int64 { return rgb(255, 255, 255); }     // #FFFFFF
+fn PRIMARY_CONT() -> int64 { return rgb(234, 221, 255); }   // #EADDFF
+fn ON_PRIMARY_CONT() -> int64 { return rgb(33, 0, 93); }    // #21005D
+fn SURFACE_VAR() -> int64 { return rgb(230, 224, 233); }    // #E6E0E9
+fn OUTLINE_VAR() -> int64 { return rgb(202, 196, 208); }    // #CAC4D0
+fn SECONDARY_CONT() -> int64 { return rgb(232, 222, 248); } // #E8DEF8
+
+pub struct Ui {
+  pub w: int64,
+  pub h: int64,
+}
+
+pub fn open(w: int64, h: int64) -> Ui {
+  return Ui { w: w, h: h };
+}
+
+fn S(u: &Ui, v: int64) -> int64 { return v * u.w / 360; }
+
+fn text_box(s: string, color: int64, px_ignored: int64) -> kit::Box {
+  var b = kit::leaf(s, kit::hug(), kit::hug());
+  b.fg = color;
+  return b;
+}
+
+// A top app bar: 64dp of surface, the title at 22sp, and a hairline under it.
+fn appbar(u: &Ui, title: string) -> kit::Box {
+  var bar = kit::box_row(0, kit::pad2(S(u, 16), 0));
+  bar.main_size = kit::fixed(S(u, 64));
+  bar.cross_size = kit::fill(1);
+  bar.cross = "center";
+  bar.bg = SURFACE();
+  var t = text_box(title, ON_SURFACE(), 22);
+  t.text_align = "start";
+  kit::add(&mut bar, t);
+  return bar;
+}
+
+fn hairline(u: &Ui) -> kit::Box {
+  var l = kit::box_row(0, kit::pad(0));
+  l.main_size = kit::fixed(S(u, 1));
+  l.cross_size = kit::fill(1);
+  l.bg = OUTLINE_VAR();
+  return l;
+}
+
+fn surface_card(u: &Ui, body: kit::Box, pad: int64) -> kit::Box {
+  var o = kit::card(body, S(u, 16), 2);
+  o.bg = SURFACE();
+  o.sh_color = 24;
+  o.pad = kit::pad(S(u, pad));
+  o.cross_size = kit::fill(1);
+  return o;
+}
+
+// A Material filled button: primary, white label, fully rounded ends, 48dp tall.
+fn filled(u: &Ui, label: string, id: int64) -> kit::Box {
+  var l = kit::leaf(label, kit::hug(), kit::hug());
+  l.fg = ON_PRIMARY();
+  l.text_align = "center";
+  l.pad = kit::pad2(S(u, 24), 0);
+  var row = kit::box_row(0, kit::pad(0));
+  row.main_size = kit::fixed(S(u, 48));
+  row.cross_size = kit::fill(1);
+  row.cross = "center";
+  kit::add(&mut row, l);
+  var o = kit::widget(row, id, PRIMARY(), ON_PRIMARY());
+  o.radius = S(u, 24);
+  return o;
+}
+
+// The primary action: filled, rounded ends, hugging its label, 48dp tall.
+fn filled_fit(u: &Ui, label: string, id: int64) -> kit::Box {
+  var l = kit::leaf(label, kit::hug(), kit::hug());
+  l.fg = ON_PRIMARY();
+  l.pad = kit::pad2(S(u, 24), 0);
+  var row = kit::box_row(0, kit::pad(0));
+  row.main_size = kit::fixed(S(u, 48));
+  row.cross_size = kit::hug();
+  row.cross = "center";
+  kit::add(&mut row, l);
+  var o = kit::widget(row, id, PRIMARY(), ON_PRIMARY());
+  o.radius = S(u, 24);
+  return o;
+}
+
+// The quieter action: no fill, the primary colour as ink, 40dp, a step smaller.
+fn text_button(u: &Ui, label: string, id: int64) -> kit::Box {
+  var l = kit::leaf(label, kit::hug(), kit::hug());
+  l.fg = PRIMARY();
+  l.pad = kit::pad2(S(u, 12), 0);
+  var row = kit::box_row(0, kit::pad(0));
+  row.main_size = kit::fixed(S(u, 40));
+  row.cross_size = kit::hug();
+  row.cross = "center";
+  kit::add(&mut row, l);
+  return kit::widget(row, id, -1, PRIMARY());
+}
+
+// The same two actions, sized for a row: the width hugs the label, the height is the touch target.
+fn filled_row(u: &Ui, label: string, id: int64) -> kit::Box {
+  var l = kit::leaf(label, kit::hug(), kit::hug());
+  l.fg = ON_PRIMARY();
+  l.pad = kit::pad2(S(u, 24), 0);
+  var row = kit::box_row(0, kit::pad(0));
+  row.main_size = kit::hug();
+  row.cross_size = kit::fixed(S(u, 48));
+  row.cross = "center";
+  kit::add(&mut row, l);
+  var o = kit::widget(row, id, PRIMARY(), ON_PRIMARY());
+  o.radius = S(u, 24);
+  return o;
+}
+
+// A field that takes the width of its row and keeps the 56dp touch height.
+fn field_row(u: &Ui, placeholder: string, id: int64) -> kit::Box {
+  var l = kit::leaf(placeholder, kit::hug(), kit::hug());
+  l.fg = ON_SURFACE_VAR();
+  l.pad = kit::pad2(S(u, 16), 0);
+  var row = kit::box_row(0, kit::pad(0));
+  row.main_size = kit::fill(1);
+  row.cross_size = kit::fixed(S(u, 56));
+  row.cross = "center";
+  kit::add(&mut row, l);
+  var o = kit::widget(row, id, SURFACE_VAR(), ON_SURFACE());
+  o.radius = S(u, 24);
+  return o;
+}
+
+// A filled tonal button: secondary container, on-surface label, same shape.
+fn tonal(u: &Ui, label: string, id: int64) -> kit::Box {
+  var l = kit::leaf(label, kit::hug(), kit::hug());
+  l.fg = ON_SURFACE();
+  l.text_align = "center";
+  l.pad = kit::pad2(S(u, 20), 0);
+  var row = kit::box_row(0, kit::pad(0));
+  row.main_size = kit::fixed(S(u, 48));
+  row.cross_size = kit::fill(1);
+  row.cross = "center";
+  kit::add(&mut row, l);
+  var o = kit::widget(row, id, SECONDARY_CONT(), ON_SURFACE());
+  o.radius = S(u, 24);
+  return o;
+}
+
+// A filled text field: 56dp of surface-variant, 16dp of padding, placeholder in
+// on-surface-variant, which is a readable grey rather than a faded one.
+fn field(u: &Ui, placeholder: string, id: int64) -> kit::Box {
+  var l = kit::leaf(placeholder, kit::hug(), kit::hug());
+  l.fg = ON_SURFACE_VAR();
+  l.pad = kit::pad2(S(u, 16), 0);
+  var row = kit::box_row(0, kit::pad(0));
+  row.main_size = kit::fixed(S(u, 56));
+  row.cross_size = kit::fill(1);
+  row.cross = "center";
+  kit::add(&mut row, l);
+  var o = kit::widget(row, id, SURFACE_VAR(), ON_SURFACE());
+  o.radius = S(u, 8);
+  return o;
+}
+
+fn if_side(mine: bool) -> string {
+  if mine { return "end"; }
+  return "start";
+}
+
+fn if_color(cond: bool, a: int64, b: int64) -> int64 {
+  if cond { return a; }
+  return b;
+}
+
+// A bubble sits on its own side: incoming at the start (right in Arabic), outgoing at the end.
+// The row is full width and its cross alignment does the placing, so no spacer is needed and the
+// bubble cannot drift when the text inside it grows.
+fn side_row(u: &Ui, bubble: kit::Box, mine: bool) -> kit::Box {
+  var row = kit::box_row(0, kit::pad(0));
+  row.main_size = kit::hug();
+  row.cross_size = kit::fill(1);
+  row.rtl = true;
+  row.cross = "start";
+  // The main axis does the placing: incoming sits at the start (right in Arabic), mine at the end.
+  // No spacer, so nothing depends on a fill child resolving its slack.
+  row.main = if_side(mine);
+  kit::add(&mut row, bubble);
+  return row;
+}
+
+fn page(u: &Ui, title: string) -> kit::Box {
+  var col = kit::box_col(S(u, 16), kit::pad(0));
+  col.rtl = true;
+  col.cross_size = kit::fill(1);
+  kit::add(&mut col, appbar(u, title));
+  kit::add(&mut col, hairline(u));
+  return col;
+}
+
+fn body_pad() -> kit::Insets { return kit::pad2(0, 0); }
+
+// 1. Identity: the one screen. A clear top (what this app is), a middle that is the one
+// thing it is about (the key), and a bottom where the thumb goes (copy, invite). Material 3
+// on a light surface: primary container for the key panel, one filled button that is the
+// primary action, one text button that is quieter and smaller, four type sizes.
+pub fn screen_identity(u: &Ui, fm: &kittext::Metrics) -> kit::Box {
+  var col = kit::box_col(0, kit::pad(0));
+  col.rtl = true;
+  col.cross_size = kit::fill(1);
+
+  // top: the app, at title size, with one line under it saying what it is
+  var head = kit::box_col(S(u, 6), kit::pad2(S(u, 24), S(u, 24)));
+  head.cross_size = kit::fill(1);
+  var title = text_box("رو", ON_SURFACE(), 32);
+  title.bold = true;
+  title.main_size = kit::fixed(S(u, 40));
+  kit::add(&mut head, title);
+  kit::add(&mut head, text_box("رسائل مشفّرة على جهازك", ON_SURFACE_VAR(), 14));
+  kit::add(&mut col, head);
+
+  var air1 = kit::box_row(0, kit::pad(0));
+  air1.main_size = kit::fill(1);
+  air1.cross_size = kit::fill(1);
+  kit::add(&mut col, air1);
+
+  // middle: the key, in its own container, because it is the thing being handled here
+  var panel = kit::box_col(S(u, 10), kit::pad2(S(u, 20), S(u, 20)));
+  panel.cross_size = kit::fill(1);
+  panel.bg = PRIMARY_CONT();
+  panel.radius = S(u, 24);
+  kit::add(&mut panel, text_box("مفتاحك العام", ON_PRIMARY_CONT(), 14));
+  var code = "";
+  let m = msgcore::me();
+  match m {
+    some(me) => { code = me.pub_hex; }
+    none => { code = "(لا يوجد مفتاح بعد)"; }
+  }
+  var i: int64 = 0;
+  while i < 64 && i < string::char_len(code) as int64 {
+    var r = text_box(slice16(code, i), ON_PRIMARY_CONT(), 18);
+    r.main_size = kit::fixed(S(u, 24));
+    kit::add(&mut panel, r);
+    i += 16;
+  }
+  var panel_wrap = kit::box_col(0, kit::pad2(S(u, 24), 0));
+  panel_wrap.cross_size = kit::fill(1);
+  kit::add(&mut panel_wrap, panel);
+  kit::add(&mut col, panel_wrap);
+
+  // a spacer, so the action block sits at the bottom where the thumb is
+  var spacer = kit::box_row(0, kit::pad(0));
+  spacer.main_size = kit::fill(1);
+  spacer.cross_size = kit::fill(1);
+  kit::add(&mut col, spacer);
+
+  // the measure of the sentence is set by hand: two short lines, not the width of the glass
+  var words = kit::box_col(S(u, 4), kit::pad2(S(u, 24), 0));
+  words.cross_size = kit::fill(1);
+  // One paragraph, wrapped by the kit at a measure of 300dp: nothing here is hand-broken.
+  var l1 = text_box("شارك المفتاح مع من تثق به. لا رقم هاتف، ولا بريد.", ON_SURFACE_VAR(), 14);
+  kittext::wrap_leaf(&mut l1, fm, S(u, 300));
+  kit::add(&mut words, l1);
+  kit::add(&mut col, words);
+
+  // bottom: one primary action, one quieter one, and room to breathe
+  var actions = kit::box_col(S(u, 8), kit::pad2(S(u, 24), S(u, 24)));
+  actions.cross_size = kit::fill(1);
+  kit::add(&mut actions, filled_fit(u, "نسخ المفتاح", 10));
+  kit::add(&mut actions, text_button(u, "دعوة صديق جديد", 11));
+  kit::add(&mut col, actions);
+  return col;
+}
+
+fn slice16(s: string, at: int64) -> string {
+  let part = string::slice(s, at as uint64, (at + 16) as uint64);
+  match part { Ok(x) => { return x; } Err(e) => { return ""; } }
+}
+
+// The approved vocabulary, reused: a title block at the top, containers at radius 24 with 20dp
+// padding, one primary action and one quieter one, and the same four sizes.
+fn title_block(u: &Ui, title: string, subtitle: string, fm: &kittext::Metrics) -> kit::Box {
+  var head = kit::box_col(S(u, 6), kit::pad2(S(u, 24), S(u, 24)));
+  head.cross_size = kit::fill(1);
+  var t = text_box(title, ON_SURFACE(), 32);
+  t.bold = true;
+  t.main_size = kit::fixed(S(u, 40));
+  kittext::wrap_leaf(&mut t, fm, S(u, 300));
+  kit::add(&mut head, t);
+  if subtitle != "" {
+    var st = text_box(subtitle, ON_SURFACE_VAR(), 14);
+    kittext::wrap_leaf(&mut st, fm, S(u, 300));
+    kit::add(&mut head, st);
+  }
+  return head;
+}
+
+// 2. Friends: one pending request with two actions of different weight, and the friend list.
+pub fn screen_friends(u: &Ui, fm: &kittext::Metrics, pending_name: string) -> kit::Box {
+  var col = kit::box_col(0, kit::pad(0));
+  col.rtl = true;
+  col.cross_size = kit::fill(1);
+
+  let list = msgcore::friends();
+  var sub = to_string(list.len()) + " أصدقاء";
+  if list.len() == 0 { sub = "لا أصدقاء بعد"; }
+  kit::add(&mut col, title_block(u, "الأصدقاء", sub, fm));
+
+  var body = kit::box_col(S(u, 16), kit::pad2(S(u, 24), 0));
+  body.cross_size = kit::fill(1);
+  kit::add(&mut body, field(u, "أضف صديقاً بكود الدعوة", 20));
+
+  if pending_name != "" {
+    var card = kit::box_col(S(u, 8), kit::pad2(S(u, 20), S(u, 20)));
+    card.cross_size = kit::fill(1);
+    card.bg = SURFACE();
+    card.radius = S(u, 24);
+    var nm = text_box(pending_name, ON_SURFACE(), 18);
+    kittext::wrap_leaf(&mut nm, fm, S(u, 260));
+    kit::add(&mut card, nm);
+    kit::add(&mut card, text_box("يطلب صداقتك", ON_SURFACE_VAR(), 14));
+    var row = kit::box_row(S(u, 8), kit::pad(0));
+    row.main_size = kit::fixed(S(u, 48));
+    row.cross_size = kit::fill(1);
+    row.cross = "center";
+    kit::add(&mut row, filled_row(u, "قبول", 30));
+    kit::add(&mut row, text_button(u, "رفض", 31));
+    kit::add(&mut card, row);
+    kit::add(&mut body, kit::outline(card, S(u, 1), OUTLINE_VAR()));
+  }
+
+  if list.len() > 0 {
+    var card = kit::box_col(0, kit::pad(0));
+    card.cross_size = kit::fill(1);
+    card.bg = SURFACE();
+    card.radius = S(u, 24);
+    var i: uint64 = 0;
+    while i < list.len() {
+      if i > 0 { kit::add(&mut card, hairline(u)); }
+      var r = kit::box_row(0, kit::pad2(S(u, 20), 0));
+      r.main_size = kit::fixed(S(u, 72));
+      r.cross_size = kit::fill(1);
+      r.cross = "center";
+      var nm = text_box(list[i].name, ON_SURFACE(), 18);
+      nm.main_size = kit::fill(1);
+      kittext::wrap_leaf(&mut nm, fm, S(u, 220));
+      kit::add(&mut r, nm);
+      kit::add(&mut r, text_box("مشفّر", ON_SURFACE_VAR(), 14));
+      kit::add(&mut card, r);
+      i += 1;
+    }
+    kit::add(&mut body, card);
+  }
+  kit::add(&mut col, body);
+  return col;
+}
+
+// 3. One chat: the same surfaces, with the composer where the thumb lands.
+pub fn screen_chat(u: &Ui, fm: &kittext::Metrics, name: string, typed: string) -> kit::Box {
+  var col = kit::box_col(0, kit::pad(0));
+  col.rtl = true;
+  col.cross_size = kit::fill(1);
+  kit::add(&mut col, title_block(u, name, "مشفّر من الطرفين", fm));
+
+  var body = kit::box_col(S(u, 12), kit::pad2(S(u, 24), 0));
+  body.cross_size = kit::fill(1);
+  body.main_size = kit::fill(1);
+  let msgs = msgcore::fetch_messages();
+  var i: uint64 = 0;
+  while i < msgs.len() {
+    var bubble_body = kit::box_col(S(u, 6), kit::pad2(S(u, 16), S(u, 12)));
+    let ink = if_color(msgs[i].mine, ON_PRIMARY_CONT(), ON_SURFACE());
+    var txt = text_box(msgs[i].text, ink, 16);
+    kittext::wrap_leaf(&mut txt, fm, S(u, 272));
+    kit::add(&mut bubble_body, txt);
+    var bubble = kit::card(bubble_body, S(u, 24), 0);
+    bubble.bg = if_color(msgs[i].mine, PRIMARY_CONT(), SURFACE_VAR());
+    bubble.cross_size = kit::hug();
+    kit::add(&mut body, side_row(u, bubble, msgs[i].mine));
+    i += 1;
+  }
+  if msgs.len() == 0 {
+    kit::add(&mut body, text_box("لا رسائل بعد.", ON_SURFACE_VAR(), 16));
+  }
+  var spacer = kit::box_row(0, kit::pad(0));
+  spacer.main_size = kit::fill(1);
+  spacer.cross_size = kit::fill(1);
+  kit::add(&mut body, spacer);
+
+  // the composer: the field takes the width, the send action hugs, so the thumb lands on the field
+  var composer = kit::box_row(S(u, 8), kit::pad2(0, S(u, 16)));
+  composer.main_size = kit::fixed(S(u, 64));
+  composer.cross_size = kit::fill(1);
+  composer.cross = "center";
+  kit::add(&mut composer, field_row(u, if_empty(typed, "اكتب رسالة"), 40));
+  kit::add(&mut composer, filled_row(u, "إرسال", 41));
+  kit::add(&mut body, composer);
+  kit::add(&mut col, body);
+  return col;
+}
+
+fn if_empty(s: string, fallback: string) -> string {
+  if string::char_len(s) == 0 { return fallback; }
+  return s;
+}
+
+
+
+// ---- the state machine the frame loop drives ------------------------------------------
+// Kept here, with no platform call in it, so the host can drive it with synthetic taps and the
+// Android entry can drive it with real ones.
+
+pub struct App {
+  pub screen: int64,     // 0 identity, 1 friends, 2 chat
+  pub typed: string,     // what the message box holds
+  pub peer: string,      // the friend the chat is with
+  pub pending: string,   // a request waiting for a yes or a no
+  pub status: string,    // the last thing that happened, shown nowhere yet
+}
+
+pub fn app_open() -> App {
+  return App { screen: 0, typed: "", peer: "", pending: "", status: "" };
+}
+
+// The tree for the current screen. Rebuilt on every layout, which is what makes a tap cheap to
+// dispatch: the tree the hit test runs on is the tree that was drawn.
+pub fn current(a: &App, u: &Ui, fm: &kittext::Metrics) -> kit::Box {
+  if a.screen == 1 { return screen_friends(u, fm, a.pending); }
+  if a.screen == 2 { return screen_chat(u, fm, a.peer, a.typed); }
+  return screen_identity(u, fm);
+}
+
+// What a tap on widget `id` does. A tap on nothing (id 0) does nothing: no fallback to the nearest
+// tagged box, because a messenger that reacts to a tap in empty space feels broken.
+pub fn on_tap(a: &mut App, id: int64) -> bool {
+  if id == 0 { return false; }
+  if id == 11 { a.screen = 1; return true; }        // invite -> friends
+  if id == 100 { a.screen = 2; a.peer = "صديق"; return true; }  // a friend row -> chat
+  if id == 30 { a.pending = ""; a.status = "approved"; return true; }
+  if id == 31 { a.pending = ""; a.status = "refused"; return true; }
+  if id == 41 { a.status = "sent " + a.typed; a.typed = ""; return true; }
+  return false;
+}
+
+// Depth-first search for a widget id, so a test can find where a button actually landed.
+pub fn find_rect(b: &kit::Box, id: int64) -> ?kit::Rect {
+  if b.id == id { return b.rect; }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    let r = find_rect(&b.children[i], id);
+    match r {
+      some(found) => { return found; }
+      none => { }
+    }
+    i += 1;
+  }
+  return none;
+}
