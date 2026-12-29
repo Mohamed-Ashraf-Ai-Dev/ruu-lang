@@ -1,0 +1,20 @@
+struct E { name: string, n: int64 }
+fn take(t: (E, int64)) -> int64 {
+  match t {
+    (e, i) => { let s = e.name; return (len(s) as int64) + i + e.n; }
+  }
+}
+fn main() -> Result<()> {
+  let args = os::args();
+  var n: int64 = 2000;
+  match string::parse_int(args[0]) { Ok(v) => { n = v; } Err(e) => {} }
+  var acc: int64 = 0;
+  var k: int64 = 0;
+  while (k < n) {
+    let e = E { name: "abcdefgh", n: k };
+    acc = acc + take((e, k));
+    k += 1;
+  }
+  print("done tuple-element-struct {n} {acc}");
+  return core::ok(());
+}
