@@ -32,6 +32,7 @@
 //   node tools/pr-watchdog.mjs                self-test, then the live query
 
 import { setTimeout as sleep } from 'node:timers/promises';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 const REPO = process.env.GITHUB_REPOSITORY || 'Mohamed-Ashraf-Ai-Dev/ruu-lang';
 const TOKEN = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
@@ -198,10 +199,73 @@ async function live() {
   return { records, found, unknownState, text: lines.join('\n') };
 }
 
+
+// ---- the baseline: a monitor is red when something MOVED, not when something persists -------------
+//
+// A list of twelve stale PRs is true every fire, so a job that fails on a non-empty list fails every
+// fire, and a job that fails every fire is a job nobody reads. That is the same disease as a flaky
+// test: the signal stops meaning anything because it is always on. But the information is real - the
+// twelve ARE the state of the queue - so the answer is not silence, it is a CHANGE report: red when
+// the set moved, quiet when it did not, and the list in the job summary every time either way.
+//
+// WHAT MAKES A FINGERPRINT STABLE. A PR number is stable; the reasons attached to it are not, because
+// one of them carries a live number ("stacked on X, which is 1401 commit(s) behind main") that grows
+// every time main moves. A fingerprint over the reason TEXT would therefore change every fire and red
+// every fire, which is the failure this change exists to remove. So each reason is reduced to a KIND
+// - noruns / nobase / stacked - and the fingerprint is the sorted set of `number:kind`.
+export function reasonKind(reason) {
+  if (reason.startsWith('no check runs at head')) return 'noruns';
+  if (reason.startsWith('base branch')) return 'nobase';
+  if (reason.startsWith('stacked on')) return 'stacked';
+  return 'other';
+}
+
+export function fingerprint(named) {
+  return named.map((r) => `${r.number}:${r.reasons.map(reasonKind).sort().join('+')}`).sort();
+}
+
+// The comparison is a pure function of two fingerprints so the self-test can exercise it, for the
+// same reason judge() is one: a diff that has only ever seen live data has no negative control.
+// WHAT THE EXIT CODE MEANS, as a pure function, because the three states are easy to conflate and
+// the first fire looks exactly like a movement if you only look at the sets.
+export function verdict(firstFire, changed) {
+  if (firstFire) return 'first';
+  return changed ? 'moved' : 'quiet';
+}
+
+export function compareSets(previous, current) {
+  const prev = new Set(previous || []);
+  const cur = new Set(current || []);
+  const appeared = current.filter((x) => !prev.has(x));
+  const resolved = (previous || []).filter((x) => !cur.has(x));
+  return { appeared, resolved, changed: appeared.length > 0 || resolved.length > 0 };
+}
+
+function baselineSelfTest() {
+  const before = ['220:noruns', '189:noruns'];
+  const same = compareSets(before, ['220:noruns', '189:noruns']);
+  const moved = compareSets(before, ['220:noruns']);
+  const added = compareSets(before, ['220:noruns', '189:noruns', '51:noruns']);
+  const first = compareSets([], ['220:noruns']);
+  const checks = [
+    ['an unchanged set is not a change', same.changed === false && verdict(false, same.changed) === 'quiet'],
+    ['a resolved PR is a change, and it is named as resolved rather than appeared', moved.changed === true && moved.resolved.length === 1 && moved.appeared.length === 0 && verdict(false, moved.changed) === 'moved'],
+    ['a new stale PR is a change, and it is named as appeared', added.changed === true && added.appeared.length === 1 && verdict(false, added.changed) === 'moved'],
+    ['the first fire reports every PR as appeared but is NOT a movement', first.changed === true && verdict(true, first.changed) === 'first'],
+  ];
+  let ok = true;
+  for (const [what, pass] of checks) {
+    console.log(`baseline: ${pass ? 'ok' : 'FAILED'} - ${what}`);
+    if (!pass) ok = false;
+  }
+  return ok;
+}
+
 async function main() {
   const selfOnly = process.argv.includes('--self-test');
   const ok = selfTest();
-  if (!ok) process.exit(2);
+  const baselineOk = baselineSelfTest();
+  if (!ok || !baselineOk) process.exit(2);
   if (selfOnly) return;
 
   if (!TOKEN) {
@@ -236,7 +300,56 @@ async function main() {
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${md}\n`);
   }
 
-  if (found.length > 0) process.exit(1);
+  // ---- the baseline comparison, and the exit code it decides --------------------------------
+  const current = fingerprint(found);
+  const inPath = process.env.WATCHDOG_BASELINE || '';
+  const outPath = process.env.WATCHDOG_BASELINE_OUT || '';
+  let previous = null;
+  if (inPath) {
+    try {
+      previous = JSON.parse(readFileSync(inPath, 'utf8')).fingerprint;
+    } catch {
+      previous = null;
+    }
+  }
+  const { appeared, resolved, changed } = compareSets(previous || [], current);
+  const firstFire = previous === null;
+
+  const lines2 = [];
+  if (firstFire) {
+    lines2.push(`baseline: no previous fire to compare against, so this one records ${current.length} named PR(s) and exits 0.`);
+  } else if (!changed) {
+    lines2.push(`baseline: the set is unchanged since the last fire (${current.length} named), so nothing moved and this run exits 0.`);
+  } else {
+    lines2.push(`baseline: THE SET MOVED - ${appeared.length} appeared, ${resolved.length} resolved.`);
+    for (const a of appeared) lines2.push(`  appeared (a head with no run, or a base that went away - the bad direction): ${a}`);
+    for (const r of resolved) lines2.push(`  resolved (a run exists now, or the PR closed - the good direction): ${r}`);
+  }
+  for (const l of lines2) console.log(l);
+
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    const { appendFileSync } = await import('node:fs');
+    const md = [
+      '## What moved since the last fire',
+      '',
+      firstFire
+        ? `No previous fire to compare against; this one records ${current.length} named PR(s).`
+        : changed
+          ? `**The set moved**: ${appeared.length} appeared, ${resolved.length} resolved.\n\n${appeared.map((a) => `- appeared \`${a}\``).join('\n')}${appeared.length && resolved.length ? '\n' : ''}${resolved.map((r) => `- resolved \`${r}\``).join('\n')}`
+          : `Unchanged since the last fire (${current.length} named). A monitor is red when something moved, not when something persists.`,
+      '',
+    ].join('\n');
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${md}\n`);
+  }
+
+  if (outPath) {
+    writeFileSync(outPath, JSON.stringify({ at: new Date().toISOString(), fingerprint: current }, null, 2));
+  }
+
+  // THE EXIT CODE IS THE WHOLE CHANGE: a first fire and an unchanged set both exit 0, and only a
+  // movement exits 1. The list is still in the summary and in the log either way.
+  const v = verdict(firstFire, changed);
+  if (v === 'moved') process.exit(1);
 }
 
 main().catch((e) => {

@@ -8,6 +8,13 @@ name: pr watchdog
 # check is the same as no check. The list goes in the job summary, and a non-empty list fails the
 # job so it shows up red the one way this repository looks at.
 #
+# A MONITOR IS RED WHEN SOMETHING MOVED, NOT WHEN SOMETHING PERSISTS. It used to fail on a non-empty
+# list, and a list of a dozen stale PRs is true every fire, so it was red every fire - and a red that
+# is always there is the same disease as a test that is sometimes red: both teach the board to stop
+# reading. It now keeps the previous fire's set as an artifact and fails only when the set CHANGES:
+# a head appearing with no run (bad) or one resolving (good) are both named, and the list stays in
+# the summary every fire either way. First fire establishes the baseline and exits 0.
+#
 # scheduled-lane: reporter
 # A red here is this lane's output, not a broken lane: on 26 Dec 2026 run 51940004016 failed with a
 # list of twenty open PRs that can never get a run of their own, which is exactly what it exists to
@@ -46,7 +53,42 @@ jobs:
       # The self-test runs first, in the same job, so every scheduled run proves the detector can
       # name the case it exists for before it tells us there is nothing to name. A reporter that has
       # never named anything is indistinguishable from one that cannot.
+      # THE BASELINE COMES FROM THE PREVIOUS FIRE, not from the repo: a scheduled job's only durable
+      # place is an artifact, and committing state back to main from a reporter would be a write from
+      # a job that is supposed to only read. `continue-on-error` because the first fire has nothing to
+      # fetch and that is not a failure - it is the fire that establishes the baseline.
+      - name: Fetch the previous fire's baseline
+        id: baseline
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          prev=$(gh run list --workflow pr-watchdog.yml --status completed --limit 10 \
+                   --json databaseId,conclusion --jq '[.[] | select(.conclusion != "cancelled")][0].databaseId')
+          if [ -z "$prev" ] || [ "$prev" = "null" ]; then
+            echo "no previous fire to read a baseline from - this one records it"
+            exit 0
+          fi
+          mkdir -p /tmp/wd-prev
+          gh run download "$prev" -n pr-watchdog-baseline -D /tmp/wd-prev || \
+            echo "the previous fire left no baseline artifact (it predates this change) - treating this as the first fire"
+          echo "previous run: $prev"
+
       - name: Detector self-test, then the live query
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WATCHDOG_BASELINE: /tmp/wd-prev/pr-watchdog-baseline.json
+          WATCHDOG_BASELINE_OUT: ${{ runner.temp }}/pr-watchdog-baseline.json
         run: node tools/pr-watchdog.mjs
+
+      # ALWAYS, including on a red: the fire that moves the set is exactly the fire whose baseline the
+      # next one has to compare against.
+      - name: Keep this fire's baseline
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-watchdog-baseline
+          path: ${{ runner.temp }}/pr-watchdog-baseline.json
+          if-no-files-found: warn
+          retention-days: 90
