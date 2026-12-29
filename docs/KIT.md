@@ -275,8 +275,14 @@ child per line, keeping its colour, alignment and padding. Layout and drawing th
 as ordinary boxes, so nothing else in the kit had to learn about wrapping.
 
 ```ruu
-var p = kit::leaf("a sentence whose length nobody controls at build time", kit::fill(1), kit::hug());
-kittext::wrap_leaf(&mut p, &fk.m, 300);   // a 300dp measure
+import kit;
+import kittext;
+
+fn wrapped(text: string, m: &kittext::Metrics) -> kit::Box {
+  var p: kit::Box = kit::leaf(text, kit::fill(1), kit::hug());
+  kittext::wrap_leaf(&mut p, m, 300);   // a 300dp measure
+  return p;
+}
 ```
 
 The measurement is `kittext::measure`, cached per string, so a paragraph costs one measure per word.
