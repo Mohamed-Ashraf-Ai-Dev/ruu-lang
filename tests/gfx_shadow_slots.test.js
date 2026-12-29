@@ -87,5 +87,11 @@ test('the cache keeps the right key: order does not change the pixels, and colou
   assert.equal(field(out, 'ten_fwd'), field(out, 'ten_rev'), `ten cards, three sizes, forward against backward:\n${out}`);
   assert.equal(field(out, 'five_fwd'), field(out, 'five_rev'), `five distinct geometries through four slots, forward against backward:\n${out}`);
   assert.equal(field(out, 'col_fwd'), field(out, 'col_rev'), `five colours, forward against backward:\n${out}`);
+  // The edge case is a PIN, not a pair, and that is on purpose: five shapes running off the four edges of
+  // the canvas have no order-free twin to compare against. 2886495795 is what this canvas printed on the
+  // one-slot tree before the draw loop was rewritten, so a change to the clip shows up as a different
+  // number. A change to the MASK legitimately moves it; when that happens the pin moves with it, after
+  // the crops have been looked at - the number is not the standard, it is the tripwire.
+  assert.equal(field(out, 'edge'), 2886495795, `five shadows running off the edges of the canvas:\n${out}`);
   assert.notEqual(field(out, 'col_fwd'), field(out, 'col_same'), `five colours against five cards in one colour: the same checksum would mean colour is not in the key:\n${out}`);
 });

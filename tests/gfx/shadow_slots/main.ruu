@@ -80,6 +80,18 @@ fn draw_colours_same(c: &mut gfx::Canvas) {
   }
 }
 
+// A shadow that runs off every edge of the canvas. The blit does its own clipping - one x clip and one y
+// test per row - where plot() used to clip per pixel, so this is the case where a wrong clip is silent:
+// the card is partly off-screen, nothing errors, and the edge of the mask is simply in the wrong place.
+// Five shapes, one off each edge and one off a corner, on a cleared canvas.
+fn draw_edges(c: &mut gfx::Canvas) {
+  gfx::shadow_round_rect(c, -30, 200, 300, 180, 24, 14, gfx::rgb(0, 0, 0));
+  gfx::shadow_round_rect(c, 400, -40, 300, 180, 24, 14, gfx::rgb(0, 0, 0));
+  gfx::shadow_round_rect(c, 960, 700, 300, 180, 24, 14, gfx::rgb(0, 0, 0));
+  gfx::shadow_round_rect(c, 300, 2300, 300, 180, 24, 14, gfx::rgb(0, 0, 0));
+  gfx::shadow_round_rect(c, -60, 2320, 400, 200, 30, 20, gfx::rgb(10, 20, 40));
+}
+
 fn main() {
   var w: int32 = 0;
   var h: int32 = 0;
@@ -108,9 +120,13 @@ fn main() {
   gfx::clear(&mut c1, bg);
   draw_colours_same(&mut c1);
   let col_same = gfx::checksum(&c1);
+  gfx::clear(&mut c1, bg);
+  draw_edges(&mut c1);
+  let edge = gfx::checksum(&c1);
   print("shadow_slots size=" + to_string(w) + "x" + to_string(h)
     + " ten_fwd=" + to_string(ten_fwd) + " ten_rev=" + to_string(ten_rev)
     + " col_fwd=" + to_string(col_fwd) + " col_rev=" + to_string(col_rev)
     + " five_fwd=" + to_string(five_fwd) + " five_rev=" + to_string(five_rev)
-    + " col_same=" + to_string(col_same));
+    + " col_same=" + to_string(col_same)
+    + " edge=" + to_string(edge));
 }
