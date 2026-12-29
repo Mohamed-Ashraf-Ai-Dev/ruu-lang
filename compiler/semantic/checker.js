@@ -18,6 +18,7 @@ const COMPARE = new Set(['<', '>', '<=', '>=']);
 // one line here is the whole of what a new one costs in this file.
 const OP_TRAITS = {
   '+': { trait: 'Add', method: 'add' },
+  '*': { trait: 'Mul', method: 'mul' },
   '-': { trait: 'Sub', method: 'sub' },
   '/': { trait: 'Div', method: 'div' },
   '%': { trait: 'Rem', method: 'rem' },

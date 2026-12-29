@@ -13,7 +13,7 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   unusable in a match arm; a type that implements `Eq` is asserting its equality is an equivalence
   relation, which a collection keyed by equality may assume. `impl Eq` on a primitive is refused with
   its own code (E0247): equality on an `int64` is its value.
-- **A type can define `+`, `-`, `/` and `%`.** `impl Add for V { fn add(self, o: V) -> V }` makes `a + b` mean
+- **A type can define `+`, `-`, `*`, `/` and `%`.** `impl Add for V { fn add(self, o: V) -> V }` makes `a + b` mean
   `a.add(b)`, and `impl Sub for V` does the same for `a - b`. Before this, `impl Add for V` was refused with "unknown trait 'Add'" (E0101) and the
   operator with "operator '+' cannot be applied to V and V" (E0201), so a complex number, a matrix, a
   money type or a fixed-point type could only be written as `add(a, b)`. Measured on the interpreter,

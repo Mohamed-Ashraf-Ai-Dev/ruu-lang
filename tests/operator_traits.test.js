@@ -526,3 +526,74 @@ for (const backend of ['js', 'llvm', 'wasm']) {
     assert.equal(r.stdout.trim(), 'true\nx\nx');
   });
 }
+
+// `a * b` WHERE a AND b ARE YOUR OWN TYPE, and the numbers are the row's own worked example:
+// (3+4i) * (1-2i) = 11 - 2i, because 3*1 - 4*(-2) is 11 and 3*(-2) + 4*1 is -2. A reader checks both
+// in his head, and `a * ONE` is the identity a reader checks without any table at all.
+const MUL_PROGRAM = `struct V { re: int64, im: int64 }
+
+impl Mul for V {
+  fn mul(self, o: V) -> V {
+    return V { re: self.re * o.re - self.im * o.im, im: self.re * o.im + self.im * o.re };
+  }
+}
+
+fn main() {
+  let a: V = V { re: 3, im: 4 };
+  let b: V = V { re: 1, im: -2 };
+  let p = a * b;
+  print(to_string(p.re));
+  print(to_string(p.im));
+  let one: V = V { re: 1, im: 0 };
+  let q = a * one;
+  print(to_string(q.re));
+  print(to_string(q.im));
+}
+`;
+
+test('a * b on a user type on the interpreter', () => {
+  const p = write('mul.ruu', MUL_PROGRAM);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.equal(r.stderr, '', r.stderr);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '11\n-2\n3\n4');
+});
+
+for (const backend of ['js', 'llvm', 'wasm']) {
+  test(`a * b on a user type on ${backend}`, () => {
+    const r = buildAndRun(backend, 'mul', MUL_PROGRAM);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), '11\n-2\n3\n4');
+  });
+}
+
+// THE BOUNDARY, named rather than discovered later: the operator means the method, and `mul` takes
+// the type, so `a * 2` is refused on either side rather than silently converting the number into a
+// value of the type. A type that wants to scale by a number writes `mul_int` and calls it.
+test('a user type times a number is refused on either side, and says so', () => {
+  const right = `struct V { re: int64 }
+
+impl Mul for V {
+  fn mul(self, o: V) -> V {
+    return V { re: self.re * o.re };
+  }
+}
+
+fn main() {
+  let a: V = V { re: 3 };
+  let n: int64 = 2;
+  let b = a * n;
+  print(to_string(b.re));
+}
+`;
+  const p = write('mulscalar.ruu', right);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /mulscalar\.ruu:12:13: error\[E0201\]: operator '\*' cannot be applied to V and int64/);
+
+  const left = right.replace('let b = a * n;', 'let b = n * a;');
+  const p2 = write('mulscalarleft.ruu', left);
+  const r2 = spawnSync(process.execPath, [ruu, 'run', p2], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.notEqual(r2.status, 0);
+  assert.match(r2.stderr, /mulscalarleft\.ruu:12:13: error\[E0201\]: operator '\*' cannot be applied to int64 and V/);
+});
