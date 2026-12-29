@@ -1,0 +1,17 @@
+// BUILD WITH --cap=args. THE SAME SHAPE THROUGH A CONTAINER: a Vec of structs, and every element
+// rendered through to_string inside the loop, so the formatter is reached through an index expression
+// rather than through a local binding.
+struct A { a: int64, b: int64 }
+fn main() -> Result<()> {
+  let args = os::args(); let n = string::parse_int(args[0])? as int32;
+  var v: Vec<A> = Vec::new();
+  v.push(A { a: 1, b: 2 }); v.push(A { a: 3, b: 4 });
+  var i: int32 = 0; var acc: int64 = 0;
+  while i < n {
+    var j: int32 = 0;
+    while j < 2 { acc = acc + (len(to_string(v[j as uint64])) as int64); j = j + 1; }
+    i = i + 1;
+  }
+  print("done tos-container {n} {acc}");
+  return core::ok(());
+}

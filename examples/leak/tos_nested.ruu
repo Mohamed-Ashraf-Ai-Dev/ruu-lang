@@ -1,0 +1,15 @@
+// BUILD WITH --cap=args. A NESTED aggregate rendered through to_string, in a loop: an outer struct
+// whose field is an inner struct, so the formatter recurses and the inner rendering is itself a block.
+struct In { a: int64, b: int64 }
+struct Out { i: In, k: int64 }
+fn main() -> Result<()> {
+  let args = os::args(); let n = string::parse_int(args[0])? as int32;
+  var i: int32 = 0; var acc: int64 = 0;
+  while i < n {
+    let x = Out { i: In { a: i as int64, b: 1 }, k: 2 };
+    acc = acc + (len(to_string(x)) as int64);
+    i = i + 1;
+  }
+  print("done tos-nested {n} {acc}");
+  return core::ok(());
+}

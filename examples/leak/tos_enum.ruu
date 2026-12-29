@@ -1,0 +1,14 @@
+// BUILD WITH --cap=args. An ENUM rendered through to_string, in a loop, with a payload and with a
+// payload-free variant alternating: the payload-free one is the chain-of-one case tosChain exists for.
+enum E { X, Y(int64) }
+fn main() -> Result<()> {
+  let args = os::args(); let n = string::parse_int(args[0])? as int32;
+  var i: int32 = 0; var acc: int64 = 0;
+  while i < n {
+    let y = E::Y(i as int64); let x = E::X;
+    acc = acc + (len(to_string(y)) as int64) + (len(to_string(x)) as int64);
+    i = i + 1;
+  }
+  print("done tos-enum {n} {acc}");
+  return core::ok(());
+}

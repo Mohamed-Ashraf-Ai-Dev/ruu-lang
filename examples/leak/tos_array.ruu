@@ -1,0 +1,8 @@
+// BUILD WITH --cap=args. An ARRAY rendered through to_string, in a loop.
+fn main() -> Result<()> {
+  let args = os::args(); let n = string::parse_int(args[0])? as int32;
+  var i: int32 = 0; var acc: int64 = 0;
+  while i < n { let ar = [i as int64, 2, 3]; acc = acc + (len(to_string(ar)) as int64); i = i + 1; }
+  print("done tos-array {n} {acc}");
+  return core::ok(());
+}
