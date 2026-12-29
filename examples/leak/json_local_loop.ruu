@@ -1,0 +1,17 @@
+fn main() -> Result<()> {
+  let args = os::args();
+  var n: int64 = 2000;
+  match string::parse_int(args[0]) { Ok(v) => { n = v; } Err(e) => {} }
+  var acc: int64 = 0;
+  var k: int64 = 0;
+  while (k < n) {
+    let j = json::parse("42");
+    match j {
+      Result::Ok(v) => { acc = acc + 1; }
+      Result::Err(e) => {}
+    }
+    k += 1;
+  }
+  print("done json-local-loop {n} {acc}");
+  return core::ok(());
+}
