@@ -262,3 +262,21 @@ The embedded Amiri subset has GDEF version 1.2, with MarkGlyphSetsDef at header
 set 1, 27 glyphs; set 2, 7 glyphs; set 3, 8 glyphs. GPOS lookups 27, 28, 29,
 and 30 use those sets respectively. A missing MarkGlyphSetsDef means an absent
 filter, not an empty filter that excludes every mark.
+
+## Wrapping text
+
+`kittext::wrap_lines(m, text, max_w)` breaks a string into lines that fit `max_w`, measured with
+the same table the layout uses, so a line it produces is exactly as wide as the renderer draws it.
+Words break at spaces; a single word wider than a line is broken between characters, because a
+display name with no spaces in it must not run off the glass.
+
+`kittext::wrap_leaf(b, m, max_w)` applies that to a text leaf: the leaf becomes a column with one
+child per line, keeping its colour, alignment and padding. Layout and drawing then treat the lines
+as ordinary boxes, so nothing else in the kit had to learn about wrapping.
+
+```ruu
+var p = kit::leaf("a sentence whose length nobody controls at build time", kit::fill(1), kit::hug());
+kittext::wrap_leaf(&mut p, &fk.m, 300);   // a 300dp measure
+```
+
+The measurement is `kittext::measure`, cached per string, so a paragraph costs one measure per word.
