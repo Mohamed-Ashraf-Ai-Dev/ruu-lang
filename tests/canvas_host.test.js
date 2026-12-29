@@ -7,6 +7,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { dumpPageWhenReady, GL_ARGS } from './_chrome_page.mjs';
 import { RATIOS, ratioName, chromeArgsForRatio } from './_render_ratios.mjs';
 import { classifyCanvasFailure, captureCanvasDump } from './_canvas_failure.mjs';
+import { outText } from './helpers/dump-dom.mjs';
 import { mkdtempSync, copyFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -73,7 +74,7 @@ const EXPECTED_CHECKS = [
   'reset_transform',
   'set_transform',
   'transform multiplies',
-  'rotate 90 -&gt; b=1',
+  'rotate 90 -> b=1',
   'restore',
   'clip inside',
   'clip outside',
@@ -183,7 +184,12 @@ for (const backend of ['js', 'wasm']) for (const dpr of RATIOS) {
     const page = await dumpPageWhenReady('file://' + join(out, 'program.html'), { deadlineMs: 30000, args: chromeArgsForRatio(dpr, GL_ARGS) });
     const r = { stdout: page.html, status: page.ready ? 0 : -1, stderr: page.error ?? '' };
     const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(r.stdout);
-    const text = (m ? m[1] : '').replace(/<[^>]+>/g, '');
+    // THROUGH THE HELPER: --dump-dom serializes the DOM, so the page's own output arrives with its
+    // entities escaped and `rotate 90 -> b=1` comes back as `rotate 90 -&gt; b=1`. Stripping tags
+    // alone left the escaped form, so this file's EXPECTED_CHECKS had to be written escaped to
+    // match - a list of names compared against strings the program never printed. The helper
+    // unescapes in the one order that is safe, and it is the same helper the other dump tests use.
+    const text = outText(r.stdout);
     // Every assertion below fails with the same account of what arrived, because the old message
     // was `text.slice(0, 400)` - the content itself - so a run that produced NO content failed with
     // an empty message. Run 48313896246 went red on the count assertion with `error: ''`, and

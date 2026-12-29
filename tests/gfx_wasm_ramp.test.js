@@ -11,6 +11,7 @@
 // dumps the DOM once the program has printed. If the page ever grows a ready marker this can stop
 // clicking; until then, a measurement that needs a click is still a measurement, and the alternative
 // was a one-time number in a message that nothing keeps true.
+import { outText } from './helpers/dump-dom.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -53,8 +54,7 @@ test('gfx: the wasm surface composites coverage in sRGB, in a browser', { skip: 
     `--virtual-time-budget=${BUDGET}`, '--dump-dom', `file://${join(d, 'p', 'auto.html')}`],
   { encoding: 'utf8', timeout: 180000 });
   const dom = String(r.stdout);
-  const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(dom);
-  const text = m ? m[1].replace(/<[^>]+>/g, '').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&') : '';
+  const text = outText(dom);
   const rows = text.trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number))
     .filter((a) => a.length === 4 && a.every(Number.isFinite));
   // WHICH OF THE THREE SHAPES THIS IS, named rather than left to a stack line. The row that produced
