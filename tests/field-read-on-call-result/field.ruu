@@ -3,8 +3,8 @@ struct H { a: int32, b: int32, c: int32 }
 fn mkh(i: int32) -> H { return H { a: i, b: i + 1, c: i + 2 }; }
 fn main() -> Result<()> {
   let args = os::args(); let n = string::parse_int(args[0])? as int32;
-  var i: int32 = 0; var acc: int32 = 0;
-  while i < n { acc += mkh(i).a; i = i + 1; }
+  var i: int32 = 0; var acc: int64 = 0;
+  while i < n { acc = acc + (mkh(i).a as int64); i = i + 1; }
   if acc == 0 { print("never"); }
   print("done field {n} {acc}");
   return core::ok(());
