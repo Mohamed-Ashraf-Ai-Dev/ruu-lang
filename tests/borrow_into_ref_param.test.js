@@ -140,3 +140,38 @@ test('a borrow bound to a local before it is handed on is still a borrow of the 
   assert.equal((out.match(/error\[E0703\]/g) ?? []).length, 1, `expected exactly one E0703, no cascade:\n${out}`);
   assert.match(out, /cannot hand a reference to 'p' to 'helper'/);
 });
+
+test('a loop-body local stored in a container declared outside the loop is refused', () => {
+  // The destination is a LOCAL, so the storing-parameter rule never asks about it: it refuses a store
+  // into a container the caller owns. The origin is a local declared in the loop body, so it dies at
+  // the end of every iteration while `out` lives to the end of the frame. At 2b926aaf0 that compiled
+  // with no diagnostic and llvm printed `4 4 4 4 4` where the interpreter printed `0 1 2 3 4`, because
+  // every element held the same pointer into the one loop-body slot.
+  // The refusal fires at the STORE rather than at a later read, because a program that holds a
+  // dangling pointer is broken whether or not it has looked at it yet: the same loop with the element
+  // read inside the iteration and never after is refused too, and that flip is intended.
+  const r = ruu('check', 'loop_body_store.ruu');
+  assert.notEqual(r.status, 0, 'loop_body_store.ruu was accepted: a loop-body local is being stored in a longer-lived container');
+  const err = r.stderr;
+  assert.equal((err.match(/error\[E0707\]/g) ?? []).length, 1, `expected exactly one E0707 on stderr, no cascade:\n${err}`);
+  assert.match(err, /borrows 'q', which died at the end of its block/);
+});
+
+test('the same store is accepted while the element is read inside the block', () => {
+  // THE CONTROL THAT PINS WHERE THE RULE FIRES. The store is identical to loop_body_store.ruu's; the
+  // element is read inside the iteration, so the container is read while the place it borrows is
+  // still alive, and nothing is refused. A rule that refused at the STORE would refuse this too, and
+  // it is legal by the pass's own design: the refusal belongs where the dead value is used.
+  const r = ruu('run', 'loop_body_read_inside.ruu');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'same 0\nsame 1\nsame 2');
+});
+
+test('the same loop over a place that outlives it is still accepted and still right', () => {
+  // The control. The rule is keyed on the ORIGIN's block ending inside the CONTAINER's block, not on
+  // "a borrow pushed in a loop": here the borrowed place lives in `ps`, declared outside the loop, so
+  // it outlives every iteration and the store is legal.
+  const r = ruu('run', 'loop_from_vec.ruu');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'a 0 b 1 c 2');
+});
