@@ -20,6 +20,7 @@ const OP_TRAITS = {
   '+': { trait: 'Add', method: 'add' },
   '-': { trait: 'Sub', method: 'sub' },
   '/': { trait: 'Div', method: 'div' },
+  '%': { trait: 'Rem', method: 'rem' },
 };
 // Names a reader reaches for when they want the length of a string, none of which is a method.
 const LENGTHISH = new Set(['len', 'length', 'lenght', 'size', 'char_count', 'len_chars', 'count_chars']);
