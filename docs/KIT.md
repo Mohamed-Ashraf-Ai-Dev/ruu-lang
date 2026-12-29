@@ -211,6 +211,19 @@ Read `ruu_gfx_width()`/`ruu_gfx_height()` only after `ruu_gfx_ready()` has retur
 the surface exists they are 0, and a program that scaled by a size read too early drew at 1:1 in
 the corner of the screen. See docs/ANDROID_PLATFORM.md.
 
+**LAY THE TREE OUT AT DEVICE PIXELS.** A kit app that lays out at a fixed 360x640 and presents with
+`k = sw / 360; ruu_gfx_blit_rect(0, 0, 360 * k, 640 * k)` renders every glyph at 14 px and blows the
+frame up three times on a 1080-wide screen. Latin survives that, because its strokes are wide
+against the em; Arabic does not, because the joins and the marks are the fine detail and a
+nearest-neighbour upscale turns a one-pixel join into a three-pixel staircase. The same upscaling is
+what "the drawing looks coarse" means on everything else. Give the canvas the device's own size and
+multiply every design token by the same factor, so the face is rasterised at the size it is
+presented at: `examples/kit-ar/` is the smallest app that does it, and
+`tests/kit_ar_device_pixels.test.js` takes its picture and asserts where the ink lands.
+
+The kit has no logical-canvas constant - `kittext::layout` takes `(w, h)` and the metrics take a px
+size - so the 360 is an app decision, and the fix is this pattern rather than a change to `kit`.
+
 ## The rest of the API
 
 - `kit`: `pad2(h, v)` for symmetric insets, and `Rect { x, y, w, h }` for a viewport or a clip.
