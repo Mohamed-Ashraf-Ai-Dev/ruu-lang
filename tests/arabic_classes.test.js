@@ -188,5 +188,7 @@ test('NEST_OOR: an out-of-range record is applied only because the insertion gre
     `a b c, with the first record inserting after a and the second record naming sequence index 3, ` +
     `which no three-glyph input has: HarfBuzz makes [${want.join(' ')}] (a, ins, b, c2) in logical ` +
     `order; we make [${have.join(' ')}]. A shaper that does not update the match positions after the ` +
-    `insertion never sees index 3, skips the record, and leaves c as c: 1 4 2 3.`);
+    `insertion never sees index 3, skips the record, and leaves c as c: 1 4 2 3. ` +
+    `HarfBuzz tolerates an out-of-range record and no font emits one, so this guards the block; it ` +
+    `does not show the block matches a font.`);
 });
