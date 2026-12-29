@@ -1598,7 +1598,15 @@ jobs:
   site:
     name: site (node 22)
     needs: [ancestry]
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
+    # NOT DISPATCH-ONLY ANY MORE, AND THAT IS THE POINT OF THIS LINE. The job was gated to dispatch,
+    # the nightly and a tag, so it measured nothing on a landing - and it was red on the nightly for
+    # two days without anyone seeing it: run 52276035263 at efc3f03fa, 52497695866 at 87963937f, and
+    # the dispatch 52427542441 at 141b323fd, the same two cases every time. A check that only runs
+    # where no landing looks is a comment with an exit code.
+    #
+    # merge_group stays excluded on purpose: the merge queue has its own pass, and adding a job to it
+    # is a change to the queue's cost, not to this suite's coverage.
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

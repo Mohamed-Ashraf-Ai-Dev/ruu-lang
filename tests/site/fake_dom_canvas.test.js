@@ -57,7 +57,7 @@ test('style properties, computed style, observers and blob URLs exist while prer
   assert.equal(doc.fonts.status, 'loading');
 });
 
-test('a canvas site builds with the canvas element prerendered and the hosts shipped', async () => {
+test('a canvas site builds with NO prerendered canvas, and the hosts shipped', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ruu-canvas-site-'));
   const out = mkdtempSync(join(tmpdir(), 'ruu-canvas-out-'));
   try {
@@ -78,7 +78,16 @@ test('a canvas site builds with the canvas element prerendered and the hosts shi
     await buildSite(dir, { out, log: (m) => { if (/warn/i.test(m)) warnings.push(m); } });
     assert.deepEqual(warnings, []);
     const html = readFileSync(join(out, 'index.html'), 'utf8');
-    assert.match(html, /<canvas width="200" height="100"/);
+    // THE CONTRACT CHANGED AND THIS ASSERTION DID NOT. It used to require the prerendered canvas in
+    // the built page; 30b2290a measured why that is wrong - the page then carried two canvases, one
+    // dead node above the live one, and the app's own querySelector('canvas') sizing code sized the
+    // dead one (the qaema page: two canvases and a 1604-pixel document in an 800-pixel viewport).
+    // So the built page must carry NO canvas at all, and the runtime creates the only one.
+    const canvases = html.match(/<canvas[\s>]/g) ?? [];
+    assert.equal(canvases.length, 0,
+      `the built page must not carry a prerendered canvas: the runtime creates the only one. Found ${canvases.length}:\n` +
+      (html.match(/<canvas[^>]*>/g) ?? []).join('\n'));
+    assert.match(html, /<div id="ui">/, 'the ui container is still there');
     const boot = readFileSync(join(out, 'assets', 'boot.js'), 'utf8');
     assert.match(boot, /installUiHost\(host, document\)/);
     assert.match(boot, /installCanvasHost\(host, document\)/);
@@ -92,7 +101,7 @@ test('a canvas site builds with the canvas element prerendered and the hosts shi
   }
 });
 
-test('a gl site (gl::start) ships ui_host + gl_host and prerenders its canvas', async () => {
+test('a gl site (gl::start) ships ui_host + gl_host, keeps its text, and prerenders no canvas', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ruu-gl-site-'));
   const out = mkdtempSync(join(tmpdir(), 'ruu-gl-out-'));
   try {
@@ -111,10 +120,15 @@ test('a gl site (gl::start) ships ui_host + gl_host and prerenders its canvas', 
     ].join('\n'));
     await buildSite(dir, { out, log: () => {} });
     const html = readFileSync(join(out, 'index.html'), 'utf8');
-    // gl_create is stubbed to 0 while prerendering, so the program takes its no-WebGL branch,
-    // but gl_canvas/gl_mount (ui_create/ui_append) work and the canvas element is in the page.
-    assert.match(html, /<canvas width="320" height="200"/);
-    assert.match(html, /no WebGL here/);
+    // gl_create is stubbed to 0 while prerendering, so the program takes its no-WebGL branch. The
+    // canvas node it also built is dropped from the built page (30b2290a, 215a167f - at any depth,
+    // and nothing else goes with it), and the text the program wrote must survive that drop: a
+    // filter that removed the whole subtree would take a no-JS reader's only content with it.
+    const canvases = html.match(/<canvas[\s>]/g) ?? [];
+    assert.equal(canvases.length, 0,
+      `the built page must not carry a prerendered canvas. Found ${canvases.length}:\n` +
+      (html.match(/<canvas[^>]*>/g) ?? []).join('\n'));
+    assert.match(html, /no WebGL here/, 'the text the program wrote is still in the page');
     const boot = readFileSync(join(out, 'assets', 'boot.js'), 'utf8');
     assert.match(boot, /installUiHost\(host, document\)/);
     assert.match(boot, /installGlHost\(host, document\)/);
