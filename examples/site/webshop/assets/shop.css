@@ -3,6 +3,11 @@ body.dark{--bg:#16181c;--fg:#ececec;--card:#22252b;--line:#383c44;--accent:#3ecf
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
 header{display:flex;align-items:center;gap:18px;padding:12px 20px;background:var(--card);border-bottom:1px solid var(--line)}
+/* A narrow phone: at the full size the brand, the two links, the badge and the theme button need
+   329 px, so a 320 viewport came out 329 wide and the browser drew the whole page at 0.973, with
+   the theme button cut at the screen edge. Tighter, the row fits one line down to 280 px; the
+   brand's two words take two lines at these sizes, which is the only thing that gives. */
+@media (max-width:359px){header{gap:9px;padding:10px 10px}header .brand{font-size:16px}header button,header .btn{padding:6px 9px;font-size:15px}}
 header .brand{font-weight:800;font-size:20px;color:var(--accent)}
 header a{color:var(--fg);text-decoration:none}
 header .sp{flex:1}
