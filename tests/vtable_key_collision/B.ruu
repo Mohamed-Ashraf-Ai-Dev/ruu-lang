@@ -1,0 +1,2 @@
+module B;
+pub trait C { fn show(&self) -> string; }

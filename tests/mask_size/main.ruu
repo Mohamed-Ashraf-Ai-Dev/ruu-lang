@@ -1,0 +1,61 @@
+// The glyph mask key has to tell two draws apart whenever anything the mask depends on differs,
+// and it has to refuse a size it cannot encode instead of packing it into a field too narrow.
+//
+// MODE 0 prints keys for the pairs that matter. The pair a 12-bit size field could not separate is
+// gid 1 at px 4096 against gid 2 at px 0: both packed to 8192, so one glyph's ink could be drawn
+// for another. The widest size is checked against its neighbour and against another glyph at the
+// same size. MODE 1 draws at 4096 px, the size the narrow field used to refuse. MODE 2 draws at
+// 65536 px, one past the widest size the key holds, and must stop with a message naming the limit.
+// MODE 3 draws a space at 65535 px, the widest size the key holds: a space has no ink, so this
+// reaches the guard and the key at the boundary without baking a gigapixel mask, and a visible
+// glyph at that size is not something a program can afford to draw. MODE 4 draws at 0 px, the
+// other rule: a size of zero is refused on its own terms, not as part of the key's width.
+import ttf;
+import shape;
+import shapedraw;
+import gfx;
+import font_data;
+
+var MODE: int64 = 0;
+
+fn load() -> ttf::Font {
+  var s = "";
+  let chunks = font_data::font_b64();
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn main() {
+  let f = load();
+  if !f.ok { print("FONT FAILED"); return; }
+  if MODE == 0 {
+    print("k_widest " + to_string(shapedraw::mask_key_of(&f, 1, 65535, 0, 0)));
+    print("k_widest_gid2 " + to_string(shapedraw::mask_key_of(&f, 2, 65535, 0, 0)));
+    print("k_widest_less_one " + to_string(shapedraw::mask_key_of(&f, 1, 65534, 0, 0)));
+    print("k_carry_a " + to_string(shapedraw::mask_key_of(&f, 1, 4096, 0, 0)));
+    print("k_carry_b " + to_string(shapedraw::mask_key_of(&f, 2, 0, 0, 0)));
+    return;
+  }
+  var c = gfx::new_canvas(240, 120);
+  if MODE == 1 {
+    shapedraw::draw_ltr(&mut c, &f, "A", 8 * 256, 40 * 256, 4096, 0xFFFFFFFF);
+    print("drew 4096");
+    return;
+  }
+  if MODE == 3 {
+    shapedraw::draw_ltr(&mut c, &f, " ", 8 * 256, 40 * 256, 65535, 0xFFFFFFFF);
+    print("drew 65535");
+    return;
+  }
+  if MODE == 4 {
+    shapedraw::draw_ltr(&mut c, &f, "A", 8 * 256, 40 * 256, 0, 0xFFFFFFFF);
+    print("drew 0");
+    return;
+  }
+  shapedraw::draw_ltr(&mut c, &f, "A", 8 * 256, 40 * 256, 65536, 0xFFFFFFFF);
+  print("drew 65536");
+}

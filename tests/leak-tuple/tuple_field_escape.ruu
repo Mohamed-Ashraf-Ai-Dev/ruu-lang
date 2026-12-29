@@ -1,0 +1,26 @@
+// The gate's other side: the struct that took the tuple by copy ESCAPES the block, so the binding
+// must not free. Nothing frees the block here and that leak is the correct direction - the struct
+// still points at it. Removing the non-escape condition in tupleStoredOnlyIntoNonEscapingLiteral
+// makes this program print 68192339966282 instead of 4997000, because the noise tuple below reuses
+// the block the binding freed while the returned struct still points at it.
+struct Holder { t: (int64, float64), n: int64 }
+
+fn pair(a: int64) -> (int64, float64) { return (a, a as float64 * 0.5); }
+
+fn build(a: int64) -> Holder {
+  let t = pair(a);
+  let h = Holder { t: t, n: a };
+  return h;
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let h = build(i);
+    let noise = pair(i + 7);
+    acc = acc + h.t.0 + (h.t.1 as int64) + h.n + (noise.0 - noise.0);
+    i += 1;
+  }
+  print(to_string(acc));
+}

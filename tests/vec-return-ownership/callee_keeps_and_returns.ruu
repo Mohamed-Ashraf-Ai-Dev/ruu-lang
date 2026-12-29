@@ -1,0 +1,17 @@
+// REJECTED SHAPE, ASSERTED: the callee keeps the Vec it returns. Storing it and returning it is a
+// double move, and the ownership pass refuses it - which is what makes it safe for the caller to free
+// a Vec a callee provably built. If this ever compiles, that guard has been widened over a live block.
+var kept: Vec<int32> = Vec::new();
+fn mk(i: int32) -> Vec<int32> {
+  let v = Vec::from([i, i + 1, i + 2]);
+  kept = v;
+  return v;
+}
+fn main() -> Result<()> {
+  let a = os::args(); let n = string::parse_int(a[0])? as int32;
+  var i: int32 = 0; var acc: int32 = 0;
+  while i < n { acc += mk(i).len() as int32; i = i + 1; }
+  acc += kept.len() as int32;
+  print("done stored {n} {acc}");
+  return core::ok(());
+}

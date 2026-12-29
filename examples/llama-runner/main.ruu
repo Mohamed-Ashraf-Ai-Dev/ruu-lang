@@ -1,0 +1,32 @@
+// The cached runner against the whole-prefix forward on the same prefix: the logits must agree
+// exactly, because a cache that changes the answer is not an optimisation.
+//
+//   node bin/ruu.js run examples/llama-runner/main.ruu --cap=args -- model.gguf
+import gguf;
+import gguf_load;
+import llama;
+
+fn run(path: string) -> Result<bool> {
+  let model = gguf_load::load(path, 2097152)?;
+  let blob = model.data;
+  let h = model.header;
+  let cfg = llama::config(blob, &h)?;
+  let ids: Vec<uint64> = Vec::from([1, 403, 407]);
+  let a = llama::logits(blob, &h, &cfg, &ids)?;
+  var r = llama::prepare(blob, &h, &cfg)?;
+  var b: Vec<float64> = Vec::new();
+  for i in 0..ids.len() { b = llama::step(&mut r, blob, &h, ids[i])?; }
+  var worst = 0.0;
+  var at: uint64 = 0;
+  for i in 0..a.len() {
+    var d = a[i] - b[i];
+    if d < 0.0 { d = 0.0 - d; }
+    if d > worst { worst = d; at = i; }
+  }
+  print("EQUIV max_abs_diff=" + to_string(worst) + " at=" + to_string(at as int64) + " kv_bytes=" + to_string(llama::kv_bytes(&r) as int64));
+  return core::ok(true);
+}
+
+fn main() {
+  match run("model.gguf") { Ok(d) => { }, Err(e) => print(e.code + ": " + e.message) }
+}

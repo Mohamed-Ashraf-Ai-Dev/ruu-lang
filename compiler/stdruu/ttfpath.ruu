@@ -391,7 +391,6 @@ fn cff_run(d: bytes, s: &mut CffSt, start: int64, len: int64, subrs: int64, gsub
       if b1 == 35 || b1 == 34 || b1 == 36 || b1 == 37 {
         // flex hflex hflex1 flex1: two cubics, the flex depth operand is ignored (it only picks
         // how finely a renderer flattens the flex)
-        var k: int64 = 0;
         var x0 = s.x;
         var y0 = s.y;
         if b1 == 35 && n >= 13 {

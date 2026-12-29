@@ -20,11 +20,15 @@ const skip = !zig || !shim ? 'no zig to build the host shim' : false;
 const PROGRAM = `import kit;
 import kittext;
 import kitfont;
+import kitfaces;
+import font_plex;
+import font_data;
 fn main() {
   var cat = kit::box_col(0, kit::pad(0));
   kit::add(&mut cat, kit::leaf("Wg", kit::hug(), kit::hug()));
   let no_titles: Vec<string> = Vec::new();
-  let fk = kitfont::build(&cat, &no_titles, 25, 18, 28, 21);
+  // the call shape only: kitfont no longer carries a face, so the bundled one is asked for here
+  let fk = kitfaces::build(font_plex::font_b64(), font_data::font_b64(), &cat, &no_titles, 25, 18, 28, 21);
   print("plain|" + kitfont::coverage(&fk, "الترتيب بالحجم"));
   print("times|" + kitfont::coverage(&fk, "×"));
   print("dot|" + kitfont::coverage(&fk, "·"));

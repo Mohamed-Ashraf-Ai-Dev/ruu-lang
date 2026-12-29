@@ -185,7 +185,7 @@ fn live(page: web::Node) {
   ticks.set_id("ticks");
   page.append(ticks);
   var count: int32 = 0;
-  let t = web::set_interval(50.0, || { count += 1; ticks.set_text("ticks: " + to_string(count)); });
+  let _ = web::set_interval(50.0, || { count += 1; ticks.set_text("ticks: " + to_string(count)); });
   let msgs = web::create("ul");
   msgs.set_id("msgs");
   page.append(msgs);

@@ -1,0 +1,61 @@
+// shadow_repro: the smallest tree that grows without bound. A column of NCARDS cards, each a tcard
+// (token drop shadow ev_card), drawn ITERS times. Nothing else: no text, no faces, no rtl.
+//
+// gfx::shadow_round_rect caches ONE shadow (SHADOW_W/H/R/BLUR/COLOR). Two cards of different sizes
+// alternate through that cache, so every card rebuilds its silhouette + blur buffers every frame and
+// the previous buffers are dropped without a free. NCARDS=1 keeps the cache warm and should not grow;
+// NCARDS=2 alternates and should grow. That pair is the proof that the growth is the shadow cache.
+import kit;
+import kitdraw;
+import gfx;
+import comp;
+
+var ITERS: int64 = 1;
+var NCARDS: int64 = 2;
+const W: int64 = 1080;
+const H: int64 = 2400;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+
+fn tokens() -> kit::Tokens {
+  return kit::Tokens {
+    sp1: 12, sp2: 24, sp3: 36, sp4: 48, sp5: 72, sp6: 96,
+    ty_title: 54, ty_body: 42,
+    lh_title: 72, lh_body: 60,
+    r_card: 48, r_btn: 36,
+    ev_card: 48, ev_btn: 24,
+    appbar_h: 168, btn_h: 138, btn_padx: 54, btn_min_w: 264, card_pad: 48, row_gap: 30 };
+}
+
+fn main() {
+  let t = kit::dark();
+  let tk = tokens();
+  var root = kit::box_col(24, kit::pad(0));
+  root.main_size = kit::fill(1);
+  root.cross_size = kit::fill(1);
+  root.bg = t.bg;
+  var k: int64 = 0;
+  while k < NCARDS {
+    var card = kit::tcard(&t, &tk, kit::box_col(0, kit::pad(0)));
+    card.cross_size = kit::fill(1);
+    // Different heights per card so no two share a cached shadow.
+    card.main_size = kit::fixed(120 + k * 90);
+    kit::add(&mut root, card);
+    k += 1;
+  }
+  kit::layout(&mut root, W, H);
+  var c = gfx::new_canvas(W as int32, H as int32);
+  var imgs: Vec<comp::Img> = Vec::new();
+  var i: int64 = 0;
+  while i < ITERS {
+    gfx::clear(&mut c, gfx::rgb(18, 18, 18));
+    kitdraw::draw(&root, &mut c, &imgs);
+    i += 1;
+  }
+  print("frames " + to_string(ITERS) + " cards " + to_string(NCARDS));
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+  }
+}

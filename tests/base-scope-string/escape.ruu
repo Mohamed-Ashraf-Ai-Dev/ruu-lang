@@ -1,0 +1,2 @@
+fn mk() -> string { let s = "a" + to_string(1); return s; }
+fn main() { let t = mk(); print(t); }

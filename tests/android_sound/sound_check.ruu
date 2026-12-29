@@ -70,7 +70,12 @@ fn main() {
       // still playing afterwards. stop + play is the same result in two round-trips; this checks
       // the single-call path the wrapper exposes.
       report("replay-for-retrigger", sound::play(&s));
-      android::sleep_ms(120);
+      // 600 ms, not 120. The read below is a channel round trip, about 40 ms on a loaded runner, and
+      // at 120 ms the round trip was the same size as the sleep: the position before the retrigger and
+      // the position after it could land in the same place, which is what made this test a coin flip
+      // on CI (tests/android_sound.test.js, the retrigger assertion). Six times the round trip keeps
+      // the two quantities apart instead of hoping they stay apart.
+      android::sleep_ms(600);
       match sound::position_ms(&s) {
         Ok(p) => { print("pos-before-retrigger " + to_string(p)); }
         Err(e) => { print("pos-before-retrigger ERR " + e.code); }
@@ -79,6 +84,17 @@ fn main() {
       match sound::position_ms(&s) {
         Ok(p) => { print("pos-after-retrigger " + to_string(p)); }
         Err(e) => { print("pos-after-retrigger ERR " + e.code); }
+      }
+      // A SECOND READ, immediately after the first, and the only reason it is here is to measure
+      // what the first read cost. Every position read is a channel round trip, so the first read's
+      // value is the time between the retrigger and that read - which on a loaded runner is not a
+      // small number, and says nothing about whether the retrigger restarted the sound. The gap
+      // between these two reads is one round trip measured in this same run, so the assertion in
+      // tests/android_sound.test.js can judge the first read against the machine it is running on
+      // instead of against a constant chosen on a quiet one.
+      match sound::position_ms(&s) {
+        Ok(p) => { print("pos-after-retrigger-again " + to_string(p)); }
+        Err(e) => { print("pos-after-retrigger-again ERR " + e.code); }
       }
       print("playing-after-retrigger=" + to_string(sound::is_playing(&s)));
       report("vol", sound::set_volume(&s, 0.25));

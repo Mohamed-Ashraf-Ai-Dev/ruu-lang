@@ -1,0 +1,319 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The shape table, in one place, because two readers need it: tools/leak-check.mjs measures
+// every row here, and tools/leak-gate.mjs decides whether the measurement covers the table.
+// The gate derives its expected set from this list and keeps its own MUST_HAVE presence check,
+// so a row added here is expected there with no edit, and a row deleted here still reds it.
+// The length a string has at iteration i in vec_element_string_field.ruu: to_string(1000 + i) plus
+// the sixteen x's it appends. Written as arithmetic rather than as a recorded number so the declared
+// answer follows the fixture if the fixture's text changes - which is the point of declaring it.
+const stringLenAt = (i) => String(1000 + i).length + 16;
+const stringLenSum = (n) => { let total = 0; for (let i = 0; i < n; i++) total += stringLenAt(i); return total; };
+// The sum of the decimal digit counts of 0..n-1, which is what a fixture that prints len(to_string(i)) accumulates.
+const digitSum = (n) => { let total = 0; for (let i = 0; i < n; i++) total += String(i).length; return total; };
+
+export const SHAPES = [
+  // EVERY ROW IS MEASURED AT AN n WHERE THE PEAK-RSS WITNESS CAN RESOLVE A LEAK. One page of RSS swing
+  // is PAGE_SWING_BYTES (tools/leak/verdict.mjs), so a row's witness resolution is that page over its
+  // own n. At n=2,000 it is 325,059/2,000 = 162.5 B an iteration, twenty times the 8 B bar: on such a
+  // row the exact counter is right and the witness is blind, and the witness is the only thing that
+  // stops the counter being the sole evidence. Twenty-one rows were measured there; they run at
+  // n=100,000 now, where the same page is 3.25 B an iteration. THE BLINDNESS THE RAISE BOUGHT, IN ONE
+  // NUMBER: 162.5 down to 3.25. Two of the twenty-one could not follow on n alone - one had a declared
+  // answer true only below n=9,000 and one an int32 accumulator that overflowed at the 2n count the
+  // pair needs - and both are fixed in place rather than left behind at the blind n.
+  // A DECLARED TOTAL, ON THE THREE SHAPES WHOSE COST IS A FIXED SET OF BLOCKS. Every other judgement
+  // in this table is a rate: the pair equality on a freed row, the floor on a declared leak, the
+  // ceiling on a clean construct. A rate cancels a constant, so a block allocated once and never freed
+  // reads the same at n and at 2n and clears all three. capBytes is the total the counter reads at
+  // exit at atN, and it is the only judgement here that can see that shape.
+  //
+  // The three caps are MEASURED, not derived, on b1abf9bd at the n named in each row, and each IS the
+  // measurement rather than the measurement plus slack. Slack of one 32-byte block would be exactly
+  // the smallest one-time allocation this cap exists to catch, so a cap with slack in it is a cap
+  // with a hole the size of its own margin.
+  // THE ONE-TIME ALLOCATION, AS A ROW. A module-level Vec filled once is alive for the program's
+  // life, so its 64 bytes are allocated once and never freed - and every rate in this table is blind
+  // to it. The cap is what sees it: 4,330 B at n=10,000 with the module-level push, 4,266 B without
+  // it, both measured on b1abf9bd. A re-measurement of this cap carries one line saying what changed
+  // and why the new total is the honest one: a cap that moves without a sentence is a leak absorbed.
+  { shape: 'once-at-module-scope', expect: 'leak', kind: 'bounded', capBytes: 4330, atN: 10000, src: 'examples/leak/once_at_module_scope.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done once-at-module-scope ${k}`, what: 'a module-level Vec filled once and never dropped: 64 B of one-time allocation, invisible to every rate, 4,330 B at n=10,000 against 4,266 B with the push removed' },
+  { shape: 'vecint', expect: 'freed', capBytes: 4262, atN: 10000, what: 'Vec<int32> local, 8 pushes, dropped (measured 4,262 B at n=10,000, and the cap IS the measurement)' },
+  { shape: 'vecgrow', expect: 'freed', what: 'Vec<int32> grown to 64, old buffers dropped' },
+  { shape: 'string', expect: 'freed', what: 'concat string compared right away' },
+  { shape: 'vecstring', expect: 'freed', what: 'Vec<string> with one push' },
+  { shape: 'structstring', expect: 'freed', capBytes: 4268, atN: 10000, what: 'struct holding a string (measured 4,268 B at n=10,000, and the cap IS the measurement)' },
+  { shape: 'closurevec', expect: 'freed', what: 'closure capturing a Vec' },
+  { shape: 'movevec', expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
+  { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
+  { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
+  { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
+  // THE BYTES RESULTS THE CALLER NOW OWNS. binary::concat, binary::repeat and binary::zero each build
+  // their own block (bin_new) on every return path, so the block nobody else holds belongs to the
+  // caller's binding. They were outside FRESH_BYTES_NATIVES because the derivation could not see a
+  // block built in a local and returned; the helper-return rule sees it, and these three rows are what
+  // proves the free actually lands. The input is built once, outside the loop, so the slope is the
+  // shape's own allocation.
+  { shape: 'bytes-concat', expect: 'freed', src: 'examples/leak/leakcheck.ruu', args: (k) => ['bytes-concat', String(k)], what: 'binary::concat of a 4-byte block, result read and released' },
+  { shape: 'bytes-repeat', expect: 'freed', src: 'examples/leak/leakcheck.ruu', args: (k) => ['bytes-repeat', String(k)], what: 'binary::repeat of a 4-byte block, result read and released' },
+  { shape: 'bytes-zero', expect: 'freed', src: 'examples/leak/leakcheck.ruu', args: (k) => ['bytes-zero', String(k)], what: 'binary::zero(4), result read and released' },
+  // A COPY MUST COST AN ALLOCATION, and this is the only place the language can say so: bytes have no
+  // mutator, so an aliased copy is invisible to a program that only reads. The source is built once
+  // outside the loop, so the allocation an iteration is the copy itself, and the vacuity clause is the
+  // reader that reds: with the alias body in place the row allocates nothing per iteration and is
+  // refused as vacuous before any claim about the slope is made. Measured both ways.
+  { shape: 'bytes-copy', expect: 'freed', src: 'examples/leak/leakcheck.ruu', args: (k) => ['bytes-copy', String(k)], what: 'binary::copy of a 4-byte block: the copy allocates, and the result is released' },
+  // A DECLARED LEAK HAS A KIND, because a floor on a per-iteration rate is a claim that the growth
+  // is linear in iterations and nothing used to say which rows that is true of. Two kinds:
+  //   shape: 'linear'  - the cost grows with the loop. The row asserts a per-iteration floor
+  //                      (floorBlocks blocks, floor bytes) and may be measured at any n above the
+  //                      counter's ceiling, because the rate does not depend on n.
+  //   shape: 'bounded' - the cost is a one-time allocation, or grows like log n. Its per-iteration
+  //                      rate FALLS as n grows, so a rate floor would be a lie told at the wrong n.
+  //                      The row asserts a TOTAL bytes cap at a named n instead: capBytes at atN.
+  // A row that does not say which kind it is can be asserted at the wrong n forever.
+  //
+  // DECLARED LEAKS. These rows are the shapes that produced every leak number this project quotes,
+  // and they are red on purpose: a red line that states what is still leaking is worth more than a
+  // green line that hides it. Each one flips to expect: 'freed' on the day its fix lands, and its
+  // floor goes with it. A floor is never widened to make a row green - see docs/CI.md.
+  //
+  // The floors are MEASURED, not derived: at n=100,000 against n=200,000 each of these grows by
+  // exactly one 32-byte block per iteration on 840153fd. The floor sits just under the measurement
+  // so ordinary jitter cannot flake the row, and a shape that stops leaking falls through it and
+  // goes red as LEAK MISSING, which is the point: a leak that disappears is a semantic change that
+  // a human declares, with the commit that did it named in the reason.
+  { shape: 'holders-source-first', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/holders.ruu', args: (k) => ['source-first', String(k)], what: 'a Vec<Tag> whose source string outlives the push (measured 1 block / 32 B per iteration)' },
+  { shape: 'holders-copy-first', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/holders.ruu', args: (k) => ['copy-first', String(k)], what: 'the same, with the copy holder dying first (measured 1 block / 32 B per iteration)' },
+  { shape: 'mixed-push', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/mixed_push.ruu', args: (k) => ['x', String(k)], what: 'a mixed holder shape (measured 1 block / 32 B per iteration)' },
+  { shape: 'copy-count-shared', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/copy_count.ruu', args: (k) => ['shared', String(k), '1'], what: 'a shared holder counted per read (measured 1 block / 32 B per iteration)' },
+  // rebind_push leaks at TWICE the slope of the others, 2 blocks and 64 B per iteration, and that is
+  // the expected signature rather than an anomaly: it is the shape that rebinds the source after the
+  // push, so it touches two payloads per iteration.
+  { shape: 'rebind-push', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 1.8, floor: 60, src: 'examples/leak/rebind_push.ruu', args: (k) => [String(k)], what: 'a holder that rebinds the source after the push (measured 2 blocks / 64 B per iteration)' },
+  // THREE ROWS WHOSE FIXTURES CAME INTO THE REPO ON 25 DEC, and the decomposition they belong to.
+  //
+  // THE RETURNED-STRUCT DECOMPOSITION, four points, each one a file in this directory and each one
+  // measured with the exact counter from this tree at n=2,000 -> 4,000, the slope between the two
+  // sizes so the 4,096-byte stdio floor cancels:
+  //
+  //   returned_struct_assigned_field_flat.ruu    assignment, no return        0.00 blocks /  0.00 B
+  //   struct_local_one_string.ruu                literal field from a local  0.00 blocks /  0.00 B
+  //   returned_struct_literal_built_field.ruu    literal field from a call   2.00 blocks / 21.00 B
+  //   returned_struct_assigned_field.ruu         assignment AND return       3.00 blocks / 37.00 B
+  //
+  // READ AS A TABLE RATHER THAN AS FOUR UNRELATED ROWS, because that is the finding: neither the
+  // assignment nor the return is a cost on its own - the flat control and the local-in-the-literal
+  // form are both flat - and the two shapes that cost are the ones where the field's block reaches
+  // the caller with no owner, built in the literal from a call (2.00 / 21.00, 4,007 blocks / 45,116 B
+  // to 8,007 / 87,116) or assigned and then returned (3.00 / 37.00, 6,007 / 77,116 to 12,007 /
+  // 151,116). A fix that closes one and leaves the other is a partial fix, and which row moved is
+  // what says so.
+  //
+  // THE BYTE RATE OF THE 3.00 ROW DEPENDS ON n AND THAT IS NOT DRIFT: the block it retains is the
+  // string's buffer, and to_string(i) is longer at larger i. At n=100,000 -> 200,000 the same fixture
+  // reads 3.00 blocks / 39.00 B (300,007 / 3,793,120 and 600,007 / 7,693,120). The floors below are
+  // windows rather than one number for exactly this reason: these rows now run at n=100,000, where the
+  // 3.00 row reads 3.00 blocks / 39.00 B and the 2.00 row 2.00 / 23.00, both inside their windows
+  // (35..45 and 20..26). A re-run at another n re-states its bytes, and a rate that leaves its own
+  // window at the new n is a finding, not a value to nudge.
+  { shape: 'returned-struct-assigned-field', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 2.9, floor: 35, ceilBlocks: 3.5, ceil: 45, src: 'examples/leak/returned_struct_assigned_field.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done returned-struct-assigned-field ${k} acc ${digitSum(k)}`, what: 'a struct returned from a function whose string field was ASSIGNED: the caller never frees the returned field (measured 3.00 blocks / 37.00 B an iteration at n=2,000, 39.00 B at n=100,000 because the retained block is the string buffer and the string grows). The no-return control is flat and a returned struct whose field was set in the literal from a local reads 0.00 as well, so the assignment and the return together are the whole cost' },
+  { shape: 'returned-struct-literal-built-field', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 1.9, floor: 20, ceilBlocks: 2.5, ceil: 26, src: 'examples/leak/returned_struct_literal_built_field.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done returned-struct-literal-built-field ${k} acc ${digitSum(k)}`, what: 'a returned struct whose string field is built IN THE LITERAL from a call, with no local between: the caller never frees the field (measured 2.00 blocks / 21.00 B an iteration, 4,007 blocks / 45,116 B to 8,007 / 87,116 at n=2,000 -> 4,000). The local-in-the-literal form and the no-return form are both flat, so this row is the one that isolates the call result stored straight into the literal' },
+  { shape: 'returned-struct-assigned-field-flat', expect: 'freed', n: 100000, src: 'examples/leak/returned_struct_assigned_field_flat.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done returned-struct-assigned-field-flat ${k} acc ${digitSum(k)}`, what: 'THE CONTROL for returned-struct-assigned-field: the same assignment and the same field read, built and dropped in the caller loop with no struct crossing a return. 7 blocks / 4,226 B at n=2,000 and 4,000, flat. It is a row because the pair is the claim: the assignment alone is free and the hand-off is the whole cost' },
+  // THE p6 SHAPE, KEPT AS A MEASUREMENT AND NOT AS A MECHANISM. The row that named a veto in a call
+  // through a function-valued field was WITHDRAWN on 25 Dec, not rewritten: the direct-call control
+  // (fn_field_call_string_arg_direct.ruu, same body, take(v) instead of (h.f)(v), no struct) reads
+  // the same 1.00 block / 32.00 B, so there is no field-specific veto to find. What the pair does
+  // show is REASSIGNMENT plus A HAND-OFF: reassign then pass by value 1.00 / 32.00, reassign then
+  // push into a Vec<string> 1.00 / 32.00, reassign then read with len() and hand it to nobody 0.00,
+  // no reassignment with the same callee 0.00, and a single-expression concat with the same callee
+  // 0.00 - all five measured on 142f4f01. So this row pins the number for the shape that exists and
+  // its name is the fixture's, not a mechanism's.
+  { shape: 'fn-field-call-string-arg', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 30, ceilBlocks: 1.5, ceil: 40, src: 'examples/leak/fn_field_call_string_arg.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done fn-field-call-string-arg ${k} ${2 * (digitSum(k) + 16 * k)}`, what: 'a reassigned string local handed by value to a callee and then pushed into a Vec: 1.00 block / 32.00 B a call (2,007 blocks / 68,226 B to 4,007 / 132,226 at n=2,000 -> 4,000, and the same 32.00 B at n=100,000). The call goes through a function-valued field and the direct-call control reads the same, so the field is NOT the mechanism - the withdrawn row is named in the comment above and the pair that leaks is reassignment plus a hand-off' },
+  // A FREED MODE INSIDE A LEAKING FIXTURE, kept on purpose: holders.ruu's literal mode hands the Vec
+  // a literal, so nothing is retained and the pair is identical at n and 2n. It is the proof that
+  // pair equality is the right assertion: a shape that retains nothing gives the same pair twice.
+  // THE FRESH-NATIVE RESULT BLOCK, and the row that says what is still open. Four natives build a new
+  // Result block on every return path; compiler/backend/fresh-result-natives.mjs is the table that
+  // marks them fresh so the match at the call site frees the block. Before it, all four leaked 1 to 2
+  // blocks an iteration; after it, the two that answer an int64 read zero and the two that answer a
+  // STRING keep the string's bytes, which is a DIFFERENT allocation this table does not cover. The two
+  // residuals are declared leaks with the attribution in the row, so the improvement is pinned and the
+  // remaining shape has a number rather than a footnote.
+  // A GENERIC STRUCT'S FIELD ASSIGNED A CONSTANT-FOLDED LITERAL, AND ITS CONTROL. The pair is the
+  // claim: the literal form leaks the struct's box because the store rule's `bad` flag - correct
+  // about the static bytes it protects - also suppresses the exit free; the runtime form builds the
+  // value, the rule says built, and the same program is flat. Named by RUU_DBG_STORE on 009b5674:
+  // "SETBAD notBuilt@top stmt=ExprStmt" and "RESULT field=name writes=1 bad=true ret=false" for the
+  // literal form, "bad=false ret=true" for the runtime one. todo-01MASRGKRA926DHS6EZ0DJHRSR.
+  { shape: 'generic-field-literal-box', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 6, ceilBlocks: 1.1, ceil: 10, src: 'examples/leak/generic_field_literal_box.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done generic-field-literal-box ${k}`, what: 'a generic struct whose string field is assigned a literal the front end folds: the VALUE is correctly never freed and the BOX is never freed either, because one flag decides both (measured 1.00 block / 8.00 B an iteration at 009b5674; todo-01MASRGKRA926DHS6EZ0DJHRSR)' },
+  { shape: 'generic-field-local-bound-box', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 1.9, floor: 9, ceilBlocks: 2.1, ceil: 13, src: 'examples/leak/generic_field_local_bound_box.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done generic-field-local-bound-box ${k}`, what: 'the local-bound-once shape: a runtime-built string goes through a local before it is stored in the field, so the store rule sees a NAME and its built() excludes a Path by construction - the box and the field block both stay (measured 2.00 blocks / 11.00 B an iteration, identical with and without 0014). The direct form beside it is flat, which is what makes this the binding and not the value (todo-01MASRGKRA926DHS6EZ0DJHRSR)' },
+  { shape: 'generic-field-runtime-box', expect: 'freed', n: 100000, src: 'examples/leak/generic_field_runtime_box.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done generic-field-runtime-box ${k}`, what: 'THE CONTROL for generic-field-literal-box: the same generic struct, built and assigned in the same loop, with the assigned value built at runtime so the store rule says built. 7 blocks / 4,242 B at n=2,000 and 4,000, flat. A fix that frees the field static bytes moves or crashes this row; a fix that only stops vetoing the box leaves it exactly here, which is what must happen when the leak half goes flat' },
+  { shape: 'result-rand-int-in', expect: 'freed', src: 'examples/leak/resultprobe.ruu', args: (k) => ['rand-int-in', String(k)], what: 'rand::int_in matched at the call site: the Result block is freed, nothing retained (was 1 block / 16 B per iteration)' },
+  { shape: 'result-rand-pick', expect: 'freed', src: 'examples/leak/resultprobe.ruu', args: (k) => ['rand-pick', String(k)], what: 'rand::pick matched at the call site: the Result block is freed, nothing retained (was 1 block / 16 B per iteration)' },
+  { shape: 'result-str-insert', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 6, src: 'examples/leak/resultprobe.ruu', args: (k) => ['str-insert', String(k)], what: 'string::insert matched at the call site: the RESULT block is freed; the returned string bytes are a separate allocation the freshness table does not cover (measured 1 block / 7 B per iteration, was 2 / 23)' },
+  { shape: 'result-str-remove', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 3, src: 'examples/leak/resultprobe.ruu', args: (k) => ['str-remove', String(k)], what: 'string::remove matched at the call site: the RESULT block is freed; the returned string bytes are a separate allocation the freshness table does not cover (measured 1 block / 4 B per iteration, was 2 / 20)' },
+  // THE PRICE OF THE PUSH REFUSAL, PINNED RATHER THAN NOTED. A push of a VARIABLE gets no element
+  // free, because the fields inside the copy it stores are the caller's: tests/vec_param_string_push_free
+  // exits 134 on the head that deleted the refusal. What the refusal costs is two 16-byte element
+  // blocks an iteration, left live on purpose, and this row is where that number lives. A change that
+  // makes it three blocks reds here instead of being noticed by nobody; a change that makes it zero
+  // has to prove in its own commit what it established about the fields inside those copies.
+  { shape: 'vec-elem-pushed-variable', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 1.8, floor: 30, src: 'examples/leak/vec_elem_pushed_variable.ruu', args: (k) => [String(k)], what: 'a Vec that was pushed a variable keeps its element free refused: two 16-byte element blocks an iteration stay live (measured 2 blocks / 32 B per iteration), and that is the safe direction against the crash the free causes' },
+  { shape: 'holders-literal', expect: 'freed', src: 'examples/leak/holders.ruu', args: (k) => ['literal', String(k)], what: 'the same fixture with a literal source: retains nothing, identical pair at n and 2n' },
+
+  // ONE MECHANISM PER ROW: the struct's owned Vec field, the element clone, and the callee-local
+  // string. The first two came in as two rows measured on whole programs; they are six here because
+  // a row that needs two fixes to close reads as failed after the first one lands, which is the same
+  // defect as a row declared against an owner that does not reach it.
+  //
+  // THE DECOMPOSITION, seven blocks across the two original programs, each block isolated by its own
+  // fixture and re-measured here at n=100,000 against 200,000 under the exact counter:
+  //
+  //   4 of 7  the struct's owned Vec<int32> field: its header and its payload, neither freed.
+  //           field-vec-three isolates it with no container and no copy, 2 blocks / 48 B, and
+  //           field-vec-empty-control, the same struct with an EMPTY field, is flat at 0.00, so both
+  //           blocks come from the field having elements. The nested fixture costs the same 2 / 48,
+  //           so the walk seeing through a struct level does not change the field's price.
+  //           OWNER todo-01M96DVY40AT647V5DQTCXNA4P.
+  //
+  //   3 of 7  the element clone: a struct value stored into a Vec is cloned and the clone is never
+  //           freed, one block per element and one more per nesting level. element-clone-two is
+  //           2 blocks / 32 B for two elements, element-clone-big is 1 block / 24 B for a 24-byte
+  //           element, element-clone-nested is 2 blocks / 32 B where the same size un-nested is one
+  //           block / 24 B. The IR names it: ruuh_dclone_struct at the element store.
+  //           OWNER todo-01M9HZGKE53H5HM8FQYCCVPNX4, whose item is wider than the `let p2 = p1`
+  //           fixture that opened it.
+  //
+  //   THE COPY IS NOT IN ANY OF THESE. Both original programs were re-run with the copy removed and
+  //   the numbers are byte-identical (300,007 blocks / 6,404,230 B at n=100,000 either way for the
+  //   flat one), so the copy contributes zero and a row named for it would be closed by a fix that
+  //   changes nothing measurable. It is recorded as checked and ruled out, not as a mechanism.
+  //
+  //   THE INTEGRATION ROWS keep the two original programs, one per nesting level, so the composition
+  //   is measured as well as its parts. They name BOTH owners and are not the rows a fix is credited
+  //   against: they close when both mechanisms do.
+  //
+  // TWO COUNTERS, TWO CLASSES, ONE PROGRAM. The shim counts what goes through malloc; the site
+  // counter counts the aggregate blocks that never do. On the integration programs the shim reads 3
+  // and 4 blocks and the sites read 2 and 3 aggregate blocks: the same program measured twice, not a
+  // disagreement, and a number quoted without its class is not quotable.
+  //
+  // n is 100,000 on every row: the block counter's load factor is at most 0.38 across the pair at
+  // that n, and above about half load it inflates the live count. The rates were checked at 2,000,
+  // 4,000, 100,000, 200,000 and 400,000 and do not move.
+  { shape: 'field-vec-three', expect: 'freed', n: 100000, src: 'examples/leak/field_vec_three.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done fld-three ${k}`, what: 'the struct\'s owned Vec<int32> field built by Vec::from([...]) in the literal: header and payload, 2.00 blocks / 48 B per iteration, because the Vec-field branch accepted only Vec::new() as fresh and refused from([...]) - the same narrow predicate the element walk carried. The empty-field control was flat at 7 blocks / 4,226 B throughout; now this is too, at n=2,000 and 4,000' },
+  { shape: 'field-vec-three-nested', expect: 'freed', n: 100000, src: 'examples/leak/field_vec_three_nested.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done fld-three-nested ${k}`, what: 'the same field one struct level down: 2.00 blocks / 48 B per iteration, the same price as flat, closed by the same predicate swap; reads 7 blocks / 4,226 B at n=2,000 and 4,000' },
+  { shape: 'element-clone-two', expect: 'freed', n: 100000, src: 'examples/leak/element_clone_two.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done ctn-two ${k}`, what: 'a Vec<Plain> built by Vec::from([...]) over an array literal: each element is a block the literal cloned, and vec_from copies the slots, so the Vec owns them. Was 2 blocks / 32 B per iteration - the element-free proof was gated on Vec::new() alone, so this Vec was dropped with a plain free and every element block leaked. Now 0.00 / 0.00 at n=2,000 and 4,000 (7 blocks / 4,226 B constant, the same as the push-built control), and the nested fixture still reads 2.00 / 32.00 because its elements are one level deeper - that row stays a declared leak.' },
+  { shape: 'element-clone-nested', expect: 'freed', n: 100000, src: 'examples/leak/element_clone_nested.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done ctn-nested ${k}`, what: 'a Vec<Out2> built by Vec::from([...]) where Out2 holds a nested struct In2: the nested field is BOXED, so one element is two blocks. Was 2 blocks / 32 B per iteration - vecOfScalarStructName requires every field to be primitive, so a struct field returned null and the element-free analysis was silently never armed. Now 0.00 / 0.00 at n=2,000 and 4,000 (7 blocks / 4,226 B, the same as the flat 24-byte control, which is unchanged), because the element-fields walk names the nested offset and frees that block before the element block' },
+  { shape: 'struct-vec-field-integration-flat', expect: 'freed', n: 100000, src: 'examples/leak/owned_vec_field_flat.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done copy-struct-owned-vec ${k}`, what: 'INTEGRATION, both mechanisms in one program: the struct element owns a Vec field (2 blocks / 48 B) and the container clones each element (1 block / 16 B). Was 3 blocks / 64 B per iteration. Now 0.00 / 0.00 at n=2,000 and 4,000: the element-fields walk names the Vec field offset and frees it as a Vec before the element block, so this row closed with the element-nested unit rather than with the struct-field unit it was declared against. field-vec-three still reads 2.00 / 48.00, so the struct LOCAL field mechanism it names is untouched.' },
+  { shape: 'struct-vec-field-integration-nested', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 3.6, floor: 68, tracks: 'todo-01M96DVY40AT647V5DQTCXNA4P + todo-01M9HZGKE53H5HM8FQYCCVPNX4', src: 'examples/leak/owned_vec_field_nested.ruu', args: (k) => [String(k)], what: 'INTEGRATION, both mechanisms one level down: field 2 blocks / 48 B plus the nested element clone 2 blocks / 24 B (measured 4 blocks / 72 B per iteration). Closes when both owners have landed, not before' },
+  // THE INTERACTION ROWS, three of them, because two would have pinned the wrong cause. Measured
+  // 2026-12-12 on this tree with the exact counter, n=100000 against 200000: the shape alone read
+  // 2.00 blocks / 21.0 B a call, the same shape with a neighbour branch that builds and compares a
+  // second string read the same 2.00 / 21.0, and the same neighbour branch RETURNING instead of
+  // falling through read 3.00 / 29.0. So a neighbour does not move a shape's number and a return
+  // path does. The middle row is the control that says the third row's cause is the edge and not the
+  // extra code; without it, "with a neighbour" would have been recorded as the cause and pinned.
+  // RE-MEASURED 2026-12-25 at 38aa0e78. EVERY row below moved by exactly 1.00 block and 8.00 B, and
+  // the allocation count fell by exactly 1.00 a call: the caller stopped cloning a struct block the
+  // callee had already built. The freshness proof asked two questions with one answer - did the
+  // callee build the BLOCK, and which FIELDS does it own - and refused both when a field failed, so
+  // `let h = make(s)` cloned make's block and left make's block with no owner. 8.00 B is that block.
+  // The 13.00 B that is left is the string field the struct holds: the escaping store, still open.
+  // OWNER: todo-01M9MWKV09E4R3JGYZKMCZCC8H, the todo that asked for this fixture and was corrected by it.
+  { shape: 'ownership-interaction-alone', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 1.2, ceil: 15, floorBlocks: 0.8, floor: 11, tracks: 'todo-01M9MWKV09E4R3JGYZKMCZCC8H', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['alone', String(k)], what: 'the escaping store with the function to itself: caller builds the string, a callee stores it in a struct, the caller reads the stored bytes (measured 1.00 block / 13.0 B per iteration; was 2.00 / 21.0 until 38aa0e78 stopped the clone of a block the callee had already built)' },
+  { shape: 'ownership-interaction-neighbour', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 1.2, ceil: 15, floorBlocks: 0.8, floor: 11, tracks: 'todo-01M9MWKV09E4R3JGYZKMCZCC8H', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['with-neighbour', String(k)], what: 'THE CONTROL: the same shape plus a branch that builds and compares a second string and falls through. Reads the same 1.00 / 13.0 as the row above, so a neighbour by itself does not move the number and the row below is not explained by one' },
+  { shape: 'ownership-interaction-early-return', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 2.2, ceil: 23, floorBlocks: 1.8, floor: 19, tracks: 'todo-01M9MWKV09E4R3JGYZKMCZCC8H', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['early-return', String(k)], what: 'THE FINDING: the same branch as the row above, identical in what it builds and compares, except that it RETURNS instead of falling through to the tail: 2.00 blocks / 21.0 B against 1.00 / 13.0. One control-flow edge, one extra block a call, and no per-shape fixture can see it. It is the only row still a block above the base after 38aa0e78: the block is freed on the fall-through and not on a return taken inside an if' },
+  // THE OTHER THREE EDGES, one row each, measured 2026-12-12 on main 425564d9 with the exact counter,
+  // n=100000 against 200000. The question was whether the same ownership decision is dropped at every
+  // edge a function can leave through. It was dropped at three of the four and not at the fourth:
+  //   return edge     3.00 blocks / 29.0 B   (the row above)
+  //   break edge      3.00 blocks / 34.0 B
+  //   continue edge   3.00 blocks / 34.0 B
+  //   loop exit       2.00 blocks / 21.0 B   <- the control: a loop that ends by its condition does not
+  //                                             move the number, so it is the EDGE and not the loop
+  // break and continue cost 34.0 B where the return edge cost 29.0, so they were not the same block:
+  // same count, different size, and the SIZE is what named the cause. 34.0 - 21.0 = 13.0 was exactly
+  // the fresh string the block declared (50.0 B with the fixture's suffix lengthened by 37), and the
+  // proof that refused it was FREE_DENY holding Break and Continue, which its own two siblings in
+  // llvm.js never held. cca0c895 took them out of it. 38aa0e78 then took the struct clone off all
+  // three, so they read 1.00 / 13.0 - the loop-exit control's number, and the string alone.
+  // OWNER: todo-01M9MWKV09E4R3JGYZKMCZCC8H, with the return row above.
+  { shape: 'ownership-interaction-break-edge', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 1.2, ceil: 15, floorBlocks: 0.8, floor: 11, tracks: 'todo-01M9MWKV09E4R3JGYZKMCZCC8H', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['break-edge', String(k)], what: 'the escaping store in a function whose loop is left by `break`: 1.00 block / 13.0 B per iteration, the same as the loop-exit control, because a break carries nothing and the block-end free stands (cca0c895). Was 3.00 / 34.0 before that, and 2.00 / 21.0 before 38aa0e78' },
+  { shape: 'ownership-interaction-continue-edge', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 1.2, ceil: 15, floorBlocks: 0.8, floor: 11, tracks: 'todo-01M9MWKV09E4R3JGYZKMCZCC8H', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['continue-edge', String(k)], what: 'the same shape in a function whose loop body is left early by `continue`: 1.00 block / 13.0 B per iteration, the same as the break edge and the loop-exit control (cca0c895, then 38aa0e78). Was 3.00 / 34.0, the same denied string' },
+  { shape: 'ownership-interaction-loop-exit', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 1.2, ceil: 15, floorBlocks: 0.8, floor: 11, tracks: 'todo-01M9MWKV09E4R3JGYZKMCZCC8H', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['loop-exit', String(k)], what: 'THE CONTROL for the two rows above: the same shape in a function with a loop that ends by its own condition, no break and no continue. Reads 1.00 block / 13.0 B, the same as the shape with no loop at all, so an edge that moves the number is an edge and not a loop' },
+  // ONE LAYER OUT: a match arm that returns, a return from inside a nested block, and `?`. Measured
+  // 2026-12-12 on main 425564d9, exact counter, llvm, n=100000 against 200000, same shape each time,
+  // and every row re-measured at 38aa0e78 - each one moved by the same 1.00 block / 8.00 B:
+  //   alone            1.00 block  / 13.0 B   (was 2.00 / 21.0)
+  //   match-return     1.50 blocks / 17.0 B   the returning arm is taken on half the iterations, so
+  //                                           the edge costs half of the return edge's +1 block
+  //   nested-return    1.00 block  / 13.0 B   a return from inside a nested block costs NOTHING,
+  //                                           where the same return at function level costs a block
+  //   question         3.00 blocks / 45.0 B
+  //   question-control 3.00 blocks / 45.0 B   the same Result built and unwrapped by hand, no `?`:
+  //                                           the `?` version is never dearer than its control, so
+  //                                           the edge adds nothing and the Result is the cost
+  // The control row is why the `?` row can be read at all: a Result allocates by construction, and
+  // without it the question row's blocks would have been recorded as the edge's price.
+  // OWNER: todo-01M9NG07W22H7RWGSEJ8SCX5VX, which carries the function-level return against the edges.
+  { shape: 'ownership-edge-match-return', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 1.75, ceil: 20, floorBlocks: 1.25, floor: 14, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['match-return', String(k)], what: 'the escaping store in a function with a match whose arm returns: 1.50 blocks / 17.0 B per iteration. THE CONTROL BELOW SAYS THIS IS THE MATCH AND NOT THE RETURN: the same match with no arm returning reads the same 1.50 / 17.0, so the figure belongs to the match and the returning arm costs nothing here' },
+  { shape: 'ownership-edge-nested-return', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 1.2, ceil: 15, floorBlocks: 0.8, floor: 11, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['nested-return', String(k)], what: 'THE SURPRISE: a return written inside a nested block expression reads 1.00 block / 13.0 B, the same as no edge at all, while the same return at the function\'s own level reads 2.00 / 21.0. The edge that costs is the function-level return, not a return anywhere' },
+  { shape: 'ownership-edge-question', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 3.4, ceil: 51, floorBlocks: 2.6, floor: 39, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['question', String(k)], what: 'the same shape in a function that propagates with `?`: 3.00 blocks / 45.0 B per iteration. Read it against the control row below, not against `alone`: a Result allocates by construction' },
+  { shape: 'ownership-edge-question-control', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 3.4, ceil: 51, floorBlocks: 2.6, floor: 39, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['question-control', String(k)], what: 'THE CONTROL for the `?` row: the same Result built and unwrapped by hand with a match, no `?` anywhere in the function. Reads 3.00 blocks / 45.0 B on the core::ok free arm, never MORE than the `?` version, so the `?` edge adds nothing and the extra blocks are the Result. This row said 52.0 B until 25 Dec and it has read 53.0 since before that - a number written in prose that nothing asserted, corrected here at 38aa0e78 when the row moved to 45.0' },
+  // THE SURVEY, and it converged. Every construct below is the same escaping store with one construct
+  // added, measured 2026-12-12 on main 425564d9 and re-measured 2026-12-25 at 38aa0e78, exact counter,
+  // llvm, n=100000 against 200000. Every row lost the same 1.00 block / 8.00 B, which is the struct
+  // clone the caller no longer makes:
+  //   1.00 block  / 13.0 B - no cost: alone, with-neighbour, loop-exit, nested-return,
+  //                          nested-block-yield, if-else, break-edge, continue-edge,
+  //                          loop-break-nested
+  //   1.50 / 17.0          - a `match` in the function, whether or not an arm returns
+  //   2.00 / 21.0          - a return at the function's own level
+  //   2.00 / 26.0          - a return from inside a closure
+  //   3.00 / 45.0 and 3.00 / 45.0 - the `?` pair, where the Result is the cost and the `?` is not
+  // Three classes cost a block above the base and they cost DIFFERENT sizes (21.0, 26.0, 45.0), so
+  // they are not one mechanism with one payload. The nine constructs at 1.00 are what bound the
+  // defect: a conditional, a loop that ends on its own, a nested block, a nested return, a break and
+  // a continue are all free, so the cost is not "control flow" and not "a return anywhere".
+  { shape: 'ownership-edge-match-fallthrough', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 1.75, ceil: 20, floorBlocks: 1.25, floor: 14, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['match-fallthrough', String(k)], what: 'THE CONTROL THAT CORRECTED THE ROW ABOVE: the same match with no arm returning reads 1.50 blocks / 17.0 B, the same as the match whose arm returns, so the 1.50 belongs to the match and the returning arm costs nothing here' },
+  { shape: 'ownership-edge-if-else', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 1.2, ceil: 15, floorBlocks: 0.8, floor: 11, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['if-else', String(k)], what: 'NEGATIVE: a plain if/else with both branches falling through reads 1.00 block / 13.0 B, the same as no control flow at all' },
+  { shape: 'ownership-edge-nested-block-yield', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 1.2, ceil: 15, floorBlocks: 0.8, floor: 11, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['nested-block-yield', String(k)], what: 'NEGATIVE, and the control for the nested-return row: the same nested block yielding a value instead of returning reads 1.00 / 13.0, so the nested block itself costs nothing either way' },
+  { shape: 'ownership-edge-closure-return', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 2.3, ceil: 29, floorBlocks: 1.7, floor: 23, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['closure-return', String(k)], what: 'a return from inside a closure: 2.00 blocks / 26.0 B per iteration, the largest edge in the family and a different size from the function-level return. It did NOT move with the break and continue rows in cca0c895: a closure is still refused by FREE_DENY. It did move with 38aa0e78, by the same 1.00 / 8.00 as every other row' },
+  { shape: 'ownership-edge-loop-break-nested', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 1.2, ceil: 15, floorBlocks: 0.8, floor: 11, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['loop-break-nested', String(k)], what: 'a break out of a loop that sits inside a nested block: 1.00 block / 13.0 B since 38aa0e78, the same as the break edge at the function\'s own level, so nesting never changed the class. Was 3.00 / 34.0 before cca0c895' },
+  // ONE HAND-OFF, TWO ROWS, AND THEY MUST STAY TWO. A Vec local that is declared fresh, handed a Vec
+  // this body built, re-pointed and returned. Both rows are FREED on 50b5812c, which is the commit
+  // that made the returned header and its buffer the caller's to release. Before it they read 4.00
+  // blocks / 136.00 B (local) and 5.00 blocks / 200.00 B (rebuffer) per iteration, and they were
+  // pinned at those numbers in this table on the tree that still had the leak.
+  // THE REBUFFER TWIN IS NOT REDUNDANT. The two differ by exactly one 64-byte buffer per iteration -
+  // the 16-byte class is identical in both at 6,001 blocks at n=2,000, three per iteration plus the
+  // Result cell - so a header-only fix takes the first row to zero and leaves the second leaking. If
+  // the two were one row, that fix would close both and the buffer row would go green while it was
+  // still leaking.
+  { shape: 'vec-return-local', kind: 'linear', n: 100000, expect: 'freed', src: 'examples/leak/vec_return_local.ruu', args: (k) => [String(k)], what: 'a Vec local that is reassigned and returned hands the caller a header nobody frees - freed on 50b5812c; it read 4.00 blocks / 136.00 B per iteration on main 81f5611f, the base before it (3 x 24 B in the 16-byte class plus one 64 B buffer)' },
+  { shape: 'vec-return-rebuffer', kind: 'linear', n: 100000, expect: 'freed', src: 'examples/leak/vec_return_rebuffer.ruu', args: (k) => [String(k)], what: 'the same hand-off with the source re-pointed to a Vec that takes a buffer, so the header AND its 64 B buffer were the leak - freed on 50b5812c; it read 5.00 blocks / 200.00 B on main 81f5611f, the base before it (size=64 count 4,000 at n=2,000 against 2,000 in the local row)' },
+  { shape: 'field-read-binding', kind: 'linear', n: 100000, expect: 'freed', tracks: 'todo-01MA2JD398XF6ZDNZABM2V4T7P + todo-01MAM4XJAQ9QPRM44RMAQ7HT3Q', src: 'examples/leak/field_read_binding.ruu', args: (k) => [String(k)], answerLines: (k) => ['1000xxxxxxxxxxxxxxxx', `done field-read-binding ${k} acc ${stringLenSum(k)}`], what: 'FREED, and it was 1.00 block / 32 B per iteration. The row used to say that was the cost of the field-read rule; it was the container all along, and examples/leak/vec_element_string_field.ruu - the same shape with the binding REMOVED - read the same 1.00 / 32 B, which is how the attribution was corrected. Measured on the tree that fixed it, under the LD_PRELOAD counter: 7 blocks / 4,226 B at n=2000 and 7 / 4,226 at n=4000, flat. Control holders.ruu literal mode 8 blocks / 4,234 B flat at both sizes. THE READ QUESTION IS ANSWERED, AND THE ANSWER WAS THE BUG: the read COPIES. The binding kept the block of the element with its own flag at 0, the teardown of the container freed that block, and every later read of the binding read freed bytes - empty on llvm and wasm, correct on the interpreter and js. The read now copies into a binding that outlives the container (and into a struct field that does), the copy belongs to the binding and is freed where the binding dies, and tests/field_read_binding_agreement.test.js asserts the value on all four backends. Measured here after the fix: 0.00 blocks / 0.00 B per iteration over 6.00 allocations, so the copy is made and freed and the count is unchanged' },
+  // A FIELD READ TAKEN STRAIGHT OFF A CALL RESULT, the defect the commit below this row fixes. Its
+  // fixture is the one tests/field_read_on_call_result.test.js builds, so the gate row and the lane test
+  // read one shape and cannot drift apart; the test asserts the program's own answer, this row asserts
+  // the count and the answer together.
+  { shape: 'field-read-on-call-result', expect: 'freed', n: 100000, src: 'tests/field-read-on-call-result/field.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done field ${k} ${k * (k - 1) / 2}`, what: 'A FIELD READ TAKEN STRAIGHT OFF A CALL RESULT - `mkh(i).a`, where mkh returns a plain struct and the program has no optional anywhere. RED BEFORE, measured on 17dc2057 without the fix: 1.00 block / 24.00 B a call (2,007 blocks / 52,226 B at n=2,000 to 4,007 / 100,226 at n=4,000). The block the callee returned was nobody\'s and the read was its only use, so nothing freed it. With the fix the read frees it, restricted to a scalar field: 0.00 / 0.00 at both sizes. The two controls in the same fixture family (`let h = mkh(i); h.a` and a struct literal in the loop) were flat before and after, which is what says the block was the call\'s and not the loop\'s. The value has to survive the free: the sum of mkh(i).a is n(n-1)/2, 1,999,000 at n=2,000, and this row declares it. THE FIXTURE ACCUMULATOR IS INT64, and that is a fixture change and not a change of subject: with int32 the sum 0..n-1 passes 2^31-1 at i=65,536, so the 2n run died with "integer overflow: 2147516416 does not fit in int32" and the row could only be measured below n=32,768 while one page swing needs n>=40,633. The subject (a field read taken straight off a call result) and the rate are unchanged: 0.00 / 0.00 at n=100,000, and the answer there is n(n-1)/2 = 4,999,950,000, which is itself wider than int32.' },
+  { shape: 'return-global-struct', expect: 'freed', n: 100000, src: 'examples/leak/slg_m2.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done slg-m2 ${k} acc ${24 * k}`, what: 'A STRUCT LOCAL INITIALISED FROM A CALL WHOSE CALLEE RETURNS A MODULE GLOBAL. The callee copies the global on the way out, so the returned block is the caller\'s; before this row\'s fix the caller cloned that fresh block a second time and neither was freed - 2.00 blocks / 16.00 B per call, measured at 2a96eff6. Now the binding takes the returned block and frees it at the end of the block: 0.00 / 0.00 at n=2,000 and 4,000, answer acc=24n at both.' },
+  { shape: 'return-built-string-field', expect: 'freed', n: 100000, src: 'examples/leak/struct_local_one_string.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done struct-local-one-string ${k} acc ${stringLenSum(k)}`, what: 'A STRUCT LOCAL RETURNED FROM A CALL WHOSE FIELD IS A STRING THE CALLEE BUILT (`to_string` plus an append, returned as `P { a: s }`). Was 3.00 blocks / 48.00 B per call at 2a96eff6: the return proof refused the field, so the caller kept the string forever. Now the field is freed on the exit path as well as at the block\'s end - 0.00 / 0.00 at both sizes, answer acc=stringLenSum(n). THE DECLARED ANSWER HERE WAS WRONG ABOVE n=9,000, and that is why this row sat at n=2,000: acc = 20n holds only while to_string(1000+i) is four digits, so at n=41,000 the fixture printed 852,000 and the row declared 820,000. The declaration is now the digit sum, true at every n - 40,000 at n=2,000, 852,000 at n=41,000, 2,092,000 at n=100,000 - and the pair is [0 blocks, 0 B] at 100,000 and 200,000.' },
+  { shape: 'kit-metrics-return', expect: 'freed', n: 100000, src: 'examples/leak/kit_metrics_return.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done kit-metrics-return ${k} acc 0`, what: 'THE KIT\'S PER-FRAME SHAPE: `struct { f: ttf::Font, titles: Vec<string> }` returned by value from a call once a frame, the face copied out of a module global. This is the shape the font work pays every frame. Was 5.00 blocks / 392.00 B per call at 2a96eff6 - the field proof refused a module global, so the whole return proof refused - and reads 0.00 / 0.00 now at n=2,000 and 4,000. It is the shape, not the kit\'s call site: the kit\'s own label path is measured separately.' },
+  // THE SHAPE THE FIELD-STORE UNIT'S GATE DID NOT HAVE, and the reason it is here: 48 of 48 rows
+  // were green on 410dad7e while a six-line program that stores two literals into one string field
+  // exited 134 in munmap_chunk. The store arm set its per-field ownership flag to 1 after any store,
+  // so the flag claimed the field held a heap block when it held a literal, and the next store freed
+  // the program's own data. The flag now comes from the value (valueFresh, the same mark the own-flag
+  // uses for the same question), and this row is the permanent case: it exits non-zero instead of
+  // measuring when the flag goes back to being a claim about nothing.
+  { shape: 'field-literal-store', expect: 'freed', n: 100000, src: 'examples/leak/field_literal_store.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done field-literal-store ${k} acc ${k}`, what: 'a literal, another literal, then a BUILT string into one string field, every other iteration: the flag that says the field owns a heap block must come from the value, so the literal store after a built string frees the block and leaves the flag at 0. On 410dad7e this fixture exits 139; on the base compiler it exits 0 but keeps 1,008 blocks / 8,687 B at n=2,000 (one per built string, the leak the field-store unit closed); with the flag taken from the value it reads 8 blocks / 4,242 B at both n, flat, over 1,014 and 2,014 allocations' },
+  { shape: 'nested-field-from-local', expect: 'freed', n: 100000, src: 'examples/leak/nested_field_from_local.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done nested-field-from-local ${k}`, what: 'a nested struct field whose value is a LOCAL this block built and moved in: the In block is the field\'s, and it leaked 1.00 block / 16 B per iteration because the nested branch released a path only through the callee\'s return proof. The inline-literal control reads 7 blocks / 4,226 B flat at the same allocation count, so the leak was ownership and not work. Now 0.00 / 0.00 at n=2,000 and 4,000' },
+  { shape: 'result-let-binding', expect: 'freed', capBytes: 4242, atN: 2000, n: 100000, src: 'examples/leak/result_let_binding.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done result-let-binding ${k}`, what: 'a fresh Result bound to a LET and then matched: 2.00 blocks / 32 B per iteration, because the box-free rule required a Result::Ok(...) constructor and the binding cloned a call result it could have taken. The direct-match control is flat at 7 blocks / 4,226 B; now so is this, at n=2,000 and 4,000 (measured 4,242 B at n=2,000, and the cap IS the measurement)' },
+  { shape: 'vec-element-string-field', kind: 'linear', n: 100000, expect: 'freed', tracks: 'todo-01M9DP329TSR47774KTHMEH8XF + todo-01M9DKM5RQN10T52TCQ9BRT9VG', src: 'examples/leak/vec_element_string_field.ruu', args: (k) => [String(k)], answerLines: (k) => [`done vec-element-string-field ${k} acc ${stringLenSum(k)}`], what: 'FREED, and it was 1.00 block / 32 B per iteration: a Vec<Tag> element\'s HEAP string field was never freed. Three things had to be true, and the row named one of them wrongly. ownedFieldsOfType did NOT judge a string field unowned and say no - the prim/enum continue matched it first, because a string field\'s own type is k:\'prim\', so the function returned null without ever looking at one; the string test had to move above that continue before any plan existed. The push proof then refused the field value because freshStringValue was asked about the expression that IS the transfer, so the proved expression is now exempt by node identity and any other mention of the same local still refuses. And the element-FIELD free had to beat the plain element free, or the element blocks were freed and every string under them left behind. Measured on the tree that fixed it, LD_PRELOAD counter: 7 blocks / 4,226 B at n=2000 and 7 / 4,226 at n=4000, flat, against 2,007 / 68,226 and 4,007 / 132,226 before. Control holders.ruu literal mode 8 blocks / 4,234 B flat. This row and field-read-binding are one defect through two routes' },
+  { shape: 'enum-payload-push', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 1, floor: 16, ceilBlocks: 1.5, ceil: 24, src: 'examples/leak/enum_payload_push.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done enum-push ${k} ${k}`, what: 'PUSHING AN ENUM PAYLOAD INTO A VEC RETAINS ONE BLOCK PER PUSH: the shape of every list of variants in the language. Measured with the LD_PRELOAD exact counter at n=200 and n=2,000 - 207 blocks / 7,424 B / 613 allocations and 2,007 / 36,226 / 6,013 - which is 1.00 block and 16 B per push, with three allocations an iteration and one retained. The fixture is the smallest thing that shows it: enum V { A(int64), B }, a fresh var v: Vec<V> = Vec::new(), v.push(V::A(i)), v.len(). Floor 1 / 16 pins the leak; CEILING 1.5 / 24 is the other direction, so a regression that starts retaining the payload twice breaches instead of drifting. Both directions are proved by moving one number in a throwaway worktree. FLOOR 16 IS THE MEASURED RATE AND SITTING ON IT IS INTENDED RATHER THAN TOLERATED: these are exact block counts, not a noisy sample, so a floor set at the measurement means any improvement is announced as a stale declaration instead of being absorbed, and a drift of half a byte is a change and not noise.' },
+  { shape: 'parse-int-result', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 2, floor: 19, ceilBlocks: 3, ceil: 28, src: 'examples/leak/parse_int_result.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done parse-int ${k} ${k * 42}`, what: 'string::parse_int RETAINS TWO BLOCKS PER CALL, and the sharper half is the allocation count: at n=200 and n=2,000 the counter reads 407 blocks / 8,024 B / 413 allocations and 4,007 / 42,226 / 4,013, which is 2.00 blocks and 19 B per call with TWO allocations a call and both retained - so this is not a share of a bigger number, every allocation parse_int makes stays. parse_int is the shape of every config read in the language. Floor 2 / 19 pins it; CEILING 3 / 28 catches a regression that retains a third block rather than letting it drift. Both directions proved by moving one number in a throwaway worktree. FLOOR 19 IS THE MEASURED RATE AND SITTING ON IT IS INTENDED RATHER THAN TOLERATED: these are exact block counts, not a noisy sample, so a floor set at the measurement means any improvement is announced as a stale declaration instead of being absorbed, and a drift of half a byte is a change and not noise.' },
+  { shape: 'callee-local-string', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 5, tracks: 'todo-01M9DP329TSR47774KTHMEH8XF + todo-01M9DKM5RQN10T52TCQ9BRT9VG', src: 'examples/leak/callee_local_string.ruu', args: (k) => [String(k)], what: 'TWO CAUSES IN ONE SHAPE, so two owners and three commits. The callee builds a string local and REASSIGNS it (`var s: string = "x"; s = to_string(100000 + (i % 900000)); return string::byte_len(s)`), then reads it through byte_len. It goes flat only when all three land: #139 (the return veto) and the byte_len whitelist (the reader) are the string item todo-01M9DP329TSR47774KTHMEH8XF, and #88 fix/string-reassign-free 63f2d9a3 (the reassignment into an existing local) is todo-01M9DKM5RQN10T52TCQ9BRT9VG. Measured by the compiler lane: assignment + byte_len reads 1 block / 5 B a call before AND after the whitelist fix, and assignment + len the same, so the residual here is the assignment and not the reader. Measured here: 1 block / 7 B per iteration, payload fixed at six digits; the site counter reads 0, so this is the class only the malloc counter can see. Declared against one item it would read as a failed fix twice' },
+];

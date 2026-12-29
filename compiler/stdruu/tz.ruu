@@ -1,0 +1,145 @@
+// Zone-aware time from a table we own, so every backend answers the same.
+//
+// The rules are read once, at build time, by tools/tzgen.py from the host's IANA zoneinfo and written
+// to tz_table.ruu with the tzdata version in it. This module only evaluates that table: a binary search
+// over the transitions, no host zoneinfo at run time, no per-backend behaviour. A zone whose rules
+// change after a build keeps the rules it was built with, and tzdata_version() says which those are -
+// the same trade as the vendored PCRE2 and miniz, stated rather than hidden.
+//
+// Local times are seconds since the epoch in the zone's own clock; instants are seconds since the epoch
+// in UTC. The two are different types of number on purpose: every bug in a clock library is one of them
+// being passed where the other was meant.
+import tz_table;
+import calendar;
+
+pub fn tzdata_version() -> string { return tz_table::TZDATA_VERSION; }
+
+pub fn zones() -> Vec<string> {
+  var v: Vec<string> = Vec::new();
+  v.push("UTC"); v.push("Africa/Cairo"); v.push("Europe/London"); v.push("America/New_York"); v.push("Asia/Kolkata");
+  return v;
+}
+
+pub fn has_zone(zone: string) -> bool {
+  return match tz_table::rows(zone) { some(r) => { true }, none => { false } };
+}
+
+// The offset in effect at an instant, in seconds east of UTC.
+pub fn offset_at(zone: string, utc_seconds: int64) -> ?int64 {
+  let rows = match tz_table::rows(zone) { some(r) => { r }, none => { return none; } };
+  if rows.len() == 0 { return none; }
+  var lo: uint64 = 0;
+  var hi: uint64 = rows.len() - 1;
+  var at: uint64 = 0;
+  var found = false;
+  while lo <= hi {
+    let mid = lo + (hi - lo) / 2;
+    let t = rows[mid].0;
+    if t <= utc_seconds { at = mid; found = true; if mid == hi { lo = hi + 1; } else { lo = mid + 1; } }
+    else { if mid == 0 { lo = hi + 1; } else { hi = mid - 1; } }
+  }
+  if !found { return none; }
+  return rows[at].1;
+}
+
+pub fn abbreviation_at(zone: string, utc_seconds: int64) -> ?string {
+  let rows = match tz_table::rows(zone) { some(r) => { r }, none => { return none; } };
+  if rows.len() == 0 { return none; }
+  var best: int64 = 0 - 1;
+  var i: uint64 = 0;
+  while i < rows.len() {
+    if rows[i].0 <= utc_seconds { best = i as int64; }
+    i = i + 1;
+  }
+  if best < 0 { return none; }
+  return rows[best as uint64].2;
+}
+
+// The instant a wall-clock local time refers to. Two cases a clock library has to name rather than
+// guess, both of them real in Egypt:
+//   a GAP - the local time does not exist because the clocks jumped forward over it - is
+//   Err(tz::gap), never a silently shifted instant;
+//   an OVERLAP - the local time happens twice when the clocks go back - resolves to the EARLIER
+//   occurrence, which is the same choice java.time makes with its default resolver.
+pub fn to_utc(zone: string, local_seconds: int64) -> Result<int64> {
+  let rows = match tz_table::rows(zone) { some(r) => { r }, none => { return core::err("tz::unknown_zone", "no such zone: " + zone); } };
+  var best: int64 = 0;
+  var hits: int64 = 0;
+  var miss: int64 = 0 - 999999;
+  var i: uint64 = 0;
+  while i < rows.len() {
+    let off = rows[i].1;
+    let cand = local_seconds - off;
+    let here = match offset_at(zone, cand) { some(x) => { x }, none => { miss } };
+    if here == off {
+      if hits == 0 || cand < best { best = cand; }
+      hits = hits + 1;
+    }
+    i = i + 1;
+  }
+  if hits == 0 { return core::err("tz::gap", "that local time does not exist in " + zone + ": the clocks moved forward over it"); }
+  return core::ok(best);
+}
+
+
+// The same resolution with a preference, for the hour that happens twice: if the local time is
+// ambiguous and one of its two instants has the offset the caller names, that instant is the answer.
+// Without this the later occurrence is unreachable, and an event recorded in the repeated hour would be
+// placed an hour early with no way to say so. java.time carries the same preference on
+// ZonedDateTime.of for the same reason.
+pub fn to_utc_with(zone: string, local_seconds: int64, preferred_offset: int64) -> Result<int64> {
+  let rows = match tz_table::rows(zone) { some(r) => { r }, none => { return core::err("tz::unknown_zone", "no such zone: " + zone); } };
+  var earlier: int64 = 0;
+  var later: int64 = 0;
+  var hits: int64 = 0;
+  var miss: int64 = 0 - 999999;
+  var i: uint64 = 0;
+  while i < rows.len() {
+    let off = rows[i].1;
+    let cand = local_seconds - off;
+    let here = match offset_at(zone, cand) { some(x) => { x }, none => { miss } };
+    if here == off {
+      if hits == 0 { earlier = cand; later = cand; }
+      if cand < earlier { earlier = cand; }
+      if cand > later { later = cand; }
+      hits = hits + 1;
+    }
+    i = i + 1;
+  }
+  if hits == 0 { return core::err("tz::gap", "that local time does not exist in " + zone + ": the clocks moved forward over it"); }
+  if hits > 1 {
+    if local_seconds - earlier == preferred_offset { return core::ok(earlier); }
+    if local_seconds - later == preferred_offset { return core::ok(later); }
+  }
+  return core::ok(earlier);
+}
+
+pub fn local_seconds(zone: string, utc_seconds: int64) -> ?int64 {
+  return match offset_at(zone, utc_seconds) { some(off) => { utc_seconds + off }, none => { none } };
+}
+
+fn two(v: int64) -> string {
+  if v < 10 { return "0" + string::format_int(v, 0); }
+  return string::format_int(v, 0);
+}
+
+// ISO 8601 with the zone's offset: 2026-07-01T15:00:00+03:00. The date comes from calendar::, the
+// offset from the table, and nothing from the host.
+pub fn format_iso(zone: string, utc_seconds: int64) -> Result<string> {
+  let off = match offset_at(zone, utc_seconds) { some(o) => { o }, none => { return core::err("tz::unknown_zone", "no such zone: " + zone); } };
+  let local = utc_seconds + off;
+  var days = local / 86400;
+  var rem = local % 86400;
+  if rem < 0 { rem = rem + 86400; days = days - 1; }
+  let d = calendar::civil_from_days(days);
+  let hh = rem / 3600;
+  let mm = (rem % 3600) / 60;
+  let ss = rem % 60;
+  var sign = "+";
+  var ao = off;
+  if ao < 0 { sign = "-"; ao = 0 - ao; }
+  let oh = ao / 3600;
+  let om = (ao % 3600) / 60;
+  return core::ok(string::format_int(d.year, 4) + "-" + two(d.month) + "-" + two(d.day) + "T" +
+    two(hh) + ":" + two(mm) + ":" + two(ss) + sign + two(oh) + ":" + two(om));
+}

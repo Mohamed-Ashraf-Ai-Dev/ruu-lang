@@ -1,0 +1,42 @@
+// The filtered 3x magnification, per pixel against a bilinear reference computed outside the engine.
+//
+// Tile 5 counts the distinct values blit_scaled_filtered produces - 8 over a two-tone source - and compares
+// that set against an encoded-space interpolation of the same source. A count and a set cannot say whether a
+// particular destination pixel got the right WEIGHT: a filter with the taps swapped, or with the fraction
+// taken from the wrong axis, produces the same small set of values in different places.
+//
+// THIS PROBE PRINTS PIXELS. tests/scale_filter.test.js recomputes each one from the source by bilinear
+// interpolation in LINEAR light - the space the engine's own bilinear works in - and grades the difference.
+import gfx;
+
+fn main() {
+  let SW: int32 = 12;
+  let SH: int32 = 12;
+  let DW: int32 = 36;
+  let DH: int32 = 36;
+  var c = gfx::new_canvas(SW + DW + 4, DH + 4);
+  gfx::clear(&mut c, gfx::rgb(0, 0, 0));
+  // a source with a different value in every cell, so a wrong tap cannot coincide with a right one
+  var y: int32 = 0;
+  while y < SH {
+    var x: int32 = 0;
+    while x < SW {
+      let v = ((x * 21 + y * 34) % 200 + 20) as uint32;
+      gfx::px_set(&mut c, x, y, gfx::rgb(v, 255 - v, (v * 3) % 256));
+      x += 1;
+    }
+    y += 1;
+  }
+  // source at (0,0), destination to its right, so the blit cannot read its own output
+  gfx::blit_scaled_filtered(&mut c, 0, 0, SW, SH, SW + 4, 0, DW, DH);
+  var j: int32 = 0;
+  while j < DH {
+    var i: int32 = 0;
+    while i < DW {
+      let p = gfx::px_get(&c, SW + 4 + i, j);
+      print("i=" + to_string(i) + " j=" + to_string(j) + " r=" + to_string(gfx::red(p)) + " g=" + to_string(gfx::green(p)) + " b=" + to_string(gfx::blue(p)));
+      i += 1;
+    }
+    j += 1;
+  }
+}

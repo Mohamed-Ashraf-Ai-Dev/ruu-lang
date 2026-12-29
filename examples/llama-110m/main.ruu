@@ -1,0 +1,46 @@
+// Probe: a 110M model through the general loader, chunked read, N tokens, timed.
+import gguf;
+import gguf_load;
+import llama;
+import spm;
+
+fn argmax(logits: &Vec<float64>) -> int64 {
+  var best: int64 = 0;
+  var at = logits[0];
+  for i in 1..logits.len() { if logits[i] > at { at = logits[i]; best = i as int64; } }
+  return best;
+}
+
+fn run(path: string, count: uint64) -> Result<bool> {
+  let t0 = os::monotonic_ms();
+  let model = gguf_load::load_chunked(path, 3)?;
+  let blob = model.data;
+  let h = model.header;
+  let cfg = llama::config(blob, &h)?;
+  let tok = spm::load(blob, &h)?;
+  print("CONFIG embd=" + to_string(cfg.n_embd as int64) + " layers=" + to_string(cfg.n_layer as int64) + " head=" + to_string(cfg.n_head as int64) + " kv=" + to_string(cfg.n_head_kv as int64) + " ff=" + to_string(cfg.n_ff as int64) + " rope=" + to_string(cfg.rope_dim as int64) + " vocab=" + to_string(cfg.n_vocab as int64));
+  let ids = spm::encode(tok, "Once upon a time", true)?;
+  var seq: Vec<uint64> = Vec::new();
+  for i in 0..ids.len() { seq.push(ids[i] as uint64); }
+  let t1 = os::monotonic_ms();
+  var made: Vec<int64> = Vec::new();
+  var i: uint64 = 0;
+  while i < count {
+    let logits = llama::logits(blob, &h, &cfg, &seq)?;
+    let next = argmax(&logits);
+    seq.push(next as uint64);
+    made.push(next);
+    i += 1;
+  }
+  let t2 = os::monotonic_ms();
+  let text = spm::decode(tok, &made)?;
+  print("BIG bytes=" + to_string(model.file_size as int64) + " load_ms=" + to_string(t1 - t0) + " gen_ms=" + to_string(t2 - t1) + " per_token_ms=" + to_string((t2 - t1) / (count as int64)) + " text=[" + text + "]");
+  return core::ok(true);
+}
+
+fn main() {
+  let args = os::args();
+  var count: uint64 = 8;
+  match string::parse_int(args.get(1) ?? "8") { Ok(v) => { if v > 0 { count = v as uint64; } }, Err(e) => { } }
+  match run(args.get(0) ?? "stories110m-q4_0.gguf", count) { Ok(d) => { }, Err(e) => print(e.code + ": " + e.message) }
+}

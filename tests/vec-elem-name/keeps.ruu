@@ -1,0 +1,28 @@
+// THE OTHER DIRECTION: the Vec ESCAPES - it is returned from mk - so neither the element block nor
+// the string field it owns may be freed when mk's block ends. main reads the field it kept and
+// checks the length; under MALLOC_PERTURB_=165 a freed field reads as 0xA5, so a wrong free exits 3.
+struct Tag {
+  v: int32,
+  s: string,
+}
+
+fn mk(i: int64) -> Vec<Tag> {
+  var v: Vec<Tag> = Vec::new();
+  v.push(Tag { v: 1, s: "a" + to_string(i * 0) });
+  return v;
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let w = mk(i);
+    acc = acc + (len(w[0].s) as int64);
+    i += 1;
+  }
+  if acc == 4000 {
+    print("done vec-elem-keeps kept");
+    return;
+  }
+  os::exit(3);
+}

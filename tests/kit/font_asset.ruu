@@ -1,0 +1,43 @@
+// font::from_asset: a face that ships in the app's assets, read the way the app reads it.
+//
+// Run against the wrapper's asset service stand-in (tests/android_asset/fake_asset.js), so the path
+// is exercised without a phone: the face is served from <app-dir>/assets/fonts/face.ttf exactly as
+// getAssets().open() would serve it from an APK. What this asserts is that the asset path really
+// produced a face: with no face loaded, measure() is the bitmap font's width and every letter is the
+// same width; with the face loaded, "ii" is narrower than "WW".
+import gfx;
+import font;
+
+fn main() {
+  match font::from_asset("fonts/face.ttf") {
+    Ok(f) => {
+      print("loaded " + to_string(font::loaded(&f)));
+      print("measure_ii " + to_string(font::measure(&f, "ii", 32, font::REGULAR)));
+      print("measure_WW " + to_string(font::measure(&f, "WW", 32, font::REGULAR)));
+      var c = gfx::new_canvas(200, 60);
+      gfx::clear(&mut c, gfx::rgb(255, 255, 255));
+      font::draw(&mut c, &f, "Wide", 4, 40, 32, font::REGULAR, gfx::rgb(0, 0, 0));
+      var grey: int64 = 0;
+      var y: int32 = 0;
+      while y < 60 {
+        var x: int32 = 0;
+        while x < 200 {
+          let r = gfx::red(gfx::px_get(&c, x, y));
+          if r > 0 && r < 255 { grey += 1; }
+          x += 1;
+        }
+        y += 1;
+      }
+      print("grey " + to_string(grey));
+    }
+    Err(e) => {
+      print("loaded false");
+      print("error " + e.code);
+    }
+  }
+  // and a name that is not there is an error the caller sees, not an empty face
+  match font::from_asset("fonts/missing.ttf") {
+    Ok(f) => { print("missing unexpectedly_loaded"); }
+    Err(e) => { print("missing_code " + e.code); }
+  }
+}

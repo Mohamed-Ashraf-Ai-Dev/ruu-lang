@@ -191,6 +191,8 @@ class Lowerer {
       : t.k === 'range' ? 'range'
       : t.k === 'array' ? 'array'
       : t.k === 'ref' && t.inner && t.inner.k === 'array' ? 'array'
+      : t.k === 'prim' && t.name === 'bytes' ? 'bytes'
+      : t.k === 'ref' && t.inner && t.inner.k === 'prim' && t.inner.name === 'bytes' ? 'bytes'
       : t.k === 'ref' ? 'vec'
       : 'vec';
     const out = this.copy(e);

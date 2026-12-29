@@ -139,7 +139,7 @@ for (const s of picked) {
     results.push({ suite: s.name, test: t.name, status, ms, error, health, shots });
     if (status === 'pass') { passes++; log(`  ok    ${t.name} (${ms}ms)`); }
     else if (status === 'xfail') { xfails++; log(`  XFAIL ${t.name} (${ms}ms)  known defect: ${String(error).split('\n')[0]}`); }
-    else if (status === 'xpass') { xpasses++; log(`  XPASS ${t.name} (${ms}ms)  the known defect no longer reproduces; drop xfail`); }
+    else if (status === 'xpass') { xpasses++; log(`  !! XPASS ${t.name} (${ms}ms)  the known defect no longer reproduces; drop xfail`); }
     else { failures++; log(`  FAIL  ${t.name} (${ms}ms)\n        ${String(error).split('\n').join('\n        ')}`); }
     if ((status === 'fail' || status === 'xpass') && health.errors.length) log(`        page errors: ${health.errors.slice(0, 3).join(' | ')}`);
     if (!keep && status === 'pass') for (const f of shots) { try { rmSync(f); } catch { /* gone */ } }
@@ -153,4 +153,5 @@ writeFileSync(join(artifacts, 'report.json'), JSON.stringify(summary, null, 2));
 if (opt('--json')) writeFileSync(opt('--json'), JSON.stringify(summary, null, 2));
 log(`\n${passes} passed, ${failures} failed, ${xfails} known defects (xfail), ${xpasses} fixed-but-marked (xpass), ${skips} skipped`);
 log(`artifacts: ${artifacts}`);
-process.exit(failures ? 1 : 0);
+// An xfail that starts passing is a fix nobody was told about, so it fails the run too.
+process.exit(failures || xpasses ? 1 : 0);

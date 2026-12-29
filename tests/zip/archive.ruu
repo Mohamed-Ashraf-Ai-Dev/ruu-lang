@@ -1,0 +1,30 @@
+// A zip archive made by Info-ZIP's `zip -X` (the bytes are in the test), read here; then one built
+// by Ruu, read back. tests/zip.test.js holds both to the entry names and contents below.
+import zip;
+
+const REAL: string = "504b03040a0000000000e39b8b5dec6e609f0600000006000000060000007a312e747874616c7068610a504b0304140000000800e39b8b5db032639b0a0000000f000000060000007a322e7478744b4a2d49544882115c00504b01021e030a0000000000e39b8b5dec6e609f0600000006000000060000000000000001000000a481000000007a312e747874504b01021e03140000000800e39b8b5db032639b0a0000000f000000060000000000000001000000a4812a0000007a322e747874504b0506000000000200020068000000580000000000";
+
+fn main() -> Result<()> {
+  let r = zip::open(crypto::from_hex(REAL))?;
+  print("real count " + to_string(r.count()));
+  var i: int64 = 0;
+  while i < r.count() {
+    print("real entry " + r.name(i) + " " + to_string(r.size(i)));
+    i = i + 1;
+  }
+  print("real z1.txt " + binary::to_utf8(r.read_name("z1.txt")?)?);
+  print("real missing " + to_string(r.find("nope")));
+  r.close();
+
+  let w = zip::archive()?;
+  w.add_text("one.txt", "first entry\n")?;
+  w.add("two.bin", binary::from_utf8("second"))?;
+  let made = w.finish()?;
+  print("made magic " + to_string(binary::slice(made, 0, 4)? == crypto::from_hex("504b0304")));
+  let back = zip::open(made)?;
+  print("made count " + to_string(back.count()));
+  print("made names " + back.name(0) + " " + back.name(1));
+  print("made two " + binary::to_utf8(back.read(1)?)?);
+  back.close();
+  return core::ok(());
+}

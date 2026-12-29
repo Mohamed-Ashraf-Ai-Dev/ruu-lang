@@ -1,0 +1,108 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A tiny agent loop whose tools have side effects, run twice: once recording, once replaying from
+// the transcript alone. The replay must produce the same results with no side effect printed at all,
+// and each way a run can disagree with the transcript has its own mode here.
+import agent_replay;
+
+fn tool_add(payload: string) -> string {
+  print("SIDE EFFECT add " + payload);
+  let parts = string::split(payload, " ");
+  var a: int64 = 0;
+  var b: int64 = 0;
+  match string::parse_int(parts[0]) { Ok(v) => { a = v; }, Err(e) => { } }
+  match string::parse_int(parts[1]) { Ok(v) => { b = v; }, Err(e) => { } }
+  return to_string(a + b);
+}
+
+fn tool_plan(payload: string) -> string {
+  print("SIDE EFFECT plan " + payload);
+  return "plan-A";
+}
+
+fn step_add(s: &mut agent_replay::Session, payload: string) -> Result<string> {
+  let n = agent_replay::request(s, "tool:add", payload)?;
+  if agent_replay::recording(s) { return agent_replay::response(s, n, tool_add(payload)); }
+  return agent_replay::response(s, n, "");
+}
+
+fn step_plan(s: &mut agent_replay::Session, payload: string) -> Result<string> {
+  let n = agent_replay::request(s, "model:plan", payload)?;
+  if agent_replay::recording(s) { return agent_replay::response(s, n, tool_plan(payload)); }
+  return agent_replay::response(s, n, "");
+}
+
+fn loop3(s: &mut agent_replay::Session, first: string) -> Result<bool> {
+  let a = step_add(s, first)?;
+  let b = step_plan(s, "goal")?;
+  let c = step_add(s, "3 4")?;
+  print("results " + a + "," + b + "," + c);
+  return agent_replay::finish(s);
+}
+
+fn main() {
+  let args = os::args();
+  let mode = args.get(0) ?? "record";
+  let path = args.get(1) ?? "transcript.txt";
+  // The replay is opened first on purpose: record() empties the transcript, so calling it in a
+  // replaying run would wipe the very file the replay is about to read.
+  var recording_mode = mode == "record" || mode == "record2" || mode == "record4";
+  var made = agent_replay::replay(path);
+  if recording_mode { made = agent_replay::record(path); }
+  match made {
+    Ok(s0) => {
+      var s = s0;
+      if mode == "record" {
+        let r = loop3(&mut s, "2 3");
+        match r {
+          Ok(ok) => print("RECORDED " + to_string(agent_replay::steps(&s))),
+          Err(e) => print("RECORD FAILED " + e.code + ": " + e.message)
+        }
+      } else if mode == "record2" {
+        let a = step_add(&mut s, "2 3");
+        match a {
+          Ok(v) => print("RECORDED 2 " + v),
+          Err(e) => print("RECORD FAILED " + e.code)
+        }
+      } else if mode == "record4" {
+        let r = loop3(&mut s, "2 3");
+        match r {
+          Ok(ok) => {
+            let d = step_plan(&mut s, "goal");
+            match d {
+              Ok(v) => print("RECORDED 4 " + v),
+              Err(e) => print("RECORD FAILED " + e.code)
+            }
+          },
+          Err(e) => print("RECORD FAILED " + e.code)
+        }
+      } else if mode == "replay" {
+        let r = loop3(&mut s, "2 3");
+        match r {
+          Ok(ok) => print("REPLAY MATCH " + to_string(agent_replay::steps(&s))),
+          Err(e) => print("REPLAY FAILED " + e.code + ": " + e.message)
+        }
+      } else if mode == "diverge" {
+        let r = loop3(&mut s, "2 4");
+        match r {
+          Ok(ok) => print("REPLAY TOLERATED A DIFFERENT STEP"),
+          Err(e) => print("REPLAY " + e.code + ": " + e.message)
+        }
+      } else if mode == "short" {
+        let r = loop3(&mut s, "2 3");
+        match r {
+          Ok(ok) => print("REPLAY TOLERATED A MISSING STEP"),
+          Err(e) => print("REPLAY " + e.code + ": " + e.message)
+        }
+      } else if mode == "extra" {
+        let r = loop3(&mut s, "2 3");
+        match r {
+          Ok(ok) => print("REPLAY TOLERATED EXTRA STEPS"),
+          Err(e) => print("REPLAY " + e.code + ": " + e.message)
+        }
+      } else {
+        print("unknown mode " + mode);
+      }
+    },
+    Err(e) => print("OPEN FAILED " + e.code + ": " + e.message)
+  }
+}

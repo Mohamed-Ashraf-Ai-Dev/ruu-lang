@@ -22,7 +22,7 @@ fn main() {
   var v: Vec<string> = Vec::new();
   var boxes: Vec<Box> = Vec::new();
   var keep: string = "";
-  var fns: Vec<fn() -> string> = Vec::new();
+  var _fns: Vec<fn() -> string> = Vec::new();
   var i: int64 = 0;
   var n: uint64 = 0;
   while i < 40 {

@@ -23,10 +23,18 @@ const TEST_DIR = join(ROOT, 'tests');
 const WEIGHTS_FILE = join(ROOT, 'tools', 'test-lane-weights.json');
 
 // Files that have a job of their own, matched on the exact basename: bridge_jvm runs in `bridge
-// harness (jvm)` and std_differential in `std differential 1 of 3`. Matching the exact name rather
+// harness (jvm)`, std_differential in `std differential 1 of 3`, and kitfont_device in `kitfont
+// device artifact (node 22)`, which builds the APK that suite reads and hands it over in RUU_APK,
+// and sdl in `sdl3 archive (node 22)`, which builds the vendored SDL3 archive that suite links. Matching the exact name rather
 // than a substring is deliberate: a new file whose name merely contains one of these would run here
 // instead of being silently excluded from every job.
-const OWN_JOB = new Set(['bridge_jvm.test.js', 'std_differential.test.js']);
+// MEMBERSHIP MEANS "NO LANE COLLECTS THIS FILE, SO ITS OWN JOB MUST CARRY THE TRIGGER".
+// The set is exactly the list of suites nothing else can run - and for a while it read as the
+// opposite, a list of files that were handled. kitfont_device.test.js and sdl.test.js had jobs that
+// did not run on a pull request at all, so for a time the only runner for both was a nightly and a
+// main push. A file added here needs its own job to run on a pull request (path-filtered, via the
+// `changes` job in ci.yml) or the file is covered by nothing on the event that matters most.
+const OWN_JOB = new Set(['bridge_jvm.test.js', 'std_differential.test.js', 'kitfont_device.test.js', 'sdl.test.js']);
 
 function flag(name, fallback = undefined) {
   const i = process.argv.indexOf(`--${name}`);
@@ -35,9 +43,23 @@ function flag(name, fallback = undefined) {
   return v === undefined || v.startsWith('--') ? true : v;
 }
 
-function fail(message) {
-  console.error(`test-lanes: ${message}`);
+function fail(message, annotate = false) {
+  console.error(`${annotate ? '::error::' : ''}test-lanes: ${message}`);
   process.exit(1);
+}
+
+// A records directory that is not there, or that holds no record, is NOT a failing test: the lane
+// step never wrote one, so nothing was measured. A job that concludes the way a failing test does
+// sends the next person to read a log that does not exist and tells the history a test failed when no
+// test ran, so this path says which path is missing and says plainly that nothing ran.
+function failNoRecords(dir, detail) {
+  fail(
+    `no lane records under ${dir}${detail ? ` (${detail})` : ''}, so NO TEST RAN in this job. ` +
+      'This is not a failing test: either the lanes wrote no record, or --records points somewhere ' +
+      'other than where they wrote. Each lane writes <dir>/lane-<n>.json and the union check reads ' +
+      'only that directory.',
+    true,
+  );
 }
 
 function pool() {
@@ -56,15 +78,17 @@ function weights() {
   return w;
 }
 
-// A file named in the table has the cost measured for it, including 0: a 0 means its time is inside a
-// neighbour's figure, because the TAP names tests and not files, and the lane total stays exact. A file
-// the table does not name is new since the measurement, so it takes default_seconds and still moves the
-// split instead of counting as free.
+// A POSITIVE number is a measurement. ANYTHING ELSE IS UNKNOWN, and unknown takes default_seconds.
+//
+// This used to read a 0 as "its time is inside a neighbour's figure, so the lane total stays exact",
+// and 69 of the 484 weights are 0. That is not a measurement: a 0 in this table came from a file the
+// recording run did not time, and sharding it as free is a guess that the file costs nothing - the
+// same guess that made a 12.6 s entry stand for a 280 s file. A number with no measurement behind it
+// is worse than a missing one, because a missing one takes the default and a wrong one sizes a lane.
 function cost(file, w) {
   const s = w.seconds[file];
-  if (typeof s === 'number') return Math.max(0, s);
-  const measuredPool = new Set(w.measured?.pool || []);
-  return measuredPool.has(file) ? 0 : w.default_seconds;
+  if (typeof s === 'number' && s > 0) return s;
+  return w.default_seconds;
 }
 
 // Longest processing time first, ties broken by path so the same tree always gives the same lanes.
@@ -97,15 +121,40 @@ function tapCounts(path) {
     const m = text.match(re);
     return m ? Number(m[1]) : null;
   };
+  // The wrapper runs ONE FILE PER CHILD now, so the lane's TAP holds a summary block per file and
+  // there is no longer a single aggregate `# tests` line to read. Two numbers are taken instead and
+  // required to agree: the wrapper's own final line, which it tallies as it goes, and the sum of the
+  // per-file summaries the lane printed. Either alone is a number nobody checked - reading only the
+  // first block is how a lane of 3734 tests reported 14, the first file's count, in a shape that
+  // looked like a total.
+  const sum = (re) => {
+    let n = 0;
+    let seen = false;
+    for (const m of text.matchAll(re)) { n += Number(m[1]); seen = true; }
+    return seen ? n : null;
+  };
+  const tally = text.match(/^RUU-RUN: COMPLETE - (\d+) tests, (\d+) fail, (\d+) files asked$/m);
   const complete = /^RUU-RUN: COMPLETE/m.test(text);
   const incomplete = (text.match(/^RUU-RUN: INCOMPLETE.*$/m) || [null])[0];
+  const summed = { tests: sum(/^# tests (\d+)$/gm), pass: sum(/^# pass (\d+)$/gm), fail: sum(/^# fail (\d+)$/gm), skipped: sum(/^# skipped (\d+)$/gm) };
+  // A lane with no COMPLETE line did not finish. Its TAP is partial output, so it is NOT counted by
+  // falling back to the sum - a lane that never reached its own end cannot be counted by reading what
+  // it managed to print, which is the whole reason this wrapper exists.
+  const tests = tally ? Number(tally[1]) : null;
+  const disagree = !tally
+    ? 'no RUU-RUN COMPLETE line, so this lane never reached its own end; its TAP is partial output and is not counted'
+    : summed.tests !== null && summed.tests !== Number(tally[1])
+      ? `the wrapper tallied ${tally[1]} tests and the per-file summaries add to ${summed.tests}; one of the two is wrong and neither is a pass`
+      : null;
   return {
-    tests: num(/^# tests (\d+)$/m),
-    pass: num(/^# pass (\d+)$/m),
-    fail: num(/^# fail (\d+)$/m),
-    skipped: num(/^# skipped (\d+)$/m),
-    complete,
-    why: complete ? null : incomplete || 'no RUU-RUN summary line, so the run never reached its own end',
+    tests,
+    pass: summed.pass,
+    fail: tally ? Number(tally[2]) : summed.fail,
+    skipped: summed.skipped,
+    // A lane whose two counts disagree is not complete, whatever its exit status said: the record is
+    // the lane's own report and its own output telling different stories.
+    complete: complete && !disagree,
+    why: disagree || (complete ? null : incomplete || 'no RUU-RUN summary line, so the run never reached its own end'),
   };
 }
 
@@ -137,6 +186,9 @@ function counts() {
   if (!tap || tap === true) fail('--counts needs a TAP path');
   if (!filesFile || filesFile === true) fail('--files needs the path of the list this lane ran');
   if (!out || out === true) fail('--out needs a path to write the record to');
+  if (!existsSync(filesFile)) {
+    fail(`the list of files this lane ran is not at ${filesFile}, so these counts cannot say what ran. That is not a failing test: the step that lists the lane did not write that file.`, true);
+  }
   const files = readFileSync(filesFile, 'utf8').split('\n').map((s) => s.trim()).filter(Boolean);
   const c = tapCounts(tap);
   const record = { lane, lanes: n, files, tests: c.tests, pass: c.pass, fail: c.fail, skipped: c.skipped, complete: c.complete, why: c.why };
@@ -146,7 +198,13 @@ function counts() {
 }
 
 function recordFiles(dir, acc = []) {
-  for (const entry of readdirSync(dir)) {
+  let entries;
+  try {
+    entries = readdirSync(dir);
+  } catch (e) {
+    failNoRecords(dir, e.code || e.message);
+  }
+  for (const entry of entries) {
     const p = join(dir, entry);
     if (statSync(p).isDirectory()) recordFiles(p, acc);
     else if (entry.endsWith('.json')) acc.push(p);
@@ -158,9 +216,12 @@ function check() {
   const dir = flag('records');
   const n = laneCount();
   if (!dir || dir === true) fail('--check needs --records DIR');
+  if (!existsSync(dir)) failNoRecords(dir, 'the directory does not exist');
   const w = weights();
   const { bins, files } = partition(n, w);
-  const records = recordFiles(dir).map((p) => {
+  const recordPaths = recordFiles(dir);
+  if (recordPaths.length === 0) failNoRecords(dir, 'the directory exists but holds no .json record');
+  const records = recordPaths.map((p) => {
     try {
       return JSON.parse(readFileSync(p, 'utf8'));
     } catch (e) {
@@ -218,7 +279,7 @@ function check() {
     console.log(`| ${lane} | ${(r.files || []).length} | ${r.tests} | ${r.pass} | ${r.fail} | ${r.complete} |`);
   }
   console.log('');
-  console.log(`union: ${ran.size} of ${files.length} files in this tree's pool, ${sum} tests in total, floor ${floor} against a recorded ${baseline}`);
+  const unionLine = `union: ${ran.size} of ${files.length} files in this tree's pool, ${sum} tests in total, floor ${floor} against a recorded ${baseline}`;
   if (baseline && sum <= floor) {
     errors.push(`the lanes report ${sum} tests against the ${baseline} recorded with the measurement, which is at or below the floor of ${floor} (99.5%). That many missing cases is a file whose tests were not counted, not churn: read the lane TAPs before believing this run.`);
   } else if (baseline && sum < baseline) {
@@ -226,10 +287,15 @@ function check() {
   }
   for (const warning of warnings) console.log(`::warning::${warning}`);
   for (const error of errors) console.log(`::error::${error}`);
+  // THE ANSWER IS THE LAST NUMBER, on both paths. The union line is the count a reader wants, so it
+  // prints after the warnings and errors that explain it: on a failing run the problem count is last,
+  // on a passing run the union line is, and the sentence below carries no number at all.
   if (errors.length) {
+    console.log(unionLine);
     console.log(`test-lanes: ${errors.length} problem(s) with the lane union`);
     process.exit(1);
   }
+  console.log(unionLine);
   console.log('test-lanes: the union of the lanes is this tree exactly once');
 }
 

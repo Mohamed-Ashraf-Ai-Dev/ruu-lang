@@ -12,7 +12,7 @@ export class ParseError extends Error {
 }
 
 // Keywords that open a declaration rather than an expression.
-const DECL_KEYWORDS = new Set(['const', 'fn', 'struct', 'enum', 'trait', 'impl', 'import', 'module', 'pub']);
+const DECL_KEYWORDS = new Set(['comptime', 'const', 'fn', 'struct', 'enum', 'trait', 'impl', 'import', 'module', 'pub']);
 const MAX_DEPTH = 1024;
 const MAX_INTERP_DEPTH = 64;
 const node = (type, tok, props) => ({ type, line: tok.line, col: tok.col, ...props });
@@ -162,7 +162,10 @@ class Parser {
         }
         throw err;
       }
-      if (sub.tok.kind !== T.EOF) throw new ParseError(`unexpected ${sub.describe()} in this interpolation`, sub.tok);
+      // A `{` inside a string starts an interpolation hole, so a JSON document pasted into a
+      // program lands here, pointing at the `:` after the first key, with nothing said about
+      // the brace that caused it. Name the fix in the message.
+      if (sub.tok.kind !== T.EOF) throw new ParseError(`unexpected ${sub.describe()} in this interpolation (a '{' in a string starts an interpolation hole; write '{{' for a literal '{')`, sub.tok);
       return { kind: 'expr', expr: e };
     });
     return node('Interp', t, { parts });
@@ -213,7 +216,7 @@ class Parser {
           if (abi.kind !== T.String || abi.parts) throw new ParseError('extern needs a literal ABI name, such as "js"', abi);
           this.next();
           const f = this.fn(start, pub, true);
-          f.extern = {abi:abi.value, name:f.name};
+          f.extern = {abi:abi.value, name:f.name, retOwn:f.retOwn};
           return f;
         }
         case 'async': case 'fn': case 'rule': { const f = this.fn(start, pub); if (exported) f.export = true; return f; }
@@ -228,6 +231,23 @@ class Parser {
           const ty = this.type();
           this.expectOp(';');
           return node('TypeAlias', start, { pub, name, ty });
+        }
+        // `comptime const NAME: T = expr;` is a constant whose value is computed while the program
+        // is compiled and then baked in as a literal, so it can be used anywhere a literal can.
+        case 'comptime': {
+          this.next();
+          const kw = this.tok;
+          if (!kw || kw.value !== 'const') {
+            throw new ParseError(`'comptime' marks a constant: write 'comptime const NAME: Type = expression;'`, kw ?? t);
+          }
+          this.next();
+          const name = this.ident().value;
+          this.expectOp(':');
+          const ty = this.type();
+          this.expectOp('=');
+          const value = this.expr();
+          this.expectOp(';');
+          return node('Const', start, { pub, name, ty, value, comptime: true });
         }
         case 'var': case 'const': {
           const mutable=t.value==='var';
@@ -300,16 +320,39 @@ class Parser {
         if (!this.eatOp(',')) break;
         continue;
       }
+      // `borrowed name: T` - the callee may read the argument but may not keep it. The keyword is
+      // the one an extern result already uses for the same question (who owns this), and it is a
+      // modifier only when a parameter name follows it, so `fn f(borrowed: string)` still declares
+      // a parameter called `borrowed`.
+      const after = this.peekTok(1);
+      const borrowMod = (this.tok.kind === T.Ident || this.tok.kind === T.Keyword) && this.tok.value === 'borrowed'
+        && (after.kind === T.Ident || (after.kind === T.Keyword && after.value === 'mut'));
+      if (borrowMod) this.next();
       const mut = this.eatKw('mut');
       const pname = this.ident().value;
       // `self` may omit its type inside impl and trait bodies.
       const ty = this.eatOp(':') ? this.type() : null;
       if (!ty && pname !== 'self') throw new ParseError(`parameter '${pname}' needs a type`, pt);
-      params.push({ name: pname, mut, ty });
+      // `name: T = literal` - a caller may leave this argument out. The value is checked in the
+      // checker, which keeps it with the declaration rather than with any one call.
+      const def = ty && this.eatOp('=') ? this.expr() : null;
+      // `borrowed name: T` and `name: T = literal` are independent modifiers on one parameter, so the
+      // node carries both.
+      params.push({ name: pname, mut, ty, borrowed: borrowMod, def });
       if (!this.eatOp(',')) break;
     }
     this.expectOp(')');
-    const ret = this.eatOp('->') ? this.type() : null;
+    // An extern "C" declaration says which side owns a string result: `owned` (the C side
+    // allocated it with the C allocator and Ruu frees it) or `borrowed` (the C side keeps it and
+    // Ruu copies the bytes). Nothing else takes the modifier, and there is no default - a string
+    // result that says neither is refused at the check, because guessing is how a borrowed pointer
+    // came to be freed.
+    let retOwn = null;
+    let ret = null;
+    if (this.eatOp('->')) {
+      if (allowNoBody && (this.tok.kind === T.Keyword || this.tok.kind === T.Ident) && (this.tok.value === 'owned' || this.tok.value === 'borrowed')) { retOwn = this.tok.value; this.next(); }
+      ret = this.type();
+    }
     // Contracts sit between the signature and the body so they read as part of it.
     const requires = [], ensures = [];
     for (;;) {
@@ -321,7 +364,7 @@ class Parser {
     let body = null;
     if (allowNoBody && this.eatOp(';')) body = null;
     else body = this.block();
-    return node('Fn', start, { pub, isAsync, isRule, name, generics, params, ret, requires, ensures, body });
+    return node('Fn', start, { pub, isAsync, isRule, name, generics, params, ret, retOwn, requires, ensures, body });
   }
 
   struct(start, pub) {
@@ -337,7 +380,12 @@ class Parser {
         const fpub = this.eatKw('pub');
         const fname = this.ident().value;
         this.expectOp(':');
-        fields.push({ pub: fpub, name: fname, ty: this.type() });
+        const fty = this.type();
+        // `name: T = literal` declares a default that a struct literal may omit. It is parsed
+        // here and checked in the checker, which keeps the default with the type rather than
+        // with any one literal.
+        const def = this.eatOp('=') ? this.expr() : null;
+        fields.push({ pub: fpub, name: fname, ty: fty, def });
       }
       if (!this.eatOp(',') && !this.eatOp(';')) break;
     }
@@ -387,12 +435,30 @@ class Parser {
     if (this.eatKw('for')) { trait = target; target = this.type(); }
     this.expectOp('{');
     const methods = [];
+    const consts = [];
     while (!this.isOp('}')) {
       const s = this.tok;
-      methods.push(this.fn(s, this.eatKw('pub')));
+      const pub = this.eatKw('pub');
+      // A CONSTANT BELONGS TO THE TYPE, so it is declared beside the methods rather than beside the
+      // type. `pub` means here what it means on a method: readable from another module.
+      if (this.tok.kind === T.Keyword && this.tok.value === 'const') { consts.push(this.constDecl(s, pub)); continue; }
+      methods.push(this.fn(s, pub));
     }
     this.expectOp('}');
-    return node('Impl', start, { generics, trait, target, methods });
+    return node('Impl', start, { generics, trait, target, methods, consts });
+  }
+
+  // `const NAME: Type = value;` - the same declaration a module carries, in the place a type
+  // carries it.
+  constDecl(start, pub) {
+    this.expectKw('const');
+    const name = this.ident().value;
+    this.expectOp(':');
+    const ty = this.type();
+    this.expectOp('=');
+    const value = this.expr();
+    this.expectOp(';');
+    return node('Const', start, { pub, name, ty, value });
   }
 
   // ---- types ----
@@ -448,6 +514,18 @@ class Parser {
     if (this.eatOp('<')) {
       do args.push(this.type()); while (this.eatOp(','));
       this.expectGt();
+    }
+    // `bytes(len)`: a C buffer return whose length the library writes through a named
+    // `&mut int64` parameter. Only an extern "C" return may carry it, where the checker refuses
+    // it anywhere else; a bare `bytes` return is refused too, because a char* carries no length.
+    // `cstr`: one NUL-terminated `const char*` parameter, the C side's own string shape. Only an
+    // extern "C" parameter may be one; the checker refuses it anywhere else, so it never becomes
+    // something a program can hold.
+    if (name === 'cstr') return node('CStrType', t, {});
+    if (name === 'bytes' && this.eatOp('(')) {
+      const len = this.ident().value;
+      this.expectOp(')');
+      return node('CBytesType', t, { len });
     }
     return node('NamedType', t, { name, args });
   }
@@ -730,7 +808,18 @@ class Parser {
   args(close) {
     const out = [];
     while (!this.isOp(close)) {
-      out.push(this.expr());
+      // `name = expr` in an argument list is a named argument, and the parser decides only that.
+      // It resolves nothing: the callee here is an expression, not a signature, so whether the
+      // name is a parameter is the checker's question (E0240). The lexer gives `==` as one token,
+      // so a comparison in an argument is untouched.
+      const t = this.tok;
+      const next = this.peekTok(1);
+      if (t.kind === T.Ident && next.kind === T.Op && next.value === '=') {
+        this.next(); this.next();
+        out.push(node('NamedArg', t, { name: t.value, value: this.expr() }));
+      } else {
+        out.push(this.expr());
+      }
       if (!this.eatOp(',')) break;
     }
     this.expectOp(close);

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { ROOT, RUU, HAVE_ZIG, tmp, clean, interp, built } from './_fourway.js';
 
 // The headless mini game (examples/game/mini_game_headless.ruu, logic in mini_core.ruu): scene,
@@ -29,20 +29,55 @@ test('mini game headless: hand-checked facts (interpreter)', () => {
   // 30 frames at stick 0.8 is 0.5 s at 96 px/s from x = 160: 208, standing on the floor (y = 180).
   assert.ok(Math.abs(rows[0].x - 208) < 1e-9);
   assert.equal(rows[0].y, 180);
-  // The walls stop the player: x never leaves [10, 310.005], y never goes below the floor. The bound
-  // is 310 + SLOP, not 310: the position solver allows SLOP = 0.005 m of overlap on a resting contact
-  // on purpose, so a 20-wide box against a wall whose face is at x = 320 rests at 310.005. That is
-  // the geometry plus the slop, and the slop is what stops resting contacts jittering.
-  // Same slop on the floor: the floor's top is at y = 180 and a resting box sits at 180 + SLOP.
-  for (const w of rows) { assert.ok(w.x >= 10 - 1e-9 && w.x <= 310.005 + 1e-9, `x ${w.x}`); assert.ok(w.y <= 180.005 + 1e-9, `y ${w.y}`); }
+  // The walls stop the player, and the allowance is the solver's own SLOP read out of physics.ruu
+  // rather than typed here. This used to assert that the player rests at exactly 310.005, on the
+  // theory that the position solver leaves SLOP = 0.005 m of overlap in a resting contact. Measured
+  // with a body pinned in a corner for 480 frames, that theory is wrong in both directions: a resting
+  // contact converges to NO penetration (x 310.0 against a face at 320, y 170.0 on a floor top at
+  // 180), and the 0.005 shows up while a contact is being made or while the body moves along it. The
+  // old assertion therefore pinned a transient as if it were the resting state, and would fail on any
+  // tree that made the contact better. What must hold instead is the invariant, in three clauses:
+  // the last frame rests within the allowance, EVERY frame is within it, and no frame is past a face.
+  // The middle clause is the one a resting-state assertion cannot see, and the penetration lives
+  // exactly there, so a real regression shows up as that number moving.
+  const SLOP = (() => {
+    const src = readFileSync(join(ROOT, 'compiler', 'stdruu', 'physics.ruu'), 'utf8');
+    const m = src.match(/pub const SLOP: float64 = ([0-9.eE+-]+);/);
+    assert.ok(m, 'physics.ruu must declare SLOP; the allowance is read from it, not typed here');
+    return +m[1];
+  })();
+  const maxX = Math.max(...rows.map((w) => w.x));
+  const maxY = Math.max(...rows.map((w) => w.y));
+  const maxPen = Math.max(0, maxX - 310, maxY - 180);
+  // The last row is the end of the scripted walk, not a resting pose: the player is at rest vertically
+  // and free horizontally there. So the three names below each match the frame they read - final for the
+  // last row, wall stop for the maximum x, max penetration for the worst frame - and none of them claims
+  // the player comes to rest against the wall, which it does not.
+  const last = rows[rows.length - 1];
+  // FEPS is a RELATIVE float tolerance, not a physics number: it absorbs accumulated double error
+  // (2e-14 measured against a 5e-3 allowance) and it must never be read as permission to penetrate
+  // further. Written as a factor so the allowance itself stays the only quantity with units.
+  const FEPS = 1e-9;
+  for (const w of rows) { assert.ok(w.x >= 10 * (1 - FEPS), `x ${w.x} left of the left wall`); }
+  assert.ok(last.x <= 310 * (1 + FEPS) && last.y <= 180 * (1 + FEPS), `final x ${last.x} y ${last.y}`);
+  // This clause sits EXACTLY on its bar with zero headroom: the measured maximum penetration over the
+  // run is the allowance itself (0.00500000000000002 against 0.005), because the solver achieves its
+  // own SLOP and no more. So it does not measure degradation, it measures the contract, and any change
+  // in either direction reddens it. A red here therefore means one of two things, and the printed line
+  // is what tells them apart: the penetration grew past the contract, or the contract moved and the
+  // number is now a different physics. Read the numbers before assuming a regression.
+  assert.ok(maxPen <= SLOP * (1 + FEPS), `max penetration ${maxPen} over the run exceeds the solver's allowance ${SLOP}`);
+  assert.ok(rows.every((w) => w.x <= 320 * (1 + FEPS) && w.y <= 190 * (1 + FEPS)), 'no frame past a face');
+  console.log(`mini walls: final x ${last.x} final y ${last.y} wall stop ${maxX} max penetration ${maxPen} allowance ${SLOP}`);
   // at most 12 coins at a time; the score never goes down; the pulse is within its tween range 1.0 to 1.6
   for (let i = 0; i < rows.length; i++) {
     assert.ok(rows[i].coins <= 12);
     assert.ok(rows[i].pulse >= 1 && rows[i].pulse <= 1.6);
     if (i) assert.ok(rows[i].score >= rows[i - 1].score);
   }
-  // the player stops at the right wall at x = 310 and at 70 after the walk back left (frame 300)
-  assert.ok(rows.some((w) => Math.abs(w.x - 310.005) < 1e-6));
+  // the player stops at the right wall and at 70 after the walk back left (frame 300). The wall stop
+  // is asserted above against the solver's allowance; this one is the fact that it got there at all.
+  assert.ok(rows.some((w) => Math.abs(w.x - 310) <= SLOP), 'the player must reach the right wall');
   assert.match(r.out, /\nscene: hit (\d+) player node \1 consistent true\n/);
   // The final score is deliberately NOT pinned to a number. It was pinned from an interpreter run,
   // never derived by hand, and it has moved with every physics change that touches contacts:

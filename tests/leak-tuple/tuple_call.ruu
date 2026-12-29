@@ -1,0 +1,10 @@
+// A tuple that comes back from a call: the callee allocates the block and the binding used to clone
+// it, so one call leaked two blocks. Both ends are freed now.
+fn pair(a: float64, b: float64) -> (float64, float64) { return (a + 1.0, b + 1.0); }
+
+fn main() {
+  var acc: float64 = 0.0;
+  var i: int64 = 0;
+  while i < 2000 { let p = pair(acc, acc); acc = p.0; i += 1; }
+  print(to_string(acc as int64));
+}

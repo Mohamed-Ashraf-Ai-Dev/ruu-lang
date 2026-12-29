@@ -1,3 +1,6 @@
+// RATIO-GAP: a site e2e at the harness's default ratio. It asserts DOM and text for the api example;
+// a canvas on that page is not read back, so a ratio-dependent pixel defect is outside what it can
+// see. The rendering paths carry the ratio axis in tests/canvas_host.test.js and tests/gl_dpr_probe.test.js.
 // Drives examples/web/api_check.ruu in headless Chrome: real mouse, keyboard, wheel and touch
 // input through CDP; drag/drop, paste and file input use synthetic events carrying real
 // DataTransfer objects (CDP cannot start a native drag). Run: node tests/web/api.e2e.mjs [shots]

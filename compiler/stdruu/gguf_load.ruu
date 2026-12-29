@@ -1,0 +1,141 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The GGML load path: one bounded read of the whole file, then every tensor served from that
+// buffer. A runner loads its model once, not once per tensor, so the number of file reads does
+// not grow with the model's tensor count.
+//
+// load_chunked is the same bytes read in pieces, and it is here on purpose: the read loop stays
+// visible, so a regression in the read budget fails as a named chunk instead of a mysterious trap
+// somewhere in the graph.
+import asset;
+import gguf;
+import gguf_weights;
+
+pub struct Model {
+  pub header: gguf::Header,
+  pub data: bytes,
+  pub file_size: uint64,
+}
+
+fn parse(data: bytes, size: uint64) -> Result<Model> {
+  let header = gguf::parse_prefix(data, size)?;
+  return core::ok(Model { header: header, data: data, file_size: size });
+}
+
+// The whole file in one read.
+pub fn load(path: string, limit: uint64) -> Result<Model> {
+  let size = fs::size(path)?;
+  if size == 0 { return core::err("gguf_load::empty", "model file is empty"); }
+  if size > limit { return core::err("gguf_load::limit", "model is " + to_string(size) + " bytes, limit is " + to_string(limit)); }
+  let data = fs::read_range(path, 0, size as int64)?;
+  if (binary::len(data) as uint64) != size { return core::err("gguf_load::truncated", "short read of the whole file"); }
+  return parse(data, size);
+}
+
+// The same file in `chunks` ranged reads. Each chunk is named in any failure, so a read that stops
+// working says which one and how far the loop had got.
+pub fn load_chunked(path: string, chunks: uint64) -> Result<Model> {
+  let size = fs::size(path)?;
+  if size == 0 { return core::err("gguf_load::empty", "model file is empty"); }
+  if chunks == 0 || chunks > 65536 { return core::err("gguf_load::chunks", "chunk count must be in 1..65536"); }
+  let hi0 = size / chunks;
+  if hi0 == 0 { return core::err("gguf_load::chunks", "chunk count is larger than the file"); }
+  var acc = fs::read_range(path, 0, hi0 as int64)?;
+  if (binary::len(acc) as uint64) != hi0 { return core::err("gguf_load::truncated", "short chunk 0"); }
+  var i: uint64 = 1;
+  while i < chunks {
+    let lo = size * i / chunks;
+    let hi = size * (i + 1) / chunks;
+    let want = hi - lo;
+    if want > 0 {
+      let piece = fs::read_range(path, lo as int64, want as int64)?;
+      if (binary::len(piece) as uint64) != want {
+        return core::err("gguf_load::truncated", "short chunk " + to_string(i) + " of " + to_string(chunks));
+      }
+      acc = binary::concat(acc, piece);
+    }
+    i += 1;
+  }
+  if (binary::len(acc) as uint64) != size { return core::err("gguf_load::truncated", "assembled size differs from the file"); }
+  return parse(acc, size);
+}
+
+// The model that ships inside the app, read out of the APK's assets. Same bytes, same parse as
+// load_chunked, with one difference that matters on a phone: nothing is written to the user's
+// storage first. The wrapper answers a range at a time and caps a single reply at 64 MiB, so the
+// loop reads pieces of 32 MiB and a model of any size arrives without one large reply.
+//
+// Outside the wrapper - the interpreter, js, wasm, a host build - the first call answers
+// asset::no_wrapper and that code comes back unchanged, so a program can fall back to fs on it.
+pub fn load_asset(name: string, limit: uint64) -> Result<Model> {
+  let reported = asset::size(name)?;
+  if reported <= 0 { return core::err("gguf_load::empty", "asset is empty: " + name); }
+  let size = reported as uint64;
+  if size > limit { return core::err("gguf_load::limit", "asset " + name + " is " + to_string(size) + " bytes, limit is " + to_string(limit)); }
+  let piece_max: uint64 = 33554432;
+  let first = if size < piece_max { size } else { piece_max };
+  var acc = asset::read_range(name, 0, first as int64)?;
+  var got = binary::len(acc) as uint64;
+  if got != first { return core::err("gguf_load::truncated", "short first piece of " + name); }
+  while got < size {
+    let want = if size - got < piece_max { size - got } else { piece_max };
+    let piece = asset::read_range(name, got as int64, want as int64)?;
+    if (binary::len(piece) as uint64) != want {
+      return core::err("gguf_load::truncated", "short piece at " + to_string(got) + " of " + name);
+    }
+    acc = binary::concat(acc, piece);
+    got += want;
+  }
+  if (binary::len(acc) as uint64) != size { return core::err("gguf_load::truncated", "assembled size differs from the asset"); }
+  return parse(acc, size);
+}
+
+pub fn find(m: &Model, name: string) -> ?uint64 { return gguf_weights::find(&m.header, name); }
+
+// The tensor's bytes, sliced out of the buffer. No file access.
+pub fn tensor_bytes(m: &Model, index: uint64) -> Result<bytes> {
+  if index >= m.header.tensors.len() { return core::err("gguf_load::index", "tensor index is not in the header"); }
+  let t = &m.header.tensors[index];
+  if t.storage_type != 0 { return core::err("gguf_load::type", "only GGML_TYPE_F32 is supported"); }
+  if t.dimensions.len() == 0 || t.dimensions.len() > 4 { return core::err("gguf_load::shape", "invalid rank"); }
+  var count: uint64 = 1;
+  for i in 0..t.dimensions.len() {
+    let d = t.dimensions[i];
+    if d == 0 || d > 1073741824 / count { return core::err("gguf_load::shape", "zero or oversized dimension"); }
+    count *= d;
+  }
+  let length = count * 4;
+  let at = gguf::tensor_file_offset(&m.header, index);
+  if at == none { return core::err("gguf_load::offset", "invalid tensor offset"); }
+  let start = at ?? 0;
+  var end = m.file_size;
+  if index + 1 < m.header.tensors.len() {
+    end = gguf::tensor_file_offset(&m.header, index + 1) ?? 0;
+    if end > m.file_size { return core::err("gguf_load::offset", "next tensor starts beyond the file"); }
+  }
+  if start > end || length > end - start || length > m.file_size - start {
+    return core::err("gguf_load::offset", "tensor extends beyond its region");
+  }
+  let out = binary::slice(m.data, start, start + length)?;
+  if (binary::len(out) as uint64) != length { return core::err("gguf_load::truncated", "short tensor slice"); }
+  return core::ok(out);
+}
+
+pub fn tensor_f32(m: &Model, index: uint64) -> Result<Vec<float64>> {
+  let raw = tensor_bytes(m, index)?;
+  var out: Vec<float64> = Vec::new();
+  var i: uint64 = 0;
+  let n = binary::len(raw) / 4;
+  while i < n {
+    out.push(gguf_weights::f32_at(raw, i)?);
+    i += 1;
+  }
+  return core::ok(out);
+}
+
+// The size of chunk `index` of `chunks`: what load_chunked will read, so a loop can name each read
+// before it happens instead of only after it fails.
+pub fn chunk_size(path: string, index: uint64, chunks: uint64) -> Result<uint64> {
+  let size = fs::size(path)?;
+  if chunks == 0 || index >= chunks { return core::err("gguf_load::chunks", "chunk index outside the chunk count"); }
+  return core::ok(size * (index + 1) / chunks - size * index / chunks);
+}

@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// zip: gzip, zlib and raw deflate, and zip archives, over the vendored miniz (public domain).
+// `import zip;` finds this module automatically.
+//
+//   import zip;
+//   let small = zip::gzip(body)?;              // gzip container, level 6
+//   let back = zip::gunzip(small)?;            // gzip OR zlib: the container is sniffed
+//   let text = zip::gunzip_text(http_body)?;   // a Content-Encoding: gzip reply body
+//
+//   let w = zip::archive()?;                   // build one in memory
+//   w.add("notes.txt", binary::from_utf8("hi"))?;
+//   let bytes = w.finish()?;
+//
+//   let r = zip::open(bytes)?;
+//   var i: int64 = 0;
+//   while i < r.count() {
+//     print(r.name(i) + " " + to_string(r.size(i)));
+//     i = i + 1;
+//   }
+//   let notes = r.read_name("notes.txt")?;
+//   r.close();
+//
+// The engine is miniz, linked by the llvm backend on the host and the Android targets and by the
+// wasm backend for wasm32-wasi. The same C, built with MINIZ_NO_TIME, produces the same bytes on
+// all three: a gzip header carries no timestamp, so two builds of the same program compress to
+// byte-identical output and a test can compare them.
+//
+// On the interpreter and the js backend the five stream functions (gzip, gunzip, zlib, deflate,
+// inflate) work through node's zlib, which is a different deflate implementation: the bytes it
+// produces decompress everywhere, but they are not byte-identical to miniz's, and no test compares
+// them across that line. The archive functions (open, count, read, archive) answer
+// Err(zip::unsupported_backend) there, because a zip central directory is miniz's reader and the
+// interpreter has no reader of its own. That split is stated in docs/STDLIB.md rather than hidden.
+//
+// Every error is a Result with a stable code: zip::bad_data (not a gzip/zlib/deflate stream, or
+// not a zip archive), zip::truncated (the stream ends before its end marker), zip::too_large (the
+// decompressed side would pass 256 MiB, checked against a zip entry's DECLARED size before
+// anything is decompressed), zip::bad_arg (a level outside 0-10, an empty entry name),
+// zip::bad_handle (a closed handle), zip::out_of_memory, zip::failed, zip::unsupported_backend.
+//
+// A level of 0 stores, 6 is the default, 9 is the best ratio and 10 is miniz's own ultra setting.
+
+// gzip(data) -> the data in a gzip container (RFC 1952), level 6.
+pub fn gzip(data: bytes) -> Result<bytes> { return mz::gzip(data, 6); }
+
+// gzip_level(data, level): the same, with the level a program picks (0-10).
+pub fn gzip_level(data: bytes, level: int64) -> Result<bytes> { return mz::gzip(data, level); }
+
+// gunzip(data) -> the data inside a gzip container, or inside a zlib container (RFC 1950): the
+// header decides, so an HTTP body that says Content-Encoding: gzip and a zlib blob both read.
+pub fn gunzip(data: bytes) -> Result<bytes> { return mz::gunzip(data); }
+
+// gunzip_text(data) -> the decompressed bytes as text; Err(string::not_utf8) when they are not.
+pub fn gunzip_text(data: bytes) -> Result<string> {
+  let raw = gunzip(data)?;
+  return binary::to_utf8(raw);
+}
+
+// zlib(data) -> the data in a zlib container, level 6. This is the container PNG and most binary
+// file formats use; gzip is the one HTTP uses.
+pub fn zlib(data: bytes) -> Result<bytes> { return mz::zlib(data, 6); }
+
+// zlib_level(data, level): the same, with the level a program picks (0-10).
+pub fn zlib_level(data: bytes, level: int64) -> Result<bytes> { return mz::zlib(data, level); }
+
+// deflate(data) -> raw deflate, no container and no checksum (RFC 1951), level 6. What a zip
+// entry holds.
+pub fn deflate(data: bytes) -> Result<bytes> { return mz::deflate(data, 6); }
+
+// inflate(data) -> the data inside raw deflate.
+pub fn inflate(data: bytes) -> Result<bytes> { return mz::inflate(data); }
+
+// One file in an archive.
+pub struct Entry { pub name: string, pub size: int64 }
+
+// An open archive, held as a copy of the bytes it was opened from.
+pub struct Reader { h: int64 }
+
+// open(bytes) -> a reader over a zip archive.
+pub fn open(data: bytes) -> Result<Reader> {
+  let h = mz::open(data)?;
+  return core::ok(Reader { h: h });
+}
+
+impl Reader {
+  // How many entries the archive holds; -1 when the handle is closed.
+  pub fn count(self) -> int64 { return mz::count(self.h); }
+
+  // The name of entry i (0-based); "" when there is none at that index.
+  pub fn name(self, i: int64) -> string { return mz::name(self.h, i); }
+
+  // The size entry i unpacks to, from the archive's own directory (nothing is decompressed).
+  pub fn size(self, i: int64) -> int64 { return mz::size(self.h, i); }
+
+  // The index of the entry called name, or -1 when the archive has none.
+  pub fn find(self, name: string) -> int64 { return mz::find(self.h, name); }
+
+  // Entry i's bytes.
+  pub fn read(self, i: int64) -> Result<bytes> { return mz::read(self.h, i); }
+
+  // The bytes of the entry called name; Err(zip::not_found) when there is none.
+  pub fn read_name(self, name: string) -> Result<bytes> {
+    let i = mz::find(self.h, name);
+    if i < 0 { return core::err("zip::not_found", "the archive has no entry called \"" + name + "\""); }
+    return mz::read(self.h, i);
+  }
+
+  // Every entry's name and size, in archive order.
+  pub fn entries(self) -> Vec<Entry> {
+    var out: Vec<Entry> = Vec::new();
+    var i: int64 = 0;
+    let n = mz::count(self.h);
+    while i < n {
+      out.push(Entry { name: mz::name(self.h, i), size: mz::size(self.h, i) });
+      i = i + 1;
+    }
+    return out;
+  }
+
+  // Frees the reader. A Reader used afterwards answers zip::bad_handle, never a stale archive.
+  pub fn close(self) -> int64 { return mz::close(self.h); }
+}
+
+// An archive being built in memory.
+pub struct Writer { h: int64 }
+
+// archive() -> an empty archive to add entries to.
+pub fn archive() -> Result<Writer> {
+  let h = mz::create()?;
+  return core::ok(Writer { h: h });
+}
+
+impl Writer {
+  // Adds one entry, deflated at level 6. Err(zip::failed) on a duplicate name.
+  pub fn add(self, name: string, data: bytes) -> Result<int64> { return mz::add(self.h, name, data); }
+
+  // Adds one entry whose content is text, UTF-8 encoded.
+  pub fn add_text(self, name: string, text: string) -> Result<int64> {
+    return mz::add(self.h, name, binary::from_utf8(text));
+  }
+
+  // Finishes the archive and frees the writer: the zip file's bytes.
+  pub fn finish(self) -> Result<bytes> { return mz::finish(self.h); }
+
+  // Throws the archive away without producing bytes.
+  pub fn abort(self) -> int64 { return mz::abort(self.h); }
+}

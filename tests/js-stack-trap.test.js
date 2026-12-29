@@ -25,7 +25,9 @@ function both(name, locals, depth) {
   const b = spawnSync('node', [ruu, 'build', file, `--out=${out}`], { encoding: 'utf8' });
   assert.equal(b.status, 0, b.stderr);
   const js = spawnSync('node', [join(out, 'program.mjs')], { encoding: 'utf8', timeout: 110000 });
-  const it = spawnSync('node', [ruu, 'run', file], { encoding: 'utf8', timeout: 110000 });
+  // Locals here exist to fill a frame and are mostly never read; --no-warn keeps the comparison
+  // about the stack trap rather than about the interpreter's front end.
+  const it = spawnSync('node', [ruu, 'run', '--no-warn', file], { encoding: 'utf8', timeout: 110000 });
   return { js, it };
 }
 

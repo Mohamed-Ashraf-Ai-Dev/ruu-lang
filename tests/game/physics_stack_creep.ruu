@@ -1,0 +1,146 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Before the speculative face manifold fix (JS, 600 steps), the 20-box stack had four small,
+// non-monotone bottom offsets, then grew monotonically in magnitude from level 4 (0.002075) to
+// 19 (0.111336), a factor of 53.7 over 15 levels. A ten-box stack also exceeded 0.01 (0.023888).
+// After the fix the bottom, tenth and top offsets are 0.0. The old drift/tilt existence checks
+// described the defect: a level, centered drop has no lateral asymmetry to excite either one.
+import physics;
+import glmath;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail + "\n");
+    return 0;
+  }
+  print("FAIL " + name + " " + detail + "\n");
+  return 1;
+}
+
+struct Settled { pub dx: float64, pub dy: float64, pub angle: float64 }
+
+fn one(gap: float64, fric: float64) -> Settled {
+  var w = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_sleep(&mut w, false, 0.05, 0.05, 0.5);
+  let f = physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
+  physics::set_friction(&mut w, f, fric);
+  let b = physics::add_box(&mut w, 0.0, 9.0 - gap, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut w, b, fric);
+  var i: int64 = 0;
+  while i < 600 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  return Settled { dx: physics::x(&w, b), dy: physics::y(&w, b) - (9.0 - gap), angle: physics::angle(&w, b) };
+}
+
+fn disc(gap: float64) -> Settled {
+  var w = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_sleep(&mut w, false, 0.05, 0.05, 0.5);
+  let f = physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
+  physics::set_friction(&mut w, f, 0.5);
+  let b = physics::add_circle(&mut w, 0.0, 9.0 - gap, 0.5, 1.0);
+  physics::set_friction(&mut w, b, 0.5);
+  var i: int64 = 0;
+  while i < 600 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  return Settled { dx: physics::x(&w, b), dy: physics::y(&w, b) - (9.0 - gap), angle: 0.0 };
+}
+
+fn first_face_contact() -> int64 {
+  var w = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  let f = physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
+  let b = physics::add_box(&mut w, 0.0, 8.999, 1.0, 1.0, 1.0);
+  physics::step(&mut w, 1.0 / 60.0);
+  let pair = physics::pair_index(&w, f, b);
+  let n = physics::pair_points(&w, pair);
+  let a = physics::angle(&w, b);
+  let spin = physics::angular_velocity(&w, b);
+  return check("first speculative face contact has two points and no spin", n == 2 &&
+    physics::pair_sep(&w, pair, 0) > 0.0 && physics::pair_sep(&w, pair, 1) > 0.0 &&
+    a == 0.0 && spin == 0.0,
+    "points " + to_string(n) + " angle " + to_string(a) + " angular velocity " + to_string(spin));
+}
+
+fn motion_control() -> int64 {
+  // a box dropped from a height must fall
+  var w = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_sleep(&mut w, false, 0.05, 0.05, 0.5);
+  let f = physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
+  physics::set_friction(&mut w, f, 0.5);
+  let b = physics::add_box(&mut w, 0.0, 6.0, 1.0, 1.0, 1.0);
+  var i: int64 = 0;
+  while i < 30 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  let fell = physics::y(&w, b) - 6.0;  // y grows downward in this world, so a fall is positive
+
+  // a box on a frictionless 30 degree slope must slide
+  var s = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut s, 1.0 / 60.0);
+  physics::set_sleep(&mut s, false, 0.05, 0.05, 0.5);
+  let ramp = physics::add_static_box(&mut s, 0.0, 10.0, 40.0, 1.0);
+  physics::set_friction(&mut s, ramp, 0.0);
+  physics::set_rotation(&mut s, ramp, 0.5235987755982988);
+  let c = physics::add_box(&mut s, 0.0, 6.0, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut s, c, 0.0);
+  var j: int64 = 0;
+  while j < 60 { physics::step(&mut s, 1.0 / 60.0); j += 1; }
+  let slid = glmath::abs(physics::x(&s, c));
+
+  return check("a box falls and a box on a frictionless incline slides", fell > 0.5 && slid > 0.1,
+    "fell " + to_string(fell) + " slid " + to_string(slid));
+}
+
+fn main() {
+  var fails: int64 = 0;
+  let b1 = one(0.001, 0.5);
+  let b2 = one(0.01, 0.5);
+  let bf = one(0.001, 0.0);
+  let c1 = disc(0.001);
+  let c2 = disc(0.01);
+
+  fails += check("a circle dropped on the floor lands exactly on the surface and does not move sideways",
+    glmath::abs(c1.dx) == 0.0 && glmath::abs(c1.dy - 0.001) < 1.0e-12 &&
+    glmath::abs(c2.dx) == 0.0 && glmath::abs(c2.dy - 0.01) < 1.0e-12,
+    "gap 0.001: dx " + to_string(c1.dx) + " dy " + to_string(c1.dy) + "; gap 0.01: dx " + to_string(c2.dx) + " dy " + to_string(c2.dy));
+
+  fails += check("a level box without friction lands without tilt or sideways drift",
+    bf.dx == 0.0 && bf.angle == 0.0 && glmath::abs(bf.dy - 0.001) < 1.0e-12,
+    "dx " + to_string(bf.dx) + " angle " + to_string(bf.angle) + " dy " + to_string(bf.dy));
+  fails += check("friction does not tip or move a level box sideways at either drop height",
+    b1.dx == 0.0 && b2.dx == 0.0 && b1.angle == 0.0 && b2.angle == 0.0 &&
+    glmath::abs(b1.dy - 0.001) < 1.0e-12 && glmath::abs(b2.dy - 0.01) < 1.0e-12,
+    "gap 0.001 dx " + to_string(b1.dx) + " dy " + to_string(b1.dy) + ", gap 0.01 dx " + to_string(b2.dx) + " dy " + to_string(b2.dy));
+  fails += first_face_contact();
+  fails += motion_control();
+
+  var w = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_sleep(&mut w, false, 0.05, 0.05, 0.5);
+  let f = physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
+  physics::set_friction(&mut w, f, 0.5);
+  var ids: Vec<int64> = Vec::new();
+  var k: int64 = 0;
+  while k < 20 {
+    let b = physics::add_box(&mut w, 0.0, 9.0 - 0.001 - (k as float64) * 1.001, 1.0, 1.0, 1.0);
+    physics::set_friction(&mut w, b, 0.5);
+    ids.push(b);
+    k += 1;
+  }
+  var i: int64 = 0;
+  while i < 600 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  let d0 = physics::x(&w, ids[0]);
+  let d9 = physics::x(&w, ids[9]);
+  let d19 = physics::x(&w, ids[19]);
+
+  // Every box stays within 1% of a box width (0.6 pixels at 60 pixels per unit).
+  var worst = 0.0;
+  var j: int64 = 0;
+  while j < 20 {
+    let dj = glmath::abs(physics::x(&w, ids[j as uint64]));
+    if dj > worst { worst = dj; }
+    j += 1;
+  }
+  fails += check("every box in the stack stays within one per cent of a width of where it started",
+    worst <= 0.01, "worst |dx| " + to_string(worst) + ", bottom " + to_string(d0) + ", tenth " + to_string(d9) + ", top " + to_string(d19));
+
+  print("FAILS " + to_string(fails) + "\n");
+}

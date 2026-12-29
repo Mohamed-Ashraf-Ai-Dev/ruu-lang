@@ -10,7 +10,7 @@ fn main() {
   gl::gl_clear_color(0.0, 0.0, 0.2, 1.0);
   gl::gl_clear(gl::COLOR_BUFFER_BIT);
   gl::gl_use_program(p);
-  let vb = gl::vertex_buffer(&Vec::from([-0.8, -0.8, 1.0, 0.0, 0.0,  0.8, -0.8, 0.0, 1.0, 0.0,  0.0, 0.8, 0.0, 0.0, 1.0]), gl::STATIC_DRAW);
+  let _ = gl::vertex_buffer(&Vec::from([-0.8, -0.8, 1.0, 0.0, 0.0,  0.8, -0.8, 0.0, 1.0, 0.0,  0.0, 0.8, 0.0, 0.0, 1.0]), gl::STATIC_DRAW);
   gl::attrib(p, "a_pos", 2, 5, 0);
   gl::attrib(p, "a_col", 3, 5, 2);
   gl::gl_draw_arrays(gl::TRIANGLES, 0, 3);

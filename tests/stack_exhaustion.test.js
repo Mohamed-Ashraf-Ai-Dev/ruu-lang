@@ -25,7 +25,9 @@ let n = 0;
 for (const [name, src, path] of cases) {
   const file = path ?? join(dir, `case${n++}.ruu`);
   if (!path) writeFileSync(file, src);
-  const ref = run(['bin/ruu.js', 'run', file]);
+  // Every case below declares locals that only a0 and the last one read, so the interpreter's
+  // warning pass would fill ref.stderr and the comparison below is about the trap.
+  const ref = run(['bin/ruu.js', 'run', '--no-warn', file]);
   for (const backend of ['js', 'llvm', 'wasm']) {
     test(`${name}: ${backend} matches ruu run`, { skip: backend !== 'js' && !zig && 'Zig unavailable' }, () => {
       const out = join(dir, `o${n}-${backend}-${name.length}`);

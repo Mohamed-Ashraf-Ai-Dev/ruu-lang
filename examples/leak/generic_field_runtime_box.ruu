@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// THE CONTROL FOR generic_field_literal_box.ruu, and the pair is the claim. The program is the same
+// generic struct built and assigned in the same loop; the only difference is that the assigned value
+// is built at RUNTIME (`k + "c"`, k a parameter) instead of being a literal the front end folds. The
+// store rule then sees a value this block built, `bad` stays false, the struct's exit free fires, and
+// the shape is FLAT.
+//
+// MEASURED at 009b5674, same instrument and environment:
+//   n=4000 LIVE total=7 bytes=4242         n=8000 LIVE total=7 bytes=4242
+// RUU_DBG_STORE on this program: "RESULT field=name writes=1 bad=false ret=true".
+//
+// WHAT IT CATCHES: a fix that frees the field's static bytes would move this row or crash it, and a
+// fix that only stops vetoing the box would leave it exactly where it is. It must not move when the
+// leak half goes flat.
+//
+// build: node bin/ruu.js build examples/leak/generic_field_runtime_box.ruu --backend=llvm --cap=args --out=DIR
+// usage: generic_field_runtime_box <n>
+struct Box<T> { name: T }
+
+fn step(k: string) {
+  var b: Box<string> = Box { name: k };
+  b.name = k + "c";
+  if string::char_len(b.name) == 0 { print("never"); }
+}
+
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 1 {
+    print("usage: generic_field_runtime_box <n>");
+    return core::err("usage", "generic_field_runtime_box <n>");
+  }
+  let n = string::parse_int(args[0])? as int32;
+  var i: int32 = 0;
+  while i < n { step("z"); i += 1; }
+  print("done generic-field-runtime-box {n}");
+  return core::ok(());
+}

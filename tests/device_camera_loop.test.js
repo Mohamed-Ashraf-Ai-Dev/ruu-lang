@@ -200,27 +200,54 @@ const countClients = (text, pid = '22924') =>
 const countEvents = (text, kind, pid = '22924') =>
   onDump(text, (f, p) => `camera_service_events_for_pid ${f} ${p} ${kind}`, pid);
 
+// Drive the parser against a FILE, for the cases where the file itself is what is under test: one that
+// does not exist, or a dump built by hand rather than through dump().
+function countClientsOf(file, pid = '22924') {
+  return runShell([
+    'set -uo pipefail',
+    extract('camera_service_clients_for_pid'),
+    `camera_service_clients_for_pid ${JSON.stringify(file)} ${JSON.stringify(pid)}`,
+  ]);
+}
+function writeTemp(name, text) {
+  const file = join(dir, `${name}-${Math.random().toString(36).slice(2)}.txt`);
+  writeFileSync(file, text);
+  return file;
+}
+
+// WHAT A REFUSAL MEANS. The extraction returns a different code for each way it cannot read a dump,
+// so a red here names the cause instead of saying "2 !== 0" and leaving the reader to work out
+// whether the parser refused the dump or a child process failed. Codes: 2 not readable, 3 no section,
+// 4 the section could not be read.
+const REFUSAL = {
+  2: 'the dump file was not readable',
+  3: 'the dump has no "Active Camera Clients:" section',
+  4: 'the client section could not be read: no "]" or "[]" terminator, or more than 200 lines',
+};
+const assertRead = (r, what) =>
+  assert.equal(r.code, 0, `${what}: the parser refused the dump (exit ${r.code}: ${REFUSAL[r.code] || 'unknown refusal'})`);
+
 test('a client left open is counted', () => {
   const r = countClients(dump({ clients: [client(22924)] }));
-  assert.equal(r.code, 0);
+  assertRead(r, 'a client left open is counted');
   assert.equal(r.out.trim(), '1');
 });
 
 test('an empty list is zero clients, not an unreadable dump', () => {
   const r = countClients(dump({ clients: [] }));
-  assert.equal(r.code, 0);
+  assertRead(r, 'an empty list is zero clients');
   assert.equal(r.out.trim(), '0');
 });
 
 test("another process's client is not this process's client", () => {
   const r = countClients(dump({ clients: [client(111), client(229240)] }));
-  assert.equal(r.code, 0);
+  assertRead(r, "another process's client is not this process's client");
   assert.equal(r.out.trim(), '0', 'a PID that merely starts with the one asked about must not count');
 });
 
 test('adb shell CRLF line endings do not hide the section or the client', () => {
   const r = countClients(dump({ clients: [client(22924)] }).replace(/\n/g, '\r\n'));
-  assert.equal(r.code, 0);
+  assertRead(r, 'adb shell CRLF line endings');
   assert.equal(r.out.trim(), '1');
 });
 
@@ -229,8 +256,18 @@ test('an empty list is the single line "[]", and the stale session dump below it
   // dump and matched "Client PID: 11511" in a cached previous open session. Every round accused a
   // client that the dump's own client list said was not there.
   const r = countClients(dump({ staleClientPid: '22924' }));
-  assert.equal(r.code, 0);
+  assertRead(r, 'the stale session dump below an empty list');
   assert.equal(r.out.trim(), '0');
+});
+
+// THE CODES ARE DISTINCT, and this is the test that keeps them that way: a function that returns the
+// same code for three different failures cannot tell a runner which one happened, which is how
+// release run 50774305580 reported this file red with "2 !== 0" and no way to say why.
+test('each way the parser can fail has its own code', () => {
+  const missing = join(dir, 'not-there.txt');
+  assert.equal(countClientsOf(missing).code, 2, 'a dump that is not there is 2, not a count');
+  assert.equal(countClientsOf(writeTemp('no-section', 'Service:\n  nothing to see\n')).code, 3, 'a dump with no client section is 3');
+  assert.equal(countClientsOf(writeTemp('unterminated', `Active Camera Clients:\n[\n${client(22924)}\n`)).code, 4, 'a section with no terminator is 4');
 });
 
 test('an event line carries the emulator timestamp and is still counted', () => {
@@ -257,7 +294,9 @@ test('a full 150-entry event log is reported as truncated, and its counts are ne
 
 test('a dump with no client list is unreadable, never zero', () => {
   const r = countClients('Service:\n  Camera module API version: 0x20000\n');
-  assert.equal(r.code, 2, 'a blind instrument must exit 2 so the round can fail instead of pass');
+  // 3 is "no Active Camera Clients: section" and 2 is "the file is not readable". They used to be the
+  // same code, which is why a red on this function could not say which had happened.
+  assert.equal(r.code, 3, 'a blind instrument must refuse with the code that names its cause, so the round can fail instead of pass');
   assert.equal(r.out.trim(), '');
 });
 

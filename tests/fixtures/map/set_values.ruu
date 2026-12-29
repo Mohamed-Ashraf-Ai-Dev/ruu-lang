@@ -1,0 +1,51 @@
+import map;
+import set;
+
+struct Point { x: int64, y: int64 }
+
+fn point_eq(a: Point, b: Point) -> bool { return a.x == b.x && a.y == b.y; }
+fn point_hash(p: Point) -> uint64 { return map::hash_int(p.x * 1000 + p.y); }
+
+fn main() {
+  // A set of strings: add answers whether the element was new, which is the whole "count distinct" step.
+  var words: set::Set<string> = set::new(|a: string, b: string| a == b, map::hash_string);
+  let add1 = set::add(&mut words, "alpha");
+  let add2 = set::add(&mut words, "alpha");
+  let add3 = set::add(&mut words, "beta");
+  print("adds " + to_string(add1) + to_string(add2) + to_string(add3) + " len " + to_string(set::len(&words)));
+  print("has " + to_string(set::has(&words, "beta")) + to_string(set::has(&words, "gamma")));
+  let removed = set::remove(&mut words, "alpha");
+  print("removed " + to_string(removed) + " len " + to_string(set::len(&words)) + " has " + to_string(set::has(&words, "alpha")));
+
+  // A set of a struct type with the caller's own equality and hash.
+  var pts: set::Set<Point> = set::new(point_eq, point_hash);
+  set::add(&mut pts, Point { x: 1, y: 2 });
+  set::add(&mut pts, Point { x: 1, y: 2 });
+  set::add(&mut pts, Point { x: 3, y: 4 });
+  print("points " + to_string(set::len(&pts)) + " cap " + to_string(set::capacity(&pts)));
+
+  // The growth rule: 8 slots up to 6 elements, then 16, then 32.
+  var grow: set::Set<int64> = set::new(|a: int64, b: int64| a == b, map::hash_int);
+  var caps = "";
+  var i: int64 = 0;
+  while i < 14 {
+    let _added = set::add(&mut grow, i);
+    caps = caps + to_string(set::capacity(&grow)) + ",";
+    i += 1;
+  }
+  print("caps " + caps);
+
+  // Difference keeps the left side's order and answers a set a program can keep using.
+  var a: set::Set<string> = set::new(|x: string, y: string| x == y, map::hash_string);
+  var b: set::Set<string> = set::new(|x: string, y: string| x == y, map::hash_string);
+  let _aa = set::add(&mut a, "one");
+  let _ab = set::add(&mut a, "two");
+  let _ac = set::add(&mut a, "three");
+  let _ba = set::add(&mut b, "two");
+  let d = set::difference(&a, &b);
+  let items = set::items_of(&d);
+  var joined = "";
+  var j: uint64 = 0;
+  while j < items.len() { joined = joined + items[j] + " "; j += 1; }
+  print("difference " + to_string(set::len(&d)) + " " + joined);
+}

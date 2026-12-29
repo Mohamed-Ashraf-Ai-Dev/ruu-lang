@@ -1,0 +1,10 @@
+// core::clone of a struct whose field is an optional of an aggregate, then the clone is changed.
+struct Inner { x: int64 }
+struct Outer { o: ?Inner }
+fn main() {
+  let i = Inner { x: 1 };
+  let a = Outer { o: i };
+  var b = core::clone(a);
+  b.o = Inner { x: 9 };
+  print(to_string(a.o?.x) + " " + to_string(b.o?.x));
+}

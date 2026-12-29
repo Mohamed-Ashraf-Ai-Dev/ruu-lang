@@ -1,0 +1,12 @@
+{
+  "name": "ruu_zip",
+  "package": "dev.ruu.zip",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "entry": "main.ruu",
+  "permissions": [],
+  "minSdk": 24,
+  "targetSdk": 35,
+  "sign": "debug",
+  "dependencies": {}
+}

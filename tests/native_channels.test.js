@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { stripWarnings } from './strip_warnings.mjs';
 import { mkdtempSync, rmSync, writeFileSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,7 +32,25 @@ function same(r) {
   assert.equal(r.built.status, 0, r.built.stderr + r.built.stdout);
   assert.equal(r.got.status, r.want.status, r.got.stderr);
   assert.equal(r.got.stdout, r.want.stdout);
-  assert.equal(r.got.stderr, r.want.stderr);
+  // The interpreter prints the checker's warnings and a built binary cannot, so the warning blocks
+  // come out of both sides; tests/warnings_stripped.test.js is the control for that drop.
+  assert.equal(stripWarnings(r.got.stderr), stripWarnings(r.want.stderr));
+}
+// The producer below traps at whichever send_int64 call site it had reached when main closed the
+// receiver: the first, p.ruu:1:61, if the close won the race, or the second, p.ruu:1:92, if the
+// producer got its first send in before it. Measured with the same program and the schedule as the
+// only variable: unperturbed the producer never wins and every run of both backends on both trees
+// reads 1:61; with a spin between spawn and close so the producer runs first, both trees read 1:92.
+// The column is therefore a function of who won the race, not of the tree, and pinning one of the
+// two pins a scheduling accident. These two sites are the only ones possible for this program, so a
+// column outside the set is a real change and must fail here rather than pass as "some column".
+const TRAP_SITES = ['(at p.ruu:1:61)', '(at p.ruu:1:92)'];
+// Replaces the one column the race decides with a fixed token. It fails when the stderr names
+// neither site or both, so this cannot widen into accepting an unlisted column.
+function normaliseTrapSite(stderr) {
+  const hit = TRAP_SITES.filter((site) => stderr.includes(site));
+  assert.equal(hit.length, 1, `expected exactly one of ${TRAP_SITES.join(' ')} in:\n${stderr}`);
+  return stderr.replace(hit[0], '(at p.ruu:1:<SITE>)');
 }
 
 test("llvm: bounded FIFO with backpressure between a producer worker and main", opts, () => {
@@ -51,8 +70,13 @@ test("llvm: a worker trap closes its sender so a blocked recv traps", opts, () =
 });
 test("llvm: closing the receiver wakes a blocked producer, which traps at join", opts, () => {
   const r = both("fn produce(s: SenderInt64) -> int64 { concurrent::send_int64(&s, 1); concurrent::send_int64(&s, 2); return 0; }\nfn main() {\n  let (s, r) = concurrent::channel_int64(1);\n  let h = concurrent::spawn_sender_int64(produce, s);\n  concurrent::close_receiver(r);\n  concurrent::join_int64(h);\n}\n");
-  same(r);
-  assert.equal(r.got.status, r.want.status);
+  // same()'s equality on the whole stderr would pin the one column the race decides, so compare
+  // the status, the stdout and the full message with that column normalised: the assertion is that
+  // both backends fail the same way, not which of the two sends got there first.
+  assert.equal(r.built.status, 0, r.built.stderr + r.built.stdout);
+  assert.equal(r.got.status, r.want.status, r.got.stderr);
+  assert.equal(r.got.stdout, r.want.stdout);
+  assert.equal(normaliseTrapSite(stripWarnings(r.got.stderr)), normaliseTrapSite(stripWarnings(r.want.stderr)));
 });
 test("llvm: channel capacity 0 traps", opts, () => {
   const r = both("fn main() { let (s, r) = concurrent::channel_int64(0); }\n");
@@ -120,7 +144,7 @@ test("llvm: a denied os::env in a channel worker is the os::denied trap at join"
   assert.equal(r.built.status, 0, r.built.stderr + r.built.stdout);
   assert.equal(r.got.status, r.want.status, r.got.stderr);
   assert.equal(r.got.stdout, r.want.stdout);
-  assert.equal(norm(r.got.stderr), r.want.stderr);
+  assert.equal(norm(stripWarnings(r.got.stderr)), stripWarnings(r.want.stderr));
 });
 test("llvm: three producers x 20000 values and three mutex workers x 5000 updates", opts, () => {
   const r = both("fn prod(s: SenderInt64) -> int64 { var i: int64 = 0; while i < 20000 { concurrent::send_int64(&s, i); i += 1; } return i; }\nfn bump(n: int64) -> int64 { return n + 3; }\nfn mw(m: MutexInt64) -> int64 { var i: int64 = 0; while i < 5000 { concurrent::mutex_update(&m, bump); i += 1; } return i; }\nfn main() {\n  let (s, r) = concurrent::channel_int64(7);\n  let s2 = concurrent::clone_sender(&s);\n  let s3 = concurrent::clone_sender(&s);\n  let a = concurrent::spawn_sender_int64(prod, s);\n  let b = concurrent::spawn_sender_int64(prod, s2);\n  let c = concurrent::spawn_sender_int64(prod, s3);\n  var sum: int64 = 0; var n: int64 = 0;\n  while n < 60000 { sum += concurrent::recv_int64(&r); n += 1; }\n  print(to_string(sum));\n  concurrent::close_receiver(r);\n  print(to_string(concurrent::join_int64(a) + concurrent::join_int64(b) + concurrent::join_int64(c)));\n  let m = concurrent::mutex_int64(0);\n  let w1 = concurrent::spawn_mutex_int64(mw, concurrent::clone_mutex(&m));\n  let w2 = concurrent::spawn_mutex_int64(mw, concurrent::clone_mutex(&m));\n  let w3 = concurrent::spawn_mutex_int64(mw, concurrent::clone_mutex(&m));\n  concurrent::join_int64(w1); concurrent::join_int64(w2); concurrent::join_int64(w3);\n  print(to_string(concurrent::mutex_update(&m, bump)));\n}\n");

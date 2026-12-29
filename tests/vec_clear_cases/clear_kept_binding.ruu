@@ -1,0 +1,22 @@
+// REFUSED SHAPE, ASSERTED: the caller keeps reading the binding it pushed. push MOVES the value, so
+// there is no program in which the Vec and the caller both own the same block - which is half of
+// why clear() may free what it holds. The other half is the container rule: a borrow cannot reach a
+// Vec at all. Both are refusals, and a refusal that nobody asserts is a rule nobody is keeping.
+struct Item { xs: Vec<int32> }
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int32;
+  var v: Vec<Item> = Vec::new();
+  var r: int32 = 0;
+  var acc: int32 = 0;
+  while r < n {
+    let keep = Vec::from([r, r + 1, r + 2]);
+    v.push(Item { xs: keep });
+    acc += keep.len() as int32;
+    v.clear();
+    acc += v.len() as int32;
+    r = r + 1;
+  }
+  print("done kept {n} {acc}");
+  return core::ok(());
+}

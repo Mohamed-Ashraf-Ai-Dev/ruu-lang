@@ -324,6 +324,16 @@ function wrapperDex(log) {
   return readFileSync(dexUrl);
 }
 
+// What a --type produces, named as what it is. A bundle is not an APK: `--type=release-aab` used to
+// print "apk built: <path>.aab" and "apk: native libraries ...", so a reader who trusts the output
+// believes they got an APK. Every message on the build path names the artifact through these, so
+// the words cannot drift from the type again.
+export function artifactWord(type) { return type === 'release-aab' ? 'aab' : 'apk'; }
+export function artifactTitle(type) { return type === 'release-aab' ? 'AAB' : 'APK'; }
+// The two lines that name the artifact a build wrote, for the CLI's two call sites (a loose entry and
+// a project zip): one function, so neither can print a word the other does not.
+export function builtLine(r) { return `${artifactWord(r.type)} built: ${r.outPath}\nsha256 ${r.sha256}\n`; }
+
 // Capability policy of every Android build; the regression test builds a host binary with the same policy.
 export function androidEmitPolicy(extraCaps = [], netAllow = []) {
   return { androidGfx: true, fsRoot: undefined, fsOpen: true, netAllow, caps: [...new Set(['env', 'args', ...extraCaps])] };
@@ -360,6 +370,9 @@ export function androidBuildArgs(raw) {
     keyAlias: raw.keyAlias,
     passFile: raw.passFile,
     netAllow: raw.netAllow ?? [],
+    // --lto reaches the llvm emit: on Android the .so is all of the app's code, so it is where
+    // link-time optimization has the most to give (see the android branch of crossEmit).
+    lto: !!raw.lto,
     gate: !!raw.gate,
     fullBleed: !!raw.fullBleed,
     link: raw.link ?? [],
@@ -413,13 +426,22 @@ function writeKeystoreTemp(out, body) {
 
 const keystoreCertSha256 = (certB64) => createHash('sha256').update(Buffer.from(certB64, 'base64')).digest('hex');
 
-export function keygen({ out, alias = 'debug', cn = 'Ruu Debug', passFile = null, force = false }) {
+export function keygen({ out, alias = 'debug', cn = 'Ruu Debug', passFile = null, force = false, join = false }) {
   // An app's signing key cannot be regenerated: a new key means the installed app can never be
   // updated. So a second keygen for an alias that already exists in this file is refused, and
   // the existing file is left byte for byte as it was, unless the caller passes force.
+  //
+  // join=true is for the build path, which needs a keystore only in order to sign. A build that
+  // found the default keystore absent and then found one here did not ask for a new key: another
+  // build won the race the two-build test in tests/android_keystore_race.test.js describes, and the
+  // right answer is to sign with the key that is already in the file rather than to refuse. The CLI
+  // keeps the refusal, because a person running keygen wants to be told the alias exists.
   if (!force && existsSync(out)) {
     const prev = JSON.parse(readFileSync(out, 'utf8'));
-    if (prev.keys && prev.keys[alias]) throw new Error(`keystore ${out} already has a key for alias '${alias}'; refusing to replace it (an app signed with the old key could no longer be updated). Use another --out or --alias, or pass --force to replace it on purpose.`);
+    if (prev.keys && prev.keys[alias]) {
+      if (join) return { out, alias, certSha256: keystoreCertSha256(prev.keys[alias].cert_b64) };
+      throw new Error(`keystore ${out} already has a key for alias '${alias}'; refusing to replace it (an app signed with the old key could no longer be updated). Use another --out or --alias, or pass --force to replace it on purpose.`);
+    }
   }
   const key = generateRsaKey();
   const cert = makeSelfSignedCert(key, cn);
@@ -548,6 +570,42 @@ export const BUILD_ASSETS = {
   gate: { name: 'assets/ruu_gate', text: 'report gate requested at build time\n' },
 };
 
+// A PROJECT'S OWN assets/ DIRECTORY, walked recursively, as zip entries at the names the project
+// gave them. This is how a model, a font or any other data file ships inside the app instead of
+// being pushed into the app's files directory by hand after install: `asset::read` and
+// `asset::read_range` reach anything under assets/ by name, and until this existed only the two
+// build-time markers below were ever packaged.
+//
+// STORED, NOT DEFLATED, and that is load-bearing rather than an oversight. compiler/backend/apk/
+// zip.js writes method 0 in both the local header and the central directory, which is what makes
+// asset::read_range's seek work at all: a stored entry's payload sits at a fixed offset that the
+// AssetManager will open and read from a given position, and a deflated one does not. A later
+// "optimisation" that compresses a 19 MB model would break the seek, and the failure on a phone
+// would be a read that returns the wrong bytes or nothing at all, with no obvious cause. The cost of
+// not compressing is exactly the size of the files: the zip is the sum of them plus headers.
+//
+// Sorted, so two builds of the same project produce the same package: a zip whose entry order
+// follows the filesystem's is a zip that differs from itself between machines.
+export function readProjectAssets(appFile) {
+  const dir = join(dirname(appFile), 'assets');
+  const out = [];
+  const walk = (abs, rel) => {
+    let ents;
+    try { ents = readdirSync(abs, { withFileTypes: true }); } catch { return; }
+    ents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const e of ents) {
+      const childAbs = join(abs, e.name);
+      const childRel = rel ? `${rel}/${e.name}` : e.name;
+      // A symlink is followed only when it points at a file: a link to a directory is a way to walk
+      // out of the project or into a cycle, and neither belongs in a package.
+      if (e.isDirectory()) walk(childAbs, childRel);
+      else if (e.isFile()) out.push({ name: `assets/${childRel}`, data: readFileSync(childAbs) });
+    }
+  };
+  walk(dir, '');
+  return out;
+}
+
 // The manifest a build declares, as one object both writers read: the APK's binary AXML writer
 // (axml.js writeManifest) and the AAB's protobuf one (proto.js writeManifestPb).
 //
@@ -619,7 +677,7 @@ export const ANDROID_ABIS = [
 export async function buildAndroid(opts) {
   const {
     appFile, pkg, label, iconPath, permissions, versionCode = 1, versionName = '1.0',
-    type = 'debug-apk', fullscreen = true, orientation = null, minSdk, targetSdk, keystorePath, keyAlias, passFile, outDir,
+    type = 'debug-apk', lto = false, fullscreen = true, orientation = null, minSdk, targetSdk, keystorePath, keyAlias, passFile, outDir,
     compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow = [], link = [], gate = false, fullBleed = false, log,
     links = [], queries = [], allowBackup, largeHeap, windowSoftInputMode, splash = null,
     services: projectServices = [], receivers: projectReceivers = [],
@@ -652,7 +710,7 @@ export async function buildAndroid(opts) {
         link, target, jniClass: `${WRAPPER_PKG}.Program`,
         ...androidEmitPolicy(capList(), netAllow),
         // Android: the OS app sandbox is the boundary, so os::env/os::args and absolute app-data paths work by default
-        mode: 'release', lto: false, title: pkg,
+        mode: 'release', lto, title: pkg,
       });
     } catch (e) {
       // A checkout that has the arm64 vendored archives but not the x86_64 ones keeps building the
@@ -671,7 +729,7 @@ export async function buildAndroid(opts) {
       // arm64-only APK it got before, with the reason in the log.
       const crossLinkFailed = /cross-compiling for [a-z0-9_]+-linux-android failed/.test(String(e?.message ?? ''));
       if ((missingArchive || crossLinkFailed) && abi !== ANDROID_ABIS[0].abi) {
-        log?.(`apk: no ${abi} native library (${String(e.message).split('\n')[0]}); the APK carries ${soFiles.map((s) => s.abi).join(', ') || 'no ABI'} only`);
+        log?.(`${artifactWord(type)}: no ${abi} native library (${String(e.message).split('\n')[0]}); the ${artifactTitle(type)} carries ${soFiles.map((s) => s.abi).join(', ') || 'no ABI'} only`);
         continue;
       }
       throw e;
@@ -693,7 +751,7 @@ export async function buildAndroid(opts) {
     }
     soFiles.push({ abi, contents: soFile.contents });
   }
-  log?.(`apk: native libraries for ${soFiles.map((s) => s.abi).join(', ')}`);
+  log?.(`${artifactWord(type)}: native libraries for ${soFiles.map((s) => s.abi).join(', ')}`);
 
   const dex = wrapperDex(log);
 
@@ -771,7 +829,7 @@ export async function buildAndroid(opts) {
   if (bad.length) throw new Error(`the generated manifest would not work on a device:\n  ${bad.join('\n  ')}`);
   const manifest = writeManifest(resolved);
 
-  if (type === 'release-aab') return buildAab({ spec: resolved, iconPath, fullBleed, gate, dex, sos: soFiles, keystorePath, keyAlias, passFile, outDir, log, splash, resources: resEntries, resourceIds: resTable?.ids ?? null, widget: widgetOn ? { ids: widgetIds, entries: resEntries, files: widgetFiles(widgetIds) } : null });
+  if (type === 'release-aab') return buildAab({ spec: resolved, iconPath, fullBleed, gate, dex, sos: soFiles, keystorePath, keyAlias, passFile, outDir, log, splash, resources: resEntries, resourceIds: resTable?.ids ?? null, widget: widgetOn ? { ids: widgetIds, entries: resEntries, files: widgetFiles(widgetIds) } : null, projectAssets: readProjectAssets(appFile) });
 
   const entries = [{ name: 'AndroidManifest.xml', data: manifest, align: 4 }];
   entries.push({ name: 'classes.dex', data: dex, align: 4 });
@@ -792,6 +850,14 @@ export async function buildAndroid(opts) {
       entries.push({ name: 'assets/ruu_widget_ids', data: Buffer.from(`layout ${widgetIds.layout}\ntext ${widgetIds.text}\n`) });
     }
   }
+  // THE PROJECT'S assets/, at the names the project gave them. One list for both output types (see
+  // the AAB below), because a project whose data file ships in the APK and not the bundle is the
+  // same project behaving differently depending on which --type was asked for.
+  const projectAssets = readProjectAssets(appFile);
+  for (const a of projectAssets) {
+    if (entries.some((e) => e.name === a.name)) throw new Error(`assets/ name collision: the project's ${a.name} is already a build-time asset; rename the project's file`);
+    entries.push(a);
+  }
   for (const s of soFiles) entries.push({ name: `lib/${s.abi}/libprogram.so`, data: s.contents, align: 16384 });
 
   const { zip, cdStart, cdEnd } = writeZip(entries);
@@ -801,7 +867,10 @@ export async function buildAndroid(opts) {
   if (!ksPath) {
     ksPath = keystoreDefaultPath();
     if (!existsSync(ksPath)) {
-      const k = keygen({ out: ksPath, alias: 'debug', cn: 'Ruu Debug' });
+      // join: another build may create this keystore between the check above and the call below,
+      // which is the race tests/android_keystore_race.test.js exists for. A build signs with the key
+      // that is there rather than refusing; only an explicit keygen refuses an existing alias.
+      const k = keygen({ out: ksPath, alias: 'debug', cn: 'Ruu Debug', join: true });
       log(`ruu keygen: generated debug key (${k.certSha256.slice(0, 16)}...) -> ${ksPath}`);
     }
   }
@@ -852,7 +921,7 @@ export function resourcePbEntries(resources, ids) {
   return out;
 }
 
-function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, keystorePath, keyAlias, passFile, outDir, log, splash = null, resources = [], resourceIds = null, widget = null }) {
+function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, keystorePath, keyAlias, passFile, outDir, log, splash = null, resources = [], resourceIds = null, widget = null, projectAssets = [] }) {
   const manifestPb = writeManifestPb(spec);
   const payload = [
     { name: 'BundleConfig.pb', data: bundleConfigPb() },
@@ -879,6 +948,12 @@ function buildAab({ spec, iconPath, fullBleed = false, gate = false, dex, sos, k
       for (const f of widget.files) payload.push({ name: `base/${f.path}`, data: f.data });
       payload.push({ name: 'base/assets/ruu_widget_ids', data: Buffer.from(`layout ${widget.ids.layout}\ntext ${widget.ids.text}\n`) });
     }
+  }
+  // The project's own assets, in the base module's assets/, which is assets/ in every APK the
+  // bundle produces: the same names the APK path writes, from the same walk.
+  for (const a of projectAssets) {
+    if (payload.some((e) => e.name === `base/${a.name}`)) throw new Error(`assets/ name collision: the project's ${a.name} is already a build-time asset; rename the project's file`);
+    payload.push({ name: `base/${a.name}`, data: a.data });
   }
   for (const s of sos) payload.push({ name: `base/lib/${s.abi}/libprogram.so`, data: s.contents });
   const ksPath = keystorePath ?? keystoreDefaultPath();

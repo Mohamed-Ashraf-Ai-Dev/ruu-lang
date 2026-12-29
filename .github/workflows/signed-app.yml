@@ -1,0 +1,203 @@
+# Builds a signed RELEASE APK for any app in this repository, with the delivery key.
+#
+# WHY THIS EXISTS ON THIS BRANCH AND NOWHERE ELSE. The release key is an entry in the Actions cache
+# keyed ruu-masrofy-keystore-v1, and a cache entry is scoped to the branch that wrote it. A run on any
+# other ref restores nothing, keygen generates a fresh random key, and the APK it signs cannot be
+# installed over the one already on the phone - the user has to uninstall first, which throws their
+# data away. So the build has to happen on this ref. That is the whole reason masrofy.yml says the same
+# thing at the top of its own file, and it is why this is a small second workflow rather than an app
+# path threaded through that one: masrofy.yml carries a screen walk, five probes and three benches that
+# are masrofy's own, and parameterising through them to save fifty lines would put the delivery harness
+# at risk in the one place a mistake costs a certificate.
+#
+# RESTORE-ONLY. THIS FILE MUST NEVER SAVE THE CACHE. It reads the keystore with
+# actions/cache/restore and never with actions/cache/save or actions/cache, because a save from here
+# could overwrite the entry the canary and the delivery build depend on, and the damage would show up
+# days later as a canary red with no obvious cause. If a future step needs to write anything into
+# ~/.ruu/keystore, that step is wrong and belongs somewhere else.
+#
+# THE KEY IS NEVER PRINTED, EXPORTED OR UPLOADED. It is restored inside the runner, used to sign, and
+# the artifact that comes out is the only thing that leaves. There is no step here that can be run to
+# extract it, and there should never be one.
+#
+# THE CERTIFICATE ASSERTION IS THE POINT. "Signed with the delivery key" is a machine fact only if it
+# is read back out of the bytes that will be handed over, so .github/ci/apk-cert.py reads the signing
+# certificate out of the built APK and compares its sha256 with the delivery certificate's. A build
+# that restores the wrong key, or no key at all, fails here rather than in the user's hands.
+name: signed app
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_ref:
+        description: commit to build (the harness - this workflow and .github/ci - still comes from the dispatched ref)
+        required: true
+      app_dir:
+        description: project directory inside that commit, e.g. apps/dictionary
+        required: true
+      app_entry:
+        description: entry file inside the project directory
+        required: false
+        default: main.ruu
+      prebuild:
+        description: >-
+          shell to run after checkout and before the build, empty for none. An app whose data is
+          generated rather than committed needs this: the build reads assets/ from disk, so the files
+          have to exist before it starts. Run with bash -euo pipefail, and its output is in the log.
+        required: false
+        default: ""
+      aab:
+        description: >-
+          "true" also builds the same project as a release AAB and uploads it. The bundle carries the
+          project's assets in its base module, and this is the only place that path is exercised on a
+          real bundle rather than by the functions it calls.
+        required: false
+        default: "false"
+
+permissions:
+  contents: read
+
+# No inputs in the group: a workflow-level concurrency key is evaluated before the inputs of a
+# dispatch are known, so naming one here is the kind of expression GitHub can refuse at parse time -
+# and a workflow it refuses is a workflow it never registers, which is a silent 404 on dispatch rather
+# than an error anybody sees. The ref is enough: two dispatches on this branch are two deliveries and
+# they queue, which is what cancel-in-progress false already says.
+concurrency:
+  group: signed-app-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ZIG_VERSION: 0.17.1
+  ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+
+jobs:
+  build:
+    name: signed release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.build_ref }}
+          fetch-depth: 0
+
+      # The app comes from build_ref; the harness that judges it comes from the ref this was
+      # dispatched on, so a branch cannot change the assertion that checks it.
+      - name: Take the harness from the dispatched ref
+        run: |
+          set -euo pipefail
+          git fetch -q origin "${GITHUB_REF_NAME}"
+          git checkout -q FETCH_HEAD -- .github/ci .github/actions
+          echo "building: $(git log --oneline -1)"
+          tree=$(git rev-parse "HEAD^{tree}")
+          echo "building tree: $tree"
+          echo "harness from: ${GITHUB_REF_NAME}"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zig"
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      # restore, never save: see the header. fail-on-cache-miss is on because a build that could not
+      # find the delivery key must stop here, by name, rather than generate a new one and sign with it.
+      - name: Restore the delivery keystore (restore only, never saved)
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ruu/keystore
+          key: ruu-masrofy-keystore-v1
+          fail-on-cache-miss: true
+
+      # The app's data, when it has any that is generated rather than committed. Passed through the
+      # environment rather than interpolated into the script, so the text of the command cannot become
+      # part of the shell's own source.
+      - name: Prebuild
+        if: inputs.prebuild != ''
+        env:
+          PREBUILD: ${{ inputs.prebuild }}
+        run: |
+          set -euo pipefail
+          echo "prebuild: $PREBUILD"
+          bash -euo pipefail -c "$PREBUILD"
+
+      - name: Build the release APK
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          # keygen refuses to replace an existing alias, which is the point: an app signed with the old
+          # key could no longer be updated. On the restored keystore it exits 1 and that is success.
+          node bin/ruu.js keygen --alias=release --cn="Mohamed Ashraf" 2>&1 | tee out/keygen.log \
+            || echo "keystore already holds the release key; keeping it"
+          node bin/ruu.js build android "${{ inputs.app_dir }}/${{ inputs.app_entry }}" \
+            --type=release-apk --out=out 2>&1 | tee out/build.log
+          # A glob in a loop rather than ls: this has to keep working when the file name holds a
+          # space or a dash, and `ls | head` is also the pattern shellcheck refuses for that reason.
+          apk=""
+          for f in out/*.apk; do
+            if [ -e "$f" ]; then apk="$f"; break; fi
+          done
+          [ -n "$apk" ] || { echo "::error::the build wrote no APK"; exit 1; }
+          {
+            echo "APK: $apk"
+            stat -c 'size: %s bytes' "$apk"
+            sha256sum "$apk"
+            echo "built from: $(git rev-parse HEAD)"
+          } | tee -a out/build.log
+          echo "APK=$apk" >> "$GITHUB_ENV"
+
+      - name: Assert the delivery signing certificate
+        env:
+          CERT_SHA256: 15406c06f797236a2e754b26ea246b078d23948cd7c3730e2f73049a09f9f06e
+        run: python3 .github/ci/apk-cert.py "$APK" "$CERT_SHA256"
+
+      # Uploaded before the optional bundle, so a failure in the second build cannot cost the artifact
+      # the first one produced.
+      - name: Upload the signed APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-release-apk
+          path: out/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Build the release AAB
+        if: inputs.aab == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p out-aab
+          node bin/ruu.js build android "${{ inputs.app_dir }}/${{ inputs.app_entry }}" \
+            --type=release-aab --out=out-aab 2>&1 | tee out-aab/build.log
+          aab=""
+          for f in out-aab/*.aab; do
+            if [ -e "$f" ]; then aab="$f"; break; fi
+          done
+          [ -n "$aab" ] || { echo "::error::the build wrote no AAB"; exit 1; }
+          {
+            echo "AAB: $aab"
+            stat -c 'size: %s bytes' "$aab"
+            sha256sum "$aab"
+          } | tee -a out-aab/build.log
+          # The evidence that the bundle carries the project's data, printed rather than inferred from
+          # a green: the asset names inside the base module, which is where bundletool reads them.
+          echo "the bundle's base/assets entries:"
+          python3 -c "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); [print('  '+n) for n in z.namelist() if n.startswith('base/assets/')]" "$aab"
+
+      - name: Upload the signed AAB
+        if: inputs.aab == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-release-aab
+          path: out-aab/*.aab
+          if-no-files-found: error
+          retention-days: 30

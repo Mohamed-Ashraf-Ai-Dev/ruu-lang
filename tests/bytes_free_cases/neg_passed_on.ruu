@@ -1,0 +1,9 @@
+// LEGAL SHAPE: the bytes local is handed to a callee, which may keep the pointer. The free must not
+// run in the caller.
+// expect: 1024
+fn measure(b: bytes) -> int64 { return binary::len(b) as int64; }
+fn main() -> Result<()> {
+  let b = fs::read_bytes("data.bin")?;
+  print("{measure(b)}");
+  return core::ok(());
+}

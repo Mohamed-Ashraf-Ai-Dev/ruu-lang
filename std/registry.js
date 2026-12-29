@@ -30,6 +30,7 @@
 // tests check io, filesystem and time without touching the real ones.
 
 import * as core from './core.js';
+import * as sdl from './sdl.js';
 import * as collections from './collections.js';
 import * as math from './math.js';
 import * as string from './string.js';
@@ -46,13 +47,15 @@ import * as network from './network.js';
 import * as image from './image.js';
 import * as text from './text.js';
 import * as sqlite from './sqlite.js';
+import * as zip from './zip.js';
+import * as regex from './regex.js';
 import * as reflect from './reflect.js';
 import * as wasm from './wasm.js';
 import * as float from './float.js';
 import * as path from './path.js';
 import * as rand from './rand.js';
 import { readFileSync } from 'node:fs';
-import { err } from './values.js';
+import { err, nulRefusal } from './values.js';
 
 export const MODULES = Object.freeze([
   './core.js',
@@ -72,6 +75,9 @@ export const MODULES = Object.freeze([
   './image.js',
   './text.js',
   './sqlite.js',
+  './zip.js',
+  './sdl.js',
+  './regex.js',
   './reflect.js',
   './float.js',
   './path.js',
@@ -79,7 +85,7 @@ export const MODULES = Object.freeze([
   './wasm.js',
 ]);
 
-const LOADED = [core, collections, math, string, io, filesystem, time, json, binary, testing, os, processMod, ffi, network, image, text, sqlite, reflect, wasm, float, path, rand];
+const LOADED = [core, collections, math, string, io, filesystem, time, json, binary, testing, os, processMod, ffi, network, image, text, sqlite, zip, regex, reflect, wasm, float, path, rand, sdl ];
 
 function stdinReader() {
   // Only used when the registry is not given a reader: read the process's stdin
@@ -93,6 +99,12 @@ function stdinReader() {
         rest = '';
       }
     }
+    // stdin is a door like any other: the bytes came from outside, so a NUL in them is data the
+    // program must decide about, not a string. The check sits OUTSIDE the try and runs on EVERY
+    // call: inside the try, the refusal was caught and became an empty read, and reading stdin
+    // again after a refusal would find end-of-file and succeed - both of them the confusion
+    // between "the bytes hold a NUL" and "there were no bytes" that the rule exists to prevent.
+    if (rest.includes('\0')) nulRefusal('stdin', 'read it as bytes with fs::read_bytes');
     if (all) {
       const out = rest;
       rest = '';
@@ -119,6 +131,7 @@ export function createRegistry(options = {}) {
     fsRoot: options.fsRoot ? options.fsRoot : null,
     netAllow: options.netAllow ? options.netAllow : [],
     structFields: null,
+    structFieldTypes: null,
     caps: options.caps ? options.caps : [],
     now: options.now ?? (() => BigInt(Date.now())),
     args: options.args ?? [],
@@ -164,6 +177,8 @@ export function createRegistry(options = {}) {
     get caps() { return state.caps; },
     set caps(v) { state.caps = v; },
     get structFields() { return state.structFields; },
+    get structFieldTypes() { return state.structFieldTypes; },
+    set structFieldTypes(v) { state.structFieldTypes = v; },
     set structFields(v) { state.structFields = v; },
     now() { return state.now(); },
     get args() { return state.args; },

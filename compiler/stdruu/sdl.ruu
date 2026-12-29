@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// sdl: window and video through the vendored SDL3. `import sdl;` finds this module automatically.
+//
+//   import sdl;
+//   sdl3::init()?;                       // video up, or Err(sdl::init_failed) with SDL's reason
+//   var i: int64 = 0;
+//   while i < sdl3::driver_count() {
+//     print(sdl3::driver_name(i));
+//     i = i + 1;
+//   }
+//   print(sdl3::current());              // the driver in use
+//   sdl3::quit();
+//
+// HOST ONLY. The vendored SDL3 carries one configuration and it is Linux: SDL3's browser target is
+// Emscripten rather than wasi, and its Android build expects the NDK. A cross target is refused with
+// a sentence naming that limit, and the interpreter and the js backend answer
+// Err(sdl::unsupported_backend) - this module is the one place that says so in the tree.
+//
+// What is proved today is the driver column, not a window: a window needs a display, and the run
+// that proves this module uses SDL_VIDEODRIVER=offscreen, which initialises a real video driver with
+// no screen attached. Opening a window is the next step and is a documented gap until something with
+// a display runs it.
+
+// init() -> video initialised, or Err(sdl::init_failed) carrying SDL's own message.
+pub fn init() -> Result<bool> {
+  if sdl3::init() == 1 { return core::ok(true); }
+  return core::err("sdl::init_failed", sdl3::error());
+}
+
+// quit() -> shut video down; safe to call when it was never up.
+pub fn quit() -> int64 { return sdl3::quit(); }
+
+// driver_count() -> how many video drivers this build has compiled in.
+pub fn driver_count() -> int64 { return sdl3::driver_count(); }
+
+// driver_name(i) -> the name of driver i (0-based); "" when there is none at that index.
+pub fn driver_name(i: int64) -> string { return sdl3::driver_name(i); }
+
+// current() -> the driver in use; "" when video is not initialised.
+pub fn current() -> string { return sdl3::current(); }
+
+// version() -> SDL's own version, "3.4.22".
+pub fn version() -> string { return sdl3::version(); }
+
+// error() -> SDL's last error message, for a caller that wants it without a Result.
+pub fn error() -> string { return sdl3::error(); }

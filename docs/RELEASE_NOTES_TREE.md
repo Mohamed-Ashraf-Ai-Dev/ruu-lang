@@ -38,7 +38,7 @@ loses work. For every file a delta changes:
    check the result differs from the previous trunk only by the earlier delta's content.
 4. Three-way merge with the current tree as ours:
 
-   ```
+   ```sh
    git merge-file -p ours.js base.js delta.js > merged.js   # then inspect the diff vs ours
    ```
 
@@ -55,7 +55,7 @@ node --test $(cat /tmp/fast27.txt)        # the 65-file fast list
 
 # backend suites; each file is heavy, split by --test-name-pattern when a single
 # invocation runs past a 120s tool cap
-node --test tests/backend-llvm.test.js
+node --test tests/backend-llvm.test.js tests/backend-llvm-stdlib.test.js
 node --test tests/backend-wasm.test.js
 node --test tests/std_llvm.test.js
 node --test tests/std_differential.test.js
@@ -82,24 +82,25 @@ suite would pass a 120s tool cap).
 ```text
 ```
 
-`tests/backend-llvm.test.js` and `tests/backend-wasm.test.js` each contain a sweep that runs
-every conformance program the backend accepts; that is why they are slow.
+`tests/backend-llvm.test.js`, `tests/backend-llvm-stdlib.test.js` and `tests/backend-wasm.test.js`
+each contain a sweep that runs every conformance program the backend accepts; that is why they are
+slow. The llvm sweep is the pair: the split cut the rows by subject, not the sweep.
 
 ## Packing
 
 ```sh
-npm pack                                    # -> ruu-lang-1.0.0.tgz
+npm pack                                    # -> ruu-lang-<version>.tgz
 find . -name '*.rej' -o -name '*.orig'      # must print nothing before packing
 ```
 
 The published tarball must contain `compiler/`, `std/`, `crypto/`, `bin/`, `docs/`,
 `examples/` and `package.json`, and must not contain `tests/`, `conformance/`, `.github/` or
-`tools/fuzz`. Check with `tar tzf ruu-lang-1.0.0.tgz | grep -E '^(tests|conformance|\.github|tools/fuzz)/'`.
+`tools/fuzz`. Check with `tar tzf ruu-lang-<version>.tgz | grep -E '^(tests|conformance|\.github|tools/fuzz)/'`.
 
 Clean-prefix install check:
 
 ```sh
-d=$(mktemp -d) && cd "$d" && npm init -y >/dev/null && npm i /path/to/ruu-lang-1.0.0.tgz
+d=$(mktemp -d) && cd "$d" && npm init -y >/dev/null && npm i /path/to/ruu-lang-<version>.tgz
 npx ruu --version
 npx ruu run /path/to/examples/fib.ruu
 ```

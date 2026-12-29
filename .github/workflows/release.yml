@@ -66,21 +66,62 @@ jobs:
           # and this job only put zig on PATH.
           echo "RUU_ZIG=$RUNNER_TEMP/zig/zig" >> "$GITHUB_ENV"
 
-      - name: The tag matches package.json
+      # THE LOGIC IS IN tools/build-id.mjs, NOT HERE. This step used to hold the only copy of two
+      # facts - the tag equals `v` + package.json's version, and the build id starts with that
+      # version - inside a step gated on `github.ref_type == 'tag'`, so its first real execution was
+      # the tag itself. v1.1.0 shipped a release page whose build id had been typed by hand, and
+      # v1.0.1 through v1.0.3 shipped an id naming a 1.0.0 commit, because nothing computed the
+      # number anywhere a pull request could run it. tests/release_build_id.test.js now asserts that
+      # the id this tree claims is the id `ruu --version` prints, on every pull request.
+      # What is left here is the tag comparison, which cannot move: it needs a tag to compare to.
+      - name: Read the version and build id this tree claims
+        id: buildid
+        run: |
+          set -euo pipefail
+          version=$(node tools/build-id.mjs --field version)
+          build=$(node tools/build-id.mjs)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "this tree is version $version, build id $build"
+
+      - name: The tag matches package.json, and the build id was sealed for it
         if: github.ref_type == 'tag'
         run: |
           set -euo pipefail
-          version=$(node -p "require('./package.json').version")
+          version='${{ steps.buildid.outputs.version }}'
+          build='${{ steps.buildid.outputs.build }}'
           if [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "tag $GITHUB_REF_NAME does not match package.json version $version" >&2
             exit 1
           fi
+          echo "tag $GITHUB_REF_NAME carries version $version and build id $build"
 
-      # Everything below is what ci.yml's test job sets up before it runs this same suite. This job
-      # ran it in a thinner environment and failed 25 tests at v1.0.0 for missing pieces rather than
-      # for anything wrong with the tree (release.yml run 47735242149, red on 4d199437, while ci.yml
-      # run 47726834909 was green on the same commit). A release gate that runs the suite somewhere
-      # else than the gate that passed is not the same gate, so the setup is mirrored here.
+      # The notes are checked here as well as where they are used, because there they are checked one
+      # line above the step that publishes - after every suite and both tarball smokes. A tag missing
+      # docs/RELEASE-NOTES-<version>.md would spend the whole hour and then publish nothing, and the
+      # first time this runs is a real tag push. Same check, one second, before the hour is spent.
+      - name: The release notes for this version exist
+        if: github.ref_type == 'tag'
+        run: |
+          set -euo pipefail
+          version='${{ steps.buildid.outputs.version }}'
+          notes="docs/RELEASE-NOTES-$version.md"
+          if [ ! -f "$notes" ]; then
+            echo "no $notes in the tree at $GITHUB_REF_NAME: the notes are a reviewed file and the last step refuses to publish without them" >&2
+            exit 1
+          fi
+          echo "$notes is present"
+
+      # A rehearsal has no tag, so the step above is skipped and a skipped step says nothing in the
+      # log. The lane gate does not read it either, and that is right - a rehearsal cannot check a
+      # seal it has no tag for - but it was invisible: a dispatch run read as a full green while the
+      # tag match and the sealed build id had not been looked at. This makes the rehearsal say what
+      # it did not prove, in its own log, rather than leaving that to be assumed.
+      - name: The tag check is skipped on a rehearsal, and says so
+        if: github.ref_type != 'tag'
+        run: |
+          echo "::notice::ref_type=${{ github.ref_type }} ref=${{ github.ref }}, so the tag check did not run: this run proves the suites, not that the tag matches package.json or that the build id was sealed for it"
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -110,15 +151,10 @@ jobs:
 
       # The reference faces two suites compare against are distribution files, not repo files, so a
       # runner has to install them or those tests skip.
+      # One home for this: .github/actions/reference-fonts installs the faces AND asserts they are
+      # there, so a lane can never skip the suites that open them and still report green.
       - name: Install the reference fonts
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq fonts-dejavu-core fonts-noto-cjk
-          mkdir -p /tmp/realfont
-          cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /tmp/realfont/DejaVuSans.ttf
-          cp /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /tmp/realfont/NotoSansCJK-Regular.ttc
-          ls -l /tmp/realfont
+        uses: ./.github/actions/reference-fonts
 
       - name: This job builds the vendored archives for x86_64 Linux only
         run: |
@@ -160,7 +196,30 @@ jobs:
             ( cd "$d" && sh build.sh )
           done
           ( cd stb && sh build.sh "$RUU_ZIG" x86_64-linux-gnu libstb-host.a )
-          ls -l */*.a
+          ls -l ./*/*.a
+
+      # THE ARCHIVES EVERY LATER SUITE LINKS, checked where the check runs either way. The only
+      # assertion that the set was complete used to be the `ls -l` inside the step above, which a
+      # cache hit skips - so a hit asserted nothing at all, and a missing archive surfaced much later
+      # as a TLS test failure that named the test rather than the cache.
+      - name: The vendored archives are all present
+        run: |
+          set -euo pipefail
+          missing=0
+          for d in bearssl freetype harfbuzz sheenbidi text sqlite stb; do
+            # The glob and a test on its first expansion, rather than `ls | wc -l`: with `set -e`
+            # and `pipefail` an empty glob makes ls exit 2 and the loop dies before it can say
+            # WHICH directory is empty, and a counter that is not there at all reads as zero
+            # archives rather than as a failure. This form needs neither.
+            set -- compiler/backend/vendor/"$d"/*.a
+            if [ ! -e "$1" ]; then
+              echo "::error::no .a archive in compiler/backend/vendor/$d: the cache restored an incomplete set, or the build above did not produce it"
+              missing=1
+            else
+              echo "compiler/backend/vendor/$d: $# archive(s)"
+            fi
+          done
+          exit $missing
 
       - name: Build the sqlite device archive
         run: |
@@ -171,7 +230,7 @@ jobs:
           else
             RUU_ZIG="$RUNNER_TEMP/zig/zig" sh build.sh
           fi
-          ls -l *.a
+          ls -l ./*.a
           test -f libsqlite-android.a
 
       - name: Build the device archives the cross-target tests link
@@ -200,6 +259,40 @@ jobs:
           ar rcs "$RUNNER_TEMP/shim/libshimenv.a" "$RUNNER_TEMP/shim/shim_env.o"
           ls -l "$RUNNER_TEMP/shim/libshimenv.a"
           echo "RUU_SHIMENV=$RUNNER_TEMP/shim/libshimenv.a" >> "$GITHUB_ENV"
+
+      # TWO FILES IN THE REST LANE NEED AN ARTEFACT, NOT A FLAG, and this job built neither. On the
+      # 1.1.0 tag the lane gate stopped the release with `the skips lane did not pass (outcome:
+      # failure)`: tests/kitfont_device.test.js reads an APK (RUU_APK) and tests/sdl.test.js links
+      # libSDL3-host.a, this job handed over neither, and both skipped with a reason
+      # tests/skip-allowlist.txt does not carry. That is the gate working on a gap that was ours.
+      # ci.yml gives each of those files its own job; here they stay in the rest lane, because a
+      # release gate must cover at least what the gate that went green covered - so this job builds
+      # what they need instead of narrowing what it runs.
+      - uses: ./.github/actions/android-toolchain
+
+      - name: Build the APK the kitfont suite reads
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/kitfont-device-apk"
+          mkdir -p "$out"
+          node bin/ruu.js build android examples/physlab/main.ruu --package=com.moashraf.physlab \
+            --name=PhysLab --type=debug-apk --out="$out"
+          apk=$(find "$out" -maxdepth 1 -type f -name '*.apk' | sort | sed -n '1p')
+          if [ -z "$apk" ]; then
+            echo "::error::the build reported success but wrote no APK, so this suite would read nothing"
+            exit 1
+          fi
+          echo "built $apk ($(stat -c %s "$apk") bytes)"
+          echo "RUU_APK=$apk" >> "$GITHUB_ENV"
+
+      - name: Build the SDL3 archive the sdl suite links
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -euo pipefail
+          sh compiler/backend/vendor/sdl3/build.sh
+          test -f compiler/backend/vendor/sdl3/libSDL3-host.a
+          ls -l compiler/backend/vendor/sdl3/libSDL3-host.a
 
       # tests/arabic_wide_asset.test.js runs tools/arabic_wide_audit.py, which imports uharfbuzz and
       # fontTools, and this workflow installed neither: on 48136663127 the three wide-subset cases
@@ -246,8 +339,8 @@ jobs:
           RUU_ZIG: ${{ runner.temp }}/zig/zig
         run: |
           set -o pipefail
-          node --test --test-reporter=tap \
-            $(ls tests/*.test.js | grep -vE 'backend-wasm|gfx_wasm_apps|std_differential') \
+          mapfile -t rest < <(find tests -maxdepth 1 -type f -name '*.test.js' | sort | grep -vE 'backend-wasm|gfx_wasm_apps|std_differential')
+          node --test --test-reporter=tap "${rest[@]}" \
             2>&1 | tee "$RUNNER_TEMP/rest.tap"
 
       # The same three slices ci.yml runs, in one lane, with RUU_STD_DIFF_SLICE exactly as it sets
@@ -280,18 +373,38 @@ jobs:
         if: always()
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/wasm.tap" "$RUNNER_TEMP/rest.tap" "$RUNNER_TEMP/stddiff.tap"
 
+      # A red in this job cannot be diagnosed from outside it: the job log needs admin rights, the
+      # run publishes no artifacts, and the check run carries no summary, so three readings of the
+      # 1.1.0 and 21 Dec rehearsals named a different blocker each time. The three lane TAPs are the
+      # evidence, and they are small. This keeps them whether the lanes passed or failed, so the next
+      # red names its own test instead of costing a dispatch to guess at.
+      - name: Keep the lane TAPs, so a red can be read from outside this job
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-lane-taps
+          path: |
+            ${{ runner.temp }}/wasm.tap
+            ${{ runner.temp }}/rest.tap
+            ${{ runner.temp }}/stddiff.tap
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Conformance
         id: conformance
         continue-on-error: true
         run: node conformance/run.js
 
       # The same floor on the tag's own tree, so the release number is produced by CI on the exact
-      # candidate instead of a one-off run on someone's box. ci.yml carries the note on why n is
-      # pinned at 1,000,000, and on what this does and does not measure.
+      # candidate instead of a one-off run on someone's box. ci.yml carries the note on what this does
+      # and does not measure, and on why n is a LOAD POINT: at 1,000,000 the exact counter's pair tops
+      # out at 2,000,000, where stringarg - a declared leak with no n of its own, so it runs at the
+      # run's n - sits at load 0.954, one leak-step from saturation, and a saturated read is a refusal
+      # rather than a measurement. 500,000 keeps the pair at 500k against 1M with its top at 0.477.
       - name: Leak shapes (native, exact, n pinned)
         id: leak
         continue-on-error: true
-        run: node tools/leak-check.mjs --backend=llvm --n=1000000
+        run: node tools/leak-check.mjs --backend=llvm --n=500000
 
       # The one place this job's status comes from, so one red lane never costs us the rest of the
       # picture and never lets a skipped lane pass as a green one. Same shape as ci.yml's lane gate,

@@ -1,0 +1,9 @@
+// THE COMPARISON AND A PUSH: the callee compares the parameter and then pushes it into a Vec, which
+// copies it. Flat before and after the fix, and here so a whitelist that over-reaches fails here.
+fn keep(k: string) { var v: Vec<string> = Vec::new(); let eq = k == "x"; v.push(k); }
+fn put(k: string) { keep(k); }
+fn main() {
+  var i: int32 = 0;
+  while (i < 4000) { put("k" + to_string(i)); i = i + 1; }
+  print("done");
+}

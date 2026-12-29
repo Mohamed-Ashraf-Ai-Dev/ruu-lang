@@ -193,7 +193,11 @@ test('--target=html: output that never reaches the box is reported as lost, not 
 // like ruu run: stdout, stderr (trap message and file:line:col) and exit status.
 function sameAsRun(src, why) {
   const path = tempProgram(src);
-  const a = spawnSync(process.execPath, ['bin/ruu.js', 'run', path], { encoding: 'utf8' });
+  // The interpreter is asked for a quiet run. An unused-binding warning is a fact about the SOURCE,
+  // and the compiled binary never carries it: comparing it here fails on the checker's message
+  // rather than on the program's behaviour, which is the only thing this function is about. The
+  // trap message, its file:line:col and the exit status are still compared byte for byte.
+  const a = spawnSync(process.execPath, ['bin/ruu.js', 'run', '--no-warn', path], { encoding: 'utf8' });
   const { optimized } = compileFileToIr(path);
   const artifact = wasm.emit(optimized);
   const dir = tempDir();
@@ -1334,4 +1338,28 @@ console.log('loaded');
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /loaded/);
   assert.doesNotMatch(r.stderr, /ExperimentalWarning/);
+});
+
+// A trap that names a backend must name the backend the program was BUILT for. The C runtime is one
+// text shared by llvm and wasm (compiler/backend/llvm.js), so a hard-coded "llvm" inside it reached
+// wasm builds and told the reader to look at a backend the program was not built with. Removing the
+// `#define RUU_BACKEND_NAME "wasm"` the wasm backend prepends turns this test red.
+test('fs::read_text refuses a NUL with an Err that names no backend, on wasm', opts, () => {
+  const dir = tempDir();
+  writeFileSync(join(dir, 'nul.txt'), Buffer.from([0x61, 0x00, 0x62]));
+  const path = join(dir, 'main.ruu');
+  writeFileSync(path, 'fn main() {\n  match fs::read_text("nul.txt") {\n    Result::Ok(s) => print(to_string(string::byte_len(s))),\n    Result::Err(e) => print(core::error_message(e))\n  }\n}');
+  const out = tempDir();
+  const b = spawnSync(process.execPath, ['bin/ruu.js', 'build', path, '--backend=wasm', '--out=' + out], { encoding: 'utf8' });
+  assert.equal(b.status, 0, b.stderr);
+  const r = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8', cwd: dir });
+  // THIS TEST USED TO REQUIRE A TRAP. It asserted that the shared C runtime's trap named wasm rather
+  // than llvm, which was the right question while the door trapped. SPEC S2.7 moved the refusal to an
+  // Err - data that arrived from outside is something a program handles, and every door at this
+  // boundary already returns a Result - and the message is the language's rule rather than the
+  // machine's, so it names no backend at all. That is the stronger claim and it is the one asserted
+  // now: the program exits 0 with the Err, and neither backend is named anywhere in its output.
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /fs::read_text: a string is UTF-8 text and holds no U\+0000; bytes is the type that can hold one - read the file with fs::read_bytes/);
+  assert.doesNotMatch(r.stdout + r.stderr, /llvm backend|wasm backend/);
 });

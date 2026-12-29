@@ -1,5 +1,9 @@
 # android: platform services for `ruu build android`
 
+This page is the reference for what an Android app can call and what the wrapper does. The
+development path (a project, the build, signing, permissions, and which evidence level each claim
+has) is `docs/ANDROID.md`.
+
 `import android;` (compiler/stdruu/android.ruu) gives an Android app HTTPS GET and POST, a tone, the accelerometer and the
 system keyboard. It is plain Ruu over a file bridge: the wrapper activity (MainActivity.java) polls request files in
 the app directory ($GFX_DIR) every 150 ms and answers with response files. No new compiler natives.
@@ -792,6 +796,23 @@ The first swap logs `gfx: first swap ok=<0|1> glerr=<n>` and, before it, `gfx fi
 <w>x<h> px4x4 nonblack=<n> sum=<s>` read back from the framebuffer, so a black screen can be
 told apart from a failed bring-up without another rebuild.
 
+A blit that finds no Surface yet is held, not dropped. The wrapper starts the render thread in
+`surfaceCreated` and only hands the Surface over in `surfaceChanged`, so a program that draws
+exactly once can reach its blit before the window exists. The runtime records the request (the
+canvas is still in memory), presents it the moment a Surface is installed - and on every sleep
+until then - and does not count that wait as a failed attempt. A Surface that never arrives is not
+a silent wait either: after 30 s of waiting the runtime logs one line saying the frame is held, and
+a Surface that arrives after that line still gets the frame. That is the guarantee: a draw the
+program issued reaches the screen. It is what makes a splash, a static screen or a single-page
+utility a legitimate Ruu app rather than a race, and it is the same call that repaints the held
+canvas after a rotation.
+
+A program that draws with GL instead of into a canvas has no such hold. An immediate-GL draw issued
+before a Surface exists is dropped and cannot be replayed, because there is no EGL surface or
+context to record it against - the swap in that case already logs `gfx swap: no EGL surface`. That
+is a contract, not an accident: a GL app must repaint when the generation changes, which is what
+`frame::begin` does for you (see below).
+
 A program that draws with GL (not a blitted canvas) has to repaint when the wrapper hands it a
 new surface: a resize or an inset change calls `nativeSurface` again, which destroys the EGL
 surface and leaves the new window empty. `ruu_gfx_ready()` cannot tell you that happened, because
@@ -804,6 +825,36 @@ The contract in one line: the generation moves when the framebuffer comes up or 
 a present does not move it. A present must not move it, or an app that polls the generation to
 decide whether to repaint would repaint on every frame and never stop. `tests/gfx_surface_gen.test.js`
 pins the contract on the host, and `fb/shim_env.c` implements it the same way.
+
+## A project's own files: `assets/`
+
+A file a program needs at run time - a model, a dictionary, a font - lives in `assets/` beside the
+entry program. `ruu build android` walks that directory and writes every file into the APK's
+`assets/`, keeping the tree, so `assets/fonts/face.bin` is the name the program asks for
+(`asset::read("fonts/face.bin")`). The release bundle carries the same files under `base/assets/`,
+which is where bundletool copies them into every APK it builds from it. A project with no `assets/`
+directory, or an `assets/` directory with nothing in it, packages nothing and builds: neither case
+changes a byte of the output.
+
+Proven by `tests/android_project_assets.test.js`: an APK built from `tests/android_assets/project`
+lists `assets/data.txt` and `assets/nested/note.txt` in `unzip -l`, the extracted entries carry the
+source files' sha256 (`a7b80aca...f63f65d8` for `data.txt`), and the program reads them back and
+prints values derived from their contents. Before that function existed, this section's packaging
+claim was a sentence naming a function that did not exist, and a 19,072,344-byte model in
+`examples/android-llm/assets/` shipped as an APK with no `assets/` entry at all.
+
+The other half is the wrapper's `asset` service, `svcAsset` in `MainActivity`: it opens
+`getAssets().open(name)`, seeks for a range, writes the bytes into the app directory and answers
+`<file> <bytes>`, refusing a name with `..` or a leading `/` and capping one reply at 64 MiB. Until
+25 December 2026 that branch did not exist - the dispatch answered `error unknown_service`, so a
+program could ship its assets and read none of them - and `tests/android_asset/fake_asset.js`, the
+stand-in the module's tests use, claimed in its header to mirror a Java branch that was not there.
+
+What is still not proven: the Java half has never run. `tools/device-tests-asset.sh` drives
+`examples/asset-probe` on a device and asserts the length, the first line, the line count, a 5-byte
+range, a nested name and `asset::not_found` for a name that is not packaged, and it names
+`channel::unknown_service` as its own failure so a stale wrapper cannot pass. It is in the battery;
+it has not been dispatched, so the branch is written and unrun.
 
 ## Verifying a debug APK before you hand it to anyone
 
@@ -1470,3 +1521,35 @@ attached phone, so the eight are proven at the level the rest of these suites us
 Java, the encoded manifest, the packaged dex) and not by a handset exercising the sensor, the
 speaker or the keystore. The device script is `tools/device-tests-bridge.sh`, and the check for a
 capability on a real phone is the one it already runs for the channels that were there before.
+
+## A project's own files: `assets/`
+
+A file a program needs at run time - a model, a dictionary, a font - lives in `assets/` beside the
+entry program. `ruu build android` walks that directory and writes every file into the APK's
+`assets/`, keeping the tree, so `assets/fonts/face.bin` is the name the file is packaged under. The
+release bundle carries the same files under `base/assets/`, which is where bundletool copies them
+into every APK it builds from it. A project with no `assets/` directory, or one with nothing in it,
+packages nothing and builds: neither case changes a byte of the output.
+
+The entries are STORED, not deflated, and that is load-bearing. `compiler/backend/apk/zip.js` writes
+method 0 in both the local header and the central directory, which is what makes a seek inside a
+packaged file possible at all; a deflated entry's payload has no fixed offset. The cost of not
+compressing is exactly the size of the files: a probe APK is 1,386,124 bytes without assets and
+20,457,162 with a 19,072,344-byte model, and the agents example's APK goes from 2,085,592 to
+21,157,936 bytes.
+
+Proven by `tests/android_apk_assets.test.js`: a real APK is built, its central directory is read
+back, the entries are asserted present and STORED, and one is extracted and read through the
+stand-in bridge `tests/android_asset.test.js` provides, so the bytes asserted are the bytes that were
+in the package. A project file whose name collides with a build-time marker is refused with the
+colliding name in the message rather than packaged twice.
+
+**STATED LIMITATION, and it is the read half: this tree packages the files and nothing in the
+wrapper can open them yet.** The wrapper's dispatch list is "loc video tts contacts sms biokey
+shortcut widget app_icon app_icon_rgba apps_list app_apk call" and has no `asset` service, so a
+program that ships a model in `assets/` cannot read it on a phone today - `asset::read` answers
+`asset::no_wrapper` there. The service that closes this (a seek over `getAssets().open`, a 64 MiB cap
+on one reply, a refusal of ".." and a leading "/", plus a device script that names
+`channel::unknown_service` as its own failure) is written and measured on the branch
+`feat/android-assets` and is not on main; it lands as its own row. Until it does, the honest
+statement is: the file is in the APK, and the APK cannot read it.

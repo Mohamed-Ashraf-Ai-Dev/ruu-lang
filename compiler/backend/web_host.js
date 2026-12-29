@@ -32,6 +32,9 @@ export function installWebHost(host, doc, win) {
     if (h === undefined) { h = nodes.length; nodes.push(n); ids.set(n, h); }
     return h;
   };
+  // The reverse of $web_el: a host that holds a DOM element (canvas_host holds the canvases it created)
+  // asks for that element's web node handle, so a program can reach it with web::Node and canvas::node.
+  host.$web_keep = keep;
   const guard = (f) => (...a) => {
     try { return f(...a); } catch (e) { host.err(`error: web handler: ${e && e.message ? e.message : e}\n`); return undefined; }
   };

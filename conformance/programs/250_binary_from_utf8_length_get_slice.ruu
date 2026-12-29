@@ -1,0 +1,11 @@
+// The shape main named: from_utf8 then len, get and slice on the same value. This is the exact path
+// where the js backend handed back a Result instead of a value until this morning, so it is the shape
+// that catches a hand-maintained copy drifting from std.
+fn main() {
+  let b = binary::from_utf8("hé😀");
+  print(to_string(binary::len(b)));
+  match binary::get(b, 0) { Result::Ok(x) => print(to_string(x)), Result::Err(e) => print(e.code) }
+  match binary::slice(b, 1, 4) { Result::Ok(s) => print(binary::hex_encode(s)), Result::Err(e) => print(e.code) }
+  match binary::slice(b, 1, 99) { Result::Ok(s) => print("sliced"), Result::Err(e) => print(e.code) }
+  match binary::to_utf8(b) { Result::Ok(t) => print(t), Result::Err(e) => print(e.code) }
+}

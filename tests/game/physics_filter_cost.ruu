@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// What the collision filter COSTS and what it BUYS, in one file so neither number can be quoted
+// without the other. Forty boxes dropped into a heap on a floor, 160 steps at 1/60 s, in three
+// arms that differ only in the layer and mask each body is given:
+//
+//   arm 0  every body layer 1, mask -1: the filter's test runs on every candidate pair and admits
+//          every one, so this arm is the unfiltered scene plus two integer ANDs per candidate. It is
+//          the arm a mutation that deletes the test must match byte for byte, in pairs and in the
+//          checksum, which is what makes the timing difference the test's own cost and nothing else.
+//   arm 1  body i on layer i%4+1, mask -1: every pair is still admitted, so the pair count is the same
+//          as arm 0, and the masks are no longer all identical - a filter that read only one body's
+//          mask would still pass arm 0.
+//   arm 2  body i on layer i%8+1, mask = that layer: only same-layer pairs survive, so this arm is
+//          what the filter SAVES - the pair count falls and so does the step.
+//
+// The harness times this file. The numbers printed are the pair count and a checksum of the final
+// positions, so a run that changes the work changes the cost line with it.
+import physics;
+
+struct Arm { pub pairs: int64, pub sum: float64 }
+
+fn heap(layers: int64, own_mask: bool) -> Arm {
+  var w = physics::new(0.0, 40.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  physics::set_iterations(&mut w, 10, 4);
+  physics::add_static_box(&mut w, 100.0, 400.0, 400.0, 20.0);
+  var ids: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < 40 {
+    let col = (i % 10) as float64;
+    let row = (i / 10) as float64;
+    let b = physics::add_box(&mut w, 20.0 + col * 18.0, 300.0 + row * 12.0, 12.0, 12.0, 1.0);
+    if layers > 1 {
+      let lay: int64 = i % layers + 1;
+      if own_mask { physics::set_collision(&mut w, b, lay, lay); }
+      else { physics::set_collision(&mut w, b, lay, 0 - 1); }
+    }
+    ids.push(b);
+    i += 1;
+  }
+  var s: int64 = 0;
+  while s < 160 {
+    physics::step(&mut w, 1.0 / 60.0);
+    s += 1;
+  }
+  var sum = 0.0;
+  var k: uint64 = 0;
+  while k < ids.len() {
+    sum = sum + physics::x(&w, ids[k]) + physics::y(&w, ids[k]);
+    k += 1;
+  }
+  return Arm { pairs: physics::pair_count(&w), sum: sum };
+}
+
+fn main() {
+  let a0 = heap(1, false);
+  let a1 = heap(4, false);
+  let a2 = heap(8, true);
+  print("arm0 pairs " + to_string(a0.pairs) + " sum " + to_string(a0.sum));
+  print("arm1 pairs " + to_string(a1.pairs) + " sum " + to_string(a1.sum));
+  print("arm2 pairs " + to_string(a2.pairs) + " sum " + to_string(a2.sum));
+}

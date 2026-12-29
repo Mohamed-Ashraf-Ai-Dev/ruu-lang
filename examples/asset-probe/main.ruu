@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// asset-probe: the app's own packaged files, read on a device.
+//
+// The build packages everything in assets/ beside this file into the APK (projectAssets in
+// compiler/backend/apk/build_android.js); the wrapper serves it (svcAsset in MainActivity) and
+// compiler/stdruu/asset.ruu is this side of the bridge. The device suite asserts each line below
+// against the fixture, so a build that packages nothing, a wrapper without the service and a
+// read that returns the wrong bytes are three different failures.
+//
+//   asset_len=800
+//   asset_first=ruu asset line 0001
+//   asset_lines=41
+//   asset_range=ruu a
+//   asset_nested=nested asset, one line
+//   asset_missing=asset::not_found
+import asset;
+
+fn line(tag: string, s: string) { print(tag + "=" + s); }
+
+fn text_of(b: bytes) -> string {
+  return match binary::to_utf8(binary::copy(b)) { Ok(t) => { t } Err(e) => { "ERR " + e.code } };
+}
+
+fn main() {
+  match asset::read("data.txt") {
+    Ok(b) => {
+      let t = text_of(b);
+      let ls = string::split(t, "\n");
+      line("asset_len", to_string(binary::len(b)));
+      line("asset_first", ls[0]);
+      line("asset_lines", to_string(ls.len()));
+    }
+    Err(e) => { line("asset_len", "ERR " + e.code + " " + e.message); }
+  }
+  match asset::read_range("data.txt", 0, 5) {
+    Ok(b) => { line("asset_range", text_of(b)); }
+    Err(e) => { line("asset_range", "ERR " + e.code + " " + e.message); }
+  }
+  match asset::read("nested/note.txt") {
+    Ok(b) => { line("asset_nested", text_of(b)); }
+    Err(e) => { line("asset_nested", "ERR " + e.code + " " + e.message); }
+  }
+  match asset::read("missing.txt") {
+    Ok(b) => { line("asset_missing", "unexpectedly read " + to_string(binary::len(b)) + " bytes"); }
+    Err(e) => { line("asset_missing", e.code); }
+  }
+}

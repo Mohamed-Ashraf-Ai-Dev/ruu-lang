@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Removing a joint takes away the force that was holding its bodies up, so a body asleep under that
+// joint has to wake or it hangs in mid-air where the joint left it. The control is the assertion and not
+// an observation: a world whose joint is removed and nothing else done has to land in exactly the same
+// place as a world whose body is woken by hand at the same moment.
+import physics;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+// A static anchor box at (0, 4) and a dynamic box at (0, 6) held by a distance joint of length 2 between
+// the world points (0, 4) and (0, 6). The box is body 1 and the joint is 0.
+fn hanging() -> physics::World {
+  var w = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut w, 0.0, 4.0, 1.0, 1.0);
+  physics::add_box(&mut w, 0.0, 6.0, 1.0, 1.0, 1.0);
+  physics::add_distance_joint(&mut w, 0, 1, 0.0, 4.0, 0.0, 6.0, 2.0);
+  return w;
+}
+
+fn settle(w: &mut physics::World, steps: int64) {
+  var i: int64 = 0;
+  while i < steps {
+    physics::step(w, 1.0 / 60.0);
+    i += 1;
+  }
+}
+
+fn main() {
+  var fails: int64 = 0;
+  var a = hanging();
+  settle(&mut a, 600);
+  fails += check("(jr-a) the box hangs asleep under the joint before anything is removed",
+    physics::is_sleeping(&a, 1) && physics::y(&a, 1) == 6.0,
+    "asleep " + to_string(physics::is_sleeping(&a, 1)) + " y " + to_string(physics::y(&a, 1)));
+
+  var b = hanging();
+  settle(&mut b, 600);
+  let gone = physics::remove_joint(&mut b, 0);
+  fails += check("(jr-b) removing the joint wakes the body it was holding",
+    gone && !physics::is_sleeping(&b, 1),
+    "removed " + to_string(gone) + " asleep " + to_string(physics::is_sleeping(&b, 1)));
+
+  var c = hanging();
+  settle(&mut c, 600);
+  physics::remove_joint(&mut c, 0);
+  let woke = physics::wake(&mut c, 1);
+  settle(&mut b, 300);
+  settle(&mut c, 300);
+  fails += check("(jr-c) the body lands where a body woken by hand lands",
+    physics::y(&b, 1) == physics::y(&c, 1),
+    "removal " + to_string(physics::y(&b, 1)) + " removal plus wake " + to_string(physics::y(&c, 1)) + " woke " + to_string(woke));
+
+  // Semi-implicit Euler's free fall over 300 steps of 1/60 s at g = 10 sums k * g * dt * dt for
+  // k = 1..300, which is 125.41666666666666 and not the continuous 125. A body still hanging reads 0.
+  let fall = physics::y(&b, 1) - 6.0;
+  let want: float64 = 125.41666666666666;
+  var gap = fall - want;
+  if gap < 0.0 { gap = -gap; }
+  fails += check("(jr-d) and the distance it covers is free fall, not a nudge",
+    gap <= 1e-9 && !physics::is_sleeping(&b, 1),
+    "fall " + to_string(fall) + " gap " + to_string(gap) + " asleep " + to_string(physics::is_sleeping(&b, 1)));
+  print("FAILS " + to_string(fails));
+}

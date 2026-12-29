@@ -1,0 +1,75 @@
+// android-regex: the device app for what no host test can prove - that the vendored PCRE2 runs on
+// the phone, loaded out of lib/<abi>/libprogram.so by Android's own linker.
+//
+// It writes one fact per line into files/regex.txt and tools/device-tests-regex.sh asserts on those
+// facts. Every expected value there was taken from a HOST run of this same program first.
+//
+//   started
+//   records=<n>              invoice-log records matched, by a pattern with named groups
+//   invoice <id> <amount>    ...one line per record, read back through group_named
+//   arabic_word=true         \p{L} matches Arabic
+//   arabic_w=false           \w does not, because PCRE2_UCP is off on purpose
+//   masked=a#b#c#            replace_all
+//   digits=<n>               find_all
+//   bad_pattern=<code>       an unclosed group answers a code, not a crash
+//   done
+import regex;
+
+const LOG: string = "2026-12-11 invoice #4471 total 1299.50 EGP\n" +
+                    "2026-12-09 invoice #4468 total 87.25 EGP\n" +
+                    "2026-12-11 payment  #4471 total 1299.50 EGP\n";
+
+fn say(path: string, line: string) {
+  match fs::append_text(path, line + "\n") { Ok(_) => { } Err(e) => { } }
+}
+
+fn main() {
+  let dir = os::env("GFX_DIR") ?? ".";
+  let out = dir + "/regex.txt";
+  match fs::write_text(out, "started\n") { Ok(_) => { } Err(e) => { } }
+
+  match regex::compile("(?<kind>invoice|payment)\\s+#(?<id>\\d{{4}})\\s+total (?<amount>\\d+\\.\\d{{2}})") {
+    Ok(rx) => {
+      var n: int64 = 0;
+      var from: int64 = 0;
+      loop {
+        match rx.find_from(LOG, from) {
+          Err(e) => { say(out, "find_err " + e.code); break; }
+          Ok(hit) => {
+            if hit == none { break; }
+            let m = hit ?? regex::Match { start: -1, end: -1 };
+            say(out, "invoice " + regex::text_of(LOG, rx.group_named("id")) + " " +
+                     regex::text_of(LOG, rx.group_named("amount")));
+            n = n + 1;
+            from = m.end;
+          }
+        }
+      }
+      say(out, "records=" + to_string(n));
+      rx.free();
+    }
+    Err(e) => { say(out, "compile_err " + e.code); }
+  }
+
+  match regex::is_match("^\\p{{L}}+$", "مرحبا") {
+    Ok(v) => { say(out, "arabic_word=" + to_string(v)); }
+    Err(e) => { say(out, "arabic_word_err " + e.code); }
+  }
+  match regex::is_match("^\\w+$", "مرحبا") {
+    Ok(v) => { say(out, "arabic_w=" + to_string(v)); }
+    Err(e) => { say(out, "arabic_w_err " + e.code); }
+  }
+  match regex::replace_all("[0-9]", "a1b2c3", "#") {
+    Ok(s) => { say(out, "masked=" + s); }
+    Err(e) => { say(out, "masked_err " + e.code); }
+  }
+  match regex::find_all("\\d+", "a1b22c333") {
+    Ok(v) => { say(out, "digits=" + to_string(v.len())); }
+    Err(e) => { say(out, "digits_err " + e.code); }
+  }
+  match regex::compile("(unclosed") {
+    Ok(rx) => { say(out, "bad_pattern=compiled"); rx.free(); }
+    Err(e) => { say(out, "bad_pattern=" + e.code); }
+  }
+  say(out, "done");
+}

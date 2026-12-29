@@ -1,0 +1,12 @@
+// An app that ships no face: it imports kitfont and nothing else, and there is no font_plex.ruu or
+// font_data.ruu beside this file. kitfont used to import both, so this program would not build at
+// all. It builds only if the language stopped forcing a face on the program.
+import kitfont;
+
+fn main() {
+  var no_titles: Vec<string> = Vec::new();
+  let k = kitfont::build_device(&no_titles, 24, 18, 28, 22);
+  // On a host with no /system/fonts the device chain is empty, and an empty chain is ok=false:
+  // the failover the caller can see, not a silent blank screen.
+  print("device ok=" + to_string(k.ok) + " rtl=" + to_string(k.ok_rtl) + " app=" + to_string(k.app_count));
+}

@@ -1,0 +1,17 @@
+// BUILD WITH --cap=args. This fixture reads os::args, and a build without the capability exits at
+// that call with os::denied and reads 1 block / 288 B, which looks exactly like a flat row. THE TELL:
+// two sizes an order of magnitude apart reading the same bytes is a refusal, not a result.
+// A Vec of a 24-byte struct: if the per-element block is sizeof(element) it costs 24 B here.
+struct Big { a: int64, b: int64, c: int64 }
+fn f(n: int32) {
+  let items: Vec<Big> = Vec::from([Big { a: 1, b: 2, c: 3 }]);
+  if items[0].a == 0 { print("never"); }
+}
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int32;
+  var i: int32 = 0;
+  while i < n { f(i); i += 1; }
+  print("done ctn-big {n}");
+  return core::ok(());
+}

@@ -1,0 +1,19 @@
+struct Two { a: Vec<string>, b: Vec<string> }
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var outer: Vec<string> = Vec::new();
+  var j: uint64 = 0;
+  while j < 200 { outer.push(to_string(j)); j += 1; }
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    var t: Two = Two { a: Vec::new(), b: Vec::new() };
+    var k: uint64 = 0;
+    while k < 200 { t.a.push(outer[k]); k += 1; }
+    acc = acc + (t.a.len() as int64) + (t.b.len() as int64);
+    i += 1;
+  }
+  print("acc " + to_string(acc + (outer.len() as int64)));
+  return core::ok(());
+}

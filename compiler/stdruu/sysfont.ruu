@@ -10,7 +10,9 @@
 //
 // The candidate list below stands in for /system/etc/font_fallback.xml. That file is denied to
 // apps - app.te neverallows reading system_font_fallback_file - so the order here is the design:
-// Han first (the face that a Latin-only app is most likely to be missing), then Arabic and Hebrew,
+// the platform's default face first, then the fallbacks in the order a missing character should
+// look for a home.
+// Among the fallbacks, Han first (the face a Latin-only app is most likely to be missing), then Arabic and Hebrew,
 // then the other scripts Android ships a Noto face for. A path that does not exist is skipped
 // silently: the list is a set of candidates, not a promise about a particular build.
 
@@ -32,6 +34,13 @@ pub struct Opened {
 }
 
 var PATHS: Vec<string> = Vec::from([
+  // THE PLATFORM'S OWN DEFAULT FACE FIRST. The rest of this list is fallback: a face that is asked
+  // for only because the one before it did not have the character. Roboto is the face Android draws
+  // its own UI in, so it is what "the platform font is the default" means in code - and it is a
+  // Latin face of about 400 KB, so a Latin label no longer pays for an 18 MB CJK read to be drawn.
+  // A build without it (a ROM that ships a different default) falls through to the next candidate
+  // exactly as before.
+  "/system/fonts/Roboto-Regular.ttf",
   "/system/fonts/NotoSansCJK-Regular.ttc",
   "/system/fonts/NotoSansCJK.ttc",
   "/system/fonts/NotoSansSC-Regular.otf",

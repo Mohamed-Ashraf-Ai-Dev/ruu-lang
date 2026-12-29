@@ -1,0 +1,9 @@
+// The shape: width-based formatting with padding, including a wide character, and format_int on the
+// extremes. Padding counts characters in one implementation and bytes in another.
+fn main() {
+  print("[" + string::pad_left("7", 4, "0") + "]");
+  print("[" + string::pad_right("7", 4, "-") + "]");
+  print("[" + string::pad_left("😀", 4, ".") + "]");
+  print(string::format_int(-9223372036854775807, 0));
+  print(string::repeat("ab", 3 as uint32));
+}

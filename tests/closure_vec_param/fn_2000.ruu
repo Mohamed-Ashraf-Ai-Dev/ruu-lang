@@ -1,0 +1,18 @@
+// A CLOSURE THAT TAKES A VEC BY VALUE. The comment at the closure's parameter says it takes
+// ownership "exactly like a top-level function's by-value Vec parameter" and frees it on every exit.
+// Measured: the closure frees NOTHING - not the buffer and not the header - while the top-level
+// function with the same body, called the same way, is flat. The claim names its own control and
+// falls on it. 2.00 blocks a call.
+fn mk() -> Vec<int64> { return Vec::from([1, 2, 3]); }
+fn top(v: Vec<int64>) -> int64 { return len(v) as int64; }
+fn main() -> Result<()> {
+  let f = |v: Vec<int64>| -> int64 { return len(v) as int64; };
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    acc = acc + top(mk());
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+  return core::ok(());
+}

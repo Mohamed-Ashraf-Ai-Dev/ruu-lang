@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A producer in a worker feeding a bounded channel to a consumer on the main thread.
+//
+// Capacity 1 is the point: the producer cannot run ahead, so the queue never grows and the consumer's
+// order is the producer's order. Nothing here sleeps, so the program is the same on a fast machine and
+// a slow one - it asserts the sequence, not the timing.
+//
+// Run: node bin/ruu.js run examples/concurrency_pipeline.ruu
+// The same file is what tests/concurrency_examples.test.js builds and runs on js and llvm.
+const ITEMS: int64 = 50;
+
+// The producer gets one value: the sending end. Sending on a full channel blocks, which is what stops
+// this loop from getting ahead of the consumer.
+fn produce(tx: SenderInt64) -> int64 {
+  var i: int64 = 0;
+  while i < ITEMS {
+    concurrent::send_int64(&tx, i);
+    i = i + 1;
+  }
+  // Returning closes this sender: the worker's endpoints are closed when it ends, so the consumer can
+  // tell "the producer is finished" from "the producer is slow" without a sentinel value.
+  return 0;
+}
+
+fn main() {
+  let (tx, rx) = concurrent::channel_int64(1);
+  // Two questions about the bound that a blocking send cannot answer, so they are asked with try_send:
+  // a channel holding its capacity refuses another value, and takes one again after a receive.
+  concurrent::send_int64(&tx, 100);
+  print("full=" + to_string(!concurrent::try_send_int64(&tx, 101)));
+  print("first=" + to_string(concurrent::recv_int64(&rx)));
+  print("room=" + to_string(concurrent::try_send_int64(&tx, 101)));
+
+  let job = concurrent::spawn_sender_int64(produce, tx);
+  var got: Vec<string> = Vec::new();
+  var i: int64 = 0;
+  // One more than the producer sends: the 101 queued above is still in the queue and comes out first.
+  while i < ITEMS + 1 {
+    got.push(to_string(concurrent::recv_int64(&rx)));
+    i = i + 1;
+  }
+  concurrent::join_int64(job);
+  concurrent::close_receiver(rx);
+  // 101 was queued before the producer started, so it comes out first: one queue, one order.
+  got.push("count=" + to_string(i));
+  print(string::join(got, ","));
+}

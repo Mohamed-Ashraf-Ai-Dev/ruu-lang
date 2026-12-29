@@ -1,0 +1,393 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A save has to carry the world's CONFIGURATION, not only its state. A world restored from a file and
+// stepped has to take the same path as the world that was never interrupted, and that is a claim about
+// every number the step reads - including the ones a caller chose rather than the solver produced.
+//
+// The case that found this: the pose criterion. A game drawing at 40 pixels per world unit sets its own
+// pose_tolerance, saves, restores, and the restored world reports 8.33e-3 - the default for 60 pixels
+// per unit - so the getter describes a scale the game never chose. Measured before the field was in the
+// format: a world saved with 0.02 restored with 8.33e-3. Version 4 of the format carries it.
+//
+// The other arms are the ones that make the first one meaningful: a restored sleeping stack still has to
+// match the run that was never interrupted, and every historical version of the format still has to load
+// and keep what it stored. Version 1 has its own arm in physics_platform (ca); version 2, written by
+// 1894405a before a body carried a sleep reference, is (sv-d); version 3, written before the pose
+// tolerance, is (sv-c). A version number the loader does not know is refused rather than guessed at,
+// which is (sv-e): the format's rule is that a version with no arm is unsupported, not assumed.
+import physics;
+import fmath;
+import glmath;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+fn four_stack() -> (physics::World, int64) {
+  var w = physics::new(0.0, 10.0);
+  physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
+  var ids: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < 4 {
+    ids.push(physics::add_box(&mut w, 0.0, 8.5 - (i as float64), 1.0, 1.0, 1.0));
+    i += 1;
+  }
+  return (w, ids[3 as uint64]);
+}
+
+fn main() {
+  var fails: int64 = 0;
+
+  // (sv-a) The pose criterion is caller configuration and it comes back.
+  var wa = physics::new(0.0, 10.0);
+  physics::set_pose_tolerance(&mut wa, 0.02);
+  physics::add_static_box(&mut wa, 0.0, 10.0, 40.0, 1.0);
+  physics::add_box(&mut wa, 0.0, 6.0, 1.0, 1.0, 1.0);
+  var i: int64 = 0;
+  while i < 30 { physics::step(&mut wa, 1.0 / 60.0); i += 1; }
+  let sv_a = physics::save(&wa);
+  var wb = physics::new(0.0, 0.0);
+  let ld_a = physics::load(&mut wb, &sv_a);
+  let tol_a = physics::pose_tolerance(&wa);
+  let tol_b = physics::pose_tolerance(&wb);
+  fails += check("(sv-a) a saved pose tolerance comes back with the world",
+    ld_a && glmath::abs(tol_a - 0.02) < 1.0e-12 && glmath::abs(tol_b - 0.02) < 1.0e-12,
+    "saved " + to_string(tol_a) + " restored " + to_string(tol_b) + " load " + to_string(ld_a));
+
+  // (sv-b) A sleeping stack restores to the run that was never interrupted, one step and sixty later.
+  let pair = four_stack();
+  var wc = pair.0;
+  let top = pair.1;
+  i = 0;
+  while i < 300 { physics::step(&mut wc, 1.0 / 60.0); i += 1; }
+  let asleep_at_save = physics::is_sleeping(&wc, top);
+  let sv_b = physics::save(&wc);
+  var wd = physics::new(0.0, 0.0);
+  let ld_b = physics::load(&mut wd, &sv_b);
+  let restored_asleep = physics::is_sleeping(&wd, top);
+  physics::step(&mut wc, 1.0 / 60.0);
+  physics::step(&mut wd, 1.0 / 60.0);
+  let y1 = physics::y(&wc, top);
+  let y1r = physics::y(&wd, top);
+  i = 0;
+  while i < 59 { physics::step(&mut wc, 1.0 / 60.0); physics::step(&mut wd, 1.0 / 60.0); i += 1; }
+  let y60 = physics::y(&wc, top);
+  let y60r = physics::y(&wd, top);
+  fails += check("(sv-b) a sleeping stack restores to the run that was never interrupted",
+    ld_b && asleep_at_save && restored_asleep && y1 == y1r && y60 == y60r,
+    "asleep " + to_string(asleep_at_save) + "/" + to_string(restored_asleep) + ", one step " + to_string(y1)
+      + " against " + to_string(y1r) + ", sixty steps " + to_string(y60) + " against " + to_string(y60r));
+
+  // (sv-c) A version 3 save, written before the pose tolerance was in the format, still loads: the two
+  // values are dropped and the version is set back to 3. The header is fixed length, so the pose
+  // tolerance and the ownership flag are the 20th and 21st entries of the file.
+  var v3: Vec<float64> = Vec::new();
+  var k: int64 = 0;
+  let svlen = sv_b.len() as int64;
+  while k < svlen {
+    if k == 0 { v3.push(3.0); }
+    else if k == 19 || k == 20 { }
+    else { v3.push(sv_b[k as uint64]); }
+    k += 1;
+  }
+  var we = physics::new(0.0, 0.0);
+  let ld_c = physics::load(&mut we, &v3);
+  let tol_c = physics::pose_tolerance(&we);
+  let y_c = physics::y(&we, top);
+  let asleep_c = physics::is_sleeping(&we, top);
+  fails += check("(sv-c) a version 3 save still loads and keeps the pose it stored",
+    ld_c && glmath::abs(tol_c - 8.33e-3) < 1.0e-12 && asleep_c && y_c == physics::y(&wc, top),
+    "load " + to_string(ld_c) + " tolerance " + to_string(tol_c) + " asleep " + to_string(asleep_c)
+      + " top y " + to_string(y_c));
+
+  // (sv-d) A version 2 save, written by 1894405a before a body carried a sleep reference and before the
+  // pose tolerance was in the format. The values below are that commit's own save() of a scene with a
+  // conveyor floor at 3.5 along (0.6, 0.8) and one crate dropped onto it for 40 steps, printed by that
+  // tree's to_string and pasted here unchanged. Loading it has to give back the pose the file stored, the
+  // conveyor version 2 added, and the defaults for the two fields the file predates.
+  var v2: Vec<float64> = Vec::new();
+  v2.push(2.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(9.81);
+  v2.push(10.0);
+  v2.push(4.0);
+  v2.push(50.0);
+  v2.push(40.0);
+  v2.push(-1.0);
+  v2.push(0.05);
+  v2.push(0.05);
+  v2.push(0.016666666666666666);
+  v2.push(0.0);
+  v2.push(8.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.01666);
+  v2.push(0.05);
+  v2.push(0.5);
+  v2.push(40.0);
+  v2.push(1.0);
+  v2.push(2.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(2.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(-1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(10.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.4);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(3.5);
+  v2.push(0.6);
+  v2.push(0.8);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(-20.0);
+  v2.push(9.5);
+  v2.push(20.0);
+  v2.push(10.5);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(10.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(-1.0);
+  v2.push(1.0);
+  v2.push(0.6909083806783273);
+  v2.push(9.004209580302451);
+  v2.push(-0.001348082921394148);
+  v2.push(2.0999999999999996);
+  v2.push(1.3877787807814457e-17);
+  v2.push(-5.671945320771542e-16);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(1.0);
+  v2.push(0.16666666666666666);
+  v2.push(6.0);
+  v2.push(0.0);
+  v2.push(0.4);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.19023479375361113);
+  v2.push(8.503535993377735);
+  v2.push(1.1915819676030435);
+  v2.push(9.504883167227167);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.6559083806783272);
+  v2.push(9.004209580302451);
+  v2.push(-0.0013480829213941385);
+  v2.push(2.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(4.0);
+  v2.push(-20.0);
+  v2.push(20.0);
+  v2.push(20.0);
+  v2.push(-20.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(-0.5);
+  v2.push(-0.5);
+  v2.push(0.5);
+  v2.push(0.5);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(-1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(-1.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(20.006249023742555);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(4.0);
+  v2.push(-0.5);
+  v2.push(0.5);
+  v2.push(0.5);
+  v2.push(-0.5);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(-0.5);
+  v2.push(-0.5);
+  v2.push(0.5);
+  v2.push(0.5);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(-1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(-1.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.7071067811865476);
+  v2.push(1.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(1.0);
+  v2.push(2.0);
+  v2.push(0.0);
+  v2.push(-1.0);
+  v2.push(1.1565819676030433);
+  v2.push(0.15658287626668724);
+  v2.push(9.5);
+  v2.push(9.5);
+  v2.push(1.1565819676030433);
+  v2.push(0.15658287626668724);
+  v2.push(9.503535084714091);
+  v2.push(9.504883167227167);
+  v2.push(1.1565819676030433);
+  v2.push(0.15658287626668724);
+  v2.push(-0.5);
+  v2.push(-0.5);
+  v2.push(0.49999999999999994);
+  v2.push(-0.5);
+  v2.push(0.5000000000000002);
+  v2.push(0.4999999999999997);
+  v2.push(-0.0035350847140911412);
+  v2.push(-0.0048831672271667514);
+  v2.push(120.0);
+  v2.push(121.0);
+  v2.push(0.08159579496869725);
+  v2.push(0.08190420503130277);
+  v2.push(-0.03263831798744484);
+  v2.push(0.03263831798745165);
+  v2.push(0.39935396606920553);
+  v2.push(0.4006481274925528);
+  v2.push(0.4006481274925527);
+  v2.push(0.39935396606920576);
+  v2.push(0.0);
+  v2.push(0.0);
+  v2.push(0.4);
+  v2.push(0.0);
+  v2.push(2.5040442438643673);
+  v2.push(-0.4999945480206138);
+  v2.push(2.4959557561356327);
+  v2.push(0.41599338201838665);
+  v2.push(0.08333257611259802);
+  v2.push(0.41734146575641734);
+  v2.push(0.0);
+  v2.push(1.0);
+  v2.push(0.0);
+  v2.push(0.25);
+  var wf = physics::new(0.0, 0.0);
+  let ld_d = physics::load(&mut wf, &v2);
+  let x_d = physics::x(&wf, 1);
+  let y_d = physics::y(&wf, 1);
+  let cv_d = physics::conveyor(&wf, 0);
+  let cdx_d = physics::conveyor_dir_x(&wf, 0);
+  let cdy_d = physics::conveyor_dir_y(&wf, 0);
+  let tol_d = physics::pose_tolerance(&wf);
+  let again_d = physics::save(&wf);
+  fails += check("(sv-d) a version 2 save still loads and keeps the pose and conveyor it stored",
+    ld_d && glmath::abs(x_d - 0.6909083806783273) < 1.0e-12 && glmath::abs(y_d - 9.004209580302451) < 1.0e-12 &&
+      glmath::abs(cv_d - 3.5) < 1.0e-12 && glmath::abs(cdx_d - 0.6) < 1.0e-12 && glmath::abs(cdy_d - 0.8) < 1.0e-12 &&
+      glmath::abs(tol_d - 8.33e-3) < 1.0e-12 && again_d[0 as uint64] == 4.0,
+    "load " + to_string(ld_d) + " crate at (" + to_string(x_d) + ", " + to_string(y_d) + ") conveyor "
+      + to_string(cv_d) + " along (" + to_string(cdx_d) + ", " + to_string(cdy_d) + ") tolerance "
+      + to_string(tol_d) + " and it saves again as version " + to_string(again_d[0 as uint64]));
+
+  // (sv-e) A version the loader does not know is refused. A save format that reads an unknown version by
+  // guessing at its layout is how a player loses progress to a build they did not choose to run.
+  var v5: Vec<float64> = Vec::new();
+  k = 0;
+  while k < svlen {
+    if k == 0 { v5.push(5.0); } else { v5.push(sv_b[k as uint64]); }
+    k += 1;
+  }
+  var wg = physics::new(0.0, 0.0);
+  let ld_e = physics::load(&mut wg, &v5);
+  fails += check("(sv-e) a version the loader does not know is refused, not guessed at",
+    !ld_e, "version 5 load " + to_string(ld_e));
+
+  print("FAILS " + to_string(fails));
+}

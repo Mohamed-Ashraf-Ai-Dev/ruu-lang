@@ -79,7 +79,8 @@ if (asJson) {
   console.log(JSON.stringify(out, null, 2));
 } else {
   const show = (p) => (p ? `${p.blocks} blocks / ${p.bytes} B` : 'never freed');
-  console.log(`environment ${envSize} B: ${out.envAllocations} allocated, ${out.envFrees} freed`);
+  console.log('answer: the "captured buffer N B: X allocated, Y freed" line below; the point lines around it are positions in time, not totals');
+console.log(`environment ${envSize} B: ${out.envAllocations} allocated, ${out.envFrees} freed`);
   console.log(`  create point  ${show(out.create)}`);
   console.log(`  call point    ${show(out.call)}`);
   console.log(`  env freed     ${show(out.envFreed)}`);

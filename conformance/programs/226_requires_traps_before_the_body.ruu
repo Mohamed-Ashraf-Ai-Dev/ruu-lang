@@ -1,0 +1,13 @@
+// The shape: a failed `requires` traps before the body runs, at the call's position, and nothing the
+// body would print appears. A backend that checks the contract inside the callee prints the body's
+// first line and then traps.
+fn call(x: int64) -> int64
+  require x > 0
+{
+  print("body ran");
+  return x * 2;
+}
+fn main() {
+  print("before");
+  print(to_string(call(-1)));
+}

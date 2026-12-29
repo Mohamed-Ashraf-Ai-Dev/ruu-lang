@@ -1,0 +1,10 @@
+// THE SAME FORWARDING SHAPE WITH A TYPE PARAMETER, which is where the fix's door stops: the declared
+// type of `k` is T, not `string`, so the proof asked at the declaration cannot see that this call
+// passes a string.
+fn idf<T>(s: T) -> T { return s; }
+fn via<T>(k: T) { let t = idf(k); }
+fn main() {
+  var i: int32 = 0;
+  while (i < 2000) { via("k" + to_string(i)); i = i + 1; }
+  print("done");
+}

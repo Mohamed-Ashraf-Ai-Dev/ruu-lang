@@ -1,0 +1,18 @@
+// The two halves of the dialect answer, in one program: the core that PCRE2 and ECMAScript agree on
+// (this example's patterns), and a construct that is PCRE2-only, which must COMPILE here and is
+// expected to fail at compile time on the js backend. tests/regex.test.js runs it on the native
+// backends and asserts both facts.
+import regex;
+
+fn main() -> Result<()> {
+  print("core " + to_string(regex::is_match("^(?<a>\\d{{2}})-(?<b>\\d{{2}})$", "12-34")?));
+  match regex::compile("a++b") {
+    Ok(rx) => { print("possessive compiled"); rx.free(); }
+    Err(e) => { print("possessive -> " + e.code); }
+  }
+  match regex::compile("(unclosed") {
+    Ok(rx) => { print("bad pattern compiled (wrong)"); rx.free(); }
+    Err(e) => { print("bad pattern -> " + e.code); }
+  }
+  return core::ok(());
+}

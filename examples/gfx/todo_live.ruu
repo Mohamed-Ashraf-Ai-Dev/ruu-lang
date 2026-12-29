@@ -101,7 +101,7 @@ pub fn pointer_up(t: &mut Todo, x: int32, y: int32) {
 pub fn render(c: &mut gfx_fb::Canvas, t: &Todo) {
   gfx_fb::draw_ui(c, &t.ui);
   let n = left(t);
-  gfx_fb::draw_text(c, "{n} left", 150, 16, 2, gfx_fb::rgb(100, 100, 120));
+  gfx_fb::draw_text_bitmap(c, "{n} left", 150, 16, 2, gfx_fb::rgb(100, 100, 120));
   var i: int32 = 0;
   while i < (t.items.len() as int32) {
     let it = &t.items[i as uint64];
@@ -114,7 +114,7 @@ pub fn render(c: &mut gfx_fb::Canvas, t: &Todo) {
       gfx_fb::fill_rect(c, 19, y + 8, 8, 8, gfx_fb::rgb(40, 140, 90));
       tc = gfx_fb::rgb(150, 150, 160);
     }
-    gfx_fb::draw_text(c, it.text, 38, y + 5, 2, tc);
+    gfx_fb::draw_text_bitmap(c, it.text, 38, y + 5, 2, tc);
     if it.done {
       gfx_fb::hline(c, 38, y + 12, gfx_fb::text_width(it.text, 2), gfx_fb::rgb(150, 150, 160));
     }
@@ -124,9 +124,9 @@ pub fn render(c: &mut gfx_fb::Canvas, t: &Todo) {
   gfx_fb::fill_round_rect(c, 10, 254, 160, 34, 6, gfx_fb::rgb(255, 255, 255));
   gfx_fb::stroke_round_rect(c, 10, 254, 160, 34, 6, 2, gfx_fb::rgb(60, 60, 80));
   if string::char_len(t.entry) == 0 {
-    gfx_fb::draw_text(c, "new task", 18, 264, 2, gfx_fb::rgb(180, 180, 190));
+    gfx_fb::draw_text_bitmap(c, "new task", 18, 264, 2, gfx_fb::rgb(180, 180, 190));
   } else {
-    gfx_fb::draw_text(c, t.entry, 18, 264, 2, gfx_fb::rgb(30, 30, 50));
+    gfx_fb::draw_text_bitmap(c, t.entry, 18, 264, 2, gfx_fb::rgb(30, 30, 50));
     let cx = 18 + gfx_fb::text_width(t.entry, 2) + 2;
     gfx_fb::vline(c, cx, 262, 18, gfx_fb::rgb(40, 110, 220));
   }

@@ -113,8 +113,22 @@ pub extern "js" fn gl_error() -> int32;
 pub extern "js" fn gl_ext(name: string) -> bool;
 pub extern "js" fn gl_param_int(p: int32) -> int32;
 pub extern "js" fn gl_param_string(p: int32) -> string;
+// COORDINATES IN THIS LIBRARY ARE LOGICAL PIXELS. The canvas keeps its backing store at device
+// resolution and its CSS box at the logical size, so a program draws at the size it asked for and
+// the host composes the device pixel ratio: gl_canvas(360, 640) is a 360x640 canvas to draw on and
+// a 1080x1920 store on a 3x phone. viewport, scissor, read_pixels and the pointer position all
+// take logical pixels and are converted by the host. The one asymmetry is gl_read_pixels: it takes
+// logical coordinates and returns the backing store under them, so a 1x1 logical read is
+// ratio x ratio pixels and gl_pixel indexes them in buffer order.
+//
+// gl_canvas_w/h are the LOGICAL size, so gl_viewport(0, 0, gl_canvas_w(), gl_canvas_h()) fills the
+// screen. gl_buffer_w/h are the backing store, for framebuffer and texture math in device pixels.
+// A viewport or scissor on a bound framebuffer object is in that framebuffer's own pixels, because
+// the program created it at the size it wanted.
 pub extern "js" fn gl_canvas_w() -> int32;
 pub extern "js" fn gl_canvas_h() -> int32;
+pub extern "js" fn gl_buffer_w() -> int32;
+pub extern "js" fn gl_buffer_h() -> int32;
 pub extern "js" fn gl_resize(w: int32, h: int32);
 pub extern "js" fn gl_shader(kind: int32, src: string) -> int32;
 pub extern "js" fn gl_program(vs: int32, fs: int32, attribs: string) -> int32;
@@ -427,6 +441,13 @@ pub fn seconds() -> float64 { return gl_time() / 1000.0; }
 
 // Reads one pixel of the bound framebuffer as 0xRRGGBBAA text "r,g,b,a" (x from the left,
 // y from the BOTTOM). For tests and debugging.
+//
+// X AND Y ARE LOGICAL PIXELS, the same units the program draws in, and on a 3x phone the pixel
+// this reads is the 3x3 block at that logical position. That is the point of taking them here
+// rather than buffer coordinates: an app that asks what colour it painted at (100, 80) gets the
+// colour at (100, 80) whatever the device ratio is. Passing buffer coordinates would read three
+// times too far right and down, which shows up as "it does not respond where I touch it" long
+// after the change that caused it.
 pub fn pixel_text(x: int32, y: int32) -> string {
   gl_read_pixels(x, y, 1, 1);
   return to_string(gl_pixel(0)) + "," + to_string(gl_pixel(1)) + "," + to_string(gl_pixel(2)) + "," + to_string(gl_pixel(3));

@@ -1,0 +1,4 @@
+{"b":1,"a":[1,2,{"z":true}]}
+true
+Result::Ok(2)
+Result::Ok([b, a])
