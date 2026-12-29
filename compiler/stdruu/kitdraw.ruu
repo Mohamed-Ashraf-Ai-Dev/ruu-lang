@@ -88,6 +88,15 @@ fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>, fl: &ttf:
     if b.radius > 0 { gfx::fill_round_rect(c, x, y, w, h, b.radius as int32, pack(b.bg, 255)); }
     else { gfx::fill_rect(c, x, y, w, h, pack(b.bg, 255)); }
   }
+  if b.stroke_w > 0 && w > 0 && h > 0 {
+    // Drawn inside the box's own rect, so a border never grows the layout: a card with a border
+    // occupies the same pixels as one without.
+    if b.radius > 0 {
+      gfx::stroke_round_rect(c, x, y, w, h, b.radius as int32, b.stroke_w as int32, pack(b.stroke_c, 255));
+    } else {
+      gfx::stroke_rect(c, x, y, w, h, b.stroke_w as int32, pack(b.stroke_c, 255));
+    }
+  }
   if b.img >= 0 && (b.img as uint64) < imgs.len() {
     comp::blit_img_scaled(c, &imgs[b.img as uint64], x, y, w, h);
   }
