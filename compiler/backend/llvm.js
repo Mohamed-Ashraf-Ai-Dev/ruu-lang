@@ -36,7 +36,7 @@ import { join, resolve as resolvePath, relative, dirname, basename } from 'node:
 const NUL_IN_STRING = 'a string is UTF-8 text and holds no U+0000; bytes is the type that can hold one';
 import { fileURLToPath } from 'node:url';
 import { nativeArchives } from '../package/native.js';
-import { UnsupportedByBackend, BackendRefusal, BackendEnvironmentRefusal } from './errors.js';
+import { UnsupportedByBackend, BackendRefusal, BackendEnvironmentRefusal, RuntimeBuildError } from './errors.js';
 import { UNICODE_CASE_C } from './unicode_case.js';
 import { sourceDir as sourceDirOf } from './js.js';
 import { show as showType } from '../types/types.js';
@@ -5554,9 +5554,15 @@ function auditFreestandingRun(zig, rt, dir) {
     try {
       execFileSync(zig, ['cc', '-target', 'aarch64-linux-android', '-Wno-override-module', '-ffreestanding', ...ANDROID_RUNTIME_INCLUDES, ...RUNTIME_FATAL_WARNINGS, ...defs, '-c', src, '-o', join(dir, 'ruu_rt.freestanding' + n++ + '.o')], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (e) {
-      const err = String(e.stderr ?? e.message).split('\n').filter((l) => l.trim()).slice(0, 12).join('\n');
-      throw new Error('the runtime C does not compile in the Android (freestanding) configuration ' + defs.join(' ') + ':\n' + err +
-        '\nThat is the translation unit the phone compiles, with no system headers: a type or function the RUU_ANDROID block does not declare does not exist there. Declare it in that block, or stop using it, rather than relying on a header the host happens to include.');
+      const lines = String(e.stderr ?? e.message).split('\n').filter((l) => l.trim());
+      // The C compiler's OWN first error is the message: it names the file, the line and the
+      // construct. The rest is kept as detail, because a header complaint often explains it.
+      const first = lines.find((l) => /\berror:/.test(l)) ?? lines[0] ?? `zig cc exited ${e.status}`;
+      throw new RuntimeBuildError(
+        'the runtime C in its Android (freestanding) configuration ' + defs.join(' ') + ' (the translation unit the phone compiles, with no system headers)',
+        first.trim(),
+        lines.filter((l) => l.trim() !== first.trim()).slice(0, 11).join('\n') +
+          '\nA type or function the RUU_ANDROID block does not declare does not exist there. Declare it in that block, or stop using it, rather than relying on a header the host happens to include.');
     }
   }
 }
