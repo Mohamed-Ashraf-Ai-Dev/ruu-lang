@@ -280,3 +280,14 @@ kittext::wrap_leaf(&mut p, &fk.m, 300);   // a 300dp measure
 ```
 
 The measurement is `kittext::measure`, cached per string, so a paragraph costs one measure per word.
+
+## Colours
+
+A colour is a 24-bit `0xRRGGBB` value in an `int64`: `kit::leaf("x", kit::hug(), kit::hug())` then
+`b.fg = 0x49454F`. Write it as a hex literal. A literal in a parameter typed `int64` is accepted as
+it stands and equals its decimal spelling, which `tests/kit_colour.ruu` pins; a hand-computed
+decimal is how `0x21005D` became `2160733` and drew green instead of dark purple.
+
+The value is 24 bits, not ARGB: `0xFF21005D` is a different number (it has an alpha byte in it) and
+will not draw as `0x21005D`. Where a call takes alpha it takes it as a separate argument
+(`gfx::rgba`).
