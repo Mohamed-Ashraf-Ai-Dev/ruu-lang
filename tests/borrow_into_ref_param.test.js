@@ -49,6 +49,28 @@ test('a borrow handed to a callee that only reads it is still accepted', () => {
   assert.equal(r.stdout.trim(), 'read back 7');
 });
 
+test('a borrow that travels through a local still reaches the storing helper, and every backend refuses it', () => {
+  // `let b: &P = &p; stash(b, out);` was ACCEPTED at 87963937f: the check asked whether the argument
+  // names a parameter, and the argument here is a path to a local, so the parameter behind it was
+  // never seen. The fix asks frameBorrow, which resolves the local back to the place it borrows.
+  // E0703 is the shared front end, so all four backends must refuse with the same message and write
+  // no artifact - if one of them differs, the rule is not where this test says it is.
+  const lanes = [
+    ['check', []],
+    ['build', ['--backend=interpreted']],
+    ['build', ['--backend=js']],
+    ['build', ['--backend=wasm']],
+    ['build', ['--backend=llvm']],
+  ];
+  for (const [cmd, flags] of lanes) {
+    const r = spawnSync(process.execPath, ['bin/ruu.js', cmd, join(dir, 'through_local.ruu'), ...flags], { cwd: root, encoding: 'utf8' });
+    const lane = `${cmd} ${flags.join(' ')}`.trim();
+    assert.notEqual(r.status, 0, `${lane} accepted a borrow of a dead frame`);
+    assert.match(r.stderr, /error\[E0703\]/, `${lane}: expected E0703\n${r.stderr}`);
+    assert.match(r.stderr, /cannot hand a reference to 'p' to 'stash'/, `${lane}: the message must name the parameter and the callee\n${r.stderr}`);
+  }
+});
+
 test('the two destinations that were already refused still are', () => {
   for (const file of ['returned_store.ruu', 'module_var.ruu']) {
     const r = ruu('check', file);
