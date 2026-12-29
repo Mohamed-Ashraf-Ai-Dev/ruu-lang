@@ -1,26 +1,45 @@
-// The nearest rotation ROUNDS, proved on the pixels, and the proof is wired to a test.
+// The nearest rotation takes the FLOOR of the source coordinate, proved on the pixels, and the
+// proof is wired to a test.
 //
 // WHY THIS FILE EXISTS. The fix landed and the probe did not come with a runner:
-// tests/rotate_nearest/main.ruu has been in the tree since the nearest path started rounding
-// (engine/gpu/gfx.llvm.ruu: "THE NEAREST PATH ROUNDS; the filtered one does not, and must not"),
-// and `git grep -n rotate_nearest` found it mentioned only in comments. A probe nothing runs is
-// an instrument on a shelf: a revert to truncation would pass every gate in the pool, because the
+// tests/rotate_nearest/main.ruu has been in the tree since the nearest path first changed its
+// rounding, and `git grep -n rotate_nearest` found it mentioned only in comments. A probe nothing
+// runs is an instrument on a shelf: a wrong sampler would pass every gate in the pool, because the
 // only invariant that looks at this path is tile 8's "the nearest row holds exactly 2 values at
-// every non-zero angle" - and a TRUNCATING sampler holds 2 values too. That is the whole lesson
-// of the defect: the statistic is invariant under the thing it was supposed to catch.
+// every non-zero angle" - and a rounding sampler and a truncating one hold 2 values too. That is
+// the whole lesson of the defect: the statistic was invariant under the thing it was supposed to
+// catch.
+//
+// WHICH SPELLING, AND WHY IT IS NOT A MATTER OF TASTE. A pixel is the unit square [i, i+1), so its
+// centre is at i + 0.5. A destination pixel's centre is j + 0.5; mapping it back gives a source
+// coordinate x, and nearest-neighbour picks the source pixel whose CENTRE is nearest x - the i
+// minimising |x - (i + 0.5)| - which, for any x that is not exactly a half-integer, is floor(x).
+// round(x) is the answer under the POINT model, where pixel centres sit on the integers. This tree
+// uses the square model in its coverage arithmetic and everywhere else, so floor is the spelling
+// that agrees with the rest of the language. floor with the source centre at size/2 and round with
+// the centre at (size-1)/2 give the IDENTICAL picture and are one model in two spellings; round
+// with the centre left at size/2 is neither, and that hybrid is what this tree carried between
+// 17 and 28 December, which is what the mutation half below reproduces.
 //
 // WHAT IS GRADED. The probe rotates a 30x30 source whose every cell holds a different value
 // (1 + (8x + y) % 200) at 0, 15, 16, 30 and 45 degrees into a 43x43 destination, and prints every
 // destination pixel. This file recomputes each one from the geometry alone - destination centre,
-// rotate back, the source cell it lands in - with the nearest rule being ROUND, `(fx + 32768) >> 16`
-// on the 16.16 coordinate. A destination pixel outside the source square is background (0).
+// rotate back, the source cell it lands in - with the nearest rule being the FLOOR, `fx >> 16` on
+// the 16.16 coordinate. A destination pixel outside the source square is background (0).
 //
 // BOTH HALVES, so the file proves it can fail. Half one builds the real engine and requires zero
 // mismatches at every angle, plus the 0-degree control: a straight copy must not move, so an
 // axis-aligned rotate has to reproduce the source exactly. Half two builds a MUTATED copy of
-// engine/gpu with the two nearest lines reverted to truncation and requires the documented 703 of
-// 1849 mismatches at 15 degrees. If the mutation half ever passes with zero, the first half is
+// engine/gpu with the two nearest lines changed to round and requires the documented 703 of 1849
+// mismatches at 15 degrees. If the mutation half ever passes with zero, the first half is
 // measuring nothing.
+//
+// THE 703 DOES NOT SAY WHICH WAY, WHICH IS WHY THIS FILE USED TO ARGUE WITH ITSELF. The two
+// samplers differ in exactly 703 of 1849 pixels at 15 degrees, so "the other sampler produces 703
+// mismatches" reads identically in both directions: the number is symmetric and the DIRECTION is
+// the whole content of the assertion. The assertion that needs no number is in
+// tests/rotate_edge.test.js - a quarter turn of a square is that square, 900 of 900 - which is
+// true under both consistent spellings and false under the hybrid.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { hostShim } from './_shim.js';
@@ -52,7 +71,7 @@ const ANGLES = [
 const srcValue = (x, y) => 1 + ((x * 8 + y) % 200);
 
 // The reference, from the geometry alone: which source cell a destination pixel's centre maps
-// back to, rounded. BigInt because the products are 16.16 fixed point and the shift is arithmetic.
+// back to, floored. BigInt because the products are 16.16 fixed point and the shift is arithmetic.
 function refMap(cosfp, sinfp) {
   const map = [];
   for (let j = 0; j < SIDE; j++) {
@@ -100,7 +119,7 @@ function mismatches(seen, cosfp, sinfp) {
   return bad;
 }
 
-test('the nearest rotate lands on the cell the geometry says, rounded, at every angle', { skip }, () => {
+test('the nearest rotate lands on the cell the geometry says, floored, at every angle', { skip }, () => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-rot-nearest-'));
   test.after(() => rmSync(d, { recursive: true, force: true }));
   const seen = probe(join(root, 'engine', 'gpu'), d);
@@ -114,7 +133,7 @@ test('the nearest rotate lands on the cell the geometry says, rounded, at every 
 
   for (const a of ANGLES) {
     assert.equal(mismatches(seen.get(a.tag), a.cosfp, a.sinfp), 0,
-      `angle ${a.tag}: the render must be the ROUNDED nearest map at every one of the ${SIDE * SIDE} destination pixels`);
+      `angle ${a.tag}: the render must be the FLOORED nearest map at every one of the ${SIDE * SIDE} destination pixels`);
   }
 });
 
