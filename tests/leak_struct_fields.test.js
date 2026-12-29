@@ -105,6 +105,11 @@ test('a struct field built by the callee costs what the record says per iteratio
     // The literal-return control for it: flat before and after, and here so a change to the local
     // path cannot quietly make the literal path cost something.
     keep_return_literal_str: { blocks: 0, bytes: 0 },
+    // A returned literal's string field built by a CALL rather than a concat. The proof refused the
+    // call (freshFieldValue's Call case asked only freshStructReturn) and the field plan admitted
+    // only a Path to a proof-cleared string, so the caller took the struct block and left the
+    // field's block behind: 1.00 block / 5.00 B an iteration at 2,000 -> 4,000, 0.00 here.
+    returned_literal_call_field: { blocks: 0, bytes: 0 },
     // A string local whose own value is a fresh temporary and whose loop appends to it: the init
     // block is the local's, nobody else has seen it, and the first append copies it into the cell's
     // buffer, so the init block is freed there. One block per iteration is left, which is the append

@@ -1,0 +1,22 @@
+// A returned struct whose string field is a CALL RESULT written in the literal: `L { text:
+// to_string(i), n: 0 }`. The struct block is the callee's and the caller frees it; the field's block
+// was never freed, because freshFieldValue's Call case asked only freshStructReturn (so a string
+// return was refused) and the field plan admitted only a Path to a proof-cleared string. The concat
+// form of the same field was already covered, which is why this one hid: the row reads 1.00 block /
+// 5.00 B an iteration before the fix and 0.00 after it.
+struct L { text: string, n: int64 }
+
+fn make(i: int64) -> L {
+  return L { text: to_string(i), n: 0 };
+}
+
+fn main() {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while (i < 2000) {
+    let l = make(i);
+    acc = acc + (len(l.text) as int64);
+    i = i + 1;
+  }
+  print("acc " + to_string(acc));
+}

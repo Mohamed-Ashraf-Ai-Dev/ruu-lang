@@ -3983,6 +3983,17 @@ function freshFieldValue(g, v, depth) {
     }
     case 'Call': {
       if (v.callee?.type !== 'Path' || !Array.isArray(v.callee.segments)) return false;
+      // A STRING-RETURNING CALL IS A FRESH STRING. This case asked only freshStructReturn, so a field
+      // whose value is `to_string(i)` was refused while the same field written as `"k" + to_string(i)`
+      // was cleared by freshStringValue's Binary case. The field plan below already asks freshStringValue
+      // for a non-Path source, so the proof and the plan disagreed: the plan would have freed it and the
+      // proof never put it in the list. Measured on examples/leak/returned_struct_literal_built_field.ruu:
+      // 2,007 blocks / 13,116 B at n=2,000 and 4,007 / 23,116 at n=4,000 before, 7 / 4,226 at both after.
+      {
+        const ctx0 = g._ctx?.[g._ctx.length - 1];
+        const fd0 = ctx0 ? g.fnByName?.get(ctx0) : null;
+        if (fd0 && freshStringValue(g, fd0, v, depth + 1)) return true;
+      }
       return !!freshStructReturn(g, declOrCount(g, qkey(g, v.callee.segments), 'freshStructReturn/vec'), depth + 1);
     }
     case 'Path': {
