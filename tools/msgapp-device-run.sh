@@ -38,8 +38,18 @@ if ! $ADB install -r "$APK" > "$OUT/install.log" 2>&1; then
 fi
 echo "installed $(basename "$APK") as package $PKG"
 
+# THE LAUNCH ACTIVITY IS ASKED FOR, NOT ASSUMED. This line said "$PKG/.MainActivity" and the app is a
+# Ruu APK: every one of them declares dev.ruu.app0.MainActivity, so run 52601157268 installed the
+# messenger and then reported
+#   Error: Activity class {dev.ruu.msg/dev.ruu.msg.MainActivity} does not exist
+# - a launch that never happened, reported as the app not coming up. `cmd package resolve-activity`
+# answers with the activity the manifest actually declares, so the launcher and the run agree, and the
+# fallback names the wrapper's own class rather than a guess about the app's package.
+ACT=$($ADB shell cmd package resolve-activity --brief "$PKG" 2>/dev/null | tail -1 | tr -d '\r')
+[ -n "$ACT" ] && [ "$ACT" != "No activity found" ] || ACT="$PKG/dev.ruu.app0.MainActivity"
+echo "launch activity: $ACT" | tee "$OUT/launch.log"
 $ADB logcat -c >/dev/null 2>&1
-$ADB shell am start -n "$PKG/.MainActivity" > "$OUT/launch.log" 2>&1 || true
+$ADB shell am start -n "$ACT" >> "$OUT/launch.log" 2>&1 || true
 up=""
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   sleep 1

@@ -44,7 +44,14 @@ echo "biometric=$BIOMETRIC enrolled_prints=$(enrolled_prints)"
 
 $ADB shell am force-stop $PKG >/dev/null 2>&1
 $ADB logcat -c >/dev/null 2>&1
-$ADB shell am start -n "$PKG/.MainActivity" >/dev/null 2>&1
+# THE LAUNCH ACTIVITY IS ASKED FOR, NOT ASSUMED - the same defect msgapp-device-run.sh had in run
+# 52601157268, where "$PKG/.MainActivity" did not exist because a Ruu APK declares
+# dev.ruu.app0.MainActivity. This script is the one the main-push battery runs once #749 lands, so the
+# same assumption would have cost the battery a red on every push.
+ACT=$($ADB shell cmd package resolve-activity --brief "$PKG" 2>/dev/null | tail -1 | tr -d '\r')
+[ -n "$ACT" ] && [ "$ACT" != "No activity found" ] || ACT="$PKG/dev.ruu.app0.MainActivity"
+echo "launch activity: $ACT"
+$ADB shell am start -n "$ACT" >/dev/null 2>&1
 sleep 4
 # The identity screen blocks on a Keystore key that needs a fresh fingerprint, so the prompt is up
 # while the app waits: inject a touch here, then removal, which is what a person would do.
