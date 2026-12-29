@@ -152,3 +152,69 @@ test('a move-only operand is evaluated once: the operator and the method allocat
   assert.equal(plus.total, method.total, `live blocks differ: operator ${plus.total}, method ${method.total}`);
   assert.equal(plus.bytes, method.bytes);
 });
+
+// `-` IS THE NEAR COPY OF `+`, and the answer a reader checks in his head is (3+4i) - (1-2i) = 2+6i.
+const SUB_PROGRAM = `struct V { re: int64, im: int64 }
+
+impl Sub for V {
+  fn sub(self, o: V) -> V {
+    return V { re: self.re - o.re, im: self.im - o.im };
+  }
+}
+
+fn main() {
+  let a: V = V { re: 3, im: 4 };
+  let b: V = V { re: 1, im: -2 };
+  let s = a - b;
+  print(to_string(s.re));
+  print(to_string(s.im));
+}
+`;
+
+test('a - b on a user type on the interpreter', () => {
+  const p = write('sub.ruu', SUB_PROGRAM);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.equal(r.stderr, '', r.stderr);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '2\n6');
+});
+
+for (const backend of ['js', 'llvm', 'wasm']) {
+  test(`a - b on a user type on ${backend}`, (t) => {
+    if (backend === 'llvm' && !process.env.RUU_ZIG) return t.skip('RUU_ZIG is not set: no llvm toolchain in this environment');
+    const p = write(`sub-${backend}.ruu`, SUB_PROGRAM);
+    const out = join(dir, `out-sub-${backend}`);
+    const b = spawnSync(process.execPath, [ruu, 'build', p, `--backend=${backend}`, `--out=${out}`], { encoding: 'utf8', timeout: 240000, cwd: dir });
+    assert.equal(b.status, 0, b.stderr);
+    const cmd = backend === 'llvm' ? [join(out, 'program'), []] : [process.execPath, [join(out, 'program.mjs')]];
+    const r = spawnSync(cmd[0], cmd[1], { encoding: 'utf8', timeout: 240000, cwd: dir });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), '2\n6');
+  });
+}
+
+// `+` still works beside it, so adding a second operator did not replace the first.
+test('the two operators are independent: + and - on the same type', () => {
+  const p = write('both.ruu', `struct V { re: int64, im: int64 }
+impl Add for V {
+  fn add(self, o: V) -> V { return V { re: self.re + o.re, im: self.im + o.im }; }
+}
+impl Sub for V {
+  fn sub(self, o: V) -> V { return V { re: self.re - o.re, im: self.im - o.im }; }
+}
+fn main() {
+  let a: V = V { re: 3, im: 4 };
+  let b: V = V { re: 1, im: -2 };
+  let s = a + b;
+  let d = a - b;
+  print(to_string(s.re));
+  print(to_string(s.im));
+  print(to_string(d.re));
+  print(to_string(d.im));
+}
+`);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.equal(r.stderr, '', r.stderr);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '4\n2\n2\n6');
+});
