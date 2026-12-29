@@ -13834,7 +13834,23 @@ FnGen.prototype.call = function (e) {
       if (s.fresh) this.ins(`  call void @ruu_rt_free(ptr ${s.text})`); // print copies nothing and keeps nothing
       return new V('void', 'void', null, null);
     }
-    if (t.builtin === 'to_string') return this.toStringOf(this.expr(e.args[0]), e);
+    if (t.builtin === 'to_string') {
+      const argNode = e.args[0];
+      const v = this.expr(argNode);
+      const out = this.toStringOf(v, e);
+      // A STRUCT, TUPLE OR ARRAY LITERAL IN THE ARGUMENT POSITION IS THIS EXPRESSION'S OWN BLOCK. A
+      // by-value aggregate argument belongs to the callee, and a Ruu callee frees it on the way out -
+      // that is why `show(P { a: i, b: 8 })` is flat. to_string is lowered here and has no callee to do
+      // that, so the block was allocated once a call and released by nobody. The formatter only reads
+      // it: every field is copied into the text and no pointer is kept, so the call site frees it.
+      // Measured on `to_string(P { a: i, b: 8 })` in a loop: 1.00 block / 16.00 B a call before this,
+      // and the residue was 8 B per field, which is what named it as the literal rather than the text.
+      if (argNode && (argNode.type === 'StructLit' || argNode.type === 'TupleLit' || argNode.type === 'ArrayLit')
+        && v.lty === 'ptr' && v.ty && isAggType(v.ty) && out.text !== v.text) {
+        this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
+      }
+      return out;
+    }
     if (t.builtin === 'div_round') {
       const a = this.expr(e.args[0]);
       const b = this.expr(e.args[1]);
