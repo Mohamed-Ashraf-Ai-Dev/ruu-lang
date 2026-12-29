@@ -1,0 +1,11 @@
+// A Vec of optionals holding aggregates: the third refusal on the same axis, now cloned element by
+// element through the optional helper.
+struct Inner { x: int64 }
+fn main() {
+  var v: Vec<?Inner> = Vec::new();
+  v.push(Inner { x: 1 });
+  v.push(Inner { x: 2 });
+  let w = core::clone(&v);
+  match w[0] { some(a) => { print(to_string(a.x)); }, none => { print("none"); } }
+  match v[1] { some(b) => { print(to_string(b.x)); }, none => { print("none"); } }
+}

@@ -8594,14 +8594,50 @@ export class Generator {
   // recursively, word slots by value.
   makeClone(fname, ty, deep = false) {
     const f = new LLFn(this);
-    const copies = (t) => isAggType(t) && (deep || !isVecTy(t));
+    const copies = (t) => (isAggType(t) && (deep || !isVecTy(t))) || (deep && t && t.k === 'opt');
     if (deep && isVecTy(ty)) {
       const elem = this.vecElemOf(ty);
-      if (elem && elem.k === 'opt' && (isAggType(elem.inner) || isVecTy(elem.inner))) throw new BackendRefusal('clone of a Vec of optionals holding aggregates is not in the llvm backend yet');
-      if (elem && elem.k === 'opt' && containsBareDyn(elem.inner)) throw new BackendRefusal('clone of a Vec of optionals holding trait objects is not in the llvm backend yet');
-      const elemClone = elem && isAggType(elem) ? `@${this.cloneName(elem, true)}` : elem && elem.k === 'dyn' ? `@${this.dynCloneName(elem.name)}` : 'null';
+      const elemClone = elem && (isAggType(elem) || elem.k === 'opt') ? `@${this.cloneName(elem, true)}` : elem && elem.k === 'dyn' ? `@${this.dynCloneName(elem.name)}` : 'null';
       f.ins(`  %out = call ptr @ruu_rt_vec_clone(ptr %v, ptr ${elemClone})`);
       f.ins('  ret ptr %out');
+      this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
+      return;
+    }
+    if (ty.k === 'opt') {
+      // AN OPTIONAL IS NULL FOR NONE AND A ONE-SLOT BOX FOR SOME, so a deep clone cannot copy the
+      // word: that hands back an alias of the payload box, and the two copies then free it twice or
+      // write through each other. The box is rebuilt and the payload cloned when it owns blocks.
+      const inner = ty.inner;
+      const ilty = inner && inner.k === 'never' ? 'i64' : llvmType(inner);
+      const noneB = f.block('optclone.none'), someB = f.block('optclone.some'), endB = f.block('optclone.end');
+      const isnull = f.reg();
+      f.ins(`  ${isnull} = icmp eq ptr %v, null`);
+      f.ins(`  br i1 ${isnull}, label %${noneB}, label %${someB}`);
+      f.terminated = true;
+      f.startBlock(someB);
+      const wide = isWideTy(inner);
+      const box = f.reg();
+      f.ins(`  ${box} = call ptr @ruu_rt_alloc(i64 ${wide ? 16 : 8})`);
+      const val = f.reg();
+      f.ins(`  ${val} = load ${ilty}, ptr %v`);
+      const payloadClone = inner && inner.k === 'dyn' ? `@${this.dynCloneName(inner.name)}`
+        : inner && (isAggType(inner) || isVecTy(inner)) ? `@${this.cloneName(inner, true)}` : null;
+      if (ilty !== 'void') {
+        if (payloadClone) {
+          const cloned = f.reg();
+          f.ins(`  ${cloned} = call ptr ${payloadClone}(ptr ${val})`);
+          f.ins(`  store ptr ${cloned}, ptr ${box}`);
+        } else {
+          f.ins(`  store ${ilty} ${val}, ptr ${box}`);
+        }
+      }
+      f.br(endB);
+      f.startBlock(noneB);
+      f.br(endB);
+      f.startBlock(endB);
+      const out = f.reg();
+      f.ins(`  ${out} = phi ptr [ null, %${noneB} ], [ ${box}, %${someB} ]`);
+      f.ins(`  ret ptr ${out}`);
       this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
       return;
     }
@@ -8628,8 +8664,6 @@ export class Generator {
       f.ins(`  ${addr} = getelementptr i8, ptr %v, i64 ${offset * 8}`);
       const val = f.reg();
       f.ins(`  ${val} = load ${lty}, ptr ${addr}`);
-      if (deep && slotTy.k === 'opt' && (isAggType(slotTy.inner) || isVecTy(slotTy.inner))) throw new BackendRefusal('clone of an optional holding an aggregate is not in the llvm backend yet');
-      if (deep && slotTy.k === 'opt' && containsBareDyn(slotTy.inner)) throw new BackendRefusal('clone of an optional holding a trait object is not in the llvm backend yet');
       const dynSlot = slotTy.k === 'dyn';
       const copied = copies(slotTy) || dynSlot ? f.reg() : val;
       if (copies(slotTy)) f.ins(`  ${copied} = call ptr @${this.cloneName(slotTy, deep)}(ptr ${val})`);
@@ -13469,7 +13503,11 @@ FnGen.prototype.coreCall = function (e, name) {
       this.ins(`  ${r} = call ptr @${this.g.at(e, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
       return new V('ptr', r, v.ruuTy, v.ty);
     }
-    if (v.ty && v.ty.k === 'opt') refuse('of an optional is not in the llvm backend yet');
+    if (v.ty && v.ty.k === 'opt') {
+      const r = this.reg();
+      this.ins(`  ${r} = call ptr @${this.g.at(e, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
+      return new V('ptr', r, v.ruuTy, v.ty);
+    }
     return v; // ints, floats, bool, string and decimal are immutable values
   }
   if (name === 'core::ok') {
