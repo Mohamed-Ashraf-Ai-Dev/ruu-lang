@@ -73,6 +73,15 @@ pub trait Div {
 pub trait Rem {
   fn rem(self, o: Self) -> Self;
 }
+
+// Equality, for a type whose equality is its own rule: a complex number kept normalised, a money type
+// that rounds to the cent, a string compared without case. The operator means the method, so a == b
+// is a.eq(b) and a != b is its negation - != is never a second method, so a type cannot be given two
+// ways to disagree with itself. The method must answer for EVERY pair of values of the type: an
+// equality that can trap is unusable in a match arm, and a match arm is half of why this exists.
+pub trait Eq {
+  fn eq(self, o: Self) -> bool;
+}
 `;
 
 export default PRELUDE;

@@ -870,6 +870,14 @@ export class Checker {
     if(['JoinInt64','SenderInt64','ReceiverInt64','AtomicInt64','MutexInt64','FutureInt64','TaskInt64','AtomicBool','SenderString','ReceiverString','SenderBytes','ReceiverBytes'].includes(target.name))return void this.err('E0800','opaque concurrency types cannot have user impl blocks',it);
     if (target.k === 'err') return;
     if (target.k !== 'named' && target.k !== 'prim') return void this.err('E0223', 'impl blocks are only supported for structs, enums and primitive types', it);
+    // `Eq` ON A PRIMITIVE IS REFUSED, and the refusal says why: structural equality on an `int64` is
+    // its value, so letting a program redefine it would let two equal numbers compare unequal - which
+    // does not give a type its own meaning, it breaks arithmetic. Its own class of refusal rather
+    // than a generic one, so a reader who tries it is told the rule and not that the trait is
+    // unknown. Nothing is registered, so `1 == 1` keeps meaning what it means.
+    if (it.trait?.name === 'Eq' && target.k === 'prim') {
+      return void this.err('E0247', `'Eq' cannot be implemented for the primitive type '${target.name}': its equality is its value, so redefining it would let two equal numbers compare unequal. Implement Eq on a struct or an enum, where equality is your own rule`, it.trait);
+    }
     it.targetTy = target;
     const saved = this.selfType;
     this.selfType = target;
@@ -2903,6 +2911,32 @@ export class Checker {
       } else if (this.containsSecret(lt)) {
         this.err('E0301', "values containing a 'secret' cannot be compared with '=='; use crypto::secret_eq", n);
       } else if (lt.k === 'fn') this.err('E0201', 'functions cannot be compared', n);
+      // A USER `==`. A type that implements Eq answers for itself: the node is rewritten into that
+      // call - `a == b` becomes `a.eq(b)` - the way `a + b` becomes `a.add(b)`, so no backend learns
+      // that equality can be overloaded. `!=` is THE NEGATION OF THE SAME CALL and never a second
+      // method: a type cannot be given two ways to disagree with itself, so the `!` is written here.
+      //
+      // `fn eq(self, o: Self) -> bool` MUST ANSWER FOR EVERY PAIR of values of the type. A `==` that
+      // can trap is unusable in a match arm, and a match arm is half of why this exists. A type that
+      // implements Eq is also ASSERTING ITS EQUALITY IS AN EQUIVALENCE RELATION - reflexive,
+      // symmetric, transitive - and a collection that keys on equality (Map) is entitled to assume
+      // so. That cannot be checked while compiling, so it is a contract the type author takes on; it
+      // is written here because the assumption is real whether or not it is written down.
+      //
+      // Structural comparison is the fall-through when no impl exists, so nothing that compiled
+      // before this changes meaning: only a type that declares the impl is consulted.
+      if (lt.k === 'named' && this.implements(lt, 'Eq')) {
+        const call = {
+          type: 'Call', line: n.line, col: n.col, file: n.file,
+          callee: { type: 'Field', object: n.left, name: 'eq', line: n.line, col: n.col, file: n.file },
+          args: [n.right],
+        };
+        const node = op === '!=' ? { type: 'Unary', op: '!', operand: call, line: n.line, col: n.col, file: n.file } : call;
+        const t = this.expr(node, null);
+        for (const k of Object.keys(n)) delete n[k];
+        Object.assign(n, node);
+        return prim('bool');
+      }
       return prim('bool');
     }
     if (COMPARE.has(op)) {
