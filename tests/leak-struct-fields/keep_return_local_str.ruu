@@ -1,0 +1,25 @@
+// The same callee as keep_return_str but built in a LOCAL and returned by name: the callee makes the
+// string itself, stores it into the struct's field, and returns the binding. The return proof already
+// accepted the local (the field is fresh), but it dropped the literal's field list on the way out, so
+// the caller took the block and freed no field and the string buffer leaked once per iteration.
+// keep_return_str is the parameter-side sibling and stays refused on purpose.
+struct Box {
+  s: string,
+}
+
+fn keep(i: int64) -> Box {
+  let s = "k" + to_string(i);
+  let b = Box { s: s };
+  return b;
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let b = keep(i);
+    acc = acc + (len(b.s) as int64);
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}

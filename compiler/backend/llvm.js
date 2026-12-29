@@ -2900,7 +2900,7 @@ function proveReturnedLocal0(g, fnDecl, name, depth) {
   };
   scan(fnDecl.body);
   if (binds !== 1 || !init) return null;
-  let tyName = null;
+  let tyName = null, litFields = null;
   if (init.type === 'StructLit' && init.ty && init.ty.k === 'named') {
     tyName = init.ty.name;
     for (const f of init.fields ?? []) {
@@ -2915,6 +2915,11 @@ function proveReturnedLocal0(g, fnDecl, name, depth) {
       if (rendered === 'string' && staticStringValue(g, null, f.value)) continue;
       if (!freshFieldValue(g, f.value, depth)) return null;
     }
+    // The field list this local was built from, carried out so the caller frees exactly the fields
+    // the literal path would have handed it. The walk below still has to pass: a non-scalar field
+    // assigned after the binding refuses the whole local, so a proven local's fields are still the
+    // literal's fields at the return.
+    litFields = init.fields ?? [];
   } else if (init.type === 'Call' && init.callee?.type === 'Path' && Array.isArray(init.callee.segments)) {
     const sub = freshStructReturn(g, declOrCount(g, qkey(g, init.callee.segments), 'freshStructReturn/init'), depth + 1);
     if (!sub) return null;
@@ -2965,7 +2970,7 @@ function proveReturnedLocal0(g, fnDecl, name, depth) {
     }
   };
   walk(fnDecl.body);
-  return ok ? { tyName } : null;
+  return ok ? { tyName, litFields } : null;
 }
 
 // `return s.f` where `s` is a local this body built fresh and `f` is an aggregate field. Field-
@@ -3695,6 +3700,7 @@ function freshStructReturn0(g, fnDecl, depth = 0, blockOnly = false) {
   if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
   if (!rets.length) return null;
   let ty = null, litFields = null, names = null, sawNonLiteral = false;
+  let ownedFields = null, ownedNames = null;
   for (const r of rets) {
     // Three fresh shapes: a literal (the block is built here), a local this body built fresh and
     // never handed out (proveReturnedLocal), and a call to a callee this same proof clears.
@@ -3721,7 +3727,21 @@ function freshStructReturn0(g, fnDecl, depth = 0, blockOnly = false) {
       }
       if (ty === null) ty = pr.tyName;
       else if (ty !== pr.tyName) return null;
-      litFields = null; names = null; sawNonLiteral = true;
+      // A LOCAL BOUND TO A LITERAL CARRIES THAT LITERAL'S FIELD LIST. proveReturnedLocal refused the
+      // local unless every non-scalar field is fresh and no non-scalar field was assigned after the
+      // binding, so the fields the literal path would have handed over are still what the local holds
+      // at the return. Without this the caller took the block and freed no field: `let s = "k" +
+      // to_string(i); let b = Box { s: s }; return b;` cost 1.00 block / 6.93 B a call while the
+      // identical literal return was flat.
+      if (pr.litFields) {
+        if (sawNonLiteral) { litFields = null; ownedFields = null; continue; }
+        const pfs = pr.litFields;
+        const pns = pfs.map((f) => f.name).sort().join(',');
+        if (names === null) { names = pns; litFields = pfs; ownedFields = pfs; } else if (names !== pns) return null;
+        if (blockOnly) { litFields = null; ownedFields = null; }
+        continue;
+      }
+      litFields = null; ownedFields = null; names = null; sawNonLiteral = true;
       continue;
     }
     if (r && r.type === 'Field' && r.object?.type === 'Path' && r.object.segments?.length === 1) {
@@ -3755,7 +3775,7 @@ function freshStructReturn0(g, fnDecl, depth = 0, blockOnly = false) {
       if (!sub) return null;
       if (ty === null) ty = sub.tyName;
       else if (ty !== sub.tyName) return null;
-      litFields = null; names = null; sawNonLiteral = true;
+      litFields = null; ownedFields = null; names = null; sawNonLiteral = true;
       continue;
     }
     if (!r || r.type !== 'StructLit' || !r.ty || r.ty.k !== 'named') return null;
@@ -3765,17 +3785,18 @@ function freshStructReturn0(g, fnDecl, depth = 0, blockOnly = false) {
     const ns = fs.map((f) => f.name).sort().join(',');
     // A non-literal return has no fields to read, so a literal after one contributes none either:
     // the caller then frees fields from the struct definition, which covers every return path.
-    if (sawNonLiteral) { litFields = null; continue; }
+    if (sawNonLiteral) { litFields = null; ownedFields = null; continue; }
     if (names === null) { names = ns; litFields = fs; } else if (names !== ns) return null;
     // THE BLOCK IS THE CALLEE'S WHATEVER ITS FIELDS POINT AT. A caller that only needs to know
     // whether the BLOCK is safe to take asks this and nothing else; the field question is asked
     // separately, by ownedStructFieldFrees, where the answer decides a free and not a clone.
-    if (blockOnly) { litFields = null; continue; }
+    if (blockOnly) { litFields = null; ownedFields = null; continue; }
     // Only an aggregate field can carry a block out of the callee. A scalar field is a copy of a
     // number, so it needs no freshness proof - requiring one rejected every literal whose fields
     // were computed values, which is most of them.
     let info = null;
     try { info = g.structInfo(r.ty.name); } catch { info = null; }
+    const ownedHere = [];
     for (const f of fs) {
       // The struct definition's field type can be unresolved in this pass, so fall back to the
       // literal value's own resolved type: a field with no type at all then stays non-scalar.
@@ -3786,10 +3807,17 @@ function freshStructReturn0(g, fnDecl, depth = 0, blockOnly = false) {
       // A string field that owns nothing is not a freshness question. The callee still built exactly
       // one block - the struct - so the caller may take that block instead of cloning it.
       if (rendered === 'string' && staticStringValue(g, null, f.value)) continue;
-      if (!freshFieldValue(g, f.value, depth)) return null;
+      // A BORROWED FIELD DOES NOT REFUSE THE BLOCK. The block is the callee's whatever its fields
+      // point at: the literal allocates it here, and a field holding a parameter's string is an alias
+      // into a block the caller owns, not a second owner. The borrowed field is left out of
+      // ownedFields, and ownedStructFieldFrees frees only the fields it is handed.
+      if (freshFieldValue(g, f.value, depth)) { ownedHere.push(f); continue; }
     }
+    const ons = ownedHere.map((f) => f.name).sort().join(',');
+    if (ownedFields === null) { ownedFields = ownedHere; ownedNames = ons; }
+    else if (ownedNames !== ons) ownedFields = null;
   }
-  return { tyName: ty, litFields };
+  return { tyName: ty, litFields, ownedFields };
 }
 
 // A call that hands back a Vec the caller owns. Every return is either a local this body built
@@ -10004,7 +10032,7 @@ class FnGen {
             // free was registered: the walk was reading main's body for a local of mk.
             const inCallee = (f) => (proof && callee?.name ? withCtx(this.g, callee.name, f) : f());
             st.freeStructFields = proof && proof.litFields
-              ? inCallee(() => ownedStructFieldFrees(this.g, proof.tyName, proof.litFields, st.name, scope2, bc2, true))
+              ? inCallee(() => ownedStructFieldFrees(this.g, proof.tyName, proof.ownedFields ?? proof.litFields, st.name, scope2, bc2, true))
               : ownedStructFieldFreesFromType(this.g, proofTy ?? st.init.ty.name, st.name, scope2, bc2);
             // Every borrow of this local was just proven non-retaining, so the exit-free emitters'
             // borrowedLocals skip no longer applies to it.

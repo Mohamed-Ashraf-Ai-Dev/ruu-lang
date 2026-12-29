@@ -1,0 +1,22 @@
+// The literal-return control for keep_return_local_str: the same callee with `return Box { s: s }`.
+// This one was already flat, and it is here so a change to the local path cannot quietly make the
+// literal path cost something.
+struct Box {
+  s: string,
+}
+
+fn keep(i: int64) -> Box {
+  let s = "k" + to_string(i);
+  return Box { s: s };
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let b = keep(i);
+    acc = acc + (len(b.s) as int64);
+    i += 1;
+  }
+  print("acc " + to_string(acc));
+}
