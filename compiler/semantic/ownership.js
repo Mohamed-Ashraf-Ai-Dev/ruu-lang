@@ -1407,11 +1407,28 @@ export class Ownership {
         e.args.forEach((a, j) => {
           if (!stored.has(j)) return;
           const bare = a && a.type === 'Borrow' ? a.operand : a;
-          if (!bare || bare.type !== 'Path' || bare.segments?.length !== 1) return;
-          const b = this.locals.get(bare.segments[0]);
-          if (!b || !b.isParam || b.isRef) return;
+          const named = bare && bare.type === 'Path' && bare.segments?.length === 1 ? bare.segments[0] : null;
+          if (named) {
+            const b = this.locals.get(named);
+            if (b && b.isParam && !b.isRef) {
+              this.report('E0703',
+                `cannot hand a reference to '${named}' to '${segs.join('::')}', which stores it in a container: it is a parameter this call owns, so it dies when the call returns and the container would hold a dead reference`,
+                a);
+              return;
+            }
+          }
+          // THE BORROW CAN TRAVEL THROUGH A LOCAL FIRST. `let b: &P = &p; stash(b, out);` hands the
+          // helper a path to a local, not a borrow literal, so the test above - which asks whether
+          // the ARGUMENT names a parameter - never sees the parameter at all: measured accepted at
+          // 87963937f while `stash(&p, out)` in the same position is refused. frameBorrow resolves a
+          // local back to the place it borrows, which is the question this rule is actually asking:
+          // does the reference the callee stores point into a value THIS call owns and drops?
+          const origin = this.frameBorrow(a);
+          if (!origin || !origin.place) return;
+          const root = this.locals.get(origin.place.split('.')[0]);
+          if (!root || !root.isParam || root.isRef) return;
           this.report('E0703',
-            `cannot hand a reference to '${bare.segments[0]}' to '${segs.join('::')}', which stores it in a container: it is a parameter this call owns, so it dies when the call returns and the container would hold a dead reference`,
+            `cannot hand a reference to '${origin.place}' to '${segs.join('::')}', which stores it in a container: it is a parameter this call owns, so it dies when the call returns and the container would hold a dead reference`,
             a);
         });
       }
