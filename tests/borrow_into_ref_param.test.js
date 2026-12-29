@@ -71,6 +71,27 @@ test('a borrow that travels through a local still reaches the storing helper, an
   }
 });
 
+test('a borrow of a frame local that reaches the storing helper is refused, and the wrong answer cannot be produced', () => {
+  // At 87963937f this compiled and llvm printed `read 1` where the interpreter printed `read 7`.
+  // The refusal is the fix in the only sense that matters here: the program does not build, so the
+  // wrong value is unreachable. Both shapes are here - the local itself and a field of it - because
+  // the field version gave the right answer by luck and a differential would have called it clean.
+  for (const file of ['local_through_helper.ruu', 'local_field_through_helper.ruu']) {
+    const r = ruu('check', file);
+    assert.notEqual(r.status, 0, `${file} must be refused: it hands a dead frame to the caller`);
+    assert.match(r.stderr, /error\[E0703\]/, `${file}: expected E0703\n${r.stderr}`);
+    assert.match(r.stderr, /borrows a place this call owns/, `${file}: the message must say why\n${r.stderr}`);
+  }
+});
+
+test('the completion does not refuse a container this frame owns', () => {
+  // The destination argument is a local Vec, not a reference parameter, so nothing outlives the
+  // frame and the store is legal. This is the control that keeps the rule from widening.
+  const r = ruu('run', 'own_container_helper.ruu');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'inside 7');
+});
+
 test('the two destinations that were already refused still are', () => {
   for (const file of ['returned_store.ruu', 'module_var.ruu']) {
     const r = ruu('check', file);

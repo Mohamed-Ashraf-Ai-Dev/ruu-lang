@@ -1417,18 +1417,33 @@ export class Ownership {
               return;
             }
           }
-          // THE BORROW CAN TRAVEL THROUGH A LOCAL FIRST. `let b: &P = &p; stash(b, out);` hands the
-          // helper a path to a local, not a borrow literal, so the test above - which asks whether
-          // the ARGUMENT names a parameter - never sees the parameter at all: measured accepted at
-          // 87963937f while `stash(&p, out)` in the same position is refused. frameBorrow resolves a
-          // local back to the place it borrows, which is the question this rule is actually asking:
-          // does the reference the callee stores point into a value THIS call owns and drops?
+          // THE BORROW CAN TRAVEL THROUGH A LOCAL FIRST, AND THE PLACE IT BORROWS CAN BE ANY PLACE
+          // THIS FRAME OWNS. `let b: &P = &p; stash(b, out);` hands the helper a path to a local, so
+          // the test above - which asks whether the ARGUMENT names a parameter - never sees the
+          // parameter. And `let q = P { n: 7 }; stash(&q, out);` borrows a frame LOCAL, which the
+          // parameter test never sees either: measured ACCEPTED at 87963937f, and the caller's read
+          // of it printed `read 1` on llvm where the interpreter printed `read 7` - a wrong answer,
+          // not a leak. frameBorrow resolves a local back to the place it borrows, which is the
+          // question this rule is actually asking: does the reference the callee stores point into a
+          // value THIS call owns and drops?
+          //
+          // THE DESTINATION MUST OUTLIVE THIS FRAME, or there is nothing to refuse. `let v =
+          // Vec::new(); stash(&q, &mut v);` stores a borrow of a frame local in a container this
+          // frame owns, and both die together - legal, and it must stay legal. That is the
+          // Field-branch rule's shape: paramReached names the destination that escapes, paramRoot
+          // the one that dies here. So the refusal needs both halves.
+          // The stored set names the REFERENCE parameters, not the container, so the container is
+          // whichever OTHER argument is a reference parameter of this frame - the one destination
+          // that outlives the call. `let v = Vec::new(); stash(&q, &mut v)` has none, and stays
+          // legal.
+          const escapes = e.args.some((x, k) => k !== j && !!this.paramReached(x));
+          if (!escapes) return;
           const origin = this.frameBorrow(a);
           if (!origin || !origin.place) return;
           const root = this.locals.get(origin.place.split('.')[0]);
-          if (!root || !root.isParam || root.isRef) return;
+          if (!root || root.isGlobal || root.isRef) return;
           this.report('E0703',
-            `cannot hand a reference to '${origin.place}' to '${segs.join('::')}', which stores it in a container: it is a parameter this call owns, so it dies when the call returns and the container would hold a dead reference`,
+            `cannot hand a reference to '${origin.place}' to '${segs.join('::')}', which stores it in a container: it borrows a place this call owns, so it dies when the call returns and the container would hold a dead reference`,
             a);
         });
       }
