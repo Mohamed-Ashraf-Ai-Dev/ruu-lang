@@ -33,18 +33,27 @@ DUMP=/sdcard/ruu-enroll.xml
 say() { echo "$*"; }
 die() { echo "ENROLL FAILED: $*"; exit 1; }
 
-# The bounds centre of the first node whose text or resource id contains $1, or nothing.
+# The bounds centre of a node whose text or resource id contains $1, or nothing.
 # uiautomator writes one line of XML; a node looks like
 #   <node ... text="Fingerprint" resource-id="android:id/title" bounds="[48,1408][1032,1560]" ... />
+#
+# EVERY match is considered, not just the first. On the image used by dispatch 52546704337 the text
+# "Fingerprint" appeared first on a line whose node carried no usable bounds - a header or a
+# non-clickable label - and taking line 1 reported "on screen but has no bounds" while the tappable
+# row was two lines further down. A node with zero-area bounds is the same case and is skipped for
+# the same reason: a tap at the centre of a zero-width box lands on nothing.
 center_of() {
-  local want="$1" xml="$2"
-  local line
-  line=$(printf '%s' "$xml" | tr '>' '>\n' | grep -F "$want" | head -1)
-  [ -n "$line" ] || return 1
-  printf '%s' "$line" | sed -nE 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/p' | {
-    read -r x1 y1 x2 y2 || exit 1
-    echo "$(( (x1 + x2) / 2 )) $(( (y1 + y2) / 2 ))"
-  }
+  local want="$1" xml="$2" line xy
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    xy=$(printf '%s' "$line" | sed -nE 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/p')
+    [ -n "$xy" ] || continue
+    set -- $xy
+    [ "$3" -gt "$1" ] && [ "$4" -gt "$2" ] || continue
+    echo "$(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 ))"
+    return 0
+  done <<< "$(printf '%s' "$xml" | sed 's/></>\n</g' | grep -F "$want")"
+  return 1
 }
 
 dump() {

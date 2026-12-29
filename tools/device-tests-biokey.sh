@@ -122,15 +122,23 @@ say "== permissions this APK declares:"
 # AN ENROLLED FINGERPRINT IS OPTIONAL AND ASKED FOR BY NAME. An emulator boots with nothing
 # enrolled, so the prompt answers "unavailable" - a real answer, and the one this row reports by
 # default. RUU_BIOMETRIC_ENROLL=1 drives tools/device-biometric-enroll.sh first, so the success path
-# (a key that seals and opens) can be exercised. A failed enrollment is a NOTE and not a FAIL: the
-# row still measures the prompt's answer, and a setup step that breaks should not erase a
-# measurement - it should say it did not happen.
+# (a key that seals and opens) can be exercised.
+#
+# WHEN THE ENROLMENT IS ASKED FOR BY NAME AND DOES NOT HAPPEN, THIS IS A PRECONDITION (exit 2), NOT
+# A NOTE. Dispatch 52546704337 asked for it, the enrolment died at the Settings entry, and the run
+# went on to measure the unenrolled state and report the APP as RED - the same answer as the
+# unenrolled run, presented as a new failure. A run that exists to answer "does create succeed once
+# a print is enrolled" has measured nothing about that question when no print was enrolled, and the
+# hook's PRECONDITION arm says so in words. The unenrolled measurement is not lost: it is what
+# tools/device-tests-biokey.sh reports when RUU_BIOMETRIC_ENROLL is not set, which is the run that
+# should carry it.
 if [ "${RUU_BIOMETRIC_ENROLL:-0}" = "1" ]; then
   say "== enrolling a fingerprint first (RUU_BIOMETRIC_ENROLL=1)"
   if bash "$(dirname "$0")/device-biometric-enroll.sh" 2>&1 | tee -a "$LOG"; then
     say "   enrollment driven; whether it took is the program's answer below"
   else
-    say "NOTE: the fingerprint enrollment did not complete, so the prompt will most likely answer 'unavailable'. The measurement below still stands."
+    say "PRECONDITION the fingerprint enrollment did not complete, so this run could not measure the enrolled path at all: the prompt would only answer 'unavailable' again, which is the unenrolled run's answer and not a second measurement. Fix tools/device-biometric-enroll.sh or drop RUU_BIOMETRIC_ENROLL to report the unenrolled answer."
+    verdict; exit 2
   fi
 fi
 
