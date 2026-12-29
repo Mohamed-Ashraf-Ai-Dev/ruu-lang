@@ -10789,10 +10789,19 @@ class FnGen {
         // store path maintains says whether the header the slot still holds is one this block
         // built, so a slot that was handed a borrow frees nothing.
         if (s.varOwnVecEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, ownFlag: true, ownVec: true });
-        // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
-        // if the shallow branch is written first it takes the free and every inner block becomes
-        // unreachable - 112 bytes an iteration that only leak_zero's vecvec case can see. The
-        // order below is load-bearing: do not reorder it as a tidy-up.
+        // A Vec local is in one of two DISJOINT families and never in both, so the ladder below is
+        // not deciding a precedence question between them. An ASSIGNED local gets the store-flag
+        // family (this line: ownEnd, varOwnString, varOwnFields); an UNASSIGNED one gets the
+        // static-plan family (the branches under it: atEnd, deep, elems, elemFields). The families
+        // cannot overlap because the two guards that open each block point in opposite directions:
+        // freeVecDeepAtEnd is refused for a name that is assigned (`!assignsName(...)`, 8,963) and
+        // varOwnVecEnd is only set inside `if (st.name && assignsName(...))` (9,132). Reading the
+        // ladder on its own suggests the opposite - that a Vec<Vec<...>> qualifying for both is
+        // what the order protects - and it is not; the guard is. WITHIN the static-plan family the
+        // order IS load-bearing, and for the reason each branch gives: deep beats shallow, and the
+        // element plans beat both, or every block under the one that ran becomes unreachable - 112
+        // bytes an iteration that only leak_zero's vecvec case can see. Do not reorder those as a
+        // tidy-up.
         else if (s.freeVecDeepAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, deep: true });
         // The element free also beats the shallow one, for the same reason as the deep one: a
         // Vec<S> that qualifies for the header-only free would leave every element block behind.
