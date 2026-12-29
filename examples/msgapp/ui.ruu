@@ -248,13 +248,14 @@ pub fn screen_identity(u: &Ui, fm: &kittext::Metrics) -> kit::Box {
     some(me) => { code = me.pub_hex; }
     none => { code = "(لا يوجد مفتاح بعد)"; }
   }
-  var i: int64 = 0;
-  while i < 64 && i < string::char_len(code) as int64 {
-    var r = text_box(slice16(code, i), ON_PRIMARY_CONT(), 18);
-    r.main_size = kit::fixed(S(u, 24));
-    kit::add(&mut panel, r);
-    i += 16;
-  }
+  // One wrapped paragraph, not four rows of sixteen characters. kittext::wrap_leaf breaks at a
+  // space and hard-breaks a word that has none, which are exactly the two shapes this box holds:
+  // a 64-character public key, which is one unbroken word, and the sentence that says there is no
+  // key yet, which must break between its words. The panel hugs what it is given, so it is as tall
+  // as the key is long instead of being sized for the longest key it might ever hold.
+  var key_box = text_box(code, ON_PRIMARY_CONT(), 18);
+  kittext::wrap_leaf(&mut key_box, fm, S(u, 260));
+  kit::add(&mut panel, key_box);
   var panel_wrap = kit::box_col(0, kit::pad2(S(u, 24), 0));
   panel_wrap.cross_size = kit::fill(1);
   kit::add(&mut panel_wrap, panel);
@@ -282,11 +283,6 @@ pub fn screen_identity(u: &Ui, fm: &kittext::Metrics) -> kit::Box {
   kit::add(&mut actions, text_button(u, "دعوة صديق جديد", 11));
   kit::add(&mut col, actions);
   return col;
-}
-
-fn slice16(s: string, at: int64) -> string {
-  let part = string::slice(s, at as uint64, (at + 16) as uint64);
-  match part { Ok(x) => { return x; } Err(e) => { return ""; } }
 }
 
 // The approved vocabulary, reused: a title block at the top, containers at radius 24 with 20dp
