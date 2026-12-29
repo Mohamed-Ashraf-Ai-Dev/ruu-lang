@@ -88,6 +88,14 @@ pub trait Mul {
 pub trait Eq {
   fn eq(self, o: Self) -> bool;
 }
+
+// A total order on a type, for the library functions that sort and search: cmp returns a negative
+// number when self comes before o, zero when they are equal in that order, and a positive number
+// when it comes after. It must answer for every pair of values, and it must be consistent - a
+// comparator that answers differently for the same pair makes a sort's result arbitrary.
+pub trait Ord {
+  fn cmp(&self, o: Self) -> int64;
+}
 `;
 
 export default PRELUDE;
