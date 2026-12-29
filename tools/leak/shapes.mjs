@@ -11,6 +11,12 @@ const stringLenSum = (n) => { let total = 0; for (let i = 0; i < n; i++) total +
 // The sum of the decimal digit counts of 0..n-1, which is what a fixture that prints len(to_string(i)) accumulates.
 const digitSum = (n) => { let total = 0; for (let i = 0; i < n; i++) total += String(i).length; return total; };
 
+// A FIXTURE MUST PRINT ITS OWN n OR ITS ROW READS AS "DID NOT RUN". The gate judges a row vacuous
+// unless the program prints a `done ` line carrying the last argument it was given
+// (tools/leak-check.mjs:194). A first cut of the tuple and json probes printed only their accumulator,
+// and all three rows read THE SHAPE DID NOT RUN with the right numbers printed beside them - which is
+// the rule working: a row cannot pass by printing nothing, and a fixture that changes what it prints
+// changes whether its row is a measurement at all.
 export const SHAPES = [
   // EVERY ROW IS MEASURED AT AN n WHERE THE PEAK-RSS WITNESS CAN RESOLVE A LEAK. One page of RSS swing
   // is PAGE_SWING_BYTES (tools/leak/verdict.mjs), so a row's witness resolution is that page over its
