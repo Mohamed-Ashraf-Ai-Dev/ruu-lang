@@ -57,6 +57,10 @@ struct StrSet {
 pub trait Add {
   fn add(self, o: Self) -> Self;
 }
+
+pub trait Sub {
+  fn sub(self, o: Self) -> Self;
+}
 `;
 
 export default PRELUDE;

@@ -1284,7 +1284,7 @@ fn main() {
 A TYPE CAN DEFINE AN OPERATOR. `impl Add for V { fn add(self, o: V) -> V { ... } }` makes `a + b`
 mean `a.add(b)`: `Add` is a trait in the prelude, the impl is an ordinary impl, and the operator is
 rewritten into the method call before any backend sees it, so `a + b` costs the same as the call you
-would have written by hand. Only `Add` is defined today, and only for a struct that implements it -
+would have written by hand. `Add` and `Sub` are defined today, and only for a struct that implements them -
 the built-in operators on numbers, strings and collections are unchanged, and an operator on a type
 without the impl is still E0201.
 

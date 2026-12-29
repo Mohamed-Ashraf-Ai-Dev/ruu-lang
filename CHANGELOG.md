@@ -4,8 +4,8 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased
 
-- **A type can define `+`.** `impl Add for V { fn add(self, o: V) -> V }` makes `a + b` mean
-  `a.add(b)`. Before this, `impl Add for V` was refused with "unknown trait 'Add'" (E0101) and the
+- **A type can define `+` and `-`.** `impl Add for V { fn add(self, o: V) -> V }` makes `a + b` mean
+  `a.add(b)`, and `impl Sub for V` does the same for `a - b`. Before this, `impl Add for V` was refused with "unknown trait 'Add'" (E0101) and the
   operator with "operator '+' cannot be applied to V and V" (E0201), so a complex number, a matrix, a
   money type or a fixed-point type could only be written as `add(a, b)`. Measured on the interpreter,
   `js`, `llvm` and `wasm`: (3+4i) + (1-2i) prints 4 and 2 - the answer a reader checks in his head.
