@@ -1,9 +1,11 @@
 // A shadow rebuild allocates nothing: the site table at two iteration counts, on the shadow probe.
 //
-// gfx::shadow_round_rect caches ONE shadow, keyed on the five numbers that decide its pixels. Two
-// cards of different sizes alternate through that cache, so both rebuild on every frame. That is a
-// deliberate time cost and it must not be a memory cost: the silhouette, the horizontal scratch and
-// the blurred result are module buffers that grow once and are refilled in place.
+// gfx::shadow_round_rect caches a few shadows, keyed on the five numbers that decide their pixels. Six
+// cards of different sizes are one more than the cache holds, so the cache alternates and every card
+// rebuilds on every frame. That is a deliberate time cost and it must not be a memory cost: the
+// silhouette, the horizontal scratch and the blurred result are module buffers that grow once and are
+// refilled in place. The probe's card count must stay one greater than the cache's slot count, or it
+// stops rebuilding and this test stops measuring anything.
 //
 // Before the fix each rebuild allocated all three (plus the kernel tables) and the process grew by
 // about 4.9 MB a frame: tests/kit/text_default/shadow_repro.ruu at 200 frames was 20,008 KB with one
@@ -48,7 +50,7 @@ function build(iters, out) {
   const src = join(dir, `shadow${iters}.ruu`);
   const text = readFileSync(join(root, 'tests/kit/text_default/shadow_repro.ruu'), 'utf8');
   assert.match(text, /var ITERS: int64 = 1;/, 'the iteration count line is in the probe, once');
-  assert.match(text, /var NCARDS: int64 = 2;/, 'the probe draws two cards, the case that rebuilds every frame');
+  assert.match(text, /var NCARDS: int64 = 6;/, 'the probe draws six cards, one more than the cache holds: the case that rebuilds every frame');
   writeFileSync(src, text.replace('var ITERS: int64 = 1;', `var ITERS: int64 = ${iters};`));
   const r = spawnSync(process.execPath, [ruu, 'build', src, '--backend=llvm',
     `--module-root=${join(root, 'compiler/stdruu')}`, `--module-root=${join(root, 'engine/gpu')}`,
@@ -84,10 +86,10 @@ test('a shadow rebuild allocates nothing: the site table at two frame counts', {
   const out1 = run(bin1);
   const out2 = run(bin2);
 
-  // It drew, on both runs, with both cards: zero allocations would otherwise be the zero of a probe
+  // It drew, on both runs, with all six cards: zero allocations would otherwise be the zero of a probe
   // that drew nothing.
-  assert.match(out1, new RegExp(`^frames ${N} cards 2$`, 'm'), out1);
-  assert.match(out2, new RegExp(`^frames ${N * 2} cards 2$`, 'm'), out2);
+  assert.match(out1, new RegExp(`^frames ${N} cards 6$`, 'm'), out1);
+  assert.match(out2, new RegExp(`^frames ${N * 2} cards 6$`, 'm'), out2);
 
   const t1 = table(out1);
   const t2 = table(out2);

@@ -50,3 +50,20 @@ A host build with `--backend=llvm` is the same code the phone runs: the APK's `.
 that backend (`compiler/backend/apk/build_android.js`). What the host cannot tell you is anything
 about process start, dex load, or the wrapper - those need a device, and `tools/emu-perf.sh` is
 where that lives.
+
+## shadowslots.ruu — a screen, not a shape
+
+shadowbench measures one card; this one measures the screen those cards are on, because the shadow
+cache's problem was never one shadow. Ten cards in three sizes on a 1080x2400 canvas, drawn the way
+the app draws them, three ways round:
+
+    RUU_ZIG=/path/to/zig node bin/ruu.js build bench/draw/shadowslots.ruu --backend=llvm \
+      --module-root=engine/gpu --link=fb/shim_env.c --android-gfx --cap=args --cap=env --out=/tmp/slots
+    SHIM_W=1080 SHIM_H=2400 /tmp/slots/program              # hero, then a two-column grid
+    ORDER=alt  SHIM_W=1080 SHIM_H=2400 /tmp/slots/program   # strictly alternating sizes, the worst case
+    ORDER=same SHIM_W=1080 SHIM_H=2400 /tmp/slots/program   # one geometry ten times: a perfect cache
+
+It prints `stack_ms` (the app's five translucent layers, min of five frames), `prim_ms` (ten
+shadow_round_rect calls, min of five), and the first frame's ten per-draw milliseconds, so a mask
+rebuild is a number next to a blit instead of something inferred from a total. `keys=3 cards=10` is
+in the line on purpose: the question a slot count answers is how many keys a frame asks for.

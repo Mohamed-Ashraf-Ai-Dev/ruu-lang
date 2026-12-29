@@ -1586,26 +1586,224 @@ fn shadow_build(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int
   SHADOW_OK = true;
 }
 
+// ---- the shadow cache: four geometries, least recently used -------------------------------------
+//
+// THE KEY WAS ALREADY RIGHT; THE CAPACITY WAS NOT. This primitive caches a blurred mask per shadow and
+// held exactly one geometry, keyed on w, h, r, blur and colour - every input its pixels depend on. A
+// screen drawing ten cards in three sizes therefore rebuilt the gaussian for every card whose geometry
+// differed from the card drawn before it, and the app's own five-layer stack came out cheaper than the
+// primitive meant to replace it. bench/draw/shadowslots.ruu, 1080x2400, min of five frames, host shim:
+//
+//   ten cards, three sizes     the app's stack 21 ms   one slot 149 ms   four slots 2 ms
+//   same geometry ten times    the app's stack 44 ms   one slot  85 ms   four slots 6 ms
+//
+// The second line is why the slot count alone is not the whole story: with a perfect cache the one-slot
+// tree still costs 85 ms, because drawing a cached mask was a plot() per pixel until the commit before
+// this one. Four slots on that blit would have been 85 ms, not 2.
+//
+// FOUR IS THE MEASURED KEY COUNT, NOT A TUNING. The home screen asks for three card sizes and the dialog
+// for a fourth geometry; four slots covers that with nothing spare. A screen with more geometries still
+// rebuilds, and the number to watch is keys per frame, not slots.
+//
+// THE KEY IS EVERY INPUT THE PIXELS DEPEND ON: w, h, r, blur and colour. Colour and blur radius are in
+// it because they change the mask, and both vary per card on a real screen, so the key space is
+// unbounded and any fixed slot count is a bet on the screen that is drawing. Add a parameter to
+// shadow_round_rect and it belongs in the key, or one card's shadow is drawn from another card's mask,
+// which looks like a design choice rather than a bug.
+//
+// THE COST OF THE SLOTS IS MEMORY: four masks stay resident instead of one, and the largest measured
+// mask (the home card, 936x535 r40 blur20, padded by blur+2) is 980x579 pixels, about 2.3 MB. Four
+// large geometries is about 9 MB; the slots are only filled by geometries actually drawn.
+//
+// The copy and the blit are written out per slot because a borrow of a module-level Vec may not leave
+// the function that takes it (E0703): a builtin call may take the borrow, a user function may not.
+var SHADOW_CLOCK: int32 = 0;
+var SVALID0: bool = false;
+var SKW0: int32 = 0;
+var SKH0: int32 = 0;
+var SKR0: int32 = 0;
+var SKB0: int32 = 0;
+var SKC0: uint32 = 0;
+var SUSE0: int32 = 0;
+var SSW0: int32 = 0;
+var SSH0: int32 = 0;
+var SE0: int32 = 0;
+var SBUF0: Vec<uint32> = Vec::new();
+var SVALID1: bool = false;
+var SKW1: int32 = 0;
+var SKH1: int32 = 0;
+var SKR1: int32 = 0;
+var SKB1: int32 = 0;
+var SKC1: uint32 = 0;
+var SUSE1: int32 = 0;
+var SSW1: int32 = 0;
+var SSH1: int32 = 0;
+var SE1: int32 = 0;
+var SBUF1: Vec<uint32> = Vec::new();
+var SVALID2: bool = false;
+var SKW2: int32 = 0;
+var SKH2: int32 = 0;
+var SKR2: int32 = 0;
+var SKB2: int32 = 0;
+var SKC2: uint32 = 0;
+var SUSE2: int32 = 0;
+var SSW2: int32 = 0;
+var SSH2: int32 = 0;
+var SE2: int32 = 0;
+var SBUF2: Vec<uint32> = Vec::new();
+var SVALID3: bool = false;
+var SKW3: int32 = 0;
+var SKH3: int32 = 0;
+var SKR3: int32 = 0;
+var SKB3: int32 = 0;
+var SKC3: uint32 = 0;
+var SUSE3: int32 = 0;
+var SSW3: int32 = 0;
+var SSH3: int32 = 0;
+var SE3: int32 = 0;
+var SBUF3: Vec<uint32> = Vec::new();
+
 pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, blur: int32, color: uint32) {
   if w <= 0 || h <= 0 { return; }
   let e = blur + 2;
   let sw = w + 2 * e;
   let sh = h + 2 * e;
-  if !SHADOW_OK || SHADOW_W != w || SHADOW_H != h || SHADOW_R != r || SHADOW_BLUR != blur || SHADOW_COLOR != color {
-    shadow_build(w, h, r, blur, color, e, sw, sh);
-  }
-  var yy: int32 = 0;
-  while yy < sh {
-    let ry = y - e + yy;
-    if ry >= c.cy0 && ry < c.cy1 {
-      var xa = x - e;
-      var xb = x - e + sw;
-      if xa < c.cx0 { xa = c.cx0; }
-      if xb > c.cx1 { xb = c.cx1; }
-      if xb > xa {
-        img::blit_rect(&SHADOW_BUF, sw as int64, (xa - (x - e)) as int64, yy as int64, (xb - xa) as int64, 1, xa as int64, ry as int64);
-      }
+  // Which slot holds this geometry? Five integers compared one at a time, not a key string: a string
+  // built per draw allocates on every card, and the draw path allocates nothing - the site table in
+  // tests/shadow_cache_alloc.test.js is the assertion, and it caught exactly that when this cache was
+  // first written with a string key (eight allocations a card).
+  var slot: int32 = -1;
+  if SVALID0 && SKW0 == w && SKH0 == h && SKR0 == r && SKB0 == blur && SKC0 == color { slot = 0; }
+  else if SVALID1 && SKW1 == w && SKH1 == h && SKR1 == r && SKB1 == blur && SKC1 == color { slot = 1; }
+  else if SVALID2 && SKW2 == w && SKH2 == h && SKR2 == r && SKB2 == blur && SKC2 == color { slot = 2; }
+  else if SVALID3 && SKW3 == w && SKH3 == h && SKR3 == r && SKB3 == blur && SKC3 == color { slot = 3; }
+  if slot < 0 {
+    if !SHADOW_OK || SHADOW_W != w || SHADOW_H != h || SHADOW_R != r || SHADOW_BLUR != blur || SHADOW_COLOR != color {
+      shadow_build(w, h, r, blur, color, e, sw, sh);
     }
-    yy += 1;
+    // A slot that has never been used first, then the one drawn longest ago.
+    var s: int32 = -1;
+    if !SVALID0 { s = 0; }
+    else if !SVALID1 { s = 1; }
+    else if !SVALID2 { s = 2; }
+    else if !SVALID3 { s = 3; }
+    if s < 0 {
+      s = 0;
+      var oldest = SUSE0;
+      if SUSE1 < oldest { s = 1; oldest = SUSE1; }
+      if SUSE2 < oldest { s = 2; oldest = SUSE2; }
+      if SUSE3 < oldest { s = 3; }
+    }
+    let n = (sw as int64) * (sh as int64);
+    if s == 0 {
+      var i0: int64 = 0;
+      while i0 < n {
+        if (i0 as uint64) < SBUF0.len() { SBUF0[i0 as uint64] = SHADOW_BUF[i0 as uint64]; }
+        else { SBUF0.push(SHADOW_BUF[i0 as uint64]); }
+        i0 += 1;
+      }
+      SVALID0 = true; SKW0 = w; SKH0 = h; SKR0 = r; SKB0 = blur; SKC0 = color;
+      SSW0 = sw; SSH0 = sh; SE0 = e;
+    }
+    else if s == 1 {
+      var i1: int64 = 0;
+      while i1 < n {
+        if (i1 as uint64) < SBUF1.len() { SBUF1[i1 as uint64] = SHADOW_BUF[i1 as uint64]; }
+        else { SBUF1.push(SHADOW_BUF[i1 as uint64]); }
+        i1 += 1;
+      }
+      SVALID1 = true; SKW1 = w; SKH1 = h; SKR1 = r; SKB1 = blur; SKC1 = color;
+      SSW1 = sw; SSH1 = sh; SE1 = e;
+    }
+    else if s == 2 {
+      var i2: int64 = 0;
+      while i2 < n {
+        if (i2 as uint64) < SBUF2.len() { SBUF2[i2 as uint64] = SHADOW_BUF[i2 as uint64]; }
+        else { SBUF2.push(SHADOW_BUF[i2 as uint64]); }
+        i2 += 1;
+      }
+      SVALID2 = true; SKW2 = w; SKH2 = h; SKR2 = r; SKB2 = blur; SKC2 = color;
+      SSW2 = sw; SSH2 = sh; SE2 = e;
+    }
+    else if s == 3 {
+      var i3: int64 = 0;
+      while i3 < n {
+        if (i3 as uint64) < SBUF3.len() { SBUF3[i3 as uint64] = SHADOW_BUF[i3 as uint64]; }
+        else { SBUF3.push(SHADOW_BUF[i3 as uint64]); }
+        i3 += 1;
+      }
+      SVALID3 = true; SKW3 = w; SKH3 = h; SKR3 = r; SKB3 = blur; SKC3 = color;
+      SSW3 = sw; SSH3 = sh; SE3 = e;
+    }
+    slot = s;
+  }
+  SHADOW_CLOCK += 1;
+  if slot == 0 {
+    SUSE0 = SHADOW_CLOCK;
+    var y0: int32 = 0;
+    while y0 < SSH0 {
+      let ry0 = y - SE0 + y0;
+      if ry0 >= c.cy0 && ry0 < c.cy1 {
+        var xa0 = x - SE0;
+        var xb0 = x - SE0 + SSW0;
+        if xa0 < c.cx0 { xa0 = c.cx0; }
+        if xb0 > c.cx1 { xb0 = c.cx1; }
+        if xb0 > xa0 {
+          img::blit_rect(&SBUF0, SSW0 as int64, (xa0 - (x - SE0)) as int64, y0 as int64, (xb0 - xa0) as int64, 1, xa0 as int64, ry0 as int64);
+        }
+      }
+      y0 += 1;
+    }
+  }
+  else if slot == 1 {
+    SUSE1 = SHADOW_CLOCK;
+    var y1: int32 = 0;
+    while y1 < SSH1 {
+      let ry1 = y - SE1 + y1;
+      if ry1 >= c.cy0 && ry1 < c.cy1 {
+        var xa1 = x - SE1;
+        var xb1 = x - SE1 + SSW1;
+        if xa1 < c.cx0 { xa1 = c.cx0; }
+        if xb1 > c.cx1 { xb1 = c.cx1; }
+        if xb1 > xa1 {
+          img::blit_rect(&SBUF1, SSW1 as int64, (xa1 - (x - SE1)) as int64, y1 as int64, (xb1 - xa1) as int64, 1, xa1 as int64, ry1 as int64);
+        }
+      }
+      y1 += 1;
+    }
+  }
+  else if slot == 2 {
+    SUSE2 = SHADOW_CLOCK;
+    var y2: int32 = 0;
+    while y2 < SSH2 {
+      let ry2 = y - SE2 + y2;
+      if ry2 >= c.cy0 && ry2 < c.cy1 {
+        var xa2 = x - SE2;
+        var xb2 = x - SE2 + SSW2;
+        if xa2 < c.cx0 { xa2 = c.cx0; }
+        if xb2 > c.cx1 { xb2 = c.cx1; }
+        if xb2 > xa2 {
+          img::blit_rect(&SBUF2, SSW2 as int64, (xa2 - (x - SE2)) as int64, y2 as int64, (xb2 - xa2) as int64, 1, xa2 as int64, ry2 as int64);
+        }
+      }
+      y2 += 1;
+    }
+  }
+  else if slot == 3 {
+    SUSE3 = SHADOW_CLOCK;
+    var y3: int32 = 0;
+    while y3 < SSH3 {
+      let ry3 = y - SE3 + y3;
+      if ry3 >= c.cy0 && ry3 < c.cy1 {
+        var xa3 = x - SE3;
+        var xb3 = x - SE3 + SSW3;
+        if xa3 < c.cx0 { xa3 = c.cx0; }
+        if xb3 > c.cx1 { xb3 = c.cx1; }
+        if xb3 > xa3 {
+          img::blit_rect(&SBUF3, SSW3 as int64, (xa3 - (x - SE3)) as int64, y3 as int64, (xb3 - xa3) as int64, 1, xa3 as int64, ry3 as int64);
+        }
+      }
+      y3 += 1;
+    }
   }
 }

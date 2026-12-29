@@ -1,0 +1,156 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// TEN CARDS IN THREE SIZES: what the shadow cache does to a home screen.
+//
+// gfx::shadow_round_rect caches a blurred mask per shadow. On main the cache holds ONE geometry, so a
+// screen that draws ten cards in three sizes rebuilds the gaussian for every card whose size differs
+// from the card drawn before it. This prints, for the same ten cards on the same canvas:
+//
+//   stack_ms     the app's own five-layer translucent stack (bench/draw/shadowbench.ruu has the shape)
+//   prim_ms      ten shadow_round_rect calls, min of five frames
+//   prim_draws   the per-draw milliseconds of the FIRST frame, so a rebuild is visible as a number
+//                next to a blit instead of being inferred from a total
+//   keys         the distinct (w,h,r,blur,color) keys the ten cards need
+//
+// The draw order is the app's: the hero card, then a two-column grid, so equal sizes come in pairs.
+// ORDER=alt prints the same cards strictly alternating instead - the worst case, and the one a
+// per-row list with three row heights produces.
+import gfx;
+
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+
+fn card_shadow_stack(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, layers: int32) {
+  let grow: int32 = 6;
+  let a0: int32 = 20;
+  var i = layers;
+  while i > 0 {
+    let g = grow * i;
+    let a = a0 * (layers - i + 1) / layers;
+    gfx::fill_round_rect(c, x - g, y + i * 3, w + g * 2, h + g + i * 3, r + g, gfx::with_alpha(gfx::rgb(0, 0, 0), a as uint32));
+    i -= 1;
+  }
+}
+
+// card i: geometry by its index in this table, so both loops draw the same ten shapes
+fn card_w(i: int32) -> int32 { if i == 0 { 936 } else if i < 5 { 456 } else { 296 } }
+fn card_h(i: int32) -> int32 { if i == 0 { 535 } else if i < 5 { 280 } else { 180 } }
+fn card_r(i: int32) -> int32 { if i == 0 { 40 } else if i < 5 { 28 } else { 24 } }
+fn card_blur(i: int32) -> int32 { if i == 0 { 20 } else if i < 5 { 16 } else { 14 } }
+
+// the order the ten cards are drawn in: hero, then the grid row by row
+fn order_grid(k: int32) -> int32 {
+  if k == 0 { return 0; }
+  if k == 1 { return 1; }
+  if k == 2 { return 2; }
+  if k == 3 { return 5; }
+  if k == 4 { return 6; }
+  if k == 5 { return 3; }
+  if k == 6 { return 7; }
+  if k == 7 { return 8; }
+  if k == 8 { return 4; }
+  return 9;
+}
+
+// the worst case: every draw a different geometry from the one before it
+fn order_alt(k: int32) -> int32 {
+  if k == 0 { return 0; }
+  if k == 1 { return 5; }
+  if k == 2 { return 1; }
+  if k == 3 { return 6; }
+  if k == 4 { return 2; }
+  if k == 5 { return 7; }
+  if k == 6 { return 3; }
+  if k == 7 { return 8; }
+  if k == 8 { return 4; }
+  return 9;
+}
+
+fn px(i: int32) -> int32 {
+  if i == 0 { return 72; }
+  let col = (i - 1) % 2;
+  if i < 5 { return 72 + col * 480; }
+  return 72 + col * 480;
+}
+fn py(i: int32) -> int32 {
+  if i == 0 { return 454; }
+  if i < 5 { return 1050 + (i - 1) / 2 * 300; }
+  return 1700 + (i - 5) / 2 * 200;
+}
+
+fn main() {
+  var w: int32 = 0;
+  var h: int32 = 0;
+  unsafe { w = ruu_gfx_width() as int32; h = ruu_gfx_height() as int32; }
+  if w <= 0 || h <= 0 { w = 1080; h = 2400; }
+  let ord = os::env("ORDER") ?? "";
+  var alt: bool = ord == "alt";
+  let same: bool = ord == "same";
+  var c = gfx::new_canvas(w, h);
+  let bg = gfx::rgb(241, 244, 250);
+
+  // the stack, min of 5 frames
+  var stack_ms: int64 = 1000000;
+  var f: int32 = 0;
+  while f < 5 {
+    gfx::clear(&mut c, bg);
+    let t0 = os::monotonic_ms();
+    var k: int32 = 0;
+    while k < 10 {
+      var i = if alt { order_alt(k) } else { order_grid(k) };
+      if same { i = 0; }
+      card_shadow_stack(&mut c, px(i), py(i), card_w(i), card_h(i), card_r(i), 5);
+      k += 1;
+    }
+    let t1 = os::monotonic_ms();
+    if t1 - t0 < stack_ms { stack_ms = t1 - t0; }
+    f += 1;
+  }
+
+  // the primitive, min of 5 frames, with frame 1's per-draw times kept
+  var prim_ms: int64 = 1000000;
+  var d0: int64 = 0;
+  var d1: int64 = 0;
+  var d2: int64 = 0;
+  var d3: int64 = 0;
+  var d4: int64 = 0;
+  var d5: int64 = 0;
+  var d6: int64 = 0;
+  var d7: int64 = 0;
+  var d8: int64 = 0;
+  var d9: int64 = 0;
+  f = 0;
+  while f < 5 {
+    gfx::clear(&mut c, bg);
+    let t2 = os::monotonic_ms();
+    var k2: int32 = 0;
+    while k2 < 10 {
+      var i = if alt { order_alt(k2) } else { order_grid(k2) };
+      if same { i = 0; }
+      let ta = os::monotonic_ms();
+      gfx::shadow_round_rect(&mut c, px(i), py(i), card_w(i), card_h(i), card_r(i), card_blur(i), gfx::rgb(0, 0, 0));
+      let dt = os::monotonic_ms() - ta;
+      if f == 0 {
+        if k2 == 0 { d0 = dt; } else if k2 == 1 { d1 = dt; } else if k2 == 2 { d2 = dt; }
+        else if k2 == 3 { d3 = dt; } else if k2 == 4 { d4 = dt; } else if k2 == 5 { d5 = dt; }
+        else if k2 == 6 { d6 = dt; } else if k2 == 7 { d7 = dt; } else if k2 == 8 { d8 = dt; }
+        else { d9 = dt; }
+      }
+      k2 += 1;
+    }
+    let t3 = os::monotonic_ms();
+    if t3 - t2 < prim_ms { prim_ms = t3 - t2; }
+    f += 1;
+  }
+  let ck = gfx::checksum(&c);
+
+  print("shadowslots size=" + to_string(w) + "x" + to_string(h)
+    + " order=" + (if same { "same" } else if alt { "alt" } else { "grid" })
+    + " keys=3 cards=10"
+    + " stack_ms=" + to_string(stack_ms)
+    + " prim_ms=" + to_string(prim_ms)
+    + " checksum=" + to_string(ck));
+  print("  frame1 draws: " + to_string(d0) + " " + to_string(d1) + " " + to_string(d2) + " "
+    + to_string(d3) + " " + to_string(d4) + " " + to_string(d5) + " "
+    + to_string(d6) + " " + to_string(d7) + " " + to_string(d8) + " " + to_string(d9));
+}
