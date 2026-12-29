@@ -54,6 +54,12 @@ test('gfx: the wasm surface composites coverage in sRGB, in a browser', { skip: 
     `--virtual-time-budget=${BUDGET}`, '--dump-dom', `file://${join(d, 'p', 'auto.html')}`],
   { encoding: 'utf8', timeout: 180000 });
   const dom = String(r.stdout);
+  // THE BOX AND THE TEXT ARE TWO FACTS. `m` says whether the page printed an output box at all, which
+  // is the difference between "the page never produced output" and "it produced an empty one"; the
+  // helper gives the text inside it, unescaped. Routing the text through the helper must not delete
+  // the box test with it - the first version of this change did, and the next run red'd on
+  // "'m' is not defined" before it could measure anything.
+  const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(dom);
   const text = outText(dom);
   const rows = text.trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number))
     .filter((a) => a.length === 4 && a.every(Number.isFinite));
