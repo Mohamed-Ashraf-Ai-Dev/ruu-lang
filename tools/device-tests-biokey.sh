@@ -106,8 +106,13 @@ if [ -n "$APK" ] && ! "$ADB" shell pm path "$PKG" 2>/dev/null | grep -q package:
   say "== installing $APK"; "$ADB" install -r -t "$APK" 2>&1 | tee -a "$LOG"
 fi
 if ! "$ADB" shell pm path "$PKG" 2>/dev/null | grep -q package:; then
-  unproven "$PKG is not installed and no RUU_DEVICE_APK was given, so no key was created"
-  verdict; exit 1
+  # A MISSING APK IS A PRECONDITION, NOT A FAILURE OF THE APP, and this used to exit 1 with an
+  # "unproven" line. The job's hook turns every non-zero into "RED - the app failed a check the
+  # script makes", so dispatch 52535698954 - which forgot app_entry/app_package, so nothing was ever
+  # installed - was reported as the app failing a check when it had measured nothing at all. Exit 2
+  # is the hook's PRECONDITION arm, which says in words that this is wiring and not the subject.
+  say "PRECONDITION $PKG is not installed and no RUU_DEVICE_APK was given, so nothing about the app was measured: set app_entry/app_package on the dispatch, or RUU_DEVICE_APK to an APK of $PKG"
+  verdict; exit 2
 fi
 
 say "== $PKG on sdk $( "$ADB" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r' )"
