@@ -16,7 +16,7 @@ PKG=dev.ruu.msg
 OUT="${OUT:-/tmp/msgapp-device}"
 mkdir -p "$OUT"
 
-state() { $ADB logcat -d -s Ruu:I | grep -o 'frame=[0-9]* screen=[0-9]* status=[^ ]* tap11=[0-9,]*' | tail -1; }
+state() { $ADB logcat -d -s ruu:I | grep -o 'frame=[0-9]* screen=[0-9]* status=[^ ]* tap11=[0-9,]*' | tail -1; }
 
 # The seed is sealed with an AndroidKeyStore key that requires a fresh biometric, so the app cannot
 # create an identity until the device has an enrolled fingerprint. On an emulator that means two
@@ -67,7 +67,7 @@ $ADB exec-out screencap -p > "$OUT/identity.png"
 # Frame pacing and memory, measured on this device rather than carried over from a host run: an
 # emulator's graphics path is not a phone's. The app prints one line per frame, so the frame
 # interval is the wall-clock distance between prints - count them over a fixed window.
-frames() { $ADB logcat -d -s Ruu:I | grep -c 'frame='; }
+frames() { $ADB logcat -d -s ruu:I | grep -c 'frame='; }
 pss() { $ADB shell dumpsys meminfo $PKG 2>/dev/null | grep -E '^ *TOTAL' | head -1 | tr -s ' '; }
 F0=$(frames); sleep 6; F1=$(frames)
 if [ "$((F1-F0))" -gt 0 ]; then

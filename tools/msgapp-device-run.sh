@@ -36,7 +36,7 @@ alive() { [ -n "$($ADB shell pidof "$PKG" 2>/dev/null | tr -d '\r')" ]; }
 # verdict, and the unfiltered one too, so the artifact can answer "where did it stop" without another
 # device run.
 save_app_log() {
-  $ADB logcat -d -s Ruu:I AndroidRuntime:E ActivityTaskManager:I ActivityManager:I 2>/dev/null > "$OUT/app.log"
+  $ADB logcat -d -s ruu:I AndroidRuntime:E ActivityTaskManager:I ActivityManager:I 2>/dev/null > "$OUT/app.log"
   $ADB logcat -d 2>/dev/null > "$OUT/logcat.txt"
 }
 tail_logcat() { $ADB logcat -d -t 400 2>/dev/null | tail -60; }
@@ -85,7 +85,14 @@ echo "launched: package $PKG is running, pid $($ADB shell pidof "$PKG" | tr -d '
 #                                       unchanged, which is the failure liveness cannot see
 #   it is on the screen it claims    -> the state line names screen=1 after the tap, and the app's
 #                                       own script is the thing that asserts the screens
-state_now() { $ADB logcat -d -s Ruu:I 2>/dev/null | grep -o 'frame=[0-9]* screen=[0-9]* status=[^ ]* tap11=[^ ]*' | tail -1; }
+# THE TAG IS "ruu", LOWER CASE - the wrapper writes __android_log_write(4, "ruu", ...), and logcat's
+# tag filter is case-sensitive. This line and its sibling in tools/device-tests-msgapp.sh asked for
+# "Ruu:I", matched nothing, and reported the app as having printed no state line. Run 52606831533's own
+# logcat shows the line that was there all along:
+#   20:29:29.177  2617  3029 I ruu     : frame=1 screen=0 status= tap11=829,2268
+# Every other device script in this tree already filters on ruu:I (alarm-run.sh, device-tests-asset.sh,
+# device-tests-biokey.sh); these two were the only ones that did not.
+state_now() { $ADB logcat -d -s ruu:I 2>/dev/null | grep -o 'frame=[0-9]* screen=[0-9]* status=[^ ]* tap11=[^ ]*' | tail -1; }
 frame_now() { state_now | sed -n 's/^frame=\([0-9]*\).*/\1/p'; }
 
 # WAIT FOR THE FIRST FRAME, AND SAY HOW LONG IT TOOK. This check used to run the instant the process
