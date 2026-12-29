@@ -18,6 +18,16 @@ SERIAL="${1:-}"
 ADB="adb${SERIAL:+ -s $SERIAL}"
 mkdir -p "$OUT"
 
+# A FOURTH NAMED FAILURE, and the one that makes this branch safe to land on its own: the default
+# input is the example that arrives in the landing after this one, so between the two a dispatch
+# names a directory with no project in it. That is a state with a true sentence and the path in it,
+# not an error somebody has to decode - the same standard as the three below.
+EXAMPLE="${EXAMPLE:-examples/msgapp}"
+if [ ! -f "${EXAMPLE%/}/ruu.json" ]; then
+  echo "FAIL no ruu.json at the given input path: ${EXAMPLE%/} has no ruu.json, so there is no project for the device run to install"
+  exit 1
+fi
+
 alive() { [ -n "$($ADB shell pidof "$PKG" 2>/dev/null | tr -d '\r')" ]; }
 tail_logcat() { $ADB logcat -d -t 400 2>/dev/null | tail -60; }
 
