@@ -50,6 +50,13 @@ struct StrMap {
 struct StrSet {
   items: Vec<string>,
 }
+
+// The operator traits. Declared here so an impl names a trait the compiler knows without an import,
+// the way Result and StdError are known without one. The method is what the operator means:
+// a + b is a.add(b).
+pub trait Add {
+  fn add(self, o: Self) -> Self;
+}
 `;
 
 export default PRELUDE;

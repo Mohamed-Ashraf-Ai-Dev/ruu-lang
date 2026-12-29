@@ -1,0 +1,154 @@
+// `a + b` WHERE a AND b ARE YOUR OWN TYPE. Before this, `impl Add for V` was refused with
+// "unknown trait 'Add'" (E0101) and the operator itself with "operator '+' cannot be applied to V
+// and V" (E0201), so a program with a complex number, a matrix, a money type or a fixed-point type
+// wrote `add(a, b)` by hand and could not write the operator at all.
+//
+// The numbers are chosen so a reader checks them in his head: (3+4i) + (1-2i) = 4+2i.
+//
+// WHAT IS NEW IS ONE SENTENCE, NOT A MECHANISM: the trait is a declaration in the prelude, the impl
+// is an ordinary impl, and the operator is rewritten into the method call it means - `a + b` becomes
+// `a.add(b)` in the checker - so all four backends run it without knowing that operators can be
+// overloaded. Remove the OP_TRAITS entry in the checker and this file goes red with E0201, which is
+// the state the language was in before.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
+const root = new URL('..', import.meta.url).pathname;
+const dir = mkdtempSync(join(root, 'tests', '.operator-traits-'));
+test.after(() => rmSync(dir, { recursive: true, force: true }));
+
+const write = (name, src) => {
+  const p = join(dir, name);
+  writeFileSync(p, src);
+  return p;
+};
+
+const PROGRAM = `struct V { re: int64, im: int64 }
+
+impl Add for V {
+  fn add(self, o: V) -> V {
+    return V { re: self.re + o.re, im: self.im + o.im };
+  }
+}
+
+fn main() {
+  let a: V = V { re: 3, im: 4 };
+  let b: V = V { re: 1, im: -2 };
+  let c = a + b;
+  print(to_string(c.re));
+  print(to_string(c.im));
+}
+`;
+
+const WANT = '4\n2';
+
+test('a + b on a user type on the interpreter', () => {
+  const p = write('op.ruu', PROGRAM);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.equal(r.stderr, '', r.stderr);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), WANT);
+});
+
+for (const backend of ['js', 'llvm', 'wasm']) {
+  test(`a + b on a user type on ${backend}`, (t) => {
+    if (backend === 'llvm' && !process.env.RUU_ZIG) return t.skip('RUU_ZIG is not set: no llvm toolchain in this environment');
+    const p = write(`op-${backend}.ruu`, PROGRAM);
+    const out = join(dir, `out-${backend}`);
+    const b = spawnSync(process.execPath, [ruu, 'build', p, `--backend=${backend}`, `--out=${out}`], { encoding: 'utf8', timeout: 240000, cwd: dir });
+    assert.equal(b.status, 0, b.stderr);
+    const cmd = backend === 'llvm' ? [join(out, 'program'), []] : [process.execPath, [join(out, 'program.mjs')]];
+    const r = spawnSync(cmd[0], cmd[1], { encoding: 'utf8', timeout: 240000, cwd: dir });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), WANT);
+  });
+}
+
+// The differential that matters most for this change: the built-in operators did not move. An int
+// addition, a string concatenation and a Vec comparison all still mean what they meant, because the
+// user-operator path is entered only for a struct that impls the trait.
+test('built-in arithmetic, concatenation and comparison are unchanged', () => {
+  const p = write('builtin.ruu', `fn main() {
+  let a: int64 = 40;
+  let b: int64 = 2;
+  print(to_string(a + b));
+  print("x" + "y");
+  var v: Vec<int64> = Vec::new();
+  v.push(1);
+  print(to_string(v == v));
+}
+`);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.equal(r.stderr, '', r.stderr);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '42\nxy\ntrue');
+});
+
+// THE OPERANDS ARE EVALUATED ONCE, measured rather than reasoned. The operator is rewritten into a
+// method call inside binResult, which re-enters the checker for the call - so a move-only operand
+// could in principle record its move twice, which would be a spurious E0701 on a legal program, or
+// change what the compiled code frees.
+//
+// Two shapes, same program, one line apart: `let c = a + b;` and `let c = a.add(b);`. Both must
+// compile with no diagnostic at all, print the same answer, exit 0 under the leak shim (a non-zero
+// exit is the double-free signal), and allocate the same number of blocks. A doubled evaluation that
+// reached the compiled code would move one of those numbers, and a doubled move record would show up
+// as the first thing: a diagnostic on the operator form that the method form does not have.
+const MOVE_ONLY = (op) => `struct Bag { items: Vec<int64> }
+
+impl Add for Bag {
+  fn add(self, o: Bag) -> Bag {
+    var m = self.items;
+    for x in o.items { m.push(x); }
+    return Bag { items: m };
+  }
+}
+
+fn main() {
+  var i: int64 = 0;
+  var total: int64 = 0;
+  while (i < 2000) {
+    var a: Bag = Bag { items: Vec::new() };
+    a.items.push(1);
+    var b: Bag = Bag { items: Vec::new() };
+    b.items.push(2);
+    let c = ${op};
+    total = total + c.items.len() as int64;
+    i = i + 1;
+  }
+  print(to_string(total));
+}
+`;
+
+test('a move-only operand is evaluated once: the operator and the method allocate the same', (t) => {
+  if (!process.env.RUU_ZIG) return t.skip('RUU_ZIG is not set: no llvm toolchain in this environment');
+  const cc = spawnSync('cc', ['--version'], { stdio: 'ignore' });
+  if (cc.status !== 0) return t.skip('no C compiler: the allocation counter is built from tools/leak/mtrack_live.c');
+  const so = join(dir, 'mtrack_live.so');
+  const sc = spawnSync('cc', ['-shared', '-fPIC', '-O2', '-o', so, join(root, 'tools/leak/mtrack_live.c'), '-ldl'], { encoding: 'utf8' });
+  assert.equal(sc.status, 0, sc.stdout + sc.stderr);
+  const run = (label, op) => {
+    const p = write(`move-${label}.ruu`, MOVE_ONLY(op));
+    const out = join(dir, `out-${label}`);
+    const b = spawnSync(process.execPath, [ruu, 'build', p, '--backend=llvm', `--out=${out}`], { encoding: 'utf8', timeout: 240000, cwd: dir });
+    assert.equal(b.status, 0, b.stderr);
+    // No diagnostic at all: not a warning, not an E0701, nothing.
+    assert.doesNotMatch(b.stderr, /error\[|warning\[/, `${label} compiled with a diagnostic:\n${b.stderr}`);
+    const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', timeout: 240000, env: { ...process.env, LD_PRELOAD: so } });
+    assert.equal(r.status, 0, `${label} exited ${r.status}: a block was freed while still owned\n${r.stderr}`);
+    const m = /LIVE total=(\d+) bytes=(\d+).*allocs=(\d+)/.exec(r.stderr);
+    assert.ok(m, `${label}: no counter line:\n${r.stderr}`);
+    return { total: m[1], bytes: m[2], allocs: m[3], out: r.stdout.trim() };
+  };
+  const plus = run('plus', 'a + b');
+  const method = run('method', 'a.add(b)');
+  assert.equal(plus.out, method.out);
+  assert.equal(plus.out, '4000');
+  assert.equal(plus.allocs, method.allocs, `the operator allocates ${plus.allocs} blocks and the method ${method.allocs}`);
+  assert.equal(plus.total, method.total, `live blocks differ: operator ${plus.total}, method ${method.total}`);
+  assert.equal(plus.bytes, method.bytes);
+});

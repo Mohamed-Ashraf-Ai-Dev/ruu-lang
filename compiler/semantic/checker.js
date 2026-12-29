@@ -13,6 +13,12 @@ const { UNIT, NEVER, ERR } = ty;
 const prim = ty.prim;
 const LITERALS = new Set(['IntLit', 'FloatLit', 'DecimalLit', 'NoneLit']);
 const COMPARE = new Set(['<', '>', '<=', '>=']);
+// WHICH TRAIT AN OPERATOR IS, and the method that trait declares. An operator on a user type is the
+// trait's method: `a + b` is `a.add(b)`. Only the operators a program can define today are listed;
+// one line here is the whole of what a new one costs in this file.
+const OP_TRAITS = {
+  '+': { trait: 'Add', method: 'add' },
+};
 // Names a reader reaches for when they want the length of a string, none of which is a method.
 const LENGTHISH = new Set(['len', 'length', 'lenght', 'size', 'char_count', 'len_chars', 'count_chars']);
 // The names people reach for when they want one byte of a string. They have no method, and the
@@ -2860,6 +2866,23 @@ export class Checker {
 
   binResult(op, lt, rt, n) {
     if (lt.k === 'err' || rt.k === 'err') return COMPARE.has(op) || op === '==' || op === '!=' ? prim('bool') : ERR;
+    // A USER OPERATOR. `a + b` where both sides are the same struct that impls Add is `a.add(b)`, and
+    // the node is rewritten into that call here so no backend learns that operators can be
+    // overloaded - the precedent named arguments set, where NamedArg becomes a positional argument
+    // and the four backends never hear of names. The impl is consulted through the registry that
+    // already existed for trait bounds; nothing about impl parsing or method dispatch is new.
+    const opTrait = OP_TRAITS[op];
+    if (opTrait && lt && lt.k === 'named' && lt.kind === 'struct' && ty.equal(lt, rt) && this.implements(lt, opTrait.trait)) {
+      const call = {
+        type: 'Call', line: n.line, col: n.col, file: n.file,
+        callee: { type: 'Field', object: n.left, name: opTrait.method, line: n.line, col: n.col, file: n.file },
+        args: [n.right],
+      };
+      const t = this.expr(call, null);
+      for (const k of Object.keys(n)) delete n[k];
+      Object.assign(n, call);
+      return t;
+    }
     // string against a number is the first mistake a beginner makes with operators, and the old
     // sentence named the two types without naming either way out. Both conversions are named.
     const convert = () => {
