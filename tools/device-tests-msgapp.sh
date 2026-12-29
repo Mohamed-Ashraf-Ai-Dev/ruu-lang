@@ -16,7 +16,7 @@ PKG=dev.ruu.msg
 OUT="${OUT:-/tmp/msgapp-device}"
 mkdir -p "$OUT"
 
-state() { $ADB logcat -d -s Ruu:I | grep -o 'frame=[0-9]* screen=[0-9]* status=[^ ]* tap11=[0-9,]*' | tail -1; }
+state() { $ADB logcat -d -s ruu:I | grep -o 'frame=[0-9]* screen=[0-9]* status=[^ ]* tap11=[0-9,]*' | tail -1; }
 
 # The seed is sealed with an AndroidKeyStore key that requires a fresh biometric, so the app cannot
 # create an identity until the device has an enrolled fingerprint. On an emulator that means two
@@ -44,7 +44,14 @@ echo "biometric=$BIOMETRIC enrolled_prints=$(enrolled_prints)"
 
 $ADB shell am force-stop $PKG >/dev/null 2>&1
 $ADB logcat -c >/dev/null 2>&1
-$ADB shell am start -n "$PKG/.MainActivity" >/dev/null 2>&1
+# THE LAUNCH ACTIVITY IS ASKED FOR, NOT ASSUMED - the same defect msgapp-device-run.sh had in run
+# 52601157268, where "$PKG/.MainActivity" did not exist because a Ruu APK declares
+# dev.ruu.app0.MainActivity. This script is the one the main-push battery runs once #749 lands, so the
+# same assumption would have cost the battery a red on every push.
+ACT=$($ADB shell cmd package resolve-activity --brief "$PKG" 2>/dev/null | tail -1 | tr -d '\r')
+[ -n "$ACT" ] && [ "$ACT" != "No activity found" ] || ACT="$PKG/dev.ruu.app0.MainActivity"
+echo "launch activity: $ACT"
+$ADB shell am start -n "$ACT" >/dev/null 2>&1
 sleep 4
 # The identity screen blocks on a Keystore key that needs a fresh fingerprint, so the prompt is up
 # while the app waits: inject a touch here, then removal, which is what a person would do.
@@ -60,7 +67,7 @@ $ADB exec-out screencap -p > "$OUT/identity.png"
 # Frame pacing and memory, measured on this device rather than carried over from a host run: an
 # emulator's graphics path is not a phone's. The app prints one line per frame, so the frame
 # interval is the wall-clock distance between prints - count them over a fixed window.
-frames() { $ADB logcat -d -s Ruu:I | grep -c 'frame='; }
+frames() { $ADB logcat -d -s ruu:I | grep -c 'frame='; }
 pss() { $ADB shell dumpsys meminfo $PKG 2>/dev/null | grep -E '^ *TOTAL' | head -1 | tr -s ' '; }
 F0=$(frames); sleep 6; F1=$(frames)
 if [ "$((F1-F0))" -gt 0 ]; then
