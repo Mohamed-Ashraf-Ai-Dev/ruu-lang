@@ -4,6 +4,11 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased
 
+- **A type can say what its own order is, and the library sorts by it.** `impl Ord for V { fn cmp(&self, o: V) -> int64 }`
+  makes `collections::sort_with(&v)` sort by the type's own order - negative when `self` comes
+  first, zero when equal in that order, positive when it comes after - instead of the caller passing
+  a comparator. The sort is stable: equal keys keep their input order. `collections::sort_by`, which
+  takes a comparator, is unchanged, so nothing written against it stops compiling.
 - **A type can be walked by `for`.** A struct or enum with a method `fn iter(&self) -> iter::Iter<T>`
   can be used as `for x in v`, and the collection is still usable after the loop, which is what a
   `Vec`, a string, bytes and a range already do. The loop becomes `for x in v.iter()`, so no new
