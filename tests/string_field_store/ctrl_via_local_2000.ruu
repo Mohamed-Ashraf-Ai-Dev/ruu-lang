@@ -1,0 +1,8 @@
+// CONTROL: the same string through a local and then into the field. Flat before and after; a fix that
+// frees the field as well would free this block twice.
+struct Box { s: string }
+fn main() {
+  var i: int64 = 0;
+  while (i < 2000) { let s = "k" + to_string(i); let b = Box { s: s }; if (b.s == "") { print("x"); } i = i + 1; }
+  print("done");
+}

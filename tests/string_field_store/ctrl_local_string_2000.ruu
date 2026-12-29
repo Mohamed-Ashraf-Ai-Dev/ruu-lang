@@ -1,0 +1,7 @@
+// CONTROL: the same string bound to a local and never put in a struct. Flat before and after - it is
+// what says the counter can see a string block being released at all.
+fn main() {
+  var i: int64 = 0;
+  while (i < 2000) { let s = "k" + to_string(i); if (string::byte_len(s) == 0) { print("x"); } i = i + 1; }
+  print("done");
+}
