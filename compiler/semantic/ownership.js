@@ -164,13 +164,13 @@ export class Ownership {
     if (selfType) {
       // `self` is a parameter of the method; record its type so field types resolve.
       const selfParam = f.params.find((p) => p.name === 'self');
-      if (selfParam) this.locals.set('self', { ty: selfParam.ty ?? selfParam.tyResolved, isRef: isRefNode(selfParam), isParam: true });
+      if (selfParam) this.locals.set('self', { ty: selfParam.ty ?? selfParam.tyResolved, isRef: isRefNode(selfParam), isParam: true, blockId: 0 });
     }
     for (const p of f.params) {
       if (p.name === 'self') continue;
-      this.locals.set(p.name, { ty: p.ty ?? p.tyResolved, isRef: isRefNode(p), isParam: true });
+      this.locals.set(p.name, { ty: p.ty ?? p.tyResolved, isRef: isRefNode(p), isParam: true, blockId: 0 });
     }
-    this.state = { moved: new Map(), borrows: [], refs: new Map(), tuples: new Map(), targets:new Map(), dangling: new Map(), placeRefs: new Map(), danglingPlaces: new Map() };
+    this.state = { moved: new Map(), borrows: [], refs: new Map(), tuples: new Map(), targets:new Map(), dangling: new Map(), placeRefs: new Map(), danglingPlaces: new Map(), containerRefs: new Map() };
     // Bindings that name the referent of a reference parameter: the parameters themselves, and any
     // local that copied one. A method that writes through one of these stores into the caller.
     this.referentAliases = new Set();
@@ -178,6 +178,12 @@ export class Ownership {
     // into. It is legal while the frame lives and illegal the moment it is returned, because the
     // caller would hold a reference to a parameter that dies with the call.
     this.frameHolding = new Set();
+    // WHICH BLOCK DECLARED EACH BINDING, so a store can ask whether the container outlives the place
+    // it is given. Block 0 is the function body: parameters and globals are declared there. A block
+    // gets a fresh id in block() and remembers its parent, so "is A inside B" is a walk up the chain.
+    this.blockSeq = 0;
+    this.blockParent = new Map();
+    this.curBlock = 0;
     this.refValues = new WeakMap();
     // A block expression whose value is a reference to a value the block declared: `{ let b = ...; &b }`.
     this.danglingValues = new WeakMap();
@@ -284,6 +290,19 @@ export class Ownership {
     return binding;
   }
 
+  // Whether the block that declared `inner` is a STRICT descendant of the block that declared
+  // `outer` - that is, whether the inner binding's block ends first. Block 0 is the function body and
+  // has no parent, so the walk stops there.
+  blockEndsInside(inner, outer) {
+    if (inner == null || outer == null || inner === outer) return false;
+    let cur = this.blockParent.get(inner);
+    for (let i = 0; i < 256 && cur != null; i++) {
+      if (cur === outer) return true;
+      cur = this.blockParent.get(cur);
+    }
+    return false;
+  }
+
   // The origin of a reference argument that borrows this frame - a local, a by-value parameter or a
   // temporary - or null when the argument is not a reference or points outside the frame.
   frameBorrow(arg) {
@@ -334,7 +353,11 @@ export class Ownership {
 
   readPlace(place, n, ty) {
     const dead = this.danglingAncestor(place);
-    if (dead) {
+    // A container marked dead by a store in THIS block is not dead yet: the block has not ended. The
+    // loop body is walked twice, so without this the second walk reads the store's own block.
+    if (dead && dead.blockNode && dead.blockNode === this.curBlockNode) {
+      // the block has not ended here; fall through to the ordinary checks
+    } else if (dead) {
       const owner = dead.place.split('.')[0];
       return this.report('E0707', dead.capture
         ? `'${place}' captures '${dead.place}', which died at the end of its block: a closure cannot outlive what it captures. Call it inside the block, or declare '${owner}' outside it`
@@ -436,6 +459,12 @@ export class Ownership {
 
   // ---- blocks and statements ----
   block(b) {
+    const savedBlock = this.curBlock;
+    const savedBlockNode = this.curBlockNode;
+    const blockId = ++this.blockSeq;
+    this.blockParent.set(blockId, savedBlock);
+    this.curBlock = blockId;
+    this.curBlockNode = b;
     const savedLocals = this.locals;
     const outerMoved = new Map(this.state.moved);
     (this.blockStarts ??= []).push(savedLocals);
@@ -501,6 +530,18 @@ export class Ownership {
       const dead = deadHere(origins);
       if (dead) this.state.danglingPlaces.set(place, { place: dead, capture: false });
     }
+    // A CONTAINER STORE IS THE SAME RULE AS THE REFERENCE BINDING ABOVE, which is why it is here rather
+    // than at the store: a container declared outside this block that was given a borrow of a place
+    // declared inside it holds a dead reference the moment the block ends. The store site recorded the
+    // pair; the refusal happens when the container is read, which is where the dead value is used.
+    for (const [holder, rec] of (this.state.containerRefs ?? new Map())) {
+      if (!rec || !rec.originBinding) continue;
+      if (declaredHere.has(holder) || !declaredHere.has(rec.originBinding)) continue;
+      // blockNode is the source block the store was in. A read in THAT block is not after it - and the
+      // distinction is load-bearing rather than cosmetic: loopBody walks a loop body twice, so the
+      // record from the first walk is visible while the second walk reads the same source lines.
+      this.state.dangling.set(holder, { place: rec.place, capture: false, blockNode: b });
+    }
     // A closure that captured a value this block declared and was handed to a binding outside it
     // carries that borrow out with it: calling it after the block reads a dead value.
     for (const [holder, names] of this.closureBorrows) {
@@ -518,6 +559,8 @@ export class Ownership {
     }
     this.lastUse = savedLast;
     this.locals = savedLocals;
+    this.curBlock = savedBlock;
+    this.curBlockNode = savedBlockNode;
     this.blockStarts.pop();
   }
 
@@ -542,7 +585,7 @@ export class Ownership {
 
   withChild(fn) {
     const saved = this.state;
-    this.state = { moved: new Map(saved.moved), borrows: [...saved.borrows], refs: new Map(saved.refs), tuples: new Map(saved.tuples), targets:new Map(saved.targets), dangling: new Map(saved.dangling), placeRefs: new Map(saved.placeRefs), danglingPlaces: new Map(saved.danglingPlaces) };
+    this.state = { moved: new Map(saved.moved), borrows: [...saved.borrows], refs: new Map(saved.refs), tuples: new Map(saved.tuples), targets:new Map(saved.targets), dangling: new Map(saved.dangling), placeRefs: new Map(saved.placeRefs), danglingPlaces: new Map(saved.danglingPlaces), containerRefs: new Map(saved.containerRefs) };
     try { return fn(this.state); } finally {
       const mine = this.state;
       this.state = saved;
@@ -562,6 +605,7 @@ export class Ownership {
     }
     // A reference left pointing into a block that ended on any path is dangling after the join.
     for (const [binding, place] of mine.dangling) if (!saved.dangling.has(binding)) saved.dangling.set(binding, place);
+    for (const [holder, rec] of (mine.containerRefs ?? new Map())) if (!saved.containerRefs.has(holder)) saved.containerRefs.set(holder, rec);
     // The same for a reference stored in a field. The join unions the places: a store on one path
     // and a different store on the other leaves the field possibly pointing at either, and one
     // side alone is enough to make a read after the branch unsafe.
@@ -586,7 +630,7 @@ export class Ownership {
     const states = [];
     const results = [];
     for (const fn of fns) {
-      this.state = { moved: new Map(base.moved), borrows: [...base.borrows], refs: new Map(base.refs), tuples: new Map(base.tuples), targets: new Map(base.targets), dangling: new Map(base.dangling), placeRefs: new Map(base.placeRefs), danglingPlaces: new Map(base.danglingPlaces) };
+      this.state = { moved: new Map(base.moved), borrows: [...base.borrows], refs: new Map(base.refs), tuples: new Map(base.tuples), targets: new Map(base.targets), dangling: new Map(base.dangling), placeRefs: new Map(base.placeRefs), danglingPlaces: new Map(base.danglingPlaces), containerRefs: new Map(base.containerRefs) };
       results.push(fn(this.state));
       states.push(this.state);
     }
@@ -637,7 +681,7 @@ export class Ownership {
           for (const [i, pat] of (s.pattern.elems ?? []).entries()) {
             if (pat.type !== 'BindingPattern') continue;
             const et = t && t.k === 'tuple' ? t.elems[i] : null;
-            const binding = { ty: et, isRef: et?.k === 'ref', isParam: false };
+            const binding = { ty: et, isRef: et?.k === 'ref', isParam: false, blockId: this.curBlock };
             this.locals.set(pat.name, binding);
             const part = this.tupleParts(s.init)?.[i];
             if (carriesRef(et)) this.state.refs.set(binding, part?.origins ?? new Set());
@@ -646,7 +690,7 @@ export class Ownership {
           }
           break;
         }
-        const binding = { ty: t, isRef: t?.k === 'ref', isParam: false };
+        const binding = { ty: t, isRef: t?.k === 'ref', isParam: false, blockId: this.curBlock };
         this.locals.set(s.name, binding);
         // `let w = out` on a reference parameter names the same referent, so a value stored through
         // `w` outlives the call exactly as one stored through `out` does. Remember the alias; the
@@ -1409,6 +1453,43 @@ export class Ownership {
         if (holder) {
           for (const a of e.args) {
             if (this.frameBorrow(a)) { this.frameHolding.add(holder); break; }
+          }
+        }
+        // A CONTAINER THIS FRAME OWNS CAN STILL OUTLIVE THE PLACE IT IS GIVEN, when that place is a
+        // local declared in a block that ends before the container does:
+        //   var out: Vec<&P> = Vec::new();
+        //   while (...) { let q = P { n: i }; out.push(&q); }   // out holds &q, q dies each iteration
+        // The container does die with the frame, which is why the frame-ownership rule above lets the
+        // store through; q dies one BLOCK earlier, which is the part nothing asked about. llvm and wasm
+        // then print the last iteration's value for every element, with no diagnostic.
+        // THE OPERAND MUST BE A BARE PATH, and that is a condition rather than tidying: a borrow of a
+        // FIELD of the same local copies (`out.push(&w.p)` with w a loop-body struct prints the right
+        // values on llvm), and a borrow of a temporary is not a path at all - tests/traits.test.js:164
+        // pushes `&Rect { w: 1.0, h: 2.0 }` into a local container and reads it back, and must stay
+        // accepted. Widening this to fields or temporaries is a regression, not a tidy-up.
+        // RECORDED, NOT REFUSED HERE, because the pass already has this rule and states it where the
+        // dead value is used: at the end of a block it marks a binding declared OUTSIDE the block whose
+        // borrow came from a place declared INSIDE it, and readPlace refuses the read with E0707 ("a
+        // reference cannot outlive the value it borrows"). A reference BINDING has always joined that
+        // record; a CONTAINER STORE was the one thing that did not, so
+        //   var out: Vec<&P> = Vec::new();
+        //   while (...) { let q = P { n: i }; out.push(&q); }   // out holds &q, q dies each iteration
+        // was accepted, and llvm and wasm printed the last iteration's value for every element with no
+        // diagnostic. Joining the existing record is the whole fix; nothing new is analysed.
+        // THE OPERAND MUST BE A BARE PATH, and that is a condition rather than tidying: a borrow of a
+        // FIELD of the same local copies (`out.push(&w.p)` with w a loop-body struct prints the right
+        // values on llvm, at one extra block per iteration), and a borrow of a temporary is not a path
+        // at all - tests/traits.test.js:164 pushes `&Rect { w: 1.0, h: 2.0 }` into a local container and
+        // reads it back, and must stay accepted. Widening this to fields or temporaries is a regression.
+        const holderPlace = this.placeOf(c.object)?.path;
+        const holderBinding = holderPlace ? this.locals.get(holderPlace.split('.')[0]) : null;
+        if (holderBinding) {
+          for (const a of e.args) {
+            const bare = a && a.type === 'Borrow' ? a.operand : null;
+            if (!bare || bare.type !== 'Path' || bare.segments?.length !== 1) continue;
+            const origin = this.locals.get(bare.segments[0]);
+            if (!origin || origin.isParam || origin.isGlobal || origin === holderBinding) continue;
+            this.state.containerRefs.set(holderBinding, { place: bare.segments[0], originBinding: origin });
           }
         }
       }
