@@ -66,7 +66,22 @@ test('gfx: the wasm surface composites coverage in sRGB, in a browser', { skip: 
     : text.trim() === '' ? `the output box was present and empty after ${BUDGET} ms of virtual time, and the page never saw a row appear`
     : `the output box printed ${text.trim().split('\n').length} line(s) that did not parse into 256 rows`;
   const detail = ` [${shape}; rows marker ${sawRows ? 'set' : 'never set'}; chrome stderr ${JSON.stringify(String(r.stderr).slice(0, 400))}; first 400 chars of the box ${JSON.stringify(text.trim().slice(0, 400))}]`;
-  assert.ok(m, 'the page printed an output box; stderr: ' + String(r.stderr).slice(0, 300) + detail);
+  // DID NOT RENDER IS ITS OWN VERDICT, NOT A COLOUR RESULT. Run 52581991950 (lane 4, 29 December) failed
+  // this test with "expected 256, actual 0" - a colour assertion applied to a page that had rendered
+  // nothing at all, after 40 s of virtual time. The two facts are different and only one of them sends
+  // the next person to the shader: a page that never produced a row has measured nothing about sRGB, and
+  // saying "the shader is wrong" about it costs whoever reads it an hour in the wrong file. The same
+  // three-state shape the delivery gate got tonight, one layer down.
+  //
+  // node:test has no per-test exit code, so the class is carried in the error's first line and its
+  // `code`, and the lane still counts it as a failure: an unrendered page is not a pass. What changes is
+  // that the failure now SAYS which of the two happened, and that no colour comparison runs on an
+  // absence.
+  if (!m || !sawRows || rows.length === 0) {
+    const e = new Error(`DID NOT RENDER (not a colour verdict): ${shape}${detail}`);
+    e.code = 'ERR_DID_NOT_RENDER';
+    throw e;
+  }
   assert.equal(rows.length, 256, 'one row per coverage step, from the page' + detail);
   for (const [k, cr, cg, cb] of rows) {
     const want = Math.floor((0 * k + 255 * (255 - k) + 127) / 255);
