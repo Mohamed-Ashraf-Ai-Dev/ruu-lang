@@ -2175,6 +2175,19 @@ export class Checker {
           this.desugarIterFor(s);
           for (const part of s.stmts) this.stmt(part);
           break;
+        } else if (it.k === 'named' && this.methods.get(it.name)?.has('iter')) {
+          // `for x in v` WHERE v IS THE PROGRAM'S OWN TYPE. A type that offers a method named `iter`
+          // can be walked, and the loop is the one that method returns: the node becomes
+          // `for x in v.iter()`, which is an iter::Iter<T> and reaches the branch above. Nothing new
+          // is built here - no trait, no second loop, no backend - and a method whose result is not
+          // an iterator still fails with the same E0214, from the same place, on the next pass.
+          s.iter = {
+            type: 'Call', line: s.iter.line, col: s.iter.col, file: s.iter.file,
+            callee: { type: 'Field', object: s.iter, name: 'iter', line: s.iter.line, col: s.iter.col, file: s.iter.file },
+            args: [],
+          };
+          this.stmt(s);
+          break;
         } else if (it.k !== 'err') this.err('E0214', `cannot iterate over ${ty.show(it)}`, s.iter);
         if (this.containsJoin(elem)) this.err('E0800', 'iteration cannot copy concurrency handles; consume endpoints explicitly', s);
         this.push();

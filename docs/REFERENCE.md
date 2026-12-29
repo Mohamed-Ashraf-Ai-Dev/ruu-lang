@@ -2581,6 +2581,12 @@ false
 2
 ```
 
+A TYPE CAN BE WALKED BY `for`. If the type has a method `fn iter(&self) -> iter::Iter<T>`, then
+`for x in v` walks what that method returns, and `v` is still usable afterwards, as a `Vec`, a
+string, bytes and a range already are. Nothing new is added to the language for it: the loop
+becomes `for x in v.iter()`, which is the loop the module already describes. A type with no such
+method is refused with "cannot iterate over ..." (E0214), the same refusal it gave before.
+
 ### iter
 
 `import iter;` brings in lazy iterators. The module is written in Ruu and ships with the
