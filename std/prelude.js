@@ -74,6 +74,12 @@ pub trait Rem {
   fn rem(self, o: Self) -> Self;
 }
 
+// Multiplication. A matrix times a matrix, a money amount times a rate, a complex number times a
+// complex number: each has its own rule and the operator means the method.
+pub trait Mul {
+  fn mul(self, o: Self) -> Self;
+}
+
 // Equality, for a type whose equality is its own rule: a complex number kept normalised, a money type
 // that rounds to the cent, a string compared without case. The operator means the method, so a == b
 // is a.eq(b) and a != b is its negation - != is never a second method, so a type cannot be given two

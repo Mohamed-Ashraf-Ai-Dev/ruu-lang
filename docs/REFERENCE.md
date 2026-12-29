@@ -1284,11 +1284,15 @@ fn main() {
 A TYPE CAN DEFINE AN OPERATOR. `impl Add for V { fn add(self, o: V) -> V { ... } }` makes `a + b`
 mean `a.add(b)`: `Add` is a trait in the prelude, the impl is an ordinary impl, and the operator is
 rewritten into the method call before any backend sees it, so `a + b` costs the same as the call you
-would have written by hand. `Add`, `Sub`, `Div` and `Rem` are defined today, and only for a struct that implements them -
+would have written by hand. `Add`, `Sub`, `Mul`, `Div` and `Rem` are defined today, and only for a struct that implements them -
 the built-in operators on numbers, strings and collections are unchanged, and an operator on a type
 without the impl is still E0201. `/` returns `Self` like the others, and what a zero divisor means is
 the implementing type's contract - with one rule: a type that cannot answer it must trap with a
 position, never return a sentinel that flows onward.
+
+`a * b` follows the same rule and the same boundary: the operator means `a.mul(b)`, so both sides
+are values of the type, and `a * 2` is refused on either side rather than converting the number into
+a value of the type. A type that wants to scale by a number writes `mul_int` and calls it.
 
 A TYPE CAN DEFINE `==` AND `!=`. `impl Eq for V { fn eq(self, o: V) -> bool { ... } }` makes `a == b`
 mean `a.eq(b)`, and `a != b` mean `!(a.eq(b))`: `!=` is the negation of the same call and never a
