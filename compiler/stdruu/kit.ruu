@@ -50,6 +50,7 @@ pub struct Box {
   pub text: string,         // leaf content; measured through kit::measure when hug
   pub min_w: int64,         // floor for this box's width (0 = none): a button is never narrower
   pub text_align: string,   // where a leaf's text sits in its padded rect: "start" | "center"
+  pub bold: bool,           // draw this leaf's text with the bold face, when the app ships one
   pub children: Vec<Box>,
   pub rect: Rect,           // assigned by layout()
 }
@@ -79,19 +80,19 @@ pub fn dark() -> Theme {
 }
 
 pub fn box_row(gap: int64, p: Insets) -> Box {
-  return Box { stroke_w: 0, stroke_c: 0, id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", main: "start", gap: gap, pad: p, cross: "start", rtl: false,
+  return Box { bold: false, stroke_w: 0, stroke_c: 0, id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", main: "start", gap: gap, pad: p, cross: "start", rtl: false,
     main_size: hug(), cross_size: hug(), text: "", min_w: 0, text_align: "start", children: Vec::new(),
     rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
 }
 
 pub fn box_col(gap: int64, p: Insets) -> Box {
-  return Box { stroke_w: 0, stroke_c: 0, id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "column", main: "start", gap: gap, pad: p, cross: "start", rtl: false,
+  return Box { bold: false, stroke_w: 0, stroke_c: 0, id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "column", main: "start", gap: gap, pad: p, cross: "start", rtl: false,
     main_size: hug(), cross_size: hug(), text: "", min_w: 0, text_align: "start", children: Vec::new(),
     rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
 }
 
 pub fn leaf(text: string, w: Size, h: Size) -> Box {
-  return Box { stroke_w: 0, stroke_c: 0, id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", main: "start", gap: 0, pad: pad(0), cross: "start", rtl: false,
+  return Box { bold: false, stroke_w: 0, stroke_c: 0, id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", main: "start", gap: 0, pad: pad(0), cross: "start", rtl: false,
     main_size: w, cross_size: h, text: text, min_w: 0, text_align: "start", children: Vec::new(),
     rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
 }

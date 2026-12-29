@@ -41,12 +41,16 @@ pub struct Metrics {
   pub line_h: int64,
   pub line_h_title: int64,
   pub titles: Vec<string>,
+  pub fb: ttf::Font,       // the bold Latin face, when the app ships one
+  pub frb: ttf::Font,      // the bold Arabic face
+  pub has_bold: bool,      // both bold faces parsed: a bold run can be drawn
 }
 
 // Metrics from the faces themselves at `px`. A line height of 0 or less means the font's own
 // (ascent + descent at that size).
 pub fn shaped_metrics(f: ttf::Font, fr: ttf::Font, px: int64, line_h: int64) -> Metrics {
-  var m = Metrics { f: f, fr: fr, rtl_ok: fr.ok, bitmap: false, px: px, px_title: px, line_h: line_h, line_h_title: line_h, titles: Vec::new() };
+  var m = Metrics { f: f, fr: fr, rtl_ok: fr.ok, bitmap: false, px: px, px_title: px, line_h: line_h, line_h_title: line_h, titles: Vec::new(),
+    fb: ttf::empty_font(binary::zero(0)), frb: ttf::empty_font(binary::zero(0)), has_bold: false };
   if m.line_h <= 0 && m.f.ok { m.line_h = ttf::ascent_px(&m.f, px) + ttf::descent_px(&m.f, px); }
   m.line_h_title = m.line_h;
   return m;
@@ -67,7 +71,8 @@ pub fn shaped_metrics(f: ttf::Font, fr: ttf::Font, px: int64, line_h: int64) -> 
 var zero_face: ttf::Font = ttf::parse(binary::zero(0));
 
 pub fn bitmap_metrics(line_h: int64) -> Metrics {
-  return Metrics { f: zero_face, fr: zero_face, rtl_ok: false, bitmap: true, px: 0, px_title: 0, line_h: line_h, line_h_title: line_h, titles: Vec::new() };
+  return Metrics { f: zero_face, fr: zero_face, rtl_ok: false, bitmap: true, px: 0, px_title: 0, line_h: line_h, line_h_title: line_h, titles: Vec::new(),
+    fb: zero_face, frb: zero_face, has_bold: false };
 }
 
 // ---- the table the DEFAULT draw path uses ------------------------------------------------
@@ -83,7 +88,7 @@ var cur_set: bool = false;
 
 pub fn set_current(m: &Metrics) {
   cur_m = Metrics { f: m.f, fr: m.fr, rtl_ok: m.rtl_ok, bitmap: m.bitmap, px: m.px, px_title: m.px_title,
-    line_h: m.line_h, line_h_title: m.line_h_title, titles: m.titles };
+    line_h: m.line_h, line_h_title: m.line_h_title, titles: m.titles, fb: m.fb, frb: m.frb, has_bold: m.has_bold };
   cur_set = true;
 }
 
@@ -94,6 +99,9 @@ pub fn has_current() -> bool { return cur_set; }
 // label is a deep clone of its tables per label - twelve of them a frame on a twelve-label screen.
 // Copying to a local and returning the local is a move of a local, which the language allows.
 pub fn ltr_face() -> ttf::Font { let f = cur_m.f; return f; }
+pub fn ltr_face_bold() -> ttf::Font { let f = cur_m.fb; return f; }
+pub fn rtl_face_bold() -> ttf::Font { let f = cur_m.frb; return f; }
+pub fn bold_ready() -> bool { return cur_set && cur_m.has_bold; }
 pub fn rtl_face() -> ttf::Font { let f = cur_m.fr; return f; }
 
 fn cur_is_title(s: string) -> bool {
