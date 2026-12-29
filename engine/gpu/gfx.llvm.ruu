@@ -1586,21 +1586,177 @@ fn shadow_build(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int
   SHADOW_OK = true;
 }
 
+// ---- the shadow cache: four geometries, least recently used -------------------------------------
+//
+// ONE SLOT WAS THE DEFECT. This primitive caches a blurred mask per shadow, and it cached exactly one
+// geometry. An app that draws ten cards in three sizes therefore rebuilt the gaussian nine times a
+// frame: 295 ms a frame on apps/naql's home screen, against the 23.4 ms its hand-rolled stack cost.
+// With every draw hitting a cache the same screen is 17.4 ms, so the cache - not the drawing - was the
+// whole difference. THE KEY IS EVERY INPUT THE PIXELS DEPEND ON: w, h, r, blur and colour. Add a
+// parameter to shadow_round_rect and it belongs in the key, or one card's shadow is drawn from another
+// card's mask, which looks like a design choice rather than a bug.
+//
+// The copy and the blit are written out per slot because a borrow of a module-level Vec may not leave
+// the function that takes it (E0703): a builtin call may take the borrow, a user function may not.
+var SHADOW_CLOCK: int32 = 0;
+var SKEY0: string = "";
+var SKEY1: string = "";
+var SKEY2: string = "";
+var SKEY3: string = "";
+var SUSE0: int32 = 0;
+var SUSE1: int32 = 0;
+var SUSE2: int32 = 0;
+var SUSE3: int32 = 0;
+var SSW0: int32 = 0;
+var SSH0: int32 = 0;
+var SE0: int32 = 0;
+var SSW1: int32 = 0;
+var SSH1: int32 = 0;
+var SE1: int32 = 0;
+var SSW2: int32 = 0;
+var SSH2: int32 = 0;
+var SE2: int32 = 0;
+var SSW3: int32 = 0;
+var SSH3: int32 = 0;
+var SE3: int32 = 0;
+var SBUF0: Vec<uint32> = Vec::new();
+var SBUF1: Vec<uint32> = Vec::new();
+var SBUF2: Vec<uint32> = Vec::new();
+var SBUF3: Vec<uint32> = Vec::new();
+
 pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, blur: int32, color: uint32) {
   if w <= 0 || h <= 0 { return; }
   let e = blur + 2;
   let sw = w + 2 * e;
   let sh = h + 2 * e;
-  if !SHADOW_OK || SHADOW_W != w || SHADOW_H != h || SHADOW_R != r || SHADOW_BLUR != blur || SHADOW_COLOR != color {
-    shadow_build(w, h, r, blur, color, e, sw, sh);
-  }
-  var yy: int32 = 0;
-  while yy < sh {
-    var xx: int32 = 0;
-    while xx < sw {
-      plot(c, x - e + xx, y - e + yy, SHADOW_BUF[(yy * sw + xx) as uint64], 255);
-      xx += 1;
+  let key = to_string(w) + "/" + to_string(h) + "/" + to_string(r) + "/" + to_string(blur) + "/" + to_string(color);
+  var slot: int32 = -1;
+  if SKEY0 == key { slot = 0; }
+  else if SKEY1 == key { slot = 1; }
+  else if SKEY2 == key { slot = 2; }
+  else if SKEY3 == key { slot = 3; }
+  if slot < 0 {
+    if !SHADOW_OK || SHADOW_W != w || SHADOW_H != h || SHADOW_R != r || SHADOW_BLUR != blur || SHADOW_COLOR != color {
+      shadow_build(w, h, r, blur, color, e, sw, sh);
     }
-    yy += 1;
+    var s: int32 = -1;
+    if SKEY0 == "" { s = 0; }
+    else if SKEY1 == "" { s = 1; }
+    else if SKEY2 == "" { s = 2; }
+    else if SKEY3 == "" { s = 3; }
+    if s < 0 {
+      s = 0;
+      var oldest = SUSE0;
+      if SUSE1 < oldest { s = 1; oldest = SUSE1; }
+      if SUSE2 < oldest { s = 2; oldest = SUSE2; }
+      if SUSE3 < oldest { s = 3; }
+    }
+    let n = (sw as int64) * (sh as int64);
+    if s == 0 {
+      var i0: int64 = 0;
+      while i0 < n {
+        if (i0 as uint64) < SBUF0.len() { SBUF0[i0 as uint64] = SHADOW_BUF[i0 as uint64]; }
+        else { SBUF0.push(SHADOW_BUF[i0 as uint64]); }
+        i0 += 1;
+      }
+      SKEY0 = key; SSW0 = sw; SSH0 = sh; SE0 = e;
+    }
+    else if s == 1 {
+      var i1: int64 = 0;
+      while i1 < n {
+        if (i1 as uint64) < SBUF1.len() { SBUF1[i1 as uint64] = SHADOW_BUF[i1 as uint64]; }
+        else { SBUF1.push(SHADOW_BUF[i1 as uint64]); }
+        i1 += 1;
+      }
+      SKEY1 = key; SSW1 = sw; SSH1 = sh; SE1 = e;
+    }
+    else if s == 2 {
+      var i2: int64 = 0;
+      while i2 < n {
+        if (i2 as uint64) < SBUF2.len() { SBUF2[i2 as uint64] = SHADOW_BUF[i2 as uint64]; }
+        else { SBUF2.push(SHADOW_BUF[i2 as uint64]); }
+        i2 += 1;
+      }
+      SKEY2 = key; SSW2 = sw; SSH2 = sh; SE2 = e;
+    }
+    else if s == 3 {
+      var i3: int64 = 0;
+      while i3 < n {
+        if (i3 as uint64) < SBUF3.len() { SBUF3[i3 as uint64] = SHADOW_BUF[i3 as uint64]; }
+        else { SBUF3.push(SHADOW_BUF[i3 as uint64]); }
+        i3 += 1;
+      }
+      SKEY3 = key; SSW3 = sw; SSH3 = sh; SE3 = e;
+    }
+    slot = s;
+  }
+  SHADOW_CLOCK += 1;
+  if slot == 0 {
+    SUSE0 = SHADOW_CLOCK;
+    var y0: int32 = 0;
+    while y0 < SSH0 {
+      let ry0 = y - SE0 + y0;
+      if ry0 >= c.cy0 && ry0 < c.cy1 {
+        var xa0 = x - SE0;
+        var xb0 = x - SE0 + SSW0;
+        if xa0 < c.cx0 { xa0 = c.cx0; }
+        if xb0 > c.cx1 { xb0 = c.cx1; }
+        if xb0 > xa0 {
+          img::blit_rect(&SBUF0, SSW0 as int64, (xa0 - (x - SE0)) as int64, y0 as int64, (xb0 - xa0) as int64, 1, xa0 as int64, ry0 as int64);
+        }
+      }
+      y0 += 1;
+    }
+  }
+  else if slot == 1 {
+    SUSE1 = SHADOW_CLOCK;
+    var y1: int32 = 0;
+    while y1 < SSH1 {
+      let ry1 = y - SE1 + y1;
+      if ry1 >= c.cy0 && ry1 < c.cy1 {
+        var xa1 = x - SE1;
+        var xb1 = x - SE1 + SSW1;
+        if xa1 < c.cx0 { xa1 = c.cx0; }
+        if xb1 > c.cx1 { xb1 = c.cx1; }
+        if xb1 > xa1 {
+          img::blit_rect(&SBUF1, SSW1 as int64, (xa1 - (x - SE1)) as int64, y1 as int64, (xb1 - xa1) as int64, 1, xa1 as int64, ry1 as int64);
+        }
+      }
+      y1 += 1;
+    }
+  }
+  else if slot == 2 {
+    SUSE2 = SHADOW_CLOCK;
+    var y2: int32 = 0;
+    while y2 < SSH2 {
+      let ry2 = y - SE2 + y2;
+      if ry2 >= c.cy0 && ry2 < c.cy1 {
+        var xa2 = x - SE2;
+        var xb2 = x - SE2 + SSW2;
+        if xa2 < c.cx0 { xa2 = c.cx0; }
+        if xb2 > c.cx1 { xb2 = c.cx1; }
+        if xb2 > xa2 {
+          img::blit_rect(&SBUF2, SSW2 as int64, (xa2 - (x - SE2)) as int64, y2 as int64, (xb2 - xa2) as int64, 1, xa2 as int64, ry2 as int64);
+        }
+      }
+      y2 += 1;
+    }
+  }
+  else if slot == 3 {
+    SUSE3 = SHADOW_CLOCK;
+    var y3: int32 = 0;
+    while y3 < SSH3 {
+      let ry3 = y - SE3 + y3;
+      if ry3 >= c.cy0 && ry3 < c.cy1 {
+        var xa3 = x - SE3;
+        var xb3 = x - SE3 + SSW3;
+        if xa3 < c.cx0 { xa3 = c.cx0; }
+        if xb3 > c.cx1 { xb3 = c.cx1; }
+        if xb3 > xa3 {
+          img::blit_rect(&SBUF3, SSW3 as int64, (xa3 - (x - SE3)) as int64, y3 as int64, (xb3 - xa3) as int64, 1, xa3 as int64, ry3 as int64);
+        }
+      }
+      y3 += 1;
+    }
   }
 }
