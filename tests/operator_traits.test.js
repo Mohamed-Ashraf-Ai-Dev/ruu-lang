@@ -283,13 +283,42 @@ for (const backend of ['js', 'llvm', 'wasm']) {
 
 // The contract, asserted rather than described: a zero divisor is a TRAP with a position, and the
 // position is inside the impl - line 6 column 54 is the `/ d` that divides by zero - not a sentinel.
+//
+// ALL FOUR BACKENDS, and the same three facts on each: the exit code, empty stdout, and the exact
+// position. A trap that lost its position would still exit non-zero, and the position is the whole
+// point of the ruling, so `notEqual(status, 0)` alone would pass a worse compiler. The position is
+// written out rather than matched as `\d+` for the same reason: 6:54 is the `d` the type author
+// divided by, and a fixture that accepts any column cannot tell a reader where the trap happened.
+const DIV_TRAP = /divzero\.ruu:6:54: runtime error \[divzero\] division by zero/;
+
 test('dividing by the type\'s own zero traps with a position, and never returns a sentinel', () => {
   const p = write('divzero.ruu', DIV_BY_ZERO);
   const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
-  assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /divzero\.ruu:6:\d+: runtime error \[divzero\] division by zero/);
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, DIV_TRAP);
   assert.equal(r.stdout.trim(), '');
 });
+
+// The same program through the three compiled backends. A backend that cannot run here FAILS the
+// case by name instead of skipping it: a skipped backend inside a four-backend assertion is a
+// three-backend assertion wearing a four's name, and this is the one claim in this file where the
+// number of backends is the claim.
+for (const backend of ['js', 'llvm', 'wasm']) {
+  test(`dividing by the type's own zero traps on ${backend}`, () => {
+    if (backend === 'llvm' && !process.env.RUU_ZIG) {
+      assert.fail('llvm did not run: RUU_ZIG is not set, so this case would pass without testing the backend it names. Set RUU_ZIG (CI does, .github/workflows/ci.yml) or run the other three backends');
+    }
+    const p = write('divzero.ruu', DIV_BY_ZERO);
+    const out = join(dir, `out-divzero-${backend}`);
+    const b = spawnSync(process.execPath, [ruu, 'build', p, `--backend=${backend}`, `--out=${out}`], { encoding: 'utf8', timeout: 240000, cwd: dir });
+    assert.equal(b.status, 0, b.stderr);
+    const cmd = backend === 'llvm' ? [join(out, 'program'), []] : [process.execPath, [join(out, 'program.mjs')]];
+    const r = spawnSync(cmd[0], cmd[1], { encoding: 'utf8', timeout: 240000, cwd: dir });
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, DIV_TRAP);
+    assert.equal(r.stdout.trim(), '');
+  });
+}
 
 // `%` IS THE THIRD OF THE SAME SHAPE, with the same contract as `/`: the type answers for its own
 // zero, and a type that cannot must trap with a position. (3+4i) % (1+2i) is 1 + (-2)i - the norm is
