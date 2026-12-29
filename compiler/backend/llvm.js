@@ -5489,7 +5489,15 @@ function instrumentSites(ll) {
   // buffer comes from vec_from, vec_new, concat and append_local, and those are exactly the
   // per-frame buffers this tool exists to find.
   const ALLOCATORS = ['ruu_rt_alloc', 'ruu_rt_vec_new', 'ruu_rt_vec_from', 'ruu_rt_vec_with_cap',
-    'ruu_rt_concat', 'ruu_rt_append_local', 'ruu_rt_vec_push_slot', 'ruu_rt_dyn_box', 'ruu_rt_string_from'];
+    'ruu_rt_concat', 'ruu_rt_append_local', 'ruu_rt_dyn_box', 'ruu_rt_string_from'];
+  // ruu_rt_vec_push_slot IS NOT AN ALLOCATION SITE, and it was one. It hands back an INTERIOR pointer
+  // into the Vec own buffer, so every push was counted as an allocation and as a live block that
+  // never sees a free: a 100,000-push loop printed "SITELIVE 1 total=100000 live=99999", a leak of
+  // n-1 blocks on a program that leaks nothing, while the real allocator counted 29 allocations and
+  // 7 live blocks at exit. An instrument that fails on nothing is worse than no instrument, because
+  // the rows read through it look measured. The pin that keeps a per-element allocation from coming
+  // back reads the real allocator (tests/site_instrument_push.test.js), because this table can no
+  // longer see a push at all - which is correct, and is why the pin cannot be written against it.
   const re = new RegExp(`call ptr @(${ALLOCATORS.join('|')})\\(`);
   let n = 0;
   for (const line of ll.split('\n')) if (!/^declare/.test(line) && re.test(line)) n++;

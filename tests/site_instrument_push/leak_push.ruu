@@ -1,0 +1,12 @@
+// THE GENUINE LEAK BESIDE IT. Every iteration builds an inner Vec and keeps it in a module-level
+// Vec, so both blocks survive to exit: 2.00 blocks a call, and the site table must still say so
+// after push_slot left the allocator list. Without this half the fix could silence the instrument
+// instead of correcting it.
+var keep: Vec<Vec<int32>> = Vec::new();
+fn main() -> Result<()> {
+  let args = os::args(); let n = string::parse_int(args[0])? as int32;
+  var i: int32 = 0;
+  while i < n { var inner: Vec<int32> = Vec::new(); inner.push(i); keep.push(inner); i = i + 1; }
+  print("done leak {n} {keep.len()}");
+  return core::ok(());
+}

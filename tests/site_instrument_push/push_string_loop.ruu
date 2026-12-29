@@ -1,0 +1,13 @@
+// THE CONTROL FOR THE ALLOCATION PIN: one allocation per element, made where the site table cannot
+// see it. to_string allocates, and the site list has no entry that catches it - so a pin written
+// against the site table would call this clean. It reads 1,022 allocations at n=1,000 and 100,029 at
+// n=100,000 through the real allocator, against 22 and 29 for push_loop, and that difference is what
+// the pin is made of.
+fn main() -> Result<()> {
+  let args = os::args(); let n = string::parse_int(args[0])? as int32;
+  var v: Vec<string> = Vec::new();
+  var i: int32 = 0;
+  while i < n { v.push(to_string(i)); i = i + 1; }
+  print("done strings {n} {v.len()}");
+  return core::ok(());
+}
