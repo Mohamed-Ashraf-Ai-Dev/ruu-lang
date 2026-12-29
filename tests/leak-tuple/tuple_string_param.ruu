@@ -1,0 +1,19 @@
+// A string PARAMETER stored into a tuple literal. The caller passes a fresh string, the store moves
+// it into the tuple, and the tuple owns it: the callee frees it with the record. This is the shape
+// that would double free if a moved parameter were also freed by the caller, so it runs under the
+// checking allocator and the double-free detector.
+fn take(s: string, i: int64) -> int64 {
+  let t = (s, i);
+  return (len(t.0) as int64) + t.1;
+}
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 2000 {
+    let s = to_string(i);
+    acc = acc + take(s, i);
+    i += 1;
+  }
+  print(to_string(acc));
+  return core::ok(());
+}

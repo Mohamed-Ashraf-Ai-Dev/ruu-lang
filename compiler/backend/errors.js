@@ -21,6 +21,31 @@ export class UnsupportedByBackend extends BackendError {
   }
 }
 
+// A refusal that is about the MACHINE, the FLAGS or the TOOLCHAIN rather than about the program.
+//
+// THE RULE, so a new refusal does not have to reconstruct it:
+//   PROGRAM  - there is a line in the program that asked for the thing, so the message points at it.
+//              That is UnsupportedByBackend with a node, and the reader gets line:col.
+//   MACHINE  - the thing is a flag, an environment or a toolchain. There is no line to point at, and
+//              printing one would be inventing a position. That is this class, and it carries no
+//              position BY CONSTRUCTION - not because a caller passed null.
+//
+// The two used to be indistinguishable: both were UnsupportedByBackend, and a missing zig printed
+// "llvm cannot compile this node: zig cc toolchain not found" beside a genuine program refusal. They
+// call for opposite actions - fix your environment, or fix your code - so the class is what tells the
+// reader which he is looking at, and the position is what tells him where.
+export class BackendEnvironmentRefusal extends BackendError {
+  constructor(backend, why) {
+    super(`${backend} cannot build here: ${why}`);
+    this.name = 'BackendEnvironmentRefusal';
+    this.backend = backend;
+    this.why = why;
+    this.line = null;
+    this.col = null;
+    this.environment = true;
+  }
+}
+
 // A refusal raised by the generated-helper layer (clone, equality, to_string, ...). Those helpers
 // are keyed by type and carry no source node, so they say only what is refused; the frame that
 // holds the expression which needed the helper converts it to UnsupportedByBackend with that

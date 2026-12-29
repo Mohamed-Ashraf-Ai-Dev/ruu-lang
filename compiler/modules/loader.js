@@ -28,6 +28,7 @@ import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { dirname, resolve, relative, join, sep, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse, editDistance } from '../parser/parser.js';
+import { RENAMED_STD } from '../semantic/renamed.js';
 
 // Modules written in Ruu that ship with the compiler. `import iter;` finds this file when no
 // module of that name sits next to the program or in a package, so a program's own `iter.ruu`
@@ -57,6 +58,16 @@ const CANDIDATES = (parts) => {
 // closed on purpose: `import gfx;` must not depend on a suffix nobody documented, and the
 // E0401 error names exactly these.
 export const VARIANT_SUFFIXES = ['canvas', 'llvm', 'wasm', 'js', 'interpreted'];
+
+// WHERE THE THING LIVES FOR THE BUILD THAT IS ASKING. A build that falls back to an implementation
+// it cannot use gets a note naming the one it read; for `gfx` that note is true and useless on its
+// own, because the module it names is llvm-only and the wasm build will die at codegen. The route
+// to drawing and to real type on the web is `canvas`, which is a different module rather than a
+// different suffix of this one, so the note says so. Only the fallback carries it: a build that
+// resolves its own implementation is not told about another module's.
+const BACKEND_ROUTE = new Map([
+  ['gfx', 'for a wasm build the route to drawing and to real type is the canvas module: set_font with a CSS font, fill_text to draw, font_load for a web font'],
+]);
 
 // The target surfaces that select a variant. A page target draws on a canvas.
 export const SURFACE_BY_TARGET = { html: 'canvas' };
@@ -150,46 +161,73 @@ class Loader {
     return out;
   }
 
+  // A file that ships with the compiler. Standard library code resolves its own imports
+  // among the standard modules first: `import kit;` inside compiler/stdruu/kittext.ruu is
+  // the compiler's kit and never a project's kit.ruu that happens to sit on a declared
+  // module root. Std code cannot depend on user code, so a project module is not a
+  // candidate for a standard module's import at all - it is not a preference about search
+  // order. A name that is not a standard module falls through to the normal search below,
+  // so nothing that used to resolve stops resolving.
+  isStdFile(file) {
+    const rel = relative(BUNDLED_DIR, resolve(file));
+    return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+  }
+
   resolveSpec(parts, fromFile, at) {
     const base = parts.join('/');
     const suffixes = this.variants();
     const tried = [];
     const found = [];       // one entry per directory: { file, cls }, cls '' for the portable file
-    for (const dir of this.moduleDirs()) {
-      const avail = new Map();  // suffix ('' for the portable file) -> file
-      for (const sfx of VARIANT_SUFFIXES) {
-        const full = join(dir, `${base}.${sfx}.ruu`);
-        tried.push(full);
-        if (this.exists(full)) avail.set(sfx, full);
-      }
-      for (const rel of CANDIDATES(parts)) {
-        const full = join(dir, rel);
-        tried.push(full);
-        if (this.exists(full)) { avail.set('', full); break; }
-      }
-      if (!avail.size) continue;
-      let hit = null;
-      for (const sfx of suffixes) if (avail.has(sfx)) { hit = { file: avail.get(sfx), cls: sfx }; break; }
-      if (!hit && avail.has('')) hit = { file: avail.get(''), cls: '' };
-      if (!hit) {
-        // No portable file and nothing for this build's backend. One implementation is
-        // unambiguous, so read it and say so; more than one is a question only the user
-        // can answer, so ask.
-        if (avail.size === 1) {
-          const [sfx, file] = [...avail.entries()][0];
-          hit = { file, cls: sfx };
-          const how = sfx === 'canvas' ? '--target=html' : `--backend=${sfx}`;
-          const note = `module '${parts.join('.')}' has only the ${sfx} implementation (${relative(this.entryDir, file)}), so that is what this build reads; pass ${how} to make the choice explicit`;
-          if (!this.notes.includes(note)) this.notes.push(note);
-        } else {
-          const files = [...avail.entries()].map(([sfx, f]) => `${relative(this.entryDir, f)} (${sfx})`);
-          this.report('E0403',
-            `module '${parts.join('.')}' has more than one implementation and this build names no backend for it: ${files.join(', ')}. Pass --backend=<id> (or --target=html for the canvas surface) so the build reads the one it is for; the recognised suffixes are ${VARIANT_SUFFIXES.join(', ')}.`,
-            at, fromFile);
-          return null;
+    // A standard module's import resolves among the standard modules first; anything else
+    // resolves by the normal search order, and a standard module whose name is not a
+    // standard module falls through to it.
+    const dirGroups = this.isStdFile(fromFile) ? [[BUNDLED_DIR], this.moduleDirs()] : [this.moduleDirs()];
+    for (const dirs of dirGroups) {
+      for (const dir of dirs) {
+        const avail = new Map();  // suffix ('' for the portable file) -> file
+        for (const sfx of VARIANT_SUFFIXES) {
+          const full = join(dir, `${base}.${sfx}.ruu`);
+          tried.push(full);
+          if (this.exists(full)) avail.set(sfx, full);
         }
+        for (const rel of CANDIDATES(parts)) {
+          const full = join(dir, rel);
+          tried.push(full);
+          if (this.exists(full)) { avail.set('', full); break; }
+        }
+        if (!avail.size) continue;
+        let hit = null;
+        for (const sfx of suffixes) if (avail.has(sfx)) { hit = { file: avail.get(sfx), cls: sfx }; break; }
+        if (!hit && avail.has('')) hit = { file: avail.get(''), cls: '' };
+        if (!hit) {
+          // No portable file and nothing for this build's backend. One implementation is
+          // unambiguous, so read it and say so; more than one is a question only the user
+          // can answer, so ask.
+          if (avail.size === 1) {
+            const [sfx, file] = [...avail.entries()][0];
+            hit = { file, cls: sfx };
+            const how = sfx === 'canvas' ? '--target=html' : `--backend=${sfx}`;
+            // The route comes FIRST and the "pass --backend" clause becomes the fallback, not the
+            // advice: a person who wants a page should not be told to abandon it, and a person who
+            // wants this module itself still needs the flag. Modules with no route keep the
+            // original sentence exactly.
+            const route = BACKEND_ROUTE.get(parts.join('.'));
+            const flag = route
+              ? `; if you need this module itself, pass ${how} to make the choice explicit`
+              : `; pass ${how} to make the choice explicit`;
+            const note = `module '${parts.join('.')}' has only the ${sfx} implementation (${relative(this.entryDir, file)}), so that is what this build reads${route ? `; ${route}` : ''}${flag}`;
+            if (!this.notes.includes(note)) this.notes.push(note);
+          } else {
+            const files = [...avail.entries()].map(([sfx, f]) => `${relative(this.entryDir, f)} (${sfx})`);
+            this.report('E0403',
+              `module '${parts.join('.')}' has more than one implementation and this build names no backend for it: ${files.join(', ')}. Pass --backend=<id> (or --target=html for the canvas surface) so the build reads the one it is for; the recognised suffixes are ${VARIANT_SUFFIXES.join(', ')}.`,
+              at, fromFile);
+            return null;
+          }
+        }
+        if (!found.some((f) => f.file === hit.file)) found.push(hit);
       }
-      if (!found.some((f) => f.file === hit.file)) found.push(hit);
+      if (found.length) break;
     }
     // A duplicate is two files of the same kind: gfx.ruu next to gfx.llvm.ruu is one
     // module in two variants, gfx.ruu in two directories is a fork that must not resolve
@@ -325,6 +363,15 @@ class Loader {
       if (!imp) return segs;
       const head = segs[1];
       if (!imp.rec.exports.has(head)) {
+        // A name that was RENAMED says where it went and why, before the typo suggestion runs: an
+        // alias would keep the trap, and "did you mean" does not carry the reason. The table is in
+        // compiler/semantic/checker.js (RENAMED_STD) because that is where the rest of the standard
+        // library's names are resolved; this is the other place a module member is looked up.
+        const renamed = RENAMED_STD[`${segs[0]}::${head}`];
+        if (renamed) {
+          this.report('E0404', `'${segs[0]}::${head}' was renamed to '${renamed.to}': ${renamed.why}`, node, rec.file);
+          return segs;
+        }
         this.report('E0404', `'${head}' is not exported by module '${segs[0]}'` +
           (imp.rec.localNames.has(head) ? " (it exists but is not marked 'pub')" : didYouMeanExport(head, imp.rec.exports)), node, rec.file);
         return segs;

@@ -1,0 +1,56 @@
+// build_over takes the faces as data, so the ORDER is testable on a host with no /system/fonts.
+// Plex has no Arabic; Amiri does. So a chain of [Plex, Amiri] is the case that tells a real
+// selection from "take chain[0] twice".
+import ttf;
+import font_plex;
+import font_data;
+import kitfont;
+import arabic;
+import kittext;
+
+fn load(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn ident(f: &ttf::Font) -> int64 {
+  if !f.ok { return -1; }
+  return ttf::face_identity(f.data, f.face);
+}
+
+fn main() {
+  let plex = load(font_plex::font_b64());
+  let amiri = load(font_data::font_b64());
+  var no_titles: Vec<string> = Vec::new();
+
+  let both: Vec<ttf::Font> = vec_new_two(plex, amiri);
+  let k2 = kitfont::build_over(both, &no_titles, 24, 18, 28, 22);
+  print("both ok=" + to_string(k2.ok) + " rtl=" + to_string(k2.ok_rtl) + " app=" + to_string(k2.app_count));
+  print("both primary=" + to_string(ident(&k2.f)) + " plex=" + to_string(ident(&plex)));
+  print("both rtlface=" + to_string(ident(&k2.fr)) + " amiri=" + to_string(ident(&amiri)));
+
+  var only_plex: Vec<ttf::Font> = Vec::new();
+  only_plex.push(plex);
+  let k1 = kitfont::build_over(only_plex, &no_titles, 24, 18, 28, 22);
+  print("plex ok=" + to_string(k1.ok) + " rtl=" + to_string(k1.ok_rtl) + " app=" + to_string(k1.app_count));
+
+  var empty: Vec<ttf::Font> = Vec::new();
+  let k0 = kitfont::build_over(empty, &no_titles, 24, 18, 28, 22);
+  print("none ok=" + to_string(k0.ok) + " app=" + to_string(k0.app_count));
+
+  // the mis-index check: Latin, Arabic, Latin must itemize as 0,1,0 and not as one face throughout
+  let mixed = "A" + arabic::char_string(1576) + "A";
+  print("itemized=" + kitfont::itemize_fonts(&k2, mixed));
+}
+
+fn vec_new_two(a: ttf::Font, b: ttf::Font) -> Vec<ttf::Font> {
+  var v: Vec<ttf::Font> = Vec::new();
+  v.push(a);
+  v.push(b);
+  return v;
+}

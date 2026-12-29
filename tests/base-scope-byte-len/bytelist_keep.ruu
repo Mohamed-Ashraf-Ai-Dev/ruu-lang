@@ -1,0 +1,14 @@
+// The control: the local's only reader hands back a STRING (string::to_upper) and the function
+// RETURNS that result, so nothing is a temporary and the plain-free count is about one question -
+// whether the local was freed under a reader that could have carried its block out of the frame. A
+// whitelist that accepted every string:: call instead of a named list would free s here and turn
+// this fixture red; the list as written must leave the count at zero.
+fn ku(n: int64) -> string {
+  let s = to_string(n);
+  return string::to_upper(s);
+}
+
+fn main() -> Result<()> {
+  print("<{ku(12345)}>");
+  return core::ok(());
+}

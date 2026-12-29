@@ -31,6 +31,24 @@ export const fnType = (params, ret) => ({ k: 'fn', params, ret });
 export const named = (kind, name) => ({ k: 'named', kind, name }); // kind: 'struct' | 'enum'
 // A trait object: holds any value whose type implements `name`, dispatched at run time.
 export const dynType = (name) => ({ k: 'dyn', name });
+
+// A type written in source, as the parser recorded it, rendered back to text. This is what
+// reflect::field_types reports for the interpreter and the js backend, which have no resolved
+// types at a call site but do have the struct's declaration.
+export function syntaxTypeText(t) {
+  if (!t) return 'unknown';
+  if (typeof t === 'string') return t;
+  switch (t.type) {
+    case 'NamedType':
+      return t.args && t.args.length ? `${t.name}<${t.args.map(syntaxTypeText).join(', ')}>` : t.name;
+    case 'OptionalType': return '?' + syntaxTypeText(t.inner);
+    case 'RefType': return '&' + (t.mut ? 'mut ' : '') + syntaxTypeText(t.inner);
+    case 'ArrayType': return '[' + syntaxTypeText(t.elem) + (t.len === null || t.len === undefined ? '' : '; ' + t.len) + ']';
+    case 'TupleType': return '(' + (t.elems ?? []).map(syntaxTypeText).join(', ') + ')';
+    case 'DynType': return 'dyn ' + t.name;
+    default: return t.type ?? 'unknown';
+  }
+}
 export const rangeType = (elem) => ({ k: 'range', elem });
 
 export const isInt = (t) => t.k === 'prim' && INTS.has(t.name);
@@ -57,7 +75,13 @@ export function equal(a, b) {
     case 'fn': return a.params.length === b.params.length && a.params.every((p, i) => equal(p, b.params[i])) && equal(a.ret, b.ret);
     case 'range': return equal(a.elem, b.elem);
     case 'dyn': return a.name === b.name;
-    default: return true; // unit, never
+    case 'unit': case 'never': return true;
+    // Every kind the type system builds has a case above. An unknown kind is not "equal to
+    // anything": answering `true` here makes two different types compare equal, and `assignable`
+    // then accepts a value of one as the other. Fail instead, so a new kind is a red test here
+    // rather than a silent widening of what the checker accepts.
+    default:
+      throw new Error(`type equality has no case for kind '${a?.k}': add one, because a verdict for an unknown kind makes different types compare equal`);
   }
 }
 
@@ -67,7 +91,14 @@ export function assignable(from, to) {
   if (equal(from, to)) return true;
   if (to.k === 'opt' && assignable(from, to.inner)) return true;
   if (from.k === 'ref' && to.k === 'ref' && from.mut && !to.mut) return equal(from.inner, to.inner);
-  if (from.k === 'array' && to.k === 'array' && to.len === null) return equal(from.elem, to.elem);
+  // A BYTE WINDOW IS OVER A STRING'S BYTES, and only a string's: a string is a packed run of bytes,
+  // while an array is a block of eight-byte slots whatever the element type is, so a byte window over
+  // an array would read the byte after the element instead of the next one. Refused here rather than
+  // answered at the wrong address.
+  if (from.k === 'array' && to.k === 'array' && to.len === null) {
+    if (to.elem && to.elem.k === 'prim' && (to.elem.name === 'uint8' || to.elem.name === 'int8') && from.len !== null) return false;
+    return equal(from.elem, to.elem);
+  }
   return false;
 }
 

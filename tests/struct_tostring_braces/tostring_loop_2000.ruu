@@ -1,0 +1,16 @@
+// The counter case for this file: to_string of a struct literal in a loop. The rendering is right
+// whether or not the block leaks, so only a counter can see this - which is why the string case
+// above could not pin dcf2fa80's fix and cannot pin this one either.
+//
+// dcf2fa80 stopped the field blocks from leaking and left the aggregate argument temporary: the
+// literal's own block, 8 B a field, allocated once a call and released by nobody, because a by-value
+// aggregate argument belongs to the callee and a Ruu callee frees it on the way out - to_string is
+// lowered inline and had no callee to do that. This fixture is that shape with the field depending on
+// the loop counter, so nothing can be constant-folded away.
+struct P { a: int64, b: int64 }
+fn main() {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while (i < 2000) { let s = to_string(P { a: i, b: 8 }); acc = acc + (string::byte_len(s) as int64); i = i + 1; }
+  print(to_string(acc));
+}

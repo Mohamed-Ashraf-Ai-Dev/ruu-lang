@@ -14,6 +14,7 @@
 // two live canvases are the same memory. Each canvas is therefore checksummed before the next one
 // exists, or every comparison below would be the buffer compared with itself.
 import gfx;
+import font;
 import gfxtext;
 import shape;
 import shapedraw;
@@ -36,7 +37,7 @@ fn load_bytes() -> bytes {
 fn main() {
   // 1. the fallback, before any face is loaded
   var a = gfx::new_canvas(320, 120);
-  gfx::draw_text(&mut a, "Hello 123", 8, 8, 2, 0xFFFFFFFF);
+  gfx::draw_text_bitmap(&mut a, "Hello 123", 8, 8, 2, 0xFFFFFFFF);
   let a_cs = gfx::checksum(&a);
   var b = gfx::new_canvas(320, 120);
   gfxtext::text(&mut b, "Hello 123", 8, 8, 2, 0xFFFFFFFF);
@@ -51,19 +52,28 @@ fn main() {
   let f = ttf::parse(bytes);
   let px: int64 = 28;                       // 7 * scale: the box the bitmap path uses at scale 4
   let line = "السلام عليكم";
-  let w = shape::measure_rtl(&f, line, px);
   var c1 = gfx::new_canvas(320, 120);
   gfxtext::text(&mut c1, line, 8, 8, 4, 0xFFFFFFFF);
   let c1_cs = gfx::checksum(&c1);
+  // The seam delegates to font:: now, so the comparison is font::draw_right at the same box: that
+  // is what pins "this is one text path and not a second implementation". The fixed-point draw it
+  // used to compare against agrees to within a pixel and never exactly, because font:: rounds a
+  // line's width to pixels - which is the whole reason the pixel-space call exists.
+  let ff = match font::from_bytes(bytes) { Ok(x) => { x } Err(e) => { font::empty() } };
   var c2 = gfx::new_canvas(320, 120);
-  shapedraw::draw_rtl(&mut c2, &f, line, 8 * 256 + w, (8 + ttf::ascent_px(&f, px)) * 256, px, 0xFFFFFFFF);
+  font::draw_right(&mut c2, &ff, line, 8 + font::measure_right(&ff, line, px, font::REGULAR), 8 + font::ascent(&ff, px), px, font::REGULAR, 0xFFFFFFFF);
   let c2_cs = gfx::checksum(&c2);
   print("shaped_equal " + to_string(c1_cs == c2_cs));
   print("shaped_checksum " + to_string(c1_cs));
   print("shaped_differs_from_bitmap " + to_string(c1_cs != a_cs));
 
-  // 3. an LTR line with a face loaded is still the bitmap font
+  // 3. an LTR line with a face loaded is shaped too, and it is the same draw font:: does at that box
   var d = gfx::new_canvas(320, 120);
   gfxtext::text(&mut d, "Hello 123", 8, 8, 2, 0xFFFFFFFF);
-  print("ltr_still_bitmap " + to_string(gfx::checksum(&d) == a_cs));
+  let d_cs = gfx::checksum(&d);
+  print("ltr_shaped " + to_string(d_cs != a_cs));
+  var e = gfx::new_canvas(320, 120);
+  let px_ltr = (7 * 2) as int64;
+  shapedraw::draw_ltr_px(&mut e, &f, "Hello 123", 8, 8 + ttf::ascent_px(&f, px_ltr), px_ltr, 0xFFFFFFFF);
+  print("ltr_matches_draw " + to_string(gfx::checksum(&e) == d_cs));
 }

@@ -1,0 +1,11 @@
+// THE SAME COPY, AND THE POINT OF IT: the copy is its own value. Changing it must not change the
+// original, which a shallow copy of the optional's box would do - and that failure is invisible to
+// any test that only prints.
+struct Inner { n: int64, child: ?Inner }
+fn take(x: &Inner) -> Inner { let o: Inner = *x; return o; }
+fn main() {
+  let a = Inner { n: 1, child: none };
+  var b = take(&a);
+  b.n = 9;
+  print(to_string(a.n) + " " + to_string(b.n));
+}

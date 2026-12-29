@@ -1,0 +1,12 @@
+// A program that CHOSE the bitmap: font::bitmap_face(). Nothing on stderr and every counter zero,
+// because the program declared what it meant. The pixels are the same 5x7 table the accidental path
+// draws, which is the point - the difference is the statement, not the output.
+import font;
+import gfx;
+fn main() {
+  var c = gfx::new_canvas(64, 32);
+  let f = font::bitmap_face();
+  font::draw(&mut c, &f, "Hi", 0, 20, 16, 400, gfx::rgb(255, 255, 255));
+  let w = font::measure(&f, "Balance", 16, 400);
+  print("w=" + to_string(w) + " measures=" + to_string(font::bitmap_measures()) + " draws=" + to_string(font::bitmap_draws()) + " total=" + to_string(font::bitmap_fallbacks()));
+}

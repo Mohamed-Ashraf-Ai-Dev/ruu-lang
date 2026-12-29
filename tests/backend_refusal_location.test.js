@@ -1,8 +1,9 @@
 // A refusal raised inside the generated-helper layer is keyed by type and has no source node of its
 // own: clone, equality and to_string are generated per type, not per expression. The expression that
 // needed the helper converts it, so the reader still gets a line and a column instead of a file name
-// and a sentence. This pins the clone family: a struct with an optional-of-aggregate field cannot be
-// deep-cloned yet, and the refusal must name the call that asked for the clone.
+// and a sentence. The clone family no longer has a refusal to pin - the optional case builds on all
+// four backends now - so its case asserts the four answers instead, and the equality and to_string
+// cases still pin where their refusals point.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -37,10 +38,23 @@ fn main() {
 `;
 
 function build(src, name = 'clone_opt.ruu') {
+  return buildOn(src, 'llvm', name);
+}
+
+// The same build on any backend, and the artifact that backend produces: llvm writes a native
+// program, js and wasm write program.mjs. One case below needs all three, because the property it
+// asserts is that four backends agree rather than that one of them compiles.
+function buildOn(src, backend, name = 'clone_opt.ruu') {
   const d = mkdtempSync(join(tmpdir(), 'ruu-refusal-'));
   writeFileSync(join(d, name), src);
-  const b = spawnSync('node', [ruu, 'build', join(d, name), '-o', join(d, 'p'), '--backend=llvm'], { env: { ...process.env, RUU_ZIG: ZIG } });
+  const b = spawnSync('node', [ruu, 'build', join(d, name), '-o', join(d, 'p'), `--backend=${backend}`], { env: { ...process.env, RUU_ZIG: ZIG } });
   return { d, b };
+}
+
+function runArtifact(d, backend) {
+  return backend === 'llvm'
+    ? spawnSync(join(d, 'p', 'program'), [], { encoding: 'utf8' })
+    : spawnSync('node', [join(d, 'p', 'program.mjs')], { encoding: 'utf8' });
 }
 
 // The equality family: a struct holding ?dyn Shape cannot be compared, because a slot holding a
@@ -98,13 +112,26 @@ fn main() {
 }
 `;
 
-test('the helper-layer clone refusal names the line and column of the expression that needed it', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
-  const { b } = build(WITH_OPT);
-  assert.notEqual(b.status, 0);
-  const out = String(b.stdout) + String(b.stderr);
-  assert.match(out, /clone of an optional holding an aggregate is not in the llvm backend yet/);
-  assert.match(out, /clone_opt\.ruu:6:\d+: error\[E-BACKEND\]/);
-  assert.match(out, / at 6:\d+:/);
+// THIS CASE USED TO PIN A REFUSAL, AND THE REFUSAL WAS A DEFECT. A struct with an
+// optional-of-aggregate field could not be deep-cloned on llvm or wasm, and this case asserted the
+// message and the line it named. A test that pins a backend's limitation is a test that has to be
+// rewritten the day the limitation goes - and if nobody remembers it exists, the limitation becomes
+// permanent, because a green suite is the only thing that says a gap is closed. So it asserts what
+// the program does now: the clone builds on all four backends and prints false on every one of them,
+// the same answer the interpreter gave while the other two refused.
+test('a struct with an optional-of-aggregate field clones on all four backends', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+  const d = mkdtempSync(join(tmpdir(), 'ruu-refusal-'));
+  writeFileSync(join(d, 'clone_opt.ruu'), WITH_OPT);
+  const interp = spawnSync('node', [ruu, 'run', join(d, 'clone_opt.ruu')], { encoding: 'utf8', env: { ...process.env, RUU_ZIG: ZIG } });
+  assert.equal(interp.status, 0, String(interp.stdout) + String(interp.stderr));
+  assert.equal(interp.stdout.trim(), 'false', 'interpreter');
+  for (const backend of ['js', 'llvm', 'wasm']) {
+    const { d: bd, b } = buildOn(WITH_OPT, backend);
+    assert.equal(b.status, 0, `${backend}: ${String(b.stdout)}${String(b.stderr)}`);
+    const r = runArtifact(bd, backend);
+    assert.equal(r.status, 0, `${backend} run: ${r.stdout}${r.stderr}`);
+    assert.equal(String(r.stdout).trim(), 'false', `${backend} output`);
+  }
 });
 
 test('the same program without the optional field builds and runs', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
@@ -114,13 +141,17 @@ test('the same program without the optional field builds and runs', { skip: !ZIG
   assert.equal(String(r.stdout).trim(), '1');
 });
 
-test('the helper-layer equality refusal names the line and column of the comparison', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+// THE NAME MOVED WITH THE REFUSAL. This row was "the helper-layer equality refusal names the line
+// and column", and the helper layer no longer refuses: the checker refuses first, with E0301, so the
+// backend's message is gone and a name that still points at the helper layer would be a test
+// describing a layer that does not do the thing. The property is the same - the refusal names where
+// the comparison is - and it is asserted on the position the checker prints.
+test('the checker refuses equality on a trait object, naming the line and column', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
   const { b } = build(EQ_WITH_DYN, 'eq_dyn.ruu');
   assert.notEqual(b.status, 0);
   const out = String(b.stdout) + String(b.stderr);
-  assert.match(out, /comparing trait objects is not in the llvm backend yet/);
-  assert.match(out, /eq_dyn\.ruu:8:\d+: error\[E-BACKEND\]/);
-  assert.match(out, / at 8:\d+:/);
+  assert.match(out, /a trait object cannot be compared with '=='/);
+  assert.match(out, /eq_dyn\.ruu:8:\d+: error\[E0301\]/);
 });
 
 test('the same comparison without the trait object builds and prints true', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
@@ -130,13 +161,14 @@ test('the same comparison without the trait object builds and prints true', { sk
   assert.equal(String(r.stdout).trim(), 'true');
 });
 
-test('the helper-layer to_string refusal names the line and column of the value printed', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
+// Same move as the equality row above: the checker refuses the conversion with E0303 before the
+// backend is reached, so the row asserts the checker's code and the position it prints.
+test('the checker refuses to format a struct holding a trait object, naming the line and column', { skip: !ZIG && 'needs RUU_ZIG' }, () => {
   const { b } = build(TOS_WITH_DYN, 'tos_dyn.ruu');
   assert.notEqual(b.status, 0);
   const out = String(b.stdout) + String(b.stderr);
-  assert.match(out, /to_string for dyn Shape is not in the llvm backend yet/);
-  assert.match(out, /tos_dyn\.ruu:7:\d+: error\[E-BACKEND\]/);
-  assert.match(out, / at 7:\d+:/);
+  assert.match(out, /a trait object cannot be converted to a string/);
+  assert.match(out, /tos_dyn\.ruu:7:\d+: error\[E0303\]/);
 });
 
 test('the same struct without the trait object builds and prints', { skip: !ZIG && 'needs RUU_ZIG' }, () => {

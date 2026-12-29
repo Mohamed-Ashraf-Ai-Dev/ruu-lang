@@ -1,0 +1,58 @@
+name: scheduled lane watch
+# A REPORTER FOR EVERY SCHEDULED LANE'S SILENCE, because a lane that never runs and a lane that
+# cannot be placed both read as ordinary rows in a run list.
+#
+# Two incidents, one morning, same defect:
+#   1. android-emulator-arm64 has carried a weekly cron since 5 Dec 2026 and has never run a job.
+#      Its runner label, macos-14, is not a supported label any more, so GitHub records each fire as
+#      `cancelled` with no runner. Cancelled is not a failure, so nothing was red and nothing mailed,
+#      and docs/COMPATIBILITY.md said "tested in CI" about it for three weeks.
+#   2. A job that runs past its own declared timeout-minutes without being killed. GitHub normally
+#      does kill at that number (ci.yml's fuzz job dies at exactly its declared 45), which is why the
+#      case where it does not is worth naming rather than assuming.
+#
+# It is a reporter, not a gate: it is deliberately NOT on the required-checks list and it never
+# comments on a PR. The list goes in the job summary and a non-empty list fails the job, which is the
+# one way this repository looks at anything. A muted check is the same as no check.
+#
+# It runs its own self-test first, in the same job, so every scheduled run proves the detector can
+# name the cases it exists for before it says there is nothing to name. A reporter that has never
+# named anything is indistinguishable from one that cannot.
+on:
+  workflow_dispatch:
+  schedule:
+    # Daily at 07:10 UTC, after the whole nightly pack has had its chance: the emulator lanes at
+    # 02:30, ci at 03:00, the differential at 03:20, the bridge at 03:55, the canary at 04:17, the
+    # watchdog at 04:47 and the verdict at 06:30. Off the hour so it does not queue behind them.
+    - cron: '10 7 * * *'
+
+permissions:
+  contents: read
+  actions: read
+  checks: read
+
+concurrency:
+  group: scheduled-lane-watch
+  cancel-in-progress: false
+
+jobs:
+  lanes:
+    name: every scheduled lane produced what it claims
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # fetch-depth 0 is load-bearing, not tidiness: the guard dates each lane from the first commit
+      # that gave it a `schedule:` trigger, and a shallow clone would date every lane from today and
+      # exempt all of them.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Detector self-test, then the live query
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node tools/ci/lane-silence.mjs --live

@@ -1,0 +1,54 @@
+// frame_alloc: the work one frame of a text-drawing app does, with nothing else in it.
+//
+// The probe this is checked against in the app (examples/masrofy/memprobe.ruu) draws a whole
+// screen, so its site table mixes the language's allocations with the app's own: on 2026-12-11 it
+// read 1,344.450 a frame, and after the frame-loop work 36.510, every one of those 36 in the app's
+// code (a struct clone, a date label built per frame, two rect helpers). This program has no app in
+// it. It measures a Latin run, measures an Arabic run, draws both through the glyph cache with a
+// translucent colour, and calls sin - the four things that allocated - and it must allocate nothing
+// per iteration.
+//
+// ITERS is substituted by tests/frame_alloc.test.js, which builds it twice and subtracts.
+import ttf;
+import shape;
+import shapedraw;
+import gfx;
+import fmath;
+import font_data;
+
+var ITERS: int64 = 100;
+
+fn load() -> ttf::Font {
+  var s = "";
+  let chunks = font_data::font_b64();
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn main() {
+  let f = load();
+  if !f.ok { print("FONT FAILED"); return; }
+  var c = gfx::new_canvas(240, 120);
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < ITERS {
+    let w1 = shape::measure_ltr(&f, "1,450.75", 30);
+    let w2 = shape::measure_rtl(&f, "مصروفي ٤٣٠", 30);
+    shapedraw::draw_ltr(&mut c, &f, "1,450.75", 8 * 256, 40 * 256, 30, 0x80808080);
+    shapedraw::draw_rtl(&mut c, &f, "مصروفي ٤٣٠", 232 * 256, 90 * 256, 30, 0xC0FFFFFF);
+    let s = fmath::sin(1.2345);
+    acc = acc + w1 + w2 + (s as int64);
+    i += 1;
+  }
+  // The cache counters, so a test can tell a loop that allocates nothing because it caches from a
+  // loop that allocates nothing because it does no work: both memos must have answered on every
+  // iteration after the first.
+  print("frames " + to_string(ITERS) + " acc " + to_string(acc));
+  print("memo " + shape::memo_stats());
+  print("mask " + shapedraw::mask_stats());
+  print("lays " + shapedraw::lay_stats());
+}

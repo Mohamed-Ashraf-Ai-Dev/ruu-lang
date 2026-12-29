@@ -45,8 +45,12 @@ fn fb_hash(c: &gfx::Canvas) -> string {
 
 fn draw_with(f: ttf::Font, fr: ttf::Font, ok_rtl: bool, text: string) -> string {
   var titles: Vec<string> = Vec::new();
-  let k = kitfont::FontKit { f: f, fr: fr, m: kittext::bitmap_metrics(20), ok: true, ok_rtl: ok_rtl,
-    ty_title: 24, ty_body: 24, titles: titles };
+  var chain: Vec<ttf::Font> = Vec::new();
+  chain.push(f);
+  var ac: int64 = 1;
+  if ok_rtl { chain.push(fr); ac = 2; }
+  let k = kitfont::FontKit { f: f, fr: fr, chain: chain, app_count: ac, m: kittext::bitmap_metrics(20),
+    ok: true, ok_rtl: ok_rtl, ty_title: 24, ty_body: 24, titles: titles };
   var runs: Vec<kittext::Run> = Vec::new();
   runs.push(kittext::Run { text: text, x: 4, y: 8, w: 192, h: 40, fg: 16777215, rtl: false, align: "start" });
   var c = gfx::new_canvas(200, 60);
@@ -61,8 +65,12 @@ fn canvas() -> gfx::Canvas { return gfx::new_canvas(200, 60); }
 
 fn fontkit(f: ttf::Font, fr: ttf::Font, ok_rtl: bool) -> kitfont::FontKit {
   var titles: Vec<string> = Vec::new();
-  return kitfont::FontKit { f: f, fr: fr, m: kittext::bitmap_metrics(20), ok: true, ok_rtl: ok_rtl,
-    ty_title: 24, ty_body: 24, titles: titles };
+  var chain: Vec<ttf::Font> = Vec::new();
+  chain.push(f);
+  var ac: int64 = 1;
+  if ok_rtl { chain.push(fr); ac = 2; }
+  return kitfont::FontKit { f: f, fr: fr, chain: chain, app_count: ac, m: kittext::bitmap_metrics(20),
+    ok: true, ok_rtl: ok_rtl, ty_title: 24, ty_body: 24, titles: titles };
 }
 
 // The itemized RTL draw of `text`, right-aligned at x=196, baseline 40, 24px, white on black.

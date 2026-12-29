@@ -82,7 +82,7 @@ function run() {
   const d = mkdtempSync(join(tmpdir(), 'ruu-gpos-'));
   try {
     for (const [src, dst] of [['compiler/stdruu/ttf.ruu', 'ttf.ruu'],
-      ['engine/gpu/paths.ruu', 'paths.ruu'], ['engine/gpu/gfx.llvm.ruu', 'gfx.llvm.ruu']])
+      ['compiler/stdruu/paths.ruu', 'paths.ruu'], ['engine/gpu/gfx.llvm.ruu', 'gfx.llvm.ruu']])
       copyFileSync(join(root, src), join(d, dst));
     writeFileSync(join(d, 'ruu.json'), JSON.stringify({ name: 'gpos_regressions', version: '0.1.0', entry: 'prog.ruu' }));
     writeFileSync(join(d, 'prog.ruu'), program);
@@ -111,5 +111,6 @@ test('the fixture face is the one these ids belong to', () => {
   // A tripwire, not a contract. The ids above are looked up in the face, so a rebuilt face does not
   // break them; the expected placements and anchors do belong to one face, though, and this line is
   // what turns a failure into "the face moved" instead of a report that PairPos or cursive is wrong.
-  assert.equal(run()[5], 'face num_glyphs 4324 cmap 1287');
+  // Moved with the --font-full face: 5681 glyphs, 1493 cmap entries (was 4324 and 1287).
+  assert.equal(run()[5], 'face num_glyphs 5681 cmap 1493');
 });

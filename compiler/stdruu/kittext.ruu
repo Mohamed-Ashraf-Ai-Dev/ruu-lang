@@ -25,6 +25,7 @@
 // boxes that have text; mute() blanks the text (returning it) before kitdraw::draw and
 // unmute() puts it back, so the real renderer draws the text instead of the bitmap font.
 
+import fontmetrics;
 import kit;
 import bidi;
 import ttf;
@@ -40,12 +41,16 @@ pub struct Metrics {
   pub line_h: int64,
   pub line_h_title: int64,
   pub titles: Vec<string>,
+  pub fb: ttf::Font,       // the bold Latin face, when the app ships one
+  pub frb: ttf::Font,      // the bold Arabic face
+  pub has_bold: bool,      // both bold faces parsed: a bold run can be drawn
 }
 
 // Metrics from the faces themselves at `px`. A line height of 0 or less means the font's own
 // (ascent + descent at that size).
 pub fn shaped_metrics(f: ttf::Font, fr: ttf::Font, px: int64, line_h: int64) -> Metrics {
-  var m = Metrics { f: f, fr: fr, rtl_ok: fr.ok, bitmap: false, px: px, px_title: px, line_h: line_h, line_h_title: line_h, titles: Vec::new() };
+  var m = Metrics { f: f, fr: fr, rtl_ok: fr.ok, bitmap: false, px: px, px_title: px, line_h: line_h, line_h_title: line_h, titles: Vec::new(),
+    fb: ttf::empty_font(binary::zero(0)), frb: ttf::empty_font(binary::zero(0)), has_bold: false };
   if m.line_h <= 0 && m.f.ok { m.line_h = ttf::ascent_px(&m.f, px) + ttf::descent_px(&m.f, px); }
   m.line_h_title = m.line_h;
   return m;
@@ -66,8 +71,57 @@ pub fn shaped_metrics(f: ttf::Font, fr: ttf::Font, px: int64, line_h: int64) -> 
 var zero_face: ttf::Font = ttf::parse(binary::zero(0));
 
 pub fn bitmap_metrics(line_h: int64) -> Metrics {
-  return Metrics { f: zero_face, fr: zero_face, rtl_ok: false, bitmap: true, px: 0, px_title: 0, line_h: line_h, line_h_title: line_h, titles: Vec::new() };
+  return Metrics { f: zero_face, fr: zero_face, rtl_ok: false, bitmap: true, px: 0, px_title: 0, line_h: line_h, line_h_title: line_h, titles: Vec::new(),
+    fb: zero_face, frb: zero_face, has_bold: false };
 }
+
+// ---- the table the DEFAULT draw path uses ------------------------------------------------
+// An app that lays out a label has already chosen the face and the size: kit::layout traps on a
+// hug text leaf that arrives with no metrics at all, so apply()/layout() are on the path of every
+// app that draws text. kitdraw::draw had no way to ask which table that was, and drew every label
+// with the 5x7 bitmap font - the app measured with a real face and the screen showed a terminal.
+// The last table applied is kept here, and draw_label() draws a box's text with it, so the
+// ordinary path (apply, layout, kitdraw::draw) draws real glyphs without the app passing anything
+// new to kitdraw.
+var cur_m: Metrics = bitmap_metrics(20);
+var cur_set: bool = false;
+
+pub fn set_current(m: &Metrics) {
+  cur_m = Metrics { f: m.f, fr: m.fr, rtl_ok: m.rtl_ok, bitmap: m.bitmap, px: m.px, px_title: m.px_title,
+    line_h: m.line_h, line_h_title: m.line_h_title, titles: m.titles, fb: m.fb, frb: m.frb, has_bold: m.has_bold };
+  cur_set = true;
+}
+
+pub fn has_current() -> bool { return cur_set; }
+
+// The two faces as values, for a renderer that draws a whole frame: it copies them ONCE and passes
+// them down by reference. A borrow of the module table is refused (E0703), and copying a face per
+// label is a deep clone of its tables per label - twelve of them a frame on a twelve-label screen.
+// Copying to a local and returning the local is a move of a local, which the language allows.
+pub fn ltr_face() -> ttf::Font { let f = cur_m.f; return f; }
+pub fn ltr_face_bold() -> ttf::Font { let f = cur_m.fb; return f; }
+pub fn rtl_face_bold() -> ttf::Font { let f = cur_m.frb; return f; }
+pub fn bold_ready() -> bool { return cur_set && cur_m.has_bold; }
+pub fn rtl_face() -> ttf::Font { let f = cur_m.fr; return f; }
+
+fn cur_is_title(s: string) -> bool {
+  var i: uint64 = 0;
+  while i < cur_m.titles.len() {
+    if cur_m.titles[i] == s { return true; }
+    i += 1;
+  }
+  return false;
+}
+
+// The numbers the renderer needs, without handing it a Metrics: a Metrics carries two faces, and
+// copying one per label is a deep clone of the font tables per label - the cost the per-frame work
+// removed. kitdraw draws; kittext says how big and which face.
+pub fn current_ready() -> bool { return cur_set; }
+pub fn current_bitmap() -> bool { return cur_m.bitmap; }
+pub fn current_rtl_ok() -> bool { return cur_m.rtl_ok; }
+pub fn current_px() -> int64 { return cur_m.px; }
+pub fn current_px_title() -> int64 { return cur_m.px_title; }
+pub fn current_is_title(s: string) -> bool { return cur_is_title(s); }
 
 // Titles are drawn larger than body text; the kit measures each one at its own size.
 pub fn set_title_size(m: &mut Metrics, px_title: int64, line_h_title: int64, titles: &Vec<string>) {
@@ -143,7 +197,13 @@ const WC_SLOTS: int64 = 512;
 var wc_face: Vec<int64> = Vec::new();   // ttf::face_identity of the face the width came from
 var wc_px: Vec<int64> = Vec::new();
 var wc_rtl: Vec<bool> = Vec::new();
-var wc_text: Vec<string> = Vec::new();
+// The key is content-derived, not a string pointer: the table stores no borrowed pointer, so a
+// caller may free its string the moment measure() returns and nothing here can dangle, and there is
+// nothing to release on eviction. Two independent 64-bit folds of the same bytes plus the byte
+// length identify the text; see the note above wc_slot for what that costs.
+var wc_h1: Vec<int64> = Vec::new();
+var wc_h2: Vec<int64> = Vec::new();
+var wc_len: Vec<int64> = Vec::new();
 var wc_w: Vec<int64> = Vec::new();
 var wc_hits: int64 = 0;
 var wc_misses: int64 = 0;
@@ -155,28 +215,49 @@ fn wc_ready() {
     wc_face.push(0);
     wc_px.push(0);
     wc_rtl.push(false);
-    wc_text.push("");
+    wc_h1.push(0);
+    wc_h2.push(0);
+    wc_len.push(0);
     wc_w.push(0);
     i += 1;
   }
 }
 
-// FNV-1a over every field that changes the answer, folded to the table size. The multiplier is under
-// 2^24 and the accumulator stays under 10^9, so the product stays under 2^48 and nothing overflows.
-fn wc_slot(id: int64, px: int64, rtl: bool, t: string) -> int64 {
+// Fold every field that changes the answer into a slot index. Both content hashes go in - they are
+// independent folds of the same bytes - and the hit test still compares both, because the fold is
+// lossy by construction and the comparison is not.
+//
+// Why content hashes and not the string itself: a table that stored the caller's string would hold a
+// borrowed pointer (a Vec<string> element store does not copy, see the element rule in llvm.js), and
+// the day some unrelated leak stops leaking, that pointer dangles. Hashing reads the bytes twice and
+// allocates nothing.
+//
+// The collision argument, in full: a hit requires wc_h1, wc_h2 and wc_len to equal the lookup's own
+// values, on top of face, px and rtl. Two independent 64-bit folds plus the byte length give 128
+// bits and a length; with 512 slots, the chance that two distinct strings agree on both folds and
+// the length is about 512 * 2^-128 for a program run, and a false hit would return another string's
+// width, which is silent layout corruption rather than a crash. That is why the differential check
+// in tests/width_cache.test.js compares every cached answer against an uncached shape of the same
+// string, on the app's own labels rather than on synthetic text.
+//
+// The multiplier and modulus here are kittext's own (under 2^24 and under 10^9), so the product
+// stays under 2^48 and nothing overflows while the index is computed.
+fn wc_slot(id: int64, px: int64, rtl: bool, k1: int64, k2: int64) -> int64 {
   var a = id % 1000000007;
   if a < 0 { a = 0 - a; }
-  var h: int64 = a % 1000000007;
+  var k = k2;
+  var h: int64 = k1 % 1000000007;
   var i: int64 = 0;
+  while i < 8 { h = (h * 16777619 + k % 256) % 1000000007; k = k / 256; i += 1; }
+  i = 0;
   while i < 8 { h = (h * 16777619 + a % 256) % 1000000007; a = a / 256; i += 1; }
   var b = px;
   i = 0;
   while i < 4 { h = (h * 16777619 + b % 256) % 1000000007; b = b / 256; i += 1; }
   if rtl { h = (h * 16777619 + 1) % 1000000007; }
-  let cps = codepoints(t);
-  i = 0;
-  while i < cps.len() as int64 { h = (h * 16777619 + cps[i as uint64]) % 1000000007; i += 1; }
-  return h % WC_SLOTS;
+  var r: int64 = h % WC_SLOTS;
+  if r < 0 { r = 0 - r; }
+  return r;
 }
 
 // How many slots hold a width, and how many calls hit or missed. Bookkeeping for the tests that
@@ -201,7 +282,9 @@ pub fn width_cache_clear() {
     wc_face[i] = 0;
     wc_px[i] = 0;
     wc_rtl[i] = false;
-    wc_text[i] = "";
+    wc_h1[i] = 0;
+    wc_h2[i] = 0;
+    wc_len[i] = 0;
     wc_w[i] = 0;
     i += 1;
   }
@@ -212,29 +295,66 @@ pub fn width_cache_clear() {
 // Width in px of `t`: the advance the shaper reports for this string at its own size, rounded up
 // to a whole pixel. Nothing else - no table, no per-character guess. A cached width is only ever
 // one this function shaped for the same face, size, direction and string.
+//
+// THIS IS A LAYOUT WIDTH: it rounds UP, so the number is never smaller than the text and a box laid
+// out with it cannot overflow by a fraction of a pixel. The drawing measurement is font::measure,
+// which rounds to nearest - the two differ by one pixel whenever the shaped width has a half-pixel
+// in it, and that is the rule, not a discrepancy. Measure a box with this; measure ink with that.
+// It reads the shaper's own 1/256 px here on purpose: the ceiling is the whole point, and it is why
+// this module is named in tests/one_text_path.test.js. tests/width_rounding.test.js holds both
+// functions to the rule at the boundary.
+// The rounded width, which is what measure() has always returned: a caller that wants a whole number
+// of pixels gets one, and the rounding happens here and only here.
 pub fn measure(m: &Metrics, t: string) -> int64 {
+  let w = measure_fp(m, t);
+  if w == 0 { return 0; }
+  return (w + 255) / 256;
+}
+
+// The exact width in 1/256 px, cached and uncached identical. This is the function the cache lives
+// in, so the value it returns is the shaper's own fixed-point width with no rounding in between: a
+// right-anchored line placed from a cached width and one placed from a direct measure move no pixel.
+pub fn measure_fp(m: &Metrics, t: string) -> int64 {
   if string::char_len(t) == 0 { return 0; }
-  if m.bitmap { return (string::char_len(t) as int64) * 8; }
+  // The bitmap font has no shaper, so its width is exact by construction - but it is still returned in
+  // 1/256 px like every other return from this function, because measure() rounds what it gets. It
+  // used to return whole pixels here, and measure() turned 40 px into (40 + 255) / 256 = 1: every
+  // string measured one pixel wide through the default metrics, which is what tests/kitwidgets.test.js
+  // caught as bitmap_measure=1 1 1.
+  if m.bitmap { return (string::char_len(t) as int64) * 8 * 256; }
   let px = px_of(m, t);
   let rtl = bidi::is_rtl(t) && m.rtl_ok;
   var id: int64 = 0;
-  if rtl { id = ttf::face_identity(m.fr.data, m.fr.face); }
-  else { id = ttf::face_identity(m.f.data, m.f.face); }
+  // The identity is a field on the parsed face now, computed once at parse: face_identity walks the
+  // whole table directory, and calling it per measure made the Arabic corpus three times slower.
+  if rtl { id = m.fr.identity; }
+  else { id = m.f.identity; }
   wc_ready();
-  let s = wc_slot(id, px, rtl, t) as uint64;
-  if wc_face[s] == id && wc_px[s] == px && wc_rtl[s] == rtl && wc_text[s] == t {
+  // One key per call: both folds and the byte length are computed here, then handed to the slot fold
+  // and to the comparison, so a measure never hashes the same text twice.
+  // The first fold is FNV-1a 64 with its standard offset basis, written as the signed int64 with the
+  // same 64-bit pattern (0xcbf29ce484222325), so k1 is the published hash of the text and the
+  // known-answer test in tests/string_hash.test.js pins the same function the cache keys on. The
+  // second fold uses a different seed so the pair is not one hash read twice.
+  let k1 = string::hash(t, -3750763034362895579);
+  let k2 = string::hash(t, 1099511628211 as int64);
+  let nlen = string::byte_len(t) as int64;
+  let s = wc_slot(id, px, rtl, k1, k2) as uint64;
+  if wc_face[s] == id && wc_px[s] == px && wc_rtl[s] == rtl && wc_h1[s] == k1 && wc_h2[s] == k2 && wc_len[s] == nlen {
     wc_hits += 1;
     return wc_w[s];
   }
   var w: int64 = 0;
-  if rtl { w = shape::measure_rtl(&m.fr, t, px); }
-  else { w = shape::measure_ltr(&m.f, t, px); }
-  let cw = (w + 255) / 256;
+  if rtl { w = fontmetrics::measure_rtl_fp(&m.fr, t, px); }
+  else { w = fontmetrics::measure_ltr_fp(&m.f, t, px); }
+  let cw = w;   // the cache stores the exact 1/256 px width, not the rounded one
   wc_misses += 1;
   wc_face[s] = id;
   wc_px[s] = px;
   wc_rtl[s] = rtl;
-  wc_text[s] = t;
+  wc_h1[s] = k1;
+  wc_h2[s] = k2;
+  wc_len[s] = nlen;
   wc_w[s] = cw;
   return cw;
 }
@@ -247,6 +367,8 @@ fn is_text_leaf(b: &kit::Box) -> bool {
 
 // Rewrites hug text leaves under `b` to fixed sizes measured with `m` (see the header).
 pub fn apply(b: &mut kit::Box, m: &Metrics) {
+  // The table the app laid out with is the table the default draw path draws with (draw_label).
+  set_current(m);
   // No early-out for the default table: kit::layout now traps on a hug text leaf it reaches with
   // no metrics at all, so a caller that explicitly pins the default (a test asserting the old
   // 8px/char numbers) must still have its leaves rewritten to fixed sizes here.
@@ -273,6 +395,94 @@ pub fn apply(b: &mut kit::Box, m: &Metrics) {
     } else {
       apply(&mut b.children[i], m);
     }
+    i += 1;
+  }
+}
+
+// ---- wrapping -------------------------------------------------------------------------
+//
+// A line breaker over the same measurement the layout uses, so a line it produces is exactly as
+// wide as the renderer will draw it. Words are broken at spaces; a single word longer than the
+// width is broken between characters, because a name with no spaces in it must not run off the
+// glass. Nothing here changes layout or drawing: wrap_leaf turns one text leaf into a column of
+// line leaves, and the existing layout and draw paths then handle it as ordinary boxes.
+
+pub fn wrap_lines(m: &Metrics, text: string, max_w: int64) -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  if max_w <= 0 { out.push(text); return out; }
+  if string::char_len(text) == 0 { out.push(""); return out; }
+  let words = string::split(text, " ");
+  var cur = "";
+  var i: uint64 = 0;
+  while i < words.len() {
+    let w = words[i];
+    var cand = w;
+    if string::char_len(cur) > 0 { cand = cur + " " + w; }
+    if measure(m, cand) <= max_w {
+      cur = cand;
+    } else {
+      if string::char_len(cur) > 0 { out.push(cur); cur = ""; }
+      if measure(m, w) <= max_w {
+        cur = w;
+      } else {
+        // one word wider than a whole line: break it between characters
+        let chars = string::chars(w);
+        var piece = "";
+        var k: uint64 = 0;
+        while k < chars.len() {
+          let next = piece + chars[k];
+          if measure(m, next) > max_w && string::char_len(piece) > 0 {
+            out.push(piece);
+            piece = chars[k];
+          } else {
+            piece = next;
+          }
+          k += 1;
+        }
+        cur = piece;
+      }
+    }
+    i += 1;
+  }
+  if string::char_len(cur) > 0 { out.push(cur); }
+  if out.len() == 0 { out.push(""); }
+  return out;
+}
+
+// A text leaf becomes a column of line leaves at `max_w`: same colour, same alignment, same
+// padding, one child per line. A leaf that already fits is left alone.
+pub fn wrap_leaf(b: &mut kit::Box, m: &Metrics, max_w: int64) {
+  if string::char_len(b.text) == 0 { return; }
+  let lines = wrap_lines(m, b.text, max_w);
+  if lines.len() <= 1 { return; }
+  let fg = b.fg;
+  let align = b.text_align;
+  b.dir = "column";
+  b.gap = 0;
+  b.text = "";
+  b.main_size = kit::hug();
+  // as wide as the widest line, not as wide as the measure: a paragraph that fits in one short
+  // line must not occupy the whole column, or a bubble cannot hug its text and alignment on the
+  // main axis has nothing to move.
+  var widest: int64 = 0;
+  var j: uint64 = 0;
+  while j < lines.len() {
+    let lw = measure(m, lines[j]);
+    if lw > widest { widest = lw; }
+    j += 1;
+  }
+  var box_w = widest + b.pad.l + b.pad.r;
+  if box_w > max_w + b.pad.l + b.pad.r { box_w = max_w + b.pad.l + b.pad.r; }
+  b.cross_size = kit::fixed(box_w);
+  var i: uint64 = 0;
+  while i < lines.len() {
+    // hug in both directions: apply() then measures each line with the layout's own table, and
+    // the parent column is as wide as the widest line. A fill here would make a line as tall as
+    // the space left over in the parent, which is how a wrapped paragraph vanished.
+    var l = kit::leaf(lines[i], kit::hug(), kit::hug());
+    l.fg = fg;
+    l.text_align = align;
+    kit::add(b, l);
     i += 1;
   }
 }

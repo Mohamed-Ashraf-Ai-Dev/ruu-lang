@@ -20,8 +20,18 @@ import os
 import sys
 import unicodedata
 
-import uharfbuzz as hb
-from fontTools.ttLib import TTFont
+try:
+    import uharfbuzz as hb
+    from fontTools.ttLib import TTFont
+except ImportError as exc:  # a missing module is a setup failure, named, not a font result
+    sys.stderr.write(
+        'MISSING DEPENDENCY: %s is not importable (%s).\n'
+        'This audit needs uharfbuzz and fontTools; install them with:\n'
+        "  pip install 'fonttools==4.65.0' 'uharfbuzz==0.56.4'\n"
+        'Nothing about the asset was measured. This is not a font result and not a failure about Arabic.\n'
+        % (getattr(exc, 'name', None) or 'a required module', exc)
+    )
+    sys.exit(3)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WIDE = os.path.join(ROOT, 'tests', 'arabic_hb', 'wide', 'amiri_subset_wide.ttf')

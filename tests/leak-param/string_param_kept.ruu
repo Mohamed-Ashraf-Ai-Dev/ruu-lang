@@ -1,0 +1,20 @@
+// The negative control: the callee KEEPS the string by storing it into a struct it returns, so the
+// caller must not free it - the block outlives the call. The proof refuses this callee, the caller
+// keeps leaking, and that is the safe direction: freeing here would be a use after free in the
+// returned struct rather than a leak.
+struct Holder { name: string }
+fn keep(s: string) -> Holder {
+  return Holder { name: s };
+}
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < NNNN {
+    let s = to_string(i);
+    let h = keep(s);
+    acc = acc + (len(h.name) as int64) + i;
+    i += 1;
+  }
+  print(to_string(acc));
+  return core::ok(());
+}

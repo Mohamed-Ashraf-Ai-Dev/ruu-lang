@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// A GENERIC STRUCT'S FIELD ASSIGNED A CONSTANT-FOLDED LITERAL, IN A LOOP. `Box<string>` is built in
+// the loop and its field is assigned `"b" + "c"`, which the front end folds to one literal before the
+// store rule sees it. The rule then answers correctly about the VALUE - static bytes, never freed -
+// and the same `bad` flag also suppresses the struct's exit free, so the BOX leaks: one 8-byte block
+// per iteration.
+//
+// This row is the LEAK half of a pair; examples/leak/generic_field_runtime_box.ruu is the control.
+// Without the control, a change that simply stops vetoing would look like a fix, and the control is
+// what proves the difference between freeing the box and freeing the static bytes.
+//
+// MEASURED at 009b5674, mtrack from tools/leak/mtrack_live.c, MALLOC_CHECK_=3 MALLOC_PERTURB_=165:
+//   n=4000 LIVE total=4007 bytes=36242     n=8000 LIVE total=8007 bytes=68242
+//   1.00 block / 8.00 B per iteration. Cause named by RUU_DBG_STORE: "SETBAD notBuilt@top
+//   stmt=ExprStmt" with "RESULT field=name writes=1 bad=true ret=false".
+//
+// build: node bin/ruu.js build examples/leak/generic_field_literal_box.ruu --backend=llvm --cap=args --out=DIR
+// usage: generic_field_literal_box <n>
+struct Box<T> { name: T }
+
+fn step() {
+  var b: Box<string> = Box { name: "a" };
+  b.name = "b" + "c";
+  if string::char_len(b.name) == 0 { print("never"); }
+}
+
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 1 {
+    print("usage: generic_field_literal_box <n>");
+    return core::err("usage", "generic_field_literal_box <n>");
+  }
+  let n = string::parse_int(args[0])? as int32;
+  var i: int32 = 0;
+  while i < n { step(); i += 1; }
+  print("done generic-field-literal-box {n}");
+  return core::ok(());
+}

@@ -4,7 +4,7 @@
 // else exits non-zero instead of pretending.
 
 import { readFileSync, writeSync, writeFileSync, mkdirSync, chmodSync, existsSync, statSync } from 'node:fs';
-import { join, dirname, resolve, basename, relative } from 'node:path';
+import { join, dirname, resolve, basename, relative, isAbsolute } from 'node:path';
 import { runTestsFile, loadFile, Trap, CheckFailed, MissingMain, setFsRoot, setNetAllow, setCaps, setProgramArgs, ProgramExit, pipeSink } from '../compiler/interpreter/interpreter.js';
 import { runIrFile, compileFileToIr } from '../compiler/ir/run.js';
 import { printIr } from '../compiler/ir/print.js';
@@ -12,20 +12,27 @@ import { LexError } from '../compiler/lexer/lexer.js';
 import { ParseError } from '../compiler/parser/parser.js';
 import { describeInternalError, installCrashHandlers, writeCrashReport, exitAfterDrain } from '../compiler/tools/internal-error.js';
 import { getBackend, listBackends, BackendError } from '../compiler/backend/index.js';
+import { BackendEnvironmentRefusal } from '../compiler/backend/errors.js';
 import { SURFACE_BY_TARGET } from '../compiler/modules/loader.js';
 import { PackageError, renderPackageError } from '../compiler/package/errors.js';
 import { addDependency, findProjectRoot, importChecker, prepareEntry, removeDependency, relock, verifyProject, renderTree } from '../compiler/package/project.js';
 import { cacheList, cacheVerify, cacheClean } from '../compiler/package/cache.js';
 import { renderDiagnostic } from '../compiler/semantic/snippet.js';
+import { pipeGone } from '../compiler/backend/pipe_gone.js';
 
 // Downstream readers may deliberately stop early (head, tail -0).
 process.stdout._handle?.setBlocking?.(true);process.stderr._handle?.setBlocking?.(true);
 // A reader that closed the pipe is normal termination, and it is the same termination a
 // native program gets from SIGPIPE: stop with 128+13 and say nothing. stderr is not the
-// program's output, so a closed stderr is ignored and the run continues.
-const pipeError = (fd) => (error) => { if(error?.code === 'EPIPE'){ if(fd===1)process.exit(141); return; } throw error; };
+// program's output, so a closed stderr is ignored and the run continues. Which errors count as a
+// closed reader is decided in one place, compiler/backend/pipe_gone.js.
+const pipeError = (fd) => (error) => { if(pipeGone(error)){ if(fd===1)process.exit(141); return; } throw error; };
 process.stdout.on('error',pipeError(1));process.stderr.on('error',pipeError(2));
-function forward(fd,data){try{writeSync(fd,data);}catch(error){pipeError(error);}}
+// pipeError is curried - it hands back the handler for one fd - so the handler has to be called
+// with the error. Calling pipeError(error) built a handler whose fd was the error object, returned
+// it and threw it away: the catch consumed the exception, the bytes were dropped, a closed reader
+// produced no 141, and a real write failure was reported as success.
+function forward(fd,data){try{writeSync(fd,data);}catch(error){pipeError(fd)(error);}}
 
 // Run user code on a measured 64 MiB worker stack, not Node's small default stack.
 const { isMainThread, Worker } = await import('node:worker_threads');
@@ -138,13 +145,13 @@ const FLAGS = {
   // a switch: no value, and `--name=<anything>` is refused
   switch: ['-v', '-h', '--help', '--wasm', '--version', '--emit-ir', '--lto', '--check', '--quiet',
     '--deps-only', '--fs-open', '--include-dependencies', '--android-gfx', '--no-fullscreen',
-    '--report-gate', '--full-bleed', '--force', '--warn', '--allow-backup', '--no-allow-backup', '--large-heap'],
+    '--report-gate', '--full-bleed', '--force', '--warn', '--no-warn', '--allow-backup', '--no-allow-backup', '--large-heap'],
   // a value flag: written `--name=<value>`, and a bare `--name` is refused by name
   value: ['--backend', '--out', '--mode', '--target', '--jni-class', '--link', '--advisories', '--allow',
     '--fs-root', '--cap', '--net-allow', '--module-root', '--registry', '--rev', '--name', '--port',
     '--package', '--icon', '--permission', '--type', '--keystore', '--key-alias', '--keystore-pass-file',
     '--version-code', '--version-name', '--cn', '--alias', '--test-steps', '--test-timeout-ms',
-    '--links', '--queries', '--soft-input'],
+    '--links', '--queries', '--soft-input', '--c', '--symbols', '--symbol'],
   // exact spellings that carry their value in the flag itself
   literal: ['--emit-ir=raw'],
 };
@@ -258,7 +265,8 @@ flags: --emit-ir  print the optimized IR,  --emit-ir=raw  print it before optimi
        --backend=<id>  (build) which backend,  --out=<dir>  (build) where to write,  -o <dir> is the same,
        --mode=<m>  (build, llvm) debug, release (default), audit or hardened (wasm: debug keeps the debug info and function names, any other mode strips them);  --lto  (build, llvm) link-time optimization,
        --target=<t>  (build, llvm/wasm) host (default), aarch64-linux-android, x86_64-linux-android, x86_64-windows, aarch64-linux, armv7-linux, x86_64-linux;  --jni-class=<a.b.C>  (android) JNI class,
-       --check  (fmt) report instead of writing,  --quiet  (clean) print nothing
+       --check  (fmt) report instead of writing,  --quiet  (clean) print nothing,
+       --no-warn  (check, run, test, build) hide the unused-binding, no-effect and unresolved-import warnings a program and its modules raise; they print by default. The dropped-Result warning always prints, because that program fails without saying so
        --deps-only  (audit) only the dependency audit,  --advisories=<file>  (audit) local advisory list (also ruu-advisories.json in the project)
        --allow=<cap,cap>  (check, run, test, build) the only std capabilities any package may use; ruu.caps.json grants per package
        --fs-root=<dir>  let fs:: reach this directory (default: the working directory, for run, test and a built artifact alike)
@@ -296,7 +304,7 @@ function render(file, d) {
 }
 
 function fail(file, e) {
-  if(e?.code === 'EPIPE')process.exit(141);
+  if(pipeGone(e))process.exit(141);
   if (e instanceof PackageError) {
     console.error(renderPackageError(e));
   } else if (e instanceof CheckFailed) {
@@ -305,11 +313,23 @@ function fail(file, e) {
     console.error(renderDiagnostic(file, srcOf(file), { line: e.line, col: e.col, code: e.code, severity: 'error', message: e.message }));
   } else if (e instanceof Trap) {
     console.error(`${e.file ? relative(dirname(resolve(file)), resolve(e.file)).replace(/\\/g, '/') : basename(file)}:${e.line}:${e.col}: runtime error ${e.message}`);
+    // A trap raised inside the standard library is not a place the reader has ever written. Name
+    // their own call site too, so a beginner whose window does not appear sees their line.
+    if (e.via && e.via.line && (!e.file || /(^|\/)stdruu\//.test(e.file) || /(^|\/)stdruu\//.test(e.via.file ?? ''))) {
+      console.error(`  called from ${e.via.file ? relative(dirname(resolve(file)), resolve(e.via.file)).replace(/\\/g, '/') : basename(file)}:${e.via.line}:${e.via.col}`);
+    }
   } else if (e instanceof MissingMain) {
     // The program is fine as a library; it just has nothing to start at. Say so, with the
     // file, instead of reporting a compiler bug.
     console.error(`${file}: error[E-MAIN]: ${e.message}`);
     console.error('  a program needs fn main() before it can be run or built');
+  } else if (e instanceof BackendEnvironmentRefusal) {
+    // A refusal about the MACHINE, not about the program: the toolchain, a flag or a target is
+    // missing, and there is no line in the program to point at. It carries its own code so the
+    // reader can tell it from a refusal about his code without reading the sentence - the two call
+    // for opposite actions. No position is printed, because inventing one would send him to a line
+    // that has nothing wrong with it.
+    console.error(`${file}: error[E-BACKEND-ENV]: ${e.message}`);
   } else if (e instanceof BackendError) {
     const where = e.line ? `${e.line}:${e.col}: ` : '';
     console.error(`${file}:${where}error[E-BACKEND]: ${e.message}`);
@@ -436,8 +456,30 @@ async function capabilityErrors(file, modules) {
 
 try {
   if (cmd === 'add') {
-    if (!file) usage();
     const root = findProjectRoot(process.cwd());
+    // --c: one command that adds an existing C library. The library is the positional argument
+    // (a name or the path of a .a), the symbols come from --symbols=<file> or repeated
+    // --symbol='name: ret(types)'. Everything it does is written down in ruu.json, so a later
+    // build needs no flags.
+    const cLib = flagValue('--c');
+    if (cLib !== null) {
+      const { addCLibrary } = await import('../compiler/package/cbind.js');
+      const binding = flagValue('--symbols');
+      const symbols = argv.filter((a) => a.startsWith('--symbol=')).map((a) => a.slice(9));
+      if (binding === null && !symbols.length) {
+        console.error("ruu add --c: name the symbols to bind, with --symbols=<file> or --symbol='crc32: uint64(crc: uint64, buf: bytes(len), len: uint32)'");
+        console.error('  a binding file has one line per symbol: "zlibVersion: borrowed string()". See docs/NATIVE.md.');
+        process.exit(2);
+      }
+      try {
+        addCLibrary(root, cLib, { binding, symbols, name: flagValue('--name'), log: (m) => console.log(m) });
+      } catch (e) {
+        if (e instanceof PackageError) { console.error(`ruu add --c: ${e.message}`); for (const n of e.notes ?? []) console.error(`  ${n}`); process.exit(1); }
+        throw e;
+      }
+      await exitAfterDrain(0);
+    }
+    if (!file) usage();
     if (!root) {
       console.error('ruu add: no ruu.json here or in a parent directory');
       process.exit(1);
@@ -504,11 +546,34 @@ try {
     process.exit(2);
   }
 
+  // A run or a build prints a program's warnings above its output, at most this many per file,
+  // and then a line that carries the true number left and how to see them: a program with forty
+  // unused bindings must not print forty lines before its own output, and a cap that hides the
+  // total would be the same defect as a gate that reports success over a skip. `ruu check`
+  // prints every one, because that is the command for reading them.
+  const WARN_CAP = 10;
+  const printWarnings = (file, diagnostics) => {
+    const byFile = new Map();
+    for (const d of diagnostics) {
+      if (d.severity !== 'warning') continue;
+      const key = d.file ?? file;
+      if (!byFile.has(key)) byFile.set(key, []);
+      byFile.get(key).push(d);
+    }
+    for (const [where, list] of byFile) {
+      for (const d of list.slice(0, WARN_CAP)) console.error(render(file, d));
+      const rest = list.length - WARN_CAP;
+      if (rest > 0) {
+        console.error(`${where}: ${rest} more warning${rest === 1 ? '' : 's'} in this file, not shown; \`ruu check ${where}\` lists every one`);
+      }
+    }
+  };
+
   if (cmd === 'check' || cmd === 'run' || cmd === 'test') {
     if (!file) usage();
     if (cmd === 'check') noExtra(2, '`ruu check <file.ruu>` reads one program');
     const ctx = await projectFor(file);
-    const r = loadFile(file, { ...ctx, warnings: argv.includes('--warn') });
+    const r = loadFile(file, { ...ctx, warnings: !argv.includes('--no-warn') });
     for (const note of r.notes ?? []) console.error(`ruu: ${note}`);
     const errors = r.diagnostics.filter((d) => d.severity === 'error');
     const capErrors = await capabilityErrors(file, r.modules);
@@ -525,6 +590,10 @@ try {
       for (const d of r.diagnostics) if (d.severity === 'error') console.error(render(file, d));
       process.exit(1);
     }
+    // A warning that survives the check is printed before the program runs, so it sits above
+    // the output it is about instead of being lost in it. E0235 (a dropped Result) is here
+    // because the program it describes can fail without saying so.
+    printWarnings(file, r.diagnostics);
     if (cmd === 'test') {
       const positive = (flag, fallback) => {
         const raw = flagValue(flag);
@@ -555,7 +624,12 @@ try {
     }
     if (flags.has('--emit-ir') || flags.has('--emit-ir=raw')) {
       const { unit, optimized } = compileFileToIr(file, { raw: flags.has('--emit-ir=raw'), ...ctx });
-      console.log(printIr(flags.has('--emit-ir=raw') ? unit.program : optimized.program));
+      // Synchronously, and therefore before the program's own output: the program writes with
+      // writeSync(1, ...) below, and a `console.log` here is a queued write on a pipe, so a small
+      // program's output overtook the IR and the page's order (IR, then the program's lines) came
+      // out reversed in about one run in ten. Same reason the program's output is written
+      // synchronously; nothing had asked what order the two paths run in.
+      forward(1, `${printIr(flags.has('--emit-ir=raw') ? unit.program : optimized.program)}\n`);
       if (flags.has('--emit-ir=raw')) await exitAfterDrain(0);
     }
     // The IR pipeline is what runs: lower, optimize, then interpret the result.
@@ -628,22 +702,25 @@ try {
     if (!appFile) { console.error('usage: ruu build android <app.ruu|project.zip> --package=<pkg> [--name=<label>] [--icon=<icon.png>] [--permission=<p> ...] [--type=debug-apk|release-apk|release-aab] [--keystore=<path>] [--key-alias=<a>] [--keystore-pass-file=<path>] [--no-fullscreen] [--report-gate] [--full-bleed] [--version-code=N] [--version-name=S] [--net-allow=host,...] [--links=scheme://host,...] [--queries=pkg,...] [--allow-backup|--no-allow-backup] [--large-heap] [--soft-input=<mode>] [--link=<lib>] [--out=<dir>]'); process.exit(2); }
     if (appFile.endsWith('.zip')) {
       const { buildProjectZip } = await import('../compiler/backend/apk/project.js');
+      const { builtLine } = await import('../compiler/backend/apk/build_android.js');
       try {
         const r = await buildProjectZip({
           zipPath: appFile, type: flagValue('--type'), outDir: flagValue('--out') ?? 'build',
           keystorePath: flagValue('--keystore'), keyAlias: flagValue('--key-alias'), passFile: flagValue('--keystore-pass-file'),
+          lto: flags.has('--lto'),
           links: listFlags('--links'), queries: listFlags('--queries'),
           compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed'), log: (m) => console.log(m),
         });
         // writeSync, not console.log: process.exit() does not wait for a piped stdout to flush, so
         // the two lines that name the artifact - the whole point of a build - were the first to be
         // lost when the command ran with its output captured. A build that writes an APK and does
-        // not say where is an answer nobody can use.
-        writeSync(1, `apk built: ${r.outPath}\nsha256 ${r.sha256}\n`);
+        // not say where is an answer nobody can use. The word comes from builtLine, so a bundle says
+        // aab: a --type=release-aab build used to announce "apk built: <path>.aab".
+        writeSync(1, builtLine(r));
         await exitAfterDrain(0);
       } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
     }
-    const { buildAndroid } = await import('../compiler/backend/apk/build_android.js');
+    const { buildAndroid, builtLine } = await import('../compiler/backend/apk/build_android.js');
     let perms = argv.filter((a) => a.startsWith('--permission=')).map((a) => a.slice(13));
     try {
       // A ruu.json beside the entry file is the app's manifest; a flag on the command line wins over it.
@@ -665,6 +742,7 @@ try {
         orientation: bm?.orientation, minSdk: bm?.minSdk, targetSdk: bm?.targetSdk,
         type: flagValue('--type') ?? bm?.type ?? undefined, fullscreen: argv.includes('--no-fullscreen') ? false : (bm?.fullscreen ?? true), keystorePath: flagValue('--keystore') ?? (bm?.keystore ? join(bdir, bm.keystore) : undefined), keyAlias: flagValue('--key-alias') ?? bm?.keyAlias ?? undefined,
         passFile: flagValue('--keystore-pass-file') ?? (bm?.keystorePassFile ? join(bdir, bm.keystorePassFile) : undefined), outDir: flagValue('--out') ?? undefined,
+        lto: flags.has('--lto'),
         links: [...(bm?.links ?? []), ...listFlags('--links')], queries: [...(bm?.queries ?? []), ...listFlags('--queries')],
         // android:allowBackup and android:largeHeap are opt-in and android:windowSoftInputMode is a
         // value, so each flag only sets what it names; the manifest keeps the platform default otherwise.
@@ -678,8 +756,9 @@ try {
         splash: bm?.splash ? { color: bm.splash.color, iconPath: bm.splash.icon ? join(bdir, bm.splash.icon) : null } : null,
         compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed') || !!bm?.fullBleed, log: (m) => console.log(m),
       }));
-      // See the note above: a synchronous write before exit, or the lines are lost to the pipe.
-      writeSync(1, `apk built: ${r.outPath}\nsha256 ${r.sha256}\n`);
+      // See the note above: a synchronous write before exit, or the lines are lost to the pipe, and
+      // the word is builtLine's so an AAB is called an AAB.
+      writeSync(1, builtLine(r));
       await exitAfterDrain(0);
     } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
   }
@@ -716,10 +795,13 @@ try {
       process.exit(1);
     }
     const buildCtx = await projectFor(file);
-    const preloaded = loadFile(file, { ...buildCtx, warnings: argv.includes('--warn') });
+    const preloaded = loadFile(file, { ...buildCtx, warnings: !argv.includes('--no-warn') });
     for (const note of preloaded.notes ?? []) console.error(`ruu: ${note}`);
     const buildCaps = await capabilityErrors(file, preloaded.modules);
     if (buildCaps.length) { for (const l of buildCaps) console.error(l); process.exit(1); }
+    // The same warning the run path prints, so a program that can fail silently does not ship
+    // quietly: the artifact would carry the dropped failure into whatever runs it.
+    printWarnings(file, preloaded.diagnostics);
     const { optimized } = compileFileToIr(file, buildCtx);
     // A build produces something meant to run, so it needs an entry point. Without this the
     // js backend emitted `R.runMain(undefined)` and the artifact died with a ReferenceError
@@ -744,6 +826,21 @@ try {
     }
     const link = argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7));
     if (link.some((l) => !l)) { console.error('ruu build: --link needs a path, as --link=<library.a>'); process.exit(2); }
+    // The project's own declared archives, after the flags: 'ruu add --c' writes them here so a
+    // build needs no --link at all. A relative entry is resolved against the project root, which
+    // is where the manifest that names it lives.
+    {
+      const projRoot = findProjectRoot(dirname(resolve(file)));
+      if (projRoot) {
+        const { readManifest } = await import('../compiler/package/manifest.js');
+        let m = null;
+        try { m = readManifest(projRoot, { required: false }); } catch (e) {
+          if (e instanceof PackageError) { console.error(`ruu build: ${e.message}`); process.exit(1); }
+          throw e;
+        }
+        for (const l of m?.link ?? []) link.push(isAbsolute(l) ? l : resolve(projRoot, l));
+      }
+    }
     if (link.length && backend.id !== 'llvm') { console.error(`ruu build: --link applies to --backend=llvm only (the ${backend.id} backend cannot link C libraries)`); process.exit(2); }
     const artifact = backend.emit(optimized, { link, target, jniClass, androidGfx: flags.has('--android-gfx'), fsRoot, fsOpen, netAllow: netAllowList(), caps: capList(), mode, lto, title: basename(file).replace(/\.ruu$/, '') });
     const outDir = flagValue('--out') ?? 'build';

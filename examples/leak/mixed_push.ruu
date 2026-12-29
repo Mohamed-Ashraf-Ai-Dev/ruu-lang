@@ -1,0 +1,29 @@
+// BUILD WITH --cap=args. This fixture reads os::args, and a build without the capability exits at
+// that call with os::denied and reads 1 block / 288 B, which looks exactly like a flat row. THE TELL:
+// two sizes an order of magnitude apart reading the same bytes is a refusal, not a result.
+struct Tag { n: int32, s: string }
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[1])?;
+  let lit: string = "keep-me-intact";
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    var v: Vec<Tag> = Vec::new();
+    var s: string = to_string(7);
+    s = s + "heap-payload-xxxx";
+    v.push(Tag { n: 1, s: s });
+    v.push(Tag { n: 2, s: lit });
+    if v[1].s == lit { acc += 2; }
+    i += 1;
+  }
+  var churn: string = "";
+  var k: int64 = 0;
+  while k < 64 {
+    churn = churn + "z";
+    k += 1;
+  }
+  if lit == "keep-me-intact" { acc += 4; }
+  print("done mixed {n} {acc}");
+  return core::ok(());
+}

@@ -144,11 +144,60 @@ test('--target=html: one self-contained page whose shim runs the embedded wasm (
   assert.throws(() => wasm.emit(optimized, { target: 'x86_64-windows' }), /belongs to --backend=llvm/);
 });
 
+test('--target=html: output that never reaches the box is reported as lost, not as a silent program', opts, async () => {
+  // The page writes its boot record into an empty box only when the run did not finish cleanly or
+  // when emit() delivered characters that the box never received. That second branch is the one
+  // that only fires when something is actually broken, so it is exercised here by a stub box that
+  // drops every appended node: the program prints, the box stays empty, and the page has to say so.
+  const path = tempProgram('fn main() { print("hello"); }\n');
+  const { optimized } = compileFileToIr(path);
+  const html = wasm.emit(optimized, { target: 'html' }).files[0].contents;
+  const script = /<script>([\s\S]*)<\/script>/.exec(html)[1];
+  const runPage = async (swallow) => {
+    const els = {};
+    // textContent has to behave like a real DOM's: it reads back the appended text nodes, and an
+    // assignment replaces them. A stub that leaves it empty while children are present would make
+    // every run look like lost output.
+    const mk = (id) => (els[id] ??= {
+      id, value: '', disabled: false, className: '', children: [],
+      get textContent() { return this.children.map((c) => c.textContent).join(''); },
+      // Assignment replaces the children, as it does in a real DOM, so a clear before a run does
+      // not leave a stale value behind for the next read.
+      set textContent(v) { this.children = v === '' ? [] : [{ className: '', textContent: v }]; },
+      appendChild(c) { if (!swallow) this.children.push(c); },
+      addEventListener(ev, fn) { this.onclick = fn; },
+    });
+    const doc = { body: { dataset: {} }, getElementById: mk, createElement: () => ({ className: '', textContent: '' }), createTextNode: (t) => ({ className: '', textContent: t }) };
+    const ctx = vm.createContext({ document: doc, atob: (s) => Buffer.from(s, 'base64').toString('latin1'), TextEncoder, TextDecoder, WebAssembly, crypto: globalThis.crypto, performance, console });
+    vm.runInContext(script, ctx);
+    for (const id of ['out', 'status', 'run', 'args', 'input']) mk(id);
+    els.input.value = '';
+    els.args.value = '';
+    els.run.onclick();
+    for (let i = 0; i < 200 && els.run.disabled; i++) await new Promise((r) => setTimeout(r, 25));
+    const text = els.out.textContent || els.out.children.map((c) => c.textContent).join('');
+    return { text, status: els.status.textContent };
+  };
+  const healthy = await runPage(false);
+  assert.equal(healthy.text, 'hello\n', 'a run that printed keeps its output and gets no record written over it');
+  assert.doesNotMatch(healthy.text, /output was lost/);
+  const lost = await runPage(true);
+  assert.match(lost.text, /^output was lost: (\d+) chars emitted, box empty; boot record: /, lost.text);
+  const n = Number(/^output was lost: (\d+) chars emitted/.exec(lost.text)[1]);
+  assert.ok(n > 0, 'the count is the characters the program emitted');
+  assert.equal(n, healthy.text.length, 'the count matches what the same program put in the box when the box worked');
+  assert.match(lost.text, /run-finished: exit 0/, 'the record still shows how far the run got');
+});
+
 // A program compiled to wasm and run under node:wasi must print, trap and exit exactly
 // like ruu run: stdout, stderr (trap message and file:line:col) and exit status.
 function sameAsRun(src, why) {
   const path = tempProgram(src);
-  const a = spawnSync(process.execPath, ['bin/ruu.js', 'run', path], { encoding: 'utf8' });
+  // The interpreter is asked for a quiet run. An unused-binding warning is a fact about the SOURCE,
+  // and the compiled binary never carries it: comparing it here fails on the checker's message
+  // rather than on the program's behaviour, which is the only thing this function is about. The
+  // trap message, its file:line:col and the exit status are still compared byte for byte.
+  const a = spawnSync(process.execPath, ['bin/ruu.js', 'run', '--no-warn', path], { encoding: 'utf8' });
   const { optimized } = compileFileToIr(path);
   const artifact = wasm.emit(optimized);
   const dir = tempDir();
@@ -1289,4 +1338,28 @@ console.log('loaded');
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /loaded/);
   assert.doesNotMatch(r.stderr, /ExperimentalWarning/);
+});
+
+// A trap that names a backend must name the backend the program was BUILT for. The C runtime is one
+// text shared by llvm and wasm (compiler/backend/llvm.js), so a hard-coded "llvm" inside it reached
+// wasm builds and told the reader to look at a backend the program was not built with. Removing the
+// `#define RUU_BACKEND_NAME "wasm"` the wasm backend prepends turns this test red.
+test('fs::read_text refuses a NUL with an Err that names no backend, on wasm', opts, () => {
+  const dir = tempDir();
+  writeFileSync(join(dir, 'nul.txt'), Buffer.from([0x61, 0x00, 0x62]));
+  const path = join(dir, 'main.ruu');
+  writeFileSync(path, 'fn main() {\n  match fs::read_text("nul.txt") {\n    Result::Ok(s) => print(to_string(string::byte_len(s))),\n    Result::Err(e) => print(core::error_message(e))\n  }\n}');
+  const out = tempDir();
+  const b = spawnSync(process.execPath, ['bin/ruu.js', 'build', path, '--backend=wasm', '--out=' + out], { encoding: 'utf8' });
+  assert.equal(b.status, 0, b.stderr);
+  const r = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8', cwd: dir });
+  // THIS TEST USED TO REQUIRE A TRAP. It asserted that the shared C runtime's trap named wasm rather
+  // than llvm, which was the right question while the door trapped. SPEC S2.7 moved the refusal to an
+  // Err - data that arrived from outside is something a program handles, and every door at this
+  // boundary already returns a Result - and the message is the language's rule rather than the
+  // machine's, so it names no backend at all. That is the stronger claim and it is the one asserted
+  // now: the program exits 0 with the Err, and neither backend is named anywhere in its output.
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /fs::read_text: a string is UTF-8 text and holds no U\+0000; bytes is the type that can hold one - read the file with fs::read_bytes/);
+  assert.doesNotMatch(r.stdout + r.stderr, /llvm backend|wasm backend/);
 });

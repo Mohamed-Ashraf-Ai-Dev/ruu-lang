@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The admission threshold against the module's own stop criterion, from both sides of the ownership
+// flag: the default follows the pose criterion, and a deliberate set_sleep is not overwritten by a
+// later set_pose_tolerance.
+//
+// The module's stop test is documented as a pose test (physics.ruu, in the adaptive top-up): a body
+// that must not end up more than pose_tolerance away from where it settles cannot be moving faster
+// than pose_tolerance per quiet window, so the residual velocity it may keep is
+// pose_tolerance / sleep_after. With the defaults that is 8.33e-3 / 0.5 = 0.016667 units/s.
+//
+// The admission test in update_sleep uses a different number: a body is admitted once its speed is
+// below the linear threshold passed to set_sleep, which defaults to 0.05 - three times the stop
+// criterion. So a body sliding at 0.0333 units/s, twice the criterion the module says bounds the pose
+// error, is put to sleep and stopped with that motion still owed.
+//
+// Measured on 440b720327cb3536488458d31064ecbccb377be3, js backend: sleeping true, vx 0.0, pose
+// criterion 0.01666, slide speed 0.0333, moved x 0.017205 before it was frozen.
+//
+// The default is now derived: sleep_lin defaults to pose_tolerance / sleep_after and is recomputed by
+// set_pose_tolerance unless a caller set it through set_sleep, which is what sleep_lin_set records.
+// All three assertions below are green on this branch; each was broken deliberately to check that.
+import physics;
+import glmath;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+fn main() {
+  var fails: int64 = 0;
+
+  // A body on a frictionless floor keeps a steady horizontal speed, so nothing about the scene changes
+  // except the sleep decision. 0.0333 is twice pose_tolerance / sleep_after and below the default
+  // admission threshold of 0.05.
+  var w = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  let floor = physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
+  physics::set_friction(&mut w, floor, 0.0);
+  let box = physics::add_box(&mut w, 0.0, 9.0, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut w, box, 0.0);
+  physics::set_velocity(&mut w, box, 0.0333, 0.0);
+  var i: int64 = 0;
+  while i < 120 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  let crit = physics::pose_tolerance(&w) / 0.5;
+  fails += check("the default admission threshold does not stop a body the stop criterion still counts as moving",
+    !physics::is_sleeping(&w, box),
+    "sleeping " + to_string(physics::is_sleeping(&w, box)) + " vx " + to_string(physics::vx(&w, box)) + " slide speed 0.0333 pose criterion " + to_string(crit) + " moved x " + to_string(physics::x(&w, box)));
+
+  // The derived default follows a moved pose criterion: 0.05 / 0.5 = 0.1, so the same slide is now
+  // inside the bar and the body is expected to sleep.
+  var w2 = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w2, 1.0 / 60.0);
+  let floor2 = physics::add_static_box(&mut w2, 0.0, 10.0, 40.0, 1.0);
+  physics::set_friction(&mut w2, floor2, 0.0);
+  let box2 = physics::add_box(&mut w2, 0.0, 9.0, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut w2, box2, 0.0);
+  physics::set_velocity(&mut w2, box2, 0.0333, 0.0);
+  physics::set_pose_tolerance(&mut w2, 0.05);
+  i = 0;
+  while i < 120 { physics::step(&mut w2, 1.0 / 60.0); i += 1; }
+  fails += check("the derived admission threshold follows set_pose_tolerance",
+    physics::is_sleeping(&w2, box2),
+    "sleeping " + to_string(physics::is_sleeping(&w2, box2)) + " criterion now " + to_string(physics::pose_tolerance(&w2) / 0.5));
+
+  // A deliberate threshold owns the value: set_sleep says 0.01, so a later set_pose_tolerance that
+  // would derive 0.1 must not overwrite it, and the body stays awake.
+  var w3 = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w3, 1.0 / 60.0);
+  let floor3 = physics::add_static_box(&mut w3, 0.0, 10.0, 40.0, 1.0);
+  physics::set_friction(&mut w3, floor3, 0.0);
+  let box3 = physics::add_box(&mut w3, 0.0, 9.0, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut w3, box3, 0.0);
+  physics::set_velocity(&mut w3, box3, 0.0333, 0.0);
+  physics::set_sleep(&mut w3, true, 0.01, 0.01, 0.5);
+  physics::set_pose_tolerance(&mut w3, 0.05);
+  i = 0;
+  while i < 120 { physics::step(&mut w3, 1.0 / 60.0); i += 1; }
+  fails += check("an explicit set_sleep is not overwritten by set_pose_tolerance",
+    !physics::is_sleeping(&w3, box3),
+    "sleeping " + to_string(physics::is_sleeping(&w3, box3)) + " after set_pose_tolerance(0.05)");
+
+  // THE CONTROL THAT STOPS THIS FROM BEING A LOOSENED TOLERANCE. A body sliding steadily at 0.05
+  // units/s drifts 0.025 over the 0.5 s window, three times the 8.33e-3 bar, so it must stay awake
+  // for as long as it slides - 600 steps is ten windows. If this sleeps, the drift test has admitted
+  // motion a person can see and the change is wrong.
+  var w4 = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w4, 1.0 / 60.0);
+  let floor4 = physics::add_static_box(&mut w4, 0.0, 10.0, 400.0, 1.0);
+  physics::set_friction(&mut w4, floor4, 0.0);
+  let box4 = physics::add_box(&mut w4, 0.0, 9.0, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut w4, box4, 0.0);
+  physics::set_velocity(&mut w4, box4, 0.05, 0.0);
+  i = 0;
+  while i < 600 { physics::step(&mut w4, 1.0 / 60.0); i += 1; }
+  fails += check("a body drifting three times the bar never sleeps",
+    !physics::is_sleeping(&w4, box4),
+    "sleeping " + to_string(physics::is_sleeping(&w4, box4)) + " vx " + to_string(physics::vx(&w4, box4)) + " drift over the window " + to_string(0.05 * 0.5) + " bar " + to_string(physics::pose_tolerance(&w4)));
+
+  // The other side of the same bar: a body whose drift is under it does sleep, so the test is not
+  // simply "never sleep". 0.005 units/s drifts 0.0025 over the window, a third of the bar.
+  var w5 = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w5, 1.0 / 60.0);
+  let floor5 = physics::add_static_box(&mut w5, 0.0, 10.0, 400.0, 1.0);
+  physics::set_friction(&mut w5, floor5, 0.0);
+  let box5 = physics::add_box(&mut w5, 0.0, 9.0, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut w5, box5, 0.0);
+  physics::set_velocity(&mut w5, box5, 0.005, 0.0);
+  i = 0;
+  while i < 300 { physics::step(&mut w5, 1.0 / 60.0); i += 1; }
+  fails += check("a body drifting under the bar sleeps",
+    physics::is_sleeping(&w5, box5),
+    "sleeping " + to_string(physics::is_sleeping(&w5, box5)) + " vx " + to_string(physics::vx(&w5, box5)) + " drift over the window " + to_string(0.005 * 0.5) + " bar " + to_string(physics::pose_tolerance(&w5)));
+
+  // The straddle control the parent asked for - a body whose peak speed crosses the bar while it is
+  // stationary - is not synthesised here. The real case is the 4x10 pile in physics_sleep.ruu, whose
+  // fastest body read 0.016704 against a 0.016667 bar while drift over the window was 0.0058; that
+  // fixture is the assertion for it, at 300 steps, unchanged.
+
+  print("FAILS " + to_string(fails));
+}

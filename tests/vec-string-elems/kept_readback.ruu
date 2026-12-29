@@ -1,0 +1,17 @@
+// The shape that must NOT be freed by the Vec: a string local is pushed, and the local's own block
+// ends while the Vec still holds its pointer. If anything freed at the local's block end the read
+// below would print garbage; if the Vec frees it, the free has to be at the Vec's block end, after
+// these reads. glibc perturbing freed memory is what makes a wrong free visible as a wrong string.
+fn main() -> Result<()> {
+  var v: Vec<string> = Vec::new();
+  var i: int64 = 0;
+  while i < 3 {
+    var s = to_string(i * 7);
+    v.push(s);
+    i += 1;
+  }
+  print("e0=" + v[0]);
+  print("e1=" + v[1]);
+  print("e2=" + v[2]);
+  return core::ok(());
+}

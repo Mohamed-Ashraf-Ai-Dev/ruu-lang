@@ -134,9 +134,12 @@ package manager:
     curl -sL -o zig.tar.xz https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
     tar xf zig.tar.xz        # about 55 MB
 
-The backend looks for `zig` in this order: `$RUU_ZIG`, the `PATH`, then
-`/tmp/tc/zig-x86_64-linux-0.17.1/zig`. `ruu backends` and `ruu build` both report honestly
-when none of them exists.
+The backend looks for `zig` in this order: `$RUU_ZIG`, then `<dir>/zig` in every directory on
+the `PATH`, then `<repo>/zig/zig` in a checkout or `<install>/zig/zig` in a standalone
+distribution (a zig distribution unpacked beside `lib/`). There is no other fallback: unpacking
+zig at `/tmp/tc/zig-x86_64-linux-0.17.1/` does not make it found unless you point `RUU_ZIG` at it
+or put it on the `PATH` (docs/INSTALL.md has the three ways). `ruu backends` and `ruu build` both
+report honestly when none of them exists.
 
 ### What it accepts
 
@@ -196,7 +199,7 @@ when none of them exists.
   inputs of 0 to 400 bytes and the padding boundaries, SHA-512 on empty, single-block,
   padding-boundary and multi-block inputs, and hmac_sha256 (RFC 2104 over that SHA-256) on
   short, exactly block-size and hashed-down keys, on an empty message and on secret keys) and core (is_none, is_ok, is_err, clone, error_code, error_message,
-  unwrap_or, ok, err; ok and err build a Result whose Ok type comes from the argument), a `fn main` that returns a value (`-> int32` or any integer type: the value masked to 0..255 is the exit code; `-> Result<...>`: an Err prints `error: <code>: <message>` on stderr and exits 1; any other return type exits 0, like the interpreter), core::type_name, equal, to_int, to_float, to_bool (for ints, floats, bool, strings and other statically typed values; a decimal, an optional or a reference argument is refused) and or_else (optionals), testing (eq_int, eq_string, eq_bool, eq_bytes, eq_decimal, check, fail, describe, passed, require: same messages as the interpreter, strings shown like JSON.stringify; testing::eq over any statically typed value is lowered with the interpreter's failure text; it is refused for a top-level optional, a decimal against a money value, and a uint64 against a 128-bit integer; inside a struct, tuple or Vec an optional compares and prints like the interpreter; to_string, print and == work on all three, alone or inside a struct, tuple, Vec or enum, and give the interpreter's text, for example `Map { keys: [a, b], values: [1, 2] }`), math::decimal_mul (a product scale past 38 traps with the interpreter's std::bad_scale message), math::rounding_modes, collections::sort_decimal (stable), all 20 binary::* functions (same error codes and messages; differences: binary::zero over 1073741824 bytes, binary::repeat past 16 MiB, and binary::to_utf8 of bytes holding a NUL trap with a located message instead of the interpreter's behaviour), os (args, env, exit: args are the process arguments after the program name, env reads the process environment, exit flushes stdout and ends the process; on the wasm backend the harness forwards node's arguments and environment, the variable RUU_CWD is the harness's own, and os::exit is refused for the Android target because the program is a library inside an app), string::is_alphabetic, is_digit, is_alphanumeric, is_whitespace, is_uppercase, is_lowercase and is_punctuation (code point tables read out of the JavaScript engine's own Unicode data, regenerated and compared by tests/std_unicode_case.test.js), string::format_int (the width counts the sign; a width past 1048576 traps with std::out_of_range "width is too large", the same cap and message as the pads, on the interpreter, js, llvm and wasm), collections::map and collections::filter (a closure or a top-level fn as the function; a top-level fn used as a value becomes a one-slot closure block; the function is called on a copy of each element, like the interpreter; a generic fn as a value is still refused), collections Map, StrMap and StrSet (smap_new, smap_len, smap_set, smap_get, smap_has, smap_remove, smap_keys, smap_values, smap_pairs, smap_merge work like the map_ ones with string values; map_new, map_len, map_set, map_get, map_has, map_remove, map_keys, map_values, map_pairs, map_merge, set_new, set_len, set_add, set_has, set_remove, set_items, set_union, set_intersect, set_difference, set_is_subset; both are immutable blocks kept in key order, every update copies, so they suit small maps; the readers take &Map and &StrSet, so a read copies nothing; keys compare in UTF-16 order like the interpreter), string::join, and fs (read_text, read_bytes, read_range, write_text, write_bytes, append_text, exists, is_file, is_dir, size, list_dir, create_dir, create_dir_all, remove_file, remove_dir, rename, join, basename, dirname; the root is runtime cwd by default, overridden by RUU_FS_ROOT or explicitly baked with `--fs-root=DIR`, or none with `--fs-open`, and the check is lexical like the interpreter's, so symlinks inside the root are followed; error codes and messages match the interpreter except the text of `fs::io` errors, which carries the operating system's wording, with one exception: remove_dir on a non-empty directory is matched word for word; a file with a NUL byte makes read_text trap on llvm and wasm; on the wasm backend the harness gives the module the whole filesystem and the working directory, and node's own permissions apply; the Windows llvm target implements the same calls over the UCRT (`_stat64`, wide `CreateFileW`/`GetFinalPathNameByHandleW` for realpath, `_mkdir`, `_unlink`, `_rmdir`, `rename`, `_chmod`): paths cross the boundary as UTF-16, there is no `lstat` so a symlink to a directory looks like the directory, comparisons stay case-sensitive so a case-insensitive filesystem can only make an `exists` check say true where Linux would say false, and the process locale is set to UTF-8 at startup; the Android target builds them against bionic's own declarations. Both targets are build- and link-verified only: no Windows or Android machine ran them here) and io (print, print_line, eprint, eprint_line, read_line, read_all; stdin is read once and decoded as UTF-8 the way the interpreter does, invalid bytes become U+FFFD; a NUL byte in stdin traps on llvm and wasm, the interpreter keeps it) and time (now_millis, now_unix, format_iso, parse_iso, format_date, format_time, format_month_name, weekday, diff_millis, add_millis, days_between, is_leap_year, days_in_month; checked against the interpreter on 30000 random instants and on the year 0000 and 9999 edges; format_*, weekday, diff_millis, days_between and is_leap_year trap with time::out_of_range on an instant outside year 0000 to 9999, where the interpreter returns an Err in a plain slot). to_upper and to_lower use case tables generated from the JavaScript engine
+  unwrap_or, ok, err; ok and err build a Result whose Ok type comes from the argument), a `fn main` that returns a value (`-> int32` or any integer type: the value masked to 0..255 is the exit code; `-> Result<...>`: an Err prints `error: <code>: <message>` on stderr and exits 1; any other return type exits 0, like the interpreter), core::type_name, equal, to_int, to_float, to_bool (for ints, floats, bool, strings and other statically typed values; a decimal, an optional or a reference argument is refused) and or_else (optionals), testing (eq_int, eq_string, eq_bool, eq_bytes, eq_decimal, check, fail, describe, passed, require: same messages as the interpreter, strings shown like JSON.stringify; testing::eq over any statically typed value is lowered with the interpreter's failure text; it is refused for a top-level optional, a decimal against a money value, and a uint64 against a 128-bit integer; inside a struct, tuple or Vec an optional compares and prints like the interpreter; to_string, print and == work on all three, alone or inside a struct, tuple, Vec or enum, and give the interpreter's text, for example `Map { keys: [a, b], values: [1, 2] }`), math::decimal_mul (a product scale past 38 traps with the interpreter's std::bad_scale message), math::rounding_modes, collections::sort_decimal (stable), all 20 binary::* functions (same error codes and messages; differences: binary::zero over 1073741824 bytes and binary::repeat past 16 MiB trap with a located message; binary::to_utf8 of bytes holding a NUL is an Err carrying std::nul_in_string, the same code and sentence as the interpreter), os (args, env, exit: args are the process arguments after the program name, env reads the process environment, exit flushes stdout and ends the process; on the wasm backend the harness forwards node's arguments and environment, the variable RUU_CWD is the harness's own, and os::exit is refused for the Android target because the program is a library inside an app), string::is_alphabetic, is_digit, is_alphanumeric, is_whitespace, is_uppercase, is_lowercase and is_punctuation (code point tables read out of the JavaScript engine's own Unicode data, regenerated and compared by tests/std_unicode_case.test.js), string::format_int (the width counts the sign; a width past 1048576 traps with std::out_of_range "width is too large", the same cap and message as the pads, on the interpreter, js, llvm and wasm), collections::map and collections::filter (a closure or a top-level fn as the function; a top-level fn used as a value becomes a one-slot closure block; the function is called on a copy of each element, like the interpreter; a generic fn as a value is still refused), collections Map, StrMap and StrSet (smap_new, smap_len, smap_set, smap_get, smap_has, smap_remove, smap_keys, smap_values, smap_pairs, smap_merge work like the map_ ones with string values; map_new, map_len, map_set, map_get, map_has, map_remove, map_keys, map_values, map_pairs, map_merge, set_new, set_len, set_add, set_has, set_remove, set_items, set_union, set_intersect, set_difference, set_is_subset; both are immutable blocks kept in key order, every update copies, so they suit small maps; the readers take &Map and &StrSet, so a read copies nothing; keys compare in UTF-16 order like the interpreter), string::join, and fs (read_text, read_bytes, read_range, write_text, write_bytes, append_text, exists, is_file, is_dir, size, list_dir, create_dir, create_dir_all, remove_file, remove_dir, rename, join, basename, dirname; the root is runtime cwd by default, overridden by RUU_FS_ROOT or explicitly baked with `--fs-root=DIR`, or none with `--fs-open`, and the check is lexical like the interpreter's, so symlinks inside the root are followed; error codes and messages match the interpreter except the text of `fs::io` errors, which carries the operating system's wording, with one exception: remove_dir on a non-empty directory is matched word for word; a file with a NUL byte makes read_text return an Err carrying std::nul_in_string; on the wasm backend the harness gives the module the whole filesystem and the working directory, and node's own permissions apply; the Windows llvm target implements the same calls over the UCRT (`_stat64`, wide `CreateFileW`/`GetFinalPathNameByHandleW` for realpath, `_mkdir`, `_unlink`, `_rmdir`, `rename`, `_chmod`): paths cross the boundary as UTF-16, there is no `lstat` so a symlink to a directory looks like the directory, comparisons stay case-sensitive so a case-insensitive filesystem can only make an `exists` check say true where Linux would say false, and the process locale is set to UTF-8 at startup; the Android target builds them against bionic's own declarations. Both targets are build- and link-verified only: no Windows or Android machine ran them here) and io (print, print_line, eprint, eprint_line, read_line, read_all; stdin is read once and decoded as UTF-8 the way the interpreter does, invalid bytes become U+FFFD; a NUL byte in stdin is an Err carrying std::nul_in_string, on every backend) and time (now_millis, now_unix, format_iso, parse_iso, format_date, format_time, format_month_name, weekday, diff_millis, add_millis, days_between, is_leap_year, days_in_month; checked against the interpreter on 30000 random instants and on the year 0000 and 9999 edges; format_*, weekday, diff_millis, days_between and is_leap_year trap with time::out_of_range on an instant outside year 0000 to 9999, where the interpreter returns an Err in a plain slot). to_upper and to_lower use case tables generated from the JavaScript engine
   (compiler/backend/gen_unicode_case.mjs); tests/std_unicode_case.test.js fails if the
   engine's Unicode data no longer matches the checked-in tables, but only on a node with the
   same Unicode version as the tables (the file's header records it). On another version, for
@@ -221,12 +224,16 @@ when none of them exists.
 
 ### What it refuses, and why
 
+`core::clone` of an optional that holds an aggregate used to be refused here on llvm and wasm. It
+builds and prints on all four backends since 29 December 2026; the deep clone gives the optional its
+own box with the payload cloned into it, and null stays null. `tests/optional_clone/` holds the
+fixtures that would catch a shallow copy handing back an alias.
+
 - a `Vec` or a fixed array of int128/uint128. A 128-bit value inside a struct, tuple, enum
   payload or optional is lowered: its slot holds a pointer to a 16-byte cell the aggregate
   owns, and a clone copies the cell;
-- `core::clone` of an optional that holds an aggregate, and a closure that captures a
-  shielded local. A closure can capture a 128-bit local or parameter, by reference or with
-  `move`: the capture cell is 16 bytes;
+- a closure that captures a shielded local. A closure can capture a 128-bit local or
+  parameter, by reference or with `move`: the capture cell is 16 bytes;
 - on the Android target, `os::exit` (the program is a library inside an app);
 - standard-library calls the backend has no lowering for: refused with a located diagnostic
   naming the call.
@@ -333,7 +340,9 @@ What changes in the runtime for a non-host target:
   existed an x86_64 image ran the APK only through Google's ARM translation layer, and a
   `google_atd` image (no translation layer, no launcher to ANR) refused it with
   `INSTALL_FAILED_NO_MATCHING_ABIS`. There is no flag for it: both libraries always ship,
-  arm64 first, and `ruu build android` takes exactly the arguments it took before. The
+  arm64 first, and no flag turns it off. `ruu build android` refuses `--cap` and `--jni-class` by
+  name rather than ignoring them: an app has no command line, so its capability policy is fixed,
+  and the wrapper's dex calls one fixed class (docs/ANDROID.md has both messages). The
   vendored C archives are per ABI - `lib<name>-android.a` is arm64 and
   `lib<name>-android-x86_64.a` is the emulator's, built by the same `build.sh` in
   `compiler/backend/vendor/` - and a checkout that has only the arm64 ones still builds the
@@ -374,8 +383,10 @@ traps carry the path the build recorded, which is absolute when the build was gi
 path. Until that is fixed, compare the line and the column rather than the whole line.
 `examples/bank.ruu` traps at 13:16 and `examples/shapes2.ruu` at 13:44 on every backend. The
 differential tests compare stdout, the exit code and the trap's line, column and message:
-`node conformance/run.js` parses the trap and ignores the path, and `tests/backend-llvm.test.js`
-compares the whole stderr line when both sides are built and run from the same directory.
+`node conformance/run.js` parses the trap and ignores the path, and
+`tests/backend-llvm.test.js` and `tests/backend-llvm-stdlib.test.js` compare the whole stderr line
+when both sides are built and run from the same directory: `sameAll`, which each file carries, is
+that comparison.
 - `ruu_rt_f64_to_string`, `ruu_rt_f64_to_int` and `ruu_rt_dec_to_f64` carry the float
   semantics: shortest-round-trip formatting that matches JS `String(v)` (including NaN,
   Infinity and -0 printing as 0.0), truncating casts with the interpreter's trap
@@ -398,12 +409,38 @@ Generated code allocates through `ruu_rt_alloc` rather than calling libc malloc
 directly, so the same `program.ll` assembles on 64-bit native targets and on wasm32,
 where libc's malloc takes a 32-bit size.
 
+On a wasm build with `RUU_WASM_GC=1` the allocator is an arena with a free list and `free`
+is renamed to it. Two consequences for anyone reading a result from that configuration.
+A double free does not abort there: it puts one block on the free list twice and hands the
+same address to two live objects, so a wrong ownership decision shows up as silent aliasing
+rather than as a crash, and "no abort" does not mean "no bug". And the rename is placed
+after the allocator's own function bodies on purpose, because the fallback that hands a
+foreign pointer (a static string) to libc `free` would otherwise recurse into itself;
+`tests/gc_free_define_order.test.js` pins that order. Neither effect is visible in a native
+build, which is where every row in this repository is measured.
+
 ### Proof
 
-`tests/backend-llvm.test.js` compiles every example and a set of probe programs, runs the
-native binaries, and asserts stdout, stderr (trap message and position) and exit status
-equal `ruu run`'s on the same file — including the programs whose only correct outcome
-is a trap. `node conformance/run.js` compares all three backends the same way across every
+`tests/backend-llvm.test.js` and `tests/backend-llvm-stdlib.test.js` compile every example and a
+set of probe programs, runs the native binaries, and asserts stdout, stderr (trap message and
+position) and exit status equal `ruu run`'s on the same file — including the programs whose only
+correct outcome is a trap.
+
+They were one file until it grew past what a per-file cap could give a verdict on: a run that times
+out returns no verdict, and no verdict cannot be told apart from a hang. The cut is by subject, so a
+reader looking for where a row lives can find it:
+
+- `tests/backend-llvm.test.js`, 66 tests — the language's own codegen: artifacts and the
+  no-toolchain run, integers, arithmetic, casts and shifts, strings, control flow and recursion,
+  structs and invariants, atomics, branches, optionals, enums, tuples, `Vec`, generics, floats,
+  decimals, contracts, `?`, traits and trait objects, closures, the subset refusals, and the
+  cross-target artifact headers.
+- `tests/backend-llvm-stdlib.test.js`, 14 tests — a std module or a runtime native as the subject:
+  `crypto::` (sha512, hmac_sha256, argon2id, sha3_256, blake2b, chacha20-poly1305, aes-256-gcm),
+  `math::pow_float`, the `wasm::` framebuffer, the per-target `img::`/`text::` archives, `shield
+  let`, `len` of a `bytes` value, and a `Map`/`StrMap`/`StrSet`.
+
+The two together are the rows the one file had: the same 80 tests, moved verbatim. `node conformance/run.js` compares all three backends the same way across every
 program in `examples/` (18) and `conformance/programs/` (224).
 
 What is verified without a zig toolchain: the code generator in this file lowers all 231 programs
@@ -448,7 +485,10 @@ of failure to read:
 - A stdout whose reader goes away ends the run with 141 (128+SIGPIPE) and nothing on stderr, in
   every harness and in the interpreter and the native backend, so a pipeline sees one exit status
   whichever backend built the program. A closed stderr is ignored. `tests/epipe_exit.test.js`
-  holds all four backends to that.
+  holds all four backends to that. Which errno counts as a closed reader (EPIPE, ECONNRESET,
+  ERR_STREAM_DESTROYED) is defined once, in `compiler/backend/pipe_gone.js`; the js runtime and the
+  wasm harnesses are emitted text, so they carry that function's own source instead of a copy of
+  the list, and `tests/pipe_gone.test.js` checks the predicate and the inlining.
 - `RUU_WASM_TRACE=1` writes every host import and the wasm memory size to stderr before the call
   and again when it returns. The enter line names the import; the missing done line is what proves
   a stall was inside it rather than after it.
@@ -508,10 +548,65 @@ portable dispatch against Node's SHA-256 on padding and block boundaries.
 
 The baseline in every mode: PIE, full RELRO (`-z relro -z now`), non-executable stack, `-fstack-protector-strong` and `_FORTIFY_SOURCE=2` on the C runtime.
 
-`--lto` adds `-flto` to the compile and link steps. It is refused with `--mode=debug`, and on the Android and Windows targets. With `--lto` the `program.o` written next to the binary is LLVM bitcode, not a linkable object; use `program` and `program.ll`.
+`--lto` adds `-flto` to the compile and link steps, and it applies to an Android build: the `.so` is all of the app's code, so that is where it saves the most (a hello-world APK measured 1,448,914 bytes without it and 744,426 with, and its x86_64 library 628,064 to 267,640; the same library still runs and its JNI entry points are unchanged). It is refused with `--mode=debug`, and on the Windows and macOS targets. With `--lto` the `program.o` written next to the binary is LLVM bitcode, not a linkable object; use `program` and `program.ll`.
 
 Limits, stated plainly:
 - The generated Ruu functions get no stack canaries. The protections above apply to the C runtime and to what the C compiler adds; adding `sspstrong` to the generated IR is a lowering change.
 - `-fcf-protection` leaves no `.note.gnu.property` in the final file (the linker drops it because `program.o` is built from IR), so the kernel will not enforce CET for the process. The landing pads are present in the code.
-- On the Android `.so` and the Windows `.exe` only the optimization level, `-g` and symbol stripping of a mode apply. The js backend ignores `--mode` and `--lto` and says so. The wasm backend takes `--mode=debug` (keep the debug sections and the name section) against every other mode (strip them), still applies none of a mode's other flags, and says so for `--lto` and for modes other than `debug` and `release`. The `audit` gate still runs for both.
+- On the Android `.so` only the optimization level, `-g`, symbol stripping and `--lto` of a mode apply; on the Windows `.exe`, the optimization level, `-g` and stripping. The js backend ignores `--mode` and `--lto` and says so. The wasm backend takes `--mode=debug` (keep the debug sections and the name section) against every other mode (strip them), still applies none of a mode's other flags, and says so for `--lto` and for modes other than `debug` and `release`. The `audit` gate still runs for both.
 - Hardening makes exploitation harder. It does not stop someone reverse engineering a binary: a stripped native Ruu program can still be disassembled, and its strings are readable.
+
+### What `__wasi__` excludes, and what that cost
+
+The runtime C is one translation unit for every target, so the parts wasi cannot have are compiled
+out behind `#if !defined(__wasi__)`. There are twenty-one such sites, and the table below has one row for each: eleven platform
+differences, seven defences, and three that together made one hole, now fixed. The verdict for each
+is here so the next person does not re-litigate them one at a time, and the counts are written out
+so a reader's arithmetic closes without having to ask. **difference** is a legitimate platform
+difference with a sentence saying why; **defence** is code excluded because the generator already
+refuses that namespace on wasm, before the C is reached.
+
+| Site | What it guards | Verdict |
+|---|---|---|
+| `net_close_all` declaration | the socket cleanup routine | defence: `net::` is refused at build time on wasm |
+| `errno.h`/`signal.h`/`unistd.h` | the POSIX process surface | difference: wasi-libc has none of it, and nothing below needs what it drops |
+| `getentropy` declaration | the entropy source | difference: wasi has `getentropy`; `crypto::` is not weaker there |
+| `getentropy` call | crypto entropy | difference: same site, the use |
+| `SIGPIPE` ignored | the broken-pipe signal | difference: wasm has no signals, so there is nothing to ignore |
+| `os::sleep` | blocking for a while | difference: a module cannot block the host's clock, so it returns at once |
+| `os::platform` | the platform's name | difference: it answers `wasm`, which is the point of the function |
+| `os::cwd` | the working directory | difference: a module has no filesystem of its own, so it answers `Err(os::no_cwd)` |
+| `/sys` cpu parser | `os::cpu_count` on Linux | difference: it answers 1, because a module without shared memory runs on one core |
+| `os::cpu_count` | the processor count | difference: same rule, the answer |
+| `process::` | starting a child | defence: refused at build time, wasm has no processes |
+| `ffi::` | dynamic loading | defence: refused at build time, wasm has no `dlopen` |
+| `net::` | sockets and TLS | defence: refused at build time, wasm has no sockets |
+| `sqlite3.h` include | the SQLite engine | defence: `sql::` is refused at build time |
+| sqlite/net cleanup calls | closing handles at exit | defence: nothing to close |
+| sqlite statement cleanup | finalizing statements | defence: same |
+| `RUU_CWD` read, root | the sandbox root | difference: `node:wasi` has no working directory, so the loader passes one |
+| `RUU_CWD` read, second path | the root again, for a relative path | difference: same |
+| `fs_real` (POSIX realpath) | the link-aware resolver | **hole, fixed**: wasi has no realpath, so the resolver was not compiled at all |
+| `fs_real_inside` | the check that the resolved path stays in the root | **hole, fixed**: this is the guard that was absent |
+| the `fs_real_inside` call in `fs_abs` | the call that applied the check | **hole, fixed**: the call skipped the check on wasm |
+
+What the table encodes: a **defence** row is safe only because the generator refuses that namespace
+at build time, before the C is reached. The `#if` is a second line of defence standing where a
+first one should be; the refusal is the first. `tests/wasm_refusals.test.js` holds the two
+together by asserting each refusal's own message (its `E-BACKEND` code, the name it names and the
+reason it gives, never "the build failed"), so the day a refusal stops being emitted, the guard
+does not quietly become the only barrier.
+
+**The one hole, and the fix.** `fs_real_inside` and its one call site were compiled out under
+`__wasi__`, because `fs_real` is POSIX `realpath` and wasi has none. On wasm the sandbox root
+check was therefore textual only, and a symlink inside the root that pointed outside it was
+followed: `fs::read_text` read a file the sandbox said it could not reach, while the interpreter,
+the js backend and the native builds answered `fs::outside_root`. The fix is not a workaround for
+a missing guard, it is the resolver wasi never had: a component walk that `readlink`s each
+component, bounded at 40 hops (the number POSIX allows a symlink chain before it gives up with
+`ELOOP`), refusing with `fs::io` at the cap so a cyclic link is a refusal and not a hang. A cyclic
+link reads as `fs::io` on every backend, the native ones included. The cost is stated where it is
+paid: a wasm build walks the components of every path; the interpreter, the js backend and the
+native builds ask `realpath` and do not. Severity caveat, kept because it is true: with a single
+preopened directory the host refuses the read anyway, but under the loader this tree generates for
+`node:wasi` the read went through, so the module cannot leave this to the host.

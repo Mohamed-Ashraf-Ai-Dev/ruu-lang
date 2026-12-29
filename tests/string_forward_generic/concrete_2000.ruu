@@ -1,0 +1,9 @@
+// THE CONCRETE TWIN: the same program with `string` written out. It is flat, and it is here so the
+// pair shows the door and its edge in one run rather than in two reports.
+fn idf(s: string) -> string { return s; }
+fn via(k: string) { let t = idf(k); }
+fn main() {
+  var i: int32 = 0;
+  while (i < 2000) { via("k" + to_string(i)); i = i + 1; }
+  print("done");
+}

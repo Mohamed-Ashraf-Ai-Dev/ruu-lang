@@ -30,7 +30,10 @@ anything is attached.
    `no docs/RELEASE-NOTES-1.0.1.md in the tree at v1.0.1: the release notes are a reviewed file and
    this step will not publish generated ones instead`. That gate is right and this step is the one
    the process was missing: a release body assembled from commit messages is what it exists to
-   prevent.
+   prevent. The notes must also say what was run, in the body and not only in
+   `docs/COMPATIBILITY.md`: "attached: five standalone tarballs; only linux-x64 is executed by this
+   workflow; macOS and Windows are built and checksummed, never run". Whoever downloads the
+   darwin-arm64 tarball reads that page and nothing else.
 3. Run the suite and the conformance matrix locally if you can:
 
        npm test
@@ -38,15 +41,29 @@ anything is attached.
 
    Both need `zig` on the PATH for the llvm and wasm backends. Without it part of the suite
    is skipped, which is not a release check.
-4. Land the tree on `main` through a pull request with the full CI, and cut the tag on a commit
-   whose own full run is green - not on a commit whose green belongs to an earlier one. The tag is
-   annotated and its message records that run's URL, so the release head and the run that measured
-   it are both readable from the tag:
+4. Land the tree on `main` through a pull request with the full CI. That merge is the gate
+   commit, and the run that measured it is the run the release names.
+
+5. Seal the build id on top of the gate commit, in a commit that carries only the seal edits:
+
+       node tools/seal-build-id.mjs
+       node bin/ruu.js --version      # ruu <version> (build <version>-<short sha>)
+
+   The seal names the commit the gate ran on, and it is what a support conversation reads back off
+   a user's machine. It used to be a paragraph on this page with no command behind it, and three
+   releases shipped the value the 1.0.0 seal wrote: v1.0.1, v1.0.2 and v1.0.3 all carry
+   `buildId: 1.0.0-235a777`, so a 1.0.3 binary printed `ruu 1.0.3 (build 1.0.0-235a777)`. The
+   workflow in the next step refuses a tag whose build id does not start with the tag's own
+   version, so this cannot be skipped again.
+
+6. Cut the tag on that seal commit - not on a commit whose green belongs to an earlier one. The tag
+   is annotated and its message records the gate run's URL, so the release head and the run that
+   measured it are both readable from the tag:
 
        git tag -a v<version> -m "Ruu <version>; full run: <run url>"
        git push origin v<version>
 
-5. The `Release` workflow (`.github/workflows/release.yml`) then refuses to continue unless
+7. The `Release` workflow (`.github/workflows/release.yml`) then refuses to continue unless
    the tag matches `package.json`, installs zig 0.17.1, runs `npm test` and
    `node conformance/run.js`, packs the tarball and checks that it carries `crypto/` and none
    of `tests/`, `conformance/`, `.github/`, `node_modules/` or a stray `*.rej`/`*.orig`, writes
@@ -68,6 +85,11 @@ differs from that one only by the seal edits: the build id, version text, counts
 and the regenerated conformance matrix. The source archive of the tag carries its own sha256
 next to the tarball's.
 
+`node tools/seal-build-id.mjs` writes it, against `HEAD` or a commit you name, and
+`node tools/seal-build-id.mjs --check` exits 1 when `package.json` is not sealed for the commit it
+is run on. The `Release` workflow refuses a tag whose build id does not start with the tag's own
+version, which is what makes this a step rather than a paragraph.
+
 ## What a user does
 
 Download the tarball from the releases page and install it:
@@ -84,7 +106,7 @@ Both are in the README's Install section, which is the copy that has to stay tru
 
 ## Version numbers
 
-`1.0.0` is the current release; `0.7.0` was the first public one. A major bump is what may break
+The current release is the `version` in `package.json`; `0.7.0` was the first public one. A major bump is what may break
 source compatibility, a minor bump adds without breaking. Every bump gets a `CHANGELOG.md` section
 saying what changed for someone with existing code, not only what was added.
 

@@ -1,0 +1,7 @@
+// One function touches the module var here, so the hoist has to follow the functions that use it
+// rather than a count taken from the other fixture.
+var gcount: int64 = 5;
+
+fn main() {
+  print(to_string(gcount));
+}

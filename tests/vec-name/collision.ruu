@@ -1,0 +1,21 @@
+// A Vec<string> LOCAL WHOSE NAME IS ALSO A FIELD LABEL IN THE SAME BLOCK. `v` is pushed to once and
+// never mentioned again, so its elements are the Vec's to free; the label `v` of `T { v: 2 }` names
+// a field of T and is not a use of the Vec. A proof that counts every string equal to the name
+// refuses the element free and leaks the element block every iteration.
+struct T {
+  v: int32,
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    var v: Vec<string> = Vec::new();
+    v.push("a" + to_string(i * 0));
+    acc = acc + (v.len() as int64);
+    let t = T { v: 2 };
+    acc = acc + (t.v as int64);
+    i += 1;
+  }
+  print("done vec-name-collision " + to_string(acc));
+}

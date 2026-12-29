@@ -1,4 +1,7 @@
-// kit-demo: the kit design page on Android, from the same design tokens and the same real
+// kit-demo: the LATIN kit demo - IBM Plex, English strings. The Arabic screen is masrofy.ruu,
+// beside this file; the directory name is about the faces both demos carry, not about this one.
+//
+// The kit design page on Android, from the same design tokens and the same real
 // outline text as the web demo (examples/demo/kitweb): a kit widget tree laid out by kit,
 // every metric from kit::tokens() (spacing grid, type scale, radii, elevation), text drawn
 // by kitfont from the embedded IBM Plex Sans (LTR) and Amiri (RTL) subsets with analytic
@@ -25,12 +28,16 @@ import touch;
 import channel;
 import gfx;
 import comp;
+import kitfaces;
+import font_plex;
+import font_data;
+import shapedraw;
 
 extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_ready() -> int64;
 // A pixel-level check of what actually reached the surface: a black screen cannot read as a pass.
-extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> string;
+extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> owned string;
 extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
 extern "C" fn ruu_gfx_width() -> int64;
 extern "C" fn ruu_gfx_height() -> int64;
@@ -167,7 +174,7 @@ fn selftest() {
   register_all(&mut st, &th);
   var chrome = make_chrome(&th, &tk);
   var content = make_content(&th, &tk);
-  var fk = kitfont::build2(&chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+  var fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
   var sc = kitscroll::new(0, header_h(), scr_w(), scr_h() - header_h() - footer_h());
   layout_all(&mut chrome, &mut content, &mut sc, &fk.m);
 
@@ -200,7 +207,7 @@ fn selftest() {
   register_all(&mut st, &thd);
   chrome = make_chrome(&thd, &tk);
   content = make_content(&thd, &tk);
-  fk = kitfont::build2(&chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+  fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
   layout_all(&mut chrome, &mut content, &mut sc, &fk.m);
   kitbutton::apply(&mut chrome, &st);
   kitbutton::apply(&mut content, &st);
@@ -236,7 +243,7 @@ fn run_ui() {
   register_all(&mut st, &th);
   var chrome = make_chrome(&th, &tk);
   var content = make_content(&th, &tk);
-  var fk = kitfont::build2(&chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+  var fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
   var sc = kitscroll::new(0, header_h(), scr_w(), scr_h() - header_h() - footer_h());
   layout_all(&mut chrome, &mut content, &mut sc, &fk.m);
   mark("layout done");
@@ -269,6 +276,19 @@ fn run_ui() {
   var btnok: int64 = 0;
   if btn0.pad.l >= 12 { btnok = 1; }
   var frames: int64 = 0;
+  // RUU_FRAMES=N draws N frames and stops, and prints the glyph-mask footprint at frame 2. Three
+  // visual items on the board need a frame rendered and looked at without a keyboard - drawing
+  // quality judged on pixels, the two-canvas item, and label collapse - and a demo that only runs
+  // interactively cannot be part of any of them. Unset means the old behaviour, unchanged: the loop
+  // runs until the wrapper closes it.
+  let cap_s = os::env("RUU_FRAMES") ?? "";
+  var frame_cap: int64 = 0;
+  if len(cap_s) > 0 {
+    match string::parse_int(cap_s) {
+      Ok(n) => { frame_cap = n; }
+      Err(e) => { frame_cap = 0; }
+    }
+  }
   var last_tap: int64 = 0;
   while true {
     let evs = touch::poll();
@@ -277,7 +297,8 @@ fn run_ui() {
       let e = evs[i];
       let invp = kitscroll::in_viewport(&sc, e.x, e.y);
       if invp {
-        let used = kitscroll::on_event(&mut sc, e);
+        // Dispatch is the point; whether the scroll claimed the event is not read here.
+        let _ = kitscroll::on_event(&mut sc, e);
         kitbutton::on_event_in(&mut st, &content, kitscroll::viewport(&sc), e);
         // the token button row carries plain kit ids (no kitbutton state): hit-test directly
         if e.kind == "down" {
@@ -295,7 +316,7 @@ fn run_ui() {
       register_all(&mut st, &th);
       chrome = make_chrome(&th, &tk);
       content = make_content(&th, &tk);
-      fk = kitfont::build2(&chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+      fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &chrome, &content, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
       layout_all(&mut chrome, &mut content, &mut sc, &fk.m);
     } else if tapped > 0 {
       last_tap = tapped;
@@ -351,6 +372,8 @@ fn run_ui() {
     }
     frames += 1;
     if frames <= 3 { mark("frame " + to_string(frames)); }
+    if frame_cap > 0 && (frames == 2 || frames >= frame_cap) { print("MASKSTAT f" + to_string(frames) + " " + shapedraw::mask_stats()); }
+    if frame_cap > 0 && frames >= frame_cap { return; }
   }
 }
 

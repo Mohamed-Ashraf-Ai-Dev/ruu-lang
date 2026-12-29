@@ -1,0 +1,17 @@
+// BUILD WITH --cap=args. This fixture reads os::args, and a build without the capability exits at
+// that call with os::denied and reads 1 block / 288 B, which looks exactly like a flat row. THE TELL:
+// two sizes an order of magnitude apart reading the same bytes is a refusal, not a result.
+// The same field with three elements: the difference from fld_empty is the buffer.
+struct Item { n: int64, xs: Vec<int32> }
+fn f(n: int32) {
+  let it = Item { n: 1, xs: Vec::from([1 as int32, 2 as int32, 3 as int32]) };
+  if it.n == 0 { print("never"); }
+}
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int32;
+  var i: int32 = 0;
+  while i < n { f(i); i += 1; }
+  print("done fld-three {n}");
+  return core::ok(());
+}

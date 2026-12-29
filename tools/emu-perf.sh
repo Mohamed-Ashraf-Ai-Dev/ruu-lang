@@ -45,6 +45,7 @@ if [ -z "${fps:-}" ]; then
 fi
 [ -n "${fps:-}" ] || die "could not read the display refresh rate from dumpsys display; the frame budget would be a guess"
 budget_ms=$(python3 -c "print(f'{1000.0/float(\"$fps\"):.2f}')")
+say "answer: the 'cold run=' lines (am_start_total_ms, app_share_ms); fps above and the artifact paths at the end are context, not the verdict"
 say "display fps=$fps frame_budget_ms=$budget_ms"
 adb shell getprop ro.build.version.release | tr -d '\r' | sed 's/^/android_release=/' | tee -a "$LOG"
 adb shell getprop ro.product.cpu.abilist | tr -d '\r' | sed 's/^/abilist=/' | tee -a "$LOG"

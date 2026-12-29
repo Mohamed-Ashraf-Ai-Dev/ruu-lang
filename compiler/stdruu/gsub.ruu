@@ -14,21 +14,45 @@ fn i16(d: bytes, o: int64) -> int64 { let v = u16(d, o); if v >= 32768 { return 
 pub fn u32(d: bytes, o: int64) -> int64 { return u16(d, o) * 65536 + u16(d, o + 2); }
 fn tag4(d: bytes, o: int64) -> int64 { return gb(d, o) * 16777216 + gb(d, o + 1) * 65536 + gb(d, o + 2) * 256 + gb(d, o + 3); }
 
-// Table directory scan: offset of a table tag, 0 when missing.
-pub fn find_table(data: bytes, tag: int64) -> int64 {
-  let n = u16(data, 4);
+// Table directory scan at `face`: offset of a table tag, 0 when missing.
+//
+// THE DIRECTORY IS NOT ALWAYS AT 0. A plain .ttf starts its sfnt directory at byte 0; a face inside a
+// collection (.ttc) starts its own directory at that face's offset (ttf::ttc_face_offset), after the
+// 'ttcf' header and the offset array. Table offsets inside a collection are absolute from the start of
+// the file, so only the scan moves, not what it returns.
+//
+// Reading the directory at 0 on a collection is not an error - it is a wrong answer: the table count
+// read 'ttcf's major version (1) and the one "record" scanned was the first face offset, so GSUB and
+// GDEF both came back 0 and the shaper carried on with no substitutions and no mark classes. Text
+// drawn, glyphs wrong, nothing printed. tests/ttc_tables.test.js holds that case.
+pub fn find_table_at(data: bytes, face: int64, tag: int64) -> int64 {
+  let n = u16(data, face + 4);
   var i: int64 = 0;
   while i < n {
-    let off = 12 + i * 16;
+    let off = face + 12 + i * 16;
     if tag4(data, off) == tag { return u32(data, off + 8); }
     i += 1;
   }
   return 0;
 }
 
+// Offset of a table tag in the file's FIRST face, or 0 when missing. A collection is not a plain font
+// with a header in front: face 0 of a collection is found through the collection header, which is what
+// ttf::ttc_face_offset does. Callers holding a parsed face pass f.face to find_table_at instead, so a
+// second or later face of one file reads its own directory.
+pub fn find_table(data: bytes, tag: int64) -> int64 {
+  if ttf::ttc_faces(data) > 0 { return find_table_at(data, ttf::ttc_face_offset(data, 0), tag); }
+  return find_table_at(data, 0, tag);
+}
+
 // ---- ScriptList / LangSys / FeatureList / LookupList ----
 
 // Script table offset for a 4-byte script tag (e.g. 'arab' = 0x61726162), 0 when absent.
+// Script table offset for a 4-byte script tag (e.g. 'arab' = 0x61726162), 0 when absent.
+// A face that does not declare the script we asked for falls back to 'DFLT', which the spec defines
+// as the script for text in a script the font has no record for, and which HarfBuzz applies. Without
+// the fallback a font that carries its shaping under DFLT alone comes out UNSHAPED: the text draws,
+// the glyphs are wrong, and nothing reports it.
 fn script_table(data: bytes, gsub: int64, script: int64) -> int64 {
   let sl = gsub + u16(data, gsub + 4);
   let n = u16(data, sl);
@@ -36,6 +60,12 @@ fn script_table(data: bytes, gsub: int64, script: int64) -> int64 {
   while i < n {
     let rec = sl + 2 + i * 6;
     if tag4(data, rec) == script { return sl + u16(data, rec + 4); }
+    i += 1;
+  }
+  i = 0;
+  while i < n {
+    let rec = sl + 2 + i * 6;
+    if tag4(data, rec) == TAG_DFLT { return sl + u16(data, rec + 4); }
     i += 1;
   }
   return 0;
@@ -184,6 +214,8 @@ pub fn class_of(data: bytes, cd: int64, gid: int64) -> int64 {
 var CC_ID: int64 = 0;
 var CC_GDEF: int64 = 0;
 var CC_GLEN: int64 = 0;
+var CC_CDH: int64 = 0;
+var CC_FMT: int64 = 0;
 var CC_READY: bool = false;
 var CC_N: int64 = 0;
 var CC_V: Vec<int64> = Vec::new();
@@ -193,6 +225,15 @@ const CC_MAX: int64 = 65536;
 // clamped to the file. It separates two re-subset fonts whose GDEF changed length, and unlike a
 // checksum over the table it costs nothing per call and cannot walk out of bounds. 0 when the
 // offset is not a directory entry (a collection, where the directory is not at 0).
+//
+// This scan still starts at 0, and on a collection it therefore finds no record and returns 0. What
+// that costs is measured rather than assumed: the length is only a cache guard, so on a collection the
+// guard is inert (0 == 0) and the cache still invalidates on its other two keys. A wrong class cannot
+// come out of it, because CC_GDEF holds the GDEF table's offset - two faces that share that offset
+// share the table and so the classes, and two faces that do not share it miss the cache and reload.
+// Left alone deliberately: a guard that cannot produce a wrong answer is not worth a signature change
+// through every gdef_class caller, and the class cache's identity uses ttf::face_identity(data, 0) for
+// the same reason.
 fn table_len(data: bytes, off: int64) -> int64 {
   let total = binary::len(data) as int64;
   if off <= 0 || total < 12 { return 0; }
@@ -212,9 +253,18 @@ fn table_len(data: bytes, off: int64) -> int64 {
 }
 
 fn class_cache(data: bytes, gdef: int64) -> bool {
-  let id = ttf::face_identity(data, 0);
+  // The key is the table's own identity, not a face index: within one data buffer an offset and a
+  // length name exactly one table, and two faces in a TTC that share that offset share the table, so
+  // sharing the parsed class array between them is right. It used to start from
+  // ttf::face_identity(data, 0), which is always face 0 - a constant that distinguished nothing and
+  // cost up to 64 record reads on every call. What separates two tables is here: the buffer length,
+  // the table offset and length, and the two header fields that say where its ClassDef is and its format.
   let glen = table_len(data, gdef);
-  if CC_READY && CC_ID == id && CC_GDEF == gdef && CC_GLEN == glen { return true; }
+  let id = binary::len(data) as int64;
+  var cdh: int64 = 0;
+  var fmt0: int64 = 0;
+  if gdef != 0 { cdh = gdef + u16(data, gdef + 4); fmt0 = u16(data, cdh); }
+  if CC_READY && CC_ID == id && CC_GDEF == gdef && CC_GLEN == glen && CC_CDH == cdh && CC_FMT == fmt0 { return true; }
   CC_READY = false;
   CC_N = 0;
   if gdef == 0 { return false; }
@@ -260,6 +310,8 @@ fn class_cache(data: bytes, gdef: int64) -> bool {
   CC_ID = id;
   CC_GDEF = gdef;
   CC_GLEN = glen;
+  CC_CDH = cdh;
+  CC_FMT = fmt0;
   CC_READY = true;
   return true;
 }
@@ -276,9 +328,21 @@ pub fn gdef_class(data: bytes, gdef: int64, gid: int64) -> int64 {
 }
 
 // Does mark set index si contain gid? (MarkGlyphSetsDef)
+// Does mark glyph set `si` contain gid?
+//
+// The MarkGlyphSetsDef offset lives at GDEF + 12 and only from version 1.2: the header is
+// majorVersion @0, minorVersion @2, glyphClassDef @4, attachList @6, ligCaretList @8,
+// markAttachClassDef @10, markGlyphSetsDef @12. This read +8, the ligCaretList offset, so on a font
+// with no LigCaretList it found 0 and reported every set as missing, and on a font that has one it
+// found a LigCaretList and rejected it on the format check. Either way every mark came back "not in
+// the set", which makes ignored() skip it - which is why a ligature whose second component is a mark
+// in the filtering set never fired. Scheherazade's shadda-kasra ligature is that case, measured.
 pub fn gdef_mark_set_has(data: bytes, gdef: int64, si: int64, gid: int64) -> bool {
   if gdef == 0 { return false; }
-  let mgs = u16(data, gdef + 8);                 // v1.2: offset at +8
+  let major = u16(data, gdef);
+  let minor = u16(data, gdef + 2);
+  if major < 1 || (major == 1 && minor < 2) { return false; }
+  let mgs = u16(data, gdef + 12);                // v1.2 MarkGlyphSetsDef offset
   if mgs == 0 { return false; }
   let base = gdef + mgs;
   if u16(data, base) != 1 { return false; }
@@ -399,8 +463,24 @@ fn run_records(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, idx0: Vec<int
       apply_lookup_at(data, gdef, gsub, b, li, pos, 0, depth + 1);
       let d = b.g.len() as int64 - before;
       if d != 0 {
-        var k = si + 1;
-        while k < idx.len() as int64 { idx[k as uint64] = idx[k as uint64] + d; k += 1; }
+        // HarfBuzz's apply_lookup: the record's own position does not move. On an insertion, d NEW
+        // match positions are created immediately after it, filled with consecutive positions, and the
+        // original later positions are pushed up by d. On a deletion, |d| positions after it go away.
+        // That is why the nested lookup that follows an insertion starts at the INSERTED glyph: its
+        // sequence index now names a new entry, not the glyph that moved.
+        var nv: Vec<int64> = Vec::new();
+        var k: int64 = 0;
+        while k <= si { nv.push(idx[k as uint64]); k += 1; }
+        if d > 0 {
+          var j: int64 = 1;
+          while j <= d { nv.push(idx[si as uint64] + j); j += 1; }
+          k = si + 1;
+          while k < idx.len() as int64 { nv.push(idx[k as uint64] + d); k += 1; }
+        } else {
+          k = si + 1 - d;
+          while k < idx.len() as int64 { nv.push(idx[k as uint64] + d); k += 1; }
+        }
+        idx = nv;
       }
     }
     r += 1;
@@ -702,6 +782,7 @@ fn tag_name(t: int64) -> string {
   if t == TAG_MEDI { return "medi"; }
   if t == TAG_INIT { return "init"; }
   if t == TAG_RLIG { return "rlig"; }
+  if t == TAG_CALT { return "calt"; }
   if t == TAG_LIGA { return "liga"; }
   if t == TAG_RTLM { return "rtlm"; }
   if t == TAG_MARK { return "mark"; }
@@ -762,6 +843,7 @@ import ttf;
 import joining_data;
 
 const TAG_ARAB: int64 = 1634885986;   // 'arab'
+const TAG_DFLT: int64 = 1145457748;   // 'DFLT'
 const TAG_CCMP: int64 = 1667460464;   // 'ccmp'
 const TAG_LOCL: int64 = 1819239276;   // 'locl'
 const TAG_ISOL: int64 = 1769172844;   // 'isol'
@@ -769,6 +851,7 @@ const TAG_FINA: int64 = 1718185569;   // 'fina'
 const TAG_MEDI: int64 = 1835361385;   // 'medi'
 const TAG_INIT: int64 = 1768843636;   // 'init'
 const TAG_RLIG: int64 = 1919707495;   // 'rlig'
+const TAG_CALT: int64 = 1667329140;   // 'calt'
 const TAG_LIGA: int64 = 1818847073;   // 'liga'
 const TAG_RTLM: int64 = 1920232557;   // 'rtlm'
 const TAG_MARK: int64 = 1835102827;   // 'mark'
@@ -822,7 +905,7 @@ fn reorder_marks(cps: Vec<int64>) -> Vec<int64> {
 }
 
 // Joining actions: per codepoint one of isol/fina/medi/init (its mask) or 0 (joins nowhere).
-fn action_masks(cps: Vec<int64>) -> Vec<int64> {
+fn action_masks(cps: &Vec<int64>) -> Vec<int64> {
   let n = cps.len() as int64;
   var ty: Vec<int64> = Vec::new();
   var i: int64 = 0;
@@ -880,18 +963,28 @@ pub fn stage(data: bytes, gdef: int64, gsub: int64, b: &mut Buf, tags: &Vec<int6
   }
 }
 
-// Shape Arabic codepoints to glyph ids. lang from lang_tag(). The proto's stage order:
+// The line's codepoints in the order the shaper lays them down: mark runs sorted by modified
+// combining class. A caller that builds its own buffer (shape.ruu, which shapes the whole line so a
+// lookup can see across a run boundary) has to apply this to the codepoints it feeds, or the
+// marks in its buffer are in a different order than shape_arabic would have put them in.
+pub fn order_marks_of(cps: Vec<int64>) -> Vec<int64> { return reorder_marks(cps); }
+
+// Joining action per codepoint: one of MASK_ISOL/FINA/MEDI/INIT, or 0 when the codepoint joins
+// nowhere. Exposed for a caller that builds its own buffer; the mask a buffer position carries is
+// mask_of(act, run).
+pub fn join_actions(cps: &Vec<int64>) -> Vec<int64> { return action_masks(cps); }
+
+// The feature mask a buffer position carries: the global mask, the joining action of its
+// codepoint, and a run id the caller can read back with run_of_mask. The run id rides in the mask
+// because the mask is the one piece of per-position state a substitution carries forward: a glyph
+// a lookup inserts inherits the mask of the glyph it replaced (buf_replace_seq, buf_del), so after
+// shaping a caller can still say which run each output glyph belongs to.
+pub fn mask_of(act: int64, run: int64) -> int64 { return MASK_GLOBAL + act + 32 * run; }
+pub fn run_of_mask(m: int64) -> int64 { return m / 32; }
+
+// Run the whole shaping stage list over one buffer. lang from lang_tag(). The proto's stage order:
 // ccmp+locl, then isol/fina/medi/init under their action masks, then rlig, then liga+rtlm+mark.
-pub fn shape_arabic(data: bytes, gsub: int64, gdef: int64, f: &ttf::Font, cps0: Vec<int64>, lang: int64) -> Vec<int64> {
-  let cps = reorder_marks(cps0);
-  let n = cps.len() as int64;
-  var gl: Vec<int64> = Vec::new();
-  var i: int64 = 0;
-  while i < n { gl.push(ttf::glyph_id(f, cps[i as uint64])); i += 1; }
-  let act = action_masks(cps);
-  var masks: Vec<int64> = Vec::new();
-  i = 0;
-  while i < n { masks.push(MASK_GLOBAL + act[i as uint64]); i += 1; }
+pub fn shape_buffer(data: bytes, gsub: int64, gdef: int64, gl: Vec<int64>, masks: Vec<int64>, lang: int64) -> Buf {
   var b = buf_new(gl, masks);
   var cc: Vec<int64> = Vec::new();
   cc.push(TAG_CCMP); cc.push(TAG_LOCL);
@@ -908,7 +1001,22 @@ pub fn shape_arabic(data: bytes, gsub: int64, gdef: int64, f: &ttf::Font, cps0: 
   one[0] = TAG_RLIG;
   stage(data, gdef, gsub, &mut b, &one, lang, MASK_GLOBAL);
   var three: Vec<int64> = Vec::new();
-  three.push(TAG_LIGA); three.push(TAG_RTLM); three.push(TAG_MARK);
+  three.push(TAG_CALT); three.push(TAG_LIGA); three.push(TAG_RTLM); three.push(TAG_MARK);
   stage(data, gdef, gsub, &mut b, &three, lang, MASK_GLOBAL);
+  return b;
+}
+
+// Shape Arabic codepoints to glyph ids, one run per call.
+pub fn shape_arabic(data: bytes, gsub: int64, gdef: int64, f: &ttf::Font, cps0: Vec<int64>, lang: int64) -> Vec<int64> {
+  let cps = reorder_marks(cps0);
+  let n = cps.len() as int64;
+  var gl: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < n { gl.push(ttf::glyph_id(f, cps[i as uint64])); i += 1; }
+  let act = action_masks(&cps);
+  var masks: Vec<int64> = Vec::new();
+  i = 0;
+  while i < n { masks.push(MASK_GLOBAL + act[i as uint64]); i += 1; }
+  let b = shape_buffer(data, gsub, gdef, gl, masks, lang);
   return b.g;
 }

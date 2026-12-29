@@ -27,7 +27,7 @@ fn shapes(c: &mut gfx::Canvas) {
   // Clipping: this big circle and text only show inside the small window.
   gfx::set_clip(c, 150, 114, 80, 18);
   gfx::fill_circle(c, 190, 123, 30, gfx::rgb(250, 160, 190));
-  gfx::draw_text(c, "clipped text runs off the end", 140, 119, 1, gfx::rgb(60, 0, 40));
+  gfx::draw_text_bitmap(c, "clipped text runs off the end", 140, 119, 1, gfx::rgb(60, 0, 40));
   gfx::clear_clip(c);
   gfx::stroke_rect(c, 150, 114, 80, 18, 1, gfx::rgb(60, 0, 40));
 }

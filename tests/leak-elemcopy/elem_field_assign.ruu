@@ -1,0 +1,50 @@
+// Two struct-element copies bound in one loop body, one of them mutated through an ARRAY element
+// (`p.kn[k] = ...`). The element store used to veto the copy's free - onlyFieldReadsOrDroppedArg
+// called it "assign-to-local" - so both copies leaked, 20.00 blocks / 640.00 B per iteration on
+// the commit before this fix. The element type is a scalar, so the store cannot orphan anything the
+// block owns and the free is safe.
+struct Pair { pub key: int64, pub a: int64, pub b: int64, pub n: int64, pub mu: float64, pub e: float64, pub nx: float64, pub ny: float64, pub ax: [float64; 2], pub ay: [float64; 2], pub kn: [float64; 2], pub kt: [float64; 2] }
+struct W { pub pairs: Vec<Pair>, pub acc: float64 }
+fn rebuild(w: &mut W, keys: Vec<int64>) {
+  var np: Vec<Pair> = Vec::new();
+  var i: uint64 = 0;
+  while i < keys.len() {
+    var p = Pair { key: keys[i], a: 0, b: 1, n: 1, mu: 0.0, e: 0.0, nx: 1.0, ny: 0.0, ax: [0.0, 0.0], ay: [0.0, 0.0], kn: [0.0, 0.0], kt: [0.0, 0.0] };
+    np.push(p);
+    i += 1;
+  }
+  w.pairs = np;
+}
+fn prep(w: &mut W) {
+  var i: uint64 = 0;
+  while i < w.pairs.len() {
+    var p = w.pairs[i];
+    let q = w.pairs[(i + 1) % w.pairs.len()];
+    p.mu = q.mu + 0.5;
+    p.e = q.e;
+    var k: int64 = 0;
+    while k < p.n {
+      let ax = p.ax[k as uint64];
+      let ay = p.ay[k as uint64];
+      let rn = (ax - q.nx) * p.ny - (ay - q.ny) * p.nx;
+      p.kn[k as uint64] = rn * rn;
+      p.kt[k as uint64] = rn;
+      k += 1;
+    }
+    w.acc += p.mu + p.e;
+    i += 1;
+  }
+}
+fn main() {
+  var w = W { pairs: Vec::new(), acc: 0.0 };
+  var i: int64 = 0;
+  while i < 2000 {
+    var keys: Vec<int64> = Vec::new();
+    var k: int64 = 0;
+    while k < 4 { keys.push(i * 10 + k); k += 1; }
+    rebuild(&mut w, keys);
+    prep(&mut w);
+    i += 1;
+  }
+  print(to_string(w.acc));
+}

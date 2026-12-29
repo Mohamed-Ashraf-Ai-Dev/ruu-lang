@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// What a step count means, what a pose tolerance means, and whether a body is allowed to stop while it
+// is still moving faster than that tolerance permits. Every line prints PASS or FAIL with the numbers
+// behind it; the node test asserts FAILS 0.
+//
+// The three functions under test here - steps, pose_tolerance, sleep - were called by no fixture on
+// this branch before this file, and they are load-bearing for claims the module already makes, so they
+// come before any new surface. The admission threshold those defaults feed is a separate file,
+// physics_sleep_admission.ruu, because that claim is red on this branch and this one must be green.
+import physics;
+import glmath;
+
+fn check(name: string, ok: bool, detail: string) -> int64 {
+  if ok {
+    print("PASS " + name + " " + detail);
+    return 0;
+  }
+  print("FAIL " + name + " " + detail);
+  return 1;
+}
+
+fn near(a: float64, b: float64, tol: float64) -> bool {
+  let d = a - b;
+  return glmath::abs(d) <= tol;
+}
+
+fn main() {
+  var fails: int64 = 0;
+
+  // ---- steps: the count is the number of fixed steps this world has run ----
+  // The module documents `steps` as the count of steps taken (physics::steps returns w.steps, and
+  // w.steps += 1 is the last statement of a step). A count that disagrees with the calls made is a
+  // number a game cannot use for anything.
+  var w = physics::new(0.0, 0.0);
+  physics::set_fixed_dt(&mut w, 1.0 / 60.0);
+  fails += check("steps starts at zero", physics::steps(&w) == 0, "steps " + to_string(physics::steps(&w)));
+  var i: int64 = 0;
+  while i < 5 { physics::step(&mut w, 1.0 / 60.0); i += 1; }
+  fails += check("steps counts direct step calls", physics::steps(&w) == 5, "after 5 calls steps " + to_string(physics::steps(&w)));
+
+  // ---- step_frame: one frame of one fixed step runs exactly one step, and a frame longer than the
+  // max_steps budget runs the budget and no more ----
+  // set_max_steps documents a cap on how many steps one frame may take, and the accumulator is
+  // clamped so a stall cannot build an unbounded debt. Measured on this branch: a 5/60 frame with a
+  // budget of 4 returns 4, and the next frame with zero elapsed time returns 1 (the clamp left one
+  // step owed, not the full 1/60 remainder).
+  let took = physics::step_frame(&mut w, 1.0 / 60.0);
+  fails += check("one fixed step per 1/60 frame", took == 1 && physics::steps(&w) == 6, "returned " + to_string(took) + " steps " + to_string(physics::steps(&w)));
+  physics::set_max_steps(&mut w, 4);
+  let long_took = physics::step_frame(&mut w, 5.0 / 60.0);
+  fails += check("a long frame runs at most max_steps", long_took == 4, "returned " + to_string(long_took) + " of a budget of 4");
+  let owed = physics::step_frame(&mut w, 0.0);
+  fails += check("the clamp leaves at most one step owed", owed == 1, "next zero-length frame returned " + to_string(owed));
+
+  // ---- paused: a paused world runs nothing and keeps its accumulator ----
+  physics::set_paused(&mut w, true);
+  let before = physics::steps(&w);
+  let paused_took = physics::step_frame(&mut w, 1.0 / 60.0);
+  fails += check("a paused world takes no steps", paused_took == 0 && physics::steps(&w) == before, "returned " + to_string(paused_took) + " steps " + to_string(physics::steps(&w) - before));
+  physics::set_paused(&mut w, false);
+
+  // ---- pose_tolerance: the getter returns the documented default and what was set ----
+  // The default in the source is 8.33e-3 units. The assertion is against that written number and not
+  // against 1/120, which is 8.3333e-3: the literal is a rounded one-hundred-and-twentieth and a test
+  // that silently accepts either would not notice the default being changed.
+  var wp = physics::new(0.0, 0.0);
+  fails += check("pose tolerance default is 8.33e-3", near(physics::pose_tolerance(&wp), 8.33e-3, 1.0e-12), to_string(physics::pose_tolerance(&wp)));
+  physics::set_pose_tolerance(&mut wp, 0.25);
+  fails += check("pose tolerance returns what was set", near(physics::pose_tolerance(&wp), 0.25, 1.0e-15), to_string(physics::pose_tolerance(&wp)));
+
+  // ---- sleep: the explicit call stops a dynamic body and refuses a static one ----
+  var ws = physics::new(0.0, 0.0);
+  let dynb = physics::add_box(&mut ws, 0.0, 0.0, 1.0, 1.0, 1.0);
+  let stb = physics::add_static_box(&mut ws, 20.0, 0.0, 1.0, 1.0);
+  physics::set_velocity(&mut ws, dynb, 5.0, 3.0);
+  let slept = physics::sleep(&mut ws, dynb);
+  fails += check("sleep stops a dynamic body", slept && physics::is_sleeping(&ws, dynb) && physics::vx(&ws, dynb) == 0.0 && physics::vy(&ws, dynb) == 0.0,
+    "returned " + to_string(slept) + " sleeping " + to_string(physics::is_sleeping(&ws, dynb)) + " v " + to_string(physics::vx(&ws, dynb)) + "," + to_string(physics::vy(&ws, dynb)));
+  let static_slept = physics::sleep(&mut ws, stb);
+  fails += check("sleep refuses a static body", !static_slept && !physics::is_sleeping(&ws, stb), "returned " + to_string(static_slept) + " sleeping " + to_string(physics::is_sleeping(&ws, stb)));
+
+  // ---- the sleep admission threshold against the module's own stop criterion ----
+  //
+  // The module's stop test is documented as a pose test: a body that must not end up more than
+  // pose_tolerance away from where it settles cannot be moving faster than pose_tolerance per quiet
+  // window, so the residual velocity it may keep is pose_tolerance / sleep_after. The admission test
+  // in update_sleep is a different number: a body is admitted once its speed is below the linear
+  // threshold passed to set_sleep, which defaults to 0.05.
+  //
+  // With the defaults that is 0.05 against 8.33e-3 / 0.5 = 0.016667, three times looser. This file
+  // asserts the plumbing side, which is green: an explicit threshold below the slide speed keeps the
+  // body awake. The default side - the same body admitted to sleep under the module's own defaults -
+  // is tests/game/physics_sleep_admission.ruu, and it is red on this branch.
+  //
+  // A body sliding at 0.0333 units/s - twice the stop criterion, below the default admission - is on a
+  // frictionless floor, so it keeps that speed and nothing else about the scene changes.
+  var w1 = physics::new(0.0, 10.0);
+  physics::set_fixed_dt(&mut w1, 1.0 / 60.0);
+  physics::set_sleep(&mut w1, true, 0.01, 0.01, 0.5);
+  let f1 = physics::add_static_box(&mut w1, 0.0, 10.0, 40.0, 1.0);
+  physics::set_friction(&mut w1, f1, 0.0);
+  let s1 = physics::add_box(&mut w1, 0.0, 9.0, 1.0, 1.0, 1.0);
+  physics::set_friction(&mut w1, s1, 0.0);
+  physics::set_velocity(&mut w1, s1, 0.0333, 0.0);
+  i = 0;
+  while i < 120 { physics::step(&mut w1, 1.0 / 60.0); i += 1; }
+  fails += check("an explicit threshold below the slide speed keeps the body awake",
+    !physics::is_sleeping(&w1, s1) && near(physics::vx(&w1, s1), 0.0333, 1.0e-12),
+    "sleeping " + to_string(physics::is_sleeping(&w1, s1)) + " vx " + to_string(physics::vx(&w1, s1)));
+
+  print("FAILS " + to_string(fails));
+}

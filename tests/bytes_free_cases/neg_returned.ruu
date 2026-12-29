@@ -1,0 +1,8 @@
+// LEGAL SHAPE: the bytes local is RETURNED, so the caller owns it. The free must not run here.
+// expect: 1024
+fn load() -> Result<bytes> { let b = fs::read_bytes("data.bin")?; return core::ok(b); }
+fn main() -> Result<()> {
+  let b = load()?;
+  print("{binary::len(b)}");
+  return core::ok(());
+}

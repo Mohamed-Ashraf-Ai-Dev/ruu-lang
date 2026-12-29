@@ -93,6 +93,17 @@ export function register(reg) {
     if (from === '') throw new BadArg('std::bad_arg', 'replace_all needs a non-empty pattern');
     return s.split(from).join(to);
   }));
+  // FNV-1a 64 over the UTF-8 bytes, seeded by the caller. Bytes, not codepoints: two strings that
+  // share codepoints and differ in encoding must not share a key. The accumulator wraps on purpose,
+  // so the value is a bit pattern, signed because the language has one 64-bit integer type.
+  reg.define('string::hash', 2, safe((s, seed) => {
+    checkStr(s, 'text');
+    if (typeof seed !== 'bigint') throw new BadArg('std::bad_arg', 'seed must be an integer');
+    const bytes = new TextEncoder().encode(s);
+    let h = BigInt.asUintN(64, seed);
+    for (let i = 0; i < bytes.length; i++) h = BigInt.asUintN(64, (h ^ BigInt(bytes[i])) * 1099511628211n);
+    return BigInt.asIntN(64, h);
+  }));
   reg.define('string::find', 2, safe((s, needle) => {
     checkStr(s, 'text'); checkStr(needle, 'pattern');
     const at = s.indexOf(needle);

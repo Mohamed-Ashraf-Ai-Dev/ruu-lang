@@ -1,0 +1,20 @@
+// The same binding passed twice to a callee that owns its parameters. The second read is the
+// binding's last use, so the ownership pass marks it `$owned` and the call site used to hand over
+// the binding's own block; the callee freed both parameters and the binding freed its block at the
+// end of the same iteration. One block, two owners, and the program aborted in free() before it
+// printed anything. The Vec element is read AFTER the loop so a fix that made both arguments the
+// same second name for one block fails here instead of passing on the count.
+struct Proxy { pub minx: float64, pub maxx: float64, pub miny: float64, pub maxy: float64, pub id: int64 }
+fn less(a: Proxy, b: Proxy) -> bool { return a.minx < b.minx; }
+fn main() {
+  var v: Vec<Proxy> = Vec::new();
+  v.push(Proxy { minx: 1.0, maxx: 2.0, miny: 1.0, maxy: 2.0, id: 3 });
+  var i = 0;
+  var acc = 0;
+  while (i < 2000) {
+    let pa = v[0];
+    if less(pa, pa) { acc = acc + 1; } else { acc = acc + 2; }
+    i = i + 1;
+  }
+  print("{acc} {v[0].id}");
+}

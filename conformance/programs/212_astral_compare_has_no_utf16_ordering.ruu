@@ -1,0 +1,10 @@
+// The shape: string ordering across the BMP/astral boundary. U+E000 < U+10000 by code point and by
+// UTF-8 byte; a backend comparing UTF-16 code units puts U+10000 (D800 DC00) first and says the
+// opposite. compare must be -1 and `<` must be true.
+fn main() {
+  let astral = "\u{10000}";
+  let bmp = "\u{E000}";
+  print(to_string(string::compare(astral, bmp)));
+  print(to_string(astral < bmp));
+  print(to_string(bmp < astral));
+}

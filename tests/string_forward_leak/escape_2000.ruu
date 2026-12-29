@@ -1,0 +1,13 @@
+// The pass-back that ESCAPES: keep returns what idf handed back, so the block leaves the caller's
+// frame and the caller must not free it. A free here is a use-after-free, not a saving.
+fn idf(s: string) -> string { return s; }
+fn keep(k: string) -> string { return idf(k); }
+fn main() {
+  var i: int32 = 0;
+  while (i < 2000) {
+    let s = keep("k" + to_string(i));
+    if (i % 1000 == 0) { print(s); }
+    i = i + 1;
+  }
+  print("done");
+}

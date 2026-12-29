@@ -1,0 +1,15 @@
+// The control that must stay accepted: everything here belongs to this frame, so nothing escapes.
+struct P { n: int64, xs: [float64; 8] }
+fn inner(p: &P, out: &mut Vec<&P>) { out.push(p); }
+fn local_only() -> int64 {
+  var q: P = P { n: 7, xs: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] };
+  var v: Vec<&P> = Vec::new();
+  inner(&q, &mut v);
+  let r = v[0];
+  print("inside {r.n} {r.xs[3]}");
+  return r.n;
+}
+fn main() -> Result<()> {
+  print("local_only {local_only()}");
+  return core::ok(());
+}

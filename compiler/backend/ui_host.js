@@ -22,6 +22,10 @@
 //                              in canvas coordinates
 //   page    ui_width() -> float64      ui_log(s)
 //
+// Every number the canvas functions take or give is LOGICAL, exactly as in compiler/backend/canvas_host.js:
+// cv_create(w, h) makes a canvas whose backing store is w x h times the screen's device pixel ratio and
+// whose context carries that ratio, so the drawing calls below pass a program's numbers straight through.
+//
 // A bad handle, a missing element or a throwing handler is reported on the page's output
 // (stderr), not swallowed, and the Ruu program keeps running.
 export function installUiHost(host, doc) {
@@ -92,6 +96,39 @@ export function installUiHost(host, doc) {
     enqueue(c, { ready, run });
   };
   const font = (px) => `${px}px system-ui, sans-serif`;
+  // THE DEVICE PIXEL RATIO, THE SAME RULE compiler/backend/canvas_host.js APPLIES. The two canvas
+  // hosts in this tree have to agree, because a program cannot tell which one made its canvas. A
+  // canvas has two sizes: its backing store (width/height - the pixels the browser rasterizes into)
+  // and its CSS box (style.width/height - the space it takes on the page). This host used to set the
+  // backing store to the LOGICAL numbers and nothing else, so a 320x200 widgets canvas on a 3x phone
+  // was a 320x200 bitmap the browser stretched to 960x600: soft at every ratio and wrong at none,
+  // which is why no test failed. #552 wrote the rule for the canvas library's path; this is the
+  // other canvas path, and it never got it.
+  // 1 here is not a default that hides a ratio: it is what a host with no screen reports (node, a
+  // worker). A browser always has one. The ratio is read once, at cv_create, and every drawing call
+  // after it runs through the context that carries it - so nothing else in this file has to know it.
+  const ratio = () => { const d = globalThis.devicePixelRatio; return Number.isFinite(d) && d > 0 ? d : 1; };
+  const deviceTransform = (k, r) => k.setTransform(r, 0, 0, r, 0, 0);
+  const logicalW = (c) => c.$uiw ?? c.width;
+  const logicalH = (c) => c.$uih ?? c.height;
+  // WHERE THE TWO UNITS MEET, AND NOWHERE ELSE. canvas_host.js lists its four crossings; this host has
+  // two: the backing store and the transform, composed here at cv_create; and the pointer in
+  // cv_on_click, which is CSS pixels -> logical and never touches the backing store.
+  const sizeCanvas = (c, w, h) => {
+    const r = ratio();
+    // $uiw/$uih, NOT $w/$h: this host keeps a node's handle index in `$h` (see keep above), so a
+    // canvas that stored its logical height there would report the handle number instead.
+    c.$uiw = w; c.$uih = h;
+    c.width = Math.max(1, Math.round(w * r));
+    c.height = Math.max(1, Math.round(h * r));
+    c.style.width = w + 'px';
+    c.style.height = h + 'px';
+    c.style.maxWidth = '100%';
+    // Assigning width or height resets the context to the identity matrix, so the device scale is
+    // composed AFTER the assignment; doing it before would be erased by the resize itself.
+    deviceTransform(c.getContext('2d'), r);
+    return c;
+  };
   host.$el = el; host.$keep = keep; host.$nodes = nodes; // shared handle table: canvas_host.js stores its objects in it too
   Object.assign(host, {
     $el: el, // lets the other browser-host files (gl_host.js) reach elements by handle
@@ -123,17 +160,17 @@ export function installUiHost(host, doc) {
     ui_log: (s) => { host.out(s + '\n'); },
     cv_create: (w, h) => {
       const c = doc.createElement('canvas');
-      c.width = w; c.height = h;
-      c.style.maxWidth = '100%';
       c.style.touchAction = 'manipulation';
-      return keep(c);
+      return keep(sizeCanvas(c, w, h));
     },
     // Drawing is ordered per canvas. An image that is not loaded yet holds a queue on its canvas;
     // every later draw call, cv_clear included, waits in that queue and runs after the image
     // lands, so the picture always shows what the calls said, in the order they were made.
     // Images are cached by url (one Image per url, not one per call); a cached image draws at
     // once. cv_draw_image_then runs its callback after the image is on the canvas.
-    cv_clear: (c) => { op(c, (x) => x.clearRect(0, 0, x.canvas.width, x.canvas.height)); },
+    // The canvas's LOGICAL size, not its backing store: clearRect's rectangle is transformed by the
+    // context, so the logical size is the one that covers exactly the canvas.
+    cv_clear: (c) => { op(c, (x) => x.clearRect(0, 0, logicalW(x.canvas), logicalH(x.canvas))); },
     cv_fill_style: (c, css) => { op(c, (x) => { x.fillStyle = css; x.strokeStyle = css; }); },
     cv_fill_rect: (c, a, b, w, h) => { op(c, (x) => x.fillRect(a, b, w, h)); },
     cv_stroke_rect: (c, a, b, w, h) => { op(c, (x) => x.strokeRect(a, b, w, h)); },
@@ -144,10 +181,17 @@ export function installUiHost(host, doc) {
     cv_draw_image_then: (c, url, a, b, w, h, f) => { drawImage(c, url, a, b, w, h, f); },
     cv_on_click: (c, f) => {
       const n = el(c);
+      // THE POINTER ARRIVES IN THE PROGRAM'S UNIT, the conversion canvas_host.js's c2d_on makes.
+      // (clientX - rect.left) is CSS pixels, and the CSS box IS the logical width (style.width is set
+      // to it), so the only correction is the box's own scale: maxWidth:100% can shrink a canvas, and
+      // then one CSS pixel is more than one logical pixel. The backing store is not in this path at
+      // all - dividing by it is what multiplied the ratio into every hit test once the canvas became
+      // device-sized, a tap at logical 100 arriving as 200 at ratio 2.
+      const at = (css, start, box, logical) => (box > 0 && Number.isFinite(css) ? (css - start) * (logical / box) : 0);
       n.addEventListener('click', guard((ev) => {
         const r = n.getBoundingClientRect();
-        n.$x = (ev.clientX - r.left) * (n.width / r.width);
-        n.$y = (ev.clientY - r.top) * (n.height / r.height);
+        n.$x = at(ev.clientX, r.left, r.width, logicalW(n));
+        n.$y = at(ev.clientY, r.top, r.height, logicalH(n));
         f();
       }));
     },

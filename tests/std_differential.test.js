@@ -52,7 +52,7 @@ const ROLE_LITS = {
 //   net::_                                       internal names (net::_fetch_raw is the transport
 //       behind compiler/stdruu/http.ruu), covered by tests/stdruu/http_parse.ruu and the http
 //       cases in tests/network.test.js. A generated call would open a socket.
-const SKIP = /^(time::now|os::sleep|crypto::|testing::|wasm::|net::_)/;
+const SKIP = /^(time::now|os::sleep|os::monotonic_ms|crypto::|testing::|wasm::|net::_)/;
 // ffi:: needs an `unsafe` block (the checker's E0310 gate, docs/C_ABI.md), so the generated
 // program wraps those calls instead of skipping them: the differential still covers them.
 const UNSAFE = /^ffi::(open|sym|close|call_i64|call_f64)$/;
@@ -76,6 +76,33 @@ const paramsOf = (n) => SIGNATURES[n].params.map(String);
 // otherwise; a parameter with neither has no generated case, and the coverage floor below counts
 // only the names every parameter of which has one.
 const litFor = (n, p, i) => (SIGNATURES[n].roles && ROLE_LITS[SIGNATURES[n].roles[i]]) || LITS[p];
+// Four functions answer with the scratch directory the run is in, or with a path built inside it:
+// fs::temp_dir, fs::temp_file, os::cwd, and fs::read_link, whose error text quotes the path it could
+// not read. The two sides get different scratch directories on purpose - identical contents,
+// different path - so comparing those answers byte for byte compares the directory names and can
+// never be equal. They are still swept: each side's own directory is replaced with <root> before the
+// comparison, so the answer is compared on shape, and everything else in it still has to match
+// exactly - the .ruu-tmp suffix, the temp file's name and index, the error code, the count.
+//
+// This is deliberately not a skip list, and the control at the bottom of this file is what keeps it
+// honest: a difference that is not the directory itself must still fail, or the normalisation would
+// have silenced the sweep instead of narrowing it.
+const OWN_ROOT = new Set(['fs::temp_dir', 'fs::temp_file', 'fs::read_link', 'os::cwd']);
+// An fs:: call that fails says where the filesystem is rooted ("(fs:: is rooted at /tmp/s-js-...)"),
+// and the two sides are rooted in different directories on purpose - identical contents, different
+// path - so that clause can never be equal and is not a difference in behaviour. It is rewritten for
+// every name, not a hand-kept list of the names whose error text happens to quote it: fs::rename,
+// fs::read_range and fs::entry_kind were red here for exactly that reason, and a list that has to be
+// extended every time a native learns to mention its root is the kind of list that goes stale.
+// Nothing else about the message is touched: the code, the operation, the relative path and the
+// errno text all still have to match, and the control below fails if this rewrite hides anything
+// that is not the directory itself.
+const ROOTED = /\(fs:: is rooted at [^)]*\)/g;
+const normalize = (name, text, dir) => {
+  const t = text.replace(ROOTED, '(fs:: is rooted at <root>)');
+  return OWN_ROOT.has(name) ? t.split(dir).join('<root>') : t;
+};
+
 const reachable = Object.keys(SIGNATURES).filter((n) => !SKIP.test(n) && paramsOf(n).every((p, i) => litFor(n, p, i)));
 const names = reachable.filter((n) => !FILTER || FILTER.test(n));
 
@@ -104,6 +131,16 @@ test.after(() => rmSync(dir, { recursive: true, force: true }));
 
 test('the generator covers a meaningful share of the std surface', () => {
   assert.ok(reachable.length >= 100, `only ${reachable.length} functions are generated`);
+});
+
+// A filter that selects nothing makes every test below pass while comparing nothing, and the floor
+// above cannot catch it: that floor measures the unfiltered set on purpose. A green a zero-length run
+// could also produce is not a measurement, so a filtered run has to fail here, and a real one has to
+// say how many names it compared - the count is what stops this returning as a silent pass.
+test('a filter selects at least one name, and says how many', () => {
+  if (!FILTER) return;
+  assert.ok(names.length > 0, `RUU_STD_DIFF_FILTER=${FILTER.source} selects none of the ${reachable.length} reachable names: this run would compare nothing and pass`);
+  console.log(`filter ${FILTER.source}: comparing ${names.length} of ${reachable.length} names`);
 });
 
 test('interpreter and js agree on every generated std call', () => {
@@ -135,7 +172,9 @@ test('interpreter and js agree on every generated std call', () => {
     for (const x of art.files) writeFileSync(join(od, x.path), x.contents);
     const b = spawnSync(process.execPath, [join(od, art.entry)], { encoding: 'utf8', timeout: 60000, cwd: bDir, input: stdin });
     const trap = (s) => (s.match(/:(\d+):(\d+): runtime error (.*)$/m) ?? []).slice(1).join(':');
-    if (a.stdout !== b.stdout || a.status !== b.status || trap(a.stderr) !== trap(b.stderr)) bad.push(n);
+    const ao = normalize(n, a.stdout, aDir);
+    const bo = normalize(n, b.stdout, bDir);
+    if (ao !== bo || a.status !== b.status || trap(a.stderr) !== trap(b.stderr)) bad.push(n);
   }
   assert.deepEqual(bad, []);
 });
@@ -189,4 +228,33 @@ test('the llvm lowering still accepts a program with no std call (control)', asy
   writeFileSync(f, 'fn main() {\n  let v: Vec<int64> = Vec::from([5, 2]);\n  print(to_string(len(v)));\n}\n');
   const { optimized } = compileFileToIr(f);
   new llvmInternals.Generator(optimized.env).program(optimized.program);
+});
+
+// The control for the normalisation above, in the same file so it cannot be left behind: two answers
+// that differ only by their own scratch directory are the same answer, and every other difference
+// still fails. Without this, replacing the directory with a token would be a way to make the sweep
+// pass by silencing it.
+test('the comparison is narrowed by the normalisation, not silenced by it', () => {
+  const one = '/tmp/diff-a';
+  const two = '/tmp/diff-b';
+  // The scratch directory is the one thing that may differ.
+  assert.equal(normalize('fs::temp_dir', `Result::Ok(${one}/.ruu-tmp)`, one), normalize('fs::temp_dir', `Result::Ok(${two}/.ruu-tmp)`, two));
+  assert.equal(normalize('os::cwd', `Result::Ok(${one})`, one), normalize('os::cwd', `Result::Ok(${two})`, two));
+  // Everything else must still match, and each of these is a difference the normaliser must not hide.
+  const differs = (name, x, y) => assert.notEqual(normalize(name, x, one), normalize(name, y, two), `${name} must still be compared`);
+  differs('fs::temp_dir', `Result::Ok(${one}/.ruu-tmp)`, `Result::Ok(${two}/.ruu-other)`);
+  differs('fs::temp_file', `Result::Ok(${one}/.ruu-tmp/x-0.tmp)`, `Result::Ok(${two}/.ruu-tmp/x-1.tmp)`);
+  differs('fs::temp_file', `Result::Ok(${one}/.ruu-tmp/x-0.tmp)`, `Result::Ok(${two}/.ruu-tmp/y-0.tmp)`);
+  differs('fs::read_link', `Result::Err(StdError { code: fs::io, message: readlink '${one}/a.txt' })`, `Result::Err(StdError { code: fs::not_found, message: readlink '${two}/a.txt' })`);
+  differs('fs::temp_cleanup', 'Result::Ok(0)', 'Result::Ok(1)');
+  // A name that is not on the list is compared byte for byte, so a path in its answer is a difference.
+  differs('fs::read_text', 'Result::Ok(hello)', 'Result::Ok(hellp)');
+  // The rooted-at clause is the side's own directory and nothing else. Two sides rooted elsewhere
+  // answer the same thing; the same message with a different code, a different relative path or a
+  // different errno still differs, which is what stops the rewrite from silencing fs:: failures.
+  const rename = (code, op, root) => `Result::Err(StdError { code: ${code}, message: no such file or directory: ${op} (fs:: is rooted at ${root}) })`;
+  assert.equal(normalize('fs::rename', rename('fs::not_found', 'missing.txt -> missing.txt', one), one), normalize('fs::rename', rename('fs::not_found', 'missing.txt -> missing.txt', two), two));
+  differs('fs::rename', rename('fs::not_found', 'missing.txt -> missing.txt', one), rename('fs::exists', 'missing.txt -> missing.txt', two));
+  differs('fs::rename', rename('fs::not_found', 'missing.txt -> missing.txt', one), rename('fs::not_found', 'a.txt -> sub', two));
+  differs('fs::read_range', rename('fs::not_found', 'missing.txt', one), rename('fs::not_found', 'missing.txt', two).replace('no such file or directory', 'is a directory'));
 });

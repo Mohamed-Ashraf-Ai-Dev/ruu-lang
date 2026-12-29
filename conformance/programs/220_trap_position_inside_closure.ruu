@@ -1,0 +1,7 @@
+// The shape: a trap raised inside a closure body must report the closure's own line and column, not
+// the caller's. A backend that inlines closures and keeps the call site's position gets this wrong.
+fn main() {
+  let f = |b: int64| 10 / b;
+  let z: int64 = 0;
+  print(to_string(f(z)));
+}

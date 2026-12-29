@@ -1,0 +1,74 @@
+// android-zip: the device app for what no host test can prove - that the vendored miniz runs on the
+// phone. The host and wasm builds already prove the code path; this proves the ARM64 library the
+// APK carries, loaded by Android's own linker, reads a real gzip stream and a real zip archive.
+//
+// It writes one fact per line into files/zip.txt and tools/device-tests-zip.sh asserts on those
+// facts, never on a log line:
+//
+//   started
+//   gunzip bytes=<n>          a real GNU gzip stream decompressed to this many bytes
+//   gunzip sha256=<hex>       ...and these are its bytes
+//   roundtrip=true|false      compressing them again and decompressing gives them back
+//   zip_count=<n>             entries in a zip archive written by Info-ZIP's zip
+//   zip_entry <name> <size>
+//   truncated=<code>          half a gzip stream answers this code, not a crash
+//   done
+import zip;
+
+// A real gzip stream (GNU gzip 1.12, -9 -n) of the text whose sha256 is asserted below, and a real
+// zip archive (Info-ZIP zip -X) holding z1.txt ("alpha\n") and z2.txt ("beta beta beta\n"). Both are
+// the same bytes tests/zip.test.js uses on the host, so the two columns are the same claim.
+const GZ: string = "1f8b08000000000002030b2a2d5548afca2c50c8cc2b492dca2fb05228c94855282ccd4cce56482aca2fcf5348cbaf50c82acd2d2856c82f4b2d024be72456552aa4e4a7eb7105a726e7e7a528e464e6a52a94679664283816252665265b29dc6cbdb1f1c6da1b2b6e2c570011375b6eec0491375bb9003ff35cf572000000";
+const ZIP: string = "504b03040a0000000000e39b8b5dec6e609f0600000006000000060000007a312e747874616c7068610a504b0304140000000800e39b8b5db032639b0a0000000f000000060000007a322e7478744b4a2d49544882115c00504b01021e030a0000000000e39b8b5dec6e609f0600000006000000060000000000000001000000a481000000007a312e747874504b01021e03140000000800e39b8b5db032639b0a0000000f000000060000000000000001000000a4812a0000007a322e747874504b0506000000000200020068000000580000000000";
+
+fn say(path: string, line: string) {
+  match fs::append_text(path, line + "\n") { Ok(_) => { } Err(e) => { } }
+}
+
+fn main() {
+  let dir = os::env("GFX_DIR") ?? ".";
+  let out = dir + "/zip.txt";
+  match fs::write_text(out, "started\n") { Ok(_) => { } Err(e) => { } }
+
+  match zip::gunzip(crypto::from_hex(GZ)) {
+    Ok(raw) => {
+      say(out, "gunzip bytes=" + to_string(len(raw)));
+      say(out, "gunzip sha256=" + crypto::to_hex(crypto::sha256(raw)));
+      match zip::gzip(raw) {
+        Ok(again) => {
+          match zip::gunzip(again) {
+            Ok(back) => { say(out, "roundtrip=" + to_string(back == raw)); }
+            Err(e) => { say(out, "roundtrip_err " + e.code); }
+          }
+        }
+        Err(e) => { say(out, "roundtrip_err " + e.code); }
+      }
+    }
+    Err(e) => { say(out, "gunzip_err " + e.code + " " + e.message); }
+  }
+
+  match zip::open(crypto::from_hex(ZIP)) {
+    Ok(r) => {
+      say(out, "zip_count=" + to_string(r.count()));
+      var i: int64 = 0;
+      while i < r.count() {
+        say(out, "zip_entry " + r.name(i) + " " + to_string(r.size(i)));
+        i = i + 1;
+      }
+      r.close();
+    }
+    Err(e) => { say(out, "zip_err " + e.code); }
+  }
+
+  let gz = crypto::from_hex(GZ);
+  match binary::slice(gz, 0, len(gz) / 2) {
+    Err(e) => { say(out, "slice_err " + e.code); }
+    Ok(half) => {
+      match zip::gunzip(half) {
+        Ok(_) => { say(out, "truncated=accepted"); }
+        Err(e) => { say(out, "truncated=" + e.code); }
+      }
+    }
+  }
+  say(out, "done");
+}

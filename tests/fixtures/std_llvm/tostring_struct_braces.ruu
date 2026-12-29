@@ -1,0 +1,18 @@
+// A struct renders as `Name { field: value, ... }`, and a struct with NO fields renders as
+// `Z {  }` - six characters, both braces and the two spaces between them.
+//
+// This fixture exists because the closing brace used to be pushed inside the field loop, so a
+// zero-field struct's parts list was one element and the ` }` never existed: llvm and wasm printed
+// `Z { ` (four characters) where the interpreter and js printed `Z {  }`. The lane compares the
+// four backends against the interpreter, so this line is the assertion.
+struct Z { }
+struct One { a: int32 }
+struct Two { a: int32, b: string }
+struct Deep { inner: One, name: string }
+fn main() {
+  print(to_string(Z { }));
+  print(to_string(One { a: 1 }));
+  print(to_string(Two { a: 2, b: "x" }));
+  print(to_string(Deep { inner: One { a: 3 }, name: "n" }));
+  print(to_string(Z { }) + "|" + to_string(Z { }));
+}

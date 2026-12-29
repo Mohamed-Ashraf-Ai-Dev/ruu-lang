@@ -168,8 +168,9 @@ fn main() {
     mini_core::step(&mut g, dt, input_x(), input_jump());
     draw(cv, &g);
     let next = LOOP[0];
-    let id = canvas::request_frame(next);
+    // The frame handle is not cancelled here; the request is the point.
+    let _ = canvas::request_frame(next);
   };
   LOOP.push(tick);
-  let id = canvas::request_frame(tick);
+  let _ = canvas::request_frame(tick);
 }

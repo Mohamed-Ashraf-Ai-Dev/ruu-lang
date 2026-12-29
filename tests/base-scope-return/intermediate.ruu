@@ -1,0 +1,10 @@
+fn mk(n: int64) -> string {
+  let t = to_string(n);
+  let u = t + ":";
+  return u;
+}
+
+fn main() -> Result<()> {
+  print("<{mk(3)}>");
+  return core::ok(());
+}

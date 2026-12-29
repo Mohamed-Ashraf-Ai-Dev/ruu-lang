@@ -1,0 +1,66 @@
+// host timing harness: the app's own ui::draw on a desk, split by phase, with a pixel checksum.
+// Not shipped: this exists to measure the engine, not to be part of the app.
+import font;
+import fonts;
+import gfx;
+import state;
+import ui;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+
+fn sample(screen: int64) -> state::App {
+  var a = state::new();
+  a.file_name = "script-ep12.txt";
+  a.file_path = "script-ep12.txt";
+  a.file_size = 24117248;
+  a.peer = "192.168.1.23";
+  a.screen = screen;
+  return a;
+}
+
+fn run_screen(which: string, screen: int64, f: &fonts::Faces, w: int32, h: int32) {
+  var a = sample(screen);
+  let ip = "192.168.1.7";
+  let now = os::monotonic_ms();
+  var recent: Vec<string> = Vec::new();
+  recent.push("family-video.mp4|96468992|ok");
+  recent.push("script-ep12.txt|24117248|ok");
+  recent.push("photos.zip|4718592|bad");
+  var c = gfx::new_canvas(w, h);
+  let t0 = os::monotonic_ms();
+  ui::draw(&mut c, f, w, h, &a, ip, now, &recent);
+  let t1 = os::monotonic_ms();
+  let ck = gfx::checksum(&c);
+  if which == "receive" { unsafe { ruu_gfx_blit(0, 0); } }
+  var i: int64 = 0;
+  let t2 = os::monotonic_ms();
+  while i < 5 {
+    var c2 = gfx::new_canvas(w, h);
+    ui::draw(&mut c2, f, w, h, &a, ip, now, &recent);
+    i = i + 1;
+  }
+  let t3 = os::monotonic_ms();
+  print("hostperf screen=" + which + " first_draw_ms=" + to_string(t1 - t0) + " five_frames_ms=" + to_string(t3 - t2) + " checksum=" + to_string(ck));
+}
+
+fn main() {
+  var w: int32 = 0;
+  var h: int32 = 0;
+  unsafe { w = ruu_gfx_width() as int32; h = ruu_gfx_height() as int32; }
+  if w <= 0 || h <= 0 { w = 1080; h = 2400; }
+  let t0 = os::monotonic_ms();
+  let f = fonts::load();
+  let t1 = os::monotonic_ms();
+  print("hostperf load_ms=" + to_string(t1 - t0) + " bitmap_fallbacks=" + to_string(font::bitmap_fallbacks()));
+  run_screen("home", state::HOME, &f, w, h);
+  run_screen("send", state::SEND, &f, w, h);
+  run_screen("sending", state::SENDING, &f, w, h);
+  run_screen("sent", state::SENT, &f, w, h);
+  run_screen("receive", state::RECEIVE, &f, w, h);
+  run_screen("receiving", state::RECEIVING, &f, w, h);
+  run_screen("received", state::RECEIVED, &f, w, h);
+  run_screen("exit", state::EXIT, &f, w, h);
+}

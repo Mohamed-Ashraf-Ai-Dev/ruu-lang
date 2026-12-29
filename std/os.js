@@ -5,7 +5,8 @@
 // with any arguments without touching `process`. The defaults are the command line after
 // the program name and the process environment.
 
-import { BadArg, safe, vec, int64 } from './values.js';
+import { BadArg, safe, vec, int64, ok, err } from './values.js';
+import { availableParallelism, cpus } from 'node:os';
 
 // Thrown by os::exit. It is not a Trap and not a BadArg: nothing in the std layer may catch
 // it and turn it into an Err, so it travels up to whoever started the program, which flushes
@@ -69,6 +70,47 @@ export function register(reg) {
   // The platform the program is running on: "linux", "macos", "windows", "android", "browser" or
   // "wasm". A program branches on this instead of on three different host checks.
   reg.define('os::platform', 0, safe(() => platformName()));
+
+  // The working directory: what a relative path resolves against. A program could not ask for it.
+  // fs:: resolves against it and never said what it was, and the Android runtime chdir()s into the
+  // app's files directory at startup, so the answer is not always where the program was started.
+  reg.define('os::cwd', 0, safe(() => {
+    const p = globalThis.process;
+    if (!p || typeof p.cwd !== 'function') return err('os::no_cwd', 'this host has no working directory');
+    try {
+      return ok(p.cwd());
+    } catch (e) {
+      return err('os::no_cwd', `cannot read the working directory: ${e && e.message ? e.message : String(e)}`);
+    }
+  }));
+  // The home directory, or none. The variables are read here and not through os::env, so a program
+  // can find its own config without asking for the env capability; this one value is a path, and
+  // it is the same three variables every platform uses (HOME, then USERPROFILE, then
+  // HOMEDRIVE + HOMEPATH).
+  reg.define('os::home_dir', 0, safe(() => {
+    const e = (globalThis.process && globalThis.process.env) || {};
+    if (e.HOME) return e.HOME;
+    if (e.USERPROFILE) return e.USERPROFILE;
+    return e.HOMEDRIVE && e.HOMEPATH ? `${e.HOMEDRIVE}${e.HOMEPATH}` : null;
+  }));
+  // The processors the machine reports. Not the share this process may use: a container's cpu limit
+  // is invisible here. 1 where the host does not say, so a pool sized from this is never zero.
+  reg.define('os::cpu_count', 0, safe(() => {
+    try {
+      if (typeof availableParallelism === 'function') return BigInt(availableParallelism());
+      const c = cpus();
+      return BigInt(Array.isArray(c) && c.length ? c.length : 1);
+    } catch {
+      return 1n;
+    }
+  }));
+  // A clock that never goes backwards, in milliseconds from an arbitrary fixed point, so only
+  // differences mean anything: the point is process start here and boot on the native builds.
+  // time::now_millis is the wall clock and can jump; this one is for measuring an interval.
+  reg.define('os::monotonic_ms', 0, safe(() => {
+    const perf = globalThis.performance;
+    return BigInt(Math.floor(perf && typeof perf.now === 'function' ? perf.now() : Date.now()));
+  }));
 
   // Ends the program with this exit code (0 to 255) after the output written so far is out.
   // Not wrapped in safe(): the exit has to get past it.

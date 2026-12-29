@@ -1,0 +1,16 @@
+// A tuple that owns a string: the element is a fresh string built in this body, so the tuple owns
+// both its record and that string, and dropping it must free both. This is the shape the widened
+// gate adds - before it, a tuple with a string part failed "every part is a copy" and kept
+// everything.
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 2000 {
+    let s = to_string(i);
+    let t = (s, i);
+    acc = acc + (len(t.0) as int64) + t.1;
+    i += 1;
+  }
+  print(to_string(acc));
+  return core::ok(());
+}

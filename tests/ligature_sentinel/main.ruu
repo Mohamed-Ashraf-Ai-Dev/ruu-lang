@@ -1,0 +1,59 @@
+// What a label costs in glyphs and in width, on faces that answer differently for U+0000.
+//
+// The ligature probe in shape::ltr_glyphs asks the font for a ligature codepoint and treats 0 as
+// "not a ligature". 0 is also U+0000, and every face this project embeds answers 0 for it, so the
+// mistake was invisible here and visible on a phone: the device chain is Roboto plus the Noto
+// family, Noto maps U+0000, and every three-character run of a label collapsed into that glyph.
+//
+// One row per face, so the guard is run over the class that bit rather than over the faces that were
+// already safe. `one_fp` is one glyph's advance measured on its own, never read off the layout under
+// test - a collapsed layout would answer with the width it is being accused of.
+//
+//   face TAG ok=B chars=N glyphs=G width_fp=W one_fp=O u0000=U
+//
+// LIG_FACE=tag prints one row, so a caller can put each face in its own process. That is not
+// tidiness: shape::measure_ltr memoises a width under ttf::face_identity, which keys on the byte
+// length and four header bytes, and two faces of the same length and header collide - the second
+// face is answered with the first one's width. Measured here: zero_adv alone answers 0, and answers
+// 23296 when nulcmap_zero_adv (same length, same header) was measured first in the same process.
+import ttf;
+import shape;
+
+fn row(tag: string, path: string, s: string, px: int64) {
+  let b = match fs::read_bytes(path) {
+    Ok(x) => x,
+    Err(e) => { print("face " + tag + " read_failed=1 code=" + e.code); return; }
+  };
+  let f = ttf::parse(b);
+  let lay = shape::layout_ltr(&f, s, 0, 0, px);
+  // One glyph's advance, measured on its own: the advance of a single character, so a face whose
+  // glyphs differ in width cannot pass the guard by being narrow.
+  let one = ttf::advance_fp(&f, ttf::glyph_id(&f, 80), px);
+  print("face " + tag + " ok=" + to_string(f.ok) + " chars=" + to_string(string::char_len(s)) +
+    " glyphs=" + to_string((lay.len() / 3) as int64) +
+    " width_fp=" + to_string(shape::measure_ltr(&f, s, px)) +
+    " one_fp=" + to_string(one) +
+    " u0000=" + to_string(ttf::glyph_id(&f, 0)));
+}
+
+fn wanted(only: string, tag: string) -> bool {
+  if only == "all" { return true; }
+  return only == tag;
+}
+
+fn main() {
+  let s = "PHYSLAB";
+  let px: int64 = 26;
+  let only = os::env("LIG_FACE") ?? "all";
+  // The class that exposed the bug: U+0000 answers a glyph, every glyph the same advance.
+  if wanted(only, "nulcmap") { row("nulcmap", "tests/ligature_sentinel/nulcmap.ttf", s, px); }
+  // The same face with the U+0000 glyph carrying no advance: with the bug present the whole label
+  // comes out exactly one glyph's width.
+  if wanted(only, "nulcmap_zero_adv") { row("nulcmap_zero_adv", "tests/ligature_sentinel/nulcmap_zero_adv.ttf", s, px); }
+  // Right character count, width still exactly one glyph: advances missing for every glyph but one.
+  if wanted(only, "one_adv") { row("one_adv", "tests/ligature_sentinel/one_adv.ttf", s, px); }
+  // No advances at all: width zero, every character on the same pen position.
+  if wanted(only, "zero_adv") { row("zero_adv", "tests/ligature_sentinel/zero_adv.ttf", s, px); }
+  // The class every suite already had: answers 0 for U+0000, real metrics, real ligature tables.
+  if wanted(only, "amiri") { row("amiri", "examples/kit-demo-ar/amiri_subset.ttf", s, px); }
+}

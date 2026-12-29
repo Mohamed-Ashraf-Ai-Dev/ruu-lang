@@ -161,7 +161,7 @@ pub fn render(cv: &mut gfx::Canvas, c: &Calc) {
   gfx::stroke_rect(cv, 8, 12, 224, 46, 1, gfx::rgb(90, 94, 110));
   if c.op != 0 && !c.typing {
     let sym = if c.op == 1 { "+" } else if c.op == 2 { "-" } else if c.op == 3 { "*" } else { "/" };
-    gfx::draw_text(cv, sym, 216, 14, 1, gfx::rgb(230, 130, 30));
+    gfx::draw_text_bitmap(cv, sym, 216, 14, 1, gfx::rgb(230, 130, 30));
   }
 }
 

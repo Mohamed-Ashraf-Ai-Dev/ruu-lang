@@ -1,0 +1,19 @@
+// A closure written inline at a fn parameter allocates its environment block at the call. A callee that
+// only ever CALLS that parameter cannot keep it, so the block is the call expression's to release: the
+// loop below is flat at n=2000 and n=4000. A callee that stores it or returns it keeps the leak, and
+// that is the safe direction - the two fixtures beside this one in the row measure both.
+fn apply(f: fn(int64) -> int64, x: int64) -> int64 {
+  return f(x);
+}
+fn main() {
+  var n: int64 = 2000;
+  var i: int64 = 0;
+  var total: int64 = 0;
+  while i < n {
+    {
+      total = total + apply(|x: int64| x + 1, i);
+    }
+    i = i + 1;
+  }
+  print(to_string(total));
+}

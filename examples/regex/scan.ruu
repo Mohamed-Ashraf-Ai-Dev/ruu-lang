@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Regex over a real text: an invoice log, read for its dates, its amounts and its words.
+//
+// Everything it prints is a fact about the text, not about the engine, so the host, the wasm build
+// and the phone print the same lines (tests/regex.test.js compares them). The patterns stay inside
+// the core that PCRE2 and ECMAScript agree on - that is the point of the example: it is the part of
+// regex a program can rely on everywhere.
+//
+// A Ruu string interpolates {expr}, so a quantifier is written \d{{4}} in source. That is the one
+// thing to know before writing a pattern in this language.
+import regex;
+
+const LOG: string = "2026-12-11 invoice #4471 total 1299.50 EGP\n" +
+                    "2026-12-09 invoice #4468 total 87.25 EGP\n" +
+                    "2026-12-11 payment  #4471 total 1299.50 EGP\n";
+
+fn main() -> Result<()> {
+  // Named groups, and a group read back by name rather than by counting parentheses.
+  let rx = regex::compile("(?<kind>invoice|payment)\\s+#(?<id>\\d{{4}})\\s+total (?<amount>\\d+\\.\\d{{2}})")?;
+  var i: int64 = 0;
+  var from: int64 = 0;
+  var invoices: int64 = 0;
+  loop {
+    let hit = rx.find_from(LOG, from)?;
+    if hit == none { break; }
+    let m = hit ?? regex::Match { start: -1, end: -1 };
+    // The groups belong to the match the pattern just made, so they are read right here.
+    let kind = regex::text_of(LOG, rx.group_named("kind"));
+    let id = regex::text_of(LOG, rx.group_named("id"));
+    let amount = regex::text_of(LOG, rx.group_named("amount"));
+    print("record " + to_string(i) + " " + kind + " #" + id + " " + amount);
+    if kind == "invoice" { invoices = invoices + 1; }
+    i = i + 1;
+    from = m.end;
+  }
+  print("records " + to_string(i));
+  rx.free();
+  print("invoices " + to_string(invoices));
+
+  // is_match for a shape test, and the Unicode class that the ASCII \w deliberately is not.
+  print("blank line " + to_string(regex::is_match("^\\s*$", "   ")?));
+  print("arabic word " + to_string(regex::is_match("^\\p{{L}}+$", "مرحبا")?));
+  print("arabic is not \\w " + to_string(regex::is_match("^\\w+$", "مرحبا")?));
+
+  // replace_all and find_all over the same text.
+  print("masked " + regex::replace_all("[0-9]", "a1b2c3", "#")?);
+  print("digits " + to_string((regex::find_all("\\d+", "a1b22c333")?).len()));
+  return core::ok(());
+}

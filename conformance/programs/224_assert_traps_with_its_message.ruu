@@ -1,0 +1,6 @@
+// The shape: assert with a message, trapping at the assert's own position with the contract tag.
+fn main() {
+  print("before");
+  assert 1 == 2, "one is not two";
+  print("after");
+}

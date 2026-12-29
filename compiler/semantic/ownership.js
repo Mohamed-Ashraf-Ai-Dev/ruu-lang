@@ -47,6 +47,13 @@ export function checkOwnership(program, env, opts = {}) {
 
 // The statement kinds the ownership pass dispatches. A kind in neither this set nor the cases below
 // stops the compiler instead of being skipped.
+// The binding a path key names: `outer.inner.xs` roots at `outer`, `v[0].f` at `v`. state.moved is
+// keyed by path string, so this is the only thing that ties a key back to a binding.
+function rootName(key) {
+  const cut = key.search(/[.[]/);
+  return cut < 0 ? key : key.slice(0, cut);
+}
+
 const OWNERSHIP_STMT_KINDS = new Set(['Assert', 'Break', 'Continue', 'ExprStmt', 'For', 'Let', 'Loop', 'Return', 'Verify', 'While']);
 
 export class Ownership {
@@ -129,12 +136,18 @@ export class Ownership {
         for (const fields of e.variants.values()) if (!fields.every((ft) => this.isCopy(ft, seen))) return false;
         return true;
       }
-      default: return true;
+      // A type kind this function does not know has no copy answer, and `true` is not a safe
+      // stand-in for one: a copy of a value that owns a block leaves two owners, and the second
+      // free is the one that crashes. The kinds are a closed set today, so reaching this line
+      // means a kind was added to the type system and nobody answered the question here.
+      default:
+        throw new Error(`ownership pass does not know whether a type of kind '${t?.k}' is a copy at ${this.file?.path ?? this.file ?? '<unknown file>'}: add a case for it, because a copy of an owner is a second owner`);
     }
   }
 
   // ---- driver ----
   program(program) {
+    this.storingRefParams = computeStoringRefParams(program);
     for (const it of program.items) {
       if(it.type==='GlobalVar')this.fn({params:[],body:{type:'Block',stmts:[{type:'Let',name:'$global_init',init:it.value}],tail:null}});
       else if (it.type === 'Fn') this.fn(it);
@@ -157,6 +170,13 @@ export class Ownership {
       this.locals.set(p.name, { ty: p.ty ?? p.tyResolved, isRef: isRefNode(p), isParam: true });
     }
     this.state = { moved: new Map(), borrows: [], refs: new Map(), tuples: new Map(), targets:new Map(), dangling: new Map(), placeRefs: new Map(), danglingPlaces: new Map() };
+    // Bindings that name the referent of a reference parameter: the parameters themselves, and any
+    // local that copied one. A method that writes through one of these stores into the caller.
+    this.referentAliases = new Set();
+    // Bindings that hold a borrow of THIS frame: a container built here that a borrow was pushed
+    // into. It is legal while the frame lives and illegal the moment it is returned, because the
+    // caller would hold a reference to a parameter that dies with the call.
+    this.frameHolding = new Set();
     this.refValues = new WeakMap();
     // A block expression whose value is a reference to a value the block declared: `{ let b = ...; &b }`.
     this.danglingValues = new WeakMap();
@@ -224,6 +244,57 @@ export class Ownership {
       if (!arg || arg.type !== 'Borrow') continue;
       const root = arg.operand?.type === 'Path' && arg.operand.segments.length === 1 ? arg.operand.segments[0] : null;
       if (root && this.declaredInThisBlock(root)) return root;
+    }
+    return null;
+  }
+
+  // The binding a receiver names when the receiver is a place reached through a reference
+  // parameter: the parameter itself, a field or element of it, `*p`, or a local that copied it.
+  paramReached(e) {
+    let root = e;
+    for (;;) {
+      if (!root) return null;
+      if (root.type === 'Paren') { root = root.expr; continue; }
+      if (root.type === 'Field' || root.type === 'Index') { root = root.object; continue; }
+      if (root.type === 'Unary' && root.op === '*') { root = root.operand; continue; }
+      break;
+    }
+    if (root.type !== 'Path' || root.segments.length !== 1) return null;
+    const binding = this.locals.get(root.segments[0]);
+    if (!binding) return null;
+    if (binding.isParam && binding.isRef) return root.segments[0];
+    return this.referentAliases.has(binding) ? root.segments[0] : null;
+  }
+
+  // The binding object a place names, for a receiver this frame owns: `v` in `v.push(...)`, and the
+  // same binding through a field or an element. Null when the place is not a plain local.
+  paramRoot(e) {
+    let root = e;
+    for (;;) {
+      if (!root) return null;
+      if (root.type === 'Paren') { root = root.expr; continue; }
+      if (root.type === 'Field' || root.type === 'Index') { root = root.object; continue; }
+      if (root.type === 'Unary' && root.op === '*') { root = root.operand; continue; }
+      break;
+    }
+    if (root.type !== 'Path' || root.segments.length !== 1) return null;
+    const binding = this.locals.get(root.segments[0]);
+    if (!binding || binding.isParam || binding.isGlobal) return null;
+    return binding;
+  }
+
+  // The origin of a reference argument that borrows this frame - a local, a by-value parameter or a
+  // temporary - or null when the argument is not a reference or points outside the frame.
+  frameBorrow(arg) {
+    const isRefArg = arg.type === 'Borrow' || arg.ty?.k === 'ref'
+      || (arg.type === 'Path' && arg.segments.length === 1 && this.locals.get(arg.segments[0])?.isRef);
+    if (!isRefArg) return null;
+    // The argument has not been visited yet, so a borrow literal has no recorded origins here.
+    const origins = arg.type === 'Borrow' ? this.borrowOrigins(arg.operand, arg) : this.argOrigins(arg);
+    for (const origin of origins) {
+      if (origin.temporary) return origin;
+      const binding = origin.place ? this.locals.get(origin.place.split('.')[0]) : null;
+      if (binding && !binding.isGlobal) return origin;
     }
     return null;
   }
@@ -365,6 +436,7 @@ export class Ownership {
   // ---- blocks and statements ----
   block(b) {
     const savedLocals = this.locals;
+    const outerMoved = new Map(this.state.moved);
     (this.blockStarts ??= []).push(savedLocals);
     this.locals = new Map(savedLocals);
     const savedLast = this.lastUse;
@@ -374,6 +446,17 @@ export class Ownership {
       this.endStatement(i);
     });
     if (b.tail) { this.expr(b.tail, true); this.refValues.set(b, this.origins(b.tail)); this.tupleValues.set(b, this.tupleParts(b.tail)); this.targetValues.set(b, this.targets(b.tail)); }
+    // A move of a place this block DECLARED dies with the block, and a binding the block shadowed
+    // gets its own moved state back: without both halves the inner binding's move poisoned the outer
+    // one and the outer field's move on the next pass went through unnoticed.
+    for (const [name, binding] of this.locals) {
+      if (savedLocals.get(name) === binding) continue;
+      for (const k of [...this.state.moved.keys()]) {
+        if (rootName(k) !== name) continue;
+        this.state.moved.delete(k);
+        if (outerMoved.has(k)) this.state.moved.set(k, outerMoved.get(k));
+      }
+    }
     // A borrow owned by a binding this block declared dies with the block: nothing outside can
     // name that binding, so nothing outside can read through the borrow. Keeping it was a false
     // positive - `{ let r = &x; } x = 2;` refused the write - because a binding the block never
@@ -564,6 +647,20 @@ export class Ownership {
         }
         const binding = { ty: t, isRef: t?.k === 'ref', isParam: false };
         this.locals.set(s.name, binding);
+        // `let w = out` on a reference parameter names the same referent, so a value stored through
+        // `w` outlives the call exactly as one stored through `out` does. Remember the alias; the
+        // receiver check in call() asks for it.
+        if (s.init?.type === 'Path' && s.init.segments.length === 1) {
+          const src = this.locals.get(s.init.segments[0]);
+          if (src && (src.isParam && src.isRef || this.referentAliases.has(src))) this.referentAliases.add(binding);
+        }
+        // A declaration starts clean. The moved state of a binding this one HIDES is not its own, and
+        // keeping it refused a legal program: `let outer = make(); { let outer = make(); eat(outer.x) }`
+        // reported "outer.x was already moved" on the inner binding, because both bindings share one
+        // key. The outer binding's own state is restored when the block ends (see block()).
+        for (const k of [...this.state.moved.keys()]) {
+          if (rootName(k) === s.name) this.state.moved.delete(k);
+        }
         // `let r = &x` keeps x borrowed until r's last use. Marked after the binding exists, so the
         // borrow records the binding itself: a shadowing declaration is then a different owner, and
         // the end of the block can tell which borrows die with it.
@@ -607,6 +704,10 @@ export class Ownership {
         if (s.value) {
           this.expr(s.value, true);
           this.returnBorrow(s.value);
+          // A container this frame built that holds a borrow of the frame cannot leave it: the caller
+          // would hold a reference to a parameter that dies with the call. Reading it in the same
+          // frame stays legal, which is why the refusal is here and not at the store.
+          this.returnFrameContainer(s.value);
         }
         this.state.borrows = [];
         this.state.diverged = true;
@@ -858,6 +959,33 @@ export class Ownership {
     return new Set([{place:'<temporary>', node:at, temporary:true}]);
   }
 
+  // `var v: Vec<&P> = Vec::new(); v.push(&p); return v;` - the callee's own container carrying a
+  // borrow of a parameter out of the frame. Accepted until now, and on llvm the caller's read of it
+  // segfaulted (exit 139) while the interpreter printed a value.
+  returnFrameContainer(e) {
+    let root = e;
+    for (;;) {
+      if (!root) return;
+      if (root.type === 'Paren') { root = root.expr; continue; }
+      if (root.type === 'Field' || root.type === 'Index') {
+        // An ELEMENT of the container returned as a reference is the same escape as the container
+        // itself. A projection that yields a value - `return v[0].n` - reads and returns an int64,
+        // which is legal on both backends and is the shape the by-value clone fix exists to make
+        // cheap, so the element walk only runs when the function returns a reference.
+        if (!this.retType || this.retType.k !== 'ref') return;
+        root = root.object;
+        continue;
+      }
+      break;
+    }
+    if (root.type !== 'Path' || root.segments.length !== 1) return;
+    const binding = this.locals.get(root.segments[0]);
+    if (!binding || !this.frameHolding.has(binding)) return;
+    this.report('E0703',
+      `cannot return '${root.segments[0]}': it holds a borrow of a value this call owns, so it would outlive the frame that owns that value`,
+      e);
+  }
+
   returnBorrow(value) {
     if (!this.retType) return;
     const all = parts => (parts ?? []).flatMap(p => [...p.origins, ...all(p.parts)]);
@@ -959,6 +1087,13 @@ export class Ownership {
         // argument (this pass does not know which): the result carries every argument's
         // origins, so storing it keeps the borrowed places alive.
         if (unopt(e.ty)?.k === 'ref') origins = new Set(e.args.flatMap((a) => [...this.argOrigins(a)]));
+        break;
+      }
+      // A named argument is its value: the checker rewrites every call it accepts into a positional
+      // one, so this case is reached only by a program the checker already refused - and a refused
+      // program still has to report its error, not crash the pass that runs after the checker.
+      case 'NamedArg': {
+        origins = this.origins(e.value);
         break;
       }
       case 'StructLit': {
@@ -1174,9 +1309,35 @@ export class Ownership {
         // `print("{np.len()}")` while `print(np.len())` was refused.
         for (const p of e.parts ?? []) if (p.kind === 'expr' && p.expr) this.expr(p.expr, false);
         return;
+      case 'NamedArg':
+        // The checker rewrites every call it accepts into a positional one, so a NamedArg is
+        // reached only in a program the checker already refused. Its value is still a read, and
+        // the pass runs anyway: the refusal must be reported, not replaced by a crash.
+        this.expr(e.value, false);
+        return;
       case 'Call': return this.call(e);
     }
     if (!READ_KINDS.has(e.type) && !OWNED_LITERAL_KINDS.has(e.type)) this.unhandledKind('a read or a move', e);
+  }
+
+  // ARGUMENT POSITIONS WHOSE PARAMETER IS A WINDOW - a len-less array, `[int64]`. The callee borrows
+  // that value for the length of the call: it reads the caller's buffer and neither owns nor frees
+  // it, so passing one must not move the argument. Without this a Vec handed to a window function
+  // was moved, and the second call in the same function was E0701 'already moved'.
+  windowArgs(e) {
+    const c = e.callee;
+    if (!c || c.type !== 'Path' || !Array.isArray(c.segments)) return null;
+    const segs = c.resolvedSegs ?? c.segments;
+    const sig = this.env?.fns?.get(segs.join('::')) ?? (segs.length > 1 ? null : this.env?.fns?.get(segs[0]));
+    const params = sig?.params;
+    if (!Array.isArray(params) || !params.length) return null;
+    const offset = params[0] && params[0].name === 'self' ? 1 : 0;
+    const win = new Set();
+    for (let i = offset; i < params.length; i++) {
+      const t = params[i]?.ty;
+      if (t && t.k === 'array' && (t.len === null || t.len === undefined)) win.add(i - offset);
+    }
+    return win.size ? win : null;
   }
 
   call(e) {
@@ -1187,6 +1348,29 @@ export class Ownership {
     }
     if (c.type === 'Field') {
       const mode = e.method?.mode ?? 'ref';
+      // A method that writes through a reference parameter stores its argument in memory the
+      // caller still owns, so an argument that borrows this frame dies before the value is read:
+      // `out.push(&p)` on `fn keep(p: P, out: &mut Vec<&P>)`. The two refusals the pass already
+      // states for this - returning a reference to a local, and a module var holding one - are the
+      // same rule about a different destination; this is the container route.
+      const reached = this.paramReached(c.object);
+      if (mode === 'refmut' && reached) {
+        for (const a of e.args) {
+          const origin = this.frameBorrow(a);
+          if (origin) this.report('E0703', `cannot store a borrow of '${origin.place}' through '${reached}': the borrow belongs to this call and the place it is stored in outlives the call`, a);
+        }
+      }
+      // The same store into a container THIS frame owns. Legal while the frame lives - the container
+      // dies with it - and illegal the moment the container is returned, which is what returnSite()
+      // refuses. Recorded here because this is the only place that knows a borrow went in.
+      if (mode === 'refmut' && !reached) {
+        const holder = this.paramRoot(c.object);
+        if (holder) {
+          for (const a of e.args) {
+            if (this.frameBorrow(a)) { this.frameHolding.add(holder); break; }
+          }
+        }
+      }
       if (mode === 'value') this.expr(c.object, true);
       else {
         this.expr(c.object, false);
@@ -1198,16 +1382,182 @@ export class Ownership {
           if (receiver && !isRefNode(c.object.ty) && c.object.ty?.k !== 'ref') this.writePlace(receiver.path, c.object);
         }
       }
-      for (const a of e.args) this.expr(a, true);
+      const mwin = this.windowArgs(e);
+      e.args.forEach((a, i) => this.expr(a, !(mwin && mwin.has(i))));
       return;
     }
     this.expr(c, false);
-    for (const a of e.args) this.expr(a, true);
+    const win = this.windowArgs(e);
+    // A TRANSFER COPIES, so the payload is not consumed: the worker gets its own block (a structured
+    // clone on the hosted backends, ruu_rt_vec_clone on llvm) and the parent's Vec is still the
+    // parent's afterwards. Consuming it here would make the design's own fixture - the worker mutates
+    // its copy and the parent's Vec is unchanged - impossible to write at all.
+    const segs = c.type === 'Path' ? (c.resolvedSegs ?? c.segments) : null;
+    const transferred = !!segs && segs.join('::') === 'concurrent::spawn_vec_int64';
+    e.args.forEach((a, i) => this.expr(a, !((win && win.has(i)) || (transferred && i === 1))));
+    // A callee that stores its reference parameter outlives this frame, so a reference to a value
+    // THIS call owns may not be handed to it. The fact is per callee and computed to a fixed point,
+    // so a chain of any depth is refused at the first hand-off, which is where the borrow is made.
+    // This is the half the store-site rule above cannot see: there the store is in THIS function,
+    // here it is in a callee and only the callee's summary says so.
+    if (c.type === 'Path' && Array.isArray(e.args)) {
+      const segs = c.resolvedSegs ?? c.segments;
+      const stored = this.storingRefParams?.get(segs.join('::')) ?? (segs.length === 1 ? this.storingRefParams?.get(segs[0]) : null);
+      if (stored && stored.size) {
+        e.args.forEach((a, j) => {
+          if (!stored.has(j)) return;
+          const bare = a && a.type === 'Borrow' ? a.operand : a;
+          if (!bare || bare.type !== 'Path' || bare.segments?.length !== 1) return;
+          const b = this.locals.get(bare.segments[0]);
+          if (!b || !b.isParam || b.isRef) return;
+          this.report('E0703',
+            `cannot hand a reference to '${bare.segments[0]}' to '${segs.join('::')}', which stores it in a container: it is a parameter this call owns, so it dies when the call returns and the container would hold a dead reference`,
+            a);
+        });
+      }
+    }
   }
 }
 
 // Whether a type is a copy type, by the same rule the ownership pass applies (see the
 // model at the top of this file). Exported so the IR's copy elision asks one place.
+// WHICH REFERENCE PARAMETERS A FUNCTION STORES, to a fixed point. A reference handed to a callee that
+// pushes it into a container outlives the frame that borrowed it, so the caller has to know the
+// answer for its callee before it can refuse anything - and a callee may itself hand the reference on.
+// The answer therefore grows until it stops growing, the way markDropParams computes which struct
+// parameters a function frees.
+//
+// A local bound from a reference parameter carries that parameter's provenance: `let b = p` makes `b`
+// the parameter, so a store of `b` into a container is a store of the parameter and must be reported
+// as one. Without that the summary says "this function stores a local", which is true and useless:
+// nothing in it names a parameter, so no caller can be refused. The map is iterated because a chain
+// of bindings is as easy to write as one (`let b = p; let c = b;`).
+function paramIndexOf(a, names) {
+  let x = a && a.type === 'Borrow' ? a.operand : a;
+  while (x && x.type === 'Paren') x = x.expr;
+  if (!x || x.type !== 'Path' || x.segments?.length !== 1) return -1;
+  return names.indexOf(x.segments[0]);
+}
+
+function computeStoringRefParams(program) {
+  const fns = new Map();
+  for (const it of program.items) {
+    if (it.type === 'Fn' && it.body) fns.set(it.name, it);
+    else if (it.type === 'Impl') {
+      for (const m of it.methods) {
+        if (!m.body) continue;
+        const owner = it.targetTy?.name ?? it.target;
+        fns.set(owner ? `${owner}::${m.name}` : m.name, m);
+      }
+    }
+  }
+  const stores = new Map([...fns.keys()].map((k) => [k, new Set()]));
+  // WHICH PARAMETERS A FUNCTION RETURNS, the same way `stores` records which ones it stores. A callee
+  // that hands a parameter back through a local - `fn g(p: &P) -> &P { let b: &P = p; return b; }` - is
+  // a passthrough of that parameter, and a caller that stores `g(p)` in a container is storing `p`.
+  // Without this the shape is invisible to BOTH analyses: the front end saw a Call it could not read,
+  // and the emitter's walk only follows a bare parameter name. Measured 16 Dec on f5672ba4: that
+  // program printed 139726168249872 where the source says 41, exit 0.
+  const returns = new Map([...fns.keys()].map((k) => [k, new Set()]));
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [key, f] of fns) {
+      const names = (f.params ?? []).map((p) => p.name);
+      const refParam = (i) => i >= 0 && names[i] !== 'self' && isRefNode(f.params[i]);
+      const set = stores.get(key);
+      const mark = (i) => { if (refParam(i) && !set.has(i)) { set.add(i); changed = true; } };
+      const prov = new Map();
+      const provOf = (n) => {
+        if (!n) return -1;
+        const direct = paramIndexOf(n, names);
+        if (direct >= 0) return direct;
+        if (n.type === 'Path' && Array.isArray(n.segments) && n.segments.length === 1) {
+          const k = prov.get(n.segments[0]);
+          return k === undefined ? -1 : k;
+        }
+        // A CALL THAT RETURNS A PARAMETER IS THAT PARAMETER. `g(p)` where `g` returns its parameter 0
+        // carries p's provenance, which is how a borrow that goes out through a return comes back in.
+        // Only a callee whose returned set is exactly one index is read: a function returning one of
+        // two parameters does not say which, and guessing would be the permissive direction.
+        if (n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.args)) {
+          const cs = n.callee.resolvedSegs ?? n.callee.segments;
+          const rk = returns.get(Array.isArray(cs) ? cs.join('::') : cs)
+            ?? (Array.isArray(cs) && cs.length === 1 ? returns.get(cs[0]) : null);
+          if (rk && rk.size === 1) {
+            const [j] = [...rk];
+            if (n.args[j]) return provOf(n.args[j]);
+          }
+        }
+        return -1;
+      };
+      for (let again = true; again;) {
+        again = false;
+        const seenBind = new Set();
+        const scan = (n) => {
+          if (!n || typeof n !== 'object' || seenBind.has(n)) return;
+          seenBind.add(n);
+          if (Array.isArray(n)) { for (const x of n) scan(x); return; }
+          if (n.type === 'Let' && typeof n.name === 'string' && n.init) {
+            const k = provOf(n.init);
+            if (k >= 0 && prov.get(n.name) !== k) { prov.set(n.name, k); again = true; }
+          }
+          for (const [bk, v] of Object.entries(n)) {
+            if (bk === 'ty' || bk === 'resolved' || bk === 'loc' || bk === 'line' || bk === 'col') continue;
+            if (v && typeof v === 'object') scan(v);
+          }
+        };
+        scan(f.body);
+      }
+      // Which parameters this body RETURNS, read after the local-provenance map has stopped growing so
+      // that `return b` resolves to the parameter `b` came from.
+      {
+        const rset = returns.get(key);
+        const rets = [];
+        const seenR = new Set();
+        const walkR = (n) => {
+          if (!n || typeof n !== 'object' || seenR.has(n)) return;
+          seenR.add(n);
+          if (Array.isArray(n)) { for (const x of n) walkR(x); return; }
+          if (n.type === 'Closure' || n.type === 'Fn') return;
+          if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+          for (const [rk2, v2] of Object.entries(n)) {
+            if (rk2 === 'ty' || rk2 === 'resolved' || rk2 === 'loc' || rk2 === 'line' || rk2 === 'col') continue;
+            if (v2 && typeof v2 === 'object') walkR(v2);
+          }
+        };
+        walkR(f.body);
+        if (f.body.tail) rets.push(f.body.tail);
+        for (const r of rets) {
+          const k = provOf(r);
+          if (k >= 0 && !rset.has(k)) { rset.add(k); changed = true; }
+        }
+      }
+      const seen = new Set();
+      const visit = (n) => {
+        if (!n || typeof n !== 'object' || seen.has(n)) return;
+        seen.add(n);
+        if (Array.isArray(n)) { for (const x of n) visit(x); return; }
+        const mname = n.name ?? (n.callee && n.callee.type === 'Field' ? n.callee.name : null);
+        if (mname && STORING_METHODS.has(mname) && Array.isArray(n.args)) for (const a of n.args) mark(provOf(a));
+        if (n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.args)) {
+          const segs = n.callee.resolvedSegs ?? n.callee.segments;
+          const callee = stores.get(segs.join('::')) ?? (segs.length === 1 ? stores.get(segs[0]) : null);
+          if (callee && callee.size) n.args.forEach((a, j) => { if (callee.has(j)) mark(provOf(a)); });
+        }
+        for (const [k, v] of Object.entries(n)) {
+          if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+          if (v && typeof v === 'object') visit(v);
+        }
+      };
+      visit(f.body);
+    }
+  }
+  return stores;
+}
+
+// Container methods that STORE the argument they are given.
+const STORING_METHODS = new Set(['push', 'insert', 'append']);
+
 // The expression kinds each visitor dispatches. A kind in neither set and not a literal stops
 // the compiler in unhandledKind instead of being skipped silently.
 const READ_KINDS = new Set(['ArrayLit', 'Assign', 'AtomicBlock', 'Await', 'Binary', 'Block', 'Borrow', 'Call', 'Cast', 'Closure', 'Field', 'If', 'Index', 'Interp', 'Match', 'Old', 'OptRecv', 'OptionalField', 'Paren', 'Path', 'Range', 'StructLit', 'Try', 'TupleLit', 'Unary', 'UnsafeBlock']);

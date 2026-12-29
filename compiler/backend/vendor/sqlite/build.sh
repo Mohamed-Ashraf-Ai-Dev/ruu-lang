@@ -15,7 +15,7 @@
 # `android` is the arm64 archive: that is the name every archive built before the
 # x86_64 ABI existed carries, and the compiler still looks for it on arm64.
 #
-# The android object is built freestanding against shim/, which declares the bionic
+# The android object is built freestanding against ../bionic/include, which declares the bionic
 # ABI by hand (zig ships no bionic headers); the device's libc.so resolves every
 # symbol at load, the same trick the runtime in llvm.js uses. THREADSAFE=0 because a
 # connection is never shared between threads here; OMIT_LOAD_EXTENSION because there
@@ -27,6 +27,9 @@ DEFS="-DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_DEPRECATE
 
 one() { # <out.a> <extra zig cc flags...>
   out=$1; shift
+  # A build of all three archives takes about a minute, most of it one C file compiled three times.
+  # Silence for that long reads as a hang, so each target says what it is doing.
+  echo "sqlite: building $out${1:+ ($1)}" >&2
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   "$Z" cc -O2 -fPIC -ffunction-sections -fdata-sections $DEFS "$@" -c "$DIR/sqlite3.c" -o "$tmp/sqlite3.o"
@@ -40,8 +43,8 @@ if [ $# -eq 0 ]; then
   one libsqlite-host.a
   # RUU_VENDOR_HOST_ONLY=1 builds only the host archive (CI needs no device archive).
   if [ "${RUU_VENDOR_HOST_ONLY:-0}" != 1 ]; then
-    one libsqlite-android.a -target aarch64-linux-android -ffreestanding -isystem "$DIR/shim"
-    one libsqlite-android-x86_64.a -target x86_64-linux-android -ffreestanding -isystem "$DIR/shim"
+    one libsqlite-android.a -target aarch64-linux-android -ffreestanding -isystem "$DIR/../bionic/include"
+    one libsqlite-android-x86_64.a -target x86_64-linux-android -ffreestanding -isystem "$DIR/../bionic/include"
   fi
 else
   one "libsqlite-$1.a" -target "$2"

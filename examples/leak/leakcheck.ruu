@@ -9,6 +9,7 @@
 //
 // usage: leakcheck <shape> <n>          (needs --cap=args)
 // shapes: vecint string vecstring structstring closurevec movevec vecgrow vecvec stringarg veccallback
+//         bytes-concat bytes-repeat bytes-zero bytes-copy
 
 struct Point {
   label: string,
@@ -25,8 +26,10 @@ fn vecint(n: int32) {
 
 // Freed: a string built by a concat and compared right away.
 fn string(n: int32) {
-  let s = "left" + "right";
-  if s == "leftright" { }
+  // Built from the iteration number, not folded: `"left" + "right"` is a compile-time constant, so
+  // the row allocated nothing and could not fail. Measured before the change: allocs 0 per call.
+  let s = "left" + to_string(n);
+  if s == "never" { print("never"); }
 }
 
 // Freed: the old buffer each time a Vec<int32> grows.
@@ -46,7 +49,11 @@ fn vecstring(n: int32) {
 
 // Leaks: a struct holding a string.
 fn structstring(n: int32) {
-  let p = Point { label: "hello", n: 1 };
+  // The label is built at run time so the struct's owned field is a heap string the drop has to
+  // release. A literal label made this row a fixture that could not fail: the field was static, so
+  // no allocation existed for the drop to miss.
+  let label: string = "k" + to_string(n);
+  let p = Point { label: label, n: 1 };
   if p.n == 0 { print("never"); }
 }
 
@@ -82,7 +89,13 @@ fn takes_string(s: string) -> int32 {
 }
 
 fn stringarg(n: int32) {
-  if takes_string("a" + "b") == 0 { print("never"); }
+  // Same fold as `string`: a constant concat allocates nothing at run time, so the row proved
+  // nothing about a string handed to a callee (measured before the change: allocs 0 per call). The
+  // value is bound first, which is the shape this row is about - a string the caller still owns and
+  // a callee that does not keep it. Passing the concat straight in is a different row: the
+  // temporary has no binding to free it and leaks 1.00 blocks / 7.00 B a call, measured.
+  let s = "a" + to_string(n);
+  if takes_string(s) == 0 { print("never"); }
 }
 
 // Unmeasured: a Vec passed to a callback.
@@ -91,6 +104,35 @@ fn veccallback(n: int32) {
   var v: Vec<int32> = Vec::new();
   v.push(n);
   if take(v) == 0 { print("never"); }
+}
+
+// THE BYTES NATIVES WHOSE EVERY RETURN PATH BUILDS A NEW BLOCK: binary::concat, binary::repeat and
+// binary::zero each allocate their own block (bin_new) and copy into it, so the caller's binding owns
+// what comes back. They were outside FRESH_BYTES_NATIVES because the derivation could not see a block
+// built in a local and returned, so every call leaked it. The input is built ONCE, before the loop, so
+// the only per-iteration allocation in these rows is the one the row names.
+fn bytesconcat(src: bytes, n: int32) {
+  let c = binary::concat(src, src);
+  if binary::len(c) == 0 { print("never"); }
+}
+
+fn bytesrepeat(src: bytes, n: int32) {
+  let c = binary::repeat(src, 3 as uint32);
+  if binary::len(c) == 0 { print("never"); }
+}
+
+// A COPY MUST COST AN ALLOCATION. binary::copy returns its own argument on llvm and a real copy on
+// the interpreter, js and wasm, so the block count is the only thing that can tell the two apart from
+// inside the language: this row declares TWO allocations an iteration, one for from_utf8 and one for
+// the copy, and the floor reds while copy hands the argument back.
+fn bytescopy(src: bytes, n: int32) {
+  let c = binary::copy(src);
+  if binary::len(c) != 4 { print("never"); }
+}
+
+fn byteszero(n: int32) {
+  let c = binary::zero(4 as uint64);
+  if binary::len(c) == 0 { print("never"); }
 }
 
 fn main() -> Result<()> {
@@ -102,6 +144,7 @@ fn main() -> Result<()> {
   let shape = args[0];
   let n = string::parse_int(args[1])? as int32;
   var i: int32 = 0;
+  let src = binary::from_utf8("abcd");
   if shape == "vecint" {
     while i < n { vecint(i); i += 1; }
   } else if shape == "string" {
@@ -122,6 +165,14 @@ fn main() -> Result<()> {
     while i < n { stringarg(i); i += 1; }
   } else if shape == "veccallback" {
     while i < n { veccallback(i); i += 1; }
+  } else if shape == "bytes-concat" {
+    while i < n { bytesconcat(src, i); i += 1; }
+  } else if shape == "bytes-repeat" {
+    while i < n { bytesrepeat(src, i); i += 1; }
+  } else if shape == "bytes-copy" {
+    while i < n { bytescopy(src, i); i += 1; }
+  } else if shape == "bytes-zero" {
+    while i < n { byteszero(i); i += 1; }
   } else {
     print("unknown shape {shape}");
     return core::err("shape", "unknown shape");

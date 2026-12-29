@@ -1,0 +1,16 @@
+struct Account { balance: int64 }
+
+impl Account {
+  fn withdraw(&mut self, amount: int64) -> int64
+    require amount > 0
+    require amount <= self.balance
+  {
+    self.balance = self.balance - amount;
+    return self.balance;
+  }
+}
+
+fn main() {
+  var a: Account = Account { balance: 100 };
+  print(to_string(a.withdraw(0)));
+}

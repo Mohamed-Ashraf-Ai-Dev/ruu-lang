@@ -1,0 +1,11 @@
+// A CALL THROUGH A VALUE HELD IN A FIELD, given a by-value string: the shape map::find has, and the
+// one the escape summary cannot answer. The call node has no name and no body attached to it, so the
+// summary denies under its own `fieldCallable` reason and the caller's temporary is never freed.
+struct S { eq: fn(string, string) -> bool }
+fn find(s: &S, k: string) -> int64 { if ((s.eq)("x", k)) { return 1; } return 0; }
+fn put(k: string) { var s = S { eq: |a: string, b: string| a == b }; let at = find(&s, k); if (at >= 0) { return; } }
+fn main() {
+  var i: int32 = 0;
+  while (i < 4000) { put("k" + to_string(i)); i = i + 1; }
+  print("done");
+}

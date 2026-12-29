@@ -1,0 +1,16 @@
+// typeKey has to be injective: two optional element types in one program, both PRINTED, with the
+// int64 one reaching the slot helper first. Before the fix every optional type was the key "opt", so
+// this program printed the string box's payload pointer as an integer (94102562325921 on the run
+// that found it) where the interpreter printed "hi", and exited 0 doing it.
+fn main() {
+  var a: Vec<?int64> = Vec::new();
+  a.insert(0, 7);
+  a.insert(1, none);
+  var b: Vec<?string> = Vec::new();
+  b.insert(0, "hi");
+  b.insert(1, none);
+  print("a=" + to_string(a));
+  print("b=" + to_string(b));
+  print("a0=" + to_string(a.remove(0) ?? -1));
+  print("b0=" + (b.remove(0) ?? "missing"));
+}

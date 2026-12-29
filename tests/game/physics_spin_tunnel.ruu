@@ -12,10 +12,15 @@
 // Measured on js and on wasm on the batch tree (cbfa181), identical to the last digit in every line
 // below (tests/game_physics.test.js asserts the two backends agree byte for byte on this scene):
 //   spin 40 rad/s, vx 60, wall 0.1  -> final_x 45.44962634247254, past the wall at 3.0
-//   spin 40 rad/s, vx 60, wall 1.0  -> final_x 2.404999999996088, stopped
-//   no spin,       vx 60, wall 0.1  -> final_x 1.4050602098359843, stopped
+//   spin 40 rad/s, vx 60, wall 1.0  -> final_x 2.4049999999957734, stopped
+//   no spin,       vx 60, wall 0.1  -> final_x 1.449999999999938, stopped
 //   spin -40 rad/s, vx 60, wall 0.1 -> final_x 45.44962634247254, past the wall at 3.0
 //   spin 40 rad/s, vx 40, wall 0.1  -> final_x 2.8550000000000004, stopped
+//
+// Two lines of that table moved with the two-support-point face manifold (0abd9741) and the rest did
+// not: the unspun bar now stops at the geometric 1.45, which is the wall face at 2.95 minus its own
+// 1.5 half-length, where it used to stop at 1.4050602098359843, and the 1.0-wall arm moved by 3.1e-13.
+// The tunnelling defect this file exists to record is untouched, which is the point of the fixture.
 //
 // What the per-step trace shows (js, same scene): the broadphase finds the pair at step 1 and one
 // speculative point exists at steps 1, 2 and 3, so pair finding and the speculative contact both

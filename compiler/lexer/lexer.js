@@ -15,6 +15,10 @@ const isIdentStart = (c) => /[A-Za-z_]/.test(c);
 const isIdentPart = (c) => /[A-Za-z0-9_]/.test(c);
 
 const ESCAPES = { n: '\n', r: '\r', t: '\t', '0': '\0', '\\': '\\', '"': '"', "'": "'" };
+// The rule, in the words the reader gets: a string is UTF-8 text and holds no U+0000, so a literal
+// cannot spell one. It is a lexical refusal, the same on every backend, and it is E0400 because the
+// SOURCE is wrong - not E-BACKEND, which would say the language allows it and this backend does not.
+const NUL_IN_LITERAL = 'a string literal holds a NUL character, and a string is UTF-8 text that holds no U+0000 (use bytes for arbitrary bytes)';
 
 // Scans the whole source up front. Errors are thrown rather than collected:
 // a bad token usually makes everything after it meaningless to the parser.
@@ -197,9 +201,15 @@ export function lex(src, at = null, onString = null) {
             adv();
             const cp = parseInt(h, 16);
             if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) throw new LexError('invalid code point', line, col);
+            if (cp === 0) throw new LexError(NUL_IN_LITERAL, line, col);
             s += String.fromCodePoint(cp);
-          } else if (e in ESCAPES) s += ESCAPES[e];
-          else throw new LexError(`unknown escape \\${e}`, line, col - 1);
+          } else if (e in ESCAPES) {
+            // A string is UTF-8 text and holds no U+0000, on every backend: the literal is refused
+            // where it is written, before any backend sees it, so the refusal cannot depend on which
+            // backend runs. `bytes` is the type for arbitrary bytes.
+            if (ESCAPES[e] === '\0') throw new LexError(NUL_IN_LITERAL, line, col);
+            s += ESCAPES[e];
+          } else throw new LexError(`unknown escape \\${e}`, line, col - 1);
         } else s += ch;
       }
       if (onString) onString(start, i);

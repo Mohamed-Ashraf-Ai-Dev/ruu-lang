@@ -1,0 +1,138 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// tools: the tools a model may call, the registry that holds them, and the loop that runs them.
+//
+// THIS MODULE IMPORTS agents AND agents DOES NOT IMPORT THIS ONE. The conversation type is the base:
+// a program that only wants to talk to a model never links the tool machinery, and `agents.ruu` still
+// has no import line at all (a test asserts it). The dependency points one way on purpose - it is the
+// same rule that keeps the HTTP client out of `agents`.
+//
+// ONE SHARED HANDLER SIGNATURE, AND IT IS THE WHOLE DESIGN. Every tool's handler is
+// `fn(string) -> Result<string>`: the arguments arrive as the provider wrote them (a JSON object) and
+// the result leaves as text. So a registry is a `Vec<Tool>` whatever the tools' parameter structs are,
+// and dispatch is a lookup by name - no trait object, which matters because a trait object over an
+// enum does not build on llvm or wasm, and a core library has to. The typed-ness lives inside each
+// handler, where the checker still enforces it: a handler parses its own arguments with json:: and
+// calls its own function with a real struct.
+//
+// WHY THE SCHEMA IS A STRING BUILT ELSEWHERE: agent_tool already turns a parameter struct into JSON
+// Schema, from the struct's own declaration, so the schema cannot drift from the handler. This module
+// stores that string and hands the whole set to a client; it does not invent a second description.
+//
+// THE LOOP IS BOUNDED. A loop with no bound is a hang, and a hang in an agent library is the worst
+// failure shape there is because it looks like a slow model. `run` takes max_steps and refuses by
+// naming the last call it made, not merely that it ran out.
+//
+// REPLAYING WITH THE REAL REGISTRY RUNS THE REAL TOOL. That is fine for a tool that only computes and
+// wrong for one that sends an email or charges a card, so a replay should use the stub in
+// tools_replay::stub_registry, which answers from the transcript and calls nothing. The pair there
+// (record_registry / stub_registry) is the whole recipe: one call each, no paragraph to remember.
+import agents;
+
+pub struct Tool {
+  pub name: string,
+  pub description: string,
+  // The JSON Schema for this tool's arguments, as agent_tool::tool() built it from the handler's own
+  // parameter struct.
+  pub schema: string,
+  // The handler: raw arguments in, result text out. It parses its own arguments because it is the
+  // only place that knows their types.
+  pub run: fn(string) -> Result<string>,
+}
+
+pub fn tool(name: string, description: string, schema: string, run: fn(string) -> Result<string>) -> Tool {
+  return Tool { name: name, description: description, schema: schema, run: run };
+}
+
+pub struct Registry {
+  items: Vec<Tool>,
+}
+
+pub fn new() -> Registry { return Registry { items: Vec::new() }; }
+
+pub fn add(r: &mut Registry, t: Tool) { r.items.push(t); }
+
+pub fn len(r: &Registry) -> uint64 { return r.items.len(); }
+
+// The tools by name, comma separated, for a refusal that tells a person what DOES exist. A model
+// calling a tool that is not registered is the most common failure in a loop like this one, and
+// "no such tool" alone leaves the reader guessing whether the name was misspelled or never added.
+pub fn names(r: &Registry) -> string {
+  var out = "";
+  var i: uint64 = 0;
+  while i < r.items.len() {
+    if i > 0 { out = out + ", "; }
+    out = out + r.items[i].name;
+    i += 1;
+  }
+  if out == "" { return "(none)"; }
+  return out;
+}
+
+// Every tool, in the order they were added, as a copy. A caller that REBUILDS a registry - the replay
+// wrappers in tools_replay do exactly that - walks this rather than reaching into the Vec.
+pub fn all(r: &Registry) -> Vec<Tool> {
+  var out: Vec<Tool> = Vec::new();
+  var i: uint64 = 0;
+  while i < r.items.len() { out.push(r.items[i]); i += 1; }
+  return out;
+}
+
+pub fn find(r: &Registry, name: string) -> ?Tool {
+  var i: uint64 = 0;
+  while i < r.items.len() {
+    if r.items[i].name == name { return r.items[i]; }
+    i += 1;
+  }
+  return none;
+}
+
+// The whole registry as the JSON array a client sends to a model: name, description, and the
+// parameters agent_tool derived from each handler.
+pub fn describe(r: &Registry) -> string {
+  var out = "[";
+  var i: uint64 = 0;
+  while i < r.items.len() {
+    if i > 0 { out = out + ","; }
+    out = out + "\{\"name\":\"" + r.items[i].name + "\",\"description\":\"" + r.items[i].description + "\",\"parameters\":" + r.items[i].schema + "\}";
+    i += 1;
+  }
+  return out + "]";
+}
+
+// Ask the client, run whatever tools it asked for, and ask again - until it answers without a tool
+// call or the step budget runs out. Every tool call and every result lands in the conversation as its
+// own turn, so a recorded run replays end to end.
+pub fn run(c: &mut agents::Conversation, client: fn(&agents::Conversation) -> Result<agents::Reply>, r: &Registry, max_steps: uint64) -> Result<string> {
+  if max_steps == 0 {
+    return core::err("tools::budget", "max_steps is 0, so the loop would never ask the client for anything: pass at least 1");
+  }
+  var steps: uint64 = 0;
+  var last = "";
+  while steps < max_steps {
+    let reply = client(c)?;
+    if reply.calls.len() == 0 {
+      agents::assistant(c, reply.text);
+      return core::ok(reply.text);
+    }
+    // The turn that asked for the tools is part of the conversation, text or no text: a replay has to
+    // see the same history the model saw.
+    agents::assistant(c, reply.text);
+    var i: uint64 = 0;
+    while i < reply.calls.len() {
+      let one = reply.calls[i];
+      last = one.name;
+      match find(r, one.name) {
+        none => {
+          return core::err("tools::unknown", "no tool named '" + one.name + "' is registered; the registry has: " + names(r));
+        },
+        some(t) => {
+          let out = (t.run)(one.arguments)?;
+          agents::tool(c, one.name, out);
+        },
+      };
+      i += 1;
+    }
+    steps += 1;
+  }
+  return core::err("tools::budget", "max_steps reached (" + to_string(max_steps) + ") after calling '" + last + "': the model kept asking for tools and the loop stopped here rather than running forever");
+}

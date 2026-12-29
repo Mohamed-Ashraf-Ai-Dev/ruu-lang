@@ -22,7 +22,11 @@ fn main() -> int32 {
   bad += check("rgba packs 0xRRGGBBAA", gfx::rgba(1, 2, 3, 4) == 16909060);
   bad += check("channels", gfx::red(16909060) == 1 && gfx::green(16909060) == 2 && gfx::blue(16909060) == 3 && gfx::alpha(16909060) == 4);
   bad += check("blend opaque", gfx::blend(white, red, 255) == red);
+  // Coverage is a fraction of AREA, and area is light: half coverage of white over #121212 is
+  // 188, not 136. The numbers this check used to hold (rgb(100,50,25)) are what a blend of the
+  // encoded values gives, and they are 40 to 50 levels dark on every AA edge in every app.
   bad += check("blend half", gfx::blend(gfx::rgb(0, 0, 0), gfx::rgb(200, 100, 50), 128) == gfx::rgb(100, 50, 25));
+  bad += check("blend half is encoded, not light", gfx::red(gfx::blend(gfx::rgb(18, 18, 18), gfx::rgb(255, 255, 255), 128)) == 137);
   bad += check("blend none", gfx::blend(white, red, 0) == white);
 
   // buffer and fill_rect
@@ -54,6 +58,36 @@ fn main() -> int32 {
   bad += check("vertical line backwards", gfx::px_get(&c, 3, 8) == blue && gfx::px_get(&c, 3, 3) == blue && gfx::px_get(&c, 3, 2) == white);
   bad += check("diagonal", gfx::px_get(&c, 10, 2) == red && gfx::px_get(&c, 12, 4) == red && gfx::px_get(&c, 15, 7) == red);
 
+  // a line is anti-aliased: the pixels beside it are partly covered, and a thick line is one stroke
+  gfx::clear(&mut c, white);
+  gfx::line(&mut c, 2, 2, 17, 8, red);
+  var blends = 0;
+  var yy = 0;
+  while yy < 20 {
+    var xx = 0;
+    while xx < 20 {
+      let v = gfx::px_get(&c, xx, yy);
+      if v != white && v != red && v != 0 { blends += 1; }
+      xx += 1;
+    }
+    yy += 1;
+  }
+  bad += check("a diagonal blends its edge", blends > 0);
+  gfx::clear(&mut c, white);
+  gfx::stroke_line(&mut c, 2, 12, 17, 4, 5, red);
+  blends = 0;
+  yy = 0;
+  while yy < 20 {
+    var xx2 = 0;
+    while xx2 < 20 {
+      let v = gfx::px_get(&c, xx2, yy);
+      if v != white && v != red && v != 0 { blends += 1; }
+      xx2 += 1;
+    }
+    yy += 1;
+  }
+  bad += check("a thick diagonal blends both sides", blends > 0);
+
   // circle: centre in, far corner out, edge pixel partly covered
   var d = gfx::new_canvas(41, 41);
   gfx::clear(&mut d, white);
@@ -79,9 +113,9 @@ fn main() -> int32 {
   bad += check("text width", gfx::text_width("abc", 1) == 17 && gfx::text_width("abc", 2) == 34 && gfx::text_width("", 3) == 0);
   var t = gfx::new_canvas(20, 10);
   gfx::clear(&mut t, white);
-  gfx::draw_text(&mut t, " ", 0, 0, 1, red);
+  gfx::draw_text_bitmap(&mut t, " ", 0, 0, 1, red);
   bad += check("space draws nothing", gfx::checksum(&t) == gfx::checksum(&t) && gfx::px_get(&t, 2, 3) == white);
-  gfx::draw_text(&mut t, "I", 0, 0, 1, red);
+  gfx::draw_text_bitmap(&mut t, "I", 0, 0, 1, red);
   var lit: int32 = 0;
   var y: int32 = 0;
   while y < 7 {
@@ -95,10 +129,10 @@ fn main() -> int32 {
   bad += check("glyph I lights some pixels, inside its 5x7 cell", lit >= 9 && lit <= 17 && gfx::px_get(&t, 5, 0) == white && gfx::px_get(&t, 0, 7) == white);
   var u = gfx::new_canvas(20, 16);
   gfx::clear(&mut u, white);
-  gfx::draw_text(&mut u, "I", 0, 0, 2, red);
+  gfx::draw_text_bitmap(&mut u, "I", 0, 0, 2, red);
   bad += check("scale 2 doubles the glyph", gfx::px_get(&u, 0, 0) == gfx::px_get(&u, 1, 1) && gfx::px_get(&u, 9, 13) == white && gfx::px_get(&u, 10, 0) == white);
   gfx::clear(&mut t, white);
-  gfx::draw_text(&mut t, "\u{e9}", 0, 0, 1, red);
+  gfx::draw_text_bitmap(&mut t, "\u{e9}", 0, 0, 1, red);
   bad += check("unknown character draws a box", gfx::px_get(&t, 0, 0) == red && gfx::px_get(&t, 4, 6) == red && gfx::px_get(&t, 2, 3) == white);
 
   // widgets

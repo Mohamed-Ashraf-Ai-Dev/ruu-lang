@@ -15,3 +15,12 @@ int64_t mylib_len(const char* s, size_t n) { int64_t c = 0; for (size_t i = 0; i
 static int counter;
 void mylib_bump(int32_t by) { counter += by; }
 int32_t mylib_counter(void) { return counter; }
+
+/* A C function whose whole string interface is ONE `const char*` with no length: the shape a
+   `cstr` parameter exists for. sqlite3_complete, sqlite3_open, strcmp and every "give me the
+   text" C API look like this. */
+int64_t mylib_strlen(const char* s) {
+  int64_t n = 0;
+  while (s && s[n]) n++;
+  return n;
+}

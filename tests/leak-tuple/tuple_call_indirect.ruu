@@ -1,0 +1,14 @@
+struct B { x: float64, y: float64, angle: float64 }
+fn world_of(b: &B, lx: float64, ly: float64) -> (float64, float64) {
+  let c = b.angle + 1.0;
+  let s = b.angle + 2.0;
+  return (b.x + c * lx - s * ly, b.y + s * lx + c * ly);
+}
+fn main() {
+  let f = world_of;
+  var acc: float64 = 0.0;
+  var i: int64 = 0;
+  var b = B { x: 1.0, y: 0.0, angle: 0.5 };
+  while i < 2000 { let p = f(&b, 1.0, 2.0); acc = acc + p.0 + p.1; i += 1; }
+  print(to_string(acc as int64));
+}

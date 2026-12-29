@@ -16,9 +16,9 @@ extern "C" fn ruu_gfx_swap() -> int64;
 
 fn show(c: &mut gfx::Canvas, line1: string, line2: string) {
   gfx::clear(c, gfx::rgb(24, 28, 40));
-  gfx::draw_text(c, "ruu sound demo", 40, 80, 4, gfx::rgb(235, 240, 250));
-  gfx::draw_text(c, line1, 40, 180, 3, gfx::rgb(180, 220, 180));
-  gfx::draw_text(c, line2, 40, 240, 3, gfx::rgb(160, 170, 190));
+  gfx::draw_text_bitmap(c, "ruu sound demo", 40, 80, 4, gfx::rgb(235, 240, 250));
+  gfx::draw_text_bitmap(c, line1, 40, 180, 3, gfx::rgb(180, 220, 180));
+  gfx::draw_text_bitmap(c, line2, 40, 240, 3, gfx::rgb(160, 170, 190));
   unsafe { ruu_gfx_blit(0, 0); ruu_gfx_swap(); }
 }
 

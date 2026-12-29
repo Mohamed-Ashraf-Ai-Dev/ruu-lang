@@ -52,7 +52,10 @@ test('compiled Argon2id validation traps match the interpreter including the exa
     const file = join(dir, `bad${++i}.ruu`), out = join(dir, `build${i}`);
     writeFileSync(file, `fn main() {\n  let pw = crypto::secret_from_bytes(crypto::utf8("pw"));\n  let salt = crypto::utf8("${salt}");\n  let k = crypto::argon2id(pw, salt, ${t}, ${m}, ${p}, ${len});\n}`);
     const run = (...args) => spawnSync(process.execPath, args, {encoding:'utf8'});
-    const interp = run('bin/ruu.js','run',file);
+    // The interpreter is the dev loop and prints the compiler's warnings (E0228 for the unused
+    // 'k' below); the compiled artifact never does, because warnings are a compile-time diagnostic.
+    // --no-warn asks the same question of both sides: what does this program do at runtime.
+    const interp = run('bin/ruu.js','run','--no-warn',file);
     const build = run('bin/ruu.js','build',file,`--out=${out}`);
     assert.equal(build.status, 0, build.stderr);
     const compiled = run(join(out,'program.mjs'));

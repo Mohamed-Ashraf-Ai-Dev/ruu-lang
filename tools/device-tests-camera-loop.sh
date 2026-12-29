@@ -93,26 +93,45 @@ program_died() { # program_died <logcat file the program writes to> [marker the 
 # it closed everything is the leak, and an empty list is the witness the lost line was standing in
 # for.
 #
-# Prints the number of entries for that PID. Exit 2 when the section is not in the dump at all: an
-# instrument that cannot see is never a pass.
+# Prints the number of entries for that PID. An instrument that cannot see is never a pass, so it
+# refuses - and it refuses with a DIFFERENT code for each way it can fail, because a caller that
+# collapses them cannot say what went wrong:
+#   2  the dump file is not readable
+#   3  the dump has no "Active Camera Clients:" section
+#   4  the client section could not be read (no "]"/"[]" terminator, or longer than any real list)
+# The device loop only tests success, so the distinct codes cost it nothing; the host test that
+# drives this function is where they matter, because a red that cannot name its own cause is how a
+# real defect gets read as a flake.
+#
+# ONE PARSER, ONE PASS, NO PIPE. This used to be `tr -d '\r' < "$dump" | grep -q ...` followed by
+# `tr -d '\r' < "$dump" | awk ...`, and both are wrong under `set -o pipefail`, which the host test
+# sets: `grep -q` and awk's `exit` both stop reading as soon as they have their answer, so `tr` is
+# killed by SIGPIPE (141) and pipefail turns a successful read into a failed pipeline. Measured: the
+# same header match is status 0 without pipefail and 141 with it. Whether tr has finished writing
+# before the reader exits is a race, which is why release run 50774305580 went red on this function
+# with code 2 and every local run of the same dump was green. awk now reads the file itself, strips
+# the CR, finds the section, counts the entries and exits with the code that names its failure - no
+# pipe for a signal to travel down, and no second tool whose version is part of the verdict.
 camera_service_clients_for_pid() { # camera_service_clients_for_pid <dumpsys file> <pid>
-  local dump=$1 pid=$2 section n
+  local dump=$1 pid=$2 n rc
   [ -r "$dump" ] || return 2
-  tr -d '\r' < "$dump" | grep -q '^Active Camera Clients:' || return 2
   # The list is "[", one line per client, "]" - and the single line "[]" when nothing is open. Ending
   # the section on a line that is exactly "]" alone ran to the end of the dump on an empty list: it
   # swallowed the event log and the per-camera sections below, and matched a stale "Client PID:" line
   # from a cached previous open session (run 48036396873 accused a client in 20 of 20 rounds that
   # way). No terminator, or a section longer than any real client list, is unreadable, not zero.
-  section=$(tr -d '\r' < "$dump" | awk '
+  #
+  # An entry is "(Camera ID: 10, Cost: 100, PID: 11511, ...)". The "Client PID:" lines further down
+  # the dump belong to a cached previous session and never start with "(", so the count is anchored
+  # on that - and the PID must end at a non-digit, or 22924 would match 229240.
+  n=$(awk -v pid="$pid" '
+    { sub(/\r$/, "") }
     /^Active Camera Clients:/ { seen = 1; next }
     seen && ($0 == "]" || $0 == "[]") { done = 1; exit }
-    seen { if (++n > 200) exit 9; print }
-    END { if (!done) exit 9 }
-  ') || return 2
-  # An entry is "(Camera ID: 10, Cost: 100, PID: 11511, ...)". The "Client PID:" lines further down
-  # the dump belong to a cached previous session and never start with "(".
-  n=$(printf '%s\n' "$section" | grep -cE "^\(.*PID: ${pid}([^0-9]|$)" || true)
+    seen { if (++n > 200) exit 4; if ($0 ~ /^\(/ && $0 ~ ("PID: " pid "([^0-9]|$)")) c++ }
+    END { if (!done) exit (seen ? 4 : 3); printf "%d\n", c + 0 }
+  ' "$dump"); rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
   printf '%s\n' "${n:-0}"
   return 0
 }
@@ -122,10 +141,16 @@ camera_service_clients_for_pid() { # camera_service_clients_for_pid <dumpsys fil
 # disconnects for one PID, which is exactly 150 events and nothing older. Exit 0 when the log was
 # truncated, 1 when it was not, 2 when there is no event log at all.
 camera_service_event_log_truncated() { # camera_service_event_log_truncated <dumpsys file>
-  local dump=$1
+  local dump=$1 text
   [ -r "$dump" ] || return 2
-  tr -d '\r' < "$dump" | grep -q 'Camera service events log' || return 2
-  tr -d '\r' < "$dump" | grep -q '^  \.\.\.$' && return 0
+  # THE SAME DEFECT AS THE READER BELOW, AND IT WAS STILL HERE. `tr ... | grep -q` under
+  # `set -o pipefail` reports failure on a dump that matches: grep -q exits at the first match, tr is
+  # still writing and takes SIGPIPE, and pipefail turns that into 141, so this returned 2 - "there is
+  # no event log" - on a dump that had one. Read the dump once and match it with a here-string, which
+  # is not a pipe at all, so there is no signal for pipefail to read.
+  text=$(tr -d '\r' < "$dump")
+  grep -q 'Camera service events log' <<<"$text" || return 2
+  grep -q '^  \.\.\.$' <<<"$text" && return 0
   return 1
 }
 
@@ -134,14 +159,23 @@ camera_service_event_log_truncated() { # camera_service_event_log_truncated <dum
 # "CONNECT device ...", so an unanchored search counts every disconnect as a connect as well (it did,
 # in the first draft of this: 60 closes read as 120 connects). Exit 2 when the event log is not there.
 camera_service_events_for_pid() { # camera_service_events_for_pid <dumpsys file> <pid> <CONNECT|DISCONNECT>
-  local dump=$1 pid=$2 kind=$3 n
+  local dump=$1 pid=$2 kind=$3 n text
   [ -r "$dump" ] || return 2
-  tr -d '\r' < "$dump" | grep -q 'Camera service events log' || return 2
+  # `tr ... | grep -q` under `set -o pipefail` reports failure on a dump that matches: grep -q exits
+  # at the first match, tr is still writing and takes SIGPIPE, and pipefail turns that into status
+  # 141, so the guard returned 2 on a good dump with nothing on either stream. Measured on a file
+  # that certainly contains the string: 110 of 200 runs returned non-zero with grep -q, 0 of 200 with
+  # the string read once and matched by the shell itself. Read the dump once and match it here.
+  text=$(tr -d '\r' < "$dump")
+  case $text in
+    *'Camera service events log'*) ;;
+    *) return 2 ;;
+  esac
   # The emulator stamps every event: "  12-08 10:14:40 : CONNECT device 10 client for package
   # dev.ruu.cameraloop (PID 11511)". Anchoring at the start of the line matched nothing at all, which
   # is how run 48036396873 reported 0 connects for a PID that ran 60 sessions. The kind still has to
   # start a word, because "DISCONNECT" contains "CONNECT".
-  n=$(tr -d '\r' < "$dump" | grep -cE "(^|[^A-Z])${kind} device .* \(PID ${pid}\)$" || true)
+  n=$(grep -cE "(^|[^A-Z])${kind} device .* \(PID ${pid}\)$" <<<"$text" || true)
   printf '%s\n' "${n:-0}"
   return 0
 }
