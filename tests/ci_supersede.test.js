@@ -1,5 +1,6 @@
-// ONLY A PULL REQUEST SUPERSEDES ITSELF. A PUSH RUN IS THE CERTIFICATE AND IS NEVER CANCELLED BY A
-// LATER PUSH.
+// ONLY A PULL REQUEST SUPERSEDES ITSELF. A PUSH RUN IS THE CERTIFICATE AND IS NOT CANCELLED BY ANY
+// MEANS - not by this concurrency group, not by a second one further down the file, and not by a
+// step that asks the API to cancel it.
 //
 // Measured 29 December 2026, 11:28:52Z: the landing of 2b926aaf0 pushed while the push run for
 // 87963937f (52494093104) was mid-flight. That run was cancelled with eight jobs green and the six
@@ -18,8 +19,13 @@
 // to the same PR cancels it. That half is still asserted here, because "cancel nothing" is not the
 // rule either and a workflow that turned cancellation off everywhere must not pass this file.
 //
-// The event name stays in the group, so a dispatch or a tag at a branch still gets its own run and
-// is never killed by a push.
+// WHY THE ASSERTIONS ARE ABOUT THE WHOLE FILE AND NOT THE ONE BLOCK. A test that reads only the
+// workflow-level `concurrency:` block passes if somebody adds a job-level `cancel-in-progress: true`
+// or a `gh run cancel` step, and the push run dies anyway. So every `cancel-in-progress:` in the
+// file is checked wherever it sits, and the file is checked for a cancellation command. The other
+// workflows that cancel in progress (android-emulator-arm64, android-perf, suite-walk,
+// wasm-crash-bisect) run on dispatch or schedule only and never on push, so they cannot cancel a
+// push run; if one of them gains a push trigger it needs this rule before it gets one.
 //
 // THE NO-VERDICT REPORTER. When the first direction was tried by hand, cancelling a run did not free
 // its group, because its `no verdict is not a failure` job was created AFTER the cancel and sat
@@ -72,16 +78,35 @@ const cancelLine = (text) => {
   return m[1].trim();
 };
 
-// The rule names pull_request and nothing wider. `true`, or a condition that also matches push,
-// cancels a push run and is the defect.
-const cancelsOnlyPullRequests = (text) => {
-  const line = cancelLine(text);
-  return /pull_request/.test(line) && !/github\.event_name\s*==\s*'push'/.test(line) && !/^\$\{\{\s*true\s*\}\}$/.test(line);
-};
+// Every cancel-in-progress in the file, at any indentation, with the line it sits on.
+function everyCancel(text) {
+  return text.split('\n')
+    .map((line, i) => ({ line: i + 1, text: line }))
+    .filter(({ text: l }) => /^\s*cancel-in-progress:\s*\S/.test(l))
+    .map(({ line, text: l }) => ({ line, value: l.replace(/^\s*cancel-in-progress:\s*/, '').trim() }));
+}
+
+// A value is the rule only when it names pull_request and nothing wider. `true`, or a condition that
+// also matches push, cancels a push run and is the defect.
+const isPullRequestOnly = (value) => /pull_request/.test(value)
+  && !/github\.event_name\s*==\s*'push'/.test(value)
+  && !/^\$\{\{\s*true\s*\}\}$/.test(value);
 const cancelsPush = (text) => {
-  const line = cancelLine(text);
-  return /^\$\{\{\s*true\s*\}\}$/.test(line) || /github\.event_name\s*==\s*'push'/.test(line);
+  const value = cancelLine(text);
+  return /^\$\{\{\s*true\s*\}\}$/.test(value) || /github\.event_name\s*==\s*'push'/.test(value);
 };
+const cancelsOnlyPullRequests = (text) => isPullRequestOnly(cancelLine(text));
+
+// Cancellation by command, which no concurrency setting can be blamed for.
+const CANCEL_COMMANDS = [
+  /\bgh\s+run\s+cancel\b/,
+  /\/actions\/runs\/[^\s'"`]*\/cancel/,
+  /\bcancelWorkflowRun\b/,
+  /\bcancel_workflow\b/,
+  /\bactions\/cancel\b/,
+];
+const cancelCommand = (text) => CANCEL_COMMANDS.map((re) => text.match(re)).find(Boolean);
+
 const keepsEventInGroup = (text) => /group:.*github\.event_name/.test(concurrencyBlock(text));
 const guardSkipsCancelled = (text) => /if:.*!cancelled\(\)/.test(jobBlock(text, 'no-verdict'))
   && /if:.*always\(\)/.test(jobBlock(text, 'no-verdict'));
@@ -89,6 +114,20 @@ const guardSkipsCancelled = (text) => /if:.*!cancelled\(\)/.test(jobBlock(text, 
 test('a push run is not cancelled by a later push, and a pull request still supersedes its own earlier run', () => {
   assert.ok(!cancelsPush(yml), `cancel-in-progress is ${cancelLine(yml)}, which cancels a push run - the certificate`);
   assert.ok(cancelsOnlyPullRequests(yml), `cancel-in-progress is ${cancelLine(yml)}, which does not cancel a superseded pull request run`);
+});
+
+test('no cancel-in-progress anywhere in ci.yml cancels a push run, at any level', () => {
+  const all = everyCancel(yml);
+  assert.ok(all.length > 0, 'ci.yml has no cancel-in-progress at all, so this test read nothing');
+  for (const { line, value } of all) {
+    assert.ok(isPullRequestOnly(value),
+      `ci.yml:${line} cancels in progress with ${value}, which is not pull_request only - a push run is the certificate`);
+  }
+});
+
+test('no step in ci.yml cancels a run through the API', () => {
+  const hit = cancelCommand(yml);
+  assert.equal(hit, undefined, `ci.yml contains a cancellation command (${hit && hit[0]}) - a push run must not be cancellable by a step either`);
 });
 
 test('the event name stays in the group, so a dispatch is not killed by a push', () => {
@@ -118,7 +157,24 @@ test('the controls fail: a workflow that cancels nothing does not pass the first
   assert.equal(cancelsOnlyPullRequests(mutated), false);
 });
 
-test('the controls fail: a reporter without !cancelled() does not pass the third test', () => {
+test('the controls fail: a second cancel-in-progress further down the file is caught', () => {
+  // The exact evasion the old file missed: the workflow-level block is right, and a job below it
+  // cancels its own group on every event.
+  const mutated = yml.replace(/\n(env:\n)/, '\n  cancel-in-progress: true\n$1');
+  assert.notEqual(mutated, yml, 'the control did not change the file');
+  const all = everyCancel(mutated);
+  assert.equal(all.length, 2, 'the control did not add a second cancel-in-progress');
+  assert.ok(all.some(({ value }) => !isPullRequestOnly(value)),
+    'a cancel-in-progress: true further down the file must not pass the by-any-means test');
+});
+
+test('the controls fail: a gh run cancel step is caught', () => {
+  const mutated = yml.replace(/\n(env:\n)/, '\n# gh run cancel $GITHUB_RUN_ID\n$1');
+  assert.notEqual(mutated, yml, 'the control did not change the file');
+  assert.notEqual(cancelCommand(mutated), undefined, 'a cancellation command in the file must be caught');
+});
+
+test('the controls fail: a reporter without !cancelled() does not pass the fifth test', () => {
   const mutated = yml.replace('if: always() && !cancelled()', 'if: always()');
   assert.notEqual(mutated, yml, 'the control did not change the file');
   assert.equal(guardSkipsCancelled(mutated), false);
