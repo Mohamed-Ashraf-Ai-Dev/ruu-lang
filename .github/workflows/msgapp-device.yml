@@ -111,9 +111,19 @@ jobs:
           fi
           echo "built $(basename "$apk"), $(stat -c %s "$apk") bytes"
           sha256sum "$apk"
-          # The install path travels to the emulator step through the environment, because the
-          # action runs each line of `script:` as its own shell and nothing else survives the step.
+          # THE PACKAGE NAME COMES FROM THE APK, not from the directory name and not from a constant
+          # in the runner: a rename must not leave the device check installing one app and asserting
+          # about another. The directory name is the fallback only when no aapt is present.
+          pkg=$(basename "$apk"); pkg="${pkg%-debug.apk}"
+          if command -v aapt >/dev/null 2>&1; then
+            frommanifest=$(aapt dump badging "$apk" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+            if [ -n "$frommanifest" ]; then pkg="$frommanifest"; fi
+          fi
+          echo "package=$pkg"
+          # The install path and the package name travel to the emulator step through the
+          # environment, because the action runs each line of `script:` as its own shell.
           echo "APK_PATH=$apk" >> "$GITHUB_ENV"
+          echo "MSGPKG=$pkg" >> "$GITHUB_ENV"
           mkdir -p "$OUT"
           cp "$apk" "$OUT/" 2>/dev/null || true
 
@@ -141,7 +151,11 @@ jobs:
           emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -feature -Vulkan -camera-back virtualscene
           # ONE command, because each line of `script:` is a separate `sh -c` and shell variables do
           # not survive between them. The exit status is the script's own, not tee's.
-          script: adb install -r "$APK_PATH" > "$OUT/install.log" 2>&1 && bash tools/device-tests-msgapp.sh > "$OUT/script.log" 2>&1; rc=$?; cat "$OUT/install.log" "$OUT/script.log" 2>/dev/null; exit $rc
+          #
+          # The command is a wrapper, not the app's script: it installs, waits for the package to
+          # have a process, and checks the process is still there afterwards, because an install
+          # that succeeds and a launch that does not is the failure this programme keeps meeting.
+          script: bash tools/msgapp-device-run.sh > "$OUT/script.log" 2>&1; rc=$?; cat "$OUT/script.log" 2>/dev/null; exit $rc
 
       - name: The verdict
         run: |
