@@ -77,12 +77,28 @@ echo "launched: package $PKG is running, pid $($ADB shell pidof "$PKG" | tr -d '
 state_now() { $ADB logcat -d -s Ruu:I 2>/dev/null | grep -o 'frame=[0-9]* screen=[0-9]* status=[^ ]* tap11=[^ ]*' | tail -1; }
 frame_now() { state_now | sed -n 's/^frame=\([0-9]*\).*/\1/p'; }
 
-S0=$(state_now)
+# WAIT FOR THE FIRST FRAME, AND SAY HOW LONG IT TOOK. This check used to run the instant the process
+# appeared and failed the app if no state line was there yet - and on run 52602910894 the app had been
+# alive for well under a second, had just loaded libEGL, and was reported as "has a process but never
+# drew a frame". A measurement taken before the thing could possibly have happened is not a
+# measurement, and it costs a device run every time it fires.
+#
+# The budget is generous on purpose: the first frame on SwiftShader includes instantiating the wasm
+# module and the GL context, and a number nobody has measured is not a reason to fail. What it prints
+# is the number that makes the budget checkable next time.
+FIRST_FRAME_WAIT=${FIRST_FRAME_WAIT:-60}
+S0=""; waited=0
+while [ "$waited" -lt "$FIRST_FRAME_WAIT" ]; do
+  S0=$(state_now)
+  [ -n "$S0" ] && break
+  sleep 1; waited=$((waited + 1))
+done
 if [ -z "$S0" ]; then
-  echo "FAIL the app has a process but never drew a frame: it printed no state line at all"
+  echo "FAIL the app has a process but printed no state line in ${FIRST_FRAME_WAIT}s, so it never drew a frame"
   echo "== logcat, last 60 lines:"; tail_logcat
   exit 1
 fi
+echo "first frame after ${waited}s: $S0"
 echo "state at launch: $S0"
 F0=$(frame_now)
 
