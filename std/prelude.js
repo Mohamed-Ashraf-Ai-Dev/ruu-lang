@@ -61,6 +61,12 @@ pub trait Add {
 pub trait Sub {
   fn sub(self, o: Self) -> Self;
 }
+
+// Division returns Self like the others: what a zero divisor means is the implementing type's
+// contract, and a type that cannot answer it must trap with a position rather than return a sentinel.
+pub trait Div {
+  fn div(self, o: Self) -> Self;
+}
 `;
 
 export default PRELUDE;

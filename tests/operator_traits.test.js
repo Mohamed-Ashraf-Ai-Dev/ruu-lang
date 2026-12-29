@@ -218,3 +218,75 @@ fn main() {
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), '4\n2\n2\n6');
 });
+
+// `/` RETURNS Self, and what its own zero means is the type's contract - with one rule that is not
+// optional: a type that cannot answer a zero divisor must TRAP with a position, never return a
+// sentinel that flows onward. The complex type divides by the norm, so (3+4i) / (1-2i) = -1+2i is
+// exact and a reader checks it in his head; dividing by 0+0i reaches the integer division by zero
+// and traps at the source position of the division inside the impl.
+const DIV_PROGRAM = `struct V { re: int64, im: int64 }
+
+impl Div for V {
+  fn div(self, o: V) -> V {
+    let d = o.re * o.re + o.im * o.im;
+    return V { re: (self.re * o.re + self.im * o.im) / d, im: (self.im * o.re - self.re * o.im) / d };
+  }
+}
+
+fn main() {
+  let a: V = V { re: 3, im: 4 };
+  let b: V = V { re: 1, im: -2 };
+  let q = a / b;
+  print(to_string(q.re));
+  print(to_string(q.im));
+}
+`;
+
+const DIV_BY_ZERO = `struct V { re: int64, im: int64 }
+
+impl Div for V {
+  fn div(self, o: V) -> V {
+    let d = o.re * o.re + o.im * o.im;
+    return V { re: (self.re * o.re + self.im * o.im) / d, im: (self.im * o.re - self.re * o.im) / d };
+  }
+}
+
+fn main() {
+  let a: V = V { re: 3, im: 4 };
+  let z: V = V { re: 0, im: 0 };
+  let q = a / z;
+  print(to_string(q.re));
+}
+`;
+
+test('a / b on a user type on the interpreter', () => {
+  const p = write('div.ruu', DIV_PROGRAM);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.equal(r.stderr, '', r.stderr);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '-1\n2');
+});
+
+for (const backend of ['js', 'llvm', 'wasm']) {
+  test(`a / b on a user type on ${backend}`, (t) => {
+    if (backend === 'llvm' && !process.env.RUU_ZIG) return t.skip('RUU_ZIG is not set: no llvm toolchain in this environment');
+    const p = write(`div-${backend}.ruu`, DIV_PROGRAM);
+    const out = join(dir, `out-div-${backend}`);
+    const b = spawnSync(process.execPath, [ruu, 'build', p, `--backend=${backend}`, `--out=${out}`], { encoding: 'utf8', timeout: 240000, cwd: dir });
+    assert.equal(b.status, 0, b.stderr);
+    const cmd = backend === 'llvm' ? [join(out, 'program'), []] : [process.execPath, [join(out, 'program.mjs')]];
+    const r = spawnSync(cmd[0], cmd[1], { encoding: 'utf8', timeout: 240000, cwd: dir });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), '-1\n2');
+  });
+}
+
+// The contract, asserted rather than described: a zero divisor is a TRAP with a position, and the
+// position is inside the impl - line 6 column 54 is the `/ d` that divides by zero - not a sentinel.
+test('dividing by the type\'s own zero traps with a position, and never returns a sentinel', () => {
+  const p = write('divzero.ruu', DIV_BY_ZERO);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /divzero\.ruu:6:\d+: runtime error \[divzero\] division by zero/);
+  assert.equal(r.stdout.trim(), '');
+});
