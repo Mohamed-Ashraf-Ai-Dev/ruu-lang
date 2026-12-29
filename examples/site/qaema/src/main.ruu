@@ -1,0 +1,808 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// قايمة البيت: a household shopping list, drawn on a canvas, sized for a phone.
+//
+// The page this replaces exists only as a built artefact (a single index.html on the gh-pages
+// branch), so this is its source: the same header, total card, list and bottom bar, the same
+// behaviour - a ring marks an item bought and moves it to the bottom, a cross deletes it, the field
+// at the bottom adds "name price" - and the same colours, measured off the built page.
+//
+// EVERY COORDINATE HERE IS A CSS PIXEL. The canvas host creates a device-pixel surface and applies
+// the ratio, so a drawing call in CSS units lands where a finger does, and the pointer coordinates
+// canvas::ev_num reports are in the same units. The page this replaces read one of the two spaces
+// and wrote the other, which is why a tap at a ring's visual position missed it on a DPR-3 phone.
+import canvas;
+import text;
+import web;
+
+// ---- the design, in CSS pixels, measured from the page it replaces -------------------------------
+// THE FRAME IS THE VIEWPORT, NOT A DESIGN BOX. A phone is not one size: his is 360x824 of CSS
+// viewport, a small one is 320x568, and a browser's own toolbar changes the height while the page is
+// open. A fixed 360x800 box with the body unable to scroll put the add bar below the bottom of the
+// small screen, where a finger cannot reach it, so W and H are read from the window and the bar is
+// measured from the bottom edge instead of from the top.
+var W: float64 = 360.0;
+var H: float64 = 800.0;
+const MARGIN: float64 = 18.0;
+const HEADER_H: float64 = 118.0;
+const CARD_Y: float64 = 118.0;
+const CARD_H: float64 = 104.0;
+const LIST_TOP: float64 = 236.0;
+const ROW_H: float64 = 74.0;
+const ROW_GAP: float64 = 10.0;
+const BAR_H: float64 = 66.0;
+var BAR_Y: float64 = 697.0;
+var FIELD_Y: float64 = 712.0;
+const FIELD_H: float64 = 52.0;
+// DELETE IS A GESTURE, NOT A BUTTON ON THE ROW. A row slides aside to reveal a strip that says حذف,
+// and only that strip deletes; nothing on a row at rest is destructive. REVEAL_AT is how far the row
+// has to travel before it stays open - a short drag springs back.
+const REVEAL_W: float64 = 78.0;
+const REVEAL_AT: float64 = 40.0;
+const RADIUS: float64 = 16.0;
+
+fn header_bg() -> string { return "#1C5C3C"; }
+fn page_bg() -> string { return "#F4F1E8"; }
+fn card_bg() -> string { return "#FFFDF7"; }
+fn bought_bg() -> string { return "#EFECE1"; }
+fn ink() -> string { return "#1C1E1C"; }
+fn muted() -> string { return "#55594E"; }
+fn track() -> string { return "#E6E2D5"; }
+fn fill_col() -> string { return "#2C7A52"; }
+fn ring_col() -> string { return "#6F7869"; }
+fn strip_bg() -> string { return "#E6E1D2"; }
+fn field_bg() -> string { return "#FBF9F2"; }
+fn field_border() -> string { return "#857F6C"; }
+fn on_header() -> string { return "#FAF8F0"; }
+fn on_header_soft() -> string { return "#D6E6DA"; }
+fn hairline() -> string { return "#D6D1C2"; }
+
+// THE FACE. The page it replaces drew with the browser's own sans, so this asks for the same stack:
+// the device's Arabic face is what shapes the words, and no font travels with the app.
+fn face() -> string { return "'Noto Sans Arabic', system-ui, 'Segoe UI', sans-serif"; }
+
+// ---- state --------------------------------------------------------------------------------------
+struct Item { name: string, cents: int64, bought: bool }
+
+var g_items: Vec<Item> = Vec::new();
+var g_scroll: float64 = 0.0;
+var g_cv: int32 = 0;
+var g_input: int32 = 0; // the DOM input handle, or 0 when the page has none
+var g_down: bool = false;
+var g_down_y: float64 = 0.0;
+var g_down_scroll: float64 = 0.0;
+var g_moved: bool = false;
+var g_down_x: float64 = 0.0;
+var g_open: int64 = -1;      // the row that is slid aside, or -1
+var g_drag_row: int64 = -1;  // the row being dragged right now, or -1
+var g_dx: float64 = 0.0;     // how far it has travelled
+
+// ---- numbers, in the digits the page uses -------------------------------------------------------
+fn ar_digit(d: int64) -> string {
+  if d == 0 { return "٠"; }
+  if d == 1 { return "١"; }
+  if d == 2 { return "٢"; }
+  if d == 3 { return "٣"; }
+  if d == 4 { return "٤"; }
+  if d == 5 { return "٥"; }
+  if d == 6 { return "٦"; }
+  if d == 7 { return "٧"; }
+  if d == 8 { return "٨"; }
+  return "٩";
+}
+
+// Arabic-Indic, most significant first. Zero is one glyph, not an empty string.
+fn ar_num(n: int64) -> string {
+  if n == 0 { return "٠"; }
+  var v = n;
+  var out = "";
+  while v > 0 {
+    out = ar_digit(v % 10) + out;
+    v = v / 10;
+  }
+  return out;
+}
+
+fn two_digits(cents: int64) -> string {
+  let f = cents % 100;
+  if f < 10 { return "٠" + ar_num(f); }
+  return ar_num(f);
+}
+
+// Arabic-Indic with the thousands separator, grouped from the right as the digits are built.
+// Ungrouped, a six-figure total is one unbroken run of glyphs that runs into the progress bar.
+fn ar_grouped(n: int64) -> string {
+  if n == 0 { return "٠"; }
+  var v = n;
+  var out = "";
+  var k: int64 = 0;
+  while v > 0 {
+    if k > 0 && k % 3 == 0 { out = "٬" + out; }
+    out = ar_digit(v % 10) + out;
+    v = v / 10;
+    k += 1;
+  }
+  return out;
+}
+
+// "٣٢.٠٠ ج.م": the page's own shape, two decimals and the currency after the number.
+fn money(cents: int64) -> string {
+  let whole = cents / 100;
+  return ar_grouped(whole) + "." + two_digits(cents) + " ج.م";
+}
+
+fn total_cents() -> int64 {
+  var t: int64 = 0;
+  var i: uint64 = 0;
+  while i < g_items.len() { t = t + g_items[i].cents; i += 1; }
+  return t;
+}
+
+fn bought_count() -> int64 {
+  var n: int64 = 0;
+  var i: uint64 = 0;
+  while i < g_items.len() {
+    if g_items[i].bought { n += 1; }
+    i += 1;
+  }
+  return n;
+}
+
+// ---- the seed list ------------------------------------------------------------------------------
+// Seven items, two of them already bought, totalling ٥٨٤.٢٥ - the state the page opens in.
+fn seed() {
+  g_items.push(Item { name: "لبن", cents: 3200, bought: false });
+  g_items.push(Item { name: "طماطم", cents: 2000, bought: false });
+  g_items.push(Item { name: "فراخ كيلو", cents: 18000, bought: false });
+  g_items.push(Item { name: "شاي العروسة", cents: 4775, bought: false });
+  g_items.push(Item { name: "جبنة رومي", cents: 26000, bought: false });
+  g_items.push(Item { name: "عيش", cents: 1250, bought: true });
+  g_items.push(Item { name: "بيض", cents: 3200, bought: true });
+}
+
+// ---- geometry -----------------------------------------------------------------------------------
+// ---- the frame follows the screen ---------------------------------------------------------------
+// web::width() and web::height() are the viewport, in CSS pixels - the same units every coordinate
+// in this file is in. They were once read by evaluating the JavaScript `innerWidth`/`innerHeight`
+// through the js module's eval; that call is gone, and this file imports neither js nor an escape.
+fn view_w() -> float64 {
+  var w = web::width();
+  if w < 280.0 { w = 280.0; }
+  return w;
+}
+
+fn view_h() -> float64 {
+  var h = web::height();
+  if h < 420.0 { h = 420.0; }
+  return h;
+}
+
+fn layout() {
+  W = view_w();
+  H = view_h();
+  BAR_Y = H - BAR_H;
+  // 15 + a 52 px field in a 66 px bar put the field's bottom edge one pixel below the viewport, which
+  // gave a canvas page that never scrolls a 1 px scroll and a document height of viewport + 1. The
+  // field sits one pixel higher and its bottom edge lands exactly on the viewport's.
+  FIELD_Y = BAR_Y + 14.0;
+}
+
+fn row_h() -> float64 { return ROW_H; }
+fn list_bottom() -> float64 { return BAR_Y; }
+fn list_view_h() -> float64 { return list_bottom() - LIST_TOP; }
+
+fn row_top(i: int64) -> float64 {
+  return LIST_TOP + (i as float64) * (ROW_H + ROW_GAP) - g_scroll;
+}
+
+fn max_scroll() -> float64 {
+  let content = (g_items.len() as float64) * (ROW_H + ROW_GAP) - ROW_GAP;
+  let m = content - list_view_h() + 8.0;
+  if m < 0.0 { return 0.0; }
+  return m;
+}
+
+fn ring_cx() -> float64 { return W - MARGIN - 11.0; }
+fn del_cx() -> float64 { return MARGIN + 21.0; }
+
+// ---- drawing ------------------------------------------------------------------------------------
+fn draw_header() {
+  let c = g_cv;
+  canvas::set_fill(c, header_bg());
+  canvas::fill_rect(c, 0.0, 0.0, W, HEADER_H);
+  canvas::set_text_align(c, "right");
+  canvas::set_text_baseline(c, "alphabetic");
+  canvas::set_fill(c, on_header());
+  canvas::set_font(c, "700 28px " + face());
+  canvas::fill_text(c, "قايمة البيت", W - MARGIN, 52.0);
+  canvas::set_fill(c, on_header_soft());
+  canvas::set_font(c, "400 16px " + face());
+  canvas::fill_text(c, "مشتريات الأسبوع", W - MARGIN, 92.0);
+}
+
+fn draw_card() {
+  let c = g_cv;
+  canvas::set_fill(c, card_bg());
+  canvas::fill_round_rect(c, MARGIN, CARD_Y, W - 2.0 * MARGIN, CARD_H, RADIUS);
+  let right = W - MARGIN - 16.0;
+  canvas::set_text_align(c, "right");
+  canvas::set_fill(c, muted());
+  canvas::set_font(c, "400 15px " + face());
+  canvas::fill_text(c, "المجموع", right, 148.0);
+  canvas::set_fill(c, ink());
+  canvas::set_font(c, "700 26px " + face());
+  canvas::fill_text(c, money(total_cents()), right, 182.0);
+  // THE BAR FILLS FROM THE RIGHT. Every label on this screen is right-aligned, so a bar that grows
+  // towards the left reads to an Arabic eye as one that is draining, not filling. It runs the full
+  // width of the card under the amount, and the count sits on its own line below it, inside the
+  // card instead of against its edge.
+  let bx = MARGIN + 16.0;
+  let bw = W - 2.0 * MARGIN - 32.0;
+  let by = 194.0;
+  let n = bought_count();
+  let total = g_items.len() as int64;
+  // NO ITEMS, NO BAR. A bar with nothing to count draws a track that claims a proportion it does not
+  // have - at zero items a reader sees a grey bar and has to work out that it means nothing, and a
+  // sliver of a track reads as a fill at the wrong end. "٠ من ٠" is the count line's job; the bar's is
+  // to show a fraction, and 0 of 0 is not one.
+  if total > 0 {
+    canvas::set_fill(c, track());
+    canvas::fill_round_rect(c, bx, by, bw, 7.0, 3.5);
+    if n > 0 {
+      let fw = bw * (n as float64) / (total as float64);
+      canvas::set_fill(c, fill_col());
+      canvas::fill_round_rect(c, bx + bw - fw, by, fw, 7.0, 3.5);
+    }
+    canvas::set_fill(c, muted());
+    canvas::set_font(c, "400 12px " + face());
+    canvas::fill_text(c, ar_num(n) + " من " + ar_num(total) + " اتشروا", right, 214.0);
+  }
+}
+
+fn draw_ring(cx: float64, cy: float64) {
+  let c = g_cv;
+  canvas::set_stroke(c, ring_col());
+  canvas::set_line_width(c, 2.5);
+  canvas::begin_path(c);
+  canvas::arc(c, cx, cy, 16.0, 0.0, canvas::TAU);
+  canvas::stroke(c);
+}
+
+fn draw_check(cx: float64, cy: float64) {
+  let c = g_cv;
+  canvas::set_fill(c, fill_col());
+  canvas::begin_path(c);
+  canvas::arc(c, cx, cy, 16.0, 0.0, canvas::TAU);
+  canvas::fill(c);
+  canvas::set_stroke(c, "#FFFFFF");
+  canvas::set_line_width(c, 2.5);
+  canvas::set_line_cap(c, "round");
+  canvas::begin_path(c);
+  canvas::move_to(c, cx - 6.0, cy + 0.5);
+  canvas::line_to(c, cx - 2.0, cy + 5.0);
+  canvas::line_to(c, cx + 6.5, cy - 5.0);
+  canvas::stroke(c);
+}
+
+fn draw_row(it: &Item, top: float64, idx: int64) {
+  let c = g_cv;
+  let cy = top + ROW_H / 2.0;
+  var dx: float64 = 0.0;
+  if g_open == idx || g_drag_row == idx { dx = g_dx; }
+  // THE STRIP IS WHERE THE CROSS WAS, and it only exists while the row is slid aside. Nothing on a
+  // row at rest is destructive, and a red mark on every line reads as a fault to anyone glancing at
+  // the list.
+  if dx > 0.0 {
+    canvas::set_fill(c, strip_bg());
+    canvas::fill_round_rect(c, MARGIN, top, dx + RADIUS, ROW_H, RADIUS);
+    canvas::set_fill(c, muted());
+    canvas::set_text_align(c, "center");
+    canvas::set_text_baseline(c, "alphabetic");
+    canvas::set_font(c, "600 15px " + face());
+    canvas::fill_text(c, "حذف", MARGIN + dx / 2.0, cy + 5.0);
+  }
+  // The row slides inside its own slot: the clip is the slot, so the card's right edge goes under it
+  // rather than over the page's margin.
+  canvas::save(c);
+  canvas::begin_path(c);
+  canvas::rect(c, MARGIN, top, W - 2.0 * MARGIN, ROW_H);
+  canvas::clip(c);
+  canvas::set_fill(c, if it.bought { bought_bg() } else { card_bg() });
+  canvas::fill_round_rect(c, MARGIN + dx, top, W - 2.0 * MARGIN, ROW_H, RADIUS);
+  let text_right = W - MARGIN - 44.0 + dx;
+  canvas::set_text_align(c, "right");
+  canvas::set_text_baseline(c, "alphabetic");
+  canvas::set_font(c, "700 17px " + face());
+  canvas::set_fill(c, if it.bought { muted() } else { ink() });
+  canvas::fill_text(c, it.name, text_right, top + 33.0);
+  if it.bought {
+    // struck through: one line across the words, measured from the same call that drew them
+    let wname = canvas::measure(c, it.name);
+    canvas::set_stroke(c, muted());
+    canvas::set_line_width(c, 1.5);
+    canvas::begin_path(c);
+    canvas::move_to(c, text_right - wname, top + 27.0);
+    canvas::line_to(c, text_right, top + 27.0);
+    canvas::stroke(c);
+  }
+  canvas::set_font(c, "400 12px " + face());
+  canvas::set_fill(c, muted());
+  canvas::fill_text(c, money(it.cents), text_right, top + 57.0);
+  if it.bought { draw_check(ring_cx() + dx, cy); } else { draw_ring(ring_cx() + dx, cy); }
+  canvas::restore(c);
+}
+
+fn draw_list() {
+  let c = g_cv;
+  canvas::save(c);
+  canvas::begin_path(c);
+  canvas::rect(c, 0.0, LIST_TOP - 2.0, W, list_view_h() + 4.0);
+  canvas::clip(c);
+  var i: int64 = 0;
+  while i < (g_items.len() as int64) {
+    let top = row_top(i);
+    if top < list_bottom() && top + ROW_H > LIST_TOP - ROW_H {
+      let it = g_items[i as uint64];
+      draw_row(&it, top, i);
+    }
+    i += 1;
+  }
+  canvas::restore(c);
+}
+
+fn draw_bar() {
+  let c = g_cv;
+  canvas::set_fill(c, card_bg());
+  canvas::fill_rect(c, 0.0, BAR_Y, W, H - BAR_Y);
+  canvas::set_fill(c, hairline());
+  canvas::fill_rect(c, 0.0, BAR_Y, W, 1.0);
+  // the add button, on the left, as the page has it
+  canvas::set_fill(c, header_bg());
+  canvas::fill_round_rect(c, MARGIN, FIELD_Y, 82.0, FIELD_H, 12.0);
+  canvas::set_fill(c, on_header());
+  canvas::set_font(c, "700 16px " + face());
+  canvas::set_text_align(c, "center");
+  canvas::fill_text(c, "أضف", MARGIN + 41.0, FIELD_Y + 33.0);
+}
+
+// THE EMPTY LIST SAYS SO. A list with nothing on it used to be five hundred pixels of blank paper
+// under the total card, which reads as a page that failed to load rather than a list that is done.
+fn draw_empty() {
+  let c = g_cv;
+  canvas::set_text_align(c, "center");
+  canvas::set_fill(c, muted());
+  canvas::set_font(c, "600 17px " + face());
+  canvas::fill_text(c, "مفيش حاجة على القايمة", W / 2.0, LIST_TOP + 46.0);
+  canvas::set_font(c, "400 14px " + face());
+  canvas::fill_text(c, "اكتب اللي محتاجه في الخانة تحت", W / 2.0, LIST_TOP + 74.0);
+}
+
+fn draw() {
+  let c = g_cv;
+  canvas::set_fill(c, page_bg());
+  canvas::fill_rect(c, 0.0, 0.0, W, H);
+  draw_list();
+  draw_header();
+  draw_card();
+  if g_items.len() == 0 { draw_empty(); }
+  draw_bar();
+}
+
+// ---- the DOM field ------------------------------------------------------------------------------
+// Typing is the browser's job, so the field is a real input placed over the drawn one: a canvas
+// cannot take a keyboard on a phone without one, and a field the browser owns is the field that gets
+// the platform's keyboard, its autocorrect and its paste. The app reads its value when أضف is
+// pressed and clears it afterwards.
+// THE PAGE IS 360 BY 800 AND NOTHING ELSE IS ON IT. The canvas is appended to the body by the host,
+// which leaves it an inline element with a baseline gap and a body margin around it - the drawing then
+// sits a few pixels down and to the right of where a finger lands, which is the same class of defect
+// this rebuild exists to remove. So the body is reset and the canvas is given the exact CSS size the
+// drawing was measured in.
+fn setup_page() {
+  let body = web::body();
+  body.set_style("margin", "0");
+  body.set_style("padding", "0");
+  body.set_style("overflow", "hidden");
+  body.set_style("background", "#F4F1E8");
+  // canvas::node is the element behind the handle the program already holds: no selector string
+  // standing in for it, and the right canvas if the page ever has more than one.
+  let c = canvas::node(g_cv);
+  c.set_style("display", "block");
+  // THE FINGER OWNS THE CANVAS. Without this the browser claims a horizontal pan for its own
+  // overscroll/back gesture and cancels the pointer stream, so the swipe that reveals حذف works with
+  // a mouse and does nothing under a thumb - measured: card left edge 18 before and after a touch
+  // drag, 96 (open) with a mouse drag. The page does not scroll, so nothing is lost by taking it.
+  c.set_style("touch-action", "none");
+  c.set_style("width", to_string(W) + "px");
+  c.set_style("height", to_string(H) + "px");
+}
+
+fn make_field() {
+  let i = web::create("input");
+  i.set_attr("type", "text");
+  i.set_attr("id", "qaema-field");
+  i.set_attr("placeholder", "مثال: طماطم ٢٥");
+  i.set_attr("inputmode", "text");
+  i.set_style("position", "absolute");
+  i.set_style("left", "110px");
+  i.set_style("top", "712px");
+  i.set_style("width", "234px");
+  i.set_style("height", "52px");
+  i.set_style("box-sizing", "border-box");
+  i.set_style("border", "1px solid #857F6C");
+  i.set_style("border-radius", "10px");
+  i.set_style("background", "#FBF9F2");
+  i.set_style("color", "#1C1E1C");
+  i.set_style("font", "15px system-ui, 'Noto Sans Arabic', sans-serif");
+  i.set_style("padding", "0 14px");
+  i.set_style("text-align", "right");
+  i.set_style("direction", "rtl");
+  i.set_style("outline", "none");
+  web::body().append(i);
+  g_input = i.h;
+}
+
+// THE FIELD SITS ON THE CANVAS, WHATEVER THE CANVAS'S PAGE OFFSET IS. It used to be pinned at
+// page top 712, which was right only while the canvas began at page 0 and nothing was above it; a
+// prerendered canvas above the app, or any page chrome, put the field somewhere else entirely.
+fn place_field() {
+  let left = MARGIN + 82.0 + 10.0;
+  var width = W - left - MARGIN;
+  if width < 120.0 { width = 120.0; }
+  let c = canvas::node(g_cv);
+  match web::by_id("qaema-field") {
+    some(i) => {
+      i.set_style("left", to_string(c.x() + left) + "px");
+      i.set_style("top", to_string(c.y() + FIELD_Y) + "px");
+      i.set_style("width", to_string(width) + "px");
+    }
+    none => {}
+  }
+}
+
+fn field_text() -> string {
+  if g_input == 0 { return ""; }
+  let v = web::Node { h: g_input };
+  return v.value();
+}
+
+fn field_clear() {
+  if g_input == 0 { return; }
+  let v = web::Node { h: g_input };
+  v.set_value("");
+}
+
+// ---- what the list remembers ---------------------------------------------------------------
+// The list is the whole point of the app, so it is written to the browser's own storage on every
+// change and read back before the seed list is considered: a shopping list that forgets is not one.
+fn items_to_text() -> string {
+  var s = "";
+  var i: uint64 = 0;
+  while i < g_items.len() {
+    let it = g_items[i];
+    s = s + it.name + "|" + to_string(it.cents) + "|";
+    if it.bought { s = s + "1\n"; } else { s = s + "0\n"; }
+    i += 1;
+  }
+  return s;
+}
+
+fn save_items() {
+  let st = web::local_storage();
+  let _ok = st.set("qaema/items", items_to_text());
+}
+
+// "name|cents|bought" per line. Only '|' and newline are split on, and both are single-byte, so a
+// byte-wise scan cannot cut an Arabic name in half.
+fn parse_items(raw: string) -> int64 {
+  var n: int64 = 0;
+  let total = len(raw);
+  var i: uint64 = 0;
+  // (the scan walks bytes; no separate start offset is needed)
+  var name = "";
+  var cents: int64 = 0;
+  var field: int64 = 0;
+  var bad = false;
+  var bought = false;
+  while i <= total {
+    var ch = "";
+    if i < total {
+      ch = match string::slice(raw, i, i + 1) { Ok(v) => { v } Err(e) => { "" } };
+    }
+    if i == total || ch == "\n" {
+      if field == 2 && !bad && len(name) > 0 {
+        g_items.push(Item { name: name, cents: cents, bought: bought });
+        n += 1;
+      }
+      name = ""; cents = 0; field = 0; bad = false; bought = false;
+    } else if ch == "|" {
+      field += 1;
+    } else if field == 0 {
+      name = name + ch;
+    } else if field == 1 {
+      let d = digit_value(ch);
+      if d < 0 { bad = true; } else { cents = cents * 10 + d; }
+    } else {
+      bought = ch == "1";
+    }
+    i += 1;
+  }
+  return n;
+}
+
+// THE KEY EXISTING IS THE SIGNAL, NOT WHAT IT HOLDS. A list the user emptied is stored as an empty
+// string, and "empty string" is also what a first visit finds - so seeding on an empty string cannot
+// tell the two apart, and it made the seventh tap of the cross pointless: the next page load put the
+// seven demo items back. The key's presence is what says "this person has a list"; its contents being
+// empty is a list with nothing on it, which is a state worth keeping.
+fn load_items() -> bool {
+  let st = web::local_storage();
+  match st.get("qaema/items") {
+    some(raw) => {
+      let n = parse_items(raw);
+      if n > 0 { sort_items(); }
+      return true;
+    }
+    none => { return false; }
+  }
+}
+
+// ---- adding ------------------------------------------------------------------------------------
+// "طماطم ٢٥": the name is everything before the last space, the price is the last word. Arabic-Indic
+// digits and Latin ones both parse, and a decimal point is honoured, because a person types both on
+// a phone keyboard.
+fn digit_value(ch: string) -> int64 {
+  if ch == "٠" || ch == "0" { return 0; }
+  if ch == "١" || ch == "1" { return 1; }
+  if ch == "٢" || ch == "2" { return 2; }
+  if ch == "٣" || ch == "3" { return 3; }
+  if ch == "٤" || ch == "4" { return 4; }
+  if ch == "٥" || ch == "5" { return 5; }
+  if ch == "٦" || ch == "6" { return 6; }
+  if ch == "٧" || ch == "7" { return 7; }
+  if ch == "٨" || ch == "8" { return 8; }
+  if ch == "٩" || ch == "9" { return 9; }
+  return 0 - 1;
+}
+
+fn is_digitish(ch: string) -> bool { return digit_value(ch) >= 0 || ch == "."; }
+
+fn parse_cents(s: string) -> int64 {
+  var whole: int64 = 0;
+  var frac: int64 = 0;
+  var seen_dot = false;
+  var frac_n: int64 = 0;
+  var ok = true;
+  var i: uint64 = 0;
+  while i < len(s) {
+    let ch = match string::slice(s, i, i + 1) { Ok(v) => { v } Err(e) => { "" } };
+    if ch == "." {
+      if seen_dot { ok = false; }
+      seen_dot = true;
+    } else {
+      let d = digit_value(ch);
+      if d < 0 { ok = false; } else if seen_dot {
+        if frac_n < 2 { frac = frac * 10 + d; frac_n += 1; }
+      } else {
+        whole = whole * 10 + d;
+      }
+    }
+    i += 1;
+  }
+  if !ok { return 0 - 1; }
+  if frac_n == 1 { frac = frac * 10; }
+  return whole * 100 + frac;
+}
+
+fn add_from_field() {
+  let raw = field_text();
+  if text::is_blank(raw) { return; }
+  // "طماطم ٢٥": the price is the last word, the name is everything before it, so a name with a
+  // space in it (شاي العروسة) still adds.
+  let ws = text::words(raw);
+  if ws.len() < 2 { return; }
+  let last = ws.len() - 1;
+  let price = ws[last];
+  var name = "";
+  var i: uint64 = 0;
+  while i < last {
+    if i > 0 { name = name + " "; }
+    name = name + ws[i];
+    i += 1;
+  }
+  let cents = parse_cents(price);
+  if cents < 0 { return; }
+  g_items.push(Item { name: name, cents: cents, bought: false });
+  sort_items();
+  field_clear();
+  save_items();
+  g_scroll = max_scroll();
+  draw();
+}
+
+// ---- interaction --------------------------------------------------------------------------------
+// A bought item goes to the bottom, which is what the page does and what makes the list read as two
+// groups without a heading: what is left to buy, then what is done.
+fn toggle(i: int64) {
+  let it = g_items[i as uint64];
+  let was = it.bought;
+  g_items[i as uint64] = Item { name: it.name, cents: it.cents, bought: !was };
+  sort_items();
+  save_items();
+  draw();
+}
+
+// Stable order: what is left to buy, then what is done, each in the order it was added. One
+// function because every change to the list has to end in this order - an item added while some are
+// bought used to land under the bought ones, which breaks the only heading this list has.
+fn sort_items() {
+  var out: Vec<Item> = Vec::new();
+  var k: uint64 = 0;
+  while k < g_items.len() {
+    if !g_items[k].bought { out.push(g_items[k]); }
+    k += 1;
+  }
+  k = 0;
+  while k < g_items.len() {
+    if g_items[k].bought { out.push(g_items[k]); }
+    k += 1;
+  }
+  g_items = out;
+}
+
+fn remove_at(i: int64) {
+  var out: Vec<Item> = Vec::new();
+  var k: uint64 = 0;
+  while k < g_items.len() {
+    if (k as int64) != i { out.push(g_items[k]); }
+    k += 1;
+  }
+  g_items = out;
+  save_items();
+  if g_scroll > max_scroll() { g_scroll = max_scroll(); }
+  draw();
+}
+
+fn row_at(y: float64) -> int64 {
+  if y < LIST_TOP || y > list_bottom() { return 0 - 1; }
+  var i: int64 = 0;
+  while i < (g_items.len() as int64) {
+    let top = row_top(i);
+    if y >= top && y < top + ROW_H { return i; }
+    i += 1;
+  }
+  return 0 - 1;
+}
+
+fn on_down() {
+  let x = canvas::ev_num(g_cv, "x");
+  let y = canvas::ev_num(g_cv, "y");
+  g_down = true;
+  g_moved = false;
+  g_down_y = y;
+  g_down_x = x;
+  g_down_scroll = g_scroll;
+  // A ROW THAT IS OPEN OWNS THE NEXT TAP: the strip deletes, anywhere else closes the row and does
+  // nothing else - so no tap on this page can delete a row the person did not open first.
+  if g_open >= 0 {
+    let open_top = row_top(g_open);
+    if x >= MARGIN && x <= MARGIN + REVEAL_W && y >= open_top && y <= open_top + ROW_H {
+      let target = g_open;
+      g_open = -1;
+      g_dx = 0.0;
+      remove_at(target);
+      g_down = false;
+      return;
+    }
+    g_open = -1;
+    g_dx = 0.0;
+    draw();
+    g_down = false;
+    return;
+  }
+  // the add button first: it is outside the list and must not start a drag
+  if y >= FIELD_Y && y <= FIELD_Y + FIELD_H && x >= MARGIN && x <= MARGIN + 82.0 {
+    add_from_field();
+    g_down = false;
+    return;
+  }
+  let i = row_at(y);
+  if i < 0 { return; }
+  let cy = row_top(i) + ROW_H / 2.0;
+  let dx_ring = x - ring_cx();
+  let dy_ring = y - cy;
+  if dx_ring * dx_ring + dy_ring * dy_ring <= 24.0 * 24.0 {
+    toggle(i);
+    g_down = false;
+    return;
+  }
+}
+
+fn on_move() {
+  if !g_down { return; }
+  let x = canvas::ev_num(g_cv, "x");
+  let y = canvas::ev_num(g_cv, "y");
+  let dx = x - g_down_x;
+  let dy = y - g_down_y;
+  var ady = dy;
+  if ady < 0.0 { ady = 0.0 - ady; }
+  var adx = dx;
+  if adx < 0.0 { adx = 0.0 - adx; }
+  // WHICH GESTURE IS IT, decided once on the first movement: mostly horizontal on a row slides that
+  // row aside, anything else scrolls the list. A vertical scroll that starts on a row must never be
+  // read as a delete - that was the old control's worst case.
+  if g_drag_row < 0 && !g_moved {
+    if adx > 6.0 || ady > 6.0 {
+      g_moved = true;
+      if adx > 6.0 && adx > ady {
+        let i = row_at(g_down_y);
+        if i >= 0 { g_drag_row = i; }
+      }
+    }
+  }
+  if g_drag_row >= 0 {
+    var v = dx;
+    if v < 0.0 { v = 0.0; }
+    if v > REVEAL_W { v = REVEAL_W; }
+    g_dx = v;
+    draw();
+    return;
+  }
+  if !g_moved { return; }
+  var s = g_down_scroll - dy;
+  if s < 0.0 { s = 0.0; }
+  if s > max_scroll() { s = max_scroll(); }
+  if s != g_scroll { g_scroll = s; draw(); }
+}
+
+fn on_up() {
+  if g_drag_row >= 0 {
+    if g_dx >= REVEAL_AT {
+      g_open = g_drag_row;
+      g_dx = REVEAL_W;
+    } else {
+      g_open = -1;
+      g_dx = 0.0;
+    }
+    g_drag_row = -1;
+    draw();
+  }
+  g_down = false;
+  g_moved = false;
+}
+
+fn on_wheel() {
+  let dy = canvas::ev_num(g_cv, "dy");
+  var s = g_scroll + dy;
+  if s < 0.0 { s = 0.0; }
+  if s > max_scroll() { s = max_scroll(); }
+  if s != g_scroll { g_scroll = s; draw(); }
+}
+
+// The browser's toolbar slides away, the phone is turned, a keyboard opens: the frame is measured
+// again and the canvas is resized to it, so the add bar stays on the screen.
+fn on_resize(e: web::Event) {
+  layout();
+  canvas::resize(g_cv, W as int32, H as int32);
+  setup_page();
+  place_field();
+  if g_scroll > max_scroll() { g_scroll = max_scroll(); }
+  draw();
+}
+
+fn main() {
+  layout();
+  g_cv = canvas::create(W as int32, H as int32);
+  canvas::mount(g_cv);
+  setup_page();
+  canvas::on(g_cv, "pointerdown", on_down);
+  canvas::on(g_cv, "pointermove", on_move);
+  canvas::on(g_cv, "pointerup", on_up);
+  canvas::on(g_cv, "pointercancel", on_up);
+  canvas::on(g_cv, "wheel", on_wheel);
+  make_field();
+  if !load_items() { seed(); save_items(); }
+  place_field();
+  let _resize = web::on(web::window(), "resize", on_resize);
+  draw();
+  print("qaema ready: " + to_string(W as int64) + "x" + to_string(H as int64) + " items=" + to_string(g_items.len() as int64));
+}

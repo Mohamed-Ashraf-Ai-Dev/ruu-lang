@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Two canvases on one page, and the point of canvas::node: a program that holds a canvas handle can
+// reach that exact element through web::, whatever else is on the page. web::query("canvas") cannot
+// do this - it answers the first canvas every time, which is why the handle bridge exists.
+import canvas;
+import web;
+
+fn main() {
+  let c1 = canvas::create(200, 120);
+  canvas::mount(c1);
+  let c2 = canvas::create(200, 120);
+  canvas::mount(c2);
+  canvas::set_fill(c1, "#1C5C3C");
+  canvas::fill_rect(c1, 0.0, 0.0, 200.0, 120.0);
+  canvas::set_fill(c2, "#A83E30");
+  canvas::fill_rect(c2, 0.0, 0.0, 200.0, 120.0);
+
+  // By handle: each canvas gets its own marker, so a mixed-up bridge shows up as the wrong colour
+  // of border on the wrong rectangle.
+  let n1 = canvas::node(c1);
+  n1.set_style("border", "2px solid #888888");
+  n1.set_attr("data-which", "first");
+  let n2 = canvas::node(c2);
+  n2.set_style("border", "6px solid #000000");
+  n2.set_attr("data-which", "second");
+  // The canvas's own rect through the same node: what the second canvas's y is, and a width write.
+  n2.set_style("margin-left", to_string(n2.x()) + "px");
+  n2.set_attr("data-y", to_string(n2.y()));
+
+  // The call this replaces. It answers the first canvas, not the one the program meant.
+  let by_query = web::query("canvas") ?? web::root();
+  by_query.set_attr("data-by-query", "first-only");
+  print("two_canvas: ok");
+}

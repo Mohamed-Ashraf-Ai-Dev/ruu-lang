@@ -86,6 +86,37 @@ values, struct fields, closure environments or most values passed to a function,
 linear over 20,000 rounds; it was 28 KB before the Vec drop fixes). The 2 GiB wasm memory cap bounds it at tens of thousands of navigations on the lab; fixes for the other owned values are pending. Effect slots are reused after their
 owner re-runs.
 
+## Scrolling: a DOM-flow page scrolls, a canvas page does not
+
+A page built out of `ui` elements is an ordinary document. It is as tall as its content, the browser
+scrolls it, and nothing in the template sets a fixed height or `overflow: hidden` - so a page with
+more content than the viewport is reachable by scrolling, by finger as well as by script.
+
+Measured on `examples/site/shop` (front page, 1185 px of content), `document.scrollingElement`:
+
+| viewport | scrollHeight | clientHeight | scrollTo(0,500) lands at |
+|---|---|---|---|
+| 320x568 | 1185 | 568 | 500 (max is 617) |
+| 360x824 | 1185 | 824 | 361 (max is 361) |
+| 412x915 | 1117 | 915 | 202 (max is 202) |
+
+A twelve-step touch drag on the same page at 320x568 took `scrollY` from 0 to 513, and the
+"Add to cart" buttons that were below the fold came up with it and took the tap. `shop/contact` at
+320x568 is the same story: 697 px of document in a 568 px viewport, scrolling to exactly 129.
+
+A canvas page is the opposite, by design. The program sizes its canvas to the viewport and draws
+inside that box, so there is nothing below the fold and nothing to scroll: `examples/site/qaema` at
+360x824 reports `scrollHeight` 825 on an 824 viewport - one pixel, the canvas's own baseline gap,
+which its `setup_page` removes - with the canvas exactly the viewport and the add bar drawn against
+the viewport's bottom edge. If a canvas page scrolls, the program is drawing outside its box; if a
+canvas page's controls cannot be reached, the frame is bigger than the viewport it was drawn for.
+
+So do not give a `ui` page a fixed height or `overflow: hidden` to make it "fit the phone". That is
+exactly how a canvas app's add bar ended up below the bottom of a 320x568 screen: the frame was
+360x800 and the body could not scroll, so the last 66 px of the page were a place no finger could
+reach. A page that grows should be allowed to grow; a page that draws should measure the viewport it
+is in.
+
 ## Keyed lists, canvases and charts inside pages
 
 - `ui::each_keyed(parent, items, key, render)`: one row per key. A row is built once and kept

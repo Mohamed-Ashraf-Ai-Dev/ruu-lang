@@ -22,6 +22,7 @@
 // says so once on stderr and counts it, so the cost is visible where it is paid.
 
 import pixelsink;
+import web;
 
 extern "js" fn c2d_create(w: int32, h: int32) -> int32;
 extern "js" fn c2d_create_ex(w: int32, h: int32, alpha: bool, will_read: bool) -> int32;
@@ -122,6 +123,7 @@ extern "js" fn c2d_ev_str(c: int32, k: string) -> string;
 extern "js" fn c2d_raf(f: fn(float64)) -> int32;
 extern "js" fn c2d_cancel_raf(id: int32);
 extern "js" fn c2d_now() -> float64;
+extern "js" fn c2d_web_node(c: int32) -> int32;
 
 pub const PI: float64 = 3.141592653589793;
 pub const TAU: float64 = 6.283185307179586;
@@ -135,6 +137,14 @@ pub fn create(w: int32, h: int32) -> int32 { return c2d_create(w, h); }
 pub fn create_with(w: int32, h: int32, alpha: bool, will_read: bool) -> int32 { return c2d_create_ex(w, h, alpha, will_read); }
 // Puts the canvas at the end of the page's UI area.
 pub fn mount(c: int32) { ui_append(0, c); }
+
+// The DOM node behind a canvas, so a program that already holds the canvas can style it, size it or
+// listen on it through `web::` instead of looking it up by a selector string. Two canvases on a page
+// is why this exists: web::query("canvas") answers the first one whatever canvas the program meant.
+// A canvas handle and a web handle are separate tables, so this is a bridge, not a cast.
+pub fn node(c: int32) -> web::Node {
+  return web::Node { h: c2d_web_node(c) };
+}
 pub fn mount_in(parent: int32, c: int32) { ui_append(parent, c); }
 pub fn style(c: int32, name: string, value: string) { ui_set_style(c, name, value); }
 pub fn release(h: int32) { c2d_release(h); }

@@ -7,6 +7,11 @@ import { spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
 import { compileFileToIr } from '../compiler/ir/run.js';
 
+// WHAT THIS SWEEP DOES AND DOES NOT PROVE: it walks tests/fixtures/std_audit, so the files run
+// without being named by any test, and it asserts that the interpreter and the js backend agree on
+// stdout, exit status and trap position. It asserts no cost and no leak - a fixture here that was
+// written to guard a number would need a counter, not this comparison. See tests/fixtures/README.md.
+//
 // Stdlib audit: every std function that earlier had no direct test, or only appeared in a
 // documentation example, is called here by a Ruu program that runs on the interpreter AND on
 // the js backend. The two must agree on stdout, exit status and trap position. Programs that

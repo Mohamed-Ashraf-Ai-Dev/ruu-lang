@@ -119,3 +119,53 @@ The cache lives where the vendored archives live: `RUU_CACHE_DIR` if set, else
   a library that needs a package's headers has to vendor them in `files` like any other file.
 - **Only when the program declares an `extern "C"`.** A project that names a library but calls no C
   does not pay for it: the library is not built.
+
+## Adding an existing library in one command
+
+`ruu add --c` binds a C library that is already built - a system library, or an archive in the
+project - in one step. Before it, three things had to be done by hand and two of them could be
+wrong in a way that still compiled: find the archive, write one `extern "C"` line per symbol, and
+remember `--link` on every build.
+
+```sh
+$ ruu add --c=z --symbols=zlib.binding
+bound 2 symbols from /usr/lib/x86_64-linux-gnu/libz.a
+every symbol is exported by the archive (checked with nm -g --defined-only)
+wrote c/z/mod.ruu
+ruu.json: modules += "c", link += "/usr/lib/x86_64-linux-gnu/libz.a"
+```
+
+The binding file is one line per symbol, `#` starting a comment:
+
+```text
+# what this project uses of zlib
+zlibVersion: borrowed string()
+crc32: uint64(crc: uint64, buf: bytes(len), len: uint32)
+```
+
+The type spellings are the ones `docs/C_ABI.md` documents for `extern "C"`, so the module it writes
+is the module a person would have written: `c/<name>/mod.ruu`, one `pub extern "C"` per line, called
+as `z::crc32(...)` inside `unsafe { }`. `--symbol='crc32: uint64(...)'` binds one symbol without a
+file, and the command is idempotent - re-running it rewrites the module and the manifest entry.
+
+**It does not parse C headers, on purpose.** A header parser is a compiler: macros, typedef chains,
+conditional compilation and a hundred small judgements per file. A command that half-parses C
+produces a wrong binding that compiles, which is the worst outcome available because it looks like it
+worked. So the signatures come from the binding file, and everything the command adds on top -
+resolving the library, proving each symbol is really exported, writing the module, wiring the
+manifest - is the part a person should not have to do twice.
+
+The two refusals name what is missing, because they are what a person actually hits:
+
+```text
+ruu add --c: no C library named 'nosuchlibxyz' was found
+  looked for libnosuchlibxyz.a in: /tmp/zp/c/nosuchlibxyz/libnosuchlibxyz.a, /usr/lib/x86_64-linux-gnu/libnosuchlibxyz.a, ...
+  pass the path of the archive instead, as ruu add --c=./vendor/libfoo.a
+
+ruu add --c: /usr/lib/x86_64-linux-gnu/libz.a does not export this symbol: not_in_zlib
+  the archive defines 106 symbols; 'nm -g --defined-only /usr/lib/x86_64-linux-gnu/libz.a' lists them
+```
+
+A shared object is refused rather than half-supported: the llvm backend links archives, and a `.so`
+belongs to `ffi::open` at run time (`docs/C_ABI.md`, step 2). `"link"` in `ruu.json` is the list the
+build appends to `--link`, so a project that has run the command builds with no flags at all.

@@ -1032,6 +1032,133 @@ prefix, suffix or separator is `none`, never an error.
 `count_where`, `position`, `chunks`, `sum_float`, `min_float`, `max_float`. The last two give
 `none` for an empty Vec. `examples/lib/text_vecs.ruu` uses every function.
 
+## Bundled Ruu modules: `agents`, `agents_http`, `agents_replay`
+
+`agents` is the conversation a program keeps and the one call that advances it. It imports nothing, so
+a program that brings its own model client never links a network stack it does not use - and on js and
+wasm a network dependency is one a program may not have.
+
+```ruu check
+import agents;
+
+fn canned(c: &agents::Conversation) -> Result<agents::Reply> {
+  return core::ok(agents::reply("the answer is 42"));
+}
+
+fn main() -> Result<()> {
+  var c = agents::new("you are terse");
+  agents::user(&mut c, "what is the answer?");
+  let text = agents::complete(&mut c, canned)?;
+  print(text);
+  print(to_string(agents::len(&c)));
+  return core::ok(());
+}
+```
+
+THE CLIENT IS A PARAMETER: `complete(&mut c, client)` takes `fn(&Conversation) -> Result<Reply>`, and
+that signature is the whole contract - the client sees the conversation and returns a reply, and can do
+nothing else. Four reasons, and the first two are the ones that matter:
+
+- A provider changes - a URL, a JSON shape, an auth header - and the change lands in one small function,
+  not in the program and not in this module.
+- A client with state (a retry count, a cache) is a closure that captures it, so the language already
+  covers the case a trait object would be reached for - and a trait object over an enum does not build
+  on llvm or wasm today, so a core library built on one would be a library with two backends missing.
+- Every path, the failure path included, is driven by a canned function with no network and no key.
+- A program can keep several clients and pick one per call.
+
+`complete` appends the assistant turn itself on success, so the history a program keeps cannot drift
+from the calls it made. On a failure it appends NOTHING and returns the client's error unchanged: a
+conversation that recorded a reply it never got would replay as a different run.
+
+`history(&c)` gives a `Vec<agents::Message>` (`role` and `text`, both public), `role_name(r)` gives the
+word for a role, `transcript(&c)` renders the conversation one turn a line for a person, and
+`prompt(&c)` renders the same conversation on ONE line - which is what a replay step records, because a
+replay line is `<kind>\t<payload>\t<result>` and a tab or a newline in a field is refused by the format.
+A model answers in paragraphs, so `agents_replay` escapes backslash, tab and newline on the way into a
+step and unescapes on the way out (`agents_replay::escape` / `unescape`), and the round trip is
+byte-identical: a three-paragraph reply with a tab in it replays exactly.
+
+`agents_http::client(url)` is the one client that uses the network: it posts `agents::prompt(c)` as
+text/plain and hands back the body as both the reply text and the raw body. That is deliberate - every
+hosted provider wants a JSON request and a JSON reply, and encoding one here would be a client that is
+wrong for every provider at once. It is the worked example a provider module is written from.
+
+`agents_replay` is the pair that makes an agent run deterministic, and it is why this library can be
+tested with no model at all: `record_client(session, inner)` runs a real client and records the
+conversation it saw and the reply it got, one step per model call; `replay_client(session)` answers
+from the transcript and calls nothing. A replay that diverges - a different conversation at that step,
+a step the transcript does not have, a transcript with steps the run never asked for - fails with the
+step named (`replay::diverged`, `replay::short`, `replay::extra`), because a replay that tolerated a
+mismatch would be a test that passes for the wrong run.
+
+WHAT THIS DOES NOT DO, so nobody assumes it is broken rather than absent: no streaming - the HTTP client
+returns a whole body, and a streamed reply is a client that writes its own transport. Tool calling
+lives next door in `tools` (below), because a program that only wants to talk to a model should not
+link a registry.
+
+## Bundled Ruu modules: `tools`
+
+`tools` is the registry a model's tool calls run against, and the loop that runs them. It imports
+`agents` and never the other way, so the conversation type stays the base and a program that does not
+use tools never links this module.
+
+```ruu check
+import agents;
+import tools;
+
+fn add_run(args: string) -> Result<string> {
+  let v = json::parse(args)?;
+  let a = json::as_int(json::get(v, "a") ?? json::int(0))?;
+  let b = json::as_int(json::get(v, "b") ?? json::int(0))?;
+  return core::ok(to_string(a + b));
+}
+
+fn scripted(c: &agents::Conversation) -> Result<agents::Reply> {
+  if agents::len(c) == 1 {
+    var calls: Vec<agents::ToolCall> = Vec::new();
+    calls.push(agents::call("add", "\{\"a\":2,\"b\":40\}"));
+    return core::ok(agents::reply_calls("", calls));
+  }
+  return core::ok(agents::reply("the answer is 42"));
+}
+
+fn main() -> Result<()> {
+  var reg = tools::new();
+  tools::add(&mut reg, tools::tool("add", "add two integers", "SCHEMA", add_run));
+  var c = agents::new("be brief");
+  agents::user(&mut c, "what is 2 + 40?");
+  let answer = tools::run(&mut c, scripted, &reg, 4)?;
+  print(answer);
+  return core::ok(());
+}
+```
+
+ONE SHARED HANDLER SIGNATURE, AND IT IS THE WHOLE DESIGN: every handler is
+`fn(string) -> Result<string>` - the arguments arrive as the provider wrote them, the result leaves as
+text - so a registry is a `Vec<Tool>` whatever the tools' parameter structs are, and dispatch is a
+lookup by name. No trait object, which matters because a trait object over an enum does not build on
+llvm or wasm. The typed-ness lives inside each handler, where the checker still enforces it: a handler
+parses its own arguments with `json::` and calls its own function with a real struct. `agent_tool`
+builds the schema from that same struct, so the schema and the handler cannot drift.
+
+THE LOOP IS BOUNDED, and that is not a nicety: a loop with no bound is a hang, and a hang in an agent
+library is the worst failure shape there is because it looks like a slow model. `run(c, client,
+registry, max_steps)` refuses when the budget runs out and NAMES THE LAST CALL it made, and a tool that
+is not registered is refused with the list of what is registered - because a model calling a tool that
+does not exist is the most common failure in a loop, and "no such tool" alone leaves the reader
+guessing between a typo and a tool that was never added.
+
+EVERY TOOL CALL AND EVERY RESULT LANDS IN THE CONVERSATION as its own `Role::Tool` turn, which is what
+makes a recorded run replay end to end: a model call, a tool call, the tool's result, the next model
+call. `agents_replay` records the whole reply - its text and the calls it asked for - so a replay sees
+the same turns the model did. What a replay does NOT do is skip the tool: the handler runs again,
+because the transcript records what the model said, not what the tool did. Replaying with the real
+registry runs the real tool, so replaying a run that charged a card charges the card again; that is why
+`tools::all` exists and `tools_replay::stub_registry` builds a registry from it whose every handler
+answers with a recorded marker and calls nothing. A tool that touches no world needs no stub, and
+proves itself deterministic by producing the same turn twice.
+
 ## Bundled Ruu modules: `fmath`, `colls`
 
 Two more plain-Ruu libraries (`import fmath;`, `import colls;`), identical on all four backends.
