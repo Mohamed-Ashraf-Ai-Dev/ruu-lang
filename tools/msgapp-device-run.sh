@@ -29,6 +29,16 @@ if [ ! -f "${EXAMPLE%/}/ruu.json" ]; then
 fi
 
 alive() { [ -n "$($ADB shell pidof "$PKG" 2>/dev/null | tr -d '\r')" ]; }
+# THE APP'S OWN THREAD IS SAVED, NOT JUST THE LAST 60 LINES OF EVERYTHING. Run 52604769446 waited
+# sixty seconds for a state line, failed, and its evidence carried only a 60-line tail of the whole
+# buffer taken after the wait - so the app's own lines had scrolled out and nothing in the artifact said
+# whether the wrapper ever reached onCreate. The filtered buffer is written to $OUT/app.log before any
+# verdict, and the unfiltered one too, so the artifact can answer "where did it stop" without another
+# device run.
+save_app_log() {
+  $ADB logcat -d -s Ruu:I AndroidRuntime:E ActivityTaskManager:I ActivityManager:I 2>/dev/null > "$OUT/app.log"
+  $ADB logcat -d 2>/dev/null > "$OUT/logcat.txt"
+}
 tail_logcat() { $ADB logcat -d -t 400 2>/dev/null | tail -60; }
 
 if ! $ADB install -r "$APK" > "$OUT/install.log" 2>&1; then
@@ -56,6 +66,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
   if alive; then up=yes; break; fi
 done
 if [ -z "$up" ]; then
+  save_app_log
   echo "FAIL the APK installed but the app did not come up: package $PKG has no process ten seconds after launch"
   echo "== am start said:"; cat "$OUT/launch.log" 2>/dev/null
   echo "== logcat, last 60 lines:"; tail_logcat
@@ -94,6 +105,7 @@ while [ "$waited" -lt "$FIRST_FRAME_WAIT" ]; do
   sleep 1; waited=$((waited + 1))
 done
 if [ -z "$S0" ]; then
+  save_app_log
   echo "FAIL the app has a process but printed no state line in ${FIRST_FRAME_WAIT}s, so it never drew a frame"
   echo "== logcat, last 60 lines:"; tail_logcat
   exit 1
