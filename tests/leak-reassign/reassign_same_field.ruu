@@ -1,0 +1,17 @@
+// The new value's field is the OLD value's own block: `b = Box { s: b.s }`. Freeing the old value
+// before the new one is stored would free the bytes the new value points at, so the field is
+// compared against the string the block was built from and a mismatch prints "x". At 09704179d the
+// emitter copies the field before the free when the source dies at the store, so this row's answer
+// is already right there; it is here to keep it right, and its block count is what the reassignment
+// free costs (2.00 / 14.00 after the conservative skip, 1.00 / 8.00 before it).
+struct Box { s: string }
+fn main() {
+  var i: int64 = 0;
+  while (i < 2000) {
+    var b: Box = Box { s: "k" + to_string(i) };
+    b = Box { s: b.s };
+    if (b.s != "k" + to_string(i)) { print("x"); }
+    i = i + 1;
+  }
+  print("done");
+}

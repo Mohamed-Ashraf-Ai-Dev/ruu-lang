@@ -1,0 +1,16 @@
+// A struct binding reassigned over a field that holds a STATIC string. The old value's field is a
+// pointer into the program's own bytes, and the reassignment must not free it: freeing it is
+// munmap_chunk(): invalid pointer, not a leak. Red at 1f71fbc14, where the reassignment passed
+// neither exitPath nor a flag map to emitStructFieldFrees and so freed every string field
+// unconditionally.
+struct Box { s: string }
+fn main() {
+  var i: int64 = 0;
+  while (i < 2000) {
+    var b: Box = Box { s: "z" };
+    b = Box { s: "y" };
+    if (b.s == "") { print("x"); }
+    i = i + 1;
+  }
+  print("done");
+}

@@ -11607,7 +11607,18 @@ class FnGen {
       if (slot && slot.varOwnFields && p.lty === 'ptr' && localTarget) {
         const old = this.reg();
         this.ins(`  ${old} = load ptr, ptr ${p.addr}`);
-        this.emitStructFieldFrees(old, slot.varOwnFields);
+        // THE OLD VALUE'S STRING FIELDS ARE NOT FREED HERE WITHOUT A FLAG THAT SAYS THE OLD VALUE
+        // OWNED THEM. The exit-free path asks the per-field flag (emitStructFieldFrees with exitPath
+        // and a fillFlags map), because a string field may hold a static literal - a pointer into the
+        // program's own bytes - and freeing that is an abort, not a leak. This path passed neither, so
+        // it freed every string field unconditionally: `var b: Box = Box { s: "z" }; b = Box { s: "y" };`
+        // died with munmap_chunk(): invalid pointer. The flags do not exist for a binding that is
+        // reassigned as a whole (the flag block is created only when it is not), so exitPath is passed
+        // with no map and the guarded branch skips the string fields. That is the conservative
+        // direction on purpose: a missed free is a leak with a number on it, a wrong free is an abort
+        // on a correct program. The follow-up row is "the field flag is not maintained across
+        // whole-struct stores", which would let this path free the old heap field as well.
+        this.emitStructFieldFrees(old, slot.varOwnFields, true);
         this.ins(`  call void @ruu_rt_free(ptr ${old})`);
       }
     }

@@ -1,0 +1,16 @@
+// The same reassignment where the value it replaces holds a HEAP string. The conservative rule
+// (skip the string fields when there is no flag) leaves that block unfreed, and this row is the
+// number it costs: 1.00 block more per reassignment than the tree that freed it unconditionally.
+// The follow-up row is "the field flag is not maintained across whole-struct stores", which would
+// let this path free it again with the flag as its proof.
+struct Box { s: string }
+fn main() {
+  var i: int64 = 0;
+  while (i < 2000) {
+    var b: Box = Box { s: "k" + to_string(i) };
+    b = Box { s: "y" };
+    if (b.s == "") { print("x"); }
+    i = i + 1;
+  }
+  print("done");
+}

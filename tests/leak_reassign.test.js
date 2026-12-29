@@ -88,6 +88,27 @@ test('the value an assignment replaces is freed, on all three shapes that produc
     // block the binding still holds when it dies. Measured at 1.00 blocks / 4.80 B an iteration on
     // a tree without the store's free, on all three.
     str_var_lit: { blocks: 0, bytes: 0, out: ['1999', '3999'] },
+
+    // A WHOLE-STRUCT REASSIGNMENT FREED A STATIC FIELD AND ABORTED THE PROGRAM. `var b: Box = Box { s:
+    // "z" }; b = Box { s: "y" };` died with munmap_chunk(): invalid pointer at 1f71fbc14: the
+    // reassignment called emitStructFieldFrees with neither exitPath nor a flag map, so a `string`
+    // field fell through to the unconditional free and the old value's field was a pointer into the
+    // program's own bytes. The exit path asks the per-field flag for exactly this reason. The flags
+    // are not created for a binding reassigned as a whole, so the fix passes exitPath and no map and
+    // the string fields are SKIPPED - the conservative direction, because a missed free is a leak
+    // with a number and a wrong free is an abort on a correct program.
+    reassign_static_field: { blocks: 1, bytes: 8, out: ['done', 'done'] },
+    // What the skip costs, measured rather than argued: the same reassignment over a HEAP string
+    // leaves that block behind, 1.00 block / 8.00 B more than the tree that freed it. The follow-up
+    // row is "the field flag is not maintained across whole-struct stores", which would let this
+    // path free it again with the flag as its proof.
+    reassign_heap_field: { blocks: 2, bytes: 14, out: ['done', 'done'] },
+    // The new value's field is the old value's own block. At 09704179d the emitter copies that field
+    // before the free when the source dies at the store, so the ANSWER here is already right and this
+    // row does not go red on it - I checked, and the earlier wrong-answer observation came from a
+    // different shape at 1f71fbc14, not from this fixture. What the row pins is that the copy stays
+    // (the output assertion) and what the reassignment free costs (the block count).
+    reassign_same_field: { blocks: 2, bytes: 14, out: ['done', 'done'] },
     str_var_call: { blocks: 0, bytes: 0, out: ['1999', '3999'] },
     str_loop_var_lit: { blocks: 0, bytes: 0, out: ['6890', '14890'] },
     // The row the exit path got wrong: the slot holds the caller's parameter when the function
@@ -107,3 +128,4 @@ test('the value an assignment replaces is freed, on all three shapes that produc
     assert.deepEqual(got.out, want.out, `${name}: printed ${JSON.stringify(got.out)} want ${JSON.stringify(want.out)} - a free of the wrong block shows up here first`);
   }
 });
+
