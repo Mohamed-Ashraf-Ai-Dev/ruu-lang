@@ -16,7 +16,14 @@
 # font-sha256 calt    c298e1f150a3f684f3493d8f2669fa5ce8072df866700792d633de75ca626ea8
 # font-sha256 dflt    8dc3400653ac449128b0d6ae082d8ef58f462d452f580e832c7eb9bbcce3951b
 # font-sha256 nest    82849857390f01f501bdaa8467792505bfdf25bfeb7c1f68e418f1ea16f2d1c8
+# font-sha256 nestoor ccb787c6e058749be8cceb222c6c2367cd1ae24bdd2c24df5d6bb3fa2096cd68
+# NEST_OOR - the NEST shape with the second record at sequence index 3 on a three-glyph
+#   input: out of range until the first record's insertion grows the buffer. HarfBuzz
+#   tolerates it and no font emits one, so this GUARDS the match-position update in
+#   run_records; it does not show that the update matches a font. Removing the update
+#   leaves c unsubstituted here and every other case in this file green.
 MARKLIG 1 4
 CALT 1 2 3
 DFLT 1 3
 NEST 1 3 4
+NEST_OOR 1 4 2 5
