@@ -162,6 +162,13 @@ pub fn sort_by<T>(v: &Vec<T>, less: fn(T, T) -> bool) -> Vec<T> {
   return src;
 }
 
+// A sorted copy of `v`, smallest first by the type's OWN order: `a.cmp(b)` is negative when a
+// comes before b. Stable, and the same two buffers as `sort_by` - the caller does not pass a
+// comparator, the type answers for itself. Call it with a borrow: `sort_with(&v)`.
+pub fn sort_with<T: Ord>(v: &Vec<T>) -> Vec<T> {
+  return sort_by(v, |a: T, b: T| a.cmp(b) < 0);
+}
+
 // Sorted copies, smallest first. A NaN compares equal to everything, so it stays in place.
 pub fn sorted_ints(v: &Vec<int64>) -> Vec<int64> { return sort_by(v, |a: int64, b: int64| a < b); }
 
