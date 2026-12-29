@@ -205,7 +205,14 @@ jobs:
             else
               missing=$(( missing + 1 ))
               added=$(git -C harness log -1 --format='%h %s' -S"$marker" HEAD -- "$path" 2>/dev/null | head -1)
-              echo "instrument: $name - ABSENT from $msha; added by ${added:-no commit found in this branch's history}"
+              # NO APOSTROPHE INSIDE ${var:-word}. Inside a parameter expansion's default word, a
+              # single quote is not literal even within double quotes: bash reads it as opening a
+              # quoted string and the whole step dies with "unexpected EOF while looking for matching
+              # `'". This line said "this branch's history" and that is why every run of this job
+              # exited 2 - on every tree, whatever the tree contained - so the canary never reached
+              # its sha comparison at all. A gate that cannot pass is worse than one that cannot fail:
+              # a red at least looks like information.
+              echo "instrument: $name - ABSENT from $msha; added by ${added:-no commit found on this branch}"
               echo "::warning::$name is not in the measured build $msha, so this run cannot report what it measures"
               echo "| $name | ABSENT | ${added:-no commit found} |" >> "$GITHUB_STEP_SUMMARY"
             fi
