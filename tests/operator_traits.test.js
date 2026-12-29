@@ -657,3 +657,72 @@ fn main() {
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /fornone\.ruu:5:12: error\[E0214\]: cannot iterate over Tree/);
 });
+
+// A TREE WALKED IN ORDER, on all four backends. The tree holds its nodes in one Vec and its children
+// as INDICES, so the walk reads through `&self` and copies an index rather than a node: the state is
+// a stack of the nodes it has descended through and the node it is standing on, and each item is
+// computed when it is asked for. `for x in t` over it prints 1, 3, 4, 5, 8 - the in-order walk of
+// that tree - and the tree is still usable afterwards.
+//
+// `absent` is the sentinel: an index equal to the node count stands for "no child", and it is the
+// node count rather than -1 because an index is unsigned, so there is no -1 to mean nothing.
+const INDEX_TREE_PROGRAM = `import iter;
+
+struct Node { value: int64, left: uint64, right: uint64 }
+
+struct Tree { nodes: Vec<Node>, root: uint64 }
+
+impl Tree {
+  fn iter(&self) -> iter::Iter<int64> {
+    var stack: Vec<uint64> = Vec::new();
+    let absent: uint64 = self.nodes.len() as uint64;
+    var cur: uint64 = self.root;
+    let f = || -> ?int64 {
+      var descending: bool = true;
+      while descending {
+        if cur < absent {
+          stack.push(cur);
+          cur = self.nodes[cur].left;
+        } else {
+          descending = false;
+        }
+      }
+      if stack.len() == 0 { return none; }
+      let i = core::unwrap(stack.pop());
+      cur = self.nodes[i].right;
+      return self.nodes[i].value;
+    };
+    return iter::Iter { next: f };
+  }
+}
+
+fn main() {
+  var nodes: Vec<Node> = Vec::new();
+  nodes.push(Node { value: 5, left: 1, right: 4 });
+  nodes.push(Node { value: 3, left: 2, right: 3 });
+  nodes.push(Node { value: 1, left: 5, right: 5 });
+  nodes.push(Node { value: 4, left: 5, right: 5 });
+  nodes.push(Node { value: 8, left: 5, right: 5 });
+  let t: Tree = Tree { nodes: nodes, root: 0 };
+  var s: int64 = 0;
+  for x in t { print(to_string(x)); s = s + x; }
+  print(to_string(s));
+  print(to_string(t.nodes.len()));
+}
+`;
+
+test('a tree held as indices is walked in order on the interpreter', () => {
+  const p = write('indextree.ruu', INDEX_TREE_PROGRAM);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.equal(r.stderr, '', r.stderr);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '1\n3\n4\n5\n8\n21\n5');
+});
+
+for (const backend of ['js', 'llvm', 'wasm']) {
+  test(`a tree held as indices is walked in order on ${backend}`, () => {
+    const r = buildAndRun(backend, 'indextree', INDEX_TREE_PROGRAM);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), '1\n3\n4\n5\n8\n21\n5');
+  });
+}
