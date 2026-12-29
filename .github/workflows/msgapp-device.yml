@@ -47,9 +47,15 @@ jobs:
     timeout-minutes: 45
     env:
       EXAMPLE: ${{ inputs.example }}
-      # The script writes its screenshots and its log here, and the upload step reads the same path.
-      OUT: ${{ runner.temp }}/msgapp-device
     steps:
+      # OUT is named here rather than in the job's env block. `runner` is not an allowed context in a
+      # job-level env, and GitHub does not fail that job - it rejects the whole file, and a rejected
+      # workflow is a run with no jobs at all rather than a red one with a log. Runs 52511621486 and
+      # 52511764130 are that failure, and ci.yml's actionlint job never saw it because no job ever
+      # started. The upload step reads the same path this writes.
+      - name: Name the output directory
+        run: echo "OUT=$RUNNER_TEMP/msgapp-device" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
