@@ -371,3 +371,158 @@ test('a remainder by the type\'s own zero traps with a position', () => {
   assert.match(r.stderr, /remzero\.ruu:6:\d+: runtime error \[divzero\] remainder by zero/);
   assert.equal(r.stdout.trim(), '');
 });
+
+// `a == b` WHERE a AND b ARE YOUR OWN TYPE, and the type's equality is its own rule. The struct
+// carries a `cached` field so the two comparisons a reader can check by hand disagree with what
+// structural equality would say: `a` and `b` are equal to the impl (same re and im) and different
+// field-by-field (99 against 0). That is the whole reason an overridable `==` exists, and it is why
+// the first line of output would be `false` without the impl rather than an error.
+const EQ_PROGRAM = `struct V { re: int64, im: int64, cached: int64 }
+
+impl Eq for V {
+  fn eq(self, o: V) -> bool {
+    return self.re == o.re && self.im == o.im;
+  }
+}
+
+fn main() {
+  let a: V = V { re: 1, im: 2, cached: 99 };
+  let b: V = V { re: 1, im: 2, cached: 0 };
+  let c: V = V { re: 1, im: 3, cached: 99 };
+  print(to_string(a == b));
+  print(to_string(a != b));
+  print(to_string(a == c));
+  print(to_string(a != c));
+}
+`;
+
+// Four backends, one answer, and a backend that cannot run FAILS by name rather than skipping: the
+// claim here is that the same program gives the same answer everywhere.
+const buildAndRun = (backend, name, prog) => {
+  if (backend === 'llvm' && !process.env.RUU_ZIG) {
+    assert.fail(`llvm did not run: RUU_ZIG is not set, so this case would pass without testing the backend it names. Set RUU_ZIG (CI does, .github/workflows/ci.yml) or run the other three backends`);
+  }
+  const p = write(`${name}.ruu`, prog);
+  const out = join(dir, `out-${name}-${backend}`);
+  const b = spawnSync(process.execPath, [ruu, 'build', p, `--backend=${backend}`, `--out=${out}`], { encoding: 'utf8', timeout: 240000, cwd: dir });
+  assert.equal(b.status, 0, b.stderr);
+  const cmd = backend === 'llvm' ? [join(out, 'program'), []] : [process.execPath, [join(out, 'program.mjs')]];
+  return spawnSync(cmd[0], cmd[1], { encoding: 'utf8', timeout: 240000, cwd: dir });
+};
+
+test('a == b on a user type on the interpreter, where the impl disagrees with the fields', () => {
+  const p = write('eq.ruu', EQ_PROGRAM);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.equal(r.stderr, '', r.stderr);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'true\nfalse\nfalse\ntrue');
+});
+
+for (const backend of ['js', 'llvm', 'wasm']) {
+  test(`a == b on a user type on ${backend}`, () => {
+    const r = buildAndRun(backend, 'eq', EQ_PROGRAM);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), 'true\nfalse\nfalse\ntrue');
+  });
+}
+
+// THE FALL-THROUGH, asserted so a later change cannot quietly make the impl the only `==`: a struct
+// with no impl is compared structurally, field by field, which is what it has always done.
+test('a struct with no impl is still compared field by field', () => {
+  const prog = `struct W { re: int64, im: int64 }
+
+fn main() {
+  let a: W = W { re: 1, im: 2 };
+  let b: W = W { re: 1, im: 2 };
+  let c: W = W { re: 1, im: 3 };
+  print(to_string(a == b));
+  print(to_string(a == c));
+  print(to_string(a != c));
+}
+`;
+  const p = write('eqplain.ruu', prog);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'true\nfalse\ntrue');
+});
+
+// `!=` IS THE NEGATION OF THE SAME CALL, never a second method: a type cannot be given two ways to
+// disagree with itself. `ne` is not a method of `Eq`, and the refusal names it at its position.
+test('a type cannot declare its own != beside eq', () => {
+  const prog = `struct V { re: int64 }
+
+impl Eq for V {
+  fn ne(self, o: V) -> bool {
+    return true;
+  }
+}
+
+fn main() {
+  let a: V = V { re: 1 };
+  print(to_string(a == a));
+}
+`;
+  const p = write('eqne.ruu', prog);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /eqne\.ruu:4:3: error\[E0222\]: 'ne' is not a method of trait 'Eq'/);
+  assert.match(r.stderr, /eqne\.ruu:3:1: error\[E0220\]: impl of 'Eq' is missing method 'eq'/);
+});
+
+// `Eq` ON A PRIMITIVE IS REFUSED, and the refusal says why rather than calling the trait unknown: an
+// equality a program can redefine on `int64` would let two equal numbers compare unequal.
+test('impl Eq is refused on a primitive, with its own code and a position', () => {
+  const prog = `impl Eq for int64 {
+  fn eq(self, o: int64) -> bool {
+    return false;
+  }
+}
+
+fn main() {
+  print(to_string(1 == 1));
+}
+`;
+  const p = write('eqprim.ruu', prog);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /eqprim\.ruu:1:6: error\[E0247\]: 'Eq' cannot be implemented for the primitive type 'int64'/);
+  assert.doesNotMatch(r.stderr, /unknown trait/);
+});
+
+// TOTALITY, which is the contract the method carries: `==` answers for every pair of values, so it
+// can be used where a match arm uses it. The struct holds a string, so it is not Copy: the operator
+// consumes exactly what the call consumes, and `a` and `b` are both still usable afterwards.
+const EQ_MATCH = `struct S { name: string, tag: int64 }
+
+impl Eq for S {
+  fn eq(self, o: S) -> bool {
+    return self.name == o.name;
+  }
+}
+
+fn main() {
+  let a: S = S { name: "x", tag: 1 };
+  let b: S = S { name: "x", tag: 2 };
+  match a.tag {
+    1 => print(to_string(a == b)),
+    _ => print("no"),
+  }
+  print(a.name);
+  print(b.name);
+}
+`;
+
+test('a == b inside a match arm, on a type that is not Copy, leaves both values usable', () => {
+  const p = write('eqmatch.ruu', EQ_MATCH);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'true\nx\nx');
+});
+
+for (const backend of ['js', 'llvm', 'wasm']) {
+  test(`a == b inside a match arm on ${backend}`, () => {
+    const r = buildAndRun(backend, 'eqmatch', EQ_MATCH);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), 'true\nx\nx');
+  });
+}

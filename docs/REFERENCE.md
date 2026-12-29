@@ -1290,6 +1290,17 @@ without the impl is still E0201. `/` returns `Self` like the others, and what a 
 the implementing type's contract - with one rule: a type that cannot answer it must trap with a
 position, never return a sentinel that flows onward.
 
+A TYPE CAN DEFINE `==` AND `!=`. `impl Eq for V { fn eq(self, o: V) -> bool { ... } }` makes `a == b`
+mean `a.eq(b)`, and `a != b` mean `!(a.eq(b))`: `!=` is the negation of the same call and never a
+second method, so a type cannot be given two ways to disagree with itself. Without an impl, two
+values of the same type are compared structurally, field by field, which is what they have always
+been; the impl is consulted only where a type declares one, so no program that compiled before this
+changes meaning. The method must return a bool for every pair of values of the type, because an
+equality that can trap cannot be used in a match arm. A type that implements `Eq` is also asserting
+its equality is an equivalence relation - reflexive, symmetric and transitive - which is what a
+collection keyed by equality is entitled to assume. `impl Eq` on a primitive is refused (E0247):
+equality on an `int64` is its value, and redefining it would let two equal numbers compare unequal.
+
 A trait declares method signatures, and may give a default body. `impl Trait for Type { ... }`
 implements it. The impl must provide exactly the trait's methods, with the same signatures, and
 it may override a default. A missing method is E0220, a method the trait does not declare is

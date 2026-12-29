@@ -4,6 +4,15 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased
 
+- **A type can define `==` and `!=`.** `impl Eq for V { fn eq(self, o: V) -> bool { ... } }` makes
+  `a == b` mean `a.eq(b)` and `a != b` mean `!(a.eq(b))`, so a type whose equality is its own rule -
+  a complex number kept normalised, a money type that rounds to the cent, a string compared without
+  case - can say so, and `!=` stays the negation of the same call rather than a second method. A
+  struct with no impl is compared structurally, field by field, as before, so nothing that compiled
+  changes meaning. The method must answer for every pair of values, because a `==` that can trap is
+  unusable in a match arm; a type that implements `Eq` is asserting its equality is an equivalence
+  relation, which a collection keyed by equality may assume. `impl Eq` on a primitive is refused with
+  its own code (E0247): equality on an `int64` is its value.
 - **A type can define `+`, `-`, `/` and `%`.** `impl Add for V { fn add(self, o: V) -> V }` makes `a + b` mean
   `a.add(b)`, and `impl Sub for V` does the same for `a - b`. Before this, `impl Add for V` was refused with "unknown trait 'Add'" (E0101) and the
   operator with "operator '+' cannot be applied to V and V" (E0201), so a complex number, a matrix, a
