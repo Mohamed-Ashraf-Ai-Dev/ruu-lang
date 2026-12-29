@@ -121,6 +121,32 @@ echo "first frame after ${waited}s: $S0"
 echo "state at launch: $S0"
 F0=$(frame_now)
 
+# THE SCENARIO THAT CRASHED, MADE DELIBERATE RATHER THAN HOPED FOR. Run 52606831533 destroyed and
+# recreated the activity by itself (onDestroy 20:29:30.467, onCreate 20:29:30.675) and the second entry
+# into main segfaulted at 20:29:32.529. A rotation recreates the activity in the same process on
+# purpose, so this asks for one and then checks the process is still the same pid and still alive -
+# which is the first of the three things the wrapper fix has to prove.
+if [ "${RUU_RECREATE_ACTIVITY:-1}" = "1" ]; then
+  before_pid=$($ADB shell pidof "$PKG" | tr -d '\r')
+  echo "== forcing an activity recreation: rotate, then rotate back"
+  $ADB shell settings put system accelerometer_rotation 0 >/dev/null 2>&1
+  $ADB shell settings put system user_rotation 1 >/dev/null 2>&1; sleep 3
+  $ADB shell settings put system user_rotation 0 >/dev/null 2>&1; sleep 3
+  after_pid=$($ADB shell pidof "$PKG" | tr -d '\r')
+  entries=$($ADB logcat -d -s ruu:I 2>/dev/null | grep -c 'run: main entered')
+  echo "recreation: pid before=$before_pid after=$after_pid, main entered $entries time(s)"
+  if [ -z "$after_pid" ]; then
+    save_app_log
+    echo "FAIL the app did not survive an activity recreation: no process after a rotation (it had $before_pid)"
+    exit 1
+  fi
+  if [ "$entries" -gt 1 ]; then
+    save_app_log
+    echo "FAIL main was entered $entries times in one process: the activity was recreated and the program ran again on the first run's state"
+    exit 1
+  fi
+fi
+
 # The script's verdict is read back from a file rather than inferred from its exit status, because a
 # SKIP is neither a pass nor a failure and one exit code cannot say three things.
 bash tools/device-tests-msgapp.sh "$SERIAL" 2>&1 | tee "$OUT/device-script.log"

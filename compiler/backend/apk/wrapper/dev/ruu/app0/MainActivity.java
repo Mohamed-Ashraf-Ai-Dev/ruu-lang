@@ -110,6 +110,19 @@ import android.location.LocationManager;
 //     CallStateWatch subclasses it and posts into the same event buffer the reflect service drains.
 public class MainActivity extends Activity implements SurfaceHolder.Callback {
   private Thread renderThread;
+  // THE PROGRAM RUNS ONCE PER PROCESS, NOT ONCE PER ACTIVITY. renderThread below is an INSTANCE field,
+  // so it guards one activity against starting two runs and does nothing about a second activity in
+  // the same process - which is what the system creates on every configuration change, and on
+  // 29 December a messenger build showed exactly that: onDestroy at 20:29:30.467, onCreate at
+  // 20:29:30.675, a new render thread at 20:29:31.375 entering main a SECOND time, a blank swap, and
+  // SIGSEGV at 20:29:32.529 - all in one pid, with the first run's statics, heap, kit state and EGL
+  // context still live and never reset. A program's main entered twice in one process is not a
+  // restart; it is a second instance on top of the first one's world.
+  //
+  // So the guard is static: a recreated activity attaches to the run that already exists and never
+  // enters Program.run() again. A genuine restart means a new process.
+  private static final java.util.concurrent.atomic.AtomicBoolean PROGRAM_ENTERED =
+      new java.util.concurrent.atomic.AtomicBoolean(false);
   // Crash reporting. The render thread and the JNI surface call can fail before
   // anything is drawn, and a phone cannot read the app's private files, so the
   // status also goes on screen and the next launch shows what the last one saw.
@@ -3752,7 +3765,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       return;
     }
     showStatus("surface created; starting render thread");
-    if (renderThread == null || !renderThread.isAlive()) {
+    if ((renderThread == null || !renderThread.isAlive())
+        && PROGRAM_ENTERED.compareAndSet(false, true)) {
       // A big stack: the kit draws a widget tree by recursion, and a bionic worker thread gets
       // far less stack than a host's main thread.
       renderThread = new Thread(null, () -> {
@@ -3769,6 +3783,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       }, "ruu-render", 16L * 1024 * 1024);
       renderThread.start();
       watchFirstFrame();
+    } else if (PROGRAM_ENTERED.get() && (renderThread == null || !renderThread.isAlive())) {
+      // The program has already run in this process and its thread is gone. Say so rather than
+      // starting a second run on the first one's state: this is the line that proves the guard did
+      // its job on a device.
+      showStatus("surface recreated: the program already ran in this process, so main is not entered again");
+      step("surface recreated after the run ended: main NOT entered again (process-wide guard)");
     }
   }
   @Override public void surfaceChanged(SurfaceHolder h, int fmt, int w, int ht) {
