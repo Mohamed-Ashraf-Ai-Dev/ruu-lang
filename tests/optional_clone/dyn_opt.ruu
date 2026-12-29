@@ -1,0 +1,10 @@
+trait Show { fn show(&self) -> string; }
+struct A { v: int64 }
+impl Show for A { fn show(&self) -> string { return to_string(self.v); } }
+struct Holder { s: ?Show }
+fn main() {
+  let a = A { v: 7 };
+  let h = Holder { s: a };
+  let c = core::clone(h);
+  match c.s { some(x) => { print(x.show()); }, none => { print("none"); } }
+}
