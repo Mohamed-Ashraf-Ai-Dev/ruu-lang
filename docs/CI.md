@@ -4,7 +4,7 @@ Nineteen workflows live in `.github/workflows/`. The ones below carry a verdict 
 
 | workflow | runner | what it proves |
 | --- | --- | --- |
-| `ci.yml` | ubuntu | on a push: the smoke suite (`tests/smoke.txt`, every suite that finishes in about 20 seconds or less) and the packed tarball installing and running from a throwaway prefix. On `workflow_dispatch` or the nightly schedule: the full suite on node 22, plus the conformance suite. Every workflow pins node 22 and the test matrices are `node: [22]`: node 20 was dropped when the browser suites began needing node 22's global WebSocket. The product still supports node 20 (README has the measured sentence), but no job runs it |
+| `ci.yml` | ubuntu | on a push: the smoke suite (`tests/smoke.txt`, every suite that finishes in about 20 seconds or less) and the packed tarball installing and running from a throwaway prefix. On `workflow_dispatch` or the nightly schedule: the full suite on node 22, the conformance suite, the std differential, the fuzz lanes and the physics bench. Five jobs carry `[nightly]` and never run on a push - see "What a green push does not cover" below. Every workflow pins node 22 and the test matrices are `node: [22]`: node 20 was dropped when the browser suites began needing node 22's global WebSocket. The product still supports node 20 (README has the measured sentence), but no job runs it |
 | `release.yml` | ubuntu | tag `v*`: the same checks, then the tarball and its sha256 attached to the release. Nothing goes to the npm registry (`package.json` is private) |
 | `android-emulator.yml` | ubuntu (x86_64 image) | the two demo APKs build from source and run in an emulator, with screenshots and logcat uploaded as the `android-emulator-shots` artifact |
 | `android-emulator-arm64.yml` | macOS (arm64 image) | **never run.** The file declares `macos-14`, which is not a supported runner label any more, so every fire since 2026-12-06 is `cancelled` with no runner and no job has ever started. It is the only lane that would install the arm64-v8a artifact without ARM translation, and it has never installed anything |
@@ -44,6 +44,25 @@ cases, which is where a compiler change usually shows up first. Everything else 
 
 All three workflows cancel a superseded run (`concurrency` with `cancel-in-progress`) and every
 job has a `timeout-minutes`, so a hung job cannot hold a queue slot for an hour.
+
+## What a green push does not cover
+
+Five jobs in `ci.yml` run on `workflow_dispatch` and the nightly schedule. Four of them never run on
+a push to main or on a pull request at all; the physics bench runs on a push only when the pushed
+commit's message carries `[bench]`. Their names carry `[nightly]`, so a checks list on a pushed
+commit cannot be read as coverage of what landed.
+
+| job | also runs when |
+| --- | --- |
+| `std differential [nightly] <slice> of <n>` | - |
+| `conformance (node 22) [nightly]` | - |
+| `conformance (native lane) [nightly]` | - |
+| `fuzz (grammar + differential) [nightly]` | - |
+| `physics bench [nightly]` | the pushed commit's message contains `[bench]` |
+
+A name is the only part of a job a reader sees in the checks list, which is why the marker is in the
+name rather than in a comment here: five jobs whose names read like verification and that run only
+on dispatch or the nightly are a green push that looks like more coverage than it is.
 
 ## Three rules a check has to obey
 
