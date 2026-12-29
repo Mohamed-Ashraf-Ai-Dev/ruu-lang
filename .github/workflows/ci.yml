@@ -427,8 +427,11 @@ jobs:
   # nobody runs is not a differential, and a gate that reads a lane the event never starts is the
   # same hole one level up: the verdict job now depends on this one (see its `needs`), so this job
   # has to run wherever that gate runs, which is every event.
+  # Nightly and dispatch only, never on a push: the name carries [nightly] so the checks list on a
+  # pushed commit cannot be read as coverage of what landed. A green push says nothing about this
+  # job. See docs/CI.md, "What a green push does not cover".
   std-differential:
-    name: std differential ${{ matrix.slice }} of ${{ strategy.job-total }}
+    name: std differential [nightly] ${{ matrix.slice }} of ${{ strategy.job-total }}
     needs: [ancestry]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1460,8 +1463,11 @@ jobs:
         if: always()
         run: node tools/skip-gate.mjs "$RUNNER_TEMP/bridge.tap"
 
+  # Nightly and dispatch only, never on a push: the name carries [nightly] so the checks list on a
+  # pushed commit cannot be read as coverage of what landed. A green push says nothing about this
+  # job. See docs/CI.md, "What a green push does not cover".
   conformance:
-    name: conformance (node 22)
+    name: conformance (node 22) [nightly]
     needs: [ancestry]
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
@@ -1658,8 +1664,11 @@ jobs:
   # rotting quietly. It builds its own archives instead of trusting the cache step, because a cache
   # hit would leave them absent and the job would fail for a reason that is not the code's. The wall
   # time goes in the summary so the cost of keeping it is visible.
+  # Nightly and dispatch only, never on a push: the name carries [nightly] so the checks list on a
+  # pushed commit cannot be read as coverage of what landed. A green push says nothing about this
+  # job. See docs/CI.md, "What a green push does not cover".
   native:
-    name: conformance (native lane)
+    name: conformance (native lane) [nightly]
     needs: [ancestry]
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
@@ -1747,7 +1756,7 @@ jobs:
   # Dispatch and nightly only, never on push: fuzzing on every push is how a fuzz lane gets
   # disabled the first time it flakes. It fails the run on any new finding rather than reporting.
   fuzz:
-    name: fuzz (grammar + differential)
+    name: fuzz (grammar + differential) [nightly]
     needs: [ancestry]
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
@@ -2447,7 +2456,7 @@ jobs:
   # bodies and steps come from workflow_dispatch, so a longer sweep needs no commit. On a push it
   # runs only when the commit message carries [bench], because it is a measurement, not a gate.
   physics-bench:
-    name: physics bench
+    name: physics bench [nightly]
     needs: [ancestry]
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || contains(github.event.head_commit.message || '', '[bench]') || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
