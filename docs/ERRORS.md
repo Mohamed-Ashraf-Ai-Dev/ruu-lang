@@ -667,13 +667,13 @@ Message: `constant '...' cannot be declared on an impl with type parameters: its
 
 **What to do:** An associated constant is written once for the type, and an impl with type parameters stands for many types at once, so there is no single value to give: write the constant on a concrete type, or give the generic type a parameter that carries the value.
 
-#### `E0247` `Eq` cannot be implemented for a primitive type
+#### `E0247` Eq cannot be implemented for a primitive type
 
 Emitted from: `compiler/semantic/checker.js`
 
 Message: `'Eq' cannot be implemented for the primitive type '...': its equality is its value, so redefining it would let two equal numbers compare unequal. Implement Eq on a struct or an enum, where equality is your own rule`
 
-**What to do:** Equality on a primitive is its value, and that is what arithmetic and every collection in the language are built on: a program that could make two equal `int64`s compare unequal would not be giving a type its own meaning, it would be breaking the meaning the type already has. Implement `Eq` on a struct or an enum, whose equality is a rule the type author owns - a normalised complex number, a money value, a string compared without case. A primitive already has `==`.
+**What to do:** Equality on a primitive is its value, and arithmetic and every collection in the language are built on it: a program that could make two equal int64s compare unequal would not be giving a type its own meaning, it would be breaking the meaning the type already has. Implement Eq on a struct or an enum, whose equality is a rule the type author owns - a normalised complex number, a money value, a string compared without case. A primitive already has ==.
 
 ### E03xx: mutability, secret values, unsafe
 
