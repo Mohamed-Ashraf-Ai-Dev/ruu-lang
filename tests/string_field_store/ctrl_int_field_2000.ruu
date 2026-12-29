@@ -1,0 +1,8 @@
+// CONTROL: a struct literal with no owned field. The struct block is freed at the block's end; nothing
+// here may start being freed because of a rule about string fields.
+struct Box { n: int64 }
+fn main() {
+  var i: int64 = 0;
+  while (i < 2000) { let b = Box { n: i }; if (b.n < 0) { print("x"); } i = i + 1; }
+  print("done");
+}

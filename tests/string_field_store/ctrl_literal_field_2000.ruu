@@ -1,0 +1,8 @@
+// CONTROL, AND THE ONE THAT WOULD CRASH: a StringLit field points at the program's static bytes.
+// Freeing it is munmap_chunk(), not a leak fix, so this fixture must stay flat and exit 0.
+struct Box { s: string }
+fn main() {
+  var i: int64 = 0;
+  while (i < 2000) { let b = Box { s: "static" }; if (b.s == "") { print("x"); } i = i + 1; }
+  print("done");
+}

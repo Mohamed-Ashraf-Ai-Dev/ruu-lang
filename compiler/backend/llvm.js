@@ -2705,6 +2705,16 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       // skipped on an exit path because a literal may still hold static bytes, and this field holds
       // a heap block from the moment the struct is bound.
       if (!proofBacked && src && src.type === 'Path' && src.segments?.length === 1 && freshStringLocal(g, src.segments[0])) out.push({ index, kind: 'litstring' });
+      // AND THE SAME FIELD FILLED BY A FRESH EXPRESSION RATHER THAN BY A NAME: `Box { s: "k" +
+      // to_string(i) }`, `Box { s: to_string(i) }`, `Box { s: read_line() }`. The branch above needs a
+      // PATH, so a concatenation written straight into the literal was granted nothing and the block
+      // it built was released by nobody: measured 1.00 block / 6.9 B a call on the direct store and
+      // 2.00 / 14.9 through a call that stores its parameter, where the same string bound to a local
+      // first is flat. freshStringValue is the predicate every other by-value string temporary in this
+      // file is freed behind, and it answers 0 for a StringLit - which is the crash the 'string' kind's
+      // flag exists to avoid, so a literal's static bytes can never reach this branch.
+      if (!proofBacked && src && src.type !== 'Path' && src.type !== 'StringLit'
+        && freshStringValue(g, g.curFn, src, 0)) out.push({ index, kind: 'litstring' });
     }
   });
   return out;
