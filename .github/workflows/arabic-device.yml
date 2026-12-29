@@ -43,9 +43,10 @@ on:
 permissions:
   contents: read
 
-# A pull request supersedes its own earlier run: the head it measured is gone. A push to main does
-# not - it is the record that this tree was captured on a device, and a cancelled device run is a
-# landing with no screen behind it. Same rule as ci.yml, for the same reason.
+# CURRENT RULE: a pull request supersedes its own earlier run, because the head it measured is gone.
+# A push to main does not - it is the record that this tree was captured on a device, and a cancelled
+# device run is a landing with no screen behind it. Same rule as ci.yml and android-startup.yml, for
+# the same reason; the three must not drift apart, and a change to one belongs in all three.
 concurrency:
   group: arabic-device-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
