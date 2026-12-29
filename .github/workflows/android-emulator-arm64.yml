@@ -3,14 +3,23 @@ name: android-emulator-arm64
 # image natively, so the arm64-only APK installs with no ARM translation. Slower and pricier
 # than the ubuntu job, but it is the honest match for the artifact we ship.
 # Everything here is emulator-confirmed, never device-confirmed.
+# NOT SCHEDULED, AND THAT IS THE HONEST STATE RATHER THAN A TEMPORARY ONE (29 December 2026).
+# This lane was weekly from 5 December to 29 December and never started a single job: `runs-on:
+# macos-14` is answered with "The configuration 'macos-14-arm64-us-default' is not supported", so
+# GitHub could not place it, recorded each fire as `cancelled`, and produced no red, no mail and no
+# record for three weeks while docs/COMPATIBILITY.md said "tested in CI" about it.
+#
+# A lane that is scheduled and cannot start is worse than no lane: it is counted as a lane by
+# tools/ci/lane-silence.mjs and produces a verdict about nothing. So the cron is gone and the
+# workflow is dispatch-only, which is the shape of the claim: ARM64 ON A REAL DEVICE IS NOT TESTED
+# on this account (no runner of that shape), and the compatibility matrix says so with the reason
+# and this date. The day a runner exists, put the schedule back and the lane returns with a record
+# behind it.
+#
+# DO NOT substitute an x86 emulator running an arm64 image for this. That is a green about a
+# different machine, which is the disease this lane's silence already caused.
 on:
   workflow_dispatch:
-  # Weekly on a macOS runner: the honest match for the arm64-v8a artifact, and the only run that
-  # installs it with no ARM translation. Pricier than the ubuntu job, so it is a periodic
-  # confirmation rather than a nightly gate: the ubuntu emulator run stays nightly, and this one
-  # leaves a record of the ABI and the install result every time it fires, including when green.
-  schedule:
-    - cron: '30 2 * * 0'
 
 permissions:
   contents: read
