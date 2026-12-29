@@ -4,7 +4,7 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased
 
-- **A type can define `+` and `-`.** `impl Add for V { fn add(self, o: V) -> V }` makes `a + b` mean
+- **A type can define `+`, `-` and `/`.** `impl Add for V { fn add(self, o: V) -> V }` makes `a + b` mean
   `a.add(b)`, and `impl Sub for V` does the same for `a - b`. Before this, `impl Add for V` was refused with "unknown trait 'Add'" (E0101) and the
   operator with "operator '+' cannot be applied to V and V" (E0201), so a complex number, a matrix, a
   money type or a fixed-point type could only be written as `add(a, b)`. Measured on the interpreter,
@@ -12,7 +12,10 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
   No backend changed: the operator is rewritten into the method call in the checker, the way named
   arguments are, so the four backends run it without knowing operators can be overloaded. Built-in
   arithmetic, string concatenation and comparison are unchanged, which is the differential that
-  proves no built-in operator moved.
+  proves no built-in operator moved. `/` returns `Self` like the others and what its own zero means
+  is the type's contract; a type that cannot answer a zero divisor must trap with a position, never
+  return a sentinel - measured: (3+4i) / (1-2i) is -1+2i on all four backends, and dividing by 0+0i
+  traps as `[divzero] division by zero` at the position inside the impl.
 
 - **A worker can carry owned data.** `concurrent::spawn_vec_int64(worker, v)` starts a top-level
   `fn(Vec<int64>) -> int64` with a COPY of the Vec: the worker pushes to its own block and the

@@ -1284,9 +1284,11 @@ fn main() {
 A TYPE CAN DEFINE AN OPERATOR. `impl Add for V { fn add(self, o: V) -> V { ... } }` makes `a + b`
 mean `a.add(b)`: `Add` is a trait in the prelude, the impl is an ordinary impl, and the operator is
 rewritten into the method call before any backend sees it, so `a + b` costs the same as the call you
-would have written by hand. `Add` and `Sub` are defined today, and only for a struct that implements them -
+would have written by hand. `Add`, `Sub` and `Div` are defined today, and only for a struct that implements them -
 the built-in operators on numbers, strings and collections are unchanged, and an operator on a type
-without the impl is still E0201.
+without the impl is still E0201. `/` returns `Self` like the others, and what a zero divisor means is
+the implementing type's contract - with one rule: a type that cannot answer it must trap with a
+position, never return a sentinel that flows onward.
 
 A trait declares method signatures, and may give a default body. `impl Trait for Type { ... }`
 implements it. The impl must provide exactly the trait's methods, with the same signatures, and
