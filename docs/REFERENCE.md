@@ -1281,6 +1281,13 @@ fn main() {
 
 ## 7. Traits and impl blocks
 
+A TYPE CAN DEFINE AN OPERATOR. `impl Add for V { fn add(self, o: V) -> V { ... } }` makes `a + b`
+mean `a.add(b)`: `Add` is a trait in the prelude, the impl is an ordinary impl, and the operator is
+rewritten into the method call before any backend sees it, so `a + b` costs the same as the call you
+would have written by hand. Only `Add` is defined today, and only for a struct that implements it -
+the built-in operators on numbers, strings and collections are unchanged, and an operator on a type
+without the impl is still E0201.
+
 A trait declares method signatures, and may give a default body. `impl Trait for Type { ... }`
 implements it. The impl must provide exactly the trait's methods, with the same signatures, and
 it may override a default. A missing method is E0220, a method the trait does not declare is
