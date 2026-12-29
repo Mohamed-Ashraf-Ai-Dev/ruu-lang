@@ -85,12 +85,38 @@ tap() { # tap <text> <what-it-is>: fail by name when the screen does not offer i
 say "== setting the lock-screen PIN, which a fingerprint enrollment requires"
 "$ADB" shell locksettings set-pin "$PIN" >/dev/null 2>&1 || die "locksettings set-pin failed: this image may refuse a PIN without a device owner"
 
-say "== opening security settings"
-"$ADB" shell am start -a android.settings.SECURITY_SETTINGS >/dev/null 2>&1 || die "the Settings app did not start"
-sleep 2
+# THE CONSOLE FIRST, AND ITS ANSWER REPORTED VERBATIM. `adb emu finger touch` drives the fingerprint
+# SENSOR, which is what the enrolment screen is waiting for - it is not a UI gesture and it needs no
+# coordinates. Two different failures look similar from a distance and mean opposite things: a
+# console that is disabled answers "KO: unknown command", and an image with no sensor answers
+# something else about the sensor. Saying which one it was is the whole value of asking here.
+say "== emulator console: adb emu finger touch 1"
+console_out=$("$ADB" emu finger touch 1 2>&1) || die "the emulator console refused 'finger touch 1' with: ${console_out:-<no output>} - so the sensor cannot be driven on this image, and the enrolled path cannot be measured here"
+say "   console answered: ${console_out:-<no output>}"
 
-tap "Fingerprint" "the fingerprint entry"
-sleep 2
+# NAVIGATION WITHOUT COORDINATES. The enrolment screen is reached by naming the activity, and the
+# screen is then CONFIRMED by its text, so no tap has to be aimed. The list is ordered from the
+# specific screen to the security dashboard, because an activity that does not exist on an image
+# fails to start and the next one is tried - the image is what decides, not a remembered class name.
+enrol_screen=""
+for component in \
+  "com.android.settings/.biometrics.fingerprint.FingerprintEnrollIntroduction" \
+  "com.android.settings/.biometrics.fingerprint.FingerprintSettings" \
+  "com.android.settings/.Settings\$FingerprintSettingsActivity" \
+  "com.android.settings/.Settings\$SecurityDashboardActivity"; do
+  say "== am start $component"
+  if "$ADB" shell am start -n "$component" >/dev/null 2>&1; then
+    sleep 3
+    if dump | grep -qiE 'Fingerprint|fingerprint'; then enrol_screen="$component"; say "   reached: $component"; break; fi
+  fi
+done
+if [ -z "$enrol_screen" ]; then
+  say "== no fingerprint activity by name; falling back to security settings and the row's text"
+  "$ADB" shell am start -a android.settings.SECURITY_SETTINGS >/dev/null 2>&1 || die "the Settings app did not start"
+  sleep 2
+  tap "Fingerprint" "the fingerprint entry"
+  sleep 2
+fi
 # Some images put a confirmation in front of the enrollment: "Next", "Set up", "Continue", "Add".
 for label in "Next" "Set up" "Continue" "Add fingerprint" "Add"; do
   if dump | grep -qF "$label"; then tap "$label" "the confirmation screen"; sleep 2; break; fi
@@ -103,11 +129,14 @@ if dump | grep -qiE 'text="(PIN|password|pattern)"'; then
   sleep 3
 fi
 
+# THE SENSOR TOUCHES. The enrolment screen asks for a touch, then for the same print again, then for
+# a last one to finish; six is the count Android's own instrumentation uses, with a pause between so
+# the screen can move on between touches.
 say "== touching the sensor until the flow says it is done"
 done_seen=0
 i=0
 while [ "$i" -lt 8 ]; do
-  "$ADB" emu finger touch 1 >/dev/null 2>&1 || die "the emulator console refused 'finger touch 1': this is not an emulator, or its console port is not reachable"
+  touch_out=$("$ADB" emu finger touch 1 2>&1) || die "the emulator console refused 'finger touch 1' mid-enrolment with: ${touch_out:-<no output>}"
   sleep 2
   xml=$(dump)
   if printf '%s' "$xml" | grep -qE 'Fingerprint (added|registered)|text="Done"'; then done_seen=1; break; fi
