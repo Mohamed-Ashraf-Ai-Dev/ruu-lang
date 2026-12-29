@@ -67,6 +67,12 @@ pub trait Sub {
 pub trait Div {
   fn div(self, o: Self) -> Self;
 }
+
+// Remainder carries the same contract as division: a zero divisor is the type's own answer, and a
+// type that cannot answer it must trap with a position rather than return a sentinel.
+pub trait Rem {
+  fn rem(self, o: Self) -> Self;
+}
 `;
 
 export default PRELUDE;

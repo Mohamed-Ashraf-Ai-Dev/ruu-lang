@@ -290,3 +290,55 @@ test('dividing by the type\'s own zero traps with a position, and never returns 
   assert.match(r.stderr, /divzero\.ruu:6:\d+: runtime error \[divzero\] division by zero/);
   assert.equal(r.stdout.trim(), '');
 });
+
+// `%` IS THE THIRD OF THE SAME SHAPE, with the same contract as `/`: the type answers for its own
+// zero, and a type that cannot must trap with a position. (3+4i) % (1+2i) is 1 + (-2)i - the norm is
+// 5, 3*1+4*2 is 11 and 11 mod 5 is 1, and 4*1-3*2 is -2, which mod 5 is -2 - so a reader checks both
+// numbers by hand rather than trusting the output.
+const REM_PROGRAM = `struct V { re: int64, im: int64 }
+
+impl Rem for V {
+  fn rem(self, o: V) -> V {
+    let d = o.re * o.re + o.im * o.im;
+    return V { re: (self.re * o.re + self.im * o.im) % d, im: (self.im * o.re - self.re * o.im) % d };
+  }
+}
+
+fn main() {
+  let a: V = V { re: 3, im: 4 };
+  let b: V = V { re: 1, im: 2 };
+  let r = a % b;
+  print(to_string(r.re));
+  print(to_string(r.im));
+}
+`;
+
+test('a % b on a user type on the interpreter', () => {
+  const p = write('rem.ruu', REM_PROGRAM);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.equal(r.stderr, '', r.stderr);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '1\n-2');
+});
+
+for (const backend of ['js', 'llvm', 'wasm']) {
+  test(`a % b on a user type on ${backend}`, (t) => {
+    if (backend === 'llvm' && !process.env.RUU_ZIG) return t.skip('RUU_ZIG is not set: no llvm toolchain in this environment');
+    const p = write(`rem-${backend}.ruu`, REM_PROGRAM);
+    const out = join(dir, `out-rem-${backend}`);
+    const b = spawnSync(process.execPath, [ruu, 'build', p, `--backend=${backend}`, `--out=${out}`], { encoding: 'utf8', timeout: 240000, cwd: dir });
+    assert.equal(b.status, 0, b.stderr);
+    const cmd = backend === 'llvm' ? [join(out, 'program'), []] : [process.execPath, [join(out, 'program.mjs')]];
+    const r = spawnSync(cmd[0], cmd[1], { encoding: 'utf8', timeout: 240000, cwd: dir });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), '1\n-2');
+  });
+}
+
+test('a remainder by the type\'s own zero traps with a position', () => {
+  const p = write('remzero.ruu', REM_PROGRAM.replace('V { re: 1, im: 2 }', 'V { re: 0, im: 0 }'));
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /remzero\.ruu:6:\d+: runtime error \[divzero\] remainder by zero/);
+  assert.equal(r.stdout.trim(), '');
+});
