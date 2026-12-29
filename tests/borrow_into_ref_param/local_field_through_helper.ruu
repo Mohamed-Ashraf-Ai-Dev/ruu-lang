@@ -1,0 +1,8 @@
+// The same store through a FIELD of a frame local: `stash(&b.p, out)`. At 87963937f it was
+// accepted; the frame happened to survive on llvm, so the number was right by luck, which is why
+// the refusal has to come from the rule and not from a differential.
+struct P { n: int64 }
+struct Box { p: P }
+fn stash(p: &P, o: &mut Vec<&P>) { o.push(p); }
+fn keep(out: &mut Vec<&P>) { let b = Box { p: P { n: 7 } }; stash(&b.p, out); }
+fn main() -> Result<()> { var v: Vec<&P> = Vec::new(); keep(&mut v); let r = v[0]; print("read {r.n}"); return core::ok(()); }

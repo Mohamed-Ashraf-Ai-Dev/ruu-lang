@@ -1,0 +1,7 @@
+// THE CONTROL THE COMPLETION MUST NOT REFUSE. The container is this frame's own local, so it dies
+// with the frame and the borrow cannot outlive anything: `let v: Vec<&P> = Vec::new(); stash(&q,
+// &mut v);`. If this stops being accepted, the rule has widened past the escaping destination.
+struct P { n: int64 }
+fn stash(p: &P, o: &mut Vec<&P>) { o.push(p); }
+fn keep() -> int64 { var v: Vec<&P> = Vec::new(); let q = P { n: 7 }; stash(&q, &mut v); let r = v[0]; return r.n; }
+fn main() -> Result<()> { print("inside {keep()}"); return core::ok(()); }
