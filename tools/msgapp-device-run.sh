@@ -53,13 +53,54 @@ if [ -z "$up" ]; then
 fi
 echo "launched: package $PKG is running, pid $($ADB shell pidof "$PKG" | tr -d '\r')"
 
-bash tools/device-tests-msgapp.sh "$SERIAL"
-rc=$?
-if alive; then
-  echo "the app is still running after the device script"
-else
+# WHAT THE APP PRINTS, AND WHY THE CHECK IS NOT "THE FRAME COUNTER WENT UP WHILE WE WATCHED".
+# main.ruu increments `frames` inside `if dirty`, so an app sitting on an unchanged screen prints no
+# new state line at all - a strict-increase-over-a-window check reds on a perfectly healthy app that
+# has nothing to redraw. The properties that DO hold, and that between them catch a waiting screen
+# and a blocked loop:
+#   it drew at least once            -> there is a state line at all
+#   the loop processes input         -> the tap produces a NEW frame number, which an idle app does
+#                                       not; a blocked loop leaves the process alive and the picture
+#                                       unchanged, which is the failure liveness cannot see
+#   it is on the screen it claims    -> the state line names screen=1 after the tap, and the app's
+#                                       own script is the thing that asserts the screens
+state_now() { $ADB logcat -d -s Ruu:I 2>/dev/null | grep -o 'frame=[0-9]* screen=[0-9]* status=[^ ]* tap11=[^ ]*' | tail -1; }
+frame_now() { state_now | sed -n 's/^frame=\([0-9]*\).*/\1/p'; }
+
+S0=$(state_now)
+if [ -z "$S0" ]; then
+  echo "FAIL the app has a process but never drew a frame: it printed no state line at all"
+  echo "== logcat, last 60 lines:"; tail_logcat
+  exit 1
+fi
+echo "state at launch: $S0"
+F0=$(frame_now)
+
+# The script's verdict is read back from a file rather than inferred from its exit status, because a
+# SKIP is neither a pass nor a failure and one exit code cannot say three things.
+bash tools/device-tests-msgapp.sh "$SERIAL" 2>&1 | tee "$OUT/device-script.log"
+rc=${PIPESTATUS[0]}
+if ! alive; then
   echo "FAIL the app launched and then died: package $PKG has no process after the device script"
   echo "== logcat, last 60 lines:"; tail_logcat
   exit 1
 fi
-exit $rc
+if grep -q '^SKIP' "$OUT/device-script.log"; then
+  # The script's own SKIP line is already on stdout through tee; repeating it here would put two
+  # different sentences in one log for one state.
+  exit 0
+fi
+if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+
+F1=$(frame_now); S1=$(state_now)
+case "$S1" in
+  *"screen=1"*) ;;
+  *) echo "FAIL the app is still on $S1 after the tap, not the friends screen"; exit 1 ;;
+esac
+if [ -z "$F1" ] || [ "${F1:-0}" -le "${F0:-0}" ]; then
+  echo "FAIL the tap produced no new frame: the counter is $F0 -> ${F1:-none}, so the loop is not processing input even though the process is alive"
+  echo "== logcat, last 60 lines:"; tail_logcat
+  exit 1
+fi
+echo "the loop is alive: frame $F0 -> $F1 and $S1"
+exit 0
