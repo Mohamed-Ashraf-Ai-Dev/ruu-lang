@@ -1,21 +1,35 @@
-// A PUSH RUN SUPERSEDES THE PREVIOUS PUSH ON THE SAME REF, AND THE REPORTER DOES NOT OUTLIVE A
-// CANCELLED RUN.
+// ONLY A PULL REQUEST SUPERSEDES ITSELF. A PUSH RUN IS THE CERTIFICATE AND IS NEVER CANCELLED BY A
+// LATER PUSH.
 //
-// Measured 29 December 2026: eight landings in thirty minutes left CI run 52418848117 at 3835d258 -
-// a tree superseded twice, no longer main - still running fifty-two minutes later and holding the
-// `ci-push-refs/heads/main` concurrency group, while the certification of 141b323f could not
-// register a single job. `cancel-in-progress` was true only for pull_request, so every push on main
-// queued behind the last one instead of replacing it.
+// Measured 29 December 2026, 11:28:52Z: the landing of 2b926aaf0 pushed while the push run for
+// 87963937f (52494093104) was mid-flight. That run was cancelled with eight jobs green and the six
+// lanes still running, so the landing it belonged to has no certificate of its own and never will -
+// the tree is certified, the landing is not. Cancelling a push run does not save a run, it deletes
+// the only evidence anyone can point at for what main was.
 //
-// The second half is the one that bit when the first half was tried by hand: cancelling that run did
-// not free the group, because its `no verdict is not a failure` job was created AFTER the cancel and
-// sat queued for eight minutes waiting for a runner. A queued job keeps a run alive, and a live run
+// This file used to assert the opposite, and the measurement behind that direction is still true:
+// eight landings in thirty minutes left run 52418848117 at 3835d258 - a tree superseded twice -
+// running fifty-two minutes and holding `ci-push-refs/heads/main`, while the certification of
+// 141b323f could not register a single job. Both directions cost something. Queueing behind an
+// older tree costs time and the older run still finishes; cancelling costs the record. The record is
+// the thing this repository is asked for, so a push queues.
+//
+// A pull request is different: its earlier run measured a head that no longer exists, so a new push
+// to the same PR cancels it. That half is still asserted here, because "cancel nothing" is not the
+// rule either and a workflow that turned cancellation off everywhere must not pass this file.
+//
+// The event name stays in the group, so a dispatch or a tag at a branch still gets its own run and
+// is never killed by a push.
+//
+// THE NO-VERDICT REPORTER. When the first direction was tried by hand, cancelling a run did not free
+// its group, because its `no verdict is not a failure` job was created AFTER the cancel and sat
+// queued for eight minutes waiting for a runner. A queued job keeps a run alive, and a live run
 // keeps its concurrency group. The reporter meant to catch a silent death was the thing keeping a
 // dead run standing, so it is skipped when the run was cancelled on purpose.
 //
-// Both halves carry their own control: the same check runs against a copy of the workflow with the
-// behaviour removed, and has to fail there. A test that passes on a workflow it never read is the
-// defect it is meant to catch.
+// Every assertion carries its own control: the same check runs against a copy of the workflow with
+// the behaviour removed, and has to fail there. A test that passes on a workflow it never read is
+// the defect it is meant to catch.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -58,13 +72,23 @@ const cancelLine = (text) => {
   return m[1].trim();
 };
 
-const supersedesPush = (text) => /github\.event_name\s*==\s*'push'/.test(cancelLine(text));
+// The rule names pull_request and nothing wider. `true`, or a condition that also matches push,
+// cancels a push run and is the defect.
+const cancelsOnlyPullRequests = (text) => {
+  const line = cancelLine(text);
+  return /pull_request/.test(line) && !/github\.event_name\s*==\s*'push'/.test(line) && !/^\$\{\{\s*true\s*\}\}$/.test(line);
+};
+const cancelsPush = (text) => {
+  const line = cancelLine(text);
+  return /^\$\{\{\s*true\s*\}\}$/.test(line) || /github\.event_name\s*==\s*'push'/.test(line);
+};
 const keepsEventInGroup = (text) => /group:.*github\.event_name/.test(concurrencyBlock(text));
 const guardSkipsCancelled = (text) => /if:.*!cancelled\(\)/.test(jobBlock(text, 'no-verdict'))
   && /if:.*always\(\)/.test(jobBlock(text, 'no-verdict'));
 
-test('a push run on a ref supersedes the previous one instead of queueing behind it', () => {
-  assert.ok(supersedesPush(yml), `cancel-in-progress is ${cancelLine(yml)}, which does not cancel a push`);
+test('a push run is not cancelled by a later push, and a pull request still supersedes its own earlier run', () => {
+  assert.ok(!cancelsPush(yml), `cancel-in-progress is ${cancelLine(yml)}, which cancels a push run - the certificate`);
+  assert.ok(cancelsOnlyPullRequests(yml), `cancel-in-progress is ${cancelLine(yml)}, which does not cancel a superseded pull request run`);
 });
 
 test('the event name stays in the group, so a dispatch is not killed by a push', () => {
@@ -77,14 +101,21 @@ test('the no-verdict reporter runs after a killed lane and not for a cancelled r
   assert.ok(/if:.*!cancelled\(\)/.test(block), 'it must not keep a cancelled run alive holding its concurrency group');
 });
 
-// THE CONTROLS. Each mutation removes exactly the behaviour the matching test above asserts.
-test('the controls fail: a workflow without the supersede rule does not pass the first test', () => {
+// THE CONTROLS. Each mutation removes exactly the behaviour the matching test above asserts, in the
+// direction that would have passed the old file.
+test('the controls fail: a workflow that cancels a push run does not pass the first test', () => {
   const mutated = yml.replace(
     /cancel-in-progress:.*$/m,
-    "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+    "cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}",
   );
   assert.notEqual(mutated, yml, 'the control did not change the file');
-  assert.equal(supersedesPush(mutated), false);
+  assert.equal(cancelsPush(mutated), true);
+});
+
+test('the controls fail: a workflow that cancels nothing does not pass the first test', () => {
+  const mutated = yml.replace(/cancel-in-progress:.*$/m, 'cancel-in-progress: false');
+  assert.notEqual(mutated, yml, 'the control did not change the file');
+  assert.equal(cancelsOnlyPullRequests(mutated), false);
 });
 
 test('the controls fail: a reporter without !cancelled() does not pass the third test', () => {
