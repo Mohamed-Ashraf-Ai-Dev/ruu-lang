@@ -1,0 +1,50 @@
+// Wrapping: a line breaker that uses the layout's own measurement, so what it decides is what
+// the renderer draws. The bitmap metrics make the numbers exact: 8 px a character, no shaper.
+import kit;
+import kittext;
+
+fn each_line_fits(m: &kittext::Metrics, lines: &Vec<string>, max_w: int64) -> bool {
+  var i: uint64 = 0;
+  while i < lines.len() {
+    if kittext::measure(m, lines[i]) > max_w { return false; }
+    i += 1;
+  }
+  return true;
+}
+
+fn test_wraps_at_spaces() {
+  let m = kittext::bitmap_metrics(20);
+  // 15 characters at 8 px each is 120 px; 64 px holds eight characters a line
+  let lines = kittext::wrap_lines(&m, "aaa bbb ccc ddd", 64);
+  assert lines.len() == 2, "expected two lines, got " + to_string(lines.len());
+  assert each_line_fits(&m, &lines, 64), "a line is wider than the limit";
+  assert lines[0] == "aaa bbb", "first line is 'aaa bbb', got '" + lines[0] + "'";
+  assert lines[1] == "ccc ddd", "second line is 'ccc ddd', got '" + lines[1] + "'";
+}
+
+// The case that matters for a messenger: a display name with no spaces in it. Without the
+// character break this is one line 320 px wide in a 80 px column, which is the bug.
+fn test_breaks_a_word_with_no_spaces() {
+  let m = kittext::bitmap_metrics(20);
+  let token = "0123456789012345678901234567890123456789";
+  let lines = kittext::wrap_lines(&m, token, 80);
+  assert lines.len() >= 4, "a 40-character token at 80 px needs four lines, got " + to_string(lines.len());
+  assert each_line_fits(&m, &lines, 80), "a broken line is still wider than the limit";
+}
+
+fn test_short_text_is_one_line() {
+  let m = kittext::bitmap_metrics(20);
+  let lines = kittext::wrap_lines(&m, "hi", 400);
+  assert lines.len() == 1, "short text is one line";
+  assert lines[0] == "hi", "and it is unchanged";
+}
+
+fn test_wrap_leaf_becomes_a_column_of_lines() {
+  let m = kittext::bitmap_metrics(20);
+  var b = kit::leaf("aaa bbb ccc ddd", kit::hug(), kit::hug());
+  b.fg = 1905440;
+  kittext::wrap_leaf(&mut b, &m, 64);
+  assert b.children.len() == 2, "two line children, got " + to_string(b.children.len());
+  assert len(b.text) == 0, "the parent no longer draws the whole paragraph itself";
+  assert b.children[0].fg == 1905440, "the lines keep the leaf's colour";
+}

@@ -41,12 +41,16 @@ pub struct Metrics {
   pub line_h: int64,
   pub line_h_title: int64,
   pub titles: Vec<string>,
+  pub fb: ttf::Font,       // the bold Latin face, when the app ships one
+  pub frb: ttf::Font,      // the bold Arabic face
+  pub has_bold: bool,      // both bold faces parsed: a bold run can be drawn
 }
 
 // Metrics from the faces themselves at `px`. A line height of 0 or less means the font's own
 // (ascent + descent at that size).
 pub fn shaped_metrics(f: ttf::Font, fr: ttf::Font, px: int64, line_h: int64) -> Metrics {
-  var m = Metrics { f: f, fr: fr, rtl_ok: fr.ok, bitmap: false, px: px, px_title: px, line_h: line_h, line_h_title: line_h, titles: Vec::new() };
+  var m = Metrics { f: f, fr: fr, rtl_ok: fr.ok, bitmap: false, px: px, px_title: px, line_h: line_h, line_h_title: line_h, titles: Vec::new(),
+    fb: ttf::empty_font(binary::zero(0)), frb: ttf::empty_font(binary::zero(0)), has_bold: false };
   if m.line_h <= 0 && m.f.ok { m.line_h = ttf::ascent_px(&m.f, px) + ttf::descent_px(&m.f, px); }
   m.line_h_title = m.line_h;
   return m;
@@ -67,7 +71,8 @@ pub fn shaped_metrics(f: ttf::Font, fr: ttf::Font, px: int64, line_h: int64) -> 
 var zero_face: ttf::Font = ttf::parse(binary::zero(0));
 
 pub fn bitmap_metrics(line_h: int64) -> Metrics {
-  return Metrics { f: zero_face, fr: zero_face, rtl_ok: false, bitmap: true, px: 0, px_title: 0, line_h: line_h, line_h_title: line_h, titles: Vec::new() };
+  return Metrics { f: zero_face, fr: zero_face, rtl_ok: false, bitmap: true, px: 0, px_title: 0, line_h: line_h, line_h_title: line_h, titles: Vec::new(),
+    fb: zero_face, frb: zero_face, has_bold: false };
 }
 
 // ---- the table the DEFAULT draw path uses ------------------------------------------------
@@ -83,7 +88,7 @@ var cur_set: bool = false;
 
 pub fn set_current(m: &Metrics) {
   cur_m = Metrics { f: m.f, fr: m.fr, rtl_ok: m.rtl_ok, bitmap: m.bitmap, px: m.px, px_title: m.px_title,
-    line_h: m.line_h, line_h_title: m.line_h_title, titles: m.titles };
+    line_h: m.line_h, line_h_title: m.line_h_title, titles: m.titles, fb: m.fb, frb: m.frb, has_bold: m.has_bold };
   cur_set = true;
 }
 
@@ -94,6 +99,9 @@ pub fn has_current() -> bool { return cur_set; }
 // label is a deep clone of its tables per label - twelve of them a frame on a twelve-label screen.
 // Copying to a local and returning the local is a move of a local, which the language allows.
 pub fn ltr_face() -> ttf::Font { let f = cur_m.f; return f; }
+pub fn ltr_face_bold() -> ttf::Font { let f = cur_m.fb; return f; }
+pub fn rtl_face_bold() -> ttf::Font { let f = cur_m.frb; return f; }
+pub fn bold_ready() -> bool { return cur_set && cur_m.has_bold; }
 pub fn rtl_face() -> ttf::Font { let f = cur_m.fr; return f; }
 
 fn cur_is_title(s: string) -> bool {
@@ -387,6 +395,94 @@ pub fn apply(b: &mut kit::Box, m: &Metrics) {
     } else {
       apply(&mut b.children[i], m);
     }
+    i += 1;
+  }
+}
+
+// ---- wrapping -------------------------------------------------------------------------
+//
+// A line breaker over the same measurement the layout uses, so a line it produces is exactly as
+// wide as the renderer will draw it. Words are broken at spaces; a single word longer than the
+// width is broken between characters, because a name with no spaces in it must not run off the
+// glass. Nothing here changes layout or drawing: wrap_leaf turns one text leaf into a column of
+// line leaves, and the existing layout and draw paths then handle it as ordinary boxes.
+
+pub fn wrap_lines(m: &Metrics, text: string, max_w: int64) -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  if max_w <= 0 { out.push(text); return out; }
+  if string::char_len(text) == 0 { out.push(""); return out; }
+  let words = string::split(text, " ");
+  var cur = "";
+  var i: uint64 = 0;
+  while i < words.len() {
+    let w = words[i];
+    var cand = w;
+    if string::char_len(cur) > 0 { cand = cur + " " + w; }
+    if measure(m, cand) <= max_w {
+      cur = cand;
+    } else {
+      if string::char_len(cur) > 0 { out.push(cur); cur = ""; }
+      if measure(m, w) <= max_w {
+        cur = w;
+      } else {
+        // one word wider than a whole line: break it between characters
+        let chars = string::chars(w);
+        var piece = "";
+        var k: uint64 = 0;
+        while k < chars.len() {
+          let next = piece + chars[k];
+          if measure(m, next) > max_w && string::char_len(piece) > 0 {
+            out.push(piece);
+            piece = chars[k];
+          } else {
+            piece = next;
+          }
+          k += 1;
+        }
+        cur = piece;
+      }
+    }
+    i += 1;
+  }
+  if string::char_len(cur) > 0 { out.push(cur); }
+  if out.len() == 0 { out.push(""); }
+  return out;
+}
+
+// A text leaf becomes a column of line leaves at `max_w`: same colour, same alignment, same
+// padding, one child per line. A leaf that already fits is left alone.
+pub fn wrap_leaf(b: &mut kit::Box, m: &Metrics, max_w: int64) {
+  if string::char_len(b.text) == 0 { return; }
+  let lines = wrap_lines(m, b.text, max_w);
+  if lines.len() <= 1 { return; }
+  let fg = b.fg;
+  let align = b.text_align;
+  b.dir = "column";
+  b.gap = 0;
+  b.text = "";
+  b.main_size = kit::hug();
+  // as wide as the widest line, not as wide as the measure: a paragraph that fits in one short
+  // line must not occupy the whole column, or a bubble cannot hug its text and alignment on the
+  // main axis has nothing to move.
+  var widest: int64 = 0;
+  var j: uint64 = 0;
+  while j < lines.len() {
+    let lw = measure(m, lines[j]);
+    if lw > widest { widest = lw; }
+    j += 1;
+  }
+  var box_w = widest + b.pad.l + b.pad.r;
+  if box_w > max_w + b.pad.l + b.pad.r { box_w = max_w + b.pad.l + b.pad.r; }
+  b.cross_size = kit::fixed(box_w);
+  var i: uint64 = 0;
+  while i < lines.len() {
+    // hug in both directions: apply() then measures each line with the layout's own table, and
+    // the parent column is as wide as the widest line. A fill here would make a line as tall as
+    // the space left over in the parent, which is how a wrapped paragraph vanished.
+    var l = kit::leaf(lines[i], kit::hug(), kit::hug());
+    l.fg = fg;
+    l.text_align = align;
+    kit::add(b, l);
     i += 1;
   }
 }
