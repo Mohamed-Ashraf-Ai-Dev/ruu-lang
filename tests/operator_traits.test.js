@@ -657,3 +657,89 @@ fn main() {
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /fornone\.ruu:5:12: error\[E0214\]: cannot iterate over Tree/);
 });
+
+// THE TREE. A binary search tree holding 5, 3, 8, 1 and 4, walked with `for x in t`, prints
+// 1, 3, 4, 5, 8 - sorted, because that is what an in-order walk of that tree is, and every number is
+// checkable by drawing the tree. The walk is a real state machine: the iter closure carries a stack
+// of the nodes it has descended through and the node it is standing on, which is why it is a walk
+// and not a copy of the contents into a list.
+//
+// The loop BORROWS: `t.value` still reads 5 after the loop, and a `for x in v` over a Vec leaves
+// `v.len()` at 3, which is the measurement the borrow ruling rests on. Both are asserted here
+// rather than described in a message.
+const TREE_PROGRAM = `import iter;
+
+struct Tree { value: int64, left: ?Tree, right: ?Tree }
+
+impl Tree {
+  fn iter(&self) -> iter::Iter<int64> {
+    var stack: Vec<Tree> = Vec::new();
+    var cur: ?Tree = *self;
+    let f = || -> ?int64 {
+      var descending: bool = true;
+      while descending {
+        match cur {
+          none => { descending = false; }
+          t => { let n = core::unwrap(t); stack.push(n); cur = n.left; }
+        }
+      }
+      if stack.len() == 0 { return none; }
+      let node = core::unwrap(stack.pop());
+      cur = node.right;
+      return node.value;
+    };
+    return iter::Iter { next: f };
+  }
+}
+
+fn tree() -> Tree {
+  let one: Tree = Tree { value: 1, left: none, right: none };
+  let four: Tree = Tree { value: 4, left: none, right: none };
+  let three: Tree = Tree { value: 3, left: one, right: four };
+  let eight: Tree = Tree { value: 8, left: none, right: none };
+  return Tree { value: 5, left: three, right: eight };
+}
+
+fn main() {
+  let t: Tree = tree();
+  var s: int64 = 0;
+  for x in t { print(to_string(x)); s = s + x; }
+  print(to_string(s));
+  print(to_string(t.value));
+  let v: Vec<int64> = Vec::from([1, 2, 3]);
+  for y in v { s = s + y; }
+  print(to_string(v.len()));
+}
+`;
+
+test('for over a binary tree walks it in order, and the tree survives the loop', () => {
+  const p = write('fortree.ruu', TREE_PROGRAM);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.equal(r.stderr, '', r.stderr);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '1\n3\n4\n5\n8\n21\n5\n3');
+});
+
+test('for over a binary tree on js', () => {
+  const r = buildAndRun('js', 'fortree', TREE_PROGRAM);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '1\n3\n4\n5\n8\n21\n5\n3');
+});
+
+// llvm and wasm refuse this program TODAY, and the refusal is pinned here rather than described: the
+// walk copies an optional that holds a struct (`var cur: ?Tree = *self`), and neither backend can
+// clone that yet. A fixture that skipped them would read as four backends agreeing; this one says
+// which two run it and what the other two say, so the day the clone lands this case fails and is
+// rewritten with the sorted numbers above.
+for (const backend of ['llvm', 'wasm']) {
+  test(`for over a binary tree on ${backend}: the refusal it gives today`, () => {
+    if (backend === 'llvm' && !process.env.RUU_ZIG) {
+      assert.fail('llvm did not run: RUU_ZIG is not set, so this case would pass without testing the backend it names');
+    }
+    const p = write('fortree-refused.ruu', TREE_PROGRAM);
+    const out = join(dir, `out-fortree-${backend}`);
+    const b = spawnSync(process.execPath, [ruu, 'build', p, `--backend=${backend}`, `--out=${out}`], { encoding: 'utf8', timeout: 240000, cwd: dir });
+    assert.notEqual(b.status, 0);
+    assert.match(b.stderr, /error\[E-BACKEND\]: (llvm|wasm) cannot compile Let at 8:5: clone of an optional holding an aggregate is not in the (llvm|wasm) backend yet/);
+  });
+}
