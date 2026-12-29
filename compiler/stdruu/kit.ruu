@@ -36,6 +36,8 @@ pub struct Box {
   pub radius: int64,       // corner radius of the background, 0 = square
   pub sh_blur: int64,      // drop shadow blur radius, 0 = no shadow
   pub sh_color: int64,     // shadow color 0xRRGGBBAA (default black 47% alpha)
+  pub stroke_w: int64,     // border width in pixels, drawn inside the rect; 0 = no border
+  pub stroke_c: int64,     // border color 0xRRGGBB
   pub img: int64,          // index into the image table given to kitdraw::draw, -1 = none
   pub dir: string,          // "row" or "column"
   pub gap: int64,
@@ -76,25 +78,34 @@ pub fn dark() -> Theme {
 }
 
 pub fn box_row(gap: int64, p: Insets) -> Box {
-  return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", gap: gap, pad: p, cross: "start", rtl: false,
+  return Box { stroke_w: 0, stroke_c: 0, id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", gap: gap, pad: p, cross: "start", rtl: false,
     main_size: hug(), cross_size: hug(), text: "", min_w: 0, text_align: "start", children: Vec::new(),
     rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
 }
 
 pub fn box_col(gap: int64, p: Insets) -> Box {
-  return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "column", gap: gap, pad: p, cross: "start", rtl: false,
+  return Box { stroke_w: 0, stroke_c: 0, id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "column", gap: gap, pad: p, cross: "start", rtl: false,
     main_size: hug(), cross_size: hug(), text: "", min_w: 0, text_align: "start", children: Vec::new(),
     rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
 }
 
 pub fn leaf(text: string, w: Size, h: Size) -> Box {
-  return Box { id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", gap: 0, pad: pad(0), cross: "start", rtl: false,
+  return Box { stroke_w: 0, stroke_c: 0, id: 0, bg: -1, fg: 16777215, radius: 0, sh_blur: 0, sh_color: 120, img: -1, dir: "row", gap: 0, pad: pad(0), cross: "start", rtl: false,
     main_size: w, cross_size: h, text: text, min_w: 0, text_align: "start", children: Vec::new(),
     rect: Rect { x: 0, y: 0, w: 0, h: 0 } };
 }
 
 pub fn add(b: &mut Box, child: Box) {
   b.children.push(child);
+}
+
+// A border: drawn inside the box's rect by kitdraw, so it changes what a screen looks like and
+// not what it measures. An outlined button is a box with a border and no fill.
+pub fn outline(b: Box, w: int64, color: int64) -> Box {
+  var o = b;
+  o.stroke_w = w;
+  o.stroke_c = color;
+  return o;
 }
 
 // Card look: rounded corners plus a drop shadow (drawn by kitdraw).
