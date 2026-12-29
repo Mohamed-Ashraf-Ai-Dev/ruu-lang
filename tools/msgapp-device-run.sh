@@ -135,7 +135,17 @@ if grep -q '^SKIP' "$OUT/device-script.log"; then
   # different sentences in one log for one state.
   exit 0
 fi
-if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+# The app's own log before the failure leaves the machine. The three paths that give up above save
+# it; this one did not, and the run that most needs to say what the touch did - the tap that did not
+# move the screen - was the one run that threw the evidence away. The wrapper's "touch: window raw="
+# line and the app's "input down raw=... local=... surface=..." line are both in this log, and they
+# are what separates "the event never arrived" from "it arrived and the hit found nothing".
+if [ "$rc" -ne 0 ]; then
+  save_app_log
+  echo "== the app's own log, last 40 lines:"
+  tail -40 "$OUT/app.log" 2>/dev/null
+  exit "$rc"
+fi
 
 F1=$(frame_now); S1=$(state_now)
 case "$S1" in
