@@ -48,6 +48,23 @@ test('an ampersand that was already an entity is not unescaped twice', () => {
   assert.match(outText('<pre id="out">ok a &amp;gt; b</pre>'), /^ok a &gt; b$/m);
 });
 
+// THE CASE NO OTHER ONE REACHES, and the one a file in this tree got wrong: a page that PRINTS the
+// five characters "&gt;". Chrome escapes the ampersand, so the dump holds "&amp;gt;". Correct
+// unescaping returns what the page printed; unescaping &amp; first and then &gt; returns ">", a
+// character the page never printed. canvas_ratio_units parsed this capture its own way with the
+// wrong order and passed anyway, because no page printed a literal entity - so the order was a
+// convention rather than a property, and nothing could have failed.
+test('the unescape order is pinned, because the wrong order prints a character the page never did', () => {
+  const printed = '<pre id="out">ok literal &amp;gt; b=1</pre>';
+  const ampFirst = (html) => {
+    const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(html);
+    return (m ? m[1] : '').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+  };
+  assert.match(outText(printed), /^ok literal &gt; b=1$/m, 'the helper returns what the page printed');
+  assert.match(ampFirst(printed), /^ok literal > b=1$/m, 'and the wrong order is shown to be wrong, not described');
+  assert.ok(!/^ok literal > b=1$/m.test(outText(printed)), 'the helper must never produce the character the page never printed');
+});
+
 test('a page with no output yields an empty string rather than throwing', () => {
   assert.equal(outText('<html><body><p>nothing</p></body></html>'), '');
   assert.equal(outText(''), '');
