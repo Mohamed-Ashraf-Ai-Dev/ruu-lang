@@ -2692,7 +2692,8 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       // PATH, because a StringLit field points at the program's static bytes and freeing one is a
       // crash, not a leak fix.
       if (process.env.RUU_DBG_FPATH) process.stderr.write(`fld ${tyName}.${field.name} proof=${proofBacked} src=${src?.type} fv=${src ? freshFieldValue(g, src, 0) : 'n/a'}\n`);
-      if (proofBacked && src && src.type === 'Path' && freshFieldValue(g, src, 0)) out.push({ index, kind: 'proofstring' });
+      if (proofBacked && src && src.type !== 'StringLit'
+        && (src.type === 'Path' ? freshFieldValue(g, src, 0) : freshStringValue(g, g.curFn, src, 0))) out.push({ index, kind: 'proofstring' });
       // A string field the LITERAL filled from a local this block built and handed over:
       // `let label = "k" + to_string(n); let p = Point { label: label, n: 1 };`. The binding built
       // the buffer, the literal took it, and the move removed the local's own drop - so nothing
@@ -3942,6 +3943,15 @@ function freshFieldValue(g, v, depth) {
       if (!v.ty || v.ty.k !== 'named') return false;
       for (const f of v.fields ?? []) if (!freshFieldValue(g, f.value, depth)) return false;
       return true;
+    }
+    // A STRING BUILT IN THE FIELD: `return Box { s: "k" + to_string(i) }`. The block is built here,
+    // inside the callee, so the caller may take it with the struct exactly as it takes a Vec::new().
+    // Without this case every callee that builds a string into its returned literal was refused by
+    // the return proof, and the caller kept both blocks: measured 2.00 blocks / 14.9 B a call for
+    // `let b = mk(i)` with `fn mk(i: int64) -> Box { return Box { s: "k" + to_string(i) }; }`.
+    case 'Binary': {
+      if (v.op !== '+') return false;
+      return freshStringValue(g, g.curFn, v, depth);
     }
     case 'Call': {
       if (v.callee?.type !== 'Path' || !Array.isArray(v.callee.segments)) return false;

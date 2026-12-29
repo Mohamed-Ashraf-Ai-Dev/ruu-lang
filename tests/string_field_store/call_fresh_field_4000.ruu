@@ -1,0 +1,10 @@
+// THE FIELD BUILT INSIDE THE CALLEE: the struct arrives from a call and the callee's own literal built
+// the string. The caller's free of the field was gated on the callee's return proof, and that proof
+// refused a string built in the field, so both blocks stayed: 2.00 blocks / 14.9 B a call.
+struct Box { s: string }
+fn mk(i: int64) -> Box { return Box { s: "k" + to_string(i) }; }
+fn main() {
+  var i: int64 = 0;
+  while (i < 4000) { let b = mk(i); if (b.s == "") { print("x"); } i = i + 1; }
+  print("done");
+}

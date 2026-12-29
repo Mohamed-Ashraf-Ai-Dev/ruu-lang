@@ -40,10 +40,12 @@ const measure = (name, so) => {
 
 test('a fresh string stored straight into a struct field costs no block a call, at two sizes', { skip: !zigOk && 'no zig' }, () => {
   const so = shim();
-  for (const n of [2000, 4000]) {
-    const { blocks, out } = measure(`direct_fresh_${n}`, so);
-    assert.equal(out, 'done\n', `direct_fresh_${n} output`);
-    assert.equal(blocks, 1, `direct_fresh_${n}: only the runtime arena is live - one block a call would be ${n} more`);
+  for (const name of ['direct_fresh', 'call_fresh_field']) {
+    for (const n of [2000, 4000]) {
+      const { blocks, out } = measure(`${name}_${n}`, so);
+      assert.equal(out, 'done\n', `${name}_${n} output`);
+      assert.equal(blocks, 1, `${name}_${n}: only the runtime arena is live - one block a call would be ${n} more`);
+    }
   }
 });
 
