@@ -726,3 +726,81 @@ for (const backend of ['js', 'llvm', 'wasm']) {
     assert.equal(r.stdout.trim(), '1\n3\n4\n5\n8\n21\n5');
   });
 }
+
+// THE TREE. A binary search tree holding 5, 3, 8, 1 and 4, walked with `for x in t`, prints
+// 1, 3, 4, 5, 8 - sorted, because that is what an in-order walk of that tree is, and every number is
+// checkable by drawing the tree. The walk is a real state machine: the iter closure carries a stack
+// of the nodes it has descended through and the node it is standing on, which is why it is a walk
+// and not a copy of the contents into a list.
+//
+// The loop BORROWS: `t.value` still reads 5 after the loop, and a `for x in v` over a Vec leaves
+// `v.len()` at 3, which is the measurement the borrow ruling rests on. Both are asserted here
+// rather than described in a message.
+const TREE_PROGRAM = `import iter;
+
+struct Tree { value: int64, left: ?Tree, right: ?Tree }
+
+impl Tree {
+  fn iter(&self) -> iter::Iter<int64> {
+    var stack: Vec<Tree> = Vec::new();
+    var cur: ?Tree = *self;
+    let f = || -> ?int64 {
+      var descending: bool = true;
+      while descending {
+        match cur {
+          none => { descending = false; }
+          t => { let n = core::unwrap(t); stack.push(n); cur = n.left; }
+        }
+      }
+      if stack.len() == 0 { return none; }
+      let node = core::unwrap(stack.pop());
+      cur = node.right;
+      return node.value;
+    };
+    return iter::Iter { next: f };
+  }
+}
+
+fn tree() -> Tree {
+  let one: Tree = Tree { value: 1, left: none, right: none };
+  let four: Tree = Tree { value: 4, left: none, right: none };
+  let three: Tree = Tree { value: 3, left: one, right: four };
+  let eight: Tree = Tree { value: 8, left: none, right: none };
+  return Tree { value: 5, left: three, right: eight };
+}
+
+fn main() {
+  let t: Tree = tree();
+  var s: int64 = 0;
+  for x in t { print(to_string(x)); s = s + x; }
+  print(to_string(s));
+  print(to_string(t.value));
+  let v: Vec<int64> = Vec::from([1, 2, 3]);
+  for y in v { s = s + y; }
+  print(to_string(v.len()));
+}
+`;
+
+test('for over a binary tree walks it in order, and the tree survives the loop', () => {
+  const p = write('fortree.ruu', TREE_PROGRAM);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.equal(r.stderr, '', r.stderr);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '1\n3\n4\n5\n8\n21\n5\n3');
+});
+
+// ALL FOUR BACKENDS, the same eight lines. This program used to be refused on llvm and wasm at
+// `var cur: ?Tree = *self;` - a copy of a struct containing an optional-of-aggregate taken through
+// a `&` dereference - which is the line every user writes to walk a tree without consuming it, and
+// that refusal is fixed in the backends rather than worked around here - llvm 9b365435a, an
+// optional that holds an aggregate can be cloned - and this case is the proof: red on llvm and wasm
+// at the sha before that fix, green at the sha after it. The copy stays: it is the
+// natural way to write the walk, and a fixture that avoided it would stop measuring the shape a
+// program actually uses.
+for (const backend of ['js', 'llvm', 'wasm']) {
+  test(`for over a binary tree on ${backend}`, () => {
+    const r = buildAndRun(backend, 'fortree', TREE_PROGRAM);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), '1\n3\n4\n5\n8\n21\n5\n3');
+  });
+}
