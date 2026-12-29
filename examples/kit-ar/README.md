@@ -32,6 +32,26 @@ app pattern and the note in `docs/KIT.md`, not a change to `kit`.
       --module-root=compiler/stdruu --module-root=engine/gpu --module-root=examples/kit-demo
     FB_DUMP=1 SHIM_FB_DUMP_PATH=/tmp/kit-ar.ppm SHIM_W=1080 SHIM_H=420 ./program
 
+## The phone build (the APK)
+
+`android.ruu` is the same screen as an Android app: the canvas is the SURFACE size, read from
+`ruu_gfx_ready`/`ruu_gfx_width`/`ruu_gfx_height`, every token is multiplied by `width / 360`, and the
+frame is presented 1:1 with `ruu_gfx_blit_rect` - nothing is upscaled. `ruu.json` beside it is the
+build's manifest: package `dev.ruu.kitar`, fullscreen, portrait, minSdk 24, debug signing, no
+permissions, and the three module roots the app needs.
+
+    ruu build android examples/kit-ar/android.ruu --out=build/kit-ar
+    tools/apk-verify.sh build/kit-ar/dev.ruu.kitar-debug.apk
+
+The second line is not optional before handing the APK to anyone: a malformed v2 signature makes
+Android report the package as invalid ("الحزمة غير صالحة") and say nothing else. It prints
+`zipalign verified` and `signature verified [v2]` on a good build.
+
+**Every label in this app carries ONE script, in a box whose direction matches it.** `draw_label_with`
+hands a whole label one face, chosen by the box's direction, so Arabic inside an LTR box is drawn in
+the Plex subset, which has no Arabic, and comes out as `.notdef` boxes with no error. Where a line
+needs both, split it into two boxes - that is what the `WhatsApp 3` row does.
+
 `tests/kit_ar_device_pixels.test.js` builds and runs it and asserts the two properties that matter:
 the faces loaded (`font_ok=1 rtl_ok=1`), and the ink sits in the RIGHT half of the card, which is
 where a right-to-left line anchored at the right edge lands.
