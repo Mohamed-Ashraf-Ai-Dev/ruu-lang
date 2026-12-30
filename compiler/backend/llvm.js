@@ -10688,6 +10688,20 @@ class FnGen {
           this.vecLiteralOwnsElems = !!s.freeVecElemFieldsAtEnd;
           const v0 = this.expr(s.init);
           this.vecLiteralOwnsElems = savedOwns;
+          // A LITERAL BOUND IN A CLOSURE BODY IS BUILT HERE, SO THE BINDING TAKES IT. The takes pass
+          // marks a literal node $owned (compiler/ir/takes.js 354) and this emitter turns that into
+          // `owned` on the value, which is why a named function's binding takes the block it just
+          // built instead of copying it. A closure body never runs that pass, so the literal arrived
+          // unmarked, the binding cloned it, and the block it cloned FROM was orphaned - 1.00 block /
+          // 8.00 B an iteration, and 2.00 / 13.00 when the literal also built a string, because the
+          // shallow clone shares the field's block and the orphan takes the string with it.
+          // This is that same mark in the same currency, at the one site that needs it. Nothing
+          // reached through a parameter or a capture is touched: a capture is a shared cell and a
+          // take through one must stay blocked, which is what takes.js's own `blocked` scan is for.
+          if (this.inClosureBody && v0 && !v0.owned && !v0.fresh && s.init
+              && (s.init.type === 'StructLit' || s.init.type === 'TupleLit' || s.init.type === 'ArrayLit')) {
+            v0.owned = true;
+          }
           // A call that provably hands back a wholly fresh struct has already allocated the block
           // the binding owns, so the binding takes it: copying it orphans the callee's block, which
           // is the per-call leak the clone class named. Nothing else holds that block.
@@ -14749,6 +14763,7 @@ FnGen.prototype.closureLit = function (e) {
     for (const i of own) sub.frees().push({ name: e.params[i].name });
   }
   sub.enterCall(e);
+  sub.inClosureBody = true; // see the literal-bind mark in stmt()'s Let branch
   sub.body(e.body);
   if (!sub.terminated) {
     sub.emitExitFrees(0); // the owned parameter, on the fall-through exit

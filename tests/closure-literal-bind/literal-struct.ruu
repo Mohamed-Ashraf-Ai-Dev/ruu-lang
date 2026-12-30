@@ -1,0 +1,18 @@
+// A STRUCT LITERAL BOUND IN A CLOSURE BODY IS BUILT HERE, so the binding takes its block instead of
+// copying it. On main fc85a6b this leaked 1.00 block / 8.00 B an iteration: the takes pass marks a
+// literal node $owned and never walks a closure body, so the value arrived unmarked, the binding
+// cloned it, and the block the clone was made from had nobody to free it.
+struct T {
+  v: int32,
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let f = |x: int64| -> int64 { let t = T { v: 5 }; return x + (t.v as int64); };
+    acc = acc + f(1);
+    i += 1;
+  }
+  print("done literal-struct " + to_string(acc));
+}
