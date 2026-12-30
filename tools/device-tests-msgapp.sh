@@ -90,9 +90,21 @@ esac
 
 TAP=$(echo "$S1" | sed -n 's/.*tap11=\([0-9]*,[0-9]*\).*/\1/p')
 if [ -z "$TAP" ]; then echo "FAIL the app printed no tap coordinate for widget 11"; exit 1; fi
-echo "tapping $TAP (measured by the app)"
-
-$ADB shell input tap "${TAP%,*}" "${TAP#*,}"
+# THE APP SPEAKS SURFACE COORDINATES AND adb SPEAKS SCREEN COORDINATES. They are the same only when
+# the window starts at the top of the display, and on the emulator it does not: the window sits one
+# status bar down (128 px), so tapping the app's own number landed exactly that far above the button
+# and read as a broken hit test for an hour. The wrapper publishes where the surface sits on the
+# display in files/screen.txt, fields 10 and 11; the conversion is applied here and PRINTED, because
+# a conversion that is printed can be checked and one applied silently cannot.
+ORIGIN=$($ADB shell "run-as $PKG sh -c 'cat files/screen.txt'" 2>/dev/null | tr -d '\r')
+OX=$(printf '%s' "$ORIGIN" | awk '{print $10}')
+OY=$(printf '%s' "$ORIGIN" | awk '{print $11}')
+case "$OX" in ''|*[!0-9]*) OX=0;; esac
+case "$OY" in ''|*[!0-9]*) OY=0;; esac
+SX=$(( ${TAP%,*} + OX ))
+SY=$(( ${TAP#*,} + OY ))
+echo "tap: app ${TAP%,*},${TAP#*,} in a window at $OX,$OY = screen $SX,$SY"
+$ADB shell input tap "$SX" "$SY"
 sleep 2
 $ADB exec-out screencap -p > "$OUT/friends.png"
 S2=$(state); echo "state2=$S2"
