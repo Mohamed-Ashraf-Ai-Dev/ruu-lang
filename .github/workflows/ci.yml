@@ -1776,7 +1776,15 @@ jobs:
     needs: [ancestry]
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # THE CLOCK HAS TO FIT BOTH HALVES. This was 45 minutes and the differential half never finished
+    # inside it: on 26, 27, 28 and 29 December the job reported CANCELLED, with "Grammar fuzz"
+    # SUCCESS and "Differential fuzz" killed - started 10:41:19, cancelled 11:26:34, which is the
+    # job's own 45-minute ceiling. So for four nights the fuzzer reported a grammar pass and the half
+    # that compares the interpreter against js never completed once, under a name that claims both.
+    # The work is bounded: grammar carries --budget-ms 1200000 (20 minutes) and differential is 200
+    # programs at --timeout 10000, so its worst case is about 33 minutes. 90 leaves room for both
+    # plus the checkout, and the coverage step below says which half actually ran.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -1788,6 +1796,7 @@ jobs:
       # job deliberately does not install zig: the point is a lane that always runs, not one that
       # depends on the most fragile thing in the setup.
       - name: Grammar fuzz
+        id: grammar
         run: |
           set -o pipefail
           start=$(date +%s)
@@ -1803,6 +1812,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Differential fuzz
+        id: differential
         run: |
           set -o pipefail
           start=$(date +%s)
@@ -1816,6 +1826,28 @@ jobs:
             echo '```'
             echo "wall time: $((end - start)) s"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # A JOB WHOSE NAME IS WIDER THAN WHAT IT MEASURES. Both halves are named in this job's title, so
+      # a run where only one of them ran must not read as a fuzz pass: this step states which halves
+      # ran, in the summary a reader actually looks at, and fails when either one did not succeed.
+      # It is `always()` because the case it exists for is the one where a step above did not finish.
+      - name: Fuzz coverage
+        if: always()
+        run: |
+          set -uo pipefail
+          g='${{ steps.grammar.outcome }}'
+          d='${{ steps.differential.outcome }}'
+          {
+            echo "| half | outcome |"
+            echo "| --- | --- |"
+            echo "| grammar | $g |"
+            echo "| differential | $d |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "fuzz halves: grammar=$g differential=$d"
+          bad=0
+          [ "$g" = success ] || { echo "::error::the grammar half did not succeed ($g), so this run did not fuzz the grammar"; bad=1; }
+          [ "$d" = success ] || { echo "::error::the differential half did not succeed ($d), so this run did not compare the interpreter against js - the half this job is named for"; bad=1; }
+          exit $bad
 
   package:
     name: pack and install from the tarball
