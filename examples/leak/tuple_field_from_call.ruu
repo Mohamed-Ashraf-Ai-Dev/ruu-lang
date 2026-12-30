@@ -1,0 +1,30 @@
+// THE SHAPE: a struct literal whose tuple-typed field is built by a CALL, and the tuple is read.
+// A tuple is outside the temp-free predicate by construction: freshAggTemp returns null unless the
+// field's own type is `named` and `struct`, so nothing in that series can see this shape.
+//
+// WHAT IT READS ON ab4e0784, counter tools/leak/mtrack_live.c, --cap=args, n=2,000 -> 4,000:
+// 2.00 blocks / 32.00 B per iteration - 4,007 / 68,226 and 8,007 / 132,226 raw, and the
+// rates below are (total-7)/n blocks and (bytes-4,226)/n bytes, because the control this corpus
+// already uses for arg-taking fixtures reads flat at 7 blocks / 4,226 B at both n.
+//
+// THE CONTROL IS named_struct_field_from_call_8_control.ruu: the same field built in the literal with
+// no call, which reads flat at 1 block / 4,096 B.
+struct S { p: (int64, float64) }
+
+fn pair(i: int64) -> (int64, float64) {
+  return (i, i as float64);
+}
+
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    let s = S { p: pair(i) };
+    acc = acc + s.p.0;
+    i += 1;
+  }
+  print("done tuple-field-from-call " + to_string(n) + " acc " + to_string(acc));
+  return core::ok(());
+}

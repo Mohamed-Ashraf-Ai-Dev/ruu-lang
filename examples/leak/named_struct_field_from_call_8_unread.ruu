@@ -1,0 +1,29 @@
+// THE SHAPE: named_struct_field_from_call_8.ruu with the field NEVER READ - the outer struct is
+// built and dropped. It is a SEPARATE defect from the residual clone, and the more alarming one:
+// the drop path costs more than the read path, so dropping a struct built from a call retains three
+// blocks where reading it retains two.
+//
+// WHAT IT READS ON ab4e0784, counter tools/leak/mtrack_live.c, --cap=args, n=2,000 -> 4,000:
+// 3.00 blocks / 24.00 B per iteration - 6,007 / 52,226 and 12,007 / 100,226 raw, rates as
+// (total-7)/n and (bytes-4,226)/n against the 7 blocks / 4,226 B control - against 2.00 / 16.00
+// for the read variant of the same shape with the same Inner.
+struct Inner { x: int64 }
+struct Outer { inner: Inner }
+
+fn mk(i: int64) -> Inner {
+  return Inner { x: i };
+}
+
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    let o = Outer { inner: mk(i) };
+    acc = acc + i;
+    i += 1;
+  }
+  print("done named-struct-field-from-call-8-unread " + to_string(n) + " acc " + to_string(acc));
+  return core::ok(());
+}

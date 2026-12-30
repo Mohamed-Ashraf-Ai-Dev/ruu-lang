@@ -1,0 +1,22 @@
+// THE CONTROL for named_struct_field_from_call_8.ruu and for tuple_field_from_call.ruu: the same
+// literal, the same field, the same read, with the field built IN THE LITERAL and no call.
+//
+// WHAT IT READS ON ab4e0784, counter tools/leak/mtrack_live.c, --cap=args, n=2,000 -> 4,000:
+// flat, 7 blocks / 4,226 B at both sizes, which is this corpus's baseline for an arg-taking
+// fixture. So the call is the whole cost of both rows above.
+struct Inner { x: int64 }
+struct Outer { inner: Inner }
+
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    let o = Outer { inner: Inner { x: i } };
+    acc = acc + o.inner.x;
+    i += 1;
+  }
+  print("done named-struct-field-from-call-8-control " + to_string(n) + " acc " + to_string(acc));
+  return core::ok(());
+}
