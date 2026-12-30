@@ -7173,6 +7173,7 @@ export class Generator {
       const ready=f.reg(),done=f.block(),init=f.block();f.ins(`  ${ready} = load i1, ptr @ruu_globals_initialized`);f.ins(`  br i1 ${ready}, label %${done}, label %${init}`);f.terminated=true;f.startBlock(done);f.ins('  ret void');f.terminated=true;f.startBlock(init);f.ins('  store i1 true, ptr @ruu_globals_initialized');
       for(const it of program.items)if(it.type==='GlobalVar'){const slot=this.globalVars.get(it.name),v=f.expr(it.value);f.ins(`  store ${slot.lty} ${v.text}, ptr ${slot.ptr}`);f.ins(`  store i1 true, ptr ${slot.ready}`);}
     });
+    BRANCH_ASSERT_SITES = 0; // per build: the number below is this module's, not the process's
     const exportWrappers = this.exportWrappers(fns);
     CAP_FREE_DROPPED = 0; // per build: the count is read back when the object is produced
     const bodies = fns.filter((f) => !(f.extern && f.extern.abi === 'C')).map((f) => (f.extern ? this.externWrapper(f) : f.isAsync ? this.asyncFn(f) : new FnGen(this).run(f)));
@@ -7222,7 +7223,7 @@ export class Generator {
       '}',
       'attributes #99 = { noinline "wasm-export-name"="ruu_main" }',
     ].join('\n') : null;
-    return hoistStackSlots([
+    const moduleText = hoistStackSlots([
       `; Compiled from Ruu by the ruu ${this.wasm ? 'wasm' : 'llvm'} backend.`,
       ...(this.cStructTypes ? [...this.cStructTypes.values()].map((t) => t.def) : []),
       ...this.decls(),
@@ -7240,6 +7241,14 @@ export class Generator {
       ...(reactorMain ? [reactorMain, ...this.fbExports()] : []),
       '',
     ].join('\n'));
+    // THE COUNT, SAID OUT LOUD WHEN ASKED FOR. The entry points and the export wrappers are the
+    // module's own scaffolding and are not asserted; every other body in this text is. A reader who
+    // wants the two numbers in one place turns the variable on; the test reads them from here.
+    if (process.env.RUU_ASSERT_SITES) {
+      const defines = (moduleText.match(/^define /gm) ?? []).length;
+      process.stderr.write(`ruu: branch-condition assertions: ${BRANCH_ASSERT_SITES} bodies checked, ${defines} define lines in the module\n`);
+    }
+    return moduleText;
   }
 
   // The page finds the framebuffer through these: ruu_fb_ptr, ruu_fb_width, ruu_fb_height.
@@ -8116,9 +8125,13 @@ export class Generator {
     }
     sub.blocks.push(`${sub.curLabel}:`);
     sub.blocks.push(...sub.cur);
+    // Main's window parameters are part of the signature, and this fix's routing through finishDef is
+    // what puts a default method body inside assertBranchConditionsDefined's reach. Keeping only one
+    // side would either drop the window length arguments or leave the program's own default methods
+    // as the unchecked half - which is the defect this commit exists to close.
     const paramsText = ['ptr %p_self', ...rest.map((p, i) => `${paramLtys[i]} %p_${p.name}`),
       ...rest.filter((p, i) => isWindowParamTy(p.ty)).map((p) => `i64 %n_${p.name}`)].join(', ');
-    this.helpers.push(`define ${retLty} @${fname}(${paramsText}) {\n${sub.finishText()}\n}`);
+    this.helpers.push(sub.finishDef(`define ${retLty} @${fname}(${paramsText})`));
     return fname;
   }
 
@@ -9347,6 +9360,17 @@ class FnGen {
   // body, an async body and a closure body alike. NOT called body(): FnGen.body(block) already
   // emits a block's statements, and the first version of this method silently replaced it, which
   // turned every function into a crash on the first statement it tried to emit.
+  // THE ASSERTION RUNS ON EVERY FUNCTION THIS FILE ASSEMBLES, not only on the generated helpers.
+  // LLFn.done was its only caller, so a program's own functions - the ones a reader assumes are
+  // covered - were never checked, while the comment on assertBranchConditionsDefined says the check
+  // runs on every build. Every site that turns this generator's blocks into IR text goes through
+  // here: a program function, a helper body, and a default trait method.
+  finishDef(header) {
+    const body = this.finishText();
+    assertBranchConditionsDefined(header, body);
+    return `${header} {\n${body}\n}`;
+  }
+
   finishText() {
     if (this.tlsPending && this.tlsPending.length) {
       // The first label in blocks is the entry block: startBlock() pushes the label it is leaving,
@@ -9488,7 +9512,7 @@ class FnGen {
     }
     this.blocks.push(`${this.curLabel}:`);
     this.blocks.push(...this.cur);
-    return `define ${this.sig.ret.lty} @${this.sig.name}(${params}) {\n${this.finishText()}\n}`;
+    return this.finishDef(`define ${this.sig.ret.lty} @${this.sig.name}(${params})`);
   }
 
   // A generated helper body (invariant checks) that is not an IR function.
@@ -9501,7 +9525,7 @@ class FnGen {
     }
     this.blocks.push(`${this.curLabel}:`);
     this.blocks.push(...this.cur);
-    return `${header} {\n${this.finishText()}\n}`;
+    return this.finishDef(header);
   }
 
   body(block) {
@@ -10770,7 +10794,6 @@ class FnGen {
         // `bytes` as well as `string`: both are one heap block this binding owns, and the reads-only
         // proof above is what decides whether anything else can still name it. A bytes local was
         // never freed at all, so every fs::read_bytes in a loop leaked its payload.
-        if (process.env.RUU_DBG_LET && s.name === 'b') console.error('DBG b freeAtEnd=' + s.freeAtEnd + ' freshLet=' + v.freshLet + ' fresh=' + v.fresh + ' ty=' + typeName(v.ty) + ' init=' + (s.init && s.init.type));
         if (s.freeAtEnd && s.init && v.freshLet && (typeName(v.ty) === 'string' || typeName(v.ty) === 'bytes') && !s.shield) this.frees().push({ name: s.name });
         // AN AGGREGATE THE BINDING OWNS. A Result, enum or struct built by this expression is this
         // binding's own block - nothing else holds it - and the reads-only proof behind freeAtEnd is
@@ -15295,7 +15318,15 @@ FnGen.prototype.vecMethod = function (e, t, elem) {
 // quietly: not a wrong answer, a program with no meaning. Every branch condition has to be computed
 // earlier in the same function. This runs on every build, and it is exported so a test can drive it
 // with a body that does the wrong thing.
+// HOW MANY BODIES THE ASSERTION ACTUALLY RAN ON. The assertion itself cannot tell a build that
+// checked every function from one that checked none: it returns nothing and throws only on a
+// bad body, so a site that stops routing through it is invisible. The counter is the tell, and
+// RUU_ASSERT_SITES=1 prints it beside the number of define lines the module ended up with.
+// tests/branch_assert_coverage.test.js holds a build to it.
+let BRANCH_ASSERT_SITES = 0;
+export const branchAssertSites = () => BRANCH_ASSERT_SITES;
 export function assertBranchConditionsDefined(header, body) {
+  BRANCH_ASSERT_SITES += 1;
   const defined = new Set();
   for (const m of header.matchAll(/%([A-Za-z0-9._]+)/g)) defined.add(m[1]);
   for (const line of body.split('\n')) {
