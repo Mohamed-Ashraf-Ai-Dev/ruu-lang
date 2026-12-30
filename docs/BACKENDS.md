@@ -254,8 +254,11 @@ fixtures that would catch a shallow copy handing back an alias.
   was not exercised without zig.
 
 Two things this page used to list as refusals are lowered now, and a probe program for each
-was run through the code generator on this tree: a trait object by value (and comparing two
-of them), and `Result<T>` where `T` is a user enum.
+was run through the code generator on this tree: a trait object held by value in a local, pushed
+into a `Vec`, and compared with another one (dispatch through the value's own type), and
+`Result<T>` where `T` is a user enum. A trait object RETURNED by value from a function is a
+different construct and is still refused, by llvm and by wasm, with a located `E-BACKEND` that
+says the return type cannot be represented; `tests/backend_refusal_matrix.test.js` pins it.
 `conformance/programs/63_trait_objects_by_value.ruu` builds and runs on all three compiled
 backends in the recorded matrix. Two more are refused before the backend sees them, by the
 checker, so they are not `E-BACKEND` diagnostics: an operator that mixes a 128-bit and a
