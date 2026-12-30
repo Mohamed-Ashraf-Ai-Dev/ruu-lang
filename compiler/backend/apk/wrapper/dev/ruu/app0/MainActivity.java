@@ -3333,20 +3333,38 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         l = wi.getSystemWindowInsetLeft(); t = wi.getSystemWindowInsetTop();
         r = wi.getSystemWindowInsetRight(); b = wi.getSystemWindowInsetBottom();
       }
-      insL = l; insT = t; insR = r; insB = b;
-      if (!bleed) v.setPadding(l, t, r, b); else v.setPadding(0, 0, 0, 0);
-      step("insets l=" + l + " t=" + t + " r=" + r + " b=" + b + (bleed ? " (full bleed: not applied)" : " applied as padding"));
+      // THE KEYBOARD IS AN INSET THAT COMES AND GOES. This listener re-applies the system-bar
+      // padding on every dispatch and the bars do not change between them, which is what makes the
+      // padding stable rather than latched - there is no once-per-instance latch here, and a comment
+      // that claimed one would be describing a mechanism this file does not have. The IME is the
+      // opposite kind of inset: it arrives as its own dispatch, it is usually taller than the
+      // navigation bar, and it leaves again. The insets read above exclude it by type, so on an
+      // edge-to-edge window nothing shrank and a focused text field ended up behind the keys. Reading Type.ime() here and padding the bottom by the larger of the two
+      // makes the surface the content area in both states, with no windowSoftInputMode flag relied
+      // on: the app sees a smaller surface while the keyboard is up, re-lays out as it does for any
+      // resize, and gets the full one back when the keyboard hides.
+      int ime = 0;
+      if (android.os.Build.VERSION.SDK_INT >= 30) {
+        ime = wi.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+      }
+      int padB = b > ime ? b : ime;
+      insL = l; insT = t; insR = r; insB = b; insIme = ime;
+      if (!bleed) v.setPadding(l, t, r, padB); else v.setPadding(0, 0, 0, 0);
+      step("insets l=" + l + " t=" + t + " r=" + r + " b=" + b + " ime=" + ime
+        + (bleed ? " (full bleed: not applied)" : " applied as padding bottom=" + padB));
       return wi;
     });
     sv.addOnLayoutChangeListener((v, a, b2, c, d, e, f, g, h) -> publishScreen(root, sv, bleed));
     root.requestApplyInsets();
   }
 
-  private int insL, insT, insR, insB;
+  private int insL, insT, insR, insB, insIme;
 
   // files/screen.txt: "<x> <y> <w> <h> <insetL> <insetT> <insetR> <insetB> <fullbleed 0|1> <screenX>
-  // <screenY>", the surface's rectangle in window coordinates (informational), the insets the program
-  // still has to keep clear of (zero unless full bleed), and where the surface sits ON THE DISPLAY.
+  // <screenY> <ime>", the surface's rectangle in window coordinates (informational), the insets the
+  // program still has to keep clear of (zero unless full bleed), where the surface sits ON THE
+  // DISPLAY, and the keyboard's height while it is up (0 while it is down, published whether or not
+  // the surface was padded by it).
   // Program coordinates start at the surface's own (0,0), draw and touch alike: that origin is never
   // to be subtracted. The display origin is a different fact and is published for whoever speaks
   // screen coordinates - adb input, a test driver, a screenshot annotator - because on a device whose
@@ -3358,9 +3376,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       sv.getLocationInWindow(on);
       int[] os = new int[2];
       sv.getLocationOnScreen(os);
+      // The eleventh field is the keyboard: its height while it is up, 0 while it is down. It is
+      // published whether or not the surface was padded by it, so a full-bleed program can lift its
+      // own controls out of the way instead of drawing under the keys.
       atomicWrite("screen.txt", on[0] + " " + on[1] + " " + sv.getWidth() + " " + sv.getHeight() + " "
         + (bleed ? insL : 0) + " " + (bleed ? insT : 0) + " " + (bleed ? insR : 0) + " " + (bleed ? insB : 0) + " " + (bleed ? 1 : 0)
-        + " " + os[0] + " " + os[1] + "\n");
+        + " " + os[0] + " " + os[1] + " " + insIme + "\n");
     } catch (Throwable ignored) { }
   }
 

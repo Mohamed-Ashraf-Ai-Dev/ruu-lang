@@ -32,7 +32,7 @@ fn atoi(s: string) -> int64 {
   }
 }
 
-// The nine numbers of the last published line, or an empty list when there is no wrapper.
+// The numbers of the last published line, or an empty list when there is no wrapper.
 fn fields() -> Vec<int64> {
   var out: Vec<int64> = Vec::new();
   let d = os::env("GFX_DIR") ?? "";
@@ -81,6 +81,16 @@ pub fn screen_origin() -> Area {
   let f = fields();
   if f.len() < 11 { return Area { x: 0, y: 0, w: 0, h: 0 }; }
   return Area { x: f[9], y: f[10], w: 0, h: 0 };
+}
+
+// The keyboard's height while it is up, and 0 while it is down. The wrapper pads the surface by it,
+// so an app that lays out in area() needs nothing from this: the surface it is given is already the
+// part the keyboard is not covering. It is published for a --full-bleed build, which is not padded
+// and therefore has to lift its own controls clear of the keys itself.
+pub fn ime() -> int64 {
+  let f = fields();
+  if f.len() < 12 { return 0; }
+  return f[11];
 }
 
 // True in a --full-bleed build.
