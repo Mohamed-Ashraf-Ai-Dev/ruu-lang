@@ -3361,7 +3361,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       // dispatch this listener never sees, the value is zero on every line and that is the finding;
       // if it arrives late, the later lines carry it and the sample timing is the finding. One line
       // per dispatch is the only way to tell those two apart from a single reading.
-      step("inset dispatch l=" + l + " t=" + t + " r=" + r + " b=" + b + " ime=" + ime
+      step("inset dispatch view=" + System.identityHashCode(v) + " l=" + l + " t=" + t + " r=" + r + " b=" + b + " ime=" + ime
         + " imeVisible=" + (android.os.Build.VERSION.SDK_INT >= 30
             ? String.valueOf(wi.isVisible(android.view.WindowInsets.Type.ime())) : "n/a"));
       insL = l; insT = t; insR = r; insB = b; insIme = ime;
@@ -3375,8 +3375,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     // nothing, and the failure looks exactly like a device that never changes its insets: no error,
     // no line, and a padding that was correct once and never again. This line says which of the two
     // it is, and it is printed at registration so a run with zero dispatch lines can be read.
-    step("inset listener registered attached=" + (root.isAttachedToWindow() ? 1 : 0)
-      + " hasWindow=" + (root.getWindowToken() != null ? 1 : 0) + " parent=" + (root.getParent() != null ? 1 : 0));
+    // READ AT REGISTRATION, WHICH IS BEFORE THE FIRST TRAVERSAL: setContentView() has returned but
+    // the decor is not attached until the view is added to the window, so attached and hasWindow
+    // read 0 here for a correctly registered listener. The line is kept because parent= tells a view
+    // that was never added from one that was, and because the identity is what a dispatch line can
+    // be matched against. It cannot answer whether the listener is armed; onAttachedToWindow does.
+    step("inset listener registered (before the first traversal) attached=" + (root.isAttachedToWindow() ? 1 : 0)
+      + " hasWindow=" + (root.getWindowToken() != null ? 1 : 0) + " parent=" + (root.getParent() != null ? 1 : 0)
+      + " view=" + System.identityHashCode(root));
     root.requestApplyInsets();
   }
 
@@ -3582,7 +3588,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     beatNow();
     clearMark("onStop");
   }
-  @Override public void onAttachedToWindow() { super.onAttachedToWindow(); step("attached to window"); }
+  @Override public void onAttachedToWindow() {
+    super.onAttachedToWindow();
+    step("attached to window");
+    // THE READING THAT CAN ANSWER THE ATTACHMENT QUESTION. attached/hasWindow at registration is 0 by
+    // construction, so a run that reads only that line cannot tell an unarmed listener from an armed
+    // one. Here attachment has actually happened: if attached=1 and the dispatch count is still zero,
+    // attachment was never the cause and the inset is being consumed or never dispatched; if
+    // attached=0, the content view really is not in a window. view= matches the registration line, so
+    // a listener registered on one view and dispatched to another is visible rather than inferred.
+    try {
+      step("attached to window: root attached=" + (root != null && root.isAttachedToWindow() ? 1 : 0)
+        + " hasWindow=" + (root != null && root.getWindowToken() != null ? 1 : 0)
+        + " view=" + (root == null ? -1 : System.identityHashCode(root)));
+    } catch (Throwable t) { step("attached to window: root unreadable: " + t); }
+  }
   @Override public void onWindowFocusChanged(boolean has) { super.onWindowFocusChanged(has); step("window focus " + has); }
 
   @Override protected void onDestroy() {
