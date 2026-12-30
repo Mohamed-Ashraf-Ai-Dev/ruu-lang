@@ -3398,8 +3398,56 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // screen coordinates - adb input, a test driver, a screenshot annotator - because on a device whose
   // window does not start at the top of the display the two spaces differ by exactly this much, and a
   // tap computed from a program coordinate lands one status bar above the button without it.
+  // DOES THE INSET REACH THE VIEW AT ALL? Read after a layout, which is the first moment the answer
+  // can be yes: at registration and inside onAttachedToWindow the content view is not attached yet,
+  // so both of those readings are 0 for a correct listener and neither can name the cause. Here the
+  // view is in the window (the surface is drawn and has a size), so:
+  //   rootInsets=null          the view is outside the dispatch path - insets never arrive;
+  //   present ime=0,0,0,0      they arrive and the window/flag is why the keyboard is not in them;
+  //   present ime=n,n,n,n      they arrive with the keyboard in them, so the listener is the problem.
+  // targetSdk is printed beside them because an edge-to-edge window that is no longer resized for the
+  // keyboard is a target-level default, not a wrapper choice, and the two look identical from a zero.
+  // Capped and change-only: a log that repeats the same line every layout is a log nobody reads.
+  private int insetsProbeLines = 0;
+  private String insetsProbeLast = "";
+
+  private void probeInsetsReach(FrameLayout root, SurfaceView sv) {
+    try {
+      if (root == null || insetsProbeLines >= 12) return;
+      String ri = "null";
+      if (android.os.Build.VERSION.SDK_INT >= 23) {
+        android.view.WindowInsets wi = root.getRootWindowInsets();
+        if (wi != null) {
+          String ime = "n/a";
+          String bars = "n/a";
+          if (android.os.Build.VERSION.SDK_INT >= 30) {
+            android.graphics.Insets i = wi.getInsets(android.view.WindowInsets.Type.ime());
+            ime = i.left + "," + i.top + "," + i.right + "," + i.bottom;
+            android.graphics.Insets b = wi.getInsets(android.view.WindowInsets.Type.systemBars());
+            bars = b.left + "," + b.top + "," + b.right + "," + b.bottom;
+          }
+          ri = "present ime=" + ime + " bars=" + bars;
+        }
+      }
+      String line = "insets reach: attached=" + (root.isAttachedToWindow() ? 1 : 0)
+        + " hasWindow=" + (root.getWindowToken() != null ? 1 : 0)
+        + " rootInsets=" + ri
+        + " rootH=" + root.getHeight()
+        + " svH=" + (sv == null ? -1 : sv.getHeight())
+        + " targetSdk=" + getApplicationInfo().targetSdkVersion;
+      if (!line.equals(insetsProbeLast)) {
+        insetsProbeLast = line;
+        insetsProbeLines++;
+        step(line);
+      }
+    } catch (Throwable t) {
+      step("insets reach: unreadable: " + t);
+    }
+  }
+
   private void publishScreen(FrameLayout root, SurfaceView sv, boolean bleed) {
     try {
+      probeInsetsReach(root, sv);
       int[] on = new int[2];
       sv.getLocationInWindow(on);
       int[] os = new int[2];
