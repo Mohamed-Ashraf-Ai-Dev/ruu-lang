@@ -207,3 +207,15 @@ Standing: **7 REAL, 4 LANDED, 6 INCONCLUSIVE, 1 not counted.**
 
 For each: first ask whether its patch-id is on main at all (mechanical, no judgement), then classify what remains as an experiment, a ci change, or unclear - with the line from the diff that makes it one. "Experiment" is the answer that makes a branch stop being looked at, so it is written with its evidence or not written.
 
+
+## Branches pushed for durability, not for landing
+
+Some of what this sweep found is work that was finished and verified and then existed only as a bundle in someone's downloads folder. That is one lost disk away from being nothing, so it is on origin even though it is not queued to land. **These branches are pushed for durability. Do not read their existence as a landing in progress.**
+
+| branch | what it is | state |
+| --- | --- | --- |
+| `fix/js-move-capture-recut` | the js move-capture fix, re-cut onto main (`fc85a6b8`). Two commits: the capture keyword, and a host error never being the user's diagnostic. | cherry-picked from `9abaf827` with no conflicts; `tests/js_move_capture.test.js` 6 pass, and `closure_capture*` 22 pass 0 fail on this head. **Not a PR, not queued, not landed.** |
+| `fix/js-move-capture-recut-original` | the original recut exactly as bundled on 18 December, head `9abaf827`, base `7f040489`. | **That base is not an ancestor of main**, so this branch cannot be merged as it stands. It is here so the original bytes survive. |
+| `audit/branch-sweep-2026-12-30` | this file and the branch list. | the record itself; it does not need CI. |
+
+The bundle it came from was `js-move-capture-recut-03ce6997.bundle`, 7,478 bytes, sha256 `b2f3e341f0df527878f1c0f803b4f5ef2cde57873486c0296b7bcb8157585761`, and the paired variant `js-paired-fixes-b6cfa87e-a4e259f5.bundle`, 23,360 bytes, sha256 `551a4f0ec73b61dc9d22d5854b3ff6437e4493c75129c19750a4c7940b46c745`. Both digests recomputed on 30 December and unchanged from 18 December.
