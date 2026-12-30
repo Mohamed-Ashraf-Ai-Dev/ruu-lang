@@ -1,0 +1,20 @@
+struct Q { v: Vec<string> }
+fn mk(i: int64) -> string { return to_string(i); }
+fn build(i: int64) -> Q {
+  var w: Vec<string> = Vec::new();
+  w.push(mk(i));
+  return Q { v: w };
+}
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])?;
+  var total: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    let q = build(i);
+    total = total + q.v.len() as int64;
+    i = i + 1;
+  }
+  print("done {n} {total}");
+  return core::ok(());
+}

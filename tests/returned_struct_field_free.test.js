@@ -39,6 +39,8 @@ const ROWS = [
     note: 'the callee builds the field with mk(i): the block is freed, and the 5.00 B left is the FIELD buffer, which is the shallow-free row' },
   { f: 'ret_struct_borrowed', name: 'p', free: false, blocksPer: 2, bytesPer: 13, ans: (n) => `done ${n} ${digits(n)}`,
     note: 'the field is the CALLER own string: refused, so the caller keeps the leak instead of freeing a block it does not own' },
+  { f: 'ret_struct_vec', name: 'q', free: true, blocksPer: 0, bytesPer: 0, ans: (n) => `done ${n} ${n}`,
+    note: 'a Vec<string> FIELD of a returned struct: 8.00 blocks / 101.00 B an iteration -> flat, because the field is judged by the Vec ownership proof and the store into the literal is counted as the hand-over' },
   { f: 'ret_struct_pass', name: 'q', free: false, blocksPer: 2, bytesPer: 13, ans: (n) => `done ${n} ${digits(n)}`,
     note: 'the field is a passthrough call that hands back the caller own block: refused, and the mutation that accepts it frees that block' },
 ];

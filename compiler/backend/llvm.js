@@ -596,6 +596,15 @@ function onlyVecOwnedStringSafe(g, name, nodes, storeCopies = false, allowReturn
         let rv = n.value;
         while (rv && (rv.type === 'Paren' || rv.type === 'Move')) rv = rv.expr ?? rv.value;
         if (rv && rv.type === 'Path' && rv.segments && rv.segments.length === 1 && rv.segments[0] === name) returnSelves++;
+        // THE HAND-OVER CAN BE A FIELD OF A RETURNED LITERAL: `return Q { v: w }` stores the Vec into
+        // the struct that leaves, which is the same hand-over as `return w` one node out. Counting it
+        // is what lets a Vec-typed field of a returned struct be judged by the Vec's own proof.
+        else if (rv && rv.type === 'StructLit') {
+          for (const fl of rv.fields ?? []) {
+            const fv = fl && fl.value;
+            if (fv && fv.type === 'Path' && fv.segments && fv.segments.length === 1 && fv.segments[0] === name) returnSelves++;
+          }
+        }
       }
       for (const [k, v] of Object.entries(n)) {
         if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
@@ -3836,6 +3845,15 @@ function freshStructReturn0(g, fnDecl, depth = 0, blockOnly = false) {
         const subF = g.fnByName?.get(qkey(g, segsF));
         if (subF && freshStringReturn(g, subF, depth + 1)) continue;
       }
+      // A VEC FIELD FILLED BY A LOCAL VEC IS THE VEC QUESTION, NOT THE SCALAR ONE. freshFieldValue's
+      // Path arm accepts only a local Vec of SCALARS bound to Vec::new(), so `return Q { v: w }` with
+      // `w: Vec<string>` was refused: the caller kept the block, the buffer and every element -
+      // 4.00 blocks / 101.00 B an iteration. The proof that fits is the one the returned Vec already
+      // uses: the local is declared with Vec::new in this body, every push into it is a block this
+      // body built, and the store into the field is its hand-over.
+      if (f.value && f.value.type === 'Path' && f.value.segments && f.value.segments.length === 1
+          && typeof rendered === 'string' && rendered.startsWith('Vec<')
+          && onlyVecOwnedStringSafe(g, f.value.segments[0], [fnDecl.body], false, true).ok) continue;
       if (!freshFieldValue(g, f.value, depth)) return null;
     }
   }
