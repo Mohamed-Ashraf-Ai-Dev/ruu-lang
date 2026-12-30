@@ -57,7 +57,13 @@ test('style properties, computed style, observers and blob URLs exist while prer
   assert.equal(doc.fonts.status, 'loading');
 });
 
-test('a canvas site builds with the canvas element prerendered and the hosts shipped', async () => {
+// A BUILT CANVAS SITE SHIPS NO PRERENDERED CANVAS. The prerender DOM carries a mount point
+// (<div id="ui">) and the runtime creates the one canvas when the page boots, because a canvas in
+// the prerender has no drawing context and could only ever be blank - it put an empty box above the
+// runtime's own canvas and made the app's querySelector('canvas') size the wrong element. The rule
+// is pinned end to end in tests/site/canvas_prerender.e2e.mjs; these two tests are the other place
+// that changes when canvas shipping changes, so update both.
+test('a canvas site builds with the hosts shipped and no canvas in the prerender', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ruu-canvas-site-'));
   const out = mkdtempSync(join(tmpdir(), 'ruu-canvas-out-'));
   try {
@@ -78,7 +84,9 @@ test('a canvas site builds with the canvas element prerendered and the hosts shi
     await buildSite(dir, { out, log: (m) => { if (/warn/i.test(m)) warnings.push(m); } });
     assert.deepEqual(warnings, []);
     const html = readFileSync(join(out, 'index.html'), 'utf8');
-    assert.match(html, /<canvas width="200" height="100"/);
+    // No canvas in the prerender: the page ships the mount point the runtime draws into.
+    assert.doesNotMatch(html, /<canvas/, 'a built canvas site must ship no prerendered canvas');
+    assert.match(html, /<div id="ui">/, 'the mount point the runtime draws into is still shipped');
     const boot = readFileSync(join(out, 'assets', 'boot.js'), 'utf8');
     assert.match(boot, /installUiHost\(host, document\)/);
     assert.match(boot, /installCanvasHost\(host, document\)/);
@@ -92,7 +100,7 @@ test('a canvas site builds with the canvas element prerendered and the hosts shi
   }
 });
 
-test('a gl site (gl::start) ships ui_host + gl_host and prerenders its canvas', async () => {
+test('a gl site (gl::start) ships ui_host + gl_host and no canvas in the prerender', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ruu-gl-site-'));
   const out = mkdtempSync(join(tmpdir(), 'ruu-gl-out-'));
   try {
@@ -111,10 +119,11 @@ test('a gl site (gl::start) ships ui_host + gl_host and prerenders its canvas', 
     ].join('\n'));
     await buildSite(dir, { out, log: () => {} });
     const html = readFileSync(join(out, 'index.html'), 'utf8');
-    // gl_create is stubbed to 0 while prerendering, so the program takes its no-WebGL branch,
-    // but gl_canvas/gl_mount (ui_create/ui_append) work and the canvas element is in the page.
-    assert.match(html, /<canvas width="320" height="200"/);
-    assert.match(html, /no WebGL here/);
+    // gl_create is stubbed to 0 while prerendering, so the program takes its no-WebGL branch and
+    // the text it sets is in the page. The canvas is NOT: the prerender ships the mount point and
+    // the runtime creates the canvas when the page boots (see the rule above this test).
+    assert.doesNotMatch(html, /<canvas/, 'a built gl site must ship no prerendered canvas');
+    assert.match(html, /<div id="ui"><p>no WebGL here<\/p><\/div>/);
     const boot = readFileSync(join(out, 'assets', 'boot.js'), 'utf8');
     assert.match(boot, /installUiHost\(host, document\)/);
     assert.match(boot, /installGlHost\(host, document\)/);
