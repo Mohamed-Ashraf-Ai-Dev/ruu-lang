@@ -1,0 +1,664 @@
+behind_main	ahead	branch	tip	last_commit	subject
+0	0	fix/qaema-ring-clip	fc85a6b8d	2026-12-30	Merge remote-tracking branch 'refs/remotes/m' into HEAD
+0	1	tests/gl-web-page-honest-skip	7dfb5330d	2026-12-30	tests: gl_web_page says when its wasm half did not run, instead of cal
+0	1	wrapper/ime-probe-before	e3685570e	2026-12-30	device: the keyboard probe alone, on main, for the BEFORE frame
+0	6	probe/inset-attach-identity	7431ccecf	2026-12-30	android: the attach probe's dex, built from its Java
+4	0	fix/gfx-sample-centre	ab4e07842	2026-12-30	Merge remote-tracking branch 'refs/remotes/m' into fix/gfx-sample-cent
+4	10	android-keyboard-chain-4f6e0a24-pre-rewrite	bfde31c22	2026-12-30	Merge main into the keyboard chain: sources merged, the dex will be re
+8	0	fix/msgapp-summary-and-wait	600bd96cd	2026-12-30	msgapp device script: a summary line on every exit, and waits that out
+9	0	fix/surface-screen-origin	3afb06e0c	2026-12-30	wrapper: record the source digest the rebuilt dex was built from
+12	0	fix/msgapp-surface-size	e0e163680	2026-12-30	Merge remote-tracking branch 'refs/remotes/m' into fix/msgapp-surface-
+14	0	fix/arabic-device-band	431cb292b	2026-12-30	Merge remote-tracking branch 'refs/remotes/m' into fix/arabic-band-mai
+22	0	fix/msgapp-tap-instrument	30bae1343	2026-12-30	Merge remote-tracking branch 'refs/remotes/m' into fix/msgapp-tap-inst
+24	0	fix/msgapp-key-tail	468a38d8b	2026-12-29	Merge remote-tracking branch 'refs/remotes/m' into fix/msgapp-key-tail
+26	0	fix/msgapp-launch-activity	51d6f6cd3	2026-12-29	msgapp device scripts: the log tag is ruu, lower case
+26	1	scratch/tail-on-launch	118fc59ee	2026-12-29	msgapp: the key area is one wrapped paragraph, so it keeps its tail
+30	0	feat/msgapp-example-v2	8330d3352	2026-12-29	Merge remote-tracking branch 'refs/remotes/m' into HEAD
+46	0	ci/site-e2e-in-smoke	1fc23afe5	2026-12-29	ci: run tests/site_e2e.mjs in the job a push and a pull request both g
+47	0	ci/push-run-is-a-certificate	4499df860	2026-12-29	test: assert the absence of the old rule by any means, not only in the
+52	0	feat/kit-series	2b926aaf0	2026-12-29	docs: the wrap example is a program the docs test can compile
+52	1	fix/site-instrument-push-v2	8e859517c	2026-12-29	llvm: the push slot is not an allocation site, and the pin reads the r
+52	1	pending/infer-ref-arg	4a85bd430	2026-12-29	checker: a bare argument to a reference parameter infers its type argu
+52	1	pending/infer-ref-arg-main	ac20e027f	2026-12-29	checker: a bare argument to a reference parameter infers its type argu
+52	1	pending/qaema-webshop-320-and-scroll-test	ec2856b9f	2026-12-29	pending: qaema-webshop-320-and-scroll-test, a raw diff applied for the
+52	1	pending/ruu-return-proof-field-half	d283102b8	2026-12-29	llvm: the struct return proof answers per field, and a returned local 
+52	1	pending/ruu-string-field-store	85ca19979	2026-12-29	llvm: a fresh string written straight into a struct field is freed whe
+52	1	pending/shadowslots_on_main	7b68c7907	2026-12-29	pending: shadowslots_on_main, a raw diff applied for the ref only
+52	1	pending/sort-buffers	b5e17b2d9	2026-12-29	colls: the sort holds two buffers instead of allocating on every eleme
+52	1	pending/vec-ladder-guard-comment	50803961a	2026-12-29	The Vec free ladder states the guard, not an order that cannot be the 
+52	2	fix/nest-oor-guard	a47981263	2026-12-29	test: the honest sentence goes in the failure message too, not only ab
+52	2	pending/sort-pr-buffers-ord	55e5a93c1	2026-12-29	colls: a type can say what its own order is, and the sort uses it
+52	4	fix/e0703-through-local	eede0fdd1	2026-12-29	merge main into fix/e0703-through-local
+58	0	test/swept-fixture-contract	87963937f	2026-12-29	tests: say what a fixture sweep proves, and pin the two swept fixtures
+58	2	feat/comptime-boundary	a5e92a791	2026-12-29	Merge remote-tracking branch 'origin/main' into HEAD
+59	0	feat/for-tree-optional	b341321c8	2026-12-29	for: the optional-children tree walks in order on all four backends
+59	1	fix/infer-reference-arg	67b054ab2	2026-12-29	checker: a bare argument to a reference parameter infers its type argu
+59	1	perf/shadow-four-slots	ae17613a4	2026-12-29	shadow: cache four geometries, not one, or the primitive is slower tha
+60	0	fix/tostring-arg-temp	09704179d	2026-12-29	llvm: to_string frees the aggregate literal it formats, so a struct re
+60	1	docs/release-note-sha	114f0eef6	2026-12-29	docs: cite the double-free fix by the sha that is in the history it de
+60	1	fix/infer-ref-arg	350d8e62a	2026-12-29	checker: a bare argument to a reference parameter infers its type argu
+60	1	fix/site-instrument-push	cb04c6f62	2026-12-29	llvm: the push slot is not an allocation site, and the pin reads the r
+61	0	test/leak-rows-measurable	1f71fbc14	2026-12-29	leak: say what the raise bought, in one number, and that the two floor
+61	1	feat/kit-box-stroke	3bf6e41c8	2026-12-29	kit: a box can carry a border, drawn inside its own rect
+61	1	perf/sort-buffers	01c5f3a8a	2026-12-29	colls: the sort holds two buffers instead of allocating on every eleme
+61	2	feat/kit-wrap-colour	a8b765927	2026-12-29	kit: the colour-literal rule is written down, and the alpha byte is na
+64	0	feat/operator-and-for	f1a957f74	2026-12-29	tests: the refusal matrix stops pinning the clone-of-an-optional refus
+78	0	ci/push-supersedes	003a609b5	2026-12-29	ci: a push run supersedes the previous push, and the reporter skips a 
+79	0	tests/gfx-wasm-ramp-diagnostic	141b323fd	2026-12-29	tests: the wasm ramp says which of the three shapes a zero-row failure
+79	1	ci/pages-wait-for-bytes	308d455c0	2026-12-29	pages: the publish waits for the served bytes, not for a status
+79	2	feat/operator-add	13eb6938f	2026-12-29	language: a type can define +, and the operator is the method
+79	2	fix/optional-clone	cdaca05a0	2026-12-29	tests: the clone case asserts four answers, because the refusal it pin
+79	3	feat/operator-sub	61a65ea01	2026-12-29	language: a type can define -, the same way it defines +
+79	4	feat/operator-div	72f6bb16c	2026-12-29	language: a type can define /, and its own zero is its own contract
+79	5	feat/operator-rem	9a7284a74	2026-12-29	rem: a type can define `%`, and its own zero traps instead of returnin
+79	6	test/div-trap-four-backends	2d8b607b6	2026-12-29	tests: the `/` zero-divisor trap is asserted on all four backends, not
+79	7	feat/operator-eq	e170603a9	2026-12-29	eq: a type can define `==`, and `!=` is the negation of the same call
+79	8	feat/operator-mul	fd1c794fb	2026-12-29	mul: a type can define `*`, and both sides are values of the type
+79	9	fix/errors-e0247-registry	23211cebf	2026-12-29	errors: E0247 joins the registry, and the error docs are generated aga
+79	10	feat/for-user-type	a7ac862c7	2026-12-29	for: a type can be walked by `for`, and the collection survives the lo
+79	11	test/for-tree	b1375c0d7	2026-12-29	for: a binary tree is walked in order by `for`, and the tree survives 
+79	11	test/for-tree-index	c215586d1	2026-12-29	for: a tree walked in order, on all four backends
+80	0	fix/tos-consumer-free	3835d2581	2026-12-29	llvm: the GC build's free rename has to stay below ruu_xfree, and now 
+83	0	ci/canary-repin	fa91142be	2026-12-29	canary: the measured build moves to one that carries the instruments, 
+84	0	ci/pages-publish	a59902bbd	2026-12-29	pages: the live page is proved by its bytes, not by a reference to the
+86	0	test/rotate-nearest-probe-runner	41ad19d3e	2026-12-29	tests: the nearest rotate's probe gets a runner, and the probe a canva
+87	0	re/glyph-mask-on-138e793b	a5aedeb1b	2026-12-29	tools: what the mask costs per draw, two ways, as a command rather tha
+90	0	feat/spawn-owned-data	628bbddf1	2026-12-29	docs: the error reference lists the refusals the worker payload adds
+92	0	feat/four-additions-25dec	3413f70f8	2026-12-29	docs: the specification's refusal table regenerates from the same advi
+100	0	fix/qaema-delete-swipe	75b2dffd1	2026-12-28	examples/site/qaema: the DOM field's bottom edge lands on the viewport
+102	0	feat/site-qaema	7243953c5	2026-12-28	docs/SITE.md: a DOM-flow page scrolls, a canvas page does not - with t
+116	0	fix/site-prerendered-canvas-subtrees	830b0d257	2026-12-28	tests: the nested canvas case, which the child-only filter missed
+118	0	docs/leak-fixture-cap-headers	1d10fb15c	2026-12-28	leak: every fixture that needs --cap=args says so in its own header
+119	0	conformance/measured-subset	138e793b3	2026-12-28	docs: the oracle page, and what the four surfaces do not share
+132	0	fix/fs-not-utf8-before-nul	0ca7ba71f	2026-12-28	tests: the NUL census counts code, not prose
+132	1	feat/net-lan-grant	2f7989ab1	2026-12-28	net: a LAN grant as a build flag, and the two places that have to ask 
+132	1	fix/std-parity-weight	d65f0659f	2026-12-28	test lanes: the parity table's weight, measured rather than defaulted
+132	1	rescue/gfx-sample-corner-and-centre	fe8c40ece	2026-12-28	gfx: the probe reads the centre beside the corner, and the line says w
+132	1	rescue/qaema-kit-money	2f7402292	2026-12-28	kit: money and a progress fill in the kit, so a card inherits the dire
+132	1	tests/array-load-width	5d3ed69e6	2026-12-28	tests: seven cases pin the values an array element load produces at ea
+132	2	rescue/clear-family-and-tostring-marks	471edfb31	2026-12-28	llvm: every to_string return path is marked or declared, because ten p
+141	0	fix/shadow-alpha-only-blur	efc3f03fa	2026-12-28	gfx: the shadow's blur runs at half resolution, and the extra pass is 
+141	1	docs/stale-register-recut	041f84871	2026-12-28	docs: delete the stale register and derive the backend list
+141	1	fix/docs-stale-register	041f84871	2026-12-28	docs: delete the stale register and derive the backend list
+141	1	gfx/present-rect-documented	6d9ef1d4c	2026-12-28	gfx: the filtered present is documented, and a program calling it is t
+141	1	leak/tos-single-part-recut	710317902	2026-12-28	leak: a row for a tos chain of one part, the shape 31f17e54 changed an
+141	2	docs/citations	8c680c22c	2026-12-28	tests: the citation check refuses to answer from a clone that cannot s
+141	2	indep/bindings-enum-payload-owner	4b35ed560	2026-12-28	llvm: an enum scrutinee's payload is owned when the box and the carrie
+141	2	tests/docs-citation-instrument	8c680c22c	2026-12-28	tests: the citation check refuses to answer from a clone that cannot s
+141	3	fix/tos-consumer-free-recut	7164ba66b	2026-12-28	llvm: the GC build's free rename has to stay below ruu_xfree, and now 
+141	3	rescue/enum-arm	04d6597d0	2026-12-28	llvm: a match arm takes what it owns but frees only what it built
+141	4	docs/citations-three-outcomes	4fcd0375f	2026-12-28	tests: the citation classifier takes its ref sets as an argument, and 
+141	5	arabic/recut-land	2743ad545	2026-12-28	emu: the required picture is a file that exists and is not solid, and 
+141	12	conformance/measured-subset-recut	48bcc4eed	2026-12-28	conformance: nine more oracles, and the page that was wrong about whic
+143	0	feat/assoc-const	58658dd66	2026-12-28	docs: E0244 and E0246 carry advice, so the error reference and the spe
+145	0	feat/generic-field-default	61cb781c9	2026-12-28	tests: the type-walk dispatcher gained a case, and the pinned table sa
+148	0	feature/iterable-bytes	81bb8843b	2026-12-28	bytes: a bytes value can be walked, so the first file-reading program 
+149	0	fix/tostring-struct-brace	31f17e547	2026-12-28	llvm: a tos chain of one part hands back a copy, so every tos result r
+151	0	fix/vtable-key-collision	8d2e1d77f	2026-12-28	tests: the pinned llvmInternals table names typeKey and keyFromParts
+154	0	fix/window-param-length	1759a8910	2026-12-28	checker: the Checker class is exported again, because the string-windo
+160	0	fix/identity-check-names-the-column	57ba81cac	2026-12-28	ci: the identity check says which column is wrong, and where each colu
+161	0	fix/no-verdict-refuses	d325ff833	2026-12-28	ci: the no-verdict check refuses instead of crashing, and says "not me
+162	0	fix/srgb-scan-excludes-generated	1c306a22b	2026-12-28	tests: the sRGB tripwire excludes generated output by declaration, and
+163	0	fix/string-byte-route	ed8300d16	2026-12-28	strings: the byte route is documented, and the refusal names it instea
+164	0	fix/move-closure-handles	b875e05da	2026-12-27	concurrency: a move closure may capture a handle, because it owns a co
+165	0	fix/gate-instruments	9758ec018	2026-12-27	ci: a job the runner killed says "no verdict about this head", and the
+167	0	fix/leak-pins-and-scalar-control	5431c4d42	2026-12-27	docs: every line the leak instruments print, held to their sources by 
+171	0	fix/vec-filter-map-owns	82ed98676	2026-12-27	llvm: a filter or map result owns its header, its buffer and its eleme
+172	0	fix/lane-zero-and-counts	88b58d4f3	2026-12-27	ci: a lane's summary carries its counts, and a lane that ran nothing g
+172	1	fix/leak-instrument-formats	06be278e4	2026-12-27	docs: every line the leak instruments print, held to their sources by 
+173	0	fix/vec-from-literal-owned-fields	d3abeef6b	2026-12-27	llvm: a Vec built from an array literal owns its elements' string fiel
+174	0	fix/string-handback-return	27c730a3e	2026-12-27	llvm: a repeat of a key in the passthrough walk answers true only for 
+174	3	fix/arm64-on-linux-arm	003ffd3dc	2026-12-27	ci: the arm64 lane installs its SDK where the runner user can write
+177	0	fix/typekey-injective	c19ba89b7	2026-12-27	llvm: eight comments that described a rule the code beside them did no
+177	1	leak/threaded-counter-fixture	972ce5bb1	2026-12-27	leak: a threaded program under the allocation counter, and the pre-fix
+180	0	leak/check-answer-witness	120e84b3f	2026-12-27	leak check: a witness may not answer in place of the judge
+180	1	fix/enum-box-drop-slopes	70bed7573	2026-12-27	tests: the enum-box drop, pinned as slopes
+180	3	fix/glyph-mask-image-path	42e53c949	2026-12-27	tools: what the mask costs per draw, two ways, as a command rather tha
+181	0	fix/by-value-arg-comments	db6c384c0	2026-12-27	llvm: the four comments that said a by-value aggregate is copied now s
+181	1	fix/canvas-units-recut	52800c786	2026-12-27	canvas: the shadow's blur and a pattern's tile are logical, not device
+181	1	fix/d4-row-reanchor	1d37c98ac	2026-12-27	leak shapes: the field-read-on-call-result row names the tree its red-
+181	1	fix/test-runner-skip-counts	31416c27d	2026-12-27	test runner: a file that skipped every test is not a file that passed
+182	0	fix/scheduled-lane-liveness	4b372eaab	2026-12-27	test: the twin-pixel gate drives the click and waits for the frame, in
+182	1	fix/lane-silence-cancellations	781ebc44e	2026-12-27	ci: a cancelled scheduled run is its own finding, and the window line 
+182	1	fix/png-ok-solid-frame	430ff9756	2026-12-27	png_ok: a blank frame is decided by its pixels, not by the bytes of it
+182	1	fix/workflow-event-truth	deec3ffc0	2026-12-27	ci: a condition on an event the file does not declare is dead code tha
+182	3	arabic-recut-verify	a4b90de22	2026-12-27	emu: a run that cannot produce arabic.png is red, and names the pictur
+182	4	arabic-recut-v2	aef20656e	2026-12-27	kittext: the width cache's empty slot is -1, because a face identity c
+182	5	arabic/recut-v3	f05d93532	2026-12-27	emu: the required picture is a file that exists and is not solid, and 
+185	0	feat/landing-27dec	4c5c7ed4a	2026-12-27	ci: a named device script runs even when a demo stage fails, because a
+185	1	fix/masrofy-canary-poll	307687938	2026-12-27	canary: find the run the dispatch started, because gh run list has no 
+185	27	fix/arm64-rowform-probe	9d9c31844	2026-12-27	gfx: a probe that asks the device whether the screen holds the picture
+185	27	fix/naql-app-norowform	a5bfc2d14	2026-12-27	tools: tests-for, so which tests touch a file is a command and not som
+185	28	appfinal	ddeb8a069	2026-12-27	tools: tests-for, so which tests touch a file is a command and not som
+185	37	fix/naql-rowform-shots	7a25bd25a	2026-12-27	apk: a project file's netLan and netAllow reach the generated C, and t
+191	0	fix/emulator-device-script	900ad396c	2026-12-26	ci: the emulator job runs a device script when one is named, with thre
+191	1	fix/device-script-always	921a74543	2026-12-27	ci: a named device script runs even when a demo stage fails, because a
+191	2	feat/naql-release-ci	ce80279e6	2026-12-26	ci: the naql keystore's alias is naql, so that is the default the job 
+191	3	feat/draw-guard	cd7b329a2	2026-12-26	bench/draw: instruments that reproduce the draw-path bug in two comman
+192	0	fix/ownership-slice-comments	d23b28742	2026-12-26	docs(backend): four comment and dead-code findings from the ownership 
+192	23	fix/naql-1-0-1-clean	1ff73faba	2026-12-26	gfx: a translucent rounded rect takes the interior fast path too
+193	0	fix/batch-633-632-628-corpus-pin	30b2290aa	2026-12-26	site: the prerendered body never ships a live canvas
+193	9	app-naql	682bb885d	2026-12-26	naql: a visible side, and content centred on the faces
+202	0	fix/batch-queue-order-and-aab-wording	009b56743	2026-12-26	build android: the output names the artifact it wrote
+202	1	fix/absence-is-not-a-permission	d1484ca41	2026-12-26	backend: an absence is not a permission, in the two places that still 
+202	1	fix/asset-read-half	64fc1831a	2026-12-26	android: the wrapper serves assets, and a test that turns a doc naming
+202	1	fix/free-list-merge	725cfac61	2026-12-26	llvm: two free records for one binding merge as a union, not two free 
+202	1	fix/literal-adopts-branch-type	d3696b3b8	2026-12-26	checker: a literal in one if-branch adopts the other branch's type
+202	1	fix/prerendered-canvas	9c29ea5ab	2026-12-26	site: the prerendered body never ships a live canvas
+202	2	fix/reverted-lines-check	e5b273d3a	2026-12-26	tools: the report pairs each removal with the branch's own commits on 
+202	3	leak/absence-branches	dabf061b1	2026-12-26	leak: both absence fixtures carry the build command that makes them me
+202	3	leak/generic-field-pair	6bcd7fc94	2026-12-26	leak: the local-bound-once shape pinned, and the reading that says why
+209	0	fix/physlab-label-width	4da0290aa	2026-12-26	ci: require_kitface is a boolean input, because actionlint reads a quo
+209	1	timing	c5d7085d4	2026-12-26	build android: the output names the artifact it wrote
+213	0	arabic/series	260fbb075	2026-12-26	tests: the width cache flood measures short keys, because the long one
+213	1	feat/android-llm-runs	b41a1ec95	2026-12-26	android-llm: the model ships in the APK and the run prints what it rea
+213	1	fix/aab-output-wording	31ac9f53e	2026-12-26	build android: the output names the artifact it wrote
+213	1	fix/nested-field-assign-fixture	27f6377f3	2026-12-26	tests: the assignment form of a nested owned field gets one program th
+213	1	nfa-check	27f6377f3	2026-12-26	tests: the assignment form of a nested owned field gets one program th
+213	1	nfa-tmp	27f6377f3	2026-12-26	tests: the assignment form of a nested owned field gets one program th
+213	5	depth-series-3	0be26f61b	2026-12-26	Prove the cycle guard: a type that contains itself stops at depth four
+213	5	feat/depth-reflection	0be26f61b	2026-12-26	Prove the cycle guard: a type that contains itself stops at depth four
+213	6	fix/queue-order-gate	49fc541fe	2026-12-26	nightly verdict: the table line concatenates instead of using a templa
+248	0	fix/leaf-name-vec	bb21fe28c	2026-12-26	tests: the negative control counts the two shallow frees the deep clon
+248	1	channel-poll-pilot	c4b1ffa43	2026-12-26	channel poll: the overhead is judged against the service time this run
+248	1	fix/device-evidence-dir	860d01618	2026-12-26	device scripts: evidence goes to a temp directory, and a guard so the 
+248	2	fix/biokey-device-row	d68fee605	2026-12-26	device scripts: the two new rows send evidence to a temp directory, be
+248	2	fix/identity-check	b4d4eba77	2026-12-26	tools: the pre-push hook, and a case that tells could-not-compare from
+248	2	leak/module-vec-string-c	5003a8dae	2026-12-26	leak: the fixture says "measured with the gate", not "measured on a co
+248	3	fix/ci-identity-and-verdict	502c4bc26	2026-12-26	tools: the pre-push hook, and a case that tells could-not-compare from
+254	0	fix/label-shadow-free	8aa8c772f	2026-12-26	llvm: a Vec's element name is not a mention, decided by path instead o
+254	1	feat/move-closure-handles	47bcbd373	2026-12-26	concurrency: a closure that owns a handle can be called again, and the
+254	1	fix/device-verdict-claim	9b50810e6	2026-12-26	ci: INVALID is skipped, not passed, because a success is a claim
+254	1	fix/loc-age-and-arabic-capture	984e3573e	2026-12-26	emu: arabic.png is required, and the cached first fix is written where
+254	1	fix/physics-velocity-cap	d2284d124	2026-12-26	tests: the velocity cap is a correctness knob, and a row says so
+254	1	fs-nul	c067d942b	2026-12-26	fs: the native read_text checks for a NUL before it validates UTF-8, a
+254	2	feat/physlab-nightly	3b4119c04	2026-12-26	ci: physlab's frame runs every night as a job, so the app stage's asse
+254	3	fix/test-path-check	291f9014e	2026-12-26	docs: the pointers the sweep found that could be traced, and angle bra
+254	5	fix/surface-context-five	ddf2f4584	2026-12-26	device: a capture asks for the process before it photographs anything
+254	15	arabic/series2	be6daa7d2	2026-12-26	emu reader: the fixture carries the ayah and U+0600 lines, and every a
+258	0	indep/units-compose	db394747b	2026-12-26	indep: one coverage header, before the block, outside the min-per-unit
+258	1	fix/fs-read-text-nul-first	77ea1b288	2026-12-26	fs: the native read_text checks for a NUL before it validates UTF-8, a
+258	1	fix/indep-check-refused	869d76c0a	2026-12-26	indep: a check refusal is an expectation, and its first user is trait-
+258	2	fix/nightly-verdict-guard	54262fb83	2026-12-26	ci: the queue's live entries and its ORDER line cannot disagree withou
+258	2	guard	54262fb83	2026-12-26	ci: the queue's live entries and its ORDER line cannot disagree withou
+258	3	fix/ancestry-check	f9105239e	2026-12-26	ci: the fast-forward check reads the live ref or it refuses
+259	2	cr	73fe1506f	2026-12-26	indep: a check refusal is an expectation, and its first user is trait-
+262	0	fix/kitdemo-runs2	1c24d5a68	2026-12-26	kit demo: run it in a test, and fix the index that made it abort
+262	1	feat-site-qaema	58f4b0f19	2026-12-26	examples/site/qaema: the household list as a real Ruu site app
+262	1	fix/native-fresh-tables	39f585f43	2026-12-26	backend: derive the two freshness tables from the runtime, and run the
+262	2	fix/map-cost-pin	85f6634c6	2026-12-26	tests: pin the per-entry cost through map_add and map_update too
+263	0	feat/agents-lane-28	8164d6e47	2026-12-26	tests: every GGUF suite reads the committed fixture, so no lane skips 
+295	0	examples/native-xxhash-vendored	1304a6554	2026-12-26	examples: the xxhash example vendors its two files, so the android exa
+296	0	libs/colls-sort-by	8ad2c1d45	2026-12-26	native: an Android target compiles against the tree's bionic headers, 
+303	0	feature/comptime-table	0649aa81b	2026-12-26	comptime tables: a table computed at build time is emitted, on all fou
+304	0	feat/android-apk-assets	2997ef21c	2026-12-26	docs: the assets section says the read half is not on main yet
+306	0	feature/hash-module	59142af85	2026-12-26	hash: FNV-1a 32-bit and Adler-32 in pure Ruu, against their published 
+307	0	spec/nul-string-rule	143e4e15f	2026-12-26	docs: ERRORS.md is generated, and the callback line belongs under [ext
+311	0	feature/comptime	937074cca	2026-12-25	examples: the FNV hash a person can check in a book
+315	0	gfx/coverage-series	d7ec9bd23	2026-12-25	tests: the twin gate declares the ratio it cannot see
+315	4	rc	d15645c4b	2026-12-25	docs: ERRORS.md is generated, and the callback line belongs under [ext
+327	0	feat/std-map-on-main	8d7c0b187	2026-12-25	map, set: Map<K, V> and Set<T> are generic containers, and the leak pi
+328	0	leak/probe-answers	1a61e0350	2026-12-25	fixture-gate: the answer line stops quoting the pass line it explains
+331	0	fix/push-branch-identity-range	b09a236d0	2026-12-25	push-branch: a refusal names the range it read, and says the merge-bas
+332	0	leak/fixtures-and-gate-rows	55c487c6a	2026-12-25	leak: the returned-struct decomposition gets its fourth point, a liter
+335	0	llvm/borrow-walk-and-keeps	559c7b63e	2026-12-25	llvm: isFreshVecInit says why a native-returned Vec cannot be added to
+335	1	fix/ebackend-position	15d124bd1	2026-12-25	backend: an E-BACKEND refusal stops printing its position twice
+335	2	gfx/coverage-srgb	10d876137	2026-12-25	tests: the coverage ramp runs on a second surface, in a browser
+335	3	leak/vec-slot-and-map-row	213c20bcd	2026-12-25	leak: the unarmed half of the store rule gets a slope, and mixed-push 
+335	5	overlap-check	a97fdb778	2026-12-25	leak: the returned-struct decomposition gets its fourth point, a liter
+341	0	fix/checker-provenance-and-lengths	e89812575	2026-12-25	checker: one defect reports once, stated as a rule, and a fixture that
+350	0	ci/generated-syntax-guard	8fcd9b559	2026-12-25	tests: the generated backend source is parsed and its C runtime is com
+351	0	ffi/out-params	142f4f018	2026-12-25	tests: the docs harness sees an indented fence, and counts the one lab
+351	6	recut/checker	01e453180	2026-12-25	checker: a struct that contains itself by value is refused, with the p
+351	6	recut/stackA	ce785fc6a	2026-12-25	llvm: isFreshVecInit says why a native-returned Vec cannot be added to
+351	12	recut/stackA2	853be08a1	2026-12-25	llvm: isFreshVecInit says why a native-returned Vec cannot be added to
+353	0	revert/579-device-rows	770d648af	2026-12-25	Revert "#579: the device rows", because two of its rows test a service
+353	1	test/param-drop-count	e68e01884	2026-12-25	tests: the by-value Vec parameter drop is counted, not only survived
+353	5	t597	b83b24917	2026-12-25	leak: the counter's total line says what its 4096-byte floor is
+353	5	t597b	b83b24917	2026-12-25	leak: the counter's total line says what its 4096-byte floor is
+353	5	tcs	91ac5f357	2026-12-25	llvm: the keeps-nothing list drops two names that cannot compile, and 
+353	5	tcsb	91ac5f357	2026-12-25	llvm: the keeps-nothing list drops two names that cannot compile, and 
+353	5	try/cseries-first	91ac5f357	2026-12-25	llvm: the keeps-nothing list drops two names that cannot compile, and 
+354	0	feat/device-rows	77505b920	2026-12-25	device: text to speech gets a row that names an image with no engine i
+365	0	llvm/generic-callee-key	d1a38dfbb	2026-12-25	tests: `borrowed` is a checker-only modifier, and its promise has a ho
+365	1	capproofs	5e1bffeaa	2026-12-25	leak: the proof that a cap can fail is a test, and the freed row is th
+365	5	try/597	e15a39673	2026-12-25	leak: the counter's total line says what its 4096-byte floor is
+369	1	ease-lane/error-advice-2	5be61cdde	2026-12-25	ease: nine messages that named the fault now name the fix
+369	1	fxedge	610758ab5	2026-12-25	leak fixture: the three loop-edge modes declare the local their rule i
+369	1	indep/backend-refusal	d8929c72b	2026-12-25	indep: a backend the harness cannot compare is refused by name, not re
+369	2	ease-lane/result-hints	42ad038ae	2026-12-25	ease: a Result and an optional say how to read the value out of them
+369	2	fix/notify-state-below-33	6aef95cdd	2026-12-25	android: perm_state answers notify from the same place perm_granted do
+369	2	kbd-backup	25e26c32b	2026-12-26	docs: allowBackup's default, and what turning it on actually sends
+369	3	ease-lane/match-hints	1751923c0	2026-12-25	ease: a Result error is one value, and an optional's patterns are lowe
+369	3	savepin-rebased	548e47538	2026-12-25	physics: pin version 1 as refused, in both shapes it was ever written
+369	5	feat/std-map-generic	302b14407	2026-12-25	set: union, intersection and is_subset beside difference
+369	5	feat/widget-contacts-rows	f3bb3a7ac	2026-12-29	biokey: the probe writes where a device can read, and the enrollment i
+369	15	kbd-chain	32ecce950	2026-12-26	docs and keyboard row: the complete allowBackup row, and the file that
+369	27	llm-27	76a9f86ea	2026-12-25	Read the model out of the APK's assets, and run the phone example on t
+380	11	feat/llvm-ownership	32ccb34c6	2026-12-25	tests: the row says how `borrowed` relates to it, because a reader wil
+381	1	feat/borrowed-param	8b513a841	2026-12-25	lang: a parameter can say `borrowed`, so a signature can promise it on
+386	5	feat/field-defaults	99158815e	2026-12-25	A trait method and its implementation must agree about a parameter def
+387	1	docs/free-claims	b5e5a4806	2026-12-25	docs: a verdict for every free claim in llvm.js, and the script that k
+387	21	lane-mawaqit-0020	4613f37b6	2026-12-25	emu.sh: the app stage sets the glyph-dump switch, and clears it on the
+387	23	lane-mawaqit-0021	084e03904	2026-12-25	emu.sh: dump_state captures every log buffer and the app's meminfo
+387	24	lane-android-mawaqit	5bf731fd0	2026-12-25	emu.sh: the app stage sets the glyph-dump switch, and clears it on the
+387	24	lane-mawaqit-0018	9ed573468	2026-12-25	emu.sh: the focus check reads topResumedActivity, prints its commands,
+387	24	lane-mawaqit-0022	fe37ddf2c	2026-12-25	emu.sh: dump_state captures every log buffer and the app's meminfo
+387	27	lane-mawaqit-0023	8b0340cad	2026-12-25	sysfont: keep GSUB and GDEF, or every device face draws Arabic letters
+387	28	lane-mawaqit-0024	459ee9484	2026-12-25	mawaqit: the glyph dump asks the face whether it can substitute at all
+387	30	lane-mawaqit-0025	0479caa52	2026-12-25	emu.sh: the exit line is an assertion about a program that exits, so a
+387	31	lane-mawaqit-0026	529de224f	2026-12-25	mawaqit: the date's numbers use the digit path the times use
+387	35	lane-mawaqit-0027	40566ce32	2026-12-25	emu.sh: the Sunrise state, and the 720 frame taken while the app is ru
+387	40	lane-mawaqit-0028	ba42fefa6	2026-12-25	emu: a run that ends without its pictures is red, and a stuck adb is a
+387	57	lane-mawaqit-series	be61f46dc	2026-12-25	mawaqit proof: frame_settings says how to run itself, with the three r
+387	57	mawaqit-check	be61f46dc	2026-12-25	mawaqit proof: frame_settings says how to run itself, with the three r
+390	3	leak/gate-counts-and-primitive-rows	8353783ce	2026-12-25	leak gate: the verdict is assigned on the JSON path too, and a row wit
+393	3	leak/struct-return-orphan	72f021054	2026-12-25	test: the parameter rule's negative control loses the clone's block, n
+395	2	leak/break-continue-free	17cf14591	2026-12-24	leak rows: the break and continue edges now read the loop-exit control
+396	1	leak/counter-answer-last	d57e16aca	2026-12-24	leak counter: the answer is the last line, so the bottom of the output
+397	1	fix/string-return-body-tail	fd26634b9	2026-12-24	llvm: the returned-string proof reads the body's tail, so a tail body 
+398	1	leak/answer-lines	b06b86136	2026-12-24	leak gate: a row can declare every line its fixture prints, and two ro
+399	1	fix/field-read-copy	488a20709	2026-12-24	llvm: a string field read kept past its container is copied, not borro
+401	2	leak/total-caps	9da93deeb	2026-12-24	leak gate: a row that declares only rowN gets the resolution its own n
+404	3	fix/field-read-on-call-result	b88a3631d	2026-12-24	leak gate: the call-result field read gets the row the defect was alwa
+408	4	fix/modvar-tls-hoist	03cc7dfcb	2026-12-24	llvm: place a module var's thread-local resolution in the entry block,
+411	3	g/reconcile	4fbb9734f	2026-12-24	startup: the identities are judged and the cross-clock difference is r
+414	3	ci/chrome-launch-ceiling	128115de6	2026-12-24	browser tests: a failed launch kills its process group, and the retry 
+415	1	vendor-diagnostics	6e88441e2	2026-12-24	vendor: a build that fails says why, and a zig argument that is passed
+417	2	docs/module-var-worker-copy	e9be1574a	2026-12-24	docs: a module var is a per-worker copy, and what re-running the initi
+420	3	tests/ratio-gaps	ab78a230e	2026-12-24	gl_wasm: the launcher sets the window the screenshot is measured again
+423	3	tools/mergecheck	0bcd6a296	2026-12-24	docs: the three rules are one shape - a reader needs a third state
+424	1	ui/canvas-ratio-widgets	f8cdcb846	2026-12-24	ui: the widgets canvas composes the device pixel ratio, and a test tha
+427	3	ci/indep-tool-recut	981862437	2026-12-24	indep: the enum-trait-object entry did not reproduce, so the allowlist
+431	0	ci/gate-coverage-recut	d7479eade	2026-12-23	leak-check: print allocs per iteration, so a passing row leaves that n
+431	4	tests/render-ratios	a7c46eb00	2026-12-23	canvas: the ratio matrix on the main that hands out logical units
+434	0	fix/canvas-logical-units	91b399abb	2026-12-23	canvas: a program's numbers are logical at every device pixel ratio
+435	0	fix/bytes-copy-and-drop	5c4e400c7	2026-12-23	backend: a copy copies on every backend, and the class is a gate row
+438	0	fix/string-elem-assertions	e5b677ef6	2026-12-23	leak: the price of the push refusal is a row with a number, not a sent
+447	0	test/identity-guard	b2d938cd3	2026-12-23	tools: the push path pushes the commit that is checked out, or it refu
+447	1	leak/result-ok-payload	21f6b904e	2026-12-23	leak: a Result's heap payload is never freed, read or not - the row st
+449	0	fix/physlab-signing-pin	54faee1ee	2026-12-23	apk: the PhysLab APK's signing key is pinned, and the build proves it
+450	0	fix/present-path	adaba7b73	2026-12-23	gfx: restore the present path main documents but does not have
+451	0	fix/census-names-proof	eec1dad6e	2026-12-23	llvm: every census row names its proof and its callee in full
+451	2	ci/gate-coverage	cb5022e17	2026-12-23	ci: the nightly issue job names its repository, because it has no chec
+451	6	leak/units-b9a5eea5	c4db1e4bd	2026-12-23	llvm: a Vec element's heap string field is freed by the element walk
+452	0	fix/vecfrom-elements	52ac149d2	2026-12-23	llvm: a Vec::from([...]) literal's elements are the Vec's to free
+452	6	leak/units-3578efa5	79abad9cb	2026-12-23	leak: field-read-binding measures the container, not the read rule
+453	0	docs/ownership-claims	3a3b9a380	2026-12-23	docs: an ownership claim is a property of the value and the callee, wi
+454	0	fix/field-exit-free-flag	32cf6b720	2026-12-23	llvm: the exit free for a struct field reads its flag instead of refus
+455	0	fix/extern-js-string-return-2	82b96c1cf	2026-12-23	llvm: a callback's string parameter is owned only when a host handed i
+459	0	fix/string-field-flag-from-value	f6058aef9	2026-12-23	llvm: a string field's ownership flag comes from the value, not from t
+460	0	snake/example	a37a0e348	2026-12-23	examples/snake: a complete game in Ruu - eight levels, menus, rising s
+461	0	chain/leak-13	75eb77913	2026-12-23	docs: regenerate ERRORS.md for the two cstr refusals, and state the ? 
+475	0	fix/keystore-join	1c3048be5	2026-12-23	apk: a build that loses the default-keystore race signs with the winne
+476	0	fix/device-ruu-zig	158286b3d	2026-12-23	ci: the device job's RUU_ZIG named a zig it no longer installs, and a 
+477	0	ci/device-job-cache-and-ceiling	2e8032670	2026-12-22	ci: the device job stops downloading a zig the action already has, and
+478	0	ci/six-lanes	7c3c3cd1a	2026-12-22	ci: the gate stops reading three jobs it no longer depends on
+478	7	fix/emitter-chain	560c14f0e	2026-12-22	docs: regenerate ERRORS.md for the two refusals this branch adds
+483	0	ci/zig-cache	f9d7856dc	2026-12-22	ci: the zig archive is cached by version, in all fourteen jobs that in
+484	0	fix/prim-trait-object	bf654c82a	2026-12-22	trait objects: a reference to a primitive builds on llvm, wasm and js
+484	1	leak-check-allocs-column	85e7fadd0	2026-12-22	leak-check: print allocs per iteration, so a passing row leaves that n
+484	4	js/const-assign-check	e4731cda0	2026-12-22	tests: the move-closure divergence is pinned to the fixed js, not to t
+485	0	test/block-tail-return-pins	7a4f3d235	2026-12-22	tests: the returned string's `return` half is pinned, and the block-ta
+485	1	fix/tuple-string-element-free-2	9153b7c4b	2026-12-22	ownership: a tuple field's string element is freed with its block
+486	0	fix/receiver-summary	9818362ae	2026-12-22	llvm: a denied bare name prints its site, so the corpus can answer wha
+490	0	ci/camera-one-parser	22869c113	2026-12-22	camera: the event-log guard was the same defect, two lines below the c
+490	3	js/const-assign-check-recut	5bbc98b22	2026-12-22	js: the demotion reads code, not the strings a program prints
+493	0	test/llvm-internals-arity	d5622e735	2026-12-22	leak-gate: the verdict line says how many rows actually carry a ceilin
+495	0	fix/refusal-class	319d7e096	2026-12-22	wasm: a refusal about a module or a wasm-gc export points at the line 
+495	1	fix/wasm-host-handout	13fcac37e	2026-12-22	wasm: the host hands out a fresh block every time, never one shared by
+495	1	preserve/arity-aeb9a724	52dee4acb	2026-12-22	tests: pin every parameter list on llvmInternals, and that each parame
+495	1	preserve/identity-guard-36fc44b7	504955bd5	2026-12-22	tools: check the commit identity before the push, not only in CI
+495	2	preserve/arity-8d60b210	3b5c09e62	2026-12-22	leak-gate: the verdict line says how many rows actually carry a ceilin
+495	3	preserve/camera-7dbd0f3b	109632906	2026-12-22	camera: the event-log guard was the same defect, two lines below the c
+495	4	preserve/receiver-summary-af77e5ca	f3e946a9b	2026-12-22	llvm: a denied bare name prints its site, so the corpus can answer wha
+500	0	test/witness-resolution	518b1926f	2026-12-22	Merge remote-tracking branch 'origin/main' into HEAD
+502	0	fix/arg-temp-free	21abb9a1c	2026-12-22	Merge remote-tracking branch 'origin/main' into HEAD
+507	0	fix/owned-field-freshness	d535ecda0	2026-12-22	Merge remote-tracking branch 'origin/main' into HEAD
+513	0	require-log	ff0d89a30	2026-12-22	Merge main (3dd7cf4c, Vec<string> element-free veto) into require-log
+515	0	fix/vec-string-literal-abort	3dd7cf4c9	2026-12-21	Merge main (3463bfd5, #506 pass-through double free) into fix/vec-stri
+521	0	fix/passthru-double-free	3463bfd52	2026-12-21	Merge main (7a085caa) into the pass-through double-free fix
+523	0	integrate/21dec-final	7a085caad	2026-12-21	Merge #docs (1b7269e6b142ee003caec0c6b3b81425014a402c)
+523	1	preserve/wasm-handout-2863e14d	a05f92b89	2026-12-21	wasm: the host hands out a fresh block every time, never one shared by
+523	1	preserve/wasm-handout-77bb8e4b	f02c099ed	2026-12-21	wasm: the host hands out a fresh block every time, never one shared by
+531	8	preserve/integrate-21dec-final-ac8840a19	e59bce630	2026-12-21	Merge #docs (1b7269e6b142ee003caec0c6b3b81425014a402c)
+538	0	test/leak-vec-freed	4fa11ae53	2026-12-21	leak: the two row texts name 779fb2de, and the pre-fix numbers name th
+540	0	fix/vec-reassign-return	779fb2de3	2026-12-21	tests: pin the reassigned-slot frees at seven and measure the shape in
+541	0	docs/attribute-a-red-by-swapping-one-file	1b7269e6b	2026-12-21	docs: a skipped job is not a passing job
+544	0	ci/release-lane-taps	1410dc6a1	2026-12-21	ci: check the release notes exist before the suites, not after them
+545	0	ci/android-lto-recut	f0cbff59c	2026-12-21	llvm: --lto works for an Android build
+545	0	preserve/passthru-2838f9017	e3cc036d6	2026-12-21	llvm: a pass-through result handed to a callee that frees it is freed 
+545	0	test/harvest-h2	1b3d5facc	2026-12-21	tests: the own-arg double-free fixture and its test, and the by-value 
+546	0	ci/union-build-doc	340a9c4a2	2026-12-21	contributing: build the file you unioned, not only the suites around i
+546	1	preserve/android-lto-b3670e1f2	e95530942	2026-12-21	llvm: --lto works for an Android build
+546	1	preserve/harvest-h2-51c37c336	e61a84acd	2026-12-21	tests: the own-arg double-free fixture and its test, and the by-value 
+546	1	tests/a1-name-collision-fixtures	945eeefe2	2026-12-21	tests: the two fixtures for the name-collision ownership proof
+546	3	preserve/ownedfields-callers-247e43807	32ffa50f5	2026-12-21	tests: four rows for the struct whose only owned field is a string
+546	3	scratch/ownedfields-callers	c96dadd41	2026-12-21	tests: four rows for the struct whose only owned field is a string
+546	6	preserve/vec-reassign-return-1f6eded07	9a70faccc	2026-12-21	tests: pin the reassigned-slot frees at seven and measure the shape in
+547	0	feat/sink-owns-buffer	93f0c68e8	2026-12-21	skip-gate: a skip with no reason is an offender, not an invisible line
+547	1	ci/camera-parser-codes	5f4174ae9	2026-12-21	startup/camera: the client parser says which way it failed
+547	1	preserve/browser-one-launcher-09dcf646	7da0cd933	2026-12-21	browser tests: one launcher, one port source, and an empty dump is a p
+547	1	preserve/case-counts-27da2718	803ec95ac	2026-12-21	test: every case a file declares is accounted for by name, or the run 
+547	1	test/leak-vec-rows	5be8be53c	2026-12-21	leak: the returned-Vec header and its buffer are two rows the gate can
+547	3	preserve/camera-parser-codes-03393b15	3942e2f59	2026-12-21	camera: the event-log guard was the same defect, two lines below the c
+547	5	ci/example-targets-split	a7094cb8f	2026-12-21	ci: the examples loop splits in two, one job per build shape
+547	6	preserve/gfx-canvas-surface-route	d7feb942a	2026-12-21	kitweb: put the canvas variant back, because its location decides reso
+547	11	preserve/ownership-table-resolver-1efa3010	16131d588	2026-12-21	natives: the tables in the order the writer emits
+547	34	pending/arabic-consolidated-recut-037bc7c7	b16a981e1	2026-12-21	emu reader: the fixture carries the ayah and U+0600 lines, and every a
+550	0	fix/startup-force-stop-retry	978a7baa7	2026-12-21	startup: retry a force-stop that leaves the process, and report how ma
+550	1	fix/alarm-boot-keyguard	08ccf9423	2026-12-21	alarm: the boot stage dismisses the keyguard and reads the lock state 
+550	4	fix/freed-row-allocated-something	2ca72e274	2026-12-21	test: pin the freed-row vacuity guard, including the not-measured case
+550	4	preserve/checked-call	80a16a964	2026-12-21	semantic: record the strict version of the rule as the alternative it 
+550	5	fix/leak-counter-contract	61ffd6fa9	2026-12-21	leak: the counter keeps its accounting on the block, and its contract 
+551	0	feat/pixelsink	71855e7d3	2026-12-21	test: retry the DevTools socket connect five times, and say so when it
+562	0	feat/canvas-host-dpr	f5964a7e6	2026-12-21	focus: the app stops carrying the device pixel ratio, because the host
+567	0	apps/real-work	3e01a4991	2026-12-21	srgb tripwire: declare the visual gate's luminance, which is the curve
+582	0	fix/miniz-ffi-probes	186e792c9	2026-12-21	Merge main fdf842e1 into fix/miniz-ffi-probes
+584	0	feat/gate-silence	fdf842e11	2026-12-20	font: bitmap_face() for the bitmap a program chose, so only the accide
+594	0	feat/img-encode-today	88402f6ed	2026-12-20	Merge remote-tracking branch 'origin/main' into feat/img-encode-today
+601	0	fix/srgb-scan-tracked-files	5f3ff74fc	2026-12-20	srgb: the tripwire reads the files git tracks, so a stopwatch cannot j
+602	0	test/seam-strict-link-mode	26f9de595	2026-12-20	Merge remote-tracking branch 'origin/main' into test/seam-strict-link-
+604	0	feat/ffi-stack	9b6386e5f	2026-12-20	Merge main 191f6fc1 into feat/ffi-stack
+617	0	fix/emu-stage-exit-status	191f6fc14	2026-12-20	Merge main c890e60a into fix/emu-stage-exit-status
+621	0	fix/face-field-copy-drop	c890e60a7	2026-12-20	Merge main 9eb6d8f6 into fix/face-field-copy-drop
+624	2	scratch/apk-today	026acea66	2026-12-20	Merge returnpath (77a1d1103ac246645151b01ec4fd39f6eb913e69) into scrat
+628	0	kit/shadow-cache-module-state	9eb6d8f68	2026-12-20	gfx: register the shadow build's four functions in the copies guard
+631	0	kit/real-text-default	e7c30d786	2026-12-20	Merge main a40bdefb into kit/real-text-default
+643	0	feat/ffi-bytesparam	7a0f04850	2026-12-20	ffi: bytes(len) on a parameter is ONE pointer, with the count in the n
+644	0	feat/ffi-cstr	bf921c57b	2026-12-20	ffi: a cstr parameter is ONE NUL-terminated pointer, so a C library's 
+645	0	feat/ffi-bytes-out	5d204b057	2026-12-20	ffi: the declaration mapping carries bytes and out:i64 too
+647	0	chore/ignore-doc-build-outputs	a40bdefb3	2026-12-20	Merge remote-tracking branch 'refs/remotes/origin/main' into chore/ign
+647	5	scratch/kit-masrofy	4f4724cb4	2026-12-20	example: masrofy, the Arabic money screen as a real app
+647	5	scratch/kit-masrofy-12	fde7a1d09	2026-12-20	example: masrofy, the Arabic money screen as a real app
+648	1	test/emu-stage-red-after	f35e1b957	2026-12-20	test vehicle, not for landing: the kit probe's head plus the emu_stage
+649	0	packaging/no-vendor-archives	3e24eace8	2026-12-20	docs: state what shipping no archive costs the user, and why no archiv
+656	0	release/build-id-script	cde6054c3	2026-12-20	Merge remote-tracking branch 'refs/remotes/origin/main' into release/b
+658	0	release/lane-prerequisites	56f2a0fc3	2026-12-20	release: the release job builds the APK and the SDL3 archive its own s
+659	0	tests/width-fp-sampled	6f417b6fd	2026-12-20	tests: the width differential is decided by its values, not by a 300-s
+660	0	docs/install-and-index	f0e27bf90	2026-12-19	Merge remote-tracking branch 'refs/remotes/origin/main' into docs/inst
+665	0	text/face-identity-table-dir	d4a8c96b4	2026-12-19	Merge remote-tracking branch 'origin/main' into HEAD
+687	30	scratch/recut-440-on-8e8c60e4	05258e4fd	2026-12-19	Merge commit '2f9857daa382a4863b6d1d80fe3e3ede7ff26607' into recut440b
+690	2	fix/save-dialog-capture-order	b95d44e5b	2026-12-19	device: the no-dialog skip says what it saw instead of what it assumes
+692	0	release-1.0.3-artifacts	4158c0d2f	2026-12-19	docs: what a release ships per platform, what was run, and what is sta
+696	30	scratch/recut-440-four-layers	306d375a4	2026-12-19	Merge branch 'main-b' into recut440
+699	1	docs/segv-and-asan-instruments	c9777ae9f	2026-12-18	docs: how to find where a compiled program dies, and the copy rule tha
+699	7	fix/push-own-and-arg-copy	62d3273e4	2026-12-18	llvm: a binding passed twice to a callee is copied for both arguments
+704	1	ci/aggregate-refuses-a-verdict	f70dce836	2026-12-18	test gate: a run where no lane reported is a PRECONDITION, not a faile
+704	2	ci/device-concurrency-and-zig-cache	6dd798aad	2026-12-18	Merge commit 'fd2b5ae1e1bd037a18c8062cd8db9052e8f4ee44' into ci/device
+704	3	fix/one-browser-launcher	cd02ca248	2026-12-18	Merge commit 'fd2b5ae1e1bd037a18c8062cd8db9052e8f4ee44' into fix/one-b
+704	13	integ/batch-4	ebf193fe3	2026-12-18	Merge commit 'fd2b5ae1e1bd037a18c8062cd8db9052e8f4ee44' into integ/bat
+704	25	scratch/durability/bytes-field-read-is-not-a-copy	eba74f5c3	2026-12-18	llvm: a `bytes` field read stays a borrow, because a bytes copy is the
+709	1	fix/startup-two-clocks	f2b26d155	2026-12-18	startup: the two clocks are reported, not reconciled, because the boun
+709	1	probe/startup-total-vs-cold	be4dbe8ea	2026-12-18	probe: does `am start -W`'s TotalTime end at the same instant as the a
+709	1	startup-two-clocks	f2b26d155	2026-12-18	startup: the two clocks are reported, not reconciled, because the boun
+709	8	integ/batch-3	ea0b845ad	2026-12-18	Merge commit 'refs/tmp/tobj2' into integ/batch-3
+724	1	docs/wasm-memory-bar	d8c1cf0e9	2026-12-18	docs: a wasm memory fixture is only as good as the compiler it was val
+724	2	scratch/gate-slope	38ae970a3	2026-12-18	tools/leak: the gate says the one thing it cannot see, which is a free
+724	5	scratch/scope-exit-on-7f040489	ae6a36bf0	2026-12-18	tests: the scope-exit fix is proved to reach wasm, not assumed to
+724	7	preserve/walk-cap-9564aa78	c3df6bc02	2026-12-18	Merge commit '01b23609636ea6c40eb068fc353d685584b2d903' into ci/walk-c
+726	2	bench/ruu-vs-c-llvm2	495e01dd4	2026-12-18	bench: a second C baseline, and the ratio as a range rather than a num
+726	2	ci/indep-tool	09af4ac6a	2026-12-18	indep: the run says when it ran, because a scheduled record's date is 
+726	3	gfx/present-filter	1d5fcfd3f	2026-12-18	gfx: the present's filtered path beads on a 1px diagonal, and that is 
+726	3	gfx/wasm-surface-table	acac255c6	2026-12-18	merge: main 725ea542 (the graphics composite, PR 403) into the wasm su
+726	22	scratch/durability/ceilings-quantum	842170f02	2026-12-18	tools/leak: a cap says why, carries its load, and may not bind below t
+726	23	preserve/bytes-dup-fix	4855f5ec5	2026-12-21	llvm: a bytes read is copied with its length, not with strdup
+726	24	preserve/bytes-dup-fix-2	4725b65e9	2026-12-21	tests: vec_string_field moves from 1.00 block / 32 B to 0.00, and says
+726	25	preserve/borrow-f6a1fdf8	b2910d6bc	2026-12-21	llvm: a bytes or string argument the callee only borrows is passed, no
+726	26	preserve/borrow2-c7e27f7b	ae966e371	2026-12-21	llvm: say that a native borrowing is an assumption about our natives, 
+726	27	preserve/borrow3-75cc5a04	2b20d1e7b	2026-12-21	tests: a Vec index must compare on the hot path, with the runtime call
+766	12	scratch/durability/result-bound-match	861dd66af	2026-12-17	tests: the bound-then-matched Result is a declared leak at 3.00 blocks
+766	13	scratch/durability/ceiling-wiring	02f686b31	2026-12-17	tests: the bound-then-matched Result is a declared leak at 3.00 blocks
+766	14	scratch/field-read-stack-3206-v2	c4accd5d2	2026-12-18	tools/leak: a row with an expectation the judge does not know is unjud
+766	16	scratch/durability/ownedfields-null	a2e79fd76	2026-12-18	tests: the five refusal fixtures name the clause that refuses them
+771	1	ci/webgl-capability	489918f1c	2026-12-17	tests: a GL suite asks for a context and names the box when there is n
+778	4	scratch/durability/leak-three-repros	72adff29b	2026-12-17	llvm: the clear() free rests on a checker refusal, not on the emitter'
+778	7	scratch/durability/assign-frees-old-v2	9da84e848	2026-12-17	llvm: an assigned local frees its FINAL value at the block's end
+778	11	scratch/field-read-copy	78cb64711	2026-12-17	SCRATCH, NOT FOR LANDING: a bare name on either side of a string `+` d
+782	2	fix/enum-payload-drop	65cfd8582	2026-12-17	llvm: an enum box free frees the payload the variant owns
+782	3	fix/enum-field-owner	c682ef1d5	2026-12-17	llvm: a struct field that holds an enum construction owns that box
+783	2	fix/asset-temp-leak	0260e9684	2026-12-17	asset: a successful read keeps its bytes, and a leftover temp file is 
+783	5	ci/gate-reads-every-lane	37a96ca63	2026-12-17	tests: the gate's control proves the mutation, not the tree
+783	11	probe/android-keyboard-076d90d5	60147ecee	2026-12-21	keyboard-probe: every wait says what it is waiting for, and how it end
+790	18	scratch/durability/ce5-rebased	20bf9fbf9	2026-12-17	docs: the field rule as the principle the walk rule already uses
+791	3	composite/compiler-3	5b6e6ab84	2026-12-17	composite A: width-fp d6284e3f
+804	1	ci/canary-dispatch-jq	03520d7e3	2026-12-16	canary: the dispatch poll asks jq for the set difference, not gh
+804	1	ci/nightly-verdict	ea96e3431	2026-12-16	nightly: a harness that will not load is a workflow error, not "a find
+804	1	codegen/minimal-rotate-fixture	32fa6db52	2026-12-16	codegen: the minimal rotate fixture, 82 instructions per iteration aga
+804	1	text/subpixel-phase-on-f5672ba4	5a3737f1e	2026-12-16	text: resolve a pen position in 1/16 px, and measure ink in the light 
+804	2	fix/native-scratch-free	99be44094	2026-12-16	Merge remote-tracking branch 'origin/main' into HEAD
+804	2	net/ws-bounds	6a8d30d50	2026-12-16	net: the same rule for every read inside a frame, and the table a call
+804	2	startup/reconcile-on-f5672ba4	2b1f4d244	2026-12-16	startup: the driver's fixture is a run line that adds up, and one asse
+804	8	android-keyboard-chain-df69dfd1	bc2faf18a	2026-12-16	Merge remote-tracking branch 'origin/main' into android-keyboard-chain
+804	27	fix/arabic-consolidated	1251ebcbe	2026-12-16	find_table: the table directory is read at the face offset, so a colle
+805	1	present/path-on-main	b16654acf	2026-12-16	gfx: restore the present path main documents but does not have
+805	2	fix/face-identity-table-dir	e399e1603	2026-12-16	ttf: a face's identity is its table directory, not the length of the f
+805	3	ci/perf-counters	9d94f18b8	2026-12-16	ci: a counters job for the rotate loop, and the static instruction cou
+805	4	gfx/span-bind-cache	f26f6339d	2026-12-16	Merge main (7430e530) into gfx/span-bind-cache, so the three commits r
+805	39	leak/string-param-reads-full	bfb8e1940	2026-12-16	llvm: a binding takes the enum box its callee built, instead of copyin
+810	1	draw/downscale-area	888ebed1f	2026-12-16	gfx: a filtered downscale averages the source area, so thin detail sto
+810	14	wip/stdlib-map-unicode-6329603f	2af74a397	2026-12-16	img: the encoder is compiled in only when the program calls it, so ruu
+810	35	integration/batch-2	fd46e5965	2026-12-16	Merge commit 'ef61a2e0dcf11e128b4980e4a103c0e84c9f786c' into integrati
+828	10	scratch/durability/free-byvalue-temp-arg	c4746eb9f	2026-12-16	tests: the two temp-free sites are driven through the same four shapes
+828	17	gfx/span-bound-pixels	caac84488	2026-12-16	gfx: the blits select the surface once, not once per pixel
+849	14	font/one-text-path	7dfdf31a4	2026-12-15	arabic stage: the controls can pass, and the dispatch assertion pair c
+849	14	gfx/draw-text-refusal	bbdfde609	2026-12-15	gfx: draw_text is renamed draw_text_bitmap, and the old name is refuse
+849	15	scratch/durability/chain-e5-on-1678a534	ace3cfedd	2026-12-15	Merge remote-tracking branch 'origin/chain-e5' into chain-e5-on-6f8647
+849	16	chain-e5-on-1678a534	f7f6a1ddb	2026-12-15	docs: what a copy owns, what it releases, what a walk may free, and wh
+849	22	tests/subpixel-axis	6c9a4464b	2026-12-15	Merge main (6f8647cb) into tests/subpixel-axis
+859	1	feature/struct-field-defaults	a5eb7a38b	2026-12-15	lang: a struct field can declare a default, so adding a field stops br
+859	1	fixtures/struct-literal-string-read	a2a7494ea	2026-12-15	tests: the struct-literal string pair, so the measurement stops living
+859	2	feat/agent-replay-9787	608e82a9d	2026-12-15	Merge main (c6dbf488) into feat/agent-replay-9787: the bundle's base 8
+859	4	feat/reflect-field-types-9787	011eb4814	2026-12-15	Render optional and container field types in the compiled backends
+859	5	feat/agent-tool-schema-9787	f3e29aea6	2026-12-15	Add agent_tool: a tool description derived from the handler's argument
+859	7	android-keyboard-chain-25113b9f	c4a80c09d	2026-12-15	android: the keyboard chain's device suite, and the example the CI dev
+859	7	gfx/consolidated-on-20302468	ce63ebb84	2026-12-15	merge: main c6dbf488 into the consolidated graphics branch, so the run
+859	38	scratch/durability/binding-owns-enum-box	d9670e140	2026-12-16	llvm: a binding takes the enum box its callee built, instead of copyin
+867	1	physics/relative-wake-gate	1ce078028	2026-12-15	tests: the wake gate's fixture, landed as a guard with its red named
+867	3	fix/leak-value-oracle	3338337d7	2026-12-15	tests: the reassignment leak rows assert the value they print, and the
+867	16	scratch/durability/chain-e5-recut	1ff813d72	2026-12-15	docs: what a copy owns, what it releases, what a walk may free, and wh
+915	4	android-keyboard-chain-recut	f6a0daa08	2026-12-15	merge: main 050cbd47 into the keyboard chain, so the run is against th
+976	3	feat/img-encoder-on-ffi301	03e04b28c	2026-12-15	img: encode_png and encode_jpg, and the stack-argument bug that hid be
+980	1	pending/gfx-present-filter-a9cb6f1	569a5f82f	2026-12-14	gfx: the present takes its filter as an argument, and the pixel proof 
+980	1	pending/test-fixture-rule-5139f466	e76140409	2026-12-14	ci: a test may not read a fixture its own commit does not carry, and t
+980	1	pr280	050a216da	2026-12-14	device: the no-draw screen check settles before it compares, and keeps
+980	1	rescue/pending/vec-clear-alone-09cdc75b	8d0ab9764	2026-12-14	llvm: clear() frees the elements it drops, and the free rests on a pro
+980	6	fix/nested-string-walk	0c8d27a73	2026-12-15	tests: the binding's read after the walk, the assertion the counter ca
+980	6	push-and-arg-fix	fb20c0425	2026-12-14	llvm: a binding passed twice to a callee is copied for both arguments
+980	6	scratch/durability/arg-borrow-fnvalue	ac5681adf	2026-12-15	semantic: a borrow promise in a fn type is proved or refused, never tr
+980	6	scratch/durability/nested-string-walk	0c8d27a73	2026-12-15	tests: the binding's read after the walk, the assertion the counter ca
+980	6	scratch/durability/push-and-arg-fix	fb20c0425	2026-12-14	llvm: a binding passed twice to a callee is copied for both arguments
+980	8	scratch/durability/recut-push-own	2d9af187b	2026-12-14	llvm: a string field assignment owns the block it stores
+980	9	scratch/durability/recut	a6e4426d1	2026-12-14	llvm: an enum clone copies a bytes payload with the length-aware copy
+980	10	pending/ffi-lineage-aa0d7b28	61f95c159	2026-12-14	merge: current main into the FFI lineage, resolved onto the shared bio
+980	10	tests/zero-case-count-3dcd0a02	d90591963	2026-12-14	tests: the lane runner honours the two markers the case helper already
+980	11	pending/ffi-lineage-c973e4ec	1630f5ab7	2026-12-14	ffi: cstr rests on a backend invariant, and the invariant now has a te
+980	14	scratch/durability/chain-e5	0d1bb6106	2026-12-15	llvm: a string field a local struct fills is freed with it, so the ass
+980	22	pending/arabic-consolidated-34194384	ff363fd4b	2026-12-14	font: what the whole-block face costs, in the place someone will look
+984	20	pending/arabic-consolidated-cadf3412	d4e68f457	2026-12-14	tests: a pixel compared with zero is a category error, and now it is c
+987	1	fix/string-param-value-reads	dd82d947e	2026-12-14	ownership: a string parameter read only through a value native keeps n
+987	1	fix/stringarg-row-real	c45101531	2026-12-14	leak gate: the stringarg row builds its argument at run time, so it st
+987	1	pending/js-primitive-trait-object-f907e8ae	4e37793c6	2026-12-14	js: a reference to a primitive carries its type name, so a trait objec
+987	1	pending/std-parser-sweep-main-f93f2a87	1202df334	2026-12-14	tests: wrong bytes into every parser, and the value question asked of 
+987	2	rescue/pending/module-var-worker-copy-4b81c19c	945153b1d	2026-12-14	docs: a module var is a per-worker copy, and what re-running the initi
+987	3	pending/wasm-read-gate-ebd54dc1	12edf50a0	2026-12-14	Run the wasm read-loop gate in the nightly, not required
+987	4	pending/full-arabic-face-6be576ac	598f5e160	2026-12-14	tests: a positions failure prints the two P lines, not only a count
+987	5	pending/std-refusals-8e33d9ad	88d3cde58	2026-12-14	tests: the trap-class rows assert a build refusal, because that is wha
+988	17	tool/poison-clean	ce3f9d98b	2026-12-14	tool: the poison's size query is per platform, because the runtime com
+1016	1	gate/leak-lists-derive	c23cebdc1	2026-12-13	test: the freed-shape lists derive from the shape table instead of res
+1016	1	pending/hold-docs-bionic-f2baefb5	3efeb34ca	2026-12-13	docs: what a C library build for Android actually needs
+1016	1	pending/hold-repaint-comment-0dfbefcf	12ed3875a	2026-12-13	test: say which assertion in the repaint retry test bites
+1016	8	gate/structstring-slope	e7d490302	2026-12-13	leak rows: state structstring's measured slope, its instrument, and th
+1016	16	preserve/ease-lane-zero-case-count	72dacece2	2026-12-21	tools: the weights file says which half of itself is trustworthy
+1016	31	scratch/durability/free-list-union	b1c01d706	2026-12-15	tools/leak: a number comes from a run that ran, or there is no number
+1027	1	rescue/pending/desc-8a251d76	cb06b64ca	2026-12-13	llvm: a string field of a Vec element is a block of its own, so the fi
+1027	8	pending/ownership-interaction-witness-c64e4c16	e74bcf8d1	2026-12-13	leak gate: a ceiling on the rows that are supposed to be flat, and it 
+1050	3	android-keyboard-chain	0f1130b70	2026-12-14	android: the wrapper publishes the caret with the text it belongs to, 
+1056	5	apps/dictionary	a5021c9f0	2026-12-13	apk: deflate what deflating helps, and read the dictionary once instea
+1069	1	ci/device-unproven-ledger	042c238e3	2026-12-13	device: a ledger, so an unproven row is a debt with a name on it
+1070	1	ci/four-test-lanes	9d7b1b719	2026-12-13	ci: four test lanes, the same 557 files, and the same coverage
+1070	1	hold/fix-b-2faf4009	6d83cde9a	2026-12-13	tests: the sound bridge's retrigger check was comparing a round trip a
+1070	2	pending/std-refusals-05fc3172	a2d36bc99	2026-12-13	docs: the js refusal sweep's numbers, and why a module wrapper still b
+1070	2	vendor/tree-vs-list	465855a7c	2026-12-13	tests: the exclusion's reason is a property of the file, not a claim a
+1070	3	pending/std-parser-sweep-e08569ba	2d3f3253b	2026-12-14	tests: text::font_load swept, and the two unswept parsers' notes name 
+1070	4	pending/std-map-4e582b18	445237253	2026-12-13	tests: the 206-block pin names the rule it is waiting on, and says it 
+1070	4	pending/stories-weights-37a41406	49a01e77f	2026-12-13	Read and verify F32 stories260K weight ranges in pure Ruu
+1070	6	pending/gguf-load-b0e5ca86	115e49342	2026-12-14	Add the GGML load path: one read of the model, tensors sliced from tha
+1072	1	rescue/pending/ffi-85d0f824	6b89cc9a9	2026-12-13	ffi: a C string return must say who owns it, and borrowed means copied
+1072	2	rescue/pending/ffi-852d6eca	dcd462051	2026-12-13	ffi: a C buffer crosses with its length, and an out parameter is the c
+1072	7	rescue/tmp/img-encoder	473032a69	2026-12-14	img: encode_png and encode_jpg, and the stack-argument bug that hid be
+1072	8	leak/ownership-interaction-rows	a845ba7ec	2026-12-13	leak gate: a ceiling on the rows that are supposed to be flat, and it 
+1072	9	rescue/pending/ffi-getters-cstr-dfed8a3a	9f99a4585	2026-12-14	ffi: a cstr parameter, one NUL-terminated pointer, so a library's own 
+1080	1	ci/leak-suites-in-smoke	d12ae2422	2026-12-12	smoke: the seven pinned leak suites are in the list, so a moved number
+1080	3	fix/std-differential-red	449b8c958	2026-12-12	std differential: say why a C_ONLY list is safe here, and what makes i
+1080	3	std-map	f9615bfe9	2026-12-12	map: the leak control is the struct, not the Vec, because the Vec case
+1080	4	rescue/fix/result-natives-fresh	326b659cd	2026-12-12	leak: four rows for the fresh-native Result block, two at zero and two
+1080	6	test/leak-vec-histograms	8df0c72db	2026-12-21	leak: keep the size histogram, and assert the class a header-only fix 
+1083	1	fix/rtl-memo-content-key	ef4352d6f	2026-12-12	shape: key the RTL layout memo on the text's content
+1119	1	libs/sdl3	9845b95de	2026-12-12	sdl3: the vendor tree, the build path, and the guard that keeps the li
+1135	2	rescue/gfx/filtered-present	40dd18728	2026-12-11	gfx: the present can be filtered, and the apps ask for it
+1137	1	fix/leak-counter	1d7dee337	2026-12-11	leak: the counter keeps sizes in a side table and never replaces callo
+1137	4	fix/std-refusal-lie	ab2435267	2026-12-11	std: every module builds its refusal from the one sentence, and a test
+1138	3	test/vec-nested-owned-field	5ca343b17	2026-12-12	tests: the alias control, a Vec read out of a live place
+1138	6	rescue/pending/leaks-3e84acac	31cb1da53	2026-12-13	llvm: ? releases the Result box it consumes, after the payload is read
+1138	7	rescue/fix/returned-struct-owned-fields	50c1fbe36	2026-12-14	tests: the tensor-in-a-Result row, as a file instead of a memory
+1139	2	fix/full-arabic-face-post-tag	a1a0786c8	2026-12-11	shape: the draw path takes its glyphs from the font's GSUB, like the s
+1170	1	rescue/fix/copy-owned-vec-49cb418d	9db1ec551	2026-12-11	llvm: free the element blocks a Vec::from allocated
+1170	1	rescue/fix/elem-walk-depth-1d01a9d0	78501fde3	2026-12-11	llvm: free an element's owned field one struct level down
+1170	1	test/leak-rows-ownership-27b263e6	9df4d8ca0	2026-12-11	leak: three rows for the copy clone and the callee-local string
+1170	15	rescue/perf/cold-start	ab113808c	2026-12-11	ci: the SwiftShader caveat in the workflow that produces the frame num
+1175	1	fix/ayah-chainctx	59b1bf051	2026-12-11	ayah markers: one shaping pass for the line, and U+06DD is not hidden
+1176	1	group-a-leak-fixtures	c073f5815	2026-12-11	tests: the leak fixtures eleven branches added and main never had
+1179	91	rescue/feat/leak-gate-rows-series	a3e2d46fd	2026-12-11	tests: three declared leak rows follow the ownership hand-over, and a 
+1183	111	rescue/test/indep-rebased	3caf10a23	2026-12-11	leak: main's shape table wins, and the reader's tiers go on top of mai
+1183	111	test/indep-rebased	3caf10a23	2026-12-11	leak: main's shape table wins, and the reader's tiers go on top of mai
+1192	54	recover/pr123-selftest-vacuity	8081a4676	2026-12-11	leak: the parser matrix sample follows the counter's own format, and i
+1192	54	rescue/feat/leak-gate	8081a4676	2026-12-11	leak: the parser matrix sample follows the counter's own format, and i
+1403	74	rescue/feat/leak-gate-rows	11eaafec4	2026-12-11	leak: the frame cell takes the value, and a borrow argument stops clea
+1404	1	fix/denied-not-unsupported-scheme	1867cbb27	2026-12-10	llvm: a network call without the capability reports denied, whatever t
+1404	1	proof/leak-gate-edge-control	36346b9d4	2026-12-10	Proof only: force lane 0 leak-step failure on scratch ref
+1404	24	rescue/feat/const-shared	4444c7ac1	2026-12-10	ir: fold a const once, in the front end, for every backend
+1404	196	physics/displacement-first-pinned	23da424a9	2026-12-10	Merge main c4708542 into the displacement-first physics line
+1412	1	ci/empty-file-gate	b98523c18	2026-12-10	skip-gate: fail a lane whose file registered no tests
+1421	1	fix/forward-write-failure-56e5b833	f9a00634c	2026-12-10	Call the curried pipe handler on the forward path
+1421	16	rescue/fix/closure-llvm-crash	93cdcd188	2026-12-10	llvm: the comment on a field-read binding said alias, and the code clo
+1425	7	rescue/fix/block-tail-return	b3e123222	2026-12-10	llvm: a body's last expression hands back a string the caller owns, li
+1448	1	ci/lane-names-without-a-count	2d645933c	2026-12-09	ci: the lane job names stop carrying a count
+1450	2	test/canvas-api-check-asserts-completeness	9874e08ce	2026-12-09	test: the canvas page states how many checks it intends to run, and th
+1453	1	ci/lane-failures-with-assertions	ac67d81e8	2026-12-09	ci: a red lane keeps the assertion, not only the test name
+1453	1	ci/merge-group-trigger	43114f2f9	2026-12-09	ci: listen for merge_group so a merge queue can report the required ch
+1453	1	fix/chain-pos-format-2	67b9799b8	2026-12-09	ttf: GPOS chain context in format 1 and 2, so the ayah number can sit 
+1453	1	fix/device-camera-loop-pipefail	838ce780f	2026-12-09	device: read the dumpsys dump once instead of piping it into grep -q
+1453	1	fix/js-move-capture-const	2bf38ac42	2026-12-09	js: a move closure may write what it captured, and a host error is nev
+1453	1	rescue/boxink-and-shortrun	79403a967	2026-12-09	kit: two rescued invariants, one of them adapted to the face-based met
+1453	1	rescue/boxink-unadapted	686c8e037	2026-12-09	test: keep the box-ink invariant, and say why it does not build yet
+1453	1	rescue/kittext-shaped-measure	ba4857ab4	2026-12-09	test: rescue the short-run invariant from fix/kittext-shaped-measure
+1453	1	superseded/face-identity-fnv	491d0a7d6	2026-12-09	ttf: one identity per face, from its directory and head, not its lengt
+1453	3	fix/full-arabic-face	176c1609c	2026-12-09	shape: say which of the four identity signals disagreed with the table
+1453	3	perf/physics-island-pairs	f80f16a42	2026-12-09	physics: an island solves its own pairs instead of scanning the world'
+1453	4	fix/ayah-reference-full-face	2a1755578	2026-12-09	test: the ayah reference for the shipped full-Arabic face
+1453	8	rescue/fix/closure-capture-string	f95316665	2026-12-09	WIP: a captured string's copy gets an owner - not finished, one row is
+1453	88	rescue/probe/device-gap	5450d9ebd	2026-12-10	ci: probe the emulator-versus-phone gap for 6251658 - arm64 under TCG,
+1453	90	rescue/nctl/4b30d22	b1883039d	2026-12-10	control: instrumented drives, and control B repeated until it shows it
+1453	91	rescue/probe/ps16k	d8f3fc28e	2026-12-10	ci: let the run pick its host, so an arm64-v8a image can be tried on a
+1453	139	rescue/fix/render-thread-lifecycle	32c8f7e41	2026-12-10	ci: assert the idle window from its own timestamps, and add the host f
+1453	177	physics/sleep-admission	0e66be05c	2026-12-10	physics: a sleeping body is woken by a moving neighbour, not by an ove
+1453	190	rescue/framestamps	2417158b7	2026-12-10	ci: build the shadow probe as a release APK
+1453	366	rescue/masrofy-app	78bfa5c76	2026-12-13	ci: the signed-app workflow's concurrency group names no dispatch inpu
+1453	370	masrofy-app	6f2feb3c2	2026-12-29	delivery gate: "never concluded" is NOT MEASURED, not "not a delivery"
+1455	1	ci/actionlint-workflow-files	b270318bb	2026-12-09	ci: the workflow files pass actionlint, and a job that keeps them that
+1455	1	test/browser-teardown-group	fb358f5dd	2026-12-09	test: prove the browser teardown helper, and stop leaking its timeout 
+1455	2	fix/no-shot-settle	8754cae37	2026-12-09	device tests: say in the script what the settle check does not cover
+1455	2	test/canvas-host-exact-count	7ec58d81c	2026-12-09	test: the canvas page names the part it is missing, and a failed decod
+1462	18	masrofy-perf-before	559d7d2ec	2026-12-09	masrofy: measure a repaint on the device, split by what it spends the 
+1462	20	standby-360	57d5e31c9	2026-12-09	ci: the standby build gets the same driver (foreground assert, RSS per
+1462	84	rescue/backup/masrofy-31f4e79	0a2a30895	2026-12-09	masrofy: say at the PROF flag that the probe fixtures need it flipped
+1544	3	ci/shard-rest-lane	649e6657e	2026-12-08	ci: a shard must fail when a file in it records nothing
+1544	28	app/apkraf-1.1.0-on-release	a148f1a18	2026-12-08	probe: compare the saved bytes with the package's own hash, not just i
+1635	1	ci/backend-guard-job	6230fdf48	2026-12-08	ci: a job that runs the backend guard, because nothing did
+1690	1	apkraf/gates	f5043743d	2026-12-08	apkraf: the app's frame gates run in CI, and the shipped zip is checke
+1690	9	perf-app-split	66487848f	2026-12-08	bench: a device bench behind a const, and a harness that can tell no r
+1690	15	app/apkraf-1.1.0	c720aa09d	2026-12-08	apkraf: the file path keeps its end, which is the part that says which
+1690	17	app/apkraf-1.1.0-probe	26dd5d173	2026-12-08	ci: run the app device probe on a push to the app branches, since a br
+1697	7	diag/label-table-device	336aefd1a	2026-12-08	label-probe: two more README findings, and the apps_list split is gone
+1714	1	prove/camera-loop-leak	12d21ee5d	2026-12-08	camera loop: a proof build that leaves its last session open
+1718	6	tool/check-identity	82f45836e	2026-12-08	tools: check-identity.sh, so a sandbox identity cannot reach origin un
+1718	11	fix/gpos-records	af2d5e059	2026-12-08	docs: one page on what this port follows from HarfBuzz and what it doe
+1719	1	test/shape-split-zig-message	3364fb26f	2026-12-08	tests: shape_split says when the zig toolchain is missing instead of l
+1719	1	wip/font-coverage	8a3d6c53f	2026-12-08	WIP, NOT FOR MAIN: wider Arabic coverage, stopped at the mark-anchor a
+1719	4	proof/raf-apk	8611d47fc	2026-12-08	device proof: the test builds its own APK, so it carries no branch-onl
+1719	5	proof/app-icon	8e1fd11c7	2026-12-08	proof(extractor): the device run for apps_list, its pages, app_apk and
+1723	2	feat/call-state-watch	02a3d29b0	2026-12-08	test(android): a device run for the call watch, and a fake-adb test th
+1746	3	harness/shot-waits-for-its-stage	82770fa48	2026-12-07	device: read starttime after the command name's last parenthesis, and 
+1749	3	perf/startup-floor	1e54f319e	2026-12-07	emulator: the warmup launch is in the log, and a spread is printed to 
+1751	3	lane/bearssl-android-replay	bb77c2c83	2026-12-07	docs: no byte count for the BearSSL archives, because the size is not 
+1758	917	rescue/byvalue-temp-arg-field-store	509551f8e	2026-12-16	tests: the nested-literal field is a take, not a second clone site, an
+1758	940	rescue/free-byvalue-temp-arg	59f5e6a11	2026-12-16	tests: the two temp-free sites are driven through the same four shapes
+1758	1368	rescue/25dec-detached-16b48837	16b488372	2026-12-25	bench: refuse an argument count this bench does not read
+1758	1373	rescue/25dec-detached-78d79c85	78d79c857	2026-12-25	lang: a parameter can say `borrowed`, so a signature can promise it on
+1758	1373	rescue/25dec-docs-a-feature-is-a-pr	14d3b73e0	2026-12-25	AGENTS.md: a feature is not done until it is a pull request
+1758	1374	rescue/25dec-docs-fence-harness	19b7c09c7	2026-12-25	E0901 stops naming `unit` among the C return types, and E0101 answers 
+1758	1375	lane-android-surface-context	05c2323cc	2026-12-25	frame: the size is the window's, and it is answerable while the surfac
+1758	1389	rescue/25dec-oldwt-f11d5b23	b5d8e873d	2026-12-25	tests: the row says how `borrowed` relates to it, because a reader wil
+1758	1392	rescue/25dec-detached-61c21f23	61c21f236	2026-12-25	kit-demo-ar: delete the second Latin demo
+1758	1392	rescue/25dec-mawaqit-0020	572ff3509	2026-12-25	emu.sh: the app stage sets the glyph-dump switch, and clears it on the
+1758	1394	rescue/25dec-mawaqit-0021	b17b2e7b7	2026-12-25	emu.sh: dump_state captures every log buffer and the app's meminfo
+1758	1395	rescue/25dec-mawaqit-0018	4f8cd391d	2026-12-25	emu.sh: the focus check reads topResumedActivity, prints its commands,
+1758	1395	rescue/25dec-mawaqit-0022	1aaece911	2026-12-25	emu.sh: dump_state captures every log buffer and the app's meminfo
+1758	1398	rescue/25dec-detached-96583c1b	96583c1b5	2026-12-25	mawaqit: the qibla bearing is the last number off the digit path, and 
+1758	1398	rescue/25dec-mawaqit-0023	64a934759	2026-12-25	sysfont: keep GSUB and GDEF, or every device face draws Arabic letters
+1758	1399	rescue/25dec-mawaqit-0024	438df1d04	2026-12-25	mawaqit: the glyph dump asks the face whether it can substitute at all
+1758	1408	rescue/25dec-detached-aab8b204	aab8b204f	2026-12-25	mawaqit layout test: a screen is not a surface
+1759	1	test-only/device-gate-hermetic	24751ba21	2026-12-07	tests: the verdict test isolates its own evidence directory
+1759	7	test-only/device-harness-reds	03d4f7399	2026-12-07	device tests: gps miss is red with a product-or-probe split, denial st
+1759	12	test-only/camera-close-device	79becaf0d	2026-12-07	android: the shipped wrapper dex is rebuilt from the camera close fix
+1759	13	dev/camera-capture-stage	900182d1e	2026-12-07	camera: the stage prints the program's own note, so the two failures r
+1759	16	test-only/camera-close-device-v2	8108b2625	2026-12-07	android: the shipped wrapper dex is rebuilt after the evidence patches
+1759	26	test-only/camera-close-device-v3	1dad59827	2026-12-07	device bridge: every counter the exit trap prints is assigned before t
+1759	28	test-only/focus-and-start-probe	a0b0893e1	2026-12-07	device tests: the launch is decided by the app answering, not by pidof
+1759	30	test-only/focus-start-link-docs	f013dd2f3	2026-12-07	device tests: every document a verdict is read from is kept
+1759	32	device/harness-six	116405541	2026-12-07	device tests: three of the six harness patches are hardening, and say 
+1763	5	release/1.0.0-hygiene	f189ccfd1	2026-12-07	docs: the first failure on each install path, and what builds the vend
+1763	6	font/ayah-ring-and-extended-a	19a711fa7	2026-12-07	font: one face in all nine copies, and a test that shapes the APK's ow
+1763	10	apps/real-applications	fd838c3fe	2026-12-07	tests: a slow runner is not a hang, so the budgets are separate
+1763	11	docs/compat-matrix-1.0.0	44305e5a2	2026-12-10	docs: two constructs whose validity depends on the backend
+1763	51	test/independent-fuzz-v1	6aa8c1d81	2026-12-10	indep: one hang costs one fixture, and hangs are counted apart from wr
+1830	2	docs/release-notes-1.0.0	0cac4d3e0	2026-12-06	docs: the release notes say what the bridge has not proven, count the 
+1830	3	ci/shard-1	c884adafb	2026-12-06	ci: a red shard carries the diagnostic, and refuses to report a bare n
+1830	7	std-wait-2	58c1b4370	2026-12-06	docs: STDLIB-GAPS.md counts and the net row match the code, and a test
+1830	8	std-wait-8	d6c72eb5c	2026-12-06	docs: STDLIB.md names the http error codes as the code returns them, l
+1830	11	ci/zig-check	57153a911	2026-12-06	tests: record what was measured and left unchanged in gfx_wasm_apps an
+1844	3	ci/std-wait-1	2a1803446	2026-12-06	tests: three fixed readiness sleeps become waits on the thing itself
+1849	1	ci/full-matrix	b0dc79316	2026-12-06	ci: every trigger runs every job, and a gate job fails if one was skip
+1849	1	fix/android-image-stb-order	c8d2f2d34	2026-12-06	tests: android_image encodes the stb archive order instead of assuming
+1849	1	fix/js-worker-print	2889178b5	2026-12-06	js: a worker's print reaches stdout, and a closed pipe ends the progra
+1849	1	fix/js-worker-print-v2	34b9cbf8d	2026-12-06	js: a worker's print reaches stdout, and a closed pipe ends the progra
+1849	1	fix/keystore-notice	65dd13966	2026-12-06	android: say where the debug key is on every build, and document keepi
+1849	1	fix/testing-notes-sweep-traps	cfd77122d	2026-12-06	docs: how to run one suite by hand, and the two traps that cost us a m
+1849	2	probe/arm64-runner	94cca166c	2026-12-06	probe: trigger on a push to this branch too, since workflow_dispatch o
+1849	3	ci/android-arabic	aefd5a68a	2026-12-06	ci: create the AVD where the emulator looks, and bound the boot on wal
+1849	10	ci/android-push	849d20ad8	2026-12-06	ci(push): the emulator had no route, so ask the network before the app
+1849	11	ci/android-notify	e73976d9a	2026-12-06	notify-local: the app posted, and my assertion was the thing that fail
+1849	22	rescue/batch/device-harness	b5399584f	2026-12-06	leak tools: full-range site window with an exclusion warning, README c
+1849	23	rescue/batch/assembled	0a704e689	2026-12-06	device tests: the stub answers the lock, and the restart sentence is a
+1849	29	rescue/repair-fast-body	30106dc8d	2026-12-06	test(physics): physics_sleep is split in two, and the declared 240 s l
+1849	39	rescue/batch/final	50af47a5a	2026-12-06	docs: STABILITY.md says what the redraw page measures now
+1849	39	rescue/fix/leak-final	50af47a5a	2026-12-06	docs: STABILITY.md says what the redraw page measures now
+1849	40	rescue/fix/wasm-sleep	10648b6e2	2026-12-06	std: os::sleep sleeps on wasm too, so a wasm duration is a duration
+1849	45	rescue/fix/arm64-ubuntu	2171f83c1	2026-12-06	arm64 emulator: resolve ANDROID_HOME on the Linux runner before any st
+1849	45	rescue/fix/device-touch	d39ea6506	2026-12-06	ci: give the two workflows with no job cap one, so a wedged step fails
+1849	62	rescue/ws/agg-alias-free	b19c46e27	2026-12-07	docs: the wasm file does not stall, it takes 15 minutes and withholds 
+1849	67	rescue/ws/agg-alias-free-e49882b	e49882bbd	2026-12-07	tests: the other direction of the borrowed-binding free, a callee that
+1849	69	rescue/lane/agg-alias-6500a2f-replay	5b941fba0	2026-12-07	tests: a callee that returns its parameter keeps the field blocks insi
+1853	2	negctl3/gate-fix-real-path	0d952d78d	2026-12-06	NEGATIVE CONTROL 3: the fixed gate step, on a real broken position
+1853	31	leak/harness	e38dbccda	2026-12-06	leak: the page gate prints its live totals and names today's expected 
+1853	31	rescue/leak/harness	e38dbccda	2026-12-06	leak: the page gate prints its live totals and names today's expected 
+1862	2	negctl/arabic-broken-position	d3d3c7f66	2026-12-06	NEGATIVE CONTROL: this branch runs only the arabic-gate job
+1862	2	negctl2/gate-before-tests	32156dc22	2026-12-06	NEGATIVE CONTROL 2: the gate step runs before the test step, and only 
+1867	12	push-emulator-check	c5a3022a0	2026-12-06	push check: ask the connectivity service, not the shell, whether there
+1867	46	rescue/test/stat-fix-emu	ef95c4de9	2026-12-06	llvm: the Android struct stat is per ABI, so fs::is_file and fs::is_di
+1867	55	perf/startup-apks	ad72f6650	2026-12-06	emulator: libc's re-raise line is in the crash buffer, so read both bu
+1867	57	rescue/test/stat-fix-perf	700931275	2026-12-06	emulator: give the AVD a camera, so the alarm capture stage can pass
+2149	5	docs-contract	953d24d64	2026-12-05	version: -dirty when the running tree is not the commit it names
+2236	2	stdruu-promotion	0429a3749	2026-12-05	tests: follow ttf.ruu and the shape family to compiler/stdruu
+2322	1	gh-pages	3cce69c70	2026-12-30	pages: the site builder's output for fc85a6b8ddfdd738f215c9bfb5a6f6648
