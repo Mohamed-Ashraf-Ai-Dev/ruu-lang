@@ -376,3 +376,36 @@ all taken on a WARM shared cache, and my first report of this table called `fix/
 and `gfx/wasm-surface-table` cold-verified when they had been run warm. Both were re-run cold before
 this table was written, which is why their numbers stand - but the sentence that said "cold" was
 false when it was written, and a table that does not say so is the defect it is describing.
+
+## The relay is the failure mode, not the patch
+
+**The lanes that build patches have no git credentials.** Every patch they produce travels as a bundle
+and reaches origin only if somebody else relays it. That relay is a step with no test, no owner and no
+receipt, and it failed twice on 30 December:
+
+- the js move-capture fix sat in a bundle for twelve days, because "push it when X settles" was an
+  instruction to a lane that could not push;
+- the mentionsName patch was recorded as relayed on 29 December and had never been sent; the record
+  said "relay sent" and the file did not exist.
+
+The branch pile this document is about was the visible half of that. The bundle pile is the invisible
+half, and bundles rot silently: nothing goes red when a patch stops being relayed, and a bundle in a
+downloads directory looks exactly like a landed fix to anyone who does not check.
+
+What it costs to check, and what the check is: `git bundle list-heads` for the tip, `git cat-file -e`
+for "is this commit on any origin ref", and `git cherry <origin-branch> <tip>` for "is this change on
+that branch in any form". Patch-id equivalence is the honest test, because a fix that landed under a
+different message or a different split is still on main.
+
+Measured on 30 December: 1,080 bundles. 168 tips are already carried by an origin ref; 912 are not. Of
+the newest 40, run against main with `git cherry`: 8 have every commit equivalent to something on main
+and 31 carry at least one commit whose patch-id is nowhere on main. The 31 are bundles, not pieces of
+work - kill-report appears three times, arabic-recut three, qaema three, generic-field-pair twice - so
+the distinct count is lower and has to be derived by subject, not by filename.
+
+One question the same instrument answers cleanly, and it is the one worth asking first: **are the
+bundles for a branch that already exists on origin superseded by that branch?** The three
+`ruu-arabic-recut` bundles (v2-2c9f1674, 9dde578c, 504669bf) carry 6, 4 and 3 commits respectively, and
+every one of those commits is patch-id equivalent to a commit already on `arabic/recut` - `git cherry`
+returns `-` for all thirteen. The branch is current and the bundles are dead weight. That is the shape
+to check before treating any bundle as unplaced work.
