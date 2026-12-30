@@ -467,6 +467,10 @@ for s in $battery; do
     # PCRE2 are exercised on the phone's own linker.
     device-tests-zip.sh) script_example="examples/android-zip" ;;
     device-tests-regex.sh) script_example="examples/android-regex" ;;
+    # The keyboard chain: one program, two phases - a password that must never reach disk, and a
+    # caret that has to be where the program says. Its suite reads kbd_text.txt through run-as as
+    # well as asking the program, so the file check does not rest on the app's own word.
+    device-tests-keyboard.sh) script_example="examples/keyboard-probe" ;;
     # The app's own packaged files: assets/ in the APK, read back through the wrapper.
     device-tests-asset.sh) script_example="examples/asset-probe" ;;
     device-tests-msgapp.sh) script_example="examples/msgapp"; script_timeout=600 ;;

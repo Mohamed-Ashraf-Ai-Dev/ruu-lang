@@ -1,0 +1,15 @@
+import android;
+
+// The caret and the selection the wrapper publishes with the text.
+fn main() {
+  match android::keyboard_sel() {
+    Ok(s) => {
+      print("seq=" + to_string(s.seq));
+      print("start=" + to_string(s.start));
+      print("end=" + to_string(s.end));
+    }
+    Err(e) => { print("err=" + e.code); }
+  }
+  print("set=" + to_string(android::keyboard_set_sel(2, 4)));
+  print("text=[" + android::keyboard_text() + "]");
+}
