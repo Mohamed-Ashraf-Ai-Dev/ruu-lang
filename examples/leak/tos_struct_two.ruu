@@ -1,0 +1,10 @@
+// BUILD WITH --cap=args. A struct with TWO fields rendered through to_string, in a loop. The leak
+// dcf2fa80 measured scaled with the field count, which is why the arity is three rows and not one.
+struct B { a: int64, b: int64 }
+fn main() -> Result<()> {
+  let args = os::args(); let n = string::parse_int(args[0])? as int32;
+  var i: int32 = 0; var acc: int64 = 0;
+  while i < n { let x = B { a: i as int64, b: 1 }; acc = acc + (len(to_string(x)) as int64); i = i + 1; }
+  print("done tos-struct-two {n} {acc}");
+  return core::ok(());
+}

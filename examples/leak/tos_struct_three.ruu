@@ -1,0 +1,10 @@
+// BUILD WITH --cap=args. A struct with THREE fields rendered through to_string, in a loop: the largest
+// arity dcf2fa80 measured (5.00 blocks / 54.0 B a call before it).
+struct C { a: int64, b: int64, c: int64 }
+fn main() -> Result<()> {
+  let args = os::args(); let n = string::parse_int(args[0])? as int32;
+  var i: int32 = 0; var acc: int64 = 0;
+  while i < n { let x = C { a: i as int64, b: 1, c: 2 }; acc = acc + (len(to_string(x)) as int64); i = i + 1; }
+  print("done tos-struct-three {n} {acc}");
+  return core::ok(());
+}
