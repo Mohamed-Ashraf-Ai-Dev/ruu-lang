@@ -1,6 +1,12 @@
 // gl::start_in on a plain web page (ruu build --target=html, where ui_host.js is installed next to
 // web_host.js), on the js and the wasm backend. The ui-site case is tests/site/lab.e2e.mjs.
 // Run: node tests/site/gl_web_page.e2e.mjs
+//
+// THE WASM BACKEND NEEDS ZIG, AND WITHOUT IT THE RUN IS UNPROVEN RATHER THAN GREEN. It used to print
+// "skip wasm (no zig)" and then "3 passed, 0 failed" and exit 0 - a gate passing over an absence, in
+// the same words it would use if the wasm backend had been checked and worked. The skip is now a
+// count, it is in the summary line, and it sets the exit status: this file does not claim a backend
+// it did not run. Set RUU_ZIG (or put zig on PATH) and the three wasm checks run and count.
 import { launch } from '../web/cdp.mjs';
 import { createServer } from 'node:http';
 import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
@@ -29,14 +35,23 @@ fn main() {
   web::body().append(note);
 }
 `);
-let pass = 0, fail = 0;
+let pass = 0, fail = 0, skipped = 0;
 const ok = (name, cond, extra = '') => { if (cond) { pass++; console.log('ok   ', name); } else { fail++; console.log('FAIL ', name, extra); } };
 const b = await launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
 try {
   for (const backend of ['js', 'wasm']) {
     const out = join(dir, 'o-' + backend);
     try { execFileSync('node', [join(root, 'bin/ruu.js'), 'build', src, `--backend=${backend}`, '--target=html', `--out=${out}`], { stdio: 'pipe' }); }
-    catch (e) { if (backend === 'wasm' && /zig/.test(String(e.stderr))) { console.log('skip  wasm (no zig)'); continue; } throw e; }
+    catch (e) {
+      if (backend === 'wasm' && /zig/.test(String(e.stderr))) {
+        // Three checks were going to run against this backend and none of them did. They are counted
+        // as not run, named in the summary, and they make the exit status non-zero.
+        skipped += 3;
+        console.log('UNPROVEN  wasm: the three wasm checks did not run (no zig: set RUU_ZIG or put zig on PATH)');
+        continue;
+      }
+      throw e;
+    }
     const html = readFileSync(join(out, 'program.html'));
     const srv = createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(html); });
     await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -50,6 +65,7 @@ try {
     srv.close(); srv.closeAllConnections?.();
   }
 } catch (e) { fail++; console.log('FAIL exception', e.message); console.log(b.logs); }
-console.log(`\n${pass} passed, ${fail} failed.`);
+console.log(`\n${pass} passed, ${fail} failed, ${skipped} not run.`);
+if (skipped) console.log(`${skipped} check(s) did not run, so this file does not report a pass for them.`);
 b.close();
-process.exit(fail ? 1 : 0);
+process.exit(fail || skipped ? 1 : 0);
