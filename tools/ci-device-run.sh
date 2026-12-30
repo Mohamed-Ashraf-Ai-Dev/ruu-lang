@@ -470,6 +470,10 @@ for s in $battery; do
     # The app's own packaged files: assets/ in the APK, read back through the wrapper.
     device-tests-asset.sh) script_example="examples/asset-probe" ;;
     device-tests-msgapp.sh) script_example="examples/msgapp"; script_timeout=600 ;;
+    # The keyboard inset: examples/todo-app is the app that reads the keyboard, and its window is
+    # edge-to-edge (fullscreen in ruu.json), which is the case where the IME does not resize the
+    # window and the surface has to be padded by the wrapper instead.
+    device-tests-kbd.sh) script_example="examples/todo-app"; script_timeout=600 ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"
