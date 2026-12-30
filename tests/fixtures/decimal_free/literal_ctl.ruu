@@ -1,0 +1,13 @@
+// THE CONTROL THAT MUST NOT MOVE: a decimal LITERAL allocates nothing (`let d = 1.5d;` reads allocs 4
+// for the whole program), so a free here would release a block this block never built. It reads 0
+// blocks a call before and after the rule, and that is the assertion.
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let d = 1.5d;
+    acc = acc + (math::decimal_scale(d) as int64);
+    i += 1;
+  }
+  print(to_string(acc));
+}
