@@ -1000,6 +1000,8 @@ jobs:
       sdl3: ${{ steps.paths.outputs.sdl3 }}
       physlab: ${{ steps.paths.outputs.physlab }}
       kitfont: ${{ steps.paths.outputs.kitfont }}
+      site: ${{ steps.paths.outputs.site }}
+      conformance: ${{ steps.paths.outputs.conformance }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1012,12 +1014,12 @@ jobs:
           # every event, so the run says what it decided instead of leaving a reader to infer it.
           set -uo pipefail
           all_true() {
-            for k in sdl3 physlab kitfont; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
-            echo "changes: could not compute the path filter ($1), so all three suites run"
+            for k in sdl3 physlab kitfont site conformance; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
+            echo "changes: could not compute the path filter ($1), so all five suites run"
           }
           if [ "${{ github.event_name }}" != "pull_request" ]; then
-            for k in sdl3 physlab kitfont; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
-            echo "changes: ${{ github.event_name }} is not a pull request, so all three suites run"
+            for k in sdl3 physlab kitfont site conformance; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
+            echo "changes: ${{ github.event_name }} is not a pull request, so all five suites run"
             exit 0
           fi
           git fetch --no-tags --depth=200 origin "${{ github.base_ref }}" \
@@ -1028,8 +1030,14 @@ jobs:
           sdl3=$(hit '^compiler/backend/vendor/sdl3/|^tests/sdl\.test\.js$')
           physlab=$(hit '^examples/physlab/')
           kitfont=$(hit '^examples/physlab/|^tests/kitfont_device\.test\.js$|^examples/kit-demo/|^compiler/stdruu/kitfont')
-          { echo "sdl3=$sdl3"; echo "physlab=$physlab"; echo "kitfont=$kitfont"; } >> "$GITHUB_OUTPUT"
-          echo "changes: sdl3=$sdl3 physlab=$physlab kitfont=$kitfont on a pull request against ${{ github.base_ref }}, over $(printf '%s\n' "$changed" | wc -l) changed files"
+          # SITE AND CONFORMANCE RUN ON A NORMAL DAY FROM HERE. Both were reachable only by dispatch,
+          # schedule or tag, and both were red on main for three days because of it: a stale site test
+          # and a stale conformance oracle sat in lanes nothing ran. A suite whose only event is one
+          # that gets cancelled is not a gate.
+          site=$(hit '^compiler/site/|^tests/site/|^examples/site/')
+          conformance=$(hit '^conformance/|^compiler/|^std/')
+          { echo "sdl3=$sdl3"; echo "physlab=$physlab"; echo "kitfont=$kitfont"; echo "site=$site"; echo "conformance=$conformance"; } >> "$GITHUB_OUTPUT"
+          echo "changes: sdl3=$sdl3 physlab=$physlab kitfont=$kitfont site=$site conformance=$conformance on a pull request against ${{ github.base_ref }}, over $(printf '%s\n' "$changed" | wc -l) changed files"
 
   # tests/kitfont_device.test.js reads an APK: "the APK that ships carries no font bytes either" is a
   # claim about an artifact, and no host lane has one, so the suite skipped there. The skip gate
@@ -1507,8 +1515,10 @@ jobs:
 
   conformance:
     name: conformance (node 22)
-    needs: [ancestry]
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
+    needs: [ancestry, changes]
+    # A pull request that touches the conformance programs, the compiler or std runs this lane, for the
+    # same reason as site: an oracle left stale on 28 December was red on main and nothing ran it.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'pull_request' && needs.changes.outputs.conformance == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -1642,8 +1652,11 @@ jobs:
   # and blocking, because a suite nobody runs is not a suite.
   site:
     name: site (node 22)
-    needs: [ancestry]
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
+    needs: [ancestry, changes]
+    # A pull request that touches the site compiler, its tests or its examples runs this lane. Before
+    # this clause the lane had no event that happens on a normal day, and a test left stale by
+    # 215a167f was red on main from 28 December until the dispatch run of 30 December found it.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'pull_request' && needs.changes.outputs.site == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
