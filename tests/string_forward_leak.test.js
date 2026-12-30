@@ -87,8 +87,15 @@ test('the same body without the call frees its temporary at both sizes', { skip:
 // THE ESCAPING PASS-BACK, which must NOT be freed: `keep` returns what `idf` handed back, so the
 // block outlives the caller's frame. This row asserts the program's behaviour rather than a block
 // count on purpose - it is the guard against a fix that over-frees, and a wrong free shows up here as
-// a crash or a wrong string under MALLOC_CHECK_/MALLOC_PERTURB_ rather than as a number. The leak it
-// still carries (one block a call) belongs to the returned-string path, not to this one.
+// a crash or a wrong string under MALLOC_CHECK_/MALLOC_PERTURB_ rather than as a number.
+// IT CARRIES NO BLOCK A CALL, measured at cd0ac1bf on the llvm backend with the live counter:
+// escape_2000 reads 1 block / 4,096 B live at exit with 4,002 allocations, and the same fixture with
+// the loop bound at 4,000 reads 1 block with 8,002 - the runtime's own arena and nothing else - and
+// the program still prints `k0 / k1000 / done` and exits 0 under MALLOC_CHECK_=3 and
+// MALLOC_PERTURB_=165. A plain returned concat (`fn mk(i: int64) -> string { return "x" +
+// to_string(i); }`, called in a loop) reads 1 block / 4,004 allocations at 2,000 calls too, so the
+// returned-string path this note used to point at shows no leak on that shape either. An earlier
+// version of this comment said the row "still carries one block a call"; that was false at cd0ac1bf.
 test('a pass-back that escapes is not freed: the caller keeps the block it returned', { skip: !zigOk && 'no zig' }, () => {
   const so = shim();
   const { out } = run(build('escape_2000'), so);
