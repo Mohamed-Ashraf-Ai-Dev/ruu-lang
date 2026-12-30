@@ -3324,6 +3324,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
   private void setupInsets(final FrameLayout root, final SurfaceView sv) {
     final boolean bleed = fullBleed();
+    // THE WINDOW'S OWN SETTINGS, ONCE, BEFORE ANY DISPATCH IS READ. If the IME inset arrives as zero
+    // the reason can be the window rather than the listener: softInputMode decides whether the window
+    // is resized for the keyboard at all, and the decor flags decide whether the system bars are
+    // drawn over it. A zero with no window facts beside it is a number nobody can act on.
+    try {
+      android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+      step("window flags=0x" + Integer.toHexString(lp.flags) + " softInputMode=0x" + Integer.toHexString(lp.softInputMode)
+        + " sdk=" + android.os.Build.VERSION.SDK_INT + " fullbleed=" + (bleed ? 1 : 0));
+    } catch (Throwable t) { step("window facts unreadable: " + t); }
     root.setOnApplyWindowInsetsListener((v, wi) -> {
       int l, t, r, b;
       if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -3333,20 +3342,51 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         l = wi.getSystemWindowInsetLeft(); t = wi.getSystemWindowInsetTop();
         r = wi.getSystemWindowInsetRight(); b = wi.getSystemWindowInsetBottom();
       }
-      insL = l; insT = t; insR = r; insB = b;
-      if (!bleed) v.setPadding(l, t, r, b); else v.setPadding(0, 0, 0, 0);
-      step("insets l=" + l + " t=" + t + " r=" + r + " b=" + b + (bleed ? " (full bleed: not applied)" : " applied as padding"));
+      // THE KEYBOARD IS AN INSET THAT COMES AND GOES. This listener re-applies the system-bar
+      // padding on every dispatch and the bars do not change between them, which is what makes the
+      // padding stable rather than latched - there is no once-per-instance latch here, and a comment
+      // that claimed one would be describing a mechanism this file does not have. The IME is the
+      // opposite kind of inset: it arrives as its own dispatch, it is usually taller than the
+      // navigation bar, and it leaves again. The insets read above exclude it by type, so on an
+      // edge-to-edge window nothing shrank and a focused text field ended up behind the keys. Reading Type.ime() here and padding the bottom by the larger of the two
+      // makes the surface the content area in both states, with no windowSoftInputMode flag relied
+      // on: the app sees a smaller surface while the keyboard is up, re-lays out as it does for any
+      // resize, and gets the full one back when the keyboard hides.
+      int ime = 0;
+      if (android.os.Build.VERSION.SDK_INT >= 30) {
+        ime = wi.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+      }
+      int padB = b > ime ? b : ime;
+      // EVERY DISPATCH, NOT ONLY THE ONES THAT CHANGE SOMETHING. If the IME inset arrives in a
+      // dispatch this listener never sees, the value is zero on every line and that is the finding;
+      // if it arrives late, the later lines carry it and the sample timing is the finding. One line
+      // per dispatch is the only way to tell those two apart from a single reading.
+      step("inset dispatch l=" + l + " t=" + t + " r=" + r + " b=" + b + " ime=" + ime
+        + " imeVisible=" + (android.os.Build.VERSION.SDK_INT >= 30
+            ? String.valueOf(wi.isVisible(android.view.WindowInsets.Type.ime())) : "n/a"));
+      insL = l; insT = t; insR = r; insB = b; insIme = ime;
+      if (!bleed) v.setPadding(l, t, r, padB); else v.setPadding(0, 0, 0, 0);
+      step("insets l=" + l + " t=" + t + " r=" + r + " b=" + b + " ime=" + ime
+        + (bleed ? " (full bleed: not applied)" : " applied as padding bottom=" + padB));
       return wi;
     });
     sv.addOnLayoutChangeListener((v, a, b2, c, d, e, f, g, h) -> publishScreen(root, sv, bleed));
+    // WAS THE LISTENER EVER ARMED? A listener on a view that is not attached to a window receives
+    // nothing, and the failure looks exactly like a device that never changes its insets: no error,
+    // no line, and a padding that was correct once and never again. This line says which of the two
+    // it is, and it is printed at registration so a run with zero dispatch lines can be read.
+    step("inset listener registered attached=" + (root.isAttachedToWindow() ? 1 : 0)
+      + " hasWindow=" + (root.getWindowToken() != null ? 1 : 0) + " parent=" + (root.getParent() != null ? 1 : 0));
     root.requestApplyInsets();
   }
 
-  private int insL, insT, insR, insB;
+  private int insL, insT, insR, insB, insIme;
 
   // files/screen.txt: "<x> <y> <w> <h> <insetL> <insetT> <insetR> <insetB> <fullbleed 0|1> <screenX>
-  // <screenY>", the surface's rectangle in window coordinates (informational), the insets the program
-  // still has to keep clear of (zero unless full bleed), and where the surface sits ON THE DISPLAY.
+  // <screenY> <ime>", the surface's rectangle in window coordinates (informational), the insets the
+  // program still has to keep clear of (zero unless full bleed), where the surface sits ON THE
+  // DISPLAY, and the keyboard's height while it is up (0 while it is down, published whether or not
+  // the surface was padded by it).
   // Program coordinates start at the surface's own (0,0), draw and touch alike: that origin is never
   // to be subtracted. The display origin is a different fact and is published for whoever speaks
   // screen coordinates - adb input, a test driver, a screenshot annotator - because on a device whose
@@ -3358,9 +3398,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       sv.getLocationInWindow(on);
       int[] os = new int[2];
       sv.getLocationOnScreen(os);
+      // The eleventh field is the keyboard: its height while it is up, 0 while it is down. It is
+      // published whether or not the surface was padded by it, so a full-bleed program can lift its
+      // own controls out of the way instead of drawing under the keys.
       atomicWrite("screen.txt", on[0] + " " + on[1] + " " + sv.getWidth() + " " + sv.getHeight() + " "
         + (bleed ? insL : 0) + " " + (bleed ? insT : 0) + " " + (bleed ? insR : 0) + " " + (bleed ? insB : 0) + " " + (bleed ? 1 : 0)
-        + " " + os[0] + " " + os[1] + "\n");
+        + " " + os[0] + " " + os[1] + " " + insIme + "\n");
     } catch (Throwable ignored) { }
   }
 
