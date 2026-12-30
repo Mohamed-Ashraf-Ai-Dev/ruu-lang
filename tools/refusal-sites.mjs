@@ -74,8 +74,10 @@ for (const f of testFiles) {
 // A TEST WHOSE WHOLE SUBJECT IS A REFUSAL is one site per test, not one per line: counting every line
 // of a file named *refus* put 833 "sites" on the list and made the number meaningless.
 const subjects = [];
+// THE TOOL'S OWN LANE IS NOT A SITE. tests/refusal_sites.test.js is named for a refusal and would
+// otherwise be counted as a test whose subject is one, which is the enumerator counting itself.
 for (const f of testFiles) {
-  if (!/refus/i.test(f)) continue;
+  if (!/refus/i.test(f) || f === 'refusal_sites.test.js') continue;
   const lines = readFileSync(join(root, 'tests', f), 'utf8').split('\n');
   lines.forEach((line, i) => {
     const m = /^\s*test\(\s*[`'"]([^`'"]{0,140})/.exec(line);
