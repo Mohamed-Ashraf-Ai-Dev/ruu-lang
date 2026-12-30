@@ -324,3 +324,55 @@ eighteen were the same branch counted twice). Classes, per branch above and not 
 - **Needs its own helper file, so the instrument did not speak**: `net/ws-bounds`,
   `bench/ruu-vs-c-llvm2`, `js/const-assign-check`, `js/const-assign-check-recut`.
 - **A documented decision, not a bug**: `kbd-backup`.
+
+## The cold-cache method, and why every number above needs it
+
+`compiler/backend/llvm.js` caches the compiled runtime object in `~/.cache/ruu/rt/<key>/ruu_rt.o`,
+keyed by the zig version, the compiler argv, a digest of the runtime source and a digest of the
+runtime headers (`rtCacheDir`, `rtCacheKeyOf`). The object is the done marker: when the directory
+exists and the object is there, it is used. Nothing checks the object against the source beside it.
+That is a live risk for any number this document quotes, because a measurement taken on a warm cache
+can be a measurement of an object whose source is not the tree that was checked out.
+
+**The lever: `HOME` pointed at an empty directory.** `homedir()` is what `rtCacheDir` joins, so a
+fresh `HOME` gives a fresh, empty runtime cache and forces the runtime to be compiled for that build:
+
+    mkdir -p /tmp/h1
+    HOME=/tmp/h1 node tests/<the test>.test.js
+
+The cheap form for a single branch, in a worktree that already has main merged into it:
+
+    git -C /tmp/wf2 worktree add --detach /tmp/mg/<name> refs/remotes/o/<branch>
+    cd /tmp/mg/<name> && git merge --no-edit <main-sha>
+    HOME=/tmp/h1 RUU_ZIG=<zig> node tests/<the test>.test.js   # read # pass / # fail / # skipped
+
+It changes the result of nothing in this document - it changes only whether the result counts. A
+number taken warm is not evidence; a number taken cold is. Every measurement quoted from now on names
+its cache state the way it names its sha.
+
+## The eleven real fixes: group readiness at main `fc85a6b8`
+
+| branch | merge of main | cold-cache verdict | note |
+| --- | --- | --- | --- |
+| `fix/literal-adopts-branch-type` | clean | 17 pass, 0 fail, 0 skip | ready |
+| `draw/downscale-area` | clean | 1 pass, 0 fail, 0 skip | ready |
+| `fix/tuple-string-element-free-2` | clean | 4 pass, 0 fail, 0 skip | ready |
+| `fix/png-ok-solid-frame` | clean | 5 pass, 0 fail, 0 skip | ready |
+| `gfx/wasm-surface-table` | clean | 3 pass, 0 fail, 0 skip | ready |
+| `pending/std-refusals-8e33d9ad` | clean | 1 pass, 0 fail, 0 skip | ready; the std-refusal pair, this branch merges and the other does not |
+| `fix/enum-field-owner` | CONFLICT `compiler/backend/llvm.js` | not run | re-cut; it contains `fix/enum-payload-drop` |
+| `leak/vec-slot-and-map-row` | CONFLICT `compiler/backend/llvm.js`, `tools/leak/shapes.mjs` | not run | re-cut; `overlap-check` is the same fix and also conflicts |
+| `fix/surface-context-five` | CONFLICT `compiler/backend/llvm.js` | not run | re-cut |
+| `fix/std-refusal-lie` | CONFLICT `compiler/backend/js.js` | not run | re-cut; `pending/std-refusals-8e33d9ad` is the same fix and merges |
+| `pending/std-refusals-05fc3172` | CONFLICT `compiler/backend/js.js` | not run | re-cut |
+
+Every conflict is drift, not a defect in the fix: the branches are 202 to 782 commits behind main and
+main has moved in the same files. A branch that merges clean and passes cold is landable as it
+stands; a branch that conflicts is a re-cut, and the re-cut is disclosed per branch rather than
+folded into a group report.
+
+Two corrections to this document's own record, both mine: the sweep's sixty instrument results were
+all taken on a WARM shared cache, and my first report of this table called `fix/png-ok-solid-frame`
+and `gfx/wasm-surface-table` cold-verified when they had been run warm. Both were re-run cold before
+this table was written, which is why their numbers stand - but the sentence that said "cold" was
+false when it was written, and a table that does not say so is the defect it is describing.
