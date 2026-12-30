@@ -1,3 +1,4 @@
+// RATIO-GAP: this e2e pins deviceScaleFactor 3 at every viewport and asserts the canvas backing store is the viewport times 3, so it proves the scaled path and never 1x or 2x.
 // A BUILT CANVAS SITE SHIPS NO PRERENDERED CANVAS, AND THE PAGE IT OPENS IS ONE CANVAS.
 //
 // What this pins: the prerender DOM has no drawing context, so a canvas node in it can only ever be

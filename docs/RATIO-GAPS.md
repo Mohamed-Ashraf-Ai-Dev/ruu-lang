@@ -69,6 +69,11 @@ Each entry is one test file, the marker it carries, and what it cannot see.
   Nothing is drawn.
 - **`tests/site/boot_wasm_wasi.test.js`** - GAP. It proves a wasm site's boot shim answers os::args,
   the clock and crypto::random_bytes from the page. The assertions are printed text.
+- **`tests/site/canvas_prerender.e2e.mjs`** - GAP. It pins deviceScaleFactor 3 at every viewport it
+  checks and asserts the canvas backing store is the viewport times 3, alongside the two DOM claims
+  (the prerendered HTML carries no canvas, the document is no taller than the screen). So it proves
+  the 3x path and never 1x or 2x, and its sizing assertion is an equality against 3 rather than a
+  comparison across ratios: a defect that appears only at 1 or 2 would pass it.
 - **`tests/site/fake_dom_canvas.test.js`** - INDEPENDENT. This is the site prerender, where a canvas
   is given a no-op 2d context on purpose. There are no pixels to depend on a ratio.
 - **`tests/site/lab.e2e.mjs`** - GAP. It sets deviceScaleFactor 1 at every viewport and asserts DOM
