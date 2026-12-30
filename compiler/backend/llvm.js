@@ -10401,7 +10401,17 @@ class FnGen {
         }
         continue;
       }
-      if (!slot || slot.lty !== 'ptr' || this.promote?.has(name) || !this.borrowedLocals || (this.borrowedLocals.has(name) && !f.borrowCleared)) continue;
+      // THE SLOT IS THE GRANT, AND A MISSING SLOT IS A REFUSAL THAT IS COUNTED. This path used to
+      // fold "the scope no longer has this binding" in with "the binding cannot own a block" and
+      // leave through one silent `continue`, while the closure branch twenty lines above counted
+      // its own missing-slot drops in CAP_FREE_DROPPED. A deny that is not counted cannot be told
+      // apart from a deny that never happened, and a counter that exists on one of two parallel
+      // branches makes the instrument look like it covers the class. The two are separate on
+      // purpose, the way tailHoldsNoBlockPointer keeps an empty list and a null apart: a missing
+      // slot is a REFUSAL (the free does not happen and something may leak), and the rest of the
+      // guard is a GRANT that this binding is not the block's to free.
+      if (!slot) { CAP_FREE_DROPPED += 1; continue; }
+      if (slot.lty !== 'ptr' || this.promote?.has(name) || !this.borrowedLocals || (this.borrowedLocals.has(name) && !f.borrowCleared)) continue;
       const r = this.reg();
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
