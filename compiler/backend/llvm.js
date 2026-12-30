@@ -3223,6 +3223,17 @@ function externJsBlockReturn(fnDecl) {
   return !!fnDecl?.extern && fnDecl.extern.abi === 'js'
     && (fnDecl.extern.ret === 'string' || fnDecl.extern.ret === 'bytes');
 }
+// Natives that BUILD a decimal and return it: each allocates the 32-byte block and never hands back a
+// view of an argument or a static literal, so a local bound to one of these owns what it holds.
+const DECIMAL_VALUE_READS = new Set([
+  'math::decimal_scale', 'math::sign_decimal', 'math::decimal_is_zero', 'math::decimal_is_negative',
+]);
+
+const DECIMAL_BLOCK_NATIVES = new Set([
+  'math::abs_decimal', 'math::min_decimal', 'math::max_decimal',
+  'math::decimal_add', 'math::decimal_sub', 'math::decimal_mul', 'math::decimal_abs_diff',
+]);
+
 function freshStringValue(g, fnDecl, n, depth, exempt = null) {
   if (!n) return false;
   if (n.type === 'Interp') return true;
@@ -4208,6 +4219,13 @@ function onlyPlainReads(name, nodes, argOk = null) {
     }
     else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
       && STRING_VALUE_READS.has(n.callee.segments.join('::')) && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
+    // THE SAME RULE FOR A DECIMAL: a native that reads one and hands back a NUMBER cannot carry the
+    // block out of the frame, so a local read only through one of these may still be freed at the
+    // block's end. Without this the decimal free below fires only for a local nothing reads, which is
+    // dead code rather than a program: `acc += decimal_scale(d)` refused the proof and the block
+    // stayed live, 3.00 blocks / 96.00 B a pass, unchanged by the free branch alone.
+    else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+      && DECIMAL_VALUE_READS.has(n.callee.segments.join('::')) && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
     // A TAG PREDICATE IS A READ, NOT A TRANSFER. core::is_ok / is_err / is_none read one slot of the
     // value and return a bool; they cannot keep the block and cannot hand a pointer out of it, so a
     // local whose only use is one of these is still the block's owner at the end of the block. The
@@ -10772,6 +10790,27 @@ class FnGen {
         // never freed at all, so every fs::read_bytes in a loop leaked its payload.
         if (process.env.RUU_DBG_LET && s.name === 'b') console.error('DBG b freeAtEnd=' + s.freeAtEnd + ' freshLet=' + v.freshLet + ' fresh=' + v.fresh + ' ty=' + typeName(v.ty) + ' init=' + (s.init && s.init.type));
         if (s.freeAtEnd && s.init && v.freshLet && (typeName(v.ty) === 'string' || typeName(v.ty) === 'bytes') && !s.shield) this.frees().push({ name: s.name });
+        // A DECIMAL VALUE IS A BLOCK TOO, AND NOTHING WAS FREEING IT. This file's own representation
+        // note says decimals are pointers to heap blocks - { i128 unscaled, i64 scale, i64 money },
+        // 32 bytes - but `decimal` is a PRIM, so the branch above (string/bytes) and the aggregate
+        // branch below both miss it. Measured at 221fe27f with the live counter at n=2,000:
+        // `let d = math::decimal_mul(1.5d, 2.5d);` kept 3 blocks / 96.00 B a pass (6,001 / 196,096,
+        // allocs 6,004), and this branch takes it to 2 blocks / 64.00 B (4,001 / 132,096, allocs
+        // 6,004 - the allocation count does not move, which is what says the same blocks are built
+        // and one of them is now released).
+        // THE GATE IS FRESHNESS, and exactly one shape passes it here: a CALL to a native that builds
+        // a decimal and returns it. A decimal LITERAL allocates nothing (`let d = 1.5d;` reads allocs
+        // 4 for the whole program), and a parameter's block belongs to the caller - freeing either
+        // would release memory this block does not own. The whitelist is the natives whose
+        // implementation allocates and returns the block it built; a .ruu function returning a
+        // decimal is NOT on it, because its body may return a literal.
+        // `v.freshLet` is deliberately not required: it is false for a call result, and for this
+        // whitelist the callee's own implementation is the proof that the block is new.
+        // THE TWO BLOCKS THAT REMAIN ARE THE OPERAND TEMPORARIES the native call materialises, not
+        // the result's block; they belong to the argument-temporary family and are not this row.
+        if (s.freeAtEnd && s.init && v.lty === 'ptr' && typeName(v.ty) === 'decimal' && !s.shield
+            && s.init.type === 'Call' && s.init.callee?.type === 'Path' && Array.isArray(s.init.callee.segments)
+            && DECIMAL_BLOCK_NATIVES.has(s.init.callee.segments.join('::'))) this.frees().push({ name: s.name });
         // AN AGGREGATE THE BINDING OWNS. A Result, enum or struct built by this expression is this
         // binding's own block - nothing else holds it - and the reads-only proof behind freeAtEnd is
         // what says no other name can reach it before the binding dies. Strings and bytes take the
