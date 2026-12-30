@@ -70,6 +70,19 @@ pub fn insets() -> Insets {
   return Insets { l: f[4], t: f[5], r: f[6], b: f[7] };
 }
 
+// Where the surface sits ON THE DISPLAY, for whoever speaks screen coordinates: `adb shell input
+// tap`, a test driver, a screenshot annotator. This is NOT a program coordinate, and it must never
+// be added to or subtracted from one - drawing and touch both start at the surface's own (0,0), and
+// that origin is never to be subtracted, as above. It is published because the two spaces are not
+// the same one: on a device whose window does not start at the top of the display, a tap computed
+// from a program coordinate lands exactly one status bar above the control without it, which reads
+// as a broken hit test rather than as a missing conversion.
+pub fn screen_origin() -> Area {
+  let f = fields();
+  if f.len() < 11 { return Area { x: 0, y: 0, w: 0, h: 0 }; }
+  return Area { x: f[9], y: f[10], w: 0, h: 0 };
+}
+
 // True in a --full-bleed build.
 pub fn full_bleed() -> bool {
   let f = fields();

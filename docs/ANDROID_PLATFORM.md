@@ -793,8 +793,12 @@ because the first version only did it in `ruu_gfx_ready`, so a program that drew
 blit/swap alone (kit-demo) ran, reported frames, presented nothing and showed a black screen.
 On the host the same program looked perfect, because the shim's blit has no surface to bring up.
 The first swap logs `gfx: first swap ok=<0|1> glerr=<n>` and, before it, `gfx first frame:
-<w>x<h> px4x4 nonblack=<n> sum=<s>` read back from the framebuffer, so a black screen can be
-told apart from a failed bring-up without another rebuild.
+<w>x<h> surf#<g> corner(0,0) nonblack=<n> sum=<s> centre(<x>,<y>) nonblack=<n> sum=<s>` read back
+from the framebuffer, so a black screen can be told apart from a failed bring-up without another
+rebuild. Two samples, not one: the corner is the framebuffer origin, which an app that paints only
+part of its surface leaves black while drawing correctly, so the corner alone reported a good frame
+as black (arabic run 52112909253). The centre is what the program composed, and the surface
+generation says which surface the line came from.
 
 A blit that finds no Surface yet is held, not dropped. The wrapper starts the render thread in
 `surfaceCreated` and only hands the Surface over in `surfaceChanged`, so a program that draws
