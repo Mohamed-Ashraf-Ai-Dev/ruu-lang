@@ -124,10 +124,16 @@ jobs:
           run_id=""
           for i in $(seq 1 30); do
             sleep 10
-            # shellcheck disable=SC2016  # $before here is a jq variable, not a shell one
+            # --jq takes ONE argument and passes it to jq as a program, so jq's own flags cannot be
+            # handed to it: `--jq --argjson before "$before" ...` made gh read `before` as a
+            # SUBCOMMAND and answer "unknown command \"before\" for \"gh run list\"", which is how
+            # run 52522857472 died - after it had already dispatched a real build, so the canary
+            # started a rebuild and then crashed without waiting for it or comparing anything.
+            # The shell interpolates $before (a JSON array from the call above) into the program
+            # instead, which needs no jq flag at all.
             run_id=$(gh run list --workflow=masrofy.yml --branch=masrofy-app --event=workflow_dispatch \
               --limit=20 --json databaseId \
-              --jq --argjson before "$before" '[.[].databaseId] - $before | .[0] // empty')
+              --jq "[.[].databaseId] - $before | .[0] // empty")
             if [ -n "$run_id" ]; then break; fi
             echo "poll $i of 30: the dispatch has produced no run yet"
           done
