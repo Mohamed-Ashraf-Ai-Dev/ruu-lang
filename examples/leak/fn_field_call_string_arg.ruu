@@ -1,3 +1,6 @@
+// BUILD WITH --cap=args. This fixture reads os::args, and a build without the capability exits at
+// that call with os::denied and reads 1 block / 288 B, which looks exactly like a flat row. THE TELL:
+// two sizes an order of magnitude apart reading the same bytes is a refusal, not a result.
 // THE SHAPE: a call made THROUGH A FUNCTION-VALUED FIELD, `(h.f)(v)`, with an owned string passed by
 // value, where the callee only reads it. The row says the call through the field vetoes the
 // argument, so the caller never frees it.

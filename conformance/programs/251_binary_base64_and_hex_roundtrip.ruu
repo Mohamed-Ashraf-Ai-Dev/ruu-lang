@@ -1,0 +1,10 @@
+// The shape: the two text encodings round-trip bytes that are not ASCII, and a decode of junk is an Err
+// with a code rather than a silently truncated buffer.
+fn main() {
+  let b = binary::from_utf8("hé😀");
+  print(binary::base64_encode(b));
+  print(binary::hex_encode(b));
+  match binary::base64_decode(binary::base64_encode(b)) { Result::Ok(d) => print(to_string(binary::equal_ct(b, d))), Result::Err(e) => print(e.code) }
+  match binary::hex_decode("zz") { Result::Ok(d) => print("decoded"), Result::Err(e) => print(e.code) }
+  match binary::base64_decode("!!!!") { Result::Ok(d) => print("decoded"), Result::Err(e) => print(e.code) }
+}

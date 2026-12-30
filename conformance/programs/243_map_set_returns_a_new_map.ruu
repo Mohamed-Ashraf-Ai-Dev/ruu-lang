@@ -1,0 +1,12 @@
+// The shape: map_set is a value operation, so the map it was given is unchanged. A backend that mutates
+// in place (the cheap implementation) makes the "old" map change too, which a program notices only
+// much later when two maps it believes independent start agreeing.
+fn main() {
+  var a = collections::map_new();
+  a = collections::map_set(a, "k", 1);
+  let b = collections::map_set(core::clone(&a), "k", 2);
+  print(to_string(collections::map_get(core::clone(&a), "k") ?? -1));
+  print(to_string(collections::map_get(core::clone(&b), "k") ?? -1));
+  print(to_string(collections::map_len(a)));
+  print(to_string(collections::map_len(b)));
+}

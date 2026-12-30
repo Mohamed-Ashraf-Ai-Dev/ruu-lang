@@ -1,3 +1,6 @@
+// BUILD WITH --cap=args. This fixture reads os::args, and a build without the capability exits at
+// that call with os::denied and reads 1 block / 288 B, which looks exactly like a flat row. THE TELL:
+// two sizes an order of magnitude apart reading the same bytes is a refusal, not a result.
 // A Vec<Tag> ELEMENT'S HEAP STRING FIELD IS NEVER FREED. This fixture is the bare container: a Vec
 // local, one push of a struct literal whose string field is a run-time string this block built, and a
 // read of that field inside the same block. There is NO binding that outlives the container.

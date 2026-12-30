@@ -1320,6 +1320,26 @@ export class Ownership {
     if (!READ_KINDS.has(e.type) && !OWNED_LITERAL_KINDS.has(e.type)) this.unhandledKind('a read or a move', e);
   }
 
+  // ARGUMENT POSITIONS WHOSE PARAMETER IS A WINDOW - a len-less array, `[int64]`. The callee borrows
+  // that value for the length of the call: it reads the caller's buffer and neither owns nor frees
+  // it, so passing one must not move the argument. Without this a Vec handed to a window function
+  // was moved, and the second call in the same function was E0701 'already moved'.
+  windowArgs(e) {
+    const c = e.callee;
+    if (!c || c.type !== 'Path' || !Array.isArray(c.segments)) return null;
+    const segs = c.resolvedSegs ?? c.segments;
+    const sig = this.env?.fns?.get(segs.join('::')) ?? (segs.length > 1 ? null : this.env?.fns?.get(segs[0]));
+    const params = sig?.params;
+    if (!Array.isArray(params) || !params.length) return null;
+    const offset = params[0] && params[0].name === 'self' ? 1 : 0;
+    const win = new Set();
+    for (let i = offset; i < params.length; i++) {
+      const t = params[i]?.ty;
+      if (t && t.k === 'array' && (t.len === null || t.len === undefined)) win.add(i - offset);
+    }
+    return win.size ? win : null;
+  }
+
   call(e) {
     const c = e.callee;
     if (c.type === 'Path' && c.segments.length === 1 && BUILTIN_READERS.has(c.segments[0]) && !this.env.fns.has(c.segments[0])) {
@@ -1362,11 +1382,19 @@ export class Ownership {
           if (receiver && !isRefNode(c.object.ty) && c.object.ty?.k !== 'ref') this.writePlace(receiver.path, c.object);
         }
       }
-      for (const a of e.args) this.expr(a, true);
+      const mwin = this.windowArgs(e);
+      e.args.forEach((a, i) => this.expr(a, !(mwin && mwin.has(i))));
       return;
     }
     this.expr(c, false);
-    for (const a of e.args) this.expr(a, true);
+    const win = this.windowArgs(e);
+    // A TRANSFER COPIES, so the payload is not consumed: the worker gets its own block (a structured
+    // clone on the hosted backends, ruu_rt_vec_clone on llvm) and the parent's Vec is still the
+    // parent's afterwards. Consuming it here would make the design's own fixture - the worker mutates
+    // its copy and the parent's Vec is unchanged - impossible to write at all.
+    const segs = c.type === 'Path' ? (c.resolvedSegs ?? c.segments) : null;
+    const transferred = !!segs && segs.join('::') === 'concurrent::spawn_vec_int64';
+    e.args.forEach((a, i) => this.expr(a, !((win && win.has(i)) || (transferred && i === 1))));
     // A callee that stores its reference parameter outlives this frame, so a reference to a value
     // THIS call owns may not be handed to it. The fact is per callee and computed to a fixed point,
     // so a chain of any depth is refused at the first hand-off, which is where the borrow is made.

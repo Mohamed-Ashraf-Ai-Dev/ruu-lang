@@ -1,0 +1,13 @@
+// The shape: iteration over the pairs after a removal, in key order. A backend that keeps a tombstones
+// array or re-sorts lazily differs in what pairs() returns and in what len() says afterwards.
+fn main() {
+  var m = collections::map_new();
+  m = collections::map_set(m, "b", 2);
+  m = collections::map_set(m, "a", 1);
+  m = collections::map_set(m, "c", 3);
+  m = collections::map_remove(m, "b");
+  print(to_string(collections::map_keys(core::clone(&m))));
+  print(to_string(collections::map_values(core::clone(&m))));
+  print(to_string(collections::map_pairs(core::clone(&m))));
+  print(to_string(collections::map_len(m)));
+}

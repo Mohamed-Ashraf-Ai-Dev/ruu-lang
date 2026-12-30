@@ -1,0 +1,13 @@
+// The shape: cloning a Vec<Vec<T>> must copy the inner vectors. A shallow copy makes the clone change
+// when the original does, which is the kind of aliasing a program only notices much later.
+fn main() {
+  var vv: Vec<Vec<int64>> = Vec::new();
+  var inner: Vec<int64> = Vec::new();
+  inner.push(1); inner.push(2);
+  vv.push(core::clone(&inner));
+  inner.push(3);
+  vv.push(inner);
+  print(to_string(vv));
+  let c = core::clone(&vv);
+  print(to_string(c));
+}

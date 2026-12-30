@@ -41,3 +41,25 @@ They diverge on every shape that leaks in one class only: a leaked tuple or stru
 Put the counter where the allocation happens, not around it. `ruu_rt_alloc` is the single funnel every aggregate block goes through; give it the same bookkeeping `mtrack_live.c` does (a live-block table, a total, and a size histogram), and print both classes from one place at exit. Then one number answers "how many blocks are alive, of which class, of what size", and no leak can hide in the gap between two tools that each see half.
 
 Until that exists: run both. `RUU_SITE_INSTR=1` catches the emitter's blocks, `LD_PRELOAD=tools/leak/mtrack_live.so` catches the runtime's, and `tools/leak/dfree.so` catches the double free that a wrong free pass produces — which is the failure mode a leak count cannot see at all.
+
+## Every line the instruments print
+
+A reader meets these on stderr and has to know which one they are looking at, so each is quoted here
+with the prefix its own source emits. `tests/leak_instrument_formats.test.js` reads this table and
+the four sources and fails when they disagree, so a line cannot be added, renamed or dropped without
+this list moving with it - the drift that produced this section was a doc quoting only the happy-path
+lines while the failure lines, the ones a reader most needs to recognise, went unquoted.
+
+| instrument | line | what it means |
+|---|---|---|
+| `mtrack_live.c` | `LIVE total=<blocks> bytes=<bytes>` | live blocks at exit, and their requested bytes |
+| `mtrack_live.c` | `LIVE size=<bucket> count=<n> bytes=<n>` | one line per size bucket |
+| `mtrack_live.c` | `LIVE SATURATED:` | the counter dropped insertions or truncated a probe chain; every number on that line is void |
+| `mtrack_site.c` | `SITE cnt=<n> bytes=<n>` | one line per allocation site, with its backtrace |
+| `mtrack_site.c` | `SITE TOTAL cnt=<n> bytes=<n>` | the sum over every site |
+| `dfree.c` | `DOUBLE FREE ` | a block freed twice, with the pointer |
+| `RUU_SITE_INSTR` | `SITELIVE <id> total=<n> live=<n>` | one line per emitted allocation site |
+| `RUU_SITE_INSTR` | `SITEINSTR lost=` | inserts the table had to drop; anything but zero makes every live number a lower bound |
+| `RUU_SITE_INSTR` | `SITEINSTR table rows=` | the table's own resident cost, printed last in each dump |
+| `RUU_SITE_INSTR` | `SITEINSTR grow-failed cap=` | the table could not grow: a named error and a non-zero exit |
+| `RUU_SITE_INSTR` | `SITEINSTR installed cap=` | the capacity the table installed |

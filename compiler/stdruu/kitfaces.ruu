@@ -42,6 +42,19 @@ pub fn build(plex: Vec<string>, amiri: Vec<string>, root: &kit::Box, title_texts
 }
 
 // build() over two trees (chrome + content), so one metrics table serves both.
+// build2 over four faces: the regular pair and the bold pair. The bold bytes are optional in
+// practice - an app that ships no bold face keeps calling build or build2 and draws exactly as it
+// does today, and a bold leaf in such an app falls back to the regular face instead of vanishing.
+pub fn build3(plex: Vec<string>, amiri: Vec<string>, plex_bold: Vec<string>, amiri_bold: Vec<string>, root1: &kit::Box, root2: &kit::Box, title_texts: &Vec<string>, ty_title: int64, ty_body: int64, lh_title: int64, lh_body: int64) -> kitfont::FontKit {
+  var k = build2(plex, amiri, root1, root2, title_texts, ty_title, ty_body, lh_title, lh_body);
+  let fb = load_font(plex_bold);
+  let frb = load_font(amiri_bold);
+  k.m.fb = fb;
+  k.m.frb = frb;
+  k.m.has_bold = fb.ok && frb.ok;
+  return k;
+}
+
 pub fn build2(plex: Vec<string>, amiri: Vec<string>, root1: &kit::Box, root2: &kit::Box, title_texts: &Vec<string>, ty_title: int64, ty_body: int64, lh_title: int64, lh_body: int64) -> kitfont::FontKit {
   var k = build(plex, amiri, root1, title_texts, ty_title, ty_body, lh_title, lh_body);
   // Nothing to fill: the metrics are the faces.

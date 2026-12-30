@@ -62,6 +62,80 @@ media_matches, on_media. Clipboard: clipboard_write/read. Files: File.name/size/
 read_base64, download_text, download_base64. Audio: audio(url) (play, pause, set_volume, seek, time,
 duration, ...), tone. Page shell: fullpage().
 
+## The viewport: `web::width()` and `web::height()`
+
+These two are the page's viewport in CSS pixels - the same units every drawing call and every
+pointer coordinate is in, so a layout computed from them lands where a finger does. `web::width()`
+reads `innerWidth` and `web::height()` reads `innerHeight`; there is no other name for them, and
+`pixel_ratio()` next to them is the device-pixel ratio, not the size.
+
+A program that draws on a canvas sizes it from the viewport at startup and again on every resize,
+because a phone is not one size and a browser's own toolbar changes the height while the page is
+open:
+
+```ruu check
+import canvas;
+import web;
+
+var W: float64 = web::width();
+var H: float64 = web::height();
+var g_cv: int32 = 0;
+
+fn draw() {
+  canvas::set_fill(g_cv, "#1C5C3C");
+  canvas::fill_rect(g_cv, 0.0, 0.0, W, H);
+}
+
+fn layout() {
+  W = web::width();
+  H = web::height();
+  canvas::resize(g_cv, W as int32, H as int32);
+  draw();
+}
+
+fn main() {
+  g_cv = canvas::create(W as int32, H as int32);
+  canvas::mount(g_cv);
+  layout();
+  let _resize = web::on(web::window(), "resize", |e: web::Event| { layout(); });
+}
+```
+
+Do not lay out from a constant. A 360x800 frame with the body unable to scroll puts a bottom bar
+below the bottom of a 320x568 screen, where a finger cannot reach it.
+
+**While prerendering, the window is a fake one that reports 1024x768.** `ruu site build` runs a
+route's setup in a DOM with no browser behind it, so `web::width()` and `web::height()` return
+1024 and 768 there, not the phone the page will open on. That is why the rule is to read the
+viewport in setup *and* in the resize handler, and never to bake a coordinate computed during
+prerender into the HTML as a constant: a position computed at 1024x768 is wrong on every phone
+until something re-runs it. `examples/site/qaema` shows the difference - it re-places its input in
+`main()` at the real viewport, so the field sits at y 773 on a 360x824 screen and y 517 on a
+320x568 one, from the same source.
+
+## A canvas as a web node: `canvas::node(c)`
+
+A canvas handle and a web node handle are two tables. A program that holds a canvas from
+`canvas::create` can reach that exact element through `web::` with `canvas::node(c)`, and should:
+`web::query("canvas")` answers the first canvas on the page whatever canvas the program meant, so on
+a page with two canvases it silently styles the wrong one.
+
+```ruu check
+import canvas;
+import web;
+
+fn main() {
+  let c2 = canvas::create(200, 120);
+  canvas::mount(c2);
+  let n = canvas::node(c2);
+  n.set_style("border", "6px solid #000");
+}
+```
+
+`examples/web/two_canvas.ruu` is the fixture: two canvases, each marked through its own handle, plus
+the selector call that lands on the first one only. On a page with a canvas but no web host the call
+stops with a located error naming it, rather than handing back a handle to nothing.
+
 ## Host contract (what a port must provide)
 
 The host functions are the `extern "js" fn web_*` declarations at the top of `web.ruu`; the

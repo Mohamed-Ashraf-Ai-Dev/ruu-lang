@@ -1,0 +1,17 @@
+// The shape: an AEAD round-trips its plaintext, is deterministic for the same key/nonce/aad, and refuses
+// when the associated data is changed. A wrong implementation still returns bytes of the right length,
+// so the properties are the test, not a copied digest.
+fn main() {
+  let key = crypto::secret_from_bytes(crypto::from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"));
+  let nonce = crypto::from_hex("000102030405060708090a0b");
+  let aad = crypto::utf8("hdr");
+  let pt = crypto::utf8("attack at dawn");
+  let ct = crypto::aes_gcm_seal(key, nonce, pt, aad);
+  print(to_string(binary::len(ct)));
+  let o = crypto::aes_gcm_open(key, nonce, ct, aad);
+  match o { none => print("none"), some(p) => print(to_string(binary::equal_ct(p, pt))) }
+  let ct2 = crypto::aes_gcm_seal(key, nonce, pt, aad);
+  print(to_string(binary::equal_ct(ct, ct2)));
+  let bad = crypto::aes_gcm_open(key, nonce, ct, crypto::utf8("other"));
+  match bad { none => print("none-on-tamper"), some(p) => print("OPENED") }
+}

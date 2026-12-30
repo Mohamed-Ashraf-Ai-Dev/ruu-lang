@@ -81,7 +81,10 @@ export const CODES = {
   E0241: 'named and positional arguments cannot be resolved together',
   E0242: 'a trait method and its implementation disagree about a parameter name',
   E0243: 'a trait method and its implementation disagree about a parameter default',
+  E0244: 'an associated constant value is not a constant literal',
   E0245: 'a comptime constant could not be evaluated while the program was compiled',
+  E0246: 'an associated constant cannot be declared on an impl with type parameters',
+  E0247: 'Eq cannot be implemented for a primitive type',
 
   E0300: 'cannot mutate or borrow through a shared reference',
   E0301: "values containing 'secret' cannot be compared with '=='",

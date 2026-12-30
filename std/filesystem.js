@@ -124,14 +124,22 @@ export function register(reg) {
     // promises exact values must not do. `fs::read_bytes` is there for bytes.
     return attempt(p, () => {
       const bytes = readFileSync(path);
-      // A NUL is valid UTF-8, so the decoder accepts it; the rule is the language's, not the
-      // decoder's. `fs::read_bytes` is the door for a file whose bytes are not text.
-      if (bytes.includes(0)) nulRefusal('fs::read_text', 'read the file with fs::read_bytes');
+      // THE UTF-8 CHECK COMES FIRST, AND THE ORDER IS THE WHOLE POINT. A NUL is valid UTF-8, so a
+      // file whose only fault is a NUL reaches the decoder and comes back as text - that is why the
+      // NUL rule exists at all, and it is the language's rule rather than the decoder's. A file that
+      // is NOT valid UTF-8 is not text however many NULs it also contains, and `fs::not_utf8` is the
+      // answer the native runtime gives it. Checking the NUL first made the interpreter answer
+      // `std::nul_in_string` for bytes that are both, where llvm and wasm answer `fs::not_utf8` -
+      // measured on conformance/programs/67_fs_bytes.ruu, whose data is 00 ff 10 80 7f.
+      let text;
       try {
-        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
       } catch {
         throw new BadArg('fs::not_utf8', `file is not valid UTF-8: ${p}`);
       }
+      // `fs::read_bytes` is the door for a file whose bytes are not text.
+      if (bytes.includes(0)) nulRefusal('fs::read_text', 'read the file with fs::read_bytes');
+      return text;
     });
   }));
   reg.define('fs::read_bytes', 1, safe((p) => {

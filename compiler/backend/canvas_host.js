@@ -138,6 +138,14 @@ export function installCanvasHost(host, doc) {
     // is that number times the ratio, and a program that asked for 360 must get 360 back.
     c2d_width: (c) => { const n = cv(c); return n.$c2w ?? n.width; },
     c2d_height: (c) => { const n = cv(c); return n.$c2h ?? n.height; },
+    // THE CANVAS AS A WEB NODE. A canvas handle belongs to the ui table and a web handle to the web
+    // table, so a program that holds a canvas cannot reach the element with web:: until this returns the
+    // web handle for it (canvas::node). Named refusal, not a silent -1: a page with a canvas and no web
+    // host has no node to give, and the message says which call needs what.
+    c2d_web_node: (c) => {
+      if (!host.$web_keep) bad('canvas::node needs the web host: this page has a canvas but no web module installed');
+      return host.$web_keep(cv(c));
+    },
     c2d_resize: (c, w, h) => { sizeCanvas(cv(c), w, h); },
     c2d_dpr: () => ratio(),
     // state and transforms

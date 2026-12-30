@@ -13,14 +13,29 @@ const { UNIT, NEVER, ERR } = ty;
 const prim = ty.prim;
 const LITERALS = new Set(['IntLit', 'FloatLit', 'DecimalLit', 'NoneLit']);
 const COMPARE = new Set(['<', '>', '<=', '>=']);
+// WHICH TRAIT AN OPERATOR IS, and the method that trait declares. An operator on a user type is the
+// trait's method: `a + b` is `a.add(b)`. Only the operators a program can define today are listed;
+// one line here is the whole of what a new one costs in this file.
+const OP_TRAITS = {
+  '+': { trait: 'Add', method: 'add' },
+  '*': { trait: 'Mul', method: 'mul' },
+  '-': { trait: 'Sub', method: 'sub' },
+  '/': { trait: 'Div', method: 'div' },
+  '%': { trait: 'Rem', method: 'rem' },
+};
 // Names a reader reaches for when they want the length of a string, none of which is a method.
 const LENGTHISH = new Set(['len', 'length', 'lenght', 'size', 'char_count', 'len_chars', 'count_chars']);
+// The names people reach for when they want one byte of a string. They have no method, and the
+// near-miss suggester below used to answer `s.byte_at(0)` with `string::byte_len(s, ...)`: a
+// function that returns a LENGTH and takes one argument, so the reader who followed it got an
+// arity error next. A byte is read from bytes, and the route is short enough to spell out.
+const BYTE_READERS = new Set(['byte_at', 'byte', 'at', 'get', 'bytes', 'byte_len_at']);
 // The operations `concurrent::` accepts, as plain names, for the unknown-name suggestion only.
 // `concurrentCall` owns the real table; this copy can only ever cost a suggestion, never a
 // check, so a name added there and missing here makes the compiler quieter and never wrong.
 const CONCURRENT_NAMES = [
   'spawn_int64', 'join_int64', 'spawn_sender_int64', 'spawn_receiver_int64', 'spawn_atomic_int64',
-  'spawn_mutex_int64', 'spawn_string', 'spawn_bytes', 'spawn_sender_string', 'spawn_receiver_string',
+  'spawn_mutex_int64', 'spawn_string', 'spawn_bytes', 'spawn_vec_int64', 'spawn_sender_string', 'spawn_receiver_string',
   'spawn_sender_bytes', 'spawn_receiver_bytes', 'spawn_atomic_bool', 'channel_int64', 'send_int64',
   'recv_int64', 'try_send_int64', 'try_recv_int64', 'close_sender', 'close_receiver', 'clone_sender',
   'channel_string', 'send_string', 'recv_string', 'try_send_string', 'try_recv_string',
@@ -122,7 +137,7 @@ const CHECKER_EXPR_KINDS = new Set(['ArrayLit', 'Assign', 'AtomicBlock', 'Await'
 
 // The type kinds this switch dispatches. A kind in neither this set nor the cases below
 // stops the compiler instead of being skipped.
-const CHECKER_TYPEWALK_KINDS = new Set(['ArrayType', 'DynType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
+const CHECKER_TYPEWALK_KINDS = new Set(['CBytesType', 'CStrType', 'ArrayType', 'DynType', 'FnType', 'NamedType', 'OptionalType', 'RefType', 'TupleType']);
 
 // The literal kinds a struct field default may be. A default is copied into every literal that
 // omits the field, so it has to be a value with no names in it: anything that names a function,
@@ -179,6 +194,11 @@ const CHECKER_MENTIONS_KINDS = new Set(['ArrayType', 'FnType', 'NamedType', 'Opt
 // purpose rather than by falling out of the switch.
 const CHECKER_SIGNATURE_KINDS = new Set(['Const', 'Enum', 'Fn', 'GlobalVar', 'Impl', 'Import', 'Module', 'Struct', 'Trait', 'TypeAlias']);
 
+export // A byte element: the two primitive names whose storage a byte window treats as packed.
+function isByteElem(t) {
+  return !!t && t.k === 'prim' && (t.name === 'uint8' || t.name === 'int8');
+}
+
 export class Checker {
   constructor(opts = {}) {
     this.file = opts.file ?? null;
@@ -196,6 +216,9 @@ export class Checker {
     this.aliases = new Map();
     this.fns = new Map();
     this.consts = new Map();
+    // `impl S { const N: T = v; }` - a constant that belongs to a type, keyed by the type's name.
+    // Read as `S::N`, and replaced by its declared literal at the reference, so no backend sees it.
+    this.assocConsts = new Map();
     this.globals=new Map();
     this.traits = new Map();
     this.genericFns = new Map();   // templates, instantiated per set of type arguments
@@ -396,6 +419,22 @@ export class Checker {
     const fields = t.kind === 'struct' ? [...(this.structs.get(t.name)?.fields.values() ?? [])]
       : [...(this.enums.get(t.name)?.variants.values() ?? [])].flat();
     return fields.some(x => this.containsBorrowedVec(x, borrowed, seen));
+  }
+  // Whether a type holds a join handle anywhere. Narrower than containsJoin: the move-closure
+  // capture rule allows every other handle, because a copy of a lock or a queue endpoint is the same
+  // lock or the same queue, and a copy of a join handle is a second join.
+  containsJoinHandle(t, seen=new Set()) {
+    if(!t)return false;
+    if(t.name==='JoinInt64')return true;
+    if(t.inner)return this.containsJoinHandle(t.inner,seen);
+    if(t.elem)return this.containsJoinHandle(t.elem,seen);
+    if(t.elems)return t.elems.some(x=>this.containsJoinHandle(x,seen));
+    if(t.k==='named'&&!seen.has(t.name)){
+      seen.add(t.name);
+      const fields=t.kind==='struct'?[...(this.structs.get(t.name)?.fields.values()??[])]:[...(this.enums.get(t.name)?.variants.values()??[])].flat();
+      return fields.some(x=>this.containsJoinHandle(x,seen));
+    }
+    return false;
   }
   containsJoin(t, seen=new Set()) {
     if(!t)return false;
@@ -629,6 +668,13 @@ export class Checker {
           case 'ArrayType': go(t.elem); return;
           case 'TupleType': (t.elems ?? []).forEach(go); return;
           case 'FnType': (t.params ?? []).forEach(go); go(t.ret); return;
+          // `bytes(len)` and `cstr` carry no nested TYPE: bytes names the PARAMETER that carries
+          // its length, and cstr is a spelling of string at the C boundary. Returning here is
+          // complete rather than a skip, and it is what a `pub extern "C"` declaration in a module
+          // needs: without these two cases every such declaration stopped the compiler with
+          // "does not handle a 'CBytesType' type", which is the shape a generated binding module
+          // has - one pub extern per symbol, several of them taking a buffer.
+          case 'CBytesType': case 'CStrType': return;
         }
     // A kind with no case here is not a no-op: whatever it holds is not looked at. Fail loudly.
     if (!CHECKER_TYPEWALK_KINDS.has(t.type)) {
@@ -717,6 +763,21 @@ export class Checker {
     }
   }
 
+  // Does a declared type name one of these type parameters? Used by the field-default rule, which
+  // refuses a default only where the type it would be checked against is not known yet.
+  mentionsParam(t, params) {
+    if (!t) return false;
+    switch (t.type) {
+      case 'NamedType': return (t.args.length === 0 && params.has(t.name)) || t.args.some((a) => this.mentionsParam(a, params));
+      case 'OptionalType': return this.mentionsParam(t.inner, params);
+      case 'RefType': return this.mentionsParam(t.inner, params);
+      case 'ArrayType': return this.mentionsParam(t.elem, params);
+      case 'TupleType': return t.elems.some((e) => this.mentionsParam(e, params));
+      case 'FnType': return t.params.some((p) => this.mentionsParam(p, params)) || this.mentionsParam(t.ret, params);
+      default: return false;
+    }
+  }
+
   resolveType(t) {
     switch (t.type) {
       case 'OptionalType': return ty.opt(this.resolveType(t.inner));
@@ -799,12 +860,25 @@ export class Checker {
       if (!(it.target.type === 'NamedType' && this.genericTypes.has(it.target.name))) {
         this.err('E0234', 'an impl with type parameters must target a generic struct or enum', it);
       }
+      // A constant is a value the declaration supplies, and its type is read at the declaration:
+      // on an impl with type parameters that type is only known once the type is instantiated, so
+      // there is nothing to check the value against. Refuse it by name, as a field default whose
+      // type names a parameter is refused.
+      for (const c of it.consts ?? []) this.err('E0246', `constant '${c.name}' cannot be declared on an impl with type parameters: its type would only be known once the type is instantiated`, c);
       return; // a template: instantiated together with each instance of its type
     }
     const target = this.resolveType(it.target);
     if(['JoinInt64','SenderInt64','ReceiverInt64','AtomicInt64','MutexInt64','FutureInt64','TaskInt64','AtomicBool','SenderString','ReceiverString','SenderBytes','ReceiverBytes'].includes(target.name))return void this.err('E0800','opaque concurrency types cannot have user impl blocks',it);
     if (target.k === 'err') return;
     if (target.k !== 'named' && target.k !== 'prim') return void this.err('E0223', 'impl blocks are only supported for structs, enums and primitive types', it);
+    // `Eq` ON A PRIMITIVE IS REFUSED, and the refusal says why: structural equality on an `int64` is
+    // its value, so letting a program redefine it would let two equal numbers compare unequal - which
+    // does not give a type its own meaning, it breaks arithmetic. Its own class of refusal rather
+    // than a generic one, so a reader who tries it is told the rule and not that the trait is
+    // unknown. Nothing is registered, so `1 == 1` keeps meaning what it means.
+    if (it.trait?.name === 'Eq' && target.k === 'prim') {
+      return void this.err('E0247', `'Eq' cannot be implemented for the primitive type '${target.name}': its equality is its value, so redefining it would let two equal numbers compare unequal. Implement Eq on a struct or an enum, where equality is your own rule`, it.trait);
+    }
     it.targetTy = target;
     const saved = this.selfType;
     this.selfType = target;
@@ -815,6 +889,24 @@ export class Checker {
       if (m.isAsync) { this.unsupported('async methods', m); continue; }
       if (m.generics.length) { this.templateFor(target.name, m); continue; }
       table.set(m.name, this.sigOf(m));
+    }
+    if ((it.consts ?? []).length) {
+      let consts = this.assocConsts.get(target.name);
+      if (!consts) { consts = new Map(); this.assocConsts.set(target.name, consts); }
+      for (const c of it.consts) {
+        if (consts.has(c.name) || table.has(c.name)) { this.err('E0102', `'${c.name}' is already defined for '${target.name}'`, c); continue; }
+        const ct = this.resolveType(c.ty);
+        // Only a constant literal: it names nothing, so a reference cannot resolve a name in the
+        // wrong module, and there is no evaluation order to define - the rule a field default and a
+        // parameter default already follow.
+        if (!isConstDefault(c.value)) {
+          this.err('E0244', `the value of constant '${c.name}' of '${target.name}' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a constant is a value the declaration supplies, not an expression evaluated where it is read`, c.value);
+          continue;
+        }
+        const vt = this.expr(c.value, ct);
+        if (!this.fits(vt, ct)) { this.mismatch(ct, vt, c.value); continue; }
+        consts.set(c.name, { ty: ct, node: c });
+      }
     }
     if (it.trait) { this.conform(it, table); this.noteImpl(target.name, it.trait.name); }
     this.selfType = saved;
@@ -862,7 +954,38 @@ export class Checker {
     // the length is consumed for (E0218). ty.assignable above has already refused a mismatched
     // pair, so what is left here is the coercion - with the lengths still required to agree, or a
     // slice target (len null) which has no length to agree with.
-    if (to.k === 'array' && from.k === 'array' && (to.len === null || to.len === from.len)) return this.fits(from.elem, to.elem);
+    if (to.k === 'array' && from.k === 'array' && (to.len === null || to.len === from.len)) {
+      // A BYTE WINDOW IS OVER A STRING'S BYTES, and only a string's: a string is a packed run of
+      // bytes, while an array (and a Vec) is a block of eight-byte slots whatever the element type
+      // is, so a byte window over one would read the byte after the element instead of the next one.
+      // Refused rather than answered wrongly; `binary::get` reads a byte out of a byte container.
+      if (to.len === null && isByteElem(to.elem) && from.len !== null) return false;
+      return this.fits(from.elem, to.elem);
+    }
+    // A VEC FITS A WINDOW. `fn sum(xs: [int64])` is the only way to hand a function a view of a Vec
+    // without the caller building a second Vec of the right shape; the window is borrowed, so the
+    // callee reads the Vec's buffer and length and neither owns nor frees either.
+    if (to.k === 'array' && to.len === null) {
+      const el = this.vecElem(from);
+      if (el) {
+        if (isByteElem(to.elem)) return false; // the same reason as the array case above
+        return this.fits(el, to.elem);
+      }
+      // A STRING FITS A WINDOW OF BYTES, the same way a Vec fits a window of its elements. The window
+      // is over BYTES, not characters: five Arabic letters are ten bytes, and a window over letters
+      // is not this.
+      if (ty.isPrim(from, 'string') && ty.isPrim(to.elem, 'uint8')) return true;
+    }
+    // AND A BORROW OF ONE: `&mut Vec<int64>` fits `&mut [int64]`, which is how a function writes into
+    // the caller's buffer instead of returning a new one. A `&mut` window needs a `&mut` argument - a
+    // shared borrow cannot be written through - and a shared window takes either.
+    if (to.k === 'ref' && to.inner.k === 'array' && to.inner.len === null
+      && from.k === 'ref' && (!to.mut || from.mut)) {
+      const el = this.vecElem(from.inner);
+      if (el) return this.fits(el, to.inner.elem);
+      if (ty.isPrim(from.inner, 'string') && ty.isPrim(to.inner.elem, 'uint8')) return true;
+      if (from.inner.k === 'array' && from.inner.len !== null) return this.fits(from.inner.elem, to.inner.elem);
+    }
     if (to.k === 'ref' && to.inner.k === 'dyn' && from.k === 'ref') {
       const src = from.inner;
       if (to.mut && !from.mut) return false;
@@ -1068,9 +1191,27 @@ export class Checker {
     this.selfType = null;
     this.withEnv(env, () => {
       if (kind === 'struct') {
-        const info = { node: clone, fields: new Map(), pubFields: new Set(clone.fields.filter((f) => f.pub).map((f) => f.name)) };
+        const info = { node: clone, fields: new Map(), defaults: new Map(), pubFields: new Set(clone.fields.filter((f) => f.pub).map((f) => f.name)) };
         this.structs.set(key, info); // registered first so recursive types resolve
         for (const f of clone.fields) info.fields.set(f.name, this.resolveType(f.ty));
+        // THE FIELDS WHOSE TYPE NAMED NO PARAMETER KEPT THEIR DEFAULTS, and this is where the
+        // instance's field types are known, so this is where those defaults are checked and
+        // recorded - with the same two rules the ordinary path applies: a default must be a
+        // constant literal (E0237), and it must fit the field's type. Recording them here is what
+        // lets the literal fill them in; a default on a field whose type named a parameter was
+        // already refused at the declaration (E0238), and a generic struct that is never
+        // instantiated is only syntax-checked, like every other generic body.
+        for (const f of clone.fields) {
+          if (!f.def) continue;
+          const ft = info.fields.get(f.name);
+          if (!isConstDefault(f.def)) {
+            this.err('E0237', `the default for field '${f.name}' of '${key}' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the literal is written`, f.def);
+            continue;
+          }
+          const dt = this.expr(f.def, ft);
+          if (!this.fits(dt, ft)) this.mismatch(ft, dt, f.def);
+          else info.defaults.set(f.name, f.def);
+        }
         if (node.builtin === 'Vec') {
           info.fields.set('$items', ty.array(args[0])); // lets secret-containment see the element type
           this.installVec(key, args[0]);
@@ -1361,6 +1502,18 @@ export class Checker {
     const binds = new Map();
     if (!this.explicitArgs(g, e, binds, e)) { e.fields.forEach((f) => this.expr(f.value, null)); return ERR; }
     this.preBind(g, exp, params, binds);
+    // A FIELD WITH A DECLARED DEFAULT MAY BE OMITTED FROM A GENERIC LITERAL TOO. Filled here from
+    // the declaration, before the arguments are inferred, so inference and the field check see one
+    // complete literal exactly as they do for an ordinary struct. A field whose type names a
+    // parameter never reaches this point: the declaration refused its default (E0238).
+    // Only a constant literal is filled: a default that is an expression is refused by name (E0237)
+    // when the instance's signature is resolved, and typing it here would run it in a context the
+    // declaration never gave it.
+    for (const f of g.fields) {
+      if (!f.def || !isConstDefault(f.def) || this.mentionsParam(f.ty, params)) continue;
+      if (e.fields.some((x) => x.name === f.name)) continue;
+      e.fields.push({ name: f.name, value: defaultCopy(f.def), fromDefault: true });
+    }
     const fieldNode = new Map(g.fields.map((f) => [f.name, f.ty]));
     const types = this.inferArgs(e.fields.map((f) => f.value), e.fields.map((f) => fieldNode.get(f.name) ?? null), params, binds, null);
     const bad = this.unbound(g.generics, binds, g.name, e);
@@ -1373,7 +1526,7 @@ export class Checker {
     e.fields.forEach((f, i) => {
       const want = info.fields.get(f.name);
       if (!want) return void this.err('E0208', `struct '${g.name}' has no field '${f.name}'${this.didYouMeanField(inst.name, f.name)}`, e);
-      if (info.pubFields && !info.pubFields.has(f.name) && !this.sameModule(info.node, e)) { seen.add(f.name); return void this.memberPrivate(`field '${f.name}'`, g.name, e); }
+      if (!f.fromDefault && info.pubFields && !info.pubFields.has(f.name) && !this.sameModule(info.node, e)) { seen.add(f.name); return void this.memberPrivate(`field '${f.name}'`, g.name, e); }
       if (seen.has(f.name)) this.err('E0102', `field '${f.name}' given twice`, e);
       seen.add(f.name);
       if (!this.fits(types[i], want)) this.mismatch(want, types[i], f.value);
@@ -1563,11 +1716,14 @@ export class Checker {
     switch (it.type) {
       case 'Struct': {
         if (it.generics.length) {
-          // A default is a value the declaration supplies. A generic declaration's field types
-          // are not known until it is instantiated, so there is no type to check a default
-          // against and no order in which to instantiate one. Refuse it by name rather than
-          // inventing either.
-          for (const f of it.fields) if (f.def) this.err('E0238', `field '${f.name}' of generic struct '${it.name}' cannot have a default value: a default is a value the declaration supplies, and a generic declaration's field types are only known once it is instantiated`, f.def);
+          // A default is a value the declaration supplies. A field whose type NAMES A TYPE
+          // PARAMETER is not known until the struct is instantiated, so there is no type to check
+          // its default against and no order in which to instantiate one; that field is refused by
+          // name. A field whose type names no parameter (`n: int32 = 1`, `spare: ?int32 = none`) is
+          // known here like any other, so it is not refused: the instance's own signature resolves
+          // it, with the parameter substituted, exactly as it resolves the other fields.
+          const params = new Set(it.generics.map((g) => g.name));
+          for (const f of it.fields) if (f.def && this.mentionsParam(f.ty, params)) this.err('E0238', `field '${f.name}' of generic struct '${it.name}' cannot have a default value: a default is a value the declaration supplies, and a generic declaration's field types are only known once it is instantiated`, f.def);
           return;
         }
         const info = this.structs.get(it.name);
@@ -1881,6 +2037,12 @@ export class Checker {
       return ty.isFloat(expected) ? '; parse the text with `string::parse_float(...)`' : '; parse the text with `string::parse_int(...)`';
     }
     if (expected?.k !== 'ref' && found?.k === 'ref' && ty.show(found.inner) === ty.show(expected)) return '; dereference it with `*value`';
+    const win = (t) => (t?.k === 'array' && t.len === null) ? t : (t?.k === 'ref' && t.inner?.k === 'array' && t.inner.len === null ? t.inner : null);
+    const ew = win(expected);
+    if (ew && isByteElem(ew.elem)) {
+      const el = this.vecElem(found) ?? (found?.k === 'array' && found.len !== null ? found.elem : null);
+      if (el && isByteElem(el)) return '; a [uint8] window is over a string\'s bytes, which are one byte apart, and an array or a Vec is a block of eight-byte slots: pass a string, and read a byte out of a byte container with `binary::get`';
+    }
     return '';
   }
   expectBool(e) {
@@ -2004,10 +2166,27 @@ export class Checker {
         if (it.k === 'range') elem = it.elem;
         else if (it.k === 'array') elem = it.elem;
         else if (this.vecElem(it)) elem = this.vecElem(it);
+        // A bytes value is a sequence of bytes: walking it yields uint8, which is what
+        // binary::get returns and what a file's contents are. Without this the only way to read
+        // a byte was an index and a Result match per byte.
+        else if (it.k === 'prim' && it.name === 'bytes') elem = prim('uint8');
         else if (it.k === 'named' && this.instanceInfo.get(it.name)?.base === 'iter::Iter') {
           // `for x in it` over an iter::Iter<T> is the loop its next() closure describes.
           this.desugarIterFor(s);
           for (const part of s.stmts) this.stmt(part);
+          break;
+        } else if (it.k === 'named' && this.methods.get(it.name)?.has('iter')) {
+          // `for x in v` WHERE v IS THE PROGRAM'S OWN TYPE. A type that offers a method named `iter`
+          // can be walked, and the loop is the one that method returns: the node becomes
+          // `for x in v.iter()`, which is an iter::Iter<T> and reaches the branch above. Nothing new
+          // is built here - no trait, no second loop, no backend - and a method whose result is not
+          // an iterator still fails with the same E0214, from the same place, on the next pass.
+          s.iter = {
+            type: 'Call', line: s.iter.line, col: s.iter.col, file: s.iter.file,
+            callee: { type: 'Field', object: s.iter, name: 'iter', line: s.iter.line, col: s.iter.col, file: s.iter.file },
+            args: [],
+          };
+          this.stmt(s);
           break;
         } else if (it.k !== 'err') this.err('E0214', `cannot iterate over ${ty.show(it)}`, s.iter);
         if (this.containsJoin(elem)) this.err('E0800', 'iteration cannot copy concurrency handles; consume endpoints explicitly', s);
@@ -2281,7 +2460,20 @@ export class Checker {
       }
     };
     collect(e.body, new Set(e.params.map((p) => p.name)));
-    for(const c of captures)if(this.containsJoin(c.ty))this.err('E0800','closures cannot capture concurrency handles until consuming closures are implemented',e);
+    // A move closure OWNS a copy of each capture (docs/REFERENCE.md: `move` copies at the moment the
+    // closure is made), so a handle it captures is a copy of that handle: the same lock, the same
+    // queue, the same cell. Calling the closure twice is two uses of one handle, which is what a
+    // handle is for, so a move closure may capture one. A reusable closure shares the capture cell
+    // instead, and a handle reached through a shared cell can be consumed by one call and then used
+    // by the next, so it stays refused. A join handle is refused in both: a copy of a join handle is
+    // a second join of the same worker.
+    for (const c of captures) {
+      if (e.isMove) {
+        if (this.containsJoinHandle(c.ty)) this.err('E0800', `a move closure cannot capture '${c.name}': a copy of a join handle is a second join of the same worker; join it where it was spawned`, e);
+      } else if (this.containsJoin(c.ty)) {
+        this.err('E0800', 'a reusable closure cannot capture a concurrency handle: a handle can be consumed by one call and used by the next, and a closure that is called more than once cannot promise it will not; make it a move closure', e);
+      }
+    }
     e.captures = captures;
     e.params.forEach((p, i) => { p.tyResolved = params[i]; });
     return ty.fnType(params, ret);
@@ -2463,6 +2655,19 @@ export class Checker {
         e.resolvedSegs = [tn, segs[1]];
         const en = ty.named('enum', tn);
         return fields.length ? ty.fnType(fields, en) : en;
+      }
+      const ac = this.assocConsts.get(tn)?.get(segs[1]);
+      if (ac) {
+        if (!ac.node.pub && !this.sameModule(ac.node, e)) return this.memberPrivate(`constant '${segs[1]}'`, tn, e);
+        // THE REFERENCE IS THE DECLARED LITERAL. Replaced here, so every backend reads a value and
+        // none of them has to know that associated constants exist - the same place and the same
+        // trick a field default uses.
+        const v = defaultCopy(ac.node.value);
+        for (const k of Object.keys(e)) if (k !== 'type') delete e[k];
+        Object.assign(e, v);
+        // Typed against the DECLARED type, so `const N: int64 = 3` reads as int64 and `= none`
+        // reads as the optional the declaration named.
+        return this.expr(e, ac.ty);
       }
       const m = this.methods.get(tn)?.get(segs[1]);
       if (m) {
@@ -2686,6 +2891,23 @@ export class Checker {
 
   binResult(op, lt, rt, n) {
     if (lt.k === 'err' || rt.k === 'err') return COMPARE.has(op) || op === '==' || op === '!=' ? prim('bool') : ERR;
+    // A USER OPERATOR. `a + b` where both sides are the same struct that impls Add is `a.add(b)`, and
+    // the node is rewritten into that call here so no backend learns that operators can be
+    // overloaded - the precedent named arguments set, where NamedArg becomes a positional argument
+    // and the four backends never hear of names. The impl is consulted through the registry that
+    // already existed for trait bounds; nothing about impl parsing or method dispatch is new.
+    const opTrait = OP_TRAITS[op];
+    if (opTrait && lt && lt.k === 'named' && lt.kind === 'struct' && ty.equal(lt, rt) && this.implements(lt, opTrait.trait)) {
+      const call = {
+        type: 'Call', line: n.line, col: n.col, file: n.file,
+        callee: { type: 'Field', object: n.left, name: opTrait.method, line: n.line, col: n.col, file: n.file },
+        args: [n.right],
+      };
+      const t = this.expr(call, null);
+      for (const k of Object.keys(n)) delete n[k];
+      Object.assign(n, call);
+      return t;
+    }
     // string against a number is the first mistake a beginner makes with operators, and the old
     // sentence named the two types without naming either way out. Both conversions are named.
     const convert = () => {
@@ -2703,6 +2925,32 @@ export class Checker {
       } else if (this.containsSecret(lt)) {
         this.err('E0301', "values containing a 'secret' cannot be compared with '=='; use crypto::secret_eq", n);
       } else if (lt.k === 'fn') this.err('E0201', 'functions cannot be compared', n);
+      // A USER `==`. A type that implements Eq answers for itself: the node is rewritten into that
+      // call - `a == b` becomes `a.eq(b)` - the way `a + b` becomes `a.add(b)`, so no backend learns
+      // that equality can be overloaded. `!=` is THE NEGATION OF THE SAME CALL and never a second
+      // method: a type cannot be given two ways to disagree with itself, so the `!` is written here.
+      //
+      // `fn eq(self, o: Self) -> bool` MUST ANSWER FOR EVERY PAIR of values of the type. A `==` that
+      // can trap is unusable in a match arm, and a match arm is half of why this exists. A type that
+      // implements Eq is also ASSERTING ITS EQUALITY IS AN EQUIVALENCE RELATION - reflexive,
+      // symmetric, transitive - and a collection that keys on equality (Map) is entitled to assume
+      // so. That cannot be checked while compiling, so it is a contract the type author takes on; it
+      // is written here because the assumption is real whether or not it is written down.
+      //
+      // Structural comparison is the fall-through when no impl exists, so nothing that compiled
+      // before this changes meaning: only a type that declares the impl is consulted.
+      if (lt.k === 'named' && this.implements(lt, 'Eq')) {
+        const call = {
+          type: 'Call', line: n.line, col: n.col, file: n.file,
+          callee: { type: 'Field', object: n.left, name: 'eq', line: n.line, col: n.col, file: n.file },
+          args: [n.right],
+        };
+        const node = op === '!=' ? { type: 'Unary', op: '!', operand: call, line: n.line, col: n.col, file: n.file } : call;
+        const t = this.expr(node, null);
+        for (const k of Object.keys(n)) delete n[k];
+        Object.assign(n, node);
+        return prim('bool');
+      }
       return prim('bool');
     }
     if (COMPARE.has(op)) {
@@ -2770,7 +3018,16 @@ export class Checker {
       case 'Path': return e.segments.length === 1 ? { kind: 'var', name: e.segments[0] } : null;
       case 'Paren': return this.placeRoot(e.expr);
       case 'OptRecv': return this.placeRoot(e.origin);
-      case 'Field': case 'Index': return this.placeRoot(e.object);
+      // A PLACE WHOSE PATH CROSSED A REFERENCE IS A REFERENCE PLACE. Collapsing r.x or r[i] to the
+      // binding r drops the fact that the path went through a &T, so the check below asked whether
+      // `var r = &s` was mutable - which it is, because `var` describes the BINDING - and a write
+      // through a shared borrow was accepted. docs/SPEC.md says a &T cannot be mutated through, and
+      // `*r = ...` was refused while `r.x = ...` was not, inside one function for one binding.
+      case 'Field': case 'Index': {
+        const objTy = e.object.ty;
+        if (objTy && objTy.k === 'ref') return { kind: 'refpath', ref: objTy };
+        return this.placeRoot(e.object);
+      }
       case 'Unary':
         return e.op === '*' ? { kind: 'deref', ref: e.operand.ty } : null;
     }
@@ -2780,7 +3037,7 @@ export class Checker {
   requireMutablePlace(e, what) {
     const root = this.placeRoot(e);
     if (!root) return this.err('E0304', `cannot ${what}: not an assignable place`, e);
-    if (root.kind === 'deref') {
+    if (root.kind === 'deref' || root.kind === 'refpath') {
       if (root.ref && root.ref.k === 'ref' && !root.ref.mut) this.err('E0300', `cannot ${what} through a shared reference`, e);
       return;
     }
@@ -2836,6 +3093,30 @@ export class Checker {
     const payloadWant={spawn_atomic_bool:ty.named('struct','AtomicBool'),spawn_string:str,spawn_bytes:byt,spawn_sender_string:ty.named('struct','SenderString'),spawn_receiver_string:ty.named('struct','ReceiverString'),spawn_sender_bytes:ty.named('struct','SenderBytes'),spawn_receiver_bytes:ty.named('struct','ReceiverBytes')};
     const abool=ty.named('struct','AtomicBool'),boolean=prim('bool');
     const ops={...payloadOps,atomic_bool:[[boolean],abool],clone_atomic_bool:[[ty.ref(false,abool)],abool],atomic_load_bool:[[ty.ref(false,abool)],boolean],atomic_store_bool:[[ty.ref(false,abool),boolean],UNIT],atomic_swap_bool:[[ty.ref(false,abool),boolean],boolean],atomic_compare_swap_bool:[[ty.ref(false,abool),boolean,boolean],boolean],clone_sender:[[ty.ref(false,sender)],sender],try_send_int64:[[ty.ref(false,sender),integer],prim('bool')],try_recv_int64:[[ty.ref(false,receiver)],ty.opt(integer)],start_int64:[[future],task],task_result:[[task],future],cancel_task:[[task],UNIT],sleep_int64:[[integer],ty.named('struct','FutureInt64')],atomic_int64:[[integer],atomic],clone_atomic:[[ty.ref(false,atomic)],atomic],atomic_load:[[ty.ref(false,atomic)],integer],atomic_store:[[ty.ref(false,atomic),integer],UNIT],atomic_add:[[ty.ref(false,atomic),integer],integer],mutex_int64:[[integer],mutex],clone_mutex:[[ty.ref(false,mutex)],mutex],channel_int64:[[integer],ty.tuple([sender,receiver])],send_int64:[[ty.ref(false,sender),integer],UNIT],recv_int64:[[ty.ref(false,receiver)],integer],close_sender:[[sender],UNIT],close_receiver:[[receiver],UNIT]};
+    // A WORKER THAT CARRIES OWNED DATA: `spawn_vec_int64(worker, data)` with
+    // `worker: fn(Vec<int64>) -> int64`. The payload type is read off the argument because a Vec's
+    // element lives in its instance, not in a name; the worker's parameter must be the same Vec.
+    if(name==='concurrent::spawn_vec_int64'){
+      if(e.args.length!==2){for(const a of e.args)this.expr(a,null);return this.err('E0800','spawn_vec_int64 takes a top-level worker and a Vec<int64> input',e);}
+      const worker=e.args[0];
+      this.expr(worker,null);
+      const input=this.expr(e.args[1],null);
+      const el=this.vecElem(input);
+      if(!el)return this.mismatch(input,input,e.args[1]);
+      // A HANDLE DOES NOT TRAVEL. It is a runtime object - a mutex, an atomic, a channel endpoint, a
+      // join handle - not data, so a Vec of them cannot cross to a worker. Its own sentence, because
+      // "not int64" would send a reader looking for a cast that does not exist.
+      const HANDLE_NAMES=new Set(['MutexInt64','AtomicInt64','AtomicBool','SenderInt64','ReceiverInt64','SenderString','ReceiverString','SenderBytes','ReceiverBytes','JoinInt64','TaskInt64','FutureInt64']);
+      if(el.k==='named'&&HANDLE_NAMES.has(el.name)){
+        return this.err('E0800',`a Vec<${el.name}> cannot travel to a worker: '${el.name}' is a runtime handle, not data. Share a handle instead - concurrent::clone_mutex, concurrent::clone_atomic or a channel endpoint - and send owned data through it`,e.args[1]);
+      }
+      if(!ty.isPrim(el,'int64'))return this.err('E0800',`spawn_vec_int64 carries a Vec<int64> in this gate, found a Vec<${ty.show(el)}>`);
+      const sig=worker.type==='Path'&&worker.segments.length===1&&!this.lookup(worker.segments[0])?this.fns.get(worker.segments[0]):null;
+      const pel=sig&&sig.params.length===1?this.vecElem(sig.params[0].ty):null;
+      if(!sig||(sig.node?.extern||sig.node?.isAsync)||!pel||!ty.isPrim(pel,'int64')||!ty.isPrim(sig.ret,'int64'))this.err('E0800','worker must be a top-level fn(Vec<int64>) -> int64; references and capturing closures are not Send in this gate',worker);
+      e.concurrentWorker=sig?.node?.name??null;
+      return handle;
+    }
     const op=e.callee.segments.length===2?ops[e.callee.segments[1]]:null;if(op)return this.builtin(e,op[0],op[1]);
     if((['spawn_int64','spawn_sender_int64','spawn_receiver_int64','spawn_atomic_int64','spawn_mutex_int64'].includes(e.callee.segments[1])||payloadWant[e.callee.segments[1]])&&e.callee.segments.length===2){
       if(e.args.length!==2){for(const a of e.args)this.expr(a,null);return this.err('E0800','spawn_int64 takes a top-level worker and an int64 input',e);}
@@ -3032,6 +3313,9 @@ export class Checker {
         const lib = Object.keys(STD).filter((k) => k.startsWith('string::') && k.slice(8) === c.name);
         // The names people reach for when they want the length of a string.
         if (LENGTHISH.has(c.name)) hint = '; use len(s) for bytes or string::char_len(s) for characters';
+        // Before the near miss: a byte is not a method on a string, and the nearest library name
+        // (`byte_len`) answers a different question with a different arity.
+        else if (BYTE_READERS.has(c.name)) hint = '; a string is read as bytes: binary::from_utf8(s) gives the bytes, binary::get(b, i) reads one as Result<uint8> (the index is uint64), and string::byte_len(s) is the byte count';
         else if (lib.length) hint = `; strings use the library function ${lib[0]}(s, ...)`;
       }
       if (!hint) {

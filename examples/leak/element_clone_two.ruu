@@ -1,3 +1,6 @@
+// BUILD WITH --cap=args. This fixture reads os::args, and a build without the capability exits at
+// that call with os::denied and reads 1 block / 288 B, which looks exactly like a flat row. THE TELL:
+// two sizes an order of magnitude apart reading the same bytes is a refusal, not a result.
 // A Vec<Plain> of TWO elements, no struct local, no copy: if the container block is the buffer it
 // doubles from the one-element case.
 struct Plain { n: int64, m: int64 }

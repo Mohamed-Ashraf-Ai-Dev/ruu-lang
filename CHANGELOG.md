@@ -4,6 +4,122 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased
 
+- **A type can be walked by `for`.** A struct or enum with a method `fn iter(&self) -> iter::Iter<T>`
+  can be used as `for x in v`, and the collection is still usable after the loop, which is what a
+  `Vec`, a string, bytes and a range already do. The loop becomes `for x in v.iter()`, so no new
+  syntax, no new trait and no backend work: the existing `iter::Iter` loop does the walking, and the
+  type decides the order it yields. A type with no `iter` method is refused with the same
+  "cannot iterate over ..." (E0214) it gave before.
+- **A type can define `==` and `!=`.** `impl Eq for V { fn eq(self, o: V) -> bool { ... } }` makes
+  `a == b` mean `a.eq(b)` and `a != b` mean `!(a.eq(b))`, so a type whose equality is its own rule -
+  a complex number kept normalised, a money type that rounds to the cent, a string compared without
+  case - can say so, and `!=` stays the negation of the same call rather than a second method. A
+  struct with no impl is compared structurally, field by field, as before, so nothing that compiled
+  changes meaning. The method must answer for every pair of values, because a `==` that can trap is
+  unusable in a match arm; a type that implements `Eq` is asserting its equality is an equivalence
+  relation, which a collection keyed by equality may assume. `impl Eq` on a primitive is refused with
+  its own code (E0247): equality on an `int64` is its value.
+- **A type can define `+`, `-`, `*`, `/` and `%`.** `impl Add for V { fn add(self, o: V) -> V }` makes `a + b` mean
+  `a.add(b)`, and `impl Sub for V` does the same for `a - b`. Before this, `impl Add for V` was refused with "unknown trait 'Add'" (E0101) and the
+  operator with "operator '+' cannot be applied to V and V" (E0201), so a complex number, a matrix, a
+  money type or a fixed-point type could only be written as `add(a, b)`. Measured on the interpreter,
+  `js`, `llvm` and `wasm`: (3+4i) + (1-2i) prints 4 and 2 - the answer a reader checks in his head.
+  No backend changed: the operator is rewritten into the method call in the checker, the way named
+  arguments are, so the four backends run it without knowing operators can be overloaded. Built-in
+  arithmetic, string concatenation and comparison are unchanged, which is the differential that
+  proves no built-in operator moved. `/` returns `Self` like the others and what its own zero means
+  is the type's contract; a type that cannot answer a zero divisor must trap with a position, never
+  return a sentinel - measured: (3+4i) / (1-2i) is -1+2i on all four backends, and dividing by 0+0i
+  traps as `[divzero] division by zero` at the position inside the impl.
+
+- **A worker can carry owned data.** `concurrent::spawn_vec_int64(worker, v)` starts a top-level
+  `fn(Vec<int64>) -> int64` with a COPY of the Vec: the worker pushes to its own block and the
+  caller's Vec is unchanged, so the two cannot race over one buffer. Before this a worker could only
+  be handed a scalar - the call was refused with "worker must be a top-level fn(int64) -> int64" and
+  "expected int64, found Vec<int64>". Measured on the interpreter, `js` and `llvm`: a two-element Vec
+  gives 3 (the worker's copy after its push) and 2 (the caller's Vec, unchanged); with the clone
+  removed from the `llvm` path the same program gives 3 and 3, which is why the second number is the
+  assertion. `wasm` refuses the call by name, because it has no native threads. A handle cannot
+  travel: a `Vec<MutexInt64>` payload is refused with a sentence naming the handle and pointing at
+  `clone_mutex`, a channel endpoint, or owned data instead.
+
+- **A `move` closure can capture a concurrency handle.** `let f = move || concurrent::mutex_update(&m,
+  bump);` now compiles and shares the one lock: a `move` closure owns a copy of each capture, so the
+  handle it holds is the same lock, queue or cell, and calling it twice is two uses of one handle.
+  Measured on the interpreter, `js` and `llvm` (a mutex captured by a move closure, called twice,
+  then locked from outside: 1, 2, 3), and `wasm` refuses the program by name because it has no
+  threads. The refusal is narrowed rather than lifted: a closure that is not `move` still cannot
+  capture a handle, and no closure may capture a join handle, because a copy of a join handle is a
+  second join of the same worker. Both refusals are `E0800` and name the capture. No program in the
+  tree changed verdict (1,064 checked: 643 compile, 421 refused, identical before and after).
+- **A `bytes` value can be walked.** `for b in data { }` yields each byte as a `uint8`, in order, on
+  the interpreter, `js`, `llvm` and `wasm`. Until now the shortest path to real data - `fs::read_bytes`
+  returns a `bytes` value - had no loop: the only route was an index and a `binary::get` per byte,
+  which returns a `Result` that has to be matched on every single byte, so the first file-reading
+  program in the language was a `while`, an index and a match. Measured on all four backends, the four
+  bytes of the tag "cmap" walk to 99, 109, 97, 112, a count of 4 and a sum of 417. On `llvm` the loop
+  is an index and a byte load - the block's first eight bytes are the length and the data follows -
+  so there is no call per element; `binary::get` allocates a `Result` block per byte, which is the
+  cost this loop removes. A string is still not iterable (`E0214`): this walks bytes, not text. It
+  does NOT remove the copy `binary::from_utf8` makes of a string, which is the borrowed-view
+  question (slices), not this.
+
+- **Reading a string byte by byte now has a documented route, and the refusal points at it.** A string
+  is read as bytes rather than indexed: `binary::from_utf8(s)` gives its UTF-8 bytes,
+  `binary::get(b, i)` reads one as a `Result<uint8>` with a `uint64` index, and `string::byte_len(s)`
+  is the byte count. The four bytes of an OpenType tag out of a string print 99, 109, 97, 112 on the
+  interpreter, `js` and `llvm`. The refusal for `s.byte_at(0)` used to answer with
+  `string::byte_len(s, ...)` - a length function with one parameter, so following the advice produced
+  an arity error - and now names `binary::from_utf8` and `binary::get`. Measured, the conversion is
+  not free: one `binary::from_utf8` of a 124,000,000-byte string raises peak RSS from 122,892 KB to
+  244,204 KB, so the bytes are a copy of the string's buffer.
+- **A `Vec` fits a window parameter.** `fn sum(xs: [int64]) -> int64` now takes a `Vec<int64>`
+  directly, so a function can read a caller's Vec without the caller building a second Vec of the
+  right shape - the thing a window exists for. Passing one is borrowing, not moving: the Vec is
+  still usable after the call, and the callee reads the Vec's own buffer and length, so nothing is
+  copied and no block is allocated. Measured on the interpreter, `js`, `llvm` and `wasm`: a Vec
+  holding 4, 5, 6 gives len 3, sum 15, and 16 through a second function that calls the first, then
+  22 after a push - the same numbers on all four. A `Vec` of another element type is still refused
+  (E0200), and a window still cannot be stored in a field or returned.
+
+- **An array parameter without a length carries its length on the native backends.** `fn sum(xs:
+  [int64]) -> int64` accepts an `[int64; N]` for any N, and `len(xs)` and `xs[i]` now read the length
+  the caller passed instead of reading it out of the type, where it was null. Before this the program
+  compiled, printed 6 and 15 on the interpreter and `js`, and aborted on `llvm` and `wasm` with
+  `runtime error [bounds] index 0 out of bounds for length 0` - a program the checker accepted that
+  died on the two backends a shipped app uses. A window parameter now takes one hidden length
+  argument; a window passed on to a second function keeps it, a method's window parameter works, and
+  a window is borrowed rather than cloned. Measured on all four backends: `[1,2,3]` sums to 6,
+  `[4,5,6]` to 15, `len` is 3, a window handed to a second function adds its 1, and a method's window
+  parameter sums a struct's array to 24. At this commit a window still cannot be made from a `Vec`;
+  the next commit in this landing makes one fit, so no reader is handed a trap and no reader is
+  handed the older sentence either.
+
+- **A window can be written through.** `fn fill(w: &mut [int64])` called as `fill(&mut v)` writes
+  into the caller's Vec: a mutable window is the half of a slice that real programs reach for - fill
+  this buffer, scale this array in place - and it is how a function stops returning a new collection.
+  Measured on the interpreter, `js`, `llvm` and `wasm`: three elements become 0, 10 and 20 through a
+  second function, and the caller's Vec holds them with its length still 3. Nothing is copied: the
+  callee receives the Vec's buffer and writes land there. The borrow checker refuses a `&mut` window
+  beside a read of the same Vec in one call (E0702, "cannot borrow 'v' again while it is already
+  borrowed mutably"), so the write cannot race a read the caller still holds.
+
+- **A `string` fits a `[uint8]` window, over its bytes.** `fn tag(s: [uint8]) -> int64` now takes a
+  `string` directly, by the same rule that lets a `Vec<T>` take `[T]`: a container fits a window of
+  its elements, and a string's elements are its bytes. So the window is over BYTES, not characters:
+  `len(s)` of `"héllo"` is 6, and `s[2]` is 169, the continuation byte in the middle of `é`. Measured
+  on the interpreter, `js`, `llvm` and `wasm`: byte sum 417 for `"cmap"`, 795 for `"héllo"`, callee
+  length 4 and 6, and bytes 195 and 169 at offsets 1 and 2 - the same six numbers on all four
+  backends. On `llvm` and `wasm` this is free: a string is already a byte pointer and the window's
+  length is its `strlen`, measured on llvm at 122,852 KB peak to walk a 124,000,000-byte string's
+  bytes through a window against 244,204 KB for the same walk through `binary::from_utf8`. On the
+  interpreter and `js` the call site CONVERTS the string to bytes once per call, not per index.
+  A byte window is over a `string`'s bytes and only those: an array or a `Vec` of bytes is refused,
+  because a slot is eight bytes and a string's byte is one. Every other element keeps its eight-byte
+  slot, and an index reads the element at its own width out of it - an `int32` slot as an int32, a
+  `bool` slot as a bool - so `[int32; 3]` holding `[1, 20, 3]` still prints `[1, 20, 3]` on all four
+  backends and a `[bool; 4]` still prints `true` and `false`.
+
 - **A `hash` module: FNV-1a 32-bit and Adler-32, in pure Ruu.** `import hash;` gives
   `hash::fnv1a32(s)` and `hash::adler32(s)`, written in the language so every backend computes the
   same number with no emitter work. Each is checked against its published vector on all four

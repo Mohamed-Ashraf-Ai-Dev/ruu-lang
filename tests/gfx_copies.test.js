@@ -72,6 +72,10 @@ const PER_FILE = {
     // that implementation's own set of functions (refill in place, and the silhouette fill, the
     // blur pass and the tap-table fill it is split into).
     'shadow_zero', 'shadow_kernel_put', 'fill_shadow_sil', 'blur_shadow',
+    // The half-resolution pass. It is engine/gpu's own shadow implementation again - the other
+    // copies have no shadow blur at all, and none of them has a half-size scratch buffer - so it is
+    // a deliberate difference named here rather than shared code that drifted.
+    'blur_shadow_half',
     // A deliberate difference, and named for the same reason as the rest: present_rect and
     // present_rect_nearest wrap the C seam ruu_gfx_blit_rect_filtered, which exists only on the two
     // native targets. The other three copies have no such entry point, so the same body there

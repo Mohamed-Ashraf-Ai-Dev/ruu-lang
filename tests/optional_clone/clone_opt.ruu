@@ -1,0 +1,8 @@
+// core::clone of an optional itself, which is the shorter thing a user writes.
+struct Node { key: int64, left: ?Node, right: ?Node }
+fn main() {
+  let t = Node { key: 2, left: none, right: none };
+  let u: ?Node = t;
+  let c = core::clone(u);
+  match c { some(v) => { print(to_string(v.key)); }, none => { print("none"); } }
+}

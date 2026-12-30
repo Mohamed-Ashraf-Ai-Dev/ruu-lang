@@ -1,0 +1,6 @@
+// The shape: reading a line when stdin is empty is an Err with the io::eof code, not an empty string and
+// not a hang. Every backend has its own read path, so the code is the thing that must agree.
+fn main() {
+  match io::read_line() { Result::Ok(l) => print("ok:" + l), Result::Err(e) => print(e.code) }
+  match io::read_line() { Result::Ok(l) => print("ok2:" + l), Result::Err(e) => print(e.code) }
+}

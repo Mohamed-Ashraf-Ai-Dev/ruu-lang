@@ -205,6 +205,11 @@ function fdPow(x, y) {
   return s * z;
 }
 
+// A STRING HANDED TO A `[uint8]` WINDOW. This backend holds a string as a JS string, so a byte window
+// needs its bytes: the conversion happens ONCE at the call site, never per index, and a value that is
+// already bytes comes back unchanged.
+export const toBytes = (v) => (v instanceof Uint8Array ? v : utf8Encoder.encode(String(v)));
+
 export class RuuTrap extends Error {
   constructor(kind, message, where) {
     super(message);
@@ -642,6 +647,11 @@ export const vec_is_empty = (self) => deref(self).$vec.length === 0;
 // index is an error rather than `none` or `undefined`.
 export function indexGet(target, i, where) {
   const arr = target && target.$vec ? target.$vec : target;
+  // A BYTES WINDOW: a Uint8Array, whose elements are numbers where every Ruu integer is a BigInt.
+  if (arr instanceof Uint8Array) {
+    if (i < 0n || i >= BigInt(arr.length)) trap('bounds', `index ${i} out of bounds for length ${arr.length}`, where);
+    return BigInt(arr[Number(i)]);
+  }
   if (!Array.isArray(arr)) trap('internal', 'indexing a value that is not a vector or array', where);
   if (i < 0n || i >= BigInt(arr.length)) trap('bounds', `index ${i} out of bounds for length ${arr.length}`, where);
   return arr[Number(i)];
@@ -652,6 +662,11 @@ export function indexGet(target, i, where) {
 // backends trap.
 export function indexSet(target, i, value, where) {
   const arr = target && target.$vec ? target.$vec : target;
+  if (arr instanceof Uint8Array) {
+    if (i < 0n || i >= BigInt(arr.length)) trap('bounds', `index ${i} out of bounds for length ${arr.length}`, where);
+    arr[Number(i)] = Number(value);
+    return;
+  }
   if (!Array.isArray(arr)) trap('internal', 'indexing a value that is not a vector or array', where);
   if (i < 0n || i >= BigInt(arr.length)) trap('bounds', `index ${i} out of bounds for length ${arr.length}`, where);
   arr[Number(i)] = value;
@@ -3150,23 +3165,23 @@ const tempDirInsideRoot = () => {
 const fsNatives = {
   'fs::read_text': safeNative((p) => {
     const path = fullPath(p);
-    // Strict, exactly as std/filesystem.js is: invalid UTF-8 is an error value, never text
-    // with replacement characters quietly substituted for the bytes.
     return attempt(p, () => {
       const bytes = readFileSync(path);
-      if (bytes.includes(0)) nulRefusal('fs::read_text', 'read the file with fs::read_bytes');
+      let text;
       try {
-        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
       } catch {
         throw new BadArg('fs::not_utf8', `file is not valid UTF-8: ${p}`);
       }
+      if (bytes.includes(0)) nulRefusal('fs::read_text', 'read the file with fs::read_bytes');
+      return text;
     });
   }),
   'fs::read_bytes': safeNative((p) => {
     const path = fullPath(p);
     return attempt(p, () => new Uint8Array(readFileSync(path)));
   }),
-  // Same contract as std/filesystem.js: a short read at the end of the file is not an error, and
+  // A short read at the end of the file is not an error, and
   // the length is bounded so a wrong size cannot ask for an unbounded allocation.
   'fs::read_range': safeNative((p, off, len) => {
     const path = fullPath(p);
@@ -3882,9 +3897,15 @@ export function testingCall(name, args, where) {
 export class RuuReturn {
   constructor(value) { this.value = value; }
 }
+// `core::unwrap` is `?` with one difference: none TRAPS here instead of leaving the function.
+// For a Result it does what `?` does - the Ok payload comes back, and an Err leaves the function
+// with that Err - so this delegates rather than returning the value unchanged. It returned the
+// value unchanged until a parity case caught it: `core::unwrap(string::insert(...))` printed
+// `Result::Ok(aXYbc)` on the js backend and `aXYbc` on the interpreter, and the same wrapper then
+// reached binary::len, which refused it as "value must be a bytes value".
 export function unwrapOpt(value, where) {
   if (value === null || value === undefined) trap('unwrap', 'core::unwrap on none', where);
-  return value;
+  return propagate(value);
 }
 export function propagate(value) {
   if (value === null || (value && value.$e === 'Result' && value.tag === 'Err')) {

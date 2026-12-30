@@ -1,0 +1,8 @@
+// CONTROL, unchanged by this row: a literal argument, which is static bytes nobody frees.
+fn idf(s: string) -> string { return s; }
+fn via(k: string) { let t = idf(k); }
+fn main() {
+  var i: int64 = 0;
+  while (i < 2000) { via("0123456789012345678901234567890123456789"); i = i + 1; }
+  print("done");
+}

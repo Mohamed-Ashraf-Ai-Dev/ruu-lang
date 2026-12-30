@@ -1,3 +1,6 @@
+// BUILD WITH --cap=args. This fixture reads os::args, and a build without the capability exits at
+// that call with os::denied and reads 1 block / 288 B, which looks exactly like a flat row. THE TELL:
+// two sizes an order of magnitude apart reading the same bytes is a refusal, not a result.
 // A STRING FIELD READ INTO A BINDING THAT OUTLIVES THE CONTAINER - the gate fixture for the
 // field-read rule, in its bare form.
 // THE SHAPE IS THE ONE THE RULE CHANGES. A Vec<Tag> element holds a heap string; the element is read

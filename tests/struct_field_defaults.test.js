@@ -1,7 +1,10 @@
 // Struct field defaults: a field declared `name: T = literal` may be omitted from a struct
 // literal, and the omitted field holds the declared value. A field with no default must still be
 // named (E0215). The default is a declaration-side constant: E0237 refuses anything that is not a
-// literal, and E0238 refuses a default on a generic struct.
+// literal, and E0238 refuses a default on a field whose TYPE names a type parameter. A field whose
+// type names no parameter (`n: int32`) may carry one even inside a generic struct, because its
+// value does not depend on the instantiation - that is the rule, and it is narrower than the one
+// this file used to pin.
 //
 // The four things this file exists to prove, in the order the design was agreed:
 //   1. omitting a defaulted field compiles and the field holds the declared value, on all four
@@ -277,12 +280,24 @@ fn main() { let s = S { }; print(to_string(s.n)); }
   assert.match(out, /error\[E0200\]/);
 });
 
-test('a generic struct cannot declare a default, and the refusal names the field', () => {
-  const { code, out } = diagnostics(`
+// THE RULE CHANGED HERE, so the assertion changed with it and not to make anything pass. A default
+// used to be refused on ANY field of a generic struct. It is now refused only where it cannot be a
+// single value: a field whose type names a type parameter, because the value would have to differ per
+// instantiation. A field whose type names no parameter has one value for every instantiation, so it
+// may carry a default - and the two tests below are the two halves of that sentence.
+test('a generic struct may default a field whose type names no parameter, and the default is used', () => {
+  agree(`
 struct G<T> { pub x: T, pub n: int32 = 0 }
-fn main() { let g: G<int32> = G { x: 1 }; print(to_string(g.x)); }
+fn main() { let g: G<int32> = G { x: 1 }; print(to_string(g.x)); print(to_string(g.n)); }
+`, '1\n0\n');
+});
+
+test('a default on a field whose type names the parameter is refused, and the refusal names the field', () => {
+  const { code, out } = diagnostics(`
+struct P<T> { pub x: T = 0 }
+fn main() { let p: P<int32> = P { }; print(to_string(p.x)); }
 `);
   assert.notEqual(code, 0);
   assert.match(out, /error\[E0238\]/);
-  assert.match(out, /field 'n' of generic struct 'G'/);
+  assert.match(out, /field 'x' of generic struct 'P'/);
 });

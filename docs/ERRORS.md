@@ -161,6 +161,7 @@ Messages:
 
 - `'...' is already declared in this module`
 - `'...' is already declared in this scope`
+- `'...' is already defined for '...'`
 - `constant '...' is already defined`
 - `duplicate field '...'`
 - `duplicate variant '...'`
@@ -636,6 +637,14 @@ Messages:
 
 **What to do:** A trait and the implementation of its method must declare the same default for a parameter, because a caller that holds the trait fills in the trait's default and a caller holding the concrete type fills in the implementation's: give both the same value, or neither.
 
+#### `E0244` an associated constant value is not a constant literal
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `the value of constant '...' of '...' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a constant is a value the declaration supplies, not an expression evaluated where it is read`
+
+**What to do:** An associated constant belongs to the type, so its value is fixed while the program is compiled: give it a literal (`const N: int32 = 4;`), and if the value is computed at run time make it an ordinary constant or a function instead.
+
 #### `E0245` a comptime constant could not be evaluated while the program was compiled
 
 Emitted from: `compiler/interpreter/interpreter.js`
@@ -643,11 +652,28 @@ Emitted from: `compiler/interpreter/interpreter.js`
 Messages:
 
 - `element ... of the comptime constant '...' is ..., and every element of a table has to be a number, a string, a bool or none: the table is baked into the program as literals`
+- `the comptime constant '...' calls '...', which needs the '...' capability: a comptime expression is evaluated while the program is compiled, so it can only compute from values and other constants - a file, the clock, the arguments, the network or a random source would make the build depend on something that is not one of its sources`
 - `the comptime constant '...' computed ... element..., but its type says ...: a table is baked at the length it declares, never truncated and never padded`
 - `the comptime constant '...' computed ..., and a comptime constant has to be a number, a string, a bool or none: it is baked into the program as a literal`
 - `the comptime constant '...' could not be evaluated while the program was compiled: ...`
 
-**What to do:** A comptime constant is computed while the program is compiled, so it can only use what is available then: pure computation over values and other constants. Reading a file, the clock, the program's arguments or the network happens at run time, so move that work into the program or make the value an ordinary constant.
+**What to do:** A comptime constant is computed while the program is compiled, so it can only use what is available then: pure computation over values and other constants. Reading a file, the clock, the program's arguments or the network happens at run time, so move that work into the program or make the value an ordinary constant. The refusal is decided by the capability table (`fs.read`, `fs.write`, `time.clock`, `os.args`, `net.connect`, `random`, `process.spawn`, `ffi`) and reported at the call, including a call inside a helper function: a build must be a function of its sources, and a value that came from outside them makes two builds of the same sources differ.
+
+#### `E0246` an associated constant cannot be declared on an impl with type parameters
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `constant '...' cannot be declared on an impl with type parameters: its type would only be known once the type is instantiated`
+
+**What to do:** An associated constant is written once for the type, and an impl with type parameters stands for many types at once, so there is no single value to give: write the constant on a concrete type, or give the generic type a parameter that carries the value.
+
+#### `E0247` Eq cannot be implemented for a primitive type
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `'Eq' cannot be implemented for the primitive type '...': its equality is its value, so redefining it would let two equal numbers compare unequal. Implement Eq on a struct or an enum, where equality is your own rule`
+
+**What to do:** Equality on a primitive is its value, and arithmetic and every collection in the language are built on it: a program that could make two equal int64s compare unequal would not be giving a type its own meaning, it would be breaking the meaning the type already has. Implement Eq on a struct or an enum, whose equality is a rule the type author owns - a normalised complex number, a money value, a string compared without case. A primitive already has ==.
 
 ### E03xx: mutability, secret values, unsafe
 
@@ -972,6 +998,9 @@ Emitted from: `compiler/semantic/checker.js`
 Messages:
 
 - `... is not supported in async functions yet`
+- `a move closure cannot capture '...': a copy of a join handle is a second join of the same worker; join it where it was spawned`
+- `a reusable closure cannot capture a concurrency handle: a handle can be consumed by one call and used by the next, and a closure that is called more than once cannot promise it will not; make it a move closure`
+- `a Vec<...> cannot travel to a worker: '...' is a runtime handle, not data. Share a handle instead - concurrent::clone_mutex, concurrent::clone_atomic or a channel endpoint - and send owned data through it`
 - `async destructuring is not supported in this gate`
 - `async functions must be called directly in this gate`
 - `async gate requires int64 parameters/results, unit main and no contracts`
@@ -984,7 +1013,6 @@ Messages:
 - `await-containing blocks must be statements in this gate`
 - `await-containing if must be a statement in this gate`
 - `blocking concurrency operations cannot run inside async functions in this gate`
-- `closures cannot capture concurrency handles until consuming closures are implemented`
 - `concurrency handles are opaque and cannot be constructed`
 - `concurrency handles cannot be cloned`
 - `concurrency operations are not allowed in contracts`
@@ -999,12 +1027,15 @@ Messages:
 - `opaque concurrency types cannot have user impl blocks`
 - `references in async functions are not supported in this gate`
 - `spawn_int64 takes a top-level worker and an int64 input`
+- `spawn_vec_int64 carries a Vec<int64> in this gate, found a Vec<...>`
+- `spawn_vec_int64 takes a top-level worker and a Vec<int64> input`
 - `this expression cannot contain await in the first async gate`
 - `this name is reserved for opaque concurrency handles`
 - `unknown concurrency operation '...'`
 - `Vec.get cannot copy a concurrency handle; use pop or remove`
 - `worker handles cannot be converted to strings`
 - `worker must be a top-level fn(...) -> int64; references and capturing closures are not Send in this gate`
+- `worker must be a top-level fn(Vec<int64>) -> int64; references and capturing closures are not Send in this gate`
 
 **What to do:** A concurrency handle is move-only and consumed once (`join`, `close`, `await`): pass it by value, do not clone or format it, and check the async gate in docs/CONCURRENCY.md.
 

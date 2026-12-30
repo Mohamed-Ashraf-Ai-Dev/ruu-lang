@@ -732,7 +732,7 @@ class Generator {
   }
 
   forLines(s) {
-    if (s.iterKind === 'vec' || s.iterKind === 'array') return this.forOverCollection(s);
+    if (s.iterKind === 'vec' || s.iterKind === 'array' || s.iterKind === 'bytes') return this.forOverCollection(s);
     if (s.iterKind !== 'range') throw new UnsupportedByBackend('js', s, 'only `for x in a..b` and `for x in <collection>` are in this backend yet');
     const it = s.iter;
     if (it.type !== 'Range') throw new UnsupportedByBackend('js', it, 'the loop iterates something that is not a range');
@@ -760,7 +760,12 @@ class Generator {
   forOverCollection(s) {
     const pad = this.pad();
     const it = this.tmp('it'), el = this.tmp('el');
-    const src = s.iterKind === 'array'
+    // A bytes value is a Uint8Array in this runtime, and its elements are numbers, so the loop
+    // variable is built with BigInt: every integer in this backend is a BigInt.
+    const isBytes = s.iterKind === 'bytes';
+    const src = isBytes
+      ? `R.deref(${this.expr(s.iter)})`
+      : s.iterKind === 'array'
       ? `[...R.deref(${this.expr(s.iter)})]`
       : `R.deref(${this.expr(s.iter)}).$vec.slice()`;
     const outer = this.scope;
@@ -769,7 +774,7 @@ class Generator {
     const lines = [`${pad}{`];
     lines.push(`${pad}  const ${it} = ${src};`);
     lines.push(`${pad}  for (const ${el} of ${it}) {`);
-    lines.push(`${pad}    const ${v} = R.clone(${el});`);
+    lines.push(`${pad}    const ${v} = ${isBytes ? `BigInt(${el})` : `R.clone(${el})`};`);
     lines.push(...this.bodyLines(s.body, false).map((l) => `  ${l}`));
     lines.push(`${pad}  }`);
     lines.push(`${pad}}`);
@@ -1349,7 +1354,7 @@ class Generator {
         const worker=e.concurrentWorker??e.args[0]?.segments?.[0];
         const workerName=workerFnName(this.fnNames,e,worker);
         (this.names.workerEntries??=new Set()).add(worker);
-        return `spawnInt64(import.meta.url,${JSON.stringify(workerName)},${this.expr(e.args[1])},null,${JSON.stringify(({spawn_sender_int64:'sender',spawn_receiver_int64:'receiver',spawn_atomic_int64:'atomic',spawn_mutex_int64:'mutex',spawn_atomic_bool:'atomicbool',spawn_string:'string',spawn_bytes:'bytes',spawn_sender_string:'sender',spawn_receiver_string:'receiver',spawn_sender_bytes:'sender',spawn_receiver_bytes:'receiver'})[e.callee.segments[1]]??'int64')})`;
+        return `spawnInt64(import.meta.url,${JSON.stringify(workerName)},${this.expr(e.args[1])},null,${JSON.stringify(({spawn_sender_int64:'sender',spawn_receiver_int64:'receiver',spawn_atomic_int64:'atomic',spawn_mutex_int64:'mutex',spawn_atomic_bool:'atomicbool',spawn_string:'string',spawn_bytes:'bytes',spawn_vec_int64:'vec_int64',spawn_sender_string:'sender',spawn_receiver_string:'receiver',spawn_sender_bytes:'sender',spawn_receiver_bytes:'receiver'})[e.callee.segments[1]]??'int64')})`;
       }
       const op={atomic_bool:'atomicBool',clone_atomic_bool:'cloneAtomicBool',atomic_load_bool:'atomicLoadBool',atomic_store_bool:'atomicStoreBool',atomic_swap_bool:'atomicSwapBool',atomic_compare_swap_bool:'atomicCompareSwapBool',mutex_try_update:'mutexTryUpdate',channel_string:'channelString',send_string:'sendString',recv_string:'recvString',try_send_string:'trySendString',try_recv_string:'tryRecvString',clone_sender_string:'cloneSenderString',close_sender_string:'closeSenderString',close_receiver_string:'closeReceiverString',channel_bytes:'channelBytes',send_bytes:'sendBytes',recv_bytes:'recvBytes',try_send_bytes:'trySendBytes',try_recv_bytes:'tryRecvBytes',clone_sender_bytes:'cloneSenderBytes',close_sender_bytes:'closeSenderBytes',close_receiver_bytes:'closeReceiverBytes',clone_sender:'cloneSender',try_send_int64:'trySendInt64',try_recv_int64:'tryRecvInt64',start_int64:'startInt64',task_result:'taskResult',cancel_task:'cancelTask',sleep_int64:'sleepInt64',atomic_int64:'atomicInt64',clone_atomic:'cloneAtomic',atomic_load:'atomicLoad',atomic_store:'atomicStore',atomic_add:'atomicAdd',mutex_int64:'mutexInt64',clone_mutex:'cloneMutex',mutex_update:'mutexUpdate',join_int64:'joinInt64',channel_int64:'channelInt64',send_int64:'sendInt64',recv_int64:'recvInt64',close_sender:'closeSender',close_receiver:'closeReceiver'}[e.callee.segments[1]];
       const args=(e.callee.segments[1]==='mutex_update'||e.callee.segments[1]==='mutex_try_update')?`R.deref(${this.expr(e.args[0])}),${workerFnName(this.fnNames,e,e.concurrentWorker)}`:e.args.map(a=>`R.deref(${this.expr(a)})`).join(',');
@@ -1495,7 +1500,14 @@ class Generator {
       return `${callee}(${args.join(', ')})`;
     }
     if (t.fn) {
-      const args = e.args.map((a) => this.take(a, this.expr(a))).join(', ');
+      const calleeParams = this.env?.fns?.get(t.fn)?.params;
+      const args = e.args.map((a, i) => {
+        const pt = calleeParams?.[i]?.ty;
+        // A `[uint8]` window takes a string's BYTES, converted once here.
+        if (pt && pt.k === 'array' && pt.len === null && pt.elem && pt.elem.k === 'prim' && pt.elem.name === 'uint8'
+          && a.ty && a.ty.k === 'prim' && a.ty.name === 'string') return `R.toBytes(${this.expr(a)})`;
+        return this.take(a, this.expr(a));
+      }).join(', ');
       // Split at the last '::' outside any <...>, so 'Result<lib::Db>::Ok' is ('Result<lib::Db>', 'Ok') and 'mod::Shape::Circle' is ('mod::Shape', 'Circle').
       const fnText = String(t.fn);
       let depth = 0, cut = -1;

@@ -1,0 +1,20 @@
+// The shape the census pointed at: a Vec<uint8> filled from bytes, then read by index and summed in a
+// for loop. The element read is where a backend with a second bytes branch disagrees - the byte-walk
+// bug printed 0 on the compiled backends and crashed the other two for this family.
+fn main() {
+  var v: Vec<uint8> = Vec::new();
+  let b = binary::from_utf8("abc");
+  var i: uint64 = 0;
+  while i < binary::len(b) {
+    match binary::get(b, i) {
+      Result::Ok(x) => { v.push(x); }
+      Result::Err(e) => { print(e.code); }
+    }
+    i = i + 1;
+  }
+  var sum: int64 = 0;
+  for x in v { sum = sum + (x as int64); }
+  print(to_string(sum));
+  print(to_string(v[1]));
+  print(to_string(v.len()));
+}

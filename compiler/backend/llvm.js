@@ -145,6 +145,14 @@ const blkKind = (t) => (t.name === 'Map' ? 0 : t.name === 'StrSet' ? 1 : 2);
 // JoinInt64, SenderInt64, ReceiverInt64, AtomicInt64 and MutexInt64 (concurrency handles) are opaque runtime pointer: copying the value copies the pointer, never a field block.
 const CONC_HANDLES = new Set(['JoinInt64', 'SenderInt64', 'ReceiverInt64', 'AtomicInt64', 'MutexInt64', 'SenderString', 'ReceiverString', 'SenderBytes', 'ReceiverBytes', 'AtomicBool', 'FutureInt64', 'TaskInt64']);
 const isJoinHandleTy = (t) => !!t && t.k === 'named' && t.kind === 'struct' && CONC_HANDLES.has(t.name);
+// A len-less array type is a WINDOW: a borrowed view of an array or a Vec whose length is a value
+// the callee receives, not something its type carries. A window parameter takes one hidden extra
+// argument - its length - because `Number(ty.len)` on it is 0 and every index would trap.
+const isWindowTy = (t) => !!t && t.k === 'array' && (t.len === null || t.len === undefined);
+// A window parameter can also be borrowed: `&mut [int64]` is how a function writes into the caller's
+// buffer, and it carries its length the same way.
+const isWindowParamTy = (t) => isWindowTy(t) || (!!t && t.k === 'ref' && isWindowTy(t.inner));
+
 const isAggType = (t) => !!t && !isStdBlockTy(t) && !isJoinHandleTy(t) && ((t.k === 'named' && (t.kind === 'struct' || t.kind === 'enum')) || t.k === 'tuple' || t.k === 'array');
 
 // The LLVM type for a Ruu type in the subset, resolved or in syntax form.
@@ -169,6 +177,30 @@ function llvmType(t) {
   if (t.k === 'ref' || t.k === 'opt' || t.k === 'dyn') return 'ptr';
   if (t.k === 'fn' || t.type === 'FnType') return 'ptr'; // closure value: [fnptr, captured cells...]
   return null;
+}
+
+// A PACKED BYTE WINDOW: a window (no length in the type) over bytes. That is the one buffer in this
+// backend whose elements are one byte apart, because it is a string's char pointer; an array or a
+// Vec is a block of eight-byte slots for every element type. The checker keeps the two apart by
+// refusing an array or a Vec argument to a byte window, so a byte window is a string's bytes.
+function packedByteElem(ty, elemName) {
+  if (!ty || ty.k !== 'array') return false;
+  if (ty.len !== null && ty.len !== undefined) return false;
+  return elemName === 'uint8' || elemName === 'int8';
+}
+
+// An integer element narrower than eight bytes loads at its own width and widens to the i64 this
+// program's arithmetic uses: `sext` for a signed one, `zext` for an unsigned one.
+function narrowIntLoad(elemName) {
+  switch (elemName) {
+    case 'int8': return { lty: 'i8', wide: 'sext' };
+    case 'uint8': return { lty: 'i8', wide: 'zext' };
+    case 'int16': return { lty: 'i16', wide: 'sext' };
+    case 'uint16': return { lty: 'i16', wide: 'zext' };
+    case 'int32': return { lty: 'i32', wide: 'sext' };
+    case 'uint32': return { lty: 'i32', wide: 'zext' };
+    default: return null;
+  }
 }
 
 // Names every closure literal inside this body captures, without descending into the
@@ -474,6 +506,35 @@ function isFreshVecNewInit(init) {
   const seg = init.callee.segments ?? [];
   return seg.length === 2 && seg[0] === 'Vec' && seg[1] === 'new' && (init.args ?? []).length === 0;
 }
+// collections::map and collections::filter hand back a Vec this expression built - a fresh header,
+// a fresh buffer, and element slots filled here - so the binding that holds it may free all three,
+// exactly as it may for `Vec::new()`. It is the same question isFreshVecNewInit asks, asked of a
+// call, and it is why the two are kept side by side rather than in two places.
+function isVecMapFilterInit(init) {
+  if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return false;
+  const seg = init.callee.segments ?? [];
+  return seg.length === 2 && seg[0] === 'collections' && (seg[1] === 'map' || seg[1] === 'filter');
+}
+// THE TAIL OF A CLOSURE THAT BUILDS A STRING. The map result owns its elements, so every element it
+// stores has to be a block the Vec may free; a closure body that ends in a literal hands back a
+// pointer into the private constant pool, and freeing that is `munmap_chunk(): invalid pointer`. The
+// question is the one freshStringValue already answers for a function body, asked of a closure's
+// tail: a concat, to_string, string::new, or a call to a function whose own return is fresh.
+//
+// BOUNDED ON PURPOSE, AND THE MISS IS A LEAK, NOT A BAD FREE. A tail the analysis cannot see - a
+// call through a function value, a field read, a local this closure did not build - answers no, so
+// the element is copied. Where that tail actually built a block, the copy orphans it: one block per
+// element, measured, and it is the direction to fail in.
+function closureTailFresh(g, fn) {
+  const body = fn && fn.type === 'Closure' ? fn.body : null;
+  if (!body) return false;
+  let last = body;
+  if (body.type === 'Block') last = body.tail ?? (body.stmts ?? [])[body.stmts ? body.stmts.length - 1 : 0];
+  if (last && last.type === 'ExprStmt') last = last.expr;
+  else if (last && last.type === 'Return') last = last.value;
+  if (!last || typeof last !== 'object' || last.type === 'Path') return false; // a parameter or a borrowed local is never a block of ours
+  return !!freshStringValue(g, null, last, 0);
+}
 // The whitelist for a Vec<Vec<scalar>> local that owns its elements: only push, len and
 // is_empty may mention it, and every push argument must be a Vec this block owns outright - a
 // fresh Vec::new() expression, or a local declared in the same block with a fresh Vec init that
@@ -522,7 +583,15 @@ function onlyVecOwnedStringSafe(g, name, nodes) {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
     if (Array.isArray(n)) { for (const x of n) walk(x); return; }
-    if (n.type === 'Closure') { ok = false; return; }
+    // A CLOSURE THAT DOES NOT CAPTURE THE VEC CANNOT REACH IT, and refusing every closure refused the
+    // shape this rule exists for: `collections::filter(&v, |x| ...)` puts a closure in the call, the
+    // walk reached it, and the proof stopped there - so no filter or map result was ever granted the
+    // element free and the leak this predicate is about could not be closed. A closure that DOES
+    // capture the local still refuses: it can outlive the block and read a slot after the walk.
+    if (n.type === 'Closure') {
+      if ((n.captures ?? []).some((c) => c && c.name === name)) { ok = false; }
+      return;
+    }
     if (VEC_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isV(n.callee.object) &&
         (n.callee.name === 'push' || n.callee.name === 'len' || n.callee.name === 'is_empty')) {
@@ -1465,16 +1534,29 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
   const pm = fnDecl.params[declIdx];
   if (!pm || !pm.name) return false;
   const key = fnName + ':' + paramIdx;
-  // A call cycle assumes itself. The question is whether ANY path out of the callee stores or
-  // returns the pointer, and a recursion is not a path out: it asks the same question again with
-  // the same argument, so the answer cannot depend on it. Every other use in every body of the
-  // cycle is still walked, so a store, a return or a hand-off deeper in the cycle still vetoes.
-  // Field mode had this from the start; the plain mode refused, and that refusal is what kept
-  // kitdraw::draw - which forwards `imgs` to a recursive draw_into - from clearing its borrow,
-  // one 24-byte Vec block per redraw on the kitweb page.
-  if (seen.has(key)) return true;
+  // A REPEAT IS NOT ALWAYS THE SAME QUESTION. This site used to answer true on every repeat, on
+  // the argument that a recursion "asks the same question again with the same argument, so the
+  // answer cannot depend on it". That holds only when the frame asking again is the one that asked
+  // before: draw_into forwarding its own parameter to itself has already had its body walked in the
+  // frame above, so nothing is hidden behind the assumption and the answer is true. A cycle of two
+  // bodies is the other case - `fn b(v) { if n <= 0 { return v; } return a(v, n - 1) }` and
+  // `fn a(v) { return b(v, n) }` each read as handing the block back because the other does, so the
+  // caller freed a block its callee still returned, and `a(make(), 2)` printed freed bytes where
+  // the interpreter prints 12x (tests/string_passthrough.test.js test 6). Nothing inside a cycle
+  // can answer for it, so a repeat of a key that is NOT the frame directly above says no. The set
+  // is insertion-ordered, so its last entry is the immediate caller's key.
+  //
+  // The self-recursion case this replaced was described in an earlier comment as costing "one
+  // 24-byte Vec block per redraw" on the kitweb page. No fixture, shapes row or test in the tree
+  // measures that figure, so it is dropped rather than carried: a number nothing asserts is a
+  // claim, and the row it belongs to is the prose-numbers one, not this comment.
+  if (seen.has(key)) return [...seen].pop() === key;
   seen.add(key);
   const isMut = byValueString ? false : !!ptyRaw.mut;
+  // A BORROW PARAMETER HANDS BACK A POINTER, NOT A BLOCK: `&P`/`&mut P` in the declaration means the
+  // callee was handed the caller's own binding to read, so a bare `return p` returns that pointer and
+  // keeps the copy alive - the opposite of the by-value case the Return rule below is about.
+  const borrowParam = !!ptyRaw && ptyRaw.k === 'ref';
   const name = pm.name;
   let ok = true;
   // THE PASS-BACK ALIAS. `let t = idf(k)` binds a name to the parameter's own block: idf hands the
@@ -1652,6 +1734,17 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
       }
       return;
     }
+    // A BARE RETURN OF THE PARAMETER IS A HAND-BACK ONLY WHEN THE PARAMETER IS AN OWNED BY-VALUE VALUE.
+    // `fn idf(s: string) -> string { return s }` gives the caller back the very block it was handed and
+    // keeps nothing. `fn keep(p: &P) -> &P { return p }` gives the caller back a POINTER to a binding the
+    // caller still owns - the caller dereferences it after the callee returns, so the copy behind it has
+    // to be retained and the callee KEEPS it. Both are a bare `return p`, and a rule that reads "a bare
+    // return is a hand-back" is true of only one of them: the line as first written was right for the
+    // case the fixture had and wrong for the case it did not, and the case it did not is a
+    // use-after-free rather than a leak (tests/agg_alias_borrow_kept.test.js). So the question is asked
+    // of the DECLARED type: an owned by-value parameter hands its block back, a borrow hands the caller
+    // its own pointer and keeps it.
+    if (n.type === 'Return' && isP(n.value) && !borrowParam) return;
     if (isP(n)) { ok = false; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
@@ -3202,6 +3295,28 @@ function freshStringValue(g, fnDecl, n, depth, exempt = null) {
 // value and another that returns the parameter does not qualify (every return must be the parameter),
 // a mention we do not recognise as a read does not qualify, and a call cycle terminates in
 // "does not qualify" rather than looping or assuming the best.
+// ONE HOP THROUGH A CALL THAT HANDS ITS PARAMETER BACK. `return f(k)` where f is itself a proven
+// passthrough of the index k sits at: f gives back the block it was handed, so the outer function
+// hands back k exactly as `return k` would. ONE hop, never more - each hop is a claim about a body
+// read somewhere else, and a chain of hops is a chain of assumptions. Returns the parameter name the
+// call hands back, or null. The caller passes the set of names that are its own parameters, so a call
+// that hands back some OTHER function's local is not mistaken for a hand-back of this one.
+function handBackThroughCall(g, callNode, params) {
+  if (!callNode || callNode.type !== 'Call' || !Array.isArray(callNode.args)) return null;
+  const cp = callNode.callee;
+  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return null;
+  const key = calleeKeyOf(g, callNode) ?? qkey(g, cp.segments);
+  const decl = declOrCount(g, key, 'handBackThroughCall');
+  if (!decl) return null;
+  const inner = passthroughParamReturn(g, decl, ['string', 'struct', 'vec']);
+  if (!inner || inner.index < 0) return null;
+  const a = callNode.args[inner.index];
+  const bare = a && a.type === 'Borrow' ? a.operand : a;
+  if (!bare || bare.type !== 'Path' || bare.segments?.length !== 1) return null;
+  if (!params.has(bare.segments[0])) return null;
+  return bare.segments[0];
+}
+
 function passthroughParam(g, fnDecl, depth = 0) {
   if (!fnDecl || depth > 6) return -1;
   if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return -1;
@@ -3228,9 +3343,14 @@ function passthroughParam(g, fnDecl, depth = 0) {
   walk(fnDecl.body);
   let idx = -1;
   if (rets.length) {
+    const params = new Set((fnDecl.params ?? []).map((p) => p && p.name).filter(Boolean));
     for (const r of rets) {
-      if (!r || r.type !== 'Path' || r.segments?.length !== 1) { idx = -1; break; }
-      const i = (fnDecl.params ?? []).findIndex((p) => p.name === r.segments[0]);
+      // A bare parameter path, or ONE hop through a call that hands that same parameter back.
+      let handed = null;
+      if (r && r.type === 'Path' && r.segments?.length === 1) handed = r.segments[0];
+      else if (r && r.type === 'Call') handed = handBackThroughCall(g, r, params);
+      if (!handed) { idx = -1; break; }
+      const i = (fnDecl.params ?? []).findIndex((p) => p.name === handed);
       if (i < 0 || (idx >= 0 && i !== idx)) { idx = -1; break; }
       idx = i;
     }
@@ -3243,7 +3363,16 @@ function passthroughParam(g, fnDecl, depth = 0) {
     const scan = (x, parent, key, inClosure = false) => {
       if (bad || !x || typeof x !== 'object' || seen2.has(x)) return;
       seen2.add(x);
-      if (Array.isArray(x)) { for (const y of x) scan(y, x, null, inClosure); return; }
+      // AN ARGUMENT'S PARENT IS THE CALL. Recursing into an array used to hand the element the ARRAY
+      // as its parent with a null key, so both clauses below that ask "is this a Call argument?"
+      // could never match - the read-call clause has been dead since it was written, and a hand-back
+      // call read as a mention the parameter was kept by. Only a Call's `args` array keeps the Call
+      // as the parent; every other array keeps the old shape.
+      if (Array.isArray(x)) {
+        const isArgs = parent && parent.type === 'Call' && key === 'args';
+        for (const y of x) scan(y, isArgs ? parent : x, isArgs ? 'args' : null, inClosure);
+        return;
+      }
       // A closure that mentions the parameter captures it, and the closure can outlive the call.
       const nested = inClosure || x.type === 'Closure' || x.type === 'Fn';
       if (x.type === 'Path' && x.segments?.length === 1 && x.segments[0] === name) {
@@ -3254,7 +3383,9 @@ function passthroughParam(g, fnDecl, depth = 0) {
           (parent && parent.type === 'If' && key === 'cond') ||
           (parent && parent.type === 'While' && key === 'cond') ||
           (parent && parent.type === 'Call' && key === 'args' && parent.callee?.type === 'Path' &&
-            READ_CALLS.has((parent.callee.segments ?? []).join('::')));
+            READ_CALLS.has((parent.callee.segments ?? []).join('::'))) ||
+          (parent && parent.type === 'Call' && key === 'args' &&
+            handBackThroughCall(g, parent, new Set([name])) === name);
         if (!ok) bad = true;
         return;
       }
@@ -7611,6 +7742,20 @@ export class Generator {
     return `${prefix}_${String(name).replace(/[^A-Za-z0-9_]/g, (c) => `$${c.charCodeAt(0).toString(16)}`)}`;
   }
 
+  // A NAME PAIR AS ONE KEY, where two pairs can never produce the same string. A struct may be
+  // module-qualified - a struct `B` in module `A` is named "A::B" - and so may a trait, so
+  // `vt_${struct}::${trait}` spelled two different pairs the same way: `impl C for A::B` (struct
+  // "A::B", trait "C") and `impl B::C for A` (struct "A", trait "B::C") both keyed `vt_A::B::C`.
+  // The second pair then hit the first pair's memo entry, got its vtable global back, and called
+  // the first pair's method: measured on a three-file program, llvm and wasm printed the wrong
+  // line where the interpreter and js printed the right one. Length-prefixing each part makes the
+  // separator part of the length rather than part of the name, so no name can be read as two
+  // parts and no pair can collide with another - a rule that holds for name forms nobody has
+  // written yet, which escaping a fixed set of characters would not.
+  nameKey(parts) {
+    return keyFromParts(parts);
+  }
+
   reg() { return `%t${++this.n}`; }
   block(p) { return `${p}${++this.labelN}`; }
 
@@ -7916,10 +8061,11 @@ export class Generator {
   // trait-declaration order. Impl methods point at their compiled bodies; a method the
   // struct does not override points at a compiled default (see defaultMethodFn).
   vtableGlobal(structName, traitName, node, payloadTy = null) {
-    const key = `vt_${structName}::${traitName}`;
+    const pair = this.nameKey([structName, traitName]);
+    const key = `vt_${pair}`;
     const hit = this.helperMemo.get(key);
     if (hit) return hit;
-    const gname = this.mangle('ruuv', `${structName}::${traitName}`);
+    const gname = this.mangle('ruuv', pair);
     // Memoize before emitting: a default body can dispatch back through this vtable.
     this.helperMemo.set(key, gname);
     const methods = this.env?.traitSigs?.get?.(traitName);
@@ -7947,7 +8093,7 @@ export class Generator {
   // receives; method calls on self then dispatch through the vtable, which is what the
   // interpreter's late binding does.
   defaultMethodFn(structName, traitName, mname, msig) {
-    const key = `dm_${structName}::${traitName}::${mname}`;
+    const key = `dm_${this.nameKey([structName, traitName, mname])}`;
     const hit = this.helperMemo.get(key);
     if (hit) return hit;
     const fname = this.mangle('ruud', key);
@@ -7970,6 +8116,7 @@ export class Generator {
     sub.ins(`  store ptr %p_self, ptr ${da}`);
     sub.bindLocal('self', new V('ptr', blk, null, selfTy));
     rest.forEach((p, i) => sub.bindLocal(p.name, new V(paramLtys[i], `%p_${p.name}`, typeName(p.ty), p.ty)));
+    rest.forEach((p) => { if (isWindowParamTy(p.ty)) { sub.windowLen ??= new Map(); sub.windowLen.set(p.name, `%n_${p.name}`); } });
     sub.enterCall(msig.node);
     sub.body(msig.node.body);
     if (!sub.terminated) {
@@ -7978,7 +8125,12 @@ export class Generator {
     }
     sub.blocks.push(`${sub.curLabel}:`);
     sub.blocks.push(...sub.cur);
-    const paramsText = ['ptr %p_self', ...rest.map((p, i) => `${paramLtys[i]} %p_${p.name}`)].join(', ');
+    // Main's window parameters are part of the signature, and this fix's routing through finishDef is
+    // what puts a default method body inside assertBranchConditionsDefined's reach. Keeping only one
+    // side would either drop the window length arguments or leave the program's own default methods
+    // as the unchecked half - which is the defect this commit exists to close.
+    const paramsText = ['ptr %p_self', ...rest.map((p, i) => `${paramLtys[i]} %p_${p.name}`),
+      ...rest.filter((p, i) => isWindowParamTy(p.ty)).map((p) => `i64 %n_${p.name}`)].join(', ');
     this.helpers.push(sub.finishDef(`define ${retLty} @${fname}(${paramsText})`));
     return fname;
   }
@@ -8017,13 +8169,23 @@ export class Generator {
 
   // Renders one slot of a value: how a field, payload or element becomes a string.
   tosSlot(f, ptrText, offset, ty) {
-    if (ty && ty.k === 'unit') return this.stringGlobal('()'); // the payload of Ok(()) has no slot
-    if (ty && ty.k === 'never') return this.stringGlobal('never'); // uninhabited: the variant holding it can never exist
+    if (ty && ty.k === 'unit') return { text: this.stringGlobal('()'), owned: false }; // the payload of Ok(()) has no slot
+    if (ty && ty.k === 'never') return { text: this.stringGlobal('never'), owned: false }; // uninhabited: the variant holding it can never exist
     const lty = llvmType(ty);
     const addr = slotAddr(f, ptrText, offset, ty);
     const val = f.reg();
     f.ins(`  ${val} = load ${lty}, ptr ${addr}`);
-    return this.tosValue(f, val, lty, ty);
+    return { text: this.tosValue(f, val, lty, ty), owned: this.tosValueOwned(lty, ty) };
+  }
+
+  // What tosValue hands back: the value's own pointer (a string field, a secure_id) or a block it
+  // built. A built block is the chain's to free - nothing else holds it - and a borrowed one is the
+  // value's, so freeing it here is a double free. Read off the same ladder tosValue walks.
+  tosValueOwned(lty, ty) {
+    if (lty !== 'ptr') return true; // every scalar arm formats into a fresh block
+    const tn = typeName(ty);
+    if (tn === 'string' || tn === 'secure_id') return false;
+    return true; // bytes to hex, opt, vec, dec, and the struct/enum/tuple/array helpers all build
   }
 
   tosValue(f, valText, lty, ty) {
@@ -8087,29 +8249,87 @@ export class Generator {
   }
 
   concatChain(f, parts) {
-    let acc = null, accIsConcat = false;
+    // A part is either a literal (a global, borrowed) or { text, owned } from tosSlot. The chain
+    // frees every owned part once the concat that consumed it has copied it, and every concat
+    // result once the next concat has copied that: a field's to_string used to be allocated inside
+    // the helper and left to nobody, which is what made `to_string(P { a: 7, b: 8 })` leak two
+    // blocks a call before the returned string was even considered.
+    let acc = null, accOwned = false;
     for (const p of parts) {
-      const operand = typeof p === 'string' && p.startsWith('@lit:') ? this.stringGlobal(p.slice(5)) : p;
-      if (acc === null) { acc = operand; continue; }
+      const operand = typeof p === 'string'
+        ? (p.startsWith('@lit:') ? this.stringGlobal(p.slice(5)) : p)
+        : p.text;
+      const owned = typeof p === 'string' ? false : !!p.owned;
+      if (acc === null) { acc = operand; accOwned = owned; continue; }
       const r = f.reg();
       f.ins(`  ${r} = call ptr @ruu_rt_concat(ptr ${acc}, ptr ${operand})`);
-      if (accIsConcat) f.ins(`  call void @ruu_rt_free(ptr ${acc})`); // a previous concat result, private to this chain
-      acc = r; accIsConcat = true;
+      if (accOwned) f.ins(`  call void @ruu_rt_free(ptr ${acc})`); // a previous concat result or field block, private to this chain
+      if (owned) f.ins(`  call void @ruu_rt_free(ptr ${operand})`);
+      acc = r; accOwned = true;
+    }
+    // A CHAIN OF ONE PART BUILT NOTHING, so it must hand back a copy rather than the literal itself.
+    // The caller marks a tos result fresh and a consumer frees it, and a single-part chain's "result"
+    // is the address of a private constant: freeing that is `memory access out of bounds` on wasm and
+    // nothing at all on the other backends. Measured on conformance/programs/adv2_b10_interp_nested.ruu
+    // (`to_string(E::A)`, a variant with no payloads, is exactly this shape) - it aborted at 308ee5cc
+    // and passes with this line. A dup keeps the contract the call site relies on - every tos helper
+    // hands back a block - without adding a concat for a string that has nothing to join.
+    // THE PREDICATE IS accOwned, NOT THE OLD accIsConcat. This commit renamed the accumulator's
+    // "is it a concat" flag to "is it a block we own" and main grew this block in between, still
+    // reading the old name: the merge kept both and the generator threw `accIsConcat is not defined`
+    // on the FIRST struct to_string it was asked to build, while the pre-send ownership check passed
+    // because no row in its set formats a struct. accOwned is also the truer test of the two: a
+    // single-part chain hands back a literal (not owned, so dup it) or a block this chain owns
+    // (owned, so hand it back rather than copy it and leak the original). With tosChain padding a
+    // singleton to two parts no tos helper reaches this line at all; it stays for a direct caller.
+    if (!accOwned) {
+      const dup = f.reg();
+      f.ins(`  ${dup} = call ptr @ruu_rt_str_dup(ptr ${acc})`);
+      return dup;
     }
     return acc;
+  }
+
+  // The to_string contract is a block the caller owns. A chain of one part is that part itself,
+  // and for a struct with no fields or a variant with no payload that part is a global literal:
+  // `to_string(Z { })` handed back the address of @.str, which nothing frees today only because
+  // the reads-only proof refuses `let s = to_string(z)`. One empty part makes the concat real, so
+  // the result is a block either way and the text is unchanged.
+  tosChain(f, parts) {
+    return this.concatChain(f, parts.length === 1 ? [...parts, '@lit:'] : parts);
   }
 
   makeTos(fname, ty) {
     const f = new LLFn(this);
     if (ty.k === 'named' && ty.kind === 'struct') {
       const info = this.structInfo(ty.name);
+      // THE CLOSING BRACE IS PART OF THE RENDERING, NOT PART OF THE LAST FIELD. It used to be pushed
+      // inside the loop, so a struct with NO fields produced a parts list of one element - just
+      // `Name { ` - and the closing ` }` never existed. Measured on main at 9758ec01:
+      // `let s = to_string(Z { })` printed six characters on the interpreter and js and FOUR on llvm
+      // and wasm (8000 against 12000 over 2,000 iterations), because the helper returned that single
+      // literal's address. Pushing it after the loop fixes the character, and it fixes the second
+      // half of the same defect for free: the parts list is now never a single element, so
+      // concatChain always builds a block instead of handing back a pointer into the constant pool.
       const parts = [`@lit:${info.name} { `];
       info.fields.forEach((field, i) => {
         parts.push(`@lit:${field.name}: `);
         parts.push(this.tosSlot(f, '%v', i, field.ty));
-        parts.push(`@lit:${i === info.fields.length - 1 ? ' }' : ', '}`);
+        if (i !== info.fields.length - 1) parts.push('@lit:, ');
       });
-      const out = this.concatChain(f, parts);
+      // THE BRACE IS PUSHED AFTER THE LOOP, WHICH IS MAIN'S 69f19c4e AND NOT THIS COMMIT'S
+      // CONDITIONAL ONE. The two render identically - `Z {  }` for an empty struct, `Name { a: 1 }`
+      // for one field - so this is not a decision about text; it is a decision about where the rule
+      // lives. Main states it once, as "the closing brace is part of the rendering, not part of the
+      // last field", and the empty case then falls out of the general rule with no special case at
+      // all. This commit's own version put the brace inside the loop for non-empty structs and added
+      // a zero-field branch for the empty one, which is the same text written in two places that can
+      // drift apart. The zero-field branch is dropped here because the line above already pushes the
+      // brace for it. What survives from this commit is tosChain: the parts list is now never a
+      // single element for a struct, but the shapes that can still be a singleton - and any future
+      // one - get a real block instead of a pointer into the constant pool.
+      parts.push('@lit: }');
+      const out = this.tosChain(f, parts);
       f.ins(`  ret ptr ${out}`);
       this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
       return;
@@ -8139,7 +8359,7 @@ export class Generator {
             parts.push(`@lit:${i === variant.types.length - 1 ? ')' : ', '}`);
           });
         }
-        const out = this.concatChain(f, parts);
+        const out = this.tosChain(f, parts);
         const fromB = f.curLabel;
         f.br(endB);
         incoming.push(`[ ${out}, %${fromB} ]`);
@@ -8162,7 +8382,7 @@ export class Generator {
         parts.push(this.tosSlot(f, '%v', i, el));
         parts.push(`@lit:${i === ty.elems.length - 1 ? ')' : ', '}`);
       });
-      const out = this.concatChain(f, parts);
+      const out = this.tosChain(f, parts);
       f.ins(`  ret ptr ${out}`);
       this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
       return;
@@ -8174,7 +8394,7 @@ export class Generator {
         parts.push(this.tosSlot(f, '%v', i, ty.elem));
         parts.push(`@lit:${i === len - 1 ? ']' : ', '}`);
       }
-      const out = this.concatChain(f, parts);
+      const out = this.tosChain(f, parts);
       f.ins(`  ret ptr ${out}`);
       this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
       return;
@@ -8387,14 +8607,50 @@ export class Generator {
   // recursively, word slots by value.
   makeClone(fname, ty, deep = false) {
     const f = new LLFn(this);
-    const copies = (t) => isAggType(t) && (deep || !isVecTy(t));
+    const copies = (t) => (isAggType(t) && (deep || !isVecTy(t))) || (deep && t && t.k === 'opt');
     if (deep && isVecTy(ty)) {
       const elem = this.vecElemOf(ty);
-      if (elem && elem.k === 'opt' && (isAggType(elem.inner) || isVecTy(elem.inner))) throw new BackendRefusal('clone of a Vec of optionals holding aggregates is not in the llvm backend yet');
-      if (elem && elem.k === 'opt' && containsBareDyn(elem.inner)) throw new BackendRefusal('clone of a Vec of optionals holding trait objects is not in the llvm backend yet');
-      const elemClone = elem && isAggType(elem) ? `@${this.cloneName(elem, true)}` : elem && elem.k === 'dyn' ? `@${this.dynCloneName(elem.name)}` : 'null';
+      const elemClone = elem && (isAggType(elem) || elem.k === 'opt') ? `@${this.cloneName(elem, true)}` : elem && elem.k === 'dyn' ? `@${this.dynCloneName(elem.name)}` : 'null';
       f.ins(`  %out = call ptr @ruu_rt_vec_clone(ptr %v, ptr ${elemClone})`);
       f.ins('  ret ptr %out');
+      this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
+      return;
+    }
+    if (ty.k === 'opt') {
+      // AN OPTIONAL IS NULL FOR NONE AND A ONE-SLOT BOX FOR SOME, so a deep clone cannot copy the
+      // word: that hands back an alias of the payload box, and the two copies then free it twice or
+      // write through each other. The box is rebuilt and the payload cloned when it owns blocks.
+      const inner = ty.inner;
+      const ilty = inner && inner.k === 'never' ? 'i64' : llvmType(inner);
+      const noneB = f.block('optclone.none'), someB = f.block('optclone.some'), endB = f.block('optclone.end');
+      const isnull = f.reg();
+      f.ins(`  ${isnull} = icmp eq ptr %v, null`);
+      f.ins(`  br i1 ${isnull}, label %${noneB}, label %${someB}`);
+      f.terminated = true;
+      f.startBlock(someB);
+      const wide = isWideTy(inner);
+      const box = f.reg();
+      f.ins(`  ${box} = call ptr @ruu_rt_alloc(i64 ${wide ? 16 : 8})`);
+      const val = f.reg();
+      f.ins(`  ${val} = load ${ilty}, ptr %v`);
+      const payloadClone = inner && inner.k === 'dyn' ? `@${this.dynCloneName(inner.name)}`
+        : inner && (isAggType(inner) || isVecTy(inner)) ? `@${this.cloneName(inner, true)}` : null;
+      if (ilty !== 'void') {
+        if (payloadClone) {
+          const cloned = f.reg();
+          f.ins(`  ${cloned} = call ptr ${payloadClone}(ptr ${val})`);
+          f.ins(`  store ptr ${cloned}, ptr ${box}`);
+        } else {
+          f.ins(`  store ${ilty} ${val}, ptr ${box}`);
+        }
+      }
+      f.br(endB);
+      f.startBlock(noneB);
+      f.br(endB);
+      f.startBlock(endB);
+      const out = f.reg();
+      f.ins(`  ${out} = phi ptr [ null, %${noneB} ], [ ${box}, %${someB} ]`);
+      f.ins(`  ret ptr ${out}`);
       this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
       return;
     }
@@ -8421,8 +8677,6 @@ export class Generator {
       f.ins(`  ${addr} = getelementptr i8, ptr %v, i64 ${offset * 8}`);
       const val = f.reg();
       f.ins(`  ${val} = load ${lty}, ptr ${addr}`);
-      if (deep && slotTy.k === 'opt' && (isAggType(slotTy.inner) || isVecTy(slotTy.inner))) throw new BackendRefusal('clone of an optional holding an aggregate is not in the llvm backend yet');
-      if (deep && slotTy.k === 'opt' && containsBareDyn(slotTy.inner)) throw new BackendRefusal('clone of an optional holding a trait object is not in the llvm backend yet');
       const dynSlot = slotTy.k === 'dyn';
       const copied = copies(slotTy) || dynSlot ? f.reg() : val;
       if (copies(slotTy)) f.ins(`  ${copied} = call ptr @${this.cloneName(slotTy, deep)}(ptr ${val})`);
@@ -8554,6 +8808,16 @@ function walkOldNodes(n, out) {
 // instead of a key that happens to already exist. The fixtures are in tests/fixtures/std_llvm/
 // (optional_type_key_int_first.ruu and optional_type_key_string_first.ruu), which asserts every
 // backend's printed output against the interpreter's.
+// THE KEY A PAIR OR TRIPLE IS MEMOIZED UNDER, and the property it must hold: injective over its
+// parts, so two different inputs can never produce one key. Length-prefixing makes that true by
+// construction - a part containing ':' cannot be read as two parts - which is why this is one
+// function rather than a template literal at each site. Registered in docs/KEYS.md with its
+// property and a probe, and tests/key_injectivity.test.js drives two distinguishable inputs
+// through it.
+function keyFromParts(parts) {
+  return parts.map((p) => `${String(p).length}:${p}`).join('');
+}
+
 function typeKey(ty) {
   if (!ty) return 'unit';
   switch (ty.k) {
@@ -9172,7 +9436,8 @@ class FnGen {
     // No name list and no eager pass: tlsAddr defers each resolution and body() splices them into
     // this function's entry block, so a var the body walk never saw is placed correctly too.
     this.tlsCache = new Map();
-    const params = f.params.map((p, i) => `${this.sig.params[i].lty} %p_${p.name}`).join(', ');
+    const params = [...f.params.map((p, i) => `${this.sig.params[i].lty} %p_${p.name}`),
+      ...f.params.filter((p, i) => isWindowParamTy(this.sig.params[i]?.ty)).map((p) => `i64 %n_${p.name}`)].join(', ');
     f.params.forEach((p, i) => {
       const { lty, ty } = this.sig.params[i];
       const ptr = this.reg();
@@ -9180,7 +9445,13 @@ class FnGen {
       if (this.promote.has(p.name)) this.ins(`  ${ptr} = call ptr @ruu_rt_alloc(i64 ${lty === 'i128' ? 16 : 8})`);
       else this.ins(`  ${ptr} = alloca ${lty}`);
       this.ins(`  store ${lty} %p_${p.name}, ptr ${ptr}`);
-      this.scope.set(p.name, { ptr, lty, ruuTy: typeName(ty), ty });
+      // A BORROWED WINDOW ARRIVES AS THE BUFFER ITSELF: `&mut [int64]` is passed as the element
+      // pointer, not as a pointer to a window, so the binding's type is the window and not the
+      // reference. Without this the first index dereferenced the buffer and read an element as a
+      // pointer, which segfaults.
+      const bindTy = ty && ty.k === 'ref' && isWindowTy(ty.inner) ? ty.inner : ty;
+      this.scope.set(p.name, { ptr, lty, ruuTy: typeName(bindTy), ty: bindTy });
+      if (isWindowParamTy(ty)) { this.windowLen ??= new Map(); this.windowLen.set(p.name, `%n_${p.name}`); }
     });
     // S1b: the parameters this function owns and frees on every exit (the caller passes an owned Vec).
     // THE EXIT PATH ASKS WHETHER THE PARAMETER WAS BORROWED, and a Vec parameter read through a
@@ -9404,6 +9675,25 @@ class FnGen {
         // resolved type at this point (st.ty is null), which is why the gate is the proof alone.
         if (pv) st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest, false, this.g);
       }
+      // A filter or map RESULT is a Vec this expression built - fresh header, fresh buffer - so the
+      // binding frees it at the block's end under the same reads-only rule as a fresh Vec::new(). The
+      // call is to a std native, so the branch above cannot see it: fnByName has no entry to ask for
+      // a fresh return, and a native is a fresh return by construction here.
+      if (isVecMapFilterInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
+        st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest, false, this.g);
+      }
+      // A FILTER OR MAP RESULT OWNS ITS ELEMENTS, not only its header and buffer: filter clones every
+      // element it keeps and map stores a block it owns (the closure's fresh return, or a copy), so
+      // the elements are this expression's to free exactly as a pushed literal's are. The let has no
+      // resolved type here, so the element type comes from the call the checker annotated.
+      if (isVecMapFilterInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
+        const rty = st.init.ty;
+        const elem = isVecTy(rty) ? this.g.vecElemOf(rty) : null;
+        if (elem && typeName(elem) === 'string'
+          && onlyVecOwnedStringSafe(this.g, st.name, tail ? [rest, tail] : rest).ok) {
+          st.freeVecStringElemsAtEnd = true;
+        }
+      }
       // A Vec<Vec<scalar>> local that owns every inner block: its own push, len and is_empty only,
       // and every pushed Vec a fresh local of this block that nothing else moves or keeps.
       if (vecOfVecScalar(st.ty) && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
@@ -9432,7 +9722,11 @@ class FnGen {
       // and the free it selects is ruu_rt_vec_free_elems, which walks the slots.
       const stringElem = st.ty && st.ty.type === 'NamedType' && st.ty.name === 'Vec' && Array.isArray(st.ty.args) &&
         st.ty.args.length === 1 && st.ty.args[0] && st.ty.args[0].name === 'string';
-      if (stringElem && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
+      // A filter or map RESULT is a fresh Vec whose slots hold blocks this expression built, so the
+      // same element free applies to it. The predicate says the Vec is the binding's own; the escape
+      // proof below still has to pass, which is what keeps an element that is read out and kept from
+      // being freed under the reader.
+      if (stringElem && (isFreshVecNewInit(st.init) || isVecMapFilterInit(st.init)) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
         st.freeVecStringElemsAtEnd = onlyVecOwnedStringSafe(this.g, st.name, tail ? [rest, tail] : rest).ok;
       }
       const elemName = vecOfScalarStructName(this.g, st.ty);
@@ -10354,7 +10648,16 @@ class FnGen {
             s.init.callbackOwnStrings = true;
             (this.cbOwnLocals ??= new Set()).add(s.name); // so the call site does not warn about it
           }
+          // THE ELEMENT-FIELD WALK FREES THIS BINDING'S ELEMENT FIELDS, so the literal that builds
+          // them has to give the Vec blocks it may free. A string field written as a literal is a
+          // pointer into a private constant, and freeing that is `munmap_chunk(): invalid pointer`;
+          // the flag makes the struct literal copy such a field into a block the Vec owns. It is set
+          // only when the walk is granted, so a Vec nothing walks keeps the static pointer and this
+          // costs no allocation there.
+          const savedOwns = this.vecLiteralOwnsElems;
+          this.vecLiteralOwnsElems = !!s.freeVecElemFieldsAtEnd;
           const v0 = this.expr(s.init);
+          this.vecLiteralOwnsElems = savedOwns;
           // A call that provably hands back a wholly fresh struct has already allocated the block
           // the binding owns, so the binding takes it: copying it orphans the callee's block, which
           // is the per-call leak the clone class named. Nothing else holds that block.
@@ -10736,6 +11039,55 @@ class FnGen {
       this.scope = saved;
       return;
     }
+    if (s.iterKind === 'bytes') {
+      // A bytes value is a pointer to a block whose first eight bytes are the length and whose
+      // data follows - the layout crypto_len and crypto_data already rely on. So the loop is an
+      // index and a byte load, with no call per element: binary::get would allocate a Result
+      // block for every byte, which is exactly the cost this loop exists to remove.
+      const b = this.expr(s.iter);
+      if (b.lty !== 'ptr') throw new UnsupportedByBackend('llvm', s.iter, 'for over this value is not in the llvm backend yet');
+      const condB = this.block('for.cond'), bodyB = this.block('for.body'), stepB = this.block('for.step'), endB = this.block('for.end');
+      const saved = this.scope;
+      this.scope = new Map(saved);
+      const n = this.reg();
+      this.ins(`  ${n} = load i64, ptr ${b.text}`);
+      const iv = this.reg();
+      if (this.promote && this.promote.has(s.name)) this.ins(`  ${iv} = call ptr @ruu_rt_alloc(i64 8)`);
+      else this.ins(`  ${iv} = alloca i64`);
+      this.ins(`  store i64 0, ptr ${iv}`);
+      this.br(condB);
+      this.startBlock(condB);
+      const cur = this.reg();
+      this.ins(`  ${cur} = load i64, ptr ${iv}`);
+      const c = this.reg();
+      this.ins(`  ${c} = icmp ult i64 ${cur}, ${n}`);
+      this.ins(`  br i1 ${c}, label %${bodyB}, label %${endB}`);
+      this.terminated = true;
+      this.startBlock(bodyB);
+      const off = this.reg();
+      this.ins(`  ${off} = add i64 ${cur}, 8`);
+      const addr = this.reg();
+      this.ins(`  ${addr} = getelementptr i8, ptr ${b.text}, i64 ${off}`);
+      const rawv = this.reg();
+      this.ins(`  ${rawv} = load i8, ptr ${addr}`);
+      const val = this.reg();
+      this.ins(`  ${val} = zext i8 ${rawv} to i64`);
+      this.bindLocal(s.name, new V('i64', val, 'uint8', { k: 'prim', name: 'uint8' }));
+      this.loops.push({ freeMark: this.frees().length, breakTo: endB, continueTo: stepB, shieldDepth: this.shields.length });
+      this.scoped(() => this.loopBody(s.body));
+      this.loops.pop();
+      if (!this.terminated) this.br(stepB);
+      this.startBlock(stepB);
+      const cur2 = this.reg();
+      this.ins(`  ${cur2} = load i64, ptr ${iv}`);
+      const nxt = this.reg();
+      this.ins(`  ${nxt} = add i64 ${cur2}, 1`);
+      this.ins(`  store i64 ${nxt}, ptr ${iv}`);
+      this.br(condB);
+      this.startBlock(endB);
+      this.scope = saved;
+      return;
+    }
     if (s.iterKind === 'array') {
       let arr = this.expr(s.iter);
       if (!arr.ty || arr.ty.k !== 'array') throw new UnsupportedByBackend('llvm', s.iter, 'for over this value is not in the llvm backend yet');
@@ -10900,7 +11252,11 @@ class FnGen {
       const idx = this.checkedIndex(t, obj);
       const addr = this.reg();
       this.ins(`  ${addr} = getelementptr i8, ptr ${obj.text}, i64 ${idx}`);
-      return { addr, lty: llvmType(obj.ty.elem), ty: obj.ty.elem, struct: null };
+      // The store's width is the slot's, as the load's is: a byte of a packed string window is one
+      // byte, and every other element is a full eight-byte slot.
+      const stElem = typeName(obj.ty.elem);
+      const lty = packedByteElem(obj.ty, stElem) ? 'i8' : llvmType(obj.ty.elem);
+      return { addr, lty, ty: obj.ty.elem, struct: null };
     }
     throw new UnsupportedByBackend('llvm', t, 'cannot assign to this kind of place in the llvm backend yet');
   }
@@ -10990,12 +11346,78 @@ class FnGen {
   }
 
   // A bounds-checked array offset in bytes, trapping exactly where the interpreter does.
+  // The length a window parameter carries, for the parameter named here. Null when this name is not
+  // a window, which is the case for every other value an index or a len can be asked about.
+  windowLenOf(expr) {
+    if (!this.windowLen || !expr) return null;
+    let e = expr;
+    while (e && (e.type === 'Paren' || e.type === 'Cast')) e = e.expr;
+    if (e.type !== 'Path' || !Array.isArray(e.segments) || e.segments.length !== 1) return null;
+    return this.windowLen.get(e.segments[0]) ?? null;
+  }
+
+  // The length to pass for a window parameter, from the argument at the call site: a fixed array
+  // carries its own N, and a window passed straight on carries the length this function received.
+  windowArgLen(arg, where) {
+    const t = arg && arg.ty;
+    if (t && t.k === 'array' && t.len !== null && t.len !== undefined) return String(Number(t.len));
+    const pass = this.windowLenOf(arg);
+    if (pass) return pass;
+    // A STRING WINDOW IS FREE HERE: a Ruu string is a NUL-terminated char pointer, so the buffer is
+    // the pointer itself and the byte count is strlen, which the runtime already has.
+    if (t && (typeName(t) === 'string' || (t.k === 'ref' && typeName(t.inner) === 'string'))) {
+      let v = this.expr(arg);
+      if (t.k === 'ref') v = this.derefV(v, arg);
+      const n = this.reg();
+      this.ins(`  ${n} = call i64 @ruu_std_str_byte_len(ptr ${v.text})`);
+      return n;
+    }
+    if (t && (isVecTy(t) || (t.k === 'ref' && isVecTy(t.inner)))) {
+      // A Vec keeps its length in the first eight bytes of its header, the same word len reads. A
+      // `&mut Vec<T>` argument is a reference TO the Vec, so the header is one dereference further:
+      // reading the reference's own slot gives the Vec pointer's low word, which is not a length.
+      let v = this.expr(arg);
+      if (t.k === 'ref') v = this.derefV(v, arg);
+      const addr = this.reg();
+      this.ins(`  ${addr} = getelementptr i8, ptr ${v.text}, i64 0`);
+      const n = this.reg();
+      this.ins(`  ${n} = load i64, ptr ${addr}`);
+      return n;
+    }
+    throw new UnsupportedByBackend('llvm', arg ?? where, 'a window parameter takes an array, a Vec or another window in the llvm backend');
+  }
+
+  // The buffer of a Vec, for a window parameter: a window is a borrowed view, so the callee gets
+  // the elements, not the header, and it neither owns nor frees the block.
+  vecAsWindow(v) {
+    const addr = this.reg();
+    this.ins(`  ${addr} = getelementptr i8, ptr ${v.text}, i64 16`);
+    const data = this.reg();
+    this.ins(`  ${data} = load ptr, ptr ${addr}`);
+    return new V('ptr', data, null, v.ty);
+  }
+
   checkedIndex(node, arrV) {
     const idxV = this.expr(node.index);
     if (idxV.lty !== 'i64') throw new UnsupportedByBackend('llvm', node.index, 'an array index that is not an integer');
-    const r = this.inlineBoundsCheck(node, idxV.text, `${Number(arrV.ty.len)}`);
+    // A window's length is a value, not a type fact: reading it out of the type gives 0 and traps
+    // every index, which is what a `[int64]` parameter did on this backend before it carried one.
+    const winLen = this.windowLenOf(node.object);
+    if (winLen === null && (arrV.ty.len === null || arrV.ty.len === undefined)) {
+      throw new UnsupportedByBackend('llvm', node.object, 'indexing a window that is not a parameter of this function is not in the llvm backend yet');
+    }
+    const r = this.inlineBoundsCheck(node, idxV.text, winLen ?? `${Number(arrV.ty.len)}`);
+    // THE STRIDE IS THE LAYOUT'S, and there are exactly two. An array or a Vec is a block of EIGHT
+    // BYTE SLOTS whatever the element type is (the ArrayLit allocates `len * 8`, storeSlot writes one
+    // slot per element, and vecSlotAddr multiplies by 8), so the stride is eight. A window over a
+    // string is the ONE packed buffer in the backend - a Ruu string is a NUL-terminated char pointer -
+    // so its byte elements are one byte apart. Multiplying a byte index by eight read past the string;
+    // multiplying an int32 index by four read the high half of one slot and the low half of the next,
+    // which is how a [int32; 3] holding [1, 20, 3] printed 85899345921.
+    const en = arrV.ty.elem ? typeName(arrV.ty.elem) : 'int64';
+    const stride = packedByteElem(arrV.ty, en) ? 1 : 8;
     const off = this.reg();
-    this.ins(`  ${off} = mul i64 ${r}, 8`);
+    this.ins(`  ${off} = mul i64 ${r}, ${stride}`);
     return off;
   }
 
@@ -11932,12 +12354,30 @@ FnGen.prototype.exprInner = function (e) {
       }
       if (!obj.ty || obj.ty.k !== 'array') throw new UnsupportedByBackend('llvm', e, 'indexing is only supported for fixed arrays by the llvm backend yet');
       const off = this.checkedIndex(e, obj);
-      const lty = llvmType(obj.ty.elem);
+      // THE LOAD'S WIDTH IS THE ELEMENT'S, the same way the stride now is. Two shapes:
+      //
+      // A packed byte window (a string's bytes) loads one byte and widens, because the byte IS the
+      // element: a uint8 is an i64 in this program's arithmetic and one byte in the string.
+      //
+      // Every other element is a value in an eight-byte slot, so the load is the element's own
+      // width at an eight-byte stride, widened to the i64 the arithmetic uses: an int32 slot holds
+      // a full-width value and the low four bytes are the same number, and a negative int32 is
+      // sign-extended rather than read with its neighbour's bits. A bool slot loads as i1, which is
+      // what `true` and `false` print from.
+      const elemName = typeName(obj.ty.elem);
+      const packedByte = packedByteElem(obj.ty, elemName);
+      const narrow = packedByte ? { lty: 'i8', wide: elemName === 'int8' ? 'sext' : 'zext' } : narrowIntLoad(elemName);
+      const lty = narrow ? narrow.lty : llvmType(obj.ty.elem);
       const addr = this.reg();
       this.ins(`  ${addr} = getelementptr i8, ptr ${obj.text}, i64 ${off}`);
-      const r = this.reg();
-      this.ins(`  ${r} = load ${lty}, ptr ${addr}`);
-      return placeRead(new V(lty, r, typeName(obj.ty.elem), obj.ty.elem));
+      const raw = this.reg();
+      this.ins(`  ${raw} = load ${lty}, ptr ${addr}`);
+      if (narrow) {
+        const wide = this.reg();
+        this.ins(`  ${wide} = ${narrow.wide} ${lty} ${raw} to i64`);
+        return placeRead(new V('i64', wide, elemName, obj.ty.elem));
+      }
+      return placeRead(new V(lty, raw, elemName, obj.ty.elem));
     }
     case 'Pre': return e.v; // a value already computed (the right side of a compound assignment)
     case 'Binary': return this.binary(e, null);
@@ -12630,7 +13070,13 @@ FnGen.prototype.toStringOf = function (v, node) {
   if (v.ty && isAggType(v.ty) && !isVecTy(v.ty)) {
     const r = this.reg();
     this.ins(`  ${r} = call ptr @${this.g.at(node, () => this.g.tosName(v.ty))}(ptr ${v.text})`);
-    return new V('ptr', r, 'string', { k: 'prim', name: 'string' });
+    // THE HELPER HANDS BACK A BLOCK, so the result is marked fresh and a consumer that keeps no
+    // pointer releases it. The parts list is never a single element now (the closing brace is pushed
+    // outside the field loop), so concatChain always builds - including for a struct with no fields,
+    // where the helper used to return the address of a global literal. Marking this fresh is what
+    // stops the fix from converting a wrong character into a leaked block: measured, the fixture
+    // reads 2.00 blocks an iteration without this line and 1.00 with it.
+    return fresh(new V('ptr', r, 'string', { k: 'prim', name: 'string' }));
   }
   if (isDecType(v.ty)) {
     const r = this.reg();
@@ -12832,6 +13278,12 @@ FnGen.prototype.structLit = function (e) {
     // does; a concrete value in a trait-typed field becomes a fat block.
     v = this.coerceForTarget(v, field.ty, src);
     v = this.maybeClone(v);
+    // AN ELEMENT OF A Vec::from([...]) LITERAL OWNS ITS FIELDS, so a field that is not a block this
+    // expression built is copied into one. The element-field walk frees every owned field of every
+    // element, and a string field written as a literal is a pointer into a private constant, so
+    // freeing it is `munmap_chunk(): invalid pointer` - the abort this rule was added for. The same
+    // applies to a field read from a local, which the local still owns.
+    if (this.vecLiteralOwnsElems && typeName(field.ty) === 'string' && !v.fresh) v = this.strDup(v);
     this.storeSlot(ptr, i, v, src);
   });
   if (info.invariants.length) this.invariantCheck(ty.name, ptr, e);
@@ -13074,7 +13526,11 @@ FnGen.prototype.coreCall = function (e, name) {
       this.ins(`  ${r} = call ptr @${this.g.at(e, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
       return new V('ptr', r, v.ruuTy, v.ty);
     }
-    if (v.ty && v.ty.k === 'opt') refuse('of an optional is not in the llvm backend yet');
+    if (v.ty && v.ty.k === 'opt') {
+      const r = this.reg();
+      this.ins(`  ${r} = call ptr @${this.g.at(e, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
+      return new V('ptr', r, v.ruuTy, v.ty);
+    }
     return v; // ints, floats, bool, string and decimal are immutable values
   }
   if (name === 'core::ok') {
@@ -13285,7 +13741,7 @@ FnGen.prototype.concurrentOp = function (e, op) {
 FnGen.prototype.concurrentCall = function (e) {
   const op = e.callee.segments.length === 2 ? e.callee.segments[1] : '';
   if (this.g.wasm || this.g.noThreads) throw new UnsupportedByBackend('llvm', e, `concurrent::${op || e.callee.segments.join('::')} needs native threads: the wasm target refuses it (the native llvm targets, including Windows and Android, have it, as does the js backend)`);
-  if (CONC_OPS[op] === undefined && op !== 'spawn_int64' && op !== 'join_int64') throw new UnsupportedByBackend('llvm', e, `concurrent::${e.callee.segments.slice(1).join('::')} is not in the llvm backend yet (native threads cover spawn_int64, join_int64, int64, string and bytes channels, atomics and mutexes; the structured async task extension is refused)`);
+  if (CONC_OPS[op] === undefined && op !== 'spawn_int64' && op !== 'spawn_vec_int64' && op !== 'join_int64') throw new UnsupportedByBackend('llvm', e, `concurrent::${e.callee.segments.slice(1).join('::')} is not in the llvm backend yet (native threads cover spawn_int64, join_int64, int64, string and bytes channels, atomics and mutexes; the structured async task extension is refused)`);
   // NOT YET, not never. The language has decided the meaning: a module var is a per-worker copy
   // (REFERENCE.md, module variables and workers). The js backend and the interpreter give a worker
   // its own copy by running the module initializers again in the new worker; the native-thread
@@ -13293,6 +13749,24 @@ FnGen.prototype.concurrentCall = function (e) {
   // explaining a future the language has decided against.
   if (this.g.globalVars.size) throw new UnsupportedByBackend('llvm', e, 'concurrent workers are refused in a program with module-level variables for now: a module var is a per-worker copy, and the native-thread lowering that would give a worker its own copy is not written yet');
   if (CONC_OPS[op] !== undefined) return this.concurrentOp(e, op);
+  if (op === 'spawn_vec_int64') {
+    // A WORKER THAT CARRIES OWNED DATA, and the copy is the whole point: native threads share an
+    // address space, so a Vec pointer handed straight to a worker would be the parent's buffer and a
+    // push inside the worker would change the parent's Vec. The clone gives the worker its own block,
+    // and the worker's frame frees it as it does for any by-value Vec.
+    const w = e.args[0];
+    const sig = w && w.type === 'Path' && w.segments.length === 1 ? this.g.fnTypes.get(w.segments[0]) : null;
+    if (!sig || sig.cabi || sig.params.length !== 1 || sig.params[0].lty !== 'ptr' || sig.ret.lty !== 'i64' || this.scope.has(w.segments[0])) {
+      throw new UnsupportedByBackend('llvm', e, 'spawn_vec_int64 on the llvm backend takes a top-level fn(Vec<int64>) -> int64');
+    }
+    const v = this.expr(e.args[1]);
+    if (v.lty !== 'ptr') throw new UnsupportedByBackend('llvm', e, 'spawn_vec_int64 takes a Vec');
+    const cp = this.reg();
+    this.ins(`  ${cp} = call ptr @ruu_rt_vec_clone(ptr ${v.text}, ptr null)`);
+    const r = this.reg();
+    this.ins(`  ${r} = call ptr @ruu_rt_spawn_ptr(ptr @${sig.name}, ptr ${cp}, i32 0)`);
+    return new V('ptr', r, typeName(e.ty), e.ty);
+  }
   if (op === 'spawn_int64') {
     const w = e.args[0];
     const sig = w && w.type === 'Path' && w.segments.length === 1 ? this.g.fnTypes.get(w.segments[0]) : null;
@@ -13383,7 +13857,23 @@ FnGen.prototype.call = function (e) {
       if (s.fresh) this.ins(`  call void @ruu_rt_free(ptr ${s.text})`); // print copies nothing and keeps nothing
       return new V('void', 'void', null, null);
     }
-    if (t.builtin === 'to_string') return this.toStringOf(this.expr(e.args[0]), e);
+    if (t.builtin === 'to_string') {
+      const argNode = e.args[0];
+      const v = this.expr(argNode);
+      const out = this.toStringOf(v, e);
+      // A STRUCT, TUPLE OR ARRAY LITERAL IN THE ARGUMENT POSITION IS THIS EXPRESSION'S OWN BLOCK. A
+      // by-value aggregate argument belongs to the callee, and a Ruu callee frees it on the way out -
+      // that is why `show(P { a: i, b: 8 })` is flat. to_string is lowered here and has no callee to do
+      // that, so the block was allocated once a call and released by nobody. The formatter only reads
+      // it: every field is copied into the text and no pointer is kept, so the call site frees it.
+      // Measured on `to_string(P { a: i, b: 8 })` in a loop: 1.00 block / 16.00 B a call before this,
+      // and the residue was 8 B per field, which is what named it as the literal rather than the text.
+      if (argNode && (argNode.type === 'StructLit' || argNode.type === 'TupleLit' || argNode.type === 'ArrayLit')
+        && v.lty === 'ptr' && v.ty && isAggType(v.ty) && out.text !== v.text) {
+        this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
+      }
+      return out;
+    }
     if (t.builtin === 'div_round') {
       const a = this.expr(e.args[0]);
       const b = this.expr(e.args[1]);
@@ -13406,7 +13896,12 @@ FnGen.prototype.call = function (e) {
     let v = this.expr(lenArg); // len
     this.nonRetainingRead = lenPrev;
     if (v.ty && v.ty.k === 'ref') v = this.derefV(v, la);
-    if (v.ty && v.ty.k === 'array') return new V('i64', String(Number(v.ty.len)), 'uint64', { k: 'prim', name: 'uint64' });
+    if (v.ty && v.ty.k === 'array') {
+      const winLen = this.windowLenOf(lenArg);
+      if (winLen !== null) return new V('i64', winLen, 'uint64', { k: 'prim', name: 'uint64' });
+      if (v.ty.len === null || v.ty.len === undefined) throw new UnsupportedByBackend('llvm', lenArg, 'len of a window that is not a parameter of this function is not in the llvm backend yet');
+      return new V('i64', String(Number(v.ty.len)), 'uint64', { k: 'prim', name: 'uint64' });
+    }
     if (isVecTy(v.ty) || (v.lty === 'ptr' && typeName(v.ty) === 'bytes')) {
       // A Vec and a bytes block both keep their length in the first 8 bytes.
       const addr = this.reg();
@@ -13488,7 +13983,9 @@ FnGen.prototype.call = function (e) {
       return `${p.lty} ${v.text}`;
     });
     const freeTemps = () => { for (const f of pendingFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`); };
-    const args = [`${selfP.lty} ${recv}`, ...rest].join(', ');
+    // A window parameter takes its length after it, in declaration order.
+    const winRest = sig.params.slice(1).map((p, i) => (isWindowParamTy(p.ty) ? `, i64 ${this.windowArgLen(e.args[i], e)}` : '')).join('');
+    const args = [`${selfP.lty} ${recv}`, ...rest].join(', ') + winRest;
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
       freeTemps();
@@ -13616,6 +14113,9 @@ FnGen.prototype.call = function (e) {
     // not, so the same ownership claim was made about a borrow.
     const calleeDecl = this.g.fnByName?.get(t.fn);
     const hostCallback = !!calleeDecl?.extern && calleeDecl.extern.abi === 'js';
+    // Environment blocks of closure literals written at a fn parameter the callee only calls; freed
+    // through ruu_rt_closure_free after the call, in the same place the string temporaries are freed.
+    const pendingClosureFrees = [];
     const args = sig.params.map((p, i) => {
       // A CLOSURE WRITTEN INLINE AT A HOST CALLBACK PARAMETER. The host allocates the string it hands
       // such a callback (putStr, the program's heap) and keeps nothing, and there is no Ruu caller to
@@ -13661,7 +14161,23 @@ FnGen.prototype.call = function (e) {
       if (v.owned && argName && e.args.some((o, j) => j !== i && mentionsName(argName, o))) {
         v = new V(v.lty, v.text, v.ruuTy, v.ty);
       }
-      v = this.maybeClone(v); // by-value arguments are copies
+      // A WINDOW IS BORROWED, NOT OWNED: cloning it hands the callee a copy sized by a length the
+      // type does not carry, which is how a window passed on to a second function read garbage.
+      if (!isWindowParamTy(p.ty)) v = this.maybeClone(v); // by-value arguments are copies
+      // A window parameter takes the Vec's buffer: the window is borrowed, so nothing is copied and
+      // the callee's bounds check runs against the length the caller passes beside it.
+      else if (isVecTy(v.ty)) v = this.vecAsWindow(v);
+      // A `&mut Vec<T>` argument to a `&mut [T]` parameter: the callee gets the buffer, so a write
+      // through the window lands in the caller's Vec.
+      else if (p.ty.k === 'ref' && v.ty && v.ty.k === 'ref' && isVecTy(v.ty.inner)) {
+        // Dereference first: `&mut v` is a pointer to the local, and the Vec header is what it points at.
+        const hdr = this.derefV(v, e.args[i]);
+        const addr = this.reg();
+        this.ins(`  ${addr} = getelementptr i8, ptr ${hdr.text}, i64 16`);
+        const data = this.reg();
+        this.ins(`  ${data} = load ptr, ptr ${addr}`);
+        v = new V('ptr', data, null, p.ty);
+      }
       if (sig.dropParams?.has(i) && !aliasedArg && isVecTy(v.ty)) {
         // The callee frees this Vec. Pass the block itself only when it is provably ours and this is the
         // only use: a Vec::new()/from() expression, or a local made by one (or by an S0 copy) that is never
@@ -13689,12 +14205,36 @@ FnGen.prototype.call = function (e) {
       // nonRetainingBorrowParam, the same walk that keeps a local's scope-end free alive, extended to
       // a by-value string parameter and to the operations that copy instead of keeping (len, print,
       // a push into a Vec<string>). A callee it cannot answer for simply does not get the free.
-      if (p.lty === 'ptr' && typeName(p.ty) === 'string'
+      // A HAND-BACK ARGUMENT IS NOT FREED HERE. When the callee returns this very parameter
+      // (passthroughParam), the block the result points at IS this temporary, and the result carries
+      // it: the statement path frees a discarded result and a binding frees a consumed one. Freeing
+      // the temporary as well is the double free the consumed form of
+      // tests/string_handback_return.test.js exists to catch.
+      const calleeDeclForArg = this.g.fnByName?.get(t.fn) ?? null;
+      const handBackHere = p.lty === 'ptr' && typeName(p.ty) === 'string'
+        && passthroughParam(this.g, calleeDeclForArg) === i
+        && freshStringValue(this.g, null, e.args[i], 0);
+      if (p.lty === 'ptr' && typeName(p.ty) === 'string' && !handBackHere
         && freshStringValue(this.g, null, e.args[i], 0)
-        && nonRetainingBorrowParam(this.g, t.fn, i, 0, new Set(), null, this.g.fnByName?.get(t.fn) ?? null) === true) pendingFrees.push(v.text);
+        && nonRetainingBorrowParam(this.g, t.fn, i, 0, new Set(), null, calleeDeclForArg) === true) pendingFrees.push(v.text);
+      // A CLOSURE WRITTEN INLINE AT A fn PARAMETER, WHEN THE CALLEE ONLY EVER CALLS IT. The literal
+      // allocates its environment block here, at the call, and nothing else owns it: a callee that
+      // only calls the parameter cannot keep it, so the block is this expression's to release once
+      // the call returns. The proof is onlyCalled - every mention of the parameter in the callee's
+      // body is a call target - which refuses a callee that stores it in a field, returns it, or
+      // hands it to another call, so a closure the callee keeps is never freed under it.
+      // The release is ruu_rt_closure_free, not ruu_rt_free: the block carries a flags word and the
+      // cells of what the closure captured, and that helper reads the word before it frees.
+      if (p.lty === 'ptr' && p.ty?.k === 'fn' && v.lty === 'ptr' && e.args[i]?.type === 'Closure') {
+        const pd = calleeDeclForArg?.params?.[i];
+        if (pd && pd.name && calleeDeclForArg?.body && onlyCalled(pd.name, [calleeDeclForArg.body])) pendingClosureFrees.push(v.text);
+      }
       return `${p.lty} ${v.text}`;
-    }).join(', ');
-    const freeTemps = () => { for (const f of pendingFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`); };
+    }).join(', ') + sig.params.map((p, i) => (isWindowParamTy(p.ty) ? `, i64 ${this.windowArgLen(e.args[i], e)}` : '')).join('');
+    const freeTemps = () => {
+      for (const f of pendingFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`);
+      for (const f of pendingClosureFrees) this.ins(`  call void @ruu_rt_closure_free(ptr ${f})`);
+    };
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
       freeTemps();
@@ -14306,9 +14846,16 @@ FnGen.prototype.vecMapFilter = function (e, which) {
   const r = this.reg();
   this.ins(`  ${r} = call ${retLty} ${fp}(ptr ${cv.text}, ${lty} ${arg.text})`);
   if (which === 'map') {
+    // THE RESULT OWNS ITS ELEMENTS, so what lands in a slot has to be a block the Vec may free. When
+    // the closure's tail builds a string, the returned block is the element and storing it is a move.
+    // When it does not - a literal in the body, a parameter, a call the tail analysis cannot see -
+    // the element is copied, because freeing a static pointer crashes and a needless copy only
+    // leaks. The size of that miss is in the commit that introduced this rule.
+    let rv = new V(retLty, r, typeName(fnty.ret), fnty.ret);
+    if (typeName(fnty.ret) === 'string' && !closureTailFresh(this.g, e.args[1])) rv = this.strDup(rv);
     const slot = this.reg();
     this.ins(`  ${slot} = call ptr @ruu_rt_vec_push_slot(ptr ${res})`);
-    this.ins(`  store ${retLty} ${r}, ptr ${slot}`);
+    this.ins(`  store ${retLty} ${rv.text}, ptr ${slot}`);
   } else {
     const keepB = this.block('mf.keep'), nextB = this.block('mf.next');
     this.ins(`  br i1 ${r}, label %${keepB}, label %${nextB}`);
@@ -14790,7 +15337,7 @@ export function assertBranchConditionsDefined(header, body) {
   }
 }
 
-export const llvmInternals = { Generator, ownedFieldsOfType, escapeSummary, summaryDenyLine, bareNameCount, calleeShape, firstNodeWhere, firstUseOfModule, hostShimObject, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
+export const llvmInternals = { Generator, typeKey, keyFromParts, ownedFieldsOfType, escapeSummary, summaryDenyLine, bareNameCount, calleeShape, firstNodeWhere, firstUseOfModule, hostShimObject, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
 
 const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm backend.
 // Mirrors compiler/backend/runtime.js and the interpreter for the subset the backend
@@ -15687,6 +16234,14 @@ __attribute__((export_name("ruu_gc"))) int32_t ruu_gc(const uint32_t* roots, int
   return (int32_t)freed;
 }
 #endif
+// THE POSITION OF THIS LINE IS LOAD-BEARING, and nothing else in the file says so. ruu_xfree's
+// foreign-pointer fallback (ruu_xfree, ~150 lines above) calls libc free for a pointer the arena
+// does not own, and it is only libc free because this #define comes AFTER that function body.
+// Move it above ruu_xfree, or put any free() call before it that ends up inside that function's
+// reach, and the fallback becomes ruu_xfree calling itself: unbounded recursion on every pointer
+// the arena does not own, which on a GC build is every static string handed to a free. Nothing
+// here runs locally - RUU_WASM_GC is opt-in - so the symptom would arrive on a build nobody tests
+// on the way in. tests/gc_free_define_order.test.js pins the order and says why.
 #define free ruu_xfree
 #else
 static void* ruu_xmalloc(size_t n) {
@@ -21002,6 +21557,7 @@ static void* g_gfx_cfg = 0;
 static unsigned int g_fb_tex = 0;
 static int64_t g_fb_tex_w = 0, g_fb_tex_h = 0;
 static void* g_gfx_surf = 0;
+static int g_gfx_surf_gen = 0; // which surface a diagnostic line came from; a recreate makes a new one
 static int64_t g_gfx_w = 0, g_gfx_h = 0;
 // Every surface change bumps this counter. A program cannot detect a re-created surface through
 // ruu_gfx_ready(): ready() brings the surface up itself, so a poll of it always sees 1 and the
@@ -21144,6 +21700,7 @@ static int ruu_gfx_egl_up(void) {
   g_gfx_surf = eglCreateWindowSurface(g_gfx_dpy, c, g_gfx_win, 0);
   if (!g_gfx_surf) { ruu_gfx_egl_fail("eglCreateWindowSurface"); return 0; }
   g_gfx_gen++;
+  g_gfx_surf_gen++;
   ruu_step("gfx: eglMakeCurrent");
   if (eglMakeCurrent(g_gfx_dpy, g_gfx_surf, g_gfx_surf, g_gfx_ctx) != 1) { ruu_gfx_egl_fail("eglMakeCurrent"); eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; return 0; }
   ruu_step("gfx: up");
@@ -21189,35 +21746,57 @@ int64_t ruu_gfx_blit_rect_filtered(int64_t x, int64_t y, int64_t dw, int64_t dh,
 // First-frame diagnostics. A black screen has two very different causes -- no EGL surface at
 // all, or a frame that reached the buffer and never reached the display -- and the device log
 // has to tell them apart without another rebuild. One line per process, on the render thread.
+//
+// WHERE THE SAMPLE IS TAKEN MATTERS MORE THAN WHEN IT IS TAKEN. This used to read one 4x4 block at
+// the framebuffer origin, which in GL is the BOTTOM-LEFT corner of the surface, and an app that
+// paints a band at the top of its surface leaves that corner black while drawing perfectly: arabic
+// run 52112909253 (main 120e84b3) printed nonblack=0 sum=0 for the first frame and for swap #1 at
+// 1080x2123, and that run's own capture has the surface rows below the drawn band pure black - the
+// corner block at surface y 2119..2122 reads 0,0,0 while the middle reads 16,18,26. So a correct
+// frame read as black, and the line could not tell "the program drew and the corner was never
+// painted" from "nothing was drawn at all".
+// The corner is still printed, because a frame that is black everywhere has to be visible as such,
+// and the centre of the frame is printed beside it: the centre is what the program composed. The
+// surface generation number is printed too, so a line taken on a surface that has since been
+// replaced is not read as a line about the surface that is on screen.
 static int g_gfx_diag_frame = 0;
 static int g_gfx_diag_swap_n = 0;
 static void ruu_gfx_diag_sample(const char* what, int n);
+static void ruu_gfx_diag_read4(int x, int y, int* nz, unsigned* sum) {
+  unsigned char px[4 * 4 * 4];
+  for (int i = 0; i < 64; i++) px[i] = 0;
+  glReadPixels(x, y, 4, 4, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, px);
+  int n = 0;
+  unsigned s = 0;
+  for (int i = 0; i < 64; i++) { if (px[i]) n++; s = s * 31u + (unsigned)px[i]; }
+  *nz = n;
+  *sum = s;
+}
 static void ruu_gfx_diag_first_frame(void) {
   if (g_gfx_diag_frame) return;
   g_gfx_diag_frame = 1;
   ruu_gfx_diag_sample("first frame", 0);
-  unsigned char px[4 * 4 * 4];
-  for (int i = 0; i < 64; i++) px[i] = 0;
-  glReadPixels(0, 0, 4, 4, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, px);
-  int nz = 0;
-  unsigned sum = 0;
-  for (int i = 0; i < 64; i++) { if (px[i]) nz++; sum = sum * 31u + (unsigned)px[i]; }
-  char b[160];
-  snprintf(b, sizeof b, "gfx first frame: %lldx%lld px4x4 nonblack=%d sum=%u", (long long)g_gfx_w, (long long)g_gfx_h, nz, sum);
-  __android_log_write(4, "ruu", b);
 }
-// The same 4x4 sample of the buffer that is about to be presented, so the log says what was on
-// screen at each swap. A frame that samples black explains a black screenshot without another
-// rebuild; a frame that samples content and still photographs black points at presentation.
+// The same sample of the buffer that is about to be presented, so the log says what was on screen at
+// each swap. A frame whose centre samples black explains a black screenshot without another rebuild;
+// a frame whose centre samples content and still photographs black points at presentation.
 static void ruu_gfx_diag_sample(const char* what, int n) {
-  unsigned char px[4 * 4 * 4];
-  for (int i = 0; i < 64; i++) px[i] = 0;
-  glReadPixels(0, 0, 4, 4, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, px);
-  int nz = 0;
-  unsigned sum = 0;
-  for (int i = 0; i < 64; i++) { if (px[i]) nz++; sum = sum * 31u + (unsigned)px[i]; }
-  char b[160];
-  snprintf(b, sizeof b, "gfx %s%s%d: %lldx%lld px4x4 nonblack=%d sum=%u", what, n ? " #" : "", n, (long long)g_gfx_w, (long long)g_gfx_h, nz, sum);
+  int w = (int)g_gfx_w;
+  int h = (int)g_gfx_h;
+  int cx = w > 8 ? w / 2 - 2 : 0;
+  int cy = h > 8 ? h / 2 - 2 : 0;
+  int nz_corner = 0;
+  int nz_mid = 0;
+  unsigned sum_corner = 0;
+  unsigned sum_mid = 0;
+  ruu_gfx_diag_read4(0, 0, &nz_corner, &sum_corner);
+  ruu_gfx_diag_read4(cx, cy, &nz_mid, &sum_mid);
+  char label[48];
+  if (n > 0) snprintf(label, sizeof label, "%s #%d", what, n);
+  else snprintf(label, sizeof label, "%s", what);
+  char b[256];
+  snprintf(b, sizeof b, "gfx %s: %dx%d surf#%d corner(0,0) nonblack=%d sum=%u centre(%d,%d) nonblack=%d sum=%u",
+           label, w, h, g_gfx_surf_gen, nz_corner, sum_corner, cx, cy, nz_mid, sum_mid);
   __android_log_write(4, "ruu", b);
 }
 int64_t ruu_gfx_swap(void) {

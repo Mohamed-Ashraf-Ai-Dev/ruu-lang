@@ -1,0 +1,32 @@
+// A binary search tree of int64 with ?Node children, cloned, then grown. The original must be
+// untouched: every walk over a borrowed tree copies out of it, which is this shape at scale.
+struct Node { key: int64, left: ?Node, right: ?Node }
+fn insert(n: ?Node, k: int64) -> ?Node {
+  match n {
+    none => { return Node { key: k, left: none, right: none }; }
+    some(v) => {
+      var node = v;
+      if (k < node.key) { node.left = insert(node.left, k); }
+      else { if (k > node.key) { node.right = insert(node.right, k); } }
+      return node;
+    }
+  }
+}
+fn walk(n: ?Node) {
+  match n {
+    none => { }
+    some(v) => { walk(v.left); print(to_string(v.key)); walk(v.right); }
+  }
+}
+fn main() {
+  var t: ?Node = none;
+  t = insert(t, 4);
+  t = insert(t, 3);
+  t = insert(t, 5);
+  var copy = core::clone(t);
+  print("orig:"); walk(t);
+  print("copy:"); walk(copy);
+  copy = insert(copy, 99);
+  print("orig after:"); walk(t);
+  print("copy after:"); walk(copy);
+}
