@@ -1,0 +1,69 @@
+// scratch fixture: which struct locals are never dropped?
+import ttf;
+import font_data;
+
+struct P { pub n: int32, pub m: int32 }
+struct S { pub data: string }
+var GS: S = S { data: "abcdefghij" };
+struct MM { pub f: ttf::Font }
+struct MM2 { pub f: ttf::Font, pub titles: Vec<string> }
+var M0: MM = MM { f: ttf::parse(binary::zero(0)) };
+var M2: MM2 = MM2 { f: ttf::parse(binary::zero(0)), titles: Vec::new() };
+
+var G: ttf::Font = ttf::parse(binary::zero(0));
+var N: int64 = 3;
+var MODE: int64 = 1;
+
+fn face(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn from_global() -> ttf::Font { let f = G; return f; }
+fn from_global_s() -> S { let f = GS; return f; }
+fn use_ref(f: &ttf::Font) -> int64 { return f.identity; }
+
+fn main() {
+  G = face(font_data::font_b64());
+  M0 = MM { f: G };
+  M2 = MM2 { f: G, titles: Vec::new() };
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < N {
+    if MODE == 1 {
+      let a = G;
+      acc = acc + a.identity;
+    } else if MODE == 2 {
+      let b = from_global();
+      acc = acc + b.identity;
+    } else if MODE == 3 {
+      let p = P { n: 1, m: 2 };
+      acc = acc + (p.n as int64) + (p.m as int64);
+    } else if MODE == 4 {
+      let q = if true { G } else { G };
+      acc = acc + q.identity;
+    } else if MODE == 5 {
+      let a = GS;
+      acc = acc + (string::char_len(a.data) as int64);
+    } else if MODE == 6 {
+      let b = from_global_s();
+      acc = acc + (string::char_len(b.data) as int64);
+    } else if MODE == 9 {
+      let f = G;
+      acc = acc + use_ref(&f);
+    } else if MODE == 10 {
+      let q = if true { M0.f } else { M0.f };
+      acc = acc + q.identity;
+    } else {
+      let r = if true { M2.f } else { M2.f };
+      acc = acc + r.identity;
+    }
+    i += 1;
+  }
+  print("mode " + to_string(MODE) + " iters " + to_string(N) + " acc " + to_string(acc));
+}

@@ -1,0 +1,27 @@
+// The four ways a Vec of structs with an owned field is built. The first two crashed on llvm before
+// this fix - exit 134 with one element, exit 139 with two - because the element's string field was a
+// pointer into a private constant and the element-field walk freed it. The last two were clean, and
+// they are here so a fix that covers only the inline case is caught: the boundary is the test.
+struct E { n: int64, name: string }
+fn main() {
+  // 1. inline literal, one element
+  let a: Vec<E> = Vec::from([E { n: 1, name: "one" }]);
+  print("a=" + to_string(a.len()) + " " + a[0].name + " " + to_string(a[0].n));
+  // 2. inline literal, two elements
+  let b: Vec<E> = Vec::from([E { n: 2, name: "two" }, E { n: 3, name: "three" }]);
+  print("b=" + to_string(b.len()) + " " + b[0].name + " " + b[1].name);
+  // 3. the array bound first
+  let arr = [E { n: 4, name: "four" }];
+  let c: Vec<E> = Vec::from(arr);
+  print("c=" + to_string(c.len()) + " " + c[0].name);
+  // 4. push
+  var d: Vec<E> = Vec::new();
+  d.push(E { n: 5, name: "five" });
+  print("d=" + to_string(d.len()) + " " + d[0].name);
+  // 5. THE SCALAR CASE, beside the owned-field ones on purpose: a Vec<int64> from a literal has no
+  //    per-element block, so the element walk has nothing to free and the boundary is the element
+  //    type, not the literal. Without this row a fix that freed an element field unconditionally
+  //    would look correct on all four shapes above.
+  let e: Vec<int64> = Vec::from([6, 7, 8]);
+  print("e=" + to_string(e.len()) + " " + to_string(e[0]) + " " + to_string(e[2]));
+}

@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// What one drawing call costs, at phone sizes, on whatever machine you are sitting at.
+//
+// WHY THIS IS IN bench/ AND NOT IN AN APP. Three apps in a row have been called "slow" and each
+// time the answer was a different local fix. The drawing path is the language's, not an app's, so
+// the numbers that decide whether it is healthy belong to the language and outlive any app.
+//
+// The row that matters is `round_translucent` against `round_opaque`: the interior of a rounded
+// rect is full cover at any alpha, so the two should cost the same per pixel. When they do not, the
+// opaque interior has a fast path that the translucent one is not taking, and every shadow in every
+// app pays for it - which is exactly the bug this file was written to catch (67 ms -> 3 ms for a
+// six-layer shadow, apps/naql, 26 Dec 2026).
+//
+// Build and run (SHIM_W/SHIM_H are the phone size to measure; 1080x2400 is the app's):
+//   RUU_ZIG=... node bin/ruu.js build bench/draw/microbench.ruu --backend=llvm \
+//     --module-root=engine/gpu --link=fb/shim_env.c --link=apps/naql/host_bridge_stub.c \
+//     --android-gfx --cap=args --out=/tmp/drawbench
+//   SHIM_W=1080 SHIM_H=2400 /tmp/drawbench/program
+//
+// Read it as ratios. The absolute milliseconds are one machine's; the ratio between two calls that
+// touch the same pixels is the language's.
+import gfx;
+
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+
+fn main() {
+  var w: int32 = 0;
+  var h: int32 = 0;
+  unsafe { w = ruu_gfx_width() as int32; h = ruu_gfx_height() as int32; }
+  if w <= 0 || h <= 0 { w = 1080; h = 2400; }
+  var c = gfx::new_canvas(w, h);
+  let white = gfx::rgb(255, 255, 255);
+  let card = gfx::rgb(241, 244, 250);
+  let shade = gfx::rgba(30, 40, 60, 20);
+  let cw = (w * 9) / 10;
+  let ch = h / 6;
+
+  let t0 = os::monotonic_ms();
+  gfx::clear(&mut c, white);
+  let t1 = os::monotonic_ms();
+  gfx::fill_rect(&mut c, 0, 0, w, h, card);
+  let t2 = os::monotonic_ms();
+  gfx::fill_rect(&mut c, w / 20, 100, cw, ch, shade);
+  let t3 = os::monotonic_ms();
+  gfx::fill_round_rect(&mut c, w / 20, 400, cw, ch, 24, card);
+  let t4 = os::monotonic_ms();
+  gfx::fill_round_rect(&mut c, w / 20, 700, cw, ch, 24, shade);
+  let t5 = os::monotonic_ms();
+  gfx::fill_linear_gradient(&mut c, w / 20, 1000, cw, ch, white, card, true);
+  let t6 = os::monotonic_ms();
+  // six translucent layers at falling alpha, which is what a shadow is in this language: there is
+  // no blur primitive, so an app stacks rounded rects and every one of them is the row above.
+  var i = 0;
+  while i < 6 {
+    let a = 4 + i * 6;
+    gfx::fill_round_rect(&mut c, w / 20 - i * 3, 1400 + i * 3, cw + i * 6, ch + i * 6, 24 + i * 3, gfx::rgba(30, 40, 60, a as uint32));
+    i += 1;
+  }
+  let t7 = os::monotonic_ms();
+  print("draw clear=" + to_string(t1 - t0) + " fill_opaque=" + to_string(t2 - t1) + " fill_translucent=" + to_string(t3 - t2) + " round_opaque=" + to_string(t4 - t3) + " round_translucent=" + to_string(t5 - t4) + " gradient=" + to_string(t6 - t5) + " shadow6=" + to_string(t7 - t6) + " size=" + to_string(w) + "x" + to_string(h));
+}

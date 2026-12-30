@@ -1,0 +1,113 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// agents_replay: the client that makes an agent run deterministic, and the reason this library can
+// be tested without a model, a key or a network.
+//
+// Two clients, and they are a pair:
+//   - record_client(session, inner) runs the real client and records the conversation it saw and the
+//     reply it got, one step per model call.
+//   - replay_client(session) answers from the transcript and calls nothing. A replay that diverges -
+//     a different conversation at that step, a step the transcript does not have, a transcript with
+//     steps the run never asked for - fails with the step named, because a replay that tolerated a
+//     mismatch would be a test that passes for the wrong run.
+//
+// The transcript belongs to agent_replay; this module only decides what a model step looks like:
+// kind "model", payload the conversation, result the reply text.
+//
+// ESCAPING, AND WHY IT IS HERE RATHER THAN IN THE FORMAT. A transcript line is
+// `<kind>\t<payload>\t<result>`, and agent_replay refuses a payload or result holding a tab or a
+// newline rather than guessing - which is right for its format. But a model answers in paragraphs,
+// so a format that cannot carry a newline cannot record the thing it exists to record: the first
+// real reply would either truncate the line or diverge on replay, and it would look like a replay
+// bug rather than an encoding one. So this module escapes backslash, tab and newline on the way in
+// and unescapes on the way out, and the round trip is byte-identical - a reply of three paragraphs
+// with a tab in it replays exactly. Escape order matters: the backslash first, or the escapes
+// themselves get escaped twice.
+import agents;
+import agent_replay;
+
+// Backslash first, then tab, then newline: escaping in the other order would escape the escapes.
+pub fn escape(s: string) -> string {
+  var out = "";
+  let cs = string::chars(s);
+  var i: uint64 = 0;
+  while i < cs.len() {
+    let ch = cs[i];
+    if ch == "\\" { out = out + "\\\\"; }
+    else if ch == "\t" { out = out + "\\t"; }
+    else if ch == "\n" { out = out + "\\n"; }
+    else { out = out + ch; }
+    i += 1;
+  }
+  return out;
+}
+
+// One left-to-right pass, so an escaped backslash cannot be read as the start of another escape.
+pub fn unescape(s: string) -> string {
+  var out = "";
+  let cs = string::chars(s);
+  var i: uint64 = 0;
+  while i < cs.len() {
+    let ch = cs[i];
+    if ch == "\\" && i + 1 < cs.len() {
+      let nx = cs[i + 1];
+      if nx == "n" { out = out + "\n"; i += 2; continue; }
+      if nx == "t" { out = out + "\t"; i += 2; continue; }
+      if nx == "\\" { out = out + "\\"; i += 2; continue; }
+    }
+    out = out + ch;
+    i += 1;
+  }
+  return out;
+}
+
+// A reply is more than its text: a turn may also ask for tools, and a replay that dropped the calls
+// would reproduce a conversation the model never had - the loop would see an answer where the model
+// asked a question. So the recorded RESULT is the whole reply as JSON, escaped like any other text,
+// and the replay rebuilds it exactly: text and calls, in order.
+fn encode(r: agents::Reply) -> string {
+  var calls: Vec<JsonValue> = Vec::new();
+  var i: uint64 = 0;
+  while i < r.calls.len() {
+    let ck: Vec<string> = Vec::from(["name", "arguments"]);
+    let cv: Vec<JsonValue> = Vec::from([json::str(r.calls[i].name), json::str(r.calls[i].arguments)]);
+    calls.push(json::obj(ck, cv));
+    i += 1;
+  }
+  let keys: Vec<string> = Vec::from(["text", "calls"]);
+  let vals: Vec<JsonValue> = Vec::from([json::str(r.text), json::arr(calls)]);
+  return core::unwrap_or(json::stringify(json::obj(keys, vals)), "");
+}
+
+fn decode(s: string) -> agents::Reply {
+  let v = core::unwrap_or(json::parse(s), json::null());
+  let text = core::unwrap_or(json::as_string(json::get(v, "text") ?? json::str("")), "");
+  var calls: Vec<agents::ToolCall> = Vec::new();
+  let arr = json::get(v, "calls") ?? json::null();
+  var i: uint64 = 0;
+  let n = core::unwrap_or(json::array_len(arr), 0);
+  while i < n {
+    let one = json::at(arr, i) ?? json::null();
+    let nm = core::unwrap_or(json::as_string(json::get(one, "name") ?? json::str("")), "");
+    let args = core::unwrap_or(json::as_string(json::get(one, "arguments") ?? json::str("")), "");
+    calls.push(agents::ToolCall { name: nm, arguments: args });
+    i += 1;
+  }
+  return agents::reply_calls(text, calls);
+}
+
+pub fn record_client(s: &mut agent_replay::Session, inner: fn(&agents::Conversation) -> Result<agents::Reply>) -> fn(&agents::Conversation) -> Result<agents::Reply> {
+  return |c: &agents::Conversation| -> Result<agents::Reply> {
+    let step = agent_replay::request(s, "model", escape(agents::prompt(c)))?;
+    let r = inner(c)?;
+    let recorded = agent_replay::response(s, step, escape(encode(r)))?;
+    return core::ok(decode(unescape(recorded)));
+  };
+}
+
+pub fn replay_client(s: &mut agent_replay::Session) -> fn(&agents::Conversation) -> Result<agents::Reply> {
+  return |c: &agents::Conversation| -> Result<agents::Reply> {
+    let step = agent_replay::request(s, "model", escape(agents::prompt(c)))?;
+    let recorded = agent_replay::response(s, step, "")?;
+    return core::ok(decode(unescape(recorded)));
+  };
+}

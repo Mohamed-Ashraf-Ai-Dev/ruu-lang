@@ -3,11 +3,18 @@
 // residuals is that directory's README.md.
 //
 // Why these numbers and not "zero": a string literal is a pointer into the program's own data
-// (`@.str`), so a string field owns no block and this backend must never free one. str_path and
-// share therefore stay at 2.00 blocks / 48.00 B per iteration and that is the correct answer, not a
-// missed case: str_path's value is a concat the compiler folds to a static string, and share's
-// value is a parameter that the caller also owns. Freeing either would be a free of read-only data
-// or a double free. Do not "fix" those two rows. nest moved from 1 block of 8 B to 0 on purpose:
+// (`@.str`), so a string field owns no block and this backend must never free one. Freeing either
+// would be a free of read-only data or a double free. Do not "fix" those two rows.
+//
+// WHAT DID MOVE, on 25 Dec, and what did not. str_path went to 0.00 when the return proof stopped
+// refusing a block whose string field owns nothing. share went to 1.00 block / 24.00 B: the caller
+// no longer CLONES the block the callee built, so the two blocks are one, and that one still leaks
+// because the field is a parameter the caller owns and no rule frees the block either. THE FIELD FREE
+// IS STILL REFUSED - the second test below asserts exactly that, and it is the assertion that keeps a
+// double free out - and the clone is gone because a shallow clone never protected the field: it only
+// orphaned the callee's block. share_heap.ruu is the heap-field sibling this fixture could not be:
+// share's field is `"ab" + "c"`, a folded static string, so a wrong field free here would free
+// read-only data and read the same count either way. nest moved from 1 block of 8 B to 0 on purpose:
 // the recursion into the nested field used to return an empty sub-list because the literal that
 // built the inner struct was a move type and the copy-type test alone let the consumer clone it;
 // the ownership mark in compiler/ir/takes.js covers move-type literals too, so the block is freed
@@ -57,7 +64,9 @@ function build(name, iterations, so) {
   assert.equal(r.status, 0, `${name} crashed: ${r.stdout}${r.stderr}`);
   const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
   assert.ok(m, `${name}: no counter line: ${r.stderr}`);
-  return { blocks: Number(m[1]), bytes: Number(m[2]) };
+  // The answer travels with the numbers: a declared-leak row that only reads a rate cannot tell a
+  // running program from one that never executed.
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout.trim() };
 }
 
 function perIteration(name, so) {
@@ -73,8 +82,20 @@ test('a struct field built by the callee costs what the record says per iteratio
     str_lit: { blocks: 0, bytes: 0 },   // a literal is read-only data; nothing to free, block freed
     vec_path: { blocks: 0, bytes: 0 },  // a Vec the callee bound once to Vec::new()
     nest: { blocks: 0, bytes: 0 },      // the inner struct's own block: freed once a move-type literal is owned
-    str_path: { blocks: 2, bytes: 48 }, // no rule: a concat folded to a static string
-    share: { blocks: 2, bytes: 48 },    // no rule: the field takes a parameter the caller owns
+    // Was 2.00 / 48.00, and the reason recorded here was "no rule: a concat folded to a static
+    // string". The fold is right and the leak was somewhere else: 48 B is two 24 B S blocks, the
+    // callee's return value and the caller's clone, and the field held no heap block at all. The
+    // return proof refused the whole callee because a string field was not a scalar, so the caller
+    // cloned a block it could have taken. A string value that owns nothing (a literal, a folded
+    // concatenation, or a local bound once to one of those) no longer refuses the return, and the
+    // row reads 0.00. Measured red at ffec6fd4 and green at the head that carries this line.
+    str_path: { blocks: 0, bytes: 0 },
+    // Was 2.00 / 48.00: two 24 B S blocks, the callee's return value and the caller's clone. The
+    // clone is gone - the caller takes the block the callee built, because a shallow clone never
+    // protected the field, it only orphaned the callee's block - so one block is left and it still
+    // leaks: no rule frees a struct block the binding never hands on, and the field is still refused.
+    // The refusal is what the second test asserts; this number is what is left under it.
+    share: { blocks: 1, bytes: 24 },
     // A string local whose own value is a fresh temporary and whose loop appends to it: the init
     // block is the local's, nobody else has seen it, and the first append copies it into the cell's
     // buffer, so the init block is freed there. One block per iteration is left, which is the append
@@ -129,10 +150,16 @@ test('a struct field built by the callee costs what the record says per iteratio
     // reads 0.00 the leak was fixed, and the row has to be replaced with the reason rather than
     // quietly deleted.
     vec_nested_owned: { blocks: 4, bytes: 112 },
-    // The same shape with a string field built at runtime: the element's string buffer, which the
-    // element walk does not free. Whether the element or the local owns that buffer is the ownership
-    // question share.ruu keeps open, so this is a pin and not a target.
-    vec_string_field: { blocks: 1, bytes: 32 },
+    // The same shape with a string field built at runtime, and it is now 0.00 / 0.00: the element's
+    // string buffer used to be left behind, 1.00 block / 32.00 B an iteration, because the element
+    // walk freed the header and not the buffer. Three things had to be true together and the leak
+    // outlived each of them alone - the string field had to be admitted to the element's field plan
+    // (its type is k:'prim', so the prim continue matched it before the string test could), the push
+    // proof had to stop treating the expression it is proving as an escape from itself, and the
+    // element-FIELD free had to beat the plain element free or the element blocks were freed and
+    // every buffer under them left behind. Totals on the tree that fixed it: 1 block / 4,096 B at
+    // both 2,000 and 4,000 iterations, the single block being the process's own constant.
+    vec_string_field: { blocks: 0, bytes: 0 },
   };
   for (const [name, want] of Object.entries(expected)) {
     const got = perIteration(name, so);
@@ -152,14 +179,80 @@ test('the free path is taken for a literal field and a Vec path, and refused for
     assert.equal(b.status, 0, `${name}: ${b.stdout}${b.stderr}`);
     return b.stderr.split('\n').filter((l) => l.startsWith('[structfree]')).join('\n');
   };
-  for (const name of ['str_lit', 'vec_path', 'nest', 'scalars']) {
+  // str_path joins this list with the return-proof fix: its string field owns nothing, so the callee
+  // built exactly one block and the caller takes it rather than cloning it. share stays below.
+  for (const name of ['str_lit', 'str_path', 'vec_path', 'nest', 'scalars']) {
     assert.match(decisions(name), /free=true/, `${name}: the struct free was not taken:\n${decisions(name)}`);
   }
-  for (const name of ['str_path', 'share']) {
+  for (const name of ['share']) {
     const d = decisions(name);
     assert.match(d, /free=false/, `${name}: the free must stay refused`);
     assert.doesNotMatch(d, /free=true/, `${name}: a free was taken where no rule exists`);
   }
+});
+
+// THE BLOCK FREE AND THE FIELD FREE ARE TWO FACTS, asserted from two different places, because the
+// guard used to read one as the other: a change that separated "the callee built the block" from
+// "which fields that block owns" registered the block free, and this file went red saying the field
+// free had been refused. They are not the same decision and they do not come from the same evidence.
+//
+//   BLOCK   the [structfree] line's own words. A fresh block carries its field plan (`fields=[...]`);
+//           a refused one carries `veto=<reason>` and never `free=true`. The words are asserted, not
+//           the dash that stands in the type slot, because the dash is formatting: a change to it
+//           must not change what the guard believes about ownership.
+//   FIELD   the IR's own free of the field pointer - the three-instruction triple
+//             getelementptr i8, ptr <block>, i64 <slot> / load ptr, ptr <slot> / call void @ruu_rt_free
+//           which is the only thing that can say a field's block was released. heap_field_freed is
+//           the positive control: without it the guard could only ever say "refused" and never show
+//           it can see a free at all.
+test('the block free and the field free are asserted as separate facts', { timeout: 600000 }, () => {
+  requireToolchain();
+  const decisions = (name) => {
+    const d = tempDir();
+    const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(fixtures, `${name}.ruu`), '--backend=llvm', '--emit-ir', `--out=${join(d, 'out')}`],
+      { encoding: 'utf8', env: { ...process.env, RUU_DBG_FIELD: '1' } });
+    assert.equal(b.status, 0, `${name}: ${b.stdout}${b.stderr}`);
+    return b.stderr.split('\n').filter((l) => l.startsWith('[structfree]')).join('\n');
+  };
+  const mainBody = (name) => {
+    const d = tempDir();
+    const b = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', join(fixtures, `${name}.ruu`), '--backend=llvm', '--emit-ir', `--out=${join(d, 'out')}`], { encoding: 'utf8' });
+    assert.equal(b.status, 0, `${name}: ${b.stdout}${b.stderr}`);
+    const ir = readFileSync(join(d, 'out/program.ll'), 'utf8');
+    const at = ir.indexOf('define void @ruuf_main');
+    return ir.slice(at, ir.indexOf('\ndefine ', at + 10));
+  };
+  const FIELD_FREE = /= getelementptr i8, ptr %\w+, i64 \d+\n\s*%\w+ = load ptr, ptr %\w+\n\s*call void @ruu_rt_free\(ptr %\w+\)/;
+  for (const name of ['share', 'share_heap']) {
+    const d = decisions(name);
+    assert.match(d, /veto=no-fresh-return/, `${name}: the BLOCK free must stay refused, and the veto is the word that says so:\n${d}`);
+    assert.doesNotMatch(d, /free=true/, `${name}: a block free was registered where no rule exists:\n${d}`);
+    assert.doesNotMatch(mainBody(name), FIELD_FREE, `${name}: the FIELD free must stay refused, and the IR carries a field free`);
+  }
+  const d = decisions('heap_field_freed');
+  assert.match(d, /fields=\[/, `heap_field_freed: a fresh block must carry its field plan:\n${d}`);
+  assert.match(mainBody('heap_field_freed'), FIELD_FREE, 'heap_field_freed: no field free in the IR, so this guard cannot see one and its "refused" assertions mean nothing');
+});
+
+// share_heap IS A DECLARED LEAK, NOT A FLAT FIXTURE. It was written expecting "flat and alive" and
+// nothing read it, so the fixture's own claim was the thing unasserted - and it has been leaking
+// 2.00 blocks / 31.00 B an iteration while both decisions read as intended. The pin has a floor AND
+// a ceiling, because a declared leak with a floor alone passes when the leak grows, and it carries
+// the owning row so "declared" cannot become "forgotten".
+//   OWNING ROW: todo-01MARYDAFXJAYDHGECZQVGDBZR
+test('share_heap is a declared leak inside its band, and its answer is asserted', { timeout: 600000 }, () => {
+  requireToolchain();
+  const so = shim();
+  const a = build('share_heap', 2000, so), b = build('share_heap', 4000, so);
+  const blocks = (b.blocks - a.blocks) / 2000;
+  const bytes = (b.bytes - a.bytes) / 2000;
+  assert.ok(blocks >= 1.8 && blocks <= 2.2,
+    `share_heap: ${blocks} blocks per iteration, declared 2.00 with a band of 1.8-2.2 (owning row todo-01MARYDAFXJAYDHGECZQVGDBZR)`);
+  assert.ok(bytes >= 28 && bytes <= 34,
+    `share_heap: ${bytes} bytes per iteration, declared 31.00 with a band of 28-34 (owning row todo-01MARYDAFXJAYDHGECZQVGDBZR)`);
+  // The answer is the other half: it is what proves the program ran rather than exited.
+  assert.equal(a.out, 'acc 23780', `share_heap at n=2,000 answered "${a.out}"`);
+  assert.equal(b.out, 'acc 49780', `share_heap at n=4,000 answered "${b.out}"`);
 });
 
 // A Vec local whose element type is not a scalar: the 24-byte header is one allocation with no
@@ -192,8 +285,20 @@ test('a proven-fresh call result is taken, not cloned', { timeout: 600000 }, () 
   for (const name of ['scalars', 'str_lit', 'vec_path']) {
     assert.doesNotMatch(main(name), /ruuh_clone_struct/, `${name}: the caller still clones the callee's block`);
   }
-  for (const name of ['str_path', 'share']) {
-    assert.match(main(name), /ruuh_clone_struct/, `${name}: the clone must stay while the field has no rule`);
+  // str_path left this list with the return-proof fix: its field owns nothing, so the callee's block
+  // is the only block it built and the caller takes it. share left it on 25 Dec for the narrower
+  // reason: the block is the callee's whatever its fields point at, so the caller takes it too, and
+  // what keeps share safe is not the clone - a shallow clone points at the same buffers - but the
+  // REFUSED FIELD FREE, which the test above asserts. A clone here would be a second block with the
+  // same contents and no owner, which is the leak this row used to carry.
+  // RED-PROOF FOR THE FLIP, watched rather than argued: with compiler/backend/llvm.js taken back to
+  // e2c0d671 and these tests left alone, this assertion fails with "share: the caller must take the
+  // callee's block, not clone it" and the IR line `%t36 = call ptr @ruuh_clone_struct$3aS(ptr %t35)`,
+  // while the field-free assertion above it STAYS GREEN. So the polarity of this one moved because
+  // the clone went away, not because the guard was taught to agree with the code, and the two things
+  // it guards - the block and the field - are still separable.
+  for (const name of ['share']) {
+    assert.doesNotMatch(main(name), /ruuh_clone_struct/, `${name}: the caller must take the callee's block, not clone it: the field free is refused separately and the clone protected nothing`);
   }
 });
 

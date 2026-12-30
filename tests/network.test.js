@@ -72,7 +72,7 @@ const expect = () => [
   'ok hello world',
   `ok POST:ping:127.0.0.1:${PORT}:1.0:ruu:text/plain; charset=utf-8:4`,
   'err net::status: HTTP 404',
-  'err net::not_utf8: the body is not valid UTF-8 text without NUL bytes',
+  'err net::not_utf8: the body is not valid UTF-8 text',
   // A plain HTTP server on the port, so the handshake fails: the interpreter and the js backend
   // now speak https through Node's TLS client, and this is what a wrong server looks like.
   `err net::tls: the TLS handshake with 127.0.0.1:${PORT} failed`,

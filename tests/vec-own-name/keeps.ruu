@@ -1,0 +1,24 @@
+// THE OTHER DIRECTION: the reassigned Vec ESCAPES - it is returned to main and read there - so the
+// header the local holds must NOT be freed inside pick. main reads the element it kept; under
+// MALLOC_PERTURB_=165 a freed header reads as 0xA5 and the answer is wrong, so a wrong free exits 3.
+fn mk() -> Vec<int64> {
+  var v: Vec<int64> = Vec::new();
+  v = Vec::new();
+  v.push(7);
+  return v;
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let w = mk();
+    acc = acc + w[0];
+    i += 1;
+  }
+  if acc == 14000 {
+    print("done vec-own-keeps kept");
+    return;
+  }
+  os::exit(3);
+}

@@ -23,6 +23,7 @@ import { VALUE_ONLY } from './value_only.js';
 import { dirname, resolve, relative } from 'node:path';
 import { UnsupportedByBackend } from './errors.js';
 import { takesValue, movesValue } from '../ir/takes.js';
+import { syntaxTypeText } from '../types/types.js';
 import { pipeGone } from './pipe_gone.js';
 
 const CONCURRENCY = readFileSync(new URL('../interpreter/concurrency.js',import.meta.url),'utf8');
@@ -46,6 +47,25 @@ const RUNTIME = RUNTIME_SRC.replace(
 );
 
 // The directory of the file the program came from, for the fs:: sandbox.
+// THE WORKER A CONCURRENCY CALL NAMES, resolved or refused. Every concurrent call names one, so a
+// miss is not "no worker" - and stringifying the miss into the artifact used to write the literal
+// "undefined" into `spawnInt64(import.meta.url,"undefined",...)` and into the module's export list.
+// That compiles, runs, and fails three frames away in the user's program with no mention of the
+// worker that was never compiled. A miss in emission costs a wrong program and shows up as nothing;
+// a miss in a proof costs a leak and shows up as a number. This one is a refusal at the call site,
+// and it names the worker.
+export function workerFnName(fnNames, callNode, worker) {
+  const name = worker == null ? null : fnNames.get(worker);
+  if (!name) {
+    // `callNode` is null at the module's export list, the other place a worker name is pasted into
+    // the artifact and the reason a missed name must never reach workerEntries.
+    const op = callNode?.callee?.segments?.[1] ?? null;
+    const where = op ? `concurrent::${op}` : 'the worker export list';
+    throw new UnsupportedByBackend('js', callNode ?? { type: 'Module' }, `${where} names worker '${worker ?? '(none)'}', which is not a function this program compiles`);
+  }
+  return name;
+}
+
 export function sourceDir(program) {
   if (program.file) return dirname(resolve(program.file));
   const walk = (v) => {
@@ -105,7 +125,7 @@ const CORE = new Set([
   'core::type_name', 'core::clone', 'core::equal', 'core::to_int', 'core::to_float',
   'core::to_bool', 'core::ok', 'core::err', 'core::is_ok', 'core::is_err',
   'core::unwrap_or', 'core::error_code', 'core::error_message', 'core::is_none',
-  'core::or_else', 'reflect::variant_name', 'reflect::field_names',
+  'core::or_else', 'reflect::variant_name', 'reflect::field_names', 'reflect::field_types',
 ]);
 
 function typeName(t) {
@@ -390,10 +410,15 @@ class Generator {
     // net:: reaches only the hosts --net-allow named at build time; none by default.
     {
       const table = {};
+      const typeTable = {};
       for (const [n, info] of (this.env?.structs ?? new Map())) {
-        if (info && info.node && info.node.fields && !info.node.builtin) table[n] = info.node.fields.map((f) => f.name);
+        if (info && info.node && info.node.fields && !info.node.builtin) {
+          table[n] = info.node.fields.map((f) => f.name);
+          typeTable[n] = info.node.fields.map((f) => syntaxTypeText(f.ty));
+        }
       }
       lines.push(`R.setStructFields(${JSON.stringify(table)});`);
+      lines.push(`R.setStructFieldTypes(${JSON.stringify(typeTable)});`);
     }
     lines.push(`R.setCaps(${JSON.stringify(this.caps ?? [])});`);
     lines.push(`R.setNetAllow(${JSON.stringify(this.netAllow ?? [])});`, '');
@@ -419,8 +444,12 @@ class Generator {
         this.invariants.set(it.name, check);
         lines.push(this.invariantFn(it, check));
       } else if (it.type === 'Const') {
-        this.consts.set(it.name, this.names.get('c_', it.name));
-        lines.push(`const ${this.consts.get(it.name)} = ${this.expr(it.value)};`);
+        // Resolved ONCE and used from the local: the table was written on the line above and then
+        // read back inside the emitted text, which is two chances for the two to disagree and a
+        // lookup whose miss would have become `const undefined = ...` in the artifact.
+        const constName = this.names.get('c_', it.name);
+        this.consts.set(it.name, constName);
+        lines.push(`const ${constName} = ${this.expr(it.value)};`);
       }
     }
     for (const it of fns) {
@@ -430,10 +459,20 @@ class Generator {
     this.hasAtomic = program.items.some((it) => it.type === 'Fn' && hasAtomicBlock(it.body));
     for (const f of fns) lines.push(this.fn(f));
     const globalInits=program.items.filter(it=>it.type==='GlobalVar');
-    if(globalInits.length){lines.push('function $initGlobals(){');for(const it of globalInits)lines.push(`${this.names.globals.get(it.name)}=R.clone(${this.expr(it.value)});${this.names.globalReady.get(it.name)}=true;`);lines.push('}');}
+    if(globalInits.length){lines.push('function $initGlobals(){');for(const it of globalInits){
+      // A global reaches the artifact only if BOTH emitted names resolved. They are set together in
+      // the header loop, so a miss in one is a miss in the other - but that is a fact about the
+      // header loop, not about this line, and a miss here emits `undefined=R.clone(...)`.
+      const gid=this.names.globals.get(it.name),grid=this.names.globalReady.get(it.name);
+      if(!gid||!grid)throw new UnsupportedByBackend('js',it,`global '${it.name}' has no emitted name or ready flag`);
+      lines.push(`${gid}=R.clone(${this.expr(it.value)});${grid}=true;`);
+    }lines.push('}');}
     if(this.names.hasConcurrency){
       lines.unshift("import {spawnInt64,atomicBool,cloneAtomicBool,atomicLoadBool,atomicStoreBool,atomicSwapBool,atomicCompareSwapBool,mutexTryUpdate,channelString,sendString,recvString,trySendString,tryRecvString,cloneSenderString,closeSenderString,closeReceiverString,channelBytes,sendBytes,recvBytes,trySendBytes,tryRecvBytes,cloneSenderBytes,closeSenderBytes,closeReceiverBytes,joinInt64,channelInt64,sendInt64,recvInt64,closeSender,closeReceiver,atomicInt64,cloneAtomic,atomicLoad,atomicStore,atomicAdd,mutexInt64,cloneMutex,mutexUpdate,lazyInt64,awaitInt64,sleepInt64,startInt64,taskResult,cancelTask,cloneSender,trySendInt64,tryRecvInt64} from './ruu-concurrency.mjs';", "import {workerData} from 'node:worker_threads';");
-      for(const name of this.names.workerEntries??[])lines.push(`export {${this.fnNames.get(name)} as ${this.fnNames.get(name)}};`);
+      // A WORKER NAME REACHES THE EXPORT LIST ONLY IF IT RESOLVES. This line pasted whatever the
+      // lookup returned, so a name that missed anywhere upstream became `export {undefined as
+      // undefined}` in the artifact - a module exporting nothing under a name nothing can refer to.
+      for(const name of this.names.workerEntries??[]){const workerName=workerFnName(this.fnNames,null,name);lines.push(`export {${workerName} as ${workerName}};`);}
     }
     lines.push(this.vtables());
     const main = this.names.get('f_', 'main');
@@ -693,7 +732,7 @@ class Generator {
   }
 
   forLines(s) {
-    if (s.iterKind === 'vec' || s.iterKind === 'array') return this.forOverCollection(s);
+    if (s.iterKind === 'vec' || s.iterKind === 'array' || s.iterKind === 'bytes') return this.forOverCollection(s);
     if (s.iterKind !== 'range') throw new UnsupportedByBackend('js', s, 'only `for x in a..b` and `for x in <collection>` are in this backend yet');
     const it = s.iter;
     if (it.type !== 'Range') throw new UnsupportedByBackend('js', it, 'the loop iterates something that is not a range');
@@ -721,7 +760,12 @@ class Generator {
   forOverCollection(s) {
     const pad = this.pad();
     const it = this.tmp('it'), el = this.tmp('el');
-    const src = s.iterKind === 'array'
+    // A bytes value is a Uint8Array in this runtime, and its elements are numbers, so the loop
+    // variable is built with BigInt: every integer in this backend is a BigInt.
+    const isBytes = s.iterKind === 'bytes';
+    const src = isBytes
+      ? `R.deref(${this.expr(s.iter)})`
+      : s.iterKind === 'array'
       ? `[...R.deref(${this.expr(s.iter)})]`
       : `R.deref(${this.expr(s.iter)}).$vec.slice()`;
     const outer = this.scope;
@@ -730,7 +774,7 @@ class Generator {
     const lines = [`${pad}{`];
     lines.push(`${pad}  const ${it} = ${src};`);
     lines.push(`${pad}  for (const ${el} of ${it}) {`);
-    lines.push(`${pad}    const ${v} = R.clone(${el});`);
+    lines.push(`${pad}    const ${v} = ${isBytes ? `BigInt(${el})` : `R.clone(${el})`};`);
     lines.push(...this.bodyLines(s.body, false).map((l) => `  ${l}`));
     lines.push(`${pad}  }`);
     lines.push(`${pad}}`);
@@ -987,13 +1031,28 @@ class Generator {
             const test = this.patternTest(a, subject, own);
             const ids = new Map(names(a).map((n) => [n, this.scope.get(n).id]));
             const rhs = new Map(own.map((b) => { const m = /^const (\S+) = ([\s\S]*);$/.exec(b); return [m[1], m[2]]; }));
-            return { test, byName: new Map([...ids].map(([n, id]) => [n, rhs.get(id)])) };
+            // Checked HERE, where the map is built, rather than where it is pasted into the match
+            // chain: a binding whose alternative produced no right-hand side would have reached the
+            // emitted text as the string "undefined", which is a program that compiles.
+            const byName = new Map();
+            for (const [n, id] of ids) {
+              const rhsText = rhs.get(id);
+              if (rhsText === undefined) throw new UnsupportedByBackend('js', a, `alternative '${n}' binds a name with no emitted value`);
+              byName.set(n, rhsText);
+            }
+            return { test, byName };
           });
           const last = perAlt[perAlt.length - 1];
           for (const [n] of last.byName) {
             const id = this.scope.get(n).id;
             let chain = 'undefined';
-            for (let i = perAlt.length - 1; i >= 0; i--) chain = i === perAlt.length - 1 ? perAlt[i].byName.get(n) : `(${perAlt[i].test}) ? ${perAlt[i].byName.get(n)} : ${chain}`;
+            for (let i = perAlt.length - 1; i >= 0; i--) {
+              // Bound before it is used, so the value in the chain is one this loop read and checked
+              // rather than a second lookup whose miss would paste "undefined" into the artifact.
+              const altRhs = perAlt[i].byName.get(n);
+              if (altRhs === undefined) throw new UnsupportedByBackend('js', m, `alternative binds '${n}' with no emitted value`);
+              chain = i === perAlt.length - 1 ? altRhs : `(${perAlt[i].test}) ? ${altRhs} : ${chain}`;
+            }
             binds.push(`const ${id} = ${chain};`);
           }
           return `(${perAlt.map((a) => a.test).join(' || ')})`;
@@ -1095,7 +1154,14 @@ class Generator {
       const name = e.segments[0];
       const local = this.scope.get(name);
       if (local) return local.num ? `BigInt(${local.id})` : local.id;
-      if(this.names.globals?.has(name))return `R.globalRead(${this.names.globals.get(name)},${JSON.stringify(name)},${this.where(e)},${this.names.globalReady.get(name)})`;
+      if(this.names.globals?.has(name)){
+        // THE NEAR-GUARD: `globals.has(name)` is not `globalReady.has(name)`. The two names are set
+        // together, so a miss in one is a miss in the other - but that is a fact about the header
+        // loop, not about this line, and the second lookup reached the artifact unguarded.
+        const gid=this.names.globals.get(name),grid=this.names.globalReady.get(name);
+        if(!grid)throw new UnsupportedByBackend('js',e,`global '${name}' has a value name but no ready flag`);
+        return `R.globalRead(${gid},${JSON.stringify(name)},${this.where(e)},${grid})`;
+      }
       if (this.consts.has(name)) return this.consts.get(name);
       // A named function used as a value: `apply(double, 21)`.
       const fn = this.fnNames.get(e.instance ?? name);
@@ -1285,12 +1351,13 @@ class Generator {
       if(this.names.html)throw new UnsupportedByBackend('js',e,'concurrent workers require Node worker_threads; browser workers are not implemented');
       this.names.hasConcurrency=true;
       if(e.callee.segments[1].startsWith('spawn_')){
-        const worker=e.concurrentWorker??e.args[0].segments[0];
+        const worker=e.concurrentWorker??e.args[0]?.segments?.[0];
+        const workerName=workerFnName(this.fnNames,e,worker);
         (this.names.workerEntries??=new Set()).add(worker);
-        return `spawnInt64(import.meta.url,${JSON.stringify(this.fnNames.get(worker))},${this.expr(e.args[1])},null,${JSON.stringify(({spawn_sender_int64:'sender',spawn_receiver_int64:'receiver',spawn_atomic_int64:'atomic',spawn_mutex_int64:'mutex',spawn_atomic_bool:'atomicbool',spawn_string:'string',spawn_bytes:'bytes',spawn_sender_string:'sender',spawn_receiver_string:'receiver',spawn_sender_bytes:'sender',spawn_receiver_bytes:'receiver'})[e.callee.segments[1]]??'int64')})`;
+        return `spawnInt64(import.meta.url,${JSON.stringify(workerName)},${this.expr(e.args[1])},null,${JSON.stringify(({spawn_sender_int64:'sender',spawn_receiver_int64:'receiver',spawn_atomic_int64:'atomic',spawn_mutex_int64:'mutex',spawn_atomic_bool:'atomicbool',spawn_string:'string',spawn_bytes:'bytes',spawn_vec_int64:'vec_int64',spawn_sender_string:'sender',spawn_receiver_string:'receiver',spawn_sender_bytes:'sender',spawn_receiver_bytes:'receiver'})[e.callee.segments[1]]??'int64')})`;
       }
       const op={atomic_bool:'atomicBool',clone_atomic_bool:'cloneAtomicBool',atomic_load_bool:'atomicLoadBool',atomic_store_bool:'atomicStoreBool',atomic_swap_bool:'atomicSwapBool',atomic_compare_swap_bool:'atomicCompareSwapBool',mutex_try_update:'mutexTryUpdate',channel_string:'channelString',send_string:'sendString',recv_string:'recvString',try_send_string:'trySendString',try_recv_string:'tryRecvString',clone_sender_string:'cloneSenderString',close_sender_string:'closeSenderString',close_receiver_string:'closeReceiverString',channel_bytes:'channelBytes',send_bytes:'sendBytes',recv_bytes:'recvBytes',try_send_bytes:'trySendBytes',try_recv_bytes:'tryRecvBytes',clone_sender_bytes:'cloneSenderBytes',close_sender_bytes:'closeSenderBytes',close_receiver_bytes:'closeReceiverBytes',clone_sender:'cloneSender',try_send_int64:'trySendInt64',try_recv_int64:'tryRecvInt64',start_int64:'startInt64',task_result:'taskResult',cancel_task:'cancelTask',sleep_int64:'sleepInt64',atomic_int64:'atomicInt64',clone_atomic:'cloneAtomic',atomic_load:'atomicLoad',atomic_store:'atomicStore',atomic_add:'atomicAdd',mutex_int64:'mutexInt64',clone_mutex:'cloneMutex',mutex_update:'mutexUpdate',join_int64:'joinInt64',channel_int64:'channelInt64',send_int64:'sendInt64',recv_int64:'recvInt64',close_sender:'closeSender',close_receiver:'closeReceiver'}[e.callee.segments[1]];
-      const args=(e.callee.segments[1]==='mutex_update'||e.callee.segments[1]==='mutex_try_update')?`R.deref(${this.expr(e.args[0])}),${this.fnNames.get(e.concurrentWorker)}`:e.args.map(a=>`R.deref(${this.expr(a)})`).join(',');
+      const args=(e.callee.segments[1]==='mutex_update'||e.callee.segments[1]==='mutex_try_update')?`R.deref(${this.expr(e.args[0])}),${workerFnName(this.fnNames,e,e.concurrentWorker)}`:e.args.map(a=>`R.deref(${this.expr(a)})`).join(',');
       return `(() => {try{return ${op}(${args});}catch(error){R.trap('concurrency',error.message,${this.where(e)});}})()`;
     }
     if (e.optional) {
@@ -1433,7 +1500,14 @@ class Generator {
       return `${callee}(${args.join(', ')})`;
     }
     if (t.fn) {
-      const args = e.args.map((a) => this.take(a, this.expr(a))).join(', ');
+      const calleeParams = this.env?.fns?.get(t.fn)?.params;
+      const args = e.args.map((a, i) => {
+        const pt = calleeParams?.[i]?.ty;
+        // A `[uint8]` window takes a string's BYTES, converted once here.
+        if (pt && pt.k === 'array' && pt.len === null && pt.elem && pt.elem.k === 'prim' && pt.elem.name === 'uint8'
+          && a.ty && a.ty.k === 'prim' && a.ty.name === 'string') return `R.toBytes(${this.expr(a)})`;
+        return this.take(a, this.expr(a));
+      }).join(', ');
       // Split at the last '::' outside any <...>, so 'Result<lib::Db>::Ok' is ('Result<lib::Db>', 'Ok') and 'mod::Shape::Circle' is ('mod::Shape', 'Circle').
       const fnText = String(t.fn);
       let depth = 0, cut = -1;
@@ -1512,11 +1586,17 @@ class Generator {
 
   // A reference to a place, as the runtime models it.
   lend(n) {
+    // A reference to a PRIMITIVE carries its own type name as the tag, for the same reason borrow()
+    // does: tagOf can read a struct's name off the value but a primitive is a bare number, so `&n`
+    // handed on as a trait object dispatched with a null tag and trapped. R.ref already takes the tag
+    // as its third argument.
+    const ptag = n.ty && n.ty.k === 'prim' ? String(typeName(n.ty) ?? '') : '';
+    const ptagArg = ptag ? `, ${JSON.stringify(ptag)}` : '';
     if (n.type === 'Path') {
       const hit = this.scope.get(n.segments[0]);
       if (hit && hit.ref) return hit.id;
       const v = this.place(n);
-      return `R.ref(() => ${v}, ($x) => { ${v} = $x; })`;
+      return `R.ref(() => ${v}, ($x) => { ${v} = $x; }${ptagArg})`;
     }
     if (n.type === 'Field') {
       const obj = n.object.ty && n.object.ty.k === 'ref' ? `R.deref(${this.expr(n.object)})` : this.expr(n.object);
@@ -1530,13 +1610,20 @@ class Generator {
     if (n.type === 'Unary' && n.op === '*') return this.expr(n.operand);
     // `&5` or `&make()`: a reference to a temporary, which lives as long as the reference.
     const tmp = this.tmp('tmp');
-    return `(() => { let ${tmp} = ${this.expr(n)}; return R.ref(() => ${tmp}, ($x) => { ${tmp} = $x; }); })()`;
+    return `(() => { let ${tmp} = ${this.expr(n)}; return R.ref(() => ${tmp}, ($x) => { ${tmp} = $x; }${ptagArg}); })()`;
   }
 
   borrow(e) {
+    // A reference to a PRIMITIVE carries its own type name as the tag. tagOf reads a struct's or an
+    // enum's name off the value itself, so a struct reference needs none; a primitive is a bare number
+    // and carries nothing, which is why `&n as &Show` dispatched with a null tag and trapped with
+    // "no implementation of 'show' for 'this value'" - the one form the checker's E0602 recommends.
+    // R.ref already takes the tag as its third argument; this is passing what was always available.
+    const otag = e.operand.ty && e.operand.ty.k === 'prim' ? String(typeName(e.operand.ty) ?? '') : '';
+    const tagArg = otag ? `, ${JSON.stringify(otag)}` : '';
     if (e.operand.type === 'Path') {
       const v = this.place(e.operand);
-      return `R.ref(() => ${v}, ($x) => { ${v} = $x; })`;
+      return `R.ref(() => ${v}, ($x) => { ${v} = $x; }${tagArg})`;
     }
     return this.lend(e.operand);
   }

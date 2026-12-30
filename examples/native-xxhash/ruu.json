@@ -1,0 +1,20 @@
+{
+  "name": "native_xxhash",
+  "version": "1.0.0",
+  "entry": "main.ruu",
+  "native": {
+    "xxhash": {
+      "sources": [
+        "xxhash.c"
+      ],
+      "include": [
+        "."
+      ],
+      "files": {
+        "xxhash.c": "xxhash.c",
+        "xxhash.h": "xxhash.h"
+      }
+    }
+  },
+  "dependencies": {}
+}

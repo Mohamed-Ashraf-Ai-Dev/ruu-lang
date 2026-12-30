@@ -1,3 +1,7 @@
+// RATIO-GAP: it runs at ratio 1. What it measures is that the js and wasm backends produce the same
+// PNG for the same scene, and the ratio is the axis the two are not compared on: a defect that both
+// backends share would pass here at any ratio. The scene it uses is run at 1, 2, 3 and 1.5 by
+// tests/canvas_sink_pixels.test.js, which is where the ratio is a dimension rather than a constant.
 // js vs wasm: the same canvas scene, built for both backends, run in headless Chrome, must
 // produce the same PNG (compared byte for byte) and not a blank one. Each scene prints its
 // canvas as a PNG data URL. Needs zig (RUU_ZIG) and google-chrome; skips when missing.
@@ -9,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
+import { dumpPageWhenReady } from './_chrome_page.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const cli = join(root, 'bin', 'ruu.js');
@@ -16,15 +21,22 @@ const have = (cmd, args) => { try { execFileSync(cmd, args, { stdio: 'ignore' })
 const zig = process.env.RUU_ZIG ? have(process.env.RUU_ZIG, ['version']) : have('zig', ['version']);
 const chrome = have('google-chrome', ['--version']);
 
-const render = (src, backend) => {
+// WHY THIS NO LONGER USES --dump-dom. The budget was a wall-clock guess, and the page reaches its
+// output through an off-thread wasm compile and instantiate, which consume no virtual time - so the
+// dump could land before the program had run at all. Run 50107004851 lane 3 is exactly that: this
+// file's first scene failed with `wasm: no PNG in output: ` and an empty box, while the same file ran
+// 3/3 in 31.7 s on the same tree forty minutes earlier. tests/_chrome_page.mjs waits for the marker
+// the page itself sets, which is the completion signal rather than a guess at one.
+const render = async (src, backend) => {
   const out = mkdtempSync(join(tmpdir(), 'ruu-pd-'));
   const b = spawnSync(process.execPath, [cli, 'build', join(root, src), `--backend=${backend}`, '--target=html', `--out=${out}`], { encoding: 'utf8' });
   assert.equal(b.status, 0, b.stderr + b.stdout);
-  const r = spawnSync('google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--virtual-time-budget=8000', '--dump-dom', 'file://' + join(out, 'program.html')], { encoding: 'utf8', maxBuffer: 64 << 20 });
-  const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(r.stdout);
+  const r = await dumpPageWhenReady('file://' + join(out, 'program.html'), { deadlineMs: 30000 });
+  const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(r.html);
   const text = (m ? m[1] : '').replace(/<[^>]+>/g, '');
   const u = /PNG data:image\/png;base64,([A-Za-z0-9+/=]+)/.exec(text);
-  assert.ok(u, `${backend}: no PNG in output: ${text.slice(0, 300)}`);
+  assert.ok(u, `${backend}: no PNG in output: ${text.slice(0, 300)}; page ready=${r.ready} after ${r.elapsedMs} ms` +
+    `${r.boot ? `, boot "${r.boot}"` : ''}${r.error ? `, error ${r.error}` : ''}`);
   return Buffer.from(u[1], 'base64');
 };
 
@@ -52,8 +64,8 @@ const decode = (png) => {
 };
 
 for (const [name, src] of [['A clip, gradients, transforms, text shadow', 'examples/canvas/diff_a.ruu'], ['B text and shadows', 'examples/canvas/diff_b.ruu'], ['C pattern, images, conic gradient, skew', 'examples/canvas/diff_c.ruu']]) {
-  test(`canvas pixel diff js vs wasm: ${name}`, { skip: !(zig && chrome), timeout: 120000 }, () => {
-    const js = render(src, 'js'), wasm = render(src, 'wasm');
+  test(`canvas pixel diff js vs wasm: ${name}`, { skip: !(zig && chrome), timeout: 120000 }, async () => {
+    const js = await render(src, 'js'), wasm = await render(src, 'wasm');
     const a = decode(js), b = decode(wasm);
     assert.equal(a.w, 480); assert.equal(a.h, 320);
     assert.deepEqual([b.w, b.h], [480, 320]);

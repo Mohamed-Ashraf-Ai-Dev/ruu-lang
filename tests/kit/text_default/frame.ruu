@@ -1,0 +1,56 @@
+// frame: the text path alone, for the allocation instrument. Twelve labels - six Arabic, six
+// Latin - with no background, no radius and no shadow, so a site here is the text path and not a
+// rounded-rect scan. Built twice by tests/text_default.test.js, at two iteration counts, and
+// subtracted: (total at 2N - total at N) / N is the per-frame cost of drawing the labels.
+import kit;
+import kittext;
+import kitdraw;
+import gfx;
+import comp;
+import ttf;
+import font_data;
+
+var ITERS: int64 = 12;
+const W: int64 = 1080;
+const H: int64 = 2400;
+
+fn face(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn screen(t: &kit::Theme) -> kit::Box {
+  var root = kit::box_col(24, kit::pad(48));
+  root.main_size = kit::fill(1);
+  root.cross_size = kit::fill(1);
+  var i: int64 = 0;
+  while i < 6 {
+    kit::add(&mut root, kit::themed_leaf(t, "الرصيد الحالي", kit::hug(), kit::hug()));
+    kit::add(&mut root, kit::themed_leaf(t, "Balance 1,450.75", kit::hug(), kit::hug()));
+    i += 1;
+  }
+  return root;
+}
+
+fn main() {
+  let t = kit::dark();
+  let amiri = face(font_data::font_b64());
+  let m = kittext::shaped_metrics(amiri, amiri, 42, 60);
+  var root = screen(&t);
+  kittext::apply(&mut root, &m);
+  kit::layout(&mut root, W, H);
+  var c = gfx::new_canvas(W as int32, H as int32);
+  var imgs: Vec<comp::Img> = Vec::new();
+  var i: int64 = 0;
+  while i < ITERS {
+    gfx::clear(&mut c, gfx::rgb(18, 18, 18));
+    kitdraw::draw(&root, &mut c, &imgs);
+    i += 1;
+  }
+  print("frames " + to_string(ITERS) + " leaves " + to_string(root.children.len()));
+}

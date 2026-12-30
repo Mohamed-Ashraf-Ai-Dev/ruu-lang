@@ -1,3 +1,6 @@
+// RATIO-GAP: it builds the playable demo for the browser path and runs the physics on the interpreter
+// and the native backends, comparing numbers rather than pixels. The page is built, not drawn: nothing
+// reads a canvas back, so a ratio-dependent pixel defect is outside what it can see.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';

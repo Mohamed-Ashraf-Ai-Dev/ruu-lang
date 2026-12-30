@@ -4,7 +4,7 @@
 // else exits non-zero instead of pretending.
 
 import { readFileSync, writeSync, writeFileSync, mkdirSync, chmodSync, existsSync, statSync } from 'node:fs';
-import { join, dirname, resolve, basename, relative } from 'node:path';
+import { join, dirname, resolve, basename, relative, isAbsolute } from 'node:path';
 import { runTestsFile, loadFile, Trap, CheckFailed, MissingMain, setFsRoot, setNetAllow, setCaps, setProgramArgs, ProgramExit, pipeSink } from '../compiler/interpreter/interpreter.js';
 import { runIrFile, compileFileToIr } from '../compiler/ir/run.js';
 import { printIr } from '../compiler/ir/print.js';
@@ -12,6 +12,7 @@ import { LexError } from '../compiler/lexer/lexer.js';
 import { ParseError } from '../compiler/parser/parser.js';
 import { describeInternalError, installCrashHandlers, writeCrashReport, exitAfterDrain } from '../compiler/tools/internal-error.js';
 import { getBackend, listBackends, BackendError } from '../compiler/backend/index.js';
+import { BackendEnvironmentRefusal } from '../compiler/backend/errors.js';
 import { SURFACE_BY_TARGET } from '../compiler/modules/loader.js';
 import { PackageError, renderPackageError } from '../compiler/package/errors.js';
 import { addDependency, findProjectRoot, importChecker, prepareEntry, removeDependency, relock, verifyProject, renderTree } from '../compiler/package/project.js';
@@ -150,7 +151,7 @@ const FLAGS = {
     '--fs-root', '--cap', '--net-allow', '--module-root', '--registry', '--rev', '--name', '--port',
     '--package', '--icon', '--permission', '--type', '--keystore', '--key-alias', '--keystore-pass-file',
     '--version-code', '--version-name', '--cn', '--alias', '--test-steps', '--test-timeout-ms',
-    '--links', '--queries', '--soft-input'],
+    '--links', '--queries', '--soft-input', '--c', '--symbols', '--symbol'],
   // exact spellings that carry their value in the flag itself
   literal: ['--emit-ir=raw'],
 };
@@ -322,6 +323,13 @@ function fail(file, e) {
     // file, instead of reporting a compiler bug.
     console.error(`${file}: error[E-MAIN]: ${e.message}`);
     console.error('  a program needs fn main() before it can be run or built');
+  } else if (e instanceof BackendEnvironmentRefusal) {
+    // A refusal about the MACHINE, not about the program: the toolchain, a flag or a target is
+    // missing, and there is no line in the program to point at. It carries its own code so the
+    // reader can tell it from a refusal about his code without reading the sentence - the two call
+    // for opposite actions. No position is printed, because inventing one would send him to a line
+    // that has nothing wrong with it.
+    console.error(`${file}: error[E-BACKEND-ENV]: ${e.message}`);
   } else if (e instanceof BackendError) {
     const where = e.line ? `${e.line}:${e.col}: ` : '';
     console.error(`${file}:${where}error[E-BACKEND]: ${e.message}`);
@@ -448,8 +456,30 @@ async function capabilityErrors(file, modules) {
 
 try {
   if (cmd === 'add') {
-    if (!file) usage();
     const root = findProjectRoot(process.cwd());
+    // --c: one command that adds an existing C library. The library is the positional argument
+    // (a name or the path of a .a), the symbols come from --symbols=<file> or repeated
+    // --symbol='name: ret(types)'. Everything it does is written down in ruu.json, so a later
+    // build needs no flags.
+    const cLib = flagValue('--c');
+    if (cLib !== null) {
+      const { addCLibrary } = await import('../compiler/package/cbind.js');
+      const binding = flagValue('--symbols');
+      const symbols = argv.filter((a) => a.startsWith('--symbol=')).map((a) => a.slice(9));
+      if (binding === null && !symbols.length) {
+        console.error("ruu add --c: name the symbols to bind, with --symbols=<file> or --symbol='crc32: uint64(crc: uint64, buf: bytes(len), len: uint32)'");
+        console.error('  a binding file has one line per symbol: "zlibVersion: borrowed string()". See docs/NATIVE.md.');
+        process.exit(2);
+      }
+      try {
+        addCLibrary(root, cLib, { binding, symbols, name: flagValue('--name'), log: (m) => console.log(m) });
+      } catch (e) {
+        if (e instanceof PackageError) { console.error(`ruu add --c: ${e.message}`); for (const n of e.notes ?? []) console.error(`  ${n}`); process.exit(1); }
+        throw e;
+      }
+      await exitAfterDrain(0);
+    }
+    if (!file) usage();
     if (!root) {
       console.error('ruu add: no ruu.json here or in a parent directory');
       process.exit(1);
@@ -672,22 +702,25 @@ try {
     if (!appFile) { console.error('usage: ruu build android <app.ruu|project.zip> --package=<pkg> [--name=<label>] [--icon=<icon.png>] [--permission=<p> ...] [--type=debug-apk|release-apk|release-aab] [--keystore=<path>] [--key-alias=<a>] [--keystore-pass-file=<path>] [--no-fullscreen] [--report-gate] [--full-bleed] [--version-code=N] [--version-name=S] [--net-allow=host,...] [--links=scheme://host,...] [--queries=pkg,...] [--allow-backup|--no-allow-backup] [--large-heap] [--soft-input=<mode>] [--link=<lib>] [--out=<dir>]'); process.exit(2); }
     if (appFile.endsWith('.zip')) {
       const { buildProjectZip } = await import('../compiler/backend/apk/project.js');
+      const { builtLine } = await import('../compiler/backend/apk/build_android.js');
       try {
         const r = await buildProjectZip({
           zipPath: appFile, type: flagValue('--type'), outDir: flagValue('--out') ?? 'build',
           keystorePath: flagValue('--keystore'), keyAlias: flagValue('--key-alias'), passFile: flagValue('--keystore-pass-file'),
+          lto: flags.has('--lto'),
           links: listFlags('--links'), queries: listFlags('--queries'),
           compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed'), log: (m) => console.log(m),
         });
         // writeSync, not console.log: process.exit() does not wait for a piped stdout to flush, so
         // the two lines that name the artifact - the whole point of a build - were the first to be
         // lost when the command ran with its output captured. A build that writes an APK and does
-        // not say where is an answer nobody can use.
-        writeSync(1, `apk built: ${r.outPath}\nsha256 ${r.sha256}\n`);
+        // not say where is an answer nobody can use. The word comes from builtLine, so a bundle says
+        // aab: a --type=release-aab build used to announce "apk built: <path>.aab".
+        writeSync(1, builtLine(r));
         await exitAfterDrain(0);
       } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
     }
-    const { buildAndroid } = await import('../compiler/backend/apk/build_android.js');
+    const { buildAndroid, builtLine } = await import('../compiler/backend/apk/build_android.js');
     let perms = argv.filter((a) => a.startsWith('--permission=')).map((a) => a.slice(13));
     try {
       // A ruu.json beside the entry file is the app's manifest; a flag on the command line wins over it.
@@ -709,6 +742,7 @@ try {
         orientation: bm?.orientation, minSdk: bm?.minSdk, targetSdk: bm?.targetSdk,
         type: flagValue('--type') ?? bm?.type ?? undefined, fullscreen: argv.includes('--no-fullscreen') ? false : (bm?.fullscreen ?? true), keystorePath: flagValue('--keystore') ?? (bm?.keystore ? join(bdir, bm.keystore) : undefined), keyAlias: flagValue('--key-alias') ?? bm?.keyAlias ?? undefined,
         passFile: flagValue('--keystore-pass-file') ?? (bm?.keystorePassFile ? join(bdir, bm.keystorePassFile) : undefined), outDir: flagValue('--out') ?? undefined,
+        lto: flags.has('--lto'),
         links: [...(bm?.links ?? []), ...listFlags('--links')], queries: [...(bm?.queries ?? []), ...listFlags('--queries')],
         // android:allowBackup and android:largeHeap are opt-in and android:windowSoftInputMode is a
         // value, so each flag only sets what it names; the manifest keeps the platform default otherwise.
@@ -722,8 +756,9 @@ try {
         splash: bm?.splash ? { color: bm.splash.color, iconPath: bm.splash.icon ? join(bdir, bm.splash.icon) : null } : null,
         compileFileToIr, getBackend, projectFor, capabilityErrors, loadFile, capList, netAllow: netAllowList(), link: argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7)), gate: argv.includes('--report-gate'), fullBleed: argv.includes('--full-bleed') || !!bm?.fullBleed, log: (m) => console.log(m),
       }));
-      // See the note above: a synchronous write before exit, or the lines are lost to the pipe.
-      writeSync(1, `apk built: ${r.outPath}\nsha256 ${r.sha256}\n`);
+      // See the note above: a synchronous write before exit, or the lines are lost to the pipe, and
+      // the word is builtLine's so an AAB is called an AAB.
+      writeSync(1, builtLine(r));
       await exitAfterDrain(0);
     } catch (e) { console.error(`ruu build android: ${e.message}`); process.exit(1); }
   }
@@ -791,6 +826,21 @@ try {
     }
     const link = argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7));
     if (link.some((l) => !l)) { console.error('ruu build: --link needs a path, as --link=<library.a>'); process.exit(2); }
+    // The project's own declared archives, after the flags: 'ruu add --c' writes them here so a
+    // build needs no --link at all. A relative entry is resolved against the project root, which
+    // is where the manifest that names it lives.
+    {
+      const projRoot = findProjectRoot(dirname(resolve(file)));
+      if (projRoot) {
+        const { readManifest } = await import('../compiler/package/manifest.js');
+        let m = null;
+        try { m = readManifest(projRoot, { required: false }); } catch (e) {
+          if (e instanceof PackageError) { console.error(`ruu build: ${e.message}`); process.exit(1); }
+          throw e;
+        }
+        for (const l of m?.link ?? []) link.push(isAbsolute(l) ? l : resolve(projRoot, l));
+      }
+    }
     if (link.length && backend.id !== 'llvm') { console.error(`ruu build: --link applies to --backend=llvm only (the ${backend.id} backend cannot link C libraries)`); process.exit(2); }
     const artifact = backend.emit(optimized, { link, target, jniClass, androidGfx: flags.has('--android-gfx'), fsRoot, fsOpen, netAllow: netAllowList(), caps: capList(), mode, lto, title: basename(file).replace(/\.ruu$/, '') });
     const outDir = flagValue('--out') ?? 'build';

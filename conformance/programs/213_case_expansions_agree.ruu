@@ -1,0 +1,9 @@
+// The shape: case mapping that changes length. ß upper-cases to SS, ﬁ to FI, ǆ to Ǆ, and İ
+// lower-cases to two code points. A backend with a per-character table returns one character.
+fn main() {
+  print(string::to_upper("straße"));
+  print(string::to_upper("ﬁ"));
+  print(string::to_lower("İSTANBUL"));
+  print(string::to_upper("ǆ"));
+  print(to_string(string::char_len(string::to_upper("ß"))));
+}

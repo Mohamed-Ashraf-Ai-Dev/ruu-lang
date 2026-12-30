@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// Tokens per second at three prefix lengths for the runner that keeps its weights decoded and its
+// keys and values cached (step()). By default it measures the runner and nothing else.
+//
+//   node bin/ruu.js run examples/llama-speed/main.ruu --cap=args -- model.gguf [prefix] [tokens]
+//   node bin/ruu.js run examples/llama-speed/main.ruu --cap=args -- model.gguf [prefix] [tokens] old
+//
+// The `old` argument adds the whole-prefix forward (logits()) for comparison. It is off by default
+// because it costs a full forward per prefix token - at 15M that is eight full forwards for eight
+// tokens, which does not fit in a small machine, and a comparison that dies cannot compare.
+import gguf;
+import gguf_load;
+import llama;
+import spm;
+
+fn argmax(logits: &Vec<float64>) -> int64 {
+  var best: int64 = 0;
+  var at = logits[0];
+  for i in 1..logits.len() { if logits[i] > at { at = logits[i]; best = i as int64; } }
+  return best;
+}
+
+fn run(path: string, prefix: uint64, cached: uint64, compare: bool) -> Result<bool> {
+  let model = gguf_load::load(path, 67108864)?;
+  let blob = model.data;
+  let h = model.header;
+  let cfg = llama::config(blob, &h)?;
+  let tok = spm::load(blob, &h)?;
+  let ids = spm::encode(tok, "Once upon a time", true)?;
+  var seq: Vec<uint64> = Vec::new();
+  for i in 0..ids.len() { seq.push(ids[i] as uint64); }
+  print("MODEL bytes=" + to_string(model.file_size as int64) + " layers=" + to_string(cfg.n_layer as int64) + " width=" + to_string(cfg.n_embd as int64) + " vocab=" + to_string(cfg.n_vocab as int64));
+
+  // Whole-prefix forward, the way it was before the runner. Only when asked for: it re-does the
+  // whole prefix on every token, so it costs a full forward per token and is the slow way on purpose.
+  var mark: uint64 = 0;
+  var t_prev = os::monotonic_ms();
+  var n: uint64 = 0;
+  while compare && n < prefix {
+    let logits = llama::logits(blob, &h, &cfg, &seq)?;
+    seq.push(argmax(&logits) as uint64);
+    n += 1;
+    if n == 8 || n == 16 || n == 32 {
+      let now = os::monotonic_ms();
+      let span = now - t_prev;
+      print("PREFIX tokens=" + to_string(n as int64) + " last_block_ms=" + to_string(span) + " per_token_ms=" + to_string(span / ((n - mark) as int64)));
+      t_prev = now;
+      mark = n;
+    }
+  }
+
+  // The runner: weights decoded once, keys and values kept.
+  let t0 = os::monotonic_ms();
+  var r = llama::prepare(blob, &h, &cfg)?;
+  let t1 = os::monotonic_ms();
+  let ids2 = spm::encode(tok, "Once upon a time", true)?;
+  var made: Vec<int64> = Vec::new();
+  var i: uint64 = 0;
+  var next: uint64 = 0;
+  while i < ids2.len() {
+    let logits = llama::step(&mut r, blob, &h, ids2[i] as uint64)?;
+    next = argmax(&logits) as uint64;
+    i += 1;
+  }
+  let t2 = os::monotonic_ms();
+  print("RUNNER prepare_ms=" + to_string(t1 - t0) + " prompt_ms=" + to_string(t2 - t1) + " kv_bytes=" + to_string(llama::kv_bytes(&r) as int64));
+  var mark2: uint64 = 0;
+  var t3 = os::monotonic_ms();
+  var m: uint64 = 0;
+  while m < cached {
+    let logits = llama::step(&mut r, blob, &h, next)?;
+    next = argmax(&logits) as uint64;
+    made.push(next as int64);
+    m += 1;
+    if m == 8 || m == 32 || m == 128 {
+      let now = os::monotonic_ms();
+      let span = now - t3;
+      print("RUNNER tokens=" + to_string(m as int64) + " last_block_ms=" + to_string(span) + " per_token_ms=" + to_string(span / ((m - mark2) as int64)) + " kv_bytes=" + to_string(llama::kv_bytes(&r) as int64));
+      t3 = now;
+      mark2 = m;
+    }
+  }
+  let text = spm::decode(tok, &made)?;
+  print("TEXT [" + text + "]");
+  return core::ok(true);
+}
+
+fn main() {
+  let args = os::args();
+  var prefix: uint64 = 32;
+  var cached: uint64 = 128;
+  match string::parse_int(args.get(1) ?? "32") { Ok(v) => { if v >= 0 { prefix = v as uint64; } }, Err(e) => { } }
+  match string::parse_int(args.get(2) ?? "128") { Ok(v) => { if v > 0 { cached = v as uint64; } }, Err(e) => { } }
+  var compare = false;
+  if args.len() > 3 { if args[3] == "old" { compare = true; } }
+  match run(args.get(0) ?? "model.gguf", prefix, cached, compare) { Ok(d) => { }, Err(e) => print(e.code + ": " + e.message) }
+}

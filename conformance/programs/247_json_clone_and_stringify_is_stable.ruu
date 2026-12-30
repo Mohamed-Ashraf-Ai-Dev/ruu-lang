@@ -1,0 +1,19 @@
+// The shape: cloning a JsonValue and stringifying both gives the same bytes, and repeated stringify of
+// one value is byte-stable. A backend that keeps an insertion order map and another that sorts keys
+// differ here, and a program that hashes a payload notices.
+fn main() {
+  match json::parse("{{\"b\": 1, \"a\": [1, 2, {{\"z\": true}}]}}") {
+    Result::Ok(j) => {
+      let c = core::clone(&j);
+      match json::stringify(j) { Result::Ok(s1) => {
+        match json::stringify(c) { Result::Ok(s2) => {
+          print(s1);
+          print(to_string(s1 == s2));
+        }, Result::Err(e) => print(e.code) }
+      }, Result::Err(e) => print(e.code) }
+      print(to_string(json::object_len(j)));
+      print(to_string(json::object_keys(j)));
+    }
+    Result::Err(e) => print(e.code)
+  }
+}

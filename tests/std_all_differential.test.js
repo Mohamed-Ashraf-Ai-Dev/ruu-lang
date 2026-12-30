@@ -12,6 +12,16 @@ import { spawn } from 'node:child_process';
 // raw host error. A case that traps is fine as long as both trap alike. Add a case whenever a
 // std function is added or a new way to make one fail is found.
 // Each case is [label, setup, expression that prints as a string].
+//
+// WHICH PAIR THIS COMPARES, AND WHAT THAT CANNOT SEE. The two sides here are the interpreter and the
+// js BUILD, so a divergence between them is caught and a mistake BOTH make is not: a differential
+// cannot fail on a case where its two sides agree. When the fs:: cases were added, the interpreter and
+// the js build both answered std::nul_in_string for a file that was invalid UTF-8 and held a NUL, so
+// all ten fs cases passed at a tree where the interpreter and llvm disagreed - and this file does not
+// run llvm. What caught it was putting the fixed std/filesystem.js into that tree and leaving the js
+// copy old: 96 of 97 cases red. So when you add a case, know which pair you are comparing. Agreement
+// here is evidence about those two sides, not about every backend, and a case whose two sides can both
+// be wrong in the same way is a check that cannot fail for the thing it was built for.
 const NINES = '99999999999999999999999999999999999999d';
 const TINY = '0.00000000000000000000000000000000000001d';
 export const CASES = [
@@ -102,13 +112,30 @@ export const CASES = [
   ['rand::int_in reversed', '', 'core::error_code(rand::int_in(5, 1))'],
   ['rand::pick zero', '', 'core::error_code(rand::pick(0))'],
   ['rand::seeded shuffle', 'rand::seed(42);', 'to_string(rand::shuffle_int(Vec::from([1, 2, 3, 4, 5])))'],
+  // fs:: had no case in this table at all until these lines, and that is where the one real
+  // divergence lived: a file that is both invalid UTF-8 and NUL-bearing answered fs::not_utf8 on
+  // the native backends and std::nul_in_string on the interpreter, and the js backend - which runs
+  // its own copy of std, compiler/backend/runtime.js - answered the old way too. A namespace with
+  // no case is a namespace nobody has compared. Each case writes its own file so the order of
+  // cases cannot decide the answer.
+  ['fs::read_text bytes that are not utf8', 'let _ = fs::write_bytes("u.bin", crypto::from_hex("ff10807f"));', 'core::error_code(fs::read_text("u.bin"))'],
+  ['fs::read_text a NUL in text that decodes', 'let _ = fs::write_bytes("n.bin", crypto::from_hex("00616263"));', 'core::error_code(fs::read_text("n.bin"))'],
+  ['fs::read_text not utf8 and a NUL', 'let _ = fs::write_bytes("b.bin", crypto::from_hex("00ff10807f"));', 'core::error_code(fs::read_text("b.bin"))'],
+  ['fs::read_text missing file', '', 'core::error_code(fs::read_text("nope.bin"))'],
+  ['fs::read_text ok', 'let _ = fs::write_text("ok.txt", "hi");', 'core::error_code(fs::read_text("ok.txt"))'],
+  ['fs::read_bytes round trip', 'let _ = fs::write_bytes("rb.bin", crypto::from_hex("00ff10807f"));', 'core::error_code(fs::read_bytes("rb.bin"))'],
+  ['fs::read_range negative offset', 'let _ = fs::write_bytes("r.bin", crypto::from_hex("0102030405"));', 'core::error_code(fs::read_range("r.bin", -1, 2))'],
+  ['fs::read_range past the end', 'let _ = fs::write_bytes("r2.bin", crypto::from_hex("0102030405"));', 'core::error_code(fs::read_range("r2.bin", 4, 100))'],
+  ['fs::size of a missing file', '', 'core::error_code(fs::size("nope.bin"))'],
+  ['fs::remove a missing file', '', 'core::error_code(fs::remove_file("nope.bin"))'],
 ];
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-stddiff-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 const RUU = join(process.cwd(), 'bin', 'ruu.js');
 const sh = (args) => new Promise((res) => {
-  const c = spawn(process.execPath, args);
+  // cwd is the case directory, so a case that writes a file writes it here and not in the tree.
+  const c = spawn(process.execPath, args, { cwd: dir });
   let o = '', e = '';
   c.stdout.on('data', (d) => { o += d; });
   c.stderr.on('data', (d) => { e += d; });
@@ -129,7 +156,20 @@ let next = 0;
 await Promise.all(Array.from({ length: 6 }, async () => {
   while (next < CASES.length) { const i = next++; results[i] = await one(i, CASES[i]); }
 }));
-const LEAK = /\[object Object\]|Result::Err|StdError|internal error|TypeError|Cannot read propert|undefined/;
+// A leak is a Result or an optional reaching a plain value.
+//
+// Result:: here is BELT AND BRACES, NOT A CAUGHT BUG, and it has NO WITNESS. That is deliberate and
+// it is written down so the next reader does not assume something proved it. The defect it was
+// widened for - core::unwrap did not unwrap on the js backend, so `core::unwrap(string::insert(...))`
+// printed `Result::Ok(aXYbc)` where the interpreter printed `aXYbc` - was caught by the stdout
+// comparison above, because the two sides DISAGREED. A case that would demonstrate this regex entry
+// has to be one where both sides leak an Ok identically, and a leak the two sides share is a leak in
+// std itself: a different finding, and none is known. Manufacturing one to justify a line of regex
+// would be backwards.
+// So: this list is a net, not a proof. What it is for is the leak both sides make at once, which no
+// comparison between the two sides can see. The parity test in std_parity.test.js compares answers
+// instead of looking for shapes, and it is the better instrument; this is the second net.
+const LEAK = /\[object Object\]|Result::|StdError|internal error|TypeError|Cannot read propert|undefined/;
 CASES.forEach(([label], i) => {
   test(`std differential: ${label}`, () => {
     const { a, j } = results[i];

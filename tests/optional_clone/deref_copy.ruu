@@ -1,0 +1,5 @@
+// THE SMALLEST PROGRAM OF THE DEREFERENCE SHAPE: a struct with an optional-of-aggregate field,
+// copied out of a shared borrow. Refused at Let 4:3 on llvm and wasm before the clone existed.
+struct Inner { n: int64, child: ?Inner }
+fn take(x: &Inner) -> Inner { let o: Inner = *x; return o; }
+fn main() { let a: Inner = Inner { n: 1, child: none }; let b = take(&a); print(to_string(b.n)); }

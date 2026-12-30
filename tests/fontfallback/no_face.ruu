@@ -1,0 +1,12 @@
+// A program that asks for a face and does not have one. font::draw must not draw the 5x7 bitmap in
+// silence: the first fallback in the process writes one line to stderr, and the count is readable
+// afterwards, so a gate can tell "the face was used" from "the call succeeded anyway".
+import font;
+import gfx;
+fn main() {
+  var c = gfx::new_canvas(64, 32);
+  let f = font::empty();
+  font::draw(&mut c, &f, "Hi", 0, 20, 16, 400, gfx::rgb(255, 255, 255));
+  font::draw(&mut c, &f, "Ho", 0, 20, 16, 400, gfx::rgb(255, 255, 255));
+  print("fallbacks=" + to_string(font::bitmap_fallbacks()));
+}

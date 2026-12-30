@@ -121,6 +121,12 @@ const EXPECTED = [
   ],
   [
     "compiler/backend/llvm.js",
+    "ty.k",
+    "CAUGHT",
+    1
+  ],
+  [
+    "compiler/backend/llvm.js",
     "v.type",
     "SILENT",
     1
@@ -231,7 +237,7 @@ const EXPECTED = [
     "compiler/semantic/checker.js",
     "t.type",
     "CAUGHT",
-    2
+    3
   ],
   [
     "compiler/semantic/checker.js",
@@ -278,6 +284,12 @@ const EXPECTED = [
   [
     "compiler/types/types.js",
     "t.k",
+    "SILENT",
+    1
+  ],
+  [
+    "compiler/types/types.js",
+    "t.type",
     "SILENT",
     1
   ]

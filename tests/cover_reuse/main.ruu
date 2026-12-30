@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// THE ADVERSARIAL CASE FOR A REUSED COVER ROW: a fill that touches columns and then ends early must
+// leave the row clean for the next fill.
+//
+// The fill reuses one cover row for the whole process (compiler/stdruu/paths.ruu, cover_ensure) and
+// comes back to all-zero because the flush zeroes exactly the columns it touched. That is a claim about
+// EVERY exit path, and every ordinary test starts from a clean buffer, so none of them can see a path
+// that touches a column and returns without zeroing.
+//
+// So this program draws the same picture twice: once after a series of fills that END EARLY - entirely
+// outside the canvas, zero width, clipped to an empty rect, clipped to a corner smaller than the shape,
+// clipped so the clip starts past the shape - and once in a fresh process with none of them. The two
+// pictures must be identical. COVER_MODE selects which.
+import gfx;
+import paths;
+
+fn rect_path(x0: float64, y0: float64, x1: float64, y1: float64) -> paths::Path {
+  var p = paths::new();
+  paths::move_to(&mut p, x0, y0);
+  paths::line_to(&mut p, x1, y0);
+  paths::line_to(&mut p, x1, y1);
+  paths::line_to(&mut p, x0, y1);
+  paths::close(&mut p);
+  return p;
+}
+
+// The picture under test: shapes that overlap the columns every early-exit fill below touched.
+// ONE fill, on purpose. With a leak, every fill in a process contaminates the next one, so a picture
+// made of several fills is equally wrong in both modes and the comparison cannot see anything. The
+// single fill is what makes the clean and dirty runs differ exactly when a column survived a fill.
+fn picture(c: &mut gfx::Canvas) {
+  let a = rect_path(10.5, 10.25, 70.75, 50.5);
+  paths::fill_nonzero(c, &a, gfx::rgb(200, 40, 40));
+}
+
+fn early_exits(c: &mut gfx::Canvas) {
+  // (a) entirely outside the canvas.
+  let off = rect_path(500.5, 500.25, 600.75, 600.5);
+  paths::fill_nonzero(c, &off, gfx::rgb(255, 255, 0));
+  // (b) zero width, then zero height.
+  let flat = rect_path(20.5, 20.5, 20.5, 60.5);
+  paths::fill_nonzero(c, &flat, gfx::rgb(255, 255, 0));
+  let thin = rect_path(20.5, 20.5, 60.5, 20.5);
+  paths::fill_nonzero(c, &thin, gfx::rgb(255, 255, 0));
+  // (c) clipped to an EMPTY rect, and (d) clipped to a corner smaller than the shape it cuts.
+  gfx::set_clip(c, 40, 30, 0, 0);
+  let big = rect_path(0.5, 0.5, 119.5, 79.5);
+  paths::fill_nonzero(c, &big, gfx::rgb(255, 255, 0));
+  gfx::clear_clip(c);
+  gfx::set_clip(c, 40, 30, 3, 3);
+  paths::fill_nonzero(c, &big, gfx::rgb(255, 255, 0));
+  gfx::clear_clip(c);
+  // (e) a fill whose own bounds are inside the canvas but whose clip starts past them.
+  gfx::set_clip(c, 100, 60, 20, 20);
+  let mid = rect_path(10.5, 10.5, 30.5, 30.5);
+  paths::fill_nonzero(c, &mid, gfx::rgb(255, 255, 0));
+  gfx::clear_clip(c);
+}
+
+fn main() {
+  let mode = os::env("COVER_MODE") ?? "clean";
+  // THE INVARIANT, ASSERTED: every fill that returns must leave the cover row it used all-zero.
+  paths::set_cover_check(true);
+  var c = gfx::new_canvas(120, 80);
+  gfx::clear(&mut c, gfx::rgb(0, 0, 0));
+  if mode == "dirty" { early_exits(&mut c); }
+  // The picture starts from a cleared canvas in both modes, so the early exits can reach it only
+  // through the cover row.
+  gfx::clear(&mut c, gfx::rgb(0, 0, 0));
+  picture(&mut c);
+  print("cover_reuse mode=" + mode + " checksum=" + to_string(gfx::checksum(c))
+    + " cover_leaks=" + to_string(paths::cover_leaks()));
+}

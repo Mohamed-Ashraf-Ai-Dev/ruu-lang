@@ -161,6 +161,7 @@ Messages:
 
 - `'...' is already declared in this module`
 - `'...' is already declared in this scope`
+- `'...' is already defined for '...'`
 - `constant '...' is already defined`
 - `duplicate field '...'`
 - `duplicate variant '...'`
@@ -183,6 +184,14 @@ Emitted from: `compiler/semantic/checker.js`
 Message: `type alias '...' refers to itself`
 
 **What to do:** A type alias cannot be defined in terms of itself; write the type out, or use a struct.
+
+#### `E0104` a struct contains itself by value
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `struct '...' contains itself by value: .... A struct stored by value cannot contain itself, because its size would be infinite; hold the field behind '?' (an optional), 'Vec' or a '&' reference instead`
+
+**What to do:** A struct stored by value cannot contain itself: its size would be infinite. Hold the field behind `?` (an optional), `Vec` or a `&` reference, which each store it behind a pointer.
 
 ### E02xx: types, expressions, calls, patterns, traits
 
@@ -370,6 +379,7 @@ Messages:
 - `'div_round' takes (a, b, scale, mode)`
 - `'len' takes one argument`
 - `'to_string' takes one argument`
+- `argument '...' of this function has no default, so the call has to give it`
 - `core::ok takes one argument`
 - `expected ... argument(s), found ...`
 
@@ -564,6 +574,107 @@ Message: `this ... condition is always false, so the body never runs; if that is
 
 **What to do:** The condition cannot change, so one arm is dead: delete the branch, or say in a comment why it is there; a value that came back from a call, a parameter and a mutable binding never reach this check.
 
+#### `E0237` struct field default value is not a constant literal
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `the default for field '...' of '...' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the literal is written`
+
+**What to do:** A field default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`, `-1`), and build anything computed in a function that returns the struct instead.
+
+#### `E0238` a generic struct cannot have a field default
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `field '...' of generic struct '...' cannot have a default value: a default is a value the declaration supplies, and a generic declaration's field types are only known once it is instantiated`
+
+**What to do:** A generic struct cannot carry a default, because its field types are only known once it is instantiated: name the field in the literal, or give the concrete type a non-generic constructor that fills it.
+
+#### `E0239` parameter default value is not a constant literal
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `the default for parameter '...' of '...' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a default is a value the declaration supplies, not an expression evaluated where the call is written`
+
+**What to do:** A parameter default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`), and compute anything else inside the function.
+
+#### `E0240` a named argument does not name a parameter
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `a named argument needs a function whose parameters have names; this callee has none to match`
+
+**What to do:** A named argument has to name a parameter the function declares: check the spelling against the declaration, or pass the value by position.
+
+#### `E0241` named and positional arguments cannot be resolved together
+
+Emitted from: `compiler/semantic/checker.js`
+
+Messages:
+
+- `a positional argument cannot follow a named one; name this argument too, or move it before the first named one`
+- `parameter '...' is given twice: once by name here, and once earlier`
+
+**What to do:** Positional arguments come first and each parameter is given once: move the positional values to the front, or name every argument after the first named one.
+
+#### `E0242` a trait method and its implementation disagree about a parameter name
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `method '...' names parameter ... '...' in trait '...' but '...' in this implementation; a caller that holds the trait writes '...', so the two must agree`
+
+**What to do:** A trait and the implementation of its method must use the same parameter names, because a caller that holds the trait writes the name the trait declares: rename one side to match the other.
+
+#### `E0243` a trait method and its implementation disagree about a parameter default
+
+Emitted from: `compiler/semantic/checker.js`
+
+Messages:
+
+- `method '...' declares no default for parameter ..., but trait '...' gives it ...; a caller that holds the trait leaves it out, so the two must agree`
+- `method '...' gives parameter ... a default of ... here but ... in trait '...'; the trait's declaration is the one a caller holding the trait uses, so the two must agree`
+- `method '...' gives parameter ... a default of ..., but trait '...' declares none; a caller that holds the trait cannot leave it out, so the two must agree`
+
+**What to do:** A trait and the implementation of its method must declare the same default for a parameter, because a caller that holds the trait fills in the trait's default and a caller holding the concrete type fills in the implementation's: give both the same value, or neither.
+
+#### `E0244` an associated constant value is not a constant literal
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `the value of constant '...' of '...' must be a constant literal - a number, a string, 'true', 'false', a decimal or 'none' - because a constant is a value the declaration supplies, not an expression evaluated where it is read`
+
+**What to do:** An associated constant belongs to the type, so its value is fixed while the program is compiled: give it a literal (`const N: int32 = 4;`), and if the value is computed at run time make it an ordinary constant or a function instead.
+
+#### `E0245` a comptime constant could not be evaluated while the program was compiled
+
+Emitted from: `compiler/interpreter/interpreter.js`
+
+Messages:
+
+- `element ... of the comptime constant '...' is ..., and every element of a table has to be a number, a string, a bool or none: the table is baked into the program as literals`
+- `the comptime constant '...' calls '...', which needs the '...' capability: a comptime expression is evaluated while the program is compiled, so it can only compute from values and other constants - a file, the clock, the arguments, the network or a random source would make the build depend on something that is not one of its sources`
+- `the comptime constant '...' computed ... element..., but its type says ...: a table is baked at the length it declares, never truncated and never padded`
+- `the comptime constant '...' computed ..., and a comptime constant has to be a number, a string, a bool or none: it is baked into the program as a literal`
+- `the comptime constant '...' could not be evaluated while the program was compiled: ...`
+
+**What to do:** A comptime constant is computed while the program is compiled, so it can only use what is available then: pure computation over values and other constants. Reading a file, the clock, the program's arguments or the network happens at run time, so move that work into the program or make the value an ordinary constant. The refusal is decided by the capability table (`fs.read`, `fs.write`, `time.clock`, `os.args`, `net.connect`, `random`, `process.spawn`, `ffi`) and reported at the call, including a call inside a helper function: a build must be a function of its sources, and a value that came from outside them makes two builds of the same sources differ.
+
+#### `E0246` an associated constant cannot be declared on an impl with type parameters
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `constant '...' cannot be declared on an impl with type parameters: its type would only be known once the type is instantiated`
+
+**What to do:** An associated constant is written once for the type, and an impl with type parameters stands for many types at once, so there is no single value to give: write the constant on a concrete type, or give the generic type a parameter that carries the value.
+
+#### `E0247` Eq cannot be implemented for a primitive type
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `'Eq' cannot be implemented for the primitive type '...': its equality is its value, so redefining it would let two equal numbers compare unequal. Implement Eq on a struct or an enum, where equality is your own rule`
+
+**What to do:** Equality on a primitive is its value, and arithmetic and every collection in the language are built on it: a program that could make two equal int64s compare unequal would not be giving a type its own meaning, it would be breaking the meaning the type already has. Implement Eq on a struct or an enum, whose equality is a rule the type author owns - a normalised complex number, a money value, a string compared without case. A primitive already has ==.
+
 ### E03xx: mutability, secret values, unsafe
 
 #### `E0300` cannot mutate or borrow through a shared reference
@@ -583,7 +694,10 @@ Messages:
 
 Emitted from: `compiler/semantic/checker.js`
 
-Message: `values containing a 'secret' cannot be compared with '=='; use crypto::secret_eq`
+Messages:
+
+- `a trait object cannot be compared with '==': the type behind it is chosen where the value is built, so this cannot tell whether it holds a secret. Compare a trait method's result, or the fields you mean`
+- `values containing a 'secret' cannot be compared with '=='; use crypto::secret_eq`
 
 **What to do:** `secret` values are compared with `crypto::secret_eq`, not `==`, so the comparison takes the same time whatever the values are.
 
@@ -594,6 +708,7 @@ Emitted from: `compiler/semantic/checker.js`
 Messages:
 
 - `'secret' values cannot be converted with 'as'`
+- `a trait object cannot be converted to a string: the type behind it is chosen where the value is built, so this cannot tell whether it holds a secret. Call a trait method and format its result instead`
 - `values containing a 'secret' cannot be converted to a string`
 
 **What to do:** A `secret` cannot become a string: keep it a `secret`, and reveal it only inside `unsafe` with `crypto::reveal` when that is the point.
@@ -854,6 +969,26 @@ Message: `cannot store a reference in '...': it is reached through a reference, 
 
 **What to do:** The reference outlives the value it borrows: move the value out of the block with it, or keep the reference inside the block.
 
+#### `E0708` a borrowed parameter is kept past the call
+
+Emitted from: `compiler/semantic/checker.js`
+
+Message: `'...' is a borrowed parameter, so it cannot be ...: the caller keeps it and frees it when the call returns; take it by value if this function keeps it, or copy the bytes with a clone`
+
+**What to do:** A borrowed parameter belongs to the caller, so it cannot be kept: take it by value if the function stores or returns it, or copy the bytes with a clone.
+
+#### `E0709` borrowed is not allowed on this parameter
+
+Emitted from: `compiler/semantic/checker.js`
+
+Messages:
+
+- `parameter '...' is borrowed and 'mut', which disagree: a borrowed value is the caller's, so the callee may not write it; drop 'mut', or take it by value if the function changes it`
+- `parameter '...' is borrowed but its type ... is a move type: lending a move type needs the rule that says the caller cannot free it during the call, which the language does not have yet; take '&...' or pass it by value`
+- `parameter '...' of extern function '...' cannot be borrowed: a parameter crossing the C ABI is already the caller's, and 'borrowed' on a declaration says who owns a RESULT`
+
+**What to do:** `borrowed` is a promise that the callee only reads the value: drop `mut`, pass a move type by value or as `&T`, and use it only on a Ruu function parameter (an extern parameter is already the caller's).
+
 ### E08xx: concurrency and library collections
 
 #### `E0800` concurrency handle misuse, or an unsupported construct in an async function
@@ -863,6 +998,9 @@ Emitted from: `compiler/semantic/checker.js`
 Messages:
 
 - `... is not supported in async functions yet`
+- `a move closure cannot capture '...': a copy of a join handle is a second join of the same worker; join it where it was spawned`
+- `a reusable closure cannot capture a concurrency handle: a handle can be consumed by one call and used by the next, and a closure that is called more than once cannot promise it will not; make it a move closure`
+- `a Vec<...> cannot travel to a worker: '...' is a runtime handle, not data. Share a handle instead - concurrent::clone_mutex, concurrent::clone_atomic or a channel endpoint - and send owned data through it`
 - `async destructuring is not supported in this gate`
 - `async functions must be called directly in this gate`
 - `async gate requires int64 parameters/results, unit main and no contracts`
@@ -875,7 +1013,6 @@ Messages:
 - `await-containing blocks must be statements in this gate`
 - `await-containing if must be a statement in this gate`
 - `blocking concurrency operations cannot run inside async functions in this gate`
-- `closures cannot capture concurrency handles until consuming closures are implemented`
 - `concurrency handles are opaque and cannot be constructed`
 - `concurrency handles cannot be cloned`
 - `concurrency operations are not allowed in contracts`
@@ -890,12 +1027,15 @@ Messages:
 - `opaque concurrency types cannot have user impl blocks`
 - `references in async functions are not supported in this gate`
 - `spawn_int64 takes a top-level worker and an int64 input`
+- `spawn_vec_int64 carries a Vec<int64> in this gate, found a Vec<...>`
+- `spawn_vec_int64 takes a top-level worker and a Vec<int64> input`
 - `this expression cannot contain await in the first async gate`
 - `this name is reserved for opaque concurrency handles`
 - `unknown concurrency operation '...'`
 - `Vec.get cannot copy a concurrency handle; use pop or remove`
 - `worker handles cannot be converted to strings`
 - `worker must be a top-level fn(...) -> int64; references and capturing closures are not Send in this gate`
+- `worker must be a top-level fn(Vec<int64>) -> int64; references and capturing closures are not Send in this gate`
 
 **What to do:** A concurrency handle is move-only and consumed once (`join`, `close`, `await`): pass it by value, do not clone or format it, and check the async gate in docs/CONCURRENCY.md.
 
@@ -923,8 +1063,19 @@ Emitted from: `compiler/semantic/checker.js`
 
 Messages:
 
-- `extern "C" parameter '...' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer and a byte length), a callback fn with scalar-or-string parameters and a scalar or unit result, or a struct with only scalar fields (passed by value)`
-- `extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, string (an owned, NUL-terminated pointer the C side allocated with the C library\'s own allocator) or a struct with only scalar fields (returned by value)`
+- `extern "C" fn '...' returns a string, so the declaration must say which side owns it: '-> owned string' when the C side allocated it with the C allocator and Ruu frees it, or '-> borrowed string' when the C side keeps it - a static buffer, a literal, a pointer into a library's own memory - and Ruu copies the bytes instead. There is no default because guessing it is heap corruption with no diagnostic: a borrowed pointer freed by us aborts the program in the allocator, which is what every C getter (sqlite3_errmsg, strerror, getenv) does.`
+- `extern "C" fn '...' returns cstr, which is the spelling a borrowed string takes on the way to the C ABI, not one a declaration writes: write '-> borrowed string' (the C side keeps the pointer and Ruu copies the bytes) or '-> owned string' (the C side allocated it and Ruu frees it)`
+- `extern "C" fn '...' says '...' on a return that is not a string: owned and borrowed apply to a string return only, because they say which side frees the pointer`
+- `extern "C" parameter '...' is a borrow of a type that cannot cross: an out parameter is '&mut' over bool, int8..int64, uint8..uint64, float32 or float64 (one C pointer of that width), or over a struct whose every field is one of those scalars (a pointer to the C record, copied back field by field)`
+- `extern "C" parameter '...' is a shared borrow '&...' where an out parameter needs '&mut ...': C writes through the pointer, so the binding behind it must be a 'var' - a shared borrow would let a C function change a binding the program declared immutable`
+- `extern "C" parameter '...' is bytes(...) and '...' is not an integer parameter of this declaration: the count has to be an \`&mut\` integer the C side writes (\`&mut int64\`, \`&mut uint32\`, ...) or a plain integer it reads, because a bytes(...) parameter crosses as ONE pointer and carries no length of its own`
+- `extern "C" parameter '...' is bytes(...), so the count lives in the parameter named '...' - and this declaration has no such parameter. Declare it in the same signature, as \`&mut int64\` (or any other integer width) if the C side writes the count or \`int64\` if it only reads one`
+- `extern "C" parameter '...' must be a fixed-width integer, float32, float64, bool, string (passed as a pointer and a byte length), bytes (the same, without a NUL requirement), &mut int64 (a C int64_t* the C side writes through), a callback fn with scalar-or-string parameters and a scalar or unit result, or a struct with only scalar fields (passed by value)`
+- `extern "C" return bytes(...) names '...', which is not a parameter of this declaration; the length must come from an &int64 parameter the library writes`
+- `extern "C" return bytes(...) names parameter '...', whose type is '...': the length must come from an integer out parameter the library writes ('&mut int64', '&mut uint32', ...)`
+- `extern "C" return of bytes must carry its length: write `-> owned bytes(len)` or `-> borrowed bytes(len)`, where `len` is an &int64 parameter of this declaration. A char* carries no length, so a bare bytes return cannot know where the buffer ends - and unlike string it cannot fall back on a NUL terminator`
+- `extern "C" return of bytes must say who owns the pointer, exactly like a string return: `-> owned bytes(len)` when the C side allocated it and Ruu may free it, or `-> borrowed bytes(len)` when the library owns it and Ruu only copies it`
+- `extern "C" return type must be unit, bool, a fixed-width integer, float32, float64, owned string or borrowed string (see docs/FFI.md: owned is a NUL-terminated pointer the C side allocated with the C library\'s own allocator, borrowed is one the C side keeps and Ruu copies), bytes(len) (a C buffer whose length the library wrote through the named parameter), or a struct with only scalar fields (returned by value)`
 - `extern functions cannot be generic`
 - `extern functions must have a semicolon, no body, async marker or contracts`
 - `extern JS functions must be called directly, not used as values`
@@ -1220,10 +1371,11 @@ Raised from: `compiler/backend/llvm.js`, `compiler/interpreter/interpreter.js`
 Messages:
 
 - `a C callback passed a bad string pointer or length`
-- `a C callback string contains a NUL byte`
+- `a C function returned a null pointer with a non-zero length`
 - `a C function returned a null string pointer`
 - `extern "C" functions need the native llvm backend; build with --backend=llvm --link=<library>`
 - `extern JS functions require the JS backend; build with --backend=js`
+- `std::nul_in_string: a C callback string:`
 
 #### `[init]`
 
@@ -1286,7 +1438,6 @@ Messages:
 
 - `...: ... (...)`
 - `binary::repeat: the repeated buffer would be too large`
-- `binary::to_utf8: a NUL character in a string is not supported on this backend`
 - `binary::zero: length is too large on this backend (max 1073741824)`
 - `out of memory`
 - `time::is_leap_year: year is out of range (time::out_of_range)`

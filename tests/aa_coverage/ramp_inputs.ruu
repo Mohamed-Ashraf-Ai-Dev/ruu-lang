@@ -1,0 +1,33 @@
+// The ramp's own arithmetic for the six pixels the tile-1 probe flags, printed beside the pixel the
+// canvas holds. If the value inside unit() is already the low one, the ramp is the defect; if it is the
+// high one and the pixel comes back low, the blend or the cover path is.
+import gfx;
+
+fn main() {
+  var c = gfx::new_canvas(120, 120);
+  gfx::clear(&mut c, gfx::rgb(13, 15, 19));
+  gfx::fill_circle(&mut c, 60, 60, 46, gfx::rgb(240, 200, 90));
+  var pts: Vec<int64> = Vec::new();
+  pts.push(33); pts.push(23);
+  pts.push(87); pts.push(23);
+  pts.push(23); pts.push(33);
+  pts.push(97); pts.push(33);
+  pts.push(23); pts.push(87);
+  pts.push(97); pts.push(87);
+  var i: uint64 = 0;
+  while i < pts.len() {
+    let x = pts[i] as int32;
+    let y = pts[i + 1] as int32;
+    let dx = (x - 60) as float64;
+    let dy = (y - 60) as float64;
+    let d = math::sqrt_float(dx * dx + dy * dy);
+    let raw = 46.0 - d + 0.5;
+    var k = raw;
+    if k < 0.0 { k = 0.0; }
+    if k > 1.0 { k = 1.0; }
+    let cv = (k * 255.0 + 0.5) as uint32;
+    let p = gfx::px_get(&c, x, y);
+    print("x=" + to_string(x) + " y=" + to_string(y) + " dx=" + to_string(dx) + " dy=" + to_string(dy) + " d=" + to_string(d) + " raw=" + to_string(raw) + " k=" + to_string(k) + " cv=" + to_string(cv as int64) + " red=" + to_string(gfx::red(p) as int64));
+    i += 2;
+  }
+}

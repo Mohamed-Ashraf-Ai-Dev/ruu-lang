@@ -1,0 +1,29 @@
+// scratch: what does ONE face draw cost per call, live?
+import gfx;
+import font;
+import ttf;
+import font_data;
+
+var N: int64 = 9;
+
+fn face(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn main() {
+  let f = face(font_data::font_b64());
+  var c = gfx::new_canvas(1080 as int32, 400 as int32);
+  let s = "الرصيد الحالي";
+  var i: int64 = 0;
+  while i < N {
+    font::draw_face_right(&mut c, &f, s, 900, 100, 42, 0xFF000000 as uint32);
+    i += 1;
+  }
+  print("draws " + to_string(N));
+}

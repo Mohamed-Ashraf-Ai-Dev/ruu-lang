@@ -250,6 +250,7 @@ export const SIGNATURES = {
   // ---- reflect ----
   'reflect::variant_name': { params: ['any'], ret: 'string' },
   'reflect::field_names': { params: ['any'], ret: 'Vec<string>' },
+  'reflect::field_types': { params: ['any'], ret: 'Vec<string>' },
 
   // ---- network (client only; denied unless --net-allow names the host) ----
   'net::http_get': { params: ['string'], ret: 'Result<string>' },
@@ -365,6 +366,8 @@ export const SIGNATURES = {
   'img::blit_rect': { params: ['&Vec<uint32>', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64'], ret: 'int64' },
   'img::blit_rect_scaled': { params: ['&Vec<uint32>', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64', 'int64'], ret: 'int64' },
   'img::free': { params: ['int64'], ret: 'int64' },
+  'img::encode_png': { params: ['int64'], ret: 'Result<bytes>' },
+  'img::encode_jpg': { params: ['int64', 'int64'], ret: 'Result<bytes>' },
   'text::font_load': { params: ['bytes'], ret: 'int64' },
   'text::font_free': { params: ['int64'], ret: 'int64' },
   'text::font_glyphs': { params: ['int64'], ret: 'int64' },

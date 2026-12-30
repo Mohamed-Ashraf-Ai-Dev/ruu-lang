@@ -112,8 +112,12 @@ function selfTest() {
   for (const r of got) console.log(`  named #${r.number}: ${r.reasons.join('; ')}`);
   if (!ok) {
     console.log(`  FAILED: expected exactly [${expected.join(', ')}], got [${gotNumbers.join(', ') || 'nothing'}]`);
+    console.log(`answer: detector named ${correct} of ${SELF_TEST.length} synthetic cases correctly, which is a failure`);
     return false;
   }
+  // The count is the answer and it prints first, because this is read top-down; repeating it last
+  // costs one line and means the bottom of the output is the number rather than a name list.
+  console.log(`answer: detector named ${correct} of ${SELF_TEST.length} synthetic cases correctly`);
   return true;
 }
 

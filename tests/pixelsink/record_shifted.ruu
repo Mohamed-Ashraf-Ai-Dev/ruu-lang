@@ -1,0 +1,63 @@
+// The recording sink: a third implementation of pixelsink::PixelSink that draws nothing and adds up
+// what it was asked to draw, colour and coverage included. The same program, built for llvm and for
+// wasm, must produce the same two numbers - that is the proof that the same shaped output reaches
+// two different surfaces, and it is a stronger statement than two images looking alike.
+//
+// The text is Arabic with a Latin run in the middle, so the shaper has a bidi run to reorder rather
+// than one direction from end to end. The face has to load for that: a run that fell back to the 5x7
+// bitmap records different numbers, so the counts go out with the record and a fallback cannot pass
+// for a face.
+//
+// record.ruu with the same text drawn one pixel to the right. The test requires the record to change:
+// a recording that cannot tell two drawings apart is not evidence that two backends agree.
+import font;
+import pixelsink;
+struct Rec { pub n: int64, pub sum: int64, pub w: int32, pub h: int32 }
+impl pixelsink::PixelSink for Rec {
+  fn plot(&mut self, x: int32, y: int32, color: uint32, cover: uint32) {
+    self.n += 1;
+    self.sum += (x as int64) * 3 + (y as int64) * 5 + (color as int64) * 7 + (cover as int64) * 11;
+  }
+  fn hline(&mut self, x: int32, y: int32, len: int32, color: uint32) {
+    self.n += 1;
+    self.sum += (x as int64) * 13 + (y as int64) * 17 + (len as int64) * 19 + (color as int64) * 23;
+  }
+  fn vline(&mut self, x: int32, y: int32, len: int32, color: uint32) {
+    self.n += 1;
+    self.sum += (x as int64) * 29 + (y as int64) * 31 + (len as int64) * 37 + (color as int64) * 41;
+  }
+  fn fill_rect(&mut self, x: int32, y: int32, w: int32, h: int32, color: uint32) {
+    self.n += 1;
+    self.sum += (x as int64) * 43 + (y as int64) * 47 + (w as int64) * 53 + (h as int64) * 59 + (color as int64) * 61;
+  }
+  fn span_opaque(&mut self, x0: int32, y: int32, x1: int32, color: uint32) {
+    self.n += 1;
+    self.sum += (x0 as int64) * 67 + (y as int64) * 71 + (x1 as int64) * 73 + (color as int64) * 79;
+  }
+  fn blend_span(&mut self, x: int32, y: int32, len: int32, color: uint32) {
+    self.n += 1;
+    self.sum += (x as int64) * 83 + (y as int64) * 89 + (len as int64) * 97 + (color as int64) * 101;
+  }
+  fn width(&self) -> int32 { return self.w; }
+  fn height(&self) -> int32 { return self.h; }
+  fn clip_x0(&self) -> int32 { return 0; }
+  fn clip_y0(&self) -> int32 { return 0; }
+  fn clip_x1(&self) -> int32 { return self.w; }
+  fn clip_y1(&self) -> int32 { return self.h; }
+  // Nothing is held back: the numbers above are the whole record.
+  fn flush(&mut self) {}
+}
+fn main() -> Result<()> {
+  // Arabic with a Latin run in the middle, so the shaper has a bidi run to reorder rather than one
+  // direction from end to end.
+  let text = "مرحبا Ruu بالعالم";
+  let f = font::load("examples/kit-demo/amiri_subset.ttf")?;
+  // A run that fell back to the 5x7 bitmap would record different numbers, so the counts go out
+  // with the record: a face that did not load cannot pass for one that did.
+  print("loaded=" + to_string(font::loaded(&f)));
+  var r = Rec { n: 0, sum: 0, w: 800, h: 600 };
+  font::draw(&mut r, &f, text, 1, 60, 40, 400, pixelsink::rgba(255, 255, 255, 255));
+  print("fallbacks=" + to_string(font::bitmap_fallbacks()) + " bitmap_draws=" + to_string(font::bitmap_draws()));
+  print("ops=" + to_string(r.n) + " sum=" + to_string(r.sum));
+  return core::ok(());
+}

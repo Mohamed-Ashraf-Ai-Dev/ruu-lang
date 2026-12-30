@@ -1,0 +1,10 @@
+// THE SAME CALL GIVEN A LITERAL INSTEAD OF A TEMPORARY: what is left is the struct holding a fn value
+// as a local, which is its own row.
+struct S { eq: fn(string, string) -> bool }
+fn find(s: &S, k: string) -> int64 { if ((s.eq)("x", k)) { return 1; } return 0; }
+fn put(k: string) { var s = S { eq: |a: string, b: string| a == b }; let at = find(&s, k); if (at >= 0) { return; } }
+fn main() {
+  var i: int32 = 0;
+  while (i < 4000) { put("lit"); i = i + 1; }
+  print("done");
+}

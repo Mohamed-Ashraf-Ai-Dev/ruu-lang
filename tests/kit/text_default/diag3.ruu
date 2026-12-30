@@ -1,0 +1,46 @@
+import gfx;
+import font;
+import shapedraw;
+import shape;
+import ttf;
+import font_data;
+
+fn face(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn main() {
+  let f = face(font_data::font_b64());
+  var c = gfx::new_canvas(1080 as int32, 2400 as int32);
+  var strs: Vec<string> = Vec::new();
+  strs.push("الرصيد الحالي");
+  strs.push("Balance 1,450.75");
+  strs.push("قهوة");
+  strs.push("٤٥٫٠٠");
+  strs.push("مواصلات");
+  strs.push("١٢٠٫٠٠");
+  strs.push("سوبر ماركت");
+  strs.push("٨٧٥٫٥٠");
+  strs.push("إنترنت");
+  strs.push("٢٥٠٫٠٠");
+  strs.push("إضافة");
+  strs.push("تقرير");
+  var fr: int64 = 0;
+  while fr < 3 {
+    var i: uint64 = 0;
+    var y: int64 = 60;
+    while i < strs.len() {
+      font::draw_face_right(&mut c, &f, strs[i], 1000, y, 42, 0xFF000000 as uint32);
+      y += 80;
+      i += 1;
+    }
+    print("frame " + to_string(fr) + " " + shapedraw::mask_stats() + " | " + shape::memo_stats());
+    fr += 1;
+  }
+}

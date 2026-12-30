@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// WHAT A CARD'S SHADOW COSTS TO MAKE AND TO DRAW, both ways.
+//
+// naql draws a shadow as a stack of translucent rounded rects (apps/naql/depth.ruu, depth::shadow):
+// five of them for a home card, six for the dialog. gfx::shadow_round_rect makes one mask with a
+// gaussian blur and blits it. The stack's pixels are what Review A counted as 62.6 percent of a home
+// frame, so the question is not whether one shadow is fewer pixels - it is - but what it costs to
+// PREPARE, because a mask build is around 70 ms and that would swallow the whole saving.
+//
+// So this prints three numbers for the same geometry, on the screen a person looks at:
+//   stack_ms     the app's five translucent layers, min of 5
+//   cold_ms      one shadow_round_rect on a cold cache: the mask build plus its blit
+//   warm_ms      one shadow_round_rect with the mask already in the cache: the blit alone
+//
+// The geometry is the home card at 1080 wide: x 72, y 454, 936 x 535, radius 40 - the numbers ui.ruu
+// computes from margin(w), content(w), rad(w) and the card height it derives from the screen.
+import gfx;
+
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+
+fn card_shadow_stack(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, layers: int32) {
+  // the app's own shape, copied so this measures the thing that runs and not a lookalike
+  let grow: int32 = 6;
+  let a0: int32 = 20;
+  var i = layers;
+  while i > 0 {
+    let g = grow * i;
+    let a = a0 * (layers - i + 1) / layers;
+    gfx::fill_round_rect(c, x - g, y + i * 3, w + g * 2, h + g + i * 3, r + g, gfx::with_alpha(gfx::rgb(0, 0, 0), a as uint32));
+    i -= 1;
+  }
+}
+
+fn main() {
+  var w: int32 = 0;
+  var h: int32 = 0;
+  unsafe { w = ruu_gfx_width() as int32; h = ruu_gfx_height() as int32; }
+  if w <= 0 || h <= 0 { w = 1080; h = 2400; }
+  var c = gfx::new_canvas(w, h);
+  let bg = gfx::rgb(241, 244, 250);
+  let x: int32 = 72;
+  let y: int32 = 454;
+  let cw: int32 = w - 144;
+  let chh: int32 = 535;
+  let rad: int32 = 40;
+  let blur: int32 = 20;
+
+  // the stack, min of 5
+  var stack_ms: int64 = 1000000;
+  var n: int32 = 0;
+  while n < 5 {
+    gfx::clear(&mut c, bg);
+    let t0 = os::monotonic_ms();
+    card_shadow_stack(&mut c, x, y, cw, chh, rad, 5);
+    let t1 = os::monotonic_ms();
+    if t1 - t0 < stack_ms { stack_ms = t1 - t0; }
+    n += 1;
+  }
+
+  // the primitive, cold: the first call builds the mask for this geometry
+  gfx::clear(&mut c, bg);
+  let t2 = os::monotonic_ms();
+  gfx::shadow_round_rect(&mut c, x, y, cw, chh, rad, blur, gfx::rgb(0, 0, 0));
+  let cold_ms = os::monotonic_ms() - t2;
+  // A checksum of the canvas right after the cold draw: two implementations of the mask that agree
+  // here draw the same shadow, so a change to the build can be proved exact instead of argued about.
+  let ck = gfx::checksum(&c);
+
+  // and warm: 20 draws of the same geometry, divided out, because one blit is well under a ms
+  let t3 = os::monotonic_ms();
+  var m: int32 = 0;
+  while m < 20 {
+    gfx::shadow_round_rect(&mut c, x, y, cw, chh, rad, blur, gfx::rgb(0, 0, 0));
+    m += 1;
+  }
+  let warm_total = os::monotonic_ms() - t3;
+
+  print("shadowbench size=" + to_string(w) + "x" + to_string(h)
+    + " card=" + to_string(cw) + "x" + to_string(chh) + " r=" + to_string(rad) + " blur=" + to_string(blur)
+    + " stack_ms=" + to_string(stack_ms)
+    + " cold_ms=" + to_string(cold_ms)
+    + " checksum=" + to_string(ck)
+    + " warm_20_ms=" + to_string(warm_total)
+    + " warm_us=" + to_string(warm_total * 1000 / 20));
+}

@@ -1,0 +1,16 @@
+// The shape: write a file through fs::, read it back, and get the same bytes. The temp path comes from
+// fs::temp_file so the program does not depend on the cwd it is run from, which is the property that
+// makes it usable in the matrix at all.
+fn main() {
+  match fs::temp_file("ruu-conf-254") {
+    Result::Ok(p) => {
+      match fs::write_text(p, "hé😀") { Result::Ok(_) => print("wrote"), Result::Err(e) => print(e.code) }
+      match fs::read_text(p) { Result::Ok(t) => print(to_string(string::byte_len(t))), Result::Err(e) => print(e.code) }
+      print(to_string(fs::exists(p)));
+      match fs::size(p) { Result::Ok(n) => print(to_string(n)), Result::Err(e) => print(e.code) }
+      match fs::remove_file(p) { Result::Ok(_) => print("removed"), Result::Err(e) => print(e.code) }
+      print(to_string(fs::exists(p)));
+    }
+    Result::Err(e) => print(e.code)
+  }
+}

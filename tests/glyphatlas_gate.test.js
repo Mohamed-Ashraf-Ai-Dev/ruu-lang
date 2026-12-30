@@ -11,7 +11,7 @@ import { llvmInternals } from '../compiler/backend/llvm.js';
 // looking at a screenshot.
 //
 // 1. Ink. The atlas example draws one word through the atlas and counts the pixels it painted:
-//    13603 for "محمد أشرف" at 160 px over the region the example measures. A draw that misses
+//    13734 for "محمد أشرف" at 160 px over the region the example measures. A draw that misses
 //    the canvas, loses a glyph, or bakes an empty bitmap still reports a fast time - the ink
 //    count is what makes the timings in that example a result, so it is the number to hold.
 //    The mixed line and the deliberate missing-box line are asserted to have ink, not to have
@@ -29,7 +29,27 @@ import { llvmInternals } from '../compiler/backend/llvm.js';
 // The timings those two programs also print (glyph fill, bake, prebake) are one machine's
 // measurements. They stay in the commit messages, labelled as such; asserting them here would
 // make this file red on a slower box for no reason.
-const GOLDEN_WORD_INK = 13603;
+// A COVERAGE COUNT, NOT A PIXEL COUNT, and that is why it is allowed to move at all. The number is the
+// ink the atlas-drawn word paints, summed over the region the example measures. It moved from 13603 to
+// 13734 when the text fill started resolving a pen position in 1/16 px (`1b319093`) and then split the
+// fill's two axes (`51329f0e`). It is pinned because a draw that loses a glyph or paints nothing still
+// reports a fast time; it is not pinned as a hash of the renderer.
+//
+// THE RULE FOR MOVING IT, so that a future +131 is a question and not an automatic bump: a new reading
+// is accepted only with the evidence this one carried - the split of the differing pixels between glyph
+// boundaries and stroke interiors, the ink gained against the ink lost, and the six-shape fill gate
+// still at zero. A doubled or overlapping draw is one-directional and inside the strokes; a fill that
+// resolves its edges more finely trades pixels at the outlines. The 13603 -> 13734 re-pin was 6,986 of
+// 7,807 differing pixels on a glyph boundary against 821 inside a stroke, with 902 ink pixels gained
+// against 356 lost, the fill gate still zero, and every tree's reading recorded in the commit that
+// made it.
+//
+// WHAT IT ALSO SETTLES, which was an open design question with three legitimate answers: a glyph origin
+// may land at a fractional x and is rasterised with coverage, the same way the edge anti-aliasing
+// already handles shapes - not snapped to whole pixels, and not positioned fractionally with a mask
+// that is then snapped. tests/text_subpixel.test.js and tests/subpixel_position.test.js hold the
+// per-phase numbers; examples/gfxq/scene8.ruu tile 7 states the decision in the reference scene.
+const GOLDEN_WORD_INK = 13734;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');

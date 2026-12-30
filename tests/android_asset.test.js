@@ -57,6 +57,19 @@ test('asset::read, read_range and the error codes over the channel bridge', asyn
   // 2 bytes from the middle of "héllo" is not valid UTF-8; the module must say so rather than
   // hand back a mangled string (the byte range is still exact, which is what a JSON reader needs)
   assert.match(out, /utf8-mid (2 bytes|ERR )/, out);
+  // A call that fails after the wrapper wrote a file: the sweep removes it and the error says so.
+  // This is the shape that used to leave a survivor behind an early return.
+  assert.match(out, /orphan ERR asset::not_found no asset named 'orphan\.txt' in this build; 1 temp file\(s\) the wrapper had already written were removed/, out);
+  // A reply that does not name the file: swept too, because a reply that names nothing does not
+  // mean the wrapper wrote nothing.
+  assert.match(out, /badreply ERR asset::bad_reply .*1 temp file\(s\) the wrapper had already written were removed/, out);
+  // A delete that cannot succeed is REPORTED, not swallowed, AND the read that succeeded still
+  // returns its bytes: the fixture puts the bytes in a directory with no write permission, so the
+  // unlink must fail. `locked 14 bytes` is the payload arriving; `left_behind=1` and the path are
+  // the cleanup failure made visible. An error here would be the destructive version, and a count
+  // of 0 would be the silent one - both fail this assertion.
+  assert.match(out, /locked 14 bytes left_behind=1 path=.*asset_locked\.bin/, out);
+  assert.doesNotMatch(out, /locked ERR/, out);
 });
 
 test('the temp file the wrapper wrote is deleted after the read', async () => {
@@ -65,6 +78,12 @@ test('the temp file the wrapper wrote is deleted after the read', async () => {
   assert.match(out, /whole hello, world/, out);
   const leftovers = readdirSync(d).filter((f) => f.startsWith('asset_'));
   assert.deepEqual(leftovers, [], `files left behind: ${leftovers.join(', ')}`);
+  // And the one the module reported as left behind is still there, in the read-only fixture
+  // directory. Both halves matter: a test that only saw an empty list could pass on a module that
+  // deleted nothing and reported nothing, and a test that only saw the count could pass on a
+  // module that never deleted the file it claimed to have failed to delete.
+  assert.deepEqual(readdirSync(join(d, 'ro')), ['asset_locked.bin'],
+    'the file the module reported as left behind is the file that is left behind');
 });
 
 test('outside the wrapper every call answers asset::no_wrapper and says why', () => {

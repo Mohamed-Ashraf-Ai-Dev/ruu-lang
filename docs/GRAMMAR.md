@@ -9,8 +9,10 @@ program    = item*
 item       = ['pub'] ( module | import | fn | struct | enum | trait | impl | alias | const )
 module     = 'module' path ';'            import = 'import' path ['as' ident] ';'
 fn         = ['async'] 'fn' ident [generics] '(' params ')' ['->' type]   (params may start with self, mut self, &self, &mut self inside impl/trait)
+param      = ['borrowed'] ['mut'] ident ':' type
              { 'require' expr | 'ensure' expr } ( block | ';' in traits )
 struct     = 'struct' ident [generics] '{' { field | 'invariant' expr } '}'
+field      = ['pub'] ident ':' type ['=' literal]
 enum       = 'enum' ident [generics] '{' variant { ',' variant } '}'
 trait      = 'trait' ident '{' fn-signature* '}'
 impl       = 'impl' [generics] [type 'for'] type '{' fn* '}'
@@ -103,6 +105,16 @@ fn main() {
 }
 ```
 
+
+## Named arguments (implemented)
+
+- An argument may be written `ident = expr`, naming the parameter it fills:
+  `greet(greeting = "sabah", name = "mona")`. Named arguments may come in any order after the
+  positional ones; a positional argument may not follow a named one. The parser emits the form
+  without resolving it - it has no signature - and the checker matches the names against the
+  callee's parameters, filling any defaulted parameter the call leaves out.
+- A name that is not a parameter is an error (E0240) that names the word and the nearest parameter;
+  a repeated name or a positional argument after a named one is E0241.
 
 ## Methods and traits (implemented)
 

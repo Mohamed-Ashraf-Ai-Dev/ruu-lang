@@ -7,6 +7,15 @@
 // The control is the callee that KEEPS the string: it stores the parameter into a struct it returns,
 // so the block outlives the call and the caller must not free it. That row is expected to keep
 // leaking, and it is the row that would catch a proof that frees too eagerly.
+//
+// ITS NUMBER MOVED FROM 3.00 / 21.00 TO 2.00 / 13.00 ON 25 DEC, at 2da9ba9c, and the intent did not:
+// the string the callee keeps still leaks, 13.00 B an iteration at BOTH sizes - 4,002 blocks /
+// 29,002 B at n=2000 and 8,002 / 55,002 at n=4000, linear, which is the leak this row exists for.
+// What went is the third block: the caller used to CLONE the struct block its callee had already
+// built, and 2da9ba9c takes that block instead. A shallow clone never protected the string - it
+// pointed at the same buffer - so the clone was a second block with no owner. If this row ever reads
+// 1.00 or 0.00 the caller IS freeing the string the callee kept, and that is a use after free in the
+// returned struct, not a fix.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -54,7 +63,10 @@ test('a string a callee only reads is freed by the caller, and one it keeps is n
   // the first adds len(to_string(i)) for i < 4000, the second adds the same plus i.
   const rows = [
     ['string_param', 0, 0, '14890'],
-    ['string_param_kept', 3, 21, '8012890'],
+    // 3 / 21 until 2da9ba9c: the third block was the caller's clone of the block the callee built.
+    // 2 / 13 now, and the 13 is the kept string still leaking, which is this row's job. Measured at
+    // n=2000 and n=4000 on that head, not inferred.
+    ['string_param_kept', 2, 13, '8012890'],
   ];
   for (const [name, blocks, bytes, out] of rows) {
     const got = perIteration(name, so);

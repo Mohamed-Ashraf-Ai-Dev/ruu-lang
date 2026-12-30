@@ -288,6 +288,19 @@ ruu build android: net:: is enabled (--net-allow=example.com) but the manifest h
 BearSSL archive for that target. Both refusals are quoted in `docs/ANDROID_PLATFORM.md`, and `docs/SECURITY.md` describes
 what the policy is protecting.
 
+### What a device run has proven, and what it has not
+
+`tools/device-tests-tls.sh` is the device test for `net::` over TLS. It makes one HTTPS request to
+example.com and asserts on the saved body, which has to contain `Example Domain`, plus a plaintext
+request to the same TLS port as the control against a build whose TLS degraded to plaintext. That
+path is proven on a device.
+
+WebSocket is not proven on a device, and this paragraph exists so nobody reads "networking on
+Android" as covering it. No device script makes a WebSocket assertion, and the only `wss` test in
+the tree is `tests/wss.test.js`, which runs on the host. Proving a `wss://` upgrade needs a
+WebSocket server the emulator can reach, and standing one up inside CI without a paid service or a
+public endpoint that can break has not been done. A green device run says nothing about WebSocket.
+
 ## When the build stops
 
 The diagnostics are the compiler's own, so they read like any other compile error: a bad import is

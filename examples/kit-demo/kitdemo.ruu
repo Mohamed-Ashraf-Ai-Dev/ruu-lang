@@ -33,7 +33,7 @@ extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_ready() -> int64;
 // A pixel-level check of what actually reached the surface: a black screen cannot read as a pass.
-extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> string;
+extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> owned string;
 extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
 extern "C" fn ruu_gfx_width() -> int64;
 extern "C" fn ruu_gfx_height() -> int64;
@@ -194,7 +194,7 @@ fn selftest() {
   print("cjk_itemize=" + kitfont::itemize_fonts(&fk, "中文 漢字"));
   print("content_h=" + to_string(sc.content_h) + " max_off=" + to_string(kitscroll::max_offset(&sc)));
   print("toggle=" + to_string(chrome.children[0].children[1].rect.x) + "," + to_string(chrome.children[0].children[1].rect.y));
-  print("rtl_x=" + to_string(content.children[15].children[0].rect.x) + " ar_rtl=" + to_string(bidi::is_rtl("العربية")));
+  print("rtl_x=" + to_string(content.children[16].children[0].rect.x) + " ar_rtl=" + to_string(bidi::is_rtl("العربية")));
 
   // drag the list up by 80px: down, two moves, up (slow => no fling)
   let vp = kitscroll::viewport(&sc);

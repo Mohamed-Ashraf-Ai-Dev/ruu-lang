@@ -1,0 +1,10 @@
+// THE COMPARISON AND A RETURN: the callee compares the parameter and then hands it back, so the block
+// leaves the frame and the caller must NOT free it. A free here is a use-after-free, not a saving.
+struct Box { s: string }
+fn keep(k: string) -> Box { let eq = k == "x"; return Box { s: k }; }
+fn put(k: string) { let b = keep(k); if (b.s == "") { return; } }
+fn main() {
+  var i: int32 = 0;
+  while (i < 2000) { put("k" + to_string(i)); i = i + 1; }
+  print("done");
+}

@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -34,8 +34,21 @@ const PLATFORMS = {
   'win-x64': { node: 'win-x64', win: true },
 };
 
-// The package.json `files` list, resolved to what actually sits in the tarball's lib/.
-const PACKAGE_FILES = [...(PKG.files ?? []), 'package.json'];
+// The package.json `files` list, resolved to what actually sits in the tarball's lib/. Entries
+// beginning with '!' are npm's exclusions, not paths: packagePathIncluded() below applies them.
+const PACKAGE_FILES = [...(PKG.files ?? []), 'package.json'].filter((e) => !e.startsWith('!'));
+
+// A vendored archive under compiler/backend/vendor/ is a build output, not source: .gitignore
+// keeps it out of git (compiler/backend/vendor/*/lib*.a), and it has to stay out of the artifacts
+// for two reasons. It is built by zig on the machine that needs it, for that machine's target, so
+// one packed here is the wrong architecture in every other platform's tarball - a linux
+// libsqlite-host.a inside the darwin-arm64 tarball is a link error instead of the refusal that
+// names build.sh. And its presence would make the artifact's size and checksum depend on whether
+// the build machine ever ran a sqlite or TLS program. npm needs the same rule in package.json's
+// files list, because npm does not apply .gitignore to a directory that list names.
+export function packagePathIncluded(rel) {
+  return !/^compiler\/backend\/vendor\/.*\.a$/.test(rel.replace(/\\/g, '/'));
+}
 
 function parseArgs(argv) {
   const opts = { platforms: null, nodeVersion: process.version.slice(1), out: 'dist', cache: '.dist-cache' };
@@ -170,7 +183,10 @@ async function buildPlatform(version, name, opts, workDir) {
   for (const entry of PACKAGE_FILES) {
     const from = join(ROOT, entry);
     if (!existsSync(from)) throw new Error(`package.json files entry '${entry}' does not exist in the tree`);
-    cpSync(from, join(stage, 'lib', entry), { recursive: true });
+    cpSync(from, join(stage, 'lib', entry), {
+      recursive: true,
+      filter: (src) => packagePathIncluded(relative(ROOT, src)),
+    });
   }
 
   writeFileSync(join(stage, 'bin', 'ruu'), SH_LAUNCHER);

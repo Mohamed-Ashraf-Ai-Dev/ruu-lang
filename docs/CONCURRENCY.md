@@ -252,6 +252,15 @@ in aggregates or references. A consuming-closure type is not implemented, and
 allowing a reusable closure to consume a captured join/endpoint would defeat the
 move check. Pass handles to ordinary functions instead.
 
+A `move` closure can. It owns a copy of each capture - `move` copies at the moment
+the closure is made - so the handle it holds is the same lock, the same queue or
+the same cell, and calling it twice is two uses of one handle, which is what a
+handle is for. Measured: a move closure that captures a mutex, called twice, then
+the outer scope locking the same mutex, prints 1, 2, 3 on the interpreter, `js`
+and `llvm`. The one handle a move closure may not capture is a join handle: a copy
+of a join handle is a second join of the same worker, so join it where it was
+spawned. Both refusals are `E0800`, and the sentence names the capture.
+
 The first move checker conservatively refuses consuming an outer concurrency
 handle inside a repeating loop. Create/receive the owned handle inside that loop,
 or consume it outside. Borrowed send/recv/atomic operations are unaffected. This
@@ -285,16 +294,29 @@ rules, the counted sender close, the disconnect traps and the capacity range 1 t
 are those of the int64 channels. Endpoints of one payload type cannot be passed to the
 operations of another.
 
+`spawn_vec_int64(worker, input)` starts a top-level `fn(Vec<int64>) -> int64` with an owned COPY of
+the Vec and returns the same `JoinInt64`. The worker's copy is its own: a push inside the worker does
+not reach the caller's Vec, which is still usable after the call. That copy is the whole point of the
+call - a worker that mutated the caller's buffer would be a data race the type system cannot see - and
+it is where the three hosted and native paths differ in mechanism and agree in result: the two JS
+backends hand the value across as structured clone, and `llvm` clones the block with
+`ruu_rt_vec_clone` at the spawn site because native threads share an address space.
+
+This name is a SHORTHAND, not a fourth mechanism: it is `spawn(move || ...)` with a `Vec<int64>`
+payload, in the same way `spawn_int64` is that form with an int64 payload and `spawn_string` and
+`spawn_bytes` are it with those. When the general form lands, these four are documented as its
+degenerate cases and the question of removing them is taken then - the same question, on the same
+terms, that already covers the other three.
+
 Capacity bounds the message count. The bytes buffer is a fixed ring of
 `clamp(capacity * 1024, 64 KiB, 16 MiB)` bytes, each message costing its length plus
 4 bytes. A send blocks while the count or the free bytes would be exceeded. A message
 larger than the ring minus 4 bytes could never fit, so it traps (`exceeds the channel
-limit`) instead of blocking forever. A string travels as UTF-8; embedded NUL characters
-and the empty string are kept. There is no timeout and no select. The interpreter, Node js
+limit`) instead of blocking forever. A string travels as UTF-8; the empty string is kept, and
+a string holds no NUL character on any backend (SPEC S2.7), so a channel cannot carry one.
+There is no timeout and no select. The interpreter, Node js
 and native LLVM (Linux and macOS) run these operations with the same output and the same
-traps, including the `exceeds the channel limit` trap and the byte-budget blocking. A native
-string cannot hold a NUL character (the llvm backend already refuses such a literal), so the
-NUL case applies to the interpreter and js only. WASM, Android, Windows and the browser target
+traps, including the `exceeds the channel limit` trap and the byte-budget blocking. WASM, Android, Windows and the browser target
 have no threads and refuse these operations by name, as they do the int64 ones. Tests:
 `tests/concurrency_payloads.test.js`, `tests/concurrency_payloads_native.test.js`.
 

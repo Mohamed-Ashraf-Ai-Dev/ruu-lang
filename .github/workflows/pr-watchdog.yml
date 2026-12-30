@@ -7,6 +7,12 @@ name: pr watchdog
 # It never comments on a PR. A daily comment on a stuck PR is noise, noise gets muted, and a muted
 # check is the same as no check. The list goes in the job summary, and a non-empty list fails the
 # job so it shows up red the one way this repository looks at.
+#
+# scheduled-lane: reporter
+# A red here is this lane's output, not a broken lane: on 26 Dec 2026 run 51940004016 failed with a
+# list of twenty open PRs that can never get a run of their own, which is exactly what it exists to
+# name. tools/ci/lane-silence.mjs holds a reporter to "it ran and completed" and this one has
+# completed every day; the finding it produces is the PR queue, not the watchdog.
 on:
   workflow_dispatch:
   # Daily, at a quiet hour and off the hour so it does not queue behind the 03:00 nightly suite, and

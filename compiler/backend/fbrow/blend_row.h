@@ -6,18 +6,19 @@
  * framebuffer, same arithmetic as gfx::blend; the result is opaque. Returns 1 when any pixel was
  * written to (so a caller can mark the framebuffer dirty), else 0.
  *
- * THIS IS THE FIFTH COPY OF THE BLEND, and it is the one every image goes through. gfx::blend and
- * the four Ruu rasterizer copies mix in LINEAR LIGHT, because coverage is a fraction of area and
- * area is light; this file lerped the encoded values, so after the Ruu side moved, a sprite
- * blitted through img:: disagreed with the same sprite drawn through gfx - which is exactly what
- * tests/android_image.test.js caught, with rows and img agreeing and both differing from ref.
+ * THIS IS THE FIFTH COPY OF THE BLEND, and it is the one every image goes through. It mixes in the
+ * ENCODED values, like gfx::blend and the four Ruu rasterizer copies since 25 Dec: coverage is what
+ * an 8-bit surface does with a value, and a browser composites it that way. It lerped the encoded
+ * values while the Ruu side was in linear light, which made an img::blit disagree with the same
+ * picture drawn through gfx; then it moved to linear light with the Ruu side, and on 25 Dec the Ruu
+ * side came back to sRGB - at 50% coverage linear gives 187 where a browser gives 128.
  *
- * THE TABLES BELOW ARE DATA, NOT A SECOND COMPUTATION. They are the two sRGB tables the Ruu side
- * builds in gfx::build_blend_tables - encoded 0..255 -> linear 0..65535, and linear >> 4 (0..4095)
- * -> encoded - printed from that code and pasted here, so this file cannot drift from the Ruu
- * tables by an ulp of a different pow(). tests/blend_row_vs_ruu.test.js compares this blend against
- * the Ruu blend on the host seam, with no APK and no device, because the comparison that matters
- * must run in the fast suite rather than only in the android job.
+ * THE TABLES BELOW ARE STILL DATA, and nothing in this file uses them now: the resamplers that use
+ * them live in the Ruu copies. They are kept because deleting a 400-line table pasted from another
+ * language is its own risk, and because a future resampler on this path would want them.
+ * tests/blend_row_vs_ruu.test.js compares this blend against the Ruu blend on the host seam, with no
+ * APK and no device, because the comparison that matters must run in the fast suite rather than only
+ * in the android job.
  *
  * Plain C99, no includes beyond stdint.h/stddef.h which the includer already has. No libm: the
  * tables are data, so nothing here calls pow(). */
@@ -217,10 +218,12 @@ static const unsigned char ruu_enc_of[4096] = {
   255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
 };
 
-/* One channel: `s` and `d` are encoded, `a` is coverage 0..255. Mixed in linear light, re-encoded. */
+/* One channel: `s` and `d` are encoded, `a` is coverage 0..255. Mixed in the encoded values, the
+ * same integer over gfx::mix_channel does in all four Ruu copies. It mixed in linear light until
+ * the Ruu side moved to sRGB on 25 Dec; at 50% coverage the linear answer was 187 where a browser
+ * gives 128, and an img::blit disagreed with the same picture drawn through gfx. */
 static unsigned ruu_mix_channel(unsigned s, unsigned d, unsigned a) {
-  unsigned l = ((unsigned)ruu_lin_of[s & 255u] * a + (unsigned)ruu_lin_of[d & 255u] * (255u - a) + 127u) / 255u;
-  return (unsigned)ruu_enc_of[l >> 4];
+  return ((s & 255u) * a + (d & 255u) * (255u - a) + 127u) / 255u;
 }
 
 static int ruu_fb_blend_row_impl(unsigned char* fb, int64_t fw, int64_t fh, int64_t x, int64_t y, int64_t len, const unsigned char* src) {

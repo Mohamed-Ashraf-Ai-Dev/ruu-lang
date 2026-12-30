@@ -793,8 +793,12 @@ because the first version only did it in `ruu_gfx_ready`, so a program that drew
 blit/swap alone (kit-demo) ran, reported frames, presented nothing and showed a black screen.
 On the host the same program looked perfect, because the shim's blit has no surface to bring up.
 The first swap logs `gfx: first swap ok=<0|1> glerr=<n>` and, before it, `gfx first frame:
-<w>x<h> px4x4 nonblack=<n> sum=<s>` read back from the framebuffer, so a black screen can be
-told apart from a failed bring-up without another rebuild.
+<w>x<h> surf#<g> corner(0,0) nonblack=<n> sum=<s> centre(<x>,<y>) nonblack=<n> sum=<s>` read back
+from the framebuffer, so a black screen can be told apart from a failed bring-up without another
+rebuild. Two samples, not one: the corner is the framebuffer origin, which an app that paints only
+part of its surface leaves black while drawing correctly, so the corner alone reported a good frame
+as black (arabic run 52112909253). The centre is what the program composed, and the surface
+generation says which surface the line came from.
 
 A blit that finds no Surface yet is held, not dropped. The wrapper starts the render thread in
 `surfaceCreated` and only hands the Surface over in `surfaceChanged`, so a program that draws
@@ -825,6 +829,36 @@ The contract in one line: the generation moves when the framebuffer comes up or 
 a present does not move it. A present must not move it, or an app that polls the generation to
 decide whether to repaint would repaint on every frame and never stop. `tests/gfx_surface_gen.test.js`
 pins the contract on the host, and `fb/shim_env.c` implements it the same way.
+
+## A project's own files: `assets/`
+
+A file a program needs at run time - a model, a dictionary, a font - lives in `assets/` beside the
+entry program. `ruu build android` walks that directory and writes every file into the APK's
+`assets/`, keeping the tree, so `assets/fonts/face.bin` is the name the program asks for
+(`asset::read("fonts/face.bin")`). The release bundle carries the same files under `base/assets/`,
+which is where bundletool copies them into every APK it builds from it. A project with no `assets/`
+directory, or an `assets/` directory with nothing in it, packages nothing and builds: neither case
+changes a byte of the output.
+
+Proven by `tests/android_project_assets.test.js`: an APK built from `tests/android_assets/project`
+lists `assets/data.txt` and `assets/nested/note.txt` in `unzip -l`, the extracted entries carry the
+source files' sha256 (`a7b80aca...f63f65d8` for `data.txt`), and the program reads them back and
+prints values derived from their contents. Before that function existed, this section's packaging
+claim was a sentence naming a function that did not exist, and a 19,072,344-byte model in
+`examples/android-llm/assets/` shipped as an APK with no `assets/` entry at all.
+
+The other half is the wrapper's `asset` service, `svcAsset` in `MainActivity`: it opens
+`getAssets().open(name)`, seeks for a range, writes the bytes into the app directory and answers
+`<file> <bytes>`, refusing a name with `..` or a leading `/` and capping one reply at 64 MiB. Until
+25 December 2026 that branch did not exist - the dispatch answered `error unknown_service`, so a
+program could ship its assets and read none of them - and `tests/android_asset/fake_asset.js`, the
+stand-in the module's tests use, claimed in its header to mirror a Java branch that was not there.
+
+What is still not proven: the Java half has never run. `tools/device-tests-asset.sh` drives
+`examples/asset-probe` on a device and asserts the length, the first line, the line count, a 5-byte
+range, a nested name and `asset::not_found` for a name that is not packaged, and it names
+`channel::unknown_service` as its own failure so a stale wrapper cannot pass. It is in the battery;
+it has not been dispatched, so the branch is written and unrun.
 
 ## Verifying a debug APK before you hand it to anyone
 
@@ -1491,3 +1525,35 @@ attached phone, so the eight are proven at the level the rest of these suites us
 Java, the encoded manifest, the packaged dex) and not by a handset exercising the sensor, the
 speaker or the keystore. The device script is `tools/device-tests-bridge.sh`, and the check for a
 capability on a real phone is the one it already runs for the channels that were there before.
+
+## A project's own files: `assets/`
+
+A file a program needs at run time - a model, a dictionary, a font - lives in `assets/` beside the
+entry program. `ruu build android` walks that directory and writes every file into the APK's
+`assets/`, keeping the tree, so `assets/fonts/face.bin` is the name the file is packaged under. The
+release bundle carries the same files under `base/assets/`, which is where bundletool copies them
+into every APK it builds from it. A project with no `assets/` directory, or one with nothing in it,
+packages nothing and builds: neither case changes a byte of the output.
+
+The entries are STORED, not deflated, and that is load-bearing. `compiler/backend/apk/zip.js` writes
+method 0 in both the local header and the central directory, which is what makes a seek inside a
+packaged file possible at all; a deflated entry's payload has no fixed offset. The cost of not
+compressing is exactly the size of the files: a probe APK is 1,386,124 bytes without assets and
+20,457,162 with a 19,072,344-byte model, and the agents example's APK goes from 2,085,592 to
+21,157,936 bytes.
+
+Proven by `tests/android_apk_assets.test.js`: a real APK is built, its central directory is read
+back, the entries are asserted present and STORED, and one is extracted and read through the
+stand-in bridge `tests/android_asset.test.js` provides, so the bytes asserted are the bytes that were
+in the package. A project file whose name collides with a build-time marker is refused with the
+colliding name in the message rather than packaged twice.
+
+**STATED LIMITATION, and it is the read half: this tree packages the files and nothing in the
+wrapper can open them yet.** The wrapper's dispatch list is "loc video tts contacts sms biokey
+shortcut widget app_icon app_icon_rgba apps_list app_apk call" and has no `asset` service, so a
+program that ships a model in `assets/` cannot read it on a phone today - `asset::read` answers
+`asset::no_wrapper` there. The service that closes this (a seek over `getAssets().open`, a 64 MiB cap
+on one reply, a refusal of ".." and a leading "/", plus a device script that names
+`channel::unknown_service` as its own failure) is written and measured on the branch
+`feat/android-assets` and is not on main; it lands as its own row. Until it does, the honest
+statement is: the file is in the APK, and the APK cannot read it.

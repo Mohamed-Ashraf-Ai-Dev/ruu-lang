@@ -4,7 +4,7 @@
 // assets/ruu_gate entry, and these tests pin both halves.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, openSync, readSync, closeSync, fstatSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -27,21 +27,55 @@ function build(tag, extra = []) {
   assert.equal(r.status, 0, (r.stdout + r.stderr).slice(-600));
   return join(out, `dev.ruu.gate_${tag}-debug.apk`);
 }
-const entries = (apk) => {
-  const r = spawnSync('unzip', ['-Z1', apk], { encoding: 'utf8' });
-  return r.status === 0 ? r.stdout.split('\n') : null;
-};
+// The APK's entry names, read here rather than through `unzip`. A gate that asks an external tool
+// for its evidence and then returns early when the tool is missing reports green having checked
+// nothing: with unzip off PATH this file's first, second and fourth cases all passed and none of
+// them had looked inside an APK. This reader is the same listing (`unzip -Z1`) without the
+// dependency, so there is no path through this file that passes without opening the artifact.
+function entries(apk) {
+  const fd = openSync(apk, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    const tailLen = Math.min(size, 65557);
+    const tail = Buffer.alloc(tailLen);
+    readSync(fd, tail, 0, tailLen, size - tailLen);
+    let eocd = -1;
+    for (let i = tail.length - 22; i >= 0; i--) {
+      if (tail.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+    }
+    assert.ok(eocd >= 0, `no end-of-central-directory record in ${apk}: this is not a zip`);
+    const count = tail.readUInt16LE(eocd + 10);
+    const cdSize = tail.readUInt32LE(eocd + 12);
+    const cdOffset = tail.readUInt32LE(eocd + 16);
+    assert.ok(count !== 0xffff && cdSize !== 0xffffffff && cdOffset !== 0xffffffff,
+      `${apk} is zip64, which this reader does not handle: say so rather than list part of it`);
+    const cd = Buffer.alloc(cdSize);
+    readSync(fd, cd, 0, cdSize, cdOffset);
+    const names = [];
+    let p = 0;
+    for (let i = 0; i < count; i++) {
+      assert.equal(cd.readUInt32LE(p), 0x02014b50, `${apk}: central directory entry ${i} is not a file header at ${p}`);
+      const nameLen = cd.readUInt16LE(p + 28);
+      const extraLen = cd.readUInt16LE(p + 30);
+      const commentLen = cd.readUInt16LE(p + 32);
+      names.push(cd.toString('utf8', p + 46, p + 46 + nameLen));
+      p += 46 + nameLen + extraLen + commentLen;
+    }
+    return names;
+  } finally {
+    closeSync(fd);
+  }
+}
 
 test('a default build carries no gate marker, so the app opens into the program', skip, () => {
   const names = entries(build('default'));
-  if (!names) return; // no unzip here
   assert.ok(names.includes('classes.dex'));
   assert.ok(!names.some((n) => n.includes('ruu_gate')), `a default APK must not request the gate: ${names.join(' ')}`);
 });
 
 test('--report-gate builds carry the marker, and the wrapper looks for exactly that', skip, () => {
   const names = entries(build('gated', ['--report-gate']));
-  if (names) assert.ok(names.includes('assets/ruu_gate'));
+  assert.ok(names.includes('assets/ruu_gate'));
   const java = readFileSync(join(root, 'compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java'), 'utf8');
   assert.match(java, /getAssets\(\)\.open\("ruu_gate"\)/);
   // No extra and no marker means the program starts: autoMode() must not fall back to the gate.
@@ -56,10 +90,8 @@ test('the shipped dex still has the gate code and the marker name', () => {
 test('--full-bleed is opt-in: a default build applies the insets, a full-bleed build carries the marker', skip, () => {
   const def = entries(build('inset_default'));
   const bleed = entries(build('inset_bleed', ['--full-bleed']));
-  if (def && bleed) {
-    assert.ok(!def.includes('assets/ruu_fullbleed'), 'a default APK applies the system-bar insets itself');
-    assert.ok(bleed.includes('assets/ruu_fullbleed'), 'a --full-bleed APK carries the marker');
-  }
+  assert.ok(!def.includes('assets/ruu_fullbleed'), 'a default APK applies the system-bar insets itself');
+  assert.ok(bleed.includes('assets/ruu_fullbleed'), 'a --full-bleed APK carries the marker');
   const java = readFileSync(join(root, 'compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java'), 'utf8');
   assert.match(java, /setOnApplyWindowInsetsListener/);
   assert.match(java, /if \(!bleed\) v\.setPadding\(l, t, r, b\)/);

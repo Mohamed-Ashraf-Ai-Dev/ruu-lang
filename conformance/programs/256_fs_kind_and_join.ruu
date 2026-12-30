@@ -1,0 +1,13 @@
+// The shape: path joins and kind queries - join/dirname/basename, is_file/is_dir/entry_kind on a path
+// that exists and on one that does not. A backend that answers a kind query by stat'ing differently
+// reports a directory as a file only on its own platform.
+fn main() {
+  let p = fs::join("a", "b.txt");
+  print(p);
+  print(fs::dirname(p));
+  print(fs::basename(p));
+  print(to_string(fs::exists(p)));
+  print(to_string(fs::is_file(p)));
+  print(to_string(fs::is_dir(p)));
+  match fs::entry_kind("/") { Result::Ok(k) => print(k), Result::Err(e) => print(e.code) }
+}

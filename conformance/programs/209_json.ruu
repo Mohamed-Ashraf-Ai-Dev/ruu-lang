@@ -1,0 +1,12 @@
+// json:: parse, stringify and a typed read.
+// Evidence for one line of docs/BACKENDS.md's compiled subset: every backend must run this
+// program and print the same bytes. conformance/run.js is what makes that claim measured.
+fn main() {
+  match json::parse("42") {
+    Result::Ok(j) => {
+      match json::stringify(j) { Result::Ok(s) => print(s), Result::Err(e) => print(core::error_message(e)) }
+      match json::as_int(&j) { Result::Ok(n) => print(to_string(n)), Result::Err(e) => print(core::error_message(e)) }
+    }
+    Result::Err(e) => print(core::error_message(e))
+  }
+}

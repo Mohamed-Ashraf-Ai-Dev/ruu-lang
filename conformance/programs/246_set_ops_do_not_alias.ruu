@@ -1,0 +1,15 @@
+// The shape: the set operations return new sets and leave both inputs intact, and the results are in a
+// defined order. An implementation that unions in place changes the left input silently.
+fn main() {
+  var a = collections::set_new();
+  a = collections::set_add(a, "c");
+  a = collections::set_add(a, "a");
+  var b = collections::set_new();
+  b = collections::set_add(b, "a");
+  b = collections::set_add(b, "b");
+  print(to_string(collections::set_items(collections::set_union(core::clone(&a), core::clone(&b)))));
+  print(to_string(collections::set_items(collections::set_intersect(core::clone(&a), core::clone(&b)))));
+  print(to_string(collections::set_items(collections::set_difference(core::clone(&a), core::clone(&b)))));
+  print(to_string(collections::set_len(core::clone(&a))));
+  print(to_string(collections::set_len(core::clone(&b))));
+}

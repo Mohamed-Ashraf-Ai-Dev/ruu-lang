@@ -57,11 +57,14 @@ as usable with a fallback, not as load-bearing.
   crypto entropy included, except that a program needing a vendored archive (TLS in `net::`,
   `sql::`, `text::`) is refused for a cross target until that target's archive is built from the
   vendored sources (docs/ANDROID_PLATFORM.md, docs/CI.md). The Windows and macOS artifacts have
-  never been run (macOS runtime verification needs a Mac). Android artifacts run in two API 30
-  emulators in CI, and they are different ABIs: android-emulator.yml runs
+  never been run (macOS runtime verification needs a Mac). Android artifacts run in one API 30
+  emulator in CI, not two: android-emulator.yml runs
   sdk_gphone_x86_64-userdebug (abilist x86_64,x86,arm64-v8a,armeabi-v7a,armeabi, primaryCpuAbi
   x86_64) and is the lane that runs the demos, the sqlite probes and the startup numbers, and
-  android-emulator-arm64.yml runs system-images;android-30;google_apis;arm64-v8a. A defect can
+  android-emulator-arm64.yml declares system-images;android-30;google_apis;arm64-v8a but has
+  never run a job - its runner label is not a supported label any more and every fire since
+  6 December 2026 was cancelled without a runner - so the arm64-v8a artifact is built and asserted
+  to be inside the APK, and it has never been installed anywhere. A defect can
   belong to one ABI alone - the sqlite shim's struct stat did, until it declared both layouts - so
   a claim about Android says which lane ran it. Per the project owner they also run on a realme
   RMX5070 on API 36 for networking, text input, the menu and
@@ -243,7 +246,12 @@ Measured counts, from the release agent's own full run of this tree (the build i
 test: 2488 tests, 2487 passed. The one that did not pass is `stack_exhaustion` test 16 ("huge
 frames x depth 9900"), which needs more memory than the 2 GB, 1-CPU test machine has. It is a
 limit of that machine, it is not shrunk or hidden, and it is the only failure. `backend-llvm.test.js`:
-78 tests, 78 passed; `backend-wasm.test.js`: 51 tests, 51 passed. Conformance (`conformance/MATRIX.md`): 693 cells
+78 tests, 78 passed; `backend-wasm.test.js`: 51 tests, 51 passed. THE 78 WAS WRONG WHEN IT WAS
+WRITTEN, not merely stale by the time the file was split: `tests/backend-llvm.test.js` holds 81
+`test(` calls at 6edc0473, the commit that first recorded "78 tests, 78 passed", and 80 at
+88d0ff6c. The file has since been split into `tests/backend-llvm.test.js` (66 tests) and
+`tests/backend-llvm-stdlib.test.js` (14), which are the same 80 rows; see docs/BACKENDS.md for which
+half holds what. Conformance (`conformance/MATRIX.md`): 693 cells
 (231 programs on js, llvm and wasm against the interpreter), 693 PASS, 0 NONDETERMINISTIC,
 0 MISMATCH, 0 REFUSED, 0 SKIP. `hash_tool` used to be the one nondeterministic program; it now
 takes a published test key, so every cell is compared byte for byte.
