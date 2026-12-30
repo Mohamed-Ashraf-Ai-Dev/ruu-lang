@@ -1720,7 +1720,18 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
       }
       return;
     }
-    if ((n.type === 'Borrow' || n.type === 'Closure') && mentionsName(name, n)) { ok = false; return; }
+    // A CLOSURE IS ASKED WHETHER IT CAPTURES THIS PARAMETER, not whether it spells its name. A
+    // closure that captures the parameter can keep it, so it still refuses; one that captures
+    // nothing has nothing of ours inside it, and walking its body would count its PARAMETER's own
+    // name as a use - `fn via(k: string) { let f = |k: int64| -> k + 1; let t = idf(k); }` refused
+    // the non-retaining proof for `k`, so the caller never freed its temporary: 1.00 block / ~5.4 B
+    // a call, measured. The checker records what a closure captures in e.captures, resolved by
+    // scope, which is the predicate the other proofs in this file already use.
+    if (n.type === 'Closure') {
+      if ((n.captures ?? []).some((c) => c && c.name === name)) { ok = false; }
+      return;
+    }
+    if (n.type === 'Borrow' && mentionsName(name, n)) { ok = false; return; }
     // A COMPARISON IS A USE THAT KEEPS NOTHING. `m[i] == k` reads the parameter's bytes and returns a
     // bool: the block is exactly where it was, so a callee whose only mention of the parameter is a
     // comparison is not keeping it and the caller's temporary can be freed. The walk used to reach
