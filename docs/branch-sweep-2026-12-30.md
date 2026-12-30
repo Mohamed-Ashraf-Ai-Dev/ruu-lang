@@ -409,3 +409,38 @@ bundles for a branch that already exists on origin superseded by that branch?** 
 every one of those commits is patch-id equivalent to a commit already on `arabic/recut` - `git cherry`
 returns `-` for all thirteen. The branch is current and the bundles are dead weight. That is the shape
 to check before treating any bundle as unplaced work.
+
+## The bundle pass, as a recipe
+
+Run this again in a month without reinventing it. It answers one question: **is there finished work
+that nobody could have placed?**
+
+    # 1. every bundle whose tip no origin ref carries
+    for b in /downloads/*.bundle; do
+      line=$(git bundle list-heads "$b" | head -1); sha=${line%% *}
+      git cat-file -e "$sha^{commit}" 2>/dev/null || echo "NOT-CARRIED $b"
+    done
+
+    # 2. main's patch-id set, built once (3 seconds, 2,124 entries at 30 Dec 2026)
+    git log -p --no-merges --format='commit %H' origin/main | git patch-id --stable > /tmp/main_pids.txt
+    awk '{print $1}' /tmp/main_pids.txt | sort -u > /tmp/main_pid_set.txt
+
+    # 3. per bundle: the patch-ids of its newest 40 commits, intersected with main's set
+    git fetch -q "$b" "$refname:$ref"
+    git log -p --no-merges -n 40 --format='commit %H' "$ref" | git patch-id --stable \
+      | awk '{print $1}' | sort -u > /tmp/p.pids
+    comm -23 /tmp/p.pids /tmp/main_pid_set.txt | wc -l   # commits whose patch is nowhere on main
+    comm -12 /tmp/p.pids /tmp/main_pid_set.txt | wc -l   # commits already on main in some form
+
+Patch-id, not ancestry: a fix that landed under a different message or a different split is still on
+main, and `git cherry` alone is too slow here because an old bundle's history is the whole repository.
+
+Measured on 30 December 2026: 1,080 bundles; 168 tips already carried by an origin ref; 912 not; 911
+evaluated; 174 have every commit they carry already on main by patch-id; 621 carry at least one commit
+whose patch is nowhere on main; **116 could not be fetched at all, because the base commit they need is
+not in the repository** - work that is not merely unlanded but unpinnable. Grouped by subject, the 621
+collapse to 538 distinct pieces, most of them app and kit work rather than fixes.
+
+A patch-id absent from main says the change is not there. It does not say the change is right: several
+of these were cut 200 to 1,000 commits behind main, so each needs the same treatment as the enum
+re-cut - merge main in, resolve by keeping both sides where they are additive, and prove it cold.
