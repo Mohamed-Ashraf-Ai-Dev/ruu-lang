@@ -201,7 +201,10 @@ fn max_scroll() -> float64 {
   return m;
 }
 
-fn ring_cx() -> float64 { return W - MARGIN - 11.0; }
+// The ring is 16 px of radius and 2.5 px of stroke, so its outer edge is 17.25 px from the centre.
+// The row's clip and the card both end at W - MARGIN, so the centre has to sit 23 px inside that
+// edge: at 11 the ring's right-hand arc was cut off by the clip and the ring read as a C.
+fn ring_cx() -> float64 { return W - MARGIN - 23.0; }
 fn del_cx() -> float64 { return MARGIN + 21.0; }
 
 // ---- drawing ------------------------------------------------------------------------------------

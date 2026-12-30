@@ -81,17 +81,30 @@ permissions:
 # stopped.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  # A PUSH SUPERSEDES THE PREVIOUS PUSH ON THE SAME REF, so a cascade of landings certifies the tree
-  # that is actually main rather than queueing a full matrix for every tree it already replaced.
+  # CURRENT RULE, and the one that is live: only a pull request supersedes itself. The paragraph
+  # after this one is the direction this replaced. Both measurements are kept because both are true
+  # and somebody will propose the other one again; the marker is here so nobody restores it by
+  # accident while reading a comment that sounds like a decision.
   #
-  # Measured 29 Dec: eight landings in thirty minutes left run 52418848117 at 3835d258 - a tree
-  # superseded twice - still running fifty-two minutes later and holding this group, while the
-  # certification of 141b323f could not register a single job. Certifying a tree nobody will build
-  # from is worth nothing, and only current main is what anyone builds from.
+  # Why this way: a push run on main is the record that this exact tree was tested whole. Cancelling
+  # it does not save a run, it deletes a certificate - and the expensive one, because a main push run
+  # is the only evidence anyone can point at for what main is. At 11:28:52Z the landing of 2b926aaf0
+  # cancelled the push run for 87963937f (52494093104) with eight jobs green and the six lanes
+  # mid-flight; that landing has no certificate of its own and never will.
+  #
+  # REPLACED 29 Dec - a push cancelling a push - and its measurement, which is still true: eight
+  # landings in thirty minutes left 52418848117 at 3835d258 running fifty-two minutes and holding
+  # this group while the certification of 141b323f could not register a single job. Queueing behind
+  # an older tree costs time and the older run still finishes; cancelling costs the record. That
+  # asymmetry is the whole difference between the two directions.
+  #
+  # THIS RULE IS SHARED. ci.yml, arabic-device.yml and android-startup.yml all cancel only a
+  # pull_request; a push to main or a dispatch is never cancelled by anything. They must not drift
+  # apart, and a change to one belongs in the other two.
   #
   # The event name stays in the group, so a dispatch or a tag at a branch still gets its own run and
-  # is never killed by a push: that was the reason for the split and it still holds.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+  # is never killed by a push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # One source of truth for the zig version: it appears in ZIG_URL, it is the version each job
@@ -273,6 +286,31 @@ jobs:
       # next one fails here instead of arriving quietly.
       - name: No tracked bytecode
         run: node tools/tracked-cache-check.mjs
+
+      # tests/site_e2e.mjs builds examples/site/shop with `ruu site build`, serves the output over
+      # a local http server and drives it in headless Chrome: 24 checks in about 20 seconds, on the
+      # site's own router, forms, local storage and 404 handling. Nothing ran it - not a workflow,
+      # not an npm script - so the tree carried a suite that no gate reached, which reads as
+      # coverage and is not.
+      #
+      # It runs here, in the job a push and a pull request both get, because 20 s is cheap enough
+      # that leaving it unwired is not a judgement call. Not a lane: it is not a *.test.js file and
+      # it reports its own count. Not a job of its own: a job that runs one 20 s script pays the
+      # whole toolchain - zig, the vendored archives, the shim - to run it. The browser is the
+      # runner image's Chrome, which tests/chrome_driver.mjs finds by name; if it is missing the
+      # script throws instead of skipping, which is the behaviour wanted from a gate.
+      - name: Site end-to-end in headless Chrome
+        run: node tests/site_e2e.mjs "$RUNNER_TEMP/site-shots"
+
+      # A red in the step above is a page: the shots are what says which one. Only on failure, so
+      # a green run uploads nothing.
+      - name: Keep the site screenshots when this job fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-e2e-shots
+          path: ${{ runner.temp }}/site-shots
+          if-no-files-found: warn
 
   # The workflow files are checked by a schema-aware linter, not only by the tests that read their
   # conditions. On 2026-12-07 a job-level env used ${{ runner.temp }}: Python's yaml parser accepted
