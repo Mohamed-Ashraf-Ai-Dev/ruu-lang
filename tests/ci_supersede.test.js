@@ -108,8 +108,35 @@ const CANCEL_COMMANDS = [
 const cancelCommand = (text) => CANCEL_COMMANDS.map((re) => text.match(re)).find(Boolean);
 
 const keepsEventInGroup = (text) => /group:.*github\.event_name/.test(concurrencyBlock(text));
-const guardSkipsCancelled = (text) => /if:.*!cancelled\(\)/.test(jobBlock(text, 'no-verdict'))
-  && /if:.*always\(\)/.test(jobBlock(text, 'no-verdict'));
+// THE REPORTER IS A STEP IN THE GATE JOB NOW, NOT A JOB OF ITS OWN. A job needs a runner, and while
+// it waited for one the run read `queued` and could not conclude - so the reporter that exists to
+// catch a silent death was itself the reason no verdict arrived. These helpers find the step inside
+// the `test` job that runs the reporter, wherever it sits in that job's step list.
+function reporterStep(text) {
+  const block = jobBlock(text, 'test').split('\n');
+  const at = block.findIndex((l) => l.includes('tools/ci/no-verdict.mjs'));
+  if (at === -1) throw new Error('the test job has no step that runs tools/ci/no-verdict.mjs');
+  let start = at;
+  while (start > 0 && !/^\s+- name:/.test(block[start])) start--;
+  const indent = block[start].match(/^\s*/)[0].length;
+  const out = [block[start]];
+  for (let i = start + 1; i < block.length; i++) {
+    const ind = block[i].match(/^\s*/)[0].length;
+    if (block[i].trim() !== '' && ind <= indent) break;
+    out.push(block[i]);
+  }
+  return out.join('\n');
+}
+const guardSkipsCancelled = (text) => {
+  try {
+    const step = reporterStep(text);
+    return /if:.*!cancelled\(\)/.test(step) && /if:.*always\(\)/.test(step);
+  } catch {
+    return false;
+  }
+};
+// A separate job named `no-verdict` is the defect: it queues for a runner and holds the run open.
+const reporterIsItsOwnJob = (text) => /^  no-verdict:\s*$/m.test(text);
 
 test('a push run is not cancelled by a later push, and a pull request still supersedes its own earlier run', () => {
   assert.ok(!cancelsPush(yml), `cancel-in-progress is ${cancelLine(yml)}, which cancels a push run - the certificate`);
@@ -135,9 +162,28 @@ test('the event name stays in the group, so a dispatch is not killed by a push',
 });
 
 test('the no-verdict reporter runs after a killed lane and not for a cancelled run', () => {
-  const block = jobBlock(yml, 'no-verdict');
-  assert.ok(/if:.*always\(\)/.test(block), 'it must outlive a lane that was killed');
-  assert.ok(/if:.*!cancelled\(\)/.test(block), 'it must not keep a cancelled run alive holding its concurrency group');
+  const step = reporterStep(yml);
+  assert.ok(/if:.*always\(\)/.test(step), 'it must outlive a lane that was killed');
+  assert.ok(/if:.*!cancelled\(\)/.test(step), 'it must not run for a run that was cancelled on purpose');
+});
+
+test('the reporter is a step in the gate job, not a job that can hold the run queued', () => {
+  assert.equal(reporterIsItsOwnJob(yml), false,
+    'a `no-verdict:` job of its own needs a runner, and while it waits the run cannot conclude - that is how the queue stopped on 30 Dec');
+  const step = reporterStep(yml);
+  assert.ok(/node tools\/ci\/no-verdict\.mjs/.test(step), 'the step must still run the reporter');
+});
+
+test('the controls fail: a workflow with a separate reporter job does not pass', () => {
+  const mutated = yml.replace(/\n  test:\n/, '\n  no-verdict:\n    runs-on: ubuntu-latest\n    if: always() && !cancelled()\n    steps:\n      - run: node tools/ci/no-verdict.mjs\n\n  test:\n');
+  assert.notEqual(mutated, yml, 'the control did not change the file');
+  assert.equal(reporterIsItsOwnJob(mutated), true);
+});
+
+test('the controls fail: a reporter step that can hold a cancelled run does not pass', () => {
+  const mutated = yml.replace(/if: always\(\) && !cancelled\(\)\n(\s+env:\n\s+GH_TOKEN: \$\{\{ github\.token \}\})/, 'if: always()\n$1');
+  assert.notEqual(mutated, yml, 'the control did not change the file');
+  assert.equal(guardSkipsCancelled(mutated), false);
 });
 
 // THE CONTROLS. Each mutation removes exactly the behaviour the matching test above asserts, in the
