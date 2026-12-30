@@ -1421,8 +1421,12 @@ jobs:
           done
           exit $bad
 
-  # The conformance suite is its own job on purpose. It runs 231 programs through three backends
-  # and takes roughly 10 s per program, so about 39 minutes on its own. While it shared the test
+  # The conformance suite is its own job on purpose. It runs 291 programs through three backends
+  # and takes roughly 10 s per program, so about 49 minutes on its own. (This said 231 until
+  # 2026-12-30: 231 was the number in the stale results.json, and the directory held 291, so the
+  # cost of this job was estimated against a suite 20 percent smaller than the one that exists.
+  # The 120-minute timeout still holds at 49, but the number is now the directory's, not the
+  # index's - conformance/UNCOVERED.md names the 78 programs the index was missing.) While it shared the test
   # job with the wasm and rest lanes, a slow rest lane (52 minutes on v50) pushed the job into its
   # timeout and the matrix line was never written: the run showed 56 of 231 programs and no
   # 693-cell line at all, which reads like coverage while proving nothing. A separate job has its
@@ -1488,7 +1492,13 @@ jobs:
   conformance:
     name: conformance (node 22)
     needs: [ancestry]
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
+    # RUNS ON EVERY EVENT THE WORKFLOW HAS, because the alternative was measured this morning: main
+    # was certified green in run 52705195085 while `node conformance/run.js` exited NON-ZERO, and both
+    # conformance jobs reported SKIPPED in that run. A suite that decides whether the language's own
+    # programs still print what they printed cannot be a job that never runs on a push or a pull
+    # request: a skip reads exactly like a pass in a job list, and every other verdict of the day was
+    # being read through that certification. The cost is real - about 39 minutes - and it is the price
+    # of the verdict meaning anything.
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -1686,7 +1696,13 @@ jobs:
   native:
     name: conformance (native lane)
     needs: [ancestry]
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
+    # RUNS ON EVERY EVENT THE WORKFLOW HAS, because the alternative was measured this morning: main
+    # was certified green in run 52705195085 while `node conformance/run.js` exited NON-ZERO, and both
+    # conformance jobs reported SKIPPED in that run. A suite that decides whether the language's own
+    # programs still print what they printed cannot be a job that never runs on a push or a pull
+    # request: a skip reads exactly like a pass in a job list, and every other verdict of the day was
+    # being read through that certification. The cost is real - about 39 minutes - and it is the price
+    # of the verdict meaning anything.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
