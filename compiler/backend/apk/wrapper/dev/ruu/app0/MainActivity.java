@@ -426,6 +426,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     lastKbdReq = req;
     final String[] p = req.split(" ");
     if (p.length < 2) return;
+    // The keyboard is about to change, and in the state this probe exists for nothing else will
+    // notice: sample again from now, so the reading while the keys are up is taken.
+    restartInsetsSampler();
     runOnUiThread(() -> {
       try {
         InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
@@ -3384,6 +3387,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       + " hasWindow=" + (root.getWindowToken() != null ? 1 : 0) + " parent=" + (root.getParent() != null ? 1 : 0)
       + " view=" + System.identityHashCode(root));
     root.requestApplyInsets();
+    startInsetsSampler(root, sv);
   }
 
   private int insL, insT, insR, insB, insIme;
@@ -3410,6 +3414,32 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // Capped and change-only: a log that repeats the same line every layout is a log nobody reads.
   private int insetsProbeLines = 0;
   private String insetsProbeLast = "";
+  private boolean insetsProbeSampling = false;
+
+  // A SAMPLER, BECAUSE A LAYOUT HOOK CANNOT SEE THE STATE THIS PROBE EXISTS FOR. In the broken state
+  // the surface does not change size when the keyboard comes up - that is the defect - so the layout
+  // listener never fires, publishScreen is never called, and a probe hung only on it prints the
+  // pre-keyboard reading and nothing else. A reader would then see one line and no change and
+  // conclude the insets were measured; they were never sampled. Half-second samples for twenty
+  // seconds, capped at twelve lines and printing only when the line changes, covers a keyboard show
+  // and a hide at the frame cadence this runner has shown without filling the log.
+  private void startInsetsSampler(final FrameLayout root, final SurfaceView sv) {
+    if (insetsProbeSampling || root == null) return;
+    insetsProbeSampling = true;
+    final long start = android.os.SystemClock.uptimeMillis();
+    root.post(new Runnable() {
+      public void run() {
+        probeInsetsReach(root, sv);
+        if (android.os.SystemClock.uptimeMillis() - start > 20000 || insetsProbeLines >= 12) return;
+        root.postDelayed(this, 500);
+      }
+    });
+  }
+
+  private void restartInsetsSampler() {
+    insetsProbeSampling = false;
+    if (root != null) startInsetsSampler(root, sv);
+  }
 
   private void probeInsetsReach(FrameLayout root, SurfaceView sv) {
     try {
