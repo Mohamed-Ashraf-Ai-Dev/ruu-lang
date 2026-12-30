@@ -3018,7 +3018,16 @@ export class Checker {
       case 'Path': return e.segments.length === 1 ? { kind: 'var', name: e.segments[0] } : null;
       case 'Paren': return this.placeRoot(e.expr);
       case 'OptRecv': return this.placeRoot(e.origin);
-      case 'Field': case 'Index': return this.placeRoot(e.object);
+      // A PLACE WHOSE PATH CROSSED A REFERENCE IS A REFERENCE PLACE. Collapsing r.x or r[i] to the
+      // binding r drops the fact that the path went through a &T, so the check below asked whether
+      // `var r = &s` was mutable - which it is, because `var` describes the BINDING - and a write
+      // through a shared borrow was accepted. docs/SPEC.md says a &T cannot be mutated through, and
+      // `*r = ...` was refused while `r.x = ...` was not, inside one function for one binding.
+      case 'Field': case 'Index': {
+        const objTy = e.object.ty;
+        if (objTy && objTy.k === 'ref') return { kind: 'refpath', ref: objTy };
+        return this.placeRoot(e.object);
+      }
       case 'Unary':
         return e.op === '*' ? { kind: 'deref', ref: e.operand.ty } : null;
     }
@@ -3028,7 +3037,7 @@ export class Checker {
   requireMutablePlace(e, what) {
     const root = this.placeRoot(e);
     if (!root) return this.err('E0304', `cannot ${what}: not an assignable place`, e);
-    if (root.kind === 'deref') {
+    if (root.kind === 'deref' || root.kind === 'refpath') {
       if (root.ref && root.ref.k === 'ref' && !root.ref.mut) this.err('E0300', `cannot ${what} through a shared reference`, e);
       return;
     }
