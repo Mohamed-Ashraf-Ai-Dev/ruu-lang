@@ -1,0 +1,11 @@
+struct P { n: int64 }
+fn main() -> Result<()> {
+  var out: Vec<&P> = Vec::new();
+  {
+    let q = P { n: 7 };
+    out.push(&q);
+  }
+  let r = out[0];
+  print("read {r.n}");
+  return core::ok(());
+}

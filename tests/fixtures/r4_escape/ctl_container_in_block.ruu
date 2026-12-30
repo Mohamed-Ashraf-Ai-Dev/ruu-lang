@@ -1,0 +1,10 @@
+struct P { n: int64 }
+fn main() -> Result<()> {
+  {
+    let q = P { n: 7 };
+    var inner: Vec<&P> = Vec::new();
+    inner.push(&q);
+    print("inner {inner[0].n}");
+  }
+  return core::ok(());
+}

@@ -177,6 +177,13 @@ export class Ownership {
     // into. It is legal while the frame lives and illegal the moment it is returned, because the
     // caller would hold a reference to a parameter that dies with the call.
     this.frameHolding = new Set();
+    // The ORIGINS of the borrows pushed into each of those containers. frameHolding alone answers
+    // "does this container hold a borrow of this frame", which is the question returnSite asks; it
+    // cannot answer "does it hold a borrow of a value this BLOCK declared", which is the question
+    // the end of a block has to ask. r4: `var out: Vec<&P> = Vec::new(); { let q = P{..};
+    // out.push(&q); }` printed `read 7` on both backends, and the same shape with no closure at all
+    // did too - the block-end rule covered `refs` and `placeRefs` but not a container ELEMENT.
+    this.frameHeldOrigins = new Map();
     this.refValues = new WeakMap();
     // A block expression whose value is a reference to a value the block declared: `{ let b = ...; &b }`.
     this.danglingValues = new WeakMap();
@@ -499,6 +506,17 @@ export class Ownership {
       if (root && declaredHere.has(root)) continue;
       const dead = deadHere(origins);
       if (dead) this.state.danglingPlaces.set(place, { place: dead, capture: false });
+    }
+    // A BORROW OF A VALUE THIS BLOCK DECLARED, PUSHED INTO A CONTAINER THAT OUTLIVES THE BLOCK. The
+    // container is this frame's own, so it is legal while the frame lives and returnSite never sees
+    // it - but the value it points at died with the block, and the read afterwards is a
+    // use-after-free that happens to print the right number until something overwrites the frame.
+    // This is the container-element twin of the placeRefs rule above, and it is the rule r4 was
+    // missing: the same shape with no closure at all printed `read 7` as well.
+    for (const [holder, origins] of this.frameHeldOrigins) {
+      if (declaredHere.has(holder)) continue;
+      const dead = deadHere(origins);
+      if (dead) this.state.dangling.set(holder, { place: dead, capture: false });
     }
     // A closure that captured a value this block declared and was handed to a binding outside it
     // carries that borrow out with it: calling it after the block reads a dead value.
@@ -1367,7 +1385,13 @@ export class Ownership {
         const holder = this.paramRoot(c.object);
         if (holder) {
           for (const a of e.args) {
-            if (this.frameBorrow(a)) { this.frameHolding.add(holder); break; }
+            const origin = this.frameBorrow(a);
+            if (origin) {
+              this.frameHolding.add(holder);
+              if (!this.frameHeldOrigins.has(holder)) this.frameHeldOrigins.set(holder, new Set());
+              this.frameHeldOrigins.get(holder).add(origin);
+              break;
+            }
           }
         }
       }

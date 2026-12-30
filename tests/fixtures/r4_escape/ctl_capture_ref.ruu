@@ -1,0 +1,7 @@
+struct P { n: int64 }
+fn main() -> Result<()> {
+  let q = P { n: 7 };
+  let f = || q.n;
+  print("capture read {f()}");
+  return core::ok(());
+}

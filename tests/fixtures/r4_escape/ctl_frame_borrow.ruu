@@ -1,0 +1,8 @@
+struct P { n: int64 }
+fn main() -> Result<()> {
+  let q = P { n: 7 };
+  var v: Vec<&P> = Vec::new();
+  v.push(&q);
+  print("frame borrow {v[0].n}");
+  return core::ok(());
+}
