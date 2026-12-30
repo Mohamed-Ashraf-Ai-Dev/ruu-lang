@@ -241,6 +241,42 @@ function collectCaptured(node, out) {
 // (13.00 B at six digits, 50.00 B with the suffix lengthened by 37). The Vec rule and the
 // reassigned-local rule below already read a break this way; this is the string rule agreeing.
 const FREE_DENY = new Set(['Try', 'Closure', 'AtomicBlock', 'UnsafeBlock', 'Old', 'Pre']);
+
+// DOES THIS TYPE'S to_string HAND BACK A BLOCK OF ITS OWN, or the value's own pointer?
+//
+// The binding's exit free is withheld when the binding is handed to a callee, because a callee may
+// keep what it is given. `to_string` is the one callee that provably does not: it reads the value,
+// and for every type below but three its result is a block built by ruu_rt_concat, which copies. So a
+// render is a READ for those types and the free stays.
+//
+// THE THREE THAT ARE NOT. `to_string(s)` on a string emits NO CALL AT ALL - toStringOf ends with
+// `if (v.lty === 'ptr') return v` - so the result IS the argument's block; a secure_id is the same
+// pointer by the same ladder; and ruu_rt_opt_tos returns `elem(o)` for a present optional, so an
+// opt<string> render returns the OPTION'S OWN string pointer. Freeing the binding under any of those
+// would leave the result dangling, or double-free it when the result is freed. They are refused here
+// by type, not by caller, and that is why this is a predicate and not a lifted veto: widening it to
+// "any non-borrow argument" would hand every other callee the right to free a value it may have kept,
+// which is exactly what onlyPlainReads exists to prevent.
+// The same question asked of a struct's NAME, for the proofs that run before types are resolved and
+// carry only the name. A struct's render always builds a block - every arm of makeTos ends in
+// ruu_rt_concat - so a name that resolves to a struct is a render that allocates. A name that does
+// not resolve is a refusal, which keeps the leak rather than freeing a block something still reads.
+function renderOwnsStructName(g, tyName) {
+  if (!tyName) return false;
+  try {
+    const info = g.structInfo(tyName);
+    return !!info && Array.isArray(info.fields);
+  } catch { return false; }
+}
+
+function renderOwnsResult(ty) {
+  if (!ty) return false;
+  const tn = typeName(ty);
+  if (tn === 'string' || tn === 'secure_id') return false;
+  if (ty.k === 'unit' || ty.k === 'never') return false; // to_string of these is a global literal
+  if (ty.k === 'opt') return renderOwnsResult(ty.inner); // ruu_rt_opt_tos returns elem(o)
+  return true; // struct, enum, tuple, array, Vec, decimal, bytes-to-hex, and every scalar arm build
+}
 const VEC_DENY = new Set(['Try', 'Closure', 'AtomicBlock', 'UnsafeBlock', 'Old', 'Pre']);
 
 // The owned-return rule, string half. A native whose body BUILDS the block hands it to the caller,
@@ -888,11 +924,13 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
       for (const x of n.args ?? []) walk(x);
       return;
     }
+    // A RENDER OF THE VEC IS A READ OF IT. ruu_rt_vec_tos walks the header's elements and builds a
+    // fresh block with ruu_rt_concat, which copies; it keeps no pointer into the header, the buffer
+    // or an element, so the header+buffer free at the block's end is still the binding's to take.
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && (n.callee.segments ?? []).length === 1 &&
-        n.callee.segments[0] === 'len' && (n.args ?? []).length === 1 && isV(n.args[0])) {
-      mentions++; allowed++;
-      return;
-    }
+        n.callee.segments[0] === 'to_string' && (n.args ?? []).length === 1 && isV(n.args[0])) { mentions++; allowed++; return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && (n.callee.segments ?? []).length === 1 &&
+        n.callee.segments[0] === 'len' && (n.args ?? []).length === 1 && isV(n.args[0])) { mentions++; allowed++; return; }
     if (n.type === 'Index' && isV(n.object)) { mentions++; allowed++; walk(n.index); return; }
     // A BORROW OF THE PARAMETER CANNOT HAND OUT OWNERSHIP. `total(&v)` takes a reference to v; the
     // callee may read through it and may not free it, whatever it does with the reference, so the
@@ -2126,7 +2164,7 @@ const FIELD_DBG = process.env.RUU_DBG_FIELD === '1' ? (...a) => console.error('[
 // whose capture is declared inside a block expression drops its Vec free here and leaves 3.00 blocks
 // / 96.00 B per iteration behind.
 let CAP_FREE_DROPPED = 0;
-function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
+function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName, renderOk = false) {
   let mentions = 0, allowed = 0, ok = true;
   let info = null;
   if (tyName) { try { info = g.structInfo(tyName); } catch { info = null; } }
@@ -2164,6 +2202,19 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
         // A passthrough callee gives the block back unchanged and never frees the parameter, so the
         // $owned annotation on this argument is not a transfer the caller has to account for.
         if (isP(n.args[i]) && passthroughArg(g, n, i)) { mentions++; allowed++; took = true; continue; }
+        // A RENDER OF THIS BINDING IS A READ OF IT. to_string is the one callee that provably keeps
+        // nothing: it reads the value's fields and hands back a block it built with ruu_rt_concat,
+        // which copies, so the scope-end free stays and the binding's block is the caller's to drop.
+        // The argument is the binding itself, so the type that decides is this proof's own tyName -
+        // a struct, whose render always builds (renderOwnsResult). The three types whose render is
+        // the IDENTITY are not reachable here because they are not structs: `to_string(s)` on a
+        // string emits no call at all, a secure_id hands back its own pointer, and ruu_rt_opt_tos
+        // returns elem(o), so an opt<string> render is the option's own buffer. Those keep the veto.
+        if (isP(n.args[i]) && i === 0 && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+          && n.callee.segments.length === 1 && n.callee.segments[0] === 'to_string'
+          && (renderOk || renderOwnsStructName(g, tyName))) {
+          mentions++; allowed++; took = true; continue;
+        }
         const a = n.args[i];
         // A borrow of the local as an argument hands the pointer to the callee for the call's
         // duration only when the callee provably keeps nothing; then the scope-end free is safe.
@@ -4097,7 +4148,7 @@ function isResultCtorCall(n) {
 // `match` (which reads the tag and copies the payload out) or a field read on it. A return, a call
 // argument, a borrow, a capture, an assignment or a store into another aggregate vetoes, and the
 // block is left unfreed. Same rule as the struct free: a leak wastes memory, a double free corrupts.
-function onlyResultReads(name, nodes) {
+function onlyResultReads(name, nodes, renderOk = false) {
   let ok = true, mentions = 0, allowed = 0;
   const seen = new Set();
   const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
@@ -4110,7 +4161,15 @@ function onlyResultReads(name, nodes) {
       const p = parent;
       const pIsMatch = p && p.type === 'Match';
       const pIsField = p && p.type === 'Field' && p.object === n;
-      if (pIsMatch || pIsField) allowed++; else ok = false;
+      // A RENDER OF THE BINDING IS A READ OF IT, for a type whose to_string builds its own block:
+      // the helper reads the box and returns a block it built with ruu_rt_concat, which copies, so
+      // the box is still this binding's to free. renderOk is the caller's answer for THIS binding's
+      // type - the proofs here run before types are resolved - and it is false for a string, a
+      // secure_id and an opt of those, whose render hands the argument's own pointer back.
+      const pIsRender = renderOk && p && p.type === 'Call' && p.args && p.args[0] === n
+        && p.callee && p.callee.type === 'Path' && Array.isArray(p.callee.segments)
+        && p.callee.segments.length === 1 && p.callee.segments[0] === 'to_string';
+      if (pIsMatch || pIsField || pIsRender) allowed++; else ok = false;
       return;
     }
     if (n.type === 'Borrow' || n.type === 'Closure' || n.type === 'Return') { if (mentionsName(name, n)) ok = false; return; }
@@ -9819,7 +9878,7 @@ class FnGen {
           return freshStringValue(this.g, this.curFn, el, 0) ? 'owned' : null;
         };
         if (tt && Array.isArray(tt.elems) && tt.elems.length
-            && (onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, null, null)
+            && (onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, null, null, true)
               || tupleStoredOnlyIntoNonEscapingLiteral(this.g, st.name, stmts))) {
           const elems = st.init.elems ?? [];
           const slots = [];
@@ -9951,7 +10010,7 @@ class FnGen {
       // own read-back fixtures.
       const enumTy = st.init?.ty ?? st.ty;
       if (enumTy && enumTy.k === 'named' && enumTy.kind === 'enum' && !isResultTy(enumTy)
-          && onlyResultReads(st.name, tail ? [rest, tail] : rest)) {
+          && onlyResultReads(st.name, tail ? [rest, tail] : rest, renderOwnsResult(enumTy))) {
         st.freeStructAtEnd = true;
         st.freeStructFields = [];
       }

@@ -1,0 +1,10 @@
+struct Q { s: string }
+fn mk(i: int64) -> string { return to_string(i); }
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])?;
+  var acc: int64 = 0; var i: int64 = 0;
+  while i < n { let q = Q { s: mk(i) }; acc += len(q.s) as int64; i += 1; }
+  print("done {n} {acc}");
+  return core::ok(());
+}

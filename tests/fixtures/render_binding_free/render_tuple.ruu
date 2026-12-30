@@ -1,0 +1,8 @@
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])?;
+  var acc: int64 = 0; var i: int64 = 0;
+  while i < n { let t = (7, 8); acc += len(to_string(t)) as int64; i += 1; }
+  print("done {n} {acc}");
+  return core::ok(());
+}
