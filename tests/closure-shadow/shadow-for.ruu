@@ -1,0 +1,20 @@
+// A CLOSURE INSIDE A FOR BODY WHOSE PARAMETER SHADOWS THE ITERATED Vec IS NOT A USE OF THE Vec.
+// `for x in v { let f = |v: int64| -> int64 { return v + 1; }; ... }` - the closure's `v` is its own
+// parameter, so the body cannot touch the Vec and the loop may read it live. On cd0ac1bf the body
+// was judged by the NAME, so the loop walked a snapshot of a Vec nothing touched: 2.00 allocations
+// an iteration (the snapshot and its buffer) against 1.00 after. The answer is the same either way,
+// which is why the assertion here is on the allocation rate and not on the printed total.
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    var v: Vec<int32> = Vec::new();
+    v.push(1);
+    for x in v {
+      let f = |v: int64| -> int64 { return v + 1; };
+      acc = acc + (x as int64) + f(1);
+    }
+    i += 1;
+  }
+  print("done shadow-for " + to_string(acc));
+}

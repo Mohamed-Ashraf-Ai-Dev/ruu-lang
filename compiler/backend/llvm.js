@@ -995,6 +995,30 @@ function mentionsName(name, node, opts = {}) {
   };
   return walk(node);
 }
+// True when the subtree uses THE BINDING `id`, not merely a name that spells the same. A Path that
+// carries an id and differs from this one is a use of a DIFFERENT binding - a closure parameter
+// shadowing the local - so it does not count, and a Path with no id (a callee, a module path) is not
+// a use of a local at all. With no id to compare, this is mentionsName with its path matcher,
+// unchanged, so every caller that cannot name a binding stays exactly where it was.
+function mentionsBinding(id, fallbackName, node, opts = {}) {
+  if (id === undefined || id === null) return mentionsName(fallbackName, node, opts);
+  const skipNested = !!opts.skipNestedLoops;
+  const seen = new Set();
+  const walk = (n) => {
+    if (n === null || n === undefined) return false;
+    if (skipNested && n && typeof n === 'object' && !Array.isArray(n) && n !== node && (n.type === 'While' || n.type === 'Loop' || n.type === 'For')) return false;
+    if (typeof n !== 'object' || seen.has(n)) return false;
+    seen.add(n);
+    if (Array.isArray(n)) return n.some(walk);
+    if (n.type === 'Path' && n.segments && n.segments.length === 1) return n.binding === id;
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc') continue;
+      if (walk(v)) return true;
+    }
+    return false;
+  };
+  return walk(node);
+}
 // ---- the Vec header hoist proof ------------------------------------------------------------
 //
 // How a borrow actually reaches a call, measured 2026-12-08 because the proof was written on a
@@ -11129,7 +11153,10 @@ class FnGen {
       // The interpreter and the js backend walk a copy of the Vec, so a push or a write in
       // the body does not change what the loop sees. Read the live Vec only when the body
       // cannot touch it (the iterated value is a plain local the body never names).
-      const liveOk = s.iter.type === 'Path' && s.iter.segments.length === 1 && !mentionsName(s.iter.segments[0], s.body) && this.iterIsPrivateLocal(s.iter.segments[0]);
+      // THE BODY MUST NOT TOUCH THIS BINDING, NOT MERELY SPELL ITS NAME. A closure inside the body
+      // whose parameter is called `v` says nothing about the Vec `v`, and counting it made the loop
+      // walk a snapshot of a Vec nothing in the body touches.
+      const liveOk = s.iter.type === 'Path' && s.iter.segments.length === 1 && !mentionsBinding(s.iter.binding, s.iter.segments[0], s.body) && this.iterIsPrivateLocal(s.iter.segments[0]);
       let snapped = false;
       if (!liveOk) {
         const snap = this.reg();

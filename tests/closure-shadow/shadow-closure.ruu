@@ -1,0 +1,24 @@
+// THE OTHER SHAPE, NOT CONVERTED YET: a closure BOUND IN THE BLOCK whose parameter shadows a struct
+// local beside it. `let v = S { v: 2 }; ... let f = |v: int64| -> int64 { return v + 1; };` - the
+// closure does not capture the local, but the free proof for the local still counts the closure's
+// parameter as a mention, so the struct's block is not freed: 1.00 block / 8.00 B an iteration.
+// Converting it needs the generic walk in onlyFieldReadsOrDroppedArg converted too, which counts a
+// bare string equal to the name (the closure parameter's own name) even after the Closure branch
+// stops vetoing. That is a second change with its own fixtures, so this one is DECLARED here rather
+// than fixed, and the answer is asserted so a wrong free would show.
+struct S {
+  v: int32,
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let v = S { v: 2 };
+    acc = acc + (v.v as int64);
+    let f = |v: int64| -> int64 { return v + 1; };
+    acc = acc + f(1);
+    i += 1;
+  }
+  print("done shadow-closure " + to_string(acc));
+}
