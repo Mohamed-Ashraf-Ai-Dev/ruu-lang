@@ -1,0 +1,25 @@
+// THE CONTROL: THE SAME BORROW, TO A CALLEE THAT HANDS THE POINTER BACK. `give` returns its
+// parameter, so the caller holds a pointer into s's block after the call and the block must NOT be
+// freed - the free would be a use-after-free, and the read through `r` below is what would read it.
+// This fixture must keep refusing: it leaks 1.00 block / 8.00 B an iteration before and after the
+// change, and a flat reading here is the proof freeing a block something still points into.
+struct S {
+  v: int32,
+}
+
+fn give(p: &int32) -> &int32 {
+  return p;
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let s = S { v: 2 };
+    acc = acc + (s.v as int64);
+    let r = give(&s.v);
+    acc = acc + (*r as int64);
+    i += 1;
+  }
+  print("done keeps-return " + to_string(acc));
+}

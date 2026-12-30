@@ -1,0 +1,25 @@
+// A BORROW OF A SCALAR FIELD, TO A CALLEE THAT KEEPS NOTHING, DOES NOT KEEP THE STRUCT'S BLOCK.
+// `sink(&s.v)` hands `sink` a pointer INTO s's block for the duration of the call; sink reads
+// nothing and stores nothing, so the block is still this binding's to free when the call returns.
+// On main fc85a6b this leaked 1.00 block / 8.00 B an iteration: the borrow made the emitter put `s`
+// in a heap block and the struct-free pass then declined to emit the free, because the borrow was
+// judged by the whole-value proof, which asks about a parameter of the struct's type and answers
+// false for a `&int32` parameter.
+struct S {
+  v: int32,
+}
+
+fn sink(p: &int32) {
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let s = S { v: 2 };
+    acc = acc + (s.v as int64);
+    sink(&s.v);
+    i += 1;
+  }
+  print("done field-borrow " + to_string(acc));
+}
