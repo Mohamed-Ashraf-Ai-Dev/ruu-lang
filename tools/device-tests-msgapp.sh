@@ -16,7 +16,31 @@ PKG=dev.ruu.msg
 OUT="${OUT:-/tmp/msgapp-device}"
 mkdir -p "$OUT"
 
+# THE BATTERY READS A SUMMARY LINE, AND A SCRIPT THAT PRINTS NONE FAILS THE JOB ON ITS OWN. Run
+# 163022656329 at 3afb06e0 came back PRECONDITION with "no summary line from: device-tests-msgapp"
+# and no failing assertion beside it: the script had run and said nothing the parser could count.
+# tools/ci-device-run.sh parses "N assertions, M failed, K skipped, U unproven", "== N passed, M
+# failed, K skipped" or a bare "N passed, M failed, K skipped"; this script printed PASS/FAIL prose
+# only. The trap prints the summary on every exit path, including the FAIL branches, so a red run
+# also states how much it measured.
+PASS=0; FAIL=0; SKIP=0
+summary() { rc=$?; printf '== %d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"; exit "$rc"; }
+trap summary EXIT
+pass() { PASS=$((PASS+1)); echo "PASS $*"; }
+fail() { FAIL=$((FAIL+1)); echo "FAIL $*"; exit 1; }
+
 state() { $ADB logcat -d -s ruu:I | grep -o 'frame=[0-9]* screen=[0-9]* status=[^ ]* tap11=[0-9,]*' | tail -1; }
+# A FIXED WAIT IS NOT A WAIT ON THIS RUNNER. The same job's own gfxinfo reports ~4950 ms frames (3
+# frames in its window), so 4 seconds can pass before the identity screen has drawn once and state()
+# is empty - which reads as "the app did not open" when the app had simply not painted yet.
+wait_state() { # wait_state <seconds>: the first state line, or nothing on timeout
+  i=0
+  while [ "$i" -lt "$1" ]; do
+    s=$(state); [ -n "$s" ] && { printf '%s' "$s"; return 0; }
+    sleep 2; i=$((i+2))
+  done
+  return 1
+}
 
 # The seed is sealed with an AndroidKeyStore key that requires a fresh biometric, so the app cannot
 # create an identity until the device has an enrolled fingerprint. On an emulator that means two
@@ -76,20 +100,20 @@ else
   echo "frames=0 in 6s the app is not drawing"
 fi
 echo "pss_at_launch=$(pss)"
-S1=$(state); echo "state1=$S1"
+S1=$(wait_state 120); echo "state1=$S1"
 case "$S1" in
   *"screen=0"*) ;;
   *)
     if [ "$BIOMETRIC" = "no" ]; then
       echo "biometric unavailable, identity not created, tap untested"
-      echo "SKIP the tap and the friends screen were NOT tested, and the screenshot is of the identity screen rather than of a working app: this emulator has no enrolled fingerprint, so the seed cannot be sealed and nothing past the identity screen can be exercised. Not a pass and not a failure - the app is not broken, the runner is unequipped."
+      SKIP=$((SKIP+1)); echo "SKIP the tap and the friends screen were NOT tested, and the screenshot is of the identity screen rather than of a working app: this emulator has no enrolled fingerprint, so the seed cannot be sealed and nothing past the identity screen can be exercised. Not a pass and not a failure - the app is not broken, the runner is unequipped."
       exit 0
     fi
-    echo "FAIL the app did not open on the identity screen"; exit 1;;
+    fail "the app did not open on the identity screen";;
 esac
 
 TAP=$(echo "$S1" | sed -n 's/.*tap11=\([0-9]*,[0-9]*\).*/\1/p')
-if [ -z "$TAP" ]; then echo "FAIL the app printed no tap coordinate for widget 11"; exit 1; fi
+if [ -z "$TAP" ]; then fail "the app printed no tap coordinate for widget 11"; fi
 # THE APP SPEAKS SURFACE COORDINATES AND adb SPEAKS SCREEN COORDINATES. They are the same only when
 # the window starts at the top of the display, and on the emulator it does not: the window sits one
 # status bar down (128 px), so tapping the app's own number landed exactly that far above the button
@@ -105,12 +129,20 @@ SX=$(( ${TAP%,*} + OX ))
 SY=$(( ${TAP#*,} + OY ))
 echo "tap: app ${TAP%,*},${TAP#*,} in a window at $OX,$OY = screen $SX,$SY"
 $ADB shell input tap "$SX" "$SY"
-sleep 2
+# The friends screen has to be given time to draw, for the same reason: at 4950 ms a frame a fixed
+# 2-second wait reads the previous state and photographs the previous screen.
+S2=""
+i=0
+while [ "$i" -lt 120 ]; do
+  S2=$(state)
+  case "$S2" in *"screen=1"*) break ;; esac
+  sleep 2; i=$((i+2))
+done
 $ADB exec-out screencap -p > "$OUT/friends.png"
-S2=$(state); echo "state2=$S2"
-case "$S2" in *"screen=1"*) echo "PASS the tap moved the app to the friends screen";; *) echo "FAIL expected screen=1 after the tap"; exit 1;; esac
-if cmp -s "$OUT/identity.png" "$OUT/friends.png"; then echo "FAIL the screen did not change"; exit 1; fi
-echo "PASS the screenshot changed"
+echo "state2=$S2"
+case "$S2" in *"screen=1"*) pass "the tap moved the app to the friends screen";; *) fail "expected screen=1 after the tap, state2=$S2";; esac
+if cmp -s "$OUT/identity.png" "$OUT/friends.png"; then fail "the screen did not change"; fi
+pass "the screenshot changed"
 
 # The per-frame canvas reservation was 10 MB a frame on the host before it was fixed. A reservation
 # that is not released shows up as growth between two readings, not as a figure at launch, so wait
