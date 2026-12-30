@@ -1,4 +1,7 @@
-// kit-demo: the kit design page on Android, from the same design tokens and the same real
+// kit-demo: the LATIN kit demo - IBM Plex, English strings. The Arabic screen is masrofy.ruu,
+// beside this file; the directory name is about the faces both demos carry, not about this one.
+//
+// The kit design page on Android, from the same design tokens and the same real
 // outline text as the web demo (examples/demo/kitweb): a kit widget tree laid out by kit,
 // every metric from kit::tokens() (spacing grid, type scale, radii, elevation), text drawn
 // by kitfont from the embedded IBM Plex Sans (LTR) and Amiri (RTL) subsets with analytic
@@ -34,7 +37,7 @@ extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
 extern "C" fn ruu_gfx_ready() -> int64;
 // A pixel-level check of what actually reached the surface: a black screen cannot read as a pass.
-extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> string;
+extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> owned string;
 extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
 extern "C" fn ruu_gfx_width() -> int64;
 extern "C" fn ruu_gfx_height() -> int64;

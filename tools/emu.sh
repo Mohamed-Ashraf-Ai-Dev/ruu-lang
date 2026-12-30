@@ -70,6 +70,15 @@ emu_stage() {                      # emu_stage <name> <command...>
   local st=0
   "$@" || st=$?
   RAN_STAGES="$RAN_STAGES $name"
+  # A stage that returns non-zero has failed, and the contract block below already says so ("a failed
+  # stage sets FAILED=1 and this is the status the job sees"). Until this line existed it did not: the
+  # status only reached FAILED_STAGES, the exit code was decided by FAILED alone, and a stage that
+  # returned 1 without setting FAILED=1 itself was recorded as failed and the run still exited 0.
+  # Every stage but one set FAILED=1 at each failure site, which is why the gap survived; app_stage
+  # sets it nowhere, so all seven of its failure paths were non-fatal, including the two the
+  # app_entry comment in android-emulator.yml exists to prevent. This makes a non-zero return fatal
+  # for every stage, which is what the contract always claimed.
+  if [ "$st" -ne 0 ]; then FAILED=1; fi
   if [ "$st" -ne 0 ] || [ "$FAILED" != "$before" ]; then
     FAILED_STAGES="$FAILED_STAGES $name"
   fi
@@ -294,11 +303,22 @@ dump_state() {
 }
 
 # shoot <package> <png> <seconds-to-draw>
+#
+# A picture that is missing, empty, unreadable or a solid frame is a FAILURE of the stage that asked
+# for it, not a note. This used to be `adb exec-out screencap -p > ... || true` with the only checks
+# on app.png and arabic.png, so image.png, sound.png and the three menu/tap stages could produce no
+# picture at all and leave their stage green - the same defect that let a blank device row pass for a
+# week, narrowed instead of closed. The check lives in this helper, on every picture, so a caller
+# cannot forget it and a stage that draws nothing cannot look like a stage that passed.
 shoot() {
   local pkg=$1
   local png=$2
   local wait_s=$3
   adb exec-out screencap -p > "$SHOTS/$png" || true
+  if ! python3 tools/png_ok.py "$SHOTS/$png"; then
+    echo "::error::no usable screenshot of $pkg for '$png': $SHOTS/$png is missing, empty, unreadable or a solid frame, so this stage has no picture to show for itself" | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+  fi
   adb logcat -d > "$SHOTS/logcat-$pkg-$png.txt" 2>&1 || true
   # The runtime prints its own breadcrumbs under the "ruu" tag, which survives even when the
   # app-private files cannot be pulled.
@@ -516,7 +536,69 @@ sqlite_stage() {
   adb shell am force-stop dev.ruu.sqlite >/dev/null 2>&1 || true
 }
 
+# THE IMG ENCODER, ON THE DEVICE. The row this exists for is a heap corruption that was a
+# DECLARATION: stbi_write_png_to_func's seventh argument is ptrdiff_t and the glue declared it int,
+# so it travelled on the stack with the upper half of its slot uninitialised and stb read a stride of
+# 139,908,559,667,488 where the true one is 288. On the host that looked like heap corruption and it
+# took a guard-page allocator to name it. It has never run on arm64, and a binding that can corrupt
+# the heap on a normal call has to be run on the target it ships to.
+#
+# THE ASSERTION IS ON THE TWO NUMBERS, not on a line having appeared. 814 and 15507 are the byte
+# counts the host build produces for these two images, and a valid PNG of the wrong size is exactly
+# what a plausible-but-wrong stride produces - a check on "mismatches=0" alone would have passed the
+# original defect if stb had read a stride that happened to be reasonable.
+#
+# THE PROGRAM IS THE SAME FILE the host test runs (tests/img/roundtrip.ruu, images embedded as hex),
+# so a green here and a green there are the same assertion compiled twice, not two programs that
+# happen to agree.
+#
+# NOT COVERED, and said here rather than left to be assumed: img::encode_jpg. A JPEG round trip is
+# lossy, so a pixel comparison cannot assert anything about it and this stage does not run it.
+imgrt_stage() {
+  local apk dump
+  apk=$(apk_for dev.ruu.imgrt || true)
+  if [ -z "$apk" ] && command -v node >/dev/null 2>&1; then
+    echo "== build the img round-trip" | tee -a "$SHOTS/taps.txt"
+    node bin/ruu.js build android tests/img/roundtrip.ruu --package=dev.ruu.imgrt \
+      --name="Ruu Img Roundtrip" --version-code=1 --out=out >>"$SHOTS/imgrt-build.txt" 2>&1 || true
+    apk=$(apk_for dev.ruu.imgrt || true)
+  fi
+  if [ -z "$apk" ]; then
+    echo "::error::no imgrt APK in out/ and it could not be built: the device img round-trip did not run" | tee -a "$SHOTS/taps.txt"
+    { echo "out/ holds:"; ls -l out 2>/dev/null | sed 's/^/  /'; } | tee -a "$SHOTS/taps.txt"
+    FAILED=1
+    return 1
+  fi
+  install_strict "$apk" dev.ruu.imgrt
+  launch dev.ruu.imgrt program
+  if wait_for_log dev.ruu.imgrt "RUU-IMG-ROUNDTRIP-PASS" 120; then
+    dump=$(adb logcat -d -s ruu:I 2>/dev/null | grep -F 'imgrt ' | tail -20)
+    printf '%s\n' "$dump" | tee -a "$SHOTS/taps.txt"
+    # The dump is raw logcat, so every line carries "MM-DD HH:MM:SS.mmm  pid  tid I ruu     : " and an
+    # anchored pattern can never match it. The arabic stage strips exactly this prefix before its
+    # assertions, for exactly this reason (the comment above `fails=$(arabic_assertions ...)` says so,
+    # and says why loosening the patterns instead would let a substring in a crash dump pass as a
+    # value). Same expression, same order, and the two patterns below stay anchored and unchanged.
+    stripped=$(printf '%s\n' "$dump" | sed -E 's/^[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}[ ]+[0-9]+[ ]+[0-9]+ [A-Z] [^:]*: //')
+    if printf '%s\n' "$stripped" | grep -qx 'imgrt coin.png 72x72 png=814 mismatches=0' \
+       && printf '%s\n' "$stripped" | grep -qx 'imgrt ui-demo-canvas.png 644x404 png=15507 mismatches=0'; then
+      echo "img: both images encode to the host's byte counts with every pixel identical on the device" | tee -a "$SHOTS/taps.txt"
+    else
+      echo "::error::the device's img round-trip did not print the host's two lines (814/0 and 15507/0); see above" | tee -a "$SHOTS/taps.txt"
+      FAILED=1
+    fi
+    echo "img: img::encode_jpg is NOT covered here - a JPEG round trip is lossy and cannot be asserted on pixels" | tee -a "$SHOTS/taps.txt"
+  else
+    echo "::error::the img round-trip did not report RUU-IMG-ROUNDTRIP-PASS on the device" | tee -a "$SHOTS/taps.txt"
+    dump_state dev.ruu.imgrt imgrt-fail
+    FAILED=1
+    return 1
+  fi
+  adb shell am force-stop dev.ruu.imgrt >/dev/null 2>&1 || true
+}
+
 emu_stage sqlite sqlite_stage
+emu_stage imgrt imgrt_stage
 
 # SYSTEM FONT ACCESS, ON THE DEVICE. The CJK fallback plan reads /system/fonts instead of bundling
 # an 18.7 MB collection, which rests on one claim: an app uid may stat and read those files. The
@@ -539,6 +621,68 @@ emu_stage fontprobe fontprobe_stage
 wrapper_log() { # <pkg>
   adb shell "run-as $1 sh -c 'cat files/crashlog.txt'" 2>/dev/null
   adb logcat -d -s ruu:I 2>/dev/null
+}
+
+# DID THE PROGRAM PRINT WHAT IT WAS SUPPOSED TO? A screenshot cannot answer that: the app stage
+# installs, launches and photographs, so it is green with the expected output missing entirely, and
+# a console example whose whole point is its printed lines passes it having printed nothing. That is
+# the same defect as a lint that linted nothing, in the one place this repository had not closed it.
+#
+# RUU_REQUIRE_LOG is one or more extended regular expressions (grep -E) separated by ";;", each
+# matched against the ruu logcat tag, which is where print goes on Android: an app has no stdout, so
+# the runtime emits __android_log_write(4, "ruu", ...). EVERY pattern must match some line - a list
+# that stopped at its first hit would assert one line and look like it asserted all of them. Setting
+# it also asserts a THIRD thing: the wrapper reported "program stopped: code 0", because an app that
+# printed its lines and then died has not passed. A value that is only whitespace is NOT a pattern:
+# grep -E matches the logcat line's own column padding, so '   ' passes vacuously, which is the same
+# defect this exists to remove. Each piece is trimmed and a piece left empty is dropped, so '   ' hits
+# the "holds no pattern" failure below. UNSET (or empty) means no check at all, and that is on
+# purpose: an input nobody set must not fail every device job, which is a different thing from an
+# input that looks set and asserts nothing. The Map example is the case this exists for, four lines:
+#   'words 18 distinct 12 capacity 16;;the=5 fox=2 dog=2 cat=0;;consistent true;;first the quick brown fox'
+require_log() { # <pkg> [need-stopped]
+  # The second argument is whether the wrapper must ALSO have reported "program stopped: code 0".
+  # An app that runs until it is killed cannot satisfy that, and it is still a program whose
+  # printed lines are a contract - physlab is one: it draws and loops forever. So the caller says
+  # which check it wants rather than the function assuming every app returns.
+  local pkg="$1" need_stopped="${2:-true}" log hit stopped pat piece missing=""
+  local -a pats=()
+  log=$(adb logcat -d -s ruu:I 2>/dev/null || true)
+  while IFS= read -r piece; do
+    # Trim leading and trailing whitespace. Trimming cannot cost a match: grep -E matches anywhere
+    # on the line, so a pattern with padding around it matches the same lines without the padding.
+    piece="${piece#"${piece%%[![:space:]]*}"}"
+    piece="${piece%"${piece##*[![:space:]]}"}"
+    [ -n "$piece" ] && pats+=("$piece")
+  done < <(printf '%s\n' "$RUU_REQUIRE_LOG" | sed 's/;;/\n/g')
+  if [ "${#pats[@]}" -eq 0 ]; then
+    echo "::error::RUU_REQUIRE_LOG is set but holds no pattern, so it asserts nothing: give a regex or unset it" | tee -a "$SHOTS/taps.txt"
+    return 1
+  fi
+  for pat in "${pats[@]}"; do
+    hit=$(printf '%s\n' "$log" | grep -E -m1 -- "$pat" || true)
+    if [ -z "$hit" ]; then
+      missing="$missing /$pat/"
+    else
+      echo "required log: $hit" | tee -a "$SHOTS/taps.txt"
+    fi
+  done
+  if [ -n "$missing" ]; then
+    echo "::error::$pkg printed no line matching$missing on the ruu logcat tag, so its expected output is absent" | tee -a "$SHOTS/taps.txt"
+    printf '%s\n' "$log" | tail -20 | tee -a "$SHOTS/taps.txt"
+    return 1
+  fi
+  if [ "$need_stopped" != "true" ]; then
+    echo "required log: $pkg's lines are present; this app is not expected to return, so no exit status is asserted" | tee -a "$SHOTS/taps.txt"
+    return 0
+  fi
+  stopped=$(printf '%s\n' "$log" | grep -o 'program stopped: code [0-9][0-9]*' | tail -1)
+  if [ "$stopped" != "program stopped: code 0" ]; then
+    echo "::error::$pkg printed its required lines but did not finish cleanly (${stopped:-no 'program stopped' line on the ruu tag at all})" | tee -a "$SHOTS/taps.txt"
+    return 1
+  fi
+  echo "finished: $stopped" | tee -a "$SHOTS/taps.txt"
+  return 0
 }
 
 # SHAPED ARABIC ON THE DEVICE, THROUGH THE ORDINARY TEXT CALL. The shaped path has been proven on a
@@ -569,6 +713,27 @@ arabic_assertions() { # <assert log> - prints one line per assertion the capture
   grep -qx 'dispatch_equals_font_draw_right true' "$f" || echo "::error::arabic: gfxtext::text is not font::draw_right at the same box, anchor and px - the dispatch is on another draw path, or bidi sent this word down the left-anchored branch"
   grep -qx 'dispatch_control_differs true' "$f" || echo "::error::arabic: the left-anchored draw at the same box produced the dispatch's own pixels - the comparison cannot tell draw from draw_right, so the equality above proves nothing"
   grep -qx 'dispatch_anchor_is_floor true' "$f" || echo "::error::arabic: the pixel width is not the floor of the fixed-point width - the rounding rule moved by at least 1/256 px"
+  # The marks: the ayah ring and a U+0600 sign, each through the same call as the word.
+  grep -qE '^ayah_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed ayah_checksum - the ayah string was not drawn"
+  grep -qx 'ayah_checksums_differ true' "$f" || echo "::error::arabic: the ayah string's shaped canvas is its bitmap canvas, so it did not take the shaped path"
+  grep -qx 'ayah_checksum_stable true' "$f" || echo "::error::arabic: the ayah checksum moved between two draws"
+  grep -qE '^sanah_checksum [0-9]+' "$f" || echo "::error::arabic: the app never printed sanah_checksum - the U+0600 string was not drawn"
+  grep -qx 'sanah_checksums_differ true' "$f" || echo "::error::arabic: the U+0600 string's shaped canvas is its bitmap canvas"
+  # The one assertion here about the picture rather than a relationship: the digits' ink lies inside
+  # the ring's own advance span. When the font's placement rule does not fire, the number is drawn
+  # beside an empty ring - which is exactly what a person sees - and this fails on the pixels.
+  grep -qx 'ayah_number_inside_ring true' "$f" || echo "::error::arabic: the ayah number's ink is not inside the ring's span: the number is drawn beside the ring, not in it"
+  grep -qE '^ayah_ink_lo [0-9-]+ ayah_ink_hi [0-9-]+ ring_x [0-9-]+ ring_w [0-9-]+' "$f" || echo "::error::arabic: the ink assertion printed no numbers, so a pass cannot be read"
+  # The control: the number drawn as its own run after the ring's advance, which is the old defect.
+  # It must FAIL the same test, or the test cannot see the thing it exists to see.
+  grep -qE '^ayah_control_ink_lo [0-9-]+ ayah_control_ink_hi [0-9-]+' "$f" || echo "::error::arabic: the ink assertion printed no control span, so nothing shows it can fail"
+  grep -qx 'ayah_control_inside_ring false' "$f" || echo "::error::arabic: the control (number beside the ring) passed the inside-the-ring test, so that test cannot fail and proves nothing"
+  # The instrument checks. A span wider than 200 px is the scan reading the background as ink: gfx's
+  # cleared pixel is 0x000000FF, not 0, and comparing against 0 made the whole band ink. And a case
+  # whose span equals its control's span is not evidence in either direction.
+  grep -qE '^ayah_scan_span_px [0-9]+' "$f" || echo "::error::arabic: the scan printed no span width, so a broken scan cannot be told from a layout red"
+  awk '/^ayah_scan_span_px /{ if ($2 + 0 > 200) { print "::error::arabic: the ayah ink span is " $2 " px wide; a number drawn at x 60..95 cannot cover that, so the scan is reading the background as ink" } }' "$f"
+  grep -qx 'case_and_control_differ true' "$f" || echo "::error::arabic: the case and the control report the same ink span, so the measurement cannot tell the ring from the number beside it"
 }
 
 arabic_stage() {
@@ -580,6 +745,13 @@ arabic_stage() {
     dump_state "$pkg" arabic-fail
     FAILED=1
     return 1
+  fi
+  # The picture is taken after the app says its final frame is up. checksum_stable comes from the
+  # assertions, which run before the timing loops and long before the frame is composed, so a
+  # screencap taken then photographs whatever surface the app had at that moment - not the frame with
+  # the word, the ayah ring and the U+0600 sign on it.
+  if ! wait_for_log "$pkg" "frame_shown" 180; then
+    echo "arabic: the app never printed frame_shown, so the screenshot below is not the frame the app draws" | tee -a "$SHOTS/taps.txt"
   fi
   # The picture this stage paints, best effort. A screencap that fails is logged and the stage
   # carries on: a missing screenshot is not a failing assertion about Arabic.
@@ -871,6 +1043,20 @@ app_stage() {
       *) echo "::error::$pkg resolved no device face ($kitline): this image ships faces, so a fallback here is a failed run" | tee -a "$SHOTS/taps.txt"
          return 1 ;;
     esac
+  fi
+
+  # AND DID IT PRINT ITS LINES? The picture above proves the app drew; it says nothing about what
+  # the program printed, which for a console example is the whole of what it is for. The check runs
+  # after the capture so the log it reads is the one the picture was taken against.
+  if [ -n "${RUU_REQUIRE_LOG:-}" ]; then
+    require_log "$pkg" || return 1
+  fi
+  # AND DID IT PRINT THE LINE THIS RUN IS ABOUT, without the exit status RUU_REQUIRE_LOG demands?
+  # Same patterns, same "every one must match" rule, but for an app that draws and then runs until it
+  # is killed: RUU_REQUIRE_LOG also asserts "program stopped: code 0", which such an app can never
+  # satisfy, so using it here would fail every interactive app for the one thing it is not.
+  if [ -n "${RUU_REQUIRE_LINE:-}" ]; then
+    RUU_REQUIRE_LOG="$RUU_REQUIRE_LINE" require_log "$pkg" false || return 1
   fi
   return 0
 }

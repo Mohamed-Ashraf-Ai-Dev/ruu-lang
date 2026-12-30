@@ -157,7 +157,7 @@ and the only way to get one is that check, so a function that takes a `verified`
 signature, and gives `none` for a malformed one. Signing is deterministic, so equal inputs give equal
 proofs. A proof is public data: anyone can read its payload, and it proves who signed it, not that
 the payload is secret. It does not replay-protect by itself: put a nonce or a time in the payload or
-the context. The browser build has no Ed25519, so `prove` and `verify_proof` refuse there. All of it
+the context. The browser build has no Ed25519, so `prove` and `verify_proof` refuse there. The rest
 runs the same on the interpreter, `js`, `llvm` and `wasm`.
 
 ```ruu
@@ -275,10 +275,42 @@ fn main() {
 
 `bool` is `true` or `false`. `&&`, `||` and `!` work on it, and `if`, `while` and `assert`
 require it; there is no truthiness. `string` is a sequence of Unicode code points: `len` and
-`string::char_len` count code points, `string::byte_len` counts UTF-8 bytes. Strings compare
+`string::char_len` count code points, `string::byte_len` counts UTF-8 bytes. A string is read
+as bytes rather than indexed: `binary::from_utf8(s)` gives its UTF-8 bytes (a copy of the
+string's buffer), `binary::get(b, i)` reads one byte as a `Result<uint8>` with a `uint64`
+index, and `string::slice(s, i, j)` returns a substring. A string cannot be indexed or
+iterated (`E0209`, `E0214`) and there is no character literal. Strings compare
 with `==`, `!=` and the ordering operators, and `+` concatenates two strings. A `string`
 concatenated with anything else is a type error: numbers go through `to_string` first, or
 through a `{...}` hole in a literal.
+
+An array parameter written without a length is a window: `fn sum(xs: [int64]) -> int64` accepts an
+`[int64; N]` for any N, and `len(xs)` and `xs[i]` work against the length the caller passed, which
+the callee receives as a value rather than reading out of the type. Nothing is copied: the window is
+a borrowed view of the caller's array. A `Vec<T>` fits a window parameter too, and passing one is
+borrowing rather than moving, so the caller can use the Vec again afterwards; the callee reads the
+Vec's buffer and length. A window can be written through: `fn fill(w: &mut [int64])` called as
+`fill(&mut v)` writes into the caller's Vec, and the borrow checker refuses a `&mut` window beside a
+read of the same Vec in one call (E0702). A window cannot be stored in a field or returned.
+
+A `string` fits a `[uint8]` window by the same rule, and the window is over the string's BYTES, not
+its characters: `fn count(s: [uint8]) -> int64` called as `count("héllo")` returns 6, not 5, and
+`s[2]` is the continuation byte of `é`. On `llvm` and `wasm` this costs nothing, because a string
+there is already a byte pointer and the window's length is its `strlen`. On the interpreter and
+`js`, whose strings are JS strings, the call site converts the string to bytes once per call, an
+allocation the size of the string, and never per index.
+
+An array and a `Vec` are blocks of eight-byte slots whatever the element type is, so an index reads
+the element at its own width out of that slot: an `int32` slot is read as an int32 and widened, a
+`bool` slot as a bool. A `[uint8]` window is the one packed buffer in the compiled code, because it
+is over a `string`'s bytes, so its elements are one byte apart; an array or a `Vec` of bytes does not
+fit one, because eight-byte slots are not a packed run. Read a byte out of a byte container with
+`binary::get`.
+
+A `bytes` value is a sequence of bytes and can be walked: `for b in data { }` binds each byte in
+order as a `uint8`, so `for b in binary::from_utf8(s)` reads a string's bytes without an index and
+without a `Result` to match per byte. A string itself cannot be iterated or indexed (`E0214`,
+`E0209`); the loop is over bytes, not text.
 
 `+` on strings allocates a new string and copies both sides, every time. A loop that builds a
 string therefore has to assign the result back to the same local, as one `+` chain:
@@ -704,7 +736,6 @@ and adds no checking of its own.
 type Meters = int64;
 
 const LIMIT: int64 = 5;
-
 fn main() {
   let d: Meters = 3;
   print(to_string(d));
@@ -717,6 +748,43 @@ fn main() {
 5
 ```
 
+`comptime const NAME: Type = expression;` is a constant whose value is computed while the program
+is compiled and then baked in as a literal, so it costs nothing at run time: a loop over a hundred
+values becomes the number it produced. The expression may call any function that is available at
+compile time - pure computation over values and other constants - and it may not read a file, the
+clock, the program's arguments or the network: that work happens at run time, and a comptime
+constant that needs it is refused by name and position (E0245) rather than quietly deferred. A
+comptime value must be a number, a string, a bool or `none`, because it becomes a literal.
+
+THE RULE IS THE CAPABILITY TABLE, and it is a rule about the build rather than about purity for its
+own sake: a build must be a function of its sources, and a value that came from a file, the clock, the
+arguments, the network or a random source makes the same sources produce different binaries. So a
+call is refused when the function it names carries a capability at all - `fs.read`, `fs.write`,
+`time.clock`, `os.args`, `net.connect`, `random`, `process.spawn`, `ffi` - which means a new entry
+point is covered the day it is added rather than the day someone remembers this check. The refusal is
+reported at the CALL, not at the constant, and the check follows calls into the program's own
+functions: `comptime const S = helper()` where `helper` reads a file is refused at the line that
+reads. Two builds of the same source are byte-identical, which is the property this exists for.
+
+The use that makes it worth having is a hash or a table you would otherwise compute by hand: an
+FNV-1a 32-bit loop written as an ordinary function, called once as
+`comptime const FORMAT_ID: int64 = fnv1a32("order:v1:item,qty,price")`, costs nothing at run time
+and can be checked against the published vectors for the empty string and for `"foobar"`.
+
+A comptime constant whose declared type is a fixed-size array is a TABLE: the function may build the
+values with a `Vec` and a loop, and the result is baked in as an array literal, element by element.
+`comptime const CRC32: [int64; 256] = crc32_table();` generates the CRC-32 table while compiling, so
+the program reads the table and never generates it. The length must match the declared type exactly
+(a short or long table is refused naming both numbers), every element must be a literal (an element
+that is not is refused by its index), and a sequence that cannot be produced while compiling refuses
+the whole constant rather than falling back to building it at start-up.
+
+A table is a constant block in the program's data, not something built at start-up: every backend
+emits it as a block of the same eight-byte slots a runtime array allocates, so the program reads it
+and nothing runs. Numbers, bools and floats work on all four backends. A table of STRINGS works on
+the interpreter, js and llvm, and the wasm backend refuses it by name, because a pointer cannot go
+into a static initializer there (`ptrtoint` in one is rejected by the C compiler under it); a table
+of numbers, bools or floats is the way to carry data to wasm.
 ## 4. Functions, parameters, references and `&mut`
 
 A function is `fn name(params) -> Ret { body }`; without `-> Ret` it returns `()`. Parameters
@@ -750,6 +818,55 @@ fn main() {
 hello, Ruu
 55
 9
+```
+
+A parameter may declare a default, `greeting: string = "ahlan"`, and a call may then leave that
+argument out; the omitted parameter takes the declared value. The default is a constant literal the
+declaration supplies, so it is copied into the call rather than evaluated there - a string default
+is a pointer into the program's own data, so it owns no block and nobody frees it - and anything
+that calls or names something is refused (E0239). A parameter with no default must still be given.
+A call may also name the parameter it is filling, `greet(name = "mona")`, and then the order of the
+named arguments does not matter. Positional arguments still come first: a positional argument after
+a named one is refused (E0241), as is the same parameter given twice (E0241). A name that is not a
+parameter of the callee is refused with the nearest parameter named (E0240); if that name is a
+variable in scope the message names the parentheses instead, because `f((x = 1))` is the assignment
+the writer meant. Names are matched in the checker against the callee's signature, so a named
+argument reaches a function, a method and a call through `&dyn Trait` alike, and no backend sees it.
+
+A trait method and the implementation of it must declare the same default for a parameter, or
+neither, and the same value when both do (E0243). A caller holding `&dyn Trait` fills in the
+trait's default and a caller holding the concrete type fills in the implementation's, so two
+different declarations would give one method two answers.
+```ruu
+fn greet(name: string, greeting: string = "ahlan") -> string { return greeting + " " + name; }
+
+fn main() { print(greet("mona")); print(greet("mona", "sabah")); }
+```
+
+```text
+ahlan mona
+sabah mona
+```
+
+A parameter marked `borrowed` is the caller's value: the callee may read it, measure it and pass
+it on to another `borrowed` parameter, and may not keep it - returning it, putting it in a struct
+literal, or assigning it into a field or an element is E0708. The modifier says what the signature
+promises, so a caller can pass a value it still needs. It is the keyword an `extern "C"` result
+already uses to answer who owns a buffer. `borrowed` and `mut` cannot be combined (E0709), a move
+type such as `Vec<T>` cannot be lent yet and is refused by name (E0709), and a borrowed value is
+not tracked through a call into a function that keeps it.
+
+```ruu
+fn measure(borrowed s: string) -> int64 { return len(s) as int64; }
+
+fn main() {
+  let s = "hi" + "there";
+  print(to_string(measure(s)) + " " + s);
+}
+```
+
+```text
+7 hithere
 ```
 
 A parameter of type `&T` borrows a value and a parameter of type `&mut T` borrows it for
@@ -862,14 +979,41 @@ scheduler and no second thread, so a trap inside the body reports the same messa
 source position as anywhere else. The structured task extension (`concurrent::start_int64`,
 `concurrent::task_result`, `concurrent::cancel_task`) is a separate gate: the interpreter and
 `js` run it, `llvm` and `wasm` refuse it at build time. For actual parallelism use
-`concurrent::spawn_int64` and `join_int64`, described in `docs/CONCURRENCY.md`.
+`concurrent::spawn_int64`, `spawn_vec_int64` (a worker that carries an owned `Vec<int64>`, copied) and
+`join_int64`, described in `docs/CONCURRENCY.md`.
 
 ## 5. Structs and invariants
 
-A struct is a list of named fields. A literal names every field: `Account { owner: "Mona",
-balance: 0 }`. Fields are read with `.name` and written with `.name = value` on a `var`. A
+A struct is a list of named fields. A field may declare a default, `balance: int64 = 0`, and a
+literal may then leave that field out: `Account { owner: "Mona" }` is
+`Account { owner: "Mona", balance: 0 }`. A field with no default must still be named (E0215), and
+a field the literal does name keeps the value it is given, even when that value is the default.
+A default is a constant literal the declaration supplies, written once and evaluated nowhere, so
+it cannot call a function or name a constant (E0237), and a generic struct cannot declare one
+(E0238) because its field types are only known once it is instantiated. Fields are read with
+`.name` and written with `.name = value` on a `var`. A
 struct whose fields are all copy types is itself a copy type (section 10); a struct holding a
 `Vec`, a `&dyn` trait object or another move type is a move type.
+
+```ruu
+struct Card {
+  pub title: string,
+  pub radius: int32 = 12,
+  pub shadow: bool = true,
+}
+
+fn main() {
+  let plain = Card { title: "note" };
+  let sharp = Card { title: "note", radius: 0 };
+  print(plain.title + " " + to_string(plain.radius) + " " + to_string(plain.shadow));
+  print(sharp.title + " " + to_string(sharp.radius) + " " + to_string(sharp.shadow));
+}
+```
+
+```text
+note 12 true
+note 0 true
+```
 
 Inside `impl Type { ... }` a method may take `self` (by value, copied if the type is a copy
 type), `mut self` (by value into a mutable local, so changes do not reach the caller), `&self`
@@ -1137,10 +1281,36 @@ fn main() {
 
 ## 7. Traits and impl blocks
 
+A TYPE CAN DEFINE AN OPERATOR. `impl Add for V { fn add(self, o: V) -> V { ... } }` makes `a + b`
+mean `a.add(b)`: `Add` is a trait in the prelude, the impl is an ordinary impl, and the operator is
+rewritten into the method call before any backend sees it, so `a + b` costs the same as the call you
+would have written by hand. `Add`, `Sub`, `Mul`, `Div` and `Rem` are defined today, and only for a struct that implements them -
+the built-in operators on numbers, strings and collections are unchanged, and an operator on a type
+without the impl is still E0201. `/` returns `Self` like the others, and what a zero divisor means is
+the implementing type's contract - with one rule: a type that cannot answer it must trap with a
+position, never return a sentinel that flows onward.
+
+`a * b` follows the same rule and the same boundary: the operator means `a.mul(b)`, so both sides
+are values of the type, and `a * 2` is refused on either side rather than converting the number into
+a value of the type. A type that wants to scale by a number writes `mul_int` and calls it.
+
+A TYPE CAN DEFINE `==` AND `!=`. `impl Eq for V { fn eq(self, o: V) -> bool { ... } }` makes `a == b`
+mean `a.eq(b)`, and `a != b` mean `!(a.eq(b))`: `!=` is the negation of the same call and never a
+second method, so a type cannot be given two ways to disagree with itself. Without an impl, two
+values of the same type are compared structurally, field by field, which is what they have always
+been; the impl is consulted only where a type declares one, so no program that compiled before this
+changes meaning. The method must return a bool for every pair of values of the type, because an
+equality that can trap cannot be used in a match arm. A type that implements `Eq` is also asserting
+its equality is an equivalence relation - reflexive, symmetric and transitive - which is what a
+collection keyed by equality is entitled to assume. `impl Eq` on a primitive is refused (E0247):
+equality on an `int64` is its value, and redefining it would let two equal numbers compare unequal.
+
 A trait declares method signatures, and may give a default body. `impl Trait for Type { ... }`
 implements it. The impl must provide exactly the trait's methods, with the same signatures, and
 it may override a default. A missing method is E0220, a method the trait does not declare is
-E0222, and a method whose signature does not match is E0221:
+E0222, a method whose signature does not match is E0221, and a parameter name the two spell
+differently is E0242 - the names are part of the signature, because a caller that holds the trait
+writes the name the trait declares and dispatch lands in the implementation:
 
 ```ruu-fail
 trait Show { fn show(&self) -> string; }
@@ -1387,7 +1557,10 @@ A closure that falls through without a value returns `()`.
 
 A closure captures the variables it uses by reference, so it sees later changes to them and can
 write to them when the enclosing binding is a `var`. `move |...|` copies what it captures at the
-moment it is created, so later changes are invisible to it.
+moment it is created, so later changes are invisible to it. A closure that is not `move` cannot capture a concurrency handle, because it
+shares the capture cell and one call could consume the handle before the next; a `move` closure
+can, except a join handle, whose copy would be a second join (`E0800`, and
+`docs/CONCURRENCY.md`).
 
 ```ruu
 fn main() {
@@ -2028,6 +2201,18 @@ runs: `import lib;` reads `lib.ruu` from the entry file's directory, checks it, 
 items are visible; a private function in the module is not. The same holds for members: a struct field, a method and an associated function of an imported type need `pub` to be used from another module (error E0404 otherwise), and a method in a trait impl follows its trait, so it needs no `pub` of its own. A module's own items shadow a std namespace of the same name, inside the module and out: a `string.ruu` that defines `char_len` makes `string::char_len` mean its own item. A path may have several segments
 (`import a.b;` reads `a/b.ruu`).
 
+A module-level `var` is a per-worker copy. A worker runs the module initializers again and starts
+from the values they give, so it does not see a write its parent made before it started, and its
+own writes are not visible to the parent either. The witness is 10 and 0: a program whose module
+var starts at 0, whose parent sets it to 10 and then starts a worker that returns the var, gets 0
+from the worker and still reads 10 itself. Re-running the initializers is the cost of this
+meaning, and it is worth knowing before it is met: an initializer that opens a file, allocates or
+registers something runs once per worker, not once per process. Ruu has no atomic, no lock and no
+memory order, so a shared module var is not a meaning a program could use safely: any rule that
+let two workers see one slot would need a way to protect it, and the language gives you none.
+Per-worker copy is the only meaning that is safe to state, and the native-thread backends refuse
+a worker in a program with module-level variables until they can give it that meaning.
+
 Where a module is looked for: the entry file's directory, then the module roots the project
 declares, in that order. A root is a directory listed under `"modules"` in `ruu.json` next to
 the entry file, or `--module-root=<dir>` for a program built straight from a file. Nothing
@@ -2395,6 +2580,12 @@ false
 [a, b]
 2
 ```
+
+A TYPE CAN BE WALKED BY `for`. If the type has a method `fn iter(&self) -> iter::Iter<T>`, then
+`for x in v` walks what that method returns, and `v` is still usable afterwards, as a `Vec`, a
+string, bytes and a range already are. Nothing new is added to the language for it: the loop
+becomes `for x in v.iter()`, which is the loop the module already describes. A type with no such
+method is refused with "cannot iterate over ..." (E0214), the same refusal it gave before.
 
 ### iter
 

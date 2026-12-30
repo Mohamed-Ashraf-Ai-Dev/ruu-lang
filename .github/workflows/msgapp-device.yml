@@ -1,0 +1,233 @@
+name: messenger device run
+
+# DISPATCH ONLY, and that is the point of the file. The messenger lane builds the app on a machine
+# with no emulator, no adb and no /dev/kvm, so the APK had never run anywhere; the machine that has
+# an emulator is this one, and the only thing missing was a way to ask for the run. It is not on
+# push and not on pull_request: a device run pays for an emulator boot, and the pull-request matrix
+# is capped at three heads at a time. A human dispatches this when a run is wanted.
+#
+# WHAT IT ANSWERS, in the order the questions were asked: does the APK install and launch; does a
+# tap move the app to a named screen; how many frames does it draw and what do they cost; does the
+# memory GROW between launch and 300 drawn frames (two numbers, not one figure at launch); and what
+# does the screen actually look like at the emulator's own resolution.
+#
+# WHAT IT DOES NOT ANSWER: how fast the app is on a phone. The emulator draws through SwiftShader
+# with no Vulkan device, and its frame times are a software reading. The summary says so on every
+# run, because a green emulator run is evidence that it runs and that it does not grow, not
+# evidence about speed on a real device.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag or sha to run against'
+        required: false
+        default: 'main'
+        type: string
+      example:
+        description: 'The example directory to build and install'
+        required: false
+        default: 'examples/msgapp'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: msgapp-device-${{ inputs.ref }}
+  cancel-in-progress: false
+
+jobs:
+  device:
+    name: messenger on an emulator
+    runs-on: ubuntu-latest
+    # 45 minutes, the same ceiling the device lane in ci.yml carries and for the same reason: it is
+    # the worst observed device run plus about half again. This job adds an APK build to that run,
+    # and if it approaches the ceiling the answer is to look at what got slower, not to raise it.
+    timeout-minutes: 45
+    env:
+      EXAMPLE: ${{ inputs.example }}
+    steps:
+      # OUT is named here rather than in the job's env block. `runner` is not an allowed context in a
+      # job-level env, and GitHub does not fail that job - it rejects the whole file, and a rejected
+      # workflow is a run with no jobs at all rather than a red one with a log. Runs 52511621486 and
+      # 52511764130 are that failure, and ci.yml's actionlint job never saw it because no job ever
+      # started. The upload step reads the same path this writes.
+      - name: Name the output directory
+        run: echo "OUT=$RUNNER_TEMP/msgapp-device" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Enable KVM group perms
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: This runner can accelerate an emulator
+        run: |
+          set -euo pipefail
+          ls -l /dev/kvm || true
+          if [ ! -e /dev/kvm ] || [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "::error::this runner cannot open /dev/kvm read-write, so the emulator would run without the KVM accelerator and this job would time out instead of testing anything"
+            exit 1
+          fi
+          echo "kvm is present and writable"
+
+      - uses: ./.github/actions/android-toolchain
+
+      - name: Build the Android archives the device scripts link
+        run: |
+          set -euo pipefail
+          zig="${RUU_ZIG:-zig}"
+          "$zig" version
+          ( cd compiler/backend/vendor/miniz && RUU_ZIG="$zig" sh build.sh "$zig" aarch64-linux-android libminiz-android.a && RUU_ZIG="$zig" sh build.sh "$zig" x86_64-linux-android libminiz-android-x86_64.a )
+          ( cd compiler/backend/vendor/pcre2 && RUU_ZIG="$zig" sh build.sh "$zig" aarch64-linux-android libpcre2-android.a && RUU_ZIG="$zig" sh build.sh "$zig" x86_64-linux-android libpcre2-android-x86_64.a )
+          ls -l compiler/backend/vendor/miniz/*.a compiler/backend/vendor/pcre2/*.a
+
+      - name: Build the APK this run installs
+        id: apk
+        run: |
+          set -euo pipefail
+          want="${EXAMPLE%/}"
+          if [ ! -f "$want/ruu.json" ]; then
+            echo "::error::no ruu.json at the given input path: $want has no ruu.json, so there is no project for the device run to install"
+            exit 1
+          fi
+          entry=$(node -e 'const c=require(process.argv[1]); if(!c.entry){process.exit(3)} console.log(c.entry)' "$PWD/$want/ruu.json") || {
+            echo "::error::$want/ruu.json has no \"entry\", so there is no program to build"
+            exit 1
+          }
+          out="$RUNNER_TEMP/device-apk"
+          log="$RUNNER_TEMP/device-apk.log"
+          echo "== $want ($entry)"
+          if ! node bin/ruu.js build android "$want/$entry" --type=debug-apk --out="$out" > "$log" 2>&1; then
+            sed -n '1,60p' "$log"
+            echo "::error::$want does not compile for android, so this device run has nothing to install"
+            exit 1
+          fi
+          apk=$(find "$out" -name '*.apk' | head -1)
+          if [ -z "$apk" ]; then
+            echo "::error::the build reported success but wrote no APK"
+            exit 1
+          fi
+          echo "built $(basename "$apk"), $(stat -c %s "$apk") bytes"
+          sha256sum "$apk"
+          # THE PACKAGE NAME COMES FROM THE APK, not from the directory name and not from a constant
+          # in the runner: a rename must not leave the device check installing one app and asserting
+          # about another. The directory name is the fallback only when no aapt is present.
+          pkg=$(basename "$apk"); pkg="${pkg%-debug.apk}"
+          if command -v aapt >/dev/null 2>&1; then
+            frommanifest=$(aapt dump badging "$apk" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+            if [ -n "$frommanifest" ]; then pkg="$frommanifest"; fi
+          fi
+          echo "package=$pkg"
+          # The install path and the package name travel to the emulator step through the
+          # environment, because the action runs each line of `script:` as its own shell.
+          echo "APK_PATH=$apk" >> "$GITHUB_ENV"
+          echo "MSGPKG=$pkg" >> "$GITHUB_ENV"
+          mkdir -p "$OUT"
+          cp "$apk" "$OUT/" 2>/dev/null || true
+
+      - name: Boot the emulator, install, launch, run the messenger script
+        id: device
+        # continue-on-error, and the gate below decides: a device run has more than two outcomes, and
+        # the action turns every non-zero into a failed step. The script's own verdict is what this
+        # job reports, and it prints SKIP when the AVD has no fingerprint rather than calling that a
+        # pass or a failure.
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d  # v2.38.0
+        with:
+          api-level: 34
+          # google_apis, not google_atd: the APK carries lib/arm64-v8a/libprogram.so and google_apis
+          # is the image whose abilist is x86_64,arm64-v8a, which is what installs it.
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          disable-linux-hw-accel: false
+          # -feature -Vulkan: the emulator reports llvmpipe as its Vulkan device and that is the
+          # slowest software path there is; the app draws through EGL and needs no Vulkan device.
+          # -camera-back virtualscene gives the AVD a camera service so camera_open does not answer
+          # unknown_service.
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -feature -Vulkan -camera-back virtualscene
+          # ONE command, because each line of `script:` is a separate `sh -c` and shell variables do
+          # not survive between them. The exit status is the script's own, not tee's.
+          #
+          # The command is a wrapper, not the app's script: it installs, waits for the package to
+          # have a process, and checks the process is still there afterwards, because an install
+          # that succeeds and a launch that does not is the failure this programme keeps meeting.
+          script: bash tools/msgapp-device-run.sh > "$OUT/script.log" 2>&1; rc=$?; cat "$OUT/script.log" 2>/dev/null; exit $rc
+
+      - name: The verdict
+        run: |
+          set -euo pipefail
+          log="$OUT/script.log"
+          if [ ! -f "$log" ]; then
+            echo "::error::the device script produced no log at $log, so this run measured nothing"
+            exit 1
+          fi
+          if grep -q '^SKIP ' "$log"; then
+            echo "::warning::SKIP - $(grep -m1 '^SKIP ' "$log" | sed 's/^SKIP //')"
+            echo "verdict=SKIP" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          if grep -q '^FAIL ' "$log"; then
+            echo "::error::$(grep -m1 '^FAIL ' "$log" | sed 's/^FAIL //')"
+            echo "verdict=FAIL" >> "$GITHUB_ENV"
+            exit 1
+          fi
+          if ! grep -q '^PASS ' "$log"; then
+            echo "::error::the device script neither passed, failed nor skipped, so this run makes no claim about the app"
+            exit 1
+          fi
+          echo "verdict=PASS" >> "$GITHUB_ENV"
+
+      - name: The numbers, in the job summary
+        if: always()
+        env:
+          # Through the environment, not interpolated into the shell: a dispatch input is text a
+          # person typed, and a workflow that pastes it into a script is a workflow with an injection.
+          WANT_REF: ${{ inputs.ref }}
+          WANT_EXAMPLE: ${{ inputs.example }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## messenger device run"
+            echo
+            echo "ref \`$WANT_REF\`, example \`$WANT_EXAMPLE\`, head \`$(git rev-parse HEAD)\`"
+            echo
+            # THE BIOMETRIC PROBE, OUTSIDE THE LOG BLOCK. A SKIP that says the runner was unequipped
+            # has to be evidenced rather than asserted, and the evidence is the device's own answer
+            # to `dumpsys fingerprint`, not the exit code of a shell command that claims to enrol.
+            probe=$(grep -m1 '^biometric=' "$OUT/script.log" 2>/dev/null || echo 'biometric=unknown (no script log)')
+            echo "**Biometric probe.** \`$probe\` - read from the device with \`dumpsys fingerprint\`, not from an enrolment command's exit code."
+            echo
+            echo '```'
+            cat "$OUT/script.log" 2>/dev/null || echo "(no script log: the device step did not run)"
+            echo '```'
+            echo
+            echo "**What these numbers are.** An emulator reading, drawn through SwiftShader with no"
+            echo "Vulkan device. They answer \"does it run, and does its memory grow between launch and"
+            echo "the end of the tap sequence\". The frame count is a count of CHANGES, not a rate:"
+            echo "this app redraws when something changes, so an idle screen prints nothing and a"
+            echo "frame rate computed from it would be a number about the script, not the app. They are"
+            echo "not evidence about how fast the app is on a phone, and must not be reported as if."
+            echo
+            echo "**Biometric.** If the run says \`biometric=no\`, the AVD has no fingerprint to seal the"
+            echo "seed with, the identity is not created, and the tap is UNTESTED. That is a SKIP, not a"
+            echo "pass and not a failure."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: msgapp-device-evidence
+          path: ${{ runner.temp }}/msgapp-device
+          if-no-files-found: warn
+          retention-days: 14

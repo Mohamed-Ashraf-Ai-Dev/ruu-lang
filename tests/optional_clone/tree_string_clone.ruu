@@ -1,0 +1,16 @@
+// A tree whose node owns a string: the payload the clone has to duplicate rather than share.
+struct Node { key: string, left: ?Node, right: ?Node }
+fn leaf(k: string) -> ?Node { return Node { key: k, left: none, right: none }; }
+fn walk(n: ?Node) {
+  match n {
+    none => { }
+    some(v) => { walk(v.left); print(v.key); walk(v.right); }
+  }
+}
+fn main() {
+  let t = Node { key: "b", left: leaf("a"), right: leaf("c") };
+  var c = core::clone(t);
+  c.key = "B";
+  print("orig:"); walk(t);
+  print("copy:"); walk(c);
+}

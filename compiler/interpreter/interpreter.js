@@ -11,6 +11,7 @@ import {setEntryDir,spawnInt64,atomicBool,cloneAtomicBool,atomicLoadBool,atomicS
 import { parse } from '../parser/parser.js';
 import { withPrelude } from '../semantic/prelude.js';
 import { check } from '../semantic/checker.js';
+import { CAPABILITY_OF, RESERVED_NAMESPACES } from '../audit/native-use.js';
 import { loadModules } from '../modules/loader.js';
 import * as ty from '../types/types.js';
 import { STD_IMPL as CRYPTO_IMPL } from '../../std/crypto.js';
@@ -213,6 +214,11 @@ export class Interp {
         const info = env && env.structs ? env.structs.get(n) : null;
         return info && info.node && info.node.fields ? info.node.fields.map((f) => f.name) : null;
       };
+      // reflect::field_types reads the declared type of each field, in the same order.
+      FS_REGISTRY.structFieldTypes = (n) => {
+        const info = env && env.structs ? env.structs.get(n) : null;
+        return info && info.node && info.node.fields ? info.node.fields.map((f) => ty.syntaxTypeText(f.ty)) : null;
+      };
     }
     this.program = program;
     this.out = out;
@@ -329,6 +335,16 @@ export class Interp {
     this.journal = null;
     try {
       f.params.forEach((p, i) => this.bind(p.name, args[i], p.mut));
+      // A WINDOW OF BYTES OVER A STRING. This interpreter holds a string as a JS string, so a
+      // `[uint8]` parameter needs the bytes: without this the callee's len was 0 and s[i] produced
+      // characters. The conversion happens ONCE here, at the call, not per index.
+      f.params.forEach((p, i) => {
+        const t = (sig.params && sig.params[i] && sig.params[i].ty) || p.tyResolved || p.ty;
+        if (t && t.k === 'array' && t.len === null && t.elem && t.elem.k === 'prim' && t.elem.name === 'uint8'
+          && typeof args[i] === 'string') {
+          this.bind(p.name, new TextEncoder().encode(args[i]), p.mut);
+        }
+      });
       f.requires.forEach((r) => {
         if (this.eval(r) !== true) throw new Trap('contract', `precondition failed in '${contractName}'`, r);
       });
@@ -490,11 +506,15 @@ export class Interp {
       case 'For': {
         const it = this.deref(this.eval(s.iter));
         const list = it.$vec ?? (Array.isArray(it) ? it : null);
+        // A bytes value is a Uint8Array: walking it yields the bytes as numbers, the same
+        // numbers binary::get returns. Integers are BigInt in this interpreter.
+        const raw = it instanceof Uint8Array ? it : null;
         const body = (v) => this.iteration(() => {
           this.scopes.push(new Map());
           try { this.bind(s.name, clone(v), false); this.evalBlock(s.body); } finally { this.scopes.pop(); }
         });
-        if (list) { for (const v of list.slice()) if (body(v)) break; }
+        if (raw) { for (const v of raw) if (body(BigInt(v))) break; }
+        else if (list) { for (const v of list.slice()) if (body(v)) break; }
         else {
           const hi = it.incl ? it.hi : it.hi - 1n;
           for (let i = it.lo; i <= hi; i++) if (body(i)) break;
@@ -985,7 +1005,7 @@ export class Interp {
     const c = e.callee;
     if(c.type==='Path'&&c.segments[0]==='concurrent'){
       try {
-        if(c.segments[1].startsWith('spawn_'))return spawnInt64(new URL('./concurrency-worker.js',import.meta.url).href,e.concurrentWorker??e.args[0].segments[0],this.eval(e.args[1]),{program:this.program,env:this.env,fsRoot:FS_REGISTRY?.fsRoot??null,args:FS_REGISTRY?.args??[],caps:FS_REGISTRY?.caps??[],netAllow:FS_REGISTRY?.netAllow??[]},({spawn_sender_int64:'sender',spawn_receiver_int64:'receiver',spawn_atomic_int64:'atomic',spawn_mutex_int64:'mutex',spawn_atomic_bool:'atomicbool',spawn_string:'string',spawn_bytes:'bytes',spawn_sender_string:'sender',spawn_receiver_string:'receiver',spawn_sender_bytes:'sender',spawn_receiver_bytes:'receiver'})[c.segments[1]]??'int64');
+        if(c.segments[1].startsWith('spawn_'))return spawnInt64(new URL('./concurrency-worker.js',import.meta.url).href,e.concurrentWorker??e.args[0].segments[0],this.eval(e.args[1]),{program:this.program,env:this.env,fsRoot:FS_REGISTRY?.fsRoot??null,args:FS_REGISTRY?.args??[],caps:FS_REGISTRY?.caps??[],netAllow:FS_REGISTRY?.netAllow??[]},({spawn_sender_int64:'sender',spawn_receiver_int64:'receiver',spawn_atomic_int64:'atomic',spawn_mutex_int64:'mutex',spawn_atomic_bool:'atomicbool',spawn_string:'string',spawn_bytes:'bytes',spawn_vec_int64:'vec_int64',spawn_sender_string:'sender',spawn_receiver_string:'receiver',spawn_sender_bytes:'sender',spawn_receiver_bytes:'receiver'})[c.segments[1]]??'int64');
         if(c.segments[1]==='join_int64')return joinInt64(this.eval(e.args[0]));
         if(c.segments[1]==='mutex_try_update')return mutexTryUpdate(this.deref(this.eval(e.args[0])),n=>this.callByName(e.concurrentWorker,[n]));
         if(c.segments[1]==='mutex_update')return mutexUpdate(this.deref(this.eval(e.args[0])),n=>this.callByName(e.concurrentWorker,[n]));
@@ -1019,11 +1039,159 @@ export class Interp {
   }
 }
 
+// The literal a compile-time value becomes, or null when it cannot become one.
+const comptimeLiteral = (v, line, col, file) => {
+  const at = { line, col, file };
+  if (typeof v === 'bigint') return { type: 'IntLit', value: v, ...at };
+  if (typeof v === 'boolean') return { type: 'BoolLit', value: v, ...at };
+  if (typeof v === 'string') return { type: 'StringLit', value: v, ...at };
+  if (typeof v === 'number') return Number.isInteger(v) ? { type: 'IntLit', value: BigInt(v), ...at } : { type: 'FloatLit', value: v, ...at };
+  if (v === null || v === undefined) return { type: 'NoneLit', ...at };
+  return null;
+};
+
+const comptimeKind = (v) => (typeof v === 'bigint' || typeof v === 'number' ? 'a number' : typeof v === 'string' ? 'a string' : typeof v === 'boolean' ? 'a bool' : Array.isArray(v) || (v && typeof v === 'object') ? 'a value that is not a literal' : 'nothing');
+
+// `comptime const NAME: T = expr;` - the expression runs while the program is compiled and its
+// value replaces the expression as a literal, so every later pass sees an ordinary constant and no
+// backend learns that the feature exists.
+//
+// The order is the interesting part. The expression has to be CHECKED before it can be run, because
+// the interpreter walks the annotated tree; but the program as a whole cannot be checked before the
+// value exists, because anything that uses the constant as a literal is refused until it is one. So
+// the program is checked once for its annotations, the values are computed, and the caller checks
+// the substituted program for real. The first verdict is thrown away - it is not a verdict, it is
+// the type information the evaluator needs.
+//
+// A comptime expression that cannot be evaluated is refused by name and position (E0245) and never
+// quietly deferred to run time: a table that the author believes is free and is not is worse than
+// no comptime at all.
+// WHAT A COMPTIME EXPRESSION MAY REACH, and it is a rule about the build rather than about purity
+// for its own sake: a build must be a function of its sources. A value that came from a file, the
+// clock, the program's arguments, the network, a random source, a process or foreign code makes the
+// same sources produce different binaries, and a binary nobody can reproduce is a binary nobody can
+// bisect - "it worked yesterday" stops being a statement about the code.
+//
+// The rule is the CAPABILITY TABLE, not a list of function names: a call is refused when the
+// function it names has a capability at all, so a new fs or time entry point is refused the day it
+// is added rather than the day someone remembers this check. The walk follows calls into the
+// program's own functions, because `comptime const S = helper()` where helper reads a file is the
+// same read one frame down, and a check that only looked at the expression would miss it.
+function comptimeImpure(expr, program) {
+  const fns = new Map();
+  for (const it of program.items ?? []) if (it.type === 'Fn' && it.name) fns.set(it.name, it);
+  const seen = new Set();
+  const hits = [];
+  const collect = (n, out) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) collect(x, out); return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path') out.push(n.callee);
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc') continue;
+      if (v && typeof v === 'object') collect(v, out);
+    }
+  };
+  const queue = [expr];
+  while (queue.length) {
+    const calls = [];
+    collect(queue.pop(), calls);
+    for (const callee of calls) {
+      const segments = callee.segments ?? [];
+      const name = segments.join('::');
+      const cap = CAPABILITY_OF[name] ?? RESERVED_NAMESPACES[segments[0]];
+      if (cap) { hits.push({ name, cap, line: callee.line, col: callee.col, file: callee.file }); continue; }
+      const fn = fns.get(name);
+      if (fn && fn.body && !seen.has(name)) { seen.add(name); queue.push(fn.body); }
+    }
+  }
+  return hits;
+}
+
+export function resolveComptime(program) {
+  const items = (program.items ?? []).filter((it) => it.type === 'Const' && it.comptime);
+  if (!items.length) return [];
+  const diags = [];
+  // The annotations the evaluator needs land on the tree it is given, and a checked tree cannot be
+  // checked again: the checker writes resolved types over the syntax nodes it read (a Cast's `ty`
+  // becomes a type, not a type node), so a second pass over the same objects walks the first pass's
+  // output. The pre-check therefore runs on a copy, and only the substituted literal goes back into
+  // the real program.
+  const scratch = structuredClone(program);
+  const pre = check(scratch);
+  const scratchItems = new Map((scratch.items ?? []).filter((x) => x.type === 'Const').map((x) => [x.name, x]));
+  const interp = new Interp(scratch, pre.env, () => {}, {});
+  for (const it of items) {
+    const at = { line: it.value?.line ?? it.line, col: it.value?.col ?? it.col, file: it.value?.file ?? it.file };
+    // The build must be a function of its sources: refuse anything that reaches outside them, at the
+    // call, before the evaluator runs - so the message names the function the author wrote rather
+    // than whatever the evaluator was doing when it failed.
+    const impure = comptimeImpure(scratchItems.get(it.name)?.value ?? it.value, scratch);
+    if (impure.length) {
+      const h = impure[0];
+      diags.push({
+        severity: 'error', code: 'E0245',
+        message: `the comptime constant '${it.name}' calls '${h.name}', which needs the '${h.cap}' capability: a comptime expression is evaluated while the program is compiled, so it can only compute from values and other constants - a file, the clock, the arguments, the network or a random source would make the build depend on something that is not one of its sources`,
+        line: h.line ?? at.line, col: h.col ?? at.col, file: h.file ?? at.file,
+      });
+      continue;
+    }
+    let value;
+    try {
+      value = interp.eval(scratchItems.get(it.name)?.value ?? it.value);
+    } catch (e) {
+      // When the program does not type-check, the evaluator is walking annotations that were never
+      // written, so its own complaint ("cannot read properties of undefined") describes the mess
+      // rather than the mistake. The checker's first error is the one to show: it names the thing
+      // the author actually wrote, at the position they wrote it.
+      const first = (pre.diagnostics ?? []).find((d) => d.severity === 'error');
+      const why = first ? `${first.message} (at ${first.line}:${first.col})` : (e?.message ?? e);
+      diags.push({ severity: 'error', code: 'E0245', message: `the comptime constant '${it.name}' could not be evaluated while the program was compiled: ${why}`, ...at });
+      continue;
+    }
+    // A table: when the declared type is a fixed-size array, the computed sequence is baked as an
+    // array literal, element by element. One rule covers both a Vec the function built with push and
+    // an array it built directly - the second is the degenerate case of the first, not a second path.
+    const declared = pre.env?.consts?.get(it.name);
+    const seq = Array.isArray(value) ? value : (value && typeof value === 'object' && Array.isArray(value.$vec) ? value.$vec : null);
+    if (seq && declared && declared.k === 'array') {
+      const want = declared.len === null ? null : Number(declared.len);
+      if (want !== null && want !== seq.length) {
+        diags.push({ severity: 'error', code: 'E0245', message: `the comptime constant '${it.name}' computed ${seq.length} element${seq.length === 1 ? '' : 's'}, but its type says ${want}: a table is baked at the length it declares, never truncated and never padded`, ...at });
+        continue;
+      }
+      const elems = [];
+      let bad = -1;
+      for (let k = 0; k < seq.length; k++) {
+        const one = comptimeLiteral(seq[k], at.line, at.col, at.file);
+        if (!one) { bad = k; break; }
+        elems.push(one);
+      }
+      if (bad >= 0) {
+        diags.push({ severity: 'error', code: 'E0245', message: `element ${bad} of the comptime constant '${it.name}' is ${comptimeKind(seq[bad])}, and every element of a table has to be a number, a string, a bool or none: the table is baked into the program as literals`, ...at });
+        continue;
+      }
+      it.value = { type: 'ArrayLit', elems, ...at };
+      it.comptime = false;
+      continue;
+    }
+    const lit = comptimeLiteral(value, at.line, at.col, at.file);
+    if (!lit) {
+      diags.push({ severity: 'error', code: 'E0245', message: `the comptime constant '${it.name}' computed ${comptimeKind(value)}, and a comptime constant has to be a number, a string, a bool or none: it is baked into the program as a literal`, ...at });
+      continue;
+    }
+    it.value = lit;
+    it.comptime = false;
+  }
+  return diags;
+}
+
 export function load(src) {
   const program = withPrelude(parse(src));
+  const comptime = resolveComptime(program);
   const res = check(program);
-  if (!res.ok) throw new CheckFailed(res.diagnostics);
-  return { program, env: res.env, diagnostics: res.diagnostics };
+  const diagnostics = [...comptime, ...res.diagnostics];
+  if (!res.ok || comptime.some((d) => d.severity === 'error')) throw new CheckFailed(diagnostics);
+  return { program, env: res.env, diagnostics };
 }
 
 // Compiles a file and everything it imports into one checked program.
@@ -1034,9 +1202,10 @@ export function loadFile(path, opts = {}) {
   setEntryDir(dirname(resolve(path)));
   const loaded = loadModules(path, opts);
   loaded.program = withPrelude(loaded.program);
+  const comptime = resolveComptime(loaded.program);
   const res = check(loaded.program, { file: path, warnings: !!opts.warnings });
   const hidden = loaded.diagnostics.filter(d => d.code === 'E0404');
-  const diagnostics = [...loaded.diagnostics, ...res.diagnostics.filter(d =>
+  const diagnostics = [...loaded.diagnostics, ...comptime, ...res.diagnostics.filter(d =>
     !(d.code === 'E0100' && hidden.some(h => h.file === d.file && h.line === d.line && h.col === d.col)))];
   return {
     program: loaded.program, env: res.env, diagnostics, modules: loaded.modules, cycles: loaded.cycles,

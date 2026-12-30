@@ -1,0 +1,15 @@
+// Control: a Vec built, used and dropped inside one iteration, with no call in the path.
+// Nothing crosses a function boundary, so nothing can be handed out or replaced: this must be
+// zero blocks a call on every tree, and it says the counter and the harness are measuring.
+fn main() -> Result<()> {
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < 2000 {
+    var v: Vec<int64> = Vec::new();
+    v.push(i);
+    acc = acc + v[0];
+    i += 1;
+  }
+  print("{acc}");
+  return core::ok(());
+}

@@ -40,6 +40,17 @@ fn run_lab() {
   var no_titles: Vec<string> = Vec::new();
   let fk = kitfont::build_device(&no_titles, 0, 18, 0, 22);
   physlab::set_face(fk.f);
+  // THE LABEL THIS APP DRAWS, MEASURED ON THE DEVICE, because a picture of a screen with text on it
+  // cannot tell a label from its last letter. The header is "PHYSLAB" at 20 px (physlab.ruu:584,
+  // scale 3 through face_px); if the shaper collapses the run, every character lands on one glyph and
+  // the width comes back as ONE glyph's advance, or as zero when no face resolved. So both numbers are
+  // printed beside the picture and the verdict is computed here rather than left to a reader: seven
+  // characters cannot be one glyph wide, so the test is width > advance and it needs no threshold and
+  // no ratio. kitfont::build_device prints the face's identity on the line above this one, so a run
+  // that cares can assert which face drew and that what it drew is a word.
+  let label_w = kitfont::measure_line(&fk.f, "PHYSLAB", 20);
+  let label_a = kitfont::measure_line(&fk.f, "P", 20);
+  print("physlab label width=" + to_string(label_w) + " adv=" + to_string(label_a) + " seven_wide=" + to_string(label_w > label_a));
 
   var app = physlab::new_app();
   var c = gfx::new_canvas(360, lh as int32);

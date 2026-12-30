@@ -49,10 +49,17 @@ case "$1" in
       "getprop ro.build.flavor") echo sdk_gphone64_x86_64-userdebug ;;
       dumpsys\\ package*) echo "    primaryCpuAbi=x86_64" ;;
       pidof*) if [ -n "\${FAKE_PID:-}" ]; then echo "$FAKE_PID"; else cat "$state.live" 2>/dev/null; fi ;;
-      am\\ force-stop*) rm -f "$state.live"; exit 0 ;;
+      am\\ force-stop*)
+        # A stop that leaves the process alive is the condition android-startup run 50684510056 died
+        # on. FAKE_STICKY_STOPS=N makes the first N stops of a launch leave the process running, so
+        # the driver's retry has something real to recover from.
+        stops=$(cat "$state.stops" 2>/dev/null || echo 0); stops=$((stops + 1)); echo $stops > "$state.stops"
+        if [ "$stops" -le "\${FAKE_STICKY_STOPS:-0}" ]; then exit 0; fi
+        rm -f "$state.live"; exit 0 ;;
       am\\ start\\ -W*)
         n=$(cat "$state" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$state"
         echo $((4000 + n)) > "$state.live"
+        rm -f "$state.stops"
         [ "\${FAKE_NOCLEAR:-0}" = "1" ] || echo $n > "$state.bufn"
         echo "TotalTime: $((base + gap))"
         echo "WaitTime: $((base + 80))"
@@ -78,16 +85,23 @@ case "$1" in
     if [ "\${FAKE_STALE:-0}" = "1" ]; then pid=$((pid - 1)); ticks=$((ticks - 1)); fi
     [ "\${FAKE_SAME_TICKS:-0}" = "1" ] && ticks=1000
     s0=$((ticks * 10))
-    sf=$((s0 + 600)); [ -n "\${FAKE_SF:-}" ] && sf=$FAKE_SF
     pre=\${FAKE_PREMAIN:-7}
-    echo "12-14 10:00:00.000  1  1 I ruu     : startup cold_start_ms=$base start_ms=$s0 now_ms=$((s0+base)) enter_ms=$((s0+base)) pre_main_ms=$pre app_ms=4 lang_ms=$((pre+2)) wait_ms=\${FAKE_WAIT:-0} draw_ms=2 blit_ms=1 swap_ms=3 ticks_hz=100 resolution_ms=10 start_ticks=$ticks pid=$pid surface=1080x2400 ready=1 fb=\${FAKE_FB:-1} blit=\${FAKE_BLIT:-1} swap=\${FAKE_SWAP:-1}"
+    # THE FIXTURE IS A RUN LINE THAT ADDS UP, because the driver now checks that it does. app_ms is
+    # the four phases it is the sum of, and cold_start_ms is pre_main_ms + app_ms; both are DERIVED
+    # here rather than printed as numbers chosen to make one assertion look right. The four phases
+    # keep their shapes (draw 2, blit 1, swap 3) and the wait takes the rest, which is also the
+    # realistic shape of a cold start: the surface wait dominates it.
+    app=$((base - pre))
+    wait=$((app - 6))
+    sf=$((s0 + 4)); [ -n "\${FAKE_SF:-}" ] && sf=$FAKE_SF
+    echo "12-14 10:00:00.000  1  1 I ruu     : startup cold_start_ms=$base start_ms=$s0 now_ms=$((s0+base)) enter_ms=$((s0+pre)) pre_main_ms=$pre app_ms=$app lang_ms=$((pre+2)) wait_ms=$wait draw_ms=2 blit_ms=1 swap_ms=3 ticks_hz=100 resolution_ms=10 start_ticks=$ticks pid=$pid surface=1080x2400 ready=1 fb=\${FAKE_FB:-1} blit=\${FAKE_BLIT:-1} swap=\${FAKE_SWAP:-1}"
     echo "12-14 10:00:00.000  1  1 I ruu     : startup selftest \${FAKE_ST:-pass=10 fail=0}"
     us=\${FAKE_STEADY_US:-250}
     if [ -n "\${FAKE_STEADY_RUN1:-}" ]; then
       n=$(cat "$state" 2>/dev/null || echo 0)
       [ "$n" = "1" ] && us="$FAKE_STEADY_RUN1"
     fi
-    [ "$FAKE_MARKS" = "0" ] || echo "12-14 10:00:00.000  1  1 I ruu     : startup marks onCreate_ms=$((s0 + 200)) load_pre_ms=$((s0 + 300)) load_post_ms=$((s0 + 400)) surface_ms=$sf"
+    [ "$FAKE_MARKS" = "0" ] || echo "12-14 10:00:00.000  1  1 I ruu     : startup marks onCreate_ms=$((s0 + 1)) load_pre_ms=$((s0 + 2)) load_post_ms=$((s0 + 3)) surface_ms=$sf"
     [ "\${FAKE_STEADY:-1}" = "0" ] || echo "12-14 10:00:00.000  1  1 I ruu     : startup steady frames=\${FAKE_FRAMES:-1000} total_ms=$((us * \${FAKE_FRAMES:-1000} / 1000)) us_per_frame=$us target_ms=100 max_frames=64000 pid=$pid"
     exit 0 ;;
 esac
@@ -107,7 +121,10 @@ chmodSync(join(sdk, 'platform-tools', 'adb'), 0o755);
 
 function drive(env = {}, runs = 5) {
   const shots = mkdtempSync(join(dir, 'shots-'));
-  rmSync(join(dir, 'state'), { force: true });
+  // The launch counter and the new per-launch stop counter are cleared together. state.bufn is left
+  // exactly as the file has always left it: the clear-that-does-not-clear case depends on what the
+  // previous case left in the buffer, and changing that would change a different test's fixture.
+  for (const f of ['state', 'state.stops']) rmSync(join(dir, f), { force: true });
   const r = spawnSync('bash', [join(root, 'tools/emu-startup.sh'), apk], {
     encoding: 'utf8',
     cwd: root,
@@ -123,7 +140,8 @@ function drive(env = {}, runs = 5) {
       STARTUP_BAR_MS: '2525',
       STARTUP_LANG_BAR_MS: '1175',
       STARTUP_FLOOR_MS: '100',
-      STARTUP_CROSS_MS: '600',
+      // No STARTUP_CROSS_MS: there is no cross bound any more (the band sat inside its own noise, see
+      // the run loop in tools/emu-startup.sh), and the bars line reports cross_bound_ms=none.
       FAKE_MARKS: '1',
       ...env,
     },
@@ -139,9 +157,13 @@ test('a device that reports a cold start inside the bar passes, and the record n
   assert.match(r.text, /startup runs=5 values_ms=700 700 700 700 700 min_ms=700 median_ms=700 max_ms=700/);
   assert.match(r.text, /startup verdict=PASS total_median_ms=700 total_bar_ms=2525 lang_median_ms=9 lang_bar_ms=1175/);
   assert.match(r.text, /startup steady values_us=250 250 250 250 250 min_us=250 median_us=250 max_us=250 frames_per_batch=1000/);
+  // The bars line says what is in force, and no cross bound is: the field is kept for shape and
+  // reads none, because the band it used to carry was removed for sitting inside its own noise.
+  assert.match(r.text, /startup bars total_ms=2525 language_ms=1175 floor_ms=100 cross_bound_ms=none/);
+  assert.doesNotMatch(r.text, /cross_bound_ms=\d/);
   // The evidence a reader needs to believe the five runs were five launches, on the log and not only
   // in the code: each run's own pid beside its start_ticks, and the distinct counts.
-  assert.match(r.text, /startup run=0 .*start_ticks=1001 pid=4001 live_pid=4001/);
+  assert.match(r.text, /startup run=0 force_stop_tries=1 .*start_ticks=1001 pid=4001 live_pid=4001/, 'a clean stop still reports its count');
   assert.match(r.text, /startup launches start_ticks=1001 1002 1003 1004 1005 pids=4001 4002 4003 4004 4005 distinct_start_ticks=5 distinct_pids=5/);
 });
 
@@ -184,22 +206,53 @@ test('the two clocks are reported as two numbers, with where the platform window
   assert.doesNotMatch(r.text, /gap_ms=/, 'a subtracted gap is what the check could not defend');
 });
 
-test('a platform total far longer than the process life fails the run', () => {
+// The reconciliation used to be judged, and it cannot be: `pre_activity_ms = cold_start_ms -
+// am_start_total_ms` is only a window offset if both intervals end at the same instant, and they do
+// not (cold ends after swap returned, TotalTime ends when the platform calls the activity drawn). A
+// probe moved the median by +423 ms for a +400 ms insert placed after the frame, and five healthy
+// runs on one commit read 307, 623, 671, -169, 529 - an 840 ms spread against a 600 ms bound. So the
+// two numbers are reported and the difference is printed with its distribution, and nothing is
+// asserted on it. These two tests pin that it is REPORTED rather than silently dropped: the same
+// inputs that used to be two failures now appear in the output and the run passes.
+test('a platform total longer than the process life is reported, not failed', () => {
   const r = drive({ FAKE_COLD: '700', FAKE_GAP: '800' });
-  assert.equal(r.status, 1, r.text);
-  assert.match(r.text, /more than 600 ms longer than this process's whole life/);
+  assert.equal(r.status, 0, r.text);
+  assert.match(r.text, /pre_activity_ms=-800/);
+  assert.match(r.text, /reported_not_judged=1/);
 });
 
-test('a platform window that begins after main() fails the run', () => {
+// THE SAME INPUT, ASSERTED AT BOTH LEVELS, BECAUSE BOTH ARE THE BEHAVIOUR. Main reports the two
+// clocks in the run line and in the distribution and asserts nothing on them; the reconciler reports
+// the same run as end-instants-differ, naming the gap. Neither fails the run, and the fixture that
+// used to make the old "window after main" bound fire was arithmetically impossible - pre_activity =
+// cold - total with total = 800 and cold = 2000 is 1200 ms, and the platform's window ended 1193 ms
+// before this program drew.
+test('a window that appears to begin after main() is reported, not failed', () => {
   const r = drive({ FAKE_COLD: '2000', FAKE_GAP: '-1200' });
-  assert.equal(r.status, 1, r.text);
-  assert.match(r.text, /begins 1200 ms into this process's life, but main\(\) was reached after 7 ms/);
+  assert.equal(r.status, 0, r.text);
+  assert.match(r.text, /pre_activity_ms=1200/);
+  assert.match(r.text, /startup two_clocks values_ms=.* spread_ms=/);
+  assert.match(r.text, /note: the framework's launch \(800 ms\) is 1193 ms shorter than the interval from main\(\) to this program's first frame \(1993 ms\)/);
 });
 
-test('a launch that was not cold fails the run', () => {
-  const r = drive({ FAKE_PID: '4242' });
+// THE STOP IS RETRIED, AND THE COUNT IS THE EVIDENCE. A force-stop that leaves the process alive is
+// an adb or emulator condition: the right answer is to stop it again, not to lose the job. android-
+// startup run 50684510056 (job 156397387809) lost a run that had already measured 2087 ms cleanly,
+// because run 1 found pid 3273 still there and the driver refused it on the first look. These two
+// tests pin both halves: a second stop is taken and recorded, and a process that survives every
+// attempt still fails - by name, with the number of attempts it survived, so a warm start cannot
+// pass as a slow stop.
+test('a force-stop that leaves the process is stopped again, and the run line says how many it took', () => {
+  const r = drive({ FAKE_STICKY_STOPS: '1', STOP_POLL_TRIES: '2' });
+  assert.equal(r.status, 0, r.text);
+  assert.match(r.text, /startup warning: run 1 needed 2 force-stops/);
+  assert.match(r.text, /startup run=1 force_stop_tries=2 /);
+});
+
+test('a launch that was not cold fails the run, and the failure says how many stops it survived', () => {
+  const r = drive({ FAKE_PID: '4242', STOP_POLL_TRIES: '2', STOP_ATTEMPTS: '3' });
   assert.equal(r.status, 1, r.text);
-  assert.match(r.text, /still had pid 4242 after force-stop/);
+  assert.match(r.text, /still had pid 4242 after force-stop, 3 times in a row/);
 });
 
 test('a number under the floor fails the run: it is not a cold start or it was not read', () => {
@@ -403,8 +456,17 @@ test('the steady bar is judged on the median, so one fast batch cannot pull a sl
 test('the wrapper marks split pre_main_ms into the platform share and our own', () => {
   const r = drive({ FAKE_COLD: '700' }, 1);
   assert.equal(r.status, 0, r.text);
-  assert.match(r.text, /startup pre_main_split start_ms=10010 oncreate_ms=10210 load_pre_ms=10310 load_post_ms=10410 surface_ms=10610 enter_ms=10710/);
-  assert.match(r.text, /startup pre_main_parts platform_ms=200 wrapper_create_ms=100 library_load_ms=100 surface_ms=200 handoff_ms=100 program_ms=4 ours_from_load_ms=400/);
+  // EVERY EXPECTED VALUE BELOW IS COMPUTED FROM THE FIXTURE'S OWN OFFSETS, not pasted from a run:
+  // the marks are at start+1, +2, +3, +4 and main() at start+pre_main, so a fixture change moves
+  // these numbers with it instead of leaving assertions describing a run that no longer happens.
+  const F = { start: 10010, oncreate: 10011, loadPre: 10012, loadPost: 10013, surface: 10014, enter: 10017, cold: 700, preMain: 7 };
+  const app = F.cold - F.preMain;
+  assert.match(r.text, new RegExp('startup pre_main_split start_ms=' + F.start + ' oncreate_ms=' + F.oncreate +
+    ' load_pre_ms=' + F.loadPre + ' load_post_ms=' + F.loadPost + ' surface_ms=' + F.surface + ' enter_ms=' + F.enter));
+  assert.match(r.text, new RegExp('startup pre_main_parts platform_ms=' + (F.oncreate - F.start) +
+    ' wrapper_create_ms=' + (F.loadPre - F.oncreate) + ' library_load_ms=' + (F.loadPost - F.loadPre) +
+    ' surface_ms=' + (F.surface - F.loadPost) + ' handoff_ms=' + (F.enter - F.surface) +
+    ' program_ms=' + app + ' ours_from_load_ms=' + (F.start + F.cold - F.loadPre)));
 });
 
 test('a run with no marks line fails, rather than reporting a split it does not have', () => {

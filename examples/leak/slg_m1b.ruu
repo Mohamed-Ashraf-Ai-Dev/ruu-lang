@@ -1,0 +1,20 @@
+// BUILD WITH --cap=args. This fixture reads os::args, and a build without the capability exits at
+// that call with os::denied and reads 1 block / 288 B, which looks exactly like a flat row. THE TELL:
+// two sizes an order of magnitude apart reading the same bytes is a refusal, not a result.
+struct Face { data: string }
+var M0: Face = Face { data: "gxxxxxxxxxxxxxxxxxxxxxxx" };
+var M2: Face = Face { data: "a" + "bbbbbbbbbbbbbbbbbbbbbb" };
+fn from_global() -> Face { return M0; }
+fn from_built() -> Face { return M2; }
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    { var f: Face = M2; acc = acc + (len(f.data) as int64); }
+    i += 1;
+  }
+  print("done slg-m1b " + to_string(n) + " acc {acc}");
+  return core::ok(());
+}

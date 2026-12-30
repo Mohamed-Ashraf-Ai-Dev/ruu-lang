@@ -1,0 +1,22 @@
+// n=4000 of the pair that tests/vec_filter_map_owns.test.js measures: the slope between the two
+// sizes is the blocks an iteration. A filter or map RESULT owns its header, its buffer and its element blocks. The source is built and
+// dropped inside the same block, and the result is read after it: a result that shared its source's
+// blocks would read freed memory here, and one that owns nothing leaks the blocks this program
+// allocates once per iteration.
+fn main() {
+  var n: int64 = 4000;
+  var i: int64 = 0;
+  var total: int64 = 0;
+  while i < n {
+    {
+      var src: Vec<string> = Vec::new();
+      src.push("a" + to_string(i));
+      src.push("bb" + to_string(i));
+      let kept = collections::filter(&src, |x| x != "skip");
+      let mapped = collections::map(&src, |x| x + "!");
+      total = total + kept.len() as int64 + mapped.len() as int64 + len(kept[0]) as int64 + len(mapped[1]) as int64;
+    }
+    i = i + 1;
+  }
+  print(to_string(total));
+}

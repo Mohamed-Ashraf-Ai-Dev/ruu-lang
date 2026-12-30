@@ -610,6 +610,25 @@ pub fn upper_bound_ints(v: &Vec<int64>, x: int64) -> uint64 {
   return lo;
 }
 
+// ---- the counter idiom on the persistent Map ----
+
+// `m` with `k` set to its current value plus `delta`, and to `delta` when the key is absent. This is
+// the line every counting loop wants and cannot write directly: `map_set(m, k, map_get(&m, k) ?? 0 + d)`
+// moves `m` into map_set while map_get borrows it, which is E0700, so the idiom needs a temporary.
+// Here the temporary lives in the callee and the call site stays one line: `m = colls::map_add(m, k, 1)`.
+// The Map is persistent, so the argument is unchanged and the result is the updated map.
+pub fn map_add(m: Map, k: string, delta: int64) -> Map {
+  let prev = collections::map_get(&m, k) ?? 0;
+  return collections::map_set(m, k, prev + delta);
+}
+
+// `m` with `k` set to `f` of its current value, or of `dflt` when the key is absent: the same
+// temporary, for an update that is not a plain addition (a running maximum, a clamp, a sum of squares).
+pub fn map_update(m: Map, k: string, dflt: int64, f: fn(int64) -> int64) -> Map {
+  let prev = collections::map_get(&m, k) ?? dflt;
+  return collections::map_set(m, k, f(prev));
+}
+
 // ---- the Kotlin operations that were missing ----
 // groupBy, associateBy, distinctBy, sortedWith, joinToString with a transform, zipWithNext.
 // The keyed operations return pairs rather than a Map so they do not depend on a generic map: the

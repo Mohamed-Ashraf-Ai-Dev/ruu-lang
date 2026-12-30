@@ -1,3 +1,5 @@
+import pixelsink;
+
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // Android seam: gfx_fb.ruu with the pixel seam on the GLES framebuffer externs.
 extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
@@ -8,6 +10,7 @@ extern "C" fn ruu_gfx_fb_get(x: int64, y: int64) -> int64;
 extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
 extern "C" fn ruu_gfx_fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
 extern "C" fn ruu_gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
+extern "C" fn ruu_gfx_blit_rect_filtered(x: int64, y: int64, w: int64, h: int64, linear: int64) -> int64;
 
 // A canvas owns a surface: new_canvas asks the seam for a new one and keeps its id, and every seam
 // call below selects that id first. So two canvases hold their own pixels, which they did not until
@@ -133,10 +136,14 @@ fn build_blend_tables() {
   blend_tables_ready = true;
 }
 
-// `a` is coverage 0..255. The two channels are mixed in linear light and the result is encoded.
+// `a` is coverage 0..255. The two channels are mixed in the ENCODED values the surface stores -
+// plain 8-bit integer over, the way a browser and every 8-bit surface composite coverage. Mixing in
+// linear light instead made every partially covered pixel lighter than the same pixel in a browser:
+// at 50% coverage this returned 187 where the browser returns 128. Resampling is a different
+// question and keeps the linear tables (see blit_scaled): resampling asks what colour lies between
+// two samples, coverage asks what a surface does with an 8-bit value.
 fn mix_channel(s: uint32, d: uint32, a: uint32) -> uint32 {
-  let l = (lin_of[s] * a + lin_of[d] * (255 - a) + 127) / 255;
-  return enc_of[l >> 4];
+  return (s * a + d * (255 - a) + 127) / 255;
 }
 
 // `src` over `dst`, with `a` (0..255) as the coverage on top of src's own alpha. The result
@@ -145,7 +152,6 @@ pub fn blend(dst: uint32, src: uint32, cover: uint32) -> uint32 {
   let a = (alpha(src) * cover + 127) / 255;
   if a >= 255 { return src | 255; }
   if a == 0 { return dst; }
-  build_blend_tables();
   return rgb(mix_channel(red(src), red(dst), a), mix_channel(green(src), green(dst), a), mix_channel(blue(src), blue(dst), a));
 }
 
@@ -203,6 +209,20 @@ pub fn px_fill_rect(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, 
   let b = imax(y0, c.cy0);
   let e = imin(x1, c.cx1);
   let f = imin(y1, c.cy1);
+  // A CLIP EDGE INSIDE A PIXEL ATTENUATES the boundary column and row instead of cutting them, and the
+  // integer body below cannot express that: it clamps to cx0/cy0/cx1/cy1 and never reads fx0..fy1, so an
+  // opaque fill came out at FULL opacity on the boundary while a disc through plot was attenuated at the
+  // same coordinate. Off the pixel grid the rect goes through plot, which is the one writer that consults
+  // clip_frac; on the grid this costs four comparisons and nothing else.
+  if c.fx0 % 256 != 0 || c.fy0 % 256 != 0 || c.fx1 % 256 != 0 || c.fy1 % 256 != 0 {
+    var fy = b;
+    while fy < f {
+      var fx = a;
+      while fx < e { plot(c, fx, fy, v, 255); fx += 1; }
+      fy += 1;
+    }
+    return;
+  }
   if c.fb == 0 { return; }
   if e > a && f > b { unsafe { ruu_gfx_fb_use(c.fb); } unsafe { ruu_gfx_fb_rect(a as int64, b as int64, (e - a) as int64, (f - b) as int64, v as int64); } }
 }
@@ -362,10 +382,22 @@ pub fn rotate_region_into(c: &mut Canvas, cx: int32, cy: int32, size: int32, cos
       let fy = v + (hs as int64) * 65536;
       let x0 = (fx >> 16) as int32;
       let y0 = (fy >> 16) as int32;
-      if x0 < 0 || y0 < 0 || x0 >= size || y0 >= size {
+      // THE NEAREST PATH ROUNDS; the filtered one does not, and must not: it needs the FLOOR of the
+      // coordinate as its top-left tap and the fraction between the taps, so rounding there would move
+      // the sample and lose the interpolation. Truncating the nearest path was what fell out of the
+      // fixed-point shift rather than a choice - at 15 degrees it takes a different source cell than
+      // the nearest neighbour for 703 of 1849 destination pixels, a systematic half-pixel shift of the
+      // whole rotated image (tests/rotate_nearest/main.ruu).
+      let xnr = ((fx + 32768) >> 16) as int32;
+      let ynr = ((fy + 32768) >> 16) as int32;
+      if filter == 0 {
+        if xnr < 0 || ynr < 0 || xnr >= size || ynr >= size {
+          px_set(c, dx + i, dy + j, rgb(0, 0, 0));
+        } else {
+          px_set(c, dx + i, dy + j, px_get(c, cx - hs + xnr, cy - hs + ynr));
+        }
+      } else if x0 < 0 || y0 < 0 || x0 >= size || y0 >= size {
         px_set(c, dx + i, dy + j, rgb(0, 0, 0));
-      } else if filter == 0 {
-        px_set(c, dx + i, dy + j, px_get(c, cx - hs + x0, cy - hs + y0));
       } else {
         let tx = ((fx >> 8) & 255) as int32;
         let ty = ((fy >> 8) & 255) as int32;
@@ -413,6 +445,14 @@ pub fn rotate_region_into(c: &mut Canvas, cx: int32, cy: int32, size: int32, cos
 // The blocky path, kept by name for pixel art scaled up exactly, and for anyone who wants the old
 // picture. Two names rather than one default that changed under existing apps.
 
+pub fn present_rect(x: int64, y: int64, w: int64, h: int64) -> int64 {
+  return (unsafe { ruu_gfx_blit_rect_filtered(x, y, w, h, 1) });
+}
+
+pub fn present_rect_nearest(x: int64, y: int64, w: int64, h: int64) -> int64 {
+  return (unsafe { ruu_gfx_blit_rect_filtered(x, y, w, h, 0) });
+}
+
 // ---- clipping ----
 
 // Later drawing only changes pixels inside this rectangle (cut to the canvas).
@@ -425,6 +465,13 @@ pub fn blend_span(c: &mut Canvas, x: int32, y: int32, len: int32, color: uint32)
   if xa < c.cx0 { xa = c.cx0; }
   if xb > c.cx1 { xb = c.cx1; }
   if xb <= xa { return; }
+  // Same rule for a translucent span: the integer clamp above cannot attenuate a boundary column, so an
+  // off-grid clip sends the span through plot, which does.
+  if c.fx0 % 256 != 0 || c.fy0 % 256 != 0 || c.fx1 % 256 != 0 || c.fy1 % 256 != 0 {
+    var sx = xa;
+    while sx < xb { plot(c, sx, y, color, 255); sx += 1; }
+    return;
+  }
   if c.fb == 0 { return; }
   unsafe { ruu_gfx_fb_use(c.fb); }
   unsafe { ruu_gfx_fb_blend_span(xa as int64, y as int64, (xb - xa) as int64, color as int64); }
@@ -612,6 +659,28 @@ pub fn fill_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, color: 
   }
 }
 
+// ---- the pixel sink ------------------------------------------------------------------------------
+// The shaper draws through pixelsink::PixelSink, which is how the same glyph run can land on a
+// browser canvas. This is the canvas's implementation: every method is the module function of the
+// same name, so the seam adds no behaviour to the llvm path at all - it only names what was already
+// happening.
+impl pixelsink::PixelSink for Canvas {
+  fn plot(&mut self, x: int32, y: int32, color: uint32, cover: uint32) { gfx::plot(self, x, y, color, cover); }
+  fn hline(&mut self, x: int32, y: int32, len: int32, color: uint32) { gfx::hline(self, x, y, len, color); }
+  fn vline(&mut self, x: int32, y: int32, len: int32, color: uint32) { gfx::vline(self, x, y, len, color); }
+  fn fill_rect(&mut self, x: int32, y: int32, w: int32, h: int32, color: uint32) { gfx::fill_rect(self, x, y, w, h, color); }
+  fn span_opaque(&mut self, x0: int32, y: int32, x1: int32, color: uint32) { gfx::px_fill_rect(self, x0, y, x1, y + 1, color); }
+  fn blend_span(&mut self, x: int32, y: int32, len: int32, color: uint32) { gfx::blend_span(self, x, y, len, color); }
+  fn width(&self) -> int32 { return self.w; }
+  fn height(&self) -> int32 { return self.h; }
+  fn clip_x0(&self) -> int32 { return self.cx0; }
+  fn clip_y0(&self) -> int32 { return self.cy0; }
+  fn clip_x1(&self) -> int32 { return self.cx1; }
+  fn clip_y1(&self) -> int32 { return self.cy1; }
+  // The framebuffer IS the surface: every span above already wrote its pixels.
+  fn flush(&mut self) {}
+}
+
 pub fn hline(c: &mut Canvas, x: int32, y: int32, len: int32, color: uint32) {
   fill_rect(c, x, y, len, 1, color);
 }
@@ -775,12 +844,34 @@ fn rr_scan(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, x: int32,
 pub fn fill_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, color: uint32) {
   if w <= 0 || h <= 0 { return; }
   let rr = imin(r, imin(w, h) / 2);
-  if rr >= 2 && w > 2 * rr + 4 && h > 2 * rr + 4 && alpha(color) == 255 {
+  if rr >= 2 && w > 2 * rr + 4 && h > 2 * rr + 4 {
     // Exact fast path: outside the 1px outer ring and the (rr+1)px corner boxes the
     // SDF is <= -1, i.e. full cover, so those pixels are plain fills. The ring and
     // corners run the exact per-pixel SDF. Same pixels, a small fraction of the work.
-    px_fill_rect(c, x + rr + 1, y + 1, x + w - rr - 1, y + h - 1, color);
-    px_fill_rect(c, x + 1, y + rr + 1, x + w - 1, y + h - rr - 1, color);
+    //
+    // A TRANSLUCENT COLOUR TAKES THIS PATH TOO, but it may not take it in the same
+    // rectangles. "Full cover" is a fact about the shape, not the colour - the inside of
+    // the outline is covered whole at any alpha, and the only thing the colour changes is
+    // which writer the interior uses (px_fill_rect for opaque, blend_span for translucent,
+    // both native span calls). What changes is that the two interior rects OVERLAP each
+    // other in the middle and each of them overlaps a corner box by one column: harmless
+    // when the writer replaces pixels, a double blend when it composites them. So an
+    // opaque fill keeps the two big rects, and a translucent one partitions the same
+    // interior into three disjoint pieces - the band between the top corner boxes, the
+    // band between the bottom ones, and the block between those bands - and every
+    // full-cover pixel is written exactly once, as it was when the whole rectangle went
+    // through the distance field. That is what makes the pixels identical rather than
+    // nearly identical; the checksum of a frame is the test, not the eye.
+    if alpha(color) == 255 {
+      px_fill_rect(c, x + rr + 1, y + 1, x + w - rr - 1, y + h - 1, color);
+      px_fill_rect(c, x + 1, y + rr + 1, x + w - 1, y + h - rr - 1, color);
+    } else {
+      // rows y+1 .. y+rr+1 are shared with the corner boxes, so the band there runs only
+      // between them; the same at the bottom; the middle block owns every other column.
+      fill_rect(c, x + rr + 2, y + 1, w - 2 * rr - 4, rr + 1, color);
+      fill_rect(c, x + rr + 2, y + h - rr - 2, w - 2 * rr - 4, rr + 1, color);
+      fill_rect(c, x + 1, y + rr + 2, w - 2, h - 2 * rr - 4, color);
+    }
     let t = imax(w, h);
     rr_scan(c, x, y, x + w, y + 1, x, y, w, h, rr, t, color);
     rr_scan(c, x, y + h - 1, x + w, y + h, x, y, w, h, rr, t, color);
@@ -1214,7 +1305,61 @@ fn inside_round_rect(px: float64, py: float64, x: int32, y: int32, w: int32, h: 
 
 // The rounded rect's coverage into a buffer, 4x4 supersampled (the same sampling
 // the path filler uses). Buffer index is py * w + px; alpha carries the coverage.
-fn fill_round_rect_buf(v: &mut Vec<uint32>, w: int32, h: int32, x: int32, y: int32, bw: int32, bh: int32, r: int32, color: uint32) {
+// SHADOW BUFFERS ARE OWNED HERE AND REFILLED IN PLACE. A shadow needs three buffers - the
+// silhouette, the horizontal blur scratch, and the blurred result that gets composited. They live as
+// module state, are grown to the largest shadow drawn so far, and are reused. Before this every
+// rebuild allocated three fresh buffers, dropped the old ones, and overwrote the previous
+// SHADOW_BUF without anything freeing it; two cards of different sizes alternate through the single
+// cache entry, so they rebuilt every frame and the process grew by three buffers a frame
+// (tests/kit/text_default/shadow_repro.ruu: 20,008 KB for one card against 1,006,836 KB for two at
+// 200 frames, about 4.9 MB a frame). Ownership is this module's for all three, so nothing is dropped
+// and nothing needs a free.
+var SHADOW_SIL: Vec<uint32> = Vec::new();
+// Half-resolution scratch for the blur. A shadow is a low-frequency image: its alpha ramps over
+// tens of pixels, so a blur computed on half the pixels and replicated 2x2 is the same shadow to
+// within one quantisation step, for a quarter of the tap iterations.
+var SHADOW_HT: Vec<uint32> = Vec::new();
+var SHADOW_HB: Vec<uint32> = Vec::new();
+// THE MASK HAS ONE COLOUR AND A VARYING ALPHA. fill_shadow_sil writes rgba(cr, cg, cb, a) with
+// cr/cg/cb constant over the whole mask, so blurring red, green and blue is recomputing the same
+// number three times: the result of a weighted average of a constant is that constant. Carrying the
+// colour here and blurring the alpha alone is the same picture for a quarter of the work.
+var SHADOW_CR: uint32 = 0;
+var SHADOW_CG: uint32 = 0;
+var SHADOW_CB: uint32 = 0;
+var SHADOW_TMP: Vec<uint32> = Vec::new();
+// The nine tap offsets, their fractional parts, weights and inverses depend only on the tap index.
+var SHADOW_KOFF: Vec<int64> = Vec::new();
+var SHADOW_KFR: Vec<int64> = Vec::new();
+var SHADOW_KWT: Vec<int64> = Vec::new();
+var SHADOW_KINV: Vec<int64> = Vec::new();
+
+// Grow-or-zero a module buffer to n elements: no allocation once it is already that big.
+fn shadow_zero(which: int64, n: int64) {
+  var q: int64 = 0;
+  while q < n {
+    if which == 0 {
+      if (q as uint64) < SHADOW_SIL.len() { SHADOW_SIL[q as uint64] = 0; } else { SHADOW_SIL.push(0); }
+    } else if which == 1 {
+      if (q as uint64) < SHADOW_TMP.len() { SHADOW_TMP[q as uint64] = 0; } else { SHADOW_TMP.push(0); }
+    } else {
+      if (q as uint64) < SHADOW_BUF.len() { SHADOW_BUF[q as uint64] = 0; } else { SHADOW_BUF.push(0); }
+    }
+    q += 1;
+  }
+}
+
+fn shadow_kernel_put(k: int64, off: int64, fr: int64, wt: int64, inv: int64) {
+  if (k as uint64) < SHADOW_KOFF.len() {
+    SHADOW_KOFF[k as uint64] = off; SHADOW_KFR[k as uint64] = fr;
+    SHADOW_KWT[k as uint64] = wt; SHADOW_KINV[k as uint64] = inv;
+  } else {
+    SHADOW_KOFF.push(off); SHADOW_KFR.push(fr); SHADOW_KWT.push(wt); SHADOW_KINV.push(inv);
+  }
+}
+
+// The silhouette, written into SHADOW_SIL in place.
+fn fill_shadow_sil(w: int32, h: int32, x: int32, y: int32, bw: int32, bh: int32, r: int32, color: uint32) {
   let rr = imin(r, imin(bw, bh) / 2);
   let cr = red(color);
   let cg = green(color);
@@ -1238,7 +1383,7 @@ fn fill_round_rect_buf(v: &mut Vec<uint32>, w: int32, h: int32, x: int32, y: int
       }
       if cov > 0 {
         let a = ((ca * cov + 8) / 16) as uint32;
-        v[(py * w + px) as uint64] = rgba(cr, cg, cb, a);
+        SHADOW_SIL[(py * w + px) as uint64] = rgba(cr, cg, cb, a);
       }
       px += 1;
     }
@@ -1246,96 +1391,167 @@ fn fill_round_rect_buf(v: &mut Vec<uint32>, w: int32, h: int32, x: int32, y: int
   }
 }
 
-// The same 9-tap gaussian blur_region runs, over a buffer instead of a canvas.
-fn blur_buf(src: &Vec<uint32>, w: int32, h: int32, radius: int32) -> Vec<uint32> {
-  var out: Vec<uint32> = Vec::new();
-  var tmp: Vec<uint32> = Vec::new();
-  let n = (w as int64) * (h as int64);
-  var q: int64 = 0;
-  while q < n { out.push(0); tmp.push(0); q += 1; }
-  if radius <= 0 {
-    q = 0;
-    while q < n { out[q as uint64] = src[q as uint64]; q += 1; }
-    return out;
+
+// The same 9-tap gaussian, at half resolution, then replicated 2x2 into the full-size mask.
+fn blur_shadow_half(w: int32, h: int32, radius: int32) {
+  let hw = (w + 1) / 2;
+  let hh = (h + 1) / 2;
+  let hn = (hw as int64) * (hh as int64);
+  var g: int64 = 0;
+  while g < hn {
+    if (g as uint64) < SHADOW_HT.len() { SHADOW_HT[g as uint64] = 0; } else { SHADOW_HT.push(0); }
+    if (g as uint64) < SHADOW_HB.len() { SHADOW_HB[g as uint64] = 0; } else { SHADOW_HB.push(0); }
+    g += 1;
   }
-  let sp = ((radius as int64) * 65536) / 4;
-  // The nine tap offsets, their fractional parts and the weights depend only on the tap index, so
-  // they are computed once here instead of per tap per pixel: two divisions, a modulo, a sign fixup
-  // and a blur_wt() call per tap per pixel were most of what the blur pass cost. Integer
-  // accumulation, so hoisting changes no pixel.
-  var koff: Vec<int64> = Vec::new();
-  var kfr: Vec<int64> = Vec::new();
-  var kwt: Vec<int64> = Vec::new();
-  var kinv: Vec<int64> = Vec::new();
+  // the kernel in half-resolution pixels, so the shadow spreads as far as it did at full resolution
+  let r2 = radius / 2;
+  let sp = ((r2 as int64) * 65536) / 4;
   var kk0: int32 = 0 - 4;
   while kk0 <= 4 {
     let off0 = (kk0 as int64) * sp;
     var i00 = off0 / 65536;
     if off0 < 0 && off0 % 65536 != 0 { i00 -= 1; }
     let fr0 = off0 - i00 * 65536;
-    koff.push(i00);
-    kfr.push(fr0);
-    kwt.push(blur_wt(kk0));
-    kinv.push(65536 - fr0);
+    shadow_kernel_put((kk0 + 4) as int64, i00, fr0, blur_wt(kk0), 65536 - fr0);
     kk0 += 1;
   }
-  // Pass 1: horizontal, src -> tmp.
+  // pass 1: horizontal, sampling the silhouette at every other pixel
+  var yy: int32 = 0;
+  while yy < hh {
+    var xx: int32 = 0;
+    while xx < hw {
+      var aa: int64 = 0;
+      var k: int32 = 0 - 4;
+      while k <= 4 {
+        let kk = (k + 4) as uint64;
+        let i0 = SHADOW_KOFF[kk];
+        let fr = SHADOW_KFR[kk];
+        let sx0 = imin(imax(xx + i0 as int32, 0), hw - 1);
+        let sx1 = imin(imax(xx + i0 as int32 + 1, 0), hw - 1);
+        let v0 = SHADOW_SIL[((yy * 2) * w + sx0 * 2) as uint64];
+        let v1 = SHADOW_SIL[((yy * 2) * w + sx1 * 2) as uint64];
+        let wt = SHADOW_KWT[kk];
+        let inv = SHADOW_KINV[kk];
+        aa += wt * (alpha(v0) as int64 * inv + alpha(v1) as int64 * fr);
+        k += 1;
+      }
+      SHADOW_HT[(yy * hw + xx) as uint64] = blur_clamp_fp(aa);
+      xx += 1;
+    }
+    yy += 1;
+  }
+  // pass 2: vertical, then the colour is attached and the row is replicated
+  yy = 0;
+  while yy < hh {
+    var xx: int32 = 0;
+    while xx < hw {
+      var aa: int64 = 0;
+      var k: int32 = 0 - 4;
+      while k <= 4 {
+        let kk = (k + 4) as uint64;
+        let i0 = SHADOW_KOFF[kk];
+        let fr = SHADOW_KFR[kk];
+        let sy0 = imin(imax(yy + i0 as int32, 0), hh - 1);
+        let sy1 = imin(imax(yy + i0 as int32 + 1, 0), hh - 1);
+        let v0 = SHADOW_HT[(sy0 * hw + xx) as uint64];
+        let v1 = SHADOW_HT[(sy1 * hw + xx) as uint64];
+        let wt = SHADOW_KWT[kk];
+        let inv = SHADOW_KINV[kk];
+        aa += wt * (alpha(v0) as int64 * inv + alpha(v1) as int64 * fr);
+        k += 1;
+      }
+      SHADOW_HB[(yy * hw + xx) as uint64] = rgba(SHADOW_CR, SHADOW_CG, SHADOW_CB, blur_clamp_fp(aa));
+      xx += 1;
+    }
+    yy += 1;
+  }
+  // replicate 2x2 into the full-size mask the blit already knows how to draw
+  var fy: int32 = 0;
+  while fy < h {
+    let sy = fy / 2;
+    var fx: int32 = 0;
+    while fx < w {
+      let sx = fx / 2;
+      SHADOW_BUF[(fy * w + fx) as uint64] = SHADOW_HB[(sy * hw + sx) as uint64];
+      fx += 1;
+    }
+    fy += 1;
+  }
+}
+// The same 9-tap gaussian blur_region runs, over SHADOW_SIL into SHADOW_BUF with SHADOW_TMP as the
+// horizontal scratch. The three buffers are already this module's; nothing here allocates once they
+// have been grown to w*h.
+fn blur_shadow(w: int32, h: int32, radius: int32) {
+  let n = (w as int64) * (h as int64);
+  if radius <= 0 {
+    var q0: int64 = 0;
+    while q0 < n { SHADOW_BUF[q0 as uint64] = SHADOW_SIL[q0 as uint64]; q0 += 1; }
+    return;
+  }
+  let sp = ((radius as int64) * 65536) / 4;
+  // The nine tap offsets, their fractional parts and the weights depend only on the tap index, so
+  // they are computed once here instead of per tap per pixel: two divisions, a modulo, a sign fixup
+  // and a blur_wt() call per tap per pixel were most of what the blur pass cost. Integer
+  // accumulation, so hoisting changes no pixel.
+  var kk0: int32 = 0 - 4;
+  while kk0 <= 4 {
+    let off0 = (kk0 as int64) * sp;
+    var i00 = off0 / 65536;
+    if off0 < 0 && off0 % 65536 != 0 { i00 -= 1; }
+    let fr0 = off0 - i00 * 65536;
+    shadow_kernel_put((kk0 + 4) as int64, i00, fr0, blur_wt(kk0), 65536 - fr0);
+    kk0 += 1;
+  }
+  // Pass 1: horizontal, SHADOW_SIL -> SHADOW_TMP.
   var yy: int32 = 0;
   while yy < h {
     var xx: int32 = 0;
     while xx < w {
-      var ar: int64 = 0; var ag: int64 = 0; var ab: int64 = 0; var aa: int64 = 0;
+      var aa: int64 = 0;
       var k: int32 = 0 - 4;
       while k <= 4 {
         let kk = (k + 4) as uint64;
-        let i0 = koff[kk];
-        let fr = kfr[kk];
+        let i0 = SHADOW_KOFF[kk];
+        let fr = SHADOW_KFR[kk];
         let sx0 = imin(imax(xx + i0 as int32, 0), w - 1);
         let sx1 = imin(imax(xx + i0 as int32 + 1, 0), w - 1);
-        let v0 = src[(yy * w + sx0) as uint64];
-        let v1 = src[(yy * w + sx1) as uint64];
-        let wt = kwt[kk];
-        let inv = kinv[kk];
-        ar += wt * (red(v0) as int64 * inv + red(v1) as int64 * fr);
-        ag += wt * (green(v0) as int64 * inv + green(v1) as int64 * fr);
-        ab += wt * (blue(v0) as int64 * inv + blue(v1) as int64 * fr);
+        let v0 = SHADOW_SIL[(yy * w + sx0) as uint64];
+        let v1 = SHADOW_SIL[(yy * w + sx1) as uint64];
+        let wt = SHADOW_KWT[kk];
+        let inv = SHADOW_KINV[kk];
         aa += wt * (alpha(v0) as int64 * inv + alpha(v1) as int64 * fr);
         k += 1;
       }
-      tmp[(yy * w + xx) as uint64] = rgba(blur_clamp_fp(ar), blur_clamp_fp(ag), blur_clamp_fp(ab), blur_clamp_fp(aa));
+      SHADOW_TMP[(yy * w + xx) as uint64] = blur_clamp_fp(aa);
       xx += 1;
     }
     yy += 1;
   }
-  // Pass 2: vertical, tmp -> out.
+  // Pass 2: vertical, SHADOW_TMP -> SHADOW_BUF.
   yy = 0;
   while yy < h {
     var xx: int32 = 0;
     while xx < w {
-      var ar: int64 = 0; var ag: int64 = 0; var ab: int64 = 0; var aa: int64 = 0;
+      var aa: int64 = 0;
       var k: int32 = 0 - 4;
       while k <= 4 {
         let kk = (k + 4) as uint64;
-        let i0 = koff[kk];
-        let fr = kfr[kk];
+        let i0 = SHADOW_KOFF[kk];
+        let fr = SHADOW_KFR[kk];
         let sy0 = imin(imax(yy + i0 as int32, 0), h - 1);
         let sy1 = imin(imax(yy + i0 as int32 + 1, 0), h - 1);
-        let v0 = tmp[(sy0 * w + xx) as uint64];
-        let v1 = tmp[(sy1 * w + xx) as uint64];
-        let wt = kwt[kk];
-        let inv = kinv[kk];
-        ar += wt * (red(v0) as int64 * inv + red(v1) as int64 * fr);
-        ag += wt * (green(v0) as int64 * inv + green(v1) as int64 * fr);
-        ab += wt * (blue(v0) as int64 * inv + blue(v1) as int64 * fr);
+        let v0 = SHADOW_TMP[(sy0 * w + xx) as uint64];
+        let v1 = SHADOW_TMP[(sy1 * w + xx) as uint64];
+        let wt = SHADOW_KWT[kk];
+        let inv = SHADOW_KINV[kk];
         aa += wt * (alpha(v0) as int64 * inv + alpha(v1) as int64 * fr);
         k += 1;
       }
-      out[(yy * w + xx) as uint64] = rgba(blur_clamp_fp(ar), blur_clamp_fp(ag), blur_clamp_fp(ab), blur_clamp_fp(aa));
+      SHADOW_BUF[(yy * w + xx) as uint64] = rgba(SHADOW_CR, SHADOW_CG, SHADOW_CB, blur_clamp_fp(aa));
       xx += 1;
     }
     yy += 1;
   }
-  return out;
 }
 
 // Rounded-rect drop shadow, generated from the box's own silhouette: the round
@@ -1348,7 +1564,8 @@ fn blur_buf(src: &Vec<uint32>, w: int32, h: int32, radius: int32) -> Vec<uint32>
 // finished buffer is 16 ms. One entry is cached, keyed on the five numbers that decide the pixels.
 // A second shadow of a different shape rebuilds it (a rotation, a resize, a theme switch), which is
 // why the blur underneath was made cheaper in the same change: a rebuild happens while someone is
-// looking at the screen.
+// looking at the screen. A rebuild now refills the three module buffers instead of allocating new
+// ones, so it costs time and no memory.
 var SHADOW_W: int32 = 0;
 var SHADOW_H: int32 = 0;
 var SHADOW_R: int32 = 0;
@@ -1358,13 +1575,13 @@ var SHADOW_OK: bool = false;
 var SHADOW_BUF: Vec<uint32> = Vec::new();
 
 fn shadow_build(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int32, sw: int32, sh: int32) {
-  var sil: Vec<uint32> = Vec::new();
   let n = (sw as int64) * (sh as int64);
-  var q: int64 = 0;
-  while q < n { sil.push(0); q += 1; }
-  fill_round_rect_buf(&mut sil, sw, sh, e, e, w, h, r, color);
-  let bl = blur_buf(&sil, sw, sh, blur);
-  SHADOW_BUF = bl;
+  shadow_zero(0, n);
+  shadow_zero(1, n);
+  shadow_zero(2, n);
+  SHADOW_CR = red(color); SHADOW_CG = green(color); SHADOW_CB = blue(color);
+  fill_shadow_sil(sw, sh, e, e, w, h, r, color);
+  blur_shadow_half(sw, sh, blur);
   SHADOW_W = w; SHADOW_H = h; SHADOW_R = r; SHADOW_BLUR = blur; SHADOW_COLOR = color;
   SHADOW_OK = true;
 }

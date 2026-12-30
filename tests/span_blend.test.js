@@ -18,9 +18,12 @@ import { spawnSync } from 'node:child_process';
 // the row blend behind img::blit. The span seam is C on the host and a different C block in the
 // device runtime, and it is reached only by drawing a translucent rectangle.
 //
-// THE DIRECTION CHECK is the ref line: the path's value is the reference and must stay the light
-// value. A fix that made the two agree by moving the path back to the encoded lerp would pass an
-// equality-only test and fail here.
+// THE DIRECTION CHECK is the ref line, and it used to point the other way. It asserted the light
+// values (106,61,16 at a=64 over black) because the path route was believed to be the verified one.
+// It was not: the browser composites the encoded values, and Chrome's own canvas gives 50,30,10 /
+// 100,60,20 / 151,90,30 / 200,120,40 at a=64/128/192/255 for a rect fill and a disc fill alike
+// (tests/fixtures/browser_compositing_capture.json). So the reference is the browser's value now, and
+// a fix that made the two routes agree by moving the path back to mixing light would fail here.
 const ZIG = process.env.RUU_ZIG;
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ruu = join(root, 'bin', 'ruu.js');
@@ -56,11 +59,12 @@ test('a translucent span and a translucent path mix in the same space, at every 
   const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stdout + r.stderr);
 
-  // THE DIRECTION: the path's values, which the span must match. Over black, rgba(200,120,40,a) in
-  // linear light: (106,61,16) / (147,87,26) / (176,105,34) / (200,120,40).
-  assert.match(r.stdout, /^ref a=64 1782386943$/m, r.stdout);
-  assert.match(r.stdout, /^ref a=128 2471959295$/m, r.stdout);
-  assert.match(r.stdout, /^ref a=192 2959680255$/m, r.stdout);
+  // THE DIRECTION: the path's values, which the span must match, and which are the browser's values.
+  // Over black, rgba(200,120,40,a) composited in the encoded space a browser uses: (50,30,10) /
+  // (100,60,20) / (151,90,30) / (200,120,40) - tests/fixtures/browser_compositing_capture.json.
+  assert.match(r.stdout, /^ref a=64 840829695$/m, r.stdout);
+  assert.match(r.stdout, /^ref a=128 1681659135$/m, r.stdout);
+  assert.match(r.stdout, /^ref a=192 2539265791$/m, r.stdout);
   assert.match(r.stdout, /^ref a=255 3363318015$/m, r.stdout);
 
   assert.match(r.stdout, /^checked 255 bad 0 /m, r.stdout);

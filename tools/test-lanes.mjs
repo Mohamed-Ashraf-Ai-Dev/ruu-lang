@@ -28,6 +28,12 @@ const WEIGHTS_FILE = join(ROOT, 'tools', 'test-lane-weights.json');
 // and sdl in `sdl3 archive (node 22)`, which builds the vendored SDL3 archive that suite links. Matching the exact name rather
 // than a substring is deliberate: a new file whose name merely contains one of these would run here
 // instead of being silently excluded from every job.
+// MEMBERSHIP MEANS "NO LANE COLLECTS THIS FILE, SO ITS OWN JOB MUST CARRY THE TRIGGER".
+// The set is exactly the list of suites nothing else can run - and for a while it read as the
+// opposite, a list of files that were handled. kitfont_device.test.js and sdl.test.js had jobs that
+// did not run on a pull request at all, so for a time the only runner for both was a nightly and a
+// main push. A file added here needs its own job to run on a pull request (path-filtered, via the
+// `changes` job in ci.yml) or the file is covered by nothing on the event that matters most.
 const OWN_JOB = new Set(['bridge_jvm.test.js', 'std_differential.test.js', 'kitfont_device.test.js', 'sdl.test.js']);
 
 function flag(name, fallback = undefined) {
@@ -72,15 +78,17 @@ function weights() {
   return w;
 }
 
-// A file named in the table has the cost measured for it, including 0: a 0 means its time is inside a
-// neighbour's figure, because the TAP names tests and not files, and the lane total stays exact. A file
-// the table does not name is new since the measurement, so it takes default_seconds and still moves the
-// split instead of counting as free.
+// A POSITIVE number is a measurement. ANYTHING ELSE IS UNKNOWN, and unknown takes default_seconds.
+//
+// This used to read a 0 as "its time is inside a neighbour's figure, so the lane total stays exact",
+// and 69 of the 484 weights are 0. That is not a measurement: a 0 in this table came from a file the
+// recording run did not time, and sharding it as free is a guess that the file costs nothing - the
+// same guess that made a 12.6 s entry stand for a 280 s file. A number with no measurement behind it
+// is worse than a missing one, because a missing one takes the default and a wrong one sizes a lane.
 function cost(file, w) {
   const s = w.seconds[file];
-  if (typeof s === 'number') return Math.max(0, s);
-  const measuredPool = new Set(w.measured?.pool || []);
-  return measuredPool.has(file) ? 0 : w.default_seconds;
+  if (typeof s === 'number' && s > 0) return s;
+  return w.default_seconds;
 }
 
 // Longest processing time first, ties broken by path so the same tree always gives the same lanes.
@@ -271,7 +279,7 @@ function check() {
     console.log(`| ${lane} | ${(r.files || []).length} | ${r.tests} | ${r.pass} | ${r.fail} | ${r.complete} |`);
   }
   console.log('');
-  console.log(`union: ${ran.size} of ${files.length} files in this tree's pool, ${sum} tests in total, floor ${floor} against a recorded ${baseline}`);
+  const unionLine = `union: ${ran.size} of ${files.length} files in this tree's pool, ${sum} tests in total, floor ${floor} against a recorded ${baseline}`;
   if (baseline && sum <= floor) {
     errors.push(`the lanes report ${sum} tests against the ${baseline} recorded with the measurement, which is at or below the floor of ${floor} (99.5%). That many missing cases is a file whose tests were not counted, not churn: read the lane TAPs before believing this run.`);
   } else if (baseline && sum < baseline) {
@@ -279,10 +287,15 @@ function check() {
   }
   for (const warning of warnings) console.log(`::warning::${warning}`);
   for (const error of errors) console.log(`::error::${error}`);
+  // THE ANSWER IS THE LAST NUMBER, on both paths. The union line is the count a reader wants, so it
+  // prints after the warnings and errors that explain it: on a failing run the problem count is last,
+  // on a passing run the union line is, and the sentence below carries no number at all.
   if (errors.length) {
+    console.log(unionLine);
     console.log(`test-lanes: ${errors.length} problem(s) with the lane union`);
     process.exit(1);
   }
+  console.log(unionLine);
   console.log('test-lanes: the union of the lanes is this tree exactly once');
 }
 

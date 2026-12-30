@@ -15,7 +15,7 @@ import { writeFileSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { UnsupportedByBackend } from './errors.js';
+import { UnsupportedByBackend, BackendEnvironmentRefusal } from './errors.js';
 import { pipeGone } from './pipe_gone.js';
 import { llvmInternals } from './llvm.js';
 import { sourceDir as sourceDirOf } from './js.js';
@@ -342,10 +342,10 @@ export default {
 
   emit(unit, opts = {}) {
     if (opts.target && opts.target !== 'host' && opts.target !== 'wasm32-wasi' && opts.target !== 'html') {
-      throw new UnsupportedByBackend('wasm', null, `the wasm backend only builds wasm32-wasi; --target '${opts.target}' belongs to --backend=llvm`);
+      throw new BackendEnvironmentRefusal('wasm', `the wasm backend only builds wasm32-wasi; --target '${opts.target}' belongs to --backend=llvm`);
     }
     const zig = findZig();
-    if (!zig) throw new UnsupportedByBackend('wasm', null, 'zig cc toolchain not found on this machine');
+    if (!zig) throw new BackendEnvironmentRefusal('wasm', 'zig cc toolchain not found on this machine');
     opts = { ...opts, srcDir: opts.srcDir ?? sourceDirOf(unit.program) };
     let ll, gen;
     // The collector is a build flag (RUU_WASM_GC=1, or opts.gc), off by default. It needs a page build (host
@@ -364,7 +364,7 @@ export default {
     const dir = mkdtempSync(join(tmpdir(), 'ruu-wasm-'));
     try {
       writeFileSync(join(dir, 'program.ll'), ll);
-      if (gcWanted && gen.exportList.length) throw new UnsupportedByBackend('wasm', null, 'RUU_WASM_GC cannot be used in a program with export fn: the host would hold pointers the collector does not know about');
+      if (gcWanted && gen.exportList.length) throw new UnsupportedByBackend('wasm', llvmInternals.firstNodeWhere(unit, (n) => n.name === gen.exportList[0].name && (n.extern !== undefined || Array.isArray(n.body))) || llvmInternals.firstNodeWhere(unit, (n) => n.type === 'Fn' || n.type === 'FnDecl'), 'RUU_WASM_GC cannot be used in a program with export fn: the host would hold pointers the collector does not know about');
       const gcOn = gcWanted && gen.externList.length > 0; // a plain command-line program has no idle point to collect at
       // Memory sizing is an experiment knob, not a policy: the defaults are what ships. The 256 MiB
       // stack has to live inside the initial linear memory, which is why the initial memory is 512
@@ -379,25 +379,25 @@ export default {
       // true, see vendor/miniz/build.sh). A program that never names zip:: links nothing.
       const minizLib = minizUses(ll) ? minizWasmArchive() : null;
       if (minizUses(ll) && !minizLib) {
-        throw new UnsupportedByBackend('wasm', null, 'this program uses zip:: and the vendored miniz archive for wasm32-wasi could not be built or found: run compiler/backend/vendor/miniz/build.sh (it needs zig), or drop the zip:: calls');
+        throw new UnsupportedByBackend('wasm', llvmInternals.firstUseOfModule(unit, 'zip::'), 'this program uses zip:: and the vendored miniz archive for wasm32-wasi could not be built or found: run compiler/backend/vendor/miniz/build.sh (it needs zig), or drop the zip:: calls');
       }
       // PCRE2 is the second vendored archive the wasm backend links, and for the same reason: it is
       // portable C with no OS dependency, so the same sources that serve the host and the phone are
       // built for wasm32-wasi and a pattern compiles to the same behaviour on all three.
       const pcre2Lib = pcre2Uses(ll) ? pcre2WasmArchive() : null;
       if (pcre2Uses(ll) && !pcre2Lib) {
-        throw new UnsupportedByBackend('wasm', null, 'this program uses regex:: and the vendored PCRE2 archive for wasm32-wasi could not be built or found: run compiler/backend/vendor/pcre2/build.sh (it needs zig), or drop the regex:: calls');
+        throw new UnsupportedByBackend('wasm', llvmInternals.firstUseOfModule(unit, 'regex::'), 'this program uses regex:: and the vendored PCRE2 archive for wasm32-wasi could not be built or found: run compiler/backend/vendor/pcre2/build.sh (it needs zig), or drop the regex:: calls');
       }
-      writeFileSync(join(dir, 'ruu_rt.c'), (gen.externList.length ? '#define RUU_WASM_HOST 1\n' : '') + gcDefs + fsDefines(opts) + fsRootDef(opts) + capDefines(opts) + (minizLib ? '#define RUU_MINIZ 1\n' : '') + (pcre2Lib ? '#define RUU_PCRE2 1\n' : '') + RUU_RT_C);
+      writeFileSync(join(dir, 'ruu_rt.c'), '#define RUU_BACKEND_NAME "wasm"\n' + (gen.externList.length ? '#define RUU_WASM_HOST 1\n' : '') + gcDefs + fsDefines(opts) + fsRootDef(opts) + capDefines(opts) + (minizLib ? '#define RUU_MINIZ 1\n' : '') + (pcre2Lib ? '#define RUU_PCRE2 1\n' : '') + RUU_RT_C);
       // A compiler that dies (a signal, usually the out-of-memory kill on a function with very many
       // locals) or fails must reach the user as a build refusal that names the step, the signal and
       // a memory hint, not as an internal error.
       const cc = (args) => {
         try { return execFileSync(zig, ['cc', '-target', 'wasm32-wasi', ...args], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) {
           const step = args.includes('-c') ? `compiling ${args[args.indexOf('-c') + 1]}` : 'linking program.wasm';
-          if (e.signal || e.status === null) throw new UnsupportedByBackend('wasm', null, `the wasm build failed while ${step}: the C compiler was killed by ${e.signal ?? 'a signal'}. This is usually the machine running out of memory: wasm code generation needs far more memory than native for a function with thousands of locals. Split the function, or build with --backend=llvm`);
+          if (e.signal || e.status === null) throw new BackendEnvironmentRefusal('wasm', `the wasm build failed while ${step}: the C compiler was killed by ${e.signal ?? 'a signal'}. This is usually the machine running out of memory: wasm code generation needs far more memory than native for a function with thousands of locals. Split the function, or build with --backend=llvm`);
           const err = String(e.stderr ?? e.message).split('\n').filter((l) => l.trim()).slice(0, 8).join('\n');
-          throw new UnsupportedByBackend('wasm', null, `the wasm build failed while ${step} (compiler exit ${e.status}):\n${err}`);
+          throw new BackendEnvironmentRefusal('wasm', `the wasm build failed while ${step} (compiler exit ${e.status}):\n${err}`);
         }
       };
       // -Os on both compiles: a game-sized module is 24% smaller than at -O1 (131468 to 99816 bytes) and

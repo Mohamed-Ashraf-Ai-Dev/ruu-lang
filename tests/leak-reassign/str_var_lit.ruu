@@ -1,0 +1,12 @@
+// The string half of the same rule: a local assigned in its own block. The value the store replaces
+// is a string this block built, so the store frees it; the block the declaration put there is a
+// literal and is never freed, which is why the ownership is a flag and not a proof about types.
+fn main() {
+  var i: int64 = 0;
+  var s = "";
+  while (i < 2000) {
+    s = to_string(i);
+    i = i + 1;
+  }
+  print(s);
+}

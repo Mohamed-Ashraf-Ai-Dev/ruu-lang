@@ -1,0 +1,8 @@
+// CONTROL, unchanged by this row: the binding form inside the callee, one block at both sizes.
+fn idf(s: string) -> string { return s; }
+fn via(k: string) { let t = idf(k); }
+fn main() {
+  var i: int64 = 0;
+  while (i < 2000) { via("k" + to_string(i)); i = i + 1; }
+  print("done");
+}

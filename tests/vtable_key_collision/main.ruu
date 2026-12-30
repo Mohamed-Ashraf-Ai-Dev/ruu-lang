@@ -1,0 +1,15 @@
+module main;
+import A;
+import B;
+struct A { y: int64 }
+trait C { fn show(&self) -> string; }
+impl C for A::B { fn show(&self) -> string { return "struct A::B with trait C"; } }
+impl B::C for A { fn show(&self) -> string { return "struct A with trait B::C"; } }
+fn show_it(d: &dyn C) -> string { return d.show(); }
+fn show_other(d: &dyn B::C) -> string { return d.show(); }
+fn main() {
+  let p = A::make();
+  let q = A { y: 2 };
+  print(show_it(&p));
+  print(show_other(&q));
+}

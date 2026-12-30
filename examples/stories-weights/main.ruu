@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+import gguf;
+import gguf_weights;
+fn witness(path: string, header: &gguf::Header, index: uint64) -> Result<bool> {
+  let payload = gguf_weights::f32_bytes(path, header, index, 262144)?;
+  let first = gguf_weights::f32_at(payload, 0)?;
+  print(header.tensors[index].name + " offset=" + to_string(gguf::tensor_file_offset(header, index) ?? 0) +
+    " bytes=" + to_string(binary::len(payload)) + " sha256=" + binary::hex_encode(crypto::sha256(payload)) +
+    " first=" + to_string(first));
+  return core::ok(true);
+}
+fn run(path: string, names: &Vec<string>) -> Result<bool> {
+  let header = gguf::inspect(path, 65536)?;
+  if names.len() <= 1 {
+    for i in 0..header.tensors.len() { let checked = witness(path, &header, i)?; }
+  } else {
+    for i in 1..names.len() {
+      let at = gguf_weights::find(&header, names[i]);
+      if at == none { return core::err("gguf_weights::name", "unknown tensor"); }
+      let checked = witness(path, &header, at ?? 0)?;
+    }
+  }
+  return core::ok(true);
+}
+fn main() {
+  let args = os::args();
+  let path = args.get(0) ?? "model.gguf";
+  match run(path, &args) { Ok(done) => { }, Err(e) => print(e.code + ": " + e.message) }
+}

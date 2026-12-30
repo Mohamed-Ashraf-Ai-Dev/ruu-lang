@@ -98,9 +98,16 @@ test('a store of a fresh local frees the value the field held', () => {
   assert.equal(run(r.dir).stdout, '2');
 });
 
-// 3. Two stores in one block: each replaces a value, so both free.
-test('two stores free twice, not once', () => {
-  assert.equal(delta(`  var w = W { pairs: Vec::new(), n: 0 };
+// 3. Two stores in one block: each replaces a value, so both free. The total is asserted rather than a
+// delta, for the same reason as cases 1 and 2 and one more: the control program, which has no second
+// store, leaves `b` unmoved, so its scope-end free of `b` is granted there and a delta between the two
+// programs would measure that free as well as the store's. Measured at this head: with the second store
+// two calls, without it two as well - the store's own free replaces the scope-end one, it does not add
+// to it. The two calls here are the literal's empty header (the first store) and the block `a` held
+// (the second).
+test('two stores emit two frees, and the block each replaced is the one freed', () => {
+  const r = build(`${HEAD}fn main() {
+  var w = W { pairs: Vec::new(), n: 0 };
   var a: Vec<P> = Vec::new();
   a.push(${P1});
   a.push(${P2});
@@ -109,7 +116,46 @@ test('two stores free twice, not once', () => {
   b.push(${P1});
   b.push(${P2});
   w.pairs = b;
-  print("{w.pairs.len()}");`, '  w.pairs = b;', '2'), 1);
+  print("{w.pairs.len()}");
+}
+`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.frees, 2, "the first store frees the literal's empty header, the second frees the block a held");
+  assert.equal(run(r.dir).stdout, '2');
+});
+
+// THE ALLOCATOR ANSWERS WHAT THE DELTA COULD NOT. The count above says how many frees the compiler
+// emitted; it cannot say whether the grant is safe, and the shape it was granted on is the one where a
+// local is moved into a struct field - the shape where a wrong grant is a double free rather than a
+// leak. So both programs, with the second store and without it, are RUN under the checking allocator:
+// MALLOC_CHECK_=3 aborts on a double free or a free of an interior pointer, and MALLOC_PERTURB_=165
+// fills freed blocks so a read of one shows up as garbage instead of as the value that was there.
+// A delta is an instrument; an abort is a fact. The control is not decoration: the program without the
+// store is where the local's own scope-end free is granted, so it is the one that would double free if
+// the moved case leaked a grant into it.
+test('both programs run under the checking allocator, so a wrong grant aborts rather than counting', () => {
+  const body = `  var w = W { pairs: Vec::new(), n: 0 };
+  var a: Vec<P> = Vec::new();
+  a.push(${P1});
+  a.push(${P2});
+  w.pairs = a;
+  var b: Vec<P> = Vec::new();
+  b.push(${P1});
+  b.push(${P2});
+  w.pairs = b;
+  print("{w.pairs.len()}");`;
+  for (const [name, src, want] of [
+    ['with the second store', `${HEAD}fn main() {\n${body}\n}\n`, '2'],
+    ['without it', `${HEAD}fn main() {\n${body.split('\n').filter((l) => l !== '  w.pairs = b;').join('\n')}\n}\n`, '2'],
+  ]) {
+    const r = build(src);
+    assert.equal(r.status, 0, `${name}: ${r.stderr}`);
+    const ran = spawnSync(join(r.dir, 'out', 'program'), [], {
+      encoding: 'utf8', env: { ...process.env, MALLOC_CHECK_: '3', MALLOC_PERTURB_: '165' },
+    });
+    assert.equal(ran.status, 0, `${name}: the program aborted under MALLOC_CHECK_=3 / MALLOC_PERTURB_=165, so a block was freed twice or freed from the inside: ${ran.stderr}`);
+    assert.equal((ran.stdout ?? '').trim(), want, `${name}: ${ran.stderr}`);
+  }
 });
 
 // 4. The value comes from another struct's field, so this block does not own what it replaces: the

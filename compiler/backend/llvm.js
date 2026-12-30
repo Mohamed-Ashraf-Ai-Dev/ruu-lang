@@ -28,8 +28,15 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve as resolvePath, relative, dirname, basename } from 'node:path';
+
+// THE RULE, IN ONE SENTENCE. The same sentence lives in std/values.js (the interpreter's doors) and
+// in compiler/backend/runtime.js (the js backend's), because neither can import this module; the
+// copies are asserted identical by tests/nul_doors_set.test.js. Here it is interpolated into the C
+// runtime as RUU_NUL_IN_STRING so the C doors read it from one place too.
+const NUL_IN_STRING = 'a string is UTF-8 text and holds no U+0000; bytes is the type that can hold one';
 import { fileURLToPath } from 'node:url';
-import { UnsupportedByBackend, BackendRefusal } from './errors.js';
+import { nativeArchives } from '../package/native.js';
+import { UnsupportedByBackend, BackendRefusal, BackendEnvironmentRefusal } from './errors.js';
 import { UNICODE_CASE_C } from './unicode_case.js';
 import { sourceDir as sourceDirOf } from './js.js';
 import { show as showType } from '../types/types.js';
@@ -144,6 +151,14 @@ const blkKind = (t) => (t.name === 'Map' ? 0 : t.name === 'StrSet' ? 1 : 2);
 // JoinInt64, SenderInt64, ReceiverInt64, AtomicInt64 and MutexInt64 (concurrency handles) are opaque runtime pointer: copying the value copies the pointer, never a field block.
 const CONC_HANDLES = new Set(['JoinInt64', 'SenderInt64', 'ReceiverInt64', 'AtomicInt64', 'MutexInt64', 'SenderString', 'ReceiverString', 'SenderBytes', 'ReceiverBytes', 'AtomicBool', 'FutureInt64', 'TaskInt64']);
 const isJoinHandleTy = (t) => !!t && t.k === 'named' && t.kind === 'struct' && CONC_HANDLES.has(t.name);
+// A len-less array type is a WINDOW: a borrowed view of an array or a Vec whose length is a value
+// the callee receives, not something its type carries. A window parameter takes one hidden extra
+// argument - its length - because `Number(ty.len)` on it is 0 and every index would trap.
+const isWindowTy = (t) => !!t && t.k === 'array' && (t.len === null || t.len === undefined);
+// A window parameter can also be borrowed: `&mut [int64]` is how a function writes into the caller's
+// buffer, and it carries its length the same way.
+const isWindowParamTy = (t) => isWindowTy(t) || (!!t && t.k === 'ref' && isWindowTy(t.inner));
+
 const isAggType = (t) => !!t && !isStdBlockTy(t) && !isJoinHandleTy(t) && ((t.k === 'named' && (t.kind === 'struct' || t.kind === 'enum')) || t.k === 'tuple' || t.k === 'array');
 
 // The LLVM type for a Ruu type in the subset, resolved or in syntax form.
@@ -170,6 +185,30 @@ function llvmType(t) {
   return null;
 }
 
+// A PACKED BYTE WINDOW: a window (no length in the type) over bytes. That is the one buffer in this
+// backend whose elements are one byte apart, because it is a string's char pointer; an array or a
+// Vec is a block of eight-byte slots for every element type. The checker keeps the two apart by
+// refusing an array or a Vec argument to a byte window, so a byte window is a string's bytes.
+function packedByteElem(ty, elemName) {
+  if (!ty || ty.k !== 'array') return false;
+  if (ty.len !== null && ty.len !== undefined) return false;
+  return elemName === 'uint8' || elemName === 'int8';
+}
+
+// An integer element narrower than eight bytes loads at its own width and widens to the i64 this
+// program's arithmetic uses: `sext` for a signed one, `zext` for an unsigned one.
+function narrowIntLoad(elemName) {
+  switch (elemName) {
+    case 'int8': return { lty: 'i8', wide: 'sext' };
+    case 'uint8': return { lty: 'i8', wide: 'zext' };
+    case 'int16': return { lty: 'i16', wide: 'sext' };
+    case 'uint16': return { lty: 'i16', wide: 'zext' };
+    case 'int32': return { lty: 'i32', wide: 'sext' };
+    case 'uint32': return { lty: 'i32', wide: 'zext' };
+    default: return null;
+  }
+}
+
 // Names every closure literal inside this body captures, without descending into the
 // closures' own bodies (a nested closure re-binds its captures from its own env).
 // Those locals are heap-promoted so a closure that outlives the frame still works.
@@ -186,10 +225,10 @@ function collectCaptured(node, out) {
 
 // Scope-end free of a `let s = <fresh string>` (see FnGen.markFreeLets). The analysis is a
 // whitelist: s may only be read by print(s), len(s), a comparison, a concat (+) or an
-// interpolation with at least two parts, and the rest of the block must have no return,
-// break, continue, ?, closure or other construct that could leave early or keep s. Anything
-// else, and any other mention of the name (shadowing, assignment, borrow, call argument,
-// struct or Vec store), leaves the string to leak as before.
+// interpolation with at least two parts, and the rest of the block must have no return, ?, closure
+// or other construct that could leave early or keep s. Anything else, and any other mention of the
+// name (shadowing, assignment, borrow, call argument, struct or Vec store), leaves the string to
+// leak as before.
 // A return is deliberately not in this set. It can hand a local out of the frame only through the
 // value it returns, and the generic walk counts that mention and refuses when it is there: `return t`
 // is one mention with no allowance. Denying the node itself refused every local in a block that
@@ -197,7 +236,17 @@ function collectCaptured(node, out) {
 // `let t = to_string(n); let u = t + ":"; return u;` left t unfreed, 32 B a call, because the return
 // names u and never t. The free is emitted on the return path by emitExitFrees, not at the block's
 // end, so it runs before the ret.
-const FREE_DENY = new Set(['Break', 'Continue', 'Try', 'Closure', 'AtomicBlock', 'UnsafeBlock', 'Old', 'Pre']);
+// A break and a continue are not in this set either, for the same reason one step further out: they
+// carry nothing at all, and the free they could skip is emitted at their own site by
+// emitExitFrees(loop.freeMark) before the br. A block whose rest holds a break or a continue
+// therefore runs the free once on the exit path and once on the fall-through, and the two are
+// mutually exclusive. Refusing here cost one block an iteration and bought nothing: measured on
+// examples/leak/ownership_interaction.ruu, a function whose only difference from the loop-exit
+// control is a `break` inside the loop read 3.00 blocks / 34.00 B per iteration against the
+// control's 2.00 / 21.00, and the extra block was exactly the fresh string the block declared
+// (13.00 B at six digits, 50.00 B with the suffix lengthened by 37). The Vec rule and the
+// reassigned-local rule below already read a break this way; this is the string rule agreeing.
+const FREE_DENY = new Set(['Try', 'Closure', 'AtomicBlock', 'UnsafeBlock', 'Old', 'Pre']);
 const VEC_DENY = new Set(['Try', 'Closure', 'AtomicBlock', 'UnsafeBlock', 'Old', 'Pre']);
 
 // The owned-return rule, string half. A native whose body BUILDS the block hands it to the caller,
@@ -266,6 +315,17 @@ function vecOfScalarStructName(g, ty) {
 // block with nothing under it, which is what ruu_rt_vec_free_elems_fields can free. Anything else -
 // a Vec field, a nested struct, a field type this backend cannot walk - returns null and keeps the
 // previous behaviour, a leak, rather than freeing a block it cannot account for.
+// The element's string fields by NAME, so the push proof can ask freshStringValue about the value the
+// literal put there. The field list carries indexes; the literal carries names.
+function elemStringFields(g, elemOwn) {
+  if (!elemOwn || !elemOwn.fields) return null;
+  const strs = elemOwn.fields.filter((f) => f.kind === 'string');
+  if (!strs.length) return null;
+  let all;
+  try { all = g.structInfo(elemOwn.name).fields ?? []; } catch { return null; }
+  return strs.map((f) => all[f.index]?.name).filter((x) => typeof x === 'string');
+}
+
 function elemStructWithArrayFields(g, ty) {
   if (!ty || ty.type !== 'NamedType' || ty.name !== 'Vec' || !Array.isArray(ty.args) || ty.args.length !== 1) return null;
   const e = ty.args[0];
@@ -275,7 +335,7 @@ function elemStructWithArrayFields(g, ty) {
   // A field this walker can free: one block of its own, or a Vec of scalars (its buffer and header).
   // A nested struct field with owned fields of its own is still refused, because the walker would
   // have to recurse and the const list describes one level.
-  for (const f of fields) if ((f.kind !== 'struct' && f.kind !== 'vec') || (f.sub && f.sub.length)) return null;
+  for (const f of fields) if ((f.kind !== 'struct' && f.kind !== 'vec' && f.kind !== 'string') || (f.sub && f.sub.length)) return null;
   return { name: e.name, fields };
 }
 // A Vec field store whose replaced value this block owns. Returns the element plan, or null when any
@@ -434,10 +494,52 @@ function fieldVecStorePlan(g, stmts, idx, wName, asg, curFn) {
   if (assignsName(nm, stmts)) { return null; }                  // rebound somewhere: not a move
   return plan;
 }
+// A Vec whose ELEMENT BLOCKS this block owns from the first statement: Vec::new() with nothing
+// pushed yet, or Vec::from([...]) over an ARRAY LITERAL. The literal clones each element into its
+// own block (storeElemCopy) and vec_from copies the slots, so the Vec holds blocks the literal
+// made and nothing else can reach - the elements are owned. The argument must be an ARRAY LITERAL:
+// `Vec::from(v)` over an existing Vec shares that Vec's elements, and freeing them here would free
+// blocks another binding still holds.
+function isFreshVecElemsInit(init) {
+  if (isFreshVecNewInit(init)) return true;
+  if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return false;
+  const seg = init.callee.segments ?? [];
+  return seg.length === 2 && seg[0] === 'Vec' && seg[1] === 'from' && (init.args ?? []).length === 1
+    && init.args[0] && init.args[0].type === 'ArrayLit';
+}
 function isFreshVecNewInit(init) {
   if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return false;
   const seg = init.callee.segments ?? [];
   return seg.length === 2 && seg[0] === 'Vec' && seg[1] === 'new' && (init.args ?? []).length === 0;
+}
+// collections::map and collections::filter hand back a Vec this expression built - a fresh header,
+// a fresh buffer, and element slots filled here - so the binding that holds it may free all three,
+// exactly as it may for `Vec::new()`. It is the same question isFreshVecNewInit asks, asked of a
+// call, and it is why the two are kept side by side rather than in two places.
+function isVecMapFilterInit(init) {
+  if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return false;
+  const seg = init.callee.segments ?? [];
+  return seg.length === 2 && seg[0] === 'collections' && (seg[1] === 'map' || seg[1] === 'filter');
+}
+// THE TAIL OF A CLOSURE THAT BUILDS A STRING. The map result owns its elements, so every element it
+// stores has to be a block the Vec may free; a closure body that ends in a literal hands back a
+// pointer into the private constant pool, and freeing that is `munmap_chunk(): invalid pointer`. The
+// question is the one freshStringValue already answers for a function body, asked of a closure's
+// tail: a concat, to_string, string::new, or a call to a function whose own return is fresh.
+//
+// BOUNDED ON PURPOSE, AND THE MISS IS A LEAK, NOT A BAD FREE. A tail the analysis cannot see - a
+// call through a function value, a field read, a local this closure did not build - answers no, so
+// the element is copied. Where that tail actually built a block, the copy orphans it: one block per
+// element, measured, and it is the direction to fail in.
+function closureTailFresh(g, fn) {
+  const body = fn && fn.type === 'Closure' ? fn.body : null;
+  if (!body) return false;
+  let last = body;
+  if (body.type === 'Block') last = body.tail ?? (body.stmts ?? [])[body.stmts ? body.stmts.length - 1 : 0];
+  if (last && last.type === 'ExprStmt') last = last.expr;
+  else if (last && last.type === 'Return') last = last.value;
+  if (!last || typeof last !== 'object' || last.type === 'Path') return false; // a parameter or a borrowed local is never a block of ours
+  return !!freshStringValue(g, null, last, 0);
 }
 // The whitelist for a Vec<Vec<scalar>> local that owns its elements: only push, len and
 // is_empty may mention it, and every push argument must be a Vec this block owns outright - a
@@ -486,8 +588,16 @@ function onlyVecOwnedStringSafe(g, name, nodes) {
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
-    if (n.type === 'Closure') { ok = false; return; }
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    // A CLOSURE THAT DOES NOT CAPTURE THE VEC CANNOT REACH IT, and refusing every closure refused the
+    // shape this rule exists for: `collections::filter(&v, |x| ...)` puts a closure in the call, the
+    // walk reached it, and the proof stopped there - so no filter or map result was ever granted the
+    // element free and the leak this predicate is about could not be closed. A closure that DOES
+    // capture the local still refuses: it can outlive the block and read a slot after the walk.
+    if (n.type === 'Closure') {
+      if ((n.captures ?? []).some((c) => c && c.name === name)) { ok = false; }
+      return;
+    }
     if (VEC_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isV(n.callee.object) &&
         (n.callee.name === 'push' || n.callee.name === 'len' || n.callee.name === 'is_empty')) {
@@ -518,17 +628,24 @@ function onlyVecOwnedStringSafe(g, name, nodes) {
       if (n.index) walk(n.index);
       return;
     }
+    // A MENTION IS A PATH, NOT A STRING THAT HAPPENS TO EQUAL THE NAME. This walk compared every
+    // string in the subtree, so a struct literal's field LABEL counted as a use of the Vec: a
+    // Vec<string> called `v` beside `let t = T { v: 2 }` refused the element free and leaked three
+    // blocks / 91.00 B an iteration (tests/vec-name/collision.ruu). A one-segment Path contributes
+    // exactly one string today - its segment - so counting the Path counts the same real uses and
+    // drops only the non-uses; tests/vec-name/plain.ruu stays flat, which proves the push and the
+    // length read are still counted.
+    if (isV(n)) { mentions++; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (typeof v === 'string') { if (v === name) mentions++; }
-      else walk(v);
+      if (typeof v !== 'string') walk(v);
     }
   };
   walk(nodes);
   return { ok: ok && mentions === allowed };
 }
 
-function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ownedElems = false, ownedNames = null, gen = null) {
+function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ownedElems = false, ownedNames = null, gen = null, ownedStringFields = null) {
   let mentions = 0, allowed = 0, ok = true;
   const pushed = [];
   const seen = new Set();
@@ -577,7 +694,7 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ow
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (n.type === 'Closure') { ok = false; return; }
     if (VEC_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isV(n.callee.object) &&
@@ -589,7 +706,31 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ow
           // Elements are structs of scalars. The only push that is provably a block nobody else
           // holds is the literal itself; a pushed variable could be a borrow of someone's block.
           // The literal's field expressions are walked so a mention of this Vec inside one still counts.
-          if (a && a.type === 'StructLit' && a.ty?.name === elemStruct) { walk(a); return; }
+          if (a && a.type === 'StructLit' && a.ty?.name === elemStruct) {
+            // THE STRING FIELDS OF THE PUSHED LITERAL MUST BE FRESH STRINGS THIS BLOCK BUILT. The
+            // element walk frees each one as a block, so a literal's static bytes would be freed
+            // here - add(&mut b, "k") exited 134 on e6477ddf for exactly that reason, when the
+            // walk fired on a block whose only push was inside a callee it could not read. A push
+            // whose string field is not proven fresh refuses the whole rule, which is the safe
+            // direction: a leak, not a crash.
+            if (ownedStringFields && ownedStringFields.length) {
+              const byName = new Map((a.fields ?? []).map((f) => [f.name, f.value]));
+              for (const fn of ownedStringFields) {
+                const val = byName.get(fn);
+                if (!val || !freshStringValue(gen, gen?.curFn ?? null, val, 0, val)) { ok = false; return; }
+              }
+            }
+            walk(a); return;
+          }
+          // A PUSHED VARIABLE IS REFUSED, AND THE REFUSAL IS MEASURED. The element block a push of a
+          // variable stores is a fresh copy, but its OWNED FIELDS are not: they point at whatever the
+          // caller's block pointed at. With this refusal deleted, a param push of a struct holding a
+          // string reached the element-FIELDS walk and freed the caller's string under it:
+          // tests/vec_param_string_push_free.test.js exits 134, "free(): invalid pointer", on the
+          // first iteration. What the refusal costs is an element block left live - 2 blocks an
+          // iteration in the shape tests/vec_elem_free.test.js pins - and a leak is the safe
+          // direction. Restoring it is not a revert of the string-field fix: that fix lives on the
+          // literal branch above, where the value pushed is the block itself.
           ok = false; return;
         }
         if (a && a.type === 'Call' && isFreshVecNewInit(a)) return;
@@ -625,41 +766,22 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ow
       walk(n.object.index);
       return;
     }
+    // A MENTION IS A PATH, NOT A STRING THAT HAPPENS TO EQUAL THE NAME. This walk compared every
+    // string in the subtree, and it walks a pushed struct literal on purpose (the string-field check
+    // above), so a field LABEL equal to the Vec's name counted as a use of the Vec: a Vec<Tag> called
+    // `v` pushed `Tag { v: 1, s: ... }` refused the element free and leaked four blocks / 107.00 B an
+    // iteration (tests/vec-elem-name/collision.ruu). A one-segment Path contributes exactly one string
+    // today - its segment - so counting the Path counts the same real uses and drops only the
+    // non-uses; tests/vec-elem-name/plain.ruu stays flat, which proves the push and the read are
+    // still counted.
+    if (isV(n)) { mentions++; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (typeof v === 'string') { if (v === name) mentions++; }
-      else walk(v);
+      if (typeof v !== 'string') walk(v);
     }
   };
   walk(nodes);
   return { ok: ok && mentions === allowed, pushed };
-}
-
-// True when every use of `nm` in `nodes` is a read of a field that is not one of the element's owned
-// fields. The binding copied the element shallowly, so the copy shares the pointers the element walk
-// frees: a scalar read through it keeps the copy harmless, anything else lets it outlive the walk.
-function onlyScalarFieldReadsOf(nm, nodes, ownedNames) {
-  if (!nm) return false;
-  let ok = true;
-  const seen = new Set();
-  const isN = (n) => !!n && n.type === 'Path' && Array.isArray(n.segments) && n.segments.length === 1 && n.segments[0] === nm;
-  const walk = (n) => {
-    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
-    seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === nm) ok = false; } else walk(x); } return; }
-    if (n.type === 'Let' && !n.pattern && n.name === nm) { walk(n.init); return; }
-    if (n.type === 'Field' && isN(n.object)) {
-      if (ownedNames.includes(n.name)) { ok = false; return; }
-      return;
-    }
-    for (const [k, v] of Object.entries(n)) {
-      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (typeof v === 'string') { if (v === nm) ok = false; }
-      else walk(v);
-    }
-  };
-  walk(nodes);
-  return ok;
 }
 
 // True when every use of `nm` in `nodes` is a read of one of its fields - the binding borrows the
@@ -717,6 +839,15 @@ function isPushOfOuter(st, inner, outer) {
   return !!o && o.type === 'Path' && o.segments && o.segments.length === 1 && o.segments[0] === outer &&
     !!a && a.type === 'Path' && a.segments && a.segments.length === 1 && a.segments[0] === inner;
 }
+// ONLY `Vec::new()` AND `Vec::from(...)` ARE FRESH, AND A NATIVE-RETURNED VEC MUST NOT BE ADDED HERE
+// WITHOUT A VETO. Nothing frees a Vec a native returned today, and that absence is the only reason
+// `json::object_keys` is safe: it returns js_vec_copy of the document's key vector, which copies the
+// eight-byte SLOTS and shares every element pointer with the JsonValue the caller still holds, so
+// freeing that Vec's elements would free the document's own keys. The rule for a fix is therefore not
+// "a native-returned Vec is fresh" but "fresh when its elements are, and here is the list of the ones
+// that are not" - the same shape as the payload veto on json::as_string, whose Ok payload is the
+// string inside the JsonValue it was handed: the wrapper is fresh and the payload is borrowed, and
+// marking the wrapper fresh does not license freeing the payload.
 function isFreshVecInit(init) {
   if (!init || init.type !== 'Call' || !init.callee || init.callee.type !== 'Path') return false;
   const seg = init.callee.segments ?? [];
@@ -732,7 +863,7 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (n.type === 'Closure') {
       // A closure that does not capture this name cannot reach it, so it does not block the free;
       // one that does capture it could outlive the block, and does.
@@ -742,14 +873,15 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
     if (VEC_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'For') {
       // `for x in v` reads v's scalars; the only other mentions allowed are the whitelisted uses in the body.
-      // The loop variable may not shadow v (that counts as a mention below), and any other iterable is a
-      // different expression that the generic walk handles.
+      // The loop variable is not counted as a mention: this arm walks with walk(), which ignores strings,
+      // and returns before the branch below that counts them. A shadowing element binding cannot reach the
+      // Vec block, so not counting it is sound. Any other iterable is a different expression the generic
+      // walk handles.
       if (isV(n.iter) && n.iterKind !== 'range') {
         mentions++; allowed++;
         for (const [k, v] of Object.entries(n)) {
           if (k === 'iter' || k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-          if (typeof v === 'string') { if (v === name) mentions++; }
-          else walk(v);
+          walk(v);
         }
         return;
       }
@@ -768,10 +900,35 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
       return;
     }
     if (n.type === 'Index' && isV(n.object)) { mentions++; allowed++; walk(n.index); return; }
+    // A BORROW OF THE PARAMETER CANNOT HAND OUT OWNERSHIP. `total(&v)` takes a reference to v; the
+    // callee may read through it and may not free it, whatever it does with the reference, so the
+    // block is still the caller's and the drop is still allowed. This is a fact about the mention's
+    // own parent, decided without asking the callee anything - which is why it belongs here and not
+    // in the call branch below: that branch needs the generator, and this pass runs before
+    // dropParams exists, so asking it there answered wrong (2 blocks a call and passthru-local red).
+    // A borrow the callee KEEPS past the call is a lifetime question, and borrowClearedAt still
+    // answers that one at the call site.
+    if (n.type === 'Borrow' && isV(n.operand)) { mentions++; allowed++; return; }
     // `f(&mut v)` where f provably keeps nothing at that parameter: the borrow cannot outlive the
     // call, so the local still owns its buffer and can be freed at the block's end. A borrow the
     // callee could keep vetoes, exactly as any other escape does.
     if (g && n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
+      // A by-value Vec argument the callee does NOT hand back - it frees it - when that argument is
+      // itself a PASSTHROUGH call on this local: the passthrough gave the caller's own pointer straight
+      // on, so the block the local still holds is the block this callee frees. "Nothing left the
+      // caller" is true of the passthrough and false one call later, and believing it here freed one
+      // block twice - `show(cps_of(x))` in a loop aborts with "free(): double free detected in tcache 2".
+      // Both levels are decided from the callees' own bodies (passthroughArg), not from a dropParams
+      // set: that set is empty when this analysis runs, and the callee's IR still frees the parameter.
+      for (let i = 0; i < (n.args ?? []).length; i++) {
+        const a = n.args[i];
+        if (!a || a.type !== 'Call' || a.callee?.type !== 'Path' || !Array.isArray(a.callee.segments)) continue;
+        if (passthroughArg(g, n, i)) continue;   // the outer callee hands it back too: still ours
+        const inner = a.args ?? [];
+        for (let j = 0; j < inner.length; j++) {
+          if (isV(inner[j]) && passthroughArg(g, a, j)) { ok = false; return; }
+        }
+      }
       let borrowsName = false, retaining = false;
       (n.args ?? []).forEach((a, i) => {
         if (a && a.type === 'Borrow' && isV(a.operand)) {
@@ -806,10 +963,17 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
     // here it is a use of the local rather than an escape a caller could keep.
     if (allowReturn && n.type === 'Return' && isV(n.value)) { mentions++; allowed++; return; }
     if (n.type === 'Field') { walk(n.object); if (n.computed) walk(n.index); return; }
+    // A MENTION IS A PATH, NOT A STRING THAT HAPPENS TO EQUAL THE NAME. These walks compared every
+    // string in the subtree, so a struct literal's field LABEL counted as a use of the Vec: a
+    // Vec<int32> called `v` beside `let t = T { v: 2 }` refused the header and buffer free and leaked
+    // 2.00 blocks / 88.00 B an iteration (tests/vec-scalar-name/collision.ruu). A one-segment Path
+    // contributes exactly one string today - its segment - so counting the Path counts the same real
+    // uses and drops only the non-uses; tests/vec-scalar-name/plain.ruu stays flat, which proves the
+    // push and the element read are still counted.
+    if (isV(n)) { mentions++; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (typeof v === 'string') { if (v === name) mentions++; }
-      else walk(v);
+      if (typeof v !== 'string') walk(v);
     }
   };
   walk(nodes);
@@ -1122,17 +1286,24 @@ function onlyCalled(name, nodes) {
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (n.type === 'Call' && isP(n.callee)) {
       mentions++; allowed++;
       for (const x of n.args ?? []) walk(x);
       return;
     }
     if (n.type === 'Closure') { ok = false; return; } // another closure capturing it could escape
+    // A MENTION IS A PATH, NOT A STRING THAT HAPPENS TO EQUAL THE NAME. This walk compared every
+    // string in the subtree, so a struct literal's field LABEL counted as a use of the closure:
+    // `let f = |x| x + k` beside `let t = T { f: 2 }` refused the environment's free and leaked two
+    // blocks / 40.00 B an iteration (tests/called-name/collision.ruu). A one-segment Path contributes
+    // exactly one string today - its segment - so counting the Path counts the same real uses and
+    // drops only the non-uses; tests/called-name/plain.ruu stays flat, which proves the real call is
+    // still counted.
+    if (n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name) { mentions++; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (typeof v === 'string') { if (v === name) mentions++; }
-      else walk(v);
+      if (typeof v !== 'string') walk(v);
     }
   };
   walk(nodes);
@@ -1140,8 +1311,13 @@ function onlyCalled(name, nodes) {
 }
 
 // True when the callee at this call takes the argument at index `i` as a by-value struct
-// parameter it owns and frees (see markDropParams). The caller's copy is then a private copy the
-// callee releases, so passing the local by value does not hand the caller's block to anyone.
+// parameter it owns and frees (see markDropParams). What makes that safe is the MOVE rule, not a
+// copy: for a non-copy aggregate the argument is a move, so the checker refuses any later use of
+// the source (E0700, and E0701 for the same local in two argument positions) and no clone is made
+// at all - the block the callee frees is one the caller can no longer name.
+// tests/by_value_struct_move_pinned.test.js pins that rule. A COPY-TYPE aggregate is the other
+// branch: it is copied at the call and the caller keeps its own value
+// (tests/by_value_arg_copies.test.js).
 function droppedStructArg(g, callNode, i) {
   const cp = callNode && callNode.callee;
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
@@ -1162,6 +1338,14 @@ function paramBorrowsCleared(g, fnDecl, name) {
   let saw = false;
   let ok = true;
   const seen = new Set();
+  // Which borrows the call branch below has already judged. `__argOfCall` was the marker this
+  // branch used to test, and nothing in this pass ever sets it, so the test was always true and the
+  // branch was an empty block with a comment on it: a body with one cleared call borrow and one
+  // bound borrow answered "cleared" and the parameter was freed at the exit while the binding still
+  // pointed into it. Measured at the IR level (tests/borrow_param_not_freed.test.js). The set is
+  // filled by the call branch and read one node later, because the recursion visits a Call before
+  // its arguments.
+  const judged = new Set();
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
@@ -1170,13 +1354,19 @@ function paramBorrowsCleared(g, fnDecl, name) {
       n.args.forEach((a, i) => {
         if (a && a.type === 'Borrow' && borrowRootName(a) === name) {
           saw = true;
+          judged.add(a);
           if (!borrowClearedAt(g, n, i)) ok = false;
         }
       });
     }
     // A borrow that is not a call argument hands the pointer to something that is not a callee with a
-    // body to read - a binding, a store, a return - and none of those can be cleared here.
-    if (n.type === 'Borrow' && borrowRootName(n) === name && !(n.__argOfCall)) { /* judged above when it is an arg */ }
+    // body to read - a binding, a store, a return - and none of those can be cleared here, so it
+    // VETOES the free. Only a borrow the call branch has NOT already judged reaches this line.
+    // Nothing can read such a binding after the return today (Ruu has no reference that outlives the
+    // frame), so the cost is a leak and the alternative is freeing a buffer a borrow can still name:
+    // `fn take(v: Vec<int64>) { let a = peek(&v); let q = &v; print(q[0]); }` emitted ruu_rt_vec_free
+    // on the parameter before this line refused it (tests/borrow_param_not_freed.test.js).
+    if (n.type === 'Borrow' && borrowRootName(n) === name && !judged.has(n)) ok = false;
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved') continue;
       if (v && typeof v === 'object') walk(v);
@@ -1204,77 +1394,275 @@ function borrowRootName(n) {
 function qkey(g, segs) {
   const key = segs.join('::');
   if (segs.length !== 1 || g.fnByName?.has(key)) return key;
-  const ctx = g._ctx?.[g._ctx.length - 1];
-  const at = ctx ? ctx.lastIndexOf('::') : -1;
-  if (at > 0) { const q = ctx.slice(0, at) + '::' + key; if (g.fnByName?.has(q)) return q; }
+  // A bare name is a sibling in the module that DEFINES it, and only when exactly one module does.
+  // The rule before this guessed the caller's module from the context stack, which answers with a
+  // module that may not define the name at all, and picks one of two modules when both do - a key
+  // chosen by where the call sits rather than by what it names. Two owners deny: no body is read for
+  // a name that could be two bodies, and the counter records it rather than the refusal looking like
+  // a missing body.
+  const owners = bareOwners(g, key);
+  if (owners.length === 1) return owners[0];
+  if (owners.length > 1) { g._qkeyAmbiguous = true; return key; }
   return key;
+}
+// Every module-qualified key that carries this bare name, computed once per Generator.
+function bareOwners(g, bare) {
+  if (!g._bareOwners) {
+    g._bareOwners = new Map();
+    for (const k of g.fnByName?.keys() ?? []) {
+      const at = k.lastIndexOf('::');
+      const b = at >= 0 ? k.slice(at + 2) : k;
+      if (!g._bareOwners.has(b)) g._bareOwners.set(b, []);
+      g._bareOwners.get(b).push(k);
+    }
+  }
+  return g._bareOwners.get(bare) ?? [];
 }
 function withCtx(g, name, f) {
   (g._ctx ??= []).push(name);
   try { return f(); } finally { g._ctx.pop(); }
 }
-function nonRetainingBorrowParam(g, fnName, paramIdx, depth, seen, onlyField = null) {
-  return withCtx(g, fnName, () => nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField));
+// True when a field read hands out a pointer to a block rather than a copy of a value. A string or
+// bytes field holds a pointer to the characters, so reading it copies the POINTER: a callee that
+// stores the read keeps the caller's bytes, and the caller's own free then releases memory the
+// callee still holds. Measured: `fn takes(b: &B) { g = b.s; }` with `struct B { s: string }` read a
+// use-after-free (the caller freed the field after the call and the global kept pointing at it).
+// Every other field type is a value and the read keeps nothing.
+// An unresolved struct or field type answers false, which is today's behaviour: the caller keeps
+// the block, a leak rather than a crash.
+function handsOutBlockPointer(g, fieldNode) {
+  let t = fieldNode && fieldNode.object ? fieldNode.object.ty : null;
+  while (t && t.k === 'ref') t = t.inner;
+  if (!t || t.k !== 'named' || t.kind !== 'struct') return false;
+  let info;
+  try { info = g.structInfo(t.name); } catch { return false; }
+  const f = (info?.fields ?? []).find((x) => x.name === fieldNode.name);
+  const rendered = String(typeName(f?.ty) ?? f?.ty?.name ?? '');
+  return rendered === 'string' || rendered === 'bytes';
 }
-function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = null) {
+
+// Does this call keep nothing at argument i? Two answers that must agree, in one place: a bare
+// name in the builtin read list that resolves to no Ruu function with a body (print copies into
+// stdout's buffer, len walks the bytes), and the body walk for every other callee. The two used to
+// be asked separately, by different branches, so `print(b.s)` was cleared by one and refused by the
+// other depending on which branch the field read happened to reach.
+function keepsNothingAtCall(g, call, i, onlyField, depth, seen) {
+  const cp = call && call.callee;
+  if (cp && cp.type === 'Path' && Array.isArray(cp.segments) && cp.segments.length === 1) {
+    const bare = cp.segments[0];
+    const decl = g.fnByName?.get(bare);
+    if (KEEPS_NOTHING_STRING_BUILTINS.has(bare) && !(decl && decl.body)) return true;
+  }
+  return escapeSummary(g, call, i, onlyField, { depth, seen }).ok;
+}
+
+// Whether a method call on the parameter keeps `self`. A method call parses as Call with a Field
+// callee, so the receiver is the callee's object and the walk's argument loop never visits it.
+// The method's own body is the only place that can answer, and it is asked here the way the walk
+// asks about a free function's parameter: index 0 is `self`, which the compound offset in
+// nonRetainingBorrowParam0 turns back into declaration slot 0.
+// A receiver with no Ruu method body (a Vec method, a std native, a string method) answers "keeps
+// nothing", which is today's behaviour for those shapes: nothing here can read their bodies, and
+// refusing them would leak every borrowed Vec whose body pushes to it.
+function methodSelfKeepsNothing(g, callee, depth, seen) {
+  let t = callee && callee.object ? callee.object.ty : null;
+  while (t && t.k === 'ref') t = t.inner;
+  const owner = t && t.k === 'named' && t.kind === 'struct' ? t.name : null;
+  const name = callee && callee.name;
+  if (!owner || !name) return true;
+  const key = owner + '::' + name;
+  if (!g.fnTypes?.get(key)) return true;
+  const decl = g.fnByName?.get(name);
+  if (!decl || decl.kind !== 'method' || decl.owner !== owner) return true;
+  return nonRetainingBorrowParam(g, key, -1, depth + 1, seen, null, decl) === true;
+}
+
+function nonRetainingBorrowParam(g, fnName, paramIdx, depth, seen, onlyField = null, decl) {
+  return withCtx(g, fnName, () => nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField, decl));
+}
+// TWO OF THESE ARE THE ONLY ONES THAT CAN FIRE, and the other two used to be here because they
+// looked like coverage. This set is matched against a callee path with ONE segment, and `byte_len`
+// and `char_len` are not names in this language at all - the checker refuses them with E0100 - while
+// the real spellings `string::byte_len` and `string::char_len` are two-segment paths this test can
+// never match. Those two are cleared by the GENERAL proof, which is why they are measurably flat:
+// tests/string_read_builtins.test.js pins all five calls (len, print, string::byte_len,
+// string::char_len, print(to_string(...))) with a temporary argument, so removing that proof reds a
+// row instead of silently turning a table entry back into a claim. Deleting the dead names moves no
+// number, which is exactly why the test and not the list is what guards this.
+const KEEPS_NOTHING_STRING_BUILTINS = new Set(['len', 'print']);
+function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = null, decl) {
   if (depth > 4) return false;
-  const fnDecl = g.fnByName?.get(fnName);
-  if (!fnDecl || fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method' || !fnDecl.body) return false;
+  // THE CALLER'S OWN VIEW OF THE DECLARATION, when it has one. The emitter has already resolved the
+  // callee it is about to call, so looking the same name up again here is a second, weaker answer to a
+  // question already answered: fnByName is keyed by the BARE name while fnTypes is keyed by Owner::name,
+  // and a lookup done here can miss for reasons that have nothing to do with the callee. When the
+  // caller passes what it holds, the proof answers about the callee it was asked about. `undefined`
+  // means "I was given none" and the lookup below still runs for every other caller; `null` means
+  // "I was given one and there is none".
+  const fnDecl = decl !== undefined ? decl : g.fnByName?.get(fnName);
+  // NO DECLARATION IS ITS OWN ANSWER. A miss used to return false, which is the same value the walk
+  // returns when it read the body and found a store - so an absence wore the clothes of a judgement,
+  // and every method in every program was silently refused as though its body had been walked. It is
+  // counted under its own reason, so it appears in the gate's summary-deny line, and it returns null
+  // rather than false so a caller can tell the two apart. Every caller arms a free only on `=== true`.
+  if (!fnDecl) { summaryDeny(g, 'noDecl', `${fnName} @nonRetainingBorrowParam`); return null; }
+  // A declaration that EXISTS but has no Ruu body - an extern, an async fn, a native - is a refusal,
+  // not a miss, and its accounting stays where it was: the caller counts it. Only the absence has a
+  // new answer, because only the absence was indistinguishable from a walked refusal.
+  if (fnDecl.extern || fnDecl.isAsync || !fnDecl.body) return false;
   if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
   const sig = g.fnTypes?.get(fnName);
-  const pty = sig?.params?.[paramIdx]?.ty;
-  if (!pty || pty.k !== 'ref' || !pty.inner || pty.inner.k !== 'named') return false;
+  // A METHOD'S PARAMETERS ARE THE RECEIVER'S AND THEN THE ARGUMENTS. fnTypes is keyed Owner::name and
+  // its params[0] is `self`, while the caller counts arguments from zero, so the signature index is
+  // the argument index plus one. fnDecl.params carries the same self first (declParams=self,s), so one
+  // offset serves both. A plain function is unchanged.
+  const compound = fnName.includes('::');
+  const declIdx = compound ? paramIdx + 1 : paramIdx;
+  const ptyRaw = sig?.params?.[declIdx]?.ty;
+  // CLASSIFICATION LOOKS THROUGH THE REFERENCE; AUTHORISATION DOES NOT. A method's `s: string` arrives
+  // in the signature as `ref string` - the callee borrows it - so the type test has to see the string
+  // behind the ref, or every method is classified as not-a-string-parameter. That answers only "what
+  // type is this". The question "may the caller free it" is answered by the walk below, which asks
+  // whether the callee stores, returns or hands on the pointer; a callee that keeps nothing is the
+  // only one that authorises a free. tests/method_arg_veto.test.js is what keeps the two apart.
+  const pty = ptyRaw && ptyRaw.k === 'ref' ? ptyRaw.inner : ptyRaw;
+  // A BY-VALUE STRING PARAMETER IS ASKED THE SAME QUESTION. The walk below is type-agnostic - it asks
+  // whether the parameter is stored, returned or handed to something that could keep it - and the
+  // `ref` gate in front of it was about which parameters the rule had been asked about, not about
+  // what the walk can answer. A string parameter the callee only reads or copies keeps nothing, so a
+  // temporary the caller built for that argument can be freed at the call site.
+  const byValueString = !!pty && String(typeName(pty) ?? pty.name ?? '') === 'string';
+  if (!byValueString && (!ptyRaw || ptyRaw.k !== 'ref' || !ptyRaw.inner || ptyRaw.inner.k !== 'named')) return false;
   // A struct parameter or a Vec parameter. The rest of this walk is type-agnostic: it asks whether
   // the parameter is stored, returned or handed to something that could keep it.
-  const innerOk = pty.inner.kind === 'struct' || pty.inner.name === 'Vec';
+  const innerOk = byValueString || pty.kind === 'struct' || pty.name === 'Vec';
   if (!innerOk) return false;
-  const pm = fnDecl.params[paramIdx];
+  const pm = fnDecl.params[declIdx];
   if (!pm || !pm.name) return false;
   const key = fnName + ':' + paramIdx;
-  // A call cycle assumes itself. The question is whether ANY path out of the callee stores or
-  // returns the pointer, and a recursion is not a path out: it asks the same question again with
-  // the same argument, so the answer cannot depend on it. Every other use in every body of the
-  // cycle is still walked, so a store, a return or a hand-off deeper in the cycle still vetoes.
-  // Field mode had this from the start; the plain mode refused, and that refusal is what kept
-  // kitdraw::draw - which forwards `imgs` to a recursive draw_into - from clearing its borrow,
-  // one 24-byte Vec block per redraw on the kitweb page.
-  if (seen.has(key)) return true;
+  // A REPEAT IS NOT ALWAYS THE SAME QUESTION. This site used to answer true on every repeat, on
+  // the argument that a recursion "asks the same question again with the same argument, so the
+  // answer cannot depend on it". That holds only when the frame asking again is the one that asked
+  // before: draw_into forwarding its own parameter to itself has already had its body walked in the
+  // frame above, so nothing is hidden behind the assumption and the answer is true. A cycle of two
+  // bodies is the other case - `fn b(v) { if n <= 0 { return v; } return a(v, n - 1) }` and
+  // `fn a(v) { return b(v, n) }` each read as handing the block back because the other does, so the
+  // caller freed a block its callee still returned, and `a(make(), 2)` printed freed bytes where
+  // the interpreter prints 12x (tests/string_passthrough.test.js test 6). Nothing inside a cycle
+  // can answer for it, so a repeat of a key that is NOT the frame directly above says no. The set
+  // is insertion-ordered, so its last entry is the immediate caller's key.
+  //
+  // The self-recursion case this replaced was described in an earlier comment as costing "one
+  // 24-byte Vec block per redraw" on the kitweb page. No fixture, shapes row or test in the tree
+  // measures that figure, so it is dropped rather than carried: a number nothing asserts is a
+  // claim, and the row it belongs to is the prose-numbers one, not this comment.
+  if (seen.has(key)) return [...seen].pop() === key;
   seen.add(key);
-  const isMut = !!pty.mut;
+  const isMut = byValueString ? false : !!ptyRaw.mut;
+  // A BORROW PARAMETER HANDS BACK A POINTER, NOT A BLOCK: `&P`/`&mut P` in the declaration means the
+  // callee was handed the caller's own binding to read, so a bare `return p` returns that pointer and
+  // keeps the copy alive - the opposite of the by-value case the Return rule below is about.
+  const borrowParam = !!ptyRaw && ptyRaw.k === 'ref';
   const name = pm.name;
   let ok = true;
-  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  // THE PASS-BACK ALIAS. `let t = idf(k)` binds a name to the parameter's own block: idf hands the
+  // string straight back (passthroughArg with the string kind), so `t` and `k` are one allocation.
+  // Every question this walk asks about `k` has to be asked about `t` too - a return, a store or a
+  // hand-off of `t` keeps the block exactly as the same use of `k` would. Without this set the walk
+  // sees a different name, finds no escape, and authorises a free of a block the callee kept.
+  const alias = new Set();
+  const handBack = new Set();
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1
+    && (n.segments[0] === name || alias.has(n.segments[0]));
   const rootsAtP = (t) => {
     let x = t;
     while (x && ['Index', 'Field', 'Paren'].includes(x.type)) x = x.object ?? x.expr;
     return isP(x);
   };
-  const walk = (n) => {
+  // THE PARENT IS THE POINT OF SOME OF THE QUESTIONS BELOW. A field read keeps nothing when it
+  // feeds a call that keeps nothing, and keeps the block when it feeds a store; the node alone
+  // cannot tell those apart.
+  const walk = (n, parent) => {
     if (!ok || !n || typeof n !== 'object') return;
+    // THE BINDING SITE OF A HAND-BACK. `let t = f(k)` where f returns its parameter: `t` is an alias
+    // of `k`, and the call is marked so the hand-off branch lets it through. Only the init is walked;
+    // the arguments are judged by the call branch, which skips the bare parameter itself.
+    if (n.type === 'Let' && !n.pattern && typeof n.name === 'string' && n.init && n.init.type === 'Call'
+      && Array.isArray(n.init.args) && n.init.args.some((a, i) => {
+        const bare = a && a.type === 'Borrow' ? a.operand : a;
+        return isP(bare) && passthroughArg(g, n.init, i, ['string']);
+      })) {
+      alias.add(n.name);
+      handBack.add(n.init);
+      walk(n.init, n);
+      return;
+    }
+    // A FIELD READ THAT HANDS OUT A BLOCK POINTER, BOUND TO A NAME. `let label = b.s` makes `label`
+    // a second name for the block `b.s` points at, so every later use of `label` is a use of that
+    // block and is judged as one by the alias set the pass-back rule already uses. Without this the
+    // read was a dead end: the field-read branch let it through and the binding carried the pointer
+    // out of the callee unseen.
+    if (n.type === 'Let' && !n.pattern && typeof n.name === 'string' && n.init
+      && n.init.type === 'Field' && rootsAtP(n.init) && handsOutBlockPointer(g, n.init)) {
+      alias.add(n.name);
+      return;
+    }
     if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (n.type === 'Assign' && rootsAtP(n.target)) {
       if (!isMut) { ok = false; return; }
       let x = n.target;
       while (x && x.type === 'Paren') x = x.expr;
-      if (x && x.type === 'Index') { walk(n.value); return; }
+      if (x && x.type === 'Index') { walk(n.value, n); return; }
       if (x && x.type === 'Field' && isP(x.object)) {
         let info = null;
-        try { info = g.structInfo(pty.inner.name); } catch { info = null; }
+        try { info = g.structInfo(pty.name); } catch { info = null; }
         const fty = info?.fields?.find((f) => f.name === x.name)?.ty;
         const rendered = String(typeName(fty) ?? fty?.name ?? '');
         const scalar = !!fty && ((fty.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || fty.k === 'enum');
         if (!scalar && (onlyField === null || x.name === onlyField)) { ok = false; return; }
-        walk(n.value); return;
+        walk(n.value, n); return;
       }
       ok = false; return;
     }
     if ((n.type === 'MethodCall' || n.type === 'Call') && n.object && rootsAtP(n.object) && VEC_METHODS.has(n.name)) {
-      for (const a of n.args ?? []) walk(a);
+      for (const a of n.args ?? []) walk(a, n);
       return;
     }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && rootsAtP(n.callee.object) && VEC_METHODS.has(n.callee.name)) {
-      for (const a of n.args ?? []) walk(a);
+      for (const a of n.args ?? []) walk(a, n);
       return;
+    }
+    // OPERATIONS THAT KEEP NOTHING OF A STRING ARGUMENT. len walks the bytes and returns a count;
+    // print copies into stdout's buffer; a push into a Vec<string> copies the string into the
+    // vector's slot, which is why the caller's block is orphaned rather than owned by the vector
+    // (measured: the vector's drop frees its own copy). The list is closed on purpose - an operation
+    // not named here still vetoes, so a callee this proof cannot answer for keeps its pin.
+    if (byValueString) {
+      const isPush = (n.type === 'MethodCall' && n.name === 'push')
+        || (n.type === 'Call' && n.callee && n.callee.type === 'Field' && n.callee.name === 'push');
+      if (isPush) {
+        const recv = n.object ?? n.callee.object;
+        // A `&mut Vec<string>` receiver renders with its reference, so the element test is made on the
+        // type behind it: the push copies the string either way.
+        const rt = String(typeName(recv?.ty) ?? recv?.ty?.name ?? '').replace(/^&(mut )?/, '');
+        const args = n.args ?? [];
+        // The receiver's type is often unresolved in this pass, so an empty render is not a refusal:
+        // the pushed value is the by-value string parameter itself, and a Vec whose element is not a
+        // string cannot be handed one.
+        if ((rt === '' || /^Vec<string>$/.test(rt)) && args.length === 1 && isP(args[0])) return;
+      }
+      // THE NAME IS NOT THE CALLEE. A program may define its own `fn print(s: string)`; the call
+      // then resolves to that function, and matching the NAME against the builtin list cleared a
+      // callee whose body stores its argument. The caller then freed a block the callee kept:
+      // measured, a use-after-free (`takes("a" + to_string(k))` where takes forwards to a user
+      // print that stores). The list applies only when the bare name resolves to no Ruu function
+      // with a body.
+      const builtinDecl = n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+        && n.callee.segments.length === 1 ? g.fnByName?.get(n.callee.segments[0]) : null;
+      if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+        && n.callee.segments.length === 1 && KEEPS_NOTHING_STRING_BUILTINS.has(n.callee.segments[0])
+        && !(builtinDecl && builtinDecl.body)
+        && (n.args ?? []).some((a) => isP(a) || (a && a.type === 'Borrow' && isP(a.operand)))) return;
     }
     if (n.type === 'Call' && Array.isArray(n.args)) {
       const cp = n.callee;
@@ -1284,8 +1672,18 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
         const a = n.args[i];
         const bare = a && a.type === 'Borrow' ? a.operand : a;
         if (isP(bare)) {
-          // The whole borrow handed onward: only to a parameter this proof clears, recursively.
-          if (!cn || !nonRetainingBorrowParam(g, cn, i, depth + 1, seen, onlyField)) { ok = false; return; }
+          // The whole borrow handed onward: only to a parameter this proof clears, recursively. The
+          // ask goes through the summary so that one counter sees every forwarded-parameter site -
+          // today the plain walk asks directly and the diagnostic is blind to all of them - and the
+          // walk's depth and cycle set travel with it, so the answer is the same one it gave before.
+          // A HAND-BACK IS NOT AN ESCAPE, when its result stays here. `let t = idf(k)` hands the
+          // block to a callee that returns the same pointer and the binding takes it back: nothing
+          // left the caller. It is allowed only at a binding site this walk then tracks as an alias
+          // (handBack above), so a return, a store or a hand-off of `t` still vetoes, and
+          // `return idf(k)` - which is not a binding site - still vetoes here.
+          if (!(handBack.has(n) && passthroughArg(g, n, i, ['string']))) {
+            if (!keepsNothingAtCall(g, n, i, onlyField, depth, seen)) { ok = false; return; }
+          }
         } else if (onlyField !== null && a && a.type === 'Borrow' && a.operand && a.operand.type === 'Field' && isP(a.operand.object) && a.operand.name !== onlyField) {
           // a borrow of another field cannot touch the proven one
         } else if (onlyField !== null && a && a.type === 'Borrow' && a.operand && a.operand.type === 'Field' && isP(a.operand.object)) {
@@ -1297,19 +1695,69 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
           // on the callee's parameter, so the element's own type is what the next step asks about.
           if (!rootsAtP(a.operand) || !cn || !nonRetainingBorrowParam(g, cn, i, depth + 1, seen, onlyField)) { ok = false; return; }
         }
-        else walk(a);
+        else walk(a, n);
+      }
+      // THE RECEIVER IS A USE OF THE PARAMETER. A method call parses as Call{callee: Field{object,
+      // name}}, so the receiver lives in the callee expression and the loop above never sees it:
+      // `fn takes(b: &B) { b.fill() }`, where fill stores self.s, was cleared and the caller freed
+      // the block the method had stored. The question is the one this walk already asks of every
+      // callee, one parameter over: does the method's own body keep `self`? Measured, a
+      // use-after-free; the same program with the method renamed behaved identically, which is how
+      // the name was ruled out as the cause.
+      if (cp && cp.type === 'Field' && cp.object && rootsAtP(cp.object)) {
+        if (!methodSelfKeepsNothing(g, cp, depth, seen)) { ok = false; return; }
+      } else if (cp && cp.type !== 'Path') {
+        walk(cp, n);
       }
       return;
     }
-    if ((n.type === 'Field' || n.type === 'Index') && rootsAtP(n)) return;
+    if ((n.type === 'Field' || n.type === 'Index') && rootsAtP(n)) {
+      // A FIELD READ IS NOT ALWAYS A READ THAT KEEPS NOTHING. For a scalar the read copies a value
+      // and the block stays where it was. For a field whose value is a POINTER TO A BLOCK (string,
+      // bytes) the read hands the block out, so it is judged like the parameter itself: cleared
+      // when it feeds a call that keeps nothing at that argument, or a comparison, which reads the
+      // bytes and returns a bool. Measured, a use-after-free: `fn takes(b: &B) { g = b.s; }` with
+      // `struct B { s: string }` freed the field after the call while the global kept the pointer.
+      if (n.type === 'Field' && handsOutBlockPointer(g, n)) {
+        const pi = parent && parent.type === 'Call' && Array.isArray(parent.args) ? parent.args.indexOf(n) : -1;
+        if (pi >= 0 && keepsNothingAtCall(g, parent, pi, onlyField, depth, seen)) return;
+        if (parent && parent.type === 'Binary') return;
+        ok = false; return;
+      }
+      return;
+    }
     if ((n.type === 'Borrow' || n.type === 'Closure') && mentionsName(name, n)) { ok = false; return; }
+    // A COMPARISON IS A USE THAT KEEPS NOTHING. `m[i] == k` reads the parameter's bytes and returns a
+    // bool: the block is exactly where it was, so a callee whose only mention of the parameter is a
+    // comparison is not keeping it and the caller's temporary can be freed. The walk used to reach
+    // the bare name through the generic recursion and veto it, which is why `find` - the first thing
+    // every Map does with its key - leaked one block a call on main. Only the comparisons are here:
+    // an arithmetic or a concat result is a NEW block whose ownership is a different question.
+    if (n.type === 'Binary' && (n.op === '==' || n.op === '!=' || n.op === '<' || n.op === '>' || n.op === '<=' || n.op === '>=')) {
+      for (const side of [n.left, n.right]) {
+        if (isP(side)) continue;
+        walk(side, n);
+      }
+      return;
+    }
+    // A BARE RETURN OF THE PARAMETER IS A HAND-BACK ONLY WHEN THE PARAMETER IS AN OWNED BY-VALUE VALUE.
+    // `fn idf(s: string) -> string { return s }` gives the caller back the very block it was handed and
+    // keeps nothing. `fn keep(p: &P) -> &P { return p }` gives the caller back a POINTER to a binding the
+    // caller still owns - the caller dereferences it after the callee returns, so the copy behind it has
+    // to be retained and the callee KEEPS it. Both are a bare `return p`, and a rule that reads "a bare
+    // return is a hand-back" is true of only one of them: the line as first written was right for the
+    // case the fixture had and wrong for the case it did not, and the case it did not is a
+    // use-after-free rather than a leak (tests/agg_alias_borrow_kept.test.js). So the question is asked
+    // of the DECLARED type: an owned by-value parameter hands its block back, a borrow hands the caller
+    // its own pointer and keeps it.
+    if (n.type === 'Return' && isP(n.value) && !borrowParam) return;
     if (isP(n)) { ok = false; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (v && typeof v === 'object') walk(v);
+      if (v && typeof v === 'object') walk(v, n);
     }
   };
-  walk(fnDecl.body);
+  walk(fnDecl.body, null);
   seen.delete(key);
   return ok;
 }
@@ -1337,25 +1785,40 @@ function borrowClearedForField(g, callNode, i, field) {
   return g._nonRetainCache.get(ck);
 }
 
-// A by-value aggregate argument is COPIED at the call site (maybeClone on the argument path clones
-// every aggregate: shallow when the value is not aliased, deep when it is). The only shape that
-// skips that copy is an $owned argument, which is the last use of a local and is moved instead.
-// So passing `s` to `f(s)` hands the callee its own block and the caller keeps its own - the call is
-// a READ of the local, not a transfer, and the local stays freeable at the end of its block.
-// Proved behaviourally in tests/by_value_arg_copies.test.js: a callee that mutates its parameter
-// leaves the caller's value alone for a local, a field read, an index read and an aggregate-alias
-// binding.
+// A by-value aggregate argument of a COPY TYPE (S3.7) is COPIED at the call site (maybeClone on the
+// argument path clones it: shallow when the value is not aliased, deep when it is), so passing `s`
+// to `f(s)` hands the callee its own block and the caller keeps its own - the call is a READ of the
+// local, not a transfer, and the local stays freeable at the end of its block. Proved behaviourally
+// in tests/by_value_arg_copies.test.js, whose `struct S { a: int64, pts: [float64; 8] }` is a copy
+// type: a callee that mutates its parameter leaves the caller's value alone for a local, a field
+// read, an index read and an aggregate-alias binding.
+// A by-value argument of a NON-copy aggregate is not copied at all: it is a MOVE, the checker
+// refuses a later use of the source (E0700, E0701 for the same local twice), and an $owned argument
+// is the same thing spelled out for the last use of a local. That is what makes the
+// struct-parameter exit free safe, and tests/by_value_struct_move_pinned.test.js pins it. The
+// shallow path above is not what carries that case, because a moved argument never reaches
+// maybeClone.
 //
 // One rule learned while writing the rule above, and it applies to every free in this file: when two
 // mechanisms could each explain a clean measurement, the clean measurement proves nothing about
 // which one is doing the work - force each off in turn and compare against your model of the
 // mechanism, and treat a result that stays clean when the model says it should not as the finding.
 // That mismatch is how a second free arm for the same block was caught here before it shipped.
-function byValueAggArg(g, callNode, i) {
+function byValueAggArg(g, callNode, i, site = null) {
   const cp = callNode && callNode.callee;
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
   const sig = g.fnTypes?.get(qkey(g, cp.segments));
-  const t = sig?.params?.[i]?.ty;
+  // NO SIGNATURE IS ITS OWN ANSWER. A callee this backend holds no signature for - a std native,
+  // a builtin - is not a callee whose parameter is not an aggregate; the two used to return the
+  // same false, so a proof that never had the information read exactly like a proof that looked
+  // and said no. Counted under its own reason, and null rather than false so a caller can tell
+  // them apart; every caller takes an ownership decision only on `=== true`.
+  // THE NAME AND THE SITE. A census row that names only the callee cannot say which proof
+  // declined, so every noSig row read as site-less while the noDecl rows named theirs - a split
+  // that looked complete and was structurally not. The site is the caller's label, passed in
+  // rather than looked up, because the caller is the only frame that knows which proof it is.
+  if (!sig) { summaryDeny(g, 'noSig', site ? `${qkey(g, cp.segments)} @${site}` : qkey(g, cp.segments)); return null; }
+  const t = sig.params?.[i]?.ty;
   if (!t) return false;
   if (t.k === 'named' && t.kind === 'struct') return true;
   if (t.k === 'array' || t.k === 'tuple') return true;
@@ -1368,24 +1831,138 @@ function byValueAggArg(g, callNode, i) {
 // refuses a callee that drops it - and its return IS the parameter, so the block comes back
 // unchanged. Nothing left the caller, and the scope-end free is safe. Without this, the $owned
 // veto orphans the very block the callee returned, once per call.
-function passthroughArg(g, callNode, i) {
+// THE CALLEE THE COMPILER RESOLVED, not the one the source spells. A generic call's callee path is
+// `idf` while the body the emitter builds is `idf<string>`, and fnByName holds only the instantiation:
+// the summary asked for `idf`, found no body under that name, and answered "nothing to read" about a
+// body it had already monomorphized. `target.fn` is the name the emitter uses, so it is the name the
+// proof must use. Measured on the pair in tests/string_forward_generic: `fn via<T>(k: T) { let t =
+// idf(k); }` leaked a block a call while its concrete twin was flat, for this reason alone.
+function calleeKeyOf(g, callNode) {
+  const t = callNode && callNode.target;
+  if (t && typeof t.fn === 'string' && g.fnByName?.get(t.fn)) return t.fn;
+  const cp = callNode && callNode.callee;
+  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return null;
+  return qkey(g, cp.segments);
+}
+function passthroughArg(g, callNode, i, kinds = ['struct', 'vec']) {
   const cp = callNode && callNode.callee;
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
-  const pt = passthroughParamReturn(g, g.fnByName?.get(qkey(g, cp.segments)));
+  const key = calleeKeyOf(g, callNode) ?? qkey(g, cp.segments);
+  const pt = passthroughParamReturn(g, declOrCount(g, key, 'passthroughParamReturn'), kinds);
   return !!pt && pt.index === i;
 }
 
-function borrowClearedAt(g, callNode, i) {
-  const cp = callNode && callNode.callee;
-  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
-  const key = qkey(g, cp.segments);
+// STEP 1 OF THE RECEIVER DESIGN: the escape summary, recorded and counted but not yet consumed.
+// The proof that an argument cannot leave a callee is a body walk (nonRetainingBorrowParam). It is
+// asked today only for a free function named by a path. A method call and a call through a closure
+// stored in a field are never asked at all, so both are assumed retaining and the value leaks. The
+// summary is where that proof will be stored per callee, so every call shape can ask the same
+// question of the same body - and so a caller can report WHY a site fell back to deny instead of
+// denying silently. Nothing consumes it yet: borrowClearedAt returns exactly what it returned
+// before this block existed, and the counter is a diagnostic, not a rule.
+//
+// Three ways a summary can fail to exist, and each must deny once a call shape starts consuming it:
+//   noBody        no Ruu body to read (a builtin, a native) - the table is the only route
+//   ambiguous     the bare name resolves to more than one module's body, so a summary would be a
+//                 guess about which body is emitted
+//   fieldCallable the callable is a value stored in a field - `(m.hash)(k)` - not a function name,
+//                 so there is no body to key a summary to at all
+//   noDecl        the callee was never found in fnByName, so the walk never ran at all: an absence,
+//                 not a refusal. Counted separately so a program whose proofs never reached their
+//                 subject is visible in the gate output instead of reading as "walked and refused".
+//   noSig         the callee is not a user function this backend holds a signature for - a std
+//                 native, a builtin - so the proof has no parameter table to ask about. Distinct
+//                 from a refusal: the answer is "I have no information", not "it keeps nothing".
+const SUMMARY_DENY_REASONS = ['noBody', 'ambiguous', 'fieldCallable', 'retains', 'noDecl', 'noSig'];
+function summaryDeny(g, reason, subject) {
+  (g._summaryDeny ??= { noBody: 0, ambiguous: 0, fieldCallable: 0, retains: 0, noDecl: 0, noSig: 0 })[reason] += 1;
+  // THE SUBJECT OF THE DENY, when the caller knows it. A count says how often a proof declined; the
+  // NAME says whether it declined about a std native - a correct absence a table could cover - or
+  // about a user function, which would be a bug. Its own switch, so a shipping build pays nothing.
+  if (subject != null && process.env.RUU_DBG_SUMMARY_SUBJECTS) {
+    process.stderr.write(`summary-subject ${reason} ${subject}\n`);
+  }
+}
+// One line, printed only when RUU_DBG_SUMMARY is set. A summary that denies everywhere and a
+// summary that works look identical from the outside without this, and only a leak number would
+// ever tell them apart.
+// THE DECLARATION A CALLER IS ABOUT TO HAND A PROOF, counted at the lookup that missed it. The
+// proofs receive the declaration and cannot name it, so the caller - which holds the name - records
+// the subject. One count per miss, with the name attached, which is what turns "242 noDecl" into
+// "these thirty names account for most of it".
+function declOrCount(g, name, site) {
+  const d = name == null ? undefined : g.fnByName?.get(name);
+  if (!d) summaryDeny(g, 'noDecl', site ? `${name ?? '(none)'} @${site}` : (name ?? null));
+  return d;
+}
+function summaryDenyLine(g) {
+  const c = g._summaryDeny;
+  return 'summary-deny ' + SUMMARY_DENY_REASONS.map((r) => r + '=' + (c?.[r] ?? 0)).join(' ');
+}
+// How many distinct module-qualified bodies carry this bare name. A bare name two modules both
+// define is the case qkey guesses at; the summary must not inherit the guess.
+function bareNameCount(g, bare) {
+  if (!g._bareCount) {
+    g._bareCount = new Map();
+    for (const k of g.fnByName?.keys() ?? []) {
+      const b = k.includes('::') ? k.slice(k.lastIndexOf('::') + 2) : k;
+      g._bareCount.set(b, (g._bareCount.get(b) ?? 0) + 1);
+    }
+  }
+  return g._bareCount.get(bare) ?? 0;
+}
+// What a call's callee expression is, as far as a summary key is concerned. A method call is its own
+// node (MethodCall, with .object and .name) and is not one of these; a closure held in a field
+// arrives as a Call whose callee is a Field, which is the shape that has no name to key on.
+function calleeShape(callNode) {
+  let c = callNode && callNode.callee;
+  while (c && (c.type === 'Paren' || c.type === 'Group')) c = c.expr ?? c.expression ?? c.operand;
+  if (!c) return 'none';
+  if (c.type === 'Path' && Array.isArray(c.segments)) return 'path';
+  if (c.type === 'Field') return 'field';
+  return c.type;
+}
+// The summary for one (callee, slot). `ok` is today's answer from the existing walk, so a caller can
+// be moved onto this function without changing what the compiler emits.
+function escapeSummary(g, callNode, i, onlyField = null, ctx = null) {
+  const shape = calleeShape(callNode);
+  if (shape === 'field') { summaryDeny(g, 'fieldCallable'); return { ok: false, reason: 'fieldCallable' }; }
+  if (shape !== 'path') { summaryDeny(g, 'noBody'); return { ok: false, reason: 'noBody' }; }
+  const segs = callNode.callee.segments;
+  const key = calleeKeyOf(g, callNode) ?? qkey(g, segs);
+  // One count per site, from the resolver rather than from a second look at the name table: qkey
+  // sets this when a bare name has two owners, and the site that asked is the one that denied.
+  if (g._qkeyAmbiguous) {
+    g._qkeyAmbiguous = false;
+    summaryDeny(g, 'ambiguous');
+    // The site, not just the count: a bare name with two owners means the old guess decided which
+    // body was read, so every program that prints this line is a program whose compilation the guess
+    // was silently in charge of. One pass over the corpus answers "which programs depended on it"
+    // without building each of them twice.
+    if (process.env.RUU_DBG_SUMMARY) process.stderr.write(`summary-ambiguous ${g._srcFile ?? '?'} ${g._ctx?.[g._ctx.length - 1] ?? '?'} ${key}\n`);
+  }
   // A builtin has no Ruu body to read, so it can clear the veto only through the non-retaining
   // table, which states the emitter fact instead. The default stays deny: no row, no clearing.
-  if (!g.fnByName?.get(key)) return !!nonRetainingCallee(key);
+  if (!g.fnByName?.get(key)) { summaryDeny(g, 'noBody'); return { ok: !!nonRetainingCallee(key), reason: 'noBody' }; }
+  // Inside the walk the ask carries the walk's own depth and cycle set, so the predicate and its
+  // limits are the same ones the direct recursive call used and the answer cannot move. A site asked
+  // from the emitter has no context and goes through the cache at depth 0.
+  if (ctx) {
+    const ok = nonRetainingBorrowParam(g, key, i, ctx.depth + 1, ctx.seen, onlyField);
+    // `null` is "there is no declaration to read", which is not the walk saying no: counting it as a
+    // refusal here is what made an absence look like a judgement one level up from where it happened.
+    if (ok === false) summaryDeny(g, 'retains');
+    return { ok: !!ok, reason: ok === null ? 'noDecl' : (ok ? 'walk' : 'retains') };
+  }
   g._nonRetainCache ??= new Map();
-  const ck = key + ':' + i;
-  if (!g._nonRetainCache.has(ck)) g._nonRetainCache.set(ck, nonRetainingBorrowParam(g, key, i, 0, new Set()));
-  return g._nonRetainCache.get(ck);
+  const ck = key + ':' + i + (onlyField ? ':' + onlyField : '');
+  if (!g._nonRetainCache.has(ck)) g._nonRetainCache.set(ck, nonRetainingBorrowParam(g, key, i, 0, new Set(), onlyField));
+  const ok = g._nonRetainCache.get(ck);
+  if (!ok) summaryDeny(g, 'retains');
+  return { ok, reason: ok ? 'walk' : 'retains' };
+}
+function borrowClearedAt(g, callNode, i) {
+  return escapeSummary(g, callNode, i).ok;
 }
 
 // One field of a struct this block built, written exactly once with a string this block built, and
@@ -1408,6 +1985,81 @@ function borrowClearedAt(g, callNode, i) {
 // A field assigned a fresh Vec keeps the veto as well: the Vec free path is its own rule (anchored
 // on a Vec::new() in the literal), and folding the two together is how a Vec field would end up
 // freed by the wrong one.
+// A string a LOCAL of the function being emitted built itself, for the handover rule below. The
+// local must be declared exactly once in this body with a value built here - a concatenation, an
+// interpolation, to_string, or a callee whose own return is fresh - and it must not be a parameter,
+// because a parameter's buffer belongs to the caller and may be a static literal the callee must
+// never free. freshStringValue answers the "built here" half and its Path branch answers a different
+// question (does this local escape), so the declaration is found here and the initialiser is handed
+// to freshStringValue, which sees a non-Path node and never reaches that branch.
+function freshStringLocal(g, localName) {
+  const fnName = g._ctx?.[g._ctx.length - 1];
+  const fnDecl = fnName ? g.fnByName?.get(fnName) : null;
+  // A MISS IS NOT A REFUSAL. No name to ask about is a refusal; no declaration to read is an
+  // absence, and the two returned the same false. Counted, and null, so a caller can tell them
+  // apart; every boolean caller decides only on `=== true`.
+  if (!localName) return false;
+  if (!fnDecl) { summaryDeny(g, 'noDecl', `${fnName} @freshStringLocal`); return null; }
+  if ((fnDecl.params ?? []).some((p) => p.name === localName)) return false;
+  const decls = [];
+  const seen = new Set();
+  const walk = (x) => {
+    if (!x || typeof x !== 'object' || seen.has(x)) return;
+    seen.add(x);
+    if (Array.isArray(x)) { for (const y of x) walk(y); return; }
+    if (x.type === 'Closure' || x.type === 'Fn') return;
+    if (x.type === 'Let' && x.name === localName && !x.pattern) decls.push(x);
+    for (const [k, v] of Object.entries(x)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  if (decls.length !== 1 || !decls[0].init) return false;
+  return freshStringValue(g, null, decls[0].init, 0);
+}
+
+// A STRUCT local this body built and can hand over: declared exactly once, from a struct literal of
+// the type the field wants, never reassigned, and - the caller's half of the proof - never mentioned
+// again. That is the same question freshStringLocal answers for a string, asked about a struct, and
+// it is the one the nested-struct branch of ownedStructFieldFrees could not answer: it released a
+// nested block only when the CALLEE's return proof had cleared it, so `let i = In { .. };
+// let o = Out { i: i }` in one body leaked the In block every time round the loop (measured 1.00
+// block / 16 B per iteration against a flat inline-literal control).
+function freshStructLocal(g, localName, tyName) {
+  if (!localName) return false;
+  const fnName = g._ctx?.[g._ctx.length - 1];
+  const fnDecl = fnName ? g.fnByName?.get(fnName) : null;
+  if (!fnDecl) { summaryDeny(g, 'noDecl', `${fnName} @freshStructLocal`); return null; }
+  if ((fnDecl.params ?? []).some((p) => p.name === localName)) return false;
+  const decls = [];
+  let reassigned = false;
+  const seen = new Set();
+  const walk = (x) => {
+    if (!x || typeof x !== 'object' || seen.has(x)) return;
+    seen.add(x);
+    if (Array.isArray(x)) { for (const y of x) walk(y); return; }
+    if (x.type === 'Closure' || x.type === 'Fn') return;
+    if (x.type === 'Let' && x.name === localName && !x.pattern) decls.push(x);
+    const asg = x.type === 'Assign' ? x : (x.type === 'ExprStmt' && x.expr?.type === 'Assign' ? x.expr : null);
+    if (asg && asg.target?.type === 'Path' && asg.target.segments?.length === 1 && asg.target.segments[0] === localName) reassigned = true;
+    for (const [k, v] of Object.entries(x)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  if (decls.length !== 1 || !decls[0].init || reassigned) return false;
+  const init = decls[0].init;
+  // The block must be one this body BUILT, of the field's own type: a literal, or a call whose
+  // return proof already says the block is the caller's.
+  if (init.type === 'StructLit') {
+    const n = init.ty?.name ?? init.ty?.k === 'named' ? init.ty?.name : null;
+    return init.ty && init.ty.k === 'named' && init.ty.name === tyName;
+  }
+  return freshFieldValue(g, init, 0) && String(typeName(decls[0].ty) ?? decls[0].ty?.name ?? '') === tyName;
+}
+
 function assignedOwnedStringField(g, tyName, name, field, nodes) {
   if (!tyName) return false;
   let info = null;
@@ -1494,7 +2146,7 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (n.type === 'Field' && isP(n.object)) { mentions++; allowed++; return; }
     // A destructuring let that takes this local as its source copies the parts out and keeps no
     // pointer to the block, so it is a read of the whole value and the block is still this
@@ -1508,10 +2160,13 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
         // A dropped-arg read that carries $owned MOVES the block into the callee, which frees
         // it; the scope-end free must not fire on that block too. This is the exact place where
         // two rules about the same block disagree, and the veto keeps the leak over the crash.
-        // A dropped argument is a transfer the callee frees, and a by-value aggregate argument is a
-        // copy the call site made, so neither hands the caller's block out. An $owned argument is a
-        // move, and that one still vetoes: the caller must not free a block it handed over.
-        if (isP(n.args[i]) && !n.args[i].$owned && (droppedStructArg(g, n, i) || byValueAggArg(g, n, i))) { mentions++; allowed++; took = true; continue; }
+        // A dropped argument is a transfer the callee frees. A by-value aggregate argument is
+        // either a copy the call site made (copy type) or a move (non-copy aggregate, E0700 on any
+        // later use of the source), and neither hands out a block the caller can still reach - which
+        // is why both count as a mention of the local rather than a freeable read. An $owned
+        // argument is a move, and that one still vetoes: the caller must not free a block it handed
+        // over.
+        if (isP(n.args[i]) && !n.args[i].$owned && (droppedStructArg(g, n, i) || byValueAggArg(g, n, i, 'onlyFieldReadsOrDroppedArg/arg') === true)) { mentions++; allowed++; took = true; continue; }
         // A passthrough callee gives the block back unchanged and never frees the parameter, so the
         // $owned annotation on this argument is not a transfer the caller has to account for.
         if (isP(n.args[i]) && passthroughArg(g, n, i)) { mentions++; allowed++; took = true; continue; }
@@ -1574,10 +2229,17 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
       return;
     }
     if ((n.type === 'Borrow' || n.type === 'Closure') && mentionsName(name, n)) { ok = false; return; }
+    // A MENTION IS A PATH, NOT A STRING THAT HAPPENS TO EQUAL THE NAME. This walk compared every
+    // string in the subtree, so a struct literal's field LABEL and another struct's field NAME
+    // counted as uses of this local: `let x = S { a: 1, b: 2 }` beside `let t = T { x: "k" }` refused
+    // x's free and leaked 1.00 block / 16.00 B an iteration (tests/field-name/collision.ruu). A
+    // one-segment Path contributes exactly one string today - its segment - so counting the Path
+    // counts the same real uses and drops only the non-uses. The control tests/field-name/plain.ruu
+    // stays flat, which proves the real read is still counted and the `mentions > 0` floor still met.
+    if (isP(n)) { mentions++; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (typeof v === 'string') { if (v === name) mentions++; }
-      else walk(v);
+      if (typeof v !== 'string') walk(v);
     }
   };
   walk(nodes);
@@ -1708,6 +2370,66 @@ const ELEM_FIELD_METHODS = new Set(['push', 'len', 'is_empty']);
 // push whose argument is a struct literal and a write through an index whose value is one; anything
 // else refuses, because an element built somewhere else would have its own fields freed by this
 // block. This is the per-push proof, and it fails toward keeping the leak.
+// A `Vec<string>` field the block itself filled. Same walk as fieldElementsBuiltHere with one
+// predicate changed: the element has to be a STRING THE BLOCK BUILT (freshStringValue), because
+// ruu_rt_vec_free_elems frees every slot as a flat block - and a string that came from somewhere else
+// is either another owner's block or a literal's static bytes, both of which are a crash rather than a
+// leak when freed. Everything that could put a string in by another route refuses: an index store into
+// the field, an assignment to the field itself, and any closure in the block, which could capture the
+// field and push later.
+// THE GENERAL FORM, WHICH OUTLIVES THIS BUG AND APPLIES TO THE WALKER BELOW TOO: a walker that answers
+// "nothing here does X" is only sound if it has also established that nothing REACHABLE from here can
+// do X - and a call is exactly what breaks the second half. "No push in this block" does not mean "the
+// elements are not built here" when a callee can push, and reading that silence as proof is what
+// produced a shipped abort in a valid program (munmap_chunk(): invalid pointer, exit 134, at
+// e6477ddf). Any new field*ElementsBuiltHere walker owes the same answer: name what a call can hide.
+function fieldStringElementsBuiltHere(g, name, field, nodes) {
+  let ok = true;
+  const seen = new Set();
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const isF = (n) => n && n.type === 'Field' && isP(n.object) && n.name === field;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure') { ok = false; return; }
+    const callee = n.type === 'Call' ? n.callee : (n.type === 'MethodCall' ? n : null);
+    if (callee && callee.type === 'Field' && callee.name === 'push' && isF(callee.object)) {
+      const args = n.args ?? [];
+      if (!args.length) { ok = false; return; }
+      for (const a of args) if (!freshStringValue(g, null, a, 0)) { ok = false; return; }
+    }
+    // A store into the field's elements, or an assignment to the field itself, puts a string in that
+    // this proof did not see built.
+    if (n.type === 'Assign' && n.target && n.target.type === 'Index' && isF(n.target.object)) { ok = false; return; }
+    if (n.type === 'Assign' && isF(n.target)) { ok = false; return; }
+    // A CALL THAT IS HANDED THE STRUCT CAN PUSH INTO THE FIELD, and this walk cannot see inside the
+    // callee. Without this veto a block whose only push happens in a callee contains no push at all,
+    // the grant fires on that silence, and the drop frees whatever the callee put in - including a
+    // static literal: `add(&mut b, "k")` aborted with "munmap_chunk(): invalid pointer", exit 134,
+    // on e6477ddf. Silence is not proof here, which is the same lesson as a predicate that reads the
+    // wrong field name.
+    // A WALKER THAT ANSWERS "nothing here does X" IS ONLY SOUND IF IT HAS ALSO ESTABLISHED THAT
+    // NOTHING REACHABLE FROM HERE CAN DO X, and a call is exactly what breaks the second half.
+    if (n.type === 'Call' && Array.isArray(n.args)
+      && n.args.some((a) => isP(a) || (a && a.type === 'Borrow' && isP(a.operand)))) { ok = false; return; }
+    // A METHOD CALL HANDS THE STRUCT BY &mut TOO, and a method's receiver is not a Borrow node, so the
+    // rule above does not see it: `b.add("k")` with `fn add(&mut self, s: string) { self.xs.push(s); }`
+    // put a static literal in the field and aborted on e6477ddf with exit 134. The receiver is the
+    // hand-over. The by-value half of the rule above is DEFENSIVE, not necessary: a by-value struct
+    // parameter cannot push at all - `fn add(b: B, s: string) { b.xs.push(s); }` is refused at build
+    // time with E0300 because 'b' is not mutable and `var` is not available for a parameter.
+    if ((n.type === 'MethodCall' && isP(n.object))
+      || (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isP(n.callee.object))) { ok = false; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(nodes);
+  return ok;
+}
+
 function fieldElementsBuiltHere(name, field, nodes) {
   let ok = true;
   const seen = new Set();
@@ -1859,7 +2581,12 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       // binding gave the block up and the field is the only owner left. A Vec copied into the field
       // is a different block and stays out of this rule, which is what freshFieldValue decides.
       const movedIn = src.type === 'Path';
-      if (!isFreshVecNewInit(src) && !proofBacked && !movedIn && !(src.type === 'Path' && freshFieldValue(g, src, 0))) return;
+      // A Vec::from([...]) WRITTEN IN THE LITERAL is as fresh as a Vec::new(): the argument is an
+      // array literal, the literal clones the elements and vec_from copies the slots, so the field
+      // owns the header, the buffer and the element blocks. The narrow predicate here was the same
+      // one the element walk used to carry, and the cost was the same: `Item { xs: Vec::from([...]) }`
+      // leaked the header and the buffer every call - measured 2.00 blocks / 48 B per iteration.
+      if (!isFreshVecElemsInit(src) && !proofBacked && !movedIn && !(src.type === 'Path' && freshFieldValue(g, src, 0))) return;
       // A Vec of structs whose elements own array fields: the element block is not the whole value,
       // so the field needs the element-fields free. The proof has to be stronger than for a Vec of
       // scalars, because an element built somewhere else would have its fields freed here: the field
@@ -1880,9 +2607,23 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
         out.push({ index, kind: 'elemfields', fields: elemOwn.fields });
         return;
       }
+      // A Vec<string> field: the header, the buffer AND the element strings, which is the one shape
+      // this rule refused until now - `struct Two { a: Vec<string>, b: Vec<string> }` declared in a
+      // loop read 404.00 blocks / 5,524.00 B an iteration, 400 of the 404 being the strings
+      // themselves. The element free is ruu_rt_vec_free_elems, the same call a Vec<string> LOCAL
+      // already gets, so this is a registration on an existing emit path rather than a new one. It is
+      // granted only when every push into the field is a string the block built and nothing else can
+      // put a string in - see fieldStringElementsBuiltHere - because that walk frees every slot as a
+      // flat block, and freeing another owner's string is a crash rather than a leak.
+      if (!innerIsVec && inner === 'string') {
+        if (!onlyFieldInnerReads(name, field.name, nodes, VEC_METHODS, borrowCleared)) return;
+        if (!fieldStringElementsBuiltHere(g, name, field.name, nodes)) return;
+        out.push({ index, kind: 'vecelemstrings' });
+        return;
+      }
       // Only the two shapes the runtime knows how to free: a Vec of scalars (block and buffer) and
-      // a Vec of Vecs of scalars (deep, every inner block first). A Vec of closures or of strings
-      // keeps the leak it has today.
+      // a Vec of Vecs of scalars (deep, every inner block first). A Vec of closures keeps the leak it
+      // has today.
       if (innerIsVec ? !/^Vec<[^<>]+>$/.test(inner) : !VEC_ELEM_SCALARS.has(inner)) return;
       // A `Vec<Vec<...>>` field is freed deeply, which frees every inner block, so a push() into it
       // after the literal could have put a block there this block does not own: only index and
@@ -1907,6 +2648,16 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       if (!onlyFieldInnerReads(name, field.name, nodes, VEC_METHODS, borrowCleared)) return;
       if (src.type === 'StructLit' && src.ty && src.ty.k === 'named') {
         out.push({ index, kind: 'struct', sub: ownedStructFieldFrees(g, src.ty.name, src.fields, name, nodes, borrowCleared, proofBacked) });
+        return;
+      }
+      // A local THIS BLOCK built and moved into the field: the block is the field's, and the fields
+      // under it come from the struct definition. The two halves of the proof are the closure
+      // branch's - a bare single-segment path nothing else mentions - plus freshStructLocal, which
+      // says the local was declared once from a literal of this type and never reassigned.
+      if (src.type === 'Path' && Array.isArray(src.segments) && src.segments.length === 1
+          && !usesNameAsPath(nodes, src.segments[0])
+          && freshStructLocal(g, src.segments[0], t.name) === true) {
+        out.push({ index, kind: 'struct', sub: ownedStructFieldFreesFromType(g, t.name, name, nodes, borrowCleared) });
         return;
       }
       // A path to a local the callee built and the proof cleared: the literal is not here to read,
@@ -1939,8 +2690,28 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
     }
     // A string field the block itself filled: one predicate decides both the veto above and this
     // free, so a field can never be freed by a rule that would not have allowed the write.
-    if (String(typeName(field.ty) ?? field.ty?.name ?? '') === 'string'
-      && assignedOwnedStringField(g, tyName, name, field.name, nodes)) out.push({ index, kind: 'string' });
+    if (String(typeName(field.ty) ?? field.ty?.name ?? '') === 'string') {
+      if (assignedOwnedStringField(g, tyName, name, field.name, nodes)) { out.push({ index, kind: 'string' }); return; }
+      // A string field whose value is a PATH the callee's own proof cleared: `return P { a: s }` with
+      // `s` built in the callee. The return proof (freshFieldValue) has already answered this exact
+      // question for this exact node, so it is asked again rather than reimplemented - and only for a
+      // PATH, because a StringLit field points at the program's static bytes and freeing one is a
+      // crash, not a leak fix.
+      if (process.env.RUU_DBG_FPATH) process.stderr.write(`fld ${tyName}.${field.name} proof=${proofBacked} src=${src?.type} fv=${src ? freshFieldValue(g, src, 0) : 'n/a'}\n`);
+      if (proofBacked && src && src.type === 'Path' && freshFieldValue(g, src, 0)) out.push({ index, kind: 'proofstring' });
+      // A string field the LITERAL filled from a local this block built and handed over:
+      // `let label = "k" + to_string(n); let p = Point { label: label, n: 1 };`. The binding built
+      // the buffer, the literal took it, and the move removed the local's own drop - so nothing
+      // frees the field and the row leaks one block a call (measured: 1.00 blocks / 7.00 B an
+      // iteration, where the same body without the struct reads flat). This is the string form of
+      // the Vec branch's movedIn rule above, with one addition the Vec case does not need: the
+      // source must be a local this body built, because a string can be a static literal and
+      // freeing one of those is a crash. A Path that survives the move is a checker error (E0700),
+      // so the field is the only owner left. Kind 'litstring', not 'string': the 'string' grant is
+      // skipped on an exit path because a literal may still hold static bytes, and this field holds
+      // a heap block from the moment the struct is bound.
+      if (!proofBacked && src && src.type === 'Path' && src.segments?.length === 1 && freshStringLocal(g, src.segments[0])) out.push({ index, kind: 'litstring' });
+    }
   });
   return out;
 }
@@ -1982,6 +2753,21 @@ function ownedFieldsOfType(g, tyName, depth = 0) {
       out.push({ index: i, kind: 'struct', sub });
       continue;
     }
+    // A STRING FIELD IS ONE BLOCK the element owns when a store put a heap string there, and the
+    // element walk's plain free (kind 0) is exactly right for it. Whether the string IS the
+    // element's is the proof's question, not this table's: see ownedStringFields in
+    // onlyVecDeepSafe, which refuses every push whose string field is not a fresh string this
+    // block built. Without that half this entry would free a static literal - the abort recorded
+    // beside fieldStringElementsBuiltHere: add(&mut b, "k"), exit 134, on e6477ddf.
+    // IT IS TESTED BEFORE THE PRIM-CONTINUE because a string field's type is k:'prim' - the first
+    // cut put this branch after it, where it never ran, and the table reported "string fields are
+    // not owned" while in fact never having looked at one.
+    // ONLY AT THE TOP LEVEL OF THE ELEMENT. The walk frees the element's own fields and the block of
+    // a nested struct; it does not recurse into that block's fields, and the const list describes one
+    // level. A string entry at depth > 0 therefore both refused every plan containing a nested struct
+    // with a string field - tests/vec_nested_field_read_free.test.js, whose shape left 2 blocks a Vec
+    // live once this branch was reached - and claimed a free the walker would never make.
+    if (rendered === 'string') { if (depth === 0) out.push({ index: i, kind: 'string' }); continue; }
     if (t && (t.k === 'prim' || t.k === 'enum')) continue; // no block of its own
     return null;
   }
@@ -1993,6 +2779,27 @@ function ownedFieldsOfType(g, tyName, depth = 0) {
 // its fields. A bare read, a borrow, a return, a store into another aggregate, a closure capture or an
 // index into it all refuse: the old block may be visible somewhere else, and freeing a block somebody
 // else can still reach corrupts memory instead of leaking it.
+// A store of a WHOLE struct into the local, as opposed to a store into one of its fields. The
+// whole-struct path frees the old struct and the fields it holds, so the per-field fill flags must
+// not exist alongside it: the same block would be freed twice.
+function wholeStructStore(name, nodes) {
+  let found = false;
+  const seen = new Set();
+  const walk = (n) => {
+    if (found || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Assign' && n.target && n.target.type === 'Path'
+        && n.target.segments && n.target.segments.length === 1 && n.target.segments[0] === name) { found = true; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(nodes);
+  return found;
+}
+
 function onlyOwnedStoresAndFieldReads(g, name, tyName, nodes) {
   const seen = new Set();
   let ok = true;
@@ -2002,7 +2809,7 @@ function onlyOwnedStoresAndFieldReads(g, name, tyName, nodes) {
     if (v.type === 'StructLit' && v.ty?.name === tyName) return true;
     if (v.type === 'Call' && v.callee?.type === 'Path' && Array.isArray(v.callee.segments)) {
       const nm = v.callee.segments.join('::');
-      if (v.callee.segments.length === 1 && freshStructReturn(g, g.fnByName?.get(nm))) return true;
+      if (v.callee.segments.length === 1 && freshStructReturn(g, declOrCount(g, nm, 'freshStructReturn/nm'))) return true;
       // The AST call node carries no resolved type at this pass, so the row is judged against the
       // type of the local being stored into - which is an owning aggregate by construction here.
       if (ownedAggReturn(nm, { k: 'named', kind: 'struct', name: tyName }, isAggType)) return true;
@@ -2109,10 +2916,13 @@ function proveReturnedLocal0(g, fnDecl, name, depth) {
       const rendered = String(typeName(ft) ?? ft?.name ?? '');
       const scalar = !!ft && ((ft.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || ft.k === 'enum');
       if (scalar) continue;
+      // A string field that owns nothing is not a freshness question. The callee still built exactly
+      // one block - the struct - so the caller may take that block instead of cloning it.
+      if (rendered === 'string' && staticStringValue(g, null, f.value)) continue;
       if (!freshFieldValue(g, f.value, depth)) return null;
     }
   } else if (init.type === 'Call' && init.callee?.type === 'Path' && Array.isArray(init.callee.segments)) {
-    const sub = freshStructReturn(g, g.fnByName?.get(qkey(g, init.callee.segments)), depth + 1);
+    const sub = freshStructReturn(g, declOrCount(g, qkey(g, init.callee.segments), 'freshStructReturn/init'), depth + 1);
     if (!sub) return null;
     tyName = sub.tyName;
   } else return null;
@@ -2194,7 +3004,7 @@ function proveReturnedField0(g, fnDecl, sname, fname, depth) {
     if (!sub) return null;
     sty = sub.tyName;
   } else if (init.type === 'Call' && init.callee?.type === 'Path' && Array.isArray(init.callee.segments)) {
-    const sub = freshStructReturn(g, g.fnByName?.get(qkey(g, init.callee.segments)), depth + 1);
+    const sub = freshStructReturn(g, declOrCount(g, qkey(g, init.callee.segments), 'freshStructReturn/init'), depth + 1);
     if (!sub) return null;
     sty = sub.tyName;
   } else return null;
@@ -2393,6 +3203,12 @@ function freshStringReturn(g, fnDecl, depth = 0) {
     }
   };
   walk(fnDecl.body);
+  // A body whose last expression is the value is a way out exactly like `return` is, and the walk
+  // above collects Return nodes only, so the tail was never a return value here and
+  // `fn tail(n) -> string { to_string(n * 3) }` did not read as a fresh-string return: the caller
+  // did not take ownership and one string leaked per call, while the same body written with
+  // `return` was freed. freshClosureEnvReturn has read its tail since it was written.
+  if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
   let ok = rets.length > 0;
   for (const r of rets) { if (!freshStringValue(g, fnDecl, r, depth)) { ok = false; break; } }
   g._fsrBusy.delete(fnDecl);
@@ -2401,7 +3217,19 @@ function freshStringReturn(g, fnDecl, depth = 0) {
 }
 
 // One return value: does this expression hand the caller a block built here?
-function freshStringValue(g, fnDecl, n, depth) {
+// True when `fnDecl` is an extern "js" fn whose result is a string or a bytes. THE HOST BUILDS THAT
+// BLOCK IN THE PROGRAM'S OWN HEAP and keeps nothing: putStr and putBytes allocate with the program's
+// allocator and write the content, and the host holds no pointer into the result. So the block belongs
+// to the expression that called it, exactly as an `owned` extern "C" result belongs to the caller (cCall
+// hands that one over at the C boundary). freshStringReturn cannot answer this question - it reads a
+// body, and an extern has none - so before this the result was never marked fresh and NOTHING freed it:
+// 48 bytes per crossing for `t_const()`, `let s = t_const()` and `len(t_const())` alike, and the same
+// for a bytes result, for as long as the wasm host's intern cache returned one shared block and hid it.
+function externJsBlockReturn(fnDecl) {
+  return !!fnDecl?.extern && fnDecl.extern.abi === 'js'
+    && (fnDecl.extern.ret === 'string' || fnDecl.extern.ret === 'bytes');
+}
+function freshStringValue(g, fnDecl, n, depth, exempt = null) {
   if (!n) return false;
   if (n.type === 'Interp') return true;
   if (n.type === 'Binary' && n.op === '+' && typeName(n.ty) === 'string') return true;
@@ -2409,6 +3237,7 @@ function freshStringValue(g, fnDecl, n, depth) {
     const segs = n.callee.segments;
     if (segs.length === 1 && segs[0] === 'to_string') return true;
     const sub = g.fnByName?.get(qkey(g, segs));
+    if (externJsBlockReturn(sub)) return true;
     return !!sub && freshStringReturn(g, sub, depth + 1);
   }
   if (n.type === 'Path' && n.segments?.length === 1) {
@@ -2431,9 +3260,21 @@ function freshStringValue(g, fnDecl, n, depth) {
         if (v && typeof v === 'object') walk(v, x, k);
       }
     };
+    // A CALLER WITH NO FUNCTION TO ASK ABOUT gets "no": the answer is a fact about a body, and a null
+    // here used to be dereferenced (`Cannot read properties of null (reading 'body')`) by the first
+    // caller that passed one - the argument-temporary free, which asks about an expression that is
+    // not a Path at all and only reached this branch when the path check missed.
+    if (!fnDecl?.body) return false;
     walk(fnDecl.body, null, null);
     if (decls.length !== 1 || !decls[0].init) return false;
     for (const m of mentions) {
+      // THE EXPRESSION UNDER PROOF IS NOT AN ESCAPE FROM ITSELF. The caller asks this question about
+      // one expression - the string a push is about to put into an element - and that expression is
+      // a mention of the local inside the function body, so the walk found it and refused: `s` handed
+      // to the struct literal WAS the transfer being licensed, read as if it were a second escape.
+      // The exemption is by node identity, one node, the one the caller passed, so any OTHER mention
+      // of the same local still refuses.
+      if (exempt && m.node === exempt) continue;
       const p = m.parent;
       if (!p) return false;
       if (p.type === 'Return' && m.key === 'value') continue;
@@ -2460,6 +3301,28 @@ function freshStringValue(g, fnDecl, n, depth) {
 // value and another that returns the parameter does not qualify (every return must be the parameter),
 // a mention we do not recognise as a read does not qualify, and a call cycle terminates in
 // "does not qualify" rather than looping or assuming the best.
+// ONE HOP THROUGH A CALL THAT HANDS ITS PARAMETER BACK. `return f(k)` where f is itself a proven
+// passthrough of the index k sits at: f gives back the block it was handed, so the outer function
+// hands back k exactly as `return k` would. ONE hop, never more - each hop is a claim about a body
+// read somewhere else, and a chain of hops is a chain of assumptions. Returns the parameter name the
+// call hands back, or null. The caller passes the set of names that are its own parameters, so a call
+// that hands back some OTHER function's local is not mistaken for a hand-back of this one.
+function handBackThroughCall(g, callNode, params) {
+  if (!callNode || callNode.type !== 'Call' || !Array.isArray(callNode.args)) return null;
+  const cp = callNode.callee;
+  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return null;
+  const key = calleeKeyOf(g, callNode) ?? qkey(g, cp.segments);
+  const decl = declOrCount(g, key, 'handBackThroughCall');
+  if (!decl) return null;
+  const inner = passthroughParamReturn(g, decl, ['string', 'struct', 'vec']);
+  if (!inner || inner.index < 0) return null;
+  const a = callNode.args[inner.index];
+  const bare = a && a.type === 'Borrow' ? a.operand : a;
+  if (!bare || bare.type !== 'Path' || bare.segments?.length !== 1) return null;
+  if (!params.has(bare.segments[0])) return null;
+  return bare.segments[0];
+}
+
 function passthroughParam(g, fnDecl, depth = 0) {
   if (!fnDecl || depth > 6) return -1;
   if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return -1;
@@ -2486,9 +3349,14 @@ function passthroughParam(g, fnDecl, depth = 0) {
   walk(fnDecl.body);
   let idx = -1;
   if (rets.length) {
+    const params = new Set((fnDecl.params ?? []).map((p) => p && p.name).filter(Boolean));
     for (const r of rets) {
-      if (!r || r.type !== 'Path' || r.segments?.length !== 1) { idx = -1; break; }
-      const i = (fnDecl.params ?? []).findIndex((p) => p.name === r.segments[0]);
+      // A bare parameter path, or ONE hop through a call that hands that same parameter back.
+      let handed = null;
+      if (r && r.type === 'Path' && r.segments?.length === 1) handed = r.segments[0];
+      else if (r && r.type === 'Call') handed = handBackThroughCall(g, r, params);
+      if (!handed) { idx = -1; break; }
+      const i = (fnDecl.params ?? []).findIndex((p) => p.name === handed);
       if (i < 0 || (idx >= 0 && i !== idx)) { idx = -1; break; }
       idx = i;
     }
@@ -2501,7 +3369,16 @@ function passthroughParam(g, fnDecl, depth = 0) {
     const scan = (x, parent, key, inClosure = false) => {
       if (bad || !x || typeof x !== 'object' || seen2.has(x)) return;
       seen2.add(x);
-      if (Array.isArray(x)) { for (const y of x) scan(y, x, null, inClosure); return; }
+      // AN ARGUMENT'S PARENT IS THE CALL. Recursing into an array used to hand the element the ARRAY
+      // as its parent with a null key, so both clauses below that ask "is this a Call argument?"
+      // could never match - the read-call clause has been dead since it was written, and a hand-back
+      // call read as a mention the parameter was kept by. Only a Call's `args` array keeps the Call
+      // as the parent; every other array keeps the old shape.
+      if (Array.isArray(x)) {
+        const isArgs = parent && parent.type === 'Call' && key === 'args';
+        for (const y of x) scan(y, isArgs ? parent : x, isArgs ? 'args' : null, inClosure);
+        return;
+      }
       // A closure that mentions the parameter captures it, and the closure can outlive the call.
       const nested = inClosure || x.type === 'Closure' || x.type === 'Fn';
       if (x.type === 'Path' && x.segments?.length === 1 && x.segments[0] === name) {
@@ -2512,7 +3389,9 @@ function passthroughParam(g, fnDecl, depth = 0) {
           (parent && parent.type === 'If' && key === 'cond') ||
           (parent && parent.type === 'While' && key === 'cond') ||
           (parent && parent.type === 'Call' && key === 'args' && parent.callee?.type === 'Path' &&
-            READ_CALLS.has((parent.callee.segments ?? []).join('::')));
+            READ_CALLS.has((parent.callee.segments ?? []).join('::'))) ||
+          (parent && parent.type === 'Call' && key === 'args' &&
+            handBackThroughCall(g, parent, new Set([name])) === name);
         if (!ok) bad = true;
         return;
       }
@@ -2613,12 +3492,18 @@ function clonedAggReturn(g, fnDecl) {
 //   * nothing else in the body can keep or hand out the block: no borrow, no closure, and no use of
 //     the parameter other than a field read, an index read, or the return itself.
 // A body that fails any of these returns null, and null keeps the leak - the safe direction.
-function passthroughParamReturn(g, fnDecl) {
-  if (!fnDecl || fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return null;
+// `kinds` is what the caller needs the answer FOR: the aggregate kinds keep their own free emitters,
+// and a by-value string needs one ruu_rt_free and nothing else. The default is the aggregate pair, so
+// every existing caller gets exactly the answer it got before this parameter existed.
+function passthroughParamReturn(g, fnDecl, kinds = ['struct', 'vec']) {
+  // The declaration is handed in by the caller; a miss there is an absence, not a callee that
+  // returns something other than a parameter. Counted under its own reason.
+  if (!fnDecl) return null; // the caller counted it, with the name
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return null;
   if (!fnDecl.body || fnDecl.body.type !== 'Block') return null;
   if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return null;
   const sig = g.fnTypes?.get(fnDecl.name);
-  if (!sig) return null;
+  if (!sig) { summaryDeny(g, 'noSig', fnDecl.name); return null; }
   const rets = [];
   const collect = (n) => {
     if (!n || typeof n !== 'object') return;
@@ -2653,8 +3538,8 @@ function passthroughParamReturn(g, fnDecl) {
     const el = g.vecElemOf(pty);
     if (!el || !VEC_ELEM_SCALARS.has(typeName(el))) return null;
     kind = 'vec';
-  }
-  if (!kind) return null;
+  } else if (pty.k === 'prim' && String(pty.name) === 'string') kind = 'string';
+  if (!kind || !kinds.includes(kind)) return null;
   if (sig.dropStructParams && sig.dropStructParams.has(idx)) return null;
   if (!paramOnlyRead(g, fnDecl, name)) return null;
   return { index: idx, kind, tyName: pty.name };
@@ -2695,9 +3580,21 @@ function paramOnlyRead(g, fnDecl, name) {
 // A string PARAMETER the callee never keeps: read through len, print, a comparison or a concat, or
 // handed to another callee that does not keep it either. The checker treats a string argument as a
 // borrow - a caller may read its own string after the call - so the caller still owns the block and
-// is the side that must free it. This proof is what makes that free safe: if the callee stores the
-// parameter into an aggregate, returns it, captures it or passes it to a callee that keeps it, the
-// answer is no and the caller keeps leaking, which is the safe direction.
+// is the side that must free it. If the callee stores the parameter into an aggregate, returns it,
+// captures it or passes it to a callee that keeps it, the answer here is no and the caller does not
+// free: a leak, which is the safe DIRECTION and was for a long time read as a decision.
+//
+// IT IS NOT A DECISION, AND THIS PARAGRAPH USED TO SAY IT WAS. "the caller keeps leaking, which is
+// the safe direction" taught the next reader that the leak was intended, so a by-value string handed
+// to a callee that hands it straight back - `let t = idf(k)`, the shape of every helper that passes a
+// string along - leaked one block a call and nobody looked. It is one block and about the string's
+// own length per call: 3.9 B for a 2-4 byte string, 42.9 B for a 41-42 byte one, which at a hundred
+// thousand calls is a hundred thousand blocks and about 4.3 MB, measured on a Map that forwards its
+// keys. A leak is a COST, not a safe answer, and a comment that calls it safe is a comment that will
+// teach the next person to reintroduce it. The pass-back is followed now (passthroughParamReturn
+// answers for a by-value string, and nonRetainingBorrowParam tracks the binding as an alias of the
+// parameter), so what still leaks here is only a hand-off to a callee this proof cannot answer for -
+// and that is a gap to close, not a direction to rest in.
 function stringParamNotKept(g, fnDecl, name) {
   let ok = true;
   const seen = new Set();
@@ -2763,12 +3660,23 @@ function freshTupleReturn(g, fnDecl, depth = 0) {
   return rets.every((r) => !!r && r.type === 'TupleLit');
 }
 
-function freshStructReturn(g, fnDecl, depth = 0) {
-  if (!fnDecl) return null;
-  const r = withCtx(g, fnDecl.name, () => freshStructReturn0(g, fnDecl, depth));
+function freshStructReturn(g, fnDecl, depth = 0, blockOnly = false) {
+  if (!fnDecl) return null; // the caller counted it, with the name
+  const r = withCtx(g, fnDecl.name, () => freshStructReturn0(g, fnDecl, depth, blockOnly));
   return r;
 }
-function freshStructReturn0(g, fnDecl, depth = 0) {
+// THE SAME PROOF ASKED ABOUT THE BLOCK ALONE, and it is a different question from the one above.
+// freshStructReturn answers "is this whole value the callee's to hand over", so a single field whose
+// value is the CALLER's string refuses it - and the caller then clones a block the callee had already
+// built, leaving the callee's block with no owner. 8.00 B a call, on every row that binds a call
+// returning a struct, measured. What a caller needs before it decides NOT TO CLONE is narrower: did
+// the callee build the block? A clone is a shallow copy, so cloning protects nothing about the
+// fields - the copy points at exactly the same buffers. This proof answers the block question and
+// leaves every field rule where it is: nothing that reads litFields ever sees a blockOnly result.
+function freshStructBlockReturn(g, fnDecl, depth = 0) {
+  return freshStructReturn(g, fnDecl, depth, true);
+}
+function freshStructReturn0(g, fnDecl, depth = 0, blockOnly = false) {
   if (!fnDecl || depth > 6) return null;
   if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return null;
   if (!fnDecl.body || fnDecl.body.type !== 'Block') return null;
@@ -2798,7 +3706,25 @@ function freshStructReturn0(g, fnDecl, depth = 0) {
     // never handed out (proveReturnedLocal), and a call to a callee this same proof clears.
     if (r && r.type === 'Path' && r.segments?.length === 1) {
       const pr = proveReturnedLocal(g, fnDecl, r.segments[0], depth);
-      if (!pr) return null;
+      if (!pr) {
+        // A MODULE GLOBAL IS NOT A LOCAL, AND `return G;` STILL HANDS THE CALLER A FRESH BLOCK. The
+        // return path clones any aliased aggregate on the way out (the same rule that makes every
+        // returned tuple fresh), so the global keeps its own block and the caller owns the copy.
+        // Without this the caller cloned the copy a second time and neither block was ever freed:
+        // measured 2.00 blocks / 16.00 B a call for a struct with a literal string field, 2.00 / 32.00
+        // for a primitive one, the two blocks being the callee's return value and the caller's clone.
+        // Read from gv.ty and NOT from gv.ruuTy: typeName() returns null for a named struct, so the
+        // first version of this clause asked a field that is always null and never fired.
+        // A STRUCT only: a Vec global stays refused, because the binding that owns a Vec's block is
+        // the one that cloned it and Site 2 deliberately frees no Vec.
+        const gv = g.globalVars?.get(r.segments[0]);
+        const gty = gv?.ty;
+        if (!(gty && gty.k === 'named' && gty.kind === 'struct' && gty.name)) return null;
+        if (ty === null) ty = gty.name;
+        else if (ty !== gty.name) return null;
+        litFields = null; names = null; sawNonLiteral = true;
+        continue;
+      }
       if (ty === null) ty = pr.tyName;
       else if (ty !== pr.tyName) return null;
       litFields = null; names = null; sawNonLiteral = true;
@@ -2813,7 +3739,25 @@ function freshStructReturn0(g, fnDecl, depth = 0) {
       continue;
     }
     if (r && r.type === 'Call' && r.callee?.type === 'Path' && Array.isArray(r.callee.segments)) {
-      const sub = freshStructReturn(g, g.fnByName?.get(qkey(g, r.callee.segments)), depth + 1);
+      const nm = qkey(g, r.callee.segments);
+      // THE MISS ASKS THE TABLE. A std native has no declaration in fnByName, so this proof never ran
+      // on it and answered the same null a walked body that keeps its argument returns - the caller's
+      // caller then owns nothing it should free, and the Result wrapper leaks. FRESH_RESULT_RETURNS
+      // is the table for natives whose Result body was read. It is asked ONLY at the miss, so a
+      // declaration that exists is still judged by its body and no row can override one.
+      //
+      // A table answer carries no TYPE: the AST call node has none at this pass, and the row is a
+      // claim about the wrapper, not about the payload. So it is accepted only where there is no
+      // type to agree with - a body whose single return is that call. A body with several returns
+      // must agree on a type, and this proof will not accept one it cannot type.
+      // ASKED BEFORE THE LOOKUP, not after it. declOrCount RECORDS the absence when it misses, so a
+      // table consult that runs after it leaves the census unchanged by construction - the count is
+      // of lookups, not of proofs. The table is asked first; the lookup (and its count) happens only
+      // when the table has nothing to say.
+      const fromTable = rets.length === 1 && freshResultReturn(nm);
+      const sub = fromTable
+        ? { tyName: null, litFields: null }
+        : freshStructReturn(g, declOrCount(g, nm, 'freshStructReturn/ret'), depth + 1, blockOnly);
       if (!sub) return null;
       if (ty === null) ty = sub.tyName;
       else if (ty !== sub.tyName) return null;
@@ -2829,6 +3773,10 @@ function freshStructReturn0(g, fnDecl, depth = 0) {
     // the caller then frees fields from the struct definition, which covers every return path.
     if (sawNonLiteral) { litFields = null; continue; }
     if (names === null) { names = ns; litFields = fs; } else if (names !== ns) return null;
+    // THE BLOCK IS THE CALLEE'S WHATEVER ITS FIELDS POINT AT. A caller that only needs to know
+    // whether the BLOCK is safe to take asks this and nothing else; the field question is asked
+    // separately, by ownedStructFieldFrees, where the answer decides a free and not a clone.
+    if (blockOnly) { litFields = null; continue; }
     // Only an aggregate field can carry a block out of the callee. A scalar field is a copy of a
     // number, so it needs no freshness proof - requiring one rejected every literal whose fields
     // were computed values, which is most of them.
@@ -2841,6 +3789,9 @@ function freshStructReturn0(g, fnDecl, depth = 0) {
       const rendered = String(typeName(ft) ?? ft?.name ?? '');
       const scalar = !!ft && ((ft.k === 'prim' && !/^(string|bytes)$/.test(rendered)) || ft.k === 'enum');
       if (scalar) continue;
+      // A string field that owns nothing is not a freshness question. The callee still built exactly
+      // one block - the struct - so the caller may take that block instead of cloning it.
+      if (rendered === 'string' && staticStringValue(g, null, f.value)) continue;
       if (!freshFieldValue(g, f.value, depth)) return null;
     }
   }
@@ -2908,9 +3859,60 @@ function freshVecLocal(g, fnDecl, name) {
   const decl = stmts[idx];
   if (!vecOfScalar(decl.ty) || !isFreshVecInit(decl.init)) return null;
   const rest = stmts.slice(idx + 1).concat(fnDecl.body.tail ? [fnDecl.body.tail] : []);
-  if (assignsName(name, rest)) return null;
-  if (!onlyVecSafe(name, rest, true)) return null;
-  return String(typeName(decl.ty) ?? decl.ty?.name ?? '');
+  const ty = String(typeName(decl.ty) ?? decl.ty?.name ?? '');
+  if (!assignsName(name, rest)) {
+    if (!onlyVecSafe(name, rest, true)) return null;
+    return ty;
+  }
+  // The local is reassigned. It still hands the caller a header nobody else holds, as long as every
+  // store into it leaves it owning what it holds: a fresh Vec this body built, or a handoff from a
+  // local that built one and gives it up. A store of anything else (a borrow, a parameter, a field
+  // read) drops the claim, and then the caller must not free what it is handed.
+  if (!onlyOwnStoresAndVecReads(name, rest, g)) return null;
+  for (const a of assignsToName(name, rest)) {
+    if (isFreshVecInit(a.value)) continue;
+    if (vecHandoffSource(g, stmts, fnDecl.body.tail ? [fnDecl.body.tail] : [], a, name)) continue;
+    return null;
+  }
+  return ty;
+}
+
+// A string value that owns no block: a literal, a concatenation of literals the checker folds, or a
+// local this body bound once to one of those. The program's own data is never freed, so a field
+// holding it is no reason to refuse the callee's fresh struct block. Refusing it cost the callee's
+// block AND the caller's clone: str_path read 2.00 blocks / 48.00 B an iteration at ffec6fd4, and
+// 48 B is two 24 B S blocks, not a string buffer - the field held no heap block at all, which is why
+// the answer is "accept the return", not "free the field".
+function staticStringValue(g, fnDecl, v, depth = 0) {
+  if (!fnDecl) {
+    const n = g._ctx?.[g._ctx.length - 1];
+    fnDecl = n ? g.fnByName?.get(n) : null;
+  }
+  if (!v || depth > 4) return false;
+  if (v.type === 'StringLit') return true;
+  if (v.type === 'Binary' && v.op === '+') {
+    return staticStringValue(g, fnDecl, v.left, depth + 1) && staticStringValue(g, fnDecl, v.right, depth + 1);
+  }
+  if (v.type === 'Path' && v.segments?.length === 1 && fnDecl?.body) {
+    const name = v.segments[0];
+    const decls = [];
+    const seen = new Set();
+    const walk = (x) => {
+      if (!x || typeof x !== 'object' || seen.has(x)) return;
+      seen.add(x);
+      if (Array.isArray(x)) { for (const y of x) walk(y); return; }
+      if (x.type === 'Closure' || x.type === 'Fn') return;
+      if (x.type === 'Let' && x.name === name && !x.pattern) decls.push(x);
+      for (const [k, val] of Object.entries(x)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (val && typeof val === 'object') walk(val);
+      }
+    };
+    walk(fnDecl.body);
+    if (decls.length !== 1 || !decls[0].init) return false;
+    return staticStringValue(g, fnDecl, decls[0].init, depth + 1);
+  }
+  return false;
 }
 
 function freshFieldValue(g, v, depth) {
@@ -2939,15 +3941,93 @@ function freshFieldValue(g, v, depth) {
     }
     case 'Call': {
       if (v.callee?.type !== 'Path' || !Array.isArray(v.callee.segments)) return false;
-      return !!freshStructReturn(g, g.fnByName?.get(qkey(g, v.callee.segments)), depth + 1);
+      return !!freshStructReturn(g, declOrCount(g, qkey(g, v.callee.segments), 'freshStructReturn/vec'), depth + 1);
     }
     case 'Path': {
       // A local Vec of scalars bound once to Vec::new() in this same body: the field gets either the
       // block itself (last use, moved) or a copy of it; both are private to the new struct.
       if (!v.segments || v.segments.length !== 1) return false;
+      // A MODULE GLOBAL of struct type stored into a field: the literal copies it, the same way a
+      // return of a global does, so the new struct owns its own block and the global keeps its own.
+      // Without this a struct whose field is a face copied from a module global - the kit's Metrics -
+      // was refused by the return proof, so the caller kept every frame's block: measured 5.00
+      // blocks / 392.00 B per call on the kit's shape, unchanged by the whole-return clause.
+      {
+        const gv1 = g.globalVars?.get(v.segments[0]);
+        const g1 = gv1?.ty;
+        if (g1 && g1.k === 'named' && g1.kind === 'struct' && g1.name) return true;
+      }
+      // A STRING local this body built: the field receives a string whose block nothing else can
+      // reach - the local's own appends are the only other mentions, which is the proof
+      // freshStringValue already asks for. Without this a struct literal returning `P { a: s }` with
+      // `s` built in the callee was refused, so the caller kept the field's block forever: measured
+      // 3.00 blocks / 48.00 B a call. A string local bound to a PARAMETER, a global or a field read
+      // is refused by that same predicate, which is what keeps vec_string_field_borrowed at its
+      // declared 2.00 / 2,072.00.
+      if (String(typeName(v.ty) ?? v.ty?.name ?? '') === 'string') {
+        const ctx0 = g._ctx?.[g._ctx.length - 1];
+        const fd0 = ctx0 ? g.fnByName?.get(ctx0) : null;
+        if (fd0) {
+          const nm = v.segments[0];
+          const decl0 = (fd0.body?.stmts ?? []).find((x) => x.type === 'Let' && !x.pattern && x.name === nm && x.init);
+          // The local must be DECLARED here with a string this body built, and every other mention of
+          // it must be either this very node (the field being proved) or the target of an assignment
+          // whose value is fresh. freshStringValue alone is not enough: it allows the RETURN ITSELF as
+          // a mention, and a struct literal's field is a mention it refuses, so the same local that is
+          // a fresh return is refused as a fresh FIELD. This asks the same question with the one
+          // mention that matters here allowed.
+          if (decl0 && freshStringValue(g, fd0, decl0.init, depth + 1)) {
+            // The append form `s = s + "..."` mentions s on BOTH sides: the target is handled below,
+            // and the right-hand mention is allowed by building the set of nodes that live inside an
+            // assignment to s whose value is itself fresh.
+            const allowed = new Set();
+            const collect = (n) => {
+              if (!n || typeof n !== 'object' || allowed.has(n)) return;
+              allowed.add(n);
+              if (Array.isArray(n)) { for (const y of n) collect(y); return; }
+              for (const [k, x] of Object.entries(n)) {
+                if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+                if (x && typeof x === 'object') collect(x);
+              }
+            };
+            const scanAsg = (n) => {
+              if (!n || typeof n !== 'object') return;
+              if (Array.isArray(n)) { for (const y of n) scanAsg(y); return; }
+              if (n.type === 'Assign' && n.target?.type === 'Path' && n.target.segments?.length === 1 && n.target.segments[0] === nm
+                && freshStringValue(g, fd0, n.value, depth + 1)) collect(n.value);
+              for (const [k, x] of Object.entries(n)) {
+                if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+                if (x && typeof x === 'object') scanAsg(x);
+              }
+            };
+            scanAsg(fd0.body);
+            let ok0 = true;
+            const seen0 = new Set();
+            const walk0 = (n, parent) => {
+              if (!n || typeof n !== 'object' || seen0.has(n) || !ok0) return;
+              seen0.add(n);
+              if (Array.isArray(n)) { for (const y of n) walk0(y, n); return; }
+              if (n.type === 'Closure' || n.type === 'Fn') { if (mentionsName(nm, n)) ok0 = false; return; }
+              if (n.type === 'Path' && n.segments?.length === 1 && n.segments[0] === nm) {
+                if (n === v || allowed.has(n)) return;
+                if (parent && parent.type === 'Assign' && parent.target === n && freshStringValue(g, fd0, parent.value, depth + 1)) return;
+                ok0 = false; return;
+              }
+              for (const [k, x] of Object.entries(n)) {
+                if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+                if (x && typeof x === 'object') walk0(x, n);
+              }
+            };
+            walk0(fd0.body, null);
+            if (ok0) return true;
+          }
+        }
+      }
       const ctx = g._ctx?.[g._ctx.length - 1];
       const fd = ctx ? g.fnByName?.get(ctx) : null;
-      if (!fd || !fd.body) return false;
+      // No declaration is an absence, not a body that keeps the pointer; counted, and null.
+      if (!fd) { summaryDeny(g, 'noDecl', `${ctx} @freshFieldValue/local`); return null; }
+      if (!fd.body) return false;
       if ((fd.params ?? []).some((pm) => pm.name === v.segments[0])) return false;
       const rendered = String(typeName(v.ty) ?? v.ty?.name ?? '');
       // A local this body binds once to a struct literal it builds: the block is fresh, so the
@@ -2991,7 +4071,8 @@ function freshFieldValue(g, v, depth) {
       if (!v.object || v.object.type !== 'Path' || !Array.isArray(v.object.segments) || v.object.segments.length !== 1) return false;
       const ctx = g._ctx?.[g._ctx.length - 1];
       const fd = ctx ? g.fnByName?.get(ctx) : null;
-      if (!fd || !(fd.params ?? []).some((pm) => pm.name === v.object.segments[0])) return false;
+      if (!fd) { summaryDeny(g, 'noDecl', `${ctx} @freshFieldValue/field`); return null; }
+      if (!(fd.params ?? []).some((pm) => pm.name === v.object.segments[0])) return false;
       // The Field node does not always carry its resolved type, so fall back to the struct's own
       // field table: the literal emitter reads the same table, so the two cannot disagree.
       let t = v.ty;
@@ -3065,12 +4146,17 @@ function isFreshResultCall(g, n, depth = 0) {
   const nat = STD_NATIVES[key];
   if (nat) return FRESH_RESULT_NATIVES.has(nat.c);
   const fd = cp.segments.length === 1 ? g.fnByName?.get(cp.segments[0]) : null;
-  if (!fd) return false;
+  // A TWO-SEGMENT CALLEE IS NOT ITS MODULE. Recording segments[0] wrote `core` where the callee was
+  // `core::X`, so the census named a module that is never a function and the row could not be
+  // traced back to a proof. The full name is what the lookup was about; the site says which proof
+  // asked.
+  if (!fd) { summaryDeny(g, 'noDecl', `${qkey(g, cp.segments)} @isFreshResultCall`); return null; }
   return resultReturnsFresh(g, fd, depth + 1);
 }
 
 function resultReturnsFresh(g, fnDecl, depth = 0) {
-  if (!fnDecl || depth > 6 || fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
+  if (!fnDecl) return null; // the caller counted it, with the name
+  if (depth > 6 || fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
   if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
   let seen = 0, ok = true;
   const walk = (n) => {
@@ -3087,6 +4173,10 @@ function resultReturnsFresh(g, fnDecl, depth = 0) {
   return ok && seen > 0;
 }
 
+// Natives that read a bytes block and hand back a VALUE: they cannot carry a pointer out of the block,
+// so a local read only through them may still be freed at scope end.
+const BYTES_PLAIN_READS = new Set(['binary::len', 'binary::get', 'binary::compare', 'binary::equal_ct']);
+
 // Natives that read a string and hand back a NUMBER: the block they read cannot leave the frame
 // through them, so a local read only through one of these may still be freed at scope end. This is a
 // list and not a wildcard on purpose - string::trim, string::to_upper, string::slice and their
@@ -3096,6 +4186,11 @@ function resultReturnsFresh(g, fnDecl, depth = 0) {
 // string::byte_len.
 const STRING_VALUE_READS = new Set(['string::byte_len', 'string::char_len', 'binary::len', 'binary::byte_len']);
 
+// The builtins that read a tag and return a bool: they cannot keep the value they are handed and
+// cannot return a pointer into it. Used by onlyPlainReads, so a binding whose only use is one of
+// these is still the block's owner at the end of its block.
+const TAG_PREDICATES = new Set(['core::is_ok', 'core::is_err', 'core::is_none']);
+
 function onlyPlainReads(name, nodes, argOk = null) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
@@ -3104,6 +4199,11 @@ function onlyPlainReads(name, nodes, argOk = null) {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
     if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    // A break and a continue are walked, not refused: they name nothing, and the free this proof
+    // grants is emitted at their own site (emitExitFrees) as well as at the block's end, so a block
+    // that contains one runs the free once per path. The two siblings below already read them this
+    // way; only this proof refused, and the refusal was one block an iteration.
+    if (n.type === 'Break' || n.type === 'Continue') return;
     if (FREE_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
         (n.callee.segments[0] === 'print' || n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
@@ -3114,13 +4214,42 @@ function onlyPlainReads(name, nodes, argOk = null) {
     }
     else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
       && STRING_VALUE_READS.has(n.callee.segments.join('::')) && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
+    // A TAG PREDICATE IS A READ, NOT A TRANSFER. core::is_ok / is_err / is_none read one slot of the
+    // value and return a bool; they cannot keep the block and cannot hand a pointer out of it, so a
+    // local whose only use is one of these is still the block's owner at the end of the block. The
+    // set is deliberately three names: anything that returns a pointer INTO the value (error_code,
+    // error_message, unwrap_or) is not here, because freeing the wrapper under that pointer is the
+    // corruption direction.
+    else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+      && TAG_PREDICATES.has(n.callee.segments.join('::')) && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
+    // The bytes readers that hand back a VALUE and keep no pointer into the block: len returns the
+    // length, get returns one byte's value (std_ok_i64, not a view), compare and equal_ct return an
+    // ordering or a bool. A reader that returned a pointer into the block would be a different case and
+    // is not on this list.
+    else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+      && BYTES_PLAIN_READS.has(n.callee.segments.join('::')) && n.args && n.args.length >= 1 && isS(n.args[0])) allowed++;
     else if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) { if (isS(n.left)) allowed++; if (isS(n.right)) allowed++; }
     else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 2) {
       for (const p of n.parts) if (p.kind !== 'text' && isS(p.expr)) allowed++;
     }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved') continue;
-      if (typeof v === 'string') { if (v === name) mentions++; }
+      // A FIELD NAME IS NOT A MENTION OF A LOCAL WITH THE SAME TEXT. `S { s: t }` names the field `s`
+      // and reads `t`; `p.s` names the field `s` of the local `p`. Neither is a use of a local called
+      // `s`, but this walk compares every string in the subtree, so both counted - mentions 3 against
+      // allowed 1 for a program whose only real read was one `len(s)` - and the scope-end free of `s`
+      // was refused. Measured on a colliding label: 1.00 block / 3.00 B an iteration, while the same
+      // program with the label renamed `txt` read 0.00, which is how a leak comes to depend on what a
+      // variable is CALLED. The two exclusions are the struct literal's field key (walk the VALUE) and
+      // a Field node's `name` (the base is a Path and is walked anyway). This is the rule mentionsPath
+      // applies at 1140-1154 by matching Path nodes only; this proof counts strings, so it has to
+      // exclude them by name.
+      // DO NOT DELETE THE COUNT ITSELF. It is load-bearing for the accounting: a Path's own segments
+      // entry is what makes a real read a mention, and removing the string comparison outright grants
+      // a free to a local whose block a struct field's drop also frees - measured, `free(): double free
+      // detected in tcache 2`. The narrow exclusions are the fix; the rule stays.
+      if (n.type === 'StructLit' && k === 'fields') { for (const f of v ?? []) walk(f.value); continue; }
+      if (typeof v === 'string') { if (v === name && !(n.type === 'Field' && k === 'name')) mentions++; }
       else walk(v);
     }
   };
@@ -3129,6 +4258,157 @@ function onlyPlainReads(name, nodes, argOk = null) {
   return ok && mentions === allowed;
 }
 
+// The same reads-only proof, one case wider: a local that is ASSIGNED. onlyPlainReads counts every
+// mention of the name and allows only the reads, so an assignment target - which is a write, not a
+// read of the value being replaced - makes it fail for every reassigned local. Here the store's
+// target counts as allowed, and the value being stored is walked on its own.
+function onlyOwnStoresAndPlainReads(name, nodes) {
+  let mentions = 0, allowed = 0, ok = true;
+  const seen = new Set();
+  const isS = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === name) mentions++; } else walk(x); } return; }
+    // The write half of an assignment: the name is stored, and `s = s + x` reads it in the value.
+    // This case comes before FREE_DENY, which refuses the statement precisely because a write to
+    // the name is what it cannot see past.
+    if (n.type === 'Assign' && isS(n.target)) { mentions++; allowed++; walk(n.value); return; }
+    // A `return` does not by itself carry this local's block out: only the value it returns can, and
+    // that value is walked here, so `return s` is an unallowed mention and refuses. The blanket deny
+    // list exists because those constructs can carry a value out without naming it; a return names
+    // what it carries, and break/continue carry nothing.
+    if (n.type === 'Return') { walk(n.value); return; }
+    if (n.type === 'Break' || n.type === 'Continue') return;
+    if (FREE_DENY.has(n.type)) { ok = false; return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
+        (n.callee.segments[0] === 'print' || n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
+    else if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) { if (isS(n.left)) allowed++; if (isS(n.right)) allowed++; }
+    else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 2) {
+      for (const p of n.parts) if (p.kind !== 'text' && isS(p.expr)) allowed++;
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved') continue;
+      // A declaration's own `name` field holds the binding's name as a string; it is the binding
+      // being introduced, not a read of it, and counting it would make every reassigned local fail.
+      if (k === 'name' && v === name && n.type !== 'Path') continue;
+      if (typeof v === 'string') { if (v === name) mentions++; }
+      else walk(v);
+    }
+  };
+  walk(nodes);
+  return ok && mentions === allowed;
+}
+
+// The Vec sibling of the proof above. A Vec local that is assigned keeps the header it holds
+// between stores, and every store is either a fresh Vec this block built or a handoff from another
+// local that built one. The store target counts as allowed; a read that keeps no pointer (an index,
+// a length, a method call on the Vec itself) counts as allowed; a `return out` is allowed only when
+// the caller asks for it, because a returned header belongs to the caller and the callee must not
+// free it when the block ends.
+function onlyOwnStoresAndVecReads(name, nodes, g, allowReturn = true, handoff = null) {
+  let mentions = 0, allowed = 0, ok = true;
+  const seen = new Set();
+  const isV = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const walk = (n) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure') { ok = false; return; }
+    if (n.type === 'Assign' && isV(n.target)) { mentions++; allowed++; walk(n.value); return; }
+    // The handoff itself: this local's header is stored into another slot, and the store transfers
+    // ownership, so the source gives it up at that store rather than keeping a second claim on it.
+    if (handoff && n === handoff && isV(n.value)) { mentions++; allowed++; return; }
+    if (n.type === 'Return') { if (isV(n.value)) { mentions++; if (allowReturn) allowed++; return; } walk(n.value); return; }
+    if (n.type === 'Break' || n.type === 'Continue') return;
+    if (FREE_DENY.has(n.type)) { ok = false; return; }
+    // A read that keeps no pointer: an element index, a length, or a method call on the Vec itself.
+    if (n.type === 'Index' && isV(n.object)) { mentions++; allowed++; for (const [k, v] of Object.entries(n)) { if (k === 'object' || k === 'ty' || k === 'resolved') continue; if (typeof v !== 'string') walk(v); } return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Field' && isV(n.callee.object)) { mentions++; allowed++; for (const a of (n.args ?? [])) walk(a); return; }
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
+        (n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isV(n.args[0])) { allowed++; return; }
+    // A MENTION IS A PATH, NOT A STRING THAT HAPPENS TO EQUAL THE NAME. These walks compared every
+    // string in the subtree, so a string LITERAL equal to the Vec's name counted as a use of it: a
+    // reassigned Vec local called `out` beside `print("out")` refused the free of the header it holds
+    // and leaked 4.00 blocks / 136.00 B an iteration (tests/vec-own-name/collision.ruu). A one-segment
+    // Path contributes exactly one string today - its segment - so counting the Path counts the same
+    // real uses and drops only the non-uses; tests/vec-own-name/plain.ruu stays flat, which proves the
+    // stores and the reads are still counted. The `name` exclusion below stays: a declaration's own
+    // name is a binding being introduced, and the label case is covered by it.
+    if (isV(n)) { mentions++; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved') continue;
+      if (k === 'name' && v === name && n.type !== 'Path') continue;
+      if (typeof v !== 'string') walk(v);
+    }
+  };
+  walk(nodes);
+  return ok && mentions === allowed;
+}
+
+// Every assignment in this scope whose target is the bare name, in source order.
+function assignsToName(name, nodes) {
+  const out = [];
+  const seen = new Set();
+  const isV = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Assign' && isV(n.target)) out.push(n);
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(nodes);
+  return out;
+}
+
+// `out = ops` is a handoff, and a handoff transfers ownership: the header `ops` built belongs to
+// `out` from that store on, and `ops` must not free it at its next store. That is only provable when
+// the source is a fresh Vec this body built, is never returned, and every other mention of it is a
+// read that keeps no pointer or a store of its own - otherwise something else can still reach the
+// header after `out` owns it, and the caller's free would be a double free.
+function vecHandoffSource(g, stmts, tail, assignNode, destName) {
+  const v = assignNode?.value;
+  if (!v || v.type !== 'Path' || v.segments?.length !== 1) return null;
+  const src = v.segments[0];
+  if (src === destName) return null;
+  const idx = stmts.findIndex((x) => x.type === 'Let' && !x.pattern && x.name === src && x.init);
+  if (idx < 0) return null;
+  const decl = stmts[idx];
+  if (!vecOfScalar(decl.ty) || !isFreshVecInit(decl.init)) return null;
+  const rest = stmts.slice(idx + 1).concat(tail ?? []);
+  if (!onlyOwnStoresAndVecReads(src, rest, g, false, assignNode)) return null;
+  return src;
+}
+
+
+// The first place in the program that calls into a module, so a refusal about that module can point
+// at the line that asked for it. A refusal raised during link setup has no expression node in hand -
+// the setup runs before anything is emitted - so the position has to come from the program itself.
+// Returns null when the program never calls the module, which is the one case where there is
+// genuinely no line to point at: the caller then refuses without a position rather than inventing one.
+function firstNodeWhere(unit, pred) {
+  let hit = null;
+  const seen = new Set();
+  const walk = (n) => {
+    if (hit || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (pred(n)) { hit = n; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(unit);
+  return hit;
+}
+function firstUseOfModule(unit, prefix) {
+  return firstNodeWhere(unit, (n) => n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments) && n.callee.segments.join('::').startsWith(prefix));
+}
 // A value handed around during emission: the LLVM type, the text of the SSA name or
 // constant, the Ruu type name where a runtime call needs it (checked arithmetic), and
 // the resolved IR type object when the value is an aggregate or decimal.
@@ -3330,20 +4610,43 @@ const FRESH_RESULT_NATIVES = new Set([
   'ruu_std_vec_slice',
   'ruu_std_vec_sum_int',
 ]);
-// The same rule for a bytes block: a `char*` native whose EVERY return builds a new bin block
-// (bin_from / bin_new / crypto_block) hands its caller a block nobody else holds, so the caller's
-// binding may free it at scope end. Derived by compiler/backend/fresh-result-natives.mjs, which diffs
-// this table against the runtime source and reports every difference by name. Four entries, not every
-// allocating bytes builtin: a native that builds its block in a local and returns the local is not
-// derived, and that under-approximation is deliberate - an unmarked fresh native leaks, a wrongly
-// marked one is freed twice. The natives outside it are bin_concat, bin_copy, bin_xor, hex_encode,
-// base64_encode and base64_decode: each builds its block in a local and returns the local, which the
-// derivation cannot see. They stay leaks until a helper-return rule exists.
+// The same rule for a bytes block: a `char*` native whose EVERY return builds a new block
+// (bin_from / bin_new / crypto_block / ruu_rt_alloc) hands its caller a block nobody else holds, so the
+// caller's binding may free it at scope end. Derived by compiler/backend/fresh-result-natives.mjs,
+// which diffs this table against the runtime source and reports every difference by name.
+//
+// Eleven entries, and the table is still a subset of what allocates on purpose. The derivation now
+// follows a block built in a local and returned (`char* o = bin_new(n); ... return o;`) and a helper's
+// block, so bin_concat, bin_repeat, bin_zero and sql::column_bytes are proved and listed. The other
+// 71 functions it proves are natives whose Ruu return is not `bytes`, so this table never sees them.
+//
+// What is outside it and must stay outside:
+//   hex_encode, base64_encode   return `string`, not bytes: OWNED_STRING_RETURNS covers them.
+//   bin_xor, base64_decode      return `Result<bytes>`: the result block is FRESH_RESULT_NATIVES' job.
+//
+// binary::copy IS IN IT, through its routing rather than its name: the table sends it to
+// ruu_std_bin_concat0, which is in the set below. The paragraph that used to sit here said the
+// opposite - that copy returns its own argument, that marking it fresh would free the caller's
+// buffer, and that the two backends disagree about whether a copy is a copy - and it stayed here
+// after the fix moved into the table and into the C. The runtime's own note is the current fact:
+// "A COPY COPIES. This returned its own argument... Every backend copies now", and concat0 builds a
+// new block, so the copy is this expression's to free. The asymmetry the paragraph was written for
+// is still true of the table as a whole: an unmarked fresh native leaks, a wrongly marked one is
+// freed twice.
+// An unmarked fresh native leaks; a wrongly marked one is freed twice, and that asymmetry is why the
+// derivation refuses an alias rather than guessing at it.
 const FRESH_BYTES_NATIVES = new Set([
+  'ruu_std_bin_concat',
+  'ruu_std_bin_concat0',
   'ruu_std_bin_from_utf8',
+  'ruu_std_bin_repeat',
   'ruu_std_bin_u32_be',
   'ruu_std_bin_u64_be',
   'ruu_std_bin_u8',
+  'ruu_std_bin_zero',
+  'ruu_std_crypto_proof_to_bytes',
+  'ruu_std_crypto_verified_payload',
+  'ruu_std_sql_column_bytes',
 ]);
 
 const STD_NATIVES = {
@@ -3611,6 +4914,13 @@ const STD_NATIVES = {
   'img::height': { c: 'ruu_std_img_height', args: ['i64'], ret: 'i64' },
   'img::px': { c: 'ruu_std_img_px', args: ['i64', 'i64', 'i64'], ret: 'i64' },
   'img::free': { c: 'ruu_std_img_free', args: ['i64'], ret: 'i64' },
+  // Writing an image back out: a decoded image becomes PNG or JPEG bytes, through
+  // stbi_write_*_to_func and a growing buffer, so the result is bytes (like zip::gzip) and no stdio
+  // is involved on any backend. The round trip - encode, decode with stb_image, compare the pixels -
+  // is what the test asserts, because an encoder that produces a file nothing can read is a pass
+  // that means nothing.
+  'img::encode_png': { c: 'ruu_std_img_encode_png', args: ['i64'], ret: 'ptr' },
+  'img::encode_jpg': { c: 'ruu_std_img_encode_jpg', args: ['i64', 'i64'], ret: 'ptr' },
   'img::blit': { c: 'ruu_std_img_blit', args: ['i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'img::blit_rect': { c: 'ruu_std_img_blit_rect', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
   'img::blit_rect_scaled': { c: 'ruu_std_img_blit_rect_scaled', args: ['ptr', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64', 'i64'], ret: 'i64' },
@@ -3837,7 +5147,15 @@ export default {
   ],
   rejects: [
     'a Vec or fixed array of int128, a closure capture of a 128-bit local, and mixed 128-bit and 64-bit operators',
-    'trait objects by value, comparing trait objects, a generic function as a value',
+    // COMPARING TRAIT OBJECTS IS REFUSED BY THE CHECKER, NOT HERE, and the difference is the whole
+    // bug this line used to hide: this register said "refused" while `&dyn Trait == &dyn Trait`
+    // compiled and answered. The reference was lowered as a pointer comparison, so the backend's own
+    // eqSlot guard (which does refuse a by-value dyn) was never reached - the second word of the fat
+    // pointer, the vtable, is what survived, and two Sq values holding 2 and 5 compared equal. A
+    // register that says refused is not a refusal. The rule is E0301 in the checker now, so every
+    // backend inherits one answer; the eqSlot guards stay for a by-value dyn the checker can still
+    // hand here.
+    'trait objects by value, a generic function as a value, and comparing trait objects (refused by the checker, E0301, so every backend answers the same)',
     'Result of a user enum; fs, random and os::exit natives on the Windows and Android targets',
   ],
   executable: true,
@@ -3868,17 +5186,28 @@ export default {
   // the CLI can mark it executable.
   emit(unit, opts = {}) {
     const zig = findZig();
-    if (!zig) throw new UnsupportedByBackend('llvm', null, 'zig cc toolchain not found on this machine');
+    if (!zig) throw new BackendEnvironmentRefusal('llvm', 'zig cc toolchain not found on this machine');
     const target = resolveTarget(opts.target);
     opts = { ...opts, srcDir: opts.srcDir ?? sourceDirOf(unit.program) };
     const gen = new Generator(unit.env, { android: !!target && target.kind === 'android' });
+    gen._srcFile = unit.program?.file ?? opts.srcFile ?? '?';
     const ll = gen.program(unit.program);
+    if (process.env.RUU_DBG_SUMMARY) process.stderr.write(summaryDenyLine(gen) + '\n');
     opts = { ...opts, cExterns: gen.cExterns, link: (opts.link ?? []).map((l) => resolvePath(l)) };
-    for (const l of opts.link) if (!existsSync(l)) throw new UnsupportedByBackend('llvm', null, `--link library not found: ${l}`);
-    if (opts.link.length && !gen.cExterns.length) throw new UnsupportedByBackend('llvm', null, '--link was given but the program declares no extern "C" function to use it');
+    // C libraries the project declares in its ruu.json ("native"): built for this target and added to
+    // the same list --link uses, so every link command below and the "linked C libraries" line see
+    // them. Only when the program declares an extern "C" at all: a library nothing calls is not a
+    // build step, it is a build cost.
+    if (gen.cExterns.length) {
+      const triple = !target ? 'native' : target.name === 'x86_64-linux' ? 'x86_64-linux-musl' : target.triple;
+      const natives = nativeArchives(opts.srcDir, { triple, suffix: vendorSuffix(target)[0] }, { zig, log: opts.log ?? ((m) => process.stderr.write(m + '\n')) });
+      if (natives.length) opts = { ...opts, link: [...natives, ...opts.link] };
+    }
+    for (const l of opts.link) if (!existsSync(l)) throw new BackendEnvironmentRefusal('llvm', `--link library not found: ${l}`);
+    if (opts.link.length && !gen.cExterns.length) throw new BackendEnvironmentRefusal('llvm', '--link was given but the program declares no extern "C" function to use it');
     let prof;
     try { prof = profile(opts.mode, { lto: !!opts.lto, arch: target ? ({ 'aarch64-linux': 'aarch64', 'aarch64-linux-android': 'aarch64', 'aarch64-macos': 'aarch64', 'armv7-linux': 'arm', 'x86_64-linux-android': 'x86_64' }[target.name] ?? 'x86_64') : 'x86_64' }); } catch (e) {
-      if (e instanceof ModeError) throw new UnsupportedByBackend('llvm', null, e.message);
+      if (e instanceof ModeError) throw new BackendEnvironmentRefusal('llvm', e.message);
       throw e;
     }
 
@@ -4281,8 +5610,8 @@ function auditFreestanding(zig, rt, dir) {
   auditCacheEvict(cacheDir);
 }
 
-    if (target) { requireVendor(ll, opts, target); return crossEmit(zig, ll, target, opts, prof); }
-    requireVendor(ll, opts, null);
+    if (target) { requireVendor(ll, opts, target, unit); return crossEmit(unit, zig, ll, target, opts, prof); }
+    requireVendor(ll, opts, null, unit);
     const dir = mkdtempSync(join(tmpdir(), 'ruu-llvm-'));
     try {
       const instrSites = !!process.env.RUU_SITE_INSTR;
@@ -4312,11 +5641,11 @@ function auditFreestanding(zig, rt, dir) {
             : e.status === 137
               ? 'zig cc was killed (exit 137, the out-of-memory killer)'
               : `zig cc exited ${e.status}`;
-          throw new UnsupportedByBackend('llvm', null, `building with --mode=${prof.mode}${prof.lto ? ' --lto' : ''} failed: ${how}${tail ? `; last output:\n${tail}` : ' with no output'}${keepIrOnFailure(dir)}`);
+          throw new BackendEnvironmentRefusal('llvm', `building with --mode=${prof.mode}${prof.lto ? ' --lto' : ''} failed: ${how}${tail ? `; last output:\n${tail}` : ' with no output'}${keepIrOnFailure(dir)}`);
         }
       };
       run(['cc', ...prof.irFlags, '-c', 'program.ll', '-o', 'program.o']);
-      const sqlLibs = sqliteLink(null, ll);
+      const sqlLibs = sqliteLink(unit, null, ll);
       const minizLibs = minizLink(null, ll);
       const pcre2Libs = pcre2Link(null, ll);
       const sdlLibs = sdl3Link(null, ll);
@@ -4431,7 +5760,7 @@ function resolveTarget(name) {
   if (!name || name === 'host' || name === 'native') return null;
   const key = TARGET_ALIASES[name] ?? name;
   const t = TARGETS[key];
-  if (!t) throw new UnsupportedByBackend('llvm', null, `unknown --target '${name}'; known targets: host, ${Object.keys(TARGETS).join(', ')}`);
+  if (!t) throw new BackendEnvironmentRefusal('llvm', `unknown --target '${name}'; known targets: host, ${Object.keys(TARGETS).join(', ')}`);
   return { name: key, ...t };
 }
 
@@ -4483,13 +5812,21 @@ function fsRootDef(opts) {
 // the number eight, and the same code paths run at either cap; what changes is how much CPU the lane
 // spends proving it. The shipped value is 8, and a missing or unparseable value falls back to it.
 const RT_CACHE_CAP = (() => { const n = Number(process.env.RUU_RT_CACHE_CAP); return Number.isInteger(n) && n > 0 ? n : 8; })();
-// A directory that exists says only that someone claimed the key. The value that says the work is
-// done is ruu_rt.o, which arrives by rename from ruu_rt.<pid>.o, so readiness is that file and
-// never the directory. Two workers on the rest lane build the same key at once - three test
-// processes, one flag set - and the one that did not create the directory has to wait for the
-// object rather than hand the linker a path that may not exist yet. The wait is bounded so a worker
-// that dies mid-compile cannot hang the suite, and on timeout the waiter builds into a private
-// directory of its own instead of sharing a directory nobody is going to finish.
+// A directory that exists says only that someone claimed the key. The value that says the SOURCE is
+// in place is ruu_rt.o, which arrives by rename from ruu_rt.<pid>.o, so readiness is that file and
+// never the directory. Two workers on the rest lane reach the same key at once - three test
+// processes, one flag set - and the one that did not create the directory waits for that file
+// before it compiles.
+//
+// WHAT THE WAIT DOES NOT BUY: THE OBJECT. Nothing consumes the ruu_rt.o a waiter waited for. Both
+// callers - emit and crossEmit - compile the runtime themselves, unconditionally, to
+// ruu_rt.<pid>.o and rename it over ruu_rt.o on every build, so the file the wait watched for is
+// overwritten by the waiter's own object moments later. What the keyed directory is for is the
+// source path: the .c sits at a stable location for the (argv, zig version, source, headers) key,
+// which is what lets zig's own cache hit on the second build instead of recompiling 541 KB of C.
+// The wait is bounded so a worker that dies mid-compile cannot hang the suite, and on timeout the
+// waiter builds into a private directory of its own instead of sharing a directory nobody is going
+// to finish.
 const RT_WAIT_MS = 120000;
 const RT_POLL_MS = 25;
 // Eviction may only take a directory that holds a finished object and has not been touched for this
@@ -4702,7 +6039,7 @@ function sanitizerLinkError(e, opts, target) {
   const undef = [...text.matchAll(/undefined symbol: (\S+)/g)].map((m) => m[1]);
   if (!undef.length || undef.some((s) => !/^__(?:ubsan|asan|tsan|msan|lsan|hwasan|sanitizer|sancov)_/.test(s))) return null;
   const libs = (opts.link ?? []).length ? (opts.link).join(', ') : 'the C library';
-  return new UnsupportedByBackend('llvm', null, `the C library ${libs} carries sanitizer instrumentation (${[...new Set(undef)].slice(0, 3).join(', ')}) and no UBSan runtime exists for ${target.triple}: rebuild it with -fno-sanitize=undefined, then link again`);
+  return new BackendEnvironmentRefusal('llvm', `the C library ${libs} carries sanitizer instrumentation (${[...new Set(undef)].slice(0, 3).join(', ')}) and no UBSan runtime exists for ${target.triple}: rebuild it with -fno-sanitize=undefined, then link again`);
 }
 function linkError(e, opts, target) {
   const text = String(e.stderr ?? e.message);
@@ -4837,7 +6174,7 @@ function bearsslCachedArchive(target) {
     try {
       mkdirSync(dir, { recursive: true });
       process.stderr.write(`ruu: building the TLS archive for ${suf} once, cached at ${join(dir, name)}\n`);
-      execFileSync('sh', [script, zig, triple, tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+      runVendorBuild('BearSSL', ['sh', script, zig, triple, tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
       renameSync(tmp, join(dir, name));
       bearsslBuildTried.set(suf, join(dir, name));
       return join(dir, name);
@@ -4953,7 +6290,19 @@ function textStackNote(target, probe = vendorArchive) {
 // vendored archives are linked for this target (requireVendor has already refused a program
 // that needs a feature whose archive the target lacks).
 function vendorDefines(target, ll, probe = vendorArchive) {
-  return (stbLink(target).length ? '#define RUU_VENDOR_STB 1\n' : '') + (textLink(target, ll, probe).length ? '#define RUU_VENDOR_TEXT 1\n' : '');
+  // RUU_VENDOR_STB says an stb archive is linked for this target; RUU_IMG says THIS PROGRAM uses
+  // img:: at all. They are separate because the runtime's img glue references stbi_* symbols, and
+  // a program with no image code must not carry that dependency: the probe in
+  // tests/string_second_store.test.js links the runtime object on its own, and it failed to link
+  // with "undefined symbol: stbi_write_png_to_func" the moment img::encode_png entered the
+  // runtime unconditionally. A feature a program does not use should not be a link dependency of
+  // the object every program carries.
+  // A call, not a declaration: the IR declares every std native up front, so a bare symbol match
+  // is true for every program. Same shape as the usesNative() check that gates requireVendor.
+  const usesImg = /(^|\n)\s*(?:%[^\n=]+=\s*)?call[^\n]*@ruu_std_img_/.test(ll ?? '');
+  return (stbLink(target).length ? '#define RUU_VENDOR_STB 1\n' : '')
+    + (usesImg ? '#define RUU_IMG 1\n' : '')
+    + (textLink(target, ll, probe).length ? '#define RUU_VENDOR_TEXT 1\n' : '');
 }
 // Vendored SQLite (sql:: database): one amalgamation, one archive per target in
 // compiler/backend/vendor/sqlite (build.sh). Linked only when the program names sql::, and a
@@ -4996,7 +6345,7 @@ const ANDROID_RUNTIME_INCLUDES = [...RUNTIME_INCLUDES, '-I', BEARSSL_SHIM, '-I',
 // char*/const char* mismatch that is only a warning here is the same mismatch that reads the wrong
 // bytes on the phone. Fatal in the audit, one list, so the set has one home like the includes.
 const RUNTIME_FATAL_WARNINGS = ['-Werror=incompatible-pointer-types-discards-qualifiers', '-Werror=incompatible-pointer-types', '-Werror=int-conversion'];
-function sqliteLink(target, ll) {
+function sqliteLink(unit, target, ll) {
   // Call sites only: every native build declares all sql natives, so a bare name match
   // would link the archive into programs that never touch sql::.
   if (!/call\b[^\n]*@ruu_std_sql_/.test(ll)) return [];
@@ -5005,7 +6354,7 @@ function sqliteLink(target, ll) {
   const a = fileURLToPath(new URL(`./libsqlite-${name}.a`, SQLITE_DIR));
   if (!existsSync(a)) {
     const how = target ? ` ${name} ${target.triple}` : '';
-    throw new UnsupportedByBackend('llvm', null, `this program uses sql:: but the vendored SQLite archive is not built for the ${name} target: run compiler/backend/vendor/sqlite/build.sh${how} first`);
+    throw new UnsupportedByBackend('llvm', firstUseOfModule(unit, 'sql::'), `this program uses sql:: but the vendored SQLite archive is not built for the ${name} target: run compiler/backend/vendor/sqlite/build.sh${how} first`);
   }
   return [a];
 }
@@ -5034,6 +6383,37 @@ function minizSourceHash() {
   return minizSources;
 }
 const minizBuildTried = new Map();
+// WHY the last attempt to produce a vendored archive failed, kept so the refusal can say it. An
+// archive that was never built and a build that was attempted and failed used to read identically -
+// both surfaced as "no prebuilt archive" - and on 22 Dec a device job died that way while the real
+// cause was RUU_ZIG naming a zig that no longer existed. The build's own stderr is kept for the same
+// reason: the script already says what went wrong, and the compiler was throwing it away.
+const vendorBuildNotes = new Map();
+const vendorNote = (lib) => vendorBuildNotes.get(lib) ?? '';
+// THE WAY A HOST AND CROSS VENDORED ARCHIVE BUILD IS RUN. miniz and pcre2 grew this note and BearSSL
+// did not, because the fix was copied catch by catch and the third call site was left as it was - a
+// file that does the same thing two ways makes the third invisible. So the exec and the note live
+// here, and BearSSL, miniz's host and cross builds and pcre2's go through it.
+//
+// TWO BUILDS IN THIS FILE ARE OUTSIDE IT, and this comment used to claim none were:
+// minizWasmArchive and pcre2WasmArchive call execFileSync('sh', ...) directly, inside a try whose
+// catch only unlinks the temporary, so a failing wasm32-wasi archive build leaves vendorBuildNotes
+// empty and vendorRefusal has nothing to add. They do record the OTHER failure - a zig that cannot
+// be run goes through noteVendorFailure - so the gap is the build itself, not the toolchain. Say it
+// here rather than imply a coverage this helper does not have; routing them through it is a
+// behaviour change (a new note on failure) and belongs in its own change.
+function runVendorBuild(lib, argv, opts) {
+  try {
+    return execFileSync(argv[0], argv.slice(1), opts);
+  } catch (e) {
+    noteVendorFailure(lib, e.stderr ? String(e.stderr) : e.message);
+    throw e;
+  }
+}
+function noteVendorFailure(lib, message) {
+  const tail = String(message ?? '').trim().split('\n').filter(Boolean).slice(-3).join(' | ');
+  vendorBuildNotes.set(lib, tail ? ` The attempt to build it failed: ${tail}` : ' The attempt to build it failed.');
+}
 // The triple that builds this target's archive. A host build uses the host's own triple, the same
 // one sqlite's build.sh names; an Android archive is per ABI, so it is the target's own triple.
 function minizTriple(target) {
@@ -5045,7 +6425,11 @@ function minizCachedArchive(target) {
   if (minizBuildTried.has(suf)) return minizBuildTried.get(suf);
   minizBuildTried.set(suf, null);
   let zig, zigVersion;
-  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); } catch { return null; }
+  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); }
+  catch (e) {
+    noteVendorFailure('miniz', `zig could not be run (RUU_ZIG=${process.env.RUU_ZIG ?? 'unset'}, resolved ${zig ?? 'nothing'}): ${e.message}`);
+    return null;
+  }
   const name = `libminiz-${suf}.a`;
   const dirName = `miniz-${zigVersion}-${minizSourceHash()}`;
   const places = stbCacheDirs().map((d) => join(d, 'vendor', dirName));
@@ -5058,7 +6442,7 @@ function minizCachedArchive(target) {
     const tmp = join(dir, `.${name}.${process.pid}.tmp`);
     try {
       mkdirSync(dir, { recursive: true });
-      execFileSync('sh', [script, zig, minizTriple(target), tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+      runVendorBuild('miniz', ['sh', script, zig, minizTriple(target), tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
       renameSync(tmp, join(dir, name));
       minizBuildTried.set(suf, join(dir, name));
       return join(dir, name);
@@ -5082,7 +6466,11 @@ function minizWasmArchive() {
   if (minizBuildTried.has(suf)) return minizBuildTried.get(suf);
   minizBuildTried.set(suf, null);
   let zig, zigVersion;
-  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); } catch { return null; }
+  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); }
+  catch (e) {
+    noteVendorFailure('miniz', `zig could not be run (RUU_ZIG=${process.env.RUU_ZIG ?? 'unset'}, resolved ${zig ?? 'nothing'}): ${e.message}`);
+    return null;
+  }
   const name = `libminiz-${suf}.a`;
   const packaged = join(fileURLToPath(MINIZ_DIR), name);
   if (existsSync(packaged)) { minizBuildTried.set(suf, packaged); return packaged; }
@@ -5117,7 +6505,11 @@ function pcre2CachedArchive(target) {
   if (pcre2BuildTried.has(suf)) return pcre2BuildTried.get(suf);
   pcre2BuildTried.set(suf, null);
   let zig, zigVersion;
-  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); } catch { return null; }
+  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); }
+  catch (e) {
+    noteVendorFailure('PCRE2', `zig could not be run (RUU_ZIG=${process.env.RUU_ZIG ?? 'unset'}, resolved ${zig ?? 'nothing'}): ${e.message}`);
+    return null;
+  }
   const name = `libpcre2-${suf}.a`;
   const dirName = `pcre2-${zigVersion}-${pcre2SourceHash()}`;
   const places = stbCacheDirs().map((d) => join(d, 'vendor', dirName));
@@ -5130,7 +6522,7 @@ function pcre2CachedArchive(target) {
     const tmp = join(dir, `.${name}.${process.pid}.tmp`);
     try {
       mkdirSync(dir, { recursive: true });
-      execFileSync('sh', [script, zig, minizTriple(target), tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
+      runVendorBuild('PCRE2', ['sh', script, zig, minizTriple(target), tmp], { stdio: ['ignore', 'ignore', 'pipe'] });
       renameSync(tmp, join(dir, name));
       pcre2BuildTried.set(suf, join(dir, name));
       return join(dir, name);
@@ -5174,7 +6566,11 @@ function pcre2WasmArchive() {
   if (pcre2BuildTried.has(suf)) return pcre2BuildTried.get(suf);
   pcre2BuildTried.set(suf, null);
   let zig, zigVersion;
-  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); } catch { return null; }
+  try { zig = findZig(); zigVersion = String(execFileSync(zig, ['version'], { encoding: 'utf8' })).trim(); }
+  catch (e) {
+    noteVendorFailure('PCRE2', `zig could not be run (RUU_ZIG=${process.env.RUU_ZIG ?? 'unset'}, resolved ${zig ?? 'nothing'}): ${e.message}`);
+    return null;
+  }
   const name = `libpcre2-${suf}.a`;
   const packaged = join(fileURLToPath(PCRE2_DIR), name);
   if (existsSync(packaged)) { pcre2BuildTried.set(suf, packaged); return packaged; }
@@ -5227,8 +6623,8 @@ export function vendorRefusal(feature, libs, how, target) {
   const asked = target && (target.name ?? target.triple);
   const triple = target && target.triple && target.triple !== asked ? ` (zig triple ${target.triple})` : '';
   return target
-    ? `${feature} is not available for --target=${asked}${triple}: no prebuilt ${libs} archive for this target exists yet (build it with ${how}).${where} Or leave ${feature.split(' ')[0]} out.`
-    : `${feature} is not available on this machine: no ${libs} archive has been built for it (build it with ${how}).${where}`;
+    ? `${feature} is not available for --target=${asked}${triple}: no prebuilt ${libs} archive for this target exists yet (build it with ${how}).${where}${vendorNote(libs)} Or leave ${feature.split(' ')[0]} out.`
+    : `${feature} is not available on this machine: no ${libs} archive has been built for it (build it with ${how}).${where}${vendorNote(libs)}`;
 }
 // The host framebuffer shim (fb/shim_env.c), compiled once and cached on disk by the hash of its
 // source: a host build of a gfx program links it, and a person building one should not have to know
@@ -5254,7 +6650,7 @@ function hostShimObject() {
   return (SHIM_OBJ = obj);
 }
 
-function requireVendor(ll, opts, target) {
+function requireVendor(ll, opts, target, unit = null) {
   // Match call sites only: the module emits a `declare` line for every std native it imports,
   // so a bare `@name(` substring also matches programs that never call the native.
   const usesNative = (prefix) => Object.entries(STD_NATIVES).some(([k, v]) => k.startsWith(prefix) && new RegExp(`\\bcall\\s[^\\n]*@${v.c}\\(`).test(ll));
@@ -5265,16 +6661,21 @@ function requireVendor(ll, opts, target) {
   // right message, and let the build continue into the linker: a fresh checkout without the
   // archive got "ld.lld: error: undefined symbol: br_ssl_client_init_full" instead of the sentence
   // that says which script builds the archive. Every need() below was affected, BearSSL included.
-  const need = (feature, libs, how) => { throw new UnsupportedByBackend('llvm', null, vendorRefusal(feature, libs, how, target)); };
-  if (usesNative('rx::') && !pcre2Link(target, ll).length) need('regex:: (regular expressions)', 'PCRE2', 'compiler/backend/vendor/pcre2/build.sh');
-  if (usesNative('mz::') && !minizLink(target, ll).length) need('zip:: (gzip, zlib and zip archives)', 'miniz', 'compiler/backend/vendor/miniz/build.sh');
+  // A POSITION ONLY WHEN THE CALLER HAD A UNIT TO LOOK IN. requireVendor is also called from tests
+  // with the module text alone, and there is no syntax tree to search there; the refusal is still the
+  // same class with the same sentence, it simply carries no line. That was this function's behaviour
+  // before the position existed, so the third-party call shape keeps working.
+  const posOf = (prefix) => (unit ? firstUseOfModule(unit, prefix) : null);
+  const need = (feature, libs, how, prefix) => { throw new UnsupportedByBackend('llvm', posOf(prefix), vendorRefusal(feature, libs, how, target)); };
+  if (usesNative('rx::') && !pcre2Link(target, ll).length) need('regex:: (regular expressions)', 'PCRE2', 'compiler/backend/vendor/pcre2/build.sh', 'rx::');
+  if (usesNative('mz::') && !minizLink(target, ll).length) need('zip:: (gzip, zlib and zip archives)', 'miniz', 'compiler/backend/vendor/miniz/build.sh', 'mz::');
   if (usesNative('sdl3::') && !sdl3Link(target, ll).length) {
     // Host only, and the reason is the vendor's, not a missing archive: SDL3's browser target is
     // Emscripten rather than wasi and its Android build expects the NDK, so this tree has one
     // configuration and it is Linux. A cross target hears that instead of being told to run a
     // build.sh that would refuse the triple anyway.
-    if (target) throw new UnsupportedByBackend('llvm', null, `sdl:: is host-only: the vendored SDL3 has no ${target.triple} configuration (SDL3's browser target is Emscripten, not wasi, and its Android build expects the NDK - see compiler/backend/vendor/sdl3/README.md)`);
-    need('window and video (sdl::)', 'SDL3', 'compiler/backend/vendor/sdl3/build.sh');
+    if (target) throw new UnsupportedByBackend('llvm', posOf('sdl3::'), `sdl:: is host-only: the vendored SDL3 has no ${target.triple} configuration (SDL3's browser target is Emscripten, not wasi, and its Android build expects the NDK - see compiler/backend/vendor/sdl3/README.md)`);
+    need('window and video (sdl::)', 'SDL3', 'compiler/backend/vendor/sdl3/build.sh', 'sdl3::');
   }
   if (usesNative('img::') && !stbLink(target).length) need('img:: (image decoding)', 'stb_image', 'compiler/backend/vendor/stb/build.sh');
   if (usesNative('text::') && !textArchives(target).libs.length) {
@@ -5302,7 +6703,7 @@ function requireVendor(ll, opts, target) {
     try {
       opts.link = [hostShimObject()];
     } catch (e) {
-      throw new UnsupportedByBackend('llvm', null,
+      throw new UnsupportedByBackend('llvm', posOf('gfx::'),
         `this program draws through gfx::, and its framebuffer (fb/shim_env.c) could not be built here: ${e.message}. Build it yourself and pass --link=<libshimenv.a> (zig cc -O2 -mcpu=baseline -c fb/shim_env.c && ar rcs libshimenv.a shim_env.o). A program that does not touch gfx:: needs neither.`);
     }
   }
@@ -5330,8 +6731,8 @@ function keepIrOnFailure(dir) {
   return kept.length ? `; RUU_KEEP_IR kept the IR at ${kept[0]}` : `; RUU_KEEP_IR kept nothing: ${dir} held no program.ll`;
 }
 
-function crossEmit(zig, ll, target, opts, prof) {
-  if (prof.lto && (target.kind === 'android' || target.windows || target.macos)) throw new UnsupportedByBackend('llvm', null, `--lto is not supported for the ${target.name} target yet`);
+function crossEmit(unit, zig, ll, target, opts, prof) {
+  if (prof.lto && (target.windows || target.macos)) throw new BackendEnvironmentRefusal('llvm', `--lto is not supported for the ${target.name} target yet`);
   const dir = mkdtempSync(join(tmpdir(), 'ruu-cross-'));
   const run = (args, maxLines = 12) => {
     try {
@@ -5340,7 +6741,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       const le = linkError(e, opts, target);
       if (le !== e) throw le;
       const err = String(e.stderr ?? e.message).split('\n').filter((l) => !/overriding the module target triple|warning generated/.test(l)).slice(0, maxLines).join('\n');
-      throw new UnsupportedByBackend('llvm', null, `cross-compiling for ${target.triple} failed: ${err.trim()}${keepIrOnFailure(dir)}`);
+      throw new BackendEnvironmentRefusal('llvm', `cross-compiling for ${target.triple} failed: ${err.trim()}${keepIrOnFailure(dir)}`);
     }
   };
   try {
@@ -5353,7 +6754,7 @@ function crossEmit(zig, ll, target, opts, prof) {
     let rt = fsDefines(opts) + netDefines(opts, ll) + capDefines(opts) + vendorDefines(target, ll) + RUU_RT_C;
     if (target.kind === 'android') {
       const cls = opts.jniClass ?? 'dev.ruu.Program';
-      if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(cls)) throw new UnsupportedByBackend('llvm', null, `--jni-class '${cls}' is not a Java class name`);
+      if (!/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(cls)) throw new BackendEnvironmentRefusal('llvm', `--jni-class '${cls}' is not a Java class name`);
       // The bridge goes in before the JNI entries: JNI_OnLoad is what caches the JavaVM and the
       // wrapper class, and androidapi needs it whether or not the program draws anything.
       rt += "\n" + ANDROID_BRIDGE_C;
@@ -5381,13 +6782,13 @@ function crossEmit(zig, ll, target, opts, prof) {
       writeFileSync(join(dir, 'exports.map'), `{ global: ${exported} local: *; };\n`);
       target.jni = { cls, sym };
     } else if (opts.androidGfx) {
-      throw new UnsupportedByBackend('llvm', null, '--android-gfx only applies to an Android target (--target=aarch64-linux-android or x86_64-linux-android)');
+      throw new BackendEnvironmentRefusal('llvm', '--android-gfx only applies to an Android target (--target=aarch64-linux-android or x86_64-linux-android)');
     }
     const rtSrcX = Buffer.from(rt, 'utf8');
     // 32-bit targets have no __int128, and the runtime's checked arithmetic and decimals
     // use it. clang's _BitInt(128) is the same 128-bit integer on every target (C23), so
     // the runtime is compiled with __int128 spelled as that.
-    const sqlLibs = sqliteLink(target, ll);
+    const sqlLibs = sqliteLink(unit, target, ll);
     const minizLibs = minizLink(target, ll);
     const pcre2Libs = pcre2Link(target, ll);
     const defs = [
@@ -5423,7 +6824,9 @@ function crossEmit(zig, ll, target, opts, prof) {
     const rtDirX = rtCacheDir(zig, ['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, '-c', '<rt>/ruu_rt.c', '-o', '<rt>/ruu_rt.o'], rtSrcX, includeRoots(target.kind === 'android' ? ANDROID_RUNTIME_INCLUDE_ROOTS : RUNTIME_INCLUDE_ROOTS));
     const rtObjX = join(rtDirX, 'ruu_rt.o');
     const rtTmpX = join(rtDirX, `ruu_rt.${process.pid}.o`);
-    run(['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, '-c', join(rtDirX, 'ruu_rt.c'), '-o', rtTmpX]);
+    // --lto compiles the runtime to bitcode as well, so the linker optimizes the program and the
+    // runtime together: on Android the .so is the whole of the app's code, so that is where LTO pays.
+    run(['cc', ...cflags, ...tlsFlags, ...defs, prof.optFlag, ...(prof.lto ? ['-flto'] : []), '-c', join(rtDirX, 'ruu_rt.c'), '-o', rtTmpX]);
     renameSync(rtTmpX, rtObjX);
     try { unlinkSync(join(rtDirX, `claim.${process.pid}`)); } catch {}
     let outName, files;
@@ -5462,7 +6865,7 @@ function crossEmit(zig, ll, target, opts, prof) {
       // names text:: does not carry FreeType and HarfBuzz.
       const textLibs = textLink(target, ll);
       try {
-        run([textLibs.length ? 'c++' : 'cc', '-target', target.triple, '-ffreestanding', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-fPIC', 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibs, ...sqlLibs, ...minizLibs, ...pcre2Libs, '-Wl,--no-as-needed', ...androidLibs, // by path: `-lc` would make zig look for a libc it lacks
+        run([textLibs.length ? 'c++' : 'cc', '-target', target.triple, '-ffreestanding', '-shared', '-nostdlib', '-rtlib=compiler-rt', '-fPIC', ...(prof.lto ? ['-flto'] : []), 'program.o', rtObjX, ...opts.link, ...bearsslLink(opts, target, ll), ...stbLink(target), ...textLibs, ...sqlLibs, ...minizLibs, ...pcre2Libs, '-Wl,--no-as-needed', ...androidLibs, // by path: `-lc` would make zig look for a libc it lacks
           // with real NDK stubs every reference must resolve at link time; --no-undefined makes
           // an unexported bionic symbol a build error instead of a dlopen failure on the phone
           ...(strictLink ? ['-Wl,--no-undefined'] : []),
@@ -5617,6 +7020,12 @@ export class Generator {
         if (drop.has(i)) return;
         const t = sig.params[i]?.ty;
         if (!t || t.k !== 'named' || t.kind !== 'struct') return;
+        // A VEC IS NOT A PLAIN STRUCT, and this rule frees the OUTER block only - which for a Vec is
+        // its header, leaving the buffer behind. That half-free is wrong on its own terms, whether or
+        // not anything else is broken, so this rule refuses a Vec outright and leaves it to the Vec
+        // rule above. Measured before this: 1.00 block / 24.0 B a call for a body that reads its Vec
+        // parameter through a borrow, tests/vec_param_drop/borrow_*.ruu.
+        if (isVecTy(t)) return;
         // The same guard the Let rules use: only field reads, or passed by value to a callee
         // that drops that parameter without the read being an $owned move. Strictness here was
         // measured to leak (probe h5): inner frees the copy, nobody frees the original.
@@ -5700,9 +7109,19 @@ export class Generator {
         if (this.wasm) throw new UnsupportedByBackend('llvm', f, `extern "C" function '${f.name}' cannot run in a wasm module: wasm cannot call C libraries (build with the native or android llvm backend)`);
         this.cExterns.push(f);
         const prim = (n) => ({ k: 'prim', name: n });
-        for (const n of [...f.extern.params, f.extern.ret]) if (typeof n === 'string' && n.startsWith('struct:')) this.cStructType(n.slice(7));
-        const cp = f.extern.params.map((n) => ({ lty: n === 'string' || n.startsWith('callback:') || n.startsWith('struct:') ? 'ptr' : n === 'bool' ? 'i1' : n.startsWith('float') ? 'double' : 'i64', ty: n.startsWith('callback:') ? { k: 'fn' } : n.startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(7) } : prim(n) }));
-        this.fnTypes.set(f.name, { name: f.name, ret: { lty: f.extern.ret === 'unit' ? 'void' : f.extern.ret === 'bool' ? 'i1' : f.extern.ret === 'string' ? 'ptr' : f.extern.ret.startsWith('float') ? 'double' : 'i64', ty: f.extern.ret === 'unit' ? { k: 'unit' } : prim(f.extern.ret) }, params: cp, cabi: f.extern });
+        for (const n of [...f.extern.params, f.extern.ret]) {
+          const t = typeof n === 'string' && n.startsWith('out:') ? n.slice(4) : n;
+          if (typeof t === 'string' && t.startsWith('struct:')) this.cStructType(t.slice(7));
+        }
+        const cp = f.extern.params.map((n) => ({
+          lty: n === 'string' || n === 'bytes' || n === 'bytesptr' || n === 'zstr' || n.startsWith('out:') || n.startsWith('callback:') || n.startsWith('struct:') ? 'ptr' : n === 'bool' ? 'i1' : n.startsWith('float') ? 'double' : 'i64',
+          ty: n === 'zstr' ? { k: 'prim', name: 'string' }
+            : n.startsWith('out:') ? { k: 'ref', mut: true, inner: n.slice(4).startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(11) } : prim(n.slice(4)) }
+            : n.startsWith('callback:') ? { k: 'fn' }
+            : n.startsWith('struct:') ? { k: 'named', kind: 'struct', name: n.slice(7) }
+            : prim(n),
+        }));
+        this.fnTypes.set(f.name, { name: f.name, ret: { lty: f.extern.ret === 'unit' ? 'void' : f.extern.ret === 'bool' ? 'i1' : (f.extern.ret === 'string' || f.extern.ret === 'cstr' || f.extern.ret.startsWith('bytes:')) ? 'ptr' : f.extern.ret.startsWith('float') ? 'double' : 'i64', ty: f.extern.ret === 'unit' ? { k: 'unit' } : f.extern.ret === 'cstr' ? { k: 'prim', name: 'string' } : f.extern.ret.startsWith('bytes:') ? { k: 'prim', name: 'bytes' } : prim(f.extern.ret) }, params: cp, cabi: f.extern });
         continue;
       }
       if (f.extern && !this.wasmExports) throw new UnsupportedByBackend('llvm', f, 'extern JS functions need a host: build with --backend=wasm (host imports) or --backend=js; the native llvm backend has none');
@@ -5818,7 +7237,7 @@ export class Generator {
       'attributes #99 = { noinline "wasm-export-name"="ruu_main" }',
     ].join('\n') : null;
     return hoistStackSlots([
-      '; Compiled from Ruu by the ruu llvm backend.',
+      `; Compiled from Ruu by the ruu ${this.wasm ? 'wasm' : 'llvm'} backend.`,
       ...(this.cStructTypes ? [...this.cStructTypes.values()].map((t) => t.def) : []),
       ...this.decls(),
       ...((this.exportList.length || this.externList.length) ? ['declare void @ruu_rt_flush()'] : []),
@@ -5896,8 +7315,18 @@ export class Generator {
 
   // A static thunk that lets a top-level Ruu fn cross an extern "C" call as a plain C
   // function pointer. spec is '<params>:<ret>' from the checker (scalars and string; a string
-  // parameter arrives as (pointer, byte length), the same convention as an extern "C"
-  // argument, and is borrowed: valid for the duration of the call, never freed by Ruu).
+  // parameter arrives as (pointer, byte length), the same convention as an extern "C" argument).
+  //
+  // THE STRING IS COPIED, NOT BORROWED, and this comment said the opposite for as long as it
+  // existed. The thunk calls ruu_rt_c_strn to build an owned NUL-terminated Ruu string - the C
+  // buffer need not be NUL-terminated and must not be used after the call - and hands that copy to
+  // the callback, which may keep it. docs/C_ABI.md has described this correctly since it was
+  // written; the comment was the one that was wrong. Nothing released the copy when the callback
+  // only read it: 1.00 block / 9.0 B a crossing, measured on tests/callback_string_copy/read_*.ruu.
+  // So the copy is freed here after the call, and ONLY when the callback's body provably keeps
+  // nothing of the parameter (stringParamNotKept, the same predicate the parameter-drop pass uses).
+  // A callback that stores the string owns it instead, and freeing it here would free a block the
+  // program kept - the keep case in tests/callback_string_copy/keep.ruu is that assertion.
   cThunk(name, fsig, spec, loc, node) {
     this.cThunks = this.cThunks ?? new Map();
     if (this.cThunks.has(name)) {
@@ -5915,6 +7344,7 @@ export class Generator {
     const cpt = (n) => n === 'string' ? ['ptr', lenT] : n === 'bool' ? ['i8 zeroext'] : /^u?int(8|16)$/.test(n) ? [`i${w(n)} ${n.startsWith('u') ? 'zeroext' : 'signext'}`] : /^u?int32$/.test(n) ? ['i32'] : /^u?int64$/.test(n) ? ['i64'] : n === 'float32' ? ['float'] : ['double'];
     const lines = ['entry:'];
     const args = [];
+    const strCopies = [];
     let ai = 0;
     cparams.forEach((n, i) => {
       const a = `%a${ai}`;
@@ -5924,6 +7354,7 @@ export class Generator {
         let lenV = `%a${ai + 1}`;
         if (this.ptr32) { lines.push(`  %w${i} = zext i32 %a${ai + 1} to i64`); lenV = `%w${i}`; }
         lines.push(`  %s${i} = call ptr @ruu_rt_c_strn(ptr ${a}, i64 ${lenV}, ptr ${loc})`);
+        strCopies.push(`%s${i}`);
         args.push(`ptr %s${i}`); ai += 2; return;
       }
       ai++;
@@ -5937,10 +7368,24 @@ export class Generator {
     });
     const rl = fsig.ret.lty;
     const call = `@${fsig.name}(${args.join(', ')})`;
+    // The copies this thunk built, released after the call unless the callback keeps them.
+    const freeCopies = (() => {
+      const g = this.g ?? this;
+      const decl = g.fnByName?.get(name);
+      if (!decl || !strCopies.length) return [];
+      const strNames = [];
+      (decl.params ?? []).forEach((p, i) => { if (typeName(fsig.params?.[i]?.ty) === 'string') strNames.push(p.name); });
+      const out = [];
+      strCopies.forEach((slot, k) => {
+        const pn = strNames[k];
+        if (pn && stringParamNotKept(g, decl, pn)) out.push(`  call void @ruu_rt_free(ptr ${slot})`);
+      });
+      return out;
+    })();
     let rt, rattr;
-    if (cret === 'unit') { lines.push(`  call void ${call}`, '  ret void'); rt = 'void'; rattr = ''; }
+    if (cret === 'unit') { lines.push(`  call void ${call}`, ...freeCopies, '  ret void'); rt = 'void'; rattr = ''; }
     else {
-      lines.push(`  %r = call ${rl} ${call}`);
+      lines.push(`  %r = call ${rl} ${call}`, ...freeCopies);
       if (cret === 'bool') { lines.push('  %rr = zext i1 %r to i8'); rt = 'i8'; rattr = 'zeroext '; lines.push('  ret i8 %rr'); }
       else if (cret === 'float32') { lines.push('  %rr = fptrunc double %r to float'); rt = 'float'; rattr = ''; lines.push('  ret float %rr'); }
       else if (cret === 'float64') { rt = 'double'; rattr = ''; lines.push('  ret double %r'); }
@@ -6082,15 +7527,19 @@ export class Generator {
     return uniq.map((f) => {
       const ext = (n) => (n === 'bool' ? 'zeroext i8' : n === 'string' ? 'ptr' : n.startsWith('struct:') ? (this.cStructTypes.get(n.slice(7).replace(/[^A-Za-z0-9_]/g, '_')).size > 16 ? 'void' : this.cStructType(n.slice(7))) : /^u?int(8|16)$/.test(n) ? `${n.startsWith('u') ? 'zeroext' : 'signext'} i${n.replace(/\D/g, '')}` : /^u?int32$/.test(n) ? 'i32' : /^u?int64$/.test(n) ? 'i64' : n === 'float32' ? 'float' : 'double');
       const pext = (n) => { const e = ext(n); const m = /^(zeroext|signext) (i\d+)$/.exec(e); return m ? `${m[2]} ${m[1]}` : e; };
-      const sret = typeof f.extern.ret === 'string' && f.extern.ret.startsWith('struct:') && this.cStructTypes.get(f.extern.ret.slice(7).replace(/[^A-Za-z0-9_]/g, '_')).size > 16;
+      // The struct's layout is read ONCE: the sret test and the align in the emitted parameter text
+      // are the same lookup, and reading it twice let a miss reach the parameter list as "undefined".
+      const sretInfo = typeof f.extern.ret === 'string' && f.extern.ret.startsWith('struct:') ? this.cStructTypes.get(f.extern.ret.slice(7).replace(/[^A-Za-z0-9_]/g, '_')) : null;
+      const sret = !!sretInfo && sretInfo.size > 16;
       const params = f.extern.params.flatMap((n) => (n === 'string' ? ['ptr', this.ptr32 ? 'i32' : 'i64'] : n.startsWith('callback:') ? ['ptr'] : n.startsWith('struct:') ? [this.cStructParam(n.slice(7))] : [pext(n)]));
-      if (sret) params.unshift(`ptr sret(${this.cStructType(f.extern.ret.slice(7))}) align ${this.cStructTypes.get(f.extern.ret.slice(7).replace(/[^A-Za-z0-9_]/g, '_')).align}`);
+      if (sret) params.unshift(`ptr sret(${this.cStructType(f.extern.ret.slice(7))}) align ${sretInfo.align}`);
       return `declare ${f.extern.ret === 'unit' ? 'void' : ext(f.extern.ret)} @${this.cSym(f.name)}(${params.join(', ')})`;
     });
   }
 
   decls() {
     return [
+      'declare ptr @llvm.threadlocal.address.p0(ptr)',
       'declare ptr @ruu_rt_alloc(i64)',
       'declare void @ruu_rt_closure_free(ptr)',
       'declare void @ruu_rt_set_args(i32, ptr)',
@@ -6098,6 +7547,8 @@ export class Generator {
       'declare i64 @ruu_rt_c_strlen(ptr)',
       'declare i1 @ruu_rt_c_bool(i64, ptr, i32, i32)',
       'declare ptr @ruu_rt_c_str(ptr, ptr, i32, i32)',
+      'declare ptr @ruu_rt_c_str_copy(ptr, ptr, i32, i32)',
+      'declare ptr @ruu_rt_c_bytes(ptr, i64, i32, ptr, i32, i32)',
       'declare ptr @ruu_rt_c_strn(ptr, i64, ptr, i32, i32)',
       'declare i1 @ruu_rt_c_bool_arg(i64, ptr, i32, i32)',
       'declare i1 @ruu_rt_c_bool_field(i64, ptr, i32, i32)',
@@ -6223,13 +7674,91 @@ export class Generator {
 
   globalConst(it) {
     const v = literalOf(it.value);
+    // The resolved type lives in the checker's env; `it.ty` is still the syntax node here, so an
+    // array constant is recognised by the env's answer and not by `it.ty.k`.
+    const arrTy = it.ty && it.ty.k === 'array' ? it.ty : (this.env?.consts?.get(it.name) ?? null);
+    if (!v && it.value?.type === 'ArrayLit' && arrTy && arrTy.k === 'array') return this.constArray(it);
     if (!v) throw new UnsupportedByBackend('llvm', it, `const '${it.name}' is not a literal; only literal const values are in the llvm backend yet`);
     if (v.lty === 'ptr') this.consts.set(it.name, new V('ptr', this.stringGlobal(v.text), 'string', it.value.ty));
     else this.consts.set(it.name, v);
   }
 
+  // A CONST WHOSE VALUE IS A TABLE, which is what a comptime constant of a fixed-size array type
+  // becomes: the interpreter bakes the computed sequence into an array literal, and this emits it.
+  //
+  // NO RUNTIME INITIALIZER, because the layout is already the layout. A `[T; N]` value in this
+  // backend is a flat block of N eight-byte slots (the ArrayLit case allocates `len * 8` and
+  // storeSlot writes one slot per element), and a read is `getelementptr i8` plus a load of the
+  // element's own type at that offset. So the table is a private constant block of the same N slots
+  // and the const is a pointer to it; the read path is untouched and there is nothing to run at
+  // start-up.
+  //
+  // EVERY SLOT IS AN i64 whatever the element type is. That is the one detail that cannot be got
+  // wrong quietly: a `[N x i1]` initializer is N BYTES and a `[N x ptr]` one is 4N on a 32-bit
+  // target, while every load expects eight-byte strides - so the first element would read correctly
+  // and every one after it would read the wrong slot. A string's slot holds the pointer's bits, a
+  // double's slot its bit pattern, and the existing loads read each back correctly.
+  constArray(it) {
+    // The RESOLVED type, not the syntax node: `it.ty` here is still `{ type: 'ArrayType', elem, len }`
+    // and the checker's resolved form - `{ k: 'array', len, elem }` - is what the interpreter's own
+    // table branch reads out of the env, so the two agree on the same object rather than on two
+    // spellings of it.
+    const ty = it.ty && it.ty.k === 'array' ? it.ty : (this.env?.consts?.get(it.name) ?? null);
+    if (!ty || ty.k !== 'array') throw new UnsupportedByBackend('llvm', it, `const '${it.name}' is an array constant whose type is not resolved here`);
+    const elems = it.value.elems ?? [];
+    const len = Number(ty.len);
+    if (!Number.isFinite(len)) throw new UnsupportedByBackend('llvm', it, `const '${it.name}' is an array whose length is not known here`);
+    if (elems.length !== len) throw new UnsupportedByBackend('llvm', it, `const '${it.name}' has ${elems.length} elements and its type wants ${len}: a table is baked at the length it declares`);
+    const elem = ty.elem;
+    const elemName = typeName(elem) ?? '';
+    if (isWideTy(elem)) throw new UnsupportedByBackend('llvm', it, `a const array of ${elemName} is not in the llvm backend yet: a table slot is 8 bytes here`);
+    const parts = elems.map((el, i) => {
+      const why = (what) => new UnsupportedByBackend('llvm', el, `element ${i} of the const '${it.name}' ${what}`);
+      if (el.type === 'StringLit') {
+        if (elemName !== 'string') throw why(`is a string literal and the array's element type is ${elemName}`);
+        // WASM CANNOT EXPRESS THIS, and it says so rather than emitting IR clang rejects: a pointer
+        // in a static initializer needs `ptrtoint (ptr @.str to i64)`, which the wasm backend refuses
+        // with "unsupported expression in static initializer". The llvm target accepts it and becomes
+        // a relocation, so a table of strings works there. Refused by name here instead of at the
+        // compiler's error message, and the message names what does work.
+        if (this.wasm) throw new UnsupportedByBackend('llvm', it, `a const table of strings is not in the wasm backend yet: a pointer cannot go into a static initializer there, so use a table of numbers, bools or floats`);
+        return `i64 ptrtoint (ptr ${this.stringGlobal(el.value)} to i64)`;
+      }
+      if (el.type === 'NoneLit' || (el.ty && el.ty.k === 'opt')) throw why('is an optional, and a table of optionals is not in the llvm backend yet');
+      const v = literalOf(el);
+      if (!v) throw why('is not a literal, and a table is baked into the program as literals');
+      if (v.lty === 'i128') throw why('is a 128-bit integer, and a table slot is 8 bytes here');
+      if (v.lty === 'double') {
+        // literalOf gives the bits of the double inside a bitcast expression, which is not valid in
+        // an initializer. The slot holds those same 8 bytes, so the bits go in directly.
+        const m = /^bitcast \(i64 (-?\d+) to double\)$/.exec(v.text);
+        if (!m) throw why('is a float this backend cannot write as a constant');
+        return `i64 ${BigInt.asIntN(64, BigInt(m[1])).toString()}`;
+      }
+      if (v.lty === 'i1') return `i64 ${v.text === '1' ? '1' : '0'}`;
+      return `i64 ${v.text}`;
+    });
+    const name = this.mangle('@.arr', it.name);
+    this.globals.push(`${name} = private unnamed_addr constant [${len} x i64] [${parts.join(', ')}]`);
+    this.consts.set(it.name, new V('ptr', name, null, ty));
+  }
+
   mangle(prefix, name) {
     return `${prefix}_${String(name).replace(/[^A-Za-z0-9_]/g, (c) => `$${c.charCodeAt(0).toString(16)}`)}`;
+  }
+
+  // A NAME PAIR AS ONE KEY, where two pairs can never produce the same string. A struct may be
+  // module-qualified - a struct `B` in module `A` is named "A::B" - and so may a trait, so
+  // `vt_${struct}::${trait}` spelled two different pairs the same way: `impl C for A::B` (struct
+  // "A::B", trait "C") and `impl B::C for A` (struct "A", trait "B::C") both keyed `vt_A::B::C`.
+  // The second pair then hit the first pair's memo entry, got its vtable global back, and called
+  // the first pair's method: measured on a three-file program, llvm and wasm printed the wrong
+  // line where the interpreter and js printed the right one. Length-prefixing each part makes the
+  // separator part of the length rather than part of the name, so no name can be read as two
+  // parts and no pair can collide with another - a rule that holds for name forms nobody has
+  // written yet, which escaping a fixed set of characters would not.
+  nameKey(parts) {
+    return keyFromParts(parts);
   }
 
   reg() { return `%t${++this.n}`; }
@@ -6237,10 +7766,8 @@ export class Generator {
 
   // A UTF-8 string literal as a private global, escaped the way LLVM's c"..." form wants.
   stringGlobal(s) {
-    // Strings are NUL-terminated C strings here, so a literal with an embedded NUL would be silently
-    // cut short (and an fs path built from it would name a different file). Refuse it, as
-    // io::read_line and fs::read_text already refuse NUL input.
-    if (s.includes('\0')) throw new UnsupportedByBackend('llvm', null, 'a string literal holds a NUL byte (\\u{0}), which a string cannot hold in the llvm and wasm backends');
+    // A literal holding a NUL never reaches a backend: compiler/lexer/lexer.js refuses it with E0400
+    // on every backend, because the rule is about the source text rather than about this backend.
     const hit = this.strings.get(s);
     if (hit) return hit;
     const bytes = Buffer.from(s, 'utf8');
@@ -6327,13 +7854,18 @@ export class Generator {
       const subst = this.substFor(item, name);
       fields = item.fields.map((f) => ({ name: f.name, ty: this.resolveSyntax(f.ty, subst) }));
     } else {
-      throw new UnsupportedByBackend('llvm', null, `no struct named '${name}' is known to the llvm backend`);
+      throw new BackendRefusal(`no struct named '${name}' is known to the llvm backend`);
     }
     for (const f of fields) {
       if (!f.ty || !llvmType(f.ty)) throw new UnsupportedByBackend('llvm', item, `field '${f.name}' of '${name}' has a type this backend cannot represent (${describeType(f.ty)})`);
-      // A trait object stored inside an aggregate needs field-write coercion and
-      // per-field clone, which this backend does not lower yet: refuse, never store a
-      // raw struct pointer where a fat block is expected.
+      // A TRAIT OBJECT STORED INSIDE AN AGGREGATE IS NOT REFUSED HERE, and the line above is not
+      // that refusal: llvmType answers 'ptr' for a dyn field, so this loop accepts it. Where it
+      // actually goes depends on which helper the field is used through, and the three do not agree:
+      // makeEq refuses it outright ('comparing trait objects is not in the llvm backend yet'),
+      // makeClone has a path for it (a dyn slot clones its payload through the vtable,
+      // dynCloneName), and makeTos has none - printing such a field falls through to tosValue with a
+      // bare pointer and no vtable dispatch. So the honest statement is that the field is stored
+      // raw and the behaviour is per-helper, not that this backend refuses it.
     }
     const info = { name, fields, invariants: item?.invariants ?? [], node: item ?? null };
     this.structInfoMemo.set(name, info);
@@ -6353,7 +7885,7 @@ export class Generator {
       const subst = this.substFor(item, name);
       variants = item.variants.map((v) => ({ name: v.name, types: v.fields.map((f) => this.resolveSyntax(f, subst)) }));
     } else {
-      throw new UnsupportedByBackend('llvm', null, `no enum named '${name}' is known to the llvm backend`);
+      throw new BackendRefusal(`no enum named '${name}' is known to the llvm backend`);
     }
     for (const v of variants) {
       for (const t of v.types) {
@@ -6499,7 +8031,7 @@ export class Generator {
   dynCloneName(traitName) {
     return this.helper(`dynclone_${traitName}`, (fname) => {
       const methods = this.env?.traitSigs?.get?.(traitName);
-      if (!methods) throw new UnsupportedByBackend('llvm', null, `copying a '${traitName}' trait object is not in the llvm backend yet`);
+      if (!methods) throw new BackendRefusal(`copying a '${traitName}' trait object is not in the llvm backend yet`);
       const f = new LLFn(this);
       const vt = f.reg();
       f.ins(`  ${vt} = load ptr, ptr %v`);
@@ -6533,11 +8065,12 @@ export class Generator {
   // The vtable global for a (struct, trait) pair: one fn pointer per trait method, in
   // trait-declaration order. Impl methods point at their compiled bodies; a method the
   // struct does not override points at a compiled default (see defaultMethodFn).
-  vtableGlobal(structName, traitName, node) {
-    const key = `vt_${structName}::${traitName}`;
+  vtableGlobal(structName, traitName, node, payloadTy = null) {
+    const pair = this.nameKey([structName, traitName]);
+    const key = `vt_${pair}`;
     const hit = this.helperMemo.get(key);
     if (hit) return hit;
-    const gname = this.mangle('ruuv', `${structName}::${traitName}`);
+    const gname = this.mangle('ruuv', pair);
     // Memoize before emitting: a default body can dispatch back through this vtable.
     this.helperMemo.set(key, gname);
     const methods = this.env?.traitSigs?.get?.(traitName);
@@ -6551,7 +8084,10 @@ export class Generator {
     }
     // The last slot is the payload clone function, used when a by-value trait object
     // is copied (value semantics); dynClone loads it at index methods.size.
-    entries.push(`ptr @${this.at(node, () => this.cloneName({ k: 'named', kind: 'struct', name: structName }))}`);
+    // The payload clone is a clone of the payload's OWN type: a struct for a struct impl, and the
+    // primitive itself for `impl Show for int32`, which is why the type is passed in rather than
+    // reconstructed from the name.
+    entries.push(`ptr @${this.at(node, () => this.cloneName(payloadTy ?? { k: 'named', kind: 'struct', name: structName }))}`);
     this.globals.push(`@${gname} = private unnamed_addr constant [${entries.length} x ptr] [${entries.join(', ')}]`);
     return gname;
   }
@@ -6562,7 +8098,7 @@ export class Generator {
   // receives; method calls on self then dispatch through the vtable, which is what the
   // interpreter's late binding does.
   defaultMethodFn(structName, traitName, mname, msig) {
-    const key = `dm_${structName}::${traitName}::${mname}`;
+    const key = `dm_${this.nameKey([structName, traitName, mname])}`;
     const hit = this.helperMemo.get(key);
     if (hit) return hit;
     const fname = this.mangle('ruud', key);
@@ -6585,6 +8121,7 @@ export class Generator {
     sub.ins(`  store ptr %p_self, ptr ${da}`);
     sub.bindLocal('self', new V('ptr', blk, null, selfTy));
     rest.forEach((p, i) => sub.bindLocal(p.name, new V(paramLtys[i], `%p_${p.name}`, typeName(p.ty), p.ty)));
+    rest.forEach((p) => { if (isWindowParamTy(p.ty)) { sub.windowLen ??= new Map(); sub.windowLen.set(p.name, `%n_${p.name}`); } });
     sub.enterCall(msig.node);
     sub.body(msig.node.body);
     if (!sub.terminated) {
@@ -6593,8 +8130,9 @@ export class Generator {
     }
     sub.blocks.push(`${sub.curLabel}:`);
     sub.blocks.push(...sub.cur);
-    const paramsText = ['ptr %p_self', ...rest.map((p, i) => `${paramLtys[i]} %p_${p.name}`)].join(', ');
-    this.helpers.push(`define ${retLty} @${fname}(${paramsText}) {\n${sub.blocks.join('\n')}\n}`);
+    const paramsText = ['ptr %p_self', ...rest.map((p, i) => `${paramLtys[i]} %p_${p.name}`),
+      ...rest.filter((p, i) => isWindowParamTy(p.ty)).map((p) => `i64 %n_${p.name}`)].join(', ');
+    this.helpers.push(`define ${retLty} @${fname}(${paramsText}) {\n${sub.finishText()}\n}`);
     return fname;
   }
 
@@ -6614,19 +8152,41 @@ export class Generator {
     return this.helper(`${deep ? 'dclone' : 'clone'}_${typeKey(ty)}`, (fname) => this.makeClone(fname, ty, deep));
   }
 
+  // True when a value of this type owns a block through a field, so a copy of it must duplicate
+  // that field to own what the element descriptor frees. Only structs can: a string or bytes
+  // field is a pointer to a character block the value does not own until something copies it.
+  ownsBlockField(ty, depth = 0) {
+    if (!ty || depth > 4) return false;
+    if (ty.k === 'prim' && (ty.name === 'string' || ty.name === 'bytes')) return true;
+    if (!(ty.k === 'named' && ty.kind === 'struct')) return false;
+    let info;
+    try { info = this.structInfo(ty.name); } catch { return false; }
+    return info.fields.some((f) => this.ownsBlockField(f.ty, depth + 1));
+  }
+
   invName(structName) {
     return this.helper(`inv_${structName}`, (fname) => this.makeInv(fname, structName));
   }
 
   // Renders one slot of a value: how a field, payload or element becomes a string.
   tosSlot(f, ptrText, offset, ty) {
-    if (ty && ty.k === 'unit') return this.stringGlobal('()'); // the payload of Ok(()) has no slot
-    if (ty && ty.k === 'never') return this.stringGlobal('never'); // uninhabited: the variant holding it can never exist
+    if (ty && ty.k === 'unit') return { text: this.stringGlobal('()'), owned: false }; // the payload of Ok(()) has no slot
+    if (ty && ty.k === 'never') return { text: this.stringGlobal('never'), owned: false }; // uninhabited: the variant holding it can never exist
     const lty = llvmType(ty);
     const addr = slotAddr(f, ptrText, offset, ty);
     const val = f.reg();
     f.ins(`  ${val} = load ${lty}, ptr ${addr}`);
-    return this.tosValue(f, val, lty, ty);
+    return { text: this.tosValue(f, val, lty, ty), owned: this.tosValueOwned(lty, ty) };
+  }
+
+  // What tosValue hands back: the value's own pointer (a string field, a secure_id) or a block it
+  // built. A built block is the chain's to free - nothing else holds it - and a borrowed one is the
+  // value's, so freeing it here is a double free. Read off the same ladder tosValue walks.
+  tosValueOwned(lty, ty) {
+    if (lty !== 'ptr') return true; // every scalar arm formats into a fresh block
+    const tn = typeName(ty);
+    if (tn === 'string' || tn === 'secure_id') return false;
+    return true; // bytes to hex, opt, vec, dec, and the struct/enum/tuple/array helpers all build
   }
 
   tosValue(f, valText, lty, ty) {
@@ -6690,29 +8250,87 @@ export class Generator {
   }
 
   concatChain(f, parts) {
-    let acc = null, accIsConcat = false;
+    // A part is either a literal (a global, borrowed) or { text, owned } from tosSlot. The chain
+    // frees every owned part once the concat that consumed it has copied it, and every concat
+    // result once the next concat has copied that: a field's to_string used to be allocated inside
+    // the helper and left to nobody, which is what made `to_string(P { a: 7, b: 8 })` leak two
+    // blocks a call before the returned string was even considered.
+    let acc = null, accOwned = false;
     for (const p of parts) {
-      const operand = typeof p === 'string' && p.startsWith('@lit:') ? this.stringGlobal(p.slice(5)) : p;
-      if (acc === null) { acc = operand; continue; }
+      const operand = typeof p === 'string'
+        ? (p.startsWith('@lit:') ? this.stringGlobal(p.slice(5)) : p)
+        : p.text;
+      const owned = typeof p === 'string' ? false : !!p.owned;
+      if (acc === null) { acc = operand; accOwned = owned; continue; }
       const r = f.reg();
       f.ins(`  ${r} = call ptr @ruu_rt_concat(ptr ${acc}, ptr ${operand})`);
-      if (accIsConcat) f.ins(`  call void @ruu_rt_free(ptr ${acc})`); // a previous concat result, private to this chain
-      acc = r; accIsConcat = true;
+      if (accOwned) f.ins(`  call void @ruu_rt_free(ptr ${acc})`); // a previous concat result or field block, private to this chain
+      if (owned) f.ins(`  call void @ruu_rt_free(ptr ${operand})`);
+      acc = r; accOwned = true;
+    }
+    // A CHAIN OF ONE PART BUILT NOTHING, so it must hand back a copy rather than the literal itself.
+    // The caller marks a tos result fresh and a consumer frees it, and a single-part chain's "result"
+    // is the address of a private constant: freeing that is `memory access out of bounds` on wasm and
+    // nothing at all on the other backends. Measured on conformance/programs/adv2_b10_interp_nested.ruu
+    // (`to_string(E::A)`, a variant with no payloads, is exactly this shape) - it aborted at 308ee5cc
+    // and passes with this line. A dup keeps the contract the call site relies on - every tos helper
+    // hands back a block - without adding a concat for a string that has nothing to join.
+    // THE PREDICATE IS accOwned, NOT THE OLD accIsConcat. This commit renamed the accumulator's
+    // "is it a concat" flag to "is it a block we own" and main grew this block in between, still
+    // reading the old name: the merge kept both and the generator threw `accIsConcat is not defined`
+    // on the FIRST struct to_string it was asked to build, while the pre-send ownership check passed
+    // because no row in its set formats a struct. accOwned is also the truer test of the two: a
+    // single-part chain hands back a literal (not owned, so dup it) or a block this chain owns
+    // (owned, so hand it back rather than copy it and leak the original). With tosChain padding a
+    // singleton to two parts no tos helper reaches this line at all; it stays for a direct caller.
+    if (!accOwned) {
+      const dup = f.reg();
+      f.ins(`  ${dup} = call ptr @ruu_rt_str_dup(ptr ${acc})`);
+      return dup;
     }
     return acc;
+  }
+
+  // The to_string contract is a block the caller owns. A chain of one part is that part itself,
+  // and for a struct with no fields or a variant with no payload that part is a global literal:
+  // `to_string(Z { })` handed back the address of @.str, which nothing frees today only because
+  // the reads-only proof refuses `let s = to_string(z)`. One empty part makes the concat real, so
+  // the result is a block either way and the text is unchanged.
+  tosChain(f, parts) {
+    return this.concatChain(f, parts.length === 1 ? [...parts, '@lit:'] : parts);
   }
 
   makeTos(fname, ty) {
     const f = new LLFn(this);
     if (ty.k === 'named' && ty.kind === 'struct') {
       const info = this.structInfo(ty.name);
+      // THE CLOSING BRACE IS PART OF THE RENDERING, NOT PART OF THE LAST FIELD. It used to be pushed
+      // inside the loop, so a struct with NO fields produced a parts list of one element - just
+      // `Name { ` - and the closing ` }` never existed. Measured on main at 9758ec01:
+      // `let s = to_string(Z { })` printed six characters on the interpreter and js and FOUR on llvm
+      // and wasm (8000 against 12000 over 2,000 iterations), because the helper returned that single
+      // literal's address. Pushing it after the loop fixes the character, and it fixes the second
+      // half of the same defect for free: the parts list is now never a single element, so
+      // concatChain always builds a block instead of handing back a pointer into the constant pool.
       const parts = [`@lit:${info.name} { `];
       info.fields.forEach((field, i) => {
         parts.push(`@lit:${field.name}: `);
         parts.push(this.tosSlot(f, '%v', i, field.ty));
-        parts.push(`@lit:${i === info.fields.length - 1 ? ' }' : ', '}`);
+        if (i !== info.fields.length - 1) parts.push('@lit:, ');
       });
-      const out = this.concatChain(f, parts);
+      // THE BRACE IS PUSHED AFTER THE LOOP, WHICH IS MAIN'S 69f19c4e AND NOT THIS COMMIT'S
+      // CONDITIONAL ONE. The two render identically - `Z {  }` for an empty struct, `Name { a: 1 }`
+      // for one field - so this is not a decision about text; it is a decision about where the rule
+      // lives. Main states it once, as "the closing brace is part of the rendering, not part of the
+      // last field", and the empty case then falls out of the general rule with no special case at
+      // all. This commit's own version put the brace inside the loop for non-empty structs and added
+      // a zero-field branch for the empty one, which is the same text written in two places that can
+      // drift apart. The zero-field branch is dropped here because the line above already pushes the
+      // brace for it. What survives from this commit is tosChain: the parts list is now never a
+      // single element for a struct, but the shapes that can still be a singleton - and any future
+      // one - get a real block instead of a pointer into the constant pool.
+      parts.push('@lit: }');
+      const out = this.tosChain(f, parts);
       f.ins(`  ret ptr ${out}`);
       this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
       return;
@@ -6742,7 +8360,7 @@ export class Generator {
             parts.push(`@lit:${i === variant.types.length - 1 ? ')' : ', '}`);
           });
         }
-        const out = this.concatChain(f, parts);
+        const out = this.tosChain(f, parts);
         const fromB = f.curLabel;
         f.br(endB);
         incoming.push(`[ ${out}, %${fromB} ]`);
@@ -6765,7 +8383,7 @@ export class Generator {
         parts.push(this.tosSlot(f, '%v', i, el));
         parts.push(`@lit:${i === ty.elems.length - 1 ? ')' : ', '}`);
       });
-      const out = this.concatChain(f, parts);
+      const out = this.tosChain(f, parts);
       f.ins(`  ret ptr ${out}`);
       this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
       return;
@@ -6777,7 +8395,7 @@ export class Generator {
         parts.push(this.tosSlot(f, '%v', i, ty.elem));
         parts.push(`@lit:${i === len - 1 ? ']' : ', '}`);
       }
-      const out = this.concatChain(f, parts);
+      const out = this.tosChain(f, parts);
       f.ins(`  ret ptr ${out}`);
       this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
       return;
@@ -6990,14 +8608,50 @@ export class Generator {
   // recursively, word slots by value.
   makeClone(fname, ty, deep = false) {
     const f = new LLFn(this);
-    const copies = (t) => isAggType(t) && (deep || !isVecTy(t));
+    const copies = (t) => (isAggType(t) && (deep || !isVecTy(t))) || (deep && t && t.k === 'opt');
     if (deep && isVecTy(ty)) {
       const elem = this.vecElemOf(ty);
-      if (elem && elem.k === 'opt' && (isAggType(elem.inner) || isVecTy(elem.inner))) throw new BackendRefusal('clone of a Vec of optionals holding aggregates is not in the llvm backend yet');
-      if (elem && elem.k === 'opt' && containsBareDyn(elem.inner)) throw new BackendRefusal('clone of a Vec of optionals holding trait objects is not in the llvm backend yet');
-      const elemClone = elem && isAggType(elem) ? `@${this.cloneName(elem, true)}` : elem && elem.k === 'dyn' ? `@${this.dynCloneName(elem.name)}` : 'null';
+      const elemClone = elem && (isAggType(elem) || elem.k === 'opt') ? `@${this.cloneName(elem, true)}` : elem && elem.k === 'dyn' ? `@${this.dynCloneName(elem.name)}` : 'null';
       f.ins(`  %out = call ptr @ruu_rt_vec_clone(ptr %v, ptr ${elemClone})`);
       f.ins('  ret ptr %out');
+      this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
+      return;
+    }
+    if (ty.k === 'opt') {
+      // AN OPTIONAL IS NULL FOR NONE AND A ONE-SLOT BOX FOR SOME, so a deep clone cannot copy the
+      // word: that hands back an alias of the payload box, and the two copies then free it twice or
+      // write through each other. The box is rebuilt and the payload cloned when it owns blocks.
+      const inner = ty.inner;
+      const ilty = inner && inner.k === 'never' ? 'i64' : llvmType(inner);
+      const noneB = f.block('optclone.none'), someB = f.block('optclone.some'), endB = f.block('optclone.end');
+      const isnull = f.reg();
+      f.ins(`  ${isnull} = icmp eq ptr %v, null`);
+      f.ins(`  br i1 ${isnull}, label %${noneB}, label %${someB}`);
+      f.terminated = true;
+      f.startBlock(someB);
+      const wide = isWideTy(inner);
+      const box = f.reg();
+      f.ins(`  ${box} = call ptr @ruu_rt_alloc(i64 ${wide ? 16 : 8})`);
+      const val = f.reg();
+      f.ins(`  ${val} = load ${ilty}, ptr %v`);
+      const payloadClone = inner && inner.k === 'dyn' ? `@${this.dynCloneName(inner.name)}`
+        : inner && (isAggType(inner) || isVecTy(inner)) ? `@${this.cloneName(inner, true)}` : null;
+      if (ilty !== 'void') {
+        if (payloadClone) {
+          const cloned = f.reg();
+          f.ins(`  ${cloned} = call ptr ${payloadClone}(ptr ${val})`);
+          f.ins(`  store ptr ${cloned}, ptr ${box}`);
+        } else {
+          f.ins(`  store ${ilty} ${val}, ptr ${box}`);
+        }
+      }
+      f.br(endB);
+      f.startBlock(noneB);
+      f.br(endB);
+      f.startBlock(endB);
+      const out = f.reg();
+      f.ins(`  ${out} = phi ptr [ null, %${noneB} ], [ ${box}, %${someB} ]`);
+      f.ins(`  ret ptr ${out}`);
       this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
       return;
     }
@@ -7024,8 +8678,6 @@ export class Generator {
       f.ins(`  ${addr} = getelementptr i8, ptr %v, i64 ${offset * 8}`);
       const val = f.reg();
       f.ins(`  ${val} = load ${lty}, ptr ${addr}`);
-      if (deep && slotTy.k === 'opt' && (isAggType(slotTy.inner) || isVecTy(slotTy.inner))) throw new BackendRefusal('clone of an optional holding an aggregate is not in the llvm backend yet');
-      if (deep && slotTy.k === 'opt' && containsBareDyn(slotTy.inner)) throw new BackendRefusal('clone of an optional holding a trait object is not in the llvm backend yet');
       const dynSlot = slotTy.k === 'dyn';
       const copied = copies(slotTy) || dynSlot ? f.reg() : val;
       if (copies(slotTy)) f.ins(`  ${copied} = call ptr @${this.cloneName(slotTy, deep)}(ptr ${val})`);
@@ -7080,6 +8732,15 @@ export class Generator {
       nslots = Math.max(1, elems.length);
       f.ins(`  %out = call ptr @ruu_rt_alloc(i64 ${nslots * 8})`);
       elems.forEach((el, i) => cloneSlot(i, el));
+    } else if (ty.k === 'prim' || ty.k === 'unit') {
+      // A PRIMITIVE payload's clone: one slot holding the value. This slot is only reached by a
+      // BY-VALUE trait object (dynClone); a `&dyn` reference never clones its payload. It still has to
+      // exist, because a vtable is a fixed shape and `impl Show for int32` is a legal impl - the
+      // interpreter runs it and prints `i32 7`, and the checker's E0602 tells the author to take a
+      // reference, so the reference form is the one that has to work.
+      nslots = 1;
+      f.ins(`  %out = call ptr @ruu_rt_alloc(i64 ${isWideTy(ty) ? 16 : 8})`);
+      cloneSlot(0, ty);
     } else {
       throw new BackendRefusal(`clone for ${describeType(ty)} is not in the llvm backend yet`);
     }
@@ -7132,15 +8793,52 @@ function walkOldNodes(n, out) {
 }
 
 // A canonical string for a type, used to memoize generated helpers.
+//
+// IT HAS TO BE INJECTIVE, because a helper is memoized under this key: two different types that
+// produce the same key means the second one gets the first one's generated code. It ended with
+// `return ty.k ?? 'unknown'`, so every optional type was the key "opt" and every reference was
+// "ref". A program needing a slot helper for both `Vec<?int64>` and `Vec<?string>` got whichever was
+// generated first: it printed 94102562325921 where the interpreter printed "hi", and with the two
+// declarations in the other order it segfaulted. Both were silent - the program exited 0 in the
+// first case, which is what kept it invisible.
+//
+// THE FALLBACK IS A REFUSAL, NOT A CONSTANT. Adding two more cases for 'opt' and 'ref' would have
+// fixed this instance and kept the shape: the next kind added to the type system would alias
+// silently in exactly the same way. So every kind the checker can produce is enumerated here and
+// anything else throws, which makes a new kind a loud failure at generation time that names itself
+// instead of a key that happens to already exist. The fixtures are in tests/fixtures/std_llvm/
+// (optional_type_key_int_first.ruu and optional_type_key_string_first.ruu), which asserts every
+// backend's printed output against the interpreter's.
+// THE KEY A PAIR OR TRIPLE IS MEMOIZED UNDER, and the property it must hold: injective over its
+// parts, so two different inputs can never produce one key. Length-prefixing makes that true by
+// construction - a part containing ':' cannot be read as two parts - which is why this is one
+// function rather than a template literal at each site. Registered in docs/KEYS.md with its
+// property and a probe, and tests/key_injectivity.test.js drives two distinguishable inputs
+// through it.
+function keyFromParts(parts) {
+  return parts.map((p) => `${String(p).length}:${p}`).join('');
+}
+
 function typeKey(ty) {
   if (!ty) return 'unit';
-  if (ty.k === 'prim') return ty.name;
-  if (ty.k === 'named') return `${ty.kind}:${ty.name}`;
-  if (ty.k === 'tuple') return `(${ty.elems.map(typeKey).join(',')})`;
-  if (ty.k === 'array') return `[${typeKey(ty.elem)};${ty.len}]`;
-  if (ty.k === 'dyn') return `dyn ${ty.name}`;
-  if (ty.k === 'fn') return `fn(${ty.params.map(typeKey).join(',')})->${typeKey(ty.ret)}`;
-  return ty.k ?? 'unknown';
+  switch (ty.k) {
+    case 'prim': return ty.name;
+    case 'named': return `${ty.kind}:${ty.name}`;
+    case 'tuple': return `(${ty.elems.map(typeKey).join(',')})`;
+    case 'array': return `[${typeKey(ty.elem)};${ty.len}]`;
+    case 'dyn': return `dyn ${ty.name}`;
+    case 'fn': return `fn(${ty.params.map(typeKey).join(',')})->${typeKey(ty.ret)}`;
+    // THE TWO THAT WERE MISSING. An optional and a reference are keys of their INNER type, so the
+    // key carries the child's key rather than the kind alone.
+    case 'opt': return `?${typeKey(ty.inner)}`;
+    case 'ref': return `&${ty.mut ? 'mut ' : ''}${typeKey(ty.inner)}`;
+    case 'range': return `range<${typeKey(ty.elem)}>`;
+    case 'unit': return 'unit';
+    case 'never': return 'never';
+    case 'err': return 'err';
+    default:
+      throw new BackendRefusal(`typeKey has no case for a '${ty.k}' type: every kind needs its own key, or two types share a generated helper`);
+  }
 }
 
 // ---- one function body ----
@@ -7149,6 +8847,36 @@ function typeKey(ty) {
 // allocas, so no SSA construction is needed for variables. this.curStmt tracks the
 // statement being compiled: every trap the emitted code can raise names that statement's
 // position, which is what the interpreter and the js backend report.
+
+// ONE FREE PER FIELD, AND A UNION RATHER THAN TWO ENTRIES. A binding can collect more than one free
+// record - the block record, the owned-copy record and the tuple record each push their own - and two
+// of them can name the same field. Emitting both frees that field twice: measured on the PR's branch,
+// binding `w` in tests/kit/theme_rtl.ruu came out with index 12 and index 13 twice and the program died
+// "free(): double free detected in tcache 2". A free list is a SET, so the merge is a union by index.
+//
+// IT RECURSES, because two entries at one index can both be a nested struct with their own sub-lists,
+// and keeping either would drop the other's sub-fields - a double free turned into a leak, which no
+// slope would show.
+//
+// WHERE THE KINDS DIFFER THE FIRST NON-STRING ONE WINS, and that is not the same rule as "the richer
+// one wins": a kind is taken only when the entry has none or has 'string', so between two non-string
+// kinds the entry already in the list keeps its own. 'vec' therefore beats 'elemfields' when 'vec'
+// arrives first, and that pair is not equivalent - 'elemfields' frees the elements' fields before the
+// buffer, 'vec' frees the buffer and the header only. The direction is a LEAK (the element fields stay
+// allocated), never a double free, which is why it is written down instead of being left to read as a
+// richer-wins rule that would have made the pair look safe.
+export function mergeFieldFrees(a, b) {
+  const out = a.map((e) => (e.sub && e.sub.length ? { ...e, sub: [...e.sub] } : { ...e }));
+  for (const e of b) {
+    const i = out.findIndex((x) => x.index === e.index);
+    if (i < 0) { out.push(e.sub && e.sub.length ? { ...e, sub: [...e.sub] } : { ...e }); continue; }
+    const cur = out[i];
+    if (e.sub && e.sub.length) cur.sub = mergeFieldFrees(cur.sub ?? [], e.sub);
+    if ((!cur.kind || cur.kind === 'string') && e.kind && e.kind !== 'string') cur.kind = e.kind;
+  }
+  return out;
+}
+
 class FnGen {
   constructor(gen) {
     this.g = gen;
@@ -7162,6 +8890,11 @@ class FnGen {
     this.file = 'main.ruu';
     this.curStmt = null;
     this.sig = null;
+    // How deep the lexical scope stack is and how many bindings it has made, so a read through a
+    // place can be compared with the binding that keeps it: a block frees its bindings in reverse
+    // order, so a root made deeper (or later in the same block) dies first.
+    this.declDepth = 0;
+    this.declSeq = 0;
   }
 
   // A call into a C library (extern "C"). Ruu integers are i64 in the IR, so each is cut to
@@ -7169,6 +8902,106 @@ class FnGen {
   // narrow ones) and widened again on return. A string goes as (pointer, byte length) with
   // no NUL needed; a bool is one byte and must come back 0 or 1.
   cCall(sig, e) {
+    // An out parameter's value is written by C, so it is copied back AFTER the call returns. Doing
+    // that in a wrapper makes it one place instead of one per return shape: every path out of
+    // cCallInner (unit, scalar, string, bytes, struct) gets its write-backs, and a C call nested in
+    // an argument cannot clobber the outer call's list, because each call owns its own.
+    const outer = this.outParams;
+    try {
+      const v = this.cCallInner(sig, e);
+      this.writeBackOutParams(e);
+      return v;
+    } finally {
+      this.outParams = outer;
+    }
+  }
+
+  // The C width an out parameter's cell is allocated at. A Ruu int32 is an i64 slot and a bool is an
+  // i1, so anything narrower than 64 bits needs a cell of its own: C writes 4 bytes of an int32 and
+  // the upper half of an 8-byte slot would keep whatever was there before.
+  outCellType(prim) {
+    if (prim === 'bool') return 'i8';
+    if (prim === 'int64' || prim === 'uint64') return 'i64';
+    if (prim === 'float64') return 'double';
+    if (prim === 'float32') return 'float';
+    return 'i' + String(prim).replace(/\D/g, '');
+  }
+
+  // Copy what C wrote through an out parameter back into the local the program passed. A 64-bit
+  // integer writes straight into the local's own 8-byte slot and has no cell, so it is not here.
+  // Everything else is widened to the slot's type, which is what a value of that type is inside the
+  // program: an int32 is an i64, a uint8 is an i64, a float32 is a double, a bool is an i1.
+  writeBackOutParams(e) {
+    for (const o of this.outParams ?? []) {
+      if (!o.cell) continue;
+      if (o.sdef) {
+        // A record: the block pointer is loaded AFTER the call, so the write lands in whatever the
+        // local points at now, and every field goes into the same 8-byte slot a field read uses.
+        const blk = this.reg();
+        this.ins(`  ${blk} = load ptr, ptr ${o.slot.addr}`);
+        o.sdef.fields.forEach((f, j) => {
+          const faddr = this.reg();
+          this.ins(`  ${faddr} = getelementptr %struct.ruu.${o.ckey}, ptr ${o.cell}, i32 0, i32 ${j}`);
+          const raw = this.reg();
+          this.ins(`  ${raw} = load ${f.ct}, ptr ${faddr}`);
+          let v = raw;
+          if (f.n === 'bool') {
+            // A struct bool field gets the same rule a bool field ARRIVING from C gets: 0 or 1, or a
+            // located trap naming the call.
+            const z = this.reg();
+            this.ins(`  ${z} = zext i8 ${raw} to i64`);
+            const b = this.reg();
+            this.ins(`  ${b} = call i1 @ruu_rt_c_bool_field(i64 ${z}, ptr ${this.loc(e.callee)})`);
+            v = b;
+          } else if (f.n === 'float32') {
+            const x = this.reg();
+            this.ins(`  ${x} = fpext float ${raw} to double`);
+            v = x;
+          } else if (f.n !== 'float64') {
+            const w = Number(f.n.replace(/\D/g, ''));
+            if (w < 64) {
+              const x = this.reg();
+              this.ins(`  ${x} = ${f.n.startsWith('u') ? 'zext' : 'sext'} ${f.ct} ${raw} to i64`);
+              v = x;
+            }
+          }
+          const at = this.reg();
+          this.ins(`  ${at} = getelementptr i8, ptr ${blk}, i64 ${j * 8}`);
+          const lt = f.n === 'bool' ? 'i1' : f.n.startsWith('float') ? 'double' : 'i64';
+          this.ins(`  store ${lt} ${v}, ptr ${at}`);
+        });
+        continue;
+      }
+      const cty = this.outCellType(o.prim);
+      const raw = this.reg();
+      this.ins(`  ${raw} = load ${cty}, ptr ${o.cell}`);
+      let v = raw;
+      if (o.prim === 'bool') {
+        // One byte on the C side, and the same rule a bool result gets: anything but 0 or 1 is a
+        // located trap naming this call, not a truthy guess.
+        const z = this.reg();
+        this.ins(`  ${z} = zext i8 ${raw} to i64`);
+        const b = this.reg();
+        this.ins(`  ${b} = call i1 @ruu_rt_c_bool(i64 ${z}, ptr ${this.loc(e.callee)})`);
+        v = b;
+      } else if (o.prim === 'float32') {
+        const f = this.reg();
+        this.ins(`  ${f} = fpext float ${raw} to double`);
+        v = f;
+      } else if (o.prim !== 'float64') {
+        const w = Number(String(o.prim).replace(/\D/g, ''));
+        if (w < 64) {
+          const x = this.reg();
+          this.ins(`  ${x} = ${String(o.prim).startsWith('u') ? 'zext' : 'sext'} ${cty} ${raw} to i64`);
+          v = x;
+        }
+      }
+      this.ins(`  store ${o.slot.lty} ${v}, ptr ${o.slot.addr}`);
+    }
+  }
+
+  cCallInner(sig, e) {
+    this.outParams = [];
     const cw = (n) => (n === 'bool' ? 8 : /^u?int(\d+)$/.exec(n)?.[1] ? Number(/^u?int(\d+)$/.exec(n)[1]) : 0);
     const parts = [];
     sig.cabi.params.forEach((pn, i) => {
@@ -7221,7 +9054,113 @@ class FnGen {
         parts.push({ t: `%struct.ruu.${st.replace(/[^A-Za-z0-9_]/g, '_')}`, v: cur.replace(/^%struct.ruu.\S+ /, '') });
         return;
       }
+      if (pn.startsWith('out:')) {
+        // `&mut T` over a scalar: ONE pointer of T's own C width, and the value the C side wrote is
+        // copied back into the local after the call. Every scalar width crosses, because a C
+        // library's out parameters are `int*`, `unsigned*`, `double*` and `bool*` as often as they
+        // are `int64_t*`.
+        const prim = pn.slice(4);
+        const a = e.args[i];
+        const inner = a && a.type === 'Borrow' ? a.operand : a;
+        // A PLACE IS A LOCAL OR A STRUCT FIELD. A field is wired to the boundary because a struct
+        // value is a block that is allocated once and never moves: the address of its slot is the
+        // same before and after the call, so it is resolved once, handed to C, and the write lands
+        // where the program will read it. A VEC ELEMENT is not, and it keeps its refusal by name:
+        // the call itself can grow or shrink the buffer, so an address taken before the call may
+        // name freed memory, and the index would need its bounds checked against a length the call
+        // has changed. The answer for that case is "the index before, the bounds check and the
+        // address after" - not "resolve the place later" - and it is not written yet.
+        const rootOf = (n) => { let c = n; while (c && c.type === 'Field') c = c.object; return c; };
+        const isLocal = !!inner && inner.type === 'Path' && (inner.segments ?? []).length === 1;
+        // A field OF A LOCAL: the whole chain from the field back to the binding has to be fields, so
+        // `p.x.y` is a place and `v[0].x` is not - an element is reached through a buffer, and that is
+        // the case with the reallocation hazard below.
+        const rootNode = inner ? rootOf(inner) : null;
+        const isField = !!inner && inner.type === 'Field' && !!rootNode && rootNode.type === 'Path'
+          && (rootNode.segments ?? []).length === 1 && !!this.scope.get(rootNode.segments[0]);
+        if (!inner || (!isLocal && !isField)) {
+          const what = !inner ? 'that argument'
+            : inner.type === 'Index' ? 'a Vec element'
+            : inner.type === 'Path' ? 'that path'
+            : 'that expression';
+          throw new UnsupportedByBackend('llvm', a ?? e, `a '&mut ${prim}' out parameter must be a mutable local or a struct field, and ${what} is not one: a Vec element is refused because the call itself can grow or shrink the buffer, so an address taken before the call may name freed memory and the index would need its bounds checked against a length the call has changed`);
+        }
+        const placeName = (n) => n.type === 'Path' ? (n.segments ?? []).join('::') : n.type === 'Field' ? `${placeName(n.object)}.${n.name}` : '?';
+        const nm = isLocal ? inner.segments[0] : null;
+        const base = isField ? rootNode.segments[0] : null;
+        const key = isLocal ? 'local:' + nm : 'field:' + placeName(inner);
+        if (isLocal && !this.scope.get(nm)) throw new UnsupportedByBackend('llvm', inner, `'${nm}' is not a local here, so C has nothing to write into`);
+        if (this.outParams.some((o) => o.key === key)) throw new UnsupportedByBackend('llvm', inner, `'${placeName(inner)}' is passed as an out parameter twice in one call: which value survives would depend on the order the C side writes in`);
+        // THE TWO ALIASING REFUSALS, one per direction, because the argument order decides which one
+        // is seen first. A record and a pointer into that record in the same call is the shape the
+        // old refusal existed for: C would be handed the block and a field of it, and the surviving
+        // value would depend on the order the library writes.
+        if (base && this.outParams.some((o) => o.key === 'local:' + base)) throw new UnsupportedByBackend('llvm', inner, `'${base}' is passed as an out parameter in this call and '${placeName(inner)}' is a field of it: the C side would get the record and a pointer into it, and which write survives would depend on the order the library makes them`);
+        if (isLocal && this.outParams.some((o) => o.key.startsWith('field:' + nm + '.'))) throw new UnsupportedByBackend('llvm', inner, `'${nm}' is passed as an out parameter in this call and one of its fields is too: the C side would get the record and a pointer into it, and which write survives would depend on the order the library makes them`);
+        const slot = this.place(inner);
+        if (prim === 'int64' || prim === 'uint64') {
+          // 64 bits, so the C pointer IS the local's storage: nothing to copy back, and the program
+          // reads exactly the bytes the library wrote.
+          parts.push({ t: 'ptr', v: slot.addr });
+          this.outParams.push({ i, key, addr: slot.addr, prim, slot });
+          return;
+        }
+        if (prim.startsWith('struct:')) {
+          // A record out parameter: a C-layout cell of its own, filled by the library, then copied
+          // back into the block the local already holds - field by field, at each field's own width.
+          // Nothing is allocated and nothing is freed, so the value keeps its identity, and the cost
+          // is one load and one store per field. The local has to hold a block already, and it does:
+          // passing a borrow of a local is a read for definite assignment, so E0706 refuses the call
+          // on a path where the local was never assigned.
+          const key = prim.slice(7).replace(/[^A-Za-z0-9_]/g, '_');
+          const sdef = this.g.cStructTypes.get(key);
+          if (!sdef) throw new UnsupportedByBackend('llvm', a ?? e, `the struct '${prim.slice(7)}' does not cross the C ABI: every field has to be a C scalar`);
+          const cell = this.reg();
+          this.ins(`  ${cell} = alloca %struct.ruu.${key}, align ${sdef.align}`);
+          parts.push({ t: 'ptr', v: cell });
+          this.outParams.push({ i, key, addr: cell, cell, prim, slot, sdef, ckey: key });
+          return;
+        }
+        const cty = this.outCellType(prim);
+        const al = { i8: 1, i16: 2, i32: 4, float: 4, i64: 8, double: 8 }[cty] ?? 8;
+        const cell = this.reg();
+        this.ins(`  ${cell} = alloca ${cty}, align ${al}`);
+        parts.push({ t: 'ptr', v: cell });
+        this.outParams.push({ i, key, addr: cell, cell, prim, slot });
+        return;
+      }
       const v = this.expr(e.args[i]);
+      if (pn === 'zstr') {
+        // One NUL-terminated pointer and nothing else: the C side's own string shape. A Ruu string
+        // is already NUL-terminated and NUL-free, so the pointer it holds is the pointer C gets -
+        // no copy, no scan, and no second argument for a length the callee would not read.
+        parts.push({ t: 'ptr', v: v.text });
+        return;
+      }
+      if (pn === 'bytesptr') {
+        // ONE pointer and nothing else, the block's data without its header: the count travels in
+        // the parameter named by bytes(len), which is its own argument on this declaration. This is
+        // the shape a C function taking `(char *p, size_t *n, ...)` needs - zlib's compress and
+        // uncompress, read, write - where a bare `bytes` would push an extra length argument and
+        // shift every argument after it. The block is not copied: C writes into Ruu's own buffer,
+        // so the write is visible to the program when the call returns.
+        const bp = this.reg();
+        this.ins(`  ${bp} = getelementptr i8, ptr ${v.text}, i64 8`);
+        parts.push({ t: 'ptr', v: bp });
+        return;
+      }
+      if (pn === 'bytes') {
+        // A bytes parameter crosses exactly like a string one - pointer and byte length - but the
+        // length is the block's own, not a strlen: a payload with NUL bytes arrives whole.
+        const dp = this.reg();
+        this.ins(`  ${dp} = getelementptr i8, ptr ${v.text}, i64 8`);
+        const blen = this.reg();
+        this.ins(`  ${blen} = load i64, ptr ${v.text}`);
+        let bl = 'i64', blv = blen;
+        if (this.g.ptr32) { blv = this.reg(); this.ins(`  ${blv} = trunc i64 ${blen} to i32`); bl = 'i32'; }
+        parts.push({ t: 'ptr', v: dp }, { t: bl, v: blv });
+        return;
+      }
       if (pn === 'string') {
         const len = this.reg();
         this.ins(`  ${len} = call i64 @ruu_rt_c_strlen(ptr ${v.text})`);
@@ -7248,7 +9187,14 @@ class FnGen {
         }
       }
     });
-    const rn = sig.cabi.ret;
+    // `cstr` is how the checker spells a string result that crosses as ONE NUL-terminated pointer -
+    // a `-> borrowed string` return. For this call it is the same result type as `string`: a pointer
+    // comes back, and retOwn decides whether Ruu adopts or copies it. Without this normalization the
+    // token fell through to the integer path below, cw('cstr') returned 0, and the call was emitted
+    // as `signext i0 @f()` - "bitwidth for integer type out of range" - which is what broke
+    // tests/ffi_borrowed_return.test.js and tests/owned_return_shapes.test.js at 97a90f8a.
+    const rnRaw = sig.cabi.ret;
+    const rn = rnRaw === 'cstr' ? 'string' : rnRaw;
     const args = parts.map((a) => `${a.t}${a.attr ? ' ' + a.attr : ''} ${a.v}`).join(', ');
     if (rn === 'unit') { this.ins(`  call void @${this.g.cSym(sig.name)}(${args})`); return new V('void', 'void', 'unit', e.ty); }
     const r = this.reg();
@@ -7267,12 +9213,41 @@ class FnGen {
     }
     if (rn === 'float64') { this.ins(`  ${r} = call double @${this.g.cSym(sig.name)}(${args})`); return new V('double', r, 'float64', e.ty); }
     if (rn === 'string') {
-      // Ownership moves to Ruu: the pointer is adopted as the string (no copy), and the scope-end
-      // free machinery treats it like a fresh concat result. A null is a located trap.
+      // The declaration said which side owns the result, and that decides what happens to the
+      // pointer the C function returned.
+      //   owned    - the C side allocated it with the C allocator, so Ruu adopts it (no copy) and the
+      //              scope-end free machinery treats it like a fresh concat result.
+      //   borrowed - the C side keeps it (a static buffer, a literal, a library's own memory), so the
+      //              bytes are COPIED into a string Ruu owns and the pointer is never freed. Copying
+      //              rather than aliasing is what keeps this a small change: an alias would need a
+      //              lifetime in the type system for one interop case.
+      // A null is a located trap in both, naming this declaration.
       this.ins(`  ${r} = call ptr @${this.g.cSym(sig.name)}(${args})`);
       const t = this.reg();
-      this.ins(`  ${t} = call ptr @ruu_rt_c_str(ptr ${r}, ptr ${this.loc(e.callee)})`);
+      const conv = sig.cabi.retOwn === 'borrowed' ? 'ruu_rt_c_str_copy' : 'ruu_rt_c_str';
+      this.ins(`  ${t} = call ptr @${conv}(ptr ${r}, ptr ${this.loc(e.callee)})`);
       return fresh(new V('ptr', t, 'string', e.ty));
+    }
+    if (rn.startsWith('bytes:')) {
+      // A buffer return with its length: the pointer comes back from C and the byte count comes
+      // from the out parameter the library wrote. The copy takes exactly that length, never strlen.
+      const [, lenIdx, own] = rn.split(':');
+      const op = (this.outParams ?? []).find((o) => o.i === Number(lenIdx));
+      if (!op) throw new UnsupportedByBackend('llvm', e, 'extern "C" return bytes(...) needs its length parameter to be an integer out parameter at this call');
+      this.ins(`  ${r} = call ptr @${this.g.cSym(sig.name)}(${args})`);
+      // The count arrives at whatever width the C signature uses - `uLongf*`, `int*`, `size_t*` - so
+      // it is read at its own width and widened to the 64 bits the runtime takes.
+      const lcty = this.outCellType(op.prim);
+      const len = this.reg();
+      this.ins(`  ${len} = load ${lcty}, ptr ${op.addr}`);
+      let lenV = len;
+      if (lcty !== 'i64') {
+        lenV = this.reg();
+        this.ins(`  ${lenV} = ${String(op.prim).startsWith('u') ? 'zext' : 'sext'} ${lcty} ${len} to i64`);
+      }
+      const t = this.reg();
+      this.ins(`  ${t} = call ptr @ruu_rt_c_bytes(ptr ${r}, i64 ${lenV}, i32 ${own === 'owned' ? 1 : 0}, ptr ${this.loc(e.callee)})`);
+      return fresh(new V('ptr', t, 'bytes', e.ty));
     }
     if (rn.startsWith('struct:')) {
       // A record result arrives in C layout: by value in the register class, through an sret
@@ -7356,6 +9331,48 @@ class FnGen {
   reg() { return this.g.reg(); }
   block(p) { return this.g.block(p); }
 
+  // The address of a module var for the current thread. A module var is a thread-local global, so
+  // every load or store written through the global's own address re-runs the TLS lookup; the
+  // address is resolved once per function and reused.
+  //
+  // PLACEMENT IS STRUCTURAL, NOT A LIST OF NAMES. The call is not emitted where the access happens:
+  // it goes into a pending list and body() splices the list into the function's ENTRY block, which
+  // dominates every use in the function. Two earlier versions tried to name the vars up front and
+  // resolve them in the entry block, and both were wrong in the same way - the list is a second
+  // account of what the body touches, and the two accounts disagree. A closure body is emitted by a
+  // FnGen that skips run(), so it was never in the list at all: the store in a loop body resolved
+  // there and a read after the loop used a value its block does not dominate ("Instruction does not
+  // dominate all uses!", zig cc, tests/modvar-tls-hoist/closure_store.ruu). A var the runtime inserts
+  // would have the same fate. Deferring the emission removes the question: whatever asks for an
+  // address, in whatever function, gets it in that function's entry block, once.
+  tlsAddr(ptr) {
+    if (!this.tlsCache) this.tlsCache = new Map();
+    let a = this.tlsCache.get(ptr);
+    if (!a) {
+      a = this.reg();
+      (this.tlsPending ??= []).push(`  ${a} = call ptr @llvm.threadlocal.address.p0(ptr ${ptr})`);
+      this.tlsCache.set(ptr, a);
+    }
+    return a;
+  }
+
+  // The function's text, with the deferred thread-local resolutions spliced into the entry block.
+  // Every assembly site goes through here, which is what makes the placement hold for a function
+  // body, an async body and a closure body alike. NOT called body(): FnGen.body(block) already
+  // emits a block's statements, and the first version of this method silently replaced it, which
+  // turned every function into a crash on the first statement it tried to emit.
+  finishText() {
+    if (this.tlsPending && this.tlsPending.length) {
+      // The first label in blocks is the entry block: startBlock() pushes the label it is leaving,
+      // and a FnGen starts on 'entry'. Splicing after it puts the calls before the entry block's
+      // terminator and therefore before every use.
+      const i = this.blocks.findIndex((l) => /^[A-Za-z0-9._$]+:$/.test(l));
+      this.blocks.splice(i < 0 ? 0 : i + 1, 0, ...this.tlsPending);
+      this.tlsPending = [];
+    }
+    return this.blocks.join('\n');
+  }
+
   startBlock(label) {
     this.blocks.push(`${this.curLabel}:`);
     this.blocks.push(...this.cur);
@@ -7406,7 +9423,11 @@ class FnGen {
       }
       for (const [k, v] of Object.entries(n)) if (k !== 'ty') pending.push(v);
     }
-    const params = f.params.map((p, i) => `${this.sig.params[i].lty} %p_${p.name}`).join(', ');
+    // No name list and no eager pass: tlsAddr defers each resolution and body() splices them into
+    // this function's entry block, so a var the body walk never saw is placed correctly too.
+    this.tlsCache = new Map();
+    const params = [...f.params.map((p, i) => `${this.sig.params[i].lty} %p_${p.name}`),
+      ...f.params.filter((p, i) => isWindowParamTy(this.sig.params[i]?.ty)).map((p) => `i64 %n_${p.name}`)].join(', ');
     f.params.forEach((p, i) => {
       const { lty, ty } = this.sig.params[i];
       const ptr = this.reg();
@@ -7414,16 +9435,33 @@ class FnGen {
       if (this.promote.has(p.name)) this.ins(`  ${ptr} = call ptr @ruu_rt_alloc(i64 ${lty === 'i128' ? 16 : 8})`);
       else this.ins(`  ${ptr} = alloca ${lty}`);
       this.ins(`  store ${lty} %p_${p.name}, ptr ${ptr}`);
-      this.scope.set(p.name, { ptr, lty, ruuTy: typeName(ty), ty });
+      // A BORROWED WINDOW ARRIVES AS THE BUFFER ITSELF: `&mut [int64]` is passed as the element
+      // pointer, not as a pointer to a window, so the binding's type is the window and not the
+      // reference. Without this the first index dereferenced the buffer and read an element as a
+      // pointer, which segfaults.
+      const bindTy = ty && ty.k === 'ref' && isWindowTy(ty.inner) ? ty.inner : ty;
+      this.scope.set(p.name, { ptr, lty, ruuTy: typeName(bindTy), ty: bindTy });
+      if (isWindowParamTy(ty)) { this.windowLen ??= new Map(); this.windowLen.set(p.name, `%n_${p.name}`); }
     });
     // S1b: the parameters this function owns and frees on every exit (the caller passes an owned Vec).
-    for (const i of this.sig.dropParams ?? []) this.frees().push({ name: f.params[i].name, vec: true });
+    // THE EXIT PATH ASKS WHETHER THE PARAMETER WAS BORROWED, and a Vec parameter read through a
+    // borrow always was. Without the answer the entry is skipped at the exit and the parameter is
+    // freed at the block end only - which for a body that returns is never. The struct path below
+    // asks paramBorrowsCleared for the same reason; the Vec path did not ask at all.
+    for (const i of this.sig.dropParams ?? []) this.frees().push({ name: f.params[i].name, vec: true, borrowCleared: paramBorrowsCleared(this.g, f, f.params[i].name) });
     for (const i of this.sig.dropStructParams ?? []) {
-      // The parameter is a private copy: the call site deep-copies a by-value aggregate argument, and
-      // a moved one hands its block over with the same clone behind it. So the copy owns the blocks
-      // its fields hold, and freeing only the outer block orphans every array field in it. The list
-      // comes from the struct definition through the same builder the Let rules use, so a field this
-      // callee hands out is refused there and stays with the copy rather than being freed twice.
+      // The parameter is the callee's own value, and WHY is worth stating exactly, because the
+      // sentence that used to stand here was false. A moved argument hands its block over: the
+      // checker makes a by-value struct argument a MOVE, so the caller cannot read the source again
+      // (E0700, and E0701 for the same local in two argument positions), and no clone is made at
+      // all. A value read out of a place that stays alive is DEEP-copied by maybeClone, so the copy
+      // owns the blocks its fields hold. A plain local read would be copied SHALLOWLY (maybeClone
+      // passes !!v.aliased, and makeClone's copies() shares every Vec and string field), which is
+      // safe only because of that same move rule. tests/by_value_struct_move_pinned.test.js pins the
+      // rule, and it is the reason this free is safe: if the move rule ever relaxes, this block
+      // frees fields the caller still owns. The list comes from the struct definition through the
+      // same builder the Let rules use, so a field this callee hands out is refused there and stays
+      // with the copy rather than being freed twice.
       const pty = this.sig.params[i]?.ty;
       // A borrow of this parameter that the callee provably keeps nothing of does not veto its free.
       // The drop analysis reached the same answer to admit the parameter here; without this flag the
@@ -7464,7 +9502,7 @@ class FnGen {
     }
     this.blocks.push(`${this.curLabel}:`);
     this.blocks.push(...this.cur);
-    return `define ${this.sig.ret.lty} @${this.sig.name}(${params}) {\n${this.blocks.join('\n')}\n}`;
+    return `define ${this.sig.ret.lty} @${this.sig.name}(${params}) {\n${this.finishText()}\n}`;
   }
 
   // A generated helper body (invariant checks) that is not an IR function.
@@ -7477,7 +9515,7 @@ class FnGen {
     }
     this.blocks.push(`${this.curLabel}:`);
     this.blocks.push(...this.cur);
-    return `${header} {\n${this.blocks.join('\n')}\n}`;
+    return `${header} {\n${this.finishText()}\n}`;
   }
 
   body(block) {
@@ -7529,6 +9567,20 @@ class FnGen {
   // Names of marked fresh-string lets awaiting the free at their block's end. Created on first
   // use because closure bodies run in a FnGen that skips the constructor.
   frees() { return (this._endFrees ??= []); }
+
+  // A binding may collect several free records and two of them can name the same field, so a record
+  // that carries field frees joins the one already there by mergeFieldFrees rather than standing
+  // beside it. Two records, one free per field; the block is still freed once, by whichever record
+  // the block half names.
+  pushStructFieldFree(entry) {
+    const ex = this.frees().find((e) => e.name === entry.name && Array.isArray(e.structFields));
+    if (ex && Array.isArray(entry.structFields) && entry.structFields.length) {
+      ex.structFields = mergeFieldFrees(ex.structFields, entry.structFields);
+      if (entry.fillFlags) ex.fillFlags = entry.fillFlags;
+      return;
+    }
+    this.frees().push(entry);
+  }
 
   // Marks the `let s = <expr>` statements of one block whose string may be freed when the
   // block falls through: the rest of the block reads s only in ways that keep no pointer.
@@ -7613,6 +9665,25 @@ class FnGen {
         // resolved type at this point (st.ty is null), which is why the gate is the proof alone.
         if (pv) st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest, false, this.g);
       }
+      // A filter or map RESULT is a Vec this expression built - fresh header, fresh buffer - so the
+      // binding frees it at the block's end under the same reads-only rule as a fresh Vec::new(). The
+      // call is to a std native, so the branch above cannot see it: fnByName has no entry to ask for
+      // a fresh return, and a native is a fresh return by construction here.
+      if (isVecMapFilterInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
+        st.freeVecAtEnd = onlyVecSafe(st.name, tail ? [rest, tail] : rest, false, this.g);
+      }
+      // A FILTER OR MAP RESULT OWNS ITS ELEMENTS, not only its header and buffer: filter clones every
+      // element it keeps and map stores a block it owns (the closure's fresh return, or a copy), so
+      // the elements are this expression's to free exactly as a pushed literal's are. The let has no
+      // resolved type here, so the element type comes from the call the checker annotated.
+      if (isVecMapFilterInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
+        const rty = st.init.ty;
+        const elem = isVecTy(rty) ? this.g.vecElemOf(rty) : null;
+        if (elem && typeName(elem) === 'string'
+          && onlyVecOwnedStringSafe(this.g, st.name, tail ? [rest, tail] : rest).ok) {
+          st.freeVecStringElemsAtEnd = true;
+        }
+      }
       // A Vec<Vec<scalar>> local that owns every inner block: its own push, len and is_empty only,
       // and every pushed Vec a fresh local of this block that nothing else moves or keeps.
       if (vecOfVecScalar(st.ty) && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
@@ -7641,11 +9712,15 @@ class FnGen {
       // and the free it selects is ruu_rt_vec_free_elems, which walks the slots.
       const stringElem = st.ty && st.ty.type === 'NamedType' && st.ty.name === 'Vec' && Array.isArray(st.ty.args) &&
         st.ty.args.length === 1 && st.ty.args[0] && st.ty.args[0].name === 'string';
-      if (stringElem && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
+      // A filter or map RESULT is a fresh Vec whose slots hold blocks this expression built, so the
+      // same element free applies to it. The predicate says the Vec is the binding's own; the escape
+      // proof below still has to pass, which is what keeps an element that is read out and kept from
+      // being freed under the reader.
+      if (stringElem && (isFreshVecNewInit(st.init) || isVecMapFilterInit(st.init)) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
         st.freeVecStringElemsAtEnd = onlyVecOwnedStringSafe(this.g, st.name, tail ? [rest, tail] : rest).ok;
       }
       const elemName = vecOfScalarStructName(this.g, st.ty);
-      if (elemName && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
+      if (elemName && isFreshVecElemsInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
         st.freeVecElemsAtEnd = onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemName, true).ok;
       }
       // A Vec<S> whose element struct owns array fields: the element block is not the whole value
@@ -7661,8 +9736,12 @@ class FnGen {
           elemOwnNames = elemOwn.fields.map((f) => all[f.index]?.name).filter((x) => typeof x === 'string');
         } catch { elemOwnNames = null; }
       }
-      if (elemOwn && isFreshVecNewInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)
-        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true, elemOwnNames, this).ok) {
+      // THE SAME PREDICATE AS THE ELEMENT WALK ABOVE, for the same reason: a Vec::from([...]) over an
+      // array literal owns the element blocks the literal cloned, so its elements' own fields are
+      // the binding's to free too. A nested struct field is one of those: the element block holds a
+      // pointer to it, so the walk has to free the block at that offset before the element block.
+      if (elemOwn && isFreshVecElemsInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)
+        && onlyVecDeepSafe(st.name, tail ? [rest, tail] : rest, elemOwn.name, false, true, elemOwnNames, this, elemStringFields(this.g, elemOwn)).ok) {
         st.freeVecElemFieldsAtEnd = elemOwn.fields;
       }
       // The same element-field free for a Vec COPIED out of a live place: the copy is private, so
@@ -7682,6 +9761,25 @@ class FnGen {
       // through the Vec whitelist, so freeing the value cannot pull memory out from under anyone.
       // A struct local built by its literal owns a fresh block; free it when only its fields are read.
       const bcLet = (cn, i) => borrowClearedAt(this.g, cn, i);
+      // THE SAME RULE ONE LEVEL IN: a binding whose initialiser is a BLOCK EXPRESSION ending in a struct
+      // literal holds the block that literal built, exactly as `let s = S { .. }` does. Without this the
+      // literal's own block was the last block of the struct-tail shape still leaking after the block's
+      // lets were released - 1.00 block / 8.00 B an iteration, measured, where the tail shape read
+      // 3.00 / 544.00 before the flush and 1.00 / 8.00 after it. The grant is the same narrow one the
+      // flush takes: a type with NO owned fields (an empty list, never a null, which is a refusal), so
+      // there is no field block for the block's own flush and this free to fight over.
+      {
+        const blkLit = st.init.type === 'Block' && st.init.tail?.type === 'StructLit' ? st.init.tail : null;
+        if (blkLit && blkLit.ty?.name && !movedFieldLocal(this.g, this.curFn, st.name)) {
+          const blkFields = ownedFieldsOfType(this.g, blkLit.ty.name);
+          if (Array.isArray(blkFields) && blkFields.length === 0
+            && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, bcLet, blkLit.ty.name)) {
+            st.freeStructAtEnd = true;
+            st.freeStructBorrowCleared = true;
+            st.freeStructFields = [];
+          }
+        }
+      }
       if (st.init.type === 'StructLit' && !movedFieldLocal(this.g, this.curFn, st.name) && onlyFieldReadsOrDroppedArg(this.g, st.name, tail ? [rest, tail] : rest, bcLet, st.init.ty?.name)) {
         st.freeStructAtEnd = true;
         st.freeStructBorrowCleared = true;
@@ -7762,6 +9860,60 @@ class FnGen {
         if (fields && onlyOwnedStoresAndFieldReads(this.g, st.name, tyName, tail ? [rest, tail] : rest)) {
           st.varOwnFields = fields;
         }
+        // THE STRING FIELDS THIS BLOCK FILLS. A store into a string field replaces a block, and
+        // nothing freed the one it replaced: measured 1.00 block / 4.56 B per iteration on a loop
+        // storing into one local struct's field. The replaced block can only be freed when THIS
+        // block put it there, so each such field gets a flag that says it has been filled once.
+        if (tyName && !wholeStructStore(st.name, tail ? [rest, tail] : rest)) {
+          let info = null;
+          try { info = this.g.structInfo(tyName); } catch { info = null; }
+          if (info && Array.isArray(info.fields)) {
+            const strIdx = [];
+            info.fields.forEach((f, i) => { const n = String(typeName(f.ty) ?? ''); if (n === 'string' || n === 'bytes') strIdx.push(i); });
+            if (strIdx.length) st.fieldFillFlags = strIdx;
+          }
+        }
+        // The same leak one type down: a string `var` reassigned in a block leaks the value it
+        // replaced, because markFreeLets refuses a local that is assigned and nothing else frees
+        // what the store overwrote. `var line = ""; while ... { line = line + x; }` is how anyone
+        // builds a string without a builder, so this is the common path, not an edge case. The
+        // proof is the same reads-only one the fresh-local free uses: the name is only read
+        // plainly, so no other binding can hold the block this one owns. The emitter still checks
+        // per store that the value being stored is one this block built; a store of anything else
+        // drops the permission rather than freeing a block somebody else may hold.
+        if (typeName(vty) === 'string' && onlyOwnStoresAndPlainReads(st.name, tail ? [rest, tail] : rest)) {
+          st.varOwnString = true;
+          st.varOwnStringEnd = true; // the last value it holds is freed where the binding dies
+        }
+        // The Vec sibling of the string rule above, and the shape compiler/stdruu/ttf.ruu:1263
+        // dict_operands has: `var out = Vec::new(); var ops = Vec::new(); out = ops;
+        // ops = Vec::new(); return out;`. Two headers are replaced there and one is handed out.
+        // The proof is the Vec one the end-free already uses, with the store target counted as a
+        // write rather than a read. When the name is also returned the caller owns the header it
+        // gets, so the end-free is NOT pushed: the callee freeing it too would be a double free.
+        if (isFreshVecInit(st.init)) {
+          const ownScope = tail ? [rest, tail] : rest;
+          if (onlyOwnStoresAndVecReads(st.name, ownScope, this.g, false)) {
+            st.varOwnVec = true;
+            st.varOwnVecEnd = true; // the value it still holds is freed where the binding dies
+          } else if (onlyOwnStoresAndVecReads(st.name, ownScope, this.g, true)) {
+            st.varOwnVec = true; // returned: the caller frees it, and this body must not
+          }
+          // A handoff grants both halves together or neither: the destination must already own
+          // what it holds by its own proof, or the store has no flag to set, and the source gets
+          // its flag from this grant alone. A source that is handed on but whose destination is
+          // not eligible keeps no flag at all, so its next store frees nothing - the leak, never
+          // the double free.
+          if (st.varOwnVec) {
+            for (const a of assignsToName(st.name, ownScope)) {
+              const src = vecHandoffSource(this.g, stmts, tail, a, st.name);
+              if (!src) continue;
+              a.vecHandoffFrom = src;
+              const srcDecl = stmts.find((x) => x.type === 'Let' && !x.pattern && x.name === src && x.init);
+              if (srcDecl) { srcDecl.varOwnVec = true; srcDecl.varOwnVecEnd = true; }
+            }
+          }
+        }
       }
       // A `let p = v[i]` out of a collection, or any other struct read from a place that stays
       // alive: maybeClone deep-copies it, so the binding owns a private block and nobody else can
@@ -7789,7 +9941,31 @@ class FnGen {
       // The narrow Result rule: a local bound directly to Result::Ok(...) or Result::Err(...) owns
       // the 16-byte block the constructor allocated, and frees it at the end of the block when
       // nothing can carry it out. No fields: the block is the whole value.
-      if (isResultCtorCall(st.init) && onlyResultReads(st.name, tail ? [rest, tail] : rest)) {
+      // AND THE SAME BOX WHEN THE VALUE ARRIVES AS A CALL RESULT. The rule above needs the
+      // initialiser to be Result::Ok(...) or Result::Err(...), so `let r = rand::int_in(0, 10)`
+      // - a call whose every return path builds a fresh Result - had no owner at all: the box was
+      // stranded, 2.00 blocks / 32 B per iteration against a flat direct-match control at the same
+      // call. isFreshResultCall is the same freshness question the match at the call site asks, and
+      // onlyResultReads is the same ownership question, so this is the ctor rule asked about the
+      // other way a Result arrives rather than a new rule.
+      if ((isResultCtorCall(st.init) || isFreshResultCall(this.g, st.init) === true)
+          && onlyResultReads(st.name, tail ? [rest, tail] : rest)) {
+        st.freeStructAtEnd = true;
+        st.freeStructFields = [];
+      }
+      // THE BOX OF ANY ENUM LOCAL, not only a Result built by its constructor. The rule above is the
+      // narrow case: it needs the initialiser to be Result::Ok(...) or Result::Err(...), so an enum
+      // bound to a call, to a clone or to another binding has no owner at all and its 16-byte box is
+      // stranded. The same reads-only proof answers the ownership question for any enum: if every
+      // mention is a match scrutinee or a field read, nothing can carry the box out of the block, so
+      // the block's end frees it.
+      // THIS FREES THE BOX AND NOTHING ELSE. A payload slot points at a block with a layout of its
+      // own - a string is NUL-terminated, a bytes is length-prefixed - and freeing one without
+      // proving which value owns it is a double free. The payload drop is a separate change with its
+      // own read-back fixtures.
+      const enumTy = st.init?.ty ?? st.ty;
+      if (enumTy && enumTy.k === 'named' && enumTy.kind === 'enum' && !isResultTy(enumTy)
+          && onlyResultReads(st.name, tail ? [rest, tail] : rest)) {
         st.freeStructAtEnd = true;
         st.freeStructFields = [];
       }
@@ -7827,6 +10003,7 @@ class FnGen {
           const okReads = onlyFieldReadsOrDroppedArg(this.g, st.name, scope2, bc2, proofTy);
           const movedF = movedFieldLocal(this.g, this.curFn, st.name);
           const takeFree = (!!proof || !!pt || !!builtinRow) && !movedF && okReads;
+          if (process.env.RUU_DBG_SITE2) process.stderr.write(`site2 ${this.curFn?.name} ${st.name} proof=${proof ? proof.tyName : 'none'} lit=${proof ? !!proof.litFields : 'n/a'} fields=${JSON.stringify((proof && proof.litFields) ? proof.litFields.map((f) => f.name + ':' + (f.value?.type ?? '?')) : null)}\n`);
           if (FIELD_DBG) FIELD_DBG(this.curFn?.name ?? '?', st.name, proof ? proof.tyName : '-', 'free=' + takeFree,
             'veto=' + (takeFree ? 'none' : (!proof ? 'no-fresh-return' : (movedF ? 'field-moved' : (FIELD_VETO ?? 'field-reads')))));
           if (takeFree) {
@@ -7834,8 +10011,14 @@ class FnGen {
             st.freeStructBorrowCleared = true;
             // The proof's literal fields when every return was a literal; otherwise the struct
             // definition's, which the returned-local proof has already shown are all owned.
+            // THE FIELD WALK RUNS IN THE CALLEE'S CONTEXT. Its nodes are the callee's literal and the
+            // callee's locals, and a proof that asks "did this body build that string?" by looking up
+            // the CURRENT function's body answers about the caller - which never declared the name -
+            // and refuses. That is what left exactly one 32-byte block an iteration after the field
+            // free was registered: the walk was reading main's body for a local of mk.
+            const inCallee = (f) => (proof && callee?.name ? withCtx(this.g, callee.name, f) : f());
             st.freeStructFields = proof && proof.litFields
-              ? ownedStructFieldFrees(this.g, proof.tyName, proof.litFields, st.name, scope2, bc2, true)
+              ? inCallee(() => ownedStructFieldFrees(this.g, proof.tyName, proof.litFields, st.name, scope2, bc2, true))
               : ownedStructFieldFreesFromType(this.g, proofTy ?? st.init.ty.name, st.name, scope2, bc2);
             // Every borrow of this local was just proven non-retaining, so the exit-free emitters'
             // borrowedLocals skip no longer applies to it.
@@ -8020,13 +10203,39 @@ class FnGen {
     return name;
   }
 
-  emitStructFieldFrees(blockReg, fields, exitPath = false) {
+  emitStructFieldFrees(blockReg, fields, exitPath = false, fillFlags = null) {
     for (const f of fields) {
       // A string field belongs to the block because of an assignment inside it, so only the path
       // that reaches the block's end is guaranteed to have run that assignment. An early exit may
       // still see the string the struct was built with, and a literal is static bytes: freeing
       // those is a crash, not a leak, so this field is left alone on every early exit.
-      if (f.kind === 'string' && exitPath) continue;
+      // 'string' is the ASSIGNMENT-based grant: the field is this block's because a store into it
+      // ran inside the block, so an early exit may still see the string the struct was built with,
+      // and a literal's static bytes must never be freed. 'proofstring' is the PROOF-based grant: the
+      // value came from the callee's own literal and was proved fresh there, so it is this block's on
+      // every path and skipping it on the exit path left exactly one 32-byte block an iteration
+      // (measured: 1.00 / 32.00 after the field free was registered and never emitted).
+      if (f.kind === 'string' && exitPath) {
+        // THE FLAG IS THE PROOF THE STATIC GRANT CANNOT GIVE. 0 means the field still holds what the
+        // declaration or a later literal put there, 1 means a store put a heap block this block owns,
+        // so freeing under the flag frees a block and never static bytes. Without a flag the field is
+        // skipped, exactly as before.
+        const flag = fillFlags ? fillFlags.get(f.index) : null;
+        if (!flag) continue;
+        const filled = this.reg(), cond = this.reg(), doFree = this.block(), join = this.block();
+        this.ins(`  ${filled} = load i32, ptr ${flag}`);
+        this.ins(`  ${cond} = icmp ne i32 ${filled}, 0`);
+        this.ins(`  br i1 ${cond}, label %${doFree}, label %${join}`);
+        this.startBlock(doFree);
+        const ap = this.reg();
+        this.ins(`  ${ap} = getelementptr i8, ptr ${blockReg}, i64 ${f.index * 8}`);
+        const pv = this.reg();
+        this.ins(`  ${pv} = load ptr, ptr ${ap}`);
+        this.ins(`  call void @ruu_rt_free(ptr ${pv})`);
+        this.br(join);
+        this.startBlock(join);
+        continue;
+      }
       const a = this.reg();
       this.ins(`  ${a} = getelementptr i8, ptr ${blockReg}, i64 ${f.index * 8}`);
       const p = this.reg();
@@ -8047,8 +10256,15 @@ class FnGen {
         // unread. Only the environment is released here: a closure freed through a field carries no
         // kind table yet, so the cells it captured are still leaked and stay an open item.
         this.ins(`  call void @ruu_rt_closure_free(ptr ${p})`);
-      } else if (f.kind === 'string') {
+      } else if (f.kind === 'string' || f.kind === 'proofstring' || f.kind === 'litstring') {
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
+      } else if (f.kind === 'vecelemstrings') {
+        // The element strings, then the buffer and the header: ruu_rt_vec_free_elems walks the slots
+        // and then frees the block, which is the same order the Vec<string> local free uses. Unlike
+        // the 'string' kind above this is not skipped on an exit path: the grant required every push
+        // into the field to be a string this block built, so what the slots hold at an early exit is
+        // still this block's to free.
+        this.ins(`  call void @ruu_rt_vec_free_elems(ptr ${p})`);
       } else if (f.kind === 'elemfields') {
         // Elements' own fields first, then the elements, the buffer and the header - the same order
         // the store rule uses, so a skipped free can only ever leak.
@@ -8060,6 +10276,37 @@ class FnGen {
     }
   }
 
+  // The one question every path asks before it frees an owned slot: does the slot own what it
+  // holds right now? THE CALLERS HAVE ALREADY ANSWERED HALF OF IT. Both of them - emitExitFrees and
+  // flushFrees - skip a slot whose ownFlag is absent, with `if (!slot || !slot.ownFlag) continue`,
+  // before they reach this function. So it is only ever called for a slot that HAS a flag, and a
+  // slot without one is freed by nobody on any path: it is a slot the store path never armed, and
+  // freeing it would release a block this block does not own. What is left is the runtime question -
+  // a slot with a flag owns it only when the flag says so, and the store path clears the flag when
+  // the value it stored was not one this block built. The block labels carry the site, so the
+  // emitted IR says which path decided. A second copy of these lines at a third call site is how the
+  // next abort happens.
+  emitOwnedSlotFree(slot, f, site) {
+    const v = this.reg();
+    this.ins(`  ${v} = load ptr, ptr ${slot.ptr}`);
+    const call = () => this.ins(`  call void @${f.ownVec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${v})`);
+    // UNREACHABLE FROM BOTH CALL SITES, AND IT USED TO FREE UNCONDITIONALLY HERE - the opposite of
+    // what both callers do with the same slot. A third caller written from that line would have
+    // freed a slot whose flag was never set, which is the double free this function exists to
+    // prevent. It throws instead, because a caller that has not answered the question is a bug in
+    // the caller and not a reason to guess.
+    if (!slot.ownFlag) throw new Error(`emitOwnedSlotFree: slot '${f.name}' has no ownership flag; both call sites skip such a slot, so this caller has not asked the question`);
+    const owns = this.reg(), cond = this.reg();
+    this.ins(`  ${owns} = load i32, ptr ${slot.ownFlag}`);
+    this.ins(`  ${cond} = icmp ne i32 ${owns}, 0`);
+    const yes = this.block(`own.free.${site}.`), no = this.block(`own.skip.${site}.`);
+    this.ins(`  br i1 ${cond}, label %${yes}, label %${no}`);
+    this.startBlock(yes);
+    call();
+    this.br(no);
+    this.startBlock(no);
+  }
+
   // The drop stack is also flushed, without popping, on an early exit: every free that a path
   // out of the function (return) or out of a loop body (break, continue, down to the loop's
   // mark) would otherwise skip.
@@ -8068,11 +10315,24 @@ class FnGen {
     for (let i = st.length - 1; i >= downTo; i--) {
       const f = st[i];
       const slot = this.scope.get(f.name);
-      // An append cell is not released on an early exit: the value leaving the frame may be the
-      // one the cell still holds, and the cell cannot tell that from a value nobody kept. Leaking
-      // it on a return, break or continue is the safe direction; the normal block end still frees
-      // what the cell owns.
-      if (f.appendCell) continue;
+      // AN APPEND CELL IS RELEASED ON AN EARLY EXIT, and the cell can tell: every read that hands
+      // the buffer out runs ruu_rt_share_local first, which clears the record, and the release frees
+      // only what the record still holds (ruu_rt_release_local: `if (s->data)`). So a buffer that
+      // left the frame is already NULL here and this frees nothing, while a cell that still owns its
+      // buffer - the ordinary `var s = ...; s = s + ...; return len(s)` - gets it back instead of
+      // leaking 1.00 block / 32.0 B a call.
+      if (f.appendCell) {
+        if (slot && slot.append) this.ins(`  call void @ruu_rt_release_local(ptr ${slot.append})`);
+        continue;
+      }
+      // The exit path asks the same question the block end asks, through the same predicate: a slot
+      // that was handed a borrow, or whose value a handoff moved out, does not own what it holds
+      // here, and freeing it releases somebody else's block.
+      if (f.ownFlag) {
+        if (!slot || !slot.ownFlag) continue;
+        this.emitOwnedSlotFree(slot, f, 'exit');
+        continue;
+      }
       if (f.closureHelper) {
         if (slot) {
           const rh = this.reg();
@@ -8093,7 +10353,7 @@ class FnGen {
         } else {
           const v0 = this.reg();
           this.ins(`  ${v0} = load ${slot.lty}, ptr ${slot.ptr}`);
-      this.ins(`  ${this.vecFreeCall(f, v0)}`);
+          this.ins(`  ${this.vecFreeCall(f, v0)}`);
           this.ins(`  call void @ruu_rt_free(ptr ${slot.ptr})`);
         }
         continue;
@@ -8102,7 +10362,7 @@ class FnGen {
       const r = this.reg();
       this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
       if (f.nullable) { this.emitNullableFree(slot, r); continue; }
-      if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields, true);
+      if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields, true, f.fillFlags ?? null);
       this.ins(`  ${this.vecFreeCall(f, r)}`);
     }
   }
@@ -8115,6 +10375,11 @@ class FnGen {
       const f = this.frees().pop();
       const name = f.name;
       const slot = this.scope.get(name);
+      if (f.ownFlag) {
+        if (!slot || !slot.ownFlag) continue;
+        this.emitOwnedSlotFree(slot, f, 'block-end');
+        continue;
+      }
       if (f.appendCell) {
         if (slot && slot.append) this.ins(`  call void @ruu_rt_release_local(ptr ${slot.append})`);
         continue;
@@ -8157,6 +10422,31 @@ class FnGen {
       if (f.structFields && f.structFields.length) this.emitStructFieldFrees(r, f.structFields);
       this.ins(`  ${this.vecFreeCall(f, r)}`);
     }
+  }
+
+  // True when a block expression's TAIL VALUE is a block of its own that cannot point into any block
+  // the same block declared, so releasing those lets at the block's end cannot pull memory out from
+  // under the value the block hands back. Two forms are proved, and the list is deliberately short:
+  //
+  //   - a string the tail expression itself BUILT: a string literal (interpolation lowers to one), a
+  //     string `+`, `to_string(...)`, or a call whose callee proves it returns a fresh string. A fresh
+  //     string is its own NUL-terminated block; it holds no pointer into anything else.
+  //   - a struct LITERAL whose type has no owned fields at all (ownedFieldsOfType answers with an
+  //     empty list): every field is a primitive, so the literal's block holds numbers and nothing that
+  //     could point into a released buffer. An EMPTY list is a grant and a NULL is a refusal - the
+  //     walk returns null for a field it will not enumerate, and a refusal is never read as a grant.
+  //
+  // Everything else - a path to an outer binding, a field read, an index, a struct literal holding an
+  // owned field, an aggregate of any other shape - keeps today's behaviour and the block's lets leak,
+  // which is the safe direction. This narrows an exception; it never widens a release.
+  tailHoldsNoBlockPointer(node, v) {
+    const t = String(typeName(v.ty) ?? '');
+    if (t === 'string') return freshStringValue(this.g, this.curFn, node, 0);
+    if (node && node.type === 'StructLit' && node.ty?.name) {
+      const fields = ownedFieldsOfType(this.g, node.ty.name);
+      return Array.isArray(fields) && fields.length === 0;
+    }
+    return false;
   }
 
   retValue(v, node) {
@@ -8219,7 +10509,9 @@ class FnGen {
     const saved = this.scope;
     this.scope = new Map(saved);
     this.shields.push([]);
+    this.declDepth++;
     try { fn(); } finally {
+      this.declDepth--;
       const wipe = this.shields.pop();
       // A scope that falls through wipes its shielded secrets here; one that
       // exits by return/break/continue was already wiped on that edge.
@@ -8230,7 +10522,7 @@ class FnGen {
 
   wipeShield(name, keepText) {
     const b = this.scope.get(name);
-    if (!b || b.lty !== 'ptr') throw new UnsupportedByBackend('llvm', null, `shield binding '${name}' is not a secret this backend can wipe`);
+    if (!b || b.lty !== 'ptr') throw new BackendRefusal(`shield binding '${name}' is not a secret this backend can wipe`);
     const cur = this.reg();
     this.ins(`  ${cur} = load ptr, ptr ${b.ptr}`);
     if (keepText) {
@@ -8302,7 +10594,29 @@ class FnGen {
       this.ins(`  ${append} = alloca [4 x i64], align 8`); // the state cell lives in the frame (hoisted to entry): no heap block per let
       this.ins(`  store ptr null, ptr ${append}`);
     }
-    this.scope.set(name, { ptr, lty: v.lty, ruuTy: v.ruuTy, ty: v.ty, append, initFresh: !!v.fresh, readYet: false, varOwnFields: v.varOwnFields ?? null });
+    // A string local that is reassigned in this block owns the block it holds after every store
+    // this block makes, but not the one its declaration put there (a literal or a borrow). That is
+    // a fact about the run, not about the code, so it lives in a frame flag next to the slot.
+    // One flag per string field this block fills: 0 until a store has put a copy of this block's
+    // own into that field, and from then on each store frees the copy it replaces. The frame slot
+    // is what makes the first store distinguishable from the second at run time.
+    let fieldFillFlags = null;
+    if (v.fieldFillFlags && v.fieldFillFlags.length) {
+      fieldFillFlags = new Map();
+      for (const idx of v.fieldFillFlags) {
+        const f = this.reg();
+        this.ins(`  ${f} = alloca i32`);
+        this.ins(`  store i32 0, ptr ${f}`);
+        fieldFillFlags.set(idx, f);
+      }
+    }
+    let ownFlag = null;
+    if (v.varOwnString || v.varOwnVec) {
+      ownFlag = this.reg();
+      this.ins(`  ${ownFlag} = alloca i32`);
+      this.ins(`  store i32 ${(v.varOwnVec ? v.freshVecLet : v.fresh) ? 1 : 0}, ptr ${ownFlag}`);
+    }
+    this.scope.set(name, { ptr, lty: v.lty, ruuTy: v.ruuTy, ty: v.ty, append, initFresh: !!v.fresh, readYet: false, varOwnFields: v.varOwnFields ?? null, varOwnString: !!v.varOwnString, varOwnVec: !!v.varOwnVec, ownFlag, fieldFillFlags, depth: this.declDepth, seq: ++this.declSeq });
   }
 
   stmt(s) {
@@ -8314,7 +10628,26 @@ class FnGen {
         if (s.pattern) return this.destructure(s);
         let v;
         if (s.init) {
+          // A CLOSURE BOUND TO A NAME AND PASSED ONLY TO A HOST CALLBACK is the common shape -
+          // `let cb = |s| ...; listen(cb)` is what examples/canvas/leak.ruu does - and the host still
+          // hands its string parameter over with nobody to free it. The body is generated here, so
+          // this is the last place that can decide it; the walk below proves the binding reaches
+          // nothing but callback parameters before anything is freed.
+          if (s.init.type === 'Closure' && !s.init.callbackOwnStrings
+            && this.closureOnlyAtCallbackArgs(s.name)) {
+            s.init.callbackOwnStrings = true;
+            (this.cbOwnLocals ??= new Set()).add(s.name); // so the call site does not warn about it
+          }
+          // THE ELEMENT-FIELD WALK FREES THIS BINDING'S ELEMENT FIELDS, so the literal that builds
+          // them has to give the Vec blocks it may free. A string field written as a literal is a
+          // pointer into a private constant, and freeing that is `munmap_chunk(): invalid pointer`;
+          // the flag makes the struct literal copy such a field into a block the Vec owns. It is set
+          // only when the walk is granted, so a Vec nothing walks keeps the static pointer and this
+          // costs no allocation there.
+          const savedOwns = this.vecLiteralOwnsElems;
+          this.vecLiteralOwnsElems = !!s.freeVecElemFieldsAtEnd;
           const v0 = this.expr(s.init);
+          this.vecLiteralOwnsElems = savedOwns;
           // A call that provably hands back a wholly fresh struct has already allocated the block
           // the binding owns, so the binding takes it: copying it orphans the callee's block, which
           // is the per-call leak the clone class named. Nothing else holds that block.
@@ -8329,7 +10662,12 @@ class FnGen {
           const callName = s.init.type === 'Call' && s.init.callee?.type === 'Path' && Array.isArray(s.init.callee.segments)
             ? s.init.callee.segments.join('::') : null;
           const freshStructCall = !!callName && (
-            (s.init.callee.segments.length === 1 && !!freshStructReturn(this.g, this.g.fnByName?.get(callName)))
+            (s.init.callee.segments.length === 1 && !!freshStructReturn(this.g, declOrCount(this.g, callName, 'freshStructReturn/emit')))
+            // THE BLOCK THE CALLEE BUILT IS TAKEN EVEN WHEN A FIELD IS NOT THE CALLEE'S. The clone
+            // this replaces was a shallow copy: it did not protect the field, it only orphaned the
+            // block. No free is registered here either - the block is freed where it is handed on,
+            // exactly as the clone was, and it is the same 8.00 B either way.
+            || (s.init.callee.segments.length === 1 && !!freshStructBlockReturn(this.g, this.g.fnByName?.get(callName)))
             || !!ownedAggReturn(callName, v0.ty, isAggType)
             // A callee that hands back a tuple block it built itself: the binding takes that block,
             // because cloning it orphans the callee's and that orphan is half of the tuple leak.
@@ -8339,7 +10677,14 @@ class FnGen {
             // indirect call cannot name its callee, and without this the binding clones the block
             // the callee just built and orphans it - measured at 1 block / 16 B per call through a
             // function value, and 2 blocks per joint per solver iteration in the physics step.
-            || !!(v0.ty && v0.ty.k === 'tuple'));
+            || !!(v0.ty && v0.ty.k === 'tuple')
+            // A CALL WHOSE RESULT IS A FRESH RESULT. The same question the list above asks for a
+            // struct, a tuple and an owned aggregate, asked about a Result: every return path of
+            // the callee builds the 16-byte box, so the binding TAKES that block. Without it the
+            // binding cloned the box and the clone had no owner - 1.00 block / 16 B per iteration
+            // left over after the block-end free was armed for the call result, which is what
+            // turned 2.00 / 32 B into 1.00 / 16 B instead of zero.
+            || isFreshResultCall(this.g, s.init) === true);
           // A field moved out of a local struct this block owns: the binding takes the block. The
           // checker has already decided this is a move (a read of the field afterwards is E0700), and
           // cloning here would leave the struct owning a block nobody frees while the binding owns a
@@ -8356,6 +10701,9 @@ class FnGen {
           v = (this.movedFieldLets?.has(s) || this.elemBorrowLets?.has(s)) ? v0
             : (freshStructCall || clonedCall || takesOwned ? v0 : this.maybeClone(v0));
           if (s.varOwnFields) v.varOwnFields = s.varOwnFields;
+          if (s.fieldFillFlags) v.fieldFillFlags = s.fieldFillFlags;
+          if (s.varOwnString) v.varOwnString = s.varOwnString;
+          if (s.varOwnVec) v.varOwnVec = s.varOwnVec;
           // A plain value stored into an optional binding wraps as some, like a return.
           const declTy = s.ty ? this.g.resolveSyntax(s.ty, this.subst) : null;
           if (declTy) v = this.coerceForTarget(v, declTy, s.init);
@@ -8414,26 +10762,47 @@ class FnGen {
           const mv = isMoveInit && this.lastClosureEnv ? this.lastClosureEnv.map((n) => { const c = s.closureFree.caps.find((x) => x.name === n); return { vec: !!(c && c.vec) }; }) : null;
           this.frees().push({ name: s.name, closure: true, moveCaps: mv });
         }
-        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.frees().push({ name: s.name, structFields: s.freeStructFields ?? [], borrowCleared: !!s.freeStructBorrowCleared });
+        // THE FLAGS TRAVEL WITH THE ENTRY. A 'string' grant is refused on an exit path because a
+        // literal may still be in the field; the per-field flag is what answers that question at run
+        // time, so the exit free reads it instead of skipping the field. One entry, one free site,
+        // so the two paths cannot free the same block.
+        if (s.freeStructAtEnd && s.init && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) this.pushStructFieldFree({ name: s.name, structFields: s.freeStructFields ?? [], borrowCleared: !!s.freeStructBorrowCleared, fillFlags: this.scope.get(s.name)?.fieldFillFlags ?? null });
         // The copy the initializer handed over is this binding's, so it is released where the
         // binding dies, under the reads-only proof markFreeLets already ran (s.freeOwnedCopy is that
         // proof's answer). The emitter's own mark is the second gate: no clone, no free.
         if (s.freeOwnedCopy && v.ownsClone && v.lty === 'ptr' && !s.shield && !(this.promote && this.promote.has(s.name))) {
           const ownScope = this.letScopes?.get(s) ?? [];
           const bco = (cn, i) => borrowClearedAt(this.g, cn, i);
-          this.frees().push({ name: s.name, structFields: ownedStructFieldFreesFromType(this.g, s.freeOwnedCopy, s.name, ownScope, bco), borrowCleared: true });
+          this.pushStructFieldFree({ name: s.name, structFields: ownedStructFieldFreesFromType(this.g, s.freeOwnedCopy, s.name, ownScope, bco), borrowCleared: true });
         }
         // A tuple whose parts are all copies owns nothing but its own block, so the block is the
         // whole free. It is pushed before the string branch because a tuple is never a string.
         // A tuple whose parts are copies owns only its block; one that holds an owned string owns
         // that string too, and the field frees run before the block, the same order the struct path
         // uses, so a skipped free can only ever leak.
-        if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, structFields: s.freeTupleStringSlots ?? [] });
+        if (s.freeTupleAtEnd && s.init && v.lty === 'ptr' && !s.shield) this.pushStructFieldFree({ name: s.name, structFields: s.freeTupleStringSlots ?? [] });
         // `bytes` as well as `string`: both are one heap block this binding owns, and the reads-only
         // proof above is what decides whether anything else can still name it. A bytes local was
         // never freed at all, so every fs::read_bytes in a loop leaked its payload.
         if (process.env.RUU_DBG_LET && s.name === 'b') console.error('DBG b freeAtEnd=' + s.freeAtEnd + ' freshLet=' + v.freshLet + ' fresh=' + v.fresh + ' ty=' + typeName(v.ty) + ' init=' + (s.init && s.init.type));
         if (s.freeAtEnd && s.init && v.freshLet && (typeName(v.ty) === 'string' || typeName(v.ty) === 'bytes') && !s.shield) this.frees().push({ name: s.name });
+        // AN AGGREGATE THE BINDING OWNS. A Result, enum or struct built by this expression is this
+        // binding's own block - nothing else holds it - and the reads-only proof behind freeAtEnd is
+        // what says no other name can reach it before the binding dies. Strings and bytes take the
+        // branch above and a Vec has its own release below, so this is the remaining shape: without
+        // it `let r = core::ok(x)` kept its wrapper on every call, 1 block of 16 bytes each, after
+        // the clone was already gone.
+        if (s.freeAtEnd && s.init && v.freshLet && v.lty === 'ptr' && !s.shield
+            && v.ty && isAggType(v.ty) && !isVecTy(v.ty)
+            && typeName(v.ty) !== 'string' && typeName(v.ty) !== 'bytes') this.frees().push({ name: s.name });
+        // A reassigned string local owns the value it holds when the binding dies only if that
+        // value was one this block built; the flag the assignment path maintains says which, so
+        // the end-free is conditional on it rather than assumed.
+        if (s.varOwnStringEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, ownFlag: true });
+        // The same conditional end-free for a Vec slot, with the Vec's own release: the flag the
+        // store path maintains says whether the header the slot still holds is one this block
+        // built, so a slot that was handed a borrow frees nothing.
+        if (s.varOwnVecEnd && s.init && v.lty === 'ptr' && !s.shield) this.frees().push({ name: s.name, ownFlag: true, ownVec: true });
         // The deep free is the stronger one and must win. A Vec<Vec<...>> qualifies for both, so
         // if the shallow branch is written first it takes the free and every inner block becomes
         // unreachable - 112 bytes an iteration that only leak_zero's vecvec case can see. The
@@ -8442,8 +10811,13 @@ class FnGen {
         // The element free also beats the shallow one, for the same reason as the deep one: a
         // Vec<S> that qualifies for the header-only free would leave every element block behind.
         else if (s.freeVecStringElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
-        else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
+        // The element-FIELD free beats the plain element free for the same reason deep beats
+        // shallow: a Vec<S> whose elements own a field qualifies for both, and the plain one frees
+        // the element blocks while every field under them becomes unreachable - one string block an
+        // element, which is the whole leak this branch exists for. The element plan is a superset:
+        // it frees the fields, then the elements, then the buffer and header.
         else if (s.freeVecElemFieldsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elemFields: s.freeVecElemFieldsAtEnd });
+        else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
         else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, borrowCleared: true });
         // An append local's buffer belongs to its cell, and the cell's own record is exact: a read
         // clears it, so the cell frees what it still holds at the binding's end and never a buffer
@@ -8452,7 +10826,7 @@ class FnGen {
         // itself is freed at the end, which is the same block by another route.
         {
           const cell = this.scope.get(s.name);
-          const slotFree = !!(s.freeAtEnd && s.init && v.freshLet && typeName(v.ty) === 'string' && !s.shield);
+          const slotFree = !!(s.freeAtEnd && s.init && v.freshLet && (typeName(v.ty) === 'string' || typeName(v.ty) === 'bytes') && !s.shield);
           // A promoted local's record is inside its cell, and the cell may outlive this frame (that
           // is what promotion is for), so the release belongs to whoever frees the cell, not here.
           if (cell && cell.append && !slotFree && !this.promote?.has(s.name)) this.frees().push({ name: s.name, appendCell: true });
@@ -8656,6 +11030,55 @@ class FnGen {
       this.scope = saved;
       return;
     }
+    if (s.iterKind === 'bytes') {
+      // A bytes value is a pointer to a block whose first eight bytes are the length and whose
+      // data follows - the layout crypto_len and crypto_data already rely on. So the loop is an
+      // index and a byte load, with no call per element: binary::get would allocate a Result
+      // block for every byte, which is exactly the cost this loop exists to remove.
+      const b = this.expr(s.iter);
+      if (b.lty !== 'ptr') throw new UnsupportedByBackend('llvm', s.iter, 'for over this value is not in the llvm backend yet');
+      const condB = this.block('for.cond'), bodyB = this.block('for.body'), stepB = this.block('for.step'), endB = this.block('for.end');
+      const saved = this.scope;
+      this.scope = new Map(saved);
+      const n = this.reg();
+      this.ins(`  ${n} = load i64, ptr ${b.text}`);
+      const iv = this.reg();
+      if (this.promote && this.promote.has(s.name)) this.ins(`  ${iv} = call ptr @ruu_rt_alloc(i64 8)`);
+      else this.ins(`  ${iv} = alloca i64`);
+      this.ins(`  store i64 0, ptr ${iv}`);
+      this.br(condB);
+      this.startBlock(condB);
+      const cur = this.reg();
+      this.ins(`  ${cur} = load i64, ptr ${iv}`);
+      const c = this.reg();
+      this.ins(`  ${c} = icmp ult i64 ${cur}, ${n}`);
+      this.ins(`  br i1 ${c}, label %${bodyB}, label %${endB}`);
+      this.terminated = true;
+      this.startBlock(bodyB);
+      const off = this.reg();
+      this.ins(`  ${off} = add i64 ${cur}, 8`);
+      const addr = this.reg();
+      this.ins(`  ${addr} = getelementptr i8, ptr ${b.text}, i64 ${off}`);
+      const rawv = this.reg();
+      this.ins(`  ${rawv} = load i8, ptr ${addr}`);
+      const val = this.reg();
+      this.ins(`  ${val} = zext i8 ${rawv} to i64`);
+      this.bindLocal(s.name, new V('i64', val, 'uint8', { k: 'prim', name: 'uint8' }));
+      this.loops.push({ freeMark: this.frees().length, breakTo: endB, continueTo: stepB, shieldDepth: this.shields.length });
+      this.scoped(() => this.loopBody(s.body));
+      this.loops.pop();
+      if (!this.terminated) this.br(stepB);
+      this.startBlock(stepB);
+      const cur2 = this.reg();
+      this.ins(`  ${cur2} = load i64, ptr ${iv}`);
+      const nxt = this.reg();
+      this.ins(`  ${nxt} = add i64 ${cur2}, 1`);
+      this.ins(`  store i64 ${nxt}, ptr ${iv}`);
+      this.br(condB);
+      this.startBlock(endB);
+      this.scope = saved;
+      return;
+    }
     if (s.iterKind === 'array') {
       let arr = this.expr(s.iter);
       if (!arr.ty || arr.ty.k !== 'array') throw new UnsupportedByBackend('llvm', s.iter, 'for over this value is not in the llvm backend yet');
@@ -8789,9 +11212,10 @@ class FnGen {
   // caller can re-check invariants after the write, as the interpreter does.
   place(t) {
     if (t.type === 'Path' && t.segments.length === 1) {
-      const slot = this.scope.get(t.segments[0])??this.g.globalVars.get(t.segments[0]);
+      const localSlot = this.scope.get(t.segments[0]);
+      const slot = localSlot??this.g.globalVars.get(t.segments[0]);
       if (!slot) throw new UnsupportedByBackend('llvm', t, `'${t.segments[0]}' is not a local here`);
-      return { addr: slot.ptr, lty: slot.lty, ty: slot.ty, struct: null };
+      return { addr: localSlot ? slot.ptr : this.tlsAddr(slot.ptr), lty: slot.lty, ty: slot.ty, struct: null };
     }
     if (t.type === 'Unary' && t.op === '*') {
       const v = this.expr(t.operand);
@@ -8804,7 +11228,7 @@ class FnGen {
       if (objectTy && objectTy.k === 'ref') { obj = this.derefV(obj, t.object); objectTy = objectTy.inner; }
       const { index, fieldTy, structName } = this.fieldSlot({ ...t.object, ty: objectTy }, t.name, obj);
       const addr = slotAddr(this, obj.text, index, fieldTy);
-      return { addr, lty: llvmType(fieldTy), ty: fieldTy, struct: structName ? { name: structName, ptr: obj.text } : null };
+      return { addr, lty: llvmType(fieldTy), ty: fieldTy, index, struct: structName ? { name: structName, ptr: obj.text } : null };
     }
     if (t.type === 'Index') {
       let obj = this.expr(t.object);
@@ -8819,7 +11243,11 @@ class FnGen {
       const idx = this.checkedIndex(t, obj);
       const addr = this.reg();
       this.ins(`  ${addr} = getelementptr i8, ptr ${obj.text}, i64 ${idx}`);
-      return { addr, lty: llvmType(obj.ty.elem), ty: obj.ty.elem, struct: null };
+      // The store's width is the slot's, as the load's is: a byte of a packed string window is one
+      // byte, and every other element is a full eight-byte slot.
+      const stElem = typeName(obj.ty.elem);
+      const lty = packedByteElem(obj.ty, stElem) ? 'i8' : llvmType(obj.ty.elem);
+      return { addr, lty, ty: obj.ty.elem, struct: null };
     }
     throw new UnsupportedByBackend('llvm', t, 'cannot assign to this kind of place in the llvm backend yet');
   }
@@ -8909,12 +11337,78 @@ class FnGen {
   }
 
   // A bounds-checked array offset in bytes, trapping exactly where the interpreter does.
+  // The length a window parameter carries, for the parameter named here. Null when this name is not
+  // a window, which is the case for every other value an index or a len can be asked about.
+  windowLenOf(expr) {
+    if (!this.windowLen || !expr) return null;
+    let e = expr;
+    while (e && (e.type === 'Paren' || e.type === 'Cast')) e = e.expr;
+    if (e.type !== 'Path' || !Array.isArray(e.segments) || e.segments.length !== 1) return null;
+    return this.windowLen.get(e.segments[0]) ?? null;
+  }
+
+  // The length to pass for a window parameter, from the argument at the call site: a fixed array
+  // carries its own N, and a window passed straight on carries the length this function received.
+  windowArgLen(arg, where) {
+    const t = arg && arg.ty;
+    if (t && t.k === 'array' && t.len !== null && t.len !== undefined) return String(Number(t.len));
+    const pass = this.windowLenOf(arg);
+    if (pass) return pass;
+    // A STRING WINDOW IS FREE HERE: a Ruu string is a NUL-terminated char pointer, so the buffer is
+    // the pointer itself and the byte count is strlen, which the runtime already has.
+    if (t && (typeName(t) === 'string' || (t.k === 'ref' && typeName(t.inner) === 'string'))) {
+      let v = this.expr(arg);
+      if (t.k === 'ref') v = this.derefV(v, arg);
+      const n = this.reg();
+      this.ins(`  ${n} = call i64 @ruu_std_str_byte_len(ptr ${v.text})`);
+      return n;
+    }
+    if (t && (isVecTy(t) || (t.k === 'ref' && isVecTy(t.inner)))) {
+      // A Vec keeps its length in the first eight bytes of its header, the same word len reads. A
+      // `&mut Vec<T>` argument is a reference TO the Vec, so the header is one dereference further:
+      // reading the reference's own slot gives the Vec pointer's low word, which is not a length.
+      let v = this.expr(arg);
+      if (t.k === 'ref') v = this.derefV(v, arg);
+      const addr = this.reg();
+      this.ins(`  ${addr} = getelementptr i8, ptr ${v.text}, i64 0`);
+      const n = this.reg();
+      this.ins(`  ${n} = load i64, ptr ${addr}`);
+      return n;
+    }
+    throw new UnsupportedByBackend('llvm', arg ?? where, 'a window parameter takes an array, a Vec or another window in the llvm backend');
+  }
+
+  // The buffer of a Vec, for a window parameter: a window is a borrowed view, so the callee gets
+  // the elements, not the header, and it neither owns nor frees the block.
+  vecAsWindow(v) {
+    const addr = this.reg();
+    this.ins(`  ${addr} = getelementptr i8, ptr ${v.text}, i64 16`);
+    const data = this.reg();
+    this.ins(`  ${data} = load ptr, ptr ${addr}`);
+    return new V('ptr', data, null, v.ty);
+  }
+
   checkedIndex(node, arrV) {
     const idxV = this.expr(node.index);
     if (idxV.lty !== 'i64') throw new UnsupportedByBackend('llvm', node.index, 'an array index that is not an integer');
-    const r = this.inlineBoundsCheck(node, idxV.text, `${Number(arrV.ty.len)}`);
+    // A window's length is a value, not a type fact: reading it out of the type gives 0 and traps
+    // every index, which is what a `[int64]` parameter did on this backend before it carried one.
+    const winLen = this.windowLenOf(node.object);
+    if (winLen === null && (arrV.ty.len === null || arrV.ty.len === undefined)) {
+      throw new UnsupportedByBackend('llvm', node.object, 'indexing a window that is not a parameter of this function is not in the llvm backend yet');
+    }
+    const r = this.inlineBoundsCheck(node, idxV.text, winLen ?? `${Number(arrV.ty.len)}`);
+    // THE STRIDE IS THE LAYOUT'S, and there are exactly two. An array or a Vec is a block of EIGHT
+    // BYTE SLOTS whatever the element type is (the ArrayLit allocates `len * 8`, storeSlot writes one
+    // slot per element, and vecSlotAddr multiplies by 8), so the stride is eight. A window over a
+    // string is the ONE packed buffer in the backend - a Ruu string is a NUL-terminated char pointer -
+    // so its byte elements are one byte apart. Multiplying a byte index by eight read past the string;
+    // multiplying an int32 index by four read the high half of one slot and the low half of the next,
+    // which is how a [int32; 3] holding [1, 20, 3] printed 85899345921.
+    const en = arrV.ty.elem ? typeName(arrV.ty.elem) : 'int64';
+    const stride = packedByteElem(arrV.ty, en) ? 1 : 8;
     const off = this.reg();
-    this.ins(`  ${off} = mul i64 ${r}, 8`);
+    this.ins(`  ${off} = mul i64 ${r}, ${stride}`);
     return off;
   }
 
@@ -9010,6 +11504,7 @@ class FnGen {
         // is dead right here - the common `s = s + to_string(n)` shape is exactly this.
         if (rhs.fresh) this.ins(`  call void @ruu_rt_free(ptr ${rhs.text})`);
         if (take) slot.initFresh = false;
+        if (slot.ownFlag) this.ins(`  store i32 0, ptr ${slot.ownFlag}`); // the append cell owns the buffer now
         acc = result;
         first = false;
       }
@@ -9025,10 +11520,14 @@ class FnGen {
       this.ins(`  ${result} = call ptr @ruu_rt_append_local${take ? '_take' : ''}(ptr ${slot.append}, ptr ${before}, ptr ${rhs.text})`);
       if (rhs.fresh) this.ins(`  call void @ruu_rt_free(ptr ${rhs.text})`); // append_local copies the suffix
       if (take) slot.initFresh = false;
+      if (slot.ownFlag) this.ins(`  store i32 0, ptr ${slot.ownFlag}`); // the append cell owns the buffer now
       this.ins(`  store ptr ${result}, ptr ${p.addr}`);
       return;
     }
     let v = this.expr(value);
+    // The value's own freshness mark is what says the block it names was built by this expression;
+    // maybeClone below can hand back a copy and drop the mark, so it is read before that.
+    const valueFresh = !!v.fresh;
     if (!p) p = this.place(target);
     if (op !== '=') {
       const cur = this.reg();
@@ -9041,7 +11540,10 @@ class FnGen {
       // and the same reason - the owned-return table is the only thing that can say a builtin is
       // fresh.
       const freshCall = value.type === 'Call' && value.callee?.type === 'Path' && Array.isArray(value.callee.segments)
-        && ((value.callee.segments.length === 1 && !!freshStructReturn(this.g, this.g.fnByName?.get(value.callee.segments.join('::'))))
+        && ((value.callee.segments.length === 1 && !!freshStructReturn(this.g, declOrCount(this.g, value.callee.segments.join('::'), 'freshStructReturn/value')))
+          // The block question, the same one the Let site asks: an assignment takes the block the
+          // callee built instead of cloning it, and registers no free.
+          || (value.callee.segments.length === 1 && !!freshStructBlockReturn(this.g, this.g.fnByName?.get(value.callee.segments.join('::'))))
           || !!ownedAggReturn(value.callee.segments.join('::'), v.ty, isAggType));
       v = freshCall ? v : this.maybeClone(v);
       // A Vec field whose replaced value this block owns: released before the store, in commit 4's
@@ -9064,6 +11566,58 @@ class FnGen {
       // the store, fields first so a freed block never leaves its fields behind. The proof on the
       // binding is that every store into it was a value this block owns, so the old block cannot be
       // reachable from anywhere else.
+      // The value this string local held is replaced here. It is freed only when both halves are
+      // proved: the slot owns what it holds (every earlier store into it was a value this block
+      // built, and the name is read only plainly) and the new value is a block this expression
+      // built. A store of anything else leaves the slot not owning what it now holds, so the next
+      // assignment will not free it.
+      if (slot && (slot.varOwnString || slot.varOwnVec) && slot.ownFlag && p.lty === 'ptr' && localTarget) {
+        // `a = a` is accepted by the front end and means nothing happens: freeing the replaced
+        // value first would free the block this store puts back, which is a use-after-free, and
+        // the slot's claim on it does not change.
+        const targetName = target.segments[0];
+        const selfStore = value.type === 'Path' && value.segments?.length === 1 && value.segments[0] === targetName;
+        // A handoff (`out = ops`) transfers ownership at this store and nowhere else: the
+        // destination takes the header and the source gives it up, both at the same store. Neither
+        // half alone is safe - clearing only the source leaves the destination's header untracked
+        // and leaked, and setting only the destination leaves the source free to free a block it
+        // no longer holds, which is the use-after-free this rule exists to stop.
+        const srcSlot = node.vecHandoffFrom ? this.scope.get(node.vecHandoffFrom) : null;
+        const handoff = !!(srcSlot && srcSlot.ownFlag && slot.varOwnVec);
+        if (!selfStore) {
+          const oldStr = this.reg(), owns = this.reg(), cond = this.reg();
+          this.ins(`  ${oldStr} = load ptr, ptr ${p.addr}`);
+          this.ins(`  ${owns} = load i32, ptr ${slot.ownFlag}`);
+          this.ins(`  ${cond} = icmp ne i32 ${owns}, 0`);
+          const doFree = this.block(), join = this.block();
+          this.ins(`  br i1 ${cond}, label %${doFree}, label %${join}`);
+          this.startBlock(doFree);
+          this.ins(`  call void @${slot.varOwnVec ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${oldStr})`);
+          this.br(join);
+          this.startBlock(join);
+          if (handoff) {
+            this.ins(`  store i32 1, ptr ${slot.ownFlag}`);        // the destination takes it
+            this.ins(`  store i32 0, ptr ${srcSlot.ownFlag}`);     // the source gives it up
+          } else if (slot.varOwnString && this.diesBefore(value, slot)) {
+            // THE BORROW THAT OUTLIVES ITS CONTAINER. `kept = xs[0].s` loaded the element's own
+            // block and stored the pointer with the slot not owning it, so the Vec's teardown freed
+            // the field and every later read of `kept` read freed bytes: empty on llvm, garbage on
+            // wasm, correct on the interpreter and js. The field read is a borrow of a block the
+            // container owns, and here the container dies first, so the value is copied and the copy
+            // is this slot's to free. Measured on the row's own fixture at n=5: `inside=20` on every
+            // backend (the read inside the block is right) and `kept=[] len=0` on llvm.
+            v = this.strDup(v);
+            this.ins(`  store i32 1, ptr ${slot.ownFlag}`);
+          } else {
+            // For a Vec slot the value's own mark is not the question: `Vec::new()` allocates a
+            // header this expression built and carries no mark, so the Vec proof is the predicate
+            // that recognises it. A store of anything else leaves the slot not owning what it now
+            // holds, and then nothing frees it.
+            const storeOwned = slot.varOwnVec ? (isFreshVecInit(value) || valueFresh) : valueFresh;
+            this.ins(`  store i32 ${storeOwned ? 1 : 0}, ptr ${slot.ownFlag}`);
+          }
+        }
+      }
       if (slot && slot.varOwnFields && p.lty === 'ptr' && localTarget) {
         const old = this.reg();
         this.ins(`  ${old} = load ptr, ptr ${p.addr}`);
@@ -9071,7 +11625,45 @@ class FnGen {
         this.ins(`  call void @ruu_rt_free(ptr ${old})`);
       }
     }
+    // A STORE INTO A STRING FIELD REPLACES A BLOCK, and until now nothing freed the one it
+    // replaced. The flag on the field is what makes it safe: 0 means the field still holds what the
+    // declaration put there (possibly a static literal, which must never be freed), and 1 means a
+    // store in this block has already filled it with a copy of this block's own. A whole-struct
+    // store never reaches here with flags, because that path frees the old struct itself.
+    let fieldFlag = null, fieldDup = false;
+    if (!localTarget && target.type === 'Field' && target.object && target.object.type === 'Path'
+        && target.object.segments && target.object.segments.length === 1 && p.lty === 'ptr'
+        && (typeName(p.ty) === 'string' || typeName(p.ty) === 'bytes')) {
+      const owner = this.scope.get(target.object.segments[0]);
+      fieldFlag = owner && owner.fieldFillFlags ? (owner.fieldFillFlags.get(p.index) ?? null) : null;
+      // The same borrow one level down: `b.s = xs[0].s` with `b` outliving the Vec left `b.s`
+      // pointing at the element's block, which the container then freed. The copy is made before
+      // the old field is freed, so the store below never reads bytes it has just released.
+      if (fieldFlag && typeName(p.ty) === 'string' && this.diesBefore(value, owner)) {
+        v = this.strDup(v);
+        fieldDup = true;
+      }
+    }
+    if (fieldFlag) {
+      const filled = this.reg(), cond = this.reg(), doFree = this.block(), join = this.block();
+      this.ins(`  ${filled} = load i32, ptr ${fieldFlag}`);
+      this.ins(`  ${cond} = icmp ne i32 ${filled}, 0`);
+      this.ins(`  br i1 ${cond}, label %${doFree}, label %${join}`);
+      this.startBlock(doFree);
+      const old = this.reg();
+      this.ins(`  ${old} = load ptr, ptr ${p.addr}`);
+      this.ins(`  call void @ruu_rt_free(ptr ${old})`);
+      this.br(join);
+      this.startBlock(join);
+    }
     this.ins(`  store ${p.lty} ${v.text}, ptr ${p.addr}`);
+    // THE FLAG COMES FROM THE VALUE, NOT FROM THE ACT OF STORING. Setting it to 1 after any store
+    // made it a claim about nothing: a literal's bytes are static, so the next store freed them and
+    // the program died in munmap_chunk (measured: exit 134 on a six-line program that stores two
+    // literals into one string field, where the base compiler exits 0). valueFresh is the same mark
+    // the own-flag above uses for the same question - 1 when the value is a heap block this block
+    // owns (a call result, a built string), 0 when it is a literal or a path to something borrowed.
+    if (fieldFlag) this.ins(`  store i32 ${(valueFresh || fieldDup) ? 1 : 0}, ptr ${fieldFlag}`);
     if (p.struct) {
       const info = this.g.structInfo(p.struct.name);
       if (info.invariants.length) this.invariantCheck(p.struct.name, p.struct.ptr, node);
@@ -9415,6 +12007,22 @@ FnGen.prototype.expr = function (e) {
 
 // A Vec read from a place that stays alive (an element, a field, a dereference) is marked, so the
 // consumers that copy values (maybeClone, return) copy it instead of sharing the block.
+// The binding a live-place read borrows from: `xs[0].s` and `cfg.name` are reads THROUGH something
+// the emitter frees, so what they hand out is a pointer into a block this expression does not own.
+// Null for a plain path (that read is the binding's own value, and the local-string record already
+// decides who may free it) and for anything that is not a field or an element read at all.
+function livePlaceRoot(n) {
+  let cur = n, throughPlace = false;
+  while (cur) {
+    if (cur.type === 'Field' || cur.type === 'Index') { throughPlace = true; cur = cur.object; continue; }
+    if (cur.type === 'Path' && Array.isArray(cur.segments) && cur.segments.length === 1) {
+      return throughPlace ? cur.segments[0] : null;
+    }
+    return null;
+  }
+  return null;
+}
+
 function placeRead(v) {
   if (!v.ty || !isAggType(v.ty)) return v;
   const c = new V(v.lty, v.text, v.ruuTy, v.ty);
@@ -9422,14 +12030,48 @@ function placeRead(v) {
   return c;
 }
 
-// The interpreter copies aggregate values at well-defined points (let/var init,
-// assignment, call arguments, literal elements, pattern and loop bindings). Decimals it
-// shares, because they are immutable. maybeClone applies exactly that rule.
+// The interpreter copies aggregate values of a COPY TYPE at well-defined points (let/var init,
+// assignment, call arguments, literal elements, pattern and loop bindings). Decimals it shares,
+// because they are immutable. A non-copy aggregate is MOVED at those same points, not copied: the
+// checker refuses a later use of the source (E0700/E0701), and where such a value is read out of a
+// place that stays alive, maybeClone deep-copies it (see placeRead). maybeClone applies exactly that
+// rule.
+// A struct value built in this expression and named nowhere else: a literal, an if or match whose
+// every arm builds one, a block whose tail builds one, or a call whose callee provably builds the
+// value it returns. Such an argument is the statement's temporary - the call is its last use - so it
+// is handed to the callee instead of being cloned first. Without this the original was cloned for
+// the by-value parameter and the original was never freed: rd(if i > -1 { mk() } else { mk() })
+// read 1.00 block / 24.00 B per call at e6477ddf, the 24 B being P itself.
+//
+// The else-arm is `otherwise`. A predicate that reads `else` does not fail, it answers "no fresh
+// struct here" and the whole rule silently does nothing - which is how the first version of this
+// measured exactly the base numbers and looked like a measurement.
+function freshStructExpr(g, n, depth = 0) {
+  if (!n || depth > 4) return false;
+  if (n.type === 'StructLit') return true;
+  if (n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
+    return !!freshStructReturn(g, declOrCount(g, qkey(g, n.callee.segments), 'freshStructReturn/n'), 0);
+  }
+  if (n.type === 'If') {
+    return !!n.then && !!n.otherwise && freshStructExpr(g, n.then, depth + 1) && freshStructExpr(g, n.otherwise, depth + 1);
+  }
+  if (n.type === 'Match' && Array.isArray(n.arms)) {
+    return n.arms.length > 0 && n.arms.every((a) => freshStructExpr(g, a.body, depth + 1));
+  }
+  if (n.type === 'Block') return freshStructExpr(g, n.tail, depth + 1);
+  return false;
+}
+
 FnGen.prototype.maybeClone = function (v) {
   // A read the IR marked `$owned` is the last use of its local, so this consumer may take
   // the value itself: nothing can read or write it through the source again
   // (compiler/ir/takes.js).
   if (v.owned) return v;
+  // A FRESH value is a temporary this expression built, so a consumer may take it exactly as it
+  // takes an $owned read: nobody else can reach the block, and cloning it would duplicate a value
+  // that has no other holder. Measured: `let r = core::ok(x)` allocated the wrapper AND a clone of
+  // it, 2 blocks of 16 bytes per call.
+  if (v.fresh) return v;
   if (isVecTy(v.ty)) {
     // A Vec read out of an element, a field or a dereference leaves its source alive, and the
     // checker does not call that a move, so the value must be copied here, as the interpreter
@@ -9513,6 +12155,30 @@ FnGen.prototype.storeElemCopy = function (el, v) {
   return new V('ptr', r, 'string', v.ty);
 };
 
+// A copy of a string value this expression does not own, made because the block it borrowed is
+// about to die. Returns the copy as a fresh value, so the caller stores a pointer it may free.
+FnGen.prototype.strDup = function (v) {
+  const r = this.reg();
+  this.ins(`  ${r} = call ptr @ruu_rt_str_dup(ptr ${v.text})`);
+  const out = new V('ptr', r, v.ruuTy, v.ty);
+  out.fresh = true;
+  return out;
+};
+
+// True when `value` is a read through a place whose root binding dies before `slot` does, so the
+// pointer it hands out cannot be kept: the container frees the field and the reader keeps a
+// dangling pointer. A root in a deeper block always dies first; in the same block, a root declared
+// later dies first, because a block frees its bindings in reverse declaration order. A root that is
+// a parameter or a global carries no depth and always outlives the reader.
+FnGen.prototype.diesBefore = function (value, slot) {
+  if (!slot || slot.depth === undefined) return false;
+  const root = livePlaceRoot(value);
+  if (!root) return false;
+  const src = this.scope.get(root);
+  if (!src || src.depth === undefined) return false;
+  return src.depth > slot.depth || (src.depth === slot.depth && src.seq > slot.seq);
+};
+
 FnGen.prototype.exprInner = function (e) {
   switch (e.type) {
     case 'IntLit': {
@@ -9523,7 +12189,7 @@ FnGen.prototype.exprInner = function (e) {
     }
     case 'BoolLit': return new V('i1', e.value ? '1' : '0', 'bool', e.ty);
     case 'StringLit':
-      if (e.value.includes('\0')) throw new UnsupportedByBackend('llvm', e, 'a string literal holds a NUL byte, which a string cannot hold in the llvm and wasm backends');
+      // The lexer refuses a literal NUL on every backend (E0400); nothing to do here.
       return new V('ptr', this.g.stringGlobal(e.value), 'string', e.ty);
     case 'Interp': {
       // "a={x}": text parts become string globals; expr parts render through the same
@@ -9581,7 +12247,7 @@ FnGen.prototype.exprInner = function (e) {
       // so an aggregate read from one is a live-place read like an element or a field.
       const liveName = !!slot && (!localSlot || localSlot.captured);
       if (slot) {
-        if(slot.ready){const ready=this.reg(),ok=this.block(),bad=this.block();this.ins(`  ${ready} = load i1, ptr ${slot.ready}`);this.ins(`  br i1 ${ready}, label %${ok}, label %${bad}`);this.terminated=true;this.startBlock(bad);this.ins(`  call void @ruu_rt_trap(ptr ${this.loc(e)}, ptr ${this.g.stringGlobal('init')}, ptr ${this.g.stringGlobal(`module var '${name}' read before initialization`)})`);this.ins('  unreachable');this.terminated=true;this.startBlock(ok);}
+        if(slot.ready){const ready=this.reg(),ok=this.block(),bad=this.block();this.ins(`  ${ready} = load i1, ptr ${localSlot ? slot.ready : this.tlsAddr(slot.ready)}`);this.ins(`  br i1 ${ready}, label %${ok}, label %${bad}`);this.terminated=true;this.startBlock(bad);this.ins(`  call void @ruu_rt_trap(ptr ${this.loc(e)}, ptr ${this.g.stringGlobal('init')}, ptr ${this.g.stringGlobal(`module var '${name}' read before initialization`)})`);this.ins('  unreachable');this.terminated=true;this.startBlock(ok);}
         if (slot.append) {
           // A read whose only consumer is a call proven to look at the bytes and keep nothing
           // (len, and the rest of the read-only set) does not hand the buffer out, so the cell
@@ -9594,7 +12260,7 @@ FnGen.prototype.exprInner = function (e) {
           this.ins(`  call void @ruu_rt_share_local(ptr ${slot.cellRec})`);
         }
         const r = this.reg();
-        this.ins(`  ${r} = load ${slot.lty}, ptr ${slot.ptr}`);
+        this.ins(`  ${r} = load ${slot.lty}, ptr ${localSlot ? slot.ptr : this.tlsAddr(slot.ptr)}`);
         const pv = new V(slot.lty, r, slot.ruuTy, slot.ty);
         // A last-use read of a local that owns a deep copy hands that ownership to the consumer (a
         // block's tail, a branch); every other read leaves the local owning it.
@@ -9650,6 +12316,19 @@ FnGen.prototype.exprInner = function (e) {
       const addr = slotAddr(this, obj.text, index, fieldTy);
       const r = this.reg();
       this.ins(`  ${r} = load ${lty}, ptr ${addr}`);
+      // A FIELD READ TAKEN STRAIGHT OFF A CALL RESULT frees the block the callee returned: it is a
+      // temporary nothing else can reach, the read is its only use, and the proof that it is fresh is
+      // the same freshStructReturn the binding rule uses. Measured before this: `mkh(i).a` cost 1.00
+      // block / 24.0 B per iteration while `let h = mkh(i); h.a` and a struct literal were both flat,
+      // so the block was the call's and nobody freed it.
+      // Restricted to a SCALAR field on purpose: for an aggregate or a string the loaded value is a
+      // pointer whose ownership the field-read rule has yet to decide, and freeing the block under it
+      // would leave a stale read rather than a leak.
+      if (e.object.type === 'Call' && obj.lty === 'ptr' && !isAggType(fieldTy) && typeName(fieldTy) !== 'string'
+        && e.object.callee?.type === 'Path' && Array.isArray(e.object.callee.segments)
+        && freshStructReturn(this.g, this.g.fnByName?.get(e.object.callee.segments.join('::')))) {
+        this.ins(`  call void @ruu_rt_free(ptr ${obj.text})`);
+      }
       return placeRead(new V(lty, r, typeName(fieldTy), fieldTy));
     }
     case 'Index': {
@@ -9666,12 +12345,30 @@ FnGen.prototype.exprInner = function (e) {
       }
       if (!obj.ty || obj.ty.k !== 'array') throw new UnsupportedByBackend('llvm', e, 'indexing is only supported for fixed arrays by the llvm backend yet');
       const off = this.checkedIndex(e, obj);
-      const lty = llvmType(obj.ty.elem);
+      // THE LOAD'S WIDTH IS THE ELEMENT'S, the same way the stride now is. Two shapes:
+      //
+      // A packed byte window (a string's bytes) loads one byte and widens, because the byte IS the
+      // element: a uint8 is an i64 in this program's arithmetic and one byte in the string.
+      //
+      // Every other element is a value in an eight-byte slot, so the load is the element's own
+      // width at an eight-byte stride, widened to the i64 the arithmetic uses: an int32 slot holds
+      // a full-width value and the low four bytes are the same number, and a negative int32 is
+      // sign-extended rather than read with its neighbour's bits. A bool slot loads as i1, which is
+      // what `true` and `false` print from.
+      const elemName = typeName(obj.ty.elem);
+      const packedByte = packedByteElem(obj.ty, elemName);
+      const narrow = packedByte ? { lty: 'i8', wide: elemName === 'int8' ? 'sext' : 'zext' } : narrowIntLoad(elemName);
+      const lty = narrow ? narrow.lty : llvmType(obj.ty.elem);
       const addr = this.reg();
       this.ins(`  ${addr} = getelementptr i8, ptr ${obj.text}, i64 ${off}`);
-      const r = this.reg();
-      this.ins(`  ${r} = load ${lty}, ptr ${addr}`);
-      return placeRead(new V(lty, r, typeName(obj.ty.elem), obj.ty.elem));
+      const raw = this.reg();
+      this.ins(`  ${raw} = load ${lty}, ptr ${addr}`);
+      if (narrow) {
+        const wide = this.reg();
+        this.ins(`  ${wide} = ${narrow.wide} ${lty} ${raw} to i64`);
+        return placeRead(new V('i64', wide, elemName, obj.ty.elem));
+      }
+      return placeRead(new V(lty, raw, elemName, obj.ty.elem));
     }
     case 'Pre': return e.v; // a value already computed (the right side of a compound assignment)
     case 'Binary': return this.binary(e, null);
@@ -9784,9 +12481,11 @@ FnGen.prototype.exprInner = function (e) {
         // a local declared inside a block-expression initializer was never dropped at all
         // (`let t = { var v = Vec::new(); v.push(1); v.len() };` kept its header and buffer every
         // iteration: 2.00 blocks / 88.00 B), while the same two lines in the enclosing body were
-        // freed. A string or a struct tail keeps the old behaviour.
+        // freed. A string or a struct tail keeps the old behaviour unless the tail value is proved
+        // self-contained (see tailHoldsNoBlockPointer below).
         const primTail = out.ty && out.ty.k === 'prim' && !/^(string|bytes)$/.test(String(typeName(out.ty) ?? ''));
-        if (!e.tail || out.lty === 'void' || primTail) this.flushFrees(mark);
+        const selfContainedTail = !primTail && !!e.tail && this.tailHoldsNoBlockPointer(e.tail, out);
+        if (!e.tail || out.lty === 'void' || primTail || selfContainedTail) this.flushFrees(mark);
       });
       this.frees().length = mark;
       return out;
@@ -10362,7 +13061,13 @@ FnGen.prototype.toStringOf = function (v, node) {
   if (v.ty && isAggType(v.ty) && !isVecTy(v.ty)) {
     const r = this.reg();
     this.ins(`  ${r} = call ptr @${this.g.at(node, () => this.g.tosName(v.ty))}(ptr ${v.text})`);
-    return new V('ptr', r, 'string', { k: 'prim', name: 'string' });
+    // THE HELPER HANDS BACK A BLOCK, so the result is marked fresh and a consumer that keeps no
+    // pointer releases it. The parts list is never a single element now (the closing brace is pushed
+    // outside the field loop), so concatChain always builds - including for a struct with no fields,
+    // where the helper used to return the address of a global literal. Marking this fresh is what
+    // stops the fix from converting a wrong character into a leaked block: measured, the fixture
+    // reads 2.00 blocks an iteration without this line and 1.00 with it.
+    return fresh(new V('ptr', r, 'string', { k: 'prim', name: 'string' }));
   }
   if (isDecType(v.ty)) {
     const r = this.reg();
@@ -10564,6 +13269,12 @@ FnGen.prototype.structLit = function (e) {
     // does; a concrete value in a trait-typed field becomes a fat block.
     v = this.coerceForTarget(v, field.ty, src);
     v = this.maybeClone(v);
+    // AN ELEMENT OF A Vec::from([...]) LITERAL OWNS ITS FIELDS, so a field that is not a block this
+    // expression built is copied into one. The element-field walk frees every owned field of every
+    // element, and a string field written as a literal is a pointer into a private constant, so
+    // freeing it is `munmap_chunk(): invalid pointer` - the abort this rule was added for. The same
+    // applies to a field read from a local, which the local still owns.
+    if (this.vecLiteralOwnsElems && typeName(field.ty) === 'string' && !v.fresh) v = this.strDup(v);
     this.storeSlot(ptr, i, v, src);
   });
   if (info.invariants.length) this.invariantCheck(ty.name, ptr, e);
@@ -10605,7 +13316,7 @@ FnGen.prototype.enumConstruct = function (enumName, variantName, args, node) {
 
 // core:: functions that take any type. Each is lowered for the argument types it can
 // handle exactly; any other argument type is refused with a located error.
-const CORE_LOWERED = new Set(['core::is_none', 'core::is_ok', 'core::is_err', 'core::clone', 'core::error_code', 'core::error_message', 'core::unwrap_or', 'core::ok', 'core::err', 'core::type_name', 'core::equal', 'core::to_int', 'core::to_float', 'core::to_bool', 'core::or_else', 'reflect::variant_name', 'reflect::field_names']);
+const CORE_LOWERED = new Set(['core::is_none', 'core::is_ok', 'core::is_err', 'core::clone', 'core::error_code', 'core::error_message', 'core::unwrap_or', 'core::ok', 'core::err', 'core::type_name', 'core::equal', 'core::to_int', 'core::to_float', 'core::to_bool', 'core::or_else', 'reflect::variant_name', 'reflect::field_names', 'reflect::field_types']);
 const isResultTy = (t) => !!t && t.k === 'named' && t.kind === 'enum' && String(t.name).startsWith('Result<');
 // The interpreter's core::type_name, decided from the static type. An optional is "none" or
 // the name of what it holds at run time, and a reference has its own name, so those are refused.
@@ -10661,6 +13372,37 @@ FnGen.prototype.coreAny = function (e, name) {
     const r = this.reg();
     if (names.length === 0) this.ins(`  ${r} = call ptr @ruu_std_str_lines(ptr ${this.g.stringGlobal('')})`);
     else this.ins(`  ${r} = call ptr @ruu_std_str_split(ptr ${this.g.stringGlobal(names.join(','))}, ptr ${this.g.stringGlobal(',')})`);
+    return new V('ptr', r, typeName(e.ty), e.ty);
+  }
+  if (name === 'reflect::field_types') {
+    // The static type of each field, in declaration order, decided from the checked struct - the
+    // same shape as field_names, which is what lets a schema be derived from the type instead of
+    // written beside it. A field whose type has no name here is reported as "unknown", not guessed.
+    if (!a.ty || a.ty.k !== 'named' || a.ty.kind !== 'struct' || a.lty !== 'ptr') refuse('is only in the llvm backend for a value whose static type is a struct');
+    const item = this.g.items.structs.get(a.ty.name) ?? this.g.items.structs.get(parseInstanceName(a.ty.name).base);
+    if (!item || !item.fields || isVecTy(a.ty)) refuse('is only in the llvm backend for a user struct');
+    const render = (t) => {
+      if (!t) return 'unknown';
+      if (t.k === 'prim') return t.name;
+      if (t.k === 'opt') return '?' + render(t.inner);
+      if (t.k === 'ref') return '&' + (t.mut ? 'mut ' : '') + render(t.inner);
+      if (t.k === 'array') return '[' + render(t.elem) + (t.len === null || t.len === undefined ? '' : '; ' + t.len) + ']';
+      if (t.k === 'named') return t.name;
+      if (t.k === 'tuple') return '(' + (t.elems ?? []).map(render).join(', ') + ')';
+      // A field can still carry its type in syntax form; render that the same way, so the compiled
+      // backends and the interpreter report the same string for the same declaration.
+      if (t.type === 'NamedType') return t.args && t.args.length ? `${t.name}<${t.args.map(render).join(', ')}>` : t.name;
+      if (t.type === 'OptionalType') return '?' + render(t.inner);
+      if (t.type === 'RefType') return '&' + (t.mut ? 'mut ' : '') + render(t.inner);
+      if (t.type === 'ArrayType') return '[' + render(t.elem) + (t.len === null || t.len === undefined ? '' : '; ' + t.len) + ']';
+      if (t.type === 'TupleType') return '(' + (t.elems ?? []).map(render).join(', ') + ')';
+      if (t.type === 'DynType') return 'dyn ' + t.name;
+      return t.name ?? 'unknown';
+    };
+    const types = item.fields.map((f) => render(f.ty));
+    const r = this.reg();
+    if (types.length === 0) this.ins(`  ${r} = call ptr @ruu_std_str_lines(ptr ${this.g.stringGlobal('')})`);
+    else this.ins(`  ${r} = call ptr @ruu_std_str_split(ptr ${this.g.stringGlobal(types.join(','))}, ptr ${this.g.stringGlobal(',')})`);
     return new V('ptr', r, typeName(e.ty), e.ty);
   }
   if (name === 'reflect::variant_name') {
@@ -10763,7 +13505,7 @@ FnGen.prototype.testingEq = function (e) {
   return new V('ptr', out, typeName(e.ty), e.ty);
 };
 FnGen.prototype.coreCall = function (e, name) {
-  if (['reflect::variant_name', 'reflect::field_names', 'core::type_name', 'core::equal', 'core::to_int', 'core::to_float', 'core::to_bool', 'core::or_else'].includes(name)) return this.coreAny(e, name);
+  if (['reflect::variant_name', 'reflect::field_names', 'reflect::field_types', 'core::type_name', 'core::equal', 'core::to_int', 'core::to_float', 'core::to_bool', 'core::or_else'].includes(name)) return this.coreAny(e, name);
   const refuse = (why) => { throw new UnsupportedByBackend('llvm', e, `'${name}' ${why}`); };
   const bool = (r) => new V('i1', r, 'bool', e.ty);
   if (name === 'core::clone') {
@@ -10775,7 +13517,11 @@ FnGen.prototype.coreCall = function (e, name) {
       this.ins(`  ${r} = call ptr @${this.g.at(e, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
       return new V('ptr', r, v.ruuTy, v.ty);
     }
-    if (v.ty && v.ty.k === 'opt') refuse('of an optional is not in the llvm backend yet');
+    if (v.ty && v.ty.k === 'opt') {
+      const r = this.reg();
+      this.ins(`  ${r} = call ptr @${this.g.at(e, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
+      return new V('ptr', r, v.ruuTy, v.ty);
+    }
     return v; // ints, floats, bool, string and decimal are immutable values
   }
   if (name === 'core::ok') {
@@ -10789,7 +13535,12 @@ FnGen.prototype.coreCall = function (e, name) {
       this.ins(`  ${slot} = getelementptr i8, ptr ${blk}, i64 8`);
       this.ins(`  store ${a.lty} ${a.text}, ptr ${slot}`);
     }
-    return new V('ptr', blk, typeName(ty), ty);
+    // THE WRAPPER IS THIS EXPRESSION'S BLOCK. The alloc three lines up built it and nothing else
+    // holds it, so it is fresh in the sense the rest of this file uses: a let binding takes it
+    // instead of cloning it, and a value dropped at the end of a statement is freed instead of
+    // stranded. Measured on a loop calling core::ok: 1 block of 16 bytes per call dropped, 2 per
+    // call when let-bound, both before this line.
+    return fresh(new V('ptr', blk, typeName(ty), ty));
   }
   if (name === 'core::err') {
     const code = this.expr(e.args[0]);
@@ -10981,9 +13732,32 @@ FnGen.prototype.concurrentOp = function (e, op) {
 FnGen.prototype.concurrentCall = function (e) {
   const op = e.callee.segments.length === 2 ? e.callee.segments[1] : '';
   if (this.g.wasm || this.g.noThreads) throw new UnsupportedByBackend('llvm', e, `concurrent::${op || e.callee.segments.join('::')} needs native threads: the wasm target refuses it (the native llvm targets, including Windows and Android, have it, as does the js backend)`);
-  if (CONC_OPS[op] === undefined && op !== 'spawn_int64' && op !== 'join_int64') throw new UnsupportedByBackend('llvm', e, `concurrent::${e.callee.segments.slice(1).join('::')} is not in the llvm backend yet (native threads cover spawn_int64, join_int64, int64, string and bytes channels, atomics and mutexes; the structured async task extension is refused)`);
-  if (this.g.globalVars.size) throw new UnsupportedByBackend('llvm', e, 'concurrent workers are refused in a program with module-level variables: a worker starts with its own copy of them, a native thread would share them');
+  if (CONC_OPS[op] === undefined && op !== 'spawn_int64' && op !== 'spawn_vec_int64' && op !== 'join_int64') throw new UnsupportedByBackend('llvm', e, `concurrent::${e.callee.segments.slice(1).join('::')} is not in the llvm backend yet (native threads cover spawn_int64, join_int64, int64, string and bytes channels, atomics and mutexes; the structured async task extension is refused)`);
+  // NOT YET, not never. The language has decided the meaning: a module var is a per-worker copy
+  // (REFERENCE.md, module variables and workers). The js backend and the interpreter give a worker
+  // its own copy by running the module initializers again in the new worker; the native-thread
+  // lowering that would do the same has not been written, and the refusal says so rather than
+  // explaining a future the language has decided against.
+  if (this.g.globalVars.size) throw new UnsupportedByBackend('llvm', e, 'concurrent workers are refused in a program with module-level variables for now: a module var is a per-worker copy, and the native-thread lowering that would give a worker its own copy is not written yet');
   if (CONC_OPS[op] !== undefined) return this.concurrentOp(e, op);
+  if (op === 'spawn_vec_int64') {
+    // A WORKER THAT CARRIES OWNED DATA, and the copy is the whole point: native threads share an
+    // address space, so a Vec pointer handed straight to a worker would be the parent's buffer and a
+    // push inside the worker would change the parent's Vec. The clone gives the worker its own block,
+    // and the worker's frame frees it as it does for any by-value Vec.
+    const w = e.args[0];
+    const sig = w && w.type === 'Path' && w.segments.length === 1 ? this.g.fnTypes.get(w.segments[0]) : null;
+    if (!sig || sig.cabi || sig.params.length !== 1 || sig.params[0].lty !== 'ptr' || sig.ret.lty !== 'i64' || this.scope.has(w.segments[0])) {
+      throw new UnsupportedByBackend('llvm', e, 'spawn_vec_int64 on the llvm backend takes a top-level fn(Vec<int64>) -> int64');
+    }
+    const v = this.expr(e.args[1]);
+    if (v.lty !== 'ptr') throw new UnsupportedByBackend('llvm', e, 'spawn_vec_int64 takes a Vec');
+    const cp = this.reg();
+    this.ins(`  ${cp} = call ptr @ruu_rt_vec_clone(ptr ${v.text}, ptr null)`);
+    const r = this.reg();
+    this.ins(`  ${r} = call ptr @ruu_rt_spawn_ptr(ptr @${sig.name}, ptr ${cp}, i32 0)`);
+    return new V('ptr', r, typeName(e.ty), e.ty);
+  }
   if (op === 'spawn_int64') {
     const w = e.args[0];
     const sig = w && w.type === 'Path' && w.segments.length === 1 ? this.g.fnTypes.get(w.segments[0]) : null;
@@ -11074,7 +13848,23 @@ FnGen.prototype.call = function (e) {
       if (s.fresh) this.ins(`  call void @ruu_rt_free(ptr ${s.text})`); // print copies nothing and keeps nothing
       return new V('void', 'void', null, null);
     }
-    if (t.builtin === 'to_string') return this.toStringOf(this.expr(e.args[0]), e);
+    if (t.builtin === 'to_string') {
+      const argNode = e.args[0];
+      const v = this.expr(argNode);
+      const out = this.toStringOf(v, e);
+      // A STRUCT, TUPLE OR ARRAY LITERAL IN THE ARGUMENT POSITION IS THIS EXPRESSION'S OWN BLOCK. A
+      // by-value aggregate argument belongs to the callee, and a Ruu callee frees it on the way out -
+      // that is why `show(P { a: i, b: 8 })` is flat. to_string is lowered here and has no callee to do
+      // that, so the block was allocated once a call and released by nobody. The formatter only reads
+      // it: every field is copied into the text and no pointer is kept, so the call site frees it.
+      // Measured on `to_string(P { a: i, b: 8 })` in a loop: 1.00 block / 16.00 B a call before this,
+      // and the residue was 8 B per field, which is what named it as the literal rather than the text.
+      if (argNode && (argNode.type === 'StructLit' || argNode.type === 'TupleLit' || argNode.type === 'ArrayLit')
+        && v.lty === 'ptr' && v.ty && isAggType(v.ty) && out.text !== v.text) {
+        this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
+      }
+      return out;
+    }
     if (t.builtin === 'div_round') {
       const a = this.expr(e.args[0]);
       const b = this.expr(e.args[1]);
@@ -11097,13 +13887,22 @@ FnGen.prototype.call = function (e) {
     let v = this.expr(lenArg); // len
     this.nonRetainingRead = lenPrev;
     if (v.ty && v.ty.k === 'ref') v = this.derefV(v, la);
-    if (v.ty && v.ty.k === 'array') return new V('i64', String(Number(v.ty.len)), 'uint64', { k: 'prim', name: 'uint64' });
+    if (v.ty && v.ty.k === 'array') {
+      const winLen = this.windowLenOf(lenArg);
+      if (winLen !== null) return new V('i64', winLen, 'uint64', { k: 'prim', name: 'uint64' });
+      if (v.ty.len === null || v.ty.len === undefined) throw new UnsupportedByBackend('llvm', lenArg, 'len of a window that is not a parameter of this function is not in the llvm backend yet');
+      return new V('i64', String(Number(v.ty.len)), 'uint64', { k: 'prim', name: 'uint64' });
+    }
     if (isVecTy(v.ty) || (v.lty === 'ptr' && typeName(v.ty) === 'bytes')) {
       // A Vec and a bytes block both keep their length in the first 8 bytes.
       const addr = this.reg();
       this.ins(`  ${addr} = getelementptr i8, ptr ${v.text}, i64 0`);
       const r0 = this.reg();
       this.ins(`  ${r0} = load i64, ptr ${addr}`);
+      // A bytes block built for this expression is nobody else's: len read its header and keeps no
+      // pointer, so the block goes the way a fresh string does below. Without this the block an
+      // extern "js" fn handed back grew 96 bytes a call through `len(t_bytes(b))`.
+      if (v.fresh) this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
       return new V('i64', r0, 'uint64', { k: 'prim', name: 'uint64' });
     }
     if (v.lty !== 'ptr' || typeName(v.ty) !== 'string') throw new UnsupportedByBackend('llvm', e, 'len is only supported on strings and fixed arrays by the llvm backend yet');
@@ -11155,19 +13954,37 @@ FnGen.prototype.call = function (e) {
     } else {
       recv = this.maybeClone(this.expr(e.callee.object)).text; // by-value self is a copy
     }
+    // A STRING BUILT IN A METHOD'S ARGUMENT POSITION, and consumed by a callee proven to keep no
+    // reference to the pointer. The free-function path below has armed this since #511; a method call
+    // does not go through that loop, so its temporary was never pushed and no proof could authorise a
+    // free here. Measured: a method that only reads its argument costs 1.00 block / 20.44 B per call.
+    // The declaration is resolved once, here, and handed to the proof: that is the view the emitter
+    // has, rather than a second lookup of a name it already holds.
+    const pendingFrees = [];
+    const mkey = `${t.owner}::${t.name}`;
+    const mdecl = this.g.fnByName?.get(t.name) ?? this.g.fnByName?.get(mkey) ?? null;
     const rest = sig.params.slice(1).map((p, i) => {
       let v = this.expr(e.args[i]);
       v = this.coerceForTarget(v, p.ty, e.args[i]);
       v = this.maybeClone(v);
+      if (p.lty === 'ptr' && typeName(p.ty) === 'string'
+        && freshStringValue(this.g, null, e.args[i], 0)) {
+        if (nonRetainingBorrowParam(this.g, mkey, i, 0, new Set(), null, mdecl) === true) pendingFrees.push(v.text);
+      }
       return `${p.lty} ${v.text}`;
     });
-    const args = [`${selfP.lty} ${recv}`, ...rest].join(', ');
+    const freeTemps = () => { for (const f of pendingFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`); };
+    // A window parameter takes its length after it, in declaration order.
+    const winRest = sig.params.slice(1).map((p, i) => (isWindowParamTy(p.ty) ? `, i64 ${this.windowArgLen(e.args[i], e)}` : '')).join('');
+    const args = [`${selfP.lty} ${recv}`, ...rest].join(', ') + winRest;
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
+      freeTemps();
       return new V('void', 'void', null, null);
     }
     const r = this.reg();
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
+    freeTemps();
     return new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
   }
   if (t.fn && (t.fn.startsWith('core::') || t.fn.startsWith('reflect::')) && !this.g.fnTypes.get(t.fn) && CORE_LOWERED.has(t.fn)) return this.coreCall(e, t.fn);
@@ -11191,6 +14008,7 @@ FnGen.prototype.call = function (e) {
       const hot = this.hotMathCall(e, t.fn);
       if (hot) return hot;
     }
+    const argFrees = [];
     const argv = e.args.map((a, i) => {
       // A shared borrow of a Vec is the Vec's own pointer; these natives only read it.
       // (Borrow in general is lowered elsewhere; this unwraps it only for a std native.)
@@ -11219,24 +14037,39 @@ FnGen.prototype.call = function (e) {
         const el = this.g.vecElemOf(v.ty);
         if (!el || isAggType(el) || el.k === 'opt') throw new UnsupportedByBackend('llvm', e, `'${t.fn}' over a Vec of this element type is not in the llvm backend yet`);
       }
+      // A NATIVE THAT ONLY READS ITS STRING OR BYTES ARGUMENT AND HANDS BACK A NUMBER cannot keep the
+      // block, so a block built for this argument is freed once the call returns. STRING_VALUE_READS
+      // is the list this file already uses for exactly that question - "the block they read cannot
+      // leave the frame through them" - and a block handed out by an extern "js" fn is the case that
+      // showed it: `binary::len(t_bytes(b))` grew 96 bytes a call.
+      if (v.fresh && STRING_VALUE_READS.has(t.fn)) argFrees.push(v.text);
       return `${v.lty} ${v.text}`;
     }).join(', ') + (n.loc ? `${e.args.length ? ', ' : ''}ptr ${this.loc(e.callee).replace(', i32 ', ', i32 ')}` : '');
+    const freeArgs = () => { for (const f of argFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`); };
     if (n.ret === 'void') {
       this.ins(`  call void @${n.c}(${argv})`);
+      freeArgs();
       return new V('void', 'void', 'unit', e.ty);
     }
     const r = this.reg();
     if (n.ret === 'bool') {
       this.ins(`  ${r} = call i32 @${n.c}(${argv})`);
+      freeArgs();
       const b = this.reg();
       this.ins(`  ${b} = icmp ne i32 ${r}, 0`);
       return new V('i1', b, 'bool', e.ty);
     }
     this.ins(`  ${r} = call ${n.ret} @${n.c}(${argv})`);
+    freeArgs();
     const rv = new V(n.ret, r, typeName(e.ty), e.ty);
     // A string the native built belongs to this expression: the consumers that keep no pointer
     // (concatenation, comparison, print, len, a let whose only uses are plain reads) release it.
     // A native the table does not call fresh is handed on unmarked, which leaks rather than frees.
+    // A bytes block the native built belongs to this expression too: every return path of the natives
+    // in FRESH_BYTES_NATIVES allocates a new bin block, so the caller's binding may free it at scope
+    // end. A native outside that table is handed on unmarked, which leaks rather than frees - the safe
+    // direction, and the one the table's own comment says is deliberate.
+    if (n.ret === 'ptr' && typeName(e.ty) === 'bytes' && FRESH_BYTES_NATIVES.has(n.c)) return fresh(rv);
     if (n.ret === 'ptr' && typeName(e.ty) === 'string' && ownedStringReturn(t.fn)) return fresh(rv);
     // A native that builds the Result it returns: the wrapper is this expression's block, and the
     // payload inside it is what `?` hands on. Without this the wrapper and the payload both leak,
@@ -11260,13 +14093,82 @@ FnGen.prototype.call = function (e) {
       throw new UnsupportedByBackend('llvm', e, `no function is compiled for '${t.fn}' (a Vec constructor or a std call this backend does not handle)`);
     }
     if (sig.cabi) return this.cCall(sig, e);
+    const pendingFrees = [];
+    // WHOSE STRING THE CALLBACK'S PARAMETER IS. Only an extern "js" callback is handed a block the
+    // program owns: the host allocates it in the program's heap and keeps nothing. A Ruu function
+    // taking `fn(string, string) -> bool` - iter::sorted_by over a Vec<string>, any comparator - hands
+    // its callback a string it BORROWS from the collection, and a free in the closure's body is then a
+    // free of a pointer the closure does not own. colls_iter2 on llvm and wasm read exactly that,
+    // `free(): invalid pointer`, because sorted_by's comparator freed the iterator's own elements. The
+    // binding path below (closureOnlyAtCallbackArgs) has always required extern "js"; this one did
+    // not, so the same ownership claim was made about a borrow.
+    const calleeDecl = this.g.fnByName?.get(t.fn);
+    const hostCallback = !!calleeDecl?.extern && calleeDecl.extern.abi === 'js';
+    // Environment blocks of closure literals written at a fn parameter the callee only calls; freed
+    // through ruu_rt_closure_free after the call, in the same place the string temporaries are freed.
+    const pendingClosureFrees = [];
     const args = sig.params.map((p, i) => {
+      // A CLOSURE WRITTEN INLINE AT A HOST CALLBACK PARAMETER. The host allocates the string it hands
+      // such a callback (putStr, the program's heap) and keeps nothing, and there is no Ruu caller to
+      // own that temporary - so the closure's own body is the only place it can be freed. closureLit
+      // generates that body right here, so this is the one place that can say so; the flag rides the
+      // generator for exactly the length of this argument's evaluation.
+      const cbParam = hostCallback && p.lty === 'ptr' && p.ty?.k === 'fn';
+      const cbString = cbParam && (p.ty.params ?? []).some((t) => typeName(t) === 'string');
+      const cbInline = cbString && e.args[i]?.type === 'Closure';
+      if (cbInline) this.g.callbackOwnStrings = true;
       let v = this.expr(e.args[i]);
+      if (cbInline) this.g.callbackOwnStrings = false;
+      // A closure that reaches this parameter by any other route - a binding, a field, a call result -
+      // has a body nothing can see from here, so its string parameter keeps leaking. That is the
+      // common shape (`let cb = |s| ...; listen(cb)`) and it is NOT allowed to be silent: the warning
+      // names the call and the parameter, and the leak stays rather than becoming a free that the
+      // body's stores would turn into a use-after-free.
+      else if (cbString && !(e.args[i]?.type === 'Path' && e.args[i].segments?.length === 1
+        && this.cbOwnLocals?.has(e.args[i].segments[0]))) {
+        const where = e.line ? ` at line ${e.line}` : '';
+        const msg = `ruu: callback string kept alive: the closure passed to '${t.fn}' as parameter ${i + 1} is not written at the call${where}, so the string the host hands it is never freed (48 bytes a call). Write the closure inline at the call, e.g. ${t.fn}(|s| { ... }), to have it freed.`;
+        if (!(this.g.cbLeakWarned ??= new Set()).has(msg)) { this.g.cbLeakWarned.add(msg); process.emitWarning(msg); }
+      }
       // Passing a plain value where the parameter is ?T wraps it as some; a concrete
       // value where the parameter is a trait object becomes a fat block.
       v = this.coerceForTarget(v, p.ty, e.args[i]);
+      // THE STATEMENT'S OWN TEMPORARY. A struct built in the argument position and named nowhere
+      // else is the call's last use, so it is handed over instead of cloned. maybeClone copies every
+      // aggregate for a by-value parameter, and the original had no binding to free it: this is the
+      // block rd(if i > -1 { mk() } else { mk() }) leaked, 1.00 block / 24.00 B per call at e6477ddf.
+      // Marked `owned`, which is the same claim the IR's takes pass makes for a local's last read, so
+      // there is one rule for "the consumer may take this" and not two.
+      if (isAggType(v.ty) && freshStructExpr(this.g, e.args[i], 0)) v.owned = true;
       const aliasedArg = !!v.aliased;
-      v = this.maybeClone(v); // by-value arguments are copies
+      // A BINDING PASSED TWICE. The last read of a local is marked $owned and moves its block into
+      // the callee, which frees it as an owned parameter - but the binding's own scope-end free
+      // still fires, so one block is freed twice and a correct program aborts in free(). The other
+      // occurrence of the same binding is an earlier read and is copied, which is why exactly one
+      // of the two paths was safe. When the same binding appears in more than one argument, every
+      // occurrence is a copy: the callee owns what it is given, and the binding keeps its own.
+      const a0 = e.args[i];
+      const argName = a0 && a0.type === 'Path' && a0.segments?.length === 1 ? a0.segments[0] : null;
+      if (v.owned && argName && e.args.some((o, j) => j !== i && mentionsName(argName, o))) {
+        v = new V(v.lty, v.text, v.ruuTy, v.ty);
+      }
+      // A WINDOW IS BORROWED, NOT OWNED: cloning it hands the callee a copy sized by a length the
+      // type does not carry, which is how a window passed on to a second function read garbage.
+      if (!isWindowParamTy(p.ty)) v = this.maybeClone(v); // by-value arguments are copies
+      // A window parameter takes the Vec's buffer: the window is borrowed, so nothing is copied and
+      // the callee's bounds check runs against the length the caller passes beside it.
+      else if (isVecTy(v.ty)) v = this.vecAsWindow(v);
+      // A `&mut Vec<T>` argument to a `&mut [T]` parameter: the callee gets the buffer, so a write
+      // through the window lands in the caller's Vec.
+      else if (p.ty.k === 'ref' && v.ty && v.ty.k === 'ref' && isVecTy(v.ty.inner)) {
+        // Dereference first: `&mut v` is a pointer to the local, and the Vec header is what it points at.
+        const hdr = this.derefV(v, e.args[i]);
+        const addr = this.reg();
+        this.ins(`  ${addr} = getelementptr i8, ptr ${hdr.text}, i64 16`);
+        const data = this.reg();
+        this.ins(`  ${data} = load ptr, ptr ${addr}`);
+        v = new V('ptr', data, null, p.ty);
+      }
       if (sig.dropParams?.has(i) && !aliasedArg && isVecTy(v.ty)) {
         // The callee frees this Vec. Pass the block itself only when it is provably ours and this is the
         // only use: a Vec::new()/from() expression, or a local made by one (or by an S0 copy) that is never
@@ -11289,21 +14191,60 @@ FnGen.prototype.call = function (e) {
           v = new V('ptr', c, v.ruuTy, v.ty);
         }
       }
+      // A string built in this argument position and consumed by a callee proven to keep no reference
+      // to the pointer: nothing else can free the buffer, so the call site does. The proof is
+      // nonRetainingBorrowParam, the same walk that keeps a local's scope-end free alive, extended to
+      // a by-value string parameter and to the operations that copy instead of keeping (len, print,
+      // a push into a Vec<string>). A callee it cannot answer for simply does not get the free.
+      // A HAND-BACK ARGUMENT IS NOT FREED HERE. When the callee returns this very parameter
+      // (passthroughParam), the block the result points at IS this temporary, and the result carries
+      // it: the statement path frees a discarded result and a binding frees a consumed one. Freeing
+      // the temporary as well is the double free the consumed form of
+      // tests/string_handback_return.test.js exists to catch.
+      const calleeDeclForArg = this.g.fnByName?.get(t.fn) ?? null;
+      const handBackHere = p.lty === 'ptr' && typeName(p.ty) === 'string'
+        && passthroughParam(this.g, calleeDeclForArg) === i
+        && freshStringValue(this.g, null, e.args[i], 0);
+      if (p.lty === 'ptr' && typeName(p.ty) === 'string' && !handBackHere
+        && freshStringValue(this.g, null, e.args[i], 0)
+        && nonRetainingBorrowParam(this.g, t.fn, i, 0, new Set(), null, calleeDeclForArg) === true) pendingFrees.push(v.text);
+      // A CLOSURE WRITTEN INLINE AT A fn PARAMETER, WHEN THE CALLEE ONLY EVER CALLS IT. The literal
+      // allocates its environment block here, at the call, and nothing else owns it: a callee that
+      // only calls the parameter cannot keep it, so the block is this expression's to release once
+      // the call returns. The proof is onlyCalled - every mention of the parameter in the callee's
+      // body is a call target - which refuses a callee that stores it in a field, returns it, or
+      // hands it to another call, so a closure the callee keeps is never freed under it.
+      // The release is ruu_rt_closure_free, not ruu_rt_free: the block carries a flags word and the
+      // cells of what the closure captured, and that helper reads the word before it frees.
+      if (p.lty === 'ptr' && p.ty?.k === 'fn' && v.lty === 'ptr' && e.args[i]?.type === 'Closure') {
+        const pd = calleeDeclForArg?.params?.[i];
+        if (pd && pd.name && calleeDeclForArg?.body && onlyCalled(pd.name, [calleeDeclForArg.body])) pendingClosureFrees.push(v.text);
+      }
       return `${p.lty} ${v.text}`;
-    }).join(', ');
+    }).join(', ') + sig.params.map((p, i) => (isWindowParamTy(p.ty) ? `, i64 ${this.windowArgLen(e.args[i], e)}` : '')).join('');
+    const freeTemps = () => {
+      for (const f of pendingFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`);
+      for (const f of pendingClosureFrees) this.ins(`  call void @ruu_rt_closure_free(ptr ${f})`);
+    };
     if (sig.ret.lty === 'void') {
       this.ins(`  call void @${sig.name}(${args})`);
+      freeTemps();
       return new V('void', 'void', null, null);
     }
     const r = this.reg();
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
+    freeTemps();
     const rv = new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
+    const decl = calleeDecl;
+    // AN extern "js" RESULT IS THE PROGRAM'S BLOCK, string or bytes. The host allocated it in the
+    // program's heap and kept nothing, so the consumers that keep no pointer release it - the same
+    // rule an `owned` extern "C" result already gets at the C boundary. See externJsBlockReturn.
+    if (sig.ret.lty === 'ptr' && externJsBlockReturn(decl)) return fresh(rv);
     // A string this callee built belongs to the caller: every return in its body hands out a block
     // the callee built and nobody else holds (freshStringReturn), so the consumers that keep no
     // pointer release it. A callee that can return a parameter or a field is handed on unmarked,
     // which leaks rather than frees - see the identity case in freshStringReturn.
     if (sig.ret.lty === 'ptr' && typeName(sig.ret.ty) === 'string') {
-      const decl = this.g.fnByName?.get(t.fn);
       if (freshStringReturn(this.g, decl)) return fresh(rv);
       // A function that returns one of its parameters unchanged gives the caller back the very block it
       // passed in (passthroughParam). When that argument is a block the caller built in this expression -
@@ -11621,6 +14562,39 @@ FnGen.prototype.patMatch = function (p, v, fail, recs) {
 // binding site, see collectCaptured), so writes through either side are shared, as the
 // interpreter's aliased bindings are. A move closure instead copies the current value
 // (cloned, like the interpreter) into a fresh cell of its own.
+// True when every use of `name` in the enclosing body is an argument to a parameter that is a HOST
+// callback - an extern "js" fn's `fn(...)` parameter - and there is at least one. A binding used
+// anywhere else (called, stored, passed to a Ruu function, captured by another closure) answers false
+// and the closure keeps its leak: the caller there owns the temporary, and freeing it would be a
+// double free at the call site that built it.
+FnGen.prototype.closureOnlyAtCallbackArgs = function (name) {
+  const body = this.curFn?.body;
+  if (!body) return false;
+  let uses = 0, ok = true;
+  const seen = new Set();
+  const walk = (n, parent) => {
+    if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { n.forEach((x) => walk(x, parent)); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return; // a nested body's uses are its own
+    if (n.type === 'Path' && n.segments?.length === 1 && n.segments[0] === name) {
+      uses += 1;
+      const idx = parent?.type === 'Call' && Array.isArray(parent.args) ? parent.args.indexOf(n) : -1;
+      const callee = parent?.type === 'Call' && parent.callee?.type === 'Path' && Array.isArray(parent.callee.segments)
+        ? parent.callee.segments.join('::') : null;
+      const decl = callee ? this.g.fnByName?.get(callee) : null;
+      const sig = callee ? this.g.fnTypes?.get(callee) : null;
+      if (idx < 0 || !decl?.extern || decl.extern.abi !== 'js' || !sig?.params?.[idx]) { ok = false; return; }
+      const pt = sig.params[idx].ty;
+      if (!pt || pt.k !== 'fn') { ok = false; return; }
+      return;
+    }
+    for (const [k, v] of Object.entries(n)) if (k !== 'ty' && k !== 'loc') walk(v, n);
+  };
+  walk(body, null);
+  return ok && uses > 0;
+};
+
 FnGen.prototype.closureLit = function (e) {
   const fnty = e.ty;
   if (!fnty || fnty.k !== 'fn') throw new UnsupportedByBackend('llvm', e, 'this closure has no resolved type here');
@@ -11714,6 +14688,26 @@ FnGen.prototype.closureLit = function (e) {
       for (const i of drop) sub.frees().push({ name: e.params[i].name, vec: true });
     }
   }
+  // A HOST-HANDED STRING PARAMETER IS THIS CLOSURE'S TO FREE. When the closure is written inline at an
+  // extern "js" callback parameter the host allocated the block (putStr, the program's heap) and keeps
+  // nothing, and no Ruu caller owns that temporary, so nothing else will ever free it: 48 bytes a call
+  // for every crossing, which is what tests/wasm_leak.test.js's callback rows measured.
+  // It is freed on every exit ONLY when the body provably keeps nothing. onlyPlainReads is the same
+  // whitelist a scope-end free uses - print, len, a comparison, a concatenation, an interpolation -
+  // and a store into a field, a Vec or a global, a return, or a hand-off to a callee vetoes it. A veto
+  // leaves the leak, which is the safe direction: the value stays readable, and a free that the body's
+  // stores would have turned into a use-after-free is never emitted.
+  if (this.g.callbackOwnStrings || e.callbackOwnStrings) {
+    const own = [];
+    e.params.forEach((p, i) => {
+      const t = fnty.params[i];
+      if (!t || typeName(t) !== 'string') return;
+      if (sub.promote.has(p.name) || sub.borrowedLocals.has(p.name)) return;
+      if (!onlyPlainReads(p.name, [e.body])) return;
+      own.push(i);
+    });
+    for (const i of own) sub.frees().push({ name: e.params[i].name });
+  }
   sub.enterCall(e);
   sub.body(e.body);
   if (!sub.terminated) {
@@ -11724,7 +14718,7 @@ FnGen.prototype.closureLit = function (e) {
   sub.blocks.push(`${sub.curLabel}:`);
   sub.blocks.push(...sub.cur);
   const paramsText = ['ptr %env', ...e.params.map((p, i) => `${paramLtys[i]} %p_${p.name}`)].join(', ');
-  this.g.helpers.push(`define ${retLty} @${name}(${paramsText}) {\n${sub.blocks.join('\n')}\n}`);
+  this.g.helpers.push(`define ${retLty} @${name}(${paramsText}) {\n${sub.finishText()}\n}`);
 
   const env = this.reg();
   this.ins(`  ${env} = call ptr @ruu_rt_alloc(i64 ${(3 + caps.length) * 8})`);
@@ -11843,9 +14837,16 @@ FnGen.prototype.vecMapFilter = function (e, which) {
   const r = this.reg();
   this.ins(`  ${r} = call ${retLty} ${fp}(ptr ${cv.text}, ${lty} ${arg.text})`);
   if (which === 'map') {
+    // THE RESULT OWNS ITS ELEMENTS, so what lands in a slot has to be a block the Vec may free. When
+    // the closure's tail builds a string, the returned block is the element and storing it is a move.
+    // When it does not - a literal in the body, a parameter, a call the tail analysis cannot see -
+    // the element is copied, because freeing a static pointer crashes and a needless copy only
+    // leaks. The size of that miss is in the commit that introduced this rule.
+    let rv = new V(retLty, r, typeName(fnty.ret), fnty.ret);
+    if (typeName(fnty.ret) === 'string' && !closureTailFresh(this.g, e.args[1])) rv = this.strDup(rv);
     const slot = this.reg();
     this.ins(`  ${slot} = call ptr @ruu_rt_vec_push_slot(ptr ${res})`);
-    this.ins(`  store ${retLty} ${r}, ptr ${slot}`);
+    this.ins(`  store ${retLty} ${rv.text}, ptr ${slot}`);
   } else {
     const keepB = this.block('mf.keep'), nextB = this.block('mf.next');
     this.ins(`  br i1 ${r}, label %${keepB}, label %${nextB}`);
@@ -11883,6 +14884,13 @@ FnGen.prototype.callFnValue = function (e) {
   const cname0 = e.callee && e.callee.type === 'Path' && e.callee.segments && e.callee.segments.length === 1 ? e.callee.segments[0] : null;
   const cent0 = cname0 ? this.scope.get(cname0) : null;
   const cdrop = cent0 && cent0.closureDrop;
+  // THE TEMPORARY THE CALLER BUILT FOR A CLOSURE'S BY-VALUE VEC PARAMETER. When the closure owns the
+  // parameter this call site either passes the block through (a fresh Vec expression or an owned
+  // local, which the closure then frees) or hands over a private COPY. In the copy case the caller
+  // still owns the block it built, and nothing freed it: `f(mk())` allocated four blocks a call and
+  // released two, so two leaked - 2.00 blocks a call, measured on tests/closure_vec_param/closure_*.ruu
+  // while the same body as a named function (which frees its temporary after the call) is flat.
+  const pendingVecTemps = [];
   const args = fnty.params.map((pt, i) => {
     let v = this.expr(e.args[i]);
     if (pt && pt.k === 'opt') v = this.wrapOpt(v, e.args[i], pt);
@@ -11898,6 +14906,12 @@ FnGen.prototype.callFnValue = function (e) {
       if (!ownedLocal && !isFreshVecInit(a)) {
         const c = this.reg();
         this.ins(`  ${c} = call ptr @${this.g.at(a, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
+        // A call whose callee builds the Vec it returns hands this expression a block of its own, and
+        // the copy above means the closure will free the copy - so this one is the caller's to release
+        // once the call has returned. A local, a field or a parameter is somebody else's block and is
+        // not pushed here: its owner frees it at its own end.
+        if (a && a.type === 'Call' && a.callee?.type === 'Path' && Array.isArray(a.callee.segments)
+          && freshVecReturn(this.g, this.g.fnByName?.get(qkey(this.g, a.callee.segments)))) pendingVecTemps.push(v.text);
         v = new V('ptr', c, v.ruuTy, v.ty);
       }
       return `${paramLtys[i]} ${v.text}`;
@@ -11905,12 +14919,15 @@ FnGen.prototype.callFnValue = function (e) {
     v = this.maybeClone(v); // by-value arguments are copies
     return `${paramLtys[i]} ${v.text}`;
   });
+  const freeVecTemps = () => { for (const t of pendingVecTemps) this.ins(`  call void @ruu_rt_vec_free(ptr ${t})`); };
   if (retLty === 'void') {
     this.ins(`  call void ${fp}(ptr ${cv.text}${args.length ? ', ' : ''}${args.join(', ')})`);
+    freeVecTemps();
     return new V('void', 'void', null, null);
   }
   const r = this.reg();
   this.ins(`  ${r} = call ${retLty} ${fp}(ptr ${cv.text}${args.length ? ', ' : ''}${args.join(', ')})`);
+  freeVecTemps();
   const rv = new V(retLty, r, typeName(fnty.ret), fnty.ret);
   // A closure whose body builds the string it returns hands the caller that block, exactly as a named
   // function does: the consumers that keep no pointer release it.
@@ -12026,10 +15043,17 @@ FnGen.prototype.coerceDyn = function (v, want, node) {
   if (!(want && want.k === 'ref' && want.inner && want.inner.k === 'dyn')) return v;
   if (v.ty && v.ty.k === 'ref' && v.ty.inner && v.ty.inner.k === 'dyn') return v;
   if (v.ty && v.ty.k === 'dyn') return v; // a fat block is already the reference
-  if (!v.ty || v.ty.k !== 'ref' || !v.ty.inner || v.ty.inner.k !== 'named') {
+  // A reference to a PRIMITIVE is the same fat block as a reference to a struct: the data pointer is
+  // the address of the value (borrowAddr already produced it) and the vtable comes from the impl
+  // registry, which keys `impl Show for int32` by the primitive's own type name. Refusing it here while
+  // E0602 tells the author to take a reference made the advice lead into the hole - the interpreter runs
+  // this program and prints `i32 7`, so the reference form is the semantics of record.
+  const inner0 = v.ty && v.ty.k === 'ref' ? v.ty.inner : null;
+  const innerOk = !!inner0 && ((inner0.k === 'named' && inner0.kind === 'struct') || inner0.k === 'prim');
+  if (!innerOk) {
     throw new UnsupportedByBackend('llvm', node, 'a trait object from this value is not in the llvm backend yet');
   }
-  const vt = this.g.vtableGlobal(v.ty.inner.name, want.inner.name, node);
+  const vt = this.g.vtableGlobal(String(typeName(inner0) ?? inner0.name ?? ''), want.inner.name, node, inner0);
   const blk = this.reg();
   this.ins(`  ${blk} = call ptr @ruu_rt_alloc(i64 16)`);
   this.ins(`  store ptr @${vt}, ptr ${blk}`);
@@ -12143,6 +15167,37 @@ FnGen.prototype.vecMethod = function (e, t, elem) {
   if (name === 'push') {
     let v = this.expr(e.args[0]);
     if (v.aliased) v = this.maybeClone(v); // push(vv[0]) stores a copy, not the shared block
+    // An element whose type owns a block through a field OWNS that block once it is in the Vec:
+    // the element descriptor frees it at drop, so a shared pointer - a string literal, or a block
+    // another binding still holds - would be freed when it was never heap, or freed twice. The
+    // element block itself is the literal's own and the push already takes it, so the string field
+    // is duplicated IN PLACE rather than the whole element being copied: one allocation per
+    // owning field, and nothing orphaned. This is what makes the descriptor's premise true.
+    // Only a Vec reached through a STRUCT FIELD has an element descriptor that frees these fields
+    // at drop, so only there does the copy have an owner. A local Vec's drop frees no element
+    // fields today, so duplicating there would be a copy nobody frees - measured as 1.00 block per
+    // iteration on the borrowed-string control. Scoped by the receiver, which is what decides it.
+    const vecInField = e.callee.object && e.callee.object.type === 'Field';
+    if (vecInField && elem && elem.k === 'named' && elem.kind === 'struct' && e.args[0]?.type === 'StructLit') {
+      const lit = e.args[0];
+      const info = this.g.structInfo(elem.name);
+      info.fields.forEach((f, i) => {
+        if (!(f.ty && f.ty.k === 'prim' && (f.ty.name === 'string' || f.ty.name === 'bytes'))) return;
+        const init = (lit.fields ?? []).find((x) => x.name === f.name)?.value;
+        // Only a field the element does not already own is duplicated: a value this body built
+        // (to_string, a concat) arrives as a block the element owns, and duplicating it would
+        // orphan the original - measured as one stranded block per element. A literal is static
+        // bytes and a local is somebody else's block, so both are copied here.
+        if (init && freshStringValue(this.g, this.curFn, init, 0)) return;
+        const addr = this.reg();
+        this.ins(`  ${addr} = getelementptr i8, ptr ${v.text}, i64 ${i * 8}`);
+        const cur = this.reg();
+        this.ins(`  ${cur} = load ptr, ptr ${addr}`);
+        const dup = this.reg();
+        this.ins(`  ${dup} = call ptr @ruu_rt_str_dup(ptr ${cur})`);
+        this.ins(`  store ptr ${dup}, ptr ${addr}`);
+      });
+    }
     // A plain value pushed into a Vec of optionals wraps as some, as the interpreter
     // does; a concrete value pushed into a Vec of trait objects becomes a fat block.
     v = this.coerceForTarget(v, elem, e.args[0]);
@@ -12265,7 +15320,7 @@ export function assertBranchConditionsDefined(header, body) {
   }
 }
 
-export const llvmInternals = { Generator, hostShimObject, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
+export const llvmInternals = { Generator, typeKey, keyFromParts, ownedFieldsOfType, escapeSummary, summaryDenyLine, bareNameCount, calleeShape, firstNodeWhere, firstUseOfModule, hostShimObject, RUU_RT_C: null /* set below */, findZig, resolveTarget, fsRootGlobals, fsRootDef, minizLink, minizWasmArchive, minizUses, MINIZ_INC, pcre2Link, pcre2WasmArchive, pcre2Uses, PCRE2_INC, sdl3Link, sdl3Uses, SDL3_INC };
 
 const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm backend.
 // Mirrors compiler/backend/runtime.js and the interpreter for the subset the backend
@@ -12276,6 +15331,16 @@ const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm bac
 // interpreter uses arbitrary-precision BigInts; this runtime traps with [arith] when an
 // intermediate exceeds 128 bits instead of growing without bound. That is the single
 // documented divergence, and it only engages past magnitudes no test approaches.
+// The backend this runtime was compiled for. A trap that has to name one names the backend the
+// program was BUILT for, not the one whose text this is: the same C runtime serves both, and
+// compiler/backend/wasm.js defines this as "wasm" before including it. Hard-coding "llvm" here
+// made a wasm build's trap tell the reader to look at a backend the program was not built with.
+// The one sentence every NUL door refuses with, defined outside the backend-name block so a wasm
+// build gets it too (that block is skipped when RUU_BACKEND_NAME is already defined).
+#define RUU_NUL_IN_STRING "${NUL_IN_STRING}"
+#ifndef RUU_BACKEND_NAME
+#define RUU_BACKEND_NAME "llvm"
+#endif
 #include <stdint.h>
 #if defined(RUU_ANDROID)
 // Android: zig ships no bionic headers or stubs, and this runtime needs only a handful of
@@ -13152,6 +16217,14 @@ __attribute__((export_name("ruu_gc"))) int32_t ruu_gc(const uint32_t* roots, int
   return (int32_t)freed;
 }
 #endif
+// THE POSITION OF THIS LINE IS LOAD-BEARING, and nothing else in the file says so. ruu_xfree's
+// foreign-pointer fallback (ruu_xfree, ~150 lines above) calls libc free for a pointer the arena
+// does not own, and it is only libc free because this #define comes AFTER that function body.
+// Move it above ruu_xfree, or put any free() call before it that ends up inside that function's
+// reach, and the fallback becomes ruu_xfree calling itself: unbounded recursion on every pointer
+// the arena does not own, which on a GC build is every static string handed to a free. Nothing
+// here runs locally - RUU_WASM_GC is opt-in - so the symptom would arrive on a build nobody tests
+// on the way in. tests/gc_free_define_order.test.js pins the order and says why.
 #define free ruu_xfree
 #else
 static void* ruu_xmalloc(size_t n) {
@@ -14174,7 +17247,10 @@ char* ruu_rt_c_strn(const char* p, int64_t n, const char* file, int32_t line, in
   if (n < 0 || (n > 0 && !p)) ruu_rt_trap(file, line, col, "extern", "a C callback passed a bad string pointer or length");
   if (!p) n = 0;
   for (int64_t i = 0; i < n; i++)
-    if (p[i] == 0) ruu_rt_trap(file, line, col, "extern", "a C callback string contains a NUL byte");
+    /* The category is extern, not std, and it is the one door where the NUL rule traps instead of
+       returning an Err (SPEC S2.7): the defect is at the C boundary, which is what [extern] names,
+       and docs/C_ABI.md states it as an [extern] trap that carries the shared sentence. */
+    if (p[i] == 0) ruu_rt_trap(file, line, col, "extern", "std::nul_in_string: a C callback string: " RUU_NUL_IN_STRING " - the callback signature returns no Result, so this door traps rather than returning one");
   char* s = ruu_xmalloc((size_t)n + 1);
     memcpy(s, n ? p : "", (size_t)n);
   s[n] = 0;
@@ -14219,6 +17295,17 @@ char* ruu_rt_c_str(char* p, const char* file, int32_t line, int32_t col) {
     ruu_rt_trap(file, line, col, "extern", mbuf);
   }
   return p;
+}
+char* ruu_rt_c_str_copy(char* p, const char* file, int32_t line, int32_t col) {
+  // A '-> borrowed string' return: the pointer belongs to the C library, so the bytes are COPIED into
+  // a string Ruu owns and the C pointer is never freed. The null and NUL-terminator checks are the
+  // same ones an owned return gets, so a NULL from sqlite3_column_text or getenv is a located trap
+  // naming the declaration rather than a strlen on address zero.
+  char* s = ruu_rt_c_str(p, file, line, col);
+  size_t n = strlen(s);
+  char* out = ruu_xmalloc(n + 1);
+  memcpy(out, s, n + 1);
+  return out;
 }
 RUU_TLS int ruu_call_depth = 0;
 void ruu_rt_enter_call(const char* file, int32_t line, int32_t col) {
@@ -16438,6 +19525,12 @@ static char* std_case(const char* s, int upper) {
     for (uint32_t k = 0; k < cnt; k++) o = std_put_cp(o, upper ? ruu_up_V[base + k] : ruu_low_V[base + k]);
   }
   *o = 0;
+  // The decode buffer is scratch: it is read on every iteration above and owned by nobody, so it is
+  // freed here, before the one return this function has. It was allocated and never freed, which made
+  // every to_upper and to_lower leak 4(n+1) bytes per call - one block - while the caller's side of
+  // the same run was correct: the argument and the result were both freed. That is the shape a row
+  // about the CALLER's blocks cannot see, because the block belongs to the native.
+  ruu_rt_free(cp);
   return out;
 }
 char* ruu_std_str_to_upper(const char* s) { return std_case(s, 1); }
@@ -16761,6 +19854,23 @@ int64_t ruu_std_str_hash(const char* s, int64_t seed) {
   return (int64_t)h;
 }
 static char* bin_from(const unsigned char* d, int64_t n) { char* b = crypto_block(n); if (n) memcpy(b + 8, d, (size_t)n); b[8 + n] = 0; return b; }
+// A C buffer return with its length: the pointer and the count the library wrote through the out
+// parameter become a Ruu bytes block. The copy is exactly n bytes, never strlen, so a payload full
+// of NULs crosses whole. A negative length is a defined trap naming the call rather than a cast to
+// a huge size, and a null pointer with a non-zero length is a library bug Ruu names instead of
+// reading address zero. A null with length 0 is a legitimate empty result, and an owned one is
+// still freed (free of null is fine).
+char* ruu_rt_c_bytes(char* p, int64_t n, int32_t owned, const char* file, int32_t line, int32_t col) {
+  if (n < 0) {
+    static RUU_TLS char mbuf[160];
+    snprintf(mbuf, sizeof mbuf, "a C function returned a negative length (%lld)", (long long)n);
+    ruu_rt_trap(file, line, col, "extern", mbuf);
+  }
+  if (!p && n > 0) ruu_rt_trap(file, line, col, "extern", "a C function returned a null pointer with a non-zero length");
+  char* b = p ? bin_from((const unsigned char*)p, n) : bin_from((const unsigned char*)"", 0);
+  if (owned && p) free(p);
+  return b;
+}
 int64_t ruu_std_bin_len(const char* b) { return crypto_len(b); }
 char* ruu_std_core_ok_i64(int64_t v) { return std_ok_i64(v); }
 char* ruu_std_core_ok_f(double v) { return std_res(0, &v); }
@@ -16809,7 +19919,17 @@ char* ruu_std_core_to_int_f(double v) {
   return std_ok_i64((int64_t)t);
 }
 char* ruu_std_core_err(const char* c, const char* m) { return std_err(c, m); }
-char* ruu_std_bin_concat0(const char* a) { return (char*)a; }
+// A COPY COPIES. This returned its own argument, so on llvm a copy was a view of the original while the
+// interpreter's binary::copy is bytesOf(b).slice() - the same program printed one thing on the
+// reference and another here, and freeing the copy would have freed the caller's block. Every backend
+// copies now; a zero-copy read, if it is ever wanted, needs its own documented name.
+char* ruu_std_bin_concat0(const char* a) {
+  int64_t n = crypto_len(a);
+  char* o = bin_new(n);
+  if (n) memcpy(o + 8, a + 8, (size_t)n);
+  o[8 + n] = 0;
+  return o;
+}
 char* ruu_std_bin_get(const char* b, int64_t i) {
   if ((uint64_t)i > 9007199254740991ULL) return std_err("std::out_of_range", "index is too large");
   int64_t n = crypto_len(b);
@@ -16863,7 +19983,7 @@ char* ruu_std_bin_to_utf8(const char* b, const char* file, int32_t line, int32_t
     if (i + w > n) return std_err("binary::bad_utf8", "the bytes are not valid UTF-8");
     for (int k = 1; k < w; k++) { if ((p[i + k] & 0xc0) != 0x80) return std_err("binary::bad_utf8", "the bytes are not valid UTF-8"); cp = (cp << 6) | (p[i + k] & 63); }
     if (w > 1 && (cp < mn || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))) return std_err("binary::bad_utf8", "the bytes are not valid UTF-8");
-    if (cp == 0) ruu_rt_trap(file, line, col, "std", "binary::to_utf8: a NUL character in a string is not supported on this backend");
+    if (cp == 0) return std_err("std::nul_in_string", "binary::to_utf8: " RUU_NUL_IN_STRING " - keep the value as bytes, which is the type that holds one");
     i += w;
   }
   return std_ok_ptr(dup_range((const char*)p, n));
@@ -18221,8 +21341,24 @@ char* ruu_std_crypto_verify_proof(const char* pub, const char* ctx, const char* 
   memcpy(box, &pay, 8);
   return box;
 }
-char* ruu_std_crypto_verified_payload(const char* v) { return (char*)v; }
-char* ruu_std_crypto_proof_to_bytes(const char* v) { return (char*)v; }
+// Same rule as binary::copy: the interpreter's is ([v]) => v.slice(), so this copies too. The docs
+// say "reads the bytes back" and never say borrow or view; a payload's bytes outlive the verified
+// handle on every other backend, and they do here now as well.
+char* ruu_std_crypto_verified_payload(const char* v) {
+  int64_t n = crypto_len(v);
+  char* o = crypto_block(n);
+  if (n) memcpy(o + 8, v + 8, (size_t)n);
+  o[8 + n] = 0;
+  return o;
+}
+// And the same for a proof's bytes: the interpreter copies, so this copies.
+char* ruu_std_crypto_proof_to_bytes(const char* v) {
+  int64_t n = crypto_len(v);
+  char* o = crypto_block(n);
+  if (n) memcpy(o + 8, v + 8, (size_t)n);
+  o[8 + n] = 0;
+  return o;
+}
 char* ruu_std_crypto_proof_from_bytes(const char* b) {
   int64_t cl = 0, ps = 0;
   if (!proof_parse(b, &cl, &ps)) return NULL;
@@ -18404,6 +21540,7 @@ static void* g_gfx_cfg = 0;
 static unsigned int g_fb_tex = 0;
 static int64_t g_fb_tex_w = 0, g_fb_tex_h = 0;
 static void* g_gfx_surf = 0;
+static int g_gfx_surf_gen = 0; // which surface a diagnostic line came from; a recreate makes a new one
 static int64_t g_gfx_w = 0, g_gfx_h = 0;
 // Every surface change bumps this counter. A program cannot detect a re-created surface through
 // ruu_gfx_ready(): ready() brings the surface up itself, so a poll of it always sees 1 and the
@@ -18546,6 +21683,7 @@ static int ruu_gfx_egl_up(void) {
   g_gfx_surf = eglCreateWindowSurface(g_gfx_dpy, c, g_gfx_win, 0);
   if (!g_gfx_surf) { ruu_gfx_egl_fail("eglCreateWindowSurface"); return 0; }
   g_gfx_gen++;
+  g_gfx_surf_gen++;
   ruu_step("gfx: eglMakeCurrent");
   if (eglMakeCurrent(g_gfx_dpy, g_gfx_surf, g_gfx_surf, g_gfx_ctx) != 1) { ruu_gfx_egl_fail("eglMakeCurrent"); eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; return 0; }
   ruu_step("gfx: up");
@@ -18587,38 +21725,61 @@ static int g_fb_dirty = 0;
 void ruu_gfx_auto_present(void);
 int64_t ruu_gfx_blit(int64_t x, int64_t y);
 int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh);
+int64_t ruu_gfx_blit_rect_filtered(int64_t x, int64_t y, int64_t dw, int64_t dh, int64_t linear);
 // First-frame diagnostics. A black screen has two very different causes -- no EGL surface at
 // all, or a frame that reached the buffer and never reached the display -- and the device log
 // has to tell them apart without another rebuild. One line per process, on the render thread.
+//
+// WHERE THE SAMPLE IS TAKEN MATTERS MORE THAN WHEN IT IS TAKEN. This used to read one 4x4 block at
+// the framebuffer origin, which in GL is the BOTTOM-LEFT corner of the surface, and an app that
+// paints a band at the top of its surface leaves that corner black while drawing perfectly: arabic
+// run 52112909253 (main 120e84b3) printed nonblack=0 sum=0 for the first frame and for swap #1 at
+// 1080x2123, and that run's own capture has the surface rows below the drawn band pure black - the
+// corner block at surface y 2119..2122 reads 0,0,0 while the middle reads 16,18,26. So a correct
+// frame read as black, and the line could not tell "the program drew and the corner was never
+// painted" from "nothing was drawn at all".
+// The corner is still printed, because a frame that is black everywhere has to be visible as such,
+// and the centre of the frame is printed beside it: the centre is what the program composed. The
+// surface generation number is printed too, so a line taken on a surface that has since been
+// replaced is not read as a line about the surface that is on screen.
 static int g_gfx_diag_frame = 0;
 static int g_gfx_diag_swap_n = 0;
 static void ruu_gfx_diag_sample(const char* what, int n);
+static void ruu_gfx_diag_read4(int x, int y, int* nz, unsigned* sum) {
+  unsigned char px[4 * 4 * 4];
+  for (int i = 0; i < 64; i++) px[i] = 0;
+  glReadPixels(x, y, 4, 4, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, px);
+  int n = 0;
+  unsigned s = 0;
+  for (int i = 0; i < 64; i++) { if (px[i]) n++; s = s * 31u + (unsigned)px[i]; }
+  *nz = n;
+  *sum = s;
+}
 static void ruu_gfx_diag_first_frame(void) {
   if (g_gfx_diag_frame) return;
   g_gfx_diag_frame = 1;
   ruu_gfx_diag_sample("first frame", 0);
-  unsigned char px[4 * 4 * 4];
-  for (int i = 0; i < 64; i++) px[i] = 0;
-  glReadPixels(0, 0, 4, 4, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, px);
-  int nz = 0;
-  unsigned sum = 0;
-  for (int i = 0; i < 64; i++) { if (px[i]) nz++; sum = sum * 31u + (unsigned)px[i]; }
-  char b[160];
-  snprintf(b, sizeof b, "gfx first frame: %lldx%lld px4x4 nonblack=%d sum=%u", (long long)g_gfx_w, (long long)g_gfx_h, nz, sum);
-  __android_log_write(4, "ruu", b);
 }
-// The same 4x4 sample of the buffer that is about to be presented, so the log says what was on
-// screen at each swap. A frame that samples black explains a black screenshot without another
-// rebuild; a frame that samples content and still photographs black points at presentation.
+// The same sample of the buffer that is about to be presented, so the log says what was on screen at
+// each swap. A frame whose centre samples black explains a black screenshot without another rebuild;
+// a frame whose centre samples content and still photographs black points at presentation.
 static void ruu_gfx_diag_sample(const char* what, int n) {
-  unsigned char px[4 * 4 * 4];
-  for (int i = 0; i < 64; i++) px[i] = 0;
-  glReadPixels(0, 0, 4, 4, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, px);
-  int nz = 0;
-  unsigned sum = 0;
-  for (int i = 0; i < 64; i++) { if (px[i]) nz++; sum = sum * 31u + (unsigned)px[i]; }
-  char b[160];
-  snprintf(b, sizeof b, "gfx %s%s%d: %lldx%lld px4x4 nonblack=%d sum=%u", what, n ? " #" : "", n, (long long)g_gfx_w, (long long)g_gfx_h, nz, sum);
+  int w = (int)g_gfx_w;
+  int h = (int)g_gfx_h;
+  int cx = w > 8 ? w / 2 - 2 : 0;
+  int cy = h > 8 ? h / 2 - 2 : 0;
+  int nz_corner = 0;
+  int nz_mid = 0;
+  unsigned sum_corner = 0;
+  unsigned sum_mid = 0;
+  ruu_gfx_diag_read4(0, 0, &nz_corner, &sum_corner);
+  ruu_gfx_diag_read4(cx, cy, &nz_mid, &sum_mid);
+  char label[48];
+  if (n > 0) snprintf(label, sizeof label, "%s #%d", what, n);
+  else snprintf(label, sizeof label, "%s", what);
+  char b[256];
+  snprintf(b, sizeof b, "gfx %s: %dx%d surf#%d corner(0,0) nonblack=%d sum=%u centre(%d,%d) nonblack=%d sum=%u",
+           label, w, h, g_gfx_surf_gen, nz_corner, sum_corner, cx, cy, nz_mid, sum_mid);
   __android_log_write(4, "ruu", b);
 }
 int64_t ruu_gfx_swap(void) {
@@ -18772,6 +21933,9 @@ void ruu_gfx_triangle(int64_t x1, int64_t y1, int64_t x2, int64_t y2, int64_t x3
 #define RUU_GL_TEXTURE_WRAP_S 0x2802
 #define RUU_GL_TEXTURE_WRAP_T 0x2803
 #define RUU_GL_NEAREST 0x2600
+// Beside NEAREST because the present chooses between them; it used to be defined a hundred
+// lines below the first call that needed it, which is how a filter nobody could set went unnoticed.
+#define RUU_GL_LINEAR 0x2601
 #define RUU_GL_CLAMP_TO_EDGE 0x812F
 #define RUU_GL_UNPACK_ALIGNMENT 0x0CF5
 static unsigned char* g_fb = 0;
@@ -18957,10 +22121,14 @@ static int blit_prog_up(void) {
 }
 // ruu_gfx_blit_rect draws the CPU canvas into an arbitrary destination rect on the surface,
 // so a program with a fixed logical canvas (360x640 in kit-demo) fills a 1080x2400 phone
-// screen instead of covering a corner of it. The texture filter is NEAREST, so an integer
-// upscale is pixel-exact: every source pixel becomes an SxS block, no blurring, no resampling
-// of glyph edges. ruu_gfx_blit(x, y) is the 1:1 case (dest size = canvas size).
-int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
+// screen instead of covering a corner of it. ruu_gfx_blit(x, y) is the 1:1 case.
+//
+// THE FILTER IS AN ARGUMENT. It used to be NEAREST with no way to ask for anything else, and that
+// is wrong for the case this function exists for: at k=3 - a 360-unit canvas on a 1080 phone -
+// every 1px anti-aliased ramp the engine drew becomes a 3x3 block, so the anti-aliasing is thrown
+// away at the last step. NEAREST is still what ruu_gfx_blit_rect means, because that is what it
+// always meant and every 1:1 present relies on it; ruu_gfx_blit_rect_filtered takes the choice.
+int64_t ruu_gfx_blit_rect_impl(int64_t x, int64_t y, int64_t dw, int64_t dh, int64_t linear) {
   ruu_gfx_sync();
   if (!g_fb || g_fb_w <= 0 || g_fb_h <= 0) return 0;
   if (dw <= 0 || dh <= 0) return 0;
@@ -18985,8 +22153,9 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
     g_fb_tex_h = g_fb_h;
   }
   glTexSubImage2D(RUU_GL_TEXTURE_2D, 0, 0, 0, (int)g_fb_w, (int)g_fb_h, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, g_fb);
-  glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_MIN_FILTER, RUU_GL_NEAREST);
-  glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_MAG_FILTER, RUU_GL_NEAREST);
+  const unsigned int filter = linear ? (unsigned int)RUU_GL_LINEAR : (unsigned int)RUU_GL_NEAREST;
+  glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_MIN_FILTER, filter);
+  glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_MAG_FILTER, filter);
   glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_WRAP_S, RUU_GL_CLAMP_TO_EDGE);
   glTexParameteri(RUU_GL_TEXTURE_2D, RUU_GL_TEXTURE_WRAP_T, RUU_GL_CLAMP_TO_EDGE);
   glUseProgram(g_blit_prog);
@@ -19001,6 +22170,12 @@ int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) {
   glBindTexture(RUU_GL_TEXTURE_2D, 0);
   return 1;
 }
+// The two names a program sees. NEAREST is what this call always did, so the old spelling keeps
+// its meaning and every 1:1 present is byte-for-byte what it was; the filtered one is what a
+// logical-size canvas scaled up needs, and it is opt-in by name rather than by changing the old
+// one, so no existing app changes how it looks without asking.
+int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) { return ruu_gfx_blit_rect_impl(x, y, dw, dh, 0); }
+int64_t ruu_gfx_blit_rect_filtered(int64_t x, int64_t y, int64_t dw, int64_t dh, int64_t linear) { return ruu_gfx_blit_rect_impl(x, y, dw, dh, linear); }
 int64_t ruu_gfx_blit(int64_t x, int64_t y) { return ruu_gfx_blit_rect(x, y, g_fb_w, g_fb_h); }
 // A repaint that fails must not mark the window as shown. The window is still blank, and a
 // generation marked shown there is never repainted again: the app sits on a blank window until
@@ -19104,7 +22279,6 @@ void ruu_gfx_sleep(int64_t ms) {
 #define RUU_GL_FRAMEBUFFER 0x8D40
 #define RUU_GL_COLOR_ATTACHMENT0 0x8CE0
 #define RUU_GL_FRAMEBUFFER_COMPLETE 0x8CD5
-#define RUU_GL_LINEAR 0x2601
 void glBlendFunc(unsigned int, unsigned int);
 void glGenFramebuffers(int, unsigned int*);
 void glBindFramebuffer(unsigned int, unsigned int);
@@ -20287,14 +23461,11 @@ static void std_stdin_load(void) {
   g_stdin = out;
   g_stdin_len = o;
 }
+// NULL means the input holds a NUL: stdin is a door like any other, so the caller turns that into
+// the same Err every other door returns rather than dying where the bytes arrived.
 static char* std_stdin_take(size_t from, size_t to, const char* what, const char* file, int32_t line, int32_t col) {
-  for (size_t i = from; i < to; i++) {
-    if (g_stdin[i] == 0) {
-      char msg[96];
-      snprintf(msg, sizeof msg, "%s: the input holds a NUL byte, which this backend cannot represent", what);
-      ruu_rt_trap(file, line, col, "std", msg);
-    }
-  }
+  (void)file; (void)line; (void)col; (void)what;
+  for (size_t i = from; i < to; i++) if (g_stdin[i] == 0) return NULL;
   return dup_range((const char*)g_stdin + from, to - from);
 }
 char* ruu_std_io_read_line(const char* file, int32_t line, int32_t col) {
@@ -20305,12 +23476,14 @@ char* ruu_std_io_read_line(const char* file, int32_t line, int32_t col) {
   size_t stop = end;
   size_t next = end < g_stdin_len ? end + 1 : end;
   char* text = std_stdin_take(g_stdin_at, stop, "io::read_line", file, line, col);
+  if (!text) return std_err("std::nul_in_string", "io::read_line: " RUU_NUL_IN_STRING " - read stdin as bytes with fs::read_bytes");
   g_stdin_at = next;
   return std_ok_ptr(text);
 }
 char* ruu_std_io_read_all(const char* file, int32_t line, int32_t col) {
   std_stdin_load();
   char* text = std_stdin_take(g_stdin_at, g_stdin_len, "io::read_all", file, line, col);
+  if (!text) return std_err("std::nul_in_string", "io::read_all: " RUU_NUL_IN_STRING " - read stdin as bytes with fs::read_bytes");
   g_stdin_at = g_stdin_len;
   return std_ok_ptr(text);
 }
@@ -21258,7 +24431,8 @@ static char* net_call(const char* method, const char* url, const char* body, lon
   }
   const unsigned char* bd = buf + at + 4;
   size_t bn = n - (at + 4);
-  if (memchr(bd, 0, bn) || !net_valid_utf8(bd, bn)) { free(buf); return std_err("net::not_utf8", "the body is not valid UTF-8 text without NUL bytes"); }
+  if (memchr(bd, 0, bn)) { free(buf); return std_err("std::nul_in_string", "net reply body: " RUU_NUL_IN_STRING " - read the reply with net::_fetch_raw, which hands back bytes"); }
+  if (!net_valid_utf8(bd, bn)) { free(buf); return std_err("net::not_utf8", "the body is not valid UTF-8 text"); }
   size_t from = (bn >= 3 && bd[0] == 0xEF && bd[1] == 0xBB && bd[2] == 0xBF) ? 3 : 0;
   char* t = dup_range((const char*)bd + from, bn - from);
   free(buf);
@@ -21818,7 +24992,8 @@ char* ruu_std_net_ws_recv_text(int64_t fdv) {
   if (r == -2) return std_err("std::timeout", "no message within 10 seconds");
   if (r == -3) return std_err("net::too_large", "the message is over 16 MiB");
   if (r != 1) return std_err("net::io", g_net_msg);
-  if ((len > 0 && memchr(buf, 0, (size_t)len)) || !net_valid_utf8(buf, (size_t)len)) { free(buf); return std_err("net::not_utf8", "the message is not valid UTF-8 text without NUL bytes"); }
+  if (len > 0 && memchr(buf, 0, (size_t)len)) { free(buf); return std_err("std::nul_in_string", "net message: " RUU_NUL_IN_STRING " - read the message with net::_fetch_raw, which hands back bytes"); }
+  if (!net_valid_utf8(buf, (size_t)len)) { free(buf); return std_err("net::not_utf8", "the message is not valid UTF-8 text"); }
   size_t from = (len >= 3 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF) ? 3 : 0;
   char* t = dup_range((const char*)buf + from, (size_t)len - from);
   free(buf);
@@ -21836,10 +25011,11 @@ int64_t ruu_std_net_ws_close(int64_t fdv) {
 #endif
 
 // ---- img:: image decode (vendored stb_image; PNG + JPEG from bytes) ----
-// Compiled only when a stb archive is linked for this target (RUU_VENDOR_STB): without the
-// archive these wrappers would be undefined-symbol references, and requireVendor has already
-// refused a program that calls img:: on such a target.
-#ifdef RUU_VENDOR_STB
+// Compiled only when a stb archive is linked for this target (RUU_VENDOR_STB) AND this program
+// uses img:: (RUU_IMG): without the archive these wrappers would be undefined-symbol references,
+// and requireVendor has already refused a program that calls img:: on such a target; without the
+// program using img:: they are a dependency every other program would carry for nothing.
+#if defined(RUU_VENDOR_STB) && defined(RUU_IMG)
 unsigned char* stbi_load_from_memory(const unsigned char*, int, int*, int*, int*, int);
 void stbi_image_free(void*);
 #define RUU_IMG_MAX 64
@@ -21988,6 +25164,43 @@ int64_t ruu_std_img_blit_rect_scaled(const char* v, int64_t w, int64_t h, int64_
   return 1;
 }
 #endif // RUU_NO_FB
+// ---- img:: encode (vendored stb_image_write; PNG and JPEG from a decoded image) ----
+// stb_image_write's stdio entry points are never called: the _to_func form appends to this buffer,
+// so the encoder needs no FILE* on any backend, and the Android freestanding target needs no shim
+// for one either.
+// The last parameter is ptrdiff_t, not int. It is the SEVENTH argument, so it travels on the stack,
+// where a 4-byte store leaves the upper 4 bytes of the slot untouched and the callee reads a garbage
+// stride - which is how a 72x72 encode ended up reading pixel rows at an address the caller never
+// meant. Register arguments hide this class; stack arguments do not.
+int stbi_write_png_to_func(void (*)(void*, void*, int), void*, int, int, int, const void*, int64_t);
+int stbi_write_jpg_to_func(void (*)(void*, void*, int), void*, int, int, int, const void*, int);
+typedef struct { unsigned char* p; size_t len, cap; } ruu_wbuf;
+static void ruu_wput(void* ctx, void* data, int size) {
+  ruu_wbuf* b = (ruu_wbuf*)ctx;
+  if (size <= 0) return;
+  if (b->len + (size_t)size > b->cap) {
+    size_t want = (b->len + (size_t)size) * 2;
+    unsigned char* np = (unsigned char*)realloc(b->p, want);
+    if (!np) return;
+    b->p = np;
+    b->cap = want;
+  }
+  memcpy(b->p + b->len, data, (size_t)size);
+  b->len += (size_t)size;
+}
+static char* img_encode(int64_t hd, int jpeg, int64_t quality) {
+  if (hd <= 0 || hd >= RUU_IMG_MAX || !g_img[hd].px) return std_err("img::bad_handle", "there is no decoded image at that handle");
+  ruu_wbuf b = {0};
+  int ok = jpeg
+    ? stbi_write_jpg_to_func(ruu_wput, &b, g_img[hd].w, g_img[hd].h, 4, g_img[hd].px, (int)(quality < 1 ? 1 : (quality > 100 ? 100 : quality)))
+    : stbi_write_png_to_func(ruu_wput, &b, g_img[hd].w, g_img[hd].h, 4, g_img[hd].px, g_img[hd].w * 4);
+  if (!ok || b.len == 0) { free(b.p); return std_err("img::encode_failed", "the encoder refused the image"); }
+  char* out = bin_from((const char*)b.p, (int64_t)b.len);
+  free(b.p);
+  return std_ok_ptr(out);
+}
+char* ruu_std_img_encode_png(int64_t hd) { return img_encode(hd, 0, 0); }
+char* ruu_std_img_encode_jpg(int64_t hd, int64_t quality) { return img_encode(hd, 1, quality); }
 int64_t ruu_std_img_free(int64_t hd) {
   if (hd > 0 && hd < RUU_IMG_MAX && g_img[hd].px) { stbi_image_free(g_img[hd].px); g_img[hd].px = NULL; g_img[hd].w = g_img[hd].h = 0; }
   return 0;
@@ -22852,7 +26065,7 @@ static void ruu_handles_cleanup(void) {
   for (int i = 1; i < RUU_SQL_MAX_STMT; i++) if (g_sql_stmt[i]) { sqlite3_finalize(g_sql_stmt[i]); g_sql_stmt[i] = NULL; }
   for (int i = 1; i < RUU_SQL_MAX_DB; i++) if (g_sql_db[i]) { sqlite3_close_v2(g_sql_db[i]); g_sql_db[i] = NULL; }
 #endif
-#ifdef RUU_VENDOR_STB
+#if defined(RUU_VENDOR_STB) && defined(RUU_IMG)
   for (int i = 1; i < RUU_IMG_MAX; i++) if (g_img[i].px) { stbi_image_free(g_img[i].px); g_img[i].px = NULL; g_img[i].w = g_img[i].h = 0; }
 #endif
 #ifdef RUU_VENDOR_TEXT
@@ -23322,7 +26535,7 @@ char* ruu_std_fs_read_text(const char* p, const char* file, int32_t line, int32_
   if (!ok) return fs_errno(en, p);
   if (!fs_valid_utf8(b, n)) { free(b); return fs_errv("fs::not_utf8", "file is not valid UTF-8: %s", p); }
   size_t from = (n >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF) ? 3 : 0;
-  if (memchr(b + from, 0, n - from)) { free(b); std_value_trap(file, line, col, "fs::read_text: the file contains a NUL byte, which a string cannot hold in the llvm backend (std::bad_arg)"); }
+  if (memchr(b + from, 0, n - from)) { free(b); return std_err("std::nul_in_string", "fs::read_text: " RUU_NUL_IN_STRING " - read the file with fs::read_bytes"); }
   char* t = dup_range((const char*)b + from, n - from);
   free(b);
   return std_ok_ptr(t);

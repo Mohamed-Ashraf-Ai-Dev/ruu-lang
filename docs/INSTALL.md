@@ -13,12 +13,17 @@ versions and paths in them are that machine's.
 | check, run, test and build `--backend=js` | Node.js 20 or newer, or nothing at all if you use the standalone distribution |
 | build `--backend=llvm` or `--backend=wasm` | the same, plus a zig distribution (0.17.1), see [Native and WebAssembly builds](#native-and-webassembly-builds) |
 | build an APK | the same as native, plus the vendored C archives (docs/ANDROID_PLATFORM.md) |
+| build a program that uses `sql::` | the same as native, plus that archive built once: `sh compiler/backend/vendor/sqlite/build.sh` (a build without it refuses and names the script) |
 
 There is no package manager to configure, no build step and no network access at compile time. The
 compiler is JavaScript, and `bin/ruu.js` is the whole command line.
 
 What was checked here: Linux x86_64, Node.js 22.23.5, zig 0.17.1. macOS and Windows are untested
 in this tree (docs/STABILITY.md says why, and what would have to change).
+
+Node.js 20 is supported and was measured working on this page's commands (20.19.5: `--version`,
+`run`, `test`, `--backend=js`), but the battery runs 22 only, so nothing in CI would catch a
+regression on 20.
 
 ## Path 1: the standalone distribution (no Node.js needed)
 
@@ -27,14 +32,12 @@ is installed system-wide.
 
 The release workflow attaches one per platform to a GitHub release, as
 `ruu-lang-<version>-<platform>.tar.gz` with a `SHA256SUMS.txt` beside it. Check what a release
-actually carries before you quote a download: the
-[v1.0.3 release](https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang/releases/tag/v1.0.3) carries
-`ruu-lang-1.0.3-linux-x64.tar.gz`, `-linux-arm64`, `-darwin-x64`, `-darwin-arm64` and `-win-x64`,
-and the `v1.0.0` tag carries no platform tarball. To build a standalone tarball from a checkout
-instead:
+actually carries before you quote a download: the assets are listed on the release page itself.
+To build a standalone tarball from a checkout instead (`<version>` is the release you are
+installing):
 
 ```sh
-git clone --branch v1.0.0 https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
+git clone --branch v<version> https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
 cd ruu-lang
 node tools/dist.mjs --platforms=linux-x64 --out=dist
 ```
@@ -67,10 +70,10 @@ bin/ruu run lib/examples/fib.ruu
 
 ```console needs=checkout,dist
 $ cd dist && sha256sum -c SHA256SUMS.txt
-ruu-lang-1.0.3-linux-x64.tar.gz: OK
+ruu-lang-1.1.0-linux-x64.tar.gz: OK
 $ cd dist && tar xzf ruu-lang-*-linux-x64.tar.gz
 $ cd dist/ruu-lang-*-linux-x64 && bin/ruu --version
-ruu 1.0.3 (build 1.0.0-235a777)
+ruu 1.1.0 (build ...)
 $ cd dist/ruu-lang-*-linux-x64 && bin/ruu run lib/examples/fib.ruu
 55
 2880067194370816120
@@ -99,7 +102,7 @@ This is the shortest path if you already have Node.js 20 or newer, and it is the
 want to read or change the compiler.
 
 ```sh
-git clone --branch v1.0.0 https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
+git clone --branch v<version> https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
 cd ruu-lang
 node bin/ruu.js --version
 node bin/ruu.js run examples/fib.ruu
@@ -110,7 +113,7 @@ node build/program.mjs
 
 ```console needs=checkout
 $ node bin/ruu.js --version
-ruu 1.0.3 (build 1.0.0-235a777)
+ruu 1.1.0 (build ...)
 $ node bin/ruu.js run examples/fib.ruu
 55
 2880067194370816120
@@ -138,7 +141,7 @@ what a checkout gives you with one more step:
 ```sh
 cd ruu-lang
 npm pack --pack-destination /tmp/pk
-npm i -g --prefix /tmp/prefix /tmp/pk/ruu-lang-1.0.3.tgz
+npm i -g --prefix /tmp/prefix /tmp/pk/ruu-lang-1.1.0.tgz
 cd /tmp && PATH="/tmp/prefix/bin:$PATH" ruu --version
 ```
 
@@ -147,14 +150,14 @@ $ mkdir -p /tmp/pk
 $ npm pack --pack-destination /tmp/pk >/dev/null 2>&1
 $ echo $?
 0
-$ test -f /tmp/pk/ruu-lang-1.0.3.tgz && echo packed
+$ test -f /tmp/pk/ruu-lang-1.1.0.tgz && echo packed
 packed
-$ npm i -g --prefix /tmp/prefix /tmp/pk/ruu-lang-1.0.3.tgz
+$ npm i -g --prefix /tmp/prefix /tmp/pk/ruu-lang-1.1.0.tgz
 ...
 $ echo $?
 0
 $ cd /tmp && PATH="/tmp/prefix/bin:$PATH" ruu --version
-ruu 1.0.3 (build ...)
+ruu 1.1.0 (build ...)
 $ cd /tmp && PATH="/tmp/prefix/bin:$PATH" ruu run /tmp/prefix/lib/node_modules/ruu-lang/examples/fib.ruu
 55
 2880067194370816120
@@ -282,7 +285,7 @@ Four commands, four answers. If they all behave, the installation is good:
 
 | Command | What it proves |
 |---|---|
-| `ruu --version` | the launcher, the package and the runtime agree: `ruu 1.0.3 (build 1.0.0-235a777)` |
+| `ruu --version` | the launcher, the package and the runtime agree: `ruu 1.1.0 (build 1.1.0-<short sha>)` |
 | `ruu run lib/examples/fib.ruu` | the front end, the IR, the optimizer and the interpreter work |
 | `ruu build lib/examples/fib.ruu --out=out && node out/program.mjs` | the js backend works and produces a program that runs on its own |
 | `ruu backends` | which backends this machine can actually run, and why the others cannot |

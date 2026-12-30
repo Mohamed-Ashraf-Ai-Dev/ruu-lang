@@ -6,8 +6,10 @@ Both parts are wired into the compiler and callable from Ruu source:
 
 1. **`crypto::*` and `Vec<T>`** are natives, implemented in `std/crypto.js` and `std/vec.js`
    and reached from the interpreter through its native table.
-2. **Twenty-one modules in `std/`** (core, collections, math, float, string, io, os, process, ffi, filesystem,
-   network, reflect, time, json, binary, testing, path, rand, wasm) are JavaScript modules registered through one interface. The checker
+2. **Twenty-five modules in `std/`** (core, collections, math, float, string, io, os, process, ffi,
+   filesystem, network, reflect, time, json, binary, testing, path, rand, wasm, image, text, sqlite, zip,
+   sdl, regex) are JavaScript modules registered through one interface; `MODULES` in `std/registry.js` is
+   the list, and it is the count to trust. The checker
    takes their signatures from `std/signatures.js`, the interpreter takes their
    implementations from `std/registry.js`, and the types they name (`Result`, `StdError`,
    `JsonValue`, `Map`, `StrMap`, `StrSet`) come from `std/prelude.js`. Nothing has to be imported:
@@ -136,8 +138,8 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 ## The `std/` modules
 
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
-function. 408 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
-img 8, io 7, json 23, math 41, mz 16, net 17, os 9, path 9, process 2, rand 6, reflect 2, rx 7, sdl 7,
+function. 411 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
+img 10, io 7, json 23, math 41, mz 16, net 17, os 9, path 9, process 2, rand 6, reflect 3, rx 7, sdl 7,
 sql 24, string 46, testing 11, text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
@@ -394,7 +396,9 @@ against the working directory. A path that leaves the root is `fs::outside_root`
 `fs::read_text` is strict about encoding: a file that is not valid UTF-8 comes back as
 `fs::not_utf8` rather than as text with replacement characters in it, because a silently
 altered string is the one thing a language that promises exact values must not return. Use
-`fs::read_bytes` when you want the bytes whatever they are. A program built with the js
+`fs::read_bytes` when you want the bytes whatever they are. A file that holds a NUL byte is
+`std::nul_in_string` rather than `fs::not_utf8`: a NUL is valid UTF-8, and it is the string rule
+rather than the encoding that refuses it (SPEC S2.7). A program built with the js
 backend carries the same rule, and carries its root with it: the artifact writes to the
 directory the source file was in, not to wherever it happens to be run from.
 
@@ -439,12 +443,14 @@ is HTTP/1.0 with `Connection: close`, a `Host` header, `User-Agent: ruu`, and fo
 `Content-Type: text/plain; charset=utf-8` and `Content-Length`. The reply body is whatever follows
 the header until the server closes. A fragment in the url is dropped, a path may hold only visible
 ASCII, and the host is a name or an IPv4 address (no IPv6 literal). A 2xx reply gives the body as
-`Ok(string)`; a body that is not valid UTF-8, or holds a NUL byte, is `net::not_utf8`. Each limit
+`Ok(string)`; a body that is not valid UTF-8 is `net::not_utf8`, and a body that holds a NUL byte is
+`std::nul_in_string`, because a NUL is valid UTF-8 and it is the string rule, not the encoding, that
+refuses it (SPEC S2.7). Each limit
 is the wait above (10 seconds by default) for the whole call, and 16 MiB of reply. Error codes:
 `net::bad_url`, `net::unsupported_scheme`, `net::denied`, `net::connect`, `std::timeout` (with the
 wait in the message), `net::protocol`,
 `net::status` (any non-2xx, message `HTTP <code>`, the body is not returned), `net::not_utf8`,
-`net::too_large` and, for https, `net::tls` (no trust anchors, a rejected certificate, a name
+`std::nul_in_string` (a NUL in the body), `net::too_large` and, for https, `net::tls` (no trust anchors, a rejected certificate, a name
 mismatch, or a peer that is not speaking TLS).
 
 The interpreter and `js` (on Node) run the socket work in a short-lived child process of the same
@@ -512,6 +518,11 @@ slots and int64 arrays for programs built with the wasm or html target. They are
 `Color::Blue(3)` is `"Blue"`, `Color::Red` is `"Red"`, a `Result` is `"Ok"` or `"Err"`. That is all
 of the variant half.
 
+`reflect::field_types(s) -> Vec<string>` gives the static type of each field, in the same order, as
+the compiler decided it: `?string`, `Vec<string>`, `[int64; 3]`. It answers on the interpreter and
+`js` as well as the compiled backends, and it is what `agent_tool` builds a JSON schema from, so a
+tool's description and its handler cannot disagree.
+
 `reflect::field_names(s) -> Vec<string>` gives a struct value's field names in declaration order,
 whatever order the literal wrote them in (`P { m: true, z: 1 }` still gives `z`, `m`). A generic
 struct instance gives its own declared names. The argument must be a struct value; the interpreter and
@@ -538,6 +549,112 @@ accepts `YYYY-MM-DD` and `YYYY-MM-DDTHH:MM[:SS[.fff]]` (a space may stand in for
 with `Z`, a `±HH:MM` or `±HHMM` offset, or no zone (which means UTC), and validates the
 calendar date (2023-02-29 is `time::bad_format`). A fraction finer than a millisecond is
 refused rather than truncated.
+
+## Bundled Ruu modules: `map`
+
+`Map<K, V>` is generic over both halves - the feature the prelude's `Map` (string to int64) and
+`StrMap` (string to string) each pinned. A map carries its own equality and hash, so any `K` works: the
+four `hash_string`, `hash_int`, `hash_bool` and `hash_float` functions cover the builtin key types, and
+a program with its own key type supplies both functions.
+
+```ruu check
+import map;
+
+fn main() {
+  var m: map::Map<string, int64> = map::new(|a: string, b: string| a == b, map::hash_string);
+  map::put(&mut m, "one", 1);
+  map::put(&mut m, "one", 11);
+  print(to_string(map::len(&m)) + " " + to_string(map::get(&m, "one") ?? 0 - 1));
+  print(to_string(map::capacity(&m)) + " " + to_string(map::consistent(&m)));
+  match map::remove(&mut m, "one") { some(v) => { print(to_string(v)); }, none => { print("none"); } }
+}
+```
+
+The value type is whatever the program says: a string, a struct, a `Vec<string>`, another map. The key
+type is too, with the caller's own equality and hash - a struct key is two functions at `new` and nothing
+else. For the two common key types there are constructors that spell the closure for you:
+`map::new_string()` and `map::new_int()`, with the value type taken from the declaration -
+`var m: map::Map<string, int64> = map::new_string();`.
+
+`map::get_or(&m, k, fallback)` is the read a program wants when the absence has an obvious answer, and
+`map::entries_of(&m)` answers a `Vec<map::Entry<K, V>>` - `key` and `val`, both public - so a loop over a
+map reads a key with its value instead of keeping two vectors in step.
+
+`map::Map` is a distinct type from the prelude's `Map`, so a program can use both in one file; the
+generic one is an addition, not a replacement, and `collections::map_*` keeps working unchanged.
+
+WHAT A PROGRAM CAN EXPECT, because a container's shape is a promise about cost: open addressing over a
+table of entry indices, a load factor of 3/4, and double-and-rehash before an insert would pass it - so 8
+slots up to 6 entries, 16 up to 12, 32 up to 24. `capacity` is public so a program (and the test that pins
+this) can see the table rather than trust the sentence. Lookup is expected O(1). REMOVAL IS O(n): the
+entry is swap-removed and the slot table rebuilt in place, so no tombstones accumulate and no third state
+leaks; a tombstone path is the next stage if a program ever removes in bulk.
+
+The slot table is rebuilt IN PLACE - grown by pushing and cleared where it stands - rather than by
+building a fresh `Vec` and assigning it over the field. On native today a `Vec` assigned over a `Vec`
+field strands the buffer it replaced, so the obvious version would cost the old table on every rehash.
+
+`update(&mut m, k, if_absent, f)` is the counter idiom in one borrow - `map::update(&mut counts, w, 0,
+|n: int64| n + 1)` is a word count's whole inner step. It exists because the obvious spelling does not
+compile: `match get(&m, k) { some(v) => put(&mut m, k, v + 1), ... }` is E0702, because `get` borrows the
+map shared and `put` needs it mutably, and the language refuses both at once - correctly, since a `get`
+handing out a reference into a table a `put` may rehash would be a dangling read. `update` does the read
+and the write in that order inside one call, so no caller holds one across the other.
+
+`hash_string` and `hash_int` are 32-bit FNV-1a and a 32-bit mix because the language's integer maths is
+CHECKED - a 64-bit FNV step overflows and traps, and a hash that traps on a long string is worse than a
+weaker one. `hash_float` hashes the value's decimal text, because there is no bit-cast in the language
+yet; it is correct and slow, and it says so rather than being discovered in a profile.
+
+`tests/std_map_generic.test.js` runs one program on the interpreter, js, wasm and llvm and asserts the
+same eight lines on all four, including the capacity after every one of fourteen inserts - a map that
+never rehashed is correct and quadratic, so correctness alone would pass forever.
+`tests/std_map_values.test.js` does the same for a struct value, a `Vec<string>` value and a struct key,
+and checks the prelude's `Map` still answers in the same program. `tests/leak_map_values.test.js` pins
+what a map of owned strings costs per fill against a control with the same strings and no container, so
+the container's own share is the number that can move.
+
+## Bundled Ruu modules: `set`
+
+`Set<T>` is generic over its element - the prelude's `StrSet` pinned to strings is the thing it lifts.
+It is the same table the `map` module uses with no value half: open addressing, a load factor of 3/4,
+double-and-rehash, and the same in-place rebuild. `add` answers whether the element was new, so counting
+distinct values is one call inside the loop rather than a `has` followed by an `add`:
+
+```ruu check
+import map;
+import set;
+
+fn main() {
+  var seen: set::Set<string> = set::new(|a: string, b: string| a == b, map::hash_string);
+  var words: Vec<string> = Vec::new();
+  words.push("red");
+  words.push("blue");
+  words.push("red");
+  words.push("green");
+  var distinct: int64 = 0;
+  var i: uint64 = 0;
+  while i < words.len() {
+    if set::add(&mut seen, words[i]) { distinct += 1; }
+    i += 1;
+  }
+  print(to_string(distinct) + " " + to_string(set::len(&seen)) + " " + to_string(set::has(&seen, "red")));
+}
+```
+
+`remove` answers whether the element was there. `items_of` copies the elements out in insertion order,
+and `difference(a, b)` answers a set of `a`'s elements that are not in `b`, keeping `a`'s order and
+carrying `a`'s equality and hash, so the result is a set a program keeps using rather than a snapshot.
+`set::from_items(&items, eq, hash)` answers a set of a list with the duplicates dropped, and
+`set::new_string()` is the string set without a closure spelled out. `union(a, b)` keeps `a`'s order and
+then the elements only `b` has, `intersection(a, b)` keeps `a`'s order, and `is_subset(a, b)` is true
+when every element of `a` is in `b` - including the empty set, which is a subset of anything.
+The element type is whatever the program says, with its own equality and hash - the same two functions
+`map::new` takes, and the four `hash_*` functions in the `map` module cover the builtin key types.
+
+`tests/std_set_generic.test.js` runs one program on the interpreter, js, wasm and llvm and asserts the
+same six lines on all four: a string set, a struct element with the caller's own equality, the capacity
+after every one of fourteen adds, and a difference.
 
 ## Bundled Ruu modules: `duration`
 
@@ -600,7 +717,9 @@ exponent form stays `1e+21` rather than becoming the invalid `1e+21.0`. Nesting 
 Hex and base64 are written out by hand, not delegated to the host. `to_utf8` is strict: an
 invalid byte sequence is `Err('binary::bad_utf8')`, not U+FFFD, and `from_utf8` is strict in
 the other direction: text with an unpaired surrogate has no UTF-8 encoding and is refused
-rather than written as a replacement character. `to_utf8` keeps a leading byte order mark as the
+rather than written as a replacement character. A NUL byte in the input is `std::nul_in_string` and it answers before the encoding does, because a
+string holds no U+0000 on any backend (SPEC S2.7); `bytes` is the type that keeps it. `to_utf8`
+keeps a leading byte order mark as the
 character U+FEFF, while `fs::read_text` and the `net::` bodies drop it. `base64_decode` accepts only canonical
 text: padding is required where the length calls for it and the unused padding bits must be
 zero. `equal_ct` compares in constant time (see the caveat in docs/CRYPTO.md). `u32_be` and
@@ -629,7 +748,15 @@ rectangle of a `Vec<uint32>` of `r<<24|g<<16|b<<8|a` pixels (the path `comp::bli
 per sprite instead of one per pixel, through the same row blend, with the clip arithmetic left in Ruu),
 `img::blit_rect_scaled(px, w, h, dw, dh, c0, r0, cols, rows, x, y)` does the same for a
 nearest-neighbour scaled draw (source column `(c * w) / dw`, the rule `img::blit` uses), and
-`img::free(h)` releases the pixels. Decoding is native (vendored
+`img::free(h)` releases the pixels.
+`img::encode_png(h)` and `img::encode_jpg(h, quality)` go the other way: they take a decoded image and
+answer its bytes as a PNG or a JPEG (`bytes`, or `Err(img::encode_failed)` when the encoder refuses,
+`Err(img::bad_handle)` for a handle that is not there). The result is a bytes block, not a string: a
+PNG carries NUL bytes by nature, and a string would stop at the first one. The encoder writes through
+`stbi_write_png_to_func` into a growing buffer, so it needs no `FILE*` and no stdio on any target.
+Encoding is native (the same vendored stb_image_write) and llvm-only, with the same refusals as
+decoding: the interpreter and the js backend trap with `img::unsupported_backend` and the wasm
+backend refuses at build time. Decoding is native (vendored
 stb_image) and only the llvm backend has it: the interpreter and the js backend trap with
 `img::unsupported_backend`, and the wasm backend refuses the call at build time with a located
 `E-BACKEND` naming it (a wasm module cannot call a native archive). A handle left unclosed is the
@@ -905,6 +1032,133 @@ prefix, suffix or separator is `none`, never an error.
 `count_where`, `position`, `chunks`, `sum_float`, `min_float`, `max_float`. The last two give
 `none` for an empty Vec. `examples/lib/text_vecs.ruu` uses every function.
 
+## Bundled Ruu modules: `agents`, `agents_http`, `agents_replay`
+
+`agents` is the conversation a program keeps and the one call that advances it. It imports nothing, so
+a program that brings its own model client never links a network stack it does not use - and on js and
+wasm a network dependency is one a program may not have.
+
+```ruu check
+import agents;
+
+fn canned(c: &agents::Conversation) -> Result<agents::Reply> {
+  return core::ok(agents::reply("the answer is 42"));
+}
+
+fn main() -> Result<()> {
+  var c = agents::new("you are terse");
+  agents::user(&mut c, "what is the answer?");
+  let text = agents::complete(&mut c, canned)?;
+  print(text);
+  print(to_string(agents::len(&c)));
+  return core::ok(());
+}
+```
+
+THE CLIENT IS A PARAMETER: `complete(&mut c, client)` takes `fn(&Conversation) -> Result<Reply>`, and
+that signature is the whole contract - the client sees the conversation and returns a reply, and can do
+nothing else. Four reasons, and the first two are the ones that matter:
+
+- A provider changes - a URL, a JSON shape, an auth header - and the change lands in one small function,
+  not in the program and not in this module.
+- A client with state (a retry count, a cache) is a closure that captures it, so the language already
+  covers the case a trait object would be reached for - and a trait object over an enum does not build
+  on llvm or wasm today, so a core library built on one would be a library with two backends missing.
+- Every path, the failure path included, is driven by a canned function with no network and no key.
+- A program can keep several clients and pick one per call.
+
+`complete` appends the assistant turn itself on success, so the history a program keeps cannot drift
+from the calls it made. On a failure it appends NOTHING and returns the client's error unchanged: a
+conversation that recorded a reply it never got would replay as a different run.
+
+`history(&c)` gives a `Vec<agents::Message>` (`role` and `text`, both public), `role_name(r)` gives the
+word for a role, `transcript(&c)` renders the conversation one turn a line for a person, and
+`prompt(&c)` renders the same conversation on ONE line - which is what a replay step records, because a
+replay line is `<kind>\t<payload>\t<result>` and a tab or a newline in a field is refused by the format.
+A model answers in paragraphs, so `agents_replay` escapes backslash, tab and newline on the way into a
+step and unescapes on the way out (`agents_replay::escape` / `unescape`), and the round trip is
+byte-identical: a three-paragraph reply with a tab in it replays exactly.
+
+`agents_http::client(url)` is the one client that uses the network: it posts `agents::prompt(c)` as
+text/plain and hands back the body as both the reply text and the raw body. That is deliberate - every
+hosted provider wants a JSON request and a JSON reply, and encoding one here would be a client that is
+wrong for every provider at once. It is the worked example a provider module is written from.
+
+`agents_replay` is the pair that makes an agent run deterministic, and it is why this library can be
+tested with no model at all: `record_client(session, inner)` runs a real client and records the
+conversation it saw and the reply it got, one step per model call; `replay_client(session)` answers
+from the transcript and calls nothing. A replay that diverges - a different conversation at that step,
+a step the transcript does not have, a transcript with steps the run never asked for - fails with the
+step named (`replay::diverged`, `replay::short`, `replay::extra`), because a replay that tolerated a
+mismatch would be a test that passes for the wrong run.
+
+WHAT THIS DOES NOT DO, so nobody assumes it is broken rather than absent: no streaming - the HTTP client
+returns a whole body, and a streamed reply is a client that writes its own transport. Tool calling
+lives next door in `tools` (below), because a program that only wants to talk to a model should not
+link a registry.
+
+## Bundled Ruu modules: `tools`
+
+`tools` is the registry a model's tool calls run against, and the loop that runs them. It imports
+`agents` and never the other way, so the conversation type stays the base and a program that does not
+use tools never links this module.
+
+```ruu check
+import agents;
+import tools;
+
+fn add_run(args: string) -> Result<string> {
+  let v = json::parse(args)?;
+  let a = json::as_int(json::get(v, "a") ?? json::int(0))?;
+  let b = json::as_int(json::get(v, "b") ?? json::int(0))?;
+  return core::ok(to_string(a + b));
+}
+
+fn scripted(c: &agents::Conversation) -> Result<agents::Reply> {
+  if agents::len(c) == 1 {
+    var calls: Vec<agents::ToolCall> = Vec::new();
+    calls.push(agents::call("add", "\{\"a\":2,\"b\":40\}"));
+    return core::ok(agents::reply_calls("", calls));
+  }
+  return core::ok(agents::reply("the answer is 42"));
+}
+
+fn main() -> Result<()> {
+  var reg = tools::new();
+  tools::add(&mut reg, tools::tool("add", "add two integers", "SCHEMA", add_run));
+  var c = agents::new("be brief");
+  agents::user(&mut c, "what is 2 + 40?");
+  let answer = tools::run(&mut c, scripted, &reg, 4)?;
+  print(answer);
+  return core::ok(());
+}
+```
+
+ONE SHARED HANDLER SIGNATURE, AND IT IS THE WHOLE DESIGN: every handler is
+`fn(string) -> Result<string>` - the arguments arrive as the provider wrote them, the result leaves as
+text - so a registry is a `Vec<Tool>` whatever the tools' parameter structs are, and dispatch is a
+lookup by name. No trait object, which matters because a trait object over an enum does not build on
+llvm or wasm. The typed-ness lives inside each handler, where the checker still enforces it: a handler
+parses its own arguments with `json::` and calls its own function with a real struct. `agent_tool`
+builds the schema from that same struct, so the schema and the handler cannot drift.
+
+THE LOOP IS BOUNDED, and that is not a nicety: a loop with no bound is a hang, and a hang in an agent
+library is the worst failure shape there is because it looks like a slow model. `run(c, client,
+registry, max_steps)` refuses when the budget runs out and NAMES THE LAST CALL it made, and a tool that
+is not registered is refused with the list of what is registered - because a model calling a tool that
+does not exist is the most common failure in a loop, and "no such tool" alone leaves the reader
+guessing between a typo and a tool that was never added.
+
+EVERY TOOL CALL AND EVERY RESULT LANDS IN THE CONVERSATION as its own `Role::Tool` turn, which is what
+makes a recorded run replay end to end: a model call, a tool call, the tool's result, the next model
+call. `agents_replay` records the whole reply - its text and the calls it asked for - so a replay sees
+the same turns the model did. What a replay does NOT do is skip the tool: the handler runs again,
+because the transcript records what the model said, not what the tool did. Replaying with the real
+registry runs the real tool, so replaying a run that charged a card charges the card again; that is why
+`tools::all` exists and `tools_replay::stub_registry` builds a registry from it whose every handler
+answers with a recorded marker and calls nothing. A tool that touches no world needs no stub, and
+proves itself deterministic by producing the same turn twice.
+
 ## Bundled Ruu modules: `fmath`, `colls`
 
 Two more plain-Ruu libraries (`import fmath;`, `import colls;`), identical on all four backends.
@@ -932,8 +1186,27 @@ what the `float::` constants of the same name give.
 `tests/stdruu/fmath_pure.ruu` pins the exact value of every transcendental above and the domain
 answers, so a change of one unit in the last place fails on all four backends.
 
-`colls` (take `&Vec<T>`): `min_string`, `max_string`, `mean_float`. All give `none` for an empty
-Vec. `examples/lib/fmath_colls.ruu` uses every function.
+`colls` (take `&Vec<T>`): `min_string`, `max_string`, `mean_float`, and the rest of the module is
+listed by family in `compiler/stdruu/colls.ruu` - sorting (`sort_by`, `sort_by_key`, `sorted_with`,
+`sorted_ints`/`sorted_floats`/`sorted_strings`), searching (`binary_search_*`, `lower_bound_ints`,
+`upper_bound_ints`), grouping and keyed views (`group_by_string`, `associate_by_string`,
+`distinct_by_string`, `distinct_by_int`), rearranging (`take`, `drop`, `chunk`, `windows`,
+`rotate_left`, `rotate_right`, `split_at`, `insert_at`, `remove_at`, `zip_vecs`, `flatten_vecs`,
+`zip_with_next`, `reverse`), predicates (`count_if`, `all`, `any`, `find_index_by`, `contains`,
+`index_of`, `dedup`, `count_distinct`), and the numeric summaries (`sum_int`, `sum_float`, `min_*`,
+`max_*`, `mean_float`, `median_float`, `variance_float`, `stddev_float`, `percentile_float`,
+`cumulative_sum_int`, `argmin_int`, `argmax_int`). The empty-Vec answers are `none`, never an error.
+`examples/lib/fmath_colls.ruu` uses every function.
+
+Two of them are the counter idiom, and they exist because the one-line form does not compile: `map_set(m, k, (map_get(&m, k) ?? 0) + d)` moves the map into `map_set` while `map_get` borrows it, which is
+`E0700`, so every counting loop needs a temporary. `map_add(m, k, delta)` and
+`map_update(m, k, default, f)` keep that temporary inside the callee, so the call site is one line:
+`counts = colls::map_add(counts, word, 1)`. Both take the `Map` by value and return the updated map,
+like `collections::map_set`, so the argument is unchanged (the Map is persistent) and a caller that
+needs the old value keeps it. `map_update` passes `f` the current value, or `default` when the key is
+absent, which is what a running maximum, a clamp or a sum of squares wants.
+`tests/stdruu/colls_map_update.ruu` holds the absent-key, persistence, current-value and counting-loop
+cases on all four backends.
 
 ## Bundled Ruu modules: `fmt`
 
@@ -1199,6 +1472,30 @@ Nothing traps and the parser works in code points, so an Arabic field is never s
 quotes, CRLF, empty and trailing fields, ragged rows, tab and semicolon separators, Arabic fields,
 the quoting decisions, a format/parse round trip, and the header and column readers.
 
+## Bundled Ruu modules: `jsonq`
+
+Reading a JSON document without writing the same accessors in every project (`import jsonq;`),
+identical on all four backends because it is plain Ruu over the `json::` natives.
+
+`int_at(v, key, dflt)`, `float_at`, `string_at`, `bool_at`, `array_at`, `strings_at`, `keys_at` are
+the field-with-a-default accessors; `int_path`, `float_path`, `string_path`, `bool_path`,
+`at_path`, `has_path`, `kind_path` are the same along a dotted path such as `"tls.ca"`;
+`require_int`, `require_string` and `require_bool` answer `Result<T>` and fail with
+`json::missing` or `json::wrong_kind`, the message naming the path, the kind that was there and the
+kind that was asked for.
+
+Two behaviours worth knowing, both of them choices this module makes so the caller does not have to:
+
+- `json::get` traps on a value that is not an object (`expected an object, found string`). That is
+  right for a caller that knows it holds an object, and wrong for a path walk, so `at_path` checks
+  `json::kind` at every step and answers none - the way a Kotlin `?.` chain answers null.
+- a `null` in the middle of a path ends the walk with none, so `require_*` reports it as
+  `json::missing` rather than as a wrong kind. A JSON `null` and an absent key mean the same thing to
+  a config reader, and telling them apart is what `at_path` is for when it matters.
+
+`tests/stdruu/jsonq_access.ruu` covers every accessor's default, the wrong-kind case, a path into a
+non-object, a null in the path, an empty path, arrays with mixed kinds, and both `require_*` errors.
+
 ## Bundled Ruu modules: `httpmsg`, `http`
 
 An HTTP/1.x reply you can read (`import http;`), with the parser in pure Ruu, so the same bytes give
@@ -1300,6 +1597,37 @@ fn main() {
 `tests/stdruu/unicode_graphemes.ruu` covers the Arabic cases (a letter with a fatha, a shadda
 before a vowel, a lam-alef ligature), combining marks, an emoji with a variation selector, a ZWJ
 family sequence, regional-indicator flags, CRLF as one cluster, and reversing a mixed string.
+
+## Bundled Ruu modules: `hash`
+
+Checksums in pure Ruu (`import hash;`), the same numbers on every backend, each checked against the
+published vector for its algorithm. `fnv1a32` is FNV-1a 32-bit and `adler32` is Adler-32 from
+RFC 1950; both read the string as its UTF-8 bytes and return the 32-bit result as an `int64` in
+0 .. 4294967295, so nothing wraps and nothing goes negative.
+
+CRC-32 is deliberately not here: `binio::crc32` already computes it with the zlib polynomial, and a
+second implementation of one checksum would be two answers to one question.
+
+```ruu
+import hash;
+
+fn main() {
+  print(to_string(hash::fnv1a32("")));
+  print(to_string(hash::fnv1a32("foobar")));
+  print(to_string(hash::adler32("Wikipedia")));
+}
+```
+
+```text
+2166136261
+3214735720
+300286872
+```
+
+The first two are the published FNV-1a 32-bit vectors (`0x811c9dc5` and `0xbf9cf968`) and the third
+is the published Adler-32 vector for `"Wikipedia"` (`0x11e60398`). With `comptime` these compose into
+the everyday use - `comptime const ORDER_V1: int64 = hash::fnv1a32("order:v1:item,qty,price");` is a
+format id that cannot drift from the description it is derived from.
 
 ## Bundled Ruu modules: `binio`
 
@@ -1474,50 +1802,81 @@ Every module below is one `.ruu` file in `compiler/stdruu/`. The sections above 
 this list is the map, so a module is findable from here.
 
 - `android`: platform services for programs built with `ruu build android`: HTTPS GET, sound, the accelerometer and the ...
+- `androidapi`: the dynamic bridge: a program names an Android class, method or field at run time and the wrapper performs the call by reflection, so an Android API with no typed module is reachable without new Java and without rebuilding classes.dex. (this file)
 - `arabic`: shaping for Arabic text in pure Ruu, with no font and no native code, so it runs on every backend ...
+- `asset`: the files packaged with the app, read through the wrapper's file bridge; outside the wrapper every call is `asset::no_wrapper`. (docs/ASSET.md)
+- `bidi`: the paragraph direction, level pass, mirroring and default-ignorable hiding that the shapers and the kit text path share; pure Ruu with no import and no native call, so every backend builds it. (this file)
 - `bignum`: arbitrary-precision integers in pure Ruu.
+- `binio`: binary integers in plain Ruu: little-endian words, LEB128 varint with zigzag, and crc32. (this file)
+- `calendar`: civil dates in plain Ruu: day numbers, weekday, month and year arithmetic with clamping, ISO week, format and parse. (this file)
 - `canvas`: the complete HTML Canvas 2D API, written in Ruu.
+- `casefold`: case-insensitive compare and search in plain Ruu, on simple case folding from CaseFolding.txt, Unicode 17.0. (this file)
 - `channel`: a typed call bridge between the app and the Android wrapper.
 - `collide`: 2D collision tests in plain Ruu: boxes, circles, segments, swept motion and a broad phase. (docs/GAME_COLLIDE.md)
 - `colls`: Small Vec helpers, written in Ruu.
 - `csv`: RFC 4180 parse and format in Ruu, quoting only where it is needed. (this file)
+- `duration`: an exact number of milliseconds, with the units a program names and a text form that round-trips through parse. (this file)
 - `files`: the tree operations on top of `fs::`: atomic writes, recursive walk, copy, read_lines, remove_tree. (this file)
 - `fmath`: Float helpers, written in Ruu.
+- `fmt`: format strings in the syntax a Java or Kotlin programmer knows (`{0}`, `{1:04d}`, `{2:.2f}`), with a typed argument list instead of varargs. (this file)
+- `font`: a real TrueType face drawn on a canvas: load, measure, wrap, draw, with the bitmap font as the named fallback. (this file)
+- `fontdraw`: shaped Arabic text rasterized once and drawn from a cache, so a label that repeats pays the shaping on the first frame only. (this file)
+- `fontmetrics`: measure a line over a `ttf::Font`: width, wrap, ascent, descent, line height, in pixels or 1/256 px. (docs/FONTMETRICS.md)
+- `frame`: the frame loop for Android GPU apps over the `ruu_gfx_*` seam: the surface wait, dt, and surface recreation. (this file)
 - `gamepad`: read game controllers through the browser's Gamepad API, on top of `js`. (docs/GAME_WEBHOST.md)
 - `gl`: WebGL from Ruu. The raw layer is the gl_* functions (one per WebGL call, handles are int32, 0 is "none"); on ... (docs/GL.md)
 - `gl2d`: a 2D sprite library on top of gl. (docs/GL.md)
 - `gl3d`: a small 3D scene library on top of gl: meshes (cube, sphere, plane, cylinder, or your own), a camera ... (docs/GL.md)
 - `glmath`: the small maths the gl libraries need, written in Ruu (the language has no sin or cos of its own). (docs/GL.md)
+- `glyphatlas`: shaped text drawn from a cached layout and per-glyph bitmaps, so any string draws at blit cost once its glyphs are baked. (this file)
+- `gsub`: GSUB/GDEF binary parsing and lookup enumeration read straight from the font bytes, with no fontTools, for the shaper. (this file)
+- `heap`: a priority queue (binary heap) in plain Ruu: O(log n) push and pop, ties drained in push order, O(n log k) top_k. (this file)
 - `http`: an HTTP/1.x reply you can read over a socket: `httpmsg` plus the transport, one import. (this file)
 - `httpmsg`: the same reply read from bytes: status, reason, headers in wire order, the body as bytes, chunked decoded, no socket in it, so wasm builds it. (this file)
-- `heap`: a priority queue (binary heap) in plain Ruu: O(log n) push and pop, ties drained in push order, O(n log k) top_k. (this file)
-- `calendar`: civil dates in plain Ruu: day numbers, weekday, month and year arithmetic with clamping, ISO week, format and parse. (this file)
+- `itemize`: which font draws which character, one character at a time over a display-order string; `bidi` decides the order, this decides the font. (this file)
+- `jsonq`: reading a JSON document: a typed field with a default, a dotted path, and a `require_*` that names the path and the kind it found. (this file)
 - `iter`: Lazy iterators, written in Ruu.
 - `js`: call ANY JavaScript library from Ruu (browser build, `--backend=js --target=html`). (docs/SITE.md)
 - `kit`: app UI in Ruu — flexbox layout, then widgets on top of canvas + text:: + touch. (docs/KIT.md)
 - `kitbutton`: buttons as tagged kit::Boxes plus a touch state machine. (docs/KIT.md)
 - `kitdraw`: draws a kit layout tree onto the software canvas of the app's `gfx` module (the same Canvas the Android ... (docs/KIT.md)
+- `kitfaces`: the faces an app ships, asked for explicitly, so `kit` imports no font module of its own and an app that draws with the phone's faces carries no font bytes. (docs/KIT.md)
+- `kitfont`: real outline text for kit, shared by every app that supplies `font_plex`, `font_data`, `ttf`, `shape` and `paths` beside its entry file. (docs/KIT.md)
 - `kitscroll`: a vertical scroll container over a kit::Box subtree. (docs/KIT.md)
 - `kitscrolldraw`: draws a kitscroll content tree on the software canvas, clipped to the viewport. (docs/KIT.md)
 - `kittext`: text metrics and text runs for kit, by dependency injection. (docs/KIT.md)
 - `kittext_gpu`: Android-side adapter that plugs the real text stack into kit. (docs/KIT.md)
+- `map`: `Map<K, V>` generic over both halves: open addressing with a 3/4 load factor, double-and-rehash, any key type with its own equality and hash. (this file)
+- `set`: `Set<T>` generic over its element: the same open-addressed table as `map` with no value half. (this file)
+- `nfc`: Unicode normalization in plain Ruu: NFD, NFC and is_nfc, generated from the Unicode 17.0 tables. (this file)
 - `particles`: a deterministic 2D particle system in plain Ruu. (docs/GAME_PARTICLES.md)
+- `paths`: outlines as fixed-point data, and the rasteriser that fills and strokes them. (this file)
 - `physics`: a full 2D rigid-body engine in plain Ruu: circles, boxes and convex polygons, a sweep-and-prune broadphase, contact manifolds, a sequential-impulse solver with friction, warm starting and restitution, distance/revolute/prismatic/weld joints with limits and motors, CCD, sleeping and a fixed timestep. (docs/GAME_PHYSICS.md)
 - `reactive`: signals and effects with automatic dependency tracking, written in Ruu. (docs/SITE.md)
+- `regex`: regular expressions over UTF-8 text, on the vendored PCRE2. (this file)
+- `router`: a screen stack for a single-activity Ruu app: the app stays one activity, the screens are drawn by Ruu, and the stack decides which one is on top. (this file)
 - `scene`: a 2D scene graph in plain Ruu. (docs/GAME_SCENE.md)
+- `screen`: the drawable area of the app as values a program reads instead of infers: `area()` and `insets()`, in pixels. (this file)
+- `sdl`: window and video through the vendored SDL3. (this file)
+- `shape`: Arabic shaping, combining marks and bidi layout on top of `ttf`. (this file)
+- `shapedraw`: draw shaped text onto a `gfx` canvas: the layout from `shape` plus the CPU glyph fill, which needs `gfx` and `paths`. (this file)
 - `sound`: real sound-file playback (wav/ogg/mp3 and anything else the platform decodes) for programs built with `ruu ... (docs/GAME_WEBHOST.md)
+- `sprite`: batched sprite drawing on the `gpu` module: quads with the same texture and tint go out in one draw call. (this file)
 - `sqlite`: a small SQL database in one file, or in memory.
+- `stream`: a reader that walks a file a chunk at a time, so a file bigger than memory still reads line by line. (this file)
+- `sysfont`: the device's own fallback faces: nothing is bundled, and a system face is read by prefix so an 18 MB CJK font costs what is parsed. (this file)
 - `text`: Small text helpers, written in Ruu on top of the string natives.
 - `touch`: pointer gestures on Android, written in Ruu on top of `channel`.
+- `ttf`: a minimal TrueType reader in pure Ruu: the sfnt directory, a format-4 or format-12 cmap, metrics, glyf outlines with composites resolved, and post 2.0 names. (this file)
+- `ttfpath`: glyph outlines as a `paths::Path`, for TrueType (`glyf`) and CFF (charstring) faces. (this file)
 - `tween`: easing functions and value tweens in plain Ruu. (docs/GAME_TWEEN.md)
+- `tz`: zone-aware time from a table the build generates, so every backend answers the same, and `tzdata_version()` says which rules a build carries. (this file)
 - `ui`: the site framework, written in Ruu. (docs/SITE.md)
+- `unicode`: grapheme clusters in plain Ruu, generated from the Unicode 17.0 break tables. (this file)
 - `vecs`: Generic helpers over a borrowed Vec, written in Ruu.
 - `web`: the browser, from Ruu. (docs/WEB.md)
 - `webaudio`: simple sound from Ruu through the browser's Web Audio API, on top of `js`. (docs/GAME_WEBHOST.md)
-- `unicode`: grapheme clusters in plain Ruu, generated from the Unicode 17.0 break tables. (this file)
-- `binio`: binary integers in plain Ruu: little-endian words, LEB128 varint with zigzag, and crc32. (this file)
-- `nfc`: Unicode normalization in plain Ruu: NFD, NFC and is_nfc, generated from the Unicode 17.0 tables. (this file)
-- `casefold`: case-insensitive compare and search in plain Ruu, on simple case folding from CaseFolding.txt, Unicode 17.0. (this file)
+- `zip`: gzip, zlib, raw deflate and zip archives, over the vendored miniz. (this file)
 
 ## How the modules are wired
 
@@ -1583,3 +1942,283 @@ right. A zone whose rules change after a build keeps the old rules until the tab
 which is the same trade as vendoring PCRE2 or miniz, and `tz::tzdata_version` is how an old build says
 so. `tests/tz_zone_time.test.js` pins a fixed instant in five zones, the gap, both occurrences of the
 repeated hour, and compares the committed table byte for byte with a fresh run of the generator.
+
+## Bundled Ruu modules: `asset`
+
+The files the build packaged into the app (`import asset;`): the `assets/` directory the Android
+build writes into the APK. Android gives those files to Java and to nobody else, so every call is a
+request to the wrapper's file bridge, which writes the bytes into the app directory as a temp file
+and answers with its name and length; this module reads that file, deletes it and returns the bytes.
+Outside the wrapper - the interpreter, js, wasm, a host `llvm` build - every call answers
+`asset::no_wrapper`, and the module reads `GFX_DIR` through `os::env` to know which case it is in, so
+a program that uses it needs `--cap=env`.
+
+`read(name) -> Result<bytes>`, `read_range(name, offset, length) -> Result<bytes>` (`length` below
+zero means to the end, `read` is `read_range(name, 0, -1)`), `exists(name) -> bool` (a real one-byte
+read, so present and readable), `size(name) -> Result<int64>`, and `left_behind_count()` /
+`left_behind_path()` for the temp files a process read and could not delete. A zero length returns
+an empty `bytes` without calling the wrapper, which is the one call that answers the same
+everywhere:
+
+```ruu
+import asset;
+
+fn main() {
+  match asset::read_range("anything.bin", 0, 0) {
+    Ok(b) => { print("ok " + to_string(binary::len(b)) + " bytes"); }
+    Err(e) => { print(e.code); }
+  }
+  match asset::read_range("anything.bin", -1, 4) {
+    Ok(b) => { print("ok"); }
+    Err(e) => { print(e.code + ": " + e.message); }
+  }
+}
+```
+
+```text
+ok 0 bytes
+asset::bad_range: offset -1 is negative
+```
+
+The failure codes are `asset::no_wrapper`, `not_found`, `too_large` (one reply carries 64 MiB; use
+`read_range`), `short`, `bad_name` (a leading `/` or a `..`), `bad_range`, `bad_reply` and `io`.
+There is no write, no listing and no delete: the assets are read-only by construction.
+`tests/android_asset.test.js` drives the module against a stand-in that speaks the same contract as
+the Java side. `docs/ASSET.md` is the full page.
+
+## Bundled Ruu modules: `fontmetrics`
+
+Measuring a line of text over a face (`import fontmetrics;`): how wide it is, where it breaks, and
+the vertical numbers a line box needs. It is the measuring half of `font::` split out so a
+layout-only module can measure without importing `gfx` for a canvas - `font` and `kittext` both
+measure through it, so there is one answer to "how wide is this string".
+
+`FP` (256), `px_to_fp(px)`, `fp_to_px(v)` (truncating), `measure_ltr_px(f, s, px)`,
+`measure_rtl_px`, `measure_ltr_fp`, `measure_rtl_fp`, `wrap_ltr_px(f, s, px, max_w)`,
+`wrap_ltr_fp(f, s, px, max_w_fp)`, `wrap_rtl_px(f, s, px, max_w)`, `line_h(f, px)`, `ascent(f, px)`,
+`descent(f, px)` and `cap(f, px)`. The unit is in the name: `*_px` answers pixels, `*_fp` answers
+1/256 px. `f` is a `&ttf::Font`, which `font::load`, `font::from_bytes` or `font::from_asset` gives
+you; no function here fails, because a loaded face has these numbers.
+
+```ruu
+import fontmetrics;
+
+fn main() {
+  print(to_string(fontmetrics::FP));
+  print(to_string(fontmetrics::px_to_fp(12)));
+  print(to_string(fontmetrics::fp_to_px(3000)));
+  print(to_string(fontmetrics::fp_to_px(fontmetrics::px_to_fp(17))));
+}
+```
+
+```text
+256
+3072
+11
+17
+```
+
+`px_to_fp` then `fp_to_px` gives the pixel back exactly; `fp_to_px(3000)` is 11 because the division
+truncates. Wrapping in fixed point exists for left-to-right lines only. There is no drawing and no
+font loading here. `tests/one_text_path.test.js` pins the arrangement: `font` measures through
+`fontmetrics` and not around it, `kittext` does the same, and the fixed-point constant is declared
+once per module that needs it. `docs/FONTMETRICS.md` is the full page.
+
+## Bundled Ruu modules: `font`
+
+Drawing a real face (`import font;`): a TrueType face parsed by `ttf`, shaped by `shape`, drawn by
+`shapedraw`, measured and wrapped in pixels. `gfx::draw_text` is a 5x7 bitmap font - one weight, no
+antialiasing, integer scaling - and it is still what this module falls back to when no face parsed,
+but it is not what an app should draw with.
+
+`font` imports `gfx`, so a program that uses it needs the gfx module on its module roots (a project
+lists `engine/gpu` under `modules` in `ruu.json`) and draws on a backend that provides it: drawing
+reaches `gfx`'s `extern "C"` entry points, so the interpreter stops there and the llvm build is
+where a canvas is real. `ttf`, `shape` and `fontmetrics` need nothing beyond the standard library.
+
+The two weights are `REGULAR` and `BOLD`. A `Font` holds a regular face and, optionally, a bold one;
+`BOLD` draws with the bold face when one was loaded and the regular face when it was not, so
+`has_bold(f)` is how a caller that cares finds out instead of guessing.
+
+Construction is six calls. `empty()` is a face that draws nothing, so every call falls back.
+`from_bytes(data)` and `from_bytes_pair(reg, bold)` parse bytes the caller already has, `load(path)`
+reads a font file, and `from_asset(name)` / `from_asset_pair(reg, bold)` read the app's own
+`assets/` through the wrapper's file bridge. `from_asset` does **not** fall back to the filesystem: a
+function that tried the asset service and then the filesystem would fail differently depending on
+where it runs, so there are two functions and no guessing - on a host without the wrapper it answers
+`asset::no_wrapper`. Bytes that are not a TrueType face are `font::parse` ("these bytes are not a
+TrueType face"), and a path that cannot be read is `font::io`.
+
+`loaded(f)` and `has_bold(f)` answer the state; `face(f, weight)` hands back the `ttf::Font` a
+weight draws with, which is a copy and owns neither the font nor its buffers. The vertical numbers
+are `line_h(f, px)`, `ascent(f, px)`, `descent(f, px)` and `cap(f, px)`; with no face loaded they are
+the bitmap font's own - 7 scale, 7 scale, 0 and 5 scale, for the scale nearest the size - so a
+program without a face still spaces lines and aligns chrome text.
+
+`measure(f, s, px, weight)` is the drawing measurement: it rounds to nearest, so it agrees with the
+ink and with where `draw` puts the next thing. A layout width rounds up instead so a box can never be
+narrower than its text, and that is `kittext::measure`; the two differ by a pixel whenever the shaped
+width has a half pixel in it, and `tests/width_rounding.test.js` holds both to it.
+`measure_right(f, s, px, weight)` is the width `draw_right` places, which is not the same number when
+the line is not symmetric. `wrap(f, s, px, max_w, weight)` breaks on spaces into lines that each
+measure at most `max_w`, and `wrap_right(f, s, px, max_w)` does it for a line drawn from the right.
+
+Drawing takes a canvas and a baseline: `draw(c, f, s, x, y_base, px, weight, color)` puts the left
+edge at `x`, `draw_right` puts the right edge at `x_right`, `draw_center` centres on `cx`, and
+`draw_paragraph(c, f, s, x, y_base, max_w, px, line_h, weight, color)` wraps and draws each line
+`line_h` lower, using the same measurement for both so a line never overflows the width.
+
+The kit, the glyph atlas and the cached-run module each carry their own `ttf::Font` - a fallback
+chain, one face per atlas - and need the same drawing without a `font::Font` wrapper. Those are
+`measure_face`, `measure_face_right`, `wrap_face`, `draw_face`, `draw_face_right` and
+`draw_paragraph_face`, and their fixed-point twins `measure_face_fp`, `measure_face_right_fp`,
+`wrap_face_fp`, `draw_face_fp` and `draw_face_right_fp`, which take and place origins in 1/256 px.
+They are the only place in the language where a pixel becomes fixed point for text: every module that
+draws a glyph goes through one of them, so "which unit is this coordinate" has one answer.
+
+This is the whole surface in one program, run on this tree with a subset face that ships with it:
+
+```ruu
+import font;
+
+fn main() {
+  let face = match font::load("examples/kit-demo/amiri_subset.ttf") {
+    Ok(f) => { f }
+    Err(e) => { print(e.code + ": " + e.message); return; }
+  };
+  print("loaded " + to_string(font::loaded(&face)));
+  print("bold " + to_string(font::has_bold(&face)));
+  print("measure " + to_string(font::measure(&face, "Hello", 24, font::REGULAR)));
+  print("ascent " + to_string(font::ascent(&face, 24)));
+  print("descent " + to_string(font::descent(&face, 24)));
+  print("line_h " + to_string(font::line_h(&face, 24)));
+  let lines = font::wrap(&face, "the quick brown fox jumps", 16, 60, font::REGULAR);
+  print("lines " + to_string(lines.len() as int64));
+}
+```
+
+```text
+loaded true
+bold false
+measure 50
+ascent 27
+descent 15
+line_h 42
+lines 4
+```
+
+The drawing calls are shown as a check rather than a run, because a canvas is memory until a backend
+with `gfx`'s externs writes it:
+
+```ruu check
+import font;
+import gfx;
+
+fn main() {
+  let face = match font::load("examples/kit-demo/amiri_subset.ttf") {
+    Ok(f) => { f }
+    Err(e) => { print(e.code); return; }
+  };
+  var c = gfx::new_canvas(240, 120);
+  gfx::clear(c, gfx::rgba(20, 24, 32, 255));
+  let ink = gfx::rgba(240, 240, 240, 255);
+  font::draw(&mut c, &face, "Hello", 8, 32, 24, font::REGULAR, ink);
+  font::draw_center(&mut c, &face, "Hello", 120, 72, 24, font::REGULAR, ink);
+  font::draw_paragraph(&mut c, &face, "wrapped over the width", 8, 104, 200, 16, font::line_h(&face, 16), font::REGULAR, ink);
+}
+```
+
+`tests/font.test.js` pins the parse and the fallback, `tests/font_asset.test.js` the asset path over
+the same stand-in `asset` uses, `tests/font_copies.test.js` that a copied `Font` keeps working, and
+`tests/one_text_path.test.js` that this module measures through `fontmetrics` and not around it.
+
+## Bundled Ruu modules: `paths`
+
+Outlines as data, and the rasteriser that fills and strokes them (`import paths;`). A `Path` is a
+list of subpaths of vertices in fixed point - 1/256 px - so the geometry is exact integers and the
+same on every backend; the calls take and return `float64` pixels, and `i2f(v)` reads a stored
+coordinate back as pixels.
+
+Building one: `new()`, `move_to(p, x, y)` starts a subpath, `line_to(p, x, y)` adds a vertex
+(starting a subpath if there is no current point), `quad_to(p, cx, cy, x, y)` flattens a quadratic
+curve to 16 segments and `cubic_to(p, c1x, c1y, c2x, c2y, x, y)` a cubic to 24, both a fixed count
+so the shape does not depend on the size, and `close(p)` marks the current subpath closed. A subpath
+that is never closed keeps its explicit segments only: the scan does not add the closing edge, and
+neither does `stroke`. The `Path` struct's fields are public (`xs`, `ys`, `start`, `closed`, `cx`,
+`cy`, `open`), which is how `ttfpath` builds a glyph outline without a second representation.
+
+Filling: `fill(c, p, color)` is even-odd and `fill_nonzero(c, p, color)` is the nonzero winding rule
+that a TrueType glyph outline expects, where overlapping contours add. Both are 4x4 supersampled per
+pixel, so a pixel's cover is a count out of 16 scaled to 0-255: 255 fully inside, 127 on an edge.
+An opaque colour takes the rectangle fast path and anything translucent is blended.
+
+`coverage_nonzero(p, out, mw, mh)` runs the same scan with its plot calls redirected into a mask:
+cell `(i, j)` of `out` receives the cover the fill would have plotted at pixel `(i, j)` of a surface
+whose origin is the path's own. Nothing is drawn, so a caller that rasterises a glyph once and
+replays the mask every frame draws the same pixels by construction rather than by a second
+implementation of the scan. This is the one fill that runs without a canvas:
+
+```ruu
+import paths;
+
+fn main() {
+  var p = paths::new();
+  paths::move_to(&mut p, 0.0, 0.0);
+  paths::line_to(&mut p, 4.0, 0.0);
+  paths::line_to(&mut p, 4.0, 4.0);
+  paths::close(&mut p);
+
+  var mask: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < 16 { mask.push(0); i += 1; }
+  paths::coverage_nonzero(&p, &mut mask, 4, 4);
+  print("corner " + to_string(mask[0]));
+  print("inside " + to_string(mask[3]));
+  print("edge " + to_string(mask[5]));
+  print("i2f " + to_string(paths::i2f(384)));
+  print("aet " + to_string(paths::fill_aet_enabled()));
+  print("leaks " + to_string(paths::cover_leaks()));
+}
+```
+
+```text
+corner 127
+inside 255
+edge 127
+i2f 1.5
+aet true
+leaks 0
+```
+
+`stroke(c, p, width, color)` outlines the path: each segment becomes a quad `width` wide with a
+triangle at every join, and a width whose half is zero or less draws nothing. `fill`, `fill_nonzero`
+and `stroke` all need a canvas, so the check below is where they are shown:
+
+```ruu check
+import gfx;
+import paths;
+
+fn main() {
+  var c = gfx::new_canvas(64, 64);
+  gfx::clear(c, gfx::rgba(0, 0, 0, 255));
+  var p = paths::new();
+  paths::move_to(&mut p, 8.0, 8.0);
+  paths::line_to(&mut p, 56.0, 8.0);
+  paths::line_to(&mut p, 32.0, 56.0);
+  paths::close(&mut p);
+  paths::fill(&mut c, &p, gfx::rgba(255, 128, 0, 255));
+  paths::stroke(&mut c, &p, 2.0, gfx::rgba(255, 255, 255, 255));
+}
+```
+
+Two switches are for tests, not for programs. `set_fill_aet(false)` runs the full scan instead of the
+active-edge-table one, so a test can diff the two on the same shape and prove the fast path changed
+no pixel (`fill_aet_enabled()` reads it back). `set_cover_check(true)` makes every fill scan the cover
+row it used and count what it left dirty, and `cover_leaks()` reports the count: "every row flushes,
+so every touched column is zeroed" is a claim about an exit path that a pixel test cannot see, so it
+is asserted rather than inferred. Both are off in the default state a program gets, and the cover
+check costs a scan per fill.
+
+`tests/cover_reuse.test.js` pins the reused cover row and `tests/glyphatlas_gate.test.js` the mask
+that replays it; `tests/ttf_cff.test.js` drives `glyph_path` through this module for a CFF outline.
+

@@ -6,8 +6,8 @@ the borrow checker never saw it. Eight kinds were being skipped that way. The fi
 the same shape is now in the checker, the interpreter and the ownership pass.
 
 This is the rest of them. Every `switch` in `compiler/` whose subject is a node kind - `X.type`,
-`t.k`, `t.kind` - is listed below: 47 sites in all, 28 that stop an unknown kind and
-19 that answer it with a default. `tests/dispatcher_enumeration.test.js` re-derives this list from
+`t.k`, `t.kind` - is listed below: 49 sites in all, 29 that stop an unknown kind and
+20 that answer it with a default. `tests/dispatcher_enumeration.test.js` re-derives this list from
 the source and fails when it changes, so a new dispatcher or a removed guard cannot land quietly.
 
 Two verdicts need a word. CAUGHT means an unknown kind stops the compiler or is refused. SILENT means
@@ -51,18 +51,20 @@ default that refuses is a missing feature and a default that allows is a hole.
 | 33 | `compiler/backend/llvm.js:5340` | `switch (syn.type)` | CAUGHT | throws from its default. `DynType` is an explicit case that binds nothing - a `dyn Trait` names a trait, not a type parameter - so the six kinds that can carry a generic are the ones that bind, and a seventh stops instead of leaving its parameters unbound. |
 | 34 | `compiler/backend/llvm.js:7133` | `switch (s.type)` | CAUGHT | throws from its default |
 | 35 | `compiler/backend/llvm.js:8249` | `switch (e.type)` | CAUGHT | throws from its default |
-| 36 | `compiler/backend/llvm.js:10187` | `switch (p.type)` | CAUGHT | throws from its default |
-| 37 | `compiler/ir/print.js:40` | `switch (s.type)` | SILENT | default prints the statement's kind name: the IR printer prints something unreadable and never throws. Debug output only. |
-| 38 | `compiler/ir/print.js:63` | `switch (e.type)` | SILENT | default prints the expression's kind name. Debug output only. |
-| 39 | `compiler/ir/print.js:112` | `switch (t.type)` | SILENT | default prints the type's kind name. Debug output only. |
-| 40 | `compiler/ir/lower.js:100` | `switch (e.type)` | CAUGHT | throws from its default |
-| 41 | `compiler/ir/takes.js:159` | `switch (node.type)` | CAUGHT | throws from its default |
-| 42 | `compiler/types/types.js:50` | `switch (a.k)` | CAUGHT | throws from its default. It used to answer TRUE - an unknown kind compares equal to anything - and `assignable` trusts that answer, so the checker would accept one type as another. `unit` and `never` were the only kinds leaning on the fallback; both are cases now. |
-| 43 | `compiler/types/types.js:75` | `switch (t.k)` | SILENT | no default: an unknown type kind prints as undefined. Diagnostic text only. |
-| 44 | `compiler/lsp/server.js:229` | `switch (n.type)` | SILENT | walks the children: the switch handles the scopes a binding needs and the generic loop after it recurses into everything else. Editor features only; nothing is compiled. |
-| 45 | `compiler/audit/audit.js:91` | `switch (node.type)` | SILENT | walks the children: the switch adds the findings this pass knows and the generic loop after it recurses into everything else, so an unknown node kind is still visited and its children are still audited. The audit is advisory, not a gate. |
-| 46 | `compiler/audit/audit.js:321` | `switch (s.type)` | SILENT | default walks the statement, so children are still visited and nothing is skipped. |
-| 47 | `compiler/audit/audit.js:411` | `switch (e.type)` | SILENT | default walks the expression and returns null: children visited, no taint carried. |
+| 36 | `compiler/backend/llvm.js:8523` | `switch (ty.k)` | CAUGHT | throws from its default. This is the key a type is known by: two kinds sharing a key would be treated as the same type, so a kind it does not handle stops the compiler instead of aliasing one. |
+| 37 | `compiler/backend/llvm.js:10187` | `switch (p.type)` | CAUGHT | throws from its default |
+| 38 | `compiler/ir/print.js:40` | `switch (s.type)` | SILENT | default prints the statement's kind name: the IR printer prints something unreadable and never throws. Debug output only. |
+| 39 | `compiler/ir/print.js:63` | `switch (e.type)` | SILENT | default prints the expression's kind name. Debug output only. |
+| 40 | `compiler/ir/print.js:112` | `switch (t.type)` | SILENT | default prints the type's kind name. Debug output only. |
+| 41 | `compiler/ir/lower.js:100` | `switch (e.type)` | CAUGHT | throws from its default |
+| 42 | `compiler/ir/takes.js:159` | `switch (node.type)` | CAUGHT | throws from its default |
+| 43 | `compiler/types/types.js:50` | `switch (a.k)` | CAUGHT | throws from its default. It used to answer TRUE - an unknown kind compares equal to anything - and `assignable` trusts that answer, so the checker would accept one type as another. `unit` and `never` were the only kinds leaning on the fallback; both are cases now. |
+| 44 | `compiler/types/types.js:75` | `switch (t.k)` | SILENT | no default: an unknown type kind prints as undefined. Diagnostic text only. |
+| 45 | `compiler/lsp/server.js:229` | `switch (n.type)` | SILENT | walks the children: the switch handles the scopes a binding needs and the generic loop after it recurses into everything else. Editor features only; nothing is compiled. |
+| 46 | `compiler/audit/audit.js:91` | `switch (node.type)` | SILENT | walks the children: the switch adds the findings this pass knows and the generic loop after it recurses into everything else, so an unknown node kind is still visited and its children are still audited. The audit is advisory, not a gate. |
+| 47 | `compiler/audit/audit.js:321` | `switch (s.type)` | SILENT | default walks the statement, so children are still visited and nothing is skipped. |
+| 48 | `compiler/audit/audit.js:411` | `switch (e.type)` | SILENT | default walks the expression and returns null: children visited, no taint carried. |
+| 49 | `compiler/types/types.js:41` | `switch (t.type)` | SILENT | renders a syntax type for a message: `default` answers `t.type ?? 'unknown'`, so an unknown syntax type prints its own name instead of nothing. Diagnostic text only, and it is what lets `reflect::field_types` say `?string` or `Vec<string>` at all. |
 
 ## What this list says is worth fixing
 

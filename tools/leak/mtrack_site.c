@@ -65,9 +65,17 @@ void free(void *p) { if (!ready) init(); del(p); rfree(p); }
 #include <dlfcn.h>
 __attribute__((destructor)) static void report(void) {
   for (unsigned i = 0; i < CAP; i++) if (tab[i].p) { sites[tab[i].site].cnt++; sites[tab[i].site].byt += tab[i].sz; }
+  // THE ANSWER IS THE LAST LINE, AND UNTIL NOW THERE WAS NO ANSWER LINE. This counter printed one
+  // SITE line per call site and no total, so a reader who took the bottom line took whichever site
+  // happened to be enumerated last - the exact shape that had a lane report a fixture flat off a
+  // per-size-class line. The per-site lines stay (they are the evidence for which site is leaking);
+  // the sum over them is printed after all of them, so tail -1 is the program's live total.
+  unsigned long long tcnt = 0, tbyt = 0; int tsite = 0;
+  for (int i = 0; i < nsites; i++) if (sites[i].cnt) { tcnt += sites[i].cnt; tbyt += sites[i].byt; tsite++; }
   for (int i = 0; i < nsites; i++) if (sites[i].cnt) {
     fprintf(stderr, "SITE cnt=%llu bytes=%llu bt=", sites[i].cnt, sites[i].byt);
     for (int j = 2; j < 12; j++) { unsigned long a = sites[i].bt[j]; if (!a) break; Dl_info d; if (dladdr((void*)a, &d) && d.dli_sname) fprintf(stderr, "%s+%lx<", d.dli_sname, a - (unsigned long)d.dli_saddr); else if (dladdr((void*)a,&d)) fprintf(stderr, "[%s]%lx<", d.dli_fname?d.dli_fname:"?", a-(unsigned long)d.dli_fbase); else fprintf(stderr, "?<"); }
     fprintf(stderr, "\n");
   }
+  fprintf(stderr, "SITE TOTAL cnt=%llu bytes=%llu sites=%d\n", tcnt, tbyt, tsite);
 }

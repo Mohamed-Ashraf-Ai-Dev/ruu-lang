@@ -1,0 +1,189 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// WHAT A FILL COSTS, per shape, so a change to the fill's resolution arrives with its price.
+//
+// Not a test: a cost is not a correctness bound and a wall-clock assertion in CI is a flake. Run it by
+// hand on the tree you want to price, and quote the lines it prints:
+//
+//   node bin/ruu.js build tests/fillcost/main.ruu --backend=llvm --link=<shim_env.o> \
+//     --module-root=compiler/stdruu --module-root=engine/gpu --cap=env --out=/tmp/fillcost
+//   /tmp/fillcost/program
+//
+// WHAT THE SUBPIXEL FIX COSTS, as per-shape numbers RE-CUT ON main 95346151 (17 Dec 2026): holding SUB at 4
+// and changing only SUBX, with the SUBX=4 variant in tests/fillcost/variants/subx4.patch, medians of three
+// alternating rounds in one session:
+//
+//   shape              SUBX=16   SUBX=4   ratio
+//   rect 120x40          26 us    21 us   1.24x
+//   rect 40x120          67       55      1.22x
+//   roundrect 120x60     47       39      1.21x
+//   poly24 r14           26       20      1.30x
+//
+// So the horizontal resolution is 5 to 12 us of the fill, and the vertical supersample is not involved at all.
+// That is a real improvement on the 3.6x the uniform SUB=16 build cost, and it is outside the 1.2x target on
+// three shapes and at it on the fourth. Written as four figures rather than one, because a single ratio over
+// four shapes describes none of them - the same lesson the cover-row reuse taught (see
+// tests/fillcost/variants/cover-alloc.patch and the table in that commit).
+//
+// AN EARLIER SENTENCE HERE SAID 1.44x, from the pre-rebase tree (16 -> 23 us on the 120x40). The rebased head
+// measures 21 -> 26 on the same shape. Both are true of their own tree; the four above are the tree that
+// exists, and the patch beside them is how to re-run them.
+//
+// AND WHERE IT SITS, because the intuitive fix is the wrong one: the interior of a rect is already ONE
+// full-cover emit per row, so a solid-run fast path saves nothing measurable. The cost is the flush's
+// per-row work around the coverage events - see tests/fillcost/sum_subx.ruu, which lifts the per-column
+// sum out on its own and measures 1.1 ns per inner iteration, about 35 ns of the 175 ns a row costs.
+// The rest is the flush's own bookkeeping, which is a codegen question rather than a fill one.
+//
+// Four shapes, because a price quoted from one of them is not a price for a UI: a polygon (a curve at
+// its worst), a rect and a rounded rect (what a layout actually draws), and a glyph through the text
+// path. Each is drawn into a 200x200 canvas; two repeat counts are timed and their difference divided
+// out, so process startup, the canvas and the path build cancel and only the drawing remains.
+import gfx;
+import paths;
+import font;
+import fmath;
+
+fn poly(cx: float64, cy: float64, r: float64) -> paths::Path {
+  var p = paths::new();
+  var i: int64 = 0;
+  let n: int64 = 24;
+  while i <= n {
+    let a = (i as float64) * 6.283185307179586 / (n as float64);
+    let x = cx + r * fmath::cos(a);
+    let y = cy + r * fmath::sin(a);
+    if i == 0 { paths::move_to(&mut p, x, y); } else { paths::line_to(&mut p, x, y); }
+    i += 1;
+  }
+  paths::close(&mut p);
+  return p;
+}
+
+fn rect(x0: float64, y0: float64, x1: float64, y1: float64) -> paths::Path {
+  var p = paths::new();
+  paths::move_to(&mut p, x0, y0);
+  paths::line_to(&mut p, x1, y0);
+  paths::line_to(&mut p, x1, y1);
+  paths::line_to(&mut p, x0, y1);
+  paths::close(&mut p);
+  return p;
+}
+
+// A card-sized rounded rect: the shape a list row or a button actually is.
+fn round_rect(x0: float64, y0: float64, x1: float64, y1: float64, r: float64) -> paths::Path {
+  var p = paths::new();
+  paths::move_to(&mut p, x0 + r, y0);
+  paths::line_to(&mut p, x1 - r, y0);
+  paths::quad_to(&mut p, x1, y0, x1, y0 + r);
+  paths::line_to(&mut p, x1, y1 - r);
+  paths::quad_to(&mut p, x1, y1, x1 - r, y1);
+  paths::line_to(&mut p, x0 + r, y1);
+  paths::quad_to(&mut p, x0, y1, x0, y1 - r);
+  paths::line_to(&mut p, x0, y0 + r);
+  paths::quad_to(&mut p, x0, y0, x0 + r, y0);
+  paths::close(&mut p);
+  return p;
+}
+
+fn time_fill(c: &mut gfx::Canvas, p: &paths::Path, n: int64) -> int64 {
+  let t0 = os::monotonic_ms();
+  var i: int64 = 0;
+  while i < n {
+    paths::fill_nonzero(c, p, gfx::rgb(10, 20, 30));
+    i += 1;
+  }
+  return os::monotonic_ms() - t0;
+}
+
+fn report(name: string, a: int64, b: int64) {
+  let us = (b - a) * 1000 / 2000;
+  print("fillcost case=" + name + " us_per_call=" + to_string(us) + " n_small=200 n_large=2200");
+}
+
+fn main() {
+  var c = gfx::new_canvas(200, 200);
+  let p = poly(100.0, 100.0, 14.0);
+  let p_a = time_fill(&mut c, &p, 200);
+  let p_b = time_fill(&mut c, &p, 2200);
+  report("poly24_r14", p_a, p_b);
+  let r = rect(40.0, 80.0, 160.0, 120.0);
+  let r_a = time_fill(&mut c, &r, 200);
+  let r_b = time_fill(&mut c, &r, 2200);
+  report("rect_120x40", r_a, r_b);
+  // The same AREA in three shapes: if the cost tracks rows rather than pixels, the scan is per
+  // subscanline and the resolution's price is the VERTICAL passes, not the coverage arithmetic.
+  let tall = rect(60.0, 20.0, 100.0, 140.0);
+  let t_a = time_fill(&mut c, &tall, 200);
+  let t_b = time_fill(&mut c, &tall, 2200);
+  report("rect_40x120_same_area", t_a, t_b);
+  let flat = rect(10.0, 90.0, 190.0, 100.0);
+  let f_a = time_fill(&mut c, &flat, 200);
+  let f_b = time_fill(&mut c, &flat, 2200);
+  report("rect_180x10_same_area", f_a, f_b);
+  let rr = round_rect(40.0, 70.0, 160.0, 130.0, 8.0);
+  let rr_a = time_fill(&mut c, &rr, 200);
+  let rr_b = time_fill(&mut c, &rr, 2200);
+  report("roundrect_120x60_r8", rr_a, rr_b);
+  let face = os::env("FILLCOST_FACE") ?? "examples/demo/kitweb/amiri_subset.ttf";
+  match font::load(face) {
+    Ok(f) => {
+      let tf = font::face(&f, 0);
+      let t0 = os::monotonic_ms();
+      var i: int64 = 0;
+      while i < 2200 {
+        font::draw_face_fp(&mut c, &tf, "H", 40 * 256, 120 * 256, 48, gfx::rgb(0, 0, 0));
+        i += 1;
+      }
+      let big = os::monotonic_ms() - t0;
+      let t1 = os::monotonic_ms();
+      i = 0;
+      while i < 200 {
+        font::draw_face_fp(&mut c, &tf, "H", 40 * 256, 120 * 256, 48, gfx::rgb(0, 0, 0));
+        i += 1;
+      }
+      report("glyph_H_48px", os::monotonic_ms() - t1, big);
+    }
+    Err(e) => { print("fillcost case=glyph_H_48px skipped=face_load_failed"); }
+  }
+  // The same rect through gfx::fill_rect, which takes its own opaque fast path (alpha 255 ->
+  // px_fill_rect, no coverage anywhere), and the same again at alpha 128. These two settle whether the
+  // SUB price belongs to the coverage machinery or to the scan: a solid span needs no coverage.
+  var t2 = os::monotonic_ms();
+  var j: int64 = 0;
+  while j < 200 { gfx::fill_rect(&mut c, 40, 80, 120, 40, gfx::rgb(10, 20, 30)); j += 1; }
+  let fr_a = os::monotonic_ms() - t2;
+  t2 = os::monotonic_ms();
+  j = 0;
+  while j < 2200 { gfx::fill_rect(&mut c, 40, 80, 120, 40, gfx::rgb(10, 20, 30)); j += 1; }
+  report("fillrect_opaque_120x40", fr_a, os::monotonic_ms() - t2);
+  t2 = os::monotonic_ms();
+  j = 0;
+  while j < 200 { gfx::fill_rect(&mut c, 40, 80, 120, 40, gfx::rgba(10, 20, 30, 128)); j += 1; }
+  let fa_a = os::monotonic_ms() - t2;
+  t2 = os::monotonic_ms();
+  j = 0;
+  while j < 2200 { gfx::fill_rect(&mut c, 40, 80, 120, 40, gfx::rgba(10, 20, 30, 128)); j += 1; }
+  report("fillrect_a128_120x40", fa_a, os::monotonic_ms() - t2);
+  // A MOVING label: the pen steps through the phases instead of standing still, so a mask cached per
+  // (glyph, size, phase) is re-baked whenever the phase is new and replayed afterwards.
+  match font::load(face) {
+    Ok(f2) => {
+      let tf2 = font::face(&f2, 0);
+      var t3 = os::monotonic_ms();
+      var k: int64 = 0;
+      while k < 200 {
+        font::draw_face_fp(&mut c, &tf2, "H", 40 * 256 + (k % 16), 120 * 256, 48, gfx::rgb(0, 0, 0));
+        k += 1;
+      }
+      let mv_a = os::monotonic_ms() - t3;
+      t3 = os::monotonic_ms();
+      k = 0;
+      while k < 2200 {
+        font::draw_face_fp(&mut c, &tf2, "H", 40 * 256 + (k % 16), 120 * 256, 48, gfx::rgb(0, 0, 0));
+        k += 1;
+      }
+      report("glyph_H_48px_moving_16phases", mv_a, os::monotonic_ms() - t3);
+    }
+    Err(e) => { print("fillcost case=glyph_moving skipped=face_load_failed"); }
+  }
+  print("fillcost checksum=" + to_string(gfx::checksum(c)));
+}

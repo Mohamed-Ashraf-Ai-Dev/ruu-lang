@@ -1,0 +1,20 @@
+// A Vec OF A STRUCT WHOSE FIELD NAME IS THE VEC'S OWN NAME, pushed in a loop: `v` is the Vec and `v`
+// is also the label of the field inside the literal pushed into it. The label names a field of Tag;
+// it is not a use of the Vec. A proof that counts every string equal to the name refuses the element
+// free and leaks the element block and the string field it owns.
+struct Tag {
+  v: int32,
+  s: string,
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    var v: Vec<Tag> = Vec::new();
+    v.push(Tag { v: 1, s: "a" + to_string(i * 0) });
+    acc = acc + (len(v[0].s) as int64);
+    i += 1;
+  }
+  print("done vec-elem-collision " + to_string(acc));
+}

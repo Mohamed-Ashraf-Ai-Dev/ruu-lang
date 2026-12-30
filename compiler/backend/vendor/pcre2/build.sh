@@ -24,7 +24,12 @@
 # The Android objects are freestanding against ../bionic/include (bionic declared by hand), like every other
 # vendored archive here; the device's libc.so resolves the symbols at load.
 set -e
-Z=${RUU_ZIG:-zig}
+# THE ZIG PATH THE CALLER PASSED IS THE ONE TO USE. The three-argument form documents a zig
+# argument and this line used to read only RUU_ZIG, so a caller that passed a zig path without
+# exporting it - which is what the compiler does - got a bare `zig` from PATH, or "zig: Permission
+# denied" when PATH held something that was not one. $1 is unset in the no-argument form, so that
+# path still falls back to RUU_ZIG and then to PATH.
+Z=${1:-${RUU_ZIG:-zig}}
 DIR=$(cd "$(dirname "$0")" && pwd)
 DEFS="-DPCRE2_CODE_UNIT_WIDTH=8 -DPCRE2_STATIC -DHAVE_CONFIG_H"
 SRCS="pcre2_auto_possess pcre2_chkdint pcre2_chartables pcre2_compile pcre2_compile_class pcre2_config pcre2_context pcre2_convert pcre2_dfa_match pcre2_error pcre2_extuni pcre2_find_bracket pcre2_jit_compile pcre2_maketables pcre2_match pcre2_match_data pcre2_newline pcre2_ord2utf pcre2_pattern_info pcre2_script_run pcre2_serialize pcre2_string_utils pcre2_study pcre2_substitute pcre2_substring pcre2_tables pcre2_ucd pcre2_valid_utf pcre2_xclass"

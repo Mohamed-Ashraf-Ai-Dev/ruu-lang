@@ -23,7 +23,9 @@ const buildJs = (file, name) => {
 };
 
 // The demo's final buffer, as the interpreter draws it (a change here is a change in a pixel).
-const DEMO_CHECKSUM = '3873674771';
+// Measured on this tree at b09a236d with the coverage series applied: the demo's frame moved when the
+// surface began compositing coverage in the encoded values a browser composites.
+const DEMO_CHECKSUM = '2779857974';
 
 test('gfx self test: every check passes on the interpreter and on js, with identical output', () => {
   const file = 'examples/gfx/gfx_selftest.ruu';

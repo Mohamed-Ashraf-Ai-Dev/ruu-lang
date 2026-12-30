@@ -57,5 +57,9 @@ case "$1" in
     exit 2 ;;
   *)
     [ $# -eq 3 ] || { echo "usage: build.sh | build.sh <zig> <triple> <out.a>" >&2; exit 2; }
+    # THE ZIG PATH THE CALLER PASSED IS THE ONE TO USE, for the same reason as miniz's and pcre2's
+    # Z line: this form documents a zig argument, and the compiler passes one without exporting
+    # RUU_ZIG, so reading only the environment sent it to a bare `zig` from PATH.
+    Z=$1
     case "$2" in *linux*) one "-target $2" "$3" "$(echo "$2" | tr '/' '_')" ;; *) echo "sdl3: only *-linux-* triples are configured here" >&2; exit 2 ;; esac ;;
 esac

@@ -1,0 +1,9 @@
+// THE RETURN FORM, RESULT DISCARDED: via hands back what idf handed back, and the caller drops it.
+// The caller built the temporary; before the fix neither side freed it (one block a call).
+fn idf(s: string) -> string { return s; }
+fn via(k: string) -> string { return idf(k); }
+fn main() {
+  var i: int64 = 0;
+  while (i < 4000) { via("k" + to_string(i)); i = i + 1; }
+  print("done");
+}

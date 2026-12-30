@@ -1,0 +1,25 @@
+// The control for the Map leak: the same 100 keys and 100 values held in a plain struct of two
+// Vec<string> fields, built as a local and dropped in a loop. It is the Map's shape without the Map,
+// so whatever it leaks is the language's struct-field drop and not this container's logic.
+//
+// Measured on 425564d9: 206 blocks per iteration for 200 strings, which is one block per string plus
+// six for the two Vec headers and buffers. A bare Vec<string> local of the same 200 strings leaks
+// nothing on that base - the Vec-in-a-loop free landed - so the remaining leak is the struct-field
+// case specifically, and the Map inherits it.
+struct Two { ks: Vec<string>, vs: Vec<string> }
+
+fn fill(n: int64) {
+  var s = Two { ks: Vec::new(), vs: Vec::new() };
+  var i: int64 = 0;
+  while i < n {
+    s.ks.push("k" + to_string(i));
+    s.vs.push("v" + to_string(i));
+    i = i + 1;
+  }
+}
+
+fn main() {
+  var i: int64 = 0;
+  while i < 2000 { fill(100); i = i + 1; }
+  print("done");
+}

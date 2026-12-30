@@ -1,0 +1,12 @@
+// The control: the same two draws with a face loaded. Nothing on stderr, and the count stays 0.
+import font;
+import gfx;
+fn main() -> Result<()> {
+  var c = gfx::new_canvas(64, 32);
+  let f = font::load("examples/kit-demo/amiri_subset.ttf")?;
+  print("loaded=" + to_string(font::loaded(&f)));
+  font::draw(&mut c, &f, "Hi", 0, 20, 16, 400, gfx::rgb(255, 255, 255));
+  font::draw(&mut c, &f, "Ho", 0, 20, 16, 400, gfx::rgb(255, 255, 255));
+  print("fallbacks=" + to_string(font::bitmap_fallbacks()));
+  return core::ok(());
+}

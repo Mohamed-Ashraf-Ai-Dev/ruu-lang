@@ -45,11 +45,11 @@
 //   node tools/leak-gate.mjs --backend=js   --n=1000000 --informational
 //   node tools/leak-gate.mjs --check-only FILE --backend=llvm --n=100000   # a captured log
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SHAPES } from './leak/shapes.mjs';
-import { judge, pairResidual } from './leak/verdict.mjs';
+import { judge, pairResidual, PAGE_SWING_BYTES, rssResolution, rssUndecidable } from './leak/verdict.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // The shapes that must never disappear from the tool's table. Presence only: this is what catches a
@@ -65,6 +65,8 @@ const EXPECT_OF = new Map(SHAPES.map((s) => [s.shape, s.expect]));
 // forget. A floor is a measurement, not a budget, and it is never widened to make a row green.
 const ROW_OF = new Map(SHAPES.map((s) => [s.shape, s]));
 const BAR = 8;
+// One page of peak-RSS swing, and the rule that turns it into a resolution at a row's n, live in
+// tools/leak/verdict.mjs: one definition, because a second copy is a second thing to forget.
 
 const argOf = (name, dflt) => {
   const hit = process.argv.find((a) => a.startsWith(`--${name}=`));
@@ -116,6 +118,53 @@ if (checkOnly) {
     if (informational) info('the tool wrote no readable JSON; nothing to report for this backend');
     else fail('tool output', `stdout is not the --json document, so nothing below could be checked; output at ${logPath}`);
   }
+}
+
+
+// A PROGRAM IN examples/leak/ THAT NO ROW NAMES IS NEVER BUILT, so nothing it does can red anything.
+// This check is the cheap half of that hole, and it is deliberately narrow: it catches a fixture
+// someone WROTE and did not row. It cannot catch a leak shape nobody thought of, because a shape with
+// no program has no file to notice - and that difference is the difference between a defect with a
+// one-line fix and the gate's scope, which is the other half and is not fixable by a check.
+// THE SIX OWNERSHIP FIXES ARE THE ARGUMENT FOR HAVING IT: they landed with no counter row moving,
+// because nothing in the table had a shape for them, so nothing in the table could have seen them
+// either way. A file sitting in this directory with no row is the same blindness with a filename on it.
+// The list is a REASON per file, not a shrug: each line says what the program is and why a row would
+// measure nothing the table does not already measure. A new fixture with no row and no line here
+// reds, and so does a line here whose file has since got a row or has gone - an allowlist that has
+// stopped describing the directory is a list nobody re-read.
+const UNROWED_OK = new Map([
+  ['absence_indexed_callee.ruu', 'control from the absence-branches work: a callee reached through a Vec index, used to show the summary cannot name it. Not a leak shape'],
+  ['absence_method_receiver.ruu', 'control from the absence-branches work: a method call on a borrowed receiver, used to show the parameter escapes through the receiver'],
+  ['bytesescape.ruu', 'four ways a bytes local escapes its block: the rows cover the allocation, this varies the escape path'],
+  ['element_clone_big.ruu', 'sizing probe for the per-element block of a 24-byte struct; element-clone-two and element-clone-nested are the rows'],
+  ['field_vec_empty_control.ruu', 'the empty-Vec control for field-vec-three: the 7 blocks / 4,226 B baseline that row is read against'],
+  ['fn_field_call_string_arg_direct.ruu', 'the direct-call control for fn-field-call-string-arg: same body, no struct, no function value'],
+  ['leakretain.ruu', 'the leak bar own self-test: keeps k one-MiB buffers alive so a memory check can be seen going red. A tool for testing instruments, not a shape'],
+  ['slg_m1.ruu', 'probe from the struct-local series that separated the family; slg_m2 is the rowed member and this is the measurement record of a variant'],
+  ['slg_m1b.ruu', 'probe from the struct-local series; slg_m2 is the rowed member, this is a variant kept as its measurement record'],
+  ['slg_m2b.ruu', 'probe from the struct-local series; slg_m2 is the rowed member, this is a variant kept as its measurement record'],
+  ['slg_m2p.ruu', 'probe from the struct-local series; slg_m2 is the rowed member, this is a variant kept as its measurement record'],
+  ['slg_m3.ruu', 'probe from the struct-local series; slg_m2 is the rowed member, this is a variant kept as its measurement record'],
+  ['slg_m4.ruu', 'probe from the struct-local series; slg_m2 is the rowed member, this is a variant kept as its measurement record'],
+  ['slg_m5.ruu', 'probe from the struct-local series; slg_m2 is the rowed member, this is a variant kept as its measurement record'],
+  ['struct_local_flat.ruu', 'the flat-field control for struct-local-one-string (return-built-string-field)'],
+  ['struct_local_global.ruu', 'the module-global variant of the struct-local family, measured while cutting return-built-string-field'],
+  ['struct_local_loop.ruu', 'the plain-block variant of the struct-local family: a declared struct local never dropped, the smallest shape of the family'],
+  ['struct_local_prim.ruu', 'the primitive-field control for the struct-local family'],
+  ['struct_passthrough_readback.ruu', 'read-after-call passthrough probe from the struct-local family'],
+]);
+
+if (!informational) {
+  const dir = join(root, 'examples/leak');
+  const files = readdirSync(dir).filter((f) => f.endsWith('.ruu')).sort();
+  const rowed = new Map(SHAPES.filter((s) => s.src).map((s) => [s.src.split('/').pop(), s.shape]));
+  const unrowed = files.filter((f) => !rowed.has(f) && !UNROWED_OK.has(f));
+  const stale = [...UNROWED_OK.keys()].filter((f) => !files.includes(f) || rowed.has(f));
+  if (!unrowed.length) ok('every fixture in examples/leak is measured by a row or listed as a control', `${files.length} files: ${files.filter((f) => rowed.has(f)).length} with a row, ${UNROWED_OK.size} controls with a reason each`);
+  else fail('every fixture in examples/leak is measured by a row or listed as a control', `no row and no reason: ${unrowed.join(', ')} - add a row to tools/leak/shapes.mjs, or a line to UNROWED_OK in this file saying what the program is and why a row would measure nothing new. A program no row names is never built, so nothing it does can red anything`);
+  if (!stale.length) ok('the unrowed list still describes the directory', `${UNROWED_OK.size} entries, every file present and none of them rowed`);
+  else fail('the unrowed list still describes the directory', `stale: ${stale.map((f) => `${f} (${files.includes(f) ? 'it has a row now' : 'the file is gone'})`).join(', ')} - a line that outlives its file is a list nobody re-read`);
 }
 
 if (doc) {
@@ -199,34 +248,84 @@ if (doc) {
     const unjudged = nativeRows.filter((r) => r.instrument !== 'exact counter' || typeof r.blocksPer !== 'number');
     const freedLeaks = nativeRows.filter((r) => r.expect === 'freed' && typeof r.blocksPer === 'number'
       && !(r.blocksPer === 0 && r.bytesPer === 0));
-    const overCap = nativeRows.filter((r) => r.kind === 'bounded' && typeof r.boundedBytes === 'number' && r.boundedBytes > r.capBytes);
+    // A MOVED ANSWER IS ITS OWN FAILURE, not a program red: a program red is a row leaking where the
+    // table says it frees, and this is a row whose VALUE is wrong while its count is perfect. The two
+    // get different lines because a reader who fixes one has not fixed the other. The comparison itself
+    // is the shared judge's, in tools/leak/verdict.mjs, so this file cannot drift from the measurement.
+    const answerMoved = nativeRows.filter((r) => String(verdictOf(r)).startsWith('THE ANSWER MOVED'));
+    const answerDeclared = nativeRows.filter((r) => r.answerExpected != null);
+    // BY THE DECLARATION, NOT BY THE KIND. This filtered on `kind === 'bounded'`, which agrees with a
+    // filter on capBytes for every row that existed before a freed row carried one - and disagrees on
+    // exactly the rows the caps exist for. A row that declares a total and was not measured is red
+    // too: silence is not a pass.
+    const overCap = nativeRows.filter((r) => typeof r.capBytes === 'number'
+      && (typeof r.boundedBytes !== 'number' || r.boundedBytes > r.capBytes));
     const staleDecl = nativeRows.filter((r) => r.expect === 'leak' && r.kind !== 'bounded' && typeof r.blocksPer === 'number' && (() => {
       const row = ROW_OF.get(r.shape) || {};
       return !(r.bytesPer >= (row.floor ?? 0) && r.blocksPer >= (row.floorBlocks ?? 0));
     })());
     if (!unjudged.length) ok('every row judged by the exact counter', `${nativeRows.length} llvm rows, one instrument each`);
     else fail('every row judged by the exact counter', `not judged: ${unjudged.map((r) => r.shape).join(', ')} - a row the counter could not measure is not a green`);
-    if (!overCap.length) ok('no bounded row over its cap', 'every bounded row is at or under the total it declares');
-    else fail('no bounded row over its cap', `over the total they declare: ${overCap.map((r) => `${r.shape} ${r.boundedBytes} B at n=${r.boundedAt} against cap ${r.capBytes} B`).join(', ')}`);
+    if (!answerMoved.length) ok('every declared answer is the answer its fixture printed', `${answerDeclared.length} of ${nativeRows.length} llvm rows declare one; the other ${nativeRows.length - answerDeclared.length} make a count-only claim`);
+    else fail('every declared answer is the answer its fixture printed', `the row and its fixture disagree: ${answerMoved.map((r) => `${r.shape}: printed "${r.answerActual}" at n=${r.rowN}, declares "${r.answerExpected}"`).join('; ')}`);
+    if (!overCap.length) ok('no row over the total it declares', 'every row that declares a cap is at or under it');
+    else fail('no row over the total it declares', `over the total they declare: ${overCap.map((r) => `${r.shape} ${r.boundedBytes ?? 'NOT MEASURED'} B at n=${r.boundedAt ?? r.atN} against cap ${r.capBytes} B`).join(', ')}`);
     if (!freedLeaks.length) ok('no program red', 'every row the table says frees reports the same [blocks, bytes] at n and 2n');
     else fail('no program red', `leaking where the table says freed: ${freedLeaks.map((r) => `${r.shape}: ${pairResidual(r)}`).join('; ')}`);
     // THE CEILING IS THE SHARED JUDGE'S VERDICT, not a second comparison here: after the verdict moved
     // into tools/leak/verdict.mjs, a rule about what a row's verdict is has exactly one home, and a
     // check that re-derived the comparison would be the drift that refactor removed.
     const ceilBreach = nativeRows.filter((r) => String(verdictOf(r)).startsWith('CEILING BREACHED'));
-    if (!ceilBreach.length) ok('no ceiling breached', 'every row that declares a ceiling is at or under it');
+    // COVERAGE, IN THE LINE ITSELF, AS A RULE RATHER THAN A COUNT. A ceiling here is a PER-ITERATION
+    // rate, only the rows that declare one are held to it, and no row's ceiling can see a one-time
+    // allocation: a constant allocated once reads the same at n and at 2n, so it cancels in the pair
+    // and sits under any rate. The mechanism that can see it is a declared TOTAL (`capBytes` at
+    // `atN`), judged for every row that carries one whatever its kind. This line prints the count of
+    // rows carrying a ceiling so a green cannot read as a statement about the whole table; the rule
+    // above is why that count is not the coverage it looks like. It carried the count 7 of 48 here
+    // once, which was wrong on both numbers within a week - a comment that carries a count will be
+    // wrong again, so it carries the rule.
+    const ceilingRows = nativeRows.filter((r) => {
+      const row = ROW_OF.get(r.shape) || {};
+      return row.ceilBlocks != null || row.ceil != null;
+    });
+    if (!ceilBreach.length) ok('no ceiling breached', `every row that declares a ceiling is at or under it (${ceilingRows.length} of ${nativeRows.length} llvm rows declare one)`);
     else fail('no ceiling breached', `over the ceiling they declare, so a construct measured clean has started leaking: ${ceilBreach.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against ceiling ${(ROW_OF.get(r.shape) || {}).ceilBlocks} blocks / ${(ROW_OF.get(r.shape) || {}).ceil} B`).join(', ')} - this is not a stale declaration: nothing about it is expected to move`);
     if (!staleDecl.length) ok('no stale declaration', 'every declared-leak row is at or above its floor');
     else fail('no stale declaration', `under its floor, so the leak it declares is gone: ${staleDecl.map((r) => `${r.shape} ${r.blocksPer.toFixed(2)} blocks / ${r.bytesPer.toFixed(2)} B per iteration against floor ${(ROW_OF.get(r.shape) || {}).floor} B`).join(', ')} - move the row in tools/leak/shapes.mjs with a reason that names the commit`);
-    console.log(`verdict: ${freedLeaks.length} program red, ${staleDecl.length} stale declaration, ${ceilBreach.length} ceiling breached, ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
     // NOT A VERDICT, AND NOT NOTHING. Peak RSS growing by more than the row's own bytes, over the same
     // window, while the exact counter read flat is the one thing the counter cannot report about
     // itself: either it stopped seeing something real or it stopped interposing. It must not red - it
     // would be a row with two judges - but it is printed on every run as a count, so the day it stops
     // being zero the run says so in a sentence instead of in a red somebody deletes.
-    const witnesses = nativeRows.filter((r) => typeof r.blocksPer === 'number' && typeof r.perIter === 'number'
+    // A COUNT IS ONLY EVIDENCE WHERE THE INSTRUMENT CAN RESOLVE IT. The RSS witness rides on a
+    // 0.31 MB swing in peak RSS, so its resolution at a row's own n is PAGE_SWING_BYTES / n. Three
+    // rows are measured at n=2,000, where that is 162.5 B/iteration - twenty times the 8 B bar - so
+    // on those rows the witness is a coin flip and the count it produced was read as a finding.
+    // It was: three runs of the same three rows on e6477ddf gave -6.1 / +41.0 / -14.3, then
+    // +63.5 / -4.1 / -30.7, then +6.1 / -100.4 / +20.5 B/iteration, with the exact counter at
+    // 0.00 / 0.00 on all nine. The whole observed range fits inside a single page.
+    //
+    // So the count is over the rows that can decide, and the rows that cannot are named with the
+    // number that says why. Suppressing them would hide that the instrument cannot see there; a
+    // count that includes them says something the instrument does not know.
+    // THE ROW'S OWN n, from whichever field it declares - the table's n, the record's n, or the
+    // record's rowN. Reading only the first two left every row that declares only rowN unclassified.
+    const resolutionOf = (r) => rssResolution(ROW_OF.get(r.shape), r);
+    const undecidable = nativeRows.filter((r) => rssUndecidable(ROW_OF.get(r.shape), r, BAR));
+    const decidable = nativeRows.filter((r) => !undecidable.includes(r));
+    const witnesses = decidable.filter((r) => typeof r.blocksPer === 'number' && typeof r.perIter === 'number'
       && r.bytesPer <= r.blocksPer * 0 && r.perIter > r.bytesPer + BAR);
     console.log(`witness: ${witnesses.length} row${witnesses.length === 1 ? '' : 's'} where peak RSS grew more than the row's own bytes plus the ${BAR} B noise bar while the exact counter read flat${witnesses.length ? ` (${witnesses.map((r) => `${r.shape} +${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} counted`).join('; ')})` : ''}`);
+    if (undecidable.length) {
+      console.log(`witness: ${undecidable.length} row${undecidable.length === 1 ? '' : 's'} are measured at an n where ONE PAGE SWING exceeds the ${BAR} B bar, so peak RSS cannot decide anything on them and they are NOT counted above: ${undecidable.map((r) => `${r.shape} (n=${(ROW_OF.get(r.shape) || {}).n ?? r.n ?? r.rowN}, ${resolutionOf(r).toFixed(1)} B/iteration of page granularity)`).join('; ')} - their counter verdict stands and their RSS is not evidence either way`); 
+    }
+    // THE ANSWER IS THE LAST NUMBER ON THE SCREEN. The verdict line used to print above the two
+    // witness lines, so a reader taking the bottom number took the witness count - a 0 that says
+    // "nothing grew" and reads as "nothing found" - while the five counts that are the verdict sat
+    // three lines up. The witness lines are diagnostics; they now come first, and the verdict is the
+    // last thing printed before the PASSED/FAILED line, which carries no number at all.
+    console.log(`verdict: ${freedLeaks.length} program red, ${answerMoved.length} answer moved (${answerDeclared.length} of ${nativeRows.length} rows declare an answer), ${staleDecl.length} stale declaration, ${ceilBreach.length} ceiling breached (${ceilingRows.length} of ${nativeRows.length} rows carry a ceiling), ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
   }
 }
 

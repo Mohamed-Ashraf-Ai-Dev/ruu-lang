@@ -1,0 +1,83 @@
+// default_path: what an app built in Ruu today draws for Arabic text, with no special knowledge.
+//
+// The tree is the smallest realistic one: a card with one Arabic label, laid out at phone size and
+// drawn once. MODE chooses which metrics table the app hands the kit, and the test substitutes it:
+//   0 = the default the guide's snippet produces (kittext::shaped_metrics from the bundled faces)
+//   1 = the bitmap table (kittext::bitmap_metrics), the thing a person used to end up on
+// The program prints the label's rect so the test can look at exactly those pixels in the dump.
+import kit;
+import kittext;
+import kitdraw;
+import gfx;
+import comp;
+import ttf;
+import font_data;
+import font_plex;
+
+var MODE: int64 = 0;
+const W: int64 = 1080;
+const H: int64 = 2400;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+
+fn face(chunks: Vec<string>) -> ttf::Font {
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  match binary::base64_decode(s) {
+    Ok(d) => { return ttf::parse(d); }
+    Err(e) => { return ttf::parse(binary::zero(0)); }
+  }
+}
+
+fn tokens() -> kit::Tokens {
+  return kit::Tokens {
+    sp1: 12, sp2: 24, sp3: 36, sp4: 48, sp5: 72, sp6: 96,
+    ty_title: 54, ty_body: 42,
+    lh_title: 72, lh_body: 60,
+    r_card: 48, r_btn: 36,
+    ev_card: 48, ev_btn: 24,
+    appbar_h: 168, btn_h: 138, btn_padx: 54, btn_min_w: 264, card_pad: 48, row_gap: 30 };
+}
+
+fn main() {
+  let t = kit::dark();
+  let tk = tokens();
+  var root = kit::box_col(0, kit::pad(0));
+  root.main_size = kit::fill(1);
+  root.cross_size = kit::fill(1);
+  root.bg = t.bg;
+  var card = kit::tcard(&t, &tk, kit::box_col(0, kit::pad(tk.card_pad)));
+  card.cross_size = kit::fill(1);
+  kit::add(&mut card, kit::tbody_leaf(&t, &tk, "قهوة"));
+  kit::add(&mut root, card);
+
+  if MODE == 0 {
+    let plex = face(font_plex::font_b64());
+    let amiri = face(font_data::font_b64());
+    var m = kittext::shaped_metrics(plex, amiri, tk.ty_body, tk.lh_body);
+    var titles: Vec<string> = Vec::new();
+    titles.push("قهوة");
+    kittext::set_title_size(&mut m, tk.ty_title, tk.lh_title, &titles);
+    kittext::apply(&mut root, &m);
+    print("mode face ok=" + to_string(plex.ok && amiri.ok));
+  } else {
+    var m = kittext::bitmap_metrics(tk.ty_body);
+    kittext::apply(&mut root, &m);
+    print("mode bitmap");
+  }
+
+  kit::layout(&mut root, W, H);
+  let leaf = &root.children[0].children[0];
+  print("label x=" + to_string(leaf.rect.x) + " y=" + to_string(leaf.rect.y)
+    + " w=" + to_string(leaf.rect.w) + " h=" + to_string(leaf.rect.h));
+  var c = gfx::new_canvas(W as int32, H as int32);
+  var imgs: Vec<comp::Img> = Vec::new();
+  gfx::clear(&mut c, gfx::rgb(18, 18, 18));
+  kitdraw::draw(&root, &mut c, &imgs);
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+  }
+}

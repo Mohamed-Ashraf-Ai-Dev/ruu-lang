@@ -65,7 +65,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SHAPES } from './leak/shapes.mjs';
-import { judge, exactFreed, sgn, exactNum } from './leak/verdict.mjs';
+import { judge, exactFreed, sgn, exactNum, capVerdict } from './leak/verdict.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const src = join(root, 'examples/leak/leakcheck.ruu');
@@ -76,6 +76,15 @@ const argOf = (name, dflt) => {
 const json = process.argv.includes('--json');
 const n = Number(argOf('n', '100000'));
 const only = argOf('backend', '');
+// A NAMED SUBSET, so the one row a change just added can be measured in the tool that owns the
+// arithmetic without a 43-row run. It is a measuring flag and not a gate: leak-gate still derives its
+// expected set from the whole table and reds a log with rows missing. A partial run therefore SAYS it
+// is partial, with the count it left out and their names, because a subset that reports like the whole
+// table is how "0 red" comes to mean nothing.
+const onlyRows = (argOf('rows', '') || '').split(',').map((x) => x.trim()).filter(Boolean);
+const unknownRows = onlyRows.filter((x) => !SHAPES.some((s) => s.shape === x));
+if (unknownRows.length) { console.error(`leak check: no row named ${unknownRows.join(', ')}`); process.exit(2); }
+const TABLE = onlyRows.length ? SHAPES.filter((s) => onlyRows.includes(s.shape)) : SHAPES;
 const threshold = 8; // RSS backstop, bytes per iteration a freed shape may still show
 // The exact counter's assertion is EQUALITY, not a bar: identical [blocks, bytes] at n and 2n. There
 // is no noise to clear and no threshold for anyone to move, which is the whole reason it is the
@@ -165,7 +174,7 @@ const mtrackBuild = (() => {
 function exact(cmd, args) {
   if (mtrackBuild) return { err: mtrackBuild };
   const r = spawnSync(cmd, args, { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: mtrackSo } });
-  const m = /LIVE total=(\d+) bytes=(\d+) load=([\d.]+) lost_insert=(\d+) lost_chain=(\d+)/.exec(r.stderr || '');
+  const m = /LIVE total=(\d+) bytes=(\d+) load=([\d.]+) lost_insert=(\d+) lost_chain=(\d+) allocs=(\d+)/.exec(r.stderr || '');
   if (r.status !== 0 || !m) {
     const why = ((r.stderr || '') + (r.stdout || '')).trim().split('\n').slice(-2).join(' | ');
     return { err: `exit ${r.status} under the counter: ${why}` };
@@ -175,6 +184,7 @@ function exact(cmd, args) {
   // testing lane hit exactly that with rebind_push and a mode argument it does not take. Every
   // fixture prints "done ... <n> ..." as its last line, so the row proves it iterated: the run is
   // counted only if the program reached its own end and echoed the n it was given.
+  const allocs = Number(m[6]);
   const out = r.stdout || '';
   // The runner pads numeric arguments to a constant width (see argsFor), so the echo is compared
   // against the VALUE the fixture parsed, not against the text that carried it: `000000500000` is
@@ -187,16 +197,20 @@ function exact(cmd, args) {
   // its ceiling it used to report 0.10 blocks per iteration for a shape that produces 2.00.
   const lostInsert = Number(m[4]), lostChain = Number(m[5]);
   const saturated = /LIVE SATURATED/.test(r.stderr || '');
+  // THE WHOLE OUTPUT, not only its last line: a row whose value is printed before its summary line
+  // could not be judged on that value at all, and two of the three rows that declare one print their
+  // answer first. Capped so a fixture that prints per iteration cannot make this the memory cost.
+  const lines = out.trim() === '' ? [] : out.trim().split('\n').slice(0, 64);
   return {
-    blocks: Number(m[1]), bytes: Number(m[2]), load: Number(m[3]), lostInsert, lostChain, saturated,
-    ran, out: out.trim().split('\n').slice(-1)[0] || '',
+    blocks: Number(m[1]), bytes: Number(m[2]), load: Number(m[3]), lostInsert, lostChain, saturated, allocs,
+    ran, lines, out: lines.length ? lines[lines.length - 1] : '',
   };
 }
 
 const rows = [];
 for (const b of BACKENDS) {
   if (only && b.name !== only) continue;
-  for (const s of SHAPES) {
+  for (const s of TABLE) {
     if (b.error) { rows.push({ backend: b.name, ...s, error: b.error }); continue; }
     // A row with its own fixture gets its own program; the ten shared shapes use the one built above.
     let cmd = b.cmd, pre = b.pre;
@@ -233,13 +247,17 @@ for (const b of BACKENDS) {
     }
     const perIter = (c - a) / rowN;
     // The exact pair, native rows only: on node it counts node's heap, which is not the program's.
-    let blocksPer = null, bytesPer = null, exactErr = null, baselineBlocks = null, ran = null, tail = '';
+    let blocksPer = null, bytesPer = null, exactErr = null, baselineBlocks = null, ran = null, tail = '', outputLines = null;
     // THE NUMBER THAT FAILED, undivided. The pair is judged on an exact zero, so the verdict has to
     // print the residual rather than the two-decimal quotient: a row that prints 0.00 and is called a
     // leak tells a reader nothing.
     let exactDeltaBlocks = null, exactDeltaBytes = null;
-    let boundedBytes = null, boundedAt = null, exactLoad = null, exactLive = null;
-    if (b.name === 'llvm' && s.kind === 'bounded') {
+    let boundedBytes = null, boundedAt = null, exactLoad = null, exactLive = null, allocsPer = null;
+    // A ROW THAT DECLARES A TOTAL IS MEASURED, whatever its kind. This ran only for `kind: 'bounded'`,
+    // so a freed row carrying capBytes had its total read nowhere - and then judged nowhere either,
+    // because the verdict took the freed branch first. Two holes with one shape: the cap was treated
+    // as a property of a kind rather than as a fact about the row.
+    if (b.name === 'llvm' && (s.kind === 'bounded' || typeof s.capBytes === 'number')) {
       // A bounded row is not a rate: it asserts a total at a named n, because its per-iteration
       // rate falls with n and a rate floor would be a claim about n that nobody made.
       const atN = s.atN || rowN;
@@ -259,8 +277,12 @@ for (const b of BACKENDS) {
         exactLoad = e1.load;
       } else {
         blocksPer = (e2.blocks - e1.blocks) / rowN; bytesPer = (e2.bytes - e1.bytes) / rowN;
+        // HOW MANY TIMES THE SHAPE ASKED FOR MEMORY, per iteration. A freed row's flat pair is
+        // evidence only if the shape built something: a fixture that constructs a static literal
+        // allocates nothing at all, so its pair is flat for the same reason an empty loop's is.
+        allocsPer = (e2.allocs - e1.allocs) / rowN;
         exactDeltaBlocks = e2.blocks - e1.blocks; exactDeltaBytes = e2.bytes - e1.bytes;
-        baselineBlocks = e1.blocks; ran = e1.ran && e2.ran; tail = e1.out;
+        baselineBlocks = e1.blocks; ran = e1.ran && e2.ran; tail = e1.out; outputLines = e1.lines;
         exactLoad = e1.load; exactLive = e1.blocks;
       }
     }
@@ -269,11 +291,95 @@ for (const b of BACKENDS) {
     // row the counter cannot reach (the node-hosted ones, where it counts node's heap and is an upper
     // bound). Which instrument judged a row is in the log, per row, so nobody has to infer it.
     const instrument = b.name !== 'llvm' ? 'peak RSS (node heap)' : exactErr ? 'none' : 'exact counter';
-    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, ran, tail });
+    // THE ANSWER, NOT ONLY THE COUNT. A freed row can read a perfect zero while the program's own
+    // value is wrong: a free that lands on the wrong block, a load that reads before the store, a
+    // reordering that leaves the pair flat and the arithmetic gone. The pair is about blocks and
+    // cannot see any of that. A row that declares its printed answer - ranAnswer, a function of the n
+    // the row ran at - is judged on that answer as well, so the value and the count fail together.
+    // A row with no declared answer is not judged on one; this is not a rule that can be satisfied
+    // by writing nothing, because the row that declares an answer is the row that can be caught.
+    // A ROW DECLARES EITHER ITS WHOLE PRINTED ANSWER (answerLines, in order from the first line) OR
+    // JUST ITS LAST LINE (ranAnswer). answerLines exists because two of the three rows that make a
+    // value claim print the value BEFORE their summary line, and a last-line check could not see it;
+    // the last-line form stays for the twelve rows that already use it.
+    let answerExpected = null, answerActual = null, answerWrong = false, answerWhy = null;
+    if (typeof s.answerLines === 'function') {
+      const want = s.answerLines(rowN);
+      const got = (outputLines || []).slice(0, want.length);
+      answerExpected = want.join(' | ');
+      answerActual = got.join(' | ');
+      if (!exactErr) {
+        for (let i = 0; i < want.length; i++) {
+          if (got[i] !== want[i]) {
+            answerWrong = true;
+            answerWhy = `line ${i + 1} of its output is "${got[i] ?? ''}", and the row declares "${want[i]}"`;
+            break;
+          }
+        }
+      }
+    } else if (typeof s.ranAnswer === 'function') {
+      answerExpected = s.ranAnswer(rowN);
+      answerActual = tail === '' ? null : tail;
+      answerWrong = !exactErr && answerActual !== answerExpected;
+      if (answerWrong) answerWhy = `the fixture printed "${answerActual}" at n=${rowN}, and the row declares "${answerExpected}"`;
+    }
+    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, allocsPer, ran, tail, answerExpected, answerActual, answerWrong, answerWhy });
   }
 }
 
+// THE VERDICT IS ASSIGNED ON BOTH OUTPUT PATHS. It used to be computed inside the table's else
+// branch, so `--json` printed rows with no verdict at all: the same tree, one command apart, read
+// exit 0 in text and exit 1 in JSON, and the gate reads the JSON, so it inherited the red. A verdict
+// that only exists on the path a human reads is not a verdict.
+function rowVerdict(r) {
+  const exact = r.instrument === 'exact counter';
+  // Pair equality, not a slope and not a bar: a shape that retains nothing reports the SAME
+  // [blocks, bytes] at n and at 2n, because every constant cancels exactly and only a
+  // per-iteration term survives. There is no number to derive and no threshold to move.
+  // Named apart from the imported exactFreed(r): this one also says the row was judged by the exact
+  // counter at all, and shadowing the import made the shared judge unreachable at runtime.
+  const pairIsZero = exact && exactFreed(r);
+  const rssGrew = r.perIter > threshold;
+  // THE CAP'S SENTENCE COMES FIRST AND FROM THE SHARED JUDGE, so a row over its declared total
+  // cannot print the same "zero" as a row under it. Without this the comparison existed in
+  // programRed (the exit code) and nowhere in the line a reader actually looks at.
+  const capSaid = capVerdict(r);
+  return capSaid ? capSaid : !exact ? (r.backend === 'llvm' ? `NOT A MEASUREMENT: ${String(r.exactErr || 'no exact reading').slice(0, 160)}` : 'upper bound (node GC)')
+    : r.exactErr ? `COULD NOT MEASURE EXACTLY: ${r.exactErr}`
+    : r.ran === false ? `THE SHAPE DID NOT RUN (its last line was "${r.tail}")`
+    : (r.expect === 'leak' && r.kind !== 'bounded' && r.baselineBlocks !== null && r.baselineBlocks < (r.rowN || n) * 0.5)
+      ? `THE SHAPE DID NOT RUN (only ${r.baselineBlocks} blocks live at n=${n}: a shape leaking 1 block per iteration holds about n)`
+    // THE VERDICT ITSELF LIVES IN tools/leak/verdict.mjs, because tools/leak-gate.mjs judges the same
+    // rows from this tool's JSON and the two copies had already drifted. What stays here is the one
+    // thing only this tool knows: peak RSS beside a zero row, which is a witness and not a verdict.
+    : r.kind === 'bounded' && r.boundedBytes === null ? 'COULD NOT MEASURE EXACTLY'
+    // A WRONG ANSWER IS NOT A WITNESS CASE. This branch used to answer before judge() was consulted at
+    // all, so a freed row whose count was zero and whose RSS grew was called green without the shared
+    // judge ever reading its declared answer: `--rows=field-read-on-call-result` with the row declaring
+    // 1,999,001 where the fixture printed 1,999,000 exited 0 and printed "zero (RSS grew)", while the
+    // gate, which judges the same JSON through tools/leak/verdict.mjs, red it. A witness that answers
+    // IN PLACE OF the judge is a comparator that can pass without comparing. The witness still replaces
+    // the word "zero" on a clean row; it does not get to hide a red one.
+    //
+    // THE FLOOR, SAID OUT LOUD, because the filter below is a RATIO and a ratio of a quantity that can be
+    // zero has no floor: `perIter > WITNESS_RATIO * Math.max(bytesPer, 0)` reduces to `perIter > 0` on a
+    // freed row, whose counted bytes are zero by definition, so on those rows the only real floor is the
+    // 8 B/iteration bar. That is why the witness is a note about the instrument and never a verdict, and
+    // why it must not answer before the judge: on a clean row the same program read +30.7, +47.1, +92.2
+    // and -75.8 B/iteration across four runs against 9.2-9.7 MB peaks, so the bar is a coin toss there.
+    : r.expect === 'freed' && pairIsZero && rssGrew && !r.answerWrong ? 'zero (RSS grew - witness only, see the note below)'
+    : judge(r);
+}
+for (const r of rows) r.verdict = rowVerdict(r);
+
 const mb = (b) => (b / 1048576).toFixed(1).padStart(7);
+// Every backend that could not measure a shape, gathered from the rows themselves so it covers all
+// three ways a row can fail to run (no backend, a build that failed, a run that failed).
+const skippedBackendsByShape = new Map();
+for (const r of rows) if (r.error) {
+  if (!skippedBackendsByShape.has(r.shape)) skippedBackendsByShape.set(r.shape, []);
+  skippedBackendsByShape.get(r.shape).push(r.backend);
+}
 if (json) {
   console.log(JSON.stringify({ n, threshold, rows }, null, 2));
 } else {
@@ -282,49 +388,62 @@ if (json) {
   console.log(`     it judges every llvm row; peak RSS ${threshold} B/iteration is printed beside it as a witness and judges nothing;`);
   console.log(`     a shape declared leak or retained must stay above its floor, or this tool exits 1;`);
   console.log(`     node-hosted rows are node's peak RSS, an upper bound, and never pass or fail`);
-  console.log(`shapes (${SHAPES.length}):`);
-  for (const s of SHAPES) console.log(`  ${s.shape.padEnd(14)} ${s.what}`);
+  console.log(`shapes (${TABLE.length}${onlyRows.length ? ` of ${SHAPES.length}` : ''}):`);
+  for (const s of TABLE) console.log(`  ${s.shape.padEnd(14)} ${s.what}`);
   console.log('');
-  console.log('backend      shape          expect         n      live  load  instrument        peak(n)  peak(2n)  RSS B/it  blocks/it  B/it  result');
+  console.log('backend      shape          expect         n      live  load  instrument        peak(n)  peak(2n)  RSS B/it  blocks/it  B/it  allocs/it  result');
   for (const r of rows) {
     if (r.error) {
-      console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${''.padStart(9)} ${''.padStart(5)} ${'none'.padEnd(17)} ${''.padStart(7)}  ${''.padStart(8)}  ${''.padStart(8)}  ${''.padStart(9)} ${''.padStart(6)}  SKIPPED: ${r.error}`);
+      console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${''.padStart(9)} ${''.padStart(5)} ${'none'.padEnd(17)} ${''.padStart(7)}  ${''.padStart(8)}  ${''.padStart(8)}  ${''.padStart(9)} ${''.padStart(6)} ${''.padStart(10)}  SKIPPED: ${r.error}`);
       continue;
     }
     // Only the native backend measures the program's own allocator; on node the number belongs to
     // node's heap, which grows lazily and is collected later, so it is an upper bound and never a
     // pass or a failure. The exact wasm figure is tests/wasm_leak.test.js, which reads the wasm heap.
-    const exact = r.instrument === 'exact counter';
-    // Pair equality, not a slope and not a bar: a shape that retains nothing reports the SAME
-    // [blocks, bytes] at n and at 2n, because every constant cancels exactly and only a
-    // per-iteration term survives. There is no number to derive and no threshold to move.
-    // Named apart from the imported exactFreed(r): this one also says the row was judged by the exact
-    // counter at all, and shadowing the import made the shared judge unreachable at runtime.
-    const pairIsZero = exact && exactFreed(r);
-    const rssGrew = r.perIter > threshold;
-    const result = !exact ? (r.backend === 'llvm' ? `NOT A MEASUREMENT: ${String(r.exactErr || 'no exact reading').slice(0, 160)}` : 'upper bound (node GC)')
-      : r.exactErr ? `COULD NOT MEASURE EXACTLY: ${r.exactErr}`
-      : r.ran === false ? `THE SHAPE DID NOT RUN (its last line was "${r.tail}")`
-      : (r.expect === 'leak' && r.kind !== 'bounded' && r.baselineBlocks !== null && r.baselineBlocks < (r.rowN || n) * 0.5)
-        ? `THE SHAPE DID NOT RUN (only ${r.baselineBlocks} blocks live at n=${n}: a shape leaking 1 block per iteration holds about n)`
-      // THE VERDICT ITSELF LIVES IN tools/leak/verdict.mjs, because tools/leak-gate.mjs judges the same
-      // rows from this tool's JSON and the two copies had already drifted. What stays here is the one
-      // thing only this tool knows: peak RSS beside a zero row, which is a witness and not a verdict.
-      : r.kind === 'bounded' && r.boundedBytes === null ? 'COULD NOT MEASURE EXACTLY'
-      : r.expect === 'freed' && pairIsZero && rssGrew ? 'zero (RSS grew - witness only, see the note below)'
-      : judge(r);
+    const result = r.verdict;
+    // THE VERDICT IS KEPT ON THE ROW, because the summary counts are derived from it below. Before
+    // this, the counts were computed from separate field tests and the verdict from judge(), so the
+    // two could disagree - and did: a run that printed CEILING BREACHED ended "0 program red",
+    // because the red counter only knew about caps and freed rows. A count that does not read the
+    // verdict is a second opinion about the same row, and the summary is what CI looks at.
+    r.verdict = result;
     const ex = (v) => (v === null || v === undefined ? '       n/a' : v.toFixed(2).padStart(10));
     const live = typeof r.exactLive === 'number' ? String(r.exactLive) : '-';
     const load = typeof r.exactLoad === 'number' ? r.exactLoad.toFixed(3) : '-';
-    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)}  ${result}`);
+    // WHICH BACKENDS THE FIGURE CAME FROM, attached to the figure. A row measured on two backends of
+    // four and a row measured on all four printed the same number, so a reader could not tell a
+    // 2-of-4 measurement from a 4-of-4 one. The line names its own backend; this names the ones that
+    // did NOT measure the same shape, where the figure is.
+    const missOn = (skippedBackendsByShape.get(r.shape) || []).filter((b) => b !== r.backend);
+    const onNote = missOn.length ? ` [measured on ${r.backend}; ${missOn.join(', ')} skipped]` : '';
+    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)} ${ex(r.allocsPer)}  ${result}${onNote}`);
   }
+}
+// THE SUBSET ANNOUNCES ITSELF, after the table and before any verdict count, so a partial run cannot
+// be read as a clean one.
+if (onlyRows.length && !json) {
+  const excluded = SHAPES.map((s) => s.shape).filter((x) => !onlyRows.includes(x));
+  console.log(`PARTIAL RUN: ${TABLE.length} of ${SHAPES.length} rows, ${excluded.length} NOT MEASURED (${excluded.join(', ')}). The counts below judge only the rows above.`);
+  // ROWS ARE NOT BACKENDS. The line above counts rows; this one counts what each backend actually
+  // measured, because "2 of 4 rows" and "2 of 4 backends" are different facts and only one of them
+  // says whether a figure on this page covers the backends a reader assumes it covers.
+  const perBackend = BACKENDS.map((b) => {
+    const all = rows.filter((r) => r.backend === b.name).length;
+    const ran = rows.filter((r) => r.backend === b.name && !r.error).length;
+    return `${b.name} ${ran}/${all}`;
+  });
+  console.log(`BACKENDS: ${perBackend.join(', ')} rows measured - a figure above is a measurement on the backend named in its own line.`);
 }
 const native = rows.filter((r) => !r.error && r.backend === 'llvm');
 // One row belongs to one bucket: a declared-leak row that falls under its floor is counted as
 // vacuous, not as both vacuous and a program red.
-const programRed = native.filter((r) => r.expect === 'freed'
-  ? (r.exactErr || r.blocksPer === null || r.blocksPer !== 0 || r.bytesPer !== 0)
-  : r.kind === 'bounded' ? (r.boundedBytes === null || r.boundedBytes > r.capBytes) : false);
+// A ROW OVER THE TOTAL IT DECLARES IS RED, WHATEVER ITS KIND. The kind used to decide whether the cap
+// was judged at all, which left a freed row's cap declared, measured and never compared; and a row
+// whose total was not read at all is not a pass either, because a cap nobody measured is a
+// declaration, not a check.
+const overCap = (r) => typeof r.capBytes === 'number'
+  && (typeof r.boundedBytes !== 'number' || r.boundedBytes > r.capBytes);
+// programRed is computed below, from the verdicts, once every bucket exists.
 // A freed row whose exact pair is zero and whose peak RSS still grew is NOT a second verdict: peak
 // RSS is not the instrument for an llvm row, and turning it into one would give a row two judges.
 // It is printed as a note, because it is the only visible sign that the counter may have stopped
@@ -342,7 +461,12 @@ const rssWitness = native.filter((r) => !r.exactErr && typeof r.bytesPer === 'nu
 // The other direction of vacuity: a shape declared to leak (or to retain) that stopped showing its
 // number. Without this, the fixture can quietly stop exercising what it was written for and every
 // line still reads green.
-const vacuous = native.filter((r) => (r.expect === 'leak' || r.expect === 'retained') && r.kind !== 'bounded' && r.blocksPer !== null && r.blocksPer < r.floorBlocks);
+// A DECLARED LEAK THAT STOPPED LEAKING has two verdict strings from judge() - "LEAK MISSING (under
+// its N floor)" for a leak row and "RETENTION LOST" for a retained one - plus the VACUOUS line this
+// file prints for the same fact. All three are one bucket: the row is not red, it is a fact to look
+// at, and it is named on its own line below.
+const VACUOUS_VERDICT = /^(VACUOUS|LEAK MISSING|RETENTION LOST)/;
+const vacuous = native.filter((r) => typeof r.verdict === 'string' && VACUOUS_VERDICT.test(r.verdict));
 // A row that did not run is neither a leak nor a clean shape: it is a fixture that stopped
 // exercising anything, and it is the one failure mode that looks exactly like a fix.
 const didNotRun = native.filter((r) => !r.exactErr && (r.ran === false
@@ -350,16 +474,75 @@ const didNotRun = native.filter((r) => !r.exactErr && (r.ran === false
 // A row this gate could not measure is not a green: a missing toolchain, a broken build or a
 // missing fixture all read as "nothing to report" otherwise, which is how a gate measures nothing
 // and still passes. Node-hosted rows are exempt only because they are never judged.
-const skipped = rows.filter((r) => r.error && r.backend === 'llvm');
+// A SKIP IS A SKIP ON EVERY BACKEND. This counted llvm rows only, so a table that printed two
+// SKIPPED lines for js and wasm ended with "0 skipped" underneath them: the count measuring nothing,
+// in the one line a reader takes as the whole table's verdict. Every row the table printed as SKIPPED
+// is counted here and NAMED, and the summary states how many rows were actually measured, because a
+// summary is a claim about the rows above it and nothing else.
+const skipped = rows.filter((r) => r.error);
+// The exit code keeps the meaning it had: a row that could not run on the backend this tool judges
+// (llvm) fails the run. A js or wasm row that could not run is COUNTED and NAMED above and does not
+// set the code, because those two backends are measured for their numbers and gated elsewhere.
+const skippedFatal = skipped.filter((r) => r.backend === 'llvm');
+const skippedNote = skipped.length ? ` (${skipped.map((r) => `${r.backend}/${r.shape}`).join(', ')})` : '';
+const measuredRows = rows.length - skipped.length;
 // A row the counter refused to measure is neither a red nor a green: it is a run that proved
 // nothing, and it must fail. Without this bucket a saturated row on a declared-leak row fell through
 // every other filter and the tool exited 0 on a number it had already called void.
 const refused = rows.filter((r) => r.backend === 'llvm' && !r.error && r.exactErr);
+// ONE DERIVATION, AND THE VERDICT IS THE SOURCE. A row is green only if its verdict says so; it is
+// vacuous only if the verdict says VACUOUS; refused and did-not-run keep their own buckets because
+// they are runs that proved nothing. Everything else is red - a ceiling breach, a cap over its
+// total, a freed row that is not zero, a wrong answer, a row this file has no name for. The buckets
+// do not suppress each other: a breach and a vacuous row in one run are one of each.
+const GREEN_VERDICT = /^(zero\b|bounded, declared|leak, declared|retained, declared|upper bound)/;
+const accounted = new Set([...vacuous, ...refused, ...didNotRun]);
+// A ROW WITH NO VERDICT IS NOT A RED ROW. `verdict === undefined` used to fall through this filter
+// into programRed, so the JSON path's 61 unjudged rows were reported as 61 program red - a summary
+// that described a bug in this file as a tree full of defects. Red now requires a verdict that says
+// so, and an unjudged row is the invariant's own case below.
+const unjudged = native.filter((r) => typeof r.verdict !== 'string');
+const programRed = native.filter((r) => typeof r.verdict === 'string' && !accounted.has(r) && !GREEN_VERDICT.test(r.verdict));
 for (const r of rssWitness) {
-  const note = `${r.shape}: peak RSS grew ${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} B counted - more than ${WITNESS_RATIO}x, so the two instruments describe different programs; the counter is the verdict for this row`;
+  const note = `${r.shape}: peak RSS grew ${r.perIter.toFixed(1)} B/iteration against ${r.bytesPer.toFixed(2)} B counted - ${r.bytesPer > 0 ? `more than ${WITNESS_RATIO}x the counted bytes` : `the ratio has no floor when the counted bytes are zero, so the ${threshold} B/iteration bar is the only floor here`}, so the two instruments describe different programs; the counter is the verdict for this row`;
   if (json) console.error(`note: ${note}`); else console.log(`note: ${note}`);
 }
-const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped`;
+// A VACUOUS ROW IS NAMED, ON ITS OWN LINE. The summary said how many and the exit code said
+// something was wrong, and neither said WHICH row - so the one fact needed to act on it was the one
+// fact withheld, and a run ended with a red it could not name. A gate that fails without naming its
+// failure is the same defect class as a green over a tree nothing ran.
+for (const r of vacuous) {
+  const line = `VACUOUS ${r.shape} on ${r.backend}: ${r.blocksPer.toFixed(2)} blocks/iteration against a floor of ${r.floorBlocks} - the declared leak this row pins stopped leaking (fixture: ${r.src ?? 'the shared leakcheck fixture'})`;
+  if (json) console.error(line); else console.log(line);
+}
+// THE INVARIANT, CHECKED RATHER THAN ASSUMED. Every measured row is in exactly one bucket: red,
+// vacuous, refused or did-not-run, and a row in none of them or in two of them means the counts and
+// the verdicts have parted company again - which is the defect this commit fixes. A row counted
+// twice is suppression (the vacuous row that hid the breach); a row in no bucket is a verdict this
+// file has no name for, silently green. The check runs on the rows, not on the counters, so it
+// cannot agree with a counter that is wrong.
+const counted = new Map();
+for (const bucket of [programRed, vacuous, refused, didNotRun]) for (const r of bucket) counted.set(r, (counted.get(r) ?? 0) + 1);
+const twiceCounted = [...counted].filter(([, c]) => c > 1).map(([r]) => `${r.backend}/${r.shape}`);
+// A green verdict is the fifth category and not a bucket: those rows are the passes, and they are
+// counted here so "in no bucket" means a row this file has no name for rather than every clean row.
+const greenRows = native.filter((r) => typeof r.verdict === 'string' && GREEN_VERDICT.test(r.verdict));
+const inNoBucket = native.filter((r) => !counted.has(r) && !greenRows.includes(r)).map((r) => `${r.backend}/${r.shape} (verdict: ${r.verdict ?? 'none'})`);
+// THE ZERO-BUCKET CASE, NAMED. The invariant above catches a row in two buckets; this catches a row
+// with no verdict at all, which is the hole that let the JSON path report 61 red rows: the row was
+// in a bucket, so nothing was "in none", and the bucket it was in was the wrong one. A row this file
+// never judged is not evidence about the tree, so the run is an instrument failure, not a red.
+if (unjudged.length) {
+  const line = `INSTRUMENT FAILURE: ${unjudged.length} row(s) carry no verdict (${unjudged.map((r) => `${r.backend}/${r.shape}`).join(', ')}) - a row that was never judged is not a defect in the tree, so no summary is printed`;
+  if (json) console.error(line); else { console.log(''); console.log(line); }
+  process.exit(2);
+}
+if (twiceCounted.length || inNoBucket.length) {
+  const line = `INSTRUMENT FAILURE: ${twiceCounted.length} row(s) counted in two buckets (${twiceCounted.join(', ') || 'none'}) and ${inNoBucket.length} row(s) in none (${inNoBucket.join(', ') || 'none'}) - the summary below would not describe the rows, so it is not printed`;
+  if (json) console.error(line); else { console.log(''); console.log(line); }
+  process.exit(2);
+}
+const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped${skippedNote} - ${measuredRows} of ${rows.length} rows measured`;
 if (json) console.error(`summary: ${summary}`);
 else { console.log(''); console.log(`summary: ${summary}`); }
-process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skipped.length ? 1 : 0);
+process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skippedFatal.length ? 1 : 0);

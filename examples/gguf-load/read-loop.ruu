@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The load path's own read loop, on its own: eight passes of the whole model file in 64 ranged
+// reads each, every chunk named before it is read, so a run that stops says which chunk it was on.
+//
+// It is separate from main.ruu on purpose. On wasm at 69a9de13 it stops at pass 0 chunk 62 while
+// the plain 512 reads of the same file (no accumulation) all succeed, so what it measures is the
+// buffer accumulation, not the read budget. tools/gguf-read-loop.mjs runs it per backend.
+import gguf_load;
+
+fn main() {
+  let args = os::args();
+  let path = args.get(0) ?? "model.gguf";
+  let passes: int64 = 8;
+  let chunks: uint64 = 64;
+  var p: int64 = 0;
+  while p < passes {
+    var c: uint64 = 0;
+    while c < chunks {
+      match gguf_load::chunk_size(path, c, chunks) {
+        Ok(want) => print("pass " + to_string(p) + " chunk " + to_string(c) + " of " + to_string(chunks) + " bytes " + to_string(want)),
+        Err(e) => print("pass " + to_string(p) + " chunk " + to_string(c) + " FAILED " + e.code + ": " + e.message)
+      }
+      c += 1;
+    }
+    match gguf_load::load_chunked(path, chunks) {
+      Ok(m) => print("pass " + to_string(p) + " chunks " + to_string(chunks) + " bytes " + to_string(m.file_size)),
+      Err(e) => {
+        print("pass " + to_string(p) + " FAILED " + e.code + ": " + e.message);
+        p = passes;
+      }
+    }
+    p += 1;
+  }
+  print("loop done");
+}

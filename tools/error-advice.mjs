@@ -12,6 +12,7 @@ export const ADVICE = {
   E0101: 'Name a type that is declared in this file or imported: a struct, enum, trait or primitive type.',
   E0102: 'Two items share a name in one scope: rename one, or move it into a module.',
   E0103: 'A type alias cannot be defined in terms of itself; write the type out, or use a struct.',
+  E0104: 'A struct stored by value cannot contain itself: its size would be infinite. Hold the field behind `?` (an optional), `Vec` or a `&` reference, which each store it behind a pointer.',
 
   // types, expressions, calls, patterns, traits
   E0200: 'There are no implicit conversions: make both sides the same type, or write the conversion with `as` where the value comes from a variable.',
@@ -51,6 +52,17 @@ export const ADVICE = {
   E0234: 'An impl with type parameters has to target a generic struct or enum: drop the parameters, or make the target generic.',
   E0235: 'A `Result` is being dropped, so a failure would be silent: handle it with `?`, `match`, or say it is deliberate with `let _ = ...`.',
   E0236: 'The condition cannot change, so one arm is dead: delete the branch, or say in a comment why it is there; a value that came back from a call, a parameter and a mutable binding never reach this check.',
+  E0237: 'A field default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`, `-1`), and build anything computed in a function that returns the struct instead.',
+  E0238: 'A generic struct cannot carry a default, because its field types are only known once it is instantiated: name the field in the literal, or give the concrete type a non-generic constructor that fills it.',
+  E0239: 'A parameter default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`), and compute anything else inside the function.',
+  E0240: 'A named argument has to name a parameter the function declares: check the spelling against the declaration, or pass the value by position.',
+  E0241: 'Positional arguments come first and each parameter is given once: move the positional values to the front, or name every argument after the first named one.',
+  E0242: 'A trait and the implementation of its method must use the same parameter names, because a caller that holds the trait writes the name the trait declares: rename one side to match the other.',
+  E0243: "A trait and the implementation of its method must declare the same default for a parameter, because a caller that holds the trait fills in the trait's default and a caller holding the concrete type fills in the implementation's: give both the same value, or neither.",
+  E0244: "An associated constant belongs to the type, so its value is fixed while the program is compiled: give it a literal (`const N: int32 = 4;`), and if the value is computed at run time make it an ordinary constant or a function instead.",
+  E0246: "An associated constant is written once for the type, and an impl with type parameters stands for many types at once, so there is no single value to give: write the constant on a concrete type, or give the generic type a parameter that carries the value.",
+  E0247: "Equality on a primitive is its value, and arithmetic and every collection in the language are built on it: a program that could make two equal int64s compare unequal would not be giving a type its own meaning, it would be breaking the meaning the type already has. Implement Eq on a struct or an enum, whose equality is a rule the type author owns - a normalised complex number, a money value, a string compared without case. A primitive already has ==.",
+  E0245: "A comptime constant is computed while the program is compiled, so it can only use what is available then: pure computation over values and other constants. Reading a file, the clock, the program's arguments or the network happens at run time, so move that work into the program or make the value an ordinary constant. The refusal is decided by the capability table (`fs.read`, `fs.write`, `time.clock`, `os.args`, `net.connect`, `random`, `process.spawn`, `ffi`) and reported at the call, including a call inside a helper function: a build must be a function of its sources, and a value that came from outside them makes two builds of the same sources differ.",
 
   // mutability, secret values, unsafe
   E0300: 'A `&T` cannot be mutated through: take `&mut T`, or make the binding a mutable place with `var`.',
@@ -90,6 +102,8 @@ export const ADVICE = {
   E0705: 'A borrowed place cannot be assigned: end the borrow first, then assign.',
   E0706: 'The value may be read before it is assigned: give it an initial value at the declaration, or assign on every path.',
   E0707: 'The reference outlives the value it borrows: move the value out of the block with it, or keep the reference inside the block.',
+  E0708: 'A borrowed parameter belongs to the caller, so it cannot be kept: take it by value if the function stores or returns it, or copy the bytes with a clone.',
+  E0709: '`borrowed` is a promise that the callee only reads the value: drop `mut`, pass a move type by value or as `&T`, and use it only on a Ruu function parameter (an extern parameter is already the caller\'s).',
 
   // concurrency and library collections
   E0800: 'A concurrency handle is move-only and consumed once (`join`, `close`, `await`): pass it by value, do not clone or format it, and check the async gate in docs/CONCURRENCY.md.',

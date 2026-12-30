@@ -1,3 +1,8 @@
+// RATIO-GAP: it runs at the driver's default ratio 2 (a phone) and asserts that a scripted mouse and
+// key sequence leaves the same picture as the interpreter's. What it cannot see is a defect that only
+// appears at 3 or at a fractional ratio: the app pages are compared against the interpreter, not
+// against themselves at another ratio. tests/gl_dpr_probe.test.js and tests/canvas_sink_pixels.test.js
+// carry the ratio axis for the drawing paths these apps use.
 // The three live apps (calculator, todo list, drawing pad) on the wasm backend, in headless Chrome.
 // A script of real mouse events and key presses goes to the built page through the DevTools
 // protocol; the same script is replayed by calling the handlers on the interpreter (where the

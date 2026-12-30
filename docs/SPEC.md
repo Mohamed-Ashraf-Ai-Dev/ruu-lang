@@ -60,9 +60,9 @@ with `[extern]` rather than pretending otherwise (S10.4).
 **S1.5** Observable behaviour is: the bytes on stdout, the bytes on stderr, the exit status, and for
 a trap the kind, the message and the file:line:column. Nothing else is observable, and nothing else
 is compared by the conformance suite (`conformance/run.js`, `conformance/MATRIX.md`). This clause is
-about programs every backend accepts: where a clause names a difference between backends (S2.7 for a
-NUL in a string literal, S9.1 for threads, S10.4 for C calls), that clause is the narrower rule and
-the difference it names is permitted.
+about programs every backend accepts: where a clause names a difference between backends (S9.1 for
+threads, S10.4 for C calls), that clause is the narrower rule and the difference it names is
+permitted.
 
 **S1.6** A backend that refuses MUST say where: an `E-BACKEND` diagnostic carries a file, a line and
 a column, or the file and the construct when the construct has no single position. Silence is not a
@@ -115,9 +115,31 @@ word is still a valid name after `::` (`testing::require`), because a path segme
 | `"..."` | `string`, UTF-8 |
 | `true`, `false`, `none` | `bool` and the empty optional |
 
-**S2.7** A string literal's escapes are `\n \r \t \0 \\ \" \'` and `\u{...}`. `\0` puts a NUL
-character in the string: the interpreter and the `js` backend hold it, and the native backends refuse
-a string literal containing one (`E-BACKEND`), because a C string cannot carry it.
+**S2.7** A string literal's escapes are `\n \r \t \0 \\ \" \'` and `\u{...}`. `\0` and `\u{0}` are
+recognised and refused, because a string never holds one: **a `string` is UTF-8 text and contains no
+U+0000, on every backend.** `bytes` is the type for arbitrary bytes, U+0000 included, so a program
+that must carry one keeps it in `bytes` and decides for itself what the bytes mean.
+
+This is one rule rather than a rule per backend, and it is enforced at the doors that would admit a
+NUL. A string literal containing U+0000 is refused where it is written, on every backend, because the
+source text says something a `string` cannot hold.
+
+Every conversion from `bytes` to `string` refuses one at the conversion, at run time, and what the
+program OBSERVES is an `Err` value carrying the code `std::nul_in_string` - not a trap. A trap and an
+`Err` are different observables (S1.5), so the mechanism is part of the rule: data that arrived from
+outside is something a program handles, and every function at this boundary already returns a
+`Result`. The refusal names the door that refused and the way to keep the bytes: `fs::read_text` says
+to read the file with `fs::read_bytes`, `binary::to_utf8` says the same about its argument, and stdin
+is no exception - a program that reads a NUL from a pipe is refused exactly as one that reads it from
+a file.
+
+ONE DOOR CANNOT RETURN A VALUE: a string handed to a program by a C callback (`extern "C"`) arrives
+through a signature that returns no `Result`, so that door traps instead, carrying the same code and
+the same sentence. It is the only exception, and it is stated here rather than discovered.
+
+The doors are listed in one place in the tree and the conformance suite asserts the SET rather than an
+example of each: a conversion from bytes to string that is not on that list fails the suite, because a
+door added without the refusal is how a NUL would get back into a `string`.
 
 **S2.8** A `{expr}` inside a string literal is an interpolation hole; the expression is evaluated and
 its `to_string` is inserted. `{{` and `}}` write a literal brace. A hole holds any expression,
@@ -126,7 +148,7 @@ including a call: `"n is {n}, doubled {n * 2}"`.
 **S2.9** A program that `ruu run`, `ruu test` or `ruu build` is asked to execute MUST have a top-level
 `fn main`; without one the CLI reports `E-MAIN`. `ruu check` does not need one.
 
-**S2.10** Refused by this section: a non-ASCII character in an identifier (`E0400`), an unterminated block comment (`E0400`), `seal`, `ref` or `where` used as a name (`E0400`), and a string literal containing U+0000 on the `llvm` and `wasm` backends (`E-BACKEND`, the permitted difference S2.7 names).
+**S2.10** Refused by this section: a non-ASCII character in an identifier (`E0400`), an unterminated block comment (`E0400`), `seal`, `ref` or `where` used as a name (`E0400`), and a string literal containing U+0000 (`E0400`, S2.7). None of the four is a difference between backends: every backend refuses all four.
 
 ## 3. Types
 
@@ -250,14 +272,17 @@ nested function declarations.
 
 **S5.2** A function is `fn name(params) -> T` with an optional body, optional contracts (S8.3) and
 an optional `async` (S9.4). Parameters are `name: T`; a parameter may be a reference (`&T`, `&mut
-T`). A function that can reach its end without returning a value is `E0204`.
+T`), or marked `borrowed`, which promises the callee does not keep it: the value belongs to the
+caller, and returning it, placing it in a struct literal or assigning it into a field or element is
+`E0708`. `borrowed` with `mut`, `borrowed` on a move type, and `borrowed` on an `extern` parameter
+are `E0709`. A function that can reach its end without returning a value is `E0204`.
 
 **S5.3** A struct is `struct Name { field: T, ..., invariant expr }`. The invariant is checked when
 a struct literal is built and after every assignment to one of its fields. A known divergence: when
 the construction is dead code the optimizer removes the `let` and the check goes with it, so an
 invariant holds at every construction the program actually performs, not at every construction in
 the source (`docs/STABILITY.md`, "An invariant is checked only when the value is used"). A struct
-literal missing a field is `E0215`.
+literal missing a field that has no default is `E0215`. A field may carry a default, `field: T = literal`, and a struct literal may then omit it; the omitted field holds the value the declaration gives, and a field the literal does name keeps the value it names, including when that value equals the default. The default is part of the declaration and not of any literal: it is a constant literal, anything else is `E0237`, and a generic struct may not declare one (`E0238`) because its field types are not known until it is instantiated.
 
 **S5.4** An enum is a set of variants, each with zero or more payload types. A variant is built as
 `Name::Variant(args)` or `Self::Variant(args)` inside an `impl` for `Name`.
@@ -268,7 +293,7 @@ method needs a mutable place (`E0300`, `E0304`). `Type::m(&x, args)` is the same
 
 **S5.6** `trait Name { fn sig(...) -> T; }` declares methods; `impl Name for Type { ... }` implements
 them. The impl MUST provide exactly the trait's methods with identical signatures: a missing method
-is `E0220`, a mismatched signature `E0221`, a method the trait does not declare `E0222`. A trait
+is `E0220`, a mismatched signature `E0221`, a method the trait does not declare `E0222`, and a parameter name the trait and the implementation spell differently `E0242` - the names are part of the signature because a caller that holds the trait writes the name the trait declares. A trait
 method may have a default body, which an impl inherits unless it overrides it. A trait is usable as
 a bound (`impl<T: Trait>`) and as a type behind a reference (`&dyn Trait`, `&mut dyn Trait`), with
 dispatch through a vtable; a trait-object method that takes `self` by value is `E0601`.
@@ -280,7 +305,7 @@ module are `E0102`. `type A = B;` is an alias, and an alias that refers to itsel
 **S5.8** `extern "C" fn name(...) -> T;` declares a C function and `extern "js" fn name(...) -> T;`
 declares a host function (S10). An extern function cannot be generic (`E0901`).
 
-**S5.9** Refused by this section: a duplicate declaration (`E0102`), a type alias that refers to itself (`E0103`), a struct literal missing a field (`E0215`), an impl that omits a trait method (`E0220`), one whose signature differs (`E0221`), one that adds a method the trait does not declare (`E0222`), a trait-object method taking `self` by value (`E0601`), a generic `extern` (`E0901`), and an impl with type parameters whose target is not generic (`E0234`).
+**S5.9** Refused by this section: a duplicate declaration (`E0102`), a type alias that refers to itself (`E0103`), a struct that contains itself by value (`E0104`), a struct literal missing a field that has no default (`E0215`), a field default that is not a constant literal (`E0237`), a field default on a generic struct (`E0238`), an impl that omits a trait method (`E0220`), one whose signature differs (`E0221`), one that adds a method the trait does not declare (`E0222`), a trait-object method taking `self` by value (`E0601`), a generic `extern` (`E0901`), and an impl with type parameters whose target is not generic (`E0234`).
 
 ## 6. Ownership, moves and storage duration
 
@@ -449,7 +474,18 @@ parent still reads 41 on the interpreter and on `js`.
 **S10.1** `extern "C"` declares a function in a C library linked at build time. The allowed
 parameter and return types are `bool`, `int8`..`int64`, `uint8`..`uint64`, `float32`, `float64`,
 `string`, unit (return only), a callback, and a struct whose every field is a scalar; everything else
-is `E0901` (`Vec`, `Result`, secrets, raw pointers, generics, nested aggregates).
+is `E0901` (`Vec`, `Result`, secrets, raw pointers, generics, nested aggregates). Three shapes widen
+that list for the C side's own conventions: `cstr`, a parameter that crosses as one NUL-terminated
+`const char*` instead of pointer plus length; `bytes(len)`, a parameter that crosses as one pointer
+whose count the C side reads from the named integer parameter beside it; and `owned bytes(len)`, a
+return that hands Ruu a C buffer together with the length the library wrote through an integer
+out-parameter, which is the only shape that carries bytes containing a NUL (S10.4). An out parameter
+is `&mut T` over any of those scalars and crosses as a C pointer of that width; the value the C side
+wrote is copied back into the local the caller passed, widened to the program's own int64, float64 or
+bool. The argument MUST be mutable (`E0901` on a shared `&T`), because foreign code writes through
+it. A struct whose every field is a scalar crosses the same way and is copied back field by field; a
+struct with an owned field is refused. The count parameter of `bytes(len)` and of `owned bytes(len)` MAY be any integer width, read or
+written.
 
 **S10.2** A `string` parameter crosses as two C arguments, `const char* ptr` and a byte length
 (`int64_t` on 64-bit targets, `int32_t` on 32-bit ones). A `string` result is a NUL-terminated
@@ -587,6 +623,7 @@ stops matching, so a code cannot exist in the compiler and be missing here.
 | `E0101` | unknown type, trait, or struct name | Name a type that is declared in this file or imported: a struct, enum, trait or primitive type. |
 | `E0102` | declaration already exists in this scope, module, or impl | Two items share a name in one scope: rename one, or move it into a module. |
 | `E0103` | a type alias refers to itself | A type alias cannot be defined in terms of itself; write the type out, or use a struct. |
+| `E0104` | a struct contains itself by value | A struct stored by value cannot contain itself: its size would be infinite. Hold the field behind `?` (an optional), `Vec` or a `&` reference, which each store it behind a pointer. |
 | `E0200` | type mismatch | There are no implicit conversions: make both sides the same type, or write the conversion with `as` where the value comes from a variable. |
 | `E0201` | operand or literal type is wrong for the operator | One operand has the wrong type for the operator: read the two types in the message and convert the side that is wrong (`as` for numbers, `&` to borrow). |
 | `E0202` | cannot infer a type; annotate it | Annotate the binding or the parameter: `let x: int64 = ...`, or a function signature, so the type is decided by the code rather than guessed. |
@@ -624,6 +661,17 @@ stops matching, so a code cannot exist in the compiler and be missing here.
 | `E0234` | impl with type parameters must target a generic struct or enum | An impl with type parameters has to target a generic struct or enum: drop the parameters, or make the target generic. |
 | `E0235` | a Result value is thrown away, so its failure would be silent | A `Result` is being dropped, so a failure would be silent: handle it with `?`, `match`, or say it is deliberate with `let _ = ...`. |
 | `E0236` | a condition is fixed by the source, so the body never runs or always runs | The condition cannot change, so one arm is dead: delete the branch, or say in a comment why it is there; a value that came back from a call, a parameter and a mutable binding never reach this check. |
+| `E0237` | struct field default value is not a constant literal | A field default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`, `-1`), and build anything computed in a function that returns the struct instead. |
+| `E0238` | a generic struct cannot have a field default | A generic struct cannot carry a default, because its field types are only known once it is instantiated: name the field in the literal, or give the concrete type a non-generic constructor that fills it. |
+| `E0239` | parameter default value is not a constant literal | A parameter default has to be a value the declaration can supply on its own: write a literal (`0`, `""`, `false`, `none`), and compute anything else inside the function. |
+| `E0240` | a named argument does not name a parameter | A named argument has to name a parameter the function declares: check the spelling against the declaration, or pass the value by position. |
+| `E0241` | named and positional arguments cannot be resolved together | Positional arguments come first and each parameter is given once: move the positional values to the front, or name every argument after the first named one. |
+| `E0242` | a trait method and its implementation disagree about a parameter name | A trait and the implementation of its method must use the same parameter names, because a caller that holds the trait writes the name the trait declares: rename one side to match the other. |
+| `E0243` | a trait method and its implementation disagree about a parameter default | A trait and the implementation of its method must declare the same default for a parameter, because a caller that holds the trait fills in the trait's default and a caller holding the concrete type fills in the implementation's: give both the same value, or neither. |
+| `E0244` | an associated constant value is not a constant literal | An associated constant belongs to the type, so its value is fixed while the program is compiled: give it a literal (`const N: int32 = 4;`), and if the value is computed at run time make it an ordinary constant or a function instead. |
+| `E0245` | a comptime constant could not be evaluated while the program was compiled | A comptime constant is computed while the program is compiled, so it can only use what is available then: pure computation over values and other constants. Reading a file, the clock, the program's arguments or the network happens at run time, so move that work into the program or make the value an ordinary constant. The refusal is decided by the capability table (`fs.read`, `fs.write`, `time.clock`, `os.args`, `net.connect`, `random`, `process.spawn`, `ffi`) and reported at the call, including a call inside a helper function: a build must be a function of its sources, and a value that came from outside them makes two builds of the same sources differ. |
+| `E0246` | an associated constant cannot be declared on an impl with type parameters | An associated constant is written once for the type, and an impl with type parameters stands for many types at once, so there is no single value to give: write the constant on a concrete type, or give the generic type a parameter that carries the value. |
+| `E0247` | Eq cannot be implemented for a primitive type | Equality on a primitive is its value, and arithmetic and every collection in the language are built on it: a program that could make two equal int64s compare unequal would not be giving a type its own meaning, it would be breaking the meaning the type already has. Implement Eq on a struct or an enum, whose equality is a rule the type author owns - a normalised complex number, a money value, a string compared without case. A primitive already has ==. |
 | `E0300` | cannot mutate or borrow through a shared reference | A `&T` cannot be mutated through: take `&mut T`, or make the binding a mutable place with `var`. |
 | `E0301` | values containing 'secret' cannot be compared with '==' | `secret` values are compared with `crypto::secret_eq`, not `==`, so the comparison takes the same time whatever the values are. |
 | `E0303` | values containing 'secret' cannot be converted to a string | A `secret` cannot become a string: keep it a `secret`, and reveal it only inside `unsafe` with `crypto::reveal` when that is the point. |
@@ -652,6 +700,8 @@ stops matching, so a code cannot exist in the compiler and be missing here.
 | `E0705` | assigning to a borrowed place | A borrowed place cannot be assigned: end the borrow first, then assign. |
 | `E0706` | value may be read before it is assigned | The value may be read before it is assigned: give it an initial value at the declaration, or assign on every path. |
 | `E0707` | a reference outlives the value it borrows | The reference outlives the value it borrows: move the value out of the block with it, or keep the reference inside the block. |
+| `E0708` | a borrowed parameter is kept past the call | A borrowed parameter belongs to the caller, so it cannot be kept: take it by value if the function stores or returns it, or copy the bytes with a clone. |
+| `E0709` | borrowed is not allowed on this parameter | `borrowed` is a promise that the callee only reads the value: drop `mut`, pass a move type by value or as `&T`, and use it only on a Ruu function parameter (an extern parameter is already the caller's). |
 | `E0800` | concurrency handle misuse, or an unsupported construct in an async function | A concurrency handle is move-only and consumed once (`join`, `close`, `await`): pass it by value, do not clone or format it, and check the async gate in docs/CONCURRENCY.md. |
 | `E0801` | library collections cannot be built with a struct literal | A library collection is built with its constructor (`Vec::new()`, `Vec::from([...])`), not a struct literal. |
 | `E0900` | construct not supported by the checker yet | This version does not implement that construct: `docs/SPEC.md` S3.10 and S12.3 list what is refused, and each has a shape that works instead. |
@@ -810,14 +860,11 @@ check the claim rather than take it.
 
 | What happens | Established by | Which side is defective |
 |---|---|---|
-| `binary::to_utf8` on bytes containing U+0000 returns a string on the interpreter and traps on `llvm` | S1.4 (the interpreter is the definition) and S8.5 (a backend MUST reproduce its traps). Run here, and `tests/ffi_traps_documented.test.js` reproduces it | **The implementation**, on the interpreter side: a `string` holds text, and S2.7 refuses a NUL in one at the literal, so returning one at run time is the defect rather than the trap |
-| `binary::copy` on `llvm` returns its argument instead of a copy | S3.7 and S6.1: a copy type is copied, and a move is the exception. Proved here from the generated runtime: the `llvm` mapping is `char* ruu_std_bin_concat0(const char* a) { return (char*)a; }`, and `tests/spec_alias_rows.test.js` holds it to that line. Not observable from a Ruu program at this base: `bytes` is immutable, an extern signature cannot take a mutable pointer to a bytes buffer, `binary::from_utf8` and `binary::to_utf8` both copy, and the runtime does not free the buffer during a run, so a copy that outlives its original prints the same on both backends | **The implementation** (`llvm`), in the shape of the value rather than in a printed result. It becomes a wrong value the first time a bytes buffer can be written through |
 
 ### Permitted differences: two backends accept different programs, and that is the rule
 
 | What happens | Established by |
 |---|---|
-| A string literal containing U+0000 is held by the interpreter and `js` and refused by `llvm` and `wasm` (`E-BACKEND`) | S2.7 names the difference: a native `string` is a C string |
 | The structured task extension (`start_int64`, `task_result`, `cancel_task`) runs on the interpreter and `js` and is refused on `llvm` and `wasm` | S9.4 makes the refusal permitted and the interpreter's behaviour the reference |
 | A trait object over an enum builds on the interpreter and `js` and is refused on `llvm` and `wasm` | S5.6 allows the construct; S1.4 allows a backend to refuse a well-formed program with a located `E-BACKEND` |
 | `const B: int64 = A + 1;` where `A` is another `const` prints on the interpreter and `js` and is refused on `llvm` with `E-BACKEND` | S1.4 again: the refusal is permitted. Run here. It is a portability gap, not a divergence, and the open question below is whether it should stay permitted |
@@ -832,10 +879,6 @@ language decision rather than a documentation decision.
   `const` a compile-time constant, which reads as though naming another constant is allowed, but
   S1.4 lets `llvm` refuse. Deciding it either way changes S1.4's scope for every construct, so it
   is one decision and not a patch to `llvm`.
-- **Whether a `string` may hold U+0000 at run time.** S2.7 refuses it at the literal on the native
-  backends, and the interpreter builds one from `binary::to_utf8` today. Either a `string` is
-  text (and the interpreter is wrong, which is the defect row above) or a `string` is bytes (and
-  S2.7 is wrong). This document takes the first position; the decision is still the owner's.
 - **What a module variable means to a worker.** Decided, and written down in `docs/MODULE_VARS.md`
   and in S9.7: initialised afresh per worker, the parent's modifications not inherited, and a
   backend that cannot provide that refuses the program. It is listed here only because it was

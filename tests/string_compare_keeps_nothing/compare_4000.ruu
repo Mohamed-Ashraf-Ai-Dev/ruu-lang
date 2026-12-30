@@ -1,0 +1,13 @@
+// A by-value string parameter whose only mention in the callee is a COMPARISON. The callee reads the
+// bytes, returns a bool and keeps nothing, so the caller's temporary is still the caller's to free.
+fn find(m: &Vec<string>, k: string) -> int64 {
+  var i: int64 = 0;
+  while (i < m.len() as int64) { if (m[i as uint64] == k) { return i; } i += 1; }
+  return -1;
+}
+fn put(k: string) { var v: Vec<string> = Vec::new(); let at = find(&v, k); if (at >= 0) { return; } }
+fn main() {
+  var i: int32 = 0;
+  while (i < 4000) { put("k" + to_string(i)); i = i + 1; }
+  print("done");
+}

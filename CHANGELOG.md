@@ -2,8 +2,265 @@
 
 All notable changes to Ruu are recorded here. Releases carry a version number (`0.7.0` is the first public one); each build also has a build id, printed by `ruu --version`.
 
+## Unreleased
+
+- **A type can be walked by `for`.** A struct or enum with a method `fn iter(&self) -> iter::Iter<T>`
+  can be used as `for x in v`, and the collection is still usable after the loop, which is what a
+  `Vec`, a string, bytes and a range already do. The loop becomes `for x in v.iter()`, so no new
+  syntax, no new trait and no backend work: the existing `iter::Iter` loop does the walking, and the
+  type decides the order it yields. A type with no `iter` method is refused with the same
+  "cannot iterate over ..." (E0214) it gave before.
+- **A type can define `==` and `!=`.** `impl Eq for V { fn eq(self, o: V) -> bool { ... } }` makes
+  `a == b` mean `a.eq(b)` and `a != b` mean `!(a.eq(b))`, so a type whose equality is its own rule -
+  a complex number kept normalised, a money type that rounds to the cent, a string compared without
+  case - can say so, and `!=` stays the negation of the same call rather than a second method. A
+  struct with no impl is compared structurally, field by field, as before, so nothing that compiled
+  changes meaning. The method must answer for every pair of values, because a `==` that can trap is
+  unusable in a match arm; a type that implements `Eq` is asserting its equality is an equivalence
+  relation, which a collection keyed by equality may assume. `impl Eq` on a primitive is refused with
+  its own code (E0247): equality on an `int64` is its value.
+- **A type can define `+`, `-`, `*`, `/` and `%`.** `impl Add for V { fn add(self, o: V) -> V }` makes `a + b` mean
+  `a.add(b)`, and `impl Sub for V` does the same for `a - b`. Before this, `impl Add for V` was refused with "unknown trait 'Add'" (E0101) and the
+  operator with "operator '+' cannot be applied to V and V" (E0201), so a complex number, a matrix, a
+  money type or a fixed-point type could only be written as `add(a, b)`. Measured on the interpreter,
+  `js`, `llvm` and `wasm`: (3+4i) + (1-2i) prints 4 and 2 - the answer a reader checks in his head.
+  No backend changed: the operator is rewritten into the method call in the checker, the way named
+  arguments are, so the four backends run it without knowing operators can be overloaded. Built-in
+  arithmetic, string concatenation and comparison are unchanged, which is the differential that
+  proves no built-in operator moved. `/` returns `Self` like the others and what its own zero means
+  is the type's contract; a type that cannot answer a zero divisor must trap with a position, never
+  return a sentinel - measured: (3+4i) / (1-2i) is -1+2i on all four backends, and dividing by 0+0i
+  traps as `[divzero] division by zero` at the position inside the impl.
+
+- **A worker can carry owned data.** `concurrent::spawn_vec_int64(worker, v)` starts a top-level
+  `fn(Vec<int64>) -> int64` with a COPY of the Vec: the worker pushes to its own block and the
+  caller's Vec is unchanged, so the two cannot race over one buffer. Before this a worker could only
+  be handed a scalar - the call was refused with "worker must be a top-level fn(int64) -> int64" and
+  "expected int64, found Vec<int64>". Measured on the interpreter, `js` and `llvm`: a two-element Vec
+  gives 3 (the worker's copy after its push) and 2 (the caller's Vec, unchanged); with the clone
+  removed from the `llvm` path the same program gives 3 and 3, which is why the second number is the
+  assertion. `wasm` refuses the call by name, because it has no native threads. A handle cannot
+  travel: a `Vec<MutexInt64>` payload is refused with a sentence naming the handle and pointing at
+  `clone_mutex`, a channel endpoint, or owned data instead.
+
+- **A `move` closure can capture a concurrency handle.** `let f = move || concurrent::mutex_update(&m,
+  bump);` now compiles and shares the one lock: a `move` closure owns a copy of each capture, so the
+  handle it holds is the same lock, queue or cell, and calling it twice is two uses of one handle.
+  Measured on the interpreter, `js` and `llvm` (a mutex captured by a move closure, called twice,
+  then locked from outside: 1, 2, 3), and `wasm` refuses the program by name because it has no
+  threads. The refusal is narrowed rather than lifted: a closure that is not `move` still cannot
+  capture a handle, and no closure may capture a join handle, because a copy of a join handle is a
+  second join of the same worker. Both refusals are `E0800` and name the capture. No program in the
+  tree changed verdict (1,064 checked: 643 compile, 421 refused, identical before and after).
+- **A `bytes` value can be walked.** `for b in data { }` yields each byte as a `uint8`, in order, on
+  the interpreter, `js`, `llvm` and `wasm`. Until now the shortest path to real data - `fs::read_bytes`
+  returns a `bytes` value - had no loop: the only route was an index and a `binary::get` per byte,
+  which returns a `Result` that has to be matched on every single byte, so the first file-reading
+  program in the language was a `while`, an index and a match. Measured on all four backends, the four
+  bytes of the tag "cmap" walk to 99, 109, 97, 112, a count of 4 and a sum of 417. On `llvm` the loop
+  is an index and a byte load - the block's first eight bytes are the length and the data follows -
+  so there is no call per element; `binary::get` allocates a `Result` block per byte, which is the
+  cost this loop removes. A string is still not iterable (`E0214`): this walks bytes, not text. It
+  does NOT remove the copy `binary::from_utf8` makes of a string, which is the borrowed-view
+  question (slices), not this.
+
+- **Reading a string byte by byte now has a documented route, and the refusal points at it.** A string
+  is read as bytes rather than indexed: `binary::from_utf8(s)` gives its UTF-8 bytes,
+  `binary::get(b, i)` reads one as a `Result<uint8>` with a `uint64` index, and `string::byte_len(s)`
+  is the byte count. The four bytes of an OpenType tag out of a string print 99, 109, 97, 112 on the
+  interpreter, `js` and `llvm`. The refusal for `s.byte_at(0)` used to answer with
+  `string::byte_len(s, ...)` - a length function with one parameter, so following the advice produced
+  an arity error - and now names `binary::from_utf8` and `binary::get`. Measured, the conversion is
+  not free: one `binary::from_utf8` of a 124,000,000-byte string raises peak RSS from 122,892 KB to
+  244,204 KB, so the bytes are a copy of the string's buffer.
+- **A `Vec` fits a window parameter.** `fn sum(xs: [int64]) -> int64` now takes a `Vec<int64>`
+  directly, so a function can read a caller's Vec without the caller building a second Vec of the
+  right shape - the thing a window exists for. Passing one is borrowing, not moving: the Vec is
+  still usable after the call, and the callee reads the Vec's own buffer and length, so nothing is
+  copied and no block is allocated. Measured on the interpreter, `js`, `llvm` and `wasm`: a Vec
+  holding 4, 5, 6 gives len 3, sum 15, and 16 through a second function that calls the first, then
+  22 after a push - the same numbers on all four. A `Vec` of another element type is still refused
+  (E0200), and a window still cannot be stored in a field or returned.
+
+- **An array parameter without a length carries its length on the native backends.** `fn sum(xs:
+  [int64]) -> int64` accepts an `[int64; N]` for any N, and `len(xs)` and `xs[i]` now read the length
+  the caller passed instead of reading it out of the type, where it was null. Before this the program
+  compiled, printed 6 and 15 on the interpreter and `js`, and aborted on `llvm` and `wasm` with
+  `runtime error [bounds] index 0 out of bounds for length 0` - a program the checker accepted that
+  died on the two backends a shipped app uses. A window parameter now takes one hidden length
+  argument; a window passed on to a second function keeps it, a method's window parameter works, and
+  a window is borrowed rather than cloned. Measured on all four backends: `[1,2,3]` sums to 6,
+  `[4,5,6]` to 15, `len` is 3, a window handed to a second function adds its 1, and a method's window
+  parameter sums a struct's array to 24. At this commit a window still cannot be made from a `Vec`;
+  the next commit in this landing makes one fit, so no reader is handed a trap and no reader is
+  handed the older sentence either.
+
+- **A window can be written through.** `fn fill(w: &mut [int64])` called as `fill(&mut v)` writes
+  into the caller's Vec: a mutable window is the half of a slice that real programs reach for - fill
+  this buffer, scale this array in place - and it is how a function stops returning a new collection.
+  Measured on the interpreter, `js`, `llvm` and `wasm`: three elements become 0, 10 and 20 through a
+  second function, and the caller's Vec holds them with its length still 3. Nothing is copied: the
+  callee receives the Vec's buffer and writes land there. The borrow checker refuses a `&mut` window
+  beside a read of the same Vec in one call (E0702, "cannot borrow 'v' again while it is already
+  borrowed mutably"), so the write cannot race a read the caller still holds.
+
+- **A `string` fits a `[uint8]` window, over its bytes.** `fn tag(s: [uint8]) -> int64` now takes a
+  `string` directly, by the same rule that lets a `Vec<T>` take `[T]`: a container fits a window of
+  its elements, and a string's elements are its bytes. So the window is over BYTES, not characters:
+  `len(s)` of `"héllo"` is 6, and `s[2]` is 169, the continuation byte in the middle of `é`. Measured
+  on the interpreter, `js`, `llvm` and `wasm`: byte sum 417 for `"cmap"`, 795 for `"héllo"`, callee
+  length 4 and 6, and bytes 195 and 169 at offsets 1 and 2 - the same six numbers on all four
+  backends. On `llvm` and `wasm` this is free: a string is already a byte pointer and the window's
+  length is its `strlen`, measured on llvm at 122,852 KB peak to walk a 124,000,000-byte string's
+  bytes through a window against 244,204 KB for the same walk through `binary::from_utf8`. On the
+  interpreter and `js` the call site CONVERTS the string to bytes once per call, not per index.
+  A byte window is over a `string`'s bytes and only those: an array or a `Vec` of bytes is refused,
+  because a slot is eight bytes and a string's byte is one. Every other element keeps its eight-byte
+  slot, and an index reads the element at its own width out of it - an `int32` slot as an int32, a
+  `bool` slot as a bool - so `[int32; 3]` holding `[1, 20, 3]` still prints `[1, 20, 3]` on all four
+  backends and a `[bool; 4]` still prints `true` and `false`.
+
+- **A `hash` module: FNV-1a 32-bit and Adler-32, in pure Ruu.** `import hash;` gives
+  `hash::fnv1a32(s)` and `hash::adler32(s)`, written in the language so every backend computes the
+  same number with no emitter work. Each is checked against its published vector on all four
+  backends (`""` -> 2166136261 and `"foobar"` -> 3214735720 for FNV-1a, `"Wikipedia"` -> 300286872
+  for Adler-32), and CRC-32 stays where it already was, in `binio::crc32`, rather than gaining a
+  second implementation. Composed with `comptime`, a format id is one line:
+  `comptime const ORDER_V1: int64 = hash::fnv1a32("order:v1:item,qty,price");`.
+
+- **`comptime` constants: a value computed while the program is compiled.** `comptime const CHECK:
+  int64 = sum_squares(100);` runs the function at compile time and bakes `338350` into the program
+  as a literal, so a table, a checksum or a mask costs nothing at run time. The expression may call
+  any function available then - loops included - and may not touch a file, the clock, the arguments
+  or the network: that is refused by name and position (`E0245`) rather than deferred to run time,
+  because a comptime value the author believes is free and is not is worse than none. A comptime
+  value is a number, a string, a bool or `none`, since it becomes a literal, and it is an ordinary
+  constant afterwards, so no backend knows the feature exists. An FNV-1a 32-bit loop written as an
+  ordinary function and called once as `comptime const ID: int64 = fnv1a32("...")` is the shape it
+  is for, and the test checks it against the published vectors (empty -> 2166136261, "foobar" ->
+  3214735720) on all four backends.
+
+- **A comptime constant can be a table.** When the declared type is a fixed-size array, a function
+  that builds the values with a `Vec` and a loop is baked in as an array literal:
+  `comptime const CRC32: [int64; 256] = crc32_table();` generates the published CRC-32 table while
+  compiling, and the program only reads it. The length must match the declaration exactly - a table
+  one element short is refused naming both numbers, never truncated or padded - and an element that
+  is not a literal is refused by its index. A table is emitted as a constant block of the same
+  eight-byte slots a runtime array allocates - nothing is built at start-up - so numbers, bools and
+  floats work on all four backends. A table of strings works on the interpreter, js and llvm; wasm
+  refuses it by name, because a pointer cannot go into a static initializer there.
+
+- **A call can name the parameter it fills.** `greet(greeting = "sabah", name = "mona")` fills the
+  same two parameters in any order, and a named argument works on a function, a method, and a call
+  through `&dyn Trait`. The parser records the form and resolves nothing; the checker matches the
+  names against the callee's signature and rewrites the call into a positional one, filling any
+  defaulted parameter the call leaves out, so no backend knows the feature exists. A name that is
+  not a parameter is refused with the nearest one named (`E0240`) - or, when the name is a variable
+  in scope, with the parentheses that would make it an assignment - and a repeated name or a
+  positional argument after a named one is `E0241`.
+
+- **A function parameter can declare a default, so a caller can leave the last arguments out.** `fn
+  greet(name: string, greeting: string = "ahlan")` is callable as `greet("mona")`, and the omitted
+  parameter takes the declared value. The default is a constant literal the declaration supplies,
+  the same rule a struct field default uses and for the same reason: it is copied into the call
+  rather than evaluated there, so a string default is a pointer into the program's own data and
+  nobody frees it. A default that calls or names something is refused by name (`E0239`), a parameter
+  with no default must still be given (`E0216`, unchanged), and the call is completed in the checker
+  so no backend knows defaults exist - the same program answers the same on the interpreter, js,
+  llvm and wasm. A trait method and its implementation must declare the same
+  default for a parameter (`E0243`): a caller holding the trait fills in the trait's default and a
+  caller holding the concrete type fills in the implementation's, so two declarations would give one
+  method two answers.
+
+- **A parameter can say `borrowed`, so a signature can promise it only looks at the value.** `fn
+  measure(borrowed s: string) -> int64` may read `s`, measure it, and pass it to another borrowed
+  parameter, and may not keep it: returning it, placing it in a struct literal, or assigning it into
+  a field or element is `E0708`, naming the parameter and the position. The caller keeps the value
+  and can use it after the call. The keyword is the one an `extern "C"` result already uses to
+  answer who owns a buffer. `borrowed` with `mut`, `borrowed` on a move type (a `Vec` or a struct
+  that holds one), and `borrowed` on an `extern` parameter are refused by name (`E0709`) rather
+  than accepted and quietly ignored. What it does not do yet: it does not track a borrowed value
+  through a call into a function that keeps it, and it does not lend a move type - both are rows,
+  not silent gaps. `tests/borrowed_param.test.js` covers the allowed shapes on all four backends
+  and every refusal, and 11 of its 12 cases go red when the feature is removed.
+
+## 1.1.0
+
+Minor release. New surface plus the memory-safety chain. `docs/RELEASE-NOTES-1.1.0.md` is the reviewed
+document; this section is the record for someone with existing code.
+
+**Added, and it will not break anything you have written**
+
+- `asset::` - the files packaged with the app: `read`, `read_range`, `exists`, `size`,
+  `left_behind_count`, `left_behind_path`.
+- `duration::` - a millisecond count with units that round-trip through `parse`: 22 functions from
+  `from_seconds` to `to_compact`. Overflow is a run-time error, not a wrapped number.
+- `font::` - the ordinary text call draws a shaped, antialiased face, measured and wrapped in pixels.
+  `gfx::draw_text` is now `gfx::draw_text_bitmap` and the old name is refused by name, which is the
+  one source change this release asks of anyone.
+- `paths::` - polylines, quadratic and cubic curves, fill and widened strokes in integer fixed point.
+- `fontmetrics::` - measuring a face without importing `gfx`.
+- `os::cwd`, `os::home_dir`, `os::cpu_count`, `os::monotonic_ms`.
+- An `extern "C"` string return must say `owned` or `borrowed`; a declaration that does not say is
+  refused. Code that declares a C string return needs the annotation added.
+- Diagnostic `E0236`: a condition fixed by the source, so the body never runs or always runs.
+- Time zones generated from tzdata pinned in the repository.
+
+**Fixed**
+
+- A binding passed twice to a callee is copied for both arguments (the double free).
+- A block expression drops its own `let`s when the tail cannot point into them; a `Vec<string>`
+  field of a struct local frees its element strings.
+- The element walk recurses into a nested struct: `vec_nested_owned` 4.00 / 112.00 to 0.00.
+- The device stage compares the frame its poll saw, and skips honestly when the dialog offers no
+  `Save` node instead of reporting a product failure.
+- The startup gate reports the two clocks instead of failing a run over their difference.
+- The leak gate counts and names every skipped row, and a figure names the backends it came from.
+
+**Measured, and where**
+
+- Device battery on an API 34 emulator in CI: 8 scripts, `checks=1444 pass=1425 fail=0 skip=5
+  unproven=14`. Nothing in this release was measured on a physical phone.
+- Leak figures are host x86_64 measurements with the exact counter at two sizes.
+
 ## Unreleased (build 53)
 
+- **A struct field can declare a default, so adding a field stops breaking every literal.** A field
+  written `pub fx0: int32 = 0` may be left out of a struct literal, and the omitted field then holds
+  the declared value; a field with no default must still be named (E0215, unchanged). This is
+  additive: every literal that names every field compiles exactly as before, and a field the literal
+  does name keeps the value it names even when that value is the default. The default is a constant
+  literal the declaration supplies, so it is copied into the literal rather than evaluated there:
+  anything that calls or names something is E0236, and a generic struct cannot declare one (E0237).
+  `tests/struct_field_defaults.test.js` runs the gates on all four backends;
+  `tests/leak_struct_defaults.test.js` pins what a default costs (nothing: the same 7 blocks /
+  4,226 B and the same site totals as naming the field, `DFREE fires=0`).
+
+- **A C out parameter crosses at the width C uses, and the value comes back in the variable you
+  passed.** `&mut int64` used to be the only out parameter that crossed, so a binding for a C
+  function whose out parameter is `int*` (LZ4, sqlite3's `int*`, miniz's `mz_uint*`), `unsigned*`,
+  `double*`, `float*` or `bool*` had no declaration at all and the workaround was a hand-managed
+  `int64` temporary and a cast. Every scalar width now crosses as one pointer of its own C width, and
+  what the library wrote is widened to the program's own value on the way back: an `int32` is an
+  int64 inside the program, a `float32` a float64, and a `bool` traps unless C wrote 0 or 1, naming
+  the call. The extension follows the declared type, so the same four bytes read as `-1` through
+  `&mut int32` and `4294967295` through `&mut uint32`. The count parameter of `bytes(len)` and of
+  `owned bytes(len)` takes the same widths, read or written, so `compress(Bytef*, uLongf*, ...)` and
+  a function that counts in an `int*` are both declared as written. An out parameter is a pointer the
+  C side writes through, so the argument has to be a `var` local: a shared `&T` over a `let` is now
+  refused with `E0901` instead of letting a C function change an immutable binding.
+  A struct whose every field is a scalar crosses the same way, as one pointer to the C record, and
+  is copied back field by field - the shape `clock_gettime`, `localtime_r`, `stat` and `getrusage`
+  have, including a record that mixes widths, where the padding has to be the C side's. A struct
+  with an owned field is refused, because who frees what a pointer field points at is a different
+  question and guessing it is the corruption the owned/borrowed split exists to prevent. The
+  argument is a local or a struct field - `fill(out, o.inner)`, `set(out, o.tag)` - because a struct
+  is a block allocated once and never moved, so a field's slot address is the same before and after
+  the call; a Vec element is refused by name, since the call can reallocate the buffer and the
+  address and bounds would both have to be re-established after it.
+  `tests/ffi_out_params.test.js` builds a C archive with zig and asserts every width, two out
+  parameters in one call, the count at `int32` for a buffer in and a buffer out, a mixed-width
+  record, the bool traps on a scalar and on a field, and the refusals.
 - **`os::` answers the four questions a program could not ask.** `os::cwd()` gives the directory
   a relative path resolves against (`Err(os::no_cwd)` on wasm, which has no filesystem of its
   own); `os::home_dir()` gives `?string` from `HOME`, `USERPROFILE` or `HOMEDRIVE` + `HOMEPATH`
@@ -169,6 +426,24 @@ The fix is `d43ebb1f`, an ancestor of the tree this release is cut from and not 
   nothing from the APK ABI-set work, nothing from the `os` platform additions. All of those are
   branches; none of them is in this tree.
 
+- **The ayah number is drawn inside its ring.** U+06DD followed by the ayah number used to draw the
+  number beside the ring, because two pieces of lookup machinery were missing: the line was shaped run
+  by run, so the number's own (LTR) run never went through GSUB and Amiri's chain context (lookup 29,
+  backtrack U+06DD, applying SingleSubst 25) could not fire; and the GPOS reader understood only
+  ChainContextPos format 3 while Amiri's placement rule is format 2. The line is now one shaping buffer
+  with the run id carried in the feature mask, and chain-context formats 1 and 2 are read. Proved
+  against HarfBuzz from the same font: glyph ids exact and positions within 0.5 px at 64 px on the
+  ayah strings (`tests/arabic_ayah.test.js`), and the 360-string corpus still matches (`tests/arabic_hb.test.js`).
+- **Arabic Extended-A (U+08A0-08FF) where the font has the glyphs.** `shape::is_mark` now classifies the
+  44 code points in U+08D3-U+08E1 and U+08E3-U+08FF that are marks (U+08E2 is a format character), so
+  they stack on their base instead of drawing at the pen. The `--font-full` build now includes the 38
+  code points of that block that Amiri 1.002 carries (U+08A0, U+08AC, U+08B6-U+08BD, U+08D1, U+08E4-U+08FE);
+  the other 58 are not in the font and stay absent rather than approximated. The subset grew from 5302 to
+  5387 glyphs. New probe corpus `examples/kit-demo-ar/extapos.ruu` (each Amiri mark on two bases, each
+  assigned Amiri letter in a joined context) with a HarfBuzz reference: 64 strings, 0 glyph-id and 0
+  position differences (`tests/arabic_exta.test.js`). `AMIRI_GLYPHS` in `shape.ruu` is a hardcoded glyph
+  count, so a rebuild that changes it used to switch the Arabic tables off silently - the ligature test
+  was the only thing that noticed. A mismatch now names itself once on stderr with both counts.
 
 ## 1.0.0
 
@@ -222,6 +497,25 @@ the two Unreleased sections below, plus the Android platform surface and the ref
   these tools, and `docs/ANDROID_PLATFORM.md` says so. v53 only.
 
 ## Unreleased (build 52)
+
+- **The shipped Arabic font covers the whole Arabic block, so Quranic text renders.** The kit
+  font was the default kit charset (4168 glyphs, 299,496-byte TTF, 1140 cmap entries), which left
+  U+06DD (end of ayah), U+06DE (rub el hizb), U+06E5, U+06E6 and U+06E9 (place of sajdah) drawing
+  as empty boxes: 226 of the 256 Arabic block code points were present and 19 of the 24 Quranic
+  annotation signs. The shipped font is now the `--font-full` build generated by
+  `tools/gen_arabic_tables.py`: 5302 glyphs, a 362,364-byte TTF (+62,868 bytes, +21.0%) and a
+  484,216-byte `font_data.ruu` (+83,992 bytes, +21.0%), 255 of 256 in the Arabic block (Amiri
+  1.002 has no U+0605) and 24 of 24 Quranic signs. The layout tables are the ones the generator
+  already emitted (GSUB ccmp/init/medi/fina/liga/locl/rlig, GPOS curs/kern/mark/mkmk, composites
+  kept); `arabic_data.ruu`, `liga_data.ruu`, `kern_data.ruu` and `mark_data.ruu` were regenerated
+  with it because their glyph ids moved, and `AMIRI_GLYPHS` in `shape.ruu` is the new count. The
+  generator gained two fixes the wider charset needed: its shadda+fatha anchor assertion resolved
+  the pair by glyph name instead of by the default charset's ids 79 and 1166, and its
+  mark-on-punctuation probe skips U+061C, a directional format control HarfBuzz substitutes a
+  space glyph for. Regenerating the default charset with the edited generator still reproduces
+  the old font and tables byte for byte. Arabic Extended-A U+08A0-08FF is still absent: Amiri
+  1.002 has only 38 of its 96 code points and the shaper does not classify Extended-A marks, so
+  they would draw misplaced rather than stack.
 
 - **The interpreter and the `js` backend speak `https`, with verification on.** `net::https_get` and
   `net::https_get_ms` used to answer `net::unsupported_scheme` on those two surfaces while the

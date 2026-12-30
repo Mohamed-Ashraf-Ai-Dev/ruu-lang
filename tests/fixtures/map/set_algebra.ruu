@@ -1,0 +1,41 @@
+import map;
+import set;
+
+fn show(label: string, s: &set::Set<string>) -> string {
+  let items = set::items_of(s);
+  var joined = "";
+  var i: uint64 = 0;
+  while i < items.len() { joined = joined + items[i] + " "; i += 1; }
+  return label + " " + to_string(set::len(s)) + " " + joined;
+}
+
+fn main() {
+  var a: set::Set<string> = set::new_string();
+  var b: set::Set<string> = set::new_string();
+  let _a1 = set::add(&mut a, "one");
+  let _a2 = set::add(&mut a, "two");
+  let _a3 = set::add(&mut a, "three");
+  let _b1 = set::add(&mut b, "two");
+  let _b2 = set::add(&mut b, "four");
+
+  print(show("union", &set::union(&a, &b)));
+  print(show("intersection", &set::intersection(&a, &b)));
+  print(show("difference", &set::difference(&a, &b)));
+  print("subset ab " + to_string(set::is_subset(&a, &b)) + " ba " + to_string(set::is_subset(&b, &a)));
+
+  // A set is a subset of itself, and the empty set is a subset of anything.
+  print("self " + to_string(set::is_subset(&a, &a)));
+  var empty: set::Set<string> = set::new_string();
+  print("empty " + to_string(set::is_subset(&empty, &a)) + " any " + to_string(set::is_subset(&a, &empty)));
+
+  // The same operations on a struct element type, which is the case the strings do not prove.
+  var p: set::Set<int64> = set::new(|x: int64, y: int64| x == y, map::hash_int);
+  var q: set::Set<int64> = set::new(|x: int64, y: int64| x == y, map::hash_int);
+  var i: int64 = 0;
+  while i < 10 { let _x = set::add(&mut p, i); i += 1; }
+  i = 5;
+  while i < 15 { let _y = set::add(&mut q, i); i += 1; }
+  let u = set::union(&p, &q);
+  let n = set::intersection(&p, &q);
+  print("ints union " + to_string(set::len(&u)) + " intersection " + to_string(set::len(&n)) + " p_subset_u " + to_string(set::is_subset(&p, &u)));
+}

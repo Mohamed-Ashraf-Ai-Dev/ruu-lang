@@ -112,7 +112,7 @@ import android;
 //   ready at run time (an APK whose classes.dex predates Bridge.direct), request() falls back to the
 //   file channel by itself; transport() says which one is in use.
 extern "C" fn ruu_bridge_ready() -> int64;
-extern "C" fn ruu_bridge_call(req: string) -> string;
+extern "C" fn ruu_bridge_call(req: string) -> owned string;
 
 // One value that came back. kind is "void", "null", "bool", "int", "long", "float", "double",
 // "string" or "object"; text holds a string value, num an int or a handle, flag a bool.

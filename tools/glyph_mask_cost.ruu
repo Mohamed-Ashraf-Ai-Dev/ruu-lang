@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// What a glyph mask costs per draw, two ways: replayed cell by cell, or drawn as an RGBA image.
+//
+// NOT A TEST. It asserts nothing and has no bound, so in CI it would be a flaky test that the second
+// person who sees it red on a busy runner deletes. It lives in tools/ so that the next person
+// deciding between these two paths re-runs it rather than re-derives it, and so the numbers below
+// are a command instead of a memory.
+//
+//   zig cc -O2 -mcpu=baseline -c fb/shim_env.c -o /tmp/shim.o
+//   node bin/ruu.js build tools/glyph_mask_cost.ruu --backend=llvm --cap=args --link=/tmp/shim.o \
+//        --android-gfx --module-root=engine/gpu --out=/tmp/cost
+//   for m in build500 build5000 image20k image200k plot500 plot5000; do
+//     /tmp/cost/program $m; done
+//
+// Run each mode three times and keep the minimum, then take (t_big - t_small) / (n_big - n_small):
+// the process's startup cancels and what is left is the per-operation cost.
+//
+// MEASURED, host x86_64, llvm backend, zig 0.17.1, a mask over a 400x400 canvas:
+//
+//   32x32 mask   replay 41.8 us per draw   image 3.4 us per draw   build 12.4 us per image
+//   16x16 mask   replay 10.4 us per draw   image 0.9 us per draw   build  3.3 us per image
+//
+//   ratio 12.3x at 32x32 and 11.9x at 16x16; the build costs 0.30 of one replayed draw at 32x32 and
+//   0.35 at 16x16, so the image path pays for itself on the FIRST draw at a given colour rather than
+//   after a hundred. Repeat runs move these by about 10 per cent; the ratio is the stable part.
+//
+//   AND BOTH PATHS PRINT THE SAME CHECKSUM, 3872633371 at 32x32, from this same program. A timing
+//   comparison between two different pictures is worth nothing; this one is between the same
+//   picture, by a cheaper route. It is tests/glyph_mask_replay_vs_row.test.js's pixel-for-pixel
+//   result arriving independently as one number.
+//
+// WHAT IT DOES NOT COVER. The host, not the device: the absolute microseconds are not the phone's
+// and the RATIO is the part that transfers. One colour at one size: a per-frame colour animation
+// costs one build per glyph per colour, which is the 0.35-draw figure again per frame, and that is
+// the case that would change the answer.
+import gfx;
+import comp;
+
+extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
+extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64) -> int64;
+
+fn cov(x: int32, y: int32) -> uint32 { return ((x * 37 + y * 53) & 255) as uint32; }
+
+fn replay(c: &mut gfx::Canvas, w: int32, h: int32, colour: uint32) {
+  var y: int32 = 0;
+  while y < h {
+    var x: int32 = 0;
+    while x < w {
+      gfx::plot(c, x, y, colour, cov(x, y));
+      x = x + 1;
+    }
+    y = y + 1;
+  }
+}
+
+fn build(w: int32, h: int32) -> comp::Img {
+  var px: Vec<uint32> = Vec::new();
+  var y: int32 = 0;
+  while y < h {
+    var x: int32 = 0;
+    while x < w {
+      px.push(gfx::rgba(200, 120, 40, cov(x, y)));
+      x = x + 1;
+    }
+    y = y + 1;
+  }
+  return comp::Img { w: w, h: h, px: px };
+}
+
+fn main() {
+  let a = os::args();
+  let mode = if a.len() > 0 { a[0] } else { "plot500" };
+  // The mask size. The numbers in the header were taken at 16x16 and again at 32x32 by editing these
+  // two lines; the ratio between the paths is the same at both.
+  let W: int32 = 16;
+  let H: int32 = 16;
+  var n: int64 = 0;
+  var path: int64 = 0;   // 0 = replay, 1 = image, 2 = build only
+  if mode == "plot500" { n = 500; path = 0; }
+  else if mode == "plot5000" { n = 5000; path = 0; }
+  else if mode == "image20k" { n = 20000; path = 1; }
+  else if mode == "image200k" { n = 200000; path = 1; }
+  else if mode == "build500" { n = 500; path = 2; }
+  else if mode == "build5000" { n = 5000; path = 2; }
+  else { print("unknown mode " + mode); return; }
+
+  unsafe { ruu_gfx_fb_init(400, 400); }
+  var c = gfx::new_canvas(400, 400);
+  let colour = gfx::rgba(200, 120, 40, 255);
+  var img = build(W, H);            // outside the timed loop: this is the amortised image
+  var k: int64 = 0;
+  var acc: int64 = 0;
+  while k < n {
+    if path == 0 { replay(&mut c, W, H, colour); }
+    else if path == 1 { comp::blit_img(&mut c, &img, 0, 0); }
+    else { img = build(W, H); acc = acc + (img.px[0] as int64); }
+    k = k + 1;
+  }
+  // Something must depend on the work, or a run is not measuring it.
+  let sum = (gfx::checksum(&c) as int64) + acc;
+  unsafe { ruu_gfx_blit_rect(0, 0, 400, 400); }
+  print("mode " + mode + " n=" + to_string(n) + " sum=" + to_string(sum));
+}

@@ -8,7 +8,7 @@
 // Encoders are written out by hand instead of calling the host's base64, so the
 // behaviour is the same everywhere and can be tested against a known table.
 
-import { BadArg, safe, ok, index, int64, u64 } from './values.js';
+import { BadArg, safe, ok, index, int64, u64, nulRefusal } from './values.js';
 import { ctEqual } from '../crypto/util.js';
 
 const bytesOf = (v, what = 'value') => {
@@ -134,6 +134,9 @@ export function register(reg) {
   // Strict UTF-8: a byte sequence that is not valid UTF-8 is an error, not U+FFFD.
   reg.define('binary::to_utf8', 1, safe((b) => {
     const buf = bytesOf(b);
+    // A NUL is VALID UTF-8, so the decoder below accepts it: this is the check the decoder cannot
+    // make. `bytes` is the type that holds one, and the caller already has it.
+    if (buf.includes(0)) nulRefusal('binary::to_utf8', 'keep the value as bytes, which is the type that holds one');
     try {
       return ok(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf));
     } catch {
