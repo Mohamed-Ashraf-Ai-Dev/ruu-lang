@@ -1,0 +1,11 @@
+// UNARMED: the binding is reassigned, so no block-end plan may walk its slots. The store therefore
+// keeps the block it was handed and prints exactly what it printed before the store rule existed.
+fn main() -> Result<()> {
+  var v: Vec<string> = Vec::new();
+  v.push("hello");
+  print("n=" + to_string(v.len()));
+  v = Vec::new();
+  v.push("bye");
+  print("m=" + to_string(v.len()));
+  return core::ok(());
+}
