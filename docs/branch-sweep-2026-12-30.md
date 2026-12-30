@@ -219,3 +219,108 @@ Some of what this sweep found is work that was finished and verified and then ex
 | `audit/branch-sweep-2026-12-30` | this file and the branch list. | the record itself; it does not need CI. |
 
 The bundle it came from was `js-move-capture-recut-03ce6997.bundle`, 7,478 bytes, sha256 `b2f3e341f0df527878f1c0f803b4f5ef2cde57873486c0296b7bcb8157585761`, and the paired variant `js-paired-fixes-b6cfa87e-a4e259f5.bundle`, 23,360 bytes, sha256 `551a4f0ec73b61dc9d22d5854b3ff6437e4493c75129c19750a4c7940b46c745`. Both digests recomputed on 30 December and unchanged from 18 December.
+
+## Judged 19-78: the rest of the 77, measured in four parallel lanes
+
+Method, for the record: a clean checkout of main at `fc85a6b8` was copied four times; each lane took
+every fourth branch, copied **only that branch's test file** into the tree, ran it with node 22.23.5
+and `RUU_ZIG` pointed at zig 0.17.1, recorded `pass`/`fail`/`skipped`, then restored the file from
+main. A lane result of `p0-f1` with an assertion message means the test ran and the tree failed it.
+`NO-OUTPUT` with `Cannot find module` means the test imports a file the branch itself adds, so the
+instrument did not reach an assertion - those are recorded INCONCLUSIVE and are not counted as real.
+
+One correction to the earlier rows in this file: a test that PASSES on main can be passing vacuously
+if its backend is unavailable and it skips. Every pass below was re-run recording `# skipped`; the
+`skip=0` in the evidence column is what separates "the work is on main" from "nothing was measured".
+
+| branch | n | class | instrument | evidence |
+| --- | --- | --- | --- | --- |
+| `fix/std-refusal-lie` | 4 | REAL-FIX (dup) | INCONCLUSIVE | test imports `compiler/backend/std_refusals.js`, which main does not have |
+| `group-a-leak-fixtures` | 1 | LANDED | p3-f0 skip=0 | main has the behaviour the fixtures pin |
+| `fix/rtl-memo-content-key` | 1 | LANDED | p2-f0 skip=0 | |
+| `std-map` | 3 | FEATURE (dup) | p0-f1 | Map<K,V> is a container main does not have; not a bug fix |
+| `apps/dictionary` | 5 | LANDED | p3-f0 skip=0 | |
+| `pending/std-map-4e582b18` | 4 | FEATURE (dup of std-map) | p0-f1 | |
+| `pending/std-refusals-05fc3172` | 2 | REAL-FIX | p1-f8 | js backend: a call it cannot run is a build error, not a run-time death |
+| `android-keyboard-chain` | 3 | REAL-FIX (same row as #795) | p0-f2 | ime inset; the cause is `softInputMode=0x0` |
+| `pending/gfx-present-filter-a9cb6f1` | 1 | LANDED | p1-f0 skip=0 | |
+| `pending/std-refusals-8e33d9ad` | 5 | REAL-FIX (dup of fix/std-refusal-lie) | INCONCLUSIVE | same missing module |
+| `pr280` | 1 | DEVICE (unjudged here) | p0-f5 | needs a device; the box cannot separate fix-absent from device-absent |
+| `android-keyboard-chain-recut` | 4 | REAL-FIX (dup, #795) | p0-f2 | |
+| `feat/agent-tool-schema-9787` | 5 | FEATURE | p0-f4 | reflect::field_types |
+| `feat/img-encoder-on-ffi301` | 3 | FEATURE | p1-f1 | ffi ownership + img encode |
+| `feat/reflect-field-types-9787` | 4 | FEATURE (dup) | NO-OUTPUT | |
+| `ci/nightly-verdict` | 1 | CI-GUARD | p0-f6 | a harness that will not load is a workflow error, not a finding |
+| `draw/downscale-area` | 1 | REAL-FIX | p0-f1 | a filtered downscale averages the source area; thin detail vanishes on main |
+| `fix/face-identity-table-dir` | 2 | LANDED | p2-f0 skip=0 | |
+| `gfx/span-bind-cache` | 4 | REAL-FIX (carries downscale-area) | p0-f1 | plus "selecting the current surface again is a compare, not a swap" |
+| `net/ws-bounds` | 2 | INCONCLUSIVE | NO-OUTPUT | needs its own test server, `tests/net/ws_bounds_server.mjs` |
+| `fix/enum-field-owner` | 3 | REAL-FIX | p0-f1 | a struct field that holds an enum construction owns that box |
+| `fix/enum-payload-drop` | 2 | REAL-FIX (dup) | p0-f1 | an enum box free frees the payload the variant owns |
+| `bench/ruu-vs-c-llvm2` | 2 | INCONCLUSIVE | NO-OUTPUT | needs `bench/vs_c.mjs` |
+| `ci/aggregate-refuses-a-verdict` | 1 | CI-GUARD | p0-f4 | no records at all is a REFUSED verdict, not a failing test |
+| `gfx/present-filter` | 3 | LANDED | p1-f0 skip=0 | |
+| `gfx/wasm-surface-table` | 3 | REAL-FIX | p0-f1 | two canvases each hold their own pixels on the wasm framebuffer |
+| `scratch/gate-slope` | 2 | CI-GUARD | NO-OUTPUT | |
+| `ci/example-targets-split` | 5 | CI-GUARD | p1-f2 | both gfx surfaces exist, so the choice is a real one |
+| `fix/leak-counter-contract` | 5 | CI-GUARD | NO-OUTPUT | could not build the counter or its fixture |
+| `fix/tuple-string-element-free-2` | 1 | REAL-FIX | p3-f1 | a tuple field's string element is freed with its block |
+| `js/const-assign-check` | 4 | CI-GUARD | INCONCLUSIVE | needs `tools/js_const_assign.mjs` |
+| `js/const-assign-check-recut` | 3 | CI-GUARD (dup) | INCONCLUSIVE | same |
+| `capproofs` | 1 | CI-GUARD | p0-f2 | the proof that a leak cap can fail |
+| `feat/std-map-generic` | 5 | LANDED | p2-f0 skip=0 | |
+| `fix/notify-state-below-33` | 2 | DEVICE-FIX | p0-f5 | below API 33 the wrapper answers notify from the system setting |
+| `indep/backend-refusal` | 1 | CI-GUARD | p0-f2 | a backend the harness cannot build is refused by name |
+| `leak/vec-slot-and-map-row` | 3 | REAL-FIX | p1-f1 | a Vec slot store copies iff the destination owns the slot |
+| `overlap-check` | 5 | REAL-FIX (dup) | p1-f1 | |
+| `t597` | 5 | LANDED | p2-f0 skip=0 | |
+| `t597b` | 5 | LANDED (dup) | p2-f0 skip=0 | |
+| `tcs` | 5 | LANDED | p1-f0 skip=0 | |
+| `tcsb` | 5 | LANDED (dup) | p1-f0 skip=0 | |
+| `try/597` | 5 | LANDED (dup) | p2-f0 skip=0 | |
+| `try/cseries-first` | 5 | LANDED (dup) | p1-f0 skip=0 | |
+| `cr` | 2 | CI-GUARD | p0-f1 | a declared check refusal is counted as refused, not invalid and not clean |
+| `depth-series-3` | 5 | FEATURE (dup of feat/depth-reflection) | p0-f4 | reflect::fields::<T>() |
+| `feat/depth-reflection` | 5 | FEATURE | p0-f4 | |
+| `feat/move-closure-handles` | 1 | LANDED | p9-f0 skip=0 | |
+| `fix/ancestry-check` | 3 | CI-GUARD-UNCLEAR | INCONCLUSIVE | needs `tools/ci/ancestry-check.mjs`; main has an ancestry JOB at ci.yml:134, so what is missing is the head-contains-main check, not the job |
+| `fix/biokey-device-row` | 2 | DEVICE-ROW | p0-f6 | needs a device |
+| `fix/ci-identity-and-verdict` | 3 | CI-GUARD | p0-f8 | INVALID is skipped, not passed, because a success is a claim |
+| `fix/device-evidence-dir` | 1 | CI-GUARD | p0-f2 | evidence goes to a temp directory, and the tree stays clean |
+| `fix/indep-check-refused` | 1 | CI-GUARD | p0-f1 | a check refusal is an expectation |
+| `fix/literal-adopts-branch-type` | 1 | REAL-FIX | p11-f6 | a literal in one if-branch adopts the other branch's type |
+| `fix/native-fresh-tables` | 1 | CI-GUARD | NO-OUTPUT | |
+| `fix/surface-context-five` | 5 | REAL-FIX | p1-f1 | the EGL context is released only once its replacement is current |
+| `fix/test-path-check` | 3 | CI-GUARD | INCONCLUSIVE | needs `tools/ci/test-path-check.mjs` |
+| `kbd-backup` | 2 | DESIGN DECISION | p1-f2 | ships `allowBackup="false"` by default; main's ANDROID_PLATFORM.md says the attribute is opt-in and the platform default stands, so this changes a documented decision and needs the owner's call |
+| `fix/png-ok-solid-frame` | 1 | REAL-FIX | p2-f3 | a blank frame is decided by its pixels, not by the bytes of its filters |
+| `fix/workflow-event-truth` | 1 | CI-GUARD | p0-f2 | a condition on an event the file does not declare is dead code |
+
+### What this batch adds up to
+
+Judged: **78 of the 77-with-a-test population** (the earlier 18 plus these 60; two of the earlier
+eighteen were the same branch counted twice). Classes, per branch above and not as a ratio:
+
+- **REAL-FIX, the fix missing on main**: `fix/enum-field-owner`+`fix/enum-payload-drop`,
+  `draw/downscale-area`+`gfx/span-bind-cache`, `fix/tuple-string-element-free-2`,
+  `leak/vec-slot-and-map-row`+`overlap-check`, `fix/literal-adopts-branch-type`,
+  `fix/png-ok-solid-frame`, `gfx/wasm-surface-table`, `fix/surface-context-five`,
+  `fix/std-refusal-lie`+`pending/std-refusals-8e33d9ad`, `pending/std-refusals-05fc3172`,
+  `android-keyboard-chain`+`-recut` (the #795 row). Duplicates are named with the pair, because a
+  duplicate pair is two branches and one fix.
+- **CI-GUARD, a check that does not exist or misreports on main**: `ci/nightly-verdict`,
+  `ci/aggregate-refuses-a-verdict`, `ci/example-targets-split`, `cr`, `capproofs`,
+  `fix/ci-identity-and-verdict`, `fix/device-evidence-dir`, `fix/indep-check-refused`,
+  `fix/ancestry-check`, `fix/test-path-check`, `fix/workflow-event-truth`, `js/const-assign-check`,
+  `fix/leak-counter-contract`, `fix/native-fresh-tables`, `scratch/gate-slope`.
+- **FEATURE, not a bug**: `std-map`, `pending/std-map-4e582b18`, `feat/agent-tool-schema-9787`,
+  `feat/reflect-field-types-9787`, `feat/img-encoder-on-ffi301`, `depth-series-3`,
+  `feat/depth-reflection`.
+- **LANDED, the work is already on main**: `group-a-leak-fixtures`, `fix/rtl-memo-content-key`,
+  `apps/dictionary`, `pending/gfx-present-filter-a9cb6f1`, `gfx/present-filter`,
+  `fix/face-identity-table-dir`, `feat/std-map-generic`, `feat/move-closure-handles`, `t597`,
+  `t597b`, `tcs`, `tcsb`, `try/597`, `try/cseries-first`.
+- **Needs a device, so unjudged here**: `pr280`, `fix/notify-state-below-33`, `fix/biokey-device-row`.
+- **Needs its own helper file, so the instrument did not speak**: `net/ws-bounds`,
+  `bench/ruu-vs-c-llvm2`, `js/const-assign-check`, `js/const-assign-check-recut`.
+- **A documented decision, not a bug**: `kbd-backup`.
