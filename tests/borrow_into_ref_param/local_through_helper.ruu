@@ -1,0 +1,8 @@
+// THE WRONG ANSWER, RECORDED AS THE FIXTURE. At 87963937f this compiled and printed `read 1` on
+// llvm where the interpreter printed `read 7`: the helper stored a borrow of keep's frame LOCAL in
+// the caller's Vec, and the read after keep returned read a dead frame. It is refused now, so the
+// program never builds and the wrong value is unreachable.
+struct P { n: int64 }
+fn stash(p: &P, o: &mut Vec<&P>) { o.push(p); }
+fn keep(out: &mut Vec<&P>) { let q = P { n: 7 }; stash(&q, out); }
+fn main() -> Result<()> { var v: Vec<&P> = Vec::new(); keep(&mut v); let r = v[0]; print("read {r.n}"); return core::ok(()); }

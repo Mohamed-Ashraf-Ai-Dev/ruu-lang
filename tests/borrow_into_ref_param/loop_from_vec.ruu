@@ -1,0 +1,20 @@
+// The control for loop_body_store.ruu: the same loop, the same push, but the place borrowed is
+// INSIDE a container declared outside the loop, so it outlives every iteration. This must stay
+// accepted and print the values it was given.
+struct P { n: int64 }
+fn main() -> Result<()> {
+  var ps: Vec<P> = Vec::new();
+  var k: int64 = 0;
+  while (k < 3) { ps.push(P { n: k }); k += 1; }
+  var out: Vec<&P> = Vec::new();
+  var i: int64 = 0;
+  while (i < 3) {
+    out.push(&ps[i as uint64]);
+    i += 1;
+  }
+  let a = out[0];
+  let b = out[1];
+  let c = out[2];
+  print("a {a.n} b {b.n} c {c.n}");
+  return core::ok(());
+}

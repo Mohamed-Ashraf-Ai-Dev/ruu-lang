@@ -1,0 +1,16 @@
+// The container is a LOCAL, so the storing-parameter rule never looked at it, and the borrow is a
+// loop-body local, so it dies before the container does. At 2b926aaf0 this compiled with no
+// diagnostic and llvm printed `4 4 4 4 4` where the interpreter printed `0 1 2 3 4`: every element
+// held the same pointer into the one loop-body slot, which the next iteration rewrote.
+struct P { n: int64 }
+fn main() -> Result<()> {
+  var out: Vec<&P> = Vec::new();
+  var i: int64 = 0;
+  while (i < 5) {
+    let q = P { n: i };
+    out.push(&q);
+    i += 1;
+  }
+  print("{out[0].n}");
+  return core::ok(());
+}
