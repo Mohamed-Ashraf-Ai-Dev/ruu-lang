@@ -1547,7 +1547,7 @@ fn blur_shadow(w: int32, h: int32, radius: int32) {
         aa += wt * (alpha(v0) as int64 * inv + alpha(v1) as int64 * fr);
         k += 1;
       }
-      SHADOW_BUF[(yy * w + xx) as uint64] = rgba(SHADOW_CR, SHADOW_CG, SHADOW_CB, blur_clamp_fp(aa));
+      SHADOW_BUF[(yy * w + xx) as uint64] = rgba(SHADOW_CR, SHADOW_CG, SHADOW_CB, ((blur_clamp_fp(aa) as int64) * (SHADOW_ASCALE as int64) / 255) as uint32);
       xx += 1;
     }
     yy += 1;
@@ -1572,6 +1572,12 @@ var SHADOW_R: int32 = 0;
 var SHADOW_BLUR: int32 = 0;
 var SHADOW_COLOR: uint32 = 0;
 var SHADOW_OK: bool = false;
+// the mask's strength, 255 = the ramp as built. The ramp peaks at 255 inside the card and the card
+// covers it, so this is the strength of the visible falloff: the tight layer's edge is what the eye
+// reads, and one step lighter is the difference between an elevation and an outline.
+var SHADOW_ASCALE: int32 = 255;
+// the strength the mask currently in SHADOW_BUF was built at, so a hit at a different strength rebuilds
+var SHADOW_BAS: int32 = -1;
 var SHADOW_BUF: Vec<uint32> = Vec::new();
 
 fn shadow_build(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int32, sw: int32, sh: int32) {
@@ -1584,6 +1590,7 @@ fn shadow_build(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int
   blur_shadow_half(sw, sh, blur);
   SHADOW_W = w; SHADOW_H = h; SHADOW_R = r; SHADOW_BLUR = blur; SHADOW_COLOR = color;
   SHADOW_OK = true;
+  SHADOW_BAS = SHADOW_ASCALE;
 }
 
 // ---- the shadow cache: four geometries, least recently used -------------------------------------
@@ -1629,6 +1636,7 @@ var SSW0: int32 = 0;
 var SSH0: int32 = 0;
 var SE0: int32 = 0;
 var SBUF0: Vec<uint32> = Vec::new();
+var SA0: int32 = -1;
 var SVALID1: bool = false;
 var SKW1: int32 = 0;
 var SKH1: int32 = 0;
@@ -1640,6 +1648,7 @@ var SSW1: int32 = 0;
 var SSH1: int32 = 0;
 var SE1: int32 = 0;
 var SBUF1: Vec<uint32> = Vec::new();
+var SA1: int32 = -1;
 var SVALID2: bool = false;
 var SKW2: int32 = 0;
 var SKH2: int32 = 0;
@@ -1651,6 +1660,7 @@ var SSW2: int32 = 0;
 var SSH2: int32 = 0;
 var SE2: int32 = 0;
 var SBUF2: Vec<uint32> = Vec::new();
+var SA2: int32 = -1;
 var SVALID3: bool = false;
 var SKW3: int32 = 0;
 var SKH3: int32 = 0;
@@ -1662,6 +1672,14 @@ var SSW3: int32 = 0;
 var SSH3: int32 = 0;
 var SE3: int32 = 0;
 var SBUF3: Vec<uint32> = Vec::new();
+var SA3: int32 = -1;
+
+// the mask strength for the NEXT build, 255 = as built. Callers that draw a lighter layer set this
+// before the draw; it is part of what the mask IS, so it must be set before the mask is built, and a
+// cache hit keeps whatever strength it was built with.
+pub fn shadow_set_strength(a: int32) {
+  SHADOW_ASCALE = a;
+}
 
 pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, blur: int32, color: uint32) {
   if w <= 0 || h <= 0 { return; }
@@ -1673,12 +1691,12 @@ pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
   // tests/shadow_cache_alloc.test.js is the assertion, and it caught exactly that when this cache was
   // first written with a string key (eight allocations a card).
   var slot: int32 = -1;
-  if SVALID0 && SKW0 == w && SKH0 == h && SKR0 == r && SKB0 == blur && SKC0 == color { slot = 0; }
-  else if SVALID1 && SKW1 == w && SKH1 == h && SKR1 == r && SKB1 == blur && SKC1 == color { slot = 1; }
-  else if SVALID2 && SKW2 == w && SKH2 == h && SKR2 == r && SKB2 == blur && SKC2 == color { slot = 2; }
-  else if SVALID3 && SKW3 == w && SKH3 == h && SKR3 == r && SKB3 == blur && SKC3 == color { slot = 3; }
+  if SVALID0 && SKW0 == w && SKH0 == h && SKR0 == r && SKB0 == blur && SKC0 == color && SA0 == SHADOW_ASCALE { slot = 0; }
+  else if SVALID1 && SKW1 == w && SKH1 == h && SKR1 == r && SKB1 == blur && SKC1 == color && SA1 == SHADOW_ASCALE { slot = 1; }
+  else if SVALID2 && SKW2 == w && SKH2 == h && SKR2 == r && SKB2 == blur && SKC2 == color && SA2 == SHADOW_ASCALE { slot = 2; }
+  else if SVALID3 && SKW3 == w && SKH3 == h && SKR3 == r && SKB3 == blur && SKC3 == color && SA3 == SHADOW_ASCALE { slot = 3; }
   if slot < 0 {
-    if !SHADOW_OK || SHADOW_W != w || SHADOW_H != h || SHADOW_R != r || SHADOW_BLUR != blur || SHADOW_COLOR != color {
+    if !SHADOW_OK || SHADOW_W != w || SHADOW_H != h || SHADOW_R != r || SHADOW_BLUR != blur || SHADOW_COLOR != color || SHADOW_BAS != SHADOW_ASCALE {
       shadow_build(w, h, r, blur, color, e, sw, sh);
     }
     // A slot that has never been used first, then the one drawn longest ago.
@@ -1702,7 +1720,7 @@ pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
         else { SBUF0.push(SHADOW_BUF[i0 as uint64]); }
         i0 += 1;
       }
-      SVALID0 = true; SKW0 = w; SKH0 = h; SKR0 = r; SKB0 = blur; SKC0 = color;
+      SVALID0 = true; SKW0 = w; SKH0 = h; SKR0 = r; SKB0 = blur; SKC0 = color; SA0 = SHADOW_ASCALE;
       SSW0 = sw; SSH0 = sh; SE0 = e;
     }
     else if s == 1 {
@@ -1712,7 +1730,7 @@ pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
         else { SBUF1.push(SHADOW_BUF[i1 as uint64]); }
         i1 += 1;
       }
-      SVALID1 = true; SKW1 = w; SKH1 = h; SKR1 = r; SKB1 = blur; SKC1 = color;
+      SVALID1 = true; SKW1 = w; SKH1 = h; SKR1 = r; SKB1 = blur; SKC1 = color; SA1 = SHADOW_ASCALE;
       SSW1 = sw; SSH1 = sh; SE1 = e;
     }
     else if s == 2 {
@@ -1722,7 +1740,7 @@ pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
         else { SBUF2.push(SHADOW_BUF[i2 as uint64]); }
         i2 += 1;
       }
-      SVALID2 = true; SKW2 = w; SKH2 = h; SKR2 = r; SKB2 = blur; SKC2 = color;
+      SVALID2 = true; SKW2 = w; SKH2 = h; SKR2 = r; SKB2 = blur; SKC2 = color; SA2 = SHADOW_ASCALE;
       SSW2 = sw; SSH2 = sh; SE2 = e;
     }
     else if s == 3 {
@@ -1732,7 +1750,7 @@ pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
         else { SBUF3.push(SHADOW_BUF[i3 as uint64]); }
         i3 += 1;
       }
-      SVALID3 = true; SKW3 = w; SKH3 = h; SKR3 = r; SKB3 = blur; SKC3 = color;
+      SVALID3 = true; SKW3 = w; SKH3 = h; SKR3 = r; SKB3 = blur; SKC3 = color; SA3 = SHADOW_ASCALE;
       SSW3 = sw; SSH3 = sh; SE3 = e;
     }
     slot = s;
@@ -1806,4 +1824,172 @@ pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
       y3 += 1;
     }
   }
+}
+
+// ---- the two-draw shadow: ONE mask, drawn at two scales -------------------------------------------
+//
+// The row that asked for this said a second draw at a different scale needed "a scaled blit the mask
+// path does not have". IT HAS ONE, and has had: img::blit_rect_scaled(px, w, h, dw, dh, c0, r0, cols,
+// rows, x, y) is a compiler builtin (compiler/backend/llvm.js, std/signatures.js, docs/STDLIB.md), and
+// engine/gpu/comp.ruu already draws sprites with it. So the second layer needs no second mask, no
+// second cache key and no resampled twin: the same buffer goes to the fb twice, once 1:1 and once
+// scaled. That is the whole fix, and it is the one the row described.
+//
+// WHAT IT CANNOT DO YET: per-layer alpha. blit_rect_scaled composites the mask's own alpha, so the two
+// layers are drawn at the same strength and the overlap is darker than either. A "tight at higher
+// alpha, wide at lower" look needs an alpha multiplier on the blit, which no img builtin takes.
+var WVALID0: bool = false;
+var WW0: int32 = 0;
+var WH0: int32 = 0;
+var WE0: int32 = 0;
+var WBUF0: Vec<uint32> = Vec::new();
+var WVALID1: bool = false;
+var WW1: int32 = 0;
+var WH1: int32 = 0;
+var WE1: int32 = 0;
+var WBUF1: Vec<uint32> = Vec::new();
+var WVALID2: bool = false;
+var WW2: int32 = 0;
+var WH2: int32 = 0;
+var WE2: int32 = 0;
+var WBUF2: Vec<uint32> = Vec::new();
+var WVALID3: bool = false;
+var WW3: int32 = 0;
+var WH3: int32 = 0;
+var WE3: int32 = 0;
+var WBUF3: Vec<uint32> = Vec::new();
+
+// ---- the two-draw shadow: TWO MASKS IN ONE SLOT --------------------------------------------------
+//
+// The row asked for one mask drawn at two scales. It cannot be done with a uniform scaled blit and the
+// arithmetic is not a tuning question: a scale factor s maps the card's edge at distance d from the
+// centre to s*d, so a 160% second layer puts its inner edge 0.6*d outside the card - 281 px on the
+// measured card - and an opaque card covers the card, not 281 px beyond it. The halo in the picture is
+// that number. img::blit_rect_scaled cannot express the mapping that would fix it (its source rect is
+// derived from the destination scale), so the honest alternative is a second MASK built at a wider blur
+// and kept in the SAME cache slot: one key per geometry, so the six-key problem that made the row's
+// 193 ms case impossible does not exist, and the wide layer is a real wider gaussian instead of a
+// stretched picture of a narrow one.
+//
+// The wide mask is built once per geometry, with its alpha scaled down at copy time - the mask's ramp
+// peaks at 255 inside the card, so a second draw at full strength would double the darkness wherever
+// the two overlap.
+pub fn shadow_round_rect_wide(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, blur: int32, color: uint32, wide_pct: int32, wide_alpha: int32) {
+  if w <= 0 || h <= 0 { return; }
+  shadow_round_rect(c, x, y, w, h, r, blur, color);
+  let wb = blur * wide_pct / 100;
+  if wb <= blur { return; }
+  if SVALID0 && SKW0 == w && SKH0 == h && SKR0 == r && SKB0 == blur && SKC0 == color {
+    shadow_wide_build(0, w, h, r, wb, color, wide_alpha);
+    shadow_draw_wide(c, 0, x, y);
+  }
+  else if SVALID1 && SKW1 == w && SKH1 == h && SKR1 == r && SKB1 == blur && SKC1 == color && SA1 == SHADOW_ASCALE {
+    shadow_wide_build(1, w, h, r, wb, color, wide_alpha);
+    shadow_draw_wide(c, 1, x, y);
+  }
+  else if SVALID2 && SKW2 == w && SKH2 == h && SKR2 == r && SKB2 == blur && SKC2 == color && SA2 == SHADOW_ASCALE {
+    shadow_wide_build(2, w, h, r, wb, color, wide_alpha);
+    shadow_draw_wide(c, 2, x, y);
+  }
+  else if SVALID3 && SKW3 == w && SKH3 == h && SKR3 == r && SKB3 == blur && SKC3 == color && SA3 == SHADOW_ASCALE {
+    shadow_wide_build(3, w, h, r, wb, color, wide_alpha);
+    shadow_draw_wide(c, 3, x, y);
+  }
+}
+
+fn shadow_wide_build(s: int32, w: int32, h: int32, r: int32, wb: int32, color: uint32, wide_alpha: int32) {
+  if s == 0 && WVALID0 { return; }
+  if s == 1 && WVALID1 { return; }
+  if s == 2 && WVALID2 { return; }
+  if s == 3 && WVALID3 { return; }
+  // HALF RESOLUTION, deliberately: this mask is a 32 px blur, and a blurred mask drawn at half size and
+  // blitted up 2x is indistinguishable from the full-size one at that radius while costing a quarter of
+  // the bytes. The tight mask is NOT halved - its edge is the thing the eye reads.
+  let hw = w / 2;
+  let hh = h / 2;
+  let hr = r / 2;
+  let hb = wb / 2;
+  if hw <= 0 || hh <= 0 || hb <= 0 { return; }
+  let e = hb + 2;
+  let sw = hw + 2 * e;
+  let sh = hh + 2 * e;
+  // the wide mask is built at full strength whatever the tight layer's strength is: its own lower
+  // alpha is applied at copy time, and building it at the tight strength would scale it twice
+  let keep = SHADOW_ASCALE;
+  SHADOW_ASCALE = 255;
+  shadow_build(hw, hh, hr, hb, color, e, sw, sh);
+  SHADOW_ASCALE = keep;
+  let n = (sw as int64) * (sh as int64);
+
+  if s == 0 {
+    var i0: int64 = 0;
+    while i0 < n {
+      let p = SHADOW_BUF[i0 as uint64];
+      let a = (alpha(p) as int32) * wide_alpha / 255;
+      let v = rgba(red(p), green(p), blue(p), a as uint32);
+      if (i0 as uint64) < WBUF0.len() { WBUF0[i0 as uint64] = v; } else { WBUF0.push(v); }
+      i0 += 1;
+    }
+    WW0 = sw; WH0 = sh; WE0 = e; WVALID0 = true;
+  }
+  else if s == 1 {
+    var i1: int64 = 0;
+    while i1 < n {
+      let p = SHADOW_BUF[i1 as uint64];
+      let a = (alpha(p) as int32) * wide_alpha / 255;
+      let v = rgba(red(p), green(p), blue(p), a as uint32);
+      if (i1 as uint64) < WBUF1.len() { WBUF1[i1 as uint64] = v; } else { WBUF1.push(v); }
+      i1 += 1;
+    }
+    WW1 = sw; WH1 = sh; WE1 = e; WVALID1 = true;
+  }
+  else if s == 2 {
+    var i2: int64 = 0;
+    while i2 < n {
+      let p = SHADOW_BUF[i2 as uint64];
+      let a = (alpha(p) as int32) * wide_alpha / 255;
+      let v = rgba(red(p), green(p), blue(p), a as uint32);
+      if (i2 as uint64) < WBUF2.len() { WBUF2[i2 as uint64] = v; } else { WBUF2.push(v); }
+      i2 += 1;
+    }
+    WW2 = sw; WH2 = sh; WE2 = e; WVALID2 = true;
+  }
+  else if true {
+    var i3: int64 = 0;
+    while i3 < n {
+      let p = SHADOW_BUF[i3 as uint64];
+      let a = (alpha(p) as int32) * wide_alpha / 255;
+      let v = rgba(red(p), green(p), blue(p), a as uint32);
+      if (i3 as uint64) < WBUF3.len() { WBUF3[i3 as uint64] = v; } else { WBUF3.push(v); }
+      i3 += 1;
+    }
+    WW3 = sw; WH3 = sh; WE3 = e; WVALID3 = true;
+  }
+}
+
+fn shadow_draw_wide(c: &mut Canvas, s: int32, x: int32, y: int32) {
+  var ww: int32 = 0; var wh: int32 = 0; var we: int32 = 0;
+  if s == 0 { ww = WW0; wh = WH0; we = WE0; }
+  else if s == 1 { ww = WW1; wh = WH1; we = WE1; }
+  else if s == 2 { ww = WW2; wh = WH2; we = WE2; }
+  else { ww = WW3; wh = WH3; we = WE3; }
+  if ww <= 0 || wh <= 0 { return; }
+  // the mask is half size, so it goes to the fb at twice its own size, centred on the same card
+  let dw = ww * 2;
+  let dh = wh * 2;
+  let dx = x - we * 2;
+  let dy = y - we * 2;
+  var xa = dx;
+  var xb = dx + dw;
+  if xa < c.cx0 { xa = c.cx0; }
+  if xb > c.cx1 { xb = c.cx1; }
+  var ya = dy;
+  var yb = dy + dh;
+  if ya < c.cy0 { ya = c.cy0; }
+  if yb > c.cy1 { yb = c.cy1; }
+  if xb <= xa || yb <= ya { return; }
+  if s == 0 { img::blit_rect_scaled(&WBUF0, ww as int64, wh as int64, dw as int64, dh as int64, (xa - dx) as int64, (ya - dy) as int64, (xb - xa) as int64, (yb - ya) as int64, xa as int64, ya as int64); }
+  else if s == 1 { img::blit_rect_scaled(&WBUF1, ww as int64, wh as int64, dw as int64, dh as int64, (xa - dx) as int64, (ya - dy) as int64, (xb - xa) as int64, (yb - ya) as int64, xa as int64, ya as int64); }
+  else if s == 2 { img::blit_rect_scaled(&WBUF2, ww as int64, wh as int64, dw as int64, dh as int64, (xa - dx) as int64, (ya - dy) as int64, (xb - xa) as int64, (yb - ya) as int64, xa as int64, ya as int64); }
+  else { img::blit_rect_scaled(&WBUF3, ww as int64, wh as int64, dw as int64, dh as int64, (xa - dx) as int64, (ya - dy) as int64, (xb - xa) as int64, (yb - ya) as int64, xa as int64, ya as int64); }
 }

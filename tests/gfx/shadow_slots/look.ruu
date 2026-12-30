@@ -1,0 +1,132 @@
+// look: how far a shadow is from the hand-rolled stack, in percent of pixels.
+//
+// The row's criterion for the two-draw look is a NUMBER, not an opinion: 4.22 percent of pixels differed
+// from the stack for two draws against 5.23 for one. This measures the same thing on this tree, on the
+// hero card at the geometry the app draws it, so a change to the shadow path can be judged against it.
+//
+// The band is the card plus enough margin to hold the whole shadow; every pixel of the band counts,
+// including the ones no shadow touches, which is why the number is comparable between rows of one run
+// and not to a percentage of some other crop.
+import gfx;
+
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
+extern "C" fn ruu_gfx_swap();
+
+const X0: int32 = 12;
+const X1: int32 = 1068;
+const Y0: int32 = 414;
+const Y1: int32 = 1050;
+
+fn stack_shadow(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, layers: int32) {
+  let grow: int32 = 6;
+  let a0: int32 = 20;
+  var i = layers;
+  while i > 0 {
+    let g = grow * i;
+    let a = a0 * (layers - i + 1) / layers;
+    gfx::fill_round_rect(c, x - g, y + i * 3, w + g * 2, h + g + i * 3, r + g, gfx::with_alpha(gfx::rgb(0, 0, 0), a as uint32));
+    i -= 1;
+  }
+}
+
+fn grab(c: &gfx::Canvas, into: &mut Vec<uint32>) {
+  into.clear();
+  var y: int32 = Y0;
+  while y < Y1 {
+    var x: int32 = X0;
+    while x < X1 {
+      into.push(gfx::px_get(c, x, y));
+      x += 1;
+    }
+    y += 1;
+  }
+}
+
+// differing pixels split by where the stack actually drew: a shadow that is only darker inside the
+// stack's own shadow is a strength difference, and a difference outside it would mean the instrument
+// or the blit is wrong.
+fn differ_inside(a: &Vec<uint32>, b: &Vec<uint32>, bg: uint32, want_inside: bool) -> int64 {
+  var n: int64 = 0;
+  var i: int64 = 0;
+  while i < a.len() as int64 {
+    let inside = a[i as uint64] != bg;
+    if inside == want_inside && a[i as uint64] != b[i as uint64] { n += 1; }
+    i += 1;
+  }
+  return n;
+}
+
+fn count_inside(a: &Vec<uint32>, bg: uint32) -> int64 {
+  var n: int64 = 0;
+  var i: int64 = 0;
+  while i < a.len() as int64 {
+    if a[i as uint64] != bg { n += 1; }
+    i += 1;
+  }
+  return n;
+}
+
+fn differ(a: &Vec<uint32>, b: &Vec<uint32>) -> int64 {
+  var n: int64 = 0;
+  var i: int64 = 0;
+  while i < a.len() as int64 {
+    if a[i as uint64] != b[i as uint64] { n += 1; }
+    i += 1;
+  }
+  return n;
+}
+
+fn main() {
+  var w: int32 = 0;
+  var h: int32 = 0;
+  unsafe { w = ruu_gfx_width() as int32; h = ruu_gfx_height() as int32; }
+  if w <= 0 || h <= 0 { w = 1080; h = 2400; }
+  let bg = gfx::rgb(241, 244, 250);
+  let x: int32 = 72;
+  let y: int32 = 454;
+  let cw: int32 = 936;
+  let chh: int32 = 535;
+  let rad: int32 = 40;
+  let blur: int32 = 20;
+  // the mask's strength, so the two shadows can be compared at matched darkness instead of comparing a
+  // 255-alpha mask against five 4..20-alpha layers, which differ everywhere for a reason that is not look
+  let sa: int32 = 56;
+  let mode = os::env("MODE") ?? "";
+  var c = gfx::new_canvas(w, h);
+  if mode == "stack" { gfx::clear(&mut c, bg); stack_shadow(&mut c, x, y, cw, chh, rad, 5); gfx::fill_round_rect(&mut c, x, y, cw, chh, rad, gfx::rgb(255, 255, 255)); unsafe { ruu_gfx_blit_rect(0, 0, w as int64, h as int64); ruu_gfx_swap(); }
+    print("rendered stack, card on top"); return; }
+  // the same two-draw with the card pushed right, so the wider layer's destination never goes negative:
+  // the difference between this and MODE=two is the whole of the clipping question
+  if mode == "twoin" { gfx::clear(&mut c, bg); gfx::shadow_round_rect_wide(&mut c, 400, y, 560, chh, rad, blur, gfx::rgb(0, 0, 0), 160, 90); unsafe { ruu_gfx_blit_rect(0, 0, w as int64, h as int64); ruu_gfx_swap(); } print("rendered twoin"); return; }
+  if mode == "twolight" { gfx::clear(&mut c, bg); gfx::shadow_set_strength(205); gfx::shadow_round_rect_wide(&mut c, x, y, cw, chh, rad, blur, gfx::rgb(0, 0, 0), 160, 90); gfx::fill_round_rect(&mut c, x, y, cw, chh, rad, gfx::rgb(255, 255, 255)); unsafe { ruu_gfx_blit_rect(0, 0, w as int64, h as int64); ruu_gfx_swap(); } print("rendered twolight"); return; }
+  if mode == "one" { gfx::clear(&mut c, bg); gfx::shadow_round_rect(&mut c, x, y, cw, chh, rad, blur, gfx::rgba(0, 0, 0, sa as uint32)); gfx::fill_round_rect(&mut c, x, y, cw, chh, rad, gfx::rgb(255, 255, 255)); unsafe { ruu_gfx_blit_rect(0, 0, w as int64, h as int64); ruu_gfx_swap(); }
+    print("rendered one alpha=" + to_string(sa)); return; }
+  if mode == "two" { gfx::clear(&mut c, bg); gfx::shadow_round_rect_wide(&mut c, x, y, cw, chh, rad, blur, gfx::rgb(0, 0, 0), 160, 90); gfx::fill_round_rect(&mut c, x, y, cw, chh, rad, gfx::rgb(255, 255, 255)); unsafe { ruu_gfx_blit_rect(0, 0, w as int64, h as int64); ruu_gfx_swap(); }
+    print("rendered two alpha=" + to_string(sa)); return; }
+  var a: Vec<uint32> = Vec::new();
+  var b: Vec<uint32> = Vec::new();
+  gfx::clear(&mut c, bg);
+  stack_shadow(&mut c, x, y, cw, chh, rad, 5);
+  grab(&c, &mut a);
+  let total = a.len() as int64;
+
+  gfx::clear(&mut c, bg);
+  gfx::shadow_round_rect(&mut c, x, y, cw, chh, rad, blur, gfx::rgba(0, 0, 0, sa as uint32));
+  grab(&c, &mut b);
+  let d1 = differ(&a, &b);
+  let o1 = differ_inside(&a, &b, bg, false);
+
+  gfx::clear(&mut c, bg);
+  gfx::shadow_round_rect_wide(&mut c, x, y, cw, chh, rad, blur, gfx::rgb(0, 0, 0), 160, 90);
+  grab(&c, &mut b);
+  let d2 = differ(&a, &b);
+  let o2 = differ_inside(&a, &b, bg, false);
+
+  let inside = count_inside(&a, bg);
+  print("look band=" + to_string(total) + " stack_ink=" + to_string(inside)
+    + " one_draw_diff=" + to_string(d1 * 10000 / total)
+    + " two_draw_diff=" + to_string(d2 * 10000 / total)
+    + " one_outside=" + to_string(o1) + " two_outside=" + to_string(o2) + " (in 1/100 of a percent)");
+}
