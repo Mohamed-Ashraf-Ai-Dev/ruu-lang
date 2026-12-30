@@ -134,6 +134,21 @@ if (checkOnly) {
 // reds, and so does a line here whose file has since got a row or has gone - an allowlist that has
 // stopped describing the directory is a list nobody re-read.
 const UNROWED_OK = new Map([
+  ['bindlocal_control_11169_drop.ruu', 'the build-push-drop half of bindlocal-11169-vec-dropped-control: it is the same program under a second name kept for the survey, and the flat row is declared on the other file'],
+
+  // The WITH-BINDING variants of the bindLocal site survey, 30 Dec. Each pairs with a row above and
+  // exists so the pair is in the tree: the row is declared on the variant that isolates the clone
+  // (the unread one, or the control with the binding removed), and these are the other half of the
+  // experiment. A row for each would be a second copy of a number already declared.
+  ['bindlocal_10952_tuple_destructure.ruu', 'the destructuring half of bindlocal-10952-tuple-destructure-control: it reads the same 1.00 block, so the row is declared on the control'],
+  ['bindlocal_11104_array_for.ruu', 'the for-over-array half of bindlocal-11104-array-for-control: same 2.00 blocks'],
+  ['bindlocal_11169_vec_for.ruu', 'the for-over-Vec half of vec-for-string-binding with the element READ: the row is declared on the unread variant, which is the one that separates the clone from the read'],
+  ['bindlocal_11896_match_binding.ruu', 'the catch-all match half of match-catchall-string-binding with the binding READ: the row is declared on the unread variant for the same reason'],
+  ['bindlocal_11918_match_tuple.ruu', 'the tuple-pattern match half of bindlocal-11918-tuple-match-control: same 2.00 blocks'],
+  ['bindlocal_14276_enum_payload.ruu', 'the enum-payload-binding half of bindlocal-14276-enum-payload-control: same 2.00 blocks'],
+  ['bindlocal_14316_option_binding.ruu', 'the optional-binding half of bindlocal-14316-optional-control: same 2.00 blocks'],
+  ['bindlocal_14393_tuple_match.ruu', 'the tuple-pattern-in-match fixture; it reaches both 11918 and 14393, and its number is the same 2.00 blocks bindlocal-11918-tuple-match-control declares'],
+
   ['absence_indexed_callee.ruu', 'control from the absence-branches work: a callee reached through a Vec index, used to show the summary cannot name it. Not a leak shape'],
   ['absence_method_receiver.ruu', 'control from the absence-branches work: a method call on a borrowed receiver, used to show the parameter escapes through the receiver'],
   ['bytesescape.ruu', 'four ways a bytes local escapes its block: the rows cover the allocation, this varies the escape path'],
