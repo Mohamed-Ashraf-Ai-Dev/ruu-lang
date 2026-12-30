@@ -549,8 +549,8 @@ function closureTailFresh(g, fn) {
 // read-only method call, so no element can be reachable from anywhere else when the walk runs.
 // A literal is refused on purpose: `"alpha"` is a static pointer and freeing it would be a crash in
 // the program, not a leak fixed.
-function onlyVecOwnedStringSafe(g, name, nodes, storeCopies = false) {
-  let mentions = 0, allowed = 0, ok = true;
+function onlyVecOwnedStringSafe(g, name, nodes, storeCopies = false, allowReturnSelf = false) {
+  let mentions = 0, allowed = 0, ok = true, why = null;
   const seen = new Set();
   const isV = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
   // A string local this body built, handed to this Vec exactly once and never mentioned again, is
@@ -579,6 +579,31 @@ function onlyVecOwnedStringSafe(g, name, nodes, storeCopies = false) {
     }
   };
   scan(nodes, new Set());
+  // A RETURN OF THE VEC ITSELF IS THE HAND-OVER, NOT AN ESCAPE: a callee that returns the Vec gives
+  // the buffer back with its elements still in it, and the caller is the one that frees them. Each
+  // such return is counted here and allowed once in the walk, and only when the caller asked this
+  // question about a callee it is about to arm (allowReturnSelf).
+  let returnSelves = 0;
+  {
+    const seenR = new Set();
+    const countR = (n) => {
+      if (!n || typeof n !== 'object' || seenR.has(n)) return;
+      seenR.add(n);
+      if (Array.isArray(n)) { for (const x of n) countR(x); return; }
+      if (n.type === 'Return' && n.value) {
+        // A return of the Vec can arrive wrapped: a Paren or a Move node around the Path is still the
+        // hand-over, and counting only the bare Path left returnSelves at zero and refused the shape.
+        let rv = n.value;
+        while (rv && (rv.type === 'Paren' || rv.type === 'Move')) rv = rv.expr ?? rv.value;
+        if (rv && rv.type === 'Path' && rv.segments && rv.segments.length === 1 && rv.segments[0] === name) returnSelves++;
+      }
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (v && typeof v === 'object') countR(v);
+      }
+    };
+    countR(nodes);
+  }
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
@@ -589,7 +614,7 @@ function onlyVecOwnedStringSafe(g, name, nodes, storeCopies = false) {
     // element free and the leak this predicate is about could not be closed. A closure that DOES
     // capture the local still refuses: it can outlive the block and read a slot after the walk.
     if (n.type === 'Closure') {
-      if ((n.captures ?? []).some((c) => c && c.name === name)) { ok = false; }
+      if ((n.captures ?? []).some((c) => c && c.name === name)) { ok = false; why = 'closure-captures'; }
       return;
     }
     if (VEC_DENY.has(n.type)) { ok = false; return; }
@@ -610,7 +635,7 @@ function onlyVecOwnedStringSafe(g, name, nodes, storeCopies = false) {
         // this program allocated even when the argument was a parameter, a field read or a local
         // with two mentions. Without the store rule this is the strict per-push proof, unchanged.
         if (storeCopies) { mentions++; allowed++; walk(a); return; }
-        if (!a || a.type === 'Path' || !freshStringValue(g, null, a, 0)) { ok = false; return; }
+        if (!a || a.type === 'Path' || !freshStringValue(g, null, a, 0)) { ok = false; why = 'push-arg-not-fresh:' + (a ? a.type : 'none'); return; }
         walk(a);
         return;
       }
@@ -634,14 +659,18 @@ function onlyVecOwnedStringSafe(g, name, nodes, storeCopies = false) {
     // exactly one string today - its segment - so counting the Path counts the same real uses and
     // drops only the non-uses; tests/vec-name/plain.ruu stays flat, which proves the push and the
     // length read are still counted.
-    if (isV(n)) { mentions++; return; }
+    if (isV(n)) {
+      mentions++;
+      if (allowReturnSelf && returnSelves > 0) { allowed++; returnSelves--; }
+      return;
+    }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
       if (typeof v !== 'string') walk(v);
     }
   };
   walk(nodes);
-  return { ok: ok && mentions === allowed };
+  return { ok: ok && mentions === allowed, mentions, allowed, why: why ?? (ok && mentions !== allowed ? 'mentions!=allowed' : null) };
 }
 
 function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ownedElems = false, ownedNames = null, gen = null, ownedStringFields = null) {
@@ -3802,6 +3831,66 @@ function freshStructReturn0(g, fnDecl, depth = 0, blockOnly = false) {
 // A call that hands back a Vec the caller owns. Every return is either a local this body built
 // with Vec::new() and never let out, or a call this same proof clears. Returns the rendered Vec
 // type, or null when it cannot be proven - and null means the caller keeps its leak.
+// DOES A CALLEE HAND ITS CALLER A VEC WHOSE ELEMENTS ARE BLOCKS THE CALLEE BUILT?
+//
+// A returned Vec's elements are this row's shape: the callee's block-end walk does not run (the Vec
+// leaves), so nothing is freed there and the elements travel with the buffer. The caller cannot arm
+// on "the callee returned a Vec" alone - a callee that pushed a parameter or a borrowed string hands
+// over a block the caller does not own, and freeing it is a double free rather than a leak.
+//
+// So the question is asked in the CALLEE's body, with the strict per-push proof (storeCopies false:
+// the store did not copy, because this Vec was never armed), and with the return of the Vec allowed
+// as the hand-over. If every push into it is a block the callee built and nothing else mentions it,
+// the caller may arm; one borrowed or parameter push and the answer is no, and the caller keeps the
+// leak instead of taking a block it does not own.
+function returnedVecStringElemsOwned(g, callInit) {
+  if (!callInit || callInit.type !== 'Call' || !callInit.callee || callInit.callee.type !== 'Path') return false;
+  const segs = callInit.callee.segments;
+  if (!Array.isArray(segs) || segs.length !== 1) return false;
+  const decl = g.fnByName?.get(segs[0]);
+  if (!decl) return false;
+  const body = decl.body;
+  if (!body || body.type !== 'Block') return false;
+  let returned = null;
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n) || returned) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return;
+    if (n.type === 'Return' && n.value && n.value.type === 'Path' && n.value.segments?.length === 1) returned = n.value.segments[0];
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(body);
+  if (!returned) return false;
+  // THE BUFFER HAS TO BE THE CALLEE'S OWN, and freshVecReturn is not the way to ask that here: it
+  // looks for a Let, and a Vec that is pushed into is declared with var. The declaration is found by
+  // name instead and its initialiser must be Vec::new(), which is the same fact freshVecReturn's
+  // local arm proves, asked of the node the body actually has.
+  const seenD = new Set();
+  let declaredFresh = false;
+  const findDecl = (n) => {
+    if (!n || typeof n !== 'object' || seenD.has(n) || declaredFresh) return;
+    seenD.add(n);
+    if (Array.isArray(n)) { for (const x of n) findDecl(x); return; }
+    if ((n.type === 'Let' || n.type === 'Var') && n.name === returned && n.init && n.init.type === 'Call'
+        && n.init.callee && n.init.callee.type === 'Path' && Array.isArray(n.init.callee.segments)
+        && n.init.callee.segments.join('::') === 'Vec::new') { declaredFresh = true; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') findDecl(v);
+    }
+  };
+  findDecl(body);
+  if (!declaredFresh) return false;
+  const _nodes = Array.isArray(body.stmts) ? body.stmts : [body];
+  const _pr = onlyVecOwnedStringSafe(g, returned, _nodes, false, true);
+  return _pr.ok;
+}
+
 function freshVecReturn(g, fnDecl, depth = 0) {
   if (!fnDecl || depth > 6) return null;
   if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return null;
@@ -4336,7 +4425,11 @@ function onlyOwnStoresAndVecReads(name, nodes, g, allowReturn = true, handoff = 
     // real uses and drops only the non-uses; tests/vec-own-name/plain.ruu stays flat, which proves the
     // stores and the reads are still counted. The `name` exclusion below stays: a declaration's own
     // name is a binding being introduced, and the label case is covered by it.
-    if (isV(n)) { mentions++; return; }
+    if (isV(n)) {
+      mentions++;
+      if (allowReturnSelf && returnSelves > 0) { allowed++; returnSelves--; }
+      return;
+    }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved') continue;
       if (k === 'name' && v === name && n.type !== 'Path') continue;
@@ -9708,8 +9801,18 @@ class FnGen {
       // this gate false for every map/filter result and the element free main had for them could
       // not fire at all - the dead arm this port exists to remove, one line over.
       const tyForElem = st.ty ?? st.init?.ty;
-      const stringElem = tyForElem && tyForElem.type === 'NamedType' && tyForElem.name === 'Vec' && Array.isArray(tyForElem.args) &&
-        tyForElem.args.length === 1 && tyForElem.args[0] && tyForElem.args[0].name === 'string';
+      // A LET BOUND TO A CALL CARRIES A RESOLVED TYPE, NOT A SYNTAX ONE: the initialiser's type is
+      // { k: 'named', name: 'Vec<string>' } where a written annotation is { type: 'NamedType', name:
+      // 'Vec', args: [...] }. Testing only the syntax shape made this gate false for every call
+      // initialiser, which is the same dead arm one layer down from the one this port removed.
+      const vecOfString = (t) => {
+        if (!t) return false;
+        if (t.type === 'NamedType') return t.name === 'Vec' && Array.isArray(t.args) && t.args.length === 1 && t.args[0] && t.args[0].name === 'string';
+        if (t.k === 'vec') { const e = t.elem; return !!e && (typeName(e) === 'string' || e.name === 'string'); }
+        if (t.k === 'named' && typeof t.name === 'string') return t.name === 'Vec<string>';
+        return false;
+      };
+      const stringElem = vecOfString(tyForElem);
       // THE COMBINED RULE. Two predicates were written for this free on two trees and each is
       // strict where the other is not: main's onlyVecOwnedStringSafe proves every pushed element is
       // a block this block built, and the branch's onlyVecSafe relies on the store-copy invariant
@@ -9731,7 +9834,8 @@ class FnGen {
       // arm above). A test passing through a dead arm is vacuity, so the gate reads the checker's
       // type off the initialiser, which is what main already does for the header and buffer.
       if (stringElem && !assignsName(st.name, tail ? [rest, tail] : rest)
-        && (isFreshVecNewInit(st.init) || isVecMapFilterInit(st.init) || this.isVecAliasRead(st.init))) {
+        && (isFreshVecNewInit(st.init) || isVecMapFilterInit(st.init) || this.isVecAliasRead(st.init)
+          || returnedVecStringElemsOwned(this.g, st.init))) {
         const elemProof = onlyVecOwnedStringSafe(this.g, st.name, tail ? [rest, tail] : rest, true);
         st.freeVecStringElemsAtEnd = elemProof.ok;
         // THE ARMING DECISION, PRINTED. A fixture for this rule has to be able to say that it reached

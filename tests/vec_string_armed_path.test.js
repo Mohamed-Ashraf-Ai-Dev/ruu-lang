@@ -14,6 +14,12 @@
 //     armed_local    flat  -> 1.00 block / 5.00 B an iteration   (the element the walk was freeing)
 //     armed_param    flat  -> flat                               (its temporary is freed elsewhere)
 //     armed_twice    1.00 / 5.00 -> 1.00 / 5.00                  (its leak is the local, not the slot)
+//   MUTATION C - returnedVecStringElemsOwned forced true, so the return side arms on nothing:
+//     armed_returned  flat  -> free(): double free detected   (its elements are static literals)
+//     ret_vec_borrowed 1.00 / 5.00 -> flat                     (it frees the CALLER's block - the
+//                                                               wrong free the strict proof exists
+//                                                               to refuse; it does not abort here only
+//                                                               because the caller's binding is vetoed)
 //   MUTATION B - ownElemForSlot returns the value unchanged, so the store stops copying:
 //     armed_param    flat  -> free(): double free detected
 //     armed_twice    1.00 / 5.00 -> free(): double free detected
@@ -39,6 +45,11 @@ const ROWS = [
   { f: 'armed_param', armed: true, blocksPer: 0, bytesPer: 0, ans: (n) => `done ${n} ${n}`, note: 'a fresh call-result string pushed in the callee: armed and flat, but flat with the arming off too - its temporary is freed by the call-site rule' },
   { f: 'armed_twice', armed: true, blocksPer: 1, bytesPer: 5, ans: (n) => `done ${n} ${2 * n}`, note: 'the same local pushed twice: the store copies the second push, the walk frees both copies, and the 5.00 B left is the local itself' },
   { f: 'armed_returned', armed: false, blocksPer: 0, bytesPer: 0, ans: (n) => `done ${n} ${2 * n}`, note: 'a Vec RETURNED from a callee: not armed, because its own block never walked its slots, so its pushes never copied' },
+  // THE RETURN SIDE: the ownership is decided in the CALLEE's body, while the elements are still the
+  // callee's. A callee that walked its slots on the way out would free them and hand the caller a
+  // buffer of dangling pointers, so the rule is a proof about the callee, not a free in it.
+  { f: 'ret_vec_built', armed: true, blocksPer: 0, bytesPer: 0, ans: (n) => `done ${n} ${n}`, note: 'a callee returns a Vec<string> whose push was a block IT built (mk(i)): the caller arms on that proof and frees the element - was 1.00 block / 5.00 B an iteration' },
+  { f: 'ret_vec_borrowed', armed: false, blocksPer: 1, bytesPer: 5, ans: (n) => `done ${n} ${n}`, note: 'THE BORROWED CASE: the callee pushes a string the CALLER owns and returns the Vec. Not armed - the caller keeps the leak rather than freeing a block it does not own, and forcing the proof true here is the mutation that double-frees armed_returned' },
 ];
 
 test('the element free is armed where it should be, and the shape reaches it', { skip: !ZIG && 'RUU_ZIG is unset', timeout: 900000 }, () => {
