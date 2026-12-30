@@ -101,3 +101,18 @@ MATRIX.md and the summary split REFUSED cells by the first refusal the backend r
 std/native call (`no function is compiled for ...`, `native '...' is not in the ... backend`) versus a
 missing language feature. The backend stops at the first error, so a program counted under std/native
 might also need a feature later; the split is an upper bound on "refused for one missing native".
+
+## What `results.json` covers
+
+`results.json` is a snapshot, not a live index. Nothing in CI regenerates or commits it: the
+conformance job runs `node conformance/run.js` and its artifact is the matrix line, so the committed
+file records whichever programs existed when a human last ran it.
+
+As committed it records 231 programs and `conformance/programs/` holds 291. The 78 it does not cover
+are listed in `conformance/UNCOVERED.md`; every one of them has since been run on the js column and
+passed, so that list is a record of what the index misses, not a list of known failures. Before
+reading a green line as coverage of the directory, read it as coverage of the 231.
+
+The repair is one of two things, not a hand-built file: CI writes and commits `results.json` as part of
+the run, or the runner refuses to report over an index that does not cover the programs on disk. An
+index only a human can regenerate will always be stale.
