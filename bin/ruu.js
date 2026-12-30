@@ -4,7 +4,7 @@
 // else exits non-zero instead of pretending.
 
 import { readFileSync, writeSync, writeFileSync, mkdirSync, chmodSync, existsSync, statSync } from 'node:fs';
-import { join, dirname, resolve, basename, relative } from 'node:path';
+import { join, dirname, resolve, basename, relative, isAbsolute } from 'node:path';
 import { runTestsFile, loadFile, Trap, CheckFailed, MissingMain, setFsRoot, setNetAllow, setCaps, setProgramArgs, ProgramExit, pipeSink } from '../compiler/interpreter/interpreter.js';
 import { runIrFile, compileFileToIr } from '../compiler/ir/run.js';
 import { printIr } from '../compiler/ir/print.js';
@@ -151,7 +151,7 @@ const FLAGS = {
     '--fs-root', '--cap', '--net-allow', '--module-root', '--registry', '--rev', '--name', '--port',
     '--package', '--icon', '--permission', '--type', '--keystore', '--key-alias', '--keystore-pass-file',
     '--version-code', '--version-name', '--cn', '--alias', '--test-steps', '--test-timeout-ms',
-    '--links', '--queries', '--soft-input'],
+    '--links', '--queries', '--soft-input', '--c', '--symbols', '--symbol'],
   // exact spellings that carry their value in the flag itself
   literal: ['--emit-ir=raw'],
 };
@@ -456,8 +456,30 @@ async function capabilityErrors(file, modules) {
 
 try {
   if (cmd === 'add') {
-    if (!file) usage();
     const root = findProjectRoot(process.cwd());
+    // --c: one command that adds an existing C library. The library is the positional argument
+    // (a name or the path of a .a), the symbols come from --symbols=<file> or repeated
+    // --symbol='name: ret(types)'. Everything it does is written down in ruu.json, so a later
+    // build needs no flags.
+    const cLib = flagValue('--c');
+    if (cLib !== null) {
+      const { addCLibrary } = await import('../compiler/package/cbind.js');
+      const binding = flagValue('--symbols');
+      const symbols = argv.filter((a) => a.startsWith('--symbol=')).map((a) => a.slice(9));
+      if (binding === null && !symbols.length) {
+        console.error("ruu add --c: name the symbols to bind, with --symbols=<file> or --symbol='crc32: uint64(crc: uint64, buf: bytes(len), len: uint32)'");
+        console.error('  a binding file has one line per symbol: "zlibVersion: borrowed string()". See docs/NATIVE.md.');
+        process.exit(2);
+      }
+      try {
+        addCLibrary(root, cLib, { binding, symbols, name: flagValue('--name'), log: (m) => console.log(m) });
+      } catch (e) {
+        if (e instanceof PackageError) { console.error(`ruu add --c: ${e.message}`); for (const n of e.notes ?? []) console.error(`  ${n}`); process.exit(1); }
+        throw e;
+      }
+      await exitAfterDrain(0);
+    }
+    if (!file) usage();
     if (!root) {
       console.error('ruu add: no ruu.json here or in a parent directory');
       process.exit(1);
@@ -804,6 +826,21 @@ try {
     }
     const link = argv.filter((a) => a.startsWith('--link=')).map((a) => a.slice(7));
     if (link.some((l) => !l)) { console.error('ruu build: --link needs a path, as --link=<library.a>'); process.exit(2); }
+    // The project's own declared archives, after the flags: 'ruu add --c' writes them here so a
+    // build needs no --link at all. A relative entry is resolved against the project root, which
+    // is where the manifest that names it lives.
+    {
+      const projRoot = findProjectRoot(dirname(resolve(file)));
+      if (projRoot) {
+        const { readManifest } = await import('../compiler/package/manifest.js');
+        let m = null;
+        try { m = readManifest(projRoot, { required: false }); } catch (e) {
+          if (e instanceof PackageError) { console.error(`ruu build: ${e.message}`); process.exit(1); }
+          throw e;
+        }
+        for (const l of m?.link ?? []) link.push(isAbsolute(l) ? l : resolve(projRoot, l));
+      }
+    }
     if (link.length && backend.id !== 'llvm') { console.error(`ruu build: --link applies to --backend=llvm only (the ${backend.id} backend cannot link C libraries)`); process.exit(2); }
     const artifact = backend.emit(optimized, { link, target, jniClass, androidGfx: flags.has('--android-gfx'), fsRoot, fsOpen, netAllow: netAllowList(), caps: capList(), mode, lto, title: basename(file).replace(/\.ruu$/, '') });
     const outDir = flagValue('--out') ?? 'build';

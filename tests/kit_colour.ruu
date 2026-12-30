@@ -1,0 +1,27 @@
+import kit;
+
+// Colours are 24-bit 0xRRGGBB in an int64, and a hex literal in that position is accepted and
+// equal to its decimal spelling. Written down because a hand-computed decimal is how a colour
+// turned into the wrong colour: 0x21005D typed as 2160733 drew green instead of dark purple.
+fn ink(c: int64) -> int64 { return c; }
+
+fn test_hex_equals_decimal() {
+  assert ink(0x21005D) == 2162781, "0x21005D is 2162781";
+  assert ink(0x6750A4) == 6770852, "the Material primary";
+  assert ink(0xFFFFFF) == 16777215, "white";
+  assert ink(0x000000) == 0, "black";
+}
+
+fn test_every_channel() {
+  // one channel at a time, so a swapped pair cannot pass
+  assert ink(0xFF0000) == 16711680, "red";
+  assert ink(0x00FF00) == 65280, "green";
+  assert ink(0x0000FF) == 255, "blue";
+}
+
+fn test_a_colour_parameter_takes_a_literal() {
+  // the shape every kit call has: a parameter typed int64, called with 0xRRGGBB
+  var c = kit::leaf("x", kit::hug(), kit::hug());
+  c.fg = 0x49454F;
+  assert c.fg == 4801871, "on-surface-variant";
+}

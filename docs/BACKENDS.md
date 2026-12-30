@@ -224,12 +224,16 @@ report honestly when none of them exists.
 
 ### What it refuses, and why
 
+`core::clone` of an optional that holds an aggregate used to be refused here on llvm and wasm. It
+builds and prints on all four backends since 29 December 2026; the deep clone gives the optional its
+own box with the payload cloned into it, and null stays null. `tests/optional_clone/` holds the
+fixtures that would catch a shallow copy handing back an alias.
+
 - a `Vec` or a fixed array of int128/uint128. A 128-bit value inside a struct, tuple, enum
   payload or optional is lowered: its slot holds a pointer to a 16-byte cell the aggregate
   owns, and a clone copies the cell;
-- `core::clone` of an optional that holds an aggregate, and a closure that captures a
-  shielded local. A closure can capture a 128-bit local or parameter, by reference or with
-  `move`: the capture cell is 16 bytes;
+- a closure that captures a shielded local. A closure can capture a 128-bit local or
+  parameter, by reference or with `move`: the capture cell is 16 bytes;
 - on the Android target, `os::exit` (the program is a library inside an app);
 - standard-library calls the backend has no lowering for: refused with a located diagnostic
   naming the call.
@@ -404,6 +408,16 @@ that comparison.
 Generated code allocates through `ruu_rt_alloc` rather than calling libc malloc
 directly, so the same `program.ll` assembles on 64-bit native targets and on wasm32,
 where libc's malloc takes a 32-bit size.
+
+On a wasm build with `RUU_WASM_GC=1` the allocator is an arena with a free list and `free`
+is renamed to it. Two consequences for anyone reading a result from that configuration.
+A double free does not abort there: it puts one block on the free list twice and hands the
+same address to two live objects, so a wrong ownership decision shows up as silent aliasing
+rather than as a crash, and "no abort" does not mean "no bug". And the rename is placed
+after the allocator's own function bodies on purpose, because the fallback that hands a
+foreign pointer (a static string) to libc `free` would otherwise recurse into itself;
+`tests/gc_free_define_order.test.js` pins that order. Neither effect is visible in a native
+build, which is where every row in this repository is measured.
 
 ### Proof
 

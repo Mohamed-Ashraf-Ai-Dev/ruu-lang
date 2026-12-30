@@ -1,0 +1,29 @@
+{
+  "captured_head": "ba188fd4",
+  "device_run": 52564559824,
+  "device_png_sha256": "860d16280e63ae833929ed0b9d0a4a635c14caa8f449b9bdc299f653a23b1878",
+  "device_png_sha256_note": "informational only, never asserted: the timing caption inside the frame differs between two runs at the same head, so the file is not reproducible byte for byte - this capture (run 52564559824) is one of them. The shaped band below is what is pinned.",
+  "device_band_mask_sha256": "cf003d45131a5273f585c88e8493e937a3fb0aa653de65237f230046f1307475",
+  "app_sha256": "65150b7c030b8fe39efbadd1d28d228ef05e5b298f1d39743fef53dd7ff90f39",
+  "font_sha256": "ca1d39d8e8774fc93fa0055275348c126da53a123eb53d036d79954eb52447ec",
+  "host_png_sha256": "a628bf63576cbe67d64871935ca35b267af49d5a07446b716b348de3bd52d6f7",
+  "canvas": [
+    1080,
+    1200
+  ],
+  "band": [
+    0,
+    700
+  ],
+  "cell": 4,
+  "pair": {
+    "tolerance": 0,
+    "ceiling": 0,
+    "cells_diff": 0,
+    "max_cell_diff": 0,
+    "over_tolerance": 0,
+    "structural": 0,
+    "ink_host": 14387,
+    "ink_device": 14387
+  }
+}

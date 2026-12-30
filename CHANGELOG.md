@@ -4,6 +4,45 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased
 
+- **A type can be walked by `for`.** A struct or enum with a method `fn iter(&self) -> iter::Iter<T>`
+  can be used as `for x in v`, and the collection is still usable after the loop, which is what a
+  `Vec`, a string, bytes and a range already do. The loop becomes `for x in v.iter()`, so no new
+  syntax, no new trait and no backend work: the existing `iter::Iter` loop does the walking, and the
+  type decides the order it yields. A type with no `iter` method is refused with the same
+  "cannot iterate over ..." (E0214) it gave before.
+- **A type can define `==` and `!=`.** `impl Eq for V { fn eq(self, o: V) -> bool { ... } }` makes
+  `a == b` mean `a.eq(b)` and `a != b` mean `!(a.eq(b))`, so a type whose equality is its own rule -
+  a complex number kept normalised, a money type that rounds to the cent, a string compared without
+  case - can say so, and `!=` stays the negation of the same call rather than a second method. A
+  struct with no impl is compared structurally, field by field, as before, so nothing that compiled
+  changes meaning. The method must answer for every pair of values, because a `==` that can trap is
+  unusable in a match arm; a type that implements `Eq` is asserting its equality is an equivalence
+  relation, which a collection keyed by equality may assume. `impl Eq` on a primitive is refused with
+  its own code (E0247): equality on an `int64` is its value.
+- **A type can define `+`, `-`, `*`, `/` and `%`.** `impl Add for V { fn add(self, o: V) -> V }` makes `a + b` mean
+  `a.add(b)`, and `impl Sub for V` does the same for `a - b`. Before this, `impl Add for V` was refused with "unknown trait 'Add'" (E0101) and the
+  operator with "operator '+' cannot be applied to V and V" (E0201), so a complex number, a matrix, a
+  money type or a fixed-point type could only be written as `add(a, b)`. Measured on the interpreter,
+  `js`, `llvm` and `wasm`: (3+4i) + (1-2i) prints 4 and 2 - the answer a reader checks in his head.
+  No backend changed: the operator is rewritten into the method call in the checker, the way named
+  arguments are, so the four backends run it without knowing operators can be overloaded. Built-in
+  arithmetic, string concatenation and comparison are unchanged, which is the differential that
+  proves no built-in operator moved. `/` returns `Self` like the others and what its own zero means
+  is the type's contract; a type that cannot answer a zero divisor must trap with a position, never
+  return a sentinel - measured: (3+4i) / (1-2i) is -1+2i on all four backends, and dividing by 0+0i
+  traps as `[divzero] division by zero` at the position inside the impl.
+
+- **A worker can carry owned data.** `concurrent::spawn_vec_int64(worker, v)` starts a top-level
+  `fn(Vec<int64>) -> int64` with a COPY of the Vec: the worker pushes to its own block and the
+  caller's Vec is unchanged, so the two cannot race over one buffer. Before this a worker could only
+  be handed a scalar - the call was refused with "worker must be a top-level fn(int64) -> int64" and
+  "expected int64, found Vec<int64>". Measured on the interpreter, `js` and `llvm`: a two-element Vec
+  gives 3 (the worker's copy after its push) and 2 (the caller's Vec, unchanged); with the clone
+  removed from the `llvm` path the same program gives 3 and 3, which is why the second number is the
+  assertion. `wasm` refuses the call by name, because it has no native threads. A handle cannot
+  travel: a `Vec<MutexInt64>` payload is refused with a sentence naming the handle and pointing at
+  `clone_mutex`, a channel endpoint, or owned data instead.
+
 - **A `move` closure can capture a concurrency handle.** `let f = move || concurrent::mutex_update(&m,
   bump);` now compiles and shares the one lock: a `move` closure owns a copy of each capture, so the
   handle it holds is the same lock, queue or cell, and calling it twice is two uses of one handle.

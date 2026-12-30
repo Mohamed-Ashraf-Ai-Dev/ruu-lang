@@ -53,3 +53,6 @@ leak-gate-*.json
 
 # A model placed for the Android build is fetched, not committed
 examples/android-llm/assets/
+
+# the site builder writes <project>/dist; a build is published by .github/workflows/pages.yml, not committed
+examples/site/*/dist/

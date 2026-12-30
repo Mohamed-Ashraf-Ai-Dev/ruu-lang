@@ -1,0 +1,61 @@
+// Two checks on the bold faces, before any of it is wired into the kit.
+// 1. Ruu's own TrueType reader parses both subsets.
+// 2. Every codepoint of a real Arabic string, marks included, resolves to a glyph in the bold
+//    face exactly as it does in the regular one - the cmap is what the shaper reads, so a mark
+//    that has no glyph is a mark that cannot be placed.
+import ttf;
+import font_plex_bold;
+import font_data_bold;
+import font_data;
+
+fn join(v: &Vec<string>) -> string {
+  var s = "";
+  var i: uint64 = 0;
+  while i < v.len() {
+    s = s + v[i];
+    i += 1;
+  }
+  return s;
+}
+
+fn face(chunks: &Vec<string>) -> ttf::Font {
+  var raw = binary::zero(0);
+  match binary::base64_decode(join(chunks)) {
+    Ok(b) => { raw = b; }
+    Err(e) => { }
+  }
+  return ttf::parse(raw);
+}
+
+fn main() {
+  let reg = face(&font_data::font_b64());
+  let bold = face(&font_data_bold::font_b64());
+  print("regular ok=" + to_string(reg.ok) + " glyphs=" + to_string(reg.num_glyphs));
+  print("bold    ok=" + to_string(bold.ok) + " glyphs=" + to_string(bold.num_glyphs));
+  // Every codepoint the regular face can draw in the Arabic blocks, marks included: does the bold
+  // face have a glyph for it too? A mark with no glyph is a mark the shaper cannot place.
+  var total: int64 = 0;
+  var both: int64 = 0;
+  var bold_missing: int64 = 0;
+  var cp: int64 = 0x0600;
+  while cp <= 0x06FF {
+    let gr = ttf::glyph_id(&reg, cp);
+    if gr != 0 {
+      total += 1;
+      let gb = ttf::glyph_id(&bold, cp);
+      if gb != 0 { both += 1; } else { bold_missing += 1; }
+    }
+    cp += 1;
+  }
+  var cp2: int64 = 0xFE70;
+  while cp2 <= 0xFEFF {
+    let gr = ttf::glyph_id(&reg, cp2);
+    if gr != 0 {
+      total += 1;
+      let gb = ttf::glyph_id(&bold, cp2);
+      if gb != 0 { both += 1; } else { bold_missing += 1; }
+    }
+    cp2 += 1;
+  }
+  print("regular_covered=" + to_string(total) + " both=" + to_string(both) + " bold_missing=" + to_string(bold_missing));
+}

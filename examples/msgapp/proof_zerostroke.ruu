@@ -1,0 +1,85 @@
+// A fixed scene with no dynamic content, so a render can be compared byte for byte before and
+// after a kit change: a card, a filled button and a label, all with no border.
+import gfx;
+import comp;
+import kit;
+import kitdraw;
+import kittext;
+import kitfaces;
+import font_plex;
+import font_data;
+import font_plex_bold;
+import font_data_bold;
+
+fn main() {
+  var dummy = kit::box_col(0, kit::pad(0));
+  var titles: Vec<string> = Vec::new();
+  titles.push("x");
+  let fk = kitfaces::build3(font_plex::font_b64(), font_data::font_b64(), font_plex_bold::font_b64(), font_data_bold::font_b64(), &dummy, &dummy, &titles, 48, 42, 60, 54);
+  kittext::set_current(&fk.m);
+  var col = kit::box_col(12, kit::pad(24));
+  var card = kit::card(kit::leaf("ثابت", kit::fill(1), kit::hug()), 16, 2);
+  card.bg = 0xFFFFFF;
+  kit::add(&mut col, card);
+  // the same scene again, this time with a border on the card and on the button
+  var col2 = kit::box_col(12, kit::pad(24));
+  var card2 = kit::card(kit::leaf("ثابت", kit::fill(1), kit::hug()), 16, 2);
+  card2.bg = 0xFFFFFF;
+  card2 = kit::outline(card2, 3, 0x79747E);
+  kit::add(&mut col2, card2);
+  var btn2 = kit::widget(kit::leaf("زر", kit::fill(1), kit::hug()), 6, 0xFFFFFF, 0x6750A4);
+  btn2.radius = 24;
+  btn2.pad = kit::pad(12);
+  btn2 = kit::outline(btn2, 3, 0x6750A4);
+  kit::add(&mut col2, btn2);
+  var btn = kit::widget(kit::leaf("زر", kit::fill(1), kit::hug()), 5, 0x6750A4, 0xFFFFFF);
+  btn.radius = 24;
+  btn.pad = kit::pad(12);
+  kit::add(&mut col, btn);
+  kittext::layout(&mut col, 360, 400, &fk.m);
+  var c = gfx::new_canvas(360, 400);
+  gfx::clear(&mut c, gfx::rgb(247, 242, 250));
+  let imgs: Vec<comp::Img> = Vec::new();
+  kitdraw::draw(&col, &mut c, &imgs);
+  match fs::write_text("/tmp/shots2/zerostroke.ppm", gfx::ppm(&c)) {
+    Ok(_) => { print("wrote"); }
+    Err(e) => { print("fail " + e.code); }
+  }
+  // the mark test: the same Arabic string with a shadda, a damma and a tanween, regular above and
+  // bold below at the same size, so a mark that moves shows as a mark in a different place.
+  var marks = kit::box_col(10, kit::pad(24));
+  var r1 = kit::leaf("مُحَمَّدٌ أَحْمَد — رو", kit::hug(), kit::hug());
+  r1.fg = 0x1D1B20;
+  kit::add(&mut marks, r1);
+  var r2 = kit::leaf("مُحَمَّدٌ أَحْمَد — رو", kit::hug(), kit::hug());
+  r2.fg = 0x1D1B20;
+  r2.bold = true;
+  kit::add(&mut marks, r2);
+  // a second sample with the marks Quranic text carries: a sukun, a shadda over a fatha, and a
+  // superscript alef. If a table we dropped was placing marks, this is where it shows.
+  var q1 = kit::leaf("بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ", kit::hug(), kit::hug());
+  q1.fg = 0x1D1B20;
+  kit::add(&mut marks, q1);
+  var q2 = kit::leaf("بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ", kit::hug(), kit::hug());
+  q2.fg = 0x1D1B20;
+  q2.bold = true;
+  kit::add(&mut marks, q2);
+  kittext::layout(&mut marks, 600, 320, &fk.m);
+  var c3 = gfx::new_canvas(600, 320);
+  gfx::clear(&mut c3, gfx::rgb(255, 255, 255));
+  kitdraw::draw(&marks, &mut c3, &imgs);
+  match fs::write_text("/tmp/shots2/marks.ppm", gfx::ppm(&c3)) {
+    Ok(_) => { print("wrote marks"); }
+    Err(e) => { print("fail " + e.code); }
+  }
+
+  // the bordered scene, drawn with the same code path
+  kittext::layout(&mut col2, 360, 400, &fk.m);
+  var c2 = gfx::new_canvas(360, 400);
+  gfx::clear(&mut c2, gfx::rgb(247, 242, 250));
+  kitdraw::draw(&col2, &mut c2, &imgs);
+  match fs::write_text("/tmp/shots2/stroke.ppm", gfx::ppm(&c2)) {
+    Ok(_) => { print("wrote stroke"); }
+    Err(e) => { print("fail " + e.code); }
+  }
+}

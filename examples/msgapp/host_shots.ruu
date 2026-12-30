@@ -1,0 +1,44 @@
+// Renders the three screens to PPM on the host, from this device's real state: the identity
+// that exists, the friends that were added, the messages that decrypt.
+import gfx;
+import comp;
+import kit;
+import kitdraw;
+import msgcore;
+import ui;
+import kittext;
+import kitfaces;
+import font_plex;
+import font_data;
+import font_plex_bold;
+import font_data_bold;
+
+fn shot(b: &mut kit::Box, w: int64, h: int64, m: &kittext::Metrics, path: string) {
+  kittext::layout(b, w, h, m);
+  var c = gfx::new_canvas(w as int32, h as int32);
+  gfx::clear(&mut c, gfx::rgb(247, 242, 250));
+  let imgs: Vec<comp::Img> = Vec::new();
+  kitdraw::draw(b, &mut c, &imgs);
+  match fs::write_text(path, gfx::ppm(&c)) {
+    Ok(_) => { print("wrote " + path); }
+    Err(e) => { print("failed " + path + " " + e.code); }
+  }
+}
+
+fn main() {
+  // The faces the app draws with: IBM Plex Sans for Latin, Amiri for Arabic, both embedded.
+  var dummy = kit::box_col(0, kit::pad(0));
+  var titles: Vec<string> = Vec::new();
+  titles.push("رو");
+  let fk = kitfaces::build3(font_plex::font_b64(), font_data::font_b64(), font_plex_bold::font_b64(), font_data_bold::font_b64(), &dummy, &dummy, &titles, 66, 48, 84, 72);
+  kittext::set_current(&fk.m);
+  print("fonts ok=" + to_string(fk.ok) + " rtl=" + to_string(kittext::current_rtl_ok()) + " bold=" + to_string(fk.m.has_bold));
+  let u = ui::open(1080, 2400);
+  var s1 = ui::screen_identity(&u, &fk.m);
+  shot(&mut s1, 1080, 2400, &fk.m, "/tmp/shots2/identity.ppm");
+  var s2 = ui::screen_friends(&u, &fk.m, "عبد الرحمن محمد الششتاوي");
+  shot(&mut s2, 1080, 2400, &fk.m, "/tmp/shots2/friends.ppm");
+  var s3 = ui::screen_chat(&u, &fk.m, "عبد الرحمن محمد الششتاوي", "");
+  shot(&mut s3, 1080, 2400, &fk.m, "/tmp/shots2/chat.ppm");
+  print("done");
+}

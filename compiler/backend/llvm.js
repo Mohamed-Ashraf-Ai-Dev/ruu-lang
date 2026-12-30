@@ -8156,13 +8156,23 @@ export class Generator {
 
   // Renders one slot of a value: how a field, payload or element becomes a string.
   tosSlot(f, ptrText, offset, ty) {
-    if (ty && ty.k === 'unit') return this.stringGlobal('()'); // the payload of Ok(()) has no slot
-    if (ty && ty.k === 'never') return this.stringGlobal('never'); // uninhabited: the variant holding it can never exist
+    if (ty && ty.k === 'unit') return { text: this.stringGlobal('()'), owned: false }; // the payload of Ok(()) has no slot
+    if (ty && ty.k === 'never') return { text: this.stringGlobal('never'), owned: false }; // uninhabited: the variant holding it can never exist
     const lty = llvmType(ty);
     const addr = slotAddr(f, ptrText, offset, ty);
     const val = f.reg();
     f.ins(`  ${val} = load ${lty}, ptr ${addr}`);
-    return this.tosValue(f, val, lty, ty);
+    return { text: this.tosValue(f, val, lty, ty), owned: this.tosValueOwned(lty, ty) };
+  }
+
+  // What tosValue hands back: the value's own pointer (a string field, a secure_id) or a block it
+  // built. A built block is the chain's to free - nothing else holds it - and a borrowed one is the
+  // value's, so freeing it here is a double free. Read off the same ladder tosValue walks.
+  tosValueOwned(lty, ty) {
+    if (lty !== 'ptr') return true; // every scalar arm formats into a fresh block
+    const tn = typeName(ty);
+    if (tn === 'string' || tn === 'secure_id') return false;
+    return true; // bytes to hex, opt, vec, dec, and the struct/enum/tuple/array helpers all build
   }
 
   tosValue(f, valText, lty, ty) {
@@ -8226,14 +8236,23 @@ export class Generator {
   }
 
   concatChain(f, parts) {
-    let acc = null, accIsConcat = false;
+    // A part is either a literal (a global, borrowed) or { text, owned } from tosSlot. The chain
+    // frees every owned part once the concat that consumed it has copied it, and every concat
+    // result once the next concat has copied that: a field's to_string used to be allocated inside
+    // the helper and left to nobody, which is what made `to_string(P { a: 7, b: 8 })` leak two
+    // blocks a call before the returned string was even considered.
+    let acc = null, accOwned = false;
     for (const p of parts) {
-      const operand = typeof p === 'string' && p.startsWith('@lit:') ? this.stringGlobal(p.slice(5)) : p;
-      if (acc === null) { acc = operand; continue; }
+      const operand = typeof p === 'string'
+        ? (p.startsWith('@lit:') ? this.stringGlobal(p.slice(5)) : p)
+        : p.text;
+      const owned = typeof p === 'string' ? false : !!p.owned;
+      if (acc === null) { acc = operand; accOwned = owned; continue; }
       const r = f.reg();
       f.ins(`  ${r} = call ptr @ruu_rt_concat(ptr ${acc}, ptr ${operand})`);
-      if (accIsConcat) f.ins(`  call void @ruu_rt_free(ptr ${acc})`); // a previous concat result, private to this chain
-      acc = r; accIsConcat = true;
+      if (accOwned) f.ins(`  call void @ruu_rt_free(ptr ${acc})`); // a previous concat result or field block, private to this chain
+      if (owned) f.ins(`  call void @ruu_rt_free(ptr ${operand})`);
+      acc = r; accOwned = true;
     }
     // A CHAIN OF ONE PART BUILT NOTHING, so it must hand back a copy rather than the literal itself.
     // The caller marks a tos result fresh and a consumer frees it, and a single-part chain's "result"
@@ -8242,12 +8261,29 @@ export class Generator {
     // (`to_string(E::A)`, a variant with no payloads, is exactly this shape) - it aborted at 308ee5cc
     // and passes with this line. A dup keeps the contract the call site relies on - every tos helper
     // hands back a block - without adding a concat for a string that has nothing to join.
-    if (!accIsConcat) {
+    // THE PREDICATE IS accOwned, NOT THE OLD accIsConcat. This commit renamed the accumulator's
+    // "is it a concat" flag to "is it a block we own" and main grew this block in between, still
+    // reading the old name: the merge kept both and the generator threw `accIsConcat is not defined`
+    // on the FIRST struct to_string it was asked to build, while the pre-send ownership check passed
+    // because no row in its set formats a struct. accOwned is also the truer test of the two: a
+    // single-part chain hands back a literal (not owned, so dup it) or a block this chain owns
+    // (owned, so hand it back rather than copy it and leak the original). With tosChain padding a
+    // singleton to two parts no tos helper reaches this line at all; it stays for a direct caller.
+    if (!accOwned) {
       const dup = f.reg();
       f.ins(`  ${dup} = call ptr @ruu_rt_str_dup(ptr ${acc})`);
       return dup;
     }
     return acc;
+  }
+
+  // The to_string contract is a block the caller owns. A chain of one part is that part itself,
+  // and for a struct with no fields or a variant with no payload that part is a global literal:
+  // `to_string(Z { })` handed back the address of @.str, which nothing frees today only because
+  // the reads-only proof refuses `let s = to_string(z)`. One empty part makes the concat real, so
+  // the result is a block either way and the text is unchanged.
+  tosChain(f, parts) {
+    return this.concatChain(f, parts.length === 1 ? [...parts, '@lit:'] : parts);
   }
 
   makeTos(fname, ty) {
@@ -8268,8 +8304,19 @@ export class Generator {
         parts.push(this.tosSlot(f, '%v', i, field.ty));
         if (i !== info.fields.length - 1) parts.push('@lit:, ');
       });
+      // THE BRACE IS PUSHED AFTER THE LOOP, WHICH IS MAIN'S 69f19c4e AND NOT THIS COMMIT'S
+      // CONDITIONAL ONE. The two render identically - `Z {  }` for an empty struct, `Name { a: 1 }`
+      // for one field - so this is not a decision about text; it is a decision about where the rule
+      // lives. Main states it once, as "the closing brace is part of the rendering, not part of the
+      // last field", and the empty case then falls out of the general rule with no special case at
+      // all. This commit's own version put the brace inside the loop for non-empty structs and added
+      // a zero-field branch for the empty one, which is the same text written in two places that can
+      // drift apart. The zero-field branch is dropped here because the line above already pushes the
+      // brace for it. What survives from this commit is tosChain: the parts list is now never a
+      // single element for a struct, but the shapes that can still be a singleton - and any future
+      // one - get a real block instead of a pointer into the constant pool.
       parts.push('@lit: }');
-      const out = this.concatChain(f, parts);
+      const out = this.tosChain(f, parts);
       f.ins(`  ret ptr ${out}`);
       this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
       return;
@@ -8299,7 +8346,7 @@ export class Generator {
             parts.push(`@lit:${i === variant.types.length - 1 ? ')' : ', '}`);
           });
         }
-        const out = this.concatChain(f, parts);
+        const out = this.tosChain(f, parts);
         const fromB = f.curLabel;
         f.br(endB);
         incoming.push(`[ ${out}, %${fromB} ]`);
@@ -8322,7 +8369,7 @@ export class Generator {
         parts.push(this.tosSlot(f, '%v', i, el));
         parts.push(`@lit:${i === ty.elems.length - 1 ? ')' : ', '}`);
       });
-      const out = this.concatChain(f, parts);
+      const out = this.tosChain(f, parts);
       f.ins(`  ret ptr ${out}`);
       this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
       return;
@@ -8334,7 +8381,7 @@ export class Generator {
         parts.push(this.tosSlot(f, '%v', i, ty.elem));
         parts.push(`@lit:${i === len - 1 ? ']' : ', '}`);
       }
-      const out = this.concatChain(f, parts);
+      const out = this.tosChain(f, parts);
       f.ins(`  ret ptr ${out}`);
       this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
       return;
@@ -8547,14 +8594,50 @@ export class Generator {
   // recursively, word slots by value.
   makeClone(fname, ty, deep = false) {
     const f = new LLFn(this);
-    const copies = (t) => isAggType(t) && (deep || !isVecTy(t));
+    const copies = (t) => (isAggType(t) && (deep || !isVecTy(t))) || (deep && t && t.k === 'opt');
     if (deep && isVecTy(ty)) {
       const elem = this.vecElemOf(ty);
-      if (elem && elem.k === 'opt' && (isAggType(elem.inner) || isVecTy(elem.inner))) throw new BackendRefusal('clone of a Vec of optionals holding aggregates is not in the llvm backend yet');
-      if (elem && elem.k === 'opt' && containsBareDyn(elem.inner)) throw new BackendRefusal('clone of a Vec of optionals holding trait objects is not in the llvm backend yet');
-      const elemClone = elem && isAggType(elem) ? `@${this.cloneName(elem, true)}` : elem && elem.k === 'dyn' ? `@${this.dynCloneName(elem.name)}` : 'null';
+      const elemClone = elem && (isAggType(elem) || elem.k === 'opt') ? `@${this.cloneName(elem, true)}` : elem && elem.k === 'dyn' ? `@${this.dynCloneName(elem.name)}` : 'null';
       f.ins(`  %out = call ptr @ruu_rt_vec_clone(ptr %v, ptr ${elemClone})`);
       f.ins('  ret ptr %out');
+      this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
+      return;
+    }
+    if (ty.k === 'opt') {
+      // AN OPTIONAL IS NULL FOR NONE AND A ONE-SLOT BOX FOR SOME, so a deep clone cannot copy the
+      // word: that hands back an alias of the payload box, and the two copies then free it twice or
+      // write through each other. The box is rebuilt and the payload cloned when it owns blocks.
+      const inner = ty.inner;
+      const ilty = inner && inner.k === 'never' ? 'i64' : llvmType(inner);
+      const noneB = f.block('optclone.none'), someB = f.block('optclone.some'), endB = f.block('optclone.end');
+      const isnull = f.reg();
+      f.ins(`  ${isnull} = icmp eq ptr %v, null`);
+      f.ins(`  br i1 ${isnull}, label %${noneB}, label %${someB}`);
+      f.terminated = true;
+      f.startBlock(someB);
+      const wide = isWideTy(inner);
+      const box = f.reg();
+      f.ins(`  ${box} = call ptr @ruu_rt_alloc(i64 ${wide ? 16 : 8})`);
+      const val = f.reg();
+      f.ins(`  ${val} = load ${ilty}, ptr %v`);
+      const payloadClone = inner && inner.k === 'dyn' ? `@${this.dynCloneName(inner.name)}`
+        : inner && (isAggType(inner) || isVecTy(inner)) ? `@${this.cloneName(inner, true)}` : null;
+      if (ilty !== 'void') {
+        if (payloadClone) {
+          const cloned = f.reg();
+          f.ins(`  ${cloned} = call ptr ${payloadClone}(ptr ${val})`);
+          f.ins(`  store ptr ${cloned}, ptr ${box}`);
+        } else {
+          f.ins(`  store ${ilty} ${val}, ptr ${box}`);
+        }
+      }
+      f.br(endB);
+      f.startBlock(noneB);
+      f.br(endB);
+      f.startBlock(endB);
+      const out = f.reg();
+      f.ins(`  ${out} = phi ptr [ null, %${noneB} ], [ ${box}, %${someB} ]`);
+      f.ins(`  ret ptr ${out}`);
       this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
       return;
     }
@@ -8581,8 +8664,6 @@ export class Generator {
       f.ins(`  ${addr} = getelementptr i8, ptr %v, i64 ${offset * 8}`);
       const val = f.reg();
       f.ins(`  ${val} = load ${lty}, ptr ${addr}`);
-      if (deep && slotTy.k === 'opt' && (isAggType(slotTy.inner) || isVecTy(slotTy.inner))) throw new BackendRefusal('clone of an optional holding an aggregate is not in the llvm backend yet');
-      if (deep && slotTy.k === 'opt' && containsBareDyn(slotTy.inner)) throw new BackendRefusal('clone of an optional holding a trait object is not in the llvm backend yet');
       const dynSlot = slotTy.k === 'dyn';
       const copied = copies(slotTy) || dynSlot ? f.reg() : val;
       if (copies(slotTy)) f.ins(`  ${copied} = call ptr @${this.cloneName(slotTy, deep)}(ptr ${val})`);
@@ -13422,7 +13503,11 @@ FnGen.prototype.coreCall = function (e, name) {
       this.ins(`  ${r} = call ptr @${this.g.at(e, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
       return new V('ptr', r, v.ruuTy, v.ty);
     }
-    if (v.ty && v.ty.k === 'opt') refuse('of an optional is not in the llvm backend yet');
+    if (v.ty && v.ty.k === 'opt') {
+      const r = this.reg();
+      this.ins(`  ${r} = call ptr @${this.g.at(e, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
+      return new V('ptr', r, v.ruuTy, v.ty);
+    }
     return v; // ints, floats, bool, string and decimal are immutable values
   }
   if (name === 'core::ok') {
@@ -13633,7 +13718,7 @@ FnGen.prototype.concurrentOp = function (e, op) {
 FnGen.prototype.concurrentCall = function (e) {
   const op = e.callee.segments.length === 2 ? e.callee.segments[1] : '';
   if (this.g.wasm || this.g.noThreads) throw new UnsupportedByBackend('llvm', e, `concurrent::${op || e.callee.segments.join('::')} needs native threads: the wasm target refuses it (the native llvm targets, including Windows and Android, have it, as does the js backend)`);
-  if (CONC_OPS[op] === undefined && op !== 'spawn_int64' && op !== 'join_int64') throw new UnsupportedByBackend('llvm', e, `concurrent::${e.callee.segments.slice(1).join('::')} is not in the llvm backend yet (native threads cover spawn_int64, join_int64, int64, string and bytes channels, atomics and mutexes; the structured async task extension is refused)`);
+  if (CONC_OPS[op] === undefined && op !== 'spawn_int64' && op !== 'spawn_vec_int64' && op !== 'join_int64') throw new UnsupportedByBackend('llvm', e, `concurrent::${e.callee.segments.slice(1).join('::')} is not in the llvm backend yet (native threads cover spawn_int64, join_int64, int64, string and bytes channels, atomics and mutexes; the structured async task extension is refused)`);
   // NOT YET, not never. The language has decided the meaning: a module var is a per-worker copy
   // (REFERENCE.md, module variables and workers). The js backend and the interpreter give a worker
   // its own copy by running the module initializers again in the new worker; the native-thread
@@ -13641,6 +13726,24 @@ FnGen.prototype.concurrentCall = function (e) {
   // explaining a future the language has decided against.
   if (this.g.globalVars.size) throw new UnsupportedByBackend('llvm', e, 'concurrent workers are refused in a program with module-level variables for now: a module var is a per-worker copy, and the native-thread lowering that would give a worker its own copy is not written yet');
   if (CONC_OPS[op] !== undefined) return this.concurrentOp(e, op);
+  if (op === 'spawn_vec_int64') {
+    // A WORKER THAT CARRIES OWNED DATA, and the copy is the whole point: native threads share an
+    // address space, so a Vec pointer handed straight to a worker would be the parent's buffer and a
+    // push inside the worker would change the parent's Vec. The clone gives the worker its own block,
+    // and the worker's frame frees it as it does for any by-value Vec.
+    const w = e.args[0];
+    const sig = w && w.type === 'Path' && w.segments.length === 1 ? this.g.fnTypes.get(w.segments[0]) : null;
+    if (!sig || sig.cabi || sig.params.length !== 1 || sig.params[0].lty !== 'ptr' || sig.ret.lty !== 'i64' || this.scope.has(w.segments[0])) {
+      throw new UnsupportedByBackend('llvm', e, 'spawn_vec_int64 on the llvm backend takes a top-level fn(Vec<int64>) -> int64');
+    }
+    const v = this.expr(e.args[1]);
+    if (v.lty !== 'ptr') throw new UnsupportedByBackend('llvm', e, 'spawn_vec_int64 takes a Vec');
+    const cp = this.reg();
+    this.ins(`  ${cp} = call ptr @ruu_rt_vec_clone(ptr ${v.text}, ptr null)`);
+    const r = this.reg();
+    this.ins(`  ${r} = call ptr @ruu_rt_spawn_ptr(ptr @${sig.name}, ptr ${cp}, i32 0)`);
+    return new V('ptr', r, typeName(e.ty), e.ty);
+  }
   if (op === 'spawn_int64') {
     const w = e.args[0];
     const sig = w && w.type === 'Path' && w.segments.length === 1 ? this.g.fnTypes.get(w.segments[0]) : null;
@@ -13731,7 +13834,23 @@ FnGen.prototype.call = function (e) {
       if (s.fresh) this.ins(`  call void @ruu_rt_free(ptr ${s.text})`); // print copies nothing and keeps nothing
       return new V('void', 'void', null, null);
     }
-    if (t.builtin === 'to_string') return this.toStringOf(this.expr(e.args[0]), e);
+    if (t.builtin === 'to_string') {
+      const argNode = e.args[0];
+      const v = this.expr(argNode);
+      const out = this.toStringOf(v, e);
+      // A STRUCT, TUPLE OR ARRAY LITERAL IN THE ARGUMENT POSITION IS THIS EXPRESSION'S OWN BLOCK. A
+      // by-value aggregate argument belongs to the callee, and a Ruu callee frees it on the way out -
+      // that is why `show(P { a: i, b: 8 })` is flat. to_string is lowered here and has no callee to do
+      // that, so the block was allocated once a call and released by nobody. The formatter only reads
+      // it: every field is copied into the text and no pointer is kept, so the call site frees it.
+      // Measured on `to_string(P { a: i, b: 8 })` in a loop: 1.00 block / 16.00 B a call before this,
+      // and the residue was 8 B per field, which is what named it as the literal rather than the text.
+      if (argNode && (argNode.type === 'StructLit' || argNode.type === 'TupleLit' || argNode.type === 'ArrayLit')
+        && v.lty === 'ptr' && v.ty && isAggType(v.ty) && out.text !== v.text) {
+        this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
+      }
+      return out;
+    }
     if (t.builtin === 'div_round') {
       const a = this.expr(e.args[0]);
       const b = this.expr(e.args[1]);
@@ -16084,6 +16203,14 @@ __attribute__((export_name("ruu_gc"))) int32_t ruu_gc(const uint32_t* roots, int
   return (int32_t)freed;
 }
 #endif
+// THE POSITION OF THIS LINE IS LOAD-BEARING, and nothing else in the file says so. ruu_xfree's
+// foreign-pointer fallback (ruu_xfree, ~150 lines above) calls libc free for a pointer the arena
+// does not own, and it is only libc free because this #define comes AFTER that function body.
+// Move it above ruu_xfree, or put any free() call before it that ends up inside that function's
+// reach, and the fallback becomes ruu_xfree calling itself: unbounded recursion on every pointer
+// the arena does not own, which on a GC build is every static string handed to a free. Nothing
+// here runs locally - RUU_WASM_GC is opt-in - so the symptom would arrive on a build nobody tests
+// on the way in. tests/gc_free_define_order.test.js pins the order and says why.
 #define free ruu_xfree
 #else
 static void* ruu_xmalloc(size_t n) {
@@ -21399,6 +21526,7 @@ static void* g_gfx_cfg = 0;
 static unsigned int g_fb_tex = 0;
 static int64_t g_fb_tex_w = 0, g_fb_tex_h = 0;
 static void* g_gfx_surf = 0;
+static int g_gfx_surf_gen = 0; // which surface a diagnostic line came from; a recreate makes a new one
 static int64_t g_gfx_w = 0, g_gfx_h = 0;
 // Every surface change bumps this counter. A program cannot detect a re-created surface through
 // ruu_gfx_ready(): ready() brings the surface up itself, so a poll of it always sees 1 and the
@@ -21541,6 +21669,7 @@ static int ruu_gfx_egl_up(void) {
   g_gfx_surf = eglCreateWindowSurface(g_gfx_dpy, c, g_gfx_win, 0);
   if (!g_gfx_surf) { ruu_gfx_egl_fail("eglCreateWindowSurface"); return 0; }
   g_gfx_gen++;
+  g_gfx_surf_gen++;
   ruu_step("gfx: eglMakeCurrent");
   if (eglMakeCurrent(g_gfx_dpy, g_gfx_surf, g_gfx_surf, g_gfx_ctx) != 1) { ruu_gfx_egl_fail("eglMakeCurrent"); eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; return 0; }
   ruu_step("gfx: up");
@@ -21586,35 +21715,57 @@ int64_t ruu_gfx_blit_rect_filtered(int64_t x, int64_t y, int64_t dw, int64_t dh,
 // First-frame diagnostics. A black screen has two very different causes -- no EGL surface at
 // all, or a frame that reached the buffer and never reached the display -- and the device log
 // has to tell them apart without another rebuild. One line per process, on the render thread.
+//
+// WHERE THE SAMPLE IS TAKEN MATTERS MORE THAN WHEN IT IS TAKEN. This used to read one 4x4 block at
+// the framebuffer origin, which in GL is the BOTTOM-LEFT corner of the surface, and an app that
+// paints a band at the top of its surface leaves that corner black while drawing perfectly: arabic
+// run 52112909253 (main 120e84b3) printed nonblack=0 sum=0 for the first frame and for swap #1 at
+// 1080x2123, and that run's own capture has the surface rows below the drawn band pure black - the
+// corner block at surface y 2119..2122 reads 0,0,0 while the middle reads 16,18,26. So a correct
+// frame read as black, and the line could not tell "the program drew and the corner was never
+// painted" from "nothing was drawn at all".
+// The corner is still printed, because a frame that is black everywhere has to be visible as such,
+// and the centre of the frame is printed beside it: the centre is what the program composed. The
+// surface generation number is printed too, so a line taken on a surface that has since been
+// replaced is not read as a line about the surface that is on screen.
 static int g_gfx_diag_frame = 0;
 static int g_gfx_diag_swap_n = 0;
 static void ruu_gfx_diag_sample(const char* what, int n);
+static void ruu_gfx_diag_read4(int x, int y, int* nz, unsigned* sum) {
+  unsigned char px[4 * 4 * 4];
+  for (int i = 0; i < 64; i++) px[i] = 0;
+  glReadPixels(x, y, 4, 4, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, px);
+  int n = 0;
+  unsigned s = 0;
+  for (int i = 0; i < 64; i++) { if (px[i]) n++; s = s * 31u + (unsigned)px[i]; }
+  *nz = n;
+  *sum = s;
+}
 static void ruu_gfx_diag_first_frame(void) {
   if (g_gfx_diag_frame) return;
   g_gfx_diag_frame = 1;
   ruu_gfx_diag_sample("first frame", 0);
-  unsigned char px[4 * 4 * 4];
-  for (int i = 0; i < 64; i++) px[i] = 0;
-  glReadPixels(0, 0, 4, 4, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, px);
-  int nz = 0;
-  unsigned sum = 0;
-  for (int i = 0; i < 64; i++) { if (px[i]) nz++; sum = sum * 31u + (unsigned)px[i]; }
-  char b[160];
-  snprintf(b, sizeof b, "gfx first frame: %lldx%lld px4x4 nonblack=%d sum=%u", (long long)g_gfx_w, (long long)g_gfx_h, nz, sum);
-  __android_log_write(4, "ruu", b);
 }
-// The same 4x4 sample of the buffer that is about to be presented, so the log says what was on
-// screen at each swap. A frame that samples black explains a black screenshot without another
-// rebuild; a frame that samples content and still photographs black points at presentation.
+// The same sample of the buffer that is about to be presented, so the log says what was on screen at
+// each swap. A frame whose centre samples black explains a black screenshot without another rebuild;
+// a frame whose centre samples content and still photographs black points at presentation.
 static void ruu_gfx_diag_sample(const char* what, int n) {
-  unsigned char px[4 * 4 * 4];
-  for (int i = 0; i < 64; i++) px[i] = 0;
-  glReadPixels(0, 0, 4, 4, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, px);
-  int nz = 0;
-  unsigned sum = 0;
-  for (int i = 0; i < 64; i++) { if (px[i]) nz++; sum = sum * 31u + (unsigned)px[i]; }
-  char b[160];
-  snprintf(b, sizeof b, "gfx %s%s%d: %lldx%lld px4x4 nonblack=%d sum=%u", what, n ? " #" : "", n, (long long)g_gfx_w, (long long)g_gfx_h, nz, sum);
+  int w = (int)g_gfx_w;
+  int h = (int)g_gfx_h;
+  int cx = w > 8 ? w / 2 - 2 : 0;
+  int cy = h > 8 ? h / 2 - 2 : 0;
+  int nz_corner = 0;
+  int nz_mid = 0;
+  unsigned sum_corner = 0;
+  unsigned sum_mid = 0;
+  ruu_gfx_diag_read4(0, 0, &nz_corner, &sum_corner);
+  ruu_gfx_diag_read4(cx, cy, &nz_mid, &sum_mid);
+  char label[48];
+  if (n > 0) snprintf(label, sizeof label, "%s #%d", what, n);
+  else snprintf(label, sizeof label, "%s", what);
+  char b[256];
+  snprintf(b, sizeof b, "gfx %s: %dx%d surf#%d corner(0,0) nonblack=%d sum=%u centre(%d,%d) nonblack=%d sum=%u",
+           label, w, h, g_gfx_surf_gen, nz_corner, sum_corner, cx, cy, nz_mid, sum_mid);
   __android_log_write(4, "ruu", b);
 }
 int64_t ruu_gfx_swap(void) {

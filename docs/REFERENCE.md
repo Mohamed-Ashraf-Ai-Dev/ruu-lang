@@ -756,6 +756,16 @@ clock, the program's arguments or the network: that work happens at run time, an
 constant that needs it is refused by name and position (E0245) rather than quietly deferred. A
 comptime value must be a number, a string, a bool or `none`, because it becomes a literal.
 
+THE RULE IS THE CAPABILITY TABLE, and it is a rule about the build rather than about purity for its
+own sake: a build must be a function of its sources, and a value that came from a file, the clock, the
+arguments, the network or a random source makes the same sources produce different binaries. So a
+call is refused when the function it names carries a capability at all - `fs.read`, `fs.write`,
+`time.clock`, `os.args`, `net.connect`, `random`, `process.spawn`, `ffi` - which means a new entry
+point is covered the day it is added rather than the day someone remembers this check. The refusal is
+reported at the CALL, not at the constant, and the check follows calls into the program's own
+functions: `comptime const S = helper()` where `helper` reads a file is refused at the line that
+reads. Two builds of the same source are byte-identical, which is the property this exists for.
+
 The use that makes it worth having is a hash or a table you would otherwise compute by hand: an
 FNV-1a 32-bit loop written as an ordinary function, called once as
 `comptime const FORMAT_ID: int64 = fnv1a32("order:v1:item,qty,price")`, costs nothing at run time
@@ -969,7 +979,8 @@ scheduler and no second thread, so a trap inside the body reports the same messa
 source position as anywhere else. The structured task extension (`concurrent::start_int64`,
 `concurrent::task_result`, `concurrent::cancel_task`) is a separate gate: the interpreter and
 `js` run it, `llvm` and `wasm` refuse it at build time. For actual parallelism use
-`concurrent::spawn_int64` and `join_int64`, described in `docs/CONCURRENCY.md`.
+`concurrent::spawn_int64`, `spawn_vec_int64` (a worker that carries an owned `Vec<int64>`, copied) and
+`join_int64`, described in `docs/CONCURRENCY.md`.
 
 ## 5. Structs and invariants
 
@@ -1269,6 +1280,30 @@ fn main() {
 ```
 
 ## 7. Traits and impl blocks
+
+A TYPE CAN DEFINE AN OPERATOR. `impl Add for V { fn add(self, o: V) -> V { ... } }` makes `a + b`
+mean `a.add(b)`: `Add` is a trait in the prelude, the impl is an ordinary impl, and the operator is
+rewritten into the method call before any backend sees it, so `a + b` costs the same as the call you
+would have written by hand. `Add`, `Sub`, `Mul`, `Div` and `Rem` are defined today, and only for a struct that implements them -
+the built-in operators on numbers, strings and collections are unchanged, and an operator on a type
+without the impl is still E0201. `/` returns `Self` like the others, and what a zero divisor means is
+the implementing type's contract - with one rule: a type that cannot answer it must trap with a
+position, never return a sentinel that flows onward.
+
+`a * b` follows the same rule and the same boundary: the operator means `a.mul(b)`, so both sides
+are values of the type, and `a * 2` is refused on either side rather than converting the number into
+a value of the type. A type that wants to scale by a number writes `mul_int` and calls it.
+
+A TYPE CAN DEFINE `==` AND `!=`. `impl Eq for V { fn eq(self, o: V) -> bool { ... } }` makes `a == b`
+mean `a.eq(b)`, and `a != b` mean `!(a.eq(b))`: `!=` is the negation of the same call and never a
+second method, so a type cannot be given two ways to disagree with itself. Without an impl, two
+values of the same type are compared structurally, field by field, which is what they have always
+been; the impl is consulted only where a type declares one, so no program that compiled before this
+changes meaning. The method must return a bool for every pair of values of the type, because an
+equality that can trap cannot be used in a match arm. A type that implements `Eq` is also asserting
+its equality is an equivalence relation - reflexive, symmetric and transitive - which is what a
+collection keyed by equality is entitled to assume. `impl Eq` on a primitive is refused (E0247):
+equality on an `int64` is its value, and redefining it would let two equal numbers compare unequal.
 
 A trait declares method signatures, and may give a default body. `impl Trait for Type { ... }`
 implements it. The impl must provide exactly the trait's methods, with the same signatures, and
@@ -2545,6 +2580,12 @@ false
 [a, b]
 2
 ```
+
+A TYPE CAN BE WALKED BY `for`. If the type has a method `fn iter(&self) -> iter::Iter<T>`, then
+`for x in v` walks what that method returns, and `v` is still usable afterwards, as a `Vec`, a
+string, bytes and a range already are. Nothing new is added to the language for it: the loop
+becomes `for x in v.iter()`, which is the loop the module already describes. A type with no such
+method is refused with "cannot iterate over ..." (E0214), the same refusal it gave before.
 
 ### iter
 

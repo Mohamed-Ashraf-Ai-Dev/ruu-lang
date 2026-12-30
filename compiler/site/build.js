@@ -223,13 +223,26 @@ function pageHtml(config, r) {
   }
   const desc = !head.includes('name="description"') && config.description ? `<meta name="description" content="${escHtml(config.description)}">\n` : '';
   const links = config.css.map((c) => `<link rel="stylesheet" href="assets/${escHtml(c)}">`).join('\n');
-  // A canvas in the prerendered body is a BUILD ARTIFACT, not content. The program created it while
-  // the builder was snapshotting its ui document, and at runtime the canvas host creates the real one
-  // and appends it - so shipping this node leaves the page opening on a blank rectangle the height of
-  // the canvas with the app drawing below the fold, and it also makes the app's own
-  // `document.querySelector('canvas')` sizing code size the dead node instead of the live one. Skipping
-  // it is what leaves exactly one canvas on the page: the runtime's.
-  const body = doc.ui.childNodes.filter((c) => c.localName !== 'canvas').map((c) => serialize(c)).join('');
+  // A PRERENDERED CANVAS IS NEVER SHIPPED. The prerender DOM has no drawing context, so a canvas
+  // node in it can only ever be blank - and shipping it put an empty box above the runtime's own
+  // canvas, pushed the app below the fold, and made the app's querySelector('canvas') size the wrong
+  // element. The runtime creates its canvas and mounts it itself, so the page ships without one.
+  //
+  // The canvas NODE goes, at any depth, and nothing else: a canvas nested in a wrapper is still a
+  // canvas node, while the h1 or paragraph that shares that wrapper is page content and stays.
+  const cloneNode = (n) => {
+    const c = Object.create(Object.getPrototypeOf(n));
+    Object.assign(c, n);
+    if (n.childNodes && n.childNodes.length) c.childNodes = n.childNodes.map(cloneNode);
+    return c;
+  };
+  const stripCanvas = (n) => {
+    if (!n) return null;
+    if (n.localName === 'canvas') return null;
+    if (n.childNodes && n.childNodes.length) n.childNodes = n.childNodes.map(stripCanvas).filter(Boolean);
+    return n;
+  };
+  const body = doc.ui.childNodes.map(cloneNode).map(stripCanvas).filter(Boolean).map((c) => serialize(c)).join('');
   return `<!doctype html>
 <html lang="${escHtml(config.lang)}">
 <head>

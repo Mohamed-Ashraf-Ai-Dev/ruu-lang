@@ -294,6 +294,20 @@ rules, the counted sender close, the disconnect traps and the capacity range 1 t
 are those of the int64 channels. Endpoints of one payload type cannot be passed to the
 operations of another.
 
+`spawn_vec_int64(worker, input)` starts a top-level `fn(Vec<int64>) -> int64` with an owned COPY of
+the Vec and returns the same `JoinInt64`. The worker's copy is its own: a push inside the worker does
+not reach the caller's Vec, which is still usable after the call. That copy is the whole point of the
+call - a worker that mutated the caller's buffer would be a data race the type system cannot see - and
+it is where the three hosted and native paths differ in mechanism and agree in result: the two JS
+backends hand the value across as structured clone, and `llvm` clones the block with
+`ruu_rt_vec_clone` at the spawn site because native threads share an address space.
+
+This name is a SHORTHAND, not a fourth mechanism: it is `spawn(move || ...)` with a `Vec<int64>`
+payload, in the same way `spawn_int64` is that form with an int64 payload and `spawn_string` and
+`spawn_bytes` are it with those. When the general form lands, these four are documented as its
+degenerate cases and the question of removing them is taken then - the same question, on the same
+terms, that already covers the other three.
+
 Capacity bounds the message count. The bytes buffer is a fixed ring of
 `clamp(capacity * 1024, 64 KiB, 16 MiB)` bytes, each message costing its length plus
 4 bytes. A send blocks while the count or the free bytes would be exceeded. A message
