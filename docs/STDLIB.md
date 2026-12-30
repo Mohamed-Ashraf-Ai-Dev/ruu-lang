@@ -227,7 +227,9 @@ its magnitude, and report `std::overflow` only when the result itself has no `in
 ### string
 
 Indices count code points, ranges are half-open `[start, end)`, and an out-of-range index is
-an `Err`, never a silent clamp. `char_len` counts code points; `byte_len` counts UTF-8 bytes.
+an `Err`, never a silent clamp. `char_len` counts code points; `byte_len` counts UTF-8 bytes. `byte_len` takes the string by reference, which on the llvm backend costs the free of a
+reassigned local's old value where the builtin `len` does not - see the string section of
+docs/REFERENCE.md for the measured difference.
 Case mapping is the Unicode default mapping (table-driven on every backend, verified identical on
 all four by `tests/stdruu/case_sweep.ruu`), so `ß` becomes `SS` and the length can change. Grapheme clusters (an emoji with a skin tone, a letter plus a combining
 mark) still count as several code points.

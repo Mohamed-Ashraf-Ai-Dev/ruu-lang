@@ -2714,6 +2714,15 @@ pattern and the replacement are plain text, never patterns: `replace_all("a-b", 
 writes `$&` literally. Case mapping uses the host's Unicode mapping, so `ß` becomes `SS` and the
 length can change; an emoji with a skin tone still counts as several code points.
 
+**A read through a stdlib call costs a block, and the same read built in does not.** On the llvm
+backend, a loop-local string that is reassigned from a concat frees the value it replaces only when
+the slot is read in a way the ownership proof can see through. A comparison, `print`, and the builtin
+`len(s)` all keep that free. `string::byte_len(s)`, any other stdlib call that takes the string by
+reference, or a copy into another local (`let t = s`) does not: the old value stays alive, one block
+an iteration. So `len(s)` and `string::byte_len(s)` are not interchangeable in a hot loop - they read
+the same slot and cost differently. That is a known asymmetry in the current proof rather than a rule
+of the language, and it is the one place where choosing the builtin changes what the program keeps.
+
 Edge cases, the same on every backend: `lines` splits on `\n` and `\r\n` (the `\r` of a CRLF is
 not part of the line; a lone `\r` stays), and a final line break does not add an empty line, so
 `lines("a\r\nb\r\n")` is `["a", "b"]` and `lines("")` is `[]`. `split(text, sep)` keeps every
