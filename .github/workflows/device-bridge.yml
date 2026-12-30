@@ -14,14 +14,31 @@ name: device bridge
 # boot: the llvm codegen, the C bridge, the wrapper, the stdruu surface the bridge example calls, the
 # example itself, and the harness that runs it.
 on:
-  # NOT ON A PULL REQUEST: this workflow carries none of the nine required contexts, so a run here
-  # cannot stop a landing and it was one of the three extra runs every push created. The same paths
-  # now select it on a push to main instead, so a change to the bridge still gets a device run - it
-  # gets it after the landing rather than before it.
+  #
+  # ON A PULL REQUEST TOO, from 25 Dec 2026, and the reason is the red that put #579 on main: its four
+  # device rows first ran on the push that followed, because the job that tests them had no
+  # pull_request clause. This workflow had the same hole by design - it carries none of the nine
+  # required contexts, so a run here cannot stop a landing, and it was one of the three extra runs
+  # every push created. That trade bought a cheaper queue and sold the property that matters: A CHANGE
+  # THAT CAN BREAK THE BRIDGE GETS THE BRIDGE RUN BEFORE IT LANDS. It does not stop a landing even
+  # now, because it is still not a required context - but it is visible on the pull request, and a
+  # red one is a fact the reviewer has rather than a surprise on the push that follows.
+  #
+  # THE COST, MEASURED RATHER THAN GUESSED, because a gate that is too expensive gets bypassed: this
+  # job is ONE script, not the eight-script battery, and it takes 6.3 minutes (run 51775319853,
+  # 11:07:30-11:13:50 on 25 Dec) - not the twenty a full device run costs. 15 of the 60 commits on
+  # main at 770d648a touch compiler/backend/llvm.js, so the expected added cost is about 6 minutes on
+  # one pull request in four, which is why llvm.js stays in the list instead of being left to the
+  # nightly. If a change ever makes this run cost the full battery, the narrow class is
+  # android_bridge.c, the wrapper, the stdlib, the bridge script and this file, and llvm.js goes back
+  # to the nightly with that reason written here.
+  #
+  # ONE LIST, TWO TRIGGERS: the anchor below is the paths for both, so a path added to one cannot go
+  # missing from the other. That is the same defect as nine font copies that nothing wrote all of.
   push:
     branches: [main]
     tags: ['v*']
-    paths:
+    paths: &bridge_paths
       - 'compiler/backend/llvm.js'
       - 'compiler/backend/android_bridge.c'
       - 'compiler/backend/apk/wrapper/**'
@@ -30,6 +47,8 @@ on:
       - 'tools/device-tests-bridge.sh'
       - 'tools/ci-device-run.sh'
       - '.github/workflows/device-bridge.yml'
+  pull_request:
+    paths: *bridge_paths
   schedule:
     - cron: '55 3 * * *'   # nightly, so the bridge device path is exercised even in a quiet week
   workflow_dispatch:
@@ -53,13 +72,15 @@ env:
 jobs:
   device-bridge:
     name: device bridge (pull_request)
-    # NOT ON A PULL REQUEST. None of the nine required contexts lives in this workflow - every one of
-    # them is a job inside ci.yml - so a run here could never stop a landing. Every push used to fire
-    # four runs (ci, this one, arabic device stage, device bridge) and three of them took slots from
-    # the one that decides the landing. It still runs on a push to main, on the nightly, on a tag, on
-    # a dispatch and on a merge_group, so a red here is still loud; what is lost is EARLINESS, not
-    # protection.
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    # ON A PULL REQUEST, from 25 Dec 2026, and the trigger alone was not enough: the workflow gained
+    # a pull_request trigger and this line still excluded it, so the run fired and every job in it
+    # skipped - run 51778759406 on #600 is exactly that, and it is why the trigger and the condition
+    # have to be changed together. None of the nine required contexts lives in this workflow, so this
+    # still cannot stop a landing; what it buys is that a red bridge run is visible on the pull
+    # request instead of appearing on the push that follows it, which is where #579's four device rows
+    # were found. The path filter is on the trigger, so only a change that can move the bridge pays
+    # for the emulator boot.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     # No needs: on android-examples. Twice the device verdict was skipped because one example in that
     # matrix failed - run 47608874714 was the second - and each time the frame gate fix, the lifecycle
     # assertion and the orientation lock went unproven for a reason that had nothing to do with them.
