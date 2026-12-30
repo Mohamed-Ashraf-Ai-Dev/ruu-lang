@@ -1,0 +1,19 @@
+fn build(n: int64) -> Vec<string> {
+  var v: Vec<string> = Vec::new();
+  v.push("a");
+  v.push("b");
+  return v;
+}
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])?;
+  var total: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    let v = build(i);
+    total = total + v.len() as int64;
+    i = i + 1;
+  }
+  print("done {n} {total}");
+  return core::ok(());
+}

@@ -9732,7 +9732,14 @@ class FnGen {
       // type off the initialiser, which is what main already does for the header and buffer.
       if (stringElem && !assignsName(st.name, tail ? [rest, tail] : rest)
         && (isFreshVecNewInit(st.init) || isVecMapFilterInit(st.init) || this.isVecAliasRead(st.init))) {
-        st.freeVecStringElemsAtEnd = onlyVecOwnedStringSafe(this.g, st.name, tail ? [rest, tail] : rest, true).ok;
+        const elemProof = onlyVecOwnedStringSafe(this.g, st.name, tail ? [rest, tail] : rest, true);
+        st.freeVecStringElemsAtEnd = elemProof.ok;
+        // THE ARMING DECISION, PRINTED. A fixture for this rule has to be able to say that it reached
+        // the armed path: a flat number is also what an unarmed shape reads, and a fixture that only
+        // checks the number cannot tell "the walk freed it" from "nothing was ever armed". Gated on
+        // RUU_DBG_ARM like the other diagnostics in this file, and read by the tests beside these
+        // fixtures, which fail if the line is absent or false.
+        if (process.env.RUU_DBG_ARM) console.error(`ARMED ${st.name} init=${st.init?.type ?? 'none'} armed=${elemProof.ok}`);
       }
       const elemName = vecOfScalarStructName(this.g, st.ty);
       if (elemName && isFreshVecElemsInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
