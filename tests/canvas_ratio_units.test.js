@@ -17,6 +17,7 @@
 // RED-BEFORE: every check in this file was red with the defect reintroduced in canvas_host.js and
 // green with it removed, at the ratios named in the commit message. A check that passed at ratio 2
 // the first time it was written would have proved nothing.
+import { outText } from './helpers/dump-dom.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -133,10 +134,10 @@ const buildOnce = () => {
   return out;
 };
 
-const outOf = (html) => {
-  const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(html);
-  return (m ? m[1] : '').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
-};
+// Through the one helper, like the other browser tests. This file used to unescape its own way and
+// got the order wrong - &amp; first, so a literal "&amp;gt;" in a page's output came back as ">"
+// after two passes. The helper unescapes &amp; last for exactly that reason.
+const outOf = (html) => outText(html);
 
 for (const { dpr, name } of ratioCases('canvas: a bitmap draws at a logical size and a shadow lands at a logical offset')) {
   test(name, { skip: !chrome, timeout: 120000 }, async () => {
