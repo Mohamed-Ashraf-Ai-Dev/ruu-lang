@@ -9691,6 +9691,32 @@ class FnGen {
         }
         st.freeVecDeepAtEnd = owned;
       }
+      // WHICH ELEMENT TYPES GET AN ELEMENT FREE AT ALL, AND WHAT THE ONES THAT DO NOT COST.
+      // The three selectors below cover exactly three kinds of element: Vec<string> (stringElem), a
+      // Vec of scalar-only structs (vecOfScalarStructName), and a Vec of structs whose element owns
+      // array fields (elemStructWithArrayFields). A Vec whose element is a BLOCK-OWNING PRIMITIVE -
+      // bytes, and decimal - matches none of them: vecOfScalar accepts only VEC_ELEM_SCALARS
+      // (int8..uint64, float32/64, bool) plus string, and neither struct selector applies to a
+      // primitive. So no element free is selected and the elements leak. Measured at 9936feb0 with
+      // the live counter at n=2,000: a Vec<bytes> pushing crypto::from_hex reads 2.00 blocks /
+      // 18.00 B an iteration (4,001 blocks / 36,096 B, allocs 8,004) and a Vec<decimal> pushing
+      // math::decimal_mul reads 3.00 blocks / 96.00 B (6,001 / 196,096, allocs 10,004). The
+      // allocation counts are what say the blocks are built and then kept, not never built.
+      //
+      // TEACHING THE FRESHNESS PROOF ALONE CANNOT MOVE THOSE NUMBERS. The freshness question is
+      // asked inside onlyVecDeepSafe, which only runs after one of these selectors has matched; a
+      // constructor it does not know is unreachable until the selector recognises the element type.
+      // Both halves are needed, and in that order: the selector first, the proof second.
+      //
+      // THE CENSUS THE PROOF WOULD HAVE TO COVER, read from std/signatures.js - the stdlib's own
+      // type table, not from names that look like constructors: 430 natives, of which 135 return a
+      // value that OWNS a block - string 51, Result<...> 48, bytes 9, decimal 7, JsonValue 10,
+      // StrSet 6, StrMap 4. Exactly ONE of the 135 is known to freshStringValue today: the bare
+      // `to_string` special case. A module-qualified native can never be known by that path, because
+      // the proof resolves a callee through g.fnByName (a .ruu function), and a native has no .ruu
+      // body for externJsBlockReturn to read or freshStringReturn to walk. That is the whole
+      // residual class, and it is why crypto::from_hex and math::decimal_mul read as "not fresh".
+
       // A Vec<S> of scalar-only structs whose every push is a struct literal: each element is a
       // fresh private block, so the elements are freed one by one before the buffer and header.
       // A Vec<string>: the header and the buffer were always freed, the element strings were not.
