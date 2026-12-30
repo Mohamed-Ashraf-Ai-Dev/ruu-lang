@@ -3822,6 +3822,20 @@ function freshStructReturn0(g, fnDecl, depth = 0, blockOnly = false) {
       // A string field that owns nothing is not a freshness question. The callee still built exactly
       // one block - the struct - so the caller may take that block instead of cloning it.
       if (rendered === 'string' && staticStringValue(g, null, f.value)) continue;
+      // A STRING FIELD FILLED BY A CALL IS THE STRING QUESTION, NOT THE STRUCT ONE. freshFieldValue's
+      // Call arm asks freshStructReturn - right for a struct-valued field, null for everything else -
+      // so `return P { s: mk(i) }` was refused and the caller cloned every returned struct and freed
+      // neither block: measured 2.00 blocks / 13.00 B an iteration, and the same with no assignment
+      // anywhere in the caller, so it was not the assign-to-local veto. The callee's own return proof
+      // answers this one: a function whose body builds the string it returns hands the caller a block
+      // it owns.
+      if (rendered === 'string' && f.value && f.value.type === 'Call' && f.value.callee?.type === 'Path'
+          && Array.isArray(f.value.callee.segments)) {
+        const segsF = f.value.callee.segments;
+        if (segsF.length === 1 && segsF[0] === 'to_string') continue;
+        const subF = g.fnByName?.get(qkey(g, segsF));
+        if (subF && freshStringReturn(g, subF, depth + 1)) continue;
+      }
       if (!freshFieldValue(g, f.value, depth)) return null;
     }
   }

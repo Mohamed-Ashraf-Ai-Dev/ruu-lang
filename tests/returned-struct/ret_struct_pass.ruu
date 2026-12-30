@@ -1,0 +1,18 @@
+struct P { s: string }
+fn mk(i: int64) -> string { return to_string(i); }
+fn pass(p: string) -> string { return p; }
+fn build(p: string) -> P { return P { s: pass(p) }; }
+fn take(i: int64) -> int64 {
+  let s = mk(i);
+  let q = build(s);
+  return len(q.s) as int64;
+}
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])?;
+  var total: int64 = 0;
+  var i: int64 = 0;
+  while i < n { total = total + take(i); i = i + 1; }
+  print("done {n} {total}");
+  return core::ok(());
+}
