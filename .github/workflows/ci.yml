@@ -147,7 +147,7 @@ jobs:
     name: smoke (node 22)
     needs: [ancestry]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -526,8 +526,9 @@ jobs:
     # and the cap was set to 100 on that number. At e4e554af the job was still inside "Test
     # (everything else)" when the 100 minutes ran out, so the cap cancelled the run instead of
     # guarding it, and a cancel is neither a pass nor a failure: it is the gate deciding nothing.
-    # 180 is a hang guard with room over the slowest suite measured so far, not a budget.
-    timeout-minutes: 180
+    # 90 is a hang guard with room over the slowest lane measured (60.1 minutes), not a budget:
+    # 180 was a number nothing had measured, and a ceiling that never fires is not a guard.
+    timeout-minutes: 90
     env:
       # tests/stdruu_ext.test.js case_sweep_full skipped itself as "on demand: set RUU_STD_SLOW=1" on
       # the claim that it costs minutes of interpreter time. Measured on four backends it takes 25 s
@@ -1971,7 +1972,7 @@ jobs:
     name: android surface (push)
     needs: [ancestry]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -2014,7 +2015,7 @@ jobs:
     name: every example compiles for android
     needs: [ancestry]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -2182,15 +2183,15 @@ jobs:
     # THE DOWNLOAD BELOW IS GONE IN THIS CHANGE, so the same runs land six to ten minutes lower:
     # 353 s on the green push at 31d9a0b8 and 584 s on the run that died were spent before the
     # emulator existed, and the shared android-toolchain action already installs a cached zig for
-    # every workflow that builds an APK. 45 is the worst observed (25:15, with the download still
-    # in it) plus about half again - sized to the night the boot is slow, not to the middle of the
-    # distribution. If this job ever runs near 45 minutes, investigate; do not raise it again. A
+    # every workflow that builds an APK. 40 is the worst observed in the measured window, 20.8
+    # minutes, plus about double - sized to the night the boot is slow, not to the middle of the
+    # distribution. If this job ever runs near 40 minutes, investigate; do not raise it again. A
     # ceiling raised every time it is touched is the same defect as a leak row with no ceiling.
     #
     # CONTENTION DELAYS A JOB'S START, NOT ITS DURATION: eleven runs queued for forty minutes on
     # 22 Dec with nothing wrong with them, which costs an hour without any job looking slow. Only
     # work removed from inside the job shortens the job.
-    timeout-minutes: 45
+    timeout-minutes: 40
     env:
       # The android-examples job builds one APK per example. The bridge script drives the wrapper
       # through the channel, so the default is the bridge demo (dev.ruu.androidapi), overridable per
@@ -2651,7 +2652,7 @@ jobs:
     # its golden is re-recorded against this build - until then its red belongs to that re-record
     # and not to this job.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 

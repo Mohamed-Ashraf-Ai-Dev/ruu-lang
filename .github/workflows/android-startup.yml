@@ -64,7 +64,7 @@ jobs:
     # protection.
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'merge_group' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
     env:
       # TWO BARS, because the total here is two things. On the run that first produced a number
       # (49252239872, PR #248, head 6dfcb587, API 30, x86_64, google_apis) the split of

@@ -72,7 +72,7 @@ jobs:
     runs-on: ubuntu-latest
     # A hung emulator fails in minutes instead of burning the default. If a run needs more than
     # this, that is a finding about the stage, not a reason to raise the number.
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 

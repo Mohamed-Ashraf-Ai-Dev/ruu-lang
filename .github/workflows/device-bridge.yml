@@ -71,7 +71,7 @@ jobs:
     # nothing else, so the trigger is the condition: the eight-script battery stays on main
     # pushes in ci.yml, and this runs the one script a codegen change shows up in first.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     env:
       # The android-examples job builds one APK per example. The bridge script drives the wrapper
       # through the channel, so the default is the bridge demo (dev.ruu.androidapi), overridable per
