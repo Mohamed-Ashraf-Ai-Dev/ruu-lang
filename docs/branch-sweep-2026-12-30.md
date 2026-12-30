@@ -444,3 +444,32 @@ collapse to 538 distinct pieces, most of them app and kit work rather than fixes
 A patch-id absent from main says the change is not there. It does not say the change is right: several
 of these were cut 200 to 1,000 commits behind main, so each needs the same treatment as the enum
 re-cut - merge main in, resolve by keeping both sides where they are additive, and prove it cold.
+
+## A scheduled run and the landing queue compete for the same four job slots, and the schedule has no idea
+
+Measured 30 December 2026, 14:12. The certificate for main at `cd0ac1bf` (run 52741047235) had one job,
+label `ubuntu-latest`, created and started 11:31:46Z, and no runner had picked it up forty minutes
+later. Its concurrency group was free (`ci-push-refs/heads/main`, and the previous main push run had
+completed at 10:15Z) and its label was served. What was ahead of it was run 52726242898, the CI
+schedule run on main created at **09:59:27Z**: 32 jobs, 14 done, 2 running, **16 still queued** two and
+a half hours later.
+
+The effective concurrency is four jobs, not the twenty an account allowance suggests: the whole repo
+had 2 runs `in_progress` holding 4 running jobs between them, with 11 runs' worth of jobs behind.
+
+Three things that looked impossible become ordinary once the queue is counted in jobs rather than runs:
+
+- a run created at 11:39 was dispatched and finished while a run created at 11:31 never started: the
+  scheduler fills slots from the oldest run's job backlog, and a run starts only when its first job
+  gets a slot;
+- "a full run takes 37 minutes at two to three concurrent" was a run-level reading of a job-level
+  system. A 32-job run at four concurrent jobs takes hours;
+- a nightly that starts at 09:59 and is still holding the pool at 14:12 is not a nightly.
+
+The rule this produces: **quote jobs and slots, not runs.** A run's duration is a function of its job
+count and the slot width, and neither is visible from the runs list.
+
+Do not cancel the schedule run to free the pool. Its fourteen completed jobs are a record, and a
+cancelled run can never conclude - which is the defect the reporter fix exists for. It drains. The
+thing to look at, once, when the queue is clear: whether the schedule can move outside the working
+window or split into smaller runs. If the answer is a cron line, it is a cron line.
