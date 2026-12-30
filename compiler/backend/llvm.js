@@ -21526,6 +21526,7 @@ static void* g_gfx_cfg = 0;
 static unsigned int g_fb_tex = 0;
 static int64_t g_fb_tex_w = 0, g_fb_tex_h = 0;
 static void* g_gfx_surf = 0;
+static int g_gfx_surf_gen = 0; // which surface a diagnostic line came from; a recreate makes a new one
 static int64_t g_gfx_w = 0, g_gfx_h = 0;
 // Every surface change bumps this counter. A program cannot detect a re-created surface through
 // ruu_gfx_ready(): ready() brings the surface up itself, so a poll of it always sees 1 and the
@@ -21668,6 +21669,7 @@ static int ruu_gfx_egl_up(void) {
   g_gfx_surf = eglCreateWindowSurface(g_gfx_dpy, c, g_gfx_win, 0);
   if (!g_gfx_surf) { ruu_gfx_egl_fail("eglCreateWindowSurface"); return 0; }
   g_gfx_gen++;
+  g_gfx_surf_gen++;
   ruu_step("gfx: eglMakeCurrent");
   if (eglMakeCurrent(g_gfx_dpy, g_gfx_surf, g_gfx_surf, g_gfx_ctx) != 1) { ruu_gfx_egl_fail("eglMakeCurrent"); eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; return 0; }
   ruu_step("gfx: up");
@@ -21713,35 +21715,57 @@ int64_t ruu_gfx_blit_rect_filtered(int64_t x, int64_t y, int64_t dw, int64_t dh,
 // First-frame diagnostics. A black screen has two very different causes -- no EGL surface at
 // all, or a frame that reached the buffer and never reached the display -- and the device log
 // has to tell them apart without another rebuild. One line per process, on the render thread.
+//
+// WHERE THE SAMPLE IS TAKEN MATTERS MORE THAN WHEN IT IS TAKEN. This used to read one 4x4 block at
+// the framebuffer origin, which in GL is the BOTTOM-LEFT corner of the surface, and an app that
+// paints a band at the top of its surface leaves that corner black while drawing perfectly: arabic
+// run 52112909253 (main 120e84b3) printed nonblack=0 sum=0 for the first frame and for swap #1 at
+// 1080x2123, and that run's own capture has the surface rows below the drawn band pure black - the
+// corner block at surface y 2119..2122 reads 0,0,0 while the middle reads 16,18,26. So a correct
+// frame read as black, and the line could not tell "the program drew and the corner was never
+// painted" from "nothing was drawn at all".
+// The corner is still printed, because a frame that is black everywhere has to be visible as such,
+// and the centre of the frame is printed beside it: the centre is what the program composed. The
+// surface generation number is printed too, so a line taken on a surface that has since been
+// replaced is not read as a line about the surface that is on screen.
 static int g_gfx_diag_frame = 0;
 static int g_gfx_diag_swap_n = 0;
 static void ruu_gfx_diag_sample(const char* what, int n);
+static void ruu_gfx_diag_read4(int x, int y, int* nz, unsigned* sum) {
+  unsigned char px[4 * 4 * 4];
+  for (int i = 0; i < 64; i++) px[i] = 0;
+  glReadPixels(x, y, 4, 4, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, px);
+  int n = 0;
+  unsigned s = 0;
+  for (int i = 0; i < 64; i++) { if (px[i]) n++; s = s * 31u + (unsigned)px[i]; }
+  *nz = n;
+  *sum = s;
+}
 static void ruu_gfx_diag_first_frame(void) {
   if (g_gfx_diag_frame) return;
   g_gfx_diag_frame = 1;
   ruu_gfx_diag_sample("first frame", 0);
-  unsigned char px[4 * 4 * 4];
-  for (int i = 0; i < 64; i++) px[i] = 0;
-  glReadPixels(0, 0, 4, 4, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, px);
-  int nz = 0;
-  unsigned sum = 0;
-  for (int i = 0; i < 64; i++) { if (px[i]) nz++; sum = sum * 31u + (unsigned)px[i]; }
-  char b[160];
-  snprintf(b, sizeof b, "gfx first frame: %lldx%lld px4x4 nonblack=%d sum=%u", (long long)g_gfx_w, (long long)g_gfx_h, nz, sum);
-  __android_log_write(4, "ruu", b);
 }
-// The same 4x4 sample of the buffer that is about to be presented, so the log says what was on
-// screen at each swap. A frame that samples black explains a black screenshot without another
-// rebuild; a frame that samples content and still photographs black points at presentation.
+// The same sample of the buffer that is about to be presented, so the log says what was on screen at
+// each swap. A frame whose centre samples black explains a black screenshot without another rebuild;
+// a frame whose centre samples content and still photographs black points at presentation.
 static void ruu_gfx_diag_sample(const char* what, int n) {
-  unsigned char px[4 * 4 * 4];
-  for (int i = 0; i < 64; i++) px[i] = 0;
-  glReadPixels(0, 0, 4, 4, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, px);
-  int nz = 0;
-  unsigned sum = 0;
-  for (int i = 0; i < 64; i++) { if (px[i]) nz++; sum = sum * 31u + (unsigned)px[i]; }
-  char b[160];
-  snprintf(b, sizeof b, "gfx %s%s%d: %lldx%lld px4x4 nonblack=%d sum=%u", what, n ? " #" : "", n, (long long)g_gfx_w, (long long)g_gfx_h, nz, sum);
+  int w = (int)g_gfx_w;
+  int h = (int)g_gfx_h;
+  int cx = w > 8 ? w / 2 - 2 : 0;
+  int cy = h > 8 ? h / 2 - 2 : 0;
+  int nz_corner = 0;
+  int nz_mid = 0;
+  unsigned sum_corner = 0;
+  unsigned sum_mid = 0;
+  ruu_gfx_diag_read4(0, 0, &nz_corner, &sum_corner);
+  ruu_gfx_diag_read4(cx, cy, &nz_mid, &sum_mid);
+  char label[48];
+  if (n > 0) snprintf(label, sizeof label, "%s #%d", what, n);
+  else snprintf(label, sizeof label, "%s", what);
+  char b[256];
+  snprintf(b, sizeof b, "gfx %s: %dx%d surf#%d corner(0,0) nonblack=%d sum=%u centre(%d,%d) nonblack=%d sum=%u",
+           label, w, h, g_gfx_surf_gen, nz_corner, sum_corner, cx, cy, nz_mid, sum_mid);
   __android_log_write(4, "ruu", b);
 }
 int64_t ruu_gfx_swap(void) {
