@@ -1,0 +1,16 @@
+// abs_decimal ON A NON-NEGATIVE VALUE IS A BORROW (llvm.js:19707 `if (!dec_is_neg(a)) return (char*)a;`),
+// so the let must not be freed. THIS FIXTURE ASSERTS THE ALLOCATION COUNT, NOT THE EXIT CODE: with the
+// native on the whitelist it exited 0 while reading freed memory and allocating once per iteration
+// (allocs 2,006 at n=2,000 for a loop that builds nothing). A clean exit is not evidence here; 0.00
+// allocations a call is.
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  let a = math::decimal_add(1.0d, 0.5d);
+  while i < 2000 {
+    let d = math::abs_decimal(a);
+    acc = acc + (math::decimal_scale(d) as int64);
+    i += 1;
+  }
+  print(to_string(acc));
+}

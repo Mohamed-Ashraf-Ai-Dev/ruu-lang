@@ -1,0 +1,14 @@
+// max_decimal returns one of its arguments (llvm.js:19709), so nothing is freed and nothing is
+// allocated: 0.00 blocks, 0.00 allocations a call, and no abort.
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  let a = math::decimal_add(1.0d, 0.5d);
+  let b = math::decimal_add(2.0d, 0.25d);
+  while i < 2000 {
+    let d = math::max_decimal(a, b);
+    acc = acc + (math::decimal_scale(d) as int64);
+    i += 1;
+  }
+  print(to_string(acc));
+}
