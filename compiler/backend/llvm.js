@@ -15555,16 +15555,10 @@ const RUU_RT_C = String.raw`// Runtime for programs compiled by the ruu llvm bac
 // interpreter uses arbitrary-precision BigInts; this runtime traps with [arith] when an
 // intermediate exceeds 128 bits instead of growing without bound. That is the single
 // documented divergence, and it only engages past magnitudes no test approaches.
-// The backend this runtime was compiled for. A trap that has to name one names the backend the
-// program was BUILT for, not the one whose text this is: the same C runtime serves both, and
-// compiler/backend/wasm.js defines this as "wasm" before including it. Hard-coding "llvm" here
-// made a wasm build's trap tell the reader to look at a backend the program was not built with.
-// The one sentence every NUL door refuses with, defined outside the backend-name block so a wasm
-// build gets it too (that block is skipped when RUU_BACKEND_NAME is already defined).
+// The one sentence every NUL door refuses with. It names no backend, because the refusal is the
+// language's rule rather than the machine's: the same C runtime text serves llvm and wasm, so a
+// backend named here would be wrong in one of the two builds.
 #define RUU_NUL_IN_STRING "${NUL_IN_STRING}"
-#ifndef RUU_BACKEND_NAME
-#define RUU_BACKEND_NAME "llvm"
-#endif
 #include <stdint.h>
 #if defined(RUU_ANDROID)
 // Android: zig ships no bionic headers or stubs, and this runtime needs only a handful of
