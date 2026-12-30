@@ -7017,6 +7017,7 @@ export class Generator {
     this.globals = []; // module-level string constants
     this.helpers = []; // generated helper functions (to_string, eq, clone, invariants)
     this.strings = new Map(); // literal text -> operand text
+    this.decConsts = new Map(); // decimal literal 'unscaled|scale|money' -> its module constant
     this.fnTypes = new Map(); // IR function name -> {name, ret:{lty,ty}, params:[{lty,ty}]}
     this.globalVars=new Map();
     this.consts = new Map(); // const name -> V (literal only)
@@ -7701,6 +7702,7 @@ export class Generator {
       'declare void @ruu_rt_leave_call()',
       'declare ptr @ruu_rt_dec_lit(i128, i64, i64)',
       'declare ptr @ruu_rt_dec_lit_str(ptr, i64, i64)',
+      'declare void @ruu_rt_dec_free(ptr)',
       'declare ptr @ruu_rt_dec_op(i32, ptr, ptr, ptr, i32, i32)',
       'declare ptr @ruu_rt_dec_neg(ptr)',
       'declare i32 @ruu_rt_dec_cmp(ptr, ptr)',
@@ -7715,6 +7717,8 @@ export class Generator {
       'declare void @ruu_rt_vec_free(ptr)',
       'declare void @ruu_rt_vec_free_deep(ptr)',
       'declare void @ruu_rt_vec_free_elems(ptr)',
+      'declare void @ruu_rt_vec_free_elems_dec(ptr)',
+      'declare void @ruu_rt_vec_clear_elems_dec(ptr)',
       'declare void @ruu_rt_vec_free_elems_fields(ptr, ptr, i64)',
       'declare void @ruu_rt_vec_clear_elems_fields(ptr, ptr, i64)',
       'declare void @ruu_rt_vec_clear_elems(ptr)',
@@ -7848,6 +7852,31 @@ export class Generator {
     const operand = `getelementptr ([${bytes.length + 1} x i8], ptr ${name}, i64 0, i64 0)`;
     this.strings.set(s, operand);
     return operand;
+  }
+
+  // A DECIMAL LITERAL IS ONE BLOCK FOR THE PROGRAM, NOT ONE PER EVALUATION. A decimal value is a
+  // pointer to a 32-byte block - the runtime's representation note gives the layout - so a literal
+  // in a loop allocated a block an iteration and nothing released it: `decimal_mul(1.5d, 1.5d)`
+  // with the same literal twice read 3.00 blocks / 96.00 B a call, two literal blocks and the
+  // operation's result, against 2.00 for the same expression bound to a let. The block is a
+  // CONSTANT: the census of this file's decimal C surface is 43 functions that take a char*
+  // parameter, every decimal-block parameter among them is declared const char*, none writes
+  // through one, and the only const-dropping casts are the three borrow returns in dec_abs_of,
+  // ruu_std_dec_min and ruu_std_dec_max. So the literal is emitted once, as a private constant with
+  // the layout dec_new writes: { i128 unscaled, i64 scale, i64 flags }.
+  //
+  // THE FLAGS WORD CARRIES AN IMMORTAL BIT (4). The block lives in the program's constant data, so
+  // a free of it is a free of memory this program never allocated; ruu_rt_dec_free refuses it, and
+  // that function is the only free a decimal block goes through.
+  decConst(unscaled, scale, money) {
+    const key = `${unscaled}|${scale}|${money}`;
+    const hit = this.decConsts.get(key);
+    if (hit) return hit;
+    const name = `@.dec.${this.decConsts.size}`;
+    const flags = (money ? 1 : 0) | 4;
+    this.globals.push(`${name} = private unnamed_addr constant <{ i128, i64, i64 }> <{ i128 ${unscaled}, i64 ${scale}, i64 ${flags} }>, align 16`);
+    this.decConsts.set(key, name);
+    return name;
   }
 
   // ---- type environment ----
@@ -10293,12 +10322,18 @@ class FnGen {
   // the block-end path cannot drift apart.
   vecFreeCall(f, v0) {
     if (f.deep) return `call void @ruu_rt_vec_free_deep(ptr ${v0})`;
+    // A Vec<decimal>'s elements go through the decimal free for the same reason its clear() does.
+    if (f.elems && f.decElems) return `call void @ruu_rt_vec_free_elems_dec(ptr ${v0})`;
     if (f.elems) return `call void @ruu_rt_vec_free_elems(ptr ${v0})`;
     if (f.elemFields) {
       const c = this.elemFieldConst(f.elemFields);
       return `call void @ruu_rt_vec_free_elems_fields(ptr ${v0}, ptr ${c}, i64 ${f.elemFields.length})`;
     }
     if (f.vec) return `call void @ruu_rt_vec_free(ptr ${v0})`;
+    // A decimal block goes through the decimal free, which refuses a block this program did not
+    // build: a literal's block is the module constant decConst emits, and freeing it would free
+    // the program's own data.
+    if (f.decBlock) return `call void @ruu_rt_dec_free(ptr ${v0})`;
     return `call void @ruu_rt_free(ptr ${v0})`;
   }
 
@@ -10923,7 +10958,7 @@ class FnGen {
         // the result's block; they belong to the argument-temporary family and are not this row.
         if (s.freeAtEnd && s.init && v.lty === 'ptr' && typeName(v.ty) === 'decimal' && !s.shield
             && s.init.type === 'Call' && s.init.callee?.type === 'Path' && Array.isArray(s.init.callee.segments)
-            && DECIMAL_BLOCK_NATIVES.has(s.init.callee.segments.join('::'))) this.frees().push({ name: s.name });
+            && DECIMAL_BLOCK_NATIVES.has(s.init.callee.segments.join('::'))) this.frees().push({ name: s.name, decBlock: true });
         // AN AGGREGATE THE BINDING OWNS. A Result, enum or struct built by this expression is this
         // binding's own block - nothing else holds it - and the reads-only proof behind freeAtEnd is
         // what says no other name can reach it before the binding dies. Strings and bytes take the
@@ -10948,14 +10983,14 @@ class FnGen {
         else if (s.freeVecDeepAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, deep: true });
         // The element free also beats the shallow one, for the same reason as the deep one: a
         // Vec<S> that qualifies for the header-only free would leave every element block behind.
-        else if (s.freeVecBlockElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
+        else if (s.freeVecBlockElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, decElems: !!(s.ty && s.ty.args && s.ty.args[0] && DEC_TYPES.has(s.ty.args[0].name)), borrowCleared: true });
         // The element-FIELD free beats the plain element free for the same reason deep beats
         // shallow: a Vec<S> whose elements own a field qualifies for both, and the plain one frees
         // the element blocks while every field under them becomes unreachable - one string block an
         // element, which is the whole leak this branch exists for. The element plan is a superset:
         // it frees the fields, then the elements, then the buffer and header.
         else if (s.freeVecElemFieldsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elemFields: s.freeVecElemFieldsAtEnd });
-        else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
+        else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, decElems: !!(s.ty && s.ty.args && s.ty.args[0] && DEC_TYPES.has(s.ty.args[0].name)), borrowCleared: true });
         else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, borrowCleared: true });
         // An append local's buffer belongs to its cell, and the cell's own record is exact: a read
         // clears it, so the cell frees what it still holds at the binding's end and never a buffer
@@ -12364,13 +12399,15 @@ FnGen.prototype.exprInner = function (e) {
       const ipart = dot < 0 ? body : body.slice(0, dot);
       const fpart = dot < 0 ? '' : body.slice(dot + 1);
       const unscaled = BigInt((neg ? '-' : '') + (ipart + fpart));
-      const r = this.reg();
       if (unscaled > (1n << 127n) - 1n || unscaled < -(1n << 127n)) {
-        // Wider than 128 bits: the runtime reads the digits.
+        // Wider than 128 bits: the runtime reads the digits. That block has no static form, so this
+        // one case keeps building a block an evaluation - and it is a run-time block, so a free of
+        // it is an ordinary free.
+        const r = this.reg();
         this.ins(`  ${r} = call ptr @ruu_rt_dec_lit_str(ptr ${this.g.stringGlobal(unscaled.toString())}, i64 ${fpart.length}, i64 ${ty === 'money' ? 1 : 0})`);
-      } else
-      this.ins(`  ${r} = call ptr @ruu_rt_dec_lit(i128 ${unscaled}, i64 ${fpart.length}, i64 ${ty === 'money' ? 1 : 0})`);
-      return new V('ptr', r, ty, e.ty);
+        return new V('ptr', r, ty, e.ty);
+      }
+      return new V('ptr', this.g.decConst(unscaled, fpart.length, ty === 'money' ? 1 : 0), ty, e.ty);
     }
     case 'Path': {
       if (e.kind === 'variant' || (e.segments.length === 2 && e.ty && e.ty.k === 'named' && e.ty.kind === 'enum')) {
@@ -15249,6 +15286,9 @@ FnGen.prototype.clearPlan = function (elem) {
   // non-prim element still takes the path it takes today. Before this arm a Vec<string> clear()
   // fell through to the bare length store and leaked both pushed strings, measured at 2 blocks an
   // iteration, and the same held for bytes at 4 and decimal at 7.
+  // A Vec<decimal> FIRST, because its slots are not ordinary blocks: a decimal block can be one of
+  // the program's module constants (see the DecimalLit case), and the flat walk below would free it.
+  if (elem && elem.k === 'prim' && DEC_TYPES.has(elem.name)) return 'call void @ruu_rt_vec_clear_elems_dec(ptr $V)';
   if (ownsBlockPrim(elem)) return 'call void @ruu_rt_vec_clear_elems(ptr $V)';
   if (!elem || elem.k !== 'named' || typeof elem.name !== 'string') return null;
   const name = elem.name;
@@ -17062,6 +17102,26 @@ void ruu_rt_vec_clear_elems(char* v) {
   vec_len_set(v, 0);
 }
 
+// THE ELEMENT WALK FOR A Vec<decimal>, for clear() and for the block-end free. Every slot is a
+// 32-byte decimal block, and a decimal block can be one of the program's module constants (see the
+// DecimalLit case in the generator), so the walk goes through ruu_rt_dec_free, which refuses those.
+// A flat free here released constant data: measured on the tree that hoists literals, a
+// Vec<decimal> that pushed 1.5d and then clear()ed it died with rc=139.
+void ruu_rt_dec_free(void* p);
+void ruu_rt_vec_clear_elems_dec(char* v) {
+  if (!v) return;
+  char* d = vec_data(v);
+  int64_t n = vec_len_of(v);
+  for (int64_t i = 0; i < n; i++) { char* e; memcpy(&e, d + i * 8, sizeof e); if (e) ruu_rt_dec_free(e); }
+  vec_len_set(v, 0);
+}
+void ruu_rt_vec_free_elems_dec(char* v) {
+  if (!v) return;
+  ruu_rt_vec_clear_elems_dec(v);
+  free(vec_data(v));
+  free(v);
+}
+
 // clear() for a Vec<Vec<...>>: each inner block and its buffer go, the outer two do not.
 void ruu_rt_vec_clear_deep(char* v) {
   if (!v) return;
@@ -18094,6 +18154,15 @@ static void dec_scale_big(Big* r, const Big* a, int64_t scale) {
 }
 
 char* ruu_rt_dec_lit(__int128 u, int64_t s, int64_t m) { return dec_new(u, s, m); }
+// THE ONLY FREE A DECIMAL BLOCK GOES THROUGH. A literal's block is one module constant for the whole
+// program (see the DecimalLit case in the generator), so it is not this program's to release: the
+// flags word's immortal bit is set on every literal block and checked here. A block built at run time
+// carries the bit clear and is freed as usual.
+void ruu_rt_dec_free(void* p) {
+  if (!p) return;
+  if (dec_flags((const char*)p) & 4) return;
+  free(p);
+}
 // A literal wider than 128 bits: the digits, an optional leading '-'.
 char* ruu_rt_dec_lit_str(const char* digits, int64_t s, int64_t m) {
   Big b; big_init(&b);

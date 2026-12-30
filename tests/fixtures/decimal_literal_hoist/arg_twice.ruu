@@ -1,0 +1,13 @@
+// (a) THE SAME LITERAL TWICE IN ONE EXPRESSION, IN ARGUMENT POSITION. Before the literal became one
+// module constant this read 3.00 blocks / 96.00 B a call: two literal blocks, one per evaluation of
+// 1.5d, and the operation's result. The result stays live - it is a temporary in argument position
+// and nothing frees it, which is the argument-temporary row and not this one. The literals do not.
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    acc = acc + (math::decimal_scale(math::decimal_mul(1.5d, 1.5d)) as int64);
+    i += 1;
+  }
+  print(to_string(acc));
+}

@@ -73,15 +73,24 @@ const EXPECT = {
 //   min/max/abs_pos 0 and 0: they return an argument and build nothing.
 //   abs_neg 1 block, 1 allocation: the block abs builds when it negates, which no free releases now
 //               that abs is off the whitelist. Its row, not a limit.
+// TWO ENTRIES MOVED WHEN A DECIMAL LITERAL BECAME ONE MODULE CONSTANT (see
+// tests/decimal_literal_hoist.test.js): from_native 2.00 -> 0.00 and literal_ctl 1.00 -> 0.00. The
+// blocks they kept were the literal operands 1.5d and 2.5d, one per evaluation, and the control's
+// literal. The rule is unchanged and still frees the block the native built - the allocation counts
+// below are what says so, and they did not move. Measured at n=2,000: from_native 4,001 -> 1 block,
+// literal_ctl 2,001 -> 1, answers unchanged at 4,000 and 2,000.
 const BLOCKS = {
-  from_native: 2, literal_ctl: 1,
+  from_native: 0, literal_ctl: 0,
   add_let: 0, sub_let: 0,
   abs_diff_pos: 0, abs_diff_neg: 1,
   min_let: 0, max_let: 0,
   abs_pos: 0, abs_neg: 1,
 };
+// AND THE ALLOCATIONS MOVED WITH THEM, which is the same fact from the other side: from_native
+// 3.00 -> 1.00 a call (the product, no longer the two literals) and literal_ctl 1.00 -> 0.00. The
+// product is still built and still freed; what stopped being built is the literal.
 const ALLOCS = {
-  from_native: 3, literal_ctl: 1,
+  from_native: 1, literal_ctl: 0,
   add_let: 1, sub_let: 1,
   abs_diff_pos: 1, abs_diff_neg: 2,
   min_let: 0, max_let: 0,
