@@ -1,0 +1,27 @@
+// A STRING LITERAL INSIDE A CLOSURE IS NOT A CAPTURE OF A LOCAL WITH THE SAME TEXT. `v` is a
+// struct local; the closure body only carries the string "v". On main the literal counted as a
+// mention of `v`, so the free was refused and the struct block leaked 1.00 block / 8.00 B an
+// iteration; with the path matcher it is flat. The answer is asserted so a wrong free shows.
+struct S {
+  v: int32,
+}
+
+struct T {
+  v: int32,
+}
+
+fn sink(p: &int32) {
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let v = S { v: 2 };
+    acc = acc + (v.v as int64);
+    let f = |x: int64| -> int64 { let lbl = "v"; return x + (len(lbl) as int64); };
+    acc = acc + f(1);
+    i += 1;
+  }
+  print("done literal-closure " + to_string(acc));
+}

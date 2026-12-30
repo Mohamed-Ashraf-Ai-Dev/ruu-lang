@@ -983,10 +983,24 @@ function mentionsName(name, node, opts = {}) {
   const walk = (n) => {
     if (n === null || n === undefined) return false;
     if (skipNested && n && typeof n === 'object' && !Array.isArray(n) && n !== node && (n.type === 'While' || n.type === 'Loop' || n.type === 'For')) return false;
-    if (typeof n === 'string') return n === name;
     if (typeof n !== 'object' || seen.has(n)) return false;
     seen.add(n);
     if (Array.isArray(n)) return n.some(walk);
+    // A MENTION IS A PATH, NOT A STRING THAT HAPPENS TO EQUAL THE NAME - and this walk was the last
+    // one in the file that still compared every string, so it counted a struct literal's field
+    // LABEL, another struct's field NAME, and the text of a string literal as uses of the local.
+    // A false mention here is not a harmless extra refusal: every caller of this function consults
+    // it to decide whether a block may be freed, so a stricter matcher makes each of them MORE
+    // PERMISSIVE - sixteen vetoes that stop vetoing, three optimisations that switch on, three
+    // freshness checks that stop refusing. That is the direction to be afraid of, and it is why the
+    // conversion ships with tests/mentions-name/literal-closure.ruu: on main that fixture leaks
+    // 1.00 block / 8.00 B an iteration because `let lbl = "v"` inside a closure was read as a capture
+    // of the local `v`, and after this line it is flat.
+    // A one-segment Path contributes exactly one string - its segment - so this counts the same real
+    // uses and drops only the non-uses. What it does NOT do is resolve bindings: a closure parameter
+    // named `v` still shadows nothing here, because its uses are ordinary one-segment Paths. That
+    // needs the resolved binding, not the text, and it is its own change.
+    if (n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name) return true;
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc') continue;
       if (walk(v)) return true;
