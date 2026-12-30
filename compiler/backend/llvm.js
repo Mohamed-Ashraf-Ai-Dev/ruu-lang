@@ -19594,6 +19594,7 @@ char* ruu_std_str_trim_matches(const char* s, const char* set) {
     if (!hit) break;
     e = q;
   }
+  free(t);
   return dup_range((const char*)b, (size_t)(e - b));
 }
 // The is_* tests: a non-empty string whose every code point is in the class, as the

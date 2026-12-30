@@ -19,6 +19,12 @@
 // Counts are asserted by tests/owned_returns_rule.test.js, which fails if a native with a string
 // return is in no class at all, and if the table and the emitted IR disagree about a fresh result.
 export const OWNED_STRING_RETURNS = new Map([
+  // crypto::to_hex hands back a block the body built: ruu_std_crypto_to_hex formats the bytes into a
+  // fresh block and returns it. binary::hex_encode is the same C function under another name, and it
+  // read flat while this one read 1 block a call, which is how the gap was found: the row was missing
+  // because tests/owned_returns_rule.test.js built its universe from std/signatures.js, and the CRYPTO
+  // table lives in compiler/semantic/stdlib.js.
+  ['crypto::to_hex', { kind: 'fresh', verified: 'body-read', why: 'ruu_std_crypto_to_hex formats into a block of its own and returns it' }],
   ['string::trim', { kind: 'fresh', verified: 'body-read', why: 'std_trim ends in dup_range, so every path copies' }],
   ['string::trim_start', { kind: 'fresh', verified: 'body-read', why: 'std_trim ends in dup_range' }],
   ['string::trim_end', { kind: 'fresh', verified: 'body-read', why: 'std_trim ends in dup_range' }],

@@ -15,6 +15,12 @@ import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
 import { STD_TYPES } from '../std/signatures.js';
+// THE UNIVERSE OF THIS TEST IS THE CHECKER'S TABLE, NOT THE SIGNATURES FILE. The checker builds STD as
+// CRYPTO plus the signature types (compiler/semantic/stdlib.js:119), so a string-returning native that
+// lives in CRYPTO was outside a test that built its list from STD_TYPES alone - crypto::to_hex read
+// 1 block a call while binary::hex_encode, the same C function, read flat. Widening here is what makes
+// the coverage claim exact about the natives this tree actually has.
+import { STD } from '../compiler/semantic/stdlib.js';
 import { OWNED_STRING_RETURNS, FRESH_RESULT_RETURNS } from '../tools/leak/owned_returns.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-ownedret-'));
@@ -22,7 +28,7 @@ test.after(() => rmSync(dir, { recursive: true, force: true }));
 const RUU = join(process.cwd(), 'bin', 'ruu.js');
 
 const isString = (t) => !!t && t.k === 'prim' && t.name === 'string';
-const stringNatives = Object.entries(STD_TYPES).filter(([, s]) => isString(s.ret)).map(([n]) => n);
+const stringNatives = Object.entries(STD).filter(([, s]) => isString(s.ret)).map(([n]) => n);
 // The table is shared with the branch that built it, which also has string::new as a native. This
 // tree lowers string::new in the compiler, so that entry is inert here. Naming it - and asserting it
 // is the only one - is what makes a real drift between the two trees loud instead of silent.
@@ -91,13 +97,18 @@ test('the table covers this tree and the gate enables only a body read', (t) => 
     if (e.kind === 'fresh' && e.verified === 'body-read') enabled.push(n);
     else refused.push(`${n} (${e.kind}, verified: ${e.verified ?? 'none'}) - ${e.why}`);
   }
-  // 48 string-returning natives in this tree: 40 fresh by body read, 4 fresh by return expression
-  // only, 1 static, 3 borrowed. The table's 45th fresh entry is string::new, inert here. On the
-  // branch the table came from string::new is a native too, which is the 37/8 split quoted there.
-  // The 36th is mz::name, added with the zip bind: every path in its body ends in dup_range, which
-  // is a copy of a name out of the archive's own buffer - the buffer belongs to the reader handle,
-  // so the copy is the only thing a caller may hold.
-  assert.equal(enabled.length, 40, `the gate enables ${enabled.length} natives, not 40`);
+  // 49 string-returning natives in this tree's STD: 41 fresh by body read, 4 fresh by return
+  // expression only, 1 static, 3 borrowed. The table's 45th fresh entry is string::new, inert here.
+  // On the branch the table came from string::new is a native too, which is the 37/8 split quoted
+  // there. The 36th is mz::name, added with the zip bind: every path in its body ends in dup_range,
+  // which is a copy of a name out of the archive's own buffer - the buffer belongs to the reader
+  // handle, so the copy is the only thing a caller may hold.
+  // THE 41ST IS crypto::to_hex, added 30 Dec with the fix that made it freeable: its body formats
+  // into a block of its own, binary::hex_encode is the same C function, and it read 1 block a call
+  // while that twin read flat. The count moved because the UNIVERSE moved - this list is built from
+  // the checker's STD now, not from std/signatures.js, which left the 21 CRYPTO natives outside it.
+  // 49 string-returning natives, not 48: the row and the widened universe are the same fix.
+  assert.equal(enabled.length, 41, `the gate enables ${enabled.length} natives, not 41`);
   // Printed so the refusal list is in the tree's own output and not only in a report.
   console.log(`enabled (fresh, body read): ${enabled.length}`);
   console.log(`refused (${refused.length}):`);

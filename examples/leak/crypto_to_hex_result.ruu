@@ -1,0 +1,22 @@
+// THE SHAPE: crypto::to_hex of a bytes value, in a loop. The native builds the hex string in a block
+// of its own, so the caller owns it; before 30 Dec it was missing from tools/leak/owned_returns.mjs
+// and read 1 block / 9 B a call. binary::hex_encode is the SAME C function and read flat, which is
+// how the gap was found: the rule test built its universe from std/signatures.js and the CRYPTO
+// table lives in compiler/semantic/stdlib.js.
+//
+// WHAT IT READS ON fc85a6b: 208 / 6,037 at n=200 and 408 / 7,837 at 400, i.e. 1.00 block a call.
+// AFTER the row was added and the universe widened: 8 / 4,237 at both n - flat, the 8th block being
+// the bytes value built once before the loop.
+fn main() -> Result<()> {
+  let argv = os::args();
+  let n = string::parse_int(argv[0])? as int64;
+  let b = binary::from_utf8("abcd");
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    acc = acc + (len(crypto::to_hex(b)) as int64);
+    i += 1;
+  }
+  print("done crypto-to-hex " + to_string(n) + " acc " + to_string(acc));
+  return core::ok(());
+}
