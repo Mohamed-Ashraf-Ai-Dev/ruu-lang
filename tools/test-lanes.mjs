@@ -137,6 +137,13 @@ function tapCounts(path) {
   const complete = /^RUU-RUN: COMPLETE/m.test(text);
   const incomplete = (text.match(/^RUU-RUN: INCOMPLETE.*$/m) || [null])[0];
   const summed = { tests: sum(/^# tests (\d+)$/gm), pass: sum(/^# pass (\d+)$/gm), fail: sum(/^# fail (\d+)$/gm), skipped: sum(/^# skipped (\d+)$/gm) };
+  // DID NOT RENDER IS COUNTED SEPARATELY FROM A FAILURE. A test that throws code ERR_DID_NOT_RENDER has
+  // measured nothing about its subject - the page never rendered - and a lane summary that calls it
+  // "1 fail" sends the next person to the wrong file. Run 52581991950, lane 4, 29 December: "923 pass,
+  // 1 fail" read as a shader regression and was a browser page that never loaded. It is still a
+  // failure and the lane still exits non-zero; what changes is that the summary carries the class by
+  // name, so a count of failures and a count of non-measurements are two numbers.
+  const notMeasured = (text.match(/^\s*code: 'ERR_DID_NOT_RENDER'$/gm) || []).length;
   // A lane with no COMPLETE line did not finish. Its TAP is partial output, so it is NOT counted by
   // falling back to the sum - a lane that never reached its own end cannot be counted by reading what
   // it managed to print, which is the whole reason this wrapper exists.
@@ -150,6 +157,7 @@ function tapCounts(path) {
     tests,
     pass: summed.pass,
     fail: tally ? Number(tally[2]) : summed.fail,
+    notMeasured,
     skipped: summed.skipped,
     // A lane whose two counts disagree is not complete, whatever its exit status said: the record is
     // the lane's own report and its own output telling different stories.
@@ -191,9 +199,9 @@ function counts() {
   }
   const files = readFileSync(filesFile, 'utf8').split('\n').map((s) => s.trim()).filter(Boolean);
   const c = tapCounts(tap);
-  const record = { lane, lanes: n, files, tests: c.tests, pass: c.pass, fail: c.fail, skipped: c.skipped, complete: c.complete, why: c.why };
+  const record = { lane, lanes: n, files, tests: c.tests, pass: c.pass, fail: c.fail, notMeasured: c.notMeasured, skipped: c.skipped, complete: c.complete, why: c.why };
   writeFileSync(out, `${JSON.stringify(record, null, 1)}\n`);
-  console.log(`lane ${lane}: ${files.length} files, tests ${c.tests}, pass ${c.pass}, fail ${c.fail}, skipped ${c.skipped}, complete ${c.complete}`);
+  console.log(`lane ${lane}: ${files.length} files, tests ${c.tests}, pass ${c.pass}, fail ${c.fail}${c.notMeasured ? ` (of which ${c.notMeasured} DID NOT RENDER)` : ''}, skipped ${c.skipped}, complete ${c.complete}`);
   if (c.why) console.log(`lane ${lane}: ${c.why}`);
 }
 
@@ -272,11 +280,11 @@ function check() {
   // cases were not counted, and a dynamic count cannot be pinned to the test. 99.5% of the recorded
   // baseline is the bar; the number and the reason live in tools/test-lane-weights.json.
   const floor = typeof w.count_floor?.value === 'number' ? w.count_floor.value : Math.floor(baseline * 0.995);
-  console.log('| lane | files | tests | pass | fail | complete |');
-  console.log('| --- | --- | --- | --- | --- | --- |');
+  console.log('| lane | files | tests | pass | fail | did not render | complete |');
+  console.log('| --- | --- | --- | --- | --- | --- | --- |');
   for (let lane = 0; lane < n; lane++) {
     const r = byLane.get(lane) || {};
-    console.log(`| ${lane} | ${(r.files || []).length} | ${r.tests} | ${r.pass} | ${r.fail} | ${r.complete} |`);
+    console.log(`| ${lane} | ${(r.files || []).length} | ${r.tests} | ${r.pass} | ${r.fail} | ${r.notMeasured ?? 0} | ${r.complete} |`);
   }
   console.log('');
   const unionLine = `union: ${ran.size} of ${files.length} files in this tree's pool, ${sum} tests in total, floor ${floor} against a recorded ${baseline}`;
