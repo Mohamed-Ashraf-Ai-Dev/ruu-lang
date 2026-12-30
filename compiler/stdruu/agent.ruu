@@ -1,0 +1,437 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// An agent as a value the language owns, not a recipe each program writes.
+//
+// Three things are here, and each one is a thing a program would otherwise build by hand:
+//
+//   Conversation  owns its messages and its tool definitions. History is a value with an owner, so
+//                 it moves, it is passed, it is inspected, and it cannot drift from the tools that
+//                 produced it. The tools' schemas come from agent_tool, which reads them off the
+//                 parameter struct, so the schema and the handler cannot disagree.
+//
+//   Client        one interface for a model. A program names the provider once, where the client is
+//                 made, and never at the call site: swapping openai for anthropic is one argument,
+//                 not a rewrite of the loop.
+//
+//   run           the loop itself - send, read a tool call, run the tool, continue - with the
+//                 transcript from agent_replay underneath it. That last part is the reason this
+//                 module exists rather than a doc: an agent run here IS its transcript, so a run
+//                 can be recorded once and replayed step by step with no model, no key and no
+//                 network, on every backend. The loop is not a helper that happens to be
+//                 replayable; replay is the only way a model turn is ever taken.
+//
+// What only works on llvm: the socket. http:: is implemented by the llvm backend, so recording a
+// run (which is the only path that makes a real request) needs llvm. Replaying one does not touch
+// the network and works on interp, js, llvm and wasm - which is the point, and is how every test
+// of this module runs.
+import agent_replay;
+import agent_tool;
+import jsonq;
+
+// A message in a conversation. `calls` holds the assistant's tool calls exactly as the provider
+// described them (a JSON array), and `call_id` ties a tool result back to the call that asked for
+// it - both are provider-shaped because both are handed back to the provider unchanged.
+pub struct Message {
+  pub role: string,
+  pub content: string,
+  pub call_id: string,
+  pub calls: string,
+}
+
+// A tool the conversation owns: what it is called, what it does, the schema the model reads, and
+// the function that runs it. The schema comes from the argument type, so it cannot be stale.
+pub struct Tool {
+  pub name: string,
+  pub description: string,
+  pub schema: string,
+  pub run: fn(string) -> string,
+}
+
+pub struct Conversation {
+  pub system: string,
+  pub messages: Vec<Message>,
+  pub tools: Vec<Tool>,
+}
+
+// A model, named once. `provider` picks the request and reply shape; `endpoint` is the base URL so
+// a compatible server (Groq, Together, Ollama, vLLM, OpenRouter) is a different endpoint and not a
+// different program.
+pub struct Client {
+  pub provider: string,
+  pub model: string,
+  pub endpoint: string,
+  pub key: string,
+  pub max_tokens: uint64,
+  // The transport, and the reason it is a value: it is the only part of an agent that needs a
+  // socket, so it is the only part a test has to replace. agent_http::send is the real one.
+  pub send: fn(string, string) -> Result<string>,
+}
+
+// One tool call the model asked for.
+pub struct Call {
+  pub id: string,
+  pub name: string,
+  pub args: string,
+}
+
+// One model turn: what it said, and what it wants run.
+pub struct Reply {
+  pub text: string,
+  pub calls: Vec<Call>,
+  // The provider's own bytes for this turn. The loop hands the assistant message back to the
+  // provider on the next request, and the tool calls have to be exactly as they were written.
+  pub raw: string,
+}
+
+pub fn conversation(system: string) -> Conversation {
+  return Conversation { system: system, messages: Vec::new(), tools: Vec::new() };
+}
+
+// The parameters object out of the tool JSON agent_tool built. Read by parsing rather than by
+// cutting the string at a prefix: a schema that is taken apart by hand is a schema that breaks the
+// first time the thing that wrote it adds a field.
+fn parameters_of(full: string) -> string {
+  let parsed = json::parse(full);
+  match parsed {
+    Ok(v) => {
+      let p = json::get(&v, "parameters") ?? json::null();
+      return match json::stringify(p) { Ok(t) => t, Err(_) => full };
+    },
+    Err(_) => { return full; }
+  }
+}
+
+// A tool whose schema is read off the argument type. The handler takes the same struct, so the
+// checker keeps the schema and the handler the same thing.
+pub fn tool<T>(c: &mut Conversation, name: string, description: string, args: T, run: fn(string) -> string) -> bool {
+  let schema = parameters_of(agent_tool::tool(name, description, args));
+  c.tools.push(Tool { name: name, description: description, schema: schema, run: run });
+  return true;
+}
+
+pub fn user(c: &mut Conversation, text: string) -> bool {
+  c.messages.push(Message { role: "user", content: text, call_id: "", calls: "" });
+  return true;
+}
+
+pub fn len(c: &Conversation) -> uint64 { return c.messages.len(); }
+pub fn tool_count(c: &Conversation) -> uint64 { return c.tools.len(); }
+
+pub fn last(c: &Conversation) -> ?Message {
+  if c.messages.len() == 0 { return none; }
+  return c.messages[c.messages.len() - 1];
+}
+
+fn find_tool(c: &Conversation, name: string) -> ?Tool {
+  for t in c.tools {
+    if t.name == name { return t; }
+  }
+  return none;
+}
+
+// ---- the client ----
+
+// The transport is the one part of an agent that needs a socket, so it is the one part a program
+// supplies. agent_http has the real one and is llvm-only, because net:: is; this module has no net
+// in it at all, which is why a conversation, a tool schema, the loop and a replay compile and run on
+// every backend. A program that only replays never imports agent_http.
+pub fn no_send(url: string, body: string) -> Result<string> {
+  return core::err("agent::no_transport", "this client has no transport: pass one to client_with, or use client() for the http one");
+}
+
+pub fn client_with(provider: string, model: string, endpoint: string, key: string, send: fn(string, string) -> Result<string>) -> Client {
+  return Client { provider: provider, model: model, endpoint: endpoint, key: key, max_tokens: 1024, send: send };
+}
+
+// ---- the request ----
+
+fn obj2(k1: string, v1: JsonValue, k2: string, v2: JsonValue) -> JsonValue {
+  var ks: Vec<string> = Vec::new();
+  var vs: Vec<JsonValue> = Vec::new();
+  ks.push(k1); vs.push(v1);
+  ks.push(k2); vs.push(v2);
+  return json::obj(ks, vs);
+}
+
+fn obj3(k1: string, v1: JsonValue, k2: string, v2: JsonValue, k3: string, v3: JsonValue) -> JsonValue {
+  var ks: Vec<string> = Vec::new();
+  var vs: Vec<JsonValue> = Vec::new();
+  ks.push(k1); vs.push(v1);
+  ks.push(k2); vs.push(v2);
+  ks.push(k3); vs.push(v3);
+  return json::obj(ks, vs);
+}
+
+// One message in the provider's own shape. The two providers disagree about where a tool call lives
+// (openai: beside the content, in tool_calls; anthropic: inside content, as a tool_use block) and
+// about how a tool result comes back (openai: a "tool" message with a call id; anthropic: a "user"
+// message holding a tool_result block). That difference is the whole reason this is a function per
+// shape rather than a string built at the call site.
+fn message_json(m: &Message, provider: string) -> JsonValue {
+  if provider == "anthropic" {
+    if m.role == "tool" {
+      let block = obj3("type", json::str("tool_result"), "tool_use_id", json::str(m.call_id), "content", json::str(m.content));
+      return obj2("role", json::str("user"), "content", json::arr(vec_of_json(block)));
+    }
+    var blocks: Vec<JsonValue> = Vec::new();
+    if m.content != "" { blocks.push(obj2("type", json::str("text"), "text", json::str(m.content))); }
+    if m.calls != "" {
+      let parsed = json::parse(m.calls);
+      match parsed {
+        Ok(v) => {
+          let n = match json::array_len(&v) { Ok(k) => k, Err(_) => 0 as uint64 };
+          for i in 0..n { blocks.push(json::at(&v, i) ?? json::null()); }
+        },
+        Err(_) => {},
+      }
+    }
+    return obj2("role", json::str(m.role), "content", json::arr(blocks));
+  }
+  var keys: Vec<string> = Vec::new();
+  var vals: Vec<JsonValue> = Vec::new();
+  keys.push("role"); vals.push(json::str(m.role));
+  keys.push("content"); vals.push(json::str(m.content));
+  if m.call_id != "" { keys.push("tool_call_id"); vals.push(json::str(m.call_id)); }
+  if m.calls != "" {
+    let parsed = json::parse(m.calls);
+    match parsed {
+      Ok(v) => { keys.push("tool_calls"); vals.push(v); },
+      Err(_) => {},
+    }
+  }
+  return json::obj(keys, vals);
+}
+
+fn vec_of_json(a: JsonValue) -> Vec<JsonValue> {
+  var v: Vec<JsonValue> = Vec::new();
+  v.push(a);
+  return v;
+}
+
+fn tools_json(c: &Conversation, provider: string) -> JsonValue {
+  var out: Vec<JsonValue> = Vec::new();
+  for t in c.tools {
+    var keys: Vec<string> = Vec::new();
+    var vals: Vec<JsonValue> = Vec::new();
+    let schema = json::parse(t.schema);
+    if provider == "anthropic" {
+      keys.push("name"); vals.push(json::str(t.name));
+      keys.push("description"); vals.push(json::str(t.description));
+      keys.push("input_schema");
+      vals.push(match schema { Ok(v) => v, Err(_) => json::null() });
+    } else {
+      var inner_keys: Vec<string> = Vec::new();
+      var inner_vals: Vec<JsonValue> = Vec::new();
+      inner_keys.push("name"); inner_vals.push(json::str(t.name));
+      inner_keys.push("description"); inner_vals.push(json::str(t.description));
+      inner_keys.push("parameters");
+      inner_vals.push(match schema { Ok(v) => v, Err(_) => json::null() });
+      keys.push("type"); vals.push(json::str("function"));
+      keys.push("function"); vals.push(json::obj(inner_keys, inner_vals));
+    }
+    out.push(json::obj(keys, vals));
+  }
+  return json::arr(out);
+}
+
+// The exact JSON the provider receives. A test asserts this string, so a change in the request is
+// a change in a test rather than a change nobody noticed.
+pub fn body(c: &Conversation, cl: &Client) -> Result<string> {
+  var msgs: Vec<JsonValue> = Vec::new();
+  for m in c.messages { msgs.push(message_json(&m, cl.provider)); }
+  var keys: Vec<string> = Vec::new();
+  var vals: Vec<JsonValue> = Vec::new();
+  keys.push("model"); vals.push(json::str(cl.model));
+  if cl.provider == "anthropic" {
+    keys.push("max_tokens"); vals.push(json::int(cl.max_tokens as int64));
+    if c.system != "" { keys.push("system"); vals.push(json::str(c.system)); }
+  }
+  keys.push("messages"); vals.push(json::arr(msgs));
+  if c.tools.len() > 0 { keys.push("tools"); vals.push(tools_json(c, cl.provider)); }
+  return json::stringify(json::obj(keys, vals));
+}
+
+// ---- the reply ----
+
+fn calls_from_openai(msg: &JsonValue) -> Vec<Call> {
+  var out: Vec<Call> = Vec::new();
+  for item in jsonq::array_at(msg, "tool_calls") {
+    let id = jsonq::string_at(&item, "id", "");
+    let name = jsonq::string_path(&item, "function.name", "");
+    let args = jsonq::string_path(&item, "function.arguments", "");
+    out.push(Call { id: id, name: name, args: args });
+  }
+  return out;
+}
+
+fn calls_from_anthropic(blocks: &Vec<JsonValue>) -> Vec<Call> {
+  var out: Vec<Call> = Vec::new();
+  for b in blocks {
+    if jsonq::string_at(&b, "type", "") == "tool_use" {
+      let id = jsonq::string_at(&b, "id", "");
+      let name = jsonq::string_at(&b, "name", "");
+      let input = json::get(&b, "input") ?? json::null();
+      let args = match json::stringify(input) { Ok(s) => s, Err(_) => "{{}}" };
+      out.push(Call { id: id, name: name, args: args });
+    }
+  }
+  return out;
+}
+
+fn text_from_anthropic(blocks: &Vec<JsonValue>) -> string {
+  var out = "";
+  for b in blocks {
+    if jsonq::string_at(&b, "type", "") == "text" {
+      if out != "" { out = out + "\n"; }
+      out = out + jsonq::string_at(&b, "text", "");
+    }
+  }
+  return out;
+}
+
+// The provider's JSON turned into a Reply. A shape that is not the provider's is a named error, not
+// a zero: a model that answered something else must not read as a model that said nothing.
+pub fn parse(cl: &Client, raw: string) -> Result<Reply> {
+  let parsed = json::parse(raw)?;
+  if cl.provider == "anthropic" {
+    let blocks = jsonq::array_at(&parsed, "content");
+    if blocks.len() == 0 {
+      let kind = jsonq::string_at(&parsed, "type", "unknown");
+      return core::err("agent::reply", "anthropic reply of type '" + kind + "' carries no content: " + raw);
+    }
+    return core::ok(Reply { text: text_from_anthropic(blocks), calls: calls_from_anthropic(blocks), raw: raw });
+  }
+  let choices = jsonq::array_at(&parsed, "choices");
+  if choices.len() == 0 {
+    let err = jsonq::at_path(&parsed, "error.message") ?? json::null();
+    let said = jsonq::string_at(&err, "message", "");
+    if said == "" { return core::err("agent::reply", "openai reply carries no choices: " + raw); }
+    return core::err("agent::reply", "openai error: " + said);
+  }
+  let msg = jsonq::at_path(&choices[0], "message") ?? json::null();
+  let text = jsonq::string_at(&msg, "content", "");
+  return core::ok(Reply { text: text, calls: calls_from_openai(&msg), raw: raw });
+}
+
+// The raw assistant message as a JSON array of tool calls, which is what goes back to the provider
+// on the next turn. Kept as the provider wrote it so nothing is lost in a round trip.
+fn raw_calls(cl: &Client, raw: string) -> string {
+  let parsed = json::parse(raw);
+  match parsed {
+    Ok(v) => {
+      if cl.provider == "anthropic" {
+        let blocks = jsonq::array_at(&v, "content");
+        var out: Vec<JsonValue> = Vec::new();
+        for i in 0..blocks.len() {
+          if jsonq::string_at(&blocks[i], "type", "") == "tool_use" { out.push(core::clone(&blocks[i])); }
+        }
+        return match json::stringify(json::arr(out)) { Ok(s) => s, Err(_) => "" };
+      }
+      let choices = jsonq::array_at(&v, "choices");
+      if choices.len() == 0 { return ""; }
+      let msg = jsonq::at_path(&choices[0], "message") ?? json::null();
+      return match json::stringify(json::arr(jsonq::array_at(&msg, "tool_calls"))) { Ok(s) => s, Err(_) => "" };
+    },
+    Err(_) => { return ""; }
+  }
+}
+
+// The transcript, so a program that imports agent does not also have to import agent_replay: the
+// run and the record of it are one thing, and `import agent;` is the whole import list.
+pub fn record(path: string) -> Result<agent_replay::Session> { return agent_replay::record(path); }
+pub fn steps(s: &agent_replay::Session) -> uint64 { return agent_replay::steps(s); }
+pub fn replay(path: string) -> Result<agent_replay::Session> { return agent_replay::replay(path); }
+
+// ---- one turn, and the loop ----
+
+fn url_for(cl: &Client) -> string {
+  if cl.provider == "anthropic" { return cl.endpoint + "/messages"; }
+  return cl.endpoint + "/chat/completions";
+}
+
+// A reply, compacted to one line before it is recorded.
+//
+// The transcript is one line per step, so a pretty-printed reply - and every provider has a debug
+// mode that pretty-prints - would be refused by the recorder for containing a newline. Parsing and
+// re-emitting keeps the reply the model actually gave (same JSON, same values) in a form the
+// transcript can hold. A reply that is not JSON is left alone: the parse error that follows names
+// it, which is more useful than a transcript that refuses it first.
+fn compact(raw: string) -> string {
+  let parsed = json::parse(raw);
+  match parsed {
+    Ok(v) => { return match json::stringify(v) { Ok(s) => s, Err(_) => raw }; },
+    Err(_) => { return raw; }
+  }
+}
+
+// One model turn, taken through the transcript.
+//
+// This is the whole reason the module exists: the request is announced to the session before it is
+// made, the socket is used ONLY when recording, and the reply comes back from the transcript
+// otherwise. So a run is a value the program already has, and a replay is the same code path with
+// no model, no key and no network.
+pub fn turn(c: &Conversation, cl: &Client, s: &mut agent_replay::Session) -> Result<Reply> {
+  let payload = body(c, cl)?;
+  let step = agent_replay::request(s, "model:" + cl.provider + ":" + cl.model, payload)?;
+  var raw = "";
+  if agent_replay::recording(s) {
+    raw = compact((cl.send)(url_for(cl), payload)?);
+  }
+  let answered = agent_replay::response(s, step, raw)?;
+  return parse(cl, answered);
+}
+
+// The tool call as the provider described it, kept verbatim for the next request.
+fn calls_json(cl: &Client, raw: string) -> string {
+  let parsed = json::parse(raw);
+  match parsed {
+    Ok(v) => {
+      if cl.provider == "anthropic" {
+        let blocks = jsonq::array_at(&v, "content");
+        var out: Vec<JsonValue> = Vec::new();
+        for i in 0..blocks.len() {
+          if jsonq::string_at(&blocks[i], "type", "") == "tool_use" { out.push(core::clone(&blocks[i])); }
+        }
+        return match json::stringify(json::arr(out)) { Ok(s) => s, Err(_) => "" };
+      }
+      let choices = jsonq::array_at(&v, "choices");
+      if choices.len() == 0 { return ""; }
+      let msg = jsonq::at_path(&choices[0], "message") ?? json::null();
+      return match json::stringify(json::arr(jsonq::array_at(&msg, "tool_calls"))) { Ok(s) => s, Err(_) => "" };
+    },
+    Err(_) => { return ""; }
+  }
+}
+
+// The loop: send, read the tool calls, run them, continue - until the model answers with no call.
+//
+// Every tool call is a transcript step too, and in a replay the tool is not run at all: the
+// recorded result is what the model saw, which is what makes a replay a replay rather than a
+// second run that happens to agree.
+pub fn run(c: &mut Conversation, cl: &Client, s: &mut agent_replay::Session, max_steps: uint64) -> Result<string> {
+  var steps: uint64 = 0;
+  while steps < max_steps {
+    let reply = turn(c, cl, s)?;
+    if reply.calls.len() == 0 {
+      c.messages.push(Message { role: "assistant", content: reply.text, call_id: "", calls: "" });
+      agent_replay::finish(s)?;
+      return core::ok(reply.text);
+    }
+    c.messages.push(Message { role: "assistant", content: reply.text, call_id: "", calls: calls_json(cl, reply.raw) });
+    for call in reply.calls {
+      let tstep = agent_replay::request(s, "tool:" + call.name, call.args)?;
+      var out = "";
+      if agent_replay::recording(s) {
+        let found = find_tool(c, call.name);
+        match found {
+          some(t) => { out = (t.run)(call.args); },
+          none => { out = "{{\"error\":\"no tool named " + call.name + "\}}"; },
+        }
+      }
+      let result = agent_replay::response(s, tstep, out)?;
+      c.messages.push(Message { role: "tool", content: result, call_id: call.id, calls: "" });
+    }
+    steps = steps + 1;
+  }
+  let msg = "the model asked for tools " + to_string(max_steps) + " times without answering";
+  return core::err("agent::steps", msg + "; raise max_steps or fix the tool");
+}

@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The live transport for agent, and the reason it is a separate module.
+//
+// It is llvm-only, because net:: is: the sockets live in the llvm backend, and a module that calls
+// one cannot be compiled for wasm at all. Keeping the socket out of agent.ruu is what lets a
+// conversation, its tool schemas, the loop and a replay build and run on interp, js, llvm and wasm.
+// A program that replays never imports this; a program that talks to a model does, and pays for it
+// with a backend list of one.
+//
+// What it reaches and what it does not: net::_fetch_raw sends Content-Type: text/plain and no other
+// header, and https is a GET only. So this reaches a server that needs no key - Ollama on
+// 127.0.0.1:11434, vLLM, llama.cpp's server, any OpenAI-compatible endpoint on the machine or the
+// network - and it does NOT reach a hosted provider, which wants an Authorization header over TLS.
+// That is one native away (an https POST that carries headers), and it is named here rather than
+// worked around by putting a key in a URL, which is a leak in every log on the way.
+import agent;
+import http;
+
+pub fn send(url: string, body: string) -> Result<string> {
+  let r = http::post_ms(url, body, 60000)?;
+  return http::body_text(&r);
+}
+
+// A hosted provider's address, with the real transport attached.
+pub fn client(provider: string, model: string, key: string) -> agent::Client {
+  var endpoint = "";
+  if provider == "openai" { endpoint = "https://api.openai.com/v1"; }
+  if provider == "anthropic" { endpoint = "https://api.anthropic.com/v1"; }
+  return agent::client_with(provider, model, endpoint, key, send);
+}
+
+// A compatible server, or a proxy: the shape stays the provider's, the address is yours.
+pub fn client_at(provider: string, model: string, endpoint: string, key: string) -> agent::Client {
+  return agent::client_with(provider, model, endpoint, key, send);
+}

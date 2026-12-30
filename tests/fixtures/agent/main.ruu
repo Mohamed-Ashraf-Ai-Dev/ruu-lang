@@ -1,0 +1,104 @@
+// The agent module, exercised end to end without a model: two providers, a tool call, a record and
+// a replay. Every reply here is canned JSON, and every socket is a function this file supplies - so
+// the run is deterministic, and the only thing it does not prove is the transport itself.
+import agent;
+
+struct AddArgs { a: int64, b: int64 }
+
+var ran: uint64 = 0;
+var sent_openai: uint64 = 0;
+var sent_anthropic: uint64 = 0;
+var sent_loop: uint64 = 0;
+var sent_dead: uint64 = 0;
+
+fn add_tool(args: string) -> string {
+  ran = ran + 1;
+  return "ran-once";
+}
+
+fn openai_send(url: string, payload: string) -> Result<string> {
+  sent_openai = sent_openai + 1;
+  if sent_openai == 1 { return fs::read_text("openai-1.json"); }
+  return fs::read_text("openai-2.json");
+}
+
+fn anthropic_send(url: string, payload: string) -> Result<string> {
+  sent_anthropic = sent_anthropic + 1;
+  if sent_anthropic == 1 { return fs::read_text("anthropic-1.json"); }
+  return fs::read_text("anthropic-2.json");
+}
+
+fn loop_send(url: string, payload: string) -> Result<string> {
+  sent_loop = sent_loop + 1;
+  return fs::read_text("loop-1.json");
+}
+
+fn dead_send(url: string, payload: string) -> Result<string> {
+  sent_dead = sent_dead + 1;
+  return core::err("test::transport", "a replay must not open a socket");
+}
+
+fn fresh() -> agent::Conversation {
+  var c = agent::conversation("You are a calculator.");
+  agent::tool(&mut c, "add", "Add two integers", AddArgs { a: 0, b: 0 }, add_tool);
+  agent::user(&mut c, "what is 3 + 4?");
+  return c;
+}
+
+fn body_of(c: &agent::Conversation, cl: &agent::Client) -> string {
+  return match agent::body(c, cl) { Ok(b) => b, Err(e) => "body error " + e.code };
+}
+
+fn main() {
+  // ---- openai: record a run, then replay it ----
+  var c = fresh();
+  let oa = agent::client_with("openai", "m", "http://127.0.0.1:1/v1", "", openai_send);
+  let first = body_of(&c, &oa);
+  print("openai request tools=" + to_string(string::contains(first, "\"type\":\"function\"")) + " schema=" + to_string(string::contains(first, "\"a\":{{\"type\":\"integer\"}}")) + " provider-tag=" + to_string(string::contains(first, "anthropic")));
+  var s = match agent::record("openai.txt") { Ok(x) => x, Err(e) => { print("record error " + e.code); return; } };
+  match agent::run(&mut c, &oa, &mut s, 4) {
+    Ok(t) => { print("openai recorded: " + t); },
+    Err(e) => { print("openai error " + e.code + ": " + e.message); },
+  }
+  print("openai record sent=" + to_string(sent_openai) + " ran=" + to_string(ran) + " messages=" + to_string(agent::len(&c)));
+
+  var c2 = fresh();
+  let dead = agent::client_with("openai", "m", "http://127.0.0.1:1/v1", "", dead_send);
+  var s2 = match agent::replay("openai.txt") { Ok(x) => x, Err(e) => { print("replay error " + e.code); return; } };
+  match agent::run(&mut c2, &dead, &mut s2, 4) {
+    Ok(t) => { print("openai replayed: " + t); },
+    Err(e) => { print("openai replay error " + e.code + ": " + e.message); },
+  }
+  print("openai replay sent=" + to_string(sent_dead) + " ran=" + to_string(ran) + " messages=" + to_string(agent::len(&c2)));
+  print("openai replay tool saw: " + c2.messages[2].content);
+
+  // ---- anthropic: the same program, one argument different ----
+  var a = fresh();
+  let an = agent::client_with("anthropic", "m", "http://127.0.0.1:1/v1", "", anthropic_send);
+  let abody = body_of(&a, &an);
+  print("anthropic request system=" + to_string(string::contains(abody, "You are a calculator")) + " input_schema=" + to_string(string::contains(abody, "input_schema")));
+  var asess = match agent::record("anthropic.txt") { Ok(x) => x, Err(e) => { print("record error " + e.code); return; } };
+  match agent::run(&mut a, &an, &mut asess, 4) {
+    Ok(t) => { print("anthropic recorded: " + t); },
+    Err(e) => { print("anthropic error " + e.code + ": " + e.message); },
+  }
+  print("anthropic messages=" + to_string(agent::len(&a)) + " tool saw: " + a.messages[2].content);
+
+  var a2 = fresh();
+  let adead = agent::client_with("anthropic", "m", "http://127.0.0.1:1/v1", "", dead_send);
+  var as2 = match agent::replay("anthropic.txt") { Ok(x) => x, Err(e) => { print("replay error " + e.code); return; } };
+  match agent::run(&mut a2, &adead, &mut as2, 4) {
+    Ok(t) => { print("anthropic replayed: " + t); },
+    Err(e) => { print("anthropic replay error " + e.code + ": " + e.message); },
+  }
+  print("anthropic replay sent=" + to_string(sent_dead) + " ran=" + to_string(ran));
+
+  // ---- the step cap: a model that only ever asks for a tool ----
+  var l = fresh();
+  let ls = agent::client_with("openai", "m", "http://127.0.0.1:1/v1", "", loop_send);
+  var lrec = match agent::record("loop.txt") { Ok(x) => x, Err(e) => { print("record error " + e.code); return; } };
+  match agent::run(&mut l, &ls, &mut lrec, 2) {
+    Ok(t) => { print("loop returned: " + t); },
+    Err(e) => { print("loop guard " + e.code); },
+  }
+}

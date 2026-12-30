@@ -1,0 +1,1 @@
+{"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"add","arguments":"{\"a\":3,\"b\":4}"}}]}}]}

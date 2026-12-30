@@ -1,0 +1,42 @@
+// An agent in one program: a conversation that owns its history and its tool, a tool whose schema
+// comes from its argument type, a run, and the transcript that makes the run reproducible.
+//
+// This program replays a recorded run, so it needs no model, no key and no network: the transcript
+// beside it (run.txt) holds the model's two replies and the tool's result, and the replay refuses to
+// continue if the program asks for anything the transcript does not contain. To record a real run
+// instead, see tests/agent_http.test.js - it starts a server and records against it.
+import agent;
+
+struct AddArgs {
+  a: int64,
+  b: int64,
+}
+
+// The tool's schema is read from AddArgs: two integers, both required. This handler is never called
+// in a replay, which is the point - the transcript already holds what it returned.
+fn add(args: string) -> string {
+  return "the tool ran, which a replay must not do";
+}
+
+fn main() {
+  var c = agent::conversation("You are a calculator.");
+  agent::tool(&mut c, "add", "Add two integers", AddArgs { a: 0, b: 0 }, add);
+  agent::user(&mut c, "what is 3 + 4?");
+
+  // The transport is never used in a replay; it is here because a client needs one.
+  let cl = agent::client_with("openai", "gpt-4o-mini", "http://127.0.0.1:11434/v1", "", agent::no_send);
+
+  var s = match agent::replay("examples/agent/run.txt") {
+    Ok(x) => x,
+    Err(e) => { print("replay error " + e.code + ": " + e.message); return; },
+  };
+  match agent::run(&mut c, &cl, &mut s, 4) {
+    Ok(text) => {
+      print("the model said: " + text);
+      print("steps replayed: " + to_string(agent::steps(&s)));
+      print("messages in the conversation: " + to_string(agent::len(&c)));
+      print("what the model saw the tool return: " + c.messages[2].content);
+    },
+    Err(e) => { print("error " + e.code + ": " + e.message); },
+  }
+}

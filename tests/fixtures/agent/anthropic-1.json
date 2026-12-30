@@ -1,0 +1,1 @@
+{"type":"message","role":"assistant","content":[{"type":"text","text":"let me add"},{"type":"tool_use","id":"toolu_1","name":"add","input":{"a":3,"b":4}}]}
