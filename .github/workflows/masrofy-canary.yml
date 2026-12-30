@@ -116,18 +116,31 @@ jobs:
           # job started. Taking the newest run instead would pick up a build somebody else dispatched a
           # moment earlier, and then this canary would assert a sha against the wrong artifact.
           before=$(gh run list --workflow=masrofy.yml --branch=masrofy-app --event=workflow_dispatch \
-            --limit=20 --json databaseId --jq '[.[].databaseId]')
+            --limit=20 --json databaseId --jq '.[].databaseId' | tr '\n' ' ')
           gh workflow run masrofy.yml --ref masrofy-app \
             -f build_ref="$DELIVERY_COMMIT" \
             -f expect_sha256="$DELIVERY_SHA256"
           # The dispatch is asynchronous and gives back no id, so poll for an id that was not there before.
+          # THE SUBTRACTION IS DONE IN THE SHELL, NOT IN gh's --jq, AND THAT IS THE WHOLE FIX.
+          # gh --jq takes a jq EXPRESSION and nothing else: `--jq --argjson before "$before" ...` hands
+          # gh the string "--argjson" as the expression, gh answers with its usage text and exit 1, and
+          # set -euo pipefail ends the step thirteen seconds in. That is what this step did from 14
+          # December to 30 December 2026 - sixteen nightly reds that measured nothing, and because a
+          # red is supposed to be the thing you trust, nobody read them as "the instrument is broken".
+          # A jq expression that takes no arguments cannot fail that way, so the comparison is one
+          # string membership test over ids the shell already holds.
           run_id=""
           for i in $(seq 1 30); do
             sleep 10
-            # shellcheck disable=SC2016  # $before here is a jq variable, not a shell one
-            run_id=$(gh run list --workflow=masrofy.yml --branch=masrofy-app --event=workflow_dispatch \
-              --limit=20 --json databaseId \
-              --jq --argjson before "$before" '[.[].databaseId] - $before | .[0] // empty')
+            now=$(gh run list --workflow=masrofy.yml --branch=masrofy-app --event=workflow_dispatch \
+              --limit=20 --json databaseId --jq '.[].databaseId')
+            run_id=""
+            for id in $now; do
+              case " $before " in
+                *" $id "*) ;;
+                *) run_id=$id; break ;;
+              esac
+            done
             if [ -n "$run_id" ]; then break; fi
             echo "poll $i of 30: the dispatch has produced no run yet"
           done
