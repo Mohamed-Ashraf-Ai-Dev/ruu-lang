@@ -302,6 +302,24 @@ jobs:
       - name: Site end-to-end in headless Chrome
         run: node tests/site_e2e.mjs "$RUNNER_TEMP/site-shots"
 
+      # THE FIVE .e2e.mjs FILES UNDER tests/site WERE RUN BY NOTHING. test:site globs *.test.js, so
+      # the site job never reached them, and that job is limited to dispatch, schedule and tags, so
+      # it never ran on a pull request either. Three of the five need no zig - the prerendered-canvas
+      # gate, the lab page and the webshop - so they ride this job, where a push and a pull request
+      # both get them. A red here fails the step: each file exits non-zero on a failed check, and the
+      # shell is -e, so nothing is swallowed.
+      #
+      # gl_web_page.e2e.mjs is deliberately not here: without zig it skips its wasm half and still
+      # reports green, which is a gate passing over an absence. trap_heap.e2e.mjs is not here either:
+      # it builds with --wasm and refuses to run at all without zig. Both belong to a job that has
+      # the toolchain, and that is a row of its own rather than a quiet addition to this one.
+      - name: Site pages end-to-end in headless Chrome
+        run: |
+          for f in tests/site/canvas_prerender.e2e.mjs tests/site/lab.e2e.mjs tests/site/webshop.e2e.mjs; do
+            echo "== $f"
+            node "$f" "$RUNNER_TEMP/site-shots/$(basename "$f" .e2e.mjs)"
+          done
+
       # A red in the step above is a page: the shots are what says which one. Only on failure, so
       # a green run uploads nothing.
       - name: Keep the site screenshots when this job fails
