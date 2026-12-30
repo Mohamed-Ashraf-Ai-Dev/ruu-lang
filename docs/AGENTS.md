@@ -107,20 +107,29 @@ Four things that are the language's rather than the program's:
 
 The transport is a value on the client, which is what makes the split below possible: `agent.ruu`
 has no socket in it at all, so a conversation, its schemas, the loop and a replay compile and run on
-every backend. `agent_http.ruu` has the socket and is llvm-only, because `net::` is.
+every backend. `agent_http.ruu` has the socket, and the one target it cannot reach is wasm, because
+`net::` needs a socket and the wasm target has none.
 
 | what | interp | js | llvm | wasm |
 | --- | --- | --- | --- | --- |
 | conversation, tool schemas, loop, record, replay | yes | yes | yes | yes |
-| `agent_http::send` (a real HTTP POST) | no | no | yes | no |
-| a hosted provider (needs an Authorization header over TLS) | no | no | **no** | no |
+| `agent_http::send` (a real HTTPS POST) | yes | yes | yes | no |
+| a hosted provider (needs an Authorization header over TLS) | yes | yes | yes | no |
 
-That last row is the honest one: `net::_fetch_raw` sends `Content-Type: text/plain` and no other
-header, and `https` is a GET. So the live transport reaches a server that needs no key - Ollama on
-`127.0.0.1:11434`, vLLM, llama.cpp's server, any OpenAI-compatible endpoint - and it does **not**
-reach OpenAI or Anthropic, which want an `Authorization` header. That is one native away (an HTTPS
-POST that carries headers); it is not worked around by putting a key in a URL, which is a leak in
-every log on the way.
+The socket is the only row that is not four of four, and it is wasm that has none: `net::` needs a
+socket and the wasm target has none, so `agent_http.ruu` is the one module that cannot be compiled
+there. Everything else in the table compiles and runs on all four.
+
+The header is what makes the third row work, and it is the reason a key never sits in a URL:
+`net::_fetch_raw_h(method, url, body, headers, ms)` sends a caller's header block - "Name: value"
+lines separated by a newline - and refuses, by name (`net::bad_header`), a line that is not a header,
+one that carries a control character, or one that tries to set Host, Content-Length or Connection.
+The last three decide how the request is framed and how the reply is read; a caller that changes
+them is not making a request any more, it is writing one. `agent::Client` builds the block from the
+provider and the key (`authorization: Bearer ...` for openai, `x-api-key` and `anthropic-version`
+for anthropic), and the block is never written to a transcript: the transcript holds the body and
+the reply, so a recorded run can be committed without committing a credential - which
+`tests/agent_module.test.js` asserts by reading the transcript back and looking for the key.
 
 ## What has run, and what has not
 
@@ -132,8 +141,9 @@ every log on the way.
   provider shapes on all four backends - twelve assertions, the same twelve on each, and the replay
   half fails if the transport is touched or the tool is run again.
 - The live transport: `tests/agent_http.test.js` starts a real HTTP server on 127.0.0.1 and runs the
-  built llvm program against it, asserting two POSTs, the tool running, and the final text. llvm
-  only, by the table above.
+  built llvm program against it, asserting two POSTs, the Authorization header and Content-Type
+  arriving on the wire, the tool running, and the final text. The header block's four refusals are
+  asserted on interp, js and llvm in `tests/net_headers.test.js`.
 - A model on a phone: `examples/android-llm` builds an APK and the code is in it, and the same
   program writes English on this host at 42 ms a token. It has **not** been run on a device. The
   build also does not yet package a project's `assets/` directory, so today the model is pushed to

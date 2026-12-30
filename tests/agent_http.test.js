@@ -29,7 +29,7 @@ const srv = createServer((req, res) => {
   req.on('data', (c) => { body += c; });
   req.on('end', () => {
     n += 1;
-    console.log('request ' + n + ' ' + req.method + ' ' + req.url + ' bytes=' + body.length);
+    console.log('request ' + n + ' ' + req.method + ' ' + req.url + ' bytes=' + body.length + ' auth=' + (req.headers['authorization'] || 'none') + ' type=' + (req.headers['content-type'] || 'none'));
     res.setHeader('content-type', 'application/json');
     res.end(n === 1 ? first : second);
   });
@@ -57,7 +57,7 @@ fn main() {
   var c = agent::conversation("You are a calculator.");
   agent::tool(&mut c, "add", "Add two integers", AddArgs { a: 0, b: 0 }, add_tool);
   agent::user(&mut c, "what is 3 + 4?");
-  let cl = agent_http::client_at("openai", "m", "http://127.0.0.1:PORT/v1", "");
+  let cl = agent_http::client_at("openai", "m", "http://127.0.0.1:PORT/v1", "sk-live-789");
   var s = match agent::record("live.txt") { Ok(x) => x, Err(e) => { print("record error " + e.code); return; } };
   match agent::run(&mut c, &cl, &mut s, 4) {
     Ok(t) => { print("live: " + t); },
@@ -84,8 +84,8 @@ test('the loop runs against a real socket', { skip: !available.ok && available.r
     assert.equal(built.status, 0, `${built.stdout ?? ''}${built.stderr ?? ''}`);
     const r = spawnSync(process.execPath, [join(dir, 'driver.mjs'), join(out, 'program'), dir, String(port)], { cwd: dir, encoding: 'utf8', timeout: 90000 });
     const said = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim();
-    assert.match(said, /request 1 POST \/v1\/chat\/completions bytes=\d+/);
-    assert.match(said, /request 2 POST \/v1\/chat\/completions bytes=\d+/);
+    assert.match(said, /request 1 POST \/v1\/chat\/completions bytes=\d+ auth=Bearer sk-live-789 type=application\/json/);
+    assert.match(said, /request 2 POST \/v1\/chat\/completions bytes=\d+ auth=Bearer sk-live-789 type=application\/json/);
     assert.match(said, /exit=0/);
     assert.match(said, /live: 3 \+ 4 is 7/);
     assert.match(said, /messages=4/);

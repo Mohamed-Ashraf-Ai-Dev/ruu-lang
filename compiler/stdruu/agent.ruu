@@ -61,9 +61,13 @@ pub struct Client {
   pub endpoint: string,
   pub key: string,
   pub max_tokens: uint64,
+  // The headers the provider wants, built once from the provider and the key. They travel with the
+  // request and are never written to a transcript: the transcript holds the body and the reply, so a
+  // recorded run can be committed without committing a credential.
+  pub headers: string,
   // The transport, and the reason it is a value: it is the only part of an agent that needs a
   // socket, so it is the only part a test has to replace. agent_http::send is the real one.
-  pub send: fn(string, string) -> Result<string>,
+  pub send: fn(string, string, string) -> Result<string>,
 }
 
 // One tool call the model asked for.
@@ -134,12 +138,21 @@ fn find_tool(c: &Conversation, name: string) -> ?Tool {
 // supplies. agent_http has the real one and is llvm-only, because net:: is; this module has no net
 // in it at all, which is why a conversation, a tool schema, the loop and a replay compile and run on
 // every backend. A program that only replays never imports agent_http.
-pub fn no_send(url: string, body: string) -> Result<string> {
+pub fn no_send(url: string, body: string, headers: string) -> Result<string> {
   return core::err("agent::no_transport", "this client has no transport: pass one to client_with, or use client() for the http one");
 }
 
-pub fn client_with(provider: string, model: string, endpoint: string, key: string, send: fn(string, string) -> Result<string>) -> Client {
-  return Client { provider: provider, model: model, endpoint: endpoint, key: key, max_tokens: 1024, send: send };
+// What each provider wants in the request, built once. The key goes in a header, never in the URL:
+// a URL reaches logs, shell history and error messages, and a header does not.
+pub fn headers_for(provider: string, key: string) -> string {
+  var h = "content-type: application/json";
+  if key == "" { return h; }
+  if provider == "anthropic" { return h + "\nx-api-key: " + key + "\nanthropic-version: 2023-06-01"; }
+  return h + "\nauthorization: Bearer " + key;
+}
+
+pub fn client_with(provider: string, model: string, endpoint: string, key: string, send: fn(string, string, string) -> Result<string>) -> Client {
+  return Client { provider: provider, model: model, endpoint: endpoint, key: key, max_tokens: 1024, headers: headers_for(provider, key), send: send };
 }
 
 // ---- the request ----
@@ -374,7 +387,7 @@ pub fn turn(c: &Conversation, cl: &Client, s: &mut agent_replay::Session) -> Res
   let step = agent_replay::request(s, "model:" + cl.provider + ":" + cl.model, payload)?;
   var raw = "";
   if agent_replay::recording(s) {
-    raw = compact((cl.send)(url_for(cl), payload)?);
+    raw = compact((cl.send)(url_for(cl), payload, cl.headers)?);
   }
   let answered = agent_replay::response(s, step, raw)?;
   return parse(cl, answered);

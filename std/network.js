@@ -126,12 +126,42 @@ export function parseUrl(url) {
   return { host: hp[1].toLowerCase(), port, path, scheme };
 }
 
-export function buildRequest(method, u, body) {
+// A caller's header block: "Name: value" lines separated by \n. Refused rather than repaired when a
+// line is not a header, when a line carries a control character (a newline inside a value is a
+// request split in two, which is how a header injection reads on the wire), or when it tries to set
+// a header the runtime owns. Host, Content-Length and Connection decide how the request is framed
+// and how the reply is read; a caller that changes them is not making a request any more, it is
+// writing one. The llvm backend refuses the same three things with the same codes.
+export function headerLines(headers) {
+  if (headers === null || headers === undefined || headers === '') return [];
+  if (headers.length > 8192) throw new BadArg('net::bad_header', 'the header block is longer than 8192 bytes');
+  const lines = headers.split('\n');
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  for (const line of lines) {
+    const at = line.indexOf(':');
+    if (line.length === 0) throw new BadArg('net::bad_header', 'a header line is empty');
+    if (at <= 0) throw new BadArg('net::bad_header', 'a header line is not Name: value');
+    if (/[\u0000-\u001f\u007f]/.test(line)) throw new BadArg('net::bad_header', 'a header line contains a control character');
+    const name = line.slice(0, at).toLowerCase();
+    if (name === 'host' || name === 'content-length' || name === 'connection') {
+      throw new BadArg('net::bad_header', `${line.slice(0, at)} is set by the runtime, not by the caller`);
+    }
+  }
+  return lines;
+}
+
+export function buildRequest(method, u, body, headers) {
   const defaultPort = u.scheme === 'https' ? 443 : 80;
   const hostHeader = u.port === defaultPort ? u.host : `${u.host}:${u.port}`;
   let head = `${method} ${u.path} HTTP/1.0\r\nHost: ${hostHeader}\r\nUser-Agent: ruu\r\nConnection: close\r\n`;
   const b = body === null ? Buffer.alloc(0) : Buffer.from(body, 'utf8');
-  if (body !== null) head += `Content-Type: text/plain; charset=utf-8\r\nContent-Length: ${b.length}\r\n`;
+  const given = headerLines(headers);
+  // A caller that sets its own Content-Type means it: the default is only for a caller that did not
+  // say, and sending both would be a request with two answers to the same question.
+  const typed = given.some((l) => l.slice(0, l.indexOf(':')).toLowerCase() === 'content-type');
+  if (body !== null && !typed) head += `Content-Type: text/plain; charset=utf-8\r\n`;
+  if (body !== null) head += `Content-Length: ${b.length}\r\n`;
+  for (const line of given) head += `${line}\r\n`;
   return Buffer.concat([Buffer.from(head + '\r\n', 'latin1'), b]);
 }
 
@@ -163,12 +193,12 @@ export function parseReply(buf) {
 // headers included, with no judgement about the status, the framing or the encoding. httpCall
 // below adds the checks the string api promises; net::_fetch_raw hands the same bytes to
 // compiler/stdruu/http.ruu, so the reply is read in one place instead of once per backend.
-export function httpFetchRaw(method, url, body, allow, ms) {
+export function httpFetchRaw(method, url, body, allow, ms, headers) {
   const wait = checkTimeout(ms === undefined ? NET_TIMEOUT_MS : ms);
   const u = parseUrl(url);
   if (!allow.includes(u.host)) throw new BadArg('net::denied', `host not allowed: ${u.host} (allow it with --net-allow=${u.host})`);
   const r = spawnSync(process.execPath, ['-e', netHelper(wait), u.host, String(u.port), u.scheme], {
-    input: buildRequest(method, u, body),
+    input: buildRequest(method, u, body, headers),
     maxBuffer: NET_MAX_REPLY + 4096,
     // The child enforces the wait on the socket. This is the outer guard for a child that never
     // gets that far, so it sits above the wait rather than at it.
@@ -206,6 +236,15 @@ export function register(reg) {
     if (typeof method !== 'string' || typeof body !== 'string') throw new BadArg('std::bad_arg', 'the method and the body must be strings');
     if (method !== 'GET' && method !== 'POST') throw new BadArg('std::bad_arg', 'the method must be GET or POST');
     const raw = httpFetchRaw(method, url, method === 'GET' ? null : body, reg.netAllow, checkTimeout(ms));
+    return ok(new Uint8Array(raw));
+  }));
+  // The same, with a caller's header block. This is what a request that needs an Authorization
+  // header uses, and the header travels inside the request rather than in the URL, so a key stays
+  // out of logs, shell history and transcripts.
+  reg.define('net::_fetch_raw_h', 5, safe((method, url, body, headers, ms) => {
+    if (typeof method !== 'string' || typeof body !== 'string' || typeof headers !== 'string') throw new BadArg('std::bad_arg', 'the method, the body and the headers must be strings');
+    if (method !== 'GET' && method !== 'POST') throw new BadArg('std::bad_arg', 'the method must be GET or POST');
+    const raw = httpFetchRaw(method, url, method === 'GET' ? null : body, reg.netAllow, checkTimeout(ms), headers);
     return ok(new Uint8Array(raw));
   }));
   // Interactive sockets and DNS are native-only (llvm, including android): the interpreter

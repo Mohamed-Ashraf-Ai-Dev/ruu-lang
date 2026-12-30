@@ -18,12 +18,15 @@ const fixtures = resolve('tests/fixtures/agent');
 const source = readFileSync(join(fixtures, 'main.ruu'), 'utf8');
 
 const EXPECTED = [
+  'openai headers carry the key: true',
   'openai request tools=true schema=true provider-tag=false',
   'openai recorded: 3 + 4 is 7',
   'openai record sent=2 ran=1 messages=4',
+  'openai transcript holds the key: false',
   'openai replayed: 3 + 4 is 7',
   'openai replay sent=0 ran=1 messages=4',
   'openai replay tool saw: ran-once',
+  'anthropic headers carry the key: true',
   'anthropic request system=true input_schema=true',
   'anthropic recorded: 3 + 4 is 7',
   'anthropic messages=4 tool saw: ran-once',

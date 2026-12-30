@@ -16,24 +16,24 @@ fn add_tool(args: string) -> string {
   return "ran-once";
 }
 
-fn openai_send(url: string, payload: string) -> Result<string> {
+fn openai_send(url: string, payload: string, headers: string) -> Result<string> {
   sent_openai = sent_openai + 1;
   if sent_openai == 1 { return fs::read_text("openai-1.json"); }
   return fs::read_text("openai-2.json");
 }
 
-fn anthropic_send(url: string, payload: string) -> Result<string> {
+fn anthropic_send(url: string, payload: string, headers: string) -> Result<string> {
   sent_anthropic = sent_anthropic + 1;
   if sent_anthropic == 1 { return fs::read_text("anthropic-1.json"); }
   return fs::read_text("anthropic-2.json");
 }
 
-fn loop_send(url: string, payload: string) -> Result<string> {
+fn loop_send(url: string, payload: string, headers: string) -> Result<string> {
   sent_loop = sent_loop + 1;
   return fs::read_text("loop-1.json");
 }
 
-fn dead_send(url: string, payload: string) -> Result<string> {
+fn dead_send(url: string, payload: string, headers: string) -> Result<string> {
   sent_dead = sent_dead + 1;
   return core::err("test::transport", "a replay must not open a socket");
 }
@@ -52,8 +52,9 @@ fn body_of(c: &agent::Conversation, cl: &agent::Client) -> string {
 fn main() {
   // ---- openai: record a run, then replay it ----
   var c = fresh();
-  let oa = agent::client_with("openai", "m", "http://127.0.0.1:1/v1", "", openai_send);
+  let oa = agent::client_with("openai", "m", "http://127.0.0.1:1/v1", "sk-test-123", openai_send);
   let first = body_of(&c, &oa);
+  print("openai headers carry the key: " + to_string(string::contains(oa.headers, "authorization: Bearer sk-test-123")));
   print("openai request tools=" + to_string(string::contains(first, "\"type\":\"function\"")) + " schema=" + to_string(string::contains(first, "\"a\":{{\"type\":\"integer\"}}")) + " provider-tag=" + to_string(string::contains(first, "anthropic")));
   var s = match agent::record("openai.txt") { Ok(x) => x, Err(e) => { print("record error " + e.code); return; } };
   match agent::run(&mut c, &oa, &mut s, 4) {
@@ -61,6 +62,10 @@ fn main() {
     Err(e) => { print("openai error " + e.code + ": " + e.message); },
   }
   print("openai record sent=" + to_string(sent_openai) + " ran=" + to_string(ran) + " messages=" + to_string(agent::len(&c)));
+  match fs::read_text("openai.txt") {
+    Ok(t) => { print("openai transcript holds the key: " + to_string(string::contains(t, "sk-test-123"))); },
+    Err(e) => { print("transcript error " + e.code); },
+  }
 
   var c2 = fresh();
   let dead = agent::client_with("openai", "m", "http://127.0.0.1:1/v1", "", dead_send);
@@ -74,8 +79,9 @@ fn main() {
 
   // ---- anthropic: the same program, one argument different ----
   var a = fresh();
-  let an = agent::client_with("anthropic", "m", "http://127.0.0.1:1/v1", "", anthropic_send);
+  let an = agent::client_with("anthropic", "m", "http://127.0.0.1:1/v1", "ak-test-456", anthropic_send);
   let abody = body_of(&a, &an);
+  print("anthropic headers carry the key: " + to_string(string::contains(an.headers, "x-api-key: ak-test-456") && string::contains(an.headers, "anthropic-version")));
   print("anthropic request system=" + to_string(string::contains(abody, "You are a calculator")) + " input_schema=" + to_string(string::contains(abody, "input_schema")));
   var asess = match agent::record("anthropic.txt") { Ok(x) => x, Err(e) => { print("record error " + e.code); return; } };
   match agent::run(&mut a, &an, &mut asess, 4) {
