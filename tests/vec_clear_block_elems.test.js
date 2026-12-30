@@ -75,10 +75,23 @@ const skip = !zigOk ? 'no zig to build the llvm backend' : !ccOk ? 'no cc to bui
 
 // One row per family member. `cleared` is the pair after the fix, `control` the same program with
 // the clear() line removed, and both are exact so a return of the leak moves the number by thousands.
+// THE DECIMAL ROW'S RESIDUAL MOVED WHEN THE LITERAL HOIST LANDED, and the numbers below are that
+// re-measurement rather than a re-pin. The invariant this row exists for - cleared against control,
+// 4,000 blocks at both n - is the same on both trees. What moved is the residual the comment above
+// already says is not claimed here: the decimal fixture evaluates four literals an iteration
+// (1.5d, 2.25d, -1.5d, 0d), each of them allocated a block per evaluation and never freed it, so the
+// row carried 4 blocks and 128 B an iteration that were the literal's leak and not clear()'s. The
+// hoist builds a literal once for the program and that leak goes with it:
+//   before (28815d17): clear n=2000 10,001 blocks / 324,096 B / allocs 18,003; n=4000 20,001 / 644,096 / 36,003; control 14,001
+//   after  (d6351fc4): clear n=2000  2,001 blocks /  68,096 B / allocs 10,003; n=4000  4,001 / 132,096 / 20,003; control  6,001
+// Both rows measured under the same counter on both trees, cold. The difference cleared-minus-control
+// is 4,000 blocks on both trees, so this row still says what it was written to say: clear() frees the
+// two element blocks. The 4-blocks-an-iteration literal leak it used to carry now has its own number
+// here instead of hiding inside this one.
 const CASES = [
   { member: 'string', cleared: { n2000: 1, n4000: 1 }, bytes2000: 4096, control: 1, allocs: [12003, 24003], out: ['0', '0'], controlOut: '4000' },
   { member: 'bytes', cleared: { n2000: 4001, n4000: 8001 }, bytes2000: 28096, control: 8001, allocs: [12003, 24003], out: ['0', '0'], controlOut: '4000' },
-  { member: 'decimal', cleared: { n2000: 10001, n4000: 20001 }, bytes2000: 324096, control: 14001, allocs: [18003, 36003], out: ['0', '0'], controlOut: '4000' },
+  { member: 'decimal', cleared: { n2000: 2001, n4000: 4001 }, bytes2000: 68096, control: 6001, control4000: 12001, gap: { n2000: 4000, n4000: 8000 }, allocs: [10003, 20003], out: ['0', '0'], controlOut: '4000' },
 ];
 
 for (const c of CASES) {
@@ -100,6 +113,18 @@ for (const c of CASES) {
     const ctl = run(build(`${c.member}_no_clear`), so);
     assert.equal(ctl.blocks, c.control, `${c.member} control: expected ${c.control} blocks, read ${ctl.blocks}`);
     assert.equal(interp(`${c.member}_no_clear`), c.controlOut);
+    // THE INVARIANT, STATED AS A DIFFERENCE WHERE THE ROW HAS ONE. Clearing a Vec of this member
+    // frees its element blocks, so the cleared run is the control minus exactly the blocks it
+    // released, at both sizes. An absolute block count is a claim about the whole compiler at that
+    // moment: it moves when an unrelated leak is fixed, which is what the decimal literal hoist did
+    // by stopping four blocks an iteration from being allocated and never freed. The difference
+    // survives that and still fails if clear() stops freeing.
+    if (c.gap) {
+      const ctl4 = run(build(`${c.member}_no_clear_4000`), so);
+      assert.equal(ctl4.blocks, c.control4000, `${c.member} control n=4000: expected ${c.control4000} blocks, read ${ctl4.blocks}`);
+      assert.equal(ctl.blocks - a.blocks, c.gap.n2000, `${c.member} n=2000: clear() must free ${c.gap.n2000} blocks against the control, freed ${ctl.blocks - a.blocks}`);
+      assert.equal(ctl4.blocks - b.blocks, c.gap.n4000, `${c.member} n=4000: clear() must free ${c.gap.n4000} blocks against the control, freed ${ctl4.blocks - b.blocks}`);
+    }
   });
 }
 
