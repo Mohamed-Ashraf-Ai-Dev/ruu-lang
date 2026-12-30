@@ -113,6 +113,11 @@ kbd_req 1 show
 if wait_state 1 60; then pass "the keyboard came up"; else fail "the keyboard did not come up within 60s, so the inset was never exercised"; fi
 sleep 4   # one layout pass at the frame cadence this runner has shown (about 5s a frame)
 S1=$(screen_txt)
+# A SECOND SAMPLE A SECOND LATER. The first one may land before the keyboard's animation finishes,
+# and an inset that arrives late is a different finding from one that never arrives.
+sleep 1
+S1b=$(screen_txt)
+say "UP+1s  screen.txt: $S1b"
 say "UP     screen.txt: $S1"
 say "UP     ime_shown: $(ime_shown)"
 shoot kbd-up
@@ -128,12 +133,21 @@ say "HIDDEN ime_shown: $(ime_shown)"
 shoot kbd-hidden
 
 h_down=$(field "$S0" 4); h_up=$(field "$S1" 4); h_back=$(field "$S2" 4)
-ime_field=$(field "$S1" 12)
-case "$ime_field" in ''|*[!0-9]*) ime_field="" ;; esac
+# THE TWELFTH FIELD HAS THREE STATES, NOT TWO. A build that does not publish it, a build that
+# publishes it and read zero, and a build that publishes it and read something are three different
+# facts, and the middle one is this row's whole finding: it says the wrapper looked and saw nothing,
+# where an absent field says the wrapper never looked. Folding zero into absent is how this probe
+# printed "publishes no ime field" on a run whose log said "screen.txt has 12 fields".
+ime_raw=$(field "$S1" 12)
+case "$ime_raw" in
+  ''|*[!0-9]*) ime_state=ABSENT; ime_field="" ;;
+  *) ime_field="$ime_raw"
+     if [ "$ime_field" -gt 0 ] 2>/dev/null; then ime_state=PRESENT-AND-POSITIVE; else ime_state=PRESENT-AND-ZERO; fi ;;
+esac
 delta_up="?"; delta_back="?"
 case "$h_down$h_up" in *[!0-9]*|'') : ;; *) delta_up=$((h_down - h_up)) ;; esac
 case "$h_down$h_back" in *[!0-9]*|'') : ;; *) delta_back=$((h_back - h_down)) ;; esac
-say "COMPARE h_down=$h_down h_up=$h_up h_back=$h_back delta_up=$delta_up delta_back=$delta_back ime_field=${ime_field:-absent}"
+say "COMPARE h_down=$h_down h_up=$h_up h_back=$h_back delta_up=$delta_up delta_back=$delta_back ime_field=${ime_field:-absent} ime_state=$ime_state"
 
 if [ "$h_down" = "$h_up" ]; then
   say "NOTE the surface height did not change while the keyboard was up: this build does not shrink the surface for the IME, which is the defect the row was opened for"
@@ -143,15 +157,26 @@ if cmp -s "$SHOTS/kbd-down.png" "$SHOTS/kbd-up.png"; then
 else
   pass "the keyboard-up frame differs from the keyboard-down frame"
 fi
-if [ -n "$ime_field" ] && [ "$ime_field" -gt 0 ] 2>/dev/null; then
-  if [ "$delta_up" = "$ime_field" ]; then
-    pass "the surface shrank by exactly the IME height ($delta_up = $ime_field)"
-  else
-    fail "the surface shrank by $delta_up while the IME height was $ime_field: the padding and the surface height disagree"
-  fi
-else
-  unproven "this build publishes no ime field in screen.txt, so the surface height has no expected value here; the printed COMPARE line carries what was measured"
-fi
+case "$ime_state" in
+  PRESENT-AND-POSITIVE)
+    if [ "$delta_up" = "$ime_field" ]; then
+      pass "the surface shrank by exactly the IME height ($delta_up = $ime_field)"
+    else
+      fail "the surface shrank by $delta_up while the IME height was $ime_field: the padding and the surface height disagree"
+    fi ;;
+  PRESENT-AND-ZERO)
+    fail "the wrapper published an IME height of ZERO while the keyboard was up: it read the inset and saw nothing, which is the defect itself rather than a missing measurement" ;;
+  *)
+    unproven "this build does not publish an ime field at all, so the surface height has no expected value here; the printed COMPARE line carries what was measured" ;;
+esac
+# WHAT THE WRAPPER SAW ON EVERY DISPATCH, so a zero can be told apart from a late arrival.
+# THE WRAPPER'S OWN ACCOUNT OF EVERY DISPATCH, read from the device's logcat rather than from this
+# script's output: the wrapper logs one line per inset dispatch and one line of window facts at setup.
+$ADB logcat -d -s ruu:I > "$SHOTS/logcat-ruu.txt" 2>/dev/null
+nd=$(grep -c 'inset dispatch' "$SHOTS/logcat-ruu.txt" 2>/dev/null || true)
+say "DISPATCHES: ${nd:-0} inset dispatch line(s) in logcat-ruu.txt"
+grep 'inset dispatch' "$SHOTS/logcat-ruu.txt" 2>/dev/null | tail -6 | sed 's/^/  /' | while read -r line; do say "$line"; done
+grep 'window flags=' "$SHOTS/logcat-ruu.txt" 2>/dev/null | tail -1 | sed 's/^/  /' | while read -r line; do say "$line"; done
 if [ "$delta_back" = "0" ]; then
   pass "the surface came back to its full height when the keyboard hid"
 else

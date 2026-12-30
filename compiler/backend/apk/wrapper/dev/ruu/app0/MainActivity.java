@@ -3324,6 +3324,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
   private void setupInsets(final FrameLayout root, final SurfaceView sv) {
     final boolean bleed = fullBleed();
+    // THE WINDOW'S OWN SETTINGS, ONCE, BEFORE ANY DISPATCH IS READ. If the IME inset arrives as zero
+    // the reason can be the window rather than the listener: softInputMode decides whether the window
+    // is resized for the keyboard at all, and the decor flags decide whether the system bars are
+    // drawn over it. A zero with no window facts beside it is a number nobody can act on.
+    try {
+      android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+      step("window flags=0x" + Integer.toHexString(lp.flags) + " softInputMode=0x" + Integer.toHexString(lp.softInputMode)
+        + " sdk=" + android.os.Build.VERSION.SDK_INT + " fullbleed=" + (bleed ? 1 : 0));
+    } catch (Throwable t) { step("window facts unreadable: " + t); }
     root.setOnApplyWindowInsetsListener((v, wi) -> {
       int l, t, r, b;
       if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -3348,6 +3357,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         ime = wi.getInsets(android.view.WindowInsets.Type.ime()).bottom;
       }
       int padB = b > ime ? b : ime;
+      // EVERY DISPATCH, NOT ONLY THE ONES THAT CHANGE SOMETHING. If the IME inset arrives in a
+      // dispatch this listener never sees, the value is zero on every line and that is the finding;
+      // if it arrives late, the later lines carry it and the sample timing is the finding. One line
+      // per dispatch is the only way to tell those two apart from a single reading.
+      step("inset dispatch l=" + l + " t=" + t + " r=" + r + " b=" + b + " ime=" + ime
+        + " imeVisible=" + (android.os.Build.VERSION.SDK_INT >= 30
+            ? String.valueOf(wi.isVisible(android.view.WindowInsets.Type.ime())) : "n/a"));
       insL = l; insT = t; insR = r; insB = b; insIme = ime;
       if (!bleed) v.setPadding(l, t, r, padB); else v.setPadding(0, 0, 0, 0);
       step("insets l=" + l + " t=" + t + " r=" + r + " b=" + b + " ime=" + ime

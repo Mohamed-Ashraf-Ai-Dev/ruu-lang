@@ -50,18 +50,18 @@ on:
         description: Android API level of the system image (google_atd exists for 30, 31 and 33).
         default: "30"
       app_entry:
+        required: true
         description: >-
           Entry file of the app to run on the emulator, e.g. examples/physlab/main.ruu. The default is
           the first entry of the demo set, which the build step below already builds, so a dispatch
           with no inputs does exactly what it did before this input existed. Any other entry is built
           here, installed, launched and screenshotted, and a missing entry, a failed build, an APK for
           the wrong package or no usable screenshot FAILS the job.
-        default: examples/kit-demo/kitdemo.ruu
       app_package:
+        required: true
         description: >-
           Android package of app_entry. It is the package the app stage installs and launches, so it
           has to be the one the APK was built with.
-        default: dev.ruu.kitdemo
       app_name:
         description: App label of the built APK (the launcher name, not the package).
         default: Ruu Kit
@@ -134,13 +134,11 @@ on:
           with no inputs does exactly what it did before this input existed. Any other entry is built
           here, installed, launched and screenshotted, and a missing entry, a failed build, an APK for
           the wrong package or no usable screenshot FAILS the job.
-        default: examples/kit-demo/kitdemo.ruu
       app_package:
         type: string
         description: >-
           Android package of app_entry. It is the package the app stage installs and launches, so it
           has to be the one the APK was built with.
-        default: dev.ruu.kitdemo
       app_name:
         type: string
         description: App label of the built APK (the launcher name, not the package).
@@ -312,17 +310,25 @@ jobs:
           set -euo pipefail
           # A scheduled event cannot see `inputs`, so all three arrive empty there and the step used to
           # exit 1 every night. Fill them from the literals before anything reads them.
-          APP_ENTRY="${APP_ENTRY:-$APP_ENTRY_DEFAULT}"
-          APP_PACKAGE="${APP_PACKAGE:-$APP_PACKAGE_DEFAULT}"
+          # A DISPATCH THAT NAMES NO APP MEASURES NOTHING. This used to default both inputs to the kit
+          # demo and exit 0 when they were left alone, so a manual run that forgot them built the demo,
+          # launched it, screenshotted it, and reported SUCCESS for a question about some other app -
+          # which happened once, over the font probe, while the keyboard probe was never built. There
+          # is no default now: a dispatch that omits either input fails here, by name.
+          # A SCHEDULED RUN HAS NO INPUTS AND IS THE DEMO BY DESIGN; a dispatch has to name its app.
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            APP_ENTRY="${APP_ENTRY:-$APP_ENTRY_DEFAULT}"
+            APP_PACKAGE="${APP_PACKAGE:-$APP_PACKAGE_DEFAULT}"
+          fi
+          if [ -z "$APP_ENTRY" ] || [ -z "$APP_PACKAGE" ]; then
+            echo "::error::this dispatch named no app: app_entry='$APP_ENTRY' app_package='$APP_PACKAGE'. A run that measures the demo and reports success for another app is the defect this check exists for, so nothing was built and nothing will be measured."
+            exit 1
+          fi
           APP_NAME="${APP_NAME:-$APP_NAME_DEFAULT}"
           if [ "$APP_ENTRY" = "examples/kit-demo/kitdemo.ruu" ] && [ "$APP_PACKAGE" = "dev.ruu.kitdemo" ]; then
             echo "requested app is the demo set's first entry, already built above; nothing to build here"
             echo "requested=" >> "$GITHUB_OUTPUT"
             exit 0
-          fi
-          if [ -z "$APP_ENTRY" ] || [ -z "$APP_PACKAGE" ]; then
-            echo "::error::app_entry and app_package both have to be set: '$APP_ENTRY' / '$APP_PACKAGE'"
-            exit 1
           fi
           if [ ! -f "$APP_ENTRY" ]; then
             echo "::error::app_entry '$APP_ENTRY' is not a file in this checkout, so there is nothing to build"
@@ -331,6 +337,12 @@ jobs:
           mkdir -p out/app
           node bin/ruu.js build android "$APP_ENTRY" --package="$APP_PACKAGE" --name="$APP_NAME" \
             --version-code=51 --type=debug-apk --out=out/app
+          # SAY WHICH APP THIS RUN IS ABOUT, BEFORE ANYTHING IS INSTALLED. The entry, the package and
+          # the sha256 of the APK that will be installed, on one line each, so the artifact carries its
+          # own answer to "what did this measure" rather than leaving it to be inferred.
+          echo "measured entry: $APP_ENTRY"
+          echo "measured package: $APP_PACKAGE"
+          sha256sum out/app/*.apk 2>/dev/null || true
           # The APK that has to exist is the one for THIS package. A build that reports success and
           # leaves an APK for something else installs the wrong app and screenshots it as if it were
           # the answer, so the package is read out of the artifact's manifest, not out of its name.
