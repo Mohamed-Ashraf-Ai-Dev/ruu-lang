@@ -122,6 +122,24 @@ say "UP     screen.txt: $S1"
 say "UP     ime_shown: $(ime_shown)"
 shoot kbd-up
 
+# 2b. A CHANGE THE WRAPPER CANNOT AVOID: ROTATE AND COME BACK. If the inset listener is alive it has
+# to fire on a rotation, because the surface size changes. If this also produces no dispatch lines
+# then the finding is general - the wrapper applies insets once and never again, on every app - and
+# the keyboard is only where it was first measured.
+before_rot=$(grep -c 'inset dispatch' "$SHOTS/logcat-ruu.txt" 2>/dev/null || true)
+$ADB shell settings put system accelerometer_rotation 0 >/dev/null 2>&1
+$ADB shell settings put system user_rotation 1 >/dev/null 2>&1
+sleep 4
+$ADB shell settings put system user_rotation 0 >/dev/null 2>&1
+sleep 4
+$ADB logcat -d -s ruu:I > "$SHOTS/logcat-ruu.txt" 2>/dev/null
+after_rot=$(grep -c 'inset dispatch' "$SHOTS/logcat-ruu.txt" 2>/dev/null || true)
+say "ROTATION: dispatch lines before=${before_rot:-0} after=${after_rot:-0}"
+if [ "${after_rot:-0}" -gt "${before_rot:-0}" ] 2>/dev/null; then
+  pass "the inset listener fires on a rotation, so it is armed and the keyboard case is about the IME rather than about the listener"
+else
+  fail "the inset listener did not fire on a rotation either: the wrapper applies insets once at setup and never again, which is every app and not only the keyboard"
+fi
 # 3. KEYBOARD HIDDEN AGAIN. The surface has to come back, or the fix has made the surface a
 #    one-way door and every later frame is short.
 kbd_req 2 hide

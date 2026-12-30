@@ -3371,6 +3371,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       return wi;
     });
     sv.addOnLayoutChangeListener((v, a, b2, c, d, e, f, g, h) -> publishScreen(root, sv, bleed));
+    // WAS THE LISTENER EVER ARMED? A listener on a view that is not attached to a window receives
+    // nothing, and the failure looks exactly like a device that never changes its insets: no error,
+    // no line, and a padding that was correct once and never again. This line says which of the two
+    // it is, and it is printed at registration so a run with zero dispatch lines can be read.
+    step("inset listener registered attached=" + (root.isAttachedToWindow() ? 1 : 0)
+      + " hasWindow=" + (root.getWindowToken() != null ? 1 : 0) + " parent=" + (root.getParent() != null ? 1 : 0));
     root.requestApplyInsets();
   }
 
