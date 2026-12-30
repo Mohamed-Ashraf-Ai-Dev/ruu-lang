@@ -708,7 +708,17 @@ export class Interp {
         };
         return fields.length ? (args) => mk(args) : mk([]);
       }
-      const ms = this.env.methods.get(tn).get(vn);
+      // A NAME THE CHECKER ACCEPTS BUT THIS BACKEND CANNOT RUN. The checker accepts a call when a
+      // signature exists, so a declared native with no implementation reaches here - and the read
+      // below used to be the whole story: `this.env.methods.get(tn)` is undefined for a namespace
+      // that is not a type, so the call threw "Cannot read properties of undefined (reading 'get')",
+      // which surfaces as Trap('internal') and tells the user the compiler is broken. It is not
+      // broken: this backend has no implementation of that name, and saying which one is the whole
+      // fix. The other three backends refuse the same program at build time with a named error;
+      // this is the interpreter saying the same thing at the same call site.
+      const tnMethods = this.env.methods.get(tn);
+      const ms = tnMethods ? tnMethods.get(vn) : null;
+      if (!ms) throw new Trap('backend', `the interpreter has no implementation of '${stdKey}'`, e);
       return (args) => this.callFn(ms, args);
     }
     const name = segs[0];
