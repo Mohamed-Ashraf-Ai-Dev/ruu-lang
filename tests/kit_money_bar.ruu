@@ -1,0 +1,25 @@
+// The proof program for kit::money and kit::bar_fill_rect: the strings an Arabic screen draws and
+// the rect a right-to-left progress bar fills. Driven by tests/kit_money_bar.test.js.
+import kit;
+
+fn main() {
+  print("m0 " + kit::money(0));
+  print("m5 " + kit::money(5));
+  print("m3200 " + kit::money(3200));
+  print("m58425 " + kit::money(58425));
+  print("m123456 " + kit::money(123456));
+  print("m12345678 " + kit::money(12345678));
+  print("mneg " + kit::money(0 - 3200));
+  print("mw " + kit::money_with(3200, "ج.م"));
+  let track = kit::Rect { x: 34, y: 194, w: 322, h: 7 };
+  let r = kit::bar_fill_rect(track, 2, 7, true);
+  print("rtl x=" + to_string(r.x) + " w=" + to_string(r.w) + " y=" + to_string(r.y) + " h=" + to_string(r.h));
+  let l = kit::bar_fill_rect(track, 2, 7, false);
+  print("ltr x=" + to_string(l.x) + " w=" + to_string(l.w));
+  let full = kit::bar_fill_rect(track, 9, 7, true);
+  print("clamp x=" + to_string(full.x) + " w=" + to_string(full.w));
+  let empty = kit::bar_fill_rect(track, 0, 7, true);
+  print("empty x=" + to_string(empty.x) + " w=" + to_string(empty.w));
+  let zero = kit::bar_fill_rect(track, 0, 0, true);
+  print("zero w=" + to_string(zero.w));
+}
