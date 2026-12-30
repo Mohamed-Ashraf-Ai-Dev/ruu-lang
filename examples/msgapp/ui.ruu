@@ -316,6 +316,51 @@ pub fn screen_friends(u: &Ui, fm: &kittext::Metrics, pending_name: string) -> ki
 
   var body = kit::box_col(S(u, 16), kit::pad2(S(u, 24), 0));
   body.cross_size = kit::fill(1);
+  if list.len() == 0 {
+    // THE EMPTY SCREEN SAYS WHAT THE SCREEN IS FOR. One line ("لا أصدقاء بعد") answers a question
+    // nobody asked and leaves most of the screen blank, so the card carries the three things a
+    // person needs before they can act: what a friend is in this app, that what passes between the
+    // two of them stays encrypted, and the two steps that turn an invite code into a friend. The
+    // spacers put the group in the middle of the screen instead of its top quarter. Nothing here
+    // invents a friend: an empty list stays visibly empty.
+    var sp1 = kit::box_col(0, kit::pad(0));
+    sp1.main_size = kit::fill(1);
+    kit::add(&mut body, sp1);
+
+    var card = kit::box_col(S(u, 12), kit::pad2(S(u, 20), S(u, 20)));
+    card.cross_size = kit::fill(1);
+    card.bg = SURFACE();
+    card.radius = S(u, 24);
+
+    var head = text_box("الرسايل بينك وبين صاحبك مشفّرة", ON_SURFACE(), 18);
+    head.bold = true;
+    kittext::wrap_leaf(&mut head, fm, S(u, 280));
+    kit::add(&mut card, head);
+
+    var why = text_box("لما تضيف صاحبك، اللي بينكم يفضل بينكم: الرسالة بتتشفّر على جهازه وبتتفك على جهازك انت بس.", ON_SURFACE_VAR(), 14);
+    kittext::wrap_leaf(&mut why, fm, S(u, 280));
+    kit::add(&mut card, why);
+
+    kit::add(&mut card, hairline(u));
+
+    var steps = text_box("بتضيفه بكود الدعوة:", ON_SURFACE_VAR(), 14);
+    kittext::wrap_leaf(&mut steps, fm, S(u, 280));
+    kit::add(&mut card, steps);
+
+    var one = text_box("١ خد الكود من صاحبك", ON_SURFACE_VAR(), 14);
+    kittext::wrap_leaf(&mut one, fm, S(u, 280));
+    kit::add(&mut card, one);
+
+    var two = text_box("٢ الصقه في الخانة اللي تحت", ON_SURFACE_VAR(), 14);
+    kittext::wrap_leaf(&mut two, fm, S(u, 280));
+    kit::add(&mut card, two);
+
+    kit::add(&mut body, kit::outline(card, S(u, 1), OUTLINE_VAR()));
+
+    var sp2 = kit::box_col(0, kit::pad(0));
+    sp2.main_size = kit::fill(1);
+    kit::add(&mut body, sp2);
+  }
   kit::add(&mut body, field(u, "أضف صديقاً بكود الدعوة", 20));
 
   if pending_name != "" {
