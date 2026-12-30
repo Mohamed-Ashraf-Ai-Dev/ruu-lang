@@ -27572,6 +27572,9 @@ char* ruu_std_sdl_error(void) {
 llvmInternals.assertBranchConditionsDefined = assertBranchConditionsDefined;
 llvmInternals.RUU_RT_C = RUU_RT_C;
 llvmInternals.STD_NATIVES = STD_NATIVES;
+// The names the llvm backend lowers itself instead of routing to a C native, so a coverage test can
+// walk the set the dispatcher keys on (llvm.js:13976) rather than a copy of it.
+llvmInternals.CORE_LOWERED = CORE_LOWERED;
 llvmInternals.requireVendor = requireVendor;
 llvmInternals.fsDefines = fsDefines;
 llvmInternals.textArchives = textArchives;
