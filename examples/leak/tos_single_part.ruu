@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// A tos CHAIN OF ONE PART, BUILT AND DROPPED IN A LOOP. `to_string(E::A)` on a variant with no
+// payloads has nothing to join: the chain is one part, it builds no concat, and 31f17e54 made that
+// case hand back a COPY (`ruu_rt_str_dup`) rather than the address of a private constant - because
+// every tos result is marked fresh at the call site and a consumer frees it, and freeing a constant
+// is `memory access out of bounds` on wasm and silent corruption on the others.
+//
+// WHY THIS ROW EXISTS: 68 rows asked nothing about tos. The fix landed unpinned in both directions -
+// if the copy came back nothing would red, and if a later change removed it nothing would record the
+// improvement either.
+//
+// THE PREDICTION, written before the first run and left as written: a FREED row, 0.00 blocks /
+// 0.00 B an iteration, because the dup builds one block per iteration and the read that follows keeps
+// nothing, so it is released at the end of the block.
+//
+// THE FIRST SHAPE I TRIED AND WHY IT IS NOT THIS ONE: `to_string(E::A)` written straight into the loop
+// measured 1.00 block / 16.00 B an iteration - and that 16 B is the ENUM BOX, not the tos result.
+// The evidence: `to_string(7)` and `to_string(true)` are flat, so a tos result is released; and
+// `let e = E::A;` with a tos read costs 2.00 blocks / 32.00 B, so the box is the allocation in play.
+// Holding the enum at module scope leaves exactly one per-iteration allocation, the dup, which is
+// what this row measures: 8 blocks / 4,258 B at n=4,000 AND at n=8,000 - flat, the extra block over
+// the 7 / 4,242 floor being the one box the module built once.
+//
+// build: node bin/ruu.js build examples/leak/tos_single_part.ruu --backend=llvm --cap=args --out=DIR
+// usage: tos_single_part <n>
+enum E { A, B(int32) }
+
+// ONE box, allocated before the loop and alive for the program's life, so it is invisible to a rate.
+var held: E = E::A;
+
+fn step() {
+  let s = to_string(held);
+  if string::char_len(s) == 0 { print("never"); }
+}
+
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 1 {
+    print("usage: tos_single_part <n>");
+    return core::err("usage", "tos_single_part <n>");
+  }
+  let n = string::parse_int(args[0])? as int32;
+  var i: int32 = 0;
+  while i < n { step(); i += 1; }
+  print("done tos-single-part {n}");
+  return core::ok(());
+}
