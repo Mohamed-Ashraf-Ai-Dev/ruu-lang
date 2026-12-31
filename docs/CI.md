@@ -294,7 +294,7 @@ the same command, so the sha in a report is one that was read and not one that w
 ## What the gate actually covers, job by job
 
 Read out of each job's own `if:` in `.github/workflows/ci.yml` on 31 December 2026, not out of
-memory: 27 jobs, and they divide into three sets that a certificate has to name. The counts are
+memory: 26 jobs, and they divide into three sets that a certificate has to name. The counts are
 dated on purpose - the day a job gains a `pull_request` clause they move, and a count written
 without a date reads as a fact about today forever.
 
@@ -321,27 +321,34 @@ The `changes` job is fail-open on purpose: when it cannot read the changed paths
 path as changed, because running a lane that did not need to run is cheaper than skipping one that
 did.
 
-### Never on a pull_request (7)
+### Never on a pull_request (6)
 
 | job | runs on |
 | --- | --- |
 | `native` | dispatch, schedule, tag |
-| `fuzz` | dispatch, schedule, tag |
 | `leak-gate-nightly` | dispatch, schedule, tag |
 | `physlab-device` | dispatch, schedule, tag |
 | `physics-bench` | dispatch, schedule, tag, or a commit message containing `[bench]` |
 | `device-tests` | dispatch, a push to main, tag |
 | `unowned-suite-issue` | schedule, and only when the run failed |
 
+The fuzz suite is not in this file at all since 31 December 2026. It moved to
+`.github/workflows/fuzz.yml` with the same triggers (nightly, dispatch, a release tag) and the same
+45-minute cap, because GitHub records a job killed at its own `timeout-minutes` as `cancelled`, a
+cancelled job marks its whole check suite cancelled, and branch protection then reads the nine
+required checks as "expected" rather than satisfied. A lane that is not one of the nine could
+veto every landing from inside the suite that carries them, which is what it had been doing since
+16 December without anybody being able to see it.
+
 ### What that means for a certificate
 
 A green pull_request run is evidence about 15 jobs, and about 5 more only when their paths changed.
 It says nothing at all about conformance or the site suite unless the pull request touched them, and
-nothing about the native lane, fuzz, the physics bench, the nightly leak gate, the physlab device
+nothing about the native lane, the fuzz suite (its own workflow since 31 December), the physics bench, the nightly leak gate, the physlab device
 run or the device tests. Counting green pull requests as green trees overstates the gate by up to
-twelve jobs.
+eleven jobs.
 
-A `workflow_dispatch` at the same head is the wider gate: it runs all 27. That is how the site and
+A `workflow_dispatch` at the same head is the wider gate: it runs all 26. That is how the site and
 conformance reds were found on 30 December, and how the device row was re-read after the double free
 landed: the same head, one event wider.
 
