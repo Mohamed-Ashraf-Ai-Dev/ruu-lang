@@ -21773,7 +21773,8 @@ static void* g_gfx_ctx = 0;
 static void* g_gfx_cfg = 0;
 // The blit texture and the canvas size its store was allocated for. Declared up here because the
 // display bring-up below clears it when a fresh context replaces the old one.
-static unsigned int g_fb_tex = 0;
+static unsigned int g_fb_tex = 0, g_fb_tex_b = 0;
+static int64_t g_fb_tex_b_w = 0, g_fb_tex_b_h = 0;
 static int64_t g_fb_tex_w = 0, g_fb_tex_h = 0;
 static void* g_gfx_surf = 0;
 static int g_gfx_surf_gen = 0; // which surface a diagnostic line came from; a recreate makes a new one
@@ -22060,8 +22061,17 @@ char* ruu_gfx_hash(void) {
   if (!buf) return out;
   ruu_gfx_bind_draw();
   glReadPixels(0, 0, (int)g_gfx_w, (int)g_gfx_h, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, buf);
+  // GL ROWS COME BACK BOTTOM-UP and g_fb is top-down, so the readback is hashed in reverse row
+  // order - the same flip ruu_gfx_hash_rgb does below, and the same reason. Without it this hash
+  // can never equal ruu_gfx_fb_hash for any picture that is not vertically symmetric, which is what
+  // it is compared against; the two disagreed on a device for exactly that reason on 27 Dec 2026 and
+  // the disagreement read like a broken present.
   unsigned long long h = 1469598103934665603ULL;
-  for (size_t i = 0; i < n; i++) { h ^= buf[i]; h *= 1099511628211ULL; }
+  size_t rowbytes = (size_t)g_gfx_w * 4;
+  for (size_t row = 0; row < (size_t)g_gfx_h; row++) {
+    const unsigned char* r = buf + ((size_t)g_gfx_h - 1 - row) * rowbytes;
+    for (size_t i = 0; i < rowbytes; i++) { h ^= r[i]; h *= 1099511628211ULL; }
+  }
   free(buf);
   snprintf(out, 24, "%016llx", h);
   return out;
@@ -22306,6 +22316,22 @@ int64_t ruu_gfx_fb_get(int64_t x, int64_t y) {
   const unsigned char* p = g_fb + ((size_t)y * (size_t)g_fb_w + (size_t)x) * 4;
   return ((int64_t)p[0] << 24) | ((int64_t)p[1] << 16) | ((int64_t)p[2] << 8) | (int64_t)p[3];
 }
+// FNV-1a over the FRAMEBUFFER the writers wrote, in the same format and the same algorithm as
+// ruu_gfx_hash over the surface, so the two strings are directly comparable. Comparing them answers
+// the question a host checksum cannot: is what reached the display the same picture the writers drew?
+// Equal means the writers, the blit and the upload agree, and a wrong screen is downstream of all
+// three. Different names the blit or the upload, and nothing else.
+char* ruu_gfx_fb_hash(void) {
+  char* out = (char*)malloc(24);
+  if (!out) return 0;
+  out[0] = '0'; out[1] = 0;
+  if (!g_fb || g_fb_w <= 0 || g_fb_h <= 0) return out;
+  size_t n = (size_t)g_fb_w * (size_t)g_fb_h * 4;
+  unsigned long long h = 1469598103934665603ULL;
+  for (size_t i = 0; i < n; i++) { h ^= g_fb[i]; h *= 1099511628211ULL; }
+  snprintf(out, 24, "%016llx", h);
+  return out;
+}
 // Row blend for img::blit: the single implementation lives in fbrow/blend_row.h, which the host
 // framebuffer seam (fb/shim_env.c) includes too.
 ${FB_BLEND_ROW_SRC}
@@ -22328,6 +22354,27 @@ void ruu_gfx_fb_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) {
 }
 // Uploads the framebuffer as a NEAREST texture and draws it 1:1 with its top-left corner at
 // pixel (x, y). Exact pixels: no filtering, no blending, no dither (disabled at EGL setup).
+// TWO TEXTURES, ALTERNATING. One texture uploaded into and drawn from every frame is a race the
+// driver is allowed to lose: frame N+1 rewrites the texture frame N's draw may still be sampling, and
+// where the driver does not stall on the reuse the scanout samples it part way through being replaced
+// - horizontal bands of two frames, layout intact. It only shows once a frame is fast enough to
+// arrive before the last one's draw has drained, which is why it appeared in the build that made the
+// frame faster and in no build before it.
+//
+// So the present alternates: frame N uploads into A and draws from A, frame N+1 uploads into B and
+// draws from B, and by the time A comes round its draw is long finished. Two textures, 10.4 MB of GPU
+// memory at 1080x2400, nothing per frame, and no fence or finish - a stall after the upload would eat
+// more than the frame time this was meant to save.
+//
+// The reuse counter is the proof, not the comment: g_tex_reuse counts the presents whose upload went
+// into the texture the previous draw sampled. With one texture that is every present; with two it is
+// zero. ruu_gfx_tex_presents and ruu_gfx_tex_reuse expose the pair so a test can require them.
+static int g_tex_side = 0;
+static int g_tex_drawn = -1;
+static long g_tex_presents = 0;
+static long g_tex_reuse = 0;
+int64_t ruu_gfx_tex_presents(void) { return g_tex_presents; }
+int64_t ruu_gfx_tex_reuse(void) { return g_tex_reuse; }
 static unsigned int g_blit_prog = 0;
 static int g_blit_bad = 0;
 static int g_blit_loc_c = -1, g_blit_loc_res = -1, g_blit_loc_rect = -1, g_blit_loc_tex = -1;
@@ -22376,17 +22423,25 @@ int64_t ruu_gfx_blit_rect_impl(int64_t x, int64_t y, int64_t dw, int64_t dh, int
   if (!g_gfx_surf && !ruu_gfx_egl_up()) return 0; // same lazy bring-up as swap
   if (!blit_prog_up()) return 0;
   ruu_gfx_bind_draw();
-  if (!g_fb_tex) glGenTextures(1, &g_fb_tex);
-  if (!g_fb_tex) return 0;
-  glBindTexture(RUU_GL_TEXTURE_2D, g_fb_tex);
+  g_tex_presents += 1;
+  if (g_tex_drawn == g_tex_side) g_tex_reuse += 1;
+  unsigned int tex = g_tex_side ? g_fb_tex_b : g_fb_tex;
+  int64_t* tex_w = g_tex_side ? &g_fb_tex_b_w : &g_fb_tex_w;
+  int64_t* tex_h = g_tex_side ? &g_fb_tex_b_h : &g_fb_tex_h;
+  if (!tex) {
+    glGenTextures(1, &tex);
+    if (!tex) return 0;
+    if (g_tex_side) g_fb_tex_b = tex; else g_fb_tex = tex;
+  }
+  glBindTexture(RUU_GL_TEXTURE_2D, tex);
   glPixelStorei(RUU_GL_UNPACK_ALIGNMENT, 1);
   // The texture store is allocated once per canvas size, not once per frame: re-specifying the
   // whole image every blit made the driver free and allocate a texture store 60 times a second,
   // which showed up on the phone as a stalling blit. Only the pixels change between frames.
-  if (g_fb_tex_w != g_fb_w || g_fb_tex_h != g_fb_h) {
+  if (*tex_w != g_fb_w || *tex_h != g_fb_h) {
     glTexImage2D(RUU_GL_TEXTURE_2D, 0, (int)RUU_GL_RGBA, (int)g_fb_w, (int)g_fb_h, 0, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, 0);
-    g_fb_tex_w = g_fb_w;
-    g_fb_tex_h = g_fb_h;
+    *tex_w = g_fb_w;
+    *tex_h = g_fb_h;
   }
   glTexSubImage2D(RUU_GL_TEXTURE_2D, 0, 0, 0, (int)g_fb_w, (int)g_fb_h, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, g_fb);
   const unsigned int filter = linear ? (unsigned int)RUU_GL_LINEAR : (unsigned int)RUU_GL_NEAREST;
@@ -22404,6 +22459,8 @@ int64_t ruu_gfx_blit_rect_impl(int64_t x, int64_t y, int64_t dw, int64_t dh, int
   glDrawArrays(RUU_GL_TRIANGLES, 0, 6);
   glDisableVertexAttribArray((unsigned int)g_blit_loc_c);
   glBindTexture(RUU_GL_TEXTURE_2D, 0);
+  g_tex_drawn = g_tex_side;
+  g_tex_side = !g_tex_side;
   return 1;
 }
 // The two names a program sees. NEAREST is what this call always did, so the old spelling keeps

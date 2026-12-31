@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// What the anti-aliased drawing paths cost in BOUNDARY CROSSINGS, not in milliseconds.
+//
+// The distance-field shapes in gfx (rings, stroke bands, the rim and corners of a rounded rect,
+// discs) have no span form: each one computes a coverage and calls plot() once per pixel, and every
+// plot() is crossings into the C seam - fb_use, fb_get, fb_set. On apps/naql's home screen that was
+// 499,025 plot() calls for 12 ms of a 33 ms frame.
+//
+// This program draws a fixed set of those shapes at a phone size and prints how many crossings the
+// seam counted. Nothing here reads a clock: the number is the same on every machine and in every
+// run, which is why tests/draw_crossings.test.js can hold it to a ceiling without a tolerance.
+import gfx;
+
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_fb_count_on();
+extern "C" fn ruu_gfx_fb_crossings() -> int64;
+extern "C" fn ruu_gfx_fb_crossings_get() -> int64;
+extern "C" fn ruu_gfx_fb_crossings_set() -> int64;
+extern "C" fn ruu_gfx_fb_crossings_rect() -> int64;
+extern "C" fn ruu_gfx_fb_crossings_span() -> int64;
+
+fn main() {
+  var w: int32 = 0;
+  var h: int32 = 0;
+  unsafe { w = ruu_gfx_width() as int32; h = ruu_gfx_height() as int32; }
+  if w <= 0 || h <= 0 { w = 1080; h = 2400; }
+  var c = gfx::new_canvas(w, h);
+  let ink = gfx::rgba(20, 30, 60, 200);
+  let line = gfx::rgba(20, 30, 60, 40);
+
+  unsafe { ruu_gfx_fb_count_on(); }
+
+  var i: int32 = 0;
+  while i < 8 {
+    gfx::ring(&mut c, 100 + (i % 4) * 220, 200 + (i / 4) * 220, 60, 10, ink);
+    i += 1;
+  }
+  var j: int32 = 0;
+  while j < 8 {
+    gfx::stroke_round_rect(&mut c, 60 + (j % 2) * 500, 700 + (j / 2) * 160, 300, 120, 24, 6, line);
+    j += 1;
+  }
+  var k: int32 = 0;
+  while k < 8 {
+    gfx::fill_round_rect(&mut c, 60 + (k % 2) * 500, 1400 + (k / 2) * 160, 300, 120, 24, line);
+    k += 1;
+  }
+  var m: int32 = 0;
+  while m < 4 {
+    gfx::fill_circle(&mut c, 200 + m * 220, 2150, 40, ink);
+    m += 1;
+  }
+
+  print("crossings total=" + to_string(unsafe { ruu_gfx_fb_crossings() })
+    + " get=" + to_string(unsafe { ruu_gfx_fb_crossings_get() })
+    + " set=" + to_string(unsafe { ruu_gfx_fb_crossings_set() })
+    + " rect=" + to_string(unsafe { ruu_gfx_fb_crossings_rect() })
+    + " span=" + to_string(unsafe { ruu_gfx_fb_crossings_span() }));
+}

@@ -61,7 +61,29 @@ int64_t ruu_gfx_fb_new_canvas(int64_t w, int64_t h) {
   s_cx0 = 0; s_cy0 = 0; s_cx1 = 1 << 30; s_cy1 = 1 << 30;
   return id;
 }
-void ruu_gfx_fb_use(int64_t id) { ruu_surf_select(id); }
+// ---- boundary crossings, counted ---------------------------------------------------------------
+// Every call the drawing path makes into this file crosses the language/C boundary, and the
+// per-pixel ones (fb_get + fb_set behind one plot) are what a frame actually pays for. Counting them
+// is DETERMINISTIC - no clock, no tolerance, no flakiness on a loaded box - so a test can hold the
+// drawing path to a ceiling instead of to a duration. tests/draw_crossings.test.js does exactly
+// that, and it exists because a frame was found paying 1.5 million crossings for 12 milliseconds of
+// real work.
+//
+// Off unless a program turns it on, so no ordinary build pays for it: the increments sit behind one
+// predictable branch that is always false in a normal run.
+static int64_t s_x_get, s_x_set, s_x_rect, s_x_span, s_x_fill, s_x_use;
+static int s_x_on = 0;
+void ruu_gfx_fb_count_on(void) { s_x_on = 1; }
+void ruu_gfx_fb_count_off(void) { s_x_on = 0; }
+int64_t ruu_gfx_fb_crossings(void) { return s_x_get + s_x_set + s_x_rect + s_x_span + s_x_fill + s_x_use; }
+int64_t ruu_gfx_fb_crossings_get(void) { return s_x_get; }
+int64_t ruu_gfx_fb_crossings_set(void) { return s_x_set; }
+int64_t ruu_gfx_fb_crossings_rect(void) { return s_x_rect; }
+int64_t ruu_gfx_fb_crossings_span(void) { return s_x_span; }
+int64_t ruu_gfx_fb_crossings_fill(void) { return s_x_fill; }
+int64_t ruu_gfx_fb_crossings_use(void) { return s_x_use; }
+
+void ruu_gfx_fb_use(int64_t id) { if (s_x_on) s_x_use++; ruu_surf_select(id); }
 void ruu_gfx_fb_free(int64_t id) {
   if (id < 1 || id > s_nsurf) return;
   free(s_px[id - 1]); s_px[id - 1] = 0; s_pw[id - 1] = 0; s_ph[id - 1] = 0;
@@ -96,6 +118,22 @@ int64_t ruu_gfx_surface_gen(void) { return s_gen; }
 // the host there is no window to adopt, so the shim records the one thing an app can observe.
 void ruu_gfx_set_surface(void* env, void* surf) { (void)env; (void)surf; s_gen++; }
 int64_t ruu_gfx_ready(void) { s_up = 1; return 1; }
+// The same two-texture alternation the Android runtime does, mirrored here with ids instead of GL
+// objects, so the rule that decides which texture a frame uploads into can be tested on the host.
+// The shim has no GPU: this proves the ORDER, not the driver. ruu_gfx_tex_presents and
+// ruu_gfx_tex_reuse are the pair a test reads, and they mean the same thing on both sides.
+static int g_tex_side = 0;
+static int g_tex_drawn = -1;
+static long g_tex_presents = 0;
+static long g_tex_reuse = 0;
+int64_t ruu_gfx_tex_presents(void) { return g_tex_presents; }
+int64_t ruu_gfx_tex_reuse(void) { return g_tex_reuse; }
+static void ruu_shim_tex_touch(void) {
+  g_tex_presents += 1;
+  if (g_tex_drawn == g_tex_side) g_tex_reuse += 1;
+  g_tex_drawn = g_tex_side;
+  g_tex_side = g_tex_side ? 0 : 1;
+}
 int64_t ruu_gfx_width(void) { if (!s_up && getenv("SHIM_LATE_SURFACE")) return 0; return env_dim("SHIM_W", 512); }
 int64_t ruu_gfx_height(void) { if (!s_up && getenv("SHIM_LATE_SURFACE")) return 0; return env_dim("SHIM_H", 512); }
 void ruu_gfx_clear(int64_t r, int64_t g, int64_t b) {
@@ -128,12 +166,12 @@ int64_t ruu_gfx_fb_init(int64_t w, int64_t h) {
   s_px[0] = fb; s_pw[0] = w; s_ph[0] = h; s_cur = 1;
   return 1;
 }
-void ruu_gfx_fb_fill(int64_t v) { unsigned char* p = fb; for (int64_t i = 0; i < fw * fh; i++) { *p++ = (v >> 24) & 255; *p++ = (v >> 16) & 255; *p++ = (v >> 8) & 255; *p++ = v & 255; } }
-void ruu_gfx_fb_set(int64_t x, int64_t y, int64_t v) { if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return; unsigned char* p = fb + (y * fw + x) * 4; p[0] = (v >> 24) & 255; p[1] = (v >> 16) & 255; p[2] = (v >> 8) & 255; p[3] = v & 255; }
-int64_t ruu_gfx_fb_get(int64_t x, int64_t y) { if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return 0; unsigned char* p = fb + (y * fw + x) * 4; return ((int64_t)p[0] << 24) | ((int64_t)p[1] << 16) | ((int64_t)p[2] << 8) | p[3]; }
+void ruu_gfx_fb_fill(int64_t v) { if (s_x_on) s_x_fill++; unsigned char* p = fb; for (int64_t i = 0; i < fw * fh; i++) { *p++ = (v >> 24) & 255; *p++ = (v >> 16) & 255; *p++ = (v >> 8) & 255; *p++ = v & 255; } }
+void ruu_gfx_fb_set(int64_t x, int64_t y, int64_t v) { if (s_x_on) s_x_set++; if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return; unsigned char* p = fb + (y * fw + x) * 4; p[0] = (v >> 24) & 255; p[1] = (v >> 16) & 255; p[2] = (v >> 8) & 255; p[3] = v & 255; }
+int64_t ruu_gfx_fb_get(int64_t x, int64_t y) { if (s_x_on) s_x_get++; if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return 0; unsigned char* p = fb + (y * fw + x) * 4; return ((int64_t)p[0] << 24) | ((int64_t)p[1] << 16) | ((int64_t)p[2] << 8) | p[3]; }
 #include "../compiler/backend/fbrow/blend_row.h"
 void ruu_gfx_fb_blend_row(int64_t x, int64_t y, int64_t len, const unsigned char* src) { ruu_fb_blend_row_impl(fb, fw, fh, x, y, len, src); }
-void ruu_gfx_fb_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) { if (!fb) return; if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; } if (x + w > fw) w = fw - x; if (y + h > fh) h = fh - y; if (w <= 0 || h <= 0) return; for (int64_t r = y; r < y + h; r++) { unsigned char* p = fb + (r * fw + x) * 4; for (int64_t i = 0; i < w; i++) { *p++ = (v >> 24) & 255; *p++ = (v >> 16) & 255; *p++ = (v >> 8) & 255; *p++ = v & 255; } } }
+void ruu_gfx_fb_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) { if (s_x_on) s_x_rect++; if (!fb) return; if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; } if (x + w > fw) w = fw - x; if (y + h > fh) h = fh - y; if (w <= 0 || h <= 0) return; for (int64_t r = y; r < y + h; r++) { unsigned char* p = fb + (r * fw + x) * 4; for (int64_t i = 0; i < w; i++) { *p++ = (v >> 24) & 255; *p++ = (v >> 16) & 255; *p++ = (v >> 8) & 255; *p++ = v & 255; } } }
 // A span is a row of pixels and every other primitive mixes in linear light, so this does too. It
 // lerped the ENCODED values, and one frame then held two rules: over black at a=64 the same
 // rgba(200,120,40,64) read (50,30,10) as a rect and (106,61,16) as a disc, which is
@@ -148,6 +186,7 @@ static unsigned char s_span_tab[3][256];
 static unsigned s_span_sr, s_span_sg, s_span_sb, s_span_sa;
 static int s_span_tab_valid = 0;
 void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) {
+  if (s_x_on) s_x_span++;
   if (!fb || len <= 0 || y < 0 || y >= fh) return;
   if (x < 0) { len += x; x = 0; }
   if (x + len > fw) len = fw - x;
@@ -178,7 +217,7 @@ void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) {
     p += 4;
   }
 }
-int64_t ruu_gfx_blit(int64_t x, int64_t y) {
+int64_t ruu_gfx_blit(int64_t x, int64_t y) { ruu_shim_tex_touch();
   (void)x; (void)y;
   const char* bp = getenv("SHIM_FB_DUMP_PATH");
   if (fb && getenv("FB_DUMP")) { FILE* f = fopen(bp && *bp ? bp : "/tmp/fb_dump.ppm", "wb"); fprintf(f, "P6\n%lld %lld\n255\n", (long long)fw, (long long)fh); for (int64_t i = 0; i < fw * fh; i++) fwrite(fb + i * 4, 1, 3, f); fclose(f); }
@@ -263,6 +302,23 @@ static int64_t ruu_gfx_blit_rect_impl(int64_t x, int64_t y, int64_t dw, int64_t 
 // unchanged; the filtered one is what a logical-size canvas scaled up asks for.
 int64_t ruu_gfx_blit_rect(int64_t x, int64_t y, int64_t dw, int64_t dh) { return ruu_gfx_blit_rect_impl(x, y, dw, dh, 0); }
 int64_t ruu_gfx_blit_rect_filtered(int64_t x, int64_t y, int64_t dw, int64_t dh, int64_t linear) { return ruu_gfx_blit_rect_impl(x, y, dw, dh, linear); }
+// The host has one buffer and no surface, so the two hashes the device compares are the same hash
+// here. That is the point of the pair: on the host they cannot disagree, which is why a green host
+// checksum never said anything about a phone. The device is where they mean something.
+static char* ruu_shim_hash_fb(void) {
+  // Ruu adopts the returned pointer and frees it, so this is a fresh allocation, like the device's.
+  char* out = (char*)malloc(24);
+  if (!out) return 0;
+  out[0] = '0'; out[1] = 0;
+  if (!fb || fw <= 0 || fh <= 0) return out;
+  size_t n = (size_t)fw * (size_t)fh * 4;
+  unsigned long long h = 1469598103934665603ULL;
+  for (size_t i = 0; i < n; i++) { h ^= fb[i]; h *= 1099511628211ULL; }
+  snprintf(out, 24, "%016llx", h);
+  return out;
+}
+char* ruu_gfx_fb_hash(void) { return ruu_shim_hash_fb(); }
+char* ruu_gfx_hash(void) { return ruu_shim_hash_fb(); }
 char* ruu_gfx_hash_rgb(int64_t x, int64_t y, int64_t w, int64_t h) {
   // Ruu adopts the returned pointer as the string and frees it at scope end,
   // so this MUST be a fresh allocation, never a static buffer.

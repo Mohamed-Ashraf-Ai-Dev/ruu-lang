@@ -1,0 +1,309 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// WHICH WRITER IS WRONG ON THE DEVICE, AND IS THE SCREEN THE BUFFER?
+//
+// Draws a known picture through each of the three writers the drawing path uses - plot() per pixel,
+// px_fill_rect (opaque spans) and blend_span (translucent spans) - and then answers two questions
+// that a host checksum cannot:
+//
+//   1. Does each writer put the same bytes in the buffer? Three checksums, and every pixel read back
+//      afterwards, row by row, so a row written at the wrong address names itself instead of hiding
+//      inside a colliding hash.
+//   2. Does the picture that reaches the display equal the picture in the buffer? Two hashes over the
+//      same bytes with the same algorithm: `fb` over the framebuffer the writers wrote, `surface` over
+//      what the display surface holds after the blit and before the swap. Equal means the writers, the
+//      blit and the upload agree, and a wrong screen is downstream of all three; different names the
+//      blit or the upload and nothing else.
+//
+// WHY THIS EXISTS. A change that made the anti-aliased shapes emit spans instead of per-pixel plots
+// rendered identically on the host and striped a phone: bands of stale content, "like a broken
+// television". Every check we had was computed on the host, so every check was comparing the host
+// renderer with itself. Run this on the device: the writer whose checksums differ, or the hash that
+// does not match its buffer, is the one to look at.
+import gfx;
+
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_fb_hash() -> owned string;
+extern "C" fn ruu_gfx_hash() -> owned string;
+extern "C" fn ruu_gfx_hash_rgb(x: int64, y: int64, w: int64, h: int64) -> owned string;
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+// The texture-reuse pair: presents whose upload went into the texture the previous draw sampled,
+// out of all presents. One texture reuses every frame; two reuse none.
+extern "C" fn ruu_gfx_tex_presents() -> int64;
+extern "C" fn ruu_gfx_tex_reuse() -> int64;
+
+
+// ---- an independent reference for the shapes, so the probe knows what the pixels SHOULD be --------
+//
+// Comparing two buffers cannot see a wrong pixel when both are wrong the same way, and comparing the
+// device against the host cannot see it either when the same code runs on both. So this computes the
+// expected colour of every pixel of a shape from the signed distance field directly - no scan, no run,
+// no band, no seam - and compares it against what the shape actually left in the canvas. A run that
+// starts or ends in the wrong place, a run blended with the wrong colour, or a run written at the
+// wrong row shows up here with its coordinate and both colours, on one machine.
+fn my_min(a: int32, b: int32) -> int32 { if a < b { return a; } return b; }
+fn my_max(a: int32, b: int32) -> int32 { if a > b { return a; } return b; }
+fn ref_dist(px: float64, py: float64, x: int32, y: int32, w: int32, h: int32, r: int32) -> float64 {
+  let hx = (w as float64) / 2.0;
+  let hy = (h as float64) / 2.0;
+  let ox = px - ((x as float64) + hx);
+  let oy = py - ((y as float64) + hy);
+  let qx = math::abs_float(ox) - (hx - (r as float64));
+  let qy = math::abs_float(oy) - (hy - (r as float64));
+  let mx = math::max_float(qx, 0.0);
+  let my = math::max_float(qy, 0.0);
+  let outside = math::sqrt_float(mx * mx + my * my);
+  let inside = math::min_float(math::max_float(qx, qy), 0.0);
+  return outside + inside - (r as float64);
+}
+fn ref_unit(v: float64) -> float64 {
+  if v < 0.0 { return 0.0; }
+  if v > 1.0 { return 1.0; }
+  return v;
+}
+fn ref_cover(v: float64) -> uint32 { return (ref_unit(v) * 255.0 + 0.5) as uint32; }
+
+// Draws one shape and grades every pixel of it against the distance field. `t` < 0 means a filled
+// rounded rect; t >= 0 means an outline of that thickness.
+fn grade_shape(c: &mut gfx::Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, t: int32, color: uint32, bg: uint32, label: string) -> int32 {
+  gfx::clear(c, bg);
+  if t < 0 { gfx::fill_round_rect(c, x, y, w, h, r, color); }
+  else { gfx::stroke_round_rect(c, x, y, w, h, r, t, color); }
+  let rr = my_min(r, my_min(w, h) / 2);
+  var tt: int32 = t;
+  if t < 0 { tt = my_max(w, h); }
+  var bad: int32 = 0;
+  var fx: int32 = -1;
+  var fy: int32 = -1;
+  var fgot: uint32 = 0;
+  var fwant: uint32 = 0;
+  var yy: int32 = y - 2;
+  while yy < y + h + 2 {
+    var xx: int32 = x - 2;
+    while xx < x + w + 2 {
+      let d = ref_dist((xx as float64) + 0.5, (yy as float64) + 0.5, x, y, w, h, rr);
+      let cv = ref_cover(ref_unit(0.5 - d) * ref_unit(0.5 + d + (tt as float64)));
+      let want = gfx::blend(bg, color, cv);
+      let got = gfx::px_get(c, xx, yy);
+      if got != want {
+        bad += 1;
+        if fx < 0 { fx = xx; fy = yy; fgot = got; fwant = want; }
+      }
+      xx += 1;
+    }
+    yy += 1;
+  }
+  print("shape " + label + " mismatches=" + to_string(bad)
+    + " first_xy=" + to_string(fx) + "," + to_string(fy)
+    + " got=" + to_string(fgot) + " want=" + to_string(fwant));
+  return bad;
+}
+
+fn main() {
+  // FIRST LINE, BEFORE ANY DRAWING. The app stage looks for a required line about eight seconds
+  // after launch, and this probe draws a full-screen picture one pixel at a time before it can print
+  // anything else - on SwiftShader that is longer than the window, so on 27 Dec 2026 the stage failed
+  // with "printed no line matching draw_writers anim" while the program was working correctly. A line
+  // at entry says the program started; the numbers come later and the device driver polls for them.
+  print("draw_writers start");
+  // WAIT FOR THE SURFACE, do not guess it. On a device the surface arrives after main() starts, so
+  // the first ruu_gfx_width() is 0 and the old fallback below sized the canvas 1080x2400 while the
+  // window was 1080x2063 - a probe that draws into one rectangle and reads back another is measuring
+  // two pictures, and its fb/surface pair can never agree. The fallback stays only for the case
+  // where no surface ever appears, and the line says which happened.
+  var w: int32 = 0;
+  var h: int32 = 0;
+  var waited: int64 = 0;
+  while waited < 400 {
+    unsafe { w = ruu_gfx_width() as int32; h = ruu_gfx_height() as int32; }
+    if w > 0 && h > 0 { break; }
+    unsafe { ruu_gfx_sleep(50); }
+    waited += 1;
+  }
+  var guessed = 0;
+  if w <= 0 || h <= 0 { w = 1080; h = 2400; guessed = 1; }
+  var c = gfx::new_canvas(w, h);
+  let ink = gfx::rgb(20, 30, 60);
+  let wash = gfx::rgba(20, 30, 60, 40);
+  let bg = gfx::rgb(241, 244, 250);
+
+  // 1. per-pixel: the writer the old code used for every pixel of every shape
+  gfx::clear(&mut c, bg);
+  var y: int32 = 0;
+  while y < h {
+    var x: int32 = 0;
+    while x < w {
+      gfx::plot(&mut c, x, y, ink, 255);
+      x += 1;
+    }
+    y += 1;
+  }
+  let c_plot = gfx::checksum(&c);
+
+  // 2. opaque spans: one call a row
+  gfx::clear(&mut c, bg);
+  var y2: int32 = 0;
+  while y2 < h {
+    gfx::px_fill_rect(&mut c, 0, y2, w, y2 + 1, ink);
+    y2 += 1;
+  }
+  let c_rect = gfx::checksum(&c);
+
+  // 3. translucent spans: one call a row, blended over what is there
+  gfx::clear(&mut c, bg);
+  var y3: int32 = 0;
+  while y3 < h {
+    gfx::blend_span(&mut c, 0, y3, w, wash);
+    y3 += 1;
+  }
+  let c_span = gfx::checksum(&c);
+
+  // 4. A picture in the shape a frame draws: a card and its shadow through the span writers, rows
+  // interleaved opaque and blended, then every pixel read back. A row that landed at the wrong
+  // address shows up here even if a checksum collided, because the report is per row.
+  gfx::clear(&mut c, bg);
+  var row: int32 = 0;
+  while row < h {
+    if row % 2 == 0 { gfx::px_fill_rect(&mut c, 0, row, w, row + 1, ink); }
+    else { gfx::blend_span(&mut c, 0, row, w, wash); }
+    row += 1;
+  }
+  let want_odd = gfx::blend(bg, wash, 255);
+  var ry: int32 = 0;
+  var bad_rows: int32 = 0;
+  var first_bad: int32 = -1;
+  while ry < h {
+    var want: uint32 = want_odd;
+    if ry % 2 == 0 { want = ink; }
+    var rx: int32 = 0;
+    var wrong: int32 = 0;
+    while rx < w {
+      if gfx::px_get(&c, rx, ry) != want { wrong += 1; }
+      rx += 1;
+    }
+    if wrong > 0 {
+      bad_rows += 1;
+      if first_bad < 0 { first_bad = ry; }
+    }
+    ry += 1;
+  }
+
+  // 5. The picture the display is asked to show, and the picture the display ends up holding.
+  let hbuf = unsafe { ruu_gfx_fb_hash() };
+  unsafe { ruu_gfx_blit(0, 0); }
+  let hsurf = unsafe { ruu_gfx_hash() };
+  let hrgb = unsafe { ruu_gfx_hash_rgb(0, 0, w as int64, h as int64) };
+  unsafe { ruu_gfx_swap(); }
+
+  // 6. THE NARROW CLIP, which is how a real screen uses these writers and how the tearing was
+  // described: bands across the whole width with the layout readable underneath. A full-width run
+  // cannot tell a row stride from a clip width, because at full width they are the same number. A
+  // run under a clip a third of the screen wide can: if the destination offset of a row is computed
+  // from the clip width, row N lands at N * clip_w and every row shifts a little further than the
+  // last. So draw the same picture twice more, once under an integer clip and once under a clip whose
+  // edge falls inside a pixel, and hash the framebuffer and the surface after each.
+  gfx::clear(&mut c, bg);
+  gfx::set_clip(&mut c, 100, 0, w / 3, h);
+  var yc: int32 = 0;
+  while yc < h {
+    if yc % 2 == 0 { gfx::px_fill_rect(&mut c, 100, yc, 100 + w / 3, yc + 1, ink); }
+    else { gfx::blend_span(&mut c, 100, yc, w / 3, wash); }
+    yc += 1;
+  }
+  gfx::clear_clip(&mut c);
+  let c_clip = gfx::checksum(&c);
+  let hbuf_clip = unsafe { ruu_gfx_fb_hash() };
+  unsafe { ruu_gfx_blit(0, 0); }
+  let hsurf_clip = unsafe { ruu_gfx_hash() };
+  let hrgb_clip = unsafe { ruu_gfx_hash_rgb(0, 0, w as int64, h as int64) };
+  unsafe { ruu_gfx_swap(); }
+
+  gfx::clear(&mut c, bg);
+  gfx::set_clip_fp(&mut c, 100 * 256 + 128, 0, (w / 3) * 256, h * 256);
+  var yf: int32 = 0;
+  while yf < h {
+    if yf % 2 == 0 { gfx::px_fill_rect(&mut c, 100, yf, 100 + w / 3 + 1, yf + 1, ink); }
+    else { gfx::blend_span(&mut c, 100, yf, w / 3 + 1, wash); }
+    yf += 1;
+  }
+  gfx::clear_clip(&mut c);
+  let c_fp = gfx::checksum(&c);
+  let hbuf_fp = unsafe { ruu_gfx_fb_hash() };
+  unsafe { ruu_gfx_blit(0, 0); }
+  let hsurf_fp = unsafe { ruu_gfx_hash() };
+  let hrgb_fp = unsafe { ruu_gfx_hash_rgb(0, 0, w as int64, h as int64) };
+  unsafe { ruu_gfx_swap(); }
+
+  // 7. THE SHAPES THEMSELVES, graded against the distance field instead of against another render.
+  var shapes_bad: int32 = 0;
+  gfx::clear_clip(&mut c);
+  shapes_bad += grade_shape(&mut c, 200, 400, 300, 96, 48, -1, ink, bg, "pill_opaque");
+  shapes_bad += grade_shape(&mut c, 200, 600, 300, 96, 48, -1, wash, bg, "pill_translucent");
+  shapes_bad += grade_shape(&mut c, 100, 800, 900, 400, 24, -1, ink, bg, "card_opaque");
+  shapes_bad += grade_shape(&mut c, 100, 1300, 900, 400, 24, -1, wash, bg, "card_translucent");
+  shapes_bad += grade_shape(&mut c, 300, 1900, 400, 200, 20, 2, ink, bg, "stroke_thin");
+  shapes_bad += grade_shape(&mut c, 300, 1900, 400, 200, 100, 40, wash, bg, "stroke_thick");
+  shapes_bad += grade_shape(&mut c, 700, 1900, 200, 200, 3, -1, ink, bg, "small_square");
+  print("draw_shapes total_mismatches=" + to_string(shapes_bad));
+
+  var sw: int32 = 0;
+  var sh: int32 = 0;
+  unsafe { sw = ruu_gfx_width() as int32; sh = ruu_gfx_height() as int32; }
+  print("draw_writers size=" + to_string(w) + "x" + to_string(h)
+    + " surface_size=" + to_string(sw) + "x" + to_string(sh)
+    + " guessed=" + to_string(guessed)
+    + " plot=" + to_string(c_plot) + " rect=" + to_string(c_rect) + " span=" + to_string(c_span)
+    + " bad_rows=" + to_string(bad_rows) + " first_bad_row=" + to_string(first_bad)
+    + " fb=" + hbuf + " surface=" + hsurf
+    + " clip=" + to_string(c_clip) + " fb_clip=" + hbuf_clip + " surface_clip=" + hsurf_clip
+    + " fp=" + to_string(c_fp) + " fb_fp=" + hbuf_fp + " surface_fp=" + hsurf_fp
+    + " rgb=" + hrgb + " rgb_clip=" + hrgb_clip + " rgb_fp=" + hrgb_fp
+    + " tex_presents=" + to_string(unsafe { ruu_gfx_tex_presents() })
+    + " tex_reuse=" + to_string(unsafe { ruu_gfx_tex_reuse() }));
+
+  // ---- ANIMATION, because a static probe cannot see a tear -------------------------------------
+  // If every frame draws the identical picture then frame N and frame N+1 are the same bytes, and a
+  // fault that shows one frame's rows inside another's is INVISIBLE: the worst tearing driver in the
+  // world would photograph clean, and a probe that never changes cannot tell a stale frame from a
+  // correct one. So the probe animates - a band that moves a fixed number of rows per frame, a row of
+  // blocks whose count encodes the frame number, and a background that alternates - and for every
+  // frame it compares the framebuffer hash with the surface hash taken after the blit and before the
+  // swap. The moving band makes a wrongly uploaded frame show as a discontinuity in the photographs;
+  // the per-frame comparison makes a frame whose surface is not its buffer say so in a number.
+  var frame: int32 = 0;
+  var bad_frames: int32 = 0;
+  var first_bad_frame: int32 = -1;
+  while frame < 60 {
+    if frame % 2 == 0 { gfx::clear(&mut c, gfx::rgb(241, 244, 250)); } else { gfx::clear(&mut c, gfx::rgb(18, 22, 34)); }
+    let band_y: int32 = (frame * 37) % (h - 60);
+    gfx::px_fill_rect(&mut c, 0, band_y, w, band_y + 40, gfx::rgb(220, 40, 40));
+    var k: int32 = 0;
+    while k < (frame % 16) + 1 {
+      gfx::px_fill_rect(&mut c, 20 + k * 40, 20, 20 + k * 40 + 28, 68, gfx::rgb(40, 200, 120));
+      k += 1;
+    }
+    let fb_a = unsafe { ruu_gfx_fb_hash() };
+    unsafe { ruu_gfx_blit(0, 0); }
+    let su_a = unsafe { ruu_gfx_hash() };
+    unsafe { ruu_gfx_swap(); }
+    if fb_a != su_a {
+      bad_frames += 1;
+      if first_bad_frame < 0 { first_bad_frame = frame; }
+    }
+    frame += 1;
+  }
+  print("draw_writers anim frames=" + to_string(frame) + " mismatches=" + to_string(bad_frames)
+    + " first_bad_frame=" + to_string(first_bad_frame));
+
+  // STAY ALIVE, so the app stage's photograph has a frame to photograph. A program that returns the
+  // moment it has printed leaves an empty window: on 27 Dec 2026 the one picture this probe produced
+  // was of a dead app, so the slot that exists to catch a tear held nothing at all.
+  var hold: int64 = 0;
+  while hold < 140 {
+    unsafe { ruu_gfx_sleep(100); }
+    hold += 1;
+  }
+}
