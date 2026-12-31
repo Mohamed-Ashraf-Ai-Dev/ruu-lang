@@ -31,6 +31,19 @@ struct Todo {
 fn scr_w() -> int32 { return 360; }
 fn scr_h() -> int32 { return 640; }
 
+// The scale this 360x640 canvas is drawn at, and where its top-left corner sits on the surface.
+// Both are functions of the surface, which can change under a running program, so both are
+// recomputed when it does instead of being fixed at startup.
+fn fit_k(w: int64, h: int64) -> int64 {
+  var k: int64 = w / 360;
+  let kh = h / 640;
+  if kh < k { k = kh; }
+  if k < 1 { k = 1; }
+  return k;
+}
+fn fit_ox(w: int64, k: int64) -> int64 { return (w - 360 * k) / 2; }
+fn fit_oy(h: int64, k: int64) -> int64 { return (h - 640 * k) / 2; }
+
 // ---- the model -------------------------------------------------------------------------
 
 // string::slice returns Result; a todo line never has a bad range, but the compiler does not
@@ -316,28 +329,47 @@ fn run_ui() {
   }
   sw = unsafe { ruu_gfx_width() };
   sh = unsafe { ruu_gfx_height() };
-  var k: int64 = sw / 360;
-  let kh = sh / 640;
-  if kh < k { k = kh; }
-  if k < 1 { k = 1; }
+  var k: int64 = fit_k(sw, sh);
+  var ox: int64 = fit_ox(sw, k);
+  var oy: int64 = fit_oy(sh, k);
   while true {
+    // THE SURFACE CAN CHANGE SIZE UNDER A RUNNING PROGRAM: the keyboard comes up, the device
+    // rotates, the window is split. This app draws one fixed 360x640 layout scaled to fit, so the
+    // scale and the centring are functions of the surface and are read again every frame. A size
+    // read once before the loop draws the layout at the old scale into a smaller surface, and the
+    // bottom of it - the buttons - is simply off the surface.
+    let nw = unsafe { ruu_gfx_width() };
+    let nh = unsafe { ruu_gfx_height() };
+    if nw > 0 && nh > 0 && (nw != sw || nh != sh) {
+      sw = nw;
+      sh = nh;
+      k = fit_k(sw, sh);
+      ox = fit_ox(sw, k);
+      oy = fit_oy(sh, k);
+    }
     let evs = touch::poll();
     var i: uint64 = 0;
     while i < evs.len() {
       let e = evs[i];
+      // THE FINGER ARRIVES IN THE SURFACE'S OWN PIXELS, and every rect below is in the 360x640
+      // canvas. Those are the same space only when the scale is 1 and the origin is 0; at the
+      // emulator's scale of 3 a tap on a button compares 540 against a rect that ends at 312 and
+      // hits nothing, which looks exactly like a broken hit test. Map it first.
+      let ex: int64 = (e.x - ox) / k;
+      let ey: int64 = (e.y - oy) / k;
       if e.kind == "up" {
         if screen == 0 {
-          if hit(e.x, e.y, 24, scr_h() - 2 * btn_h() - 32, scr_w() - 48, btn_h()) {
+          if hit(ex, ey, 24, scr_h() - 2 * btn_h() - 32, scr_w() - 48, btn_h()) {
             screen = 1;
             typed = "";
-          } else if hit(e.x, e.y, 24, scr_h() - btn_h() - 16, scr_w() - 48, btn_h()) {
+          } else if hit(ex, ey, 24, scr_h() - btn_h() - 16, scr_w() - 48, btn_h()) {
             remove_done(&mut items);
             save(&items, "todos.txt");
           } else {
             var y: int32 = bar_h() + 8;
             var j: uint64 = 0;
             while j < items.len() && y < scr_h() - 200 {
-              if hit(e.x, e.y, 16, y, scr_w() - 32, row_h() - 8) {
+              if hit(ex, ey, 16, y, scr_w() - 32, row_h() - 8) {
                 toggle(&mut items, j);
                 save(&items, "todos.txt");
               }
@@ -346,9 +378,9 @@ fn run_ui() {
             }
           }
         } else if screen == 1 {
-          if hit(e.x, e.y, 24, scr_h() - btn_h() - 16, scr_w() - 48, btn_h()) { screen = 0; }
+          if hit(ex, ey, 24, scr_h() - btn_h() - 16, scr_w() - 48, btn_h()) { screen = 0; }
         } else if screen == 2 {
-          if hit(e.x, e.y, 24, scr_h() - btn_h() - 16, scr_w() - 48, btn_h()) { screen = 0; }
+          if hit(ex, ey, 24, scr_h() - btn_h() - 16, scr_w() - 48, btn_h()) { screen = 0; }
         }
       }
       i += 1;
@@ -373,7 +405,7 @@ fn run_ui() {
       let dw = 360 * k;
       let dh = 640 * k;
       ruu_gfx_clear(18, 22, 30);
-      ruu_gfx_blit_rect((sw - dw) / 2, (sh - dh) / 2, dw, dh);
+      ruu_gfx_blit_rect(ox, oy, dw, dh);
       ruu_gfx_swap();
       ruu_gfx_sleep(16);
     }
