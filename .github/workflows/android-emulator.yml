@@ -500,82 +500,117 @@ jobs:
           RUU_REQUIRE_LINE: ${{ inputs.require_line }}
           # Seconds between launch and capture. The app stage fails if no usable PNG comes back.
           RUU_APP_WAIT: "8"
+          # THE REQUESTED DEVICE SCRIPT RUNS IN THIS SHELL, NOT IN A STEP OF ITS OWN. The emulator
+          # lives only inside this step - tools/emu.sh's exit trap kills it - so a separate step after
+          # this one always talked to a machine that had been switched off: run 52043824607's device
+          # script exited 2 with "adb is not pointed at a booted device" and the primaryCpuAbi step
+          # recorded nothing, whatever the script or the app did. The abi record and the device script
+          # are the last two things tools/emu.sh does now, and the teardown happens after them.
+          RUU_DEVICE_SCRIPT: ${{ inputs.device_script }}
+          RUU_DEVICE_PACKAGE: ${{ steps.app.outputs.requested }}
+          RUU_DEVICE_OUT: ${{ github.workspace }}/device-evidence
+          RUU_DEVICE_ABI_OUT: /tmp/abi.txt
         run: |
+          set -uo pipefail
+          mkdir -p "$RUU_DEVICE_OUT"
           bash .github/ci/emu-boot.sh
+          boot=$?
+          if [ "$boot" != "0" ]; then
+            echo "::error::the emulator did not boot (exit $boot), so nothing below it measured anything"
+            exit "$boot"
+          fi
           bash tools/emu.sh
+          code=$?
+          # THREE STATES, NOT TWO, and the step's own conclusion is the script's: 0 PASS, 2
+          # PRECONDITION, anything else RED. A precondition inside a shell that also runs the emulator
+          # must not be swallowed by the emulator's result, so the exit is carried out explicitly.
+          DS_LOG="$RUU_DEVICE_OUT/device-script.log"
+          precondition=""
+          if [ -f "$DS_LOG" ]; then precondition=$(grep -iE 'precondition' "$DS_LOG" | tail -1 || true); fi
+          case "$code" in
+            0) verdict="PASS - the emulator run passed and every requested device check did too" ;;
+            2) verdict="PRECONDITION - the run measured NOTHING about the app; a precondition failed, so this is wiring and not the app"
+               echo "::error::device script PRECONDITION: measured nothing about the app. ${precondition:-see the device-script log}" ;;
+            *) verdict="RED - the emulator run or the requested device script failed"
+               echo "::error::the emulator run or the device script failed; see the shots and device-evidence artifacts" ;;
+          esac
+          {
+            echo "### emulator run"
+            echo ""
+            echo "| field | value |"
+            echo "| --- | --- |"
+            echo "| exit | \`$code\` |"
+            echo "| verdict | $verdict |"
+            echo "| device script | \`${RUU_DEVICE_SCRIPT:-none}\` |"
+            if [ -n "$precondition" ]; then echo "| precondition | ${precondition} |"; fi
+            if [ -f "$DS_LOG" ]; then
+              echo "| device script first line | \`$(sed -n 1p "$DS_LOG")\` |"
+              echo "| device script last line | \`$(tail -n 1 "$DS_LOG")\` |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
 
       # What the x86_64 library is for, checked where it matters: the installed app's
       # primaryCpuAbi. On an image with ARM translation an arm64-only APK installs and reports
       # arm64-v8a here while every instruction is translated; on google_atd it does not install at
       # all. x86_64 here means the emulator is running this APK's own code.
-      # Not fatal when adb is unreachable: this step is evidence, and the emulator step above has
-      # already decided whether the run passed.
-      - name: Record the installed app's primaryCpuAbi
+      # THE ABI IS RECORDED INSIDE THE EMULATOR STEP NOW, by tools/emu.sh, before the teardown that
+      # kills the emulator. This step used to read it here, in a process that started after that
+      # teardown: on run 52043824607 adb was gone, the step wrote "primaryCpuAbi not recorded" and
+      # exited 0, so a step that could measure nothing reported success - and it read dev.ruu.nogate
+      # whatever the dispatch had asked for. It reports what was measured instead of measuring again,
+      # and says out loud when there is no record at all.
+      - name: Report the installed app's primaryCpuAbi
         if: always()
         run: |
           set -uo pipefail
-          if ! adb get-state >/dev/null 2>&1; then
-            echo "emulator not reachable: primaryCpuAbi not recorded" | tee -a /tmp/abi.txt
+          if [ ! -f /tmp/abi.txt ]; then
+            echo "::warning::tools/emu.sh recorded no primaryCpuAbi, so there is no /tmp/abi.txt; the emulator step's exit carries that verdict"
             exit 0
           fi
-          abilist=$(adb shell getprop ro.product.cpu.abilist | tr -d '\r')
-          echo "abilist: $abilist" | tee /tmp/abi.txt
-          apk=$(find out/nogate -maxdepth 1 -type f -name "*.apk" 2>/dev/null | sort | sed -n "1p")
-          if [ -n "$apk" ] && adb install -r "$apk" >/tmp/abi-install.txt 2>&1; then
-            abi=$(adb shell dumpsys package dev.ruu.nogate | tr -d '\r' | awk -F= '/primaryCpuAbi=/{print $2; exit}')
-            echo "primaryCpuAbi: $abi" | tee -a /tmp/abi.txt
-            case "$abilist:$abi" in
-              *x86_64*:x86_64) echo "the APK installed natively on x86_64" | tee -a /tmp/abi.txt ;;
-              *) echo "::warning::primaryCpuAbi is '$abi' on an image whose abilist is '$abilist'" | tee -a /tmp/abi.txt ;;
-            esac
-            adb uninstall dev.ruu.nogate >/dev/null 2>&1 || true
-          else
-            echo "::error::the APK did not install on this image; see /tmp/abi-install.txt" | tee -a /tmp/abi.txt
-            sed -n 1,40p /tmp/abi-install.txt
-            exit 1
-          fi
+          sed -n 1,40p /tmp/abi.txt
+          {
+            echo "### the installed app's ABI, recorded inside the emulator step"
+            echo ""
+            echo '```'
+            sed -n 1,40p /tmp/abi.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # A GENERIC HOOK, NOT ONE APP'S HOOK. An app whose proof is more than a screenshot names a
       # script here and the script decides what passing means: the emulator exists only inside this
       # job, so a device proof that needs two ends, a large file or a digest comparison has nowhere
       # else to run. Empty is a no-op and no existing dispatch changes behaviour.
-      - name: Run the requested device script
+      # A GENERIC HOOK, NOT ONE APP'S HOOK. An app whose proof is more than a screenshot names a
+      # script here and the script decides what passing means: the emulator exists only inside this
+      # job, so a device proof that needs two ends, a large file or a digest comparison has nowhere
+      # else to run. Empty is a no-op and no existing dispatch changes behaviour.
+      #
+      # IT REPORTS, IT DOES NOT RUN. The script itself runs inside the emulator step, in the shell
+      # that owns the emulator, because this step starts after tools/emu.sh's exit trap has run
+      # `adb emu kill`: on run 52043824607 this step's script exited 2 with "adb is not pointed at a
+      # booted device", and a second copy here would now both measure a dead machine and truncate
+      # the log the emulator step wrote. So this step reads that log, prints the exit and the first
+      # and last line, and carries the same three-state contract to the job: 0 PASS, 2
+      # PRECONDITION, anything else RED. A skipped proof is still the outcome this hook exists to
+      # prevent, so it runs on always() and it fails on a recorded non-zero.
+      - name: Report the requested device script's verdict
         id: device
-        # ALWAYS, when a script is named. The stage walk before this step exercises the DEMOS - kit,
-        # gpu, image, sound, alarm - and a demo stage that fails is not the app under test. On
-        # 52024808911 and 52026624287 the demo stage "alarm" failed and the job ended with this step
-        # SKIPPED, so the named script never ran and the run reported nothing about the app it was
-        # dispatched for. A skipped proof is the one outcome this hook exists to prevent.
-        # The job still fails: the step above failed and its outcome stands. What changes is that the
-        # script's verdict is MEASURED and its evidence is uploaded, instead of being lost behind an
-        # unrelated demo. A script that finds nothing installed exits 2 and says so, which is the
-        # PRECONDITION the contract already has for exactly this case.
         if: ${{ always() && inputs.device_script != '' }}
         env:
-          RUU_DEVICE_PACKAGE: ${{ steps.app.outputs.requested }}
           RUU_DEVICE_OUT: ${{ github.workspace }}/device-evidence
         run: |
           set -uo pipefail
-          mkdir -p "$RUU_DEVICE_OUT"
           LOG="$RUU_DEVICE_OUT/device-script.log"
-          {
-            echo "device_script: ${{ inputs.device_script }}"
-            echo "package: $RUU_DEVICE_PACKAGE"
-            echo "evidence: $RUU_DEVICE_OUT"
-          } | tee "$LOG"
-          # A SECOND END MAY BE A HOST PROCESS, so say what it has to work with. A missing node must
-          # not surface as an app failure; the script itself decides that and exits 2 for it.
-          command -v node >/dev/null 2>&1 && echo "node: $(node --version)" | tee -a "$LOG" || echo "::warning::node is not on PATH for the device script"
-          # THREE STATES, NOT TWO, because the three preconditions are not the app: node on PATH, the
-          # receiver binding, adb pointed at a booted device. tools/ci-device-run.sh already has this
-          # convention - 0 PASS, 2 PRECONDITION, anything else RED - and the hook honours it rather
-          # than letting each script invent its own. A run where node was missing measured NOTHING
-          # about the app, and calling that RED says the product failed when the wiring did.
-          set +e
-          bash "${{ inputs.device_script }}" 2>&1 | tee -a "$LOG"
-          code=${PIPESTATUS[0]}
-          set -e
-          echo "exit: $code" | tee -a "$LOG"
+          if [ ! -f "$LOG" ]; then
+            echo "::warning::the emulator step produced no device-script.log for ${{ inputs.device_script }}, so there is nothing recorded to report; the emulator step's exit carries that verdict"
+            exit 0
+          fi
+          code=$(sed -n 's/^exit: //p' "$LOG" | tail -1)
+          if [ -z "${code:-}" ]; then
+            echo "::warning::$LOG carries no exit line, so the emulator step never reached the script"
+            exit 0
+          fi
           precondition=$(grep -iE 'precondition' "$LOG" | tail -1 || true)
           case "$code" in
             0) verdict="PASS - the app did what the script requires" ;;
@@ -584,16 +619,27 @@ jobs:
             *) verdict="RED - the app failed a check the script makes"
                echo "::error::device script RED: the app failed. See $LOG and the device-evidence artifact." ;;
           esac
-          echo "DEVICE VERDICT: $verdict" | tee -a "$LOG"
+          # The values are read into variables before the summary is written. Backticks inside the
+          # echo strings are markdown, not shell, and actionlint's shellcheck reads them as legacy
+          # command substitution (SC2006) and as an executed $( ) inside a quoted string (SC2091) -
+          # which red'd this workflow on 31 December. A table cell does not need code formatting.
+          script_name=$(sed -n 's/^device_script: //p' "$LOG" | tail -1)
+          pkg=$(sed -n 's/^package: //p' "$LOG" | tail -1)
+          first_line=$(sed -n 1p "$LOG")
+          last_line=$(tail -n 1 "$LOG")
+          echo "DEVICE VERDICT: $verdict"
           {
-            echo "### device script: \`${{ inputs.device_script }}\`"
+            echo "### device script: $script_name"
             echo ""
             echo "| field | value |"
             echo "| --- | --- |"
-            echo "| exit | \`$code\` |"
+            echo "| exit | $code |"
             echo "| verdict | $verdict |"
-            echo "| package | \`$RUU_DEVICE_PACKAGE\` |"
-            echo "| evidence | \`device-evidence\` artifact |"
+            echo "| device script | $script_name |"
+            echo "| package | $pkg |"
+            echo "| first line | $first_line |"
+            echo "| last line | $last_line |"
+            echo "| evidence | device-evidence artifact |"
             if [ -n "$precondition" ]; then echo "| precondition | ${precondition} |"; fi
           } >> "$GITHUB_STEP_SUMMARY"
           # The job fails on anything but 0; only the annotation and the summary differ, which is the
