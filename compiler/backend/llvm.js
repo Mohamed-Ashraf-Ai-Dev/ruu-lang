@@ -11534,6 +11534,10 @@ class FnGen {
   windowArgLen(arg, where) {
     const t = arg && arg.ty;
     if (t && t.k === 'array' && t.len !== null && t.len !== undefined) return String(Number(t.len));
+    // `&mut b` on a fixed array: the reference's type is what carries the length, and the array it
+    // points at is the same N-element block a shared window would be. Without this the call was
+    // refused with a message that lists arrays as acceptable while rejecting one.
+    if (t && t.k === 'ref' && t.inner && t.inner.k === 'array' && t.inner.len !== null && t.inner.len !== undefined) return String(Number(t.inner.len));
     const pass = this.windowLenOf(arg);
     if (pass) return pass;
     // A STRING WINDOW IS FREE HERE: a Ruu string is a NUL-terminated char pointer, so the buffer is
@@ -14344,6 +14348,12 @@ FnGen.prototype.call = function (e) {
       else if (isVecTy(v.ty)) v = this.vecAsWindow(v);
       // A `&mut Vec<T>` argument to a `&mut [T]` parameter: the callee gets the buffer, so a write
       // through the window lands in the caller's Vec.
+      // A `&mut [T; N]` argument: the same dereference, and the block the local points at is the
+      // buffer. The Vec case below loads the data pointer out of the header; a fixed array IS the
+      // block, so one dereference is the whole of it.
+      else if (p.ty.k === 'ref' && v.ty && v.ty.k === 'ref' && v.ty.inner && v.ty.inner.k === 'array') {
+        v = this.derefV(v, e.args[i]);
+      }
       else if (p.ty.k === 'ref' && v.ty && v.ty.k === 'ref' && isVecTy(v.ty.inner)) {
         // Dereference first: `&mut v` is a pointer to the local, and the Vec header is what it points at.
         const hdr = this.derefV(v, e.args[i]);
