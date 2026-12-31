@@ -246,6 +246,16 @@ for (const b of BACKENDS) {
       continue;
     }
     const perIter = (c - a) / rowN;
+    // THE INVOCATION IS PART OF THE MEASUREMENT, and it is recorded once per row because peak RSS and
+    // the exact counter run the SAME command line - the same fixture, the same padded arguments, at the
+    // same two sizes. A fixture read through a hand-built argv instead - `program 20000` where the row
+    // declares `program <mode> <n>` - prints a FLAT, PLAUSIBLE number for a fixture that leaks under the
+    // declared invocation, and flat-and-plausible is the worst wrong answer there is because it reads as
+    // a row that passes. With the command printed beside the number, a hand-built run shows itself.
+    // THE DESTINATION IS THE OPPOSITE OF THAT SENTENCE: nothing should be able to run a fixture except
+    // through its declared entry, so that no hand-built argv exists to compare against. That is a
+    // harness redesign, not a one-liner, and this line holds until it lands.
+    const argv = `${[cmd, ...pre, ...argsFor(rowN)].join(' ')}   |   ${[cmd, ...pre, ...argsFor(rowN * 2)].join(' ')}`;
     // The exact pair, native rows only: on node it counts node's heap, which is not the program's.
     let blocksPer = null, bytesPer = null, exactErr = null, baselineBlocks = null, ran = null, tail = '', outputLines = null;
     // THE NUMBER THAT FAILED, undivided. The pair is judged on an exact zero, so the verdict has to
@@ -328,7 +338,7 @@ for (const b of BACKENDS) {
       answerWrong = !exactErr && answerActual !== answerExpected;
       if (answerWrong) answerWhy = `the fixture printed "${answerActual}" at n=${rowN}, and the row declares "${answerExpected}"`;
     }
-    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, allocsPer, ran, tail, answerExpected, answerActual, answerWrong, answerWhy });
+    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, allocsPer, ran, tail, argv, answerExpected, answerActual, answerWrong, answerWhy });
   }
 }
 
@@ -426,6 +436,9 @@ if (json) {
     // say so beside their verdict, and the reason is the table's own field rather than a note here.
     const answerNote = r.answerNone ? `  [no declared answer: ${r.answerNone}]` : '';
     console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)} ${ex(r.allocsPer)}  ${result}${answerNote}${onNote}`);
+    // THE COMMAND BESIDE THE NUMBER, on its own line so the table stays readable. A number with no
+    // invocation beside it is a number somebody reproduces with the wrong one.
+    if (r.argv) console.log(`${' '.repeat(12)} ${r.shape.padEnd(14)} argv: ${r.argv}`);
   }
 }
 // THE SUBSET ANNOUNCES ITSELF, after the table and before any verdict count, so a partial run cannot
