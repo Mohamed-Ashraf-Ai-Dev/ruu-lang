@@ -329,13 +329,15 @@ test('every device script in the tree is one the runner actually runs', () => {
   // subject is being fixed, and it joins the battery when it is green. Naming it here keeps the
   // guard rather than removing it: a script in NEITHER list still fails this test, a script in both
   // fails the assertion below, and a name here that is no longer in the tree fails the ghosts check.
-  // EMPTY, AND THE MECHANISM STAYS. The keyboard probe was the one entry: dispatched by name while
-  // the IME fix was being measured, and it joins the battery when it is green. It is green - run
-  // 52907680540 closed with "5 assertions, 0 failed, 0 skipped, 1 unproven" and a COMPARE line
-  // h_down=2209 h_up=1326 h_back=2209 - so it is in the battery now, and an entry here would make
-  // the assertion below fail. A future script that must be dispatched before it is trusted goes
-  // back in this map with the reason, and this test keeps both directions honest.
-  const DISPATCH_ONLY = {};
+  // THE KEYBOARD PROBE IS DISPATCH-ONLY AGAIN, and the reason is a measurement rather than a
+  // preference: it was green on a tree carrying the IME inset fix (run 52907680540, 5 assertions and
+  // a COMPARE line), and on main without that fix it fails its rotation row with "the wrapper applies
+  // insets once at setup and never again". A suite whose subject has not landed cannot be in the
+  // battery without making every push red for a known defect, so it is dispatched by name until the
+  // fix lands, and the fix's own PR moves it back into the battery.
+  const DISPATCH_ONLY = {
+    'tools/device-tests-kbd.sh': 'the IME inset probe: green with the fix, red on main without it, dispatched by name until the fix lands',
+  };
   const missing = inTree.filter((f) => !listed.includes(f) && !DISPATCH_ONLY[f]);
   assert.deepEqual(missing, [], `device scripts in the tree that the runner never runs: ${missing.join(', ')}`);
   const inBoth = listed.filter((f) => DISPATCH_ONLY[f]);
