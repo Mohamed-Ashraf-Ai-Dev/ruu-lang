@@ -6,15 +6,27 @@
 // about coverage. So this builds the same ramp for wasm, opens the generated page in Chrome, runs it,
 // and asserts the 256 values against the same arithmetic the browser sink uses.
 //
-// THE PAGE HAS NO READY MARKER. The wasm page the compiler writes puts a Run button on the page and
-// waits for a click, so this clicks it - one injected line, no change to the compiler's output - and
-// dumps the DOM once the program has printed. If the page ever grows a ready marker this can stop
-// clicking; until then, a measurement that needs a click is still a measurement, and the alternative
-// was a one-time number in a message that nothing keeps true.
+// THE PAGE IS DRIVEN AND READ OVER THE DEBUGGING PROTOCOL, NOT DUMPED ON A CLOCK. The previous form
+// launched Chrome with --virtual-time-budget and --dump-dom: the page's clock advances whenever its
+// task queue is idle, so a 40 s budget could expire while WebAssembly.compile was still running on a
+// background thread - which is not a posted task - and the dump then caught an empty output box. That
+// is how the same tree answered differently by event: pull_request 52916044327 green on df772339, push
+// 52923207799 red on df772339, and dispatch 52904052708 red on 6dee37e7 while pull_request 52904060179
+// and push 52908714293 were green on that same sha. A heavier event means more contention, and a
+// budget measured in virtual time is the one thing contention can eat. Nothing here waits on a clock:
+// the page records how far it got on the body as data-boot and this waits for its own last stage,
+// run-finished, against a wall-clock deadline.
+//
+// THREE OUTCOMES, AND ONLY THE THIRD IS ABOUT PIXELS. A page that never reached run-finished is NOT
+// MEASURED, and says so with its boot record quoted; a page that finished and printed no coverage row
+// is NOT MEASURED too; only a page that produced rows can be wrong about what they contain. The old
+// form reported all three as "0 !== 256", accusing the pixels of something that never got as far as
+// having pixels - and it never quoted the boot record, so the one fact that separates the three was
+// the one fact the failure text left out.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -26,7 +38,74 @@ import { join } from 'node:path';
 const ZIG = process.env.RUU_ZIG;
 const CHROME = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find((p) => existsSync(p));
 
-test('gfx: the wasm surface composites coverage in sRGB, in a browser', { skip: (!ZIG || !CHROME) && 'needs RUU_ZIG and chrome', timeout: 240000 }, () => {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// runPage: open the generated page in Chrome, click its Run button, and wait for the page's OWN last
+// stage rather than for a budget to run out. Returns what the page said about itself, always - a
+// caller that gets boot === null knows the browser never came up, which is a different failure from
+// a page that came up and stopped early.
+async function runPage(file, { deadlineMs = 120000, startMs = 60000 } = {}) {
+  const profile = mkdtempSync(join(tmpdir(), 'ruu-wramp-prof-'));
+  const chrome = spawn(CHROME, ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage',
+    '--disable-gpu-sandbox', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
+    `file://${file}`], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  let ws = null;
+  try {
+    const endpoint = await new Promise((resolve) => {
+      const done = setTimeout(() => resolve(null), startMs);
+      chrome.stderr.on('data', (b) => {
+        stderr += String(b);
+        const m = /DevTools listening on (ws:\/\/\S+)/.exec(stderr);
+        if (m) { clearTimeout(done); resolve(m[1]); }
+      });
+      chrome.on('exit', () => { clearTimeout(done); resolve(null); });
+    });
+    if (!endpoint) return { boot: null, text: '', stderr, why: 'chrome never announced a debugging endpoint' };
+    const origin = new URL(endpoint).origin.replace('ws://', 'http://');
+    const targets = await (await fetch(`${origin}/json/list`)).json();
+    const target = targets.find((t) => t.type === 'page');
+    if (!target) return { boot: null, text: '', stderr, why: 'chrome started but opened no page target' };
+    ws = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      ws.onopen = resolve;
+      ws.onerror = () => reject(new Error('the page target refused a debugging connection'));
+    });
+    let nextId = 0;
+    const waiting = new Map();
+    ws.onmessage = (m) => {
+      const d = JSON.parse(m.data);
+      if (d.id && waiting.has(d.id)) { waiting.get(d.id)(d); waiting.delete(d.id); }
+    };
+    const send = (method, params) => new Promise((resolve) => {
+      const id = ++nextId;
+      waiting.set(id, resolve);
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+    const evaluate = async (expression) => {
+      const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+      return r.result && r.result.result ? r.result.result.value : undefined;
+    };
+    // The page has no ready marker: its Run button is what starts the program, so the click is the
+    // first measurement - a page without the button is a page this test cannot drive at all.
+    const clicked = await evaluate(`(() => { const b = document.getElementById('run'); if (!b) return false; b.click(); return true; })()`);
+    const read = `JSON.stringify({ boot: (document.body && document.body.dataset.boot) || '', text: ((document.getElementById('out') || {}).textContent) || '' })`;
+    const deadline = Date.now() + deadlineMs;
+    let state = { boot: '', text: '' };
+    while (Date.now() < deadline) {
+      const raw = await evaluate(read);
+      try { state = JSON.parse(raw); } catch { state = { boot: '', text: '' }; }
+      if (/run-finished/.test(state.boot)) break;
+      await sleep(100);
+    }
+    return { boot: state.boot, text: state.text, stderr, clicked };
+  } finally {
+    try { if (ws) ws.close(); } catch { /* already closed */ }
+    chrome.kill('SIGKILL');
+  }
+}
+
+test('gfx: the wasm surface composites coverage in sRGB, in a browser', { skip: (!ZIG || !CHROME) && 'needs RUU_ZIG and chrome', timeout: 240000 }, async () => {
   const d = mkdtempSync(join(tmpdir(), 'ruu-wramp-'));
   const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
   const src = new URL('./kit/coverage_ramp.ruu', import.meta.url).pathname;
@@ -35,38 +114,30 @@ test('gfx: the wasm surface composites coverage in sRGB, in a browser', { skip: 
     `--module-root=${gfxRoot}`], { env: { ...process.env, RUU_ZIG: ZIG } });
   assert.equal(b.status, 0, String(b.stdout) + String(b.stderr));
   const page = readFileSync(join(d, 'p', 'program.html'), 'utf8');
-  // THE CLICK IS IMMEDIATE AND THE PAGE RECORDS WHETHER THE ROWS EVER APPEARED. The old line clicked
-  // from a setTimeout(...,80) and then the DOM was dumped; if the wasm module was still instantiating
-  // when the virtual-time budget ran out, the dump caught an empty output box and nothing anywhere said
-  // why - which is how run 52183255097, job 161367194329, failed with "0 !== 256" and no cause in the
-  // log. The click fires in the load handler now, and an observer sets a marker on the page the moment
-  // the output box has content, so the failure can say whether the rows were late or never came.
-  const click = "<script>addEventListener('load',()=>{const b=document.getElementById('run'); if(b) b.click();"
-    + "const o=document.getElementById('out'); if(!o) return;"
-    + "const mark=()=>{ if(o.textContent.trim().length) document.documentElement.setAttribute('data-ruu-rows','appeared'); };"
-    + "mark(); new MutationObserver(mark).observe(o,{childList:true,characterData:true,subtree:true});});</script>";
-  const auto = page.includes('</body>') ? page.replace('</body>', click + '</body>') : page + click;
-  assert.notEqual(auto, page, 'the generated page has a body to add the click to');
-  writeFileSync(join(d, 'p', 'auto.html'), auto);
-  const BUDGET = 40000;
-  const r = spawnSync(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu-sandbox',
-    `--virtual-time-budget=${BUDGET}`, '--dump-dom', `file://${join(d, 'p', 'auto.html')}`],
-  { encoding: 'utf8', timeout: 180000 });
-  const dom = String(r.stdout);
-  const m = /<pre id="out"[^>]*>([\s\S]*?)<\/pre>/.exec(dom);
-  const text = m ? m[1].replace(/<[^>]+>/g, '').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&') : '';
-  const rows = text.trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number))
+  assert.ok(/id="run"/.test(page), 'the generated page has a Run button for this test to click');
+
+  const r = await runPage(join(d, 'p', 'program.html'));
+  const detail = ` [boot record ${JSON.stringify(r.boot)}; ${r.why ? r.why + '; ' : ''}`
+    + `clicked ${JSON.stringify(r.clicked)}; chrome stderr ${JSON.stringify(String(r.stderr).slice(0, 400))}; `
+    + `first 400 chars of the box ${JSON.stringify(String(r.text || '').trim().slice(0, 400))}]`;
+  // A stage the page itself named as a failure is quoted in the sentence, because "never reached
+  // run-finished" and "the module did not compile" are different defects and the page already knows
+  // which one it hit.
+  const failedAt = /(compile-failed|instantiate-failed|window-error|unhandled-rejection)(: [^|]*)?/.exec(r.boot || '');
+  const why = failedAt ? `the page stopped at ${failedAt[1]}${failedAt[2] ? failedAt[2] : ''}`
+    : /run-finished/.test(r.boot || '') ? 'the page ran to completion and printed no coverage row'
+    : 'the page never reached run-finished';
+
+  // NOT MEASURED is its own outcome, not a coverage failure: the page never got as far as printing a
+  // coverage row, so nothing about the surface was measured and there is no pixel to blame.
+  assert.ok(/run-finished/.test(r.boot || ''),
+    `NOT MEASURED: ${why}, so no coverage value was measured` + detail);
+
+  const rows = String(r.text || '').trim().split('\n')
+    .map((l) => l.trim().split(/\s+/).map(Number))
     .filter((a) => a.length === 4 && a.every(Number.isFinite));
-  // WHICH OF THE THREE SHAPES THIS IS, named rather than left to a stack line. The row that produced
-  // this test's only failure could not say whether the page never started, started and printed
-  // nothing, or printed something unparseable, and reconstructing it took a person and an hour.
-  const sawRows = /data-ruu-rows="appeared"/.test(dom);
-  const shape = !/id="run"/.test(page) ? 'the generated page has no #run button, so nothing could be clicked'
-    : !m ? 'the page rendered no output box at all'
-    : text.trim() === '' ? `the output box was present and empty after ${BUDGET} ms of virtual time, and the page never saw a row appear`
-    : `the output box printed ${text.trim().split('\n').length} line(s) that did not parse into 256 rows`;
-  const detail = ` [${shape}; rows marker ${sawRows ? 'set' : 'never set'}; chrome stderr ${JSON.stringify(String(r.stderr).slice(0, 400))}; first 400 chars of the box ${JSON.stringify(text.trim().slice(0, 400))}]`;
-  assert.ok(m, 'the page printed an output box; stderr: ' + String(r.stderr).slice(0, 300) + detail);
+  assert.ok(rows.length > 0,
+    `NOT MEASURED: ${why}, so no coverage value was measured` + detail);
   assert.equal(rows.length, 256, 'one row per coverage step, from the page' + detail);
   for (const [k, cr, cg, cb] of rows) {
     const want = Math.floor((0 * k + 255 * (255 - k) + 127) / 255);
