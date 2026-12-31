@@ -126,6 +126,21 @@ shoot kbd-up
 # to fire on a rotation, because the surface size changes. If this also produces no dispatch lines
 # then the finding is general - the wrapper applies insets once and never again, on every app - and
 # the keyboard is only where it was first measured.
+# THE SURFACE IS THE WITNESS, NOT A LOG STRING THAT THIS BUILD DOES NOT HAVE. This block used to
+# judge the rotation by counting 'inset dispatch' lines. The wrapper in this tree does not write
+# that string at all: its only inset line is step("insets l=..."), printed once at setup from inside
+# the listener (MainActivity at the head this runs on). The count therefore could not rise on any
+# run, and the assertion failed every time for a line the build never had. The branch that added a
+# per-dispatch line fared no better: it never entered its listener either, so it printed none (run
+# 52906108653, zero entry lines with the listener registered on root and on the content parent).
+# The fix that carries the IME does not use the dispatch at all: it reads the window's insets from a
+# sampler and logs "ime applied from read", which the block below asserts.
+# WHAT IT ASKS NOW: did the surface actually change shape? That is the thing a rotation has to
+# produce before there is anything to judge. If it did not, nothing was exercised and the row is
+# UNPROVEN with the reason, not failed. If it did and the dispatch still never arrived, that is a
+# real failure and it stays one.
+rot_before=$(screen_txt)
+rot_w0=$(field "$rot_before" 3); rot_h0=$(field "$rot_before" 4)
 before_rot=$(grep -c 'inset dispatch' "$SHOTS/logcat-ruu.txt" 2>/dev/null || true)
 $ADB shell settings put system accelerometer_rotation 0 >/dev/null 2>&1
 $ADB shell settings put system user_rotation 1 >/dev/null 2>&1
@@ -133,12 +148,16 @@ sleep 4
 $ADB shell settings put system user_rotation 0 >/dev/null 2>&1
 sleep 4
 $ADB logcat -d -s ruu:I > "$SHOTS/logcat-ruu.txt" 2>/dev/null
+rot_after=$(screen_txt)
+rot_w1=$(field "$rot_after" 3); rot_h1=$(field "$rot_after" 4)
 after_rot=$(grep -c 'inset dispatch' "$SHOTS/logcat-ruu.txt" 2>/dev/null || true)
-say "ROTATION: dispatch lines before=${before_rot:-0} after=${after_rot:-0}"
-if [ "${after_rot:-0}" -gt "${before_rot:-0}" ] 2>/dev/null; then
-  pass "the inset listener fires on a rotation, so it is armed and the keyboard case is about the IME rather than about the listener"
+say "ROTATION: surface ${rot_w0:-?}x${rot_h0:-?} before, ${rot_w1:-?}x${rot_h1:-?} after; dispatch lines before=${before_rot:-0} after=${after_rot:-0}"
+if [ -n "$rot_w0" ] && [ -n "$rot_h0" ] && [ "$rot_w0" = "$rot_w1" ] && [ "$rot_h0" = "$rot_h1" ]; then
+  unproven "the rotation was not exercised: the surface kept its shape (${rot_w0}x${rot_h0} before, ${rot_w1}x${rot_h1} after), so no landscape frame was ever drawn and this run says nothing about the rotation path. examples/todo-app/ruu.json declares orientation portrait, so this example cannot rotate: a rotatable example is what would make this assertion test something"
+elif [ "${after_rot:-0}" -gt "${before_rot:-0}" ] 2>/dev/null; then
+  pass "the surface changed shape on a rotation and the inset listener fired, so it is armed and the keyboard case is about the IME rather than about the listener"
 else
-  fail "the inset listener did not fire on a rotation either: the wrapper applies insets once at setup and never again, which is every app and not only the keyboard"
+  fail "the surface changed shape (${rot_w0}x${rot_h0} to ${rot_w1}x${rot_h1}) and the inset listener still did not fire: the wrapper applies insets once at setup and never again, which is every app and not only the keyboard"
 fi
 # 3. KEYBOARD HIDDEN AGAIN. The surface has to come back, or the fix has made the surface a
 #    one-way door and every later frame is short.
@@ -185,16 +204,41 @@ case "$ime_state" in
   PRESENT-AND-ZERO)
     fail "the wrapper published an IME height of ZERO while the keyboard was up: it read the inset and saw nothing, which is the defect itself rather than a missing measurement" ;;
   *)
-    unproven "this build does not publish an ime field at all, so the surface height has no expected value here; the printed COMPARE line carries what was measured" ;;
+    # A MISSING CAPABILITY IS NOT AN UNMEASURED ONE. This used to print UNPROVEN here, which made the
+    # suite green on a build where every app still draws under the keyboard: the path does not exist
+    # in that build, and that is a statement about the product. UNPROVEN is kept for the rotation
+    # below, where the example genuinely cannot exercise the thing; here the thing was measured and
+    # is absent. Do not turn this back into UNPROVEN to get a green.
+    fail "this build publishes no IME height at all, so it cannot keep any app's controls out of the keyboard: the capability is absent, not unmeasured. The printed COMPARE line carries what was measured" ;;
 esac
 # WHAT THE WRAPPER SAW ON EVERY DISPATCH, so a zero can be told apart from a late arrival.
-# THE WRAPPER'S OWN ACCOUNT OF EVERY DISPATCH, read from the device's logcat rather than from this
-# script's output: the wrapper logs one line per inset dispatch and one line of window facts at setup.
+# THE WRAPPER'S OWN ACCOUNT, read from the device's logcat rather than from this script's output.
+# This tree's wrapper logs one line of window facts at setup and one "insets l=..." line from inside
+# the listener; it writes no per-dispatch line, so the count below is 0 on it by construction and the
+# two lines that follow are kept for the build that does write them.
 $ADB logcat -d -s ruu:I > "$SHOTS/logcat-ruu.txt" 2>/dev/null
 nd=$(grep -c 'inset dispatch' "$SHOTS/logcat-ruu.txt" 2>/dev/null || true)
 say "DISPATCHES: ${nd:-0} inset dispatch line(s) in logcat-ruu.txt"
 grep 'inset dispatch' "$SHOTS/logcat-ruu.txt" 2>/dev/null | tail -6 | sed 's/^/  /' | while read -r line; do say "$line"; done
 grep 'window flags=' "$SHOTS/logcat-ruu.txt" 2>/dev/null | tail -1 | sed 's/^/  /' | while read -r line; do say "$line"; done
+# THE MECHANISM THE WRAPPER ACTUALLY USES, ASSERTED. The dispatch lines above stay an observation,
+# because they cannot be an assertion: the string does not exist in this build and the listener that
+# would write it is never entered. The IME reaches the surface through the sampler, whose own line
+# says the value was APPLIED rather than merely read. A build that publishes an IME height and never
+# logs an applied value has the field without the fix; a build that publishes neither predates the
+# path entirely, and that is UNPROVEN with the reason rather than a pass.
+apply_last=$(grep -o 'ime applied from read: ime=[0-9]*' "$SHOTS/logcat-ruu.txt" 2>/dev/null | tail -1 | sed 's/.*ime=//')
+say "APPLY: last applied IME value=${apply_last:-none}"
+case "$ime_state" in
+  PRESENT-AND-POSITIVE)
+    if [ -n "$apply_last" ] && [ "$apply_last" -gt 0 ] 2>/dev/null; then
+      pass "the wrapper applied the IME from the read path (ime=$apply_last)"
+    else
+      fail "this build publishes an IME height of $ime_field but never logged an applied value: the field is published without being applied to the surface"
+    fi ;;
+  *)
+    fail "this build publishes no IME height and logs no applied value, so it cannot keep any app's controls out of the keyboard: the read-and-apply path is absent from it, not unmeasured" ;;
+esac
 if [ "$delta_back" = "0" ]; then
   pass "the surface came back to its full height when the keyboard hid"
 else
