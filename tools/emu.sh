@@ -1155,10 +1155,15 @@ if [ -n "${RUU_DEVICE_SCRIPT:-}" ]; then
 fi
 
 code=0
-if [ "$FAILED" != "0" ]; then code=1
-elif [ "$DEVICE_CODE" = "2" ]; then code=2
-elif [ "$DEVICE_CODE" != "0" ]; then code=1
-elif [ "$ABI_UNRECORDED" != "0" ]; then code=2
+# WHY THE CODE IS WHAT IT IS, printed in the contract block below. The block used to print
+# "stages failed: none" beside "exit code: 2" and left the reader to work out that the thing that
+# failed was the ABI proof rather than a stage: on run 53002960819 that pair read as a contradiction,
+# and the exit reason now says which of the four set the code.
+reason="every stage that ran passed and the ABI proof was recorded"
+if [ "$FAILED" != "0" ]; then code=1; reason="a stage failed: see stages failed above"
+elif [ "$DEVICE_CODE" = "2" ]; then code=2; reason="the device script exited 2 (PRECONDITION)"
+elif [ "$DEVICE_CODE" != "0" ]; then code=1; reason="the device script exited $DEVICE_CODE"
+elif [ "$ABI_UNRECORDED" != "0" ]; then code=2; reason="the ABI proof was not recorded (PRECONDITION, not a failed stage)"
 fi
 echo ""
 echo "== emu.sh contract"
@@ -1173,7 +1178,8 @@ else
   echo "   primaryCpuAbi: NOT RECORDED for ${ABI_PKG:-<unset>}"
 fi
 echo "   exit code: $code"
-echo "   a failed stage sets FAILED=1 and this is the status the job sees; no stage is retried here"
+echo "   exit reason: $reason"
+echo "   a failed stage sets FAILED=1; an unrecorded primaryCpuAbi is a PRECONDITION and sets 2 with no stage failing; the job sees this code, and no stage is retried here"
 echo "== end emu.sh contract"
 
 if [ "$code" = "1" ]; then
