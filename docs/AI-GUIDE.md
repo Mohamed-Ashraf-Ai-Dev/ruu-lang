@@ -351,6 +351,45 @@ the surface is the content area; `screen::area()` gives its size to lay out in (
 bars; then `screen::insets()` says how far to keep controls clear. If your taps only work above a
 button, your own code is offsetting them. `tests/kit_hit_space.test.js` pins this.
 
+**The surface changes size under a running program, so read its size on every pass.** The keyboard
+coming up, a rotation and a split window all resize the surface while `main()` keeps running. A size
+read once before the loop is a layout built in a guessed space: the surface shrinks, the program
+keeps drawing at the old scale, and the bottom of the layout - usually the buttons - is off the
+surface. `examples/msgapp/main.ruu` reads `ruu_gfx_width()`/`ruu_gfx_height()` at the top of every
+pass and rebuilds what depends on them, and `examples/apkraf/main.ruu` does the same; the comment at
+`examples/msgapp/main.ruu:50-57` says why. `screen::poll()` is the other correct way: it reports the
+new size once per change, and `examples/android-lifecycle/main.ruu:86` calls it in its loop.
+
+**If you draw into a fixed canvas and scale it to the surface, map the finger into that canvas
+before hit-testing.** `touch::Event.x`/`.y` arrive in the surface's own pixels; the rects you laid
+out are in your canvas. Those are the same space only when the scale is 1 and the origin is 0. At
+the emulator's scale of 3, a tap on a button reports 540 against a rect that ends at 312 and hits
+nothing, which reads as a broken hit test rather than as a coordinate-space mistake.
+`examples/snake/snake.ruu:946` does it in one line, `tap(&mut g, (e.x - ox) / k, (e.y - oy) / k)`,
+and `examples/physlab/main.ruu:62-63` does the same arithmetic.
+
+**The census, so this is a rule rather than an opinion.** Twelve files under `examples/` read
+`ruu_gfx_width` as of 2b194165, and this count moves as the files are fixed. Two re-read it every pass (`examples/msgapp/main.ruu`, `examples/apkraf/main.ruu`)
+and one uses `screen::poll()` (`examples/android-lifecycle/main.ruu`); two map the finger correctly
+(`examples/snake/snake.ruu`, `examples/physlab/main.ruu`). Four have both defects -
+`examples/todo-app/main.ruu`, `examples/kit-demo-ar/masrofy.ruu`, `examples/kit-demo-ar/kitdemo.ruu`
+and `examples/kit-demo/kitdemo.ruu` - and three have the cached size only, with the mapping right or
+with no touch at all: `examples/snake/snake.ruu`, `examples/physlab/main.ruu`,
+`examples/android-startup/main.ruu`. Two have no frame loop, where a stale size changes a reported
+number rather than a target: `examples/android-perf/main.ruu`, `examples/kit-demo/filltest.ruu`.
+
+`examples/todo-app/main.ruu` is the worked example this guide is built around, and it had both
+defects: it read the size once before its loop and hit-tested canvas coordinates against surface
+pixels, so with the keyboard up its buttons were drawn and dead to touch. Both halves are fixed in
+one change on purpose: a size fix without the mapping produces a screen where the buttons are
+visible with the keyboard up and every one of them does nothing, which is harder to notice than
+either defect alone.
+
+**One caveat for the kit demos.** They hit-test a kit tree through `kit::hit` rather than
+hand-written rects, so the mapping edit is the same arithmetic but has to happen BEFORE `kit::hit`
+is called, not inside it. Copying the todo-app edit verbatim into a kit app puts the conversion in
+the wrong place.
+
 ## 5. Commands
 
 ```bash
