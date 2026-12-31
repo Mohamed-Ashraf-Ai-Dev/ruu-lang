@@ -1,0 +1,75 @@
+// A sustained run on the host: does a frame ever stall, and how long does a tap take to change the
+// screen? Not a benchmark - it is the app's own layout and draw, at the size it runs at, repeated
+// enough that a stall would show.
+import gfx;
+import comp;
+import kit;
+import kitdraw;
+import kittext;
+import kitfaces;
+import font_plex;
+import font_data;
+import font_plex_bold;
+import font_data_bold;
+import ui;
+
+// The canvas is created once and reused. A canvas per frame is 10 MB at this size, and the loop
+// below ran out of memory with one - which is the finding, not a detail of the harness.
+fn frame(c: &mut gfx::Canvas, a: &ui::App, u: &ui::Ui, fm: &kittext::Metrics) -> int64 {
+  let t0 = os::monotonic_ms();
+  var tree = ui::current(a, u, fm);
+  kittext::layout(&mut tree, u.w, u.h, fm);
+  gfx::clear(c, gfx::rgb(247, 242, 250));
+  let imgs: Vec<comp::Img> = Vec::new();
+  kitdraw::draw(&tree, c, &imgs);
+  return os::monotonic_ms() - t0;
+}
+
+fn main() {
+  print("frame_watch start");
+  var dummy = kit::box_col(0, kit::pad(0));
+  var titles: Vec<string> = Vec::new();
+  titles.push("رو");
+  let fk = kitfaces::build3(font_plex::font_b64(), font_data::font_b64(), font_plex_bold::font_b64(), font_data_bold::font_b64(), &dummy, &dummy, &titles, 66, 48, 84, 72);
+  kittext::set_current(&fk.m);
+  let u = ui::open(1080, 2400);
+  var a = ui::app_open();
+  a.pending = "عبد الرحمن محمد الششتاوي";
+
+  // warm up once per screen, so the first frame's font work is not counted as a stall
+  var canvas = gfx::new_canvas(1080, 2400);
+  var w0 = frame(&mut canvas, &a, &u, &fk.m);
+  a.screen = 1;
+  var w1 = frame(&mut canvas, &a, &u, &fk.m);
+  a.screen = 2;
+  a.peer = "عبد الرحمن محمد الششتاوي";
+  var w2 = frame(&mut canvas, &a, &u, &fk.m);
+  print("warmup ms identity=" + to_string(w0) + " friends=" + to_string(w1) + " chat=" + to_string(w2));
+
+  var worst: int64 = 0;
+  var total: int64 = 0;
+  var taps: int64 = 0;
+  var worst_tap: int64 = 0;
+  var stalls: int64 = 0;
+  var i: int64 = 0;
+  while i < 300 {
+    a.screen = i % 3;
+    if a.screen == 2 { a.peer = "عبد الرحمن محمد الششتاوي"; }
+    let ms = frame(&mut canvas, &a, &u, &fk.m);
+    total += ms;
+    if ms > worst { worst = ms; }
+    if ms > 50 { stalls += 1; }
+    if i % 30 == 0 {
+      // a tap and the frame that answers it, which is what a thumb feels
+      let t0 = os::monotonic_ms();
+      let _ = ui::on_tap(&mut a, 11);
+      let redraw = frame(&mut canvas, &a, &u, &fk.m);
+      let elapsed = os::monotonic_ms() - t0;
+      taps += 1;
+      if elapsed > worst_tap { worst_tap = elapsed; }
+    }
+    i += 1;
+  }
+  print("frames=300 avg_ms=" + to_string(total / 300) + " worst_ms=" + to_string(worst) + " over_50ms=" + to_string(stalls));
+  print("taps=" + to_string(taps) + " worst_tap_to_redraw_ms=" + to_string(worst_tap));
+}

@@ -23,6 +23,12 @@ public final class RuuJobService extends JobService {
 
   @Override public boolean onStartJob(final JobParameters p) {
     final String name = p.getExtras() == null ? "" : p.getExtras().getString("name", "");
+    // THE HANDLER SAYS IT ARRIVED, BEFORE IT DOES ANYTHING ELSE. Run 52943580088 could not answer
+    // whether its one-shot was ever dispatched or dispatched and died: the job was absent from every
+    // pending list and work.txt had no line for it, and the harness captured no app logcat for that
+    // stage, so "never listed" and "listed and died" were indistinguishable. One line at entry, one
+    // on the way out with the throwable, and the next occurrence says which of the two it was.
+    android.util.Log.i("ruu", "job-start " + name + " appLive=" + Work.appLive + " headless=" + headless);
     if (Work.appLive) {
       Work.note(this, name);
       jobFinished(p, false);
@@ -30,6 +36,7 @@ public final class RuuJobService extends JobService {
     }
     if (headless) {
       Work.noteSkipped(this, name);
+      android.util.Log.i("ruu", "job-skipped " + name + " a headless run is already going");
       jobFinished(p, false);
       return false;
     }
@@ -42,6 +49,7 @@ public final class RuuJobService extends JobService {
           rc = Program.run();
           Work.noteDone(RuuJobService.this, name, rc);
         } catch (Throwable t) {
+          android.util.Log.e("ruu", "job-failed " + name + " " + t.getClass().getName() + ": " + t.getMessage());
           Work.noteDone(RuuJobService.this, name, -1);
         } finally {
           headless = false;

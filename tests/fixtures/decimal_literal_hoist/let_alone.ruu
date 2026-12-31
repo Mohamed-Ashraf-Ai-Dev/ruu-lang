@@ -1,0 +1,14 @@
+// (b) A LITERAL BOUND TO A LET AND NOTHING ELSE. This is the shape a hoist can break: the decimal
+// free rule frees a let's block at the end of its scope, and if the let holds the module constant
+// that free would release the program's own data. Nothing frees it here, and the answer is the same
+// as before the hoist, so the assertion is 0.00 blocks and 0.00 allocations a call.
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let d = 1.5d;
+    acc = acc + (math::decimal_scale(d) as int64);
+    i += 1;
+  }
+  print(to_string(acc));
+}

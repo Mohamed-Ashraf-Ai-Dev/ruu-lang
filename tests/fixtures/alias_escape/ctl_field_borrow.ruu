@@ -1,0 +1,17 @@
+// A BORROW OF A FIELD, THROUGH AN ALIAS, MUST STAY ACCEPTED. The direct form `out.push(&w.p)` has
+// always been allowed because the field's block is materialised when the reference is taken, so the
+// container holds a pointer to that copy; the alias is the same borrow. Measured after the frame is
+// reused: `field 7`, on main and on the tree that refuses the whole-struct alias.
+struct P { n: int64 }
+struct W { p: P }
+fn main() {
+  var out: Vec<&P> = Vec::new();
+  {
+    let w = W { p: P { n: 7 } };
+    let b = &w.p;
+    out.push(b);
+  }
+  let w2 = W { p: P { n: 99 } };
+  let r = out[0];
+  print("field " + to_string(r.n) + " w2 " + to_string(w2.p.n));
+}

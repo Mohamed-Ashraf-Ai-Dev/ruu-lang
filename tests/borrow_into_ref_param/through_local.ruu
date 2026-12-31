@@ -1,0 +1,8 @@
+// THE SAME STORE ONE INDIRECTION FURTHER: the borrow of the by-value parameter is bound to a local
+// first, and the local is what reaches the helper. `stash(&p, out)` in the same position is refused;
+// `let b: &P = &p; stash(b, out);` was accepted at 87963937f, so the rule was reading the argument
+// (a path to a local) instead of the reference it carries. The local's provenance is the parameter's.
+struct P { n: int64 }
+fn stash(p: &P, o: &mut Vec<&P>) { o.push(p); }
+fn keep(p: P, out: &mut Vec<&P>) { let b: &P = &p; stash(b, out); }
+fn main() -> Result<()> { var v: Vec<&P> = Vec::new(); let x = P { n: 7 }; keep(x, &mut v); print("done"); return core::ok(()); }

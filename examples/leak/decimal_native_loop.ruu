@@ -1,0 +1,26 @@
+// A DECIMAL BUILT BY A NATIVE AND DROPPED EVERY ITERATION, with NO decimal literal inside the loop.
+// The operands are a decimal built once before the loop, so what this row measures is the block
+// math::decimal_add hands back and the caller's end of block - not the cost of building a literal.
+// That distinction is the whole reason this file exists: a fixture that passes literals to the native
+// measures the literals, and it read 2.00 blocks / 64 B an iteration on 28815d17 for exactly that
+// reason while the block the native returned was being freed correctly.
+//
+// usage: decimal_native_loop <n>        (needs --cap=args)
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 1 {
+    print("usage: decimal_native_loop <n>");
+    return core::err("usage", "decimal_native_loop <n>");
+  }
+  let n = string::parse_int(args[0])? as int64;
+  let rate: decimal = 2.5d;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    var d: decimal = math::decimal_add(rate, rate);
+    if math::decimal_is_zero(d) { acc = acc + 1; }
+    i += 1;
+  }
+  print("done decimal-native-loop {n} {acc}");
+  return core::ok(());
+}

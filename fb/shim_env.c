@@ -180,7 +180,8 @@ void ruu_gfx_fb_blend_span(int64_t x, int64_t y, int64_t len, int64_t v) {
 }
 int64_t ruu_gfx_blit(int64_t x, int64_t y) {
   (void)x; (void)y;
-  if (fb && getenv("FB_DUMP")) { FILE* f = fopen("/tmp/fb_dump.ppm", "wb"); fprintf(f, "P6\n%lld %lld\n255\n", (long long)fw, (long long)fh); for (int64_t i = 0; i < fw * fh; i++) fwrite(fb + i * 4, 1, 3, f); fclose(f); }
+  const char* bp = getenv("SHIM_FB_DUMP_PATH");
+  if (fb && getenv("FB_DUMP")) { FILE* f = fopen(bp && *bp ? bp : "/tmp/fb_dump.ppm", "wb"); fprintf(f, "P6\n%lld %lld\n255\n", (long long)fw, (long long)fh); for (int64_t i = 0; i < fw * fh; i++) fwrite(fb + i * 4, 1, 3, f); fclose(f); }
   return 1;
 }
 // Scaled blit, mirroring the device path: the canvas (fw x fh) is nearest-neighbour scaled into

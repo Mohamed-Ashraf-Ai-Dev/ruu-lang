@@ -4,7 +4,7 @@ Nineteen workflows live in `.github/workflows/`. The ones below carry a verdict 
 
 | workflow | runner | what it proves |
 | --- | --- | --- |
-| `ci.yml` | ubuntu | on a push: the smoke suite (`tests/smoke.txt`, every suite that finishes in about 20 seconds or less) and the packed tarball installing and running from a throwaway prefix. On `workflow_dispatch` or the nightly schedule: the full suite on node 22, plus the conformance suite. Every workflow pins node 22 and the test matrices are `node: [22]`: node 20 was dropped when the browser suites began needing node 22's global WebSocket. The product still supports node 20 (README has the measured sentence), but no job runs it |
+| `ci.yml` | ubuntu | on a push: the smoke suite (`tests/smoke.txt`, every suite that finishes in about 20 seconds or less), the site end-to-end check in headless Chrome (`tests/site_e2e.mjs`, 24 checks), and the packed tarball installing and running from a throwaway prefix. On `workflow_dispatch` or the nightly schedule: the full suite on node 22, plus the conformance suite. Every workflow pins node 22 and the test matrices are `node: [22]`: node 20 was dropped when the browser suites began needing node 22's global WebSocket. The product still supports node 20 (README has the measured sentence), but no job runs it |
 | `release.yml` | ubuntu | tag `v*`: the same checks, then the tarball and its sha256 attached to the release. Nothing goes to the npm registry (`package.json` is private) |
 | `android-emulator.yml` | ubuntu (x86_64 image) | the two demo APKs build from source and run in an emulator, with screenshots and logcat uploaded as the `android-emulator-shots` artifact |
 | `android-emulator-arm64.yml` | macOS (arm64 image) | **never run.** The file declares `macos-14`, which is not a supported runner label any more, so every fire since 2026-12-06 is `cancelled` with no runner and no job has ever started. It is the only lane that would install the arm64-v8a artifact without ARM translation, and it has never installed anything |
@@ -290,3 +290,96 @@ binary, keeps its symbols, and is the object the linker consumed.
 The `workflow_dispatch` REST endpoint takes a **branch or tag name** as `ref`, not a commit sha: a sha
 returns 422 "No ref found for: <sha>". Dispatch the branch and take the head sha from `ls-remote` in
 the same command, so the sha in a report is one that was read and not one that was passed in.
+
+## What the gate actually covers, job by job
+
+Read out of each job's own `if:` in `.github/workflows/ci.yml` on 31 December 2026, not out of
+memory: 26 jobs, and they divide into three sets that a certificate has to name. The counts are
+dated on purpose - the day a job gains a `pull_request` clause they move, and a count written
+without a date reads as a fact about today forever.
+
+### Runs on every pull_request (15)
+
+`ancestry` (the head contains current main), `changes`, `workflows` (actionlint), `std-differential`
+(3 slices), `test-lanes` (6 lanes), `test` (the aggregate), `smoke`, `leak-gate`, `bridge`,
+`package`, `android-tests`, `android-examples`, `game-bench-apk`, `docs-suite`, `arabic-gate`.
+
+### Runs on a pull_request only when its paths changed (5)
+
+| job | name in the run | runs on a pull_request when |
+| --- | --- | --- |
+| `kitfont-device` | kitfont device artifact (node 22) | `needs.changes.outputs.kitfont == 'true'` |
+| `physlab` | physlab builds and its tests pass (node 22) | `needs.changes.outputs.physlab == 'true'` |
+| `sdl3` | sdl3 archive (node 22) | `needs.changes.outputs.sdl3 == 'true'` |
+| `site` | site (node 22) | `needs.changes.outputs.site == 'true'` |
+| `conformance` | conformance (node 22) | `needs.changes.outputs.conformance == 'true'` |
+
+The last two rows are new: until 30 December 2026 both lanes were reachable only by dispatch,
+schedule or tag, and both were red on main for three days because nothing ran them - a stale site
+test and a stale conformance oracle. A suite whose only event is one nobody fires is not a gate.
+The `changes` job is fail-open on purpose: when it cannot read the changed paths it reports every
+path as changed, because running a lane that did not need to run is cheaper than skipping one that
+did.
+
+### Never on a pull_request (6)
+
+| job | runs on |
+| --- | --- |
+| `native` | dispatch, schedule, tag |
+| `leak-gate-nightly` | dispatch, schedule, tag |
+| `physlab-device` | dispatch, schedule, tag |
+| `physics-bench` | dispatch, schedule, tag, or a commit message containing `[bench]` |
+| `device-tests` | dispatch, a push to main, tag |
+| `unowned-suite-issue` | schedule, and only when the run failed |
+
+The fuzz suite is not in this file at all since 31 December 2026. It moved to
+`.github/workflows/fuzz.yml` with the same triggers (nightly, dispatch, a release tag) and the same
+45-minute cap, because GitHub records a job killed at its own `timeout-minutes` as `cancelled`, a
+cancelled job marks its whole check suite cancelled, and branch protection then reads the nine
+required checks as "expected" rather than satisfied. A lane that is not one of the nine could
+veto every landing from inside the suite that carries them, which is what it had been doing since
+16 December without anybody being able to see it.
+
+### What that means for a certificate
+
+A green pull_request run is evidence about 15 jobs, and about 5 more only when their paths changed.
+It says nothing at all about conformance or the site suite unless the pull request touched them, and
+nothing about the native lane, the fuzz suite (its own workflow since 31 December), the physics bench, the nightly leak gate, the physlab device
+run or the device tests. Counting green pull requests as green trees overstates the gate by up to
+eleven jobs.
+
+A `workflow_dispatch` at the same head is the wider gate: it runs all 26. That is how the site and
+conformance reds were found on 30 December, and how the device row was re-read after the double free
+landed: the same head, one event wider.
+
+So a certificate names its event, its head sha and its job set. "Green" on its own does not say
+which tree was measured or how much of it.
+
+## What a member must have before it may enter a batch
+
+A batch certifies one tree, so a red in the batch costs a rebuild of every member in it. That makes
+admission the thing to get right, not the gate.
+
+A member may enter a batch in one of exactly two states:
+
+1. **Green at its own head.** A run at that exact sha, at a job set at least as wide as the one the
+   batch gate will apply, quoted with the run id.
+2. **Named as never run, in the batch body.** The body says the member has no run of its own, that
+   the batch gate is its first CI gate, and why that was accepted.
+
+There is no third state, and `[skip ci]` is not a way to reach one of these. A commit meant to land
+must not carry `[skip ci]` in its subject: it suppresses exactly the run the queue is built on, and
+on 30 December it cost two rebuilds of a seven-member batch before the marker was removed.
+
+Anything else is a member that enters with no evidence and drags the whole batch into a rebuild when
+it turns out to be red. On 30 December that is what happened twice: one member was red on both
+backends while its own test file passed, and another had never run at all and broke an existing test
+in a different lane, which the batch gate found a cycle later.
+
+**A member's own test file passing is not evidence that the member is safe.** Both were green on the
+file they added and red on the corpus they touched. The same sentence applies to a leak-gate row, a
+device assertion and a workflow step: the thing a change adds is the thing least likely to be the
+thing it broke.
+
+A batch builder should refuse a member that has no run at its head and report it, rather than
+absorbing it. That guard does not exist yet; it is the next thing to write.

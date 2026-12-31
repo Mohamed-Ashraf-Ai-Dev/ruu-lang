@@ -1,0 +1,29 @@
+// A DECIMAL LITERAL INSIDE A LOOP, which is the shape money arithmetic actually has: a shop's total,
+// a salary line, a running balance. The literal is the value, so the cost of building it is the cost
+// of the program, and until the literal hoist it was four blocks and 128 bytes an iteration that
+// nothing ever freed (measured on 28815d17 at n=2,000: 10,001 blocks / 324,096 B / 18,003
+// allocations, against 2,001 / 68,096 / 10,003 with the hoist).
+//
+// THE ANSWER IS ASSERTED BECAUSE THE MEMORY CAN BE RIGHT WHILE THE ANSWER IS NOT: the row counts what
+// the loop kept, and a compiler that dropped the push or folded the clear would read flat here.
+//
+// usage: decimal_literal_loop <n>        (needs --cap=args)
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 1 {
+    print("usage: decimal_literal_loop <n>");
+    return core::err("usage", "decimal_literal_loop <n>");
+  }
+  let n = string::parse_int(args[0])? as int64;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    var v: Vec<decimal> = Vec::new();
+    v.push(1.5d);
+    acc = acc + (v.len() as int64);
+    v.clear();
+    i += 1;
+  }
+  print("done decimal-literal-loop {n} {acc}");
+  return core::ok(());
+}

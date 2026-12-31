@@ -57,7 +57,7 @@ test('style properties, computed style, observers and blob URLs exist while prer
   assert.equal(doc.fonts.status, 'loading');
 });
 
-test('a canvas site builds with the canvas element prerendered and the hosts shipped', async () => {
+test('a canvas site builds with the canvas node dropped and both hosts shipped', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ruu-canvas-site-'));
   const out = mkdtempSync(join(tmpdir(), 'ruu-canvas-out-'));
   try {
@@ -78,7 +78,12 @@ test('a canvas site builds with the canvas element prerendered and the hosts shi
     await buildSite(dir, { out, log: (m) => { if (/warn/i.test(m)) warnings.push(m); } });
     assert.deepEqual(warnings, []);
     const html = readFileSync(join(out, 'index.html'), 'utf8');
-    assert.match(html, /<canvas width="200" height="100"/);
+    // THE PRERENDERED CANVAS NODE IS NOT SHIPPED, BY DESIGN (215a167f). A canvas in the prerendered
+    // page can only be blank, and shipping it put an empty box above the canvas the runtime creates,
+    // pushed the app below the fold and made the app's own querySelector('canvas') size the wrong
+    // element. This test asserted the opposite until now, which is why the site lane was red on main
+    // from 28 Dec - nothing runs it on a normal day.
+    assert.doesNotMatch(html, /<canvas/);
     const boot = readFileSync(join(out, 'assets', 'boot.js'), 'utf8');
     assert.match(boot, /installUiHost\(host, document\)/);
     assert.match(boot, /installCanvasHost\(host, document\)/);
@@ -92,7 +97,7 @@ test('a canvas site builds with the canvas element prerendered and the hosts shi
   }
 });
 
-test('a gl site (gl::start) ships ui_host + gl_host and prerenders its canvas', async () => {
+test('a gl site (gl::start) ships ui_host + gl_host and keeps its content without a canvas node', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ruu-gl-site-'));
   const out = mkdtempSync(join(tmpdir(), 'ruu-gl-out-'));
   try {
@@ -111,9 +116,11 @@ test('a gl site (gl::start) ships ui_host + gl_host and prerenders its canvas', 
     ].join('\n'));
     await buildSite(dir, { out, log: () => {} });
     const html = readFileSync(join(out, 'index.html'), 'utf8');
-    // gl_create is stubbed to 0 while prerendering, so the program takes its no-WebGL branch,
-    // but gl_canvas/gl_mount (ui_create/ui_append) work and the canvas element is in the page.
-    assert.match(html, /<canvas width="320" height="200"/);
+    // gl_create is stubbed to 0 while prerendering, so the program takes its no-WebGL branch, and the
+    // canvas node it mounted is dropped from the page (215a167f). What must survive is the CONTENT:
+    // the strip takes the canvas node and nothing else, so the paragraph the program wrote is in the
+    // built page for a no-JS reader and for the first paint.
+    assert.doesNotMatch(html, /<canvas/);
     assert.match(html, /no WebGL here/);
     const boot = readFileSync(join(out, 'assets', 'boot.js'), 'utf8');
     assert.match(boot, /installUiHost\(host, document\)/);

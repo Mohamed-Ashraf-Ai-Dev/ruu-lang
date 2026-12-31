@@ -1384,7 +1384,17 @@ export class Checker {
         return true;
       }
       case 'OptionalType': return actual.k === 'opt' && this.infer(tn.inner, actual.inner, params, binds, selfNode);
-      case 'RefType': return actual.k === 'ref' && this.infer(tn.inner, actual.inner, params, binds, selfNode);
+      // A reference parameter takes a borrow, and that borrow is inserted AFTER inference, so an
+      // argument written bare - `first(v)` for a `&Vec<T>` parameter - arrives here as the value
+      // rather than as a `&`. Inferring through the reference is the rule `fits` already applies when
+      // it accepts a place for a `&T` parameter; without it, every generic function whose only
+      // parameter is a reference had to be called with an explicit type argument. This decides the
+      // TYPE only: whether the borrow is allowed - an immutable place for `&mut`, a moved value for
+      // `&` - is still decided afterwards by the borrow check, which is not touched here.
+      case 'RefType':
+        return actual.k === 'ref'
+          ? this.infer(tn.inner, actual.inner, params, binds, selfNode)
+          : this.infer(tn.inner, actual, params, binds, selfNode);
       case 'ArrayType': return actual.k === 'array' && this.infer(tn.elem, actual.elem, params, binds, selfNode);
       case 'TupleType':
         return actual.k === 'tuple' && actual.elems.length === tn.elems.length &&
@@ -3018,7 +3028,16 @@ export class Checker {
       case 'Path': return e.segments.length === 1 ? { kind: 'var', name: e.segments[0] } : null;
       case 'Paren': return this.placeRoot(e.expr);
       case 'OptRecv': return this.placeRoot(e.origin);
-      case 'Field': case 'Index': return this.placeRoot(e.object);
+      // A PLACE WHOSE PATH CROSSED A REFERENCE IS A REFERENCE PLACE. Collapsing r.x or r[i] to the
+      // binding r drops the fact that the path went through a &T, so the check below asked whether
+      // `var r = &s` was mutable - which it is, because `var` describes the BINDING - and a write
+      // through a shared borrow was accepted. docs/SPEC.md says a &T cannot be mutated through, and
+      // `*r = ...` was refused while `r.x = ...` was not, inside one function for one binding.
+      case 'Field': case 'Index': {
+        const objTy = e.object.ty;
+        if (objTy && objTy.k === 'ref') return { kind: 'refpath', ref: objTy };
+        return this.placeRoot(e.object);
+      }
       case 'Unary':
         return e.op === '*' ? { kind: 'deref', ref: e.operand.ty } : null;
     }
@@ -3028,7 +3047,7 @@ export class Checker {
   requireMutablePlace(e, what) {
     const root = this.placeRoot(e);
     if (!root) return this.err('E0304', `cannot ${what}: not an assignable place`, e);
-    if (root.kind === 'deref') {
+    if (root.kind === 'deref' || root.kind === 'refpath') {
       if (root.ref && root.ref.k === 'ref' && !root.ref.mut) this.err('E0300', `cannot ${what} through a shared reference`, e);
       return;
     }

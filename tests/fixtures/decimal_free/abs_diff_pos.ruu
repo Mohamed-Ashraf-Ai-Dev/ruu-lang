@@ -1,0 +1,14 @@
+// decimal_abs_diff BUILDS the block it returns - dec_abs_of of the op's own result, and the difference
+// here is positive, so the result is the op's block: 0.00 blocks live, 1.00 allocation a call.
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  let a = math::decimal_add(2.0d, 0.5d);
+  let b = math::decimal_add(1.0d, 0.0d);
+  while i < 2000 {
+    let d = math::decimal_abs_diff(a, b);
+    acc = acc + (math::decimal_scale(d) as int64);
+    i += 1;
+  }
+  print(to_string(acc));
+}

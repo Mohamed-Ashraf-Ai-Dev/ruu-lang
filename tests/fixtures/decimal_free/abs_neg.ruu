@@ -1,0 +1,14 @@
+// abs_decimal ON A NEGATIVE VALUE BUILDS a block (dec_abs_of -> ruu_rt_dec_neg), so the let owns it and
+// nothing frees it now that the native is off the whitelist: 1.00 block / 32.00 B a call. That is the
+// price of not freeing the borrow direction, and it is a row - the abs direction - not a limit.
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  let a = math::decimal_sub(1.0d, 2.5d);
+  while i < 2000 {
+    let d = math::abs_decimal(a);
+    acc = acc + (math::decimal_scale(d) as int64);
+    i += 1;
+  }
+  print(to_string(acc));
+}
