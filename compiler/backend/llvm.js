@@ -1125,10 +1125,24 @@ function vecHeaderWriteReason(body, resolveStruct) {
     seen.add(n);
     if (n.type === 'Call') {
       const callee = n.callee;
-      if (callee && callee.type === 'Field' && isVecTy(callee.object && callee.object.ty)) {
+      const onVec = !!(callee && callee.type === 'Field' && isVecTy(callee.object && callee.object.ty));
+      if (onVec) {
         if (VEC_HEADER_MUTATORS.has(callee.name)) { why = `calls ${callee.name}() on a Vec`; return; }
         if (!VEC_HEADER_READERS.has(callee.name)) { why = `calls ${callee.name}() on a Vec, a method this proof does not know`; return; }
       }
+      // A CALL WITH NO ARGUMENTS IS OPAQUE AND REFUSES THE HOIST. Every check above reads an
+      // argument: a Vec passed by value, a borrow that reaches a header, a Vec method spelled on the
+      // receiver. A call that takes nothing passes none of them, and it can still move a header
+      // behind the proof's back through a borrow captured before the loop - `let b = &mut v; let grow
+      // = || b.clear(); while i < v.len() { grow(); total = total + (v[i] as int64); i += 1; }` read
+      // v[0] against a length of 3 while the live length was 0 and printed total=1 where the
+      // interpreter refuses the same program with [bounds] index 0 out of bounds for length 0. The
+      // proof's own comment already states the rule the alias route needs ("two bindings can share
+      // one header"); this is the same hazard spelled with a closure, and the conservative direction
+      // is the one the rest of this function takes: refuse the hoist, which costs a load, rather than
+      // grant one, which costs a wrong answer. A Vec method is exempt because the branch above has
+      // already judged it by name.
+      if (!onVec && (n.args ?? []).length === 0) { why = `calls ${callee && callee.type === 'Path' ? callee.segments.join('::') : 'a function'}() with no arguments, which this proof treats as opaque`; return; }
       for (const a of n.args ?? []) {
         if (!a) continue;
         if (isVecTy(a.ty)) { why = 'passes a Vec to a call'; return; }
