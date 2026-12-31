@@ -15,9 +15,16 @@
 # The row is closed by the printed COMPARE line, not by the PASS/FAIL words: the same script runs on
 # a tree with the fix and a tree without it, and only the numbers say which one it is.
 #
-# WHAT IT CANNOT PROVE: nothing about an app that lays its own controls out against the keyboard, and
-# nothing about a build that does not publish the ime field - there the surface height is printed and
-# the check is UNPROVEN rather than passed, because a number with no expected value is not a check.
+# WHAT IT CANNOT PROVE: nothing about any app but examples/todo-app - the tap below is that app's own
+# button, and another app's controls are a different measurement - and nothing about a build that does
+# not publish the ime field, where the surface height has no expected value and the printed COMPARE
+# line carries what was measured.
+#
+# AFTER THOSE THREE, A FOURTH MEASUREMENT: A TAP, with the keyboard up. A surface can be the right
+# size and every control on it still dead, because the finger arrives in the surface's own pixels
+# while the app's rects live in its 360x640 canvas - two spaces that agree only at scale 1 with no
+# offset. A screenshot cannot tell a working button from a dead one, so this step taps one and reads
+# what the app did about it.
 #
 # Contract with the CI job (the same one the other suites keep):
 #   - adb is on PATH and already pointed at a booted device.
@@ -64,6 +71,16 @@ field() { printf '%s\n' "$1" | awk -v n="$2" '{print $n}'; }
 fields() { printf '%s\n' "$1" | wc -w | tr -d ' '; }
 ime_shown() { $ADB shell dumpsys input_method 2>/dev/null | grep -ao 'mInputShown=[a-z]*' | tail -1 | cut -d= -f2; }
 shoot() { $ADB exec-out screencap -p > "$SHOTS/$1.png" 2>/dev/null; }
+# A value that changes when the app writes one of its own files. stat -c %Y is seconds since the
+# epoch; the ls fallback is minute-granular, so a difference it reports is proof and a match it
+# reports is not, and the tap step treats the two differently on purpose.
+app_mtime() { # app_mtime <name under files/>
+  local v
+  v=$($ADB shell "run-as $PKG sh -c 'stat -c %Y files/$1 2>/dev/null'" 2>/dev/null | tr -d '\r' | tail -1)
+  case "$v" in ''|*[!0-9]*) : ;; *) echo "S:$v"; return ;; esac
+  v=$($ADB shell "run-as $PKG sh -c 'ls -ln files/$1 2>/dev/null'" 2>/dev/null | tr -d '\r' | tail -1)
+  [ -n "$v" ] && echo "L:$v"
+}
 wait_state() { # wait_state <1|0> <seconds>: wait until the IME is shown (1) or gone (0)
   local want="$1" limit="$2" waited=0 now=""
   while [ "$waited" -lt "$limit" ]; do
@@ -254,6 +271,88 @@ if [ "$delta_back" = "0" ]; then
   pass "the surface came back to its full height when the keyboard hid"
 else
   fail "the surface did not return to its full height (h_back=$h_back, h_down=$h_down)"
+fi
+
+# 4. A TAP, WITH THE KEYBOARD UP. Everything above measures the surface; this measures whether the
+#    app's own controls can still be touched on it. The row's second defect was that they could not:
+#    the buttons were drawn at the right place on the shrunken surface and every one of them was
+#    dead, because the finger arrives in surface pixels while the rects are in the app's 360x640
+#    canvas. A screenshot cannot tell that from a working button, so this step taps one.
+#
+#    The target is computed from screen.txt with the same arithmetic the app uses
+#    (examples/todo-app/main.ruu: fit_k, fit_ox, fit_oy), so a change to that layout has to move this
+#    block with it. The button is Clear done: canvas x 24..336, y 560..624, centre (180, 592).
+kbd_req 3 show
+if wait_state 1 60; then pass "the keyboard came up again, for the tap"; else fail "the keyboard did not come up for the tap, so no control was exercised under it"; fi
+sleep 4
+S3=$(screen_txt)
+say "TAP    screen.txt: $S3"
+t_sw=$(field "$S3" 3); t_sh=$(field "$S3" 4); t_sx=$(field "$S3" 10); t_sy=$(field "$S3" 11)
+tk=0; tox=0; toy=0; tcx=0; tcy=0
+case "$t_sw$t_sh$t_sx$t_sy" in
+  ''|*[!0-9]*)
+    fail "screen.txt did not carry the surface rectangle and the display origin ($S3), so no tap point could be computed and the controls were never measured" ;;
+  *)
+    tk=$((t_sw / 360)); t_kh=$((t_sh / 640))
+    [ "$t_kh" -lt "$tk" ] && tk=$t_kh
+    [ "$tk" -lt 1 ] && tk=1
+    tox=$(((t_sw - 360 * tk) / 2)); toy=$(((t_sh - 640 * tk) / 2))
+    tcx=$((tox + 180 * tk)); tcy=$((toy + 592 * tk)) ;;
+esac
+if [ "$tk" -ge 1 ] 2>/dev/null; then
+  t_dx=$((t_sx + tcx)); t_dy=$((t_sy + tcy))
+  say "TAP    scale k=$tk origin=($tox,$toy) canvas=(180,592) surface=($tcx,$tcy) display=($t_dx,$t_dy)"
+  # NO GEOMETRIC GUARD ON THE POINT. Given this formula the computed point is always inside the
+  # surface, so a bounds check here could never fire and would only look like a check. Whether the
+  # APP lays out the same way is a different question, and the app's own write answers it below.
+  if true; then
+    # WHY THERE IS NO PIXEL COMPARISON IN THIS STEP. A full-display screencap carries the status-bar
+    # clock and the keyboard's own animation, so two frames taken seconds apart differ whether or not
+    # the app drew anything: a pixel test would pass on a clock tick while the button was dead. The
+    # app's own write is the observable that only the button produces, so that is what is asserted.
+    # The two frames are still captured, because a person reading this later wants to see them.
+    td_before=$(app_mtime todos.txt)
+    shoot tap-before
+    $ADB logcat -c >/dev/null 2>&1
+    $ADB shell input tap "$t_dx" "$t_dy" >/dev/null 2>&1
+    sleep 4
+    $ADB logcat -d -s ruu:I > "$SHOTS/logcat-tap.txt" 2>/dev/null
+    td_after=$(app_mtime todos.txt)
+    shoot tap-after
+    say "TAP    files/todos.txt before=${td_before:-absent} after=${td_after:-absent}"
+    tap_line="input down raw=$t_dx,$t_dy"
+    if grep -qF "$tap_line" "$SHOTS/logcat-tap.txt" 2>/dev/null; then
+      pass "the tap reached the app's window: the wrapper logged \"$tap_line\" after it"
+    elif grep -q 'input down raw=' "$SHOTS/logcat-tap.txt" 2>/dev/null; then
+      fail "the tap reached the window at a point other than the one computed: $(grep -o 'input down raw=[0-9]*,[0-9]*' "$SHOTS/logcat-tap.txt" | head -1) against the computed $tap_line, so the wrapper and this script disagree about where the button is"
+    elif grep -q 'touch: window raw=' "$SHOTS/logcat-tap.txt" 2>/dev/null; then
+      unproven "a touch reached the window, but the wrapper's coordinate line covers only the first 12 downs of a run and those were already used, so the point the tap landed on was not recorded"
+    else
+      fail "no touch reached the app's window after input tap: the finger went somewhere else and nothing about the button was measured"
+    fi
+    case "$td_before|$td_after" in
+      "|") unproven "files/todos.txt could not be read on the device (neither stat nor ls answered), so the app's response to the tap was not measured" ;;
+      "|"*S:*|"|"*L:*) pass "the app acted on the tap: files/todos.txt appeared (${td_after#*:}), which only the Clear done handler does" ;;
+      S:*"|S:"*)
+        if [ "${td_before#S:}" != "${td_after#S:}" ]; then
+          pass "the app acted on the tap: files/todos.txt was rewritten (${td_before#S:} -> ${td_after#S:}), which only the Clear done handler does"
+        else
+          fail "the app received the tap at surface ($tcx,$tcy) and did not act on it: files/todos.txt is unchanged (${td_after#S:}). Either the app never maps the finger from surface pixels into its own canvas, which is the second half of this row's defect and leaves every button drawn and dead with the keyboard up, or it lays out at a scale other than the k=$tk origin=($tox,$toy) this script computes from the surface. Both readings are a broken control, and the tap point above says which rect was hit"
+        fi ;;
+      L:*"|L:"*)
+        if [ "$td_before" != "$td_after" ]; then
+          pass "the app acted on the tap: files/todos.txt changed"
+        else
+          unproven "the only timestamp this build let this script read has minute granularity and did not move, so the app's response to the tap was not established either way"
+        fi ;;
+      *) unproven "files/todos.txt answered in a form this script does not compare (before=${td_before:-absent} after=${td_after:-absent}), so the app's response to the tap was not measured" ;;
+    esac
+    if $ADB shell pidof "$PKG" 2>/dev/null | tr -d '\r' | grep -q .; then
+      pass "$PKG was still running after the tap, so the write above belongs to the app and not to a launcher or another window"
+    else
+      fail "$PKG was not running after the tap: the tap left the app, so what it measured was another window"
+    fi
+  fi
 fi
 
 verdict
