@@ -17,7 +17,7 @@
 // pasted constant, a formula fitted to the two sizes the gate happens to use, and a fixture whose
 // text drifted away from its declaration all fail here, and they fail naming the row.
 //
-// AND THE DECLARATION IS COMPUTED, NOT RECORDED. The ownership family's acc is digitSum(n) + 6n (7n
+// AND THE DECLARATION IS COMPUTED, NOT RECORDED. The ownership family's acc is digitLen(n) + 6n (7n
 // for the question pair) in tools/leak/shapes.mjs, so a change to the fixture's arithmetic has to be
 // answered there rather than absorbed by a total that was pasted when the row was written.
 import test from 'node:test';
