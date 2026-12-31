@@ -296,12 +296,17 @@ for (const b of BACKENDS) {
     // reordering that leaves the pair flat and the arithmetic gone. The pair is about blocks and
     // cannot see any of that. A row that declares its printed answer - ranAnswer, a function of the n
     // the row ran at - is judged on that answer as well, so the value and the count fail together.
-    // A row with no declared answer is not judged on one; this is not a rule that can be satisfied
-    // by writing nothing, because the row that declares an answer is the row that can be caught.
+    // A ROW WITH NO DECLARED ANSWER IS NOT JUDGED ON ONE, AND THAT IS NOT A HOLE A ROW CAN SLIP
+    // THROUGH BY SAYING NOTHING: every expect-leak row either declares an answer or names in the
+    // table why it cannot (answerNone, the echo-only rows, whose output catches a loop that stops
+    // short and cannot catch wrong arithmetic), and tests/leak_answer_coverage.test.js reds a row
+    // that carries neither. The declaration is what makes the row catchable; the exemption is a
+    // sentence somebody had to write.
     // A ROW DECLARES EITHER ITS WHOLE PRINTED ANSWER (answerLines, in order from the first line) OR
-    // JUST ITS LAST LINE (ranAnswer). answerLines exists because two of the three rows that make a
-    // value claim print the value BEFORE their summary line, and a last-line check could not see it;
-    // the last-line form stays for the twelve rows that already use it.
+    // JUST ITS LAST LINE (ranAnswer). answerLines exists because a row can print its value BEFORE its
+    // summary line - the ownership rows print acc on the line above done - and a last-line check
+    // could not see it. Which form a row uses is a fact about where its fixture prints, so neither
+    // form is the default and neither carries a count: a count here is what went stale before.
     let answerExpected = null, answerActual = null, answerWrong = false, answerWhy = null;
     if (typeof s.answerLines === 'function') {
       const want = s.answerLines(rowN);
@@ -416,7 +421,11 @@ if (json) {
     // did NOT measure the same shape, where the figure is.
     const missOn = (skippedBackendsByShape.get(r.shape) || []).filter((b) => b !== r.backend);
     const onNote = missOn.length ? ` [measured on ${r.backend}; ${missOn.join(', ')} skipped]` : '';
-    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)} ${ex(r.allocsPer)}  ${result}${onNote}`);
+    // THE EXEMPTION ON THE ROW'S OWN LINE, where a reader looks. A row that declares no answer used
+    // to look exactly like a row whose declaration was simply forgotten; now the five echo-only rows
+    // say so beside their verdict, and the reason is the table's own field rather than a note here.
+    const answerNote = r.answerNone ? `  [no declared answer: ${r.answerNone}]` : '';
+    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)} ${ex(r.allocsPer)}  ${result}${answerNote}${onNote}`);
   }
 }
 // THE SUBSET ANNOUNCES ITSELF, after the table and before any verdict count, so a partial run cannot
