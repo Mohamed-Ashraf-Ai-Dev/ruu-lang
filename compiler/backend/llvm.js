@@ -3302,6 +3302,45 @@ const DECIMAL_BLOCK_NATIVES = new Set([
   'math::decimal_add', 'math::decimal_sub', 'math::decimal_mul', 'math::decimal_abs_diff',
 ]);
 
+// A NATIVE WHOSE RESULT MAY BE ITS OWN ARGUMENT, AND WHY NO FREE IS EVER GRANTED FOR ONE.
+// The whitelist above is a list of natives whose EVERY return builds a block. This is the other
+// class - TEN natives - and it was found by reading the runtime's C bodies rather than by trusting
+// the names: a
+// function whose return path is a conditional hands back an ARGUMENT on one arm and builds a block
+// on the other, so no single answer about ownership is true for the call. That is why
+// `let d = math::abs_decimal(x)` keeps 1.00 block / 32.00 B a call (tests/fixtures/decimal_free/
+// abs_neg.ruu): the free cannot be granted, and refusing it is the whole of the fix available
+// statically.
+//
+// TWO SHAPES, ONE RULE, and the next reader should not take one mechanism for both.
+//   DECIMAL, alias-or-new-value. dec_abs_of is `if (!dec_is_neg(a)) return (char*)a; return
+//   ruu_rt_dec_neg(a);` - the alias arm returns the caller's own block and leaves it valid, the other
+//   arm builds a 32-byte block nobody else holds. math::abs_decimal passes the caller's argument
+//   straight in and is in this set. math::decimal_abs_diff is NOT, although it returns dec_abs_of's
+//   result: it passes dec_abs_of a block ruu_rt_dec_op just built, so the alias arm hands back that
+//   intermediate and the caller's own arguments are never returned. It stays on the whitelist above,
+//   where its two fixtures already assert 0 and 1 block a call. The distinction is the parameter's
+//   NAME, not the shape of the call, and tests/native_alias_result.test.js carries it as a control.
+//   COLLECTIONS, alias-or-path-copy. map_insert returns `(char*)m` when the key is already there,
+//   pm_put2 returns `n` when the value is unchanged, pm_remove2 returns `n` when the key is absent,
+//   pm_merge returns `a` when `b` is empty; every other arm builds a node. Those nodes come from a
+//   bump arena (pm_node: 32,768 nodes per 1,572,864-byte chunk, ruu_rt_alloc, never freed), so there
+//   is no free to grant there either - what is real for them is the chunk, which is a row of its own.
+//
+// THE RULE: a native in this set is never granted a call-site or block-end free, whatever a
+// whitelist says. The free branch below consults this set as well as the whitelist, so an entry
+// added to both grants nothing. tests/native_alias_result.test.js holds the two sets disjoint and
+// re-derives this list from the shipped runtime C, so a native that gains an alias arm in the
+// runtime is a red test rather than a double free in somebody's money code.
+const ALIAS_RESULT_NATIVES = new Set([
+  'math::abs_decimal',
+  'collections::map_set', 'collections::map_remove', 'collections::map_merge',
+  'collections::smap_set', 'collections::smap_remove', 'collections::smap_merge',
+  'collections::set_add', 'collections::set_remove', 'collections::set_union',
+]);
+
+function nativeResultMayAliasArgument(name) { return ALIAS_RESULT_NATIVES.has(name); }
+
 function freshStringValue(g, fnDecl, n, depth, exempt = null) {
   if (!n) return false;
   if (n.type === 'Interp') return true;
@@ -10972,7 +11011,12 @@ class FnGen {
         // the result's block; they belong to the argument-temporary family and are not this row.
         if (s.freeAtEnd && s.init && v.lty === 'ptr' && typeName(v.ty) === 'decimal' && !s.shield
             && s.init.type === 'Call' && s.init.callee?.type === 'Path' && Array.isArray(s.init.callee.segments)
-            && DECIMAL_BLOCK_NATIVES.has(s.init.callee.segments.join('::'))) this.frees().push({ name: s.name, decBlock: true });
+            && DECIMAL_BLOCK_NATIVES.has(s.init.callee.segments.join('::'))
+            // AND NEVER FOR A NATIVE WHOSE RESULT MAY BE THE ARGUMENT ITSELF, whichever whitelist
+            // named it. See ALIAS_RESULT_NATIVES: ten natives return one of their own parameters on one path and
+            // build a block on another, and a free granted to one of those releases the caller's
+            // own block on the alias arm.
+            && !nativeResultMayAliasArgument(s.init.callee.segments.join('::'))) this.frees().push({ name: s.name, decBlock: true });
         // AN AGGREGATE THE BINDING OWNS. A Result, enum or struct built by this expression is this
         // binding's own block - nothing else holds it - and the reads-only proof behind freeAtEnd is
         // what says no other name can reach it before the binding dies. Strings and bytes take the
@@ -27822,6 +27866,10 @@ char* ruu_std_sdl_error(void) {
 llvmInternals.assertBranchConditionsDefined = assertBranchConditionsDefined;
 llvmInternals.RUU_RT_C = RUU_RT_C;
 llvmInternals.STD_NATIVES = STD_NATIVES;
+llvmInternals.DECIMAL_BLOCK_NATIVES = DECIMAL_BLOCK_NATIVES;
+llvmInternals.ALIAS_RESULT_NATIVES = ALIAS_RESULT_NATIVES;
+llvmInternals.FRESH_RESULT_NATIVES = FRESH_RESULT_NATIVES;
+llvmInternals.FRESH_BYTES_NATIVES = FRESH_BYTES_NATIVES;
 llvmInternals.requireVendor = requireVendor;
 llvmInternals.fsDefines = fsDefines;
 llvmInternals.textArchives = textArchives;

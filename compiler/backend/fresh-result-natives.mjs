@@ -36,8 +36,13 @@
 //
 // It proves NOTHING, and the function is reported in its own class instead, when a return is:
 //   - a PARAMETER. `{ return (char*)a; }` hands the caller its own block back: an alias, not a copy.
-//     binary::copy is exactly this, and marking it would free the caller's buffer under it. This class
-//     is printed by name because it is the one shape a sloppier rule would accept.
+//     math::min_decimal is exactly this (`return ruu_rt_dec_cmp(a, b) <= 0 ? (char*)a : (char*)b;`)
+//     and marking it would free the caller's buffer under it. This class is printed by name because
+//     it is the one shape a sloppier rule would accept.
+//     binary::copy is NOT an example, though an earlier version of this comment named it as one: it
+//     maps to ruu_std_bin_concat0, which builds a fresh block (`char* o = bin_new(n)`). The precedent
+//     this paragraph used to offer was a shape the code never had, which is worse than a stale name
+//     because a reader could have cited it for a decision.
 //   - a local filled through a pointer by the callee (`char* err = NULL; fs_abs(p, &err); return err;`).
 //     The write happens inside the callee and is invisible here, so the initialiser is not the value.
 //   - a local with more than one assignment, or one assigned an expression this proof does not accept.

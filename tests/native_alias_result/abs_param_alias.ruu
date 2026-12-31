@@ -1,0 +1,29 @@
+// A DOCUMENTED REPRO, NOT A TEST. No test runs this file, and it passes in both configurations on
+// purpose: it only aborts with the whitelist line edited, which is what makes it a demonstration
+// rather than a check. Add math::abs_decimal to DECIMAL_BLOCK_NATIVES in compiler/backend/llvm.js
+// with this set in place and the program runs clean (exit 0, answer 4000, flat 8 blocks). Remove the
+// set and leave that whitelist line in, and the same program exits 134, SIGABRT under
+// MALLOC_CHECK_=3, printing nothing: the alias arm handed back the caller's block, the callee's
+// block-end free released it, and the caller read it again. A test that passed in both
+// configurations would be worse than no test.
+//
+// abs_decimal over a PARAMETER: the alias arm hands back the CALLER's block. A free at the callee's
+// block end releases memory the caller still holds.
+fn scale_of(x: decimal) -> int64 {
+  let d = math::abs_decimal(x);
+  return math::decimal_scale(d) as int64;
+}
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  let v = math::decimal_sub(2.5d, 1.0d);
+  while i < n {
+    acc = acc + scale_of(v);
+    acc = acc + (math::decimal_scale(v) as int64);
+    i += 1;
+  }
+  print(to_string(acc));
+  return core::ok(());
+}
