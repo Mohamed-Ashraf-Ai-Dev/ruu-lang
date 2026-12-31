@@ -1,0 +1,13 @@
+var g: string = "";
+
+fn main() {
+  var v: Vec<string> = Vec::new();
+  var i: int64 = 0;
+  while (i < 3) {
+    v.push(to_string(1000 + i));
+    i = i + 1;
+  }
+  g = v[0];
+  v.clear();
+  print("after clear: " + g);
+}

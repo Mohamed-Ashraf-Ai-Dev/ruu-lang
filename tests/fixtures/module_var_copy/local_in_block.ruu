@@ -1,0 +1,12 @@
+fn main() {
+  var v: Vec<string> = Vec::new();
+  v.push(to_string(1000));
+  var kept: string = "";
+  {
+    var inner: string = v[0];
+    kept = inner;
+    print("inside: " + kept);
+  }
+  v.clear();
+  print("after clear: " + kept);
+}
