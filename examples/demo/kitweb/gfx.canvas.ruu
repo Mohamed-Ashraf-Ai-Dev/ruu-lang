@@ -324,6 +324,17 @@ pub fn rotate_region_into(c: &mut Canvas, cx: int32, cy: int32, size: int32, cos
   build_blend_tables();
   let hs = size / 2;
   let hd = dst_side / 2;
+  // THE DESTINATION PIXEL'S CENTRE IS AT j + 0.5, so its offset from the destination's centre is
+  // j + 0.5 - dst_side/2 - which is the same square model the sampler reads with: a pixel is the unit
+  // square [j, j+1). Integer division already supplies that offset for an ODD dst_side (43: the centre
+  // is 21.5 and the pixel's own 0.5 cancels, leaving j - 21); for an EVEN one it is half a pixel short
+  // (38: j - 19 where the offset needs j - 18.5), so the half pixel is added below. Without it a
+  // quarter turn is not a copy: at 90 degrees a 30 px square into a 30 px destination kept 870 of its
+  // 900 pixels, one row and one column dropped, and no fixture in the tree rotated at 90 to see it.
+  var half: int64 = 0;
+  if dst_side % 2 == 0 { half = 32768; }
+  let rot_hx = (half * ((cosfp as int64) + (sinfp as int64))) >> 16;
+  let rot_hy = (half * ((cosfp as int64) - (sinfp as int64))) >> 16;
   var j: int32 = 0;
   while j < dst_side {
     let oy = (j - hd) as int64;
@@ -332,20 +343,23 @@ pub fn rotate_region_into(c: &mut Canvas, cx: int32, cy: int32, size: int32, cos
       let ox = (i - hd) as int64;
       // ox and cos are both fixed point, so the product is already 16.16 pixels: no shift, and the
       // fraction survives into tx/ty below. Shifting here was the bug that made this nearest.
-      let u = ox * (cosfp as int64) + oy * (sinfp as int64);
-      let v = -ox * (sinfp as int64) + oy * (cosfp as int64);
+      let u = ox * (cosfp as int64) + oy * (sinfp as int64) + rot_hx;
+      let v = -ox * (sinfp as int64) + oy * (cosfp as int64) + rot_hy;
       let fx = u + (hs as int64) * 65536;
       let fy = v + (hs as int64) * 65536;
       let x0 = (fx >> 16) as int32;
       let y0 = (fy >> 16) as int32;
-      // THE NEAREST PATH ROUNDS; the filtered one does not, and must not: it needs the FLOOR of the
-      // coordinate as its top-left tap and the fraction between the taps, so rounding there would move
-      // the sample and lose the interpolation. Truncating the nearest path was what fell out of the
-      // fixed-point shift rather than a choice - at 15 degrees it takes a different source cell than
-      // the nearest neighbour for 703 of 1849 destination pixels, a systematic half-pixel shift of the
-      // whole rotated image (tests/rotate_nearest/main.ruu).
-      let xnr = ((fx + 32768) >> 16) as int32;
-      let ynr = ((fy + 32768) >> 16) as int32;
+      // A PIXEL IS THE UNIT SQUARE [i, i+1), SO A SAMPLER TAKES THE PIXEL THE COORDINATE FALLS
+      // INSIDE - the floor - and not the nearest integer. Rounding here reads a square-model
+      // coordinate as if a pixel were the point at i, which shifts the whole rotated image by half a
+      // pixel; the anti-aliased coverage arithmetic in the drawing path is the same square model, so
+      // floor is the spelling that agrees with the rest of the language. Moving the source centre to
+      // (size-1)/2 and rounding instead gives the IDENTICAL picture, because floor(x) == round(x-0.5);
+      // that is the point model and it is not used here. Between 17 and 28 December this line rounded
+      // while the centre stayed at size/2, which is neither model - the guard in
+      // tests/rotate_edge.test.js reverts exactly that pair and proves the picture moves.
+      let xnr = (fx >> 16) as int32;
+      let ynr = (fy >> 16) as int32;
       if filter == 0 {
         if xnr < 0 || ynr < 0 || xnr >= size || ynr >= size {
           px_set(c, dx + i, dy + j, rgb(0, 0, 0));

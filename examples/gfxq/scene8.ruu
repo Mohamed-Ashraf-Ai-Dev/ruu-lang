@@ -155,16 +155,20 @@
 //   same area. tests/rotate_nearest/main.ruu rotates a 30x30 source with a distinct value in every cell at 0,
 //   15, 16, 30 and 45 degrees and prints every destination pixel of each block (1849 per angle); the reference
 //   is computed from the geometry alone - destination centre, rotate back, the source cell it lands in - so
-//   the claim is "each destination pixel is the source cell its centre maps back to", which a truncating
-//   sampler cannot satisfy. It did not: until 17 Dec 2026 the nearest path took the FLOOR of the fixed-point
-//   coordinate, and at 15 degrees 703 of 1849 destination pixels took a different source cell than the nearest
-//   neighbour - a systematic half-pixel shift of the whole rotated image, invisible to the value count. It
-//   rounds now: 0 differing at 0, 15 and 16 degrees, 4 and 6 left at 30 and 45 where the coordinate is an
-//   exact tie at the block's extreme corner.
-//   WHAT WOULD HAVE TO CHANGE: that difference count. A sampler that went back to truncating reads 703 at 15
-//   degrees; the rounding fix also moved this scene's checksum from 2975590746 to 3931744512 ON THE ROTATE
-//   COMMIT ALONE - with the subpixel and clip fixes beside it on this tree the same scene prints 1024587918 -
-//   which is the other half of the evidence that it reached the picture.
+//   the claim is "each destination pixel is the source cell its centre maps back to".
+//   THE SAMPLER TAKES THE FLOOR, and that is a decision rather than a leftover: a pixel is the unit square
+//   [i, i+1), so the source pixel a coordinate selects is the one it falls INSIDE, which is the same model the
+//   anti-aliased coverage arithmetic in the drawing path is written in. Rounding the coordinate while the
+//   source centre stays at size/2 is neither that model nor the point model, and it moved 703 of 1849
+//   destination pixels at 15 degrees. The two consistent spellings - floor with centre size/2, or round with
+//   centre (size-1)/2 - produce the IDENTICAL picture (floor(x) == round(x - 0.5)), measured in an exact model
+//   and on the engine; the tree keeps the floor because it is the spelling that agrees with the rest of the
+//   language and it is the one line.
+//   THIS SCENE'S CHECKSUM IS NOT RECORDED HERE, deliberately. It moved with the sampler, it moves with
+//   whatever else is in the tree, and nothing asserts it: the three values this comment used to carry were
+//   measured on three different trees and none of them is current. Anyone who needs the number should measure
+//   it on their own tree and say which one; a value that depends on an undocumented recipe is a fact about a
+//   run, not about the language.
 // 6 SCALED IMAGE AT 4x - that an integer magnification maps EVERY source row onto a block of exactly
 //   4 destination rows, measured over all 80 rows of the block and not at the two lines inside it. A
 //   40x20 source (one white row at sy=8, one white column at sx=20, black elsewhere) blitted by the
