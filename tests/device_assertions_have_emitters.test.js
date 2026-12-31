@@ -1,0 +1,118 @@
+// A DEVICE ASSERTION THAT COUNTS A LOG STRING MUST NAME A PRODUCER FOR THAT STRING - AND THE STRING
+// MUST HAVE BEEN SEEN TO APPEAR IN A RUN, WHICH THIS TEST CANNOT CHECK FROM THE TREE ALONE.
+//
+// Two assertions in tools/device-tests-kbd.sh counted 'inset dispatch' - a string no code in this
+// tree writes - and so read zero on every run. A count of zero is indistinguishable from a mechanism
+// that never ran, so the rotation assertion could not pass, and it did not fail loudly on the day it
+// was written: it failed on 2026-12-31 by taking a main landing's certification with it (run
+// 53022513607, job 164179029558). The first of the two was found by hand and did not prompt the
+// sweep that would have found the second, which is why this is a test and not a habit.
+//
+// THE RULE, in three parts:
+//   1. every log-string count in a tools/device-tests-*.sh names an emitter that exists outside
+//      tools/, tests/ and docs/ - the wrapper, the engine, an example program, or (for a string a
+//      device tool produces) an allowlist entry that says WHICH producer;
+//   2. where no real emitter can distinguish the claim, the assertion measures a shape or a value
+//      instead, and says in one sentence why the log cannot answer it;
+//   3. a count carries a positive control in the same run: something the product is known to emit,
+//      grepped in the same capture, which fails loudly when that is zero too. tools/device-tests-
+//      bridge.sh's 'harness-logcat-ready' marker and tools/device-tests-kbd.sh's 'startup marks
+//      onCreate_ms=' are the two models. Parts 1 and 2 are checked here; part 3 is a review rule
+//      because a script can carry a control that this file cannot tell from any other grep.
+//
+// AND NOTHING IS ADDED TO THE PRODUCT TO SATISFY A TEST. A wrapper that narrates itself so an
+// assertion can count its lines is instrumentation read as diagnostics by the next person. Measure
+// what the product already says, or measure the shape.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+// Strings a device script counts that no file in this tree produces, each with the producer that
+// does. The reason must name it: an entry that says "external" makes the next sweep re-derive what
+// this one already knew.
+const EXTERNAL = {
+  'harness-logcat-ready':
+    'produced by the harness itself: tools/device-tests-bridge.sh runs `adb shell log -t ruu harness-logcat-ready` and then greps for it, which is a positive control rather than a claim about the product',
+  'add device':
+    'produced by `adb shell getevent -lp` on the device, the input device list, not by this tree',
+  'reverting to SIG_DFL':
+    'produced by libc/art on the device when a process dies on a signal, not by this tree',
+  'FAIL record_start':
+    'produced by the ok() helper in examples/bridge-device/main.ruu:196-206, which prints FAIL <check> | <detail> from the check name rather than from a literal',
+  'ime applied from read: ime':
+    'produced by the wrapper on wrapper/ime-inset-on-main (MainActivity.java:3411, step("ime applied from read: ime=" ...)); main does not carry that path yet, and the branch that needs this string fails when the build publishes no IME height',
+};
+
+const SOURCE = /\.(java|kt|ruu|c|h|rs|js|mjs|sh|xml|py|cpp|ll|json)$/;
+const SKIP_DIRS = /^(tools|tests|docs|\.git|node_modules)\//;
+const BINARY = /\.(md|dex|png|jpg|jpeg|zip|bundle|patch|lock|svg|jar|so|a|wasm)$/;
+
+function corpus() {
+  const out = [];
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name);
+      const rel = p.slice(root.length + 1);
+      if (SKIP_DIRS.test(rel)) continue;
+      const st = statSync(p);
+      if (st.isDirectory()) { if (name !== '.git' && name !== 'node_modules') walk(p); continue; }
+      if (!SOURCE.test(name) || BINARY.test(name) || st.size > 3_000_000) continue;
+      out.push({ path: rel, lines: readFileSync(p, 'utf8').split('\n') });
+    }
+  };
+  walk(root);
+  return out;
+}
+
+// The greps that read a log this run produced, and the plain-text head of each pattern. A pattern
+// built out of a variable, a sed expression or a regex metacharacter head is not a log string and is
+// skipped: this test is about strings a product has to emit, not about shell plumbing.
+const LOG_SOURCE = /logcat|RLOG|LC1|LC2|ruu_log|ruu-side-logcat|work-logcat|ptouch-logcat|"\$OUT|"\$SHOTS/;
+function countedStrings() {
+  const rows = [];
+  for (const name of readdirSync(join(root, 'tools')).filter((f) => /^device-tests-.*\.sh$/.test(f)).sort()) {
+    const lines = readFileSync(join(root, 'tools', name), 'utf8').split('\n');
+    lines.forEach((line, i) => {
+      if (line.trimStart().startsWith('#')) return;
+      if (!line.includes('grep') || !LOG_SOURCE.test(line)) return;
+      const lits = [...line.matchAll(/'([^']{4,90})'/g), ...line.matchAll(/"([^"]{4,90})"/g)].map((m) => m[1]);
+      for (const lit of lits) {
+        if (lit.includes('$') || lit.startsWith('s/') || lit.startsWith('%')) continue;
+        const head = lit.match(/^[A-Za-z][A-Za-z0-9_:. -]{5,}/);
+        if (!head) continue;
+        const prefix = head[0].replace(/[ .:-]+$/, '');
+        if (prefix.length < 6) continue;
+        rows.push({ where: `tools/${name}:${i + 1}`, prefix });
+      }
+    });
+  }
+  return rows;
+}
+
+const tree = corpus();
+
+test('every log string a device script counts has a producer, or an allowlist entry naming one', () => {
+  const missing = [];
+  for (const { where, prefix } of countedStrings()) {
+    if (EXTERNAL[prefix]) continue;
+    const hit = tree.find((f) => f.lines.some((l) => l.includes(prefix)));
+    if (!hit) missing.push(`${where} counts '${prefix}'`);
+  }
+  assert.deepEqual(missing, [],
+    `device assertions counting a string no code produces: ${missing.join('; ')}. A count of zero is indistinguishable from a mechanism that never ran. Count the line the product really writes (with the file and line in a comment), or measure a shape or a value instead, or add an allowlist entry naming the producer`);
+});
+
+test('the allowlist names a producer for every entry and carries nothing stale', () => {
+  for (const [prefix, reason] of Object.entries(EXTERNAL)) {
+    assert.ok(/\S{8,}/.test(reason), `${prefix}: the allowlist entry has no reason`);
+    assert.ok(/([A-Za-z0-9_.-]+\.[A-Za-z]+:[0-9]+)|adb shell|libc|helper|harness/.test(reason),
+      `${prefix}: the allowlist entry must say WHICH producer, by path:line, command or mechanism - "${reason}" names none`);
+  }
+  const used = new Set(countedStrings().map((r) => r.prefix));
+  const stale = Object.keys(EXTERNAL).filter((p) => !used.has(p));
+  assert.deepEqual(stale, [], `allowlist entries no script uses any more: ${stale.join(', ')}. Delete them rather than leave a reason for a string nothing greps`);
+});

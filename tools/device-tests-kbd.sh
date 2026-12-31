@@ -143,22 +143,21 @@ shoot kbd-up
 # to fire on a rotation, because the surface size changes. If this also produces no dispatch lines
 # then the finding is general - the wrapper applies insets once and never again, on every app - and
 # the keyboard is only where it was first measured.
-# THE SURFACE IS THE WITNESS, NOT A LOG STRING THAT THIS BUILD DOES NOT HAVE. This block used to
-# judge the rotation by counting 'inset dispatch' lines. The wrapper in this tree does not write
-# that string at all: its only inset line is step("insets l=..."), printed once at setup from inside
-# the listener (MainActivity at the head this runs on). The count therefore could not rise on any
-# run, and the assertion failed every time for a line the build never had. The branch that added a
-# per-dispatch line fared no better: it never entered its listener either, so it printed none (run
-# 52906108653, zero entry lines with the listener registered on root and on the content parent).
-# The fix that carries the IME does not use the dispatch at all: it reads the window's insets from a
-# sampler and logs "ime applied from read", which the block below asserts.
-# WHAT IT ASKS NOW: did the surface actually change shape? That is the thing a rotation has to
-# produce before there is anything to judge. If it did not, nothing was exercised and the row is
-# UNPROVEN with the reason, not failed. If it did and the dispatch still never arrived, that is a
-# real failure and it stays one.
+# THE SURFACE IS THE WITNESS, AND IT IS THE ONLY ONE. This block used to judge the rotation by
+# counting 'inset dispatch' lines, a string no code in this tree writes: the count read 0 on every run,
+# which cannot be told apart from a listener that never fired, and it failed a main landing's
+# certification on 2026-12-31 (run 53022513607, job 164179029558).
+# THE COUNT IS GONE RATHER THAN REPLACED. A count of the listener's own line was tried next and is also
+# not observable here: a full device run at 46cf877e contained ZERO occurrences of "insets l=" in
+# 12.7 MB of evidence, while the same run's touch line reported "insets top=0 bottom=63" and the surface
+# 1080x2337 on a 2400 px display - so either the listener never runs on this image or its line is being
+# dropped, and that is todo-01MB77TE3ZG43WDWPFVHWVHZR8's question, not this assertion's. An assertion
+# cannot rest on a number that has never been seen to move.
+# WHAT IT ASKS NOW: did the surface actually change shape? That is the thing a rotation has to produce
+# before there is anything to judge. If it did not, nothing was exercised and the row is UNPROVEN with
+# the reason, not failed.
 rot_before=$(screen_txt)
 rot_w0=$(field "$rot_before" 3); rot_h0=$(field "$rot_before" 4)
-before_rot=$(grep -c 'inset dispatch' "$SHOTS/logcat-ruu.txt" 2>/dev/null || true)
 $ADB shell settings put system accelerometer_rotation 0 >/dev/null 2>&1
 $ADB shell settings put system user_rotation 1 >/dev/null 2>&1
 sleep 4
@@ -167,8 +166,7 @@ sleep 4
 $ADB logcat -d -s ruu:I > "$SHOTS/logcat-ruu.txt" 2>/dev/null
 rot_after=$(screen_txt)
 rot_w1=$(field "$rot_after" 3); rot_h1=$(field "$rot_after" 4)
-after_rot=$(grep -c 'inset dispatch' "$SHOTS/logcat-ruu.txt" 2>/dev/null || true)
-say "ROTATION: surface ${rot_w0:-?}x${rot_h0:-?} before, ${rot_w1:-?}x${rot_h1:-?} after; dispatch lines before=${before_rot:-0} after=${after_rot:-0}"
+say "ROTATION: surface ${rot_w0:-?}x${rot_h0:-?} before, ${rot_w1:-?}x${rot_h1:-?} after"
 if [ -n "$rot_w0" ] && [ -n "$rot_h0" ] && [ "$rot_w0" = "$rot_w1" ] && [ "$rot_h0" = "$rot_h1" ]; then
   unproven "the rotation was not exercised: the surface kept its shape (${rot_w0}x${rot_h0} before, ${rot_w1}x${rot_h1} after), so no landscape frame was ever drawn and this run says nothing about the rotation path. examples/todo-app/ruu.json declares orientation portrait, so this example cannot rotate: a rotatable example is what would make this assertion test something"
 elif [ "${after_rot:-0}" -gt "${before_rot:-0}" ] 2>/dev/null; then
@@ -234,9 +232,19 @@ esac
 # the listener; it writes no per-dispatch line, so the count below is 0 on it by construction and the
 # two lines that follow are kept for the build that does write them.
 $ADB logcat -d -s ruu:I > "$SHOTS/logcat-ruu.txt" 2>/dev/null
-nd=$(grep -c 'inset dispatch' "$SHOTS/logcat-ruu.txt" 2>/dev/null || true)
-say "DISPATCHES: ${nd:-0} inset dispatch line(s) in logcat-ruu.txt"
-grep 'inset dispatch' "$SHOTS/logcat-ruu.txt" 2>/dev/null | tail -6 | sed 's/^/  /' | while read -r line; do say "$line"; done
+# POSITIVE CONTROL, BEFORE ANY LOG LINE IS BELIEVED: the wrapper logs 'startup marks onCreate_ms=' on the
+# ruu tag at first surface creation, and a run whose capture does not contain it carries no wrapper line
+# at all - so any zero below would be about the capture rather than about the product. bridge.sh's
+# 'harness-logcat-ready' marker is the same idea.
+stream=$(grep -c 'startup marks onCreate_ms=' "$SHOTS/logcat-ruu.txt" 2>/dev/null || true)
+if [ "${stream:-0}" -lt 1 ] 2>/dev/null; then
+  fail "the ruu log stream carries no wrapper line at all ('startup marks onCreate_ms=' appears ${stream:-0} times), so no count in this script can be read as a fact about the product. Check the logcat capture, not the keyboard"
+fi
+# WHAT THE WRAPPER SAID AT SETUP, read from the device's logcat. No count of inset applications is kept:
+# a full device run at 46cf877e contained ZERO occurrences of the listener's own line in 12.7 MB of
+# evidence, so on this build the count is not observable and a zero would be indistinguishable from a
+# listener that never ran (todo-01MB77TE3ZG43WDWPFVHWVHZR8 carries the finding). The window facts are
+# printed because they are a measurement; the rotation is judged by the surface's shape above.
 grep 'window flags=' "$SHOTS/logcat-ruu.txt" 2>/dev/null | tail -1 | sed 's/^/  /' | while read -r line; do say "$line"; done
 # THE MECHANISM THE WRAPPER ACTUALLY USES, ASSERTED. The IME reaches the surface through the read path,
 # whose own line says the value was APPLIED rather than merely read. A build that publishes an IME
