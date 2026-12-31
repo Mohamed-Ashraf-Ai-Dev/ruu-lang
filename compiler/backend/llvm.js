@@ -4390,6 +4390,18 @@ function onlyPlainReads(name, nodes, argOk = null) {
     // that contains one runs the free once per path. The two siblings below already read them this
     // way; only this proof refused, and the refusal was one block an iteration.
     if (n.type === 'Break' || n.type === 'Continue') return;
+    // A CLOSURE VETOES ONLY WHEN IT CAPTURES THIS BINDING. FREE_DENY lists 'Closure', so this proof
+    // refused on the node's mere presence: a string local beside a closure that captured nothing and
+    // was never called stayed live at 1 block / 4.4 B an iteration, at any nesting depth, called or
+    // not. The veto exists for a closure that CAPTURES the binding - that closure can outlive the
+    // block and read a slot after the walk - and the checker already records exactly those in
+    // e.captures, resolved by scope, which is the same list collectCaptured heap-promotes and the
+    // same predicate onlyVecSafe and the vec element proof already use. A closure that cannot reach
+    // the local cannot carry its block out, so it does not refuse the free; a capture still does.
+    if (n.type === 'Closure') {
+      if ((n.captures ?? []).some((c) => c && c.name === name)) ok = false;
+      return;
+    }
     if (FREE_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
         (n.callee.segments[0] === 'print' || n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
