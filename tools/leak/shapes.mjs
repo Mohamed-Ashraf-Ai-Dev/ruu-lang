@@ -8,17 +8,21 @@
 // answer follows the fixture if the fixture's text changes - which is the point of declaring it.
 const stringLenAt = (i) => String(1000 + i).length + 16;
 const stringLenSum = (n) => { let total = 0; for (let i = 0; i < n; i++) total += stringLenAt(i); return total; };
-// The sum of the decimal digit counts of 0..n-1, which is what a fixture that prints len(to_string(i)) accumulates.
-const digitSum = (n) => { let total = 0; for (let i = 0; i < n; i++) total += String(i).length; return total; };
+// THE NUMBER OF CHARACTERS in the decimal form of 0..n-1, which is what a fixture that prints
+// len(to_string(i)) accumulates. IT IS NOT THE SUM OF THE DIGITS, and the two agree only up to nine:
+// at i=9 both give 1, at i=10 this gives 2 and the digit sum gives 1. It is named digitLen for that
+// reason - it used to be digitSum, which was right for the first ten inputs and silently wrong after
+// them, and a reader who trusted the name got a wrong total out of it.
+const digitLen = (n) => { let total = 0; for (let i = 0; i < n; i++) total += String(i).length; return total; };
 
 // THE OWNERSHIP FAMILY'S PRINTED acc, AS ARITHMETIC. Every ownership row accumulates
 // len(to_string(i) + "-owned") over i in 0..n-1, which is the decimal length of each i plus six, so
-// the total is digitSum(n) + 6n; the question pair accumulates one byte more an iteration, which is
+// the total is digitLen(n) + 6n; the question pair accumulates one byte more an iteration, which is
 // the 7 in its own helper. Written as arithmetic for the reason stringLenAt is: a pasted total is a
 // snapshot that goes stale silently at the first n nobody measured, and this total is the number
 // those rows exist to prove right.
-const ownershipAcc = (n) => digitSum(n) + 6 * n;
-const ownershipQuestionAcc = (n) => digitSum(n) + 7 * n;
+const ownershipAcc = (n) => digitLen(n) + 6 * n;
+const ownershipQuestionAcc = (n) => digitLen(n) + 7 * n;
 // THE FIVE ROWS THAT CANNOT DECLARE AN ANSWER, NAMED RATHER THAN LEFT SILENT. Each prints only
 // "done <name> <n>" - the argument echoed back, with nothing computed from it on any line - so a
 // declared answer would be that same echo, worth no more than the done-plus-last-arg check the tool
@@ -133,9 +137,9 @@ export const SHAPES = [
   // 3.00 row reads 3.00 blocks / 39.00 B and the 2.00 row 2.00 / 23.00, both inside their windows
   // (35..45 and 20..26). A re-run at another n re-states its bytes, and a rate that leaves its own
   // window at the new n is a finding, not a value to nudge.
-  { shape: 'returned-struct-assigned-field', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 2.9, floor: 35, ceilBlocks: 3.5, ceil: 45, src: 'examples/leak/returned_struct_assigned_field.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done returned-struct-assigned-field ${k} acc ${digitSum(k)}`, what: 'a struct returned from a function whose string field was ASSIGNED: the caller never frees the returned field (measured 3.00 blocks / 37.00 B an iteration at n=2,000, 39.00 B at n=100,000 because the retained block is the string buffer and the string grows). The no-return control is flat and a returned struct whose field was set in the literal from a local reads 0.00 as well, so the assignment and the return together are the whole cost' },
-  { shape: 'returned-struct-literal-built-field', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 1.9, floor: 20, ceilBlocks: 2.5, ceil: 26, src: 'examples/leak/returned_struct_literal_built_field.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done returned-struct-literal-built-field ${k} acc ${digitSum(k)}`, what: 'a returned struct whose string field is built IN THE LITERAL from a call, with no local between: the caller never frees the field (measured 2.00 blocks / 21.00 B an iteration, 4,007 blocks / 45,116 B to 8,007 / 87,116 at n=2,000 -> 4,000). The local-in-the-literal form and the no-return form are both flat, so this row is the one that isolates the call result stored straight into the literal' },
-  { shape: 'returned-struct-assigned-field-flat', expect: 'freed', n: 100000, src: 'examples/leak/returned_struct_assigned_field_flat.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done returned-struct-assigned-field-flat ${k} acc ${digitSum(k)}`, what: 'THE CONTROL for returned-struct-assigned-field: the same assignment and the same field read, built and dropped in the caller loop with no struct crossing a return. 7 blocks / 4,226 B at n=2,000 and 4,000, flat. It is a row because the pair is the claim: the assignment alone is free and the hand-off is the whole cost' },
+  { shape: 'returned-struct-assigned-field', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 2.9, floor: 35, ceilBlocks: 3.5, ceil: 45, src: 'examples/leak/returned_struct_assigned_field.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done returned-struct-assigned-field ${k} acc ${digitLen(k)}`, what: 'a struct returned from a function whose string field was ASSIGNED: the caller never frees the returned field (measured 3.00 blocks / 37.00 B an iteration at n=2,000, 39.00 B at n=100,000 because the retained block is the string buffer and the string grows). The no-return control is flat and a returned struct whose field was set in the literal from a local reads 0.00 as well, so the assignment and the return together are the whole cost' },
+  { shape: 'returned-struct-literal-built-field', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 1.9, floor: 20, ceilBlocks: 2.5, ceil: 26, src: 'examples/leak/returned_struct_literal_built_field.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done returned-struct-literal-built-field ${k} acc ${digitLen(k)}`, what: 'a returned struct whose string field is built IN THE LITERAL from a call, with no local between: the caller never frees the field (measured 2.00 blocks / 21.00 B an iteration, 4,007 blocks / 45,116 B to 8,007 / 87,116 at n=2,000 -> 4,000). The local-in-the-literal form and the no-return form are both flat, so this row is the one that isolates the call result stored straight into the literal' },
+  { shape: 'returned-struct-assigned-field-flat', expect: 'freed', n: 100000, src: 'examples/leak/returned_struct_assigned_field_flat.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done returned-struct-assigned-field-flat ${k} acc ${digitLen(k)}`, what: 'THE CONTROL for returned-struct-assigned-field: the same assignment and the same field read, built and dropped in the caller loop with no struct crossing a return. 7 blocks / 4,226 B at n=2,000 and 4,000, flat. It is a row because the pair is the claim: the assignment alone is free and the hand-off is the whole cost' },
   // THE p6 SHAPE, KEPT AS A MEASUREMENT AND NOT AS A MECHANISM. The row that named a veto in a call
   // through a function-valued field was WITHDRAWN on 25 Dec, not rewritten: the direct-call control
   // (fn_field_call_string_arg_direct.ruu, same body, take(v) instead of (h.f)(v), no struct) reads
@@ -145,7 +149,7 @@ export const SHAPES = [
   // no reassignment with the same callee 0.00, and a single-expression concat with the same callee
   // 0.00 - all five measured on 142f4f01. So this row pins the number for the shape that exists and
   // its name is the fixture's, not a mechanism's.
-  { shape: 'fn-field-call-string-arg', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 30, ceilBlocks: 1.5, ceil: 40, src: 'examples/leak/fn_field_call_string_arg.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done fn-field-call-string-arg ${k} ${2 * (digitSum(k) + 16 * k)}`, what: 'a reassigned string local handed by value to a callee and then pushed into a Vec: 1.00 block / 32.00 B a call (2,007 blocks / 68,226 B to 4,007 / 132,226 at n=2,000 -> 4,000, and the same 32.00 B at n=100,000). The call goes through a function-valued field and the direct-call control reads the same, so the field is NOT the mechanism - the withdrawn row is named in the comment above and the pair that leaks is reassignment plus a hand-off' },
+  { shape: 'fn-field-call-string-arg', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 30, ceilBlocks: 1.5, ceil: 40, src: 'examples/leak/fn_field_call_string_arg.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done fn-field-call-string-arg ${k} ${2 * (digitLen(k) + 16 * k)}`, what: 'a reassigned string local handed by value to a callee and then pushed into a Vec: 1.00 block / 32.00 B a call (2,007 blocks / 68,226 B to 4,007 / 132,226 at n=2,000 -> 4,000, and the same 32.00 B at n=100,000). The call goes through a function-valued field and the direct-call control reads the same, so the field is NOT the mechanism - the withdrawn row is named in the comment above and the pair that leaks is reassignment plus a hand-off' },
   // A FREED MODE INSIDE A LEAKING FIXTURE, kept on purpose: holders.ruu's literal mode hands the Vec
   // a literal, so nothing is retained and the pair is identical at n and 2n. It is the proof that
   // pair equality is the right assertion: a shape that retains nothing gives the same pair twice.
