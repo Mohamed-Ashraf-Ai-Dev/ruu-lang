@@ -1,0 +1,132 @@
+// shadow_slots: the pixels do not depend on the order the cards are drawn in.
+//
+// gfx::shadow_round_rect keeps a small cache of blurred masks, keyed on w, h, r, blur and colour. A
+// cache that keeps the wrong number of keys is slow; a cache that keeps the wrong KEY is wrong, and it
+// is wrong quietly - a card drawn from another card's mask looks like a design choice. Two checks, both
+// on pixels rather than on internals:
+//
+//   order     ten cards in three sizes, drawn forward and drawn backward. Nothing overlaps, so the two
+//             canvases must be identical: every card is drawn from its own mask whichever one the cache
+//             happened to hold before it.
+//   colour    five cards of ONE geometry in five colours, forward and backward. The geometry is the same
+//             for all five, so a key that ignored colour would hand every card the first card's mask and
+//             the two canvases would still agree - which is why the pair is compared card by card
+//             below: the single-geometry checksum must differ from the multi-geometry one, and the
+//             forward/backward pair must match within each set.
+//
+// A wrong slot bookkeeping - a stored width or padding left over from the slot's previous tenant - shows
+// up here as a mismatch, because the card that follows an eviction is drawn from a mask that was
+// rebuilt, and the card before it was not.
+import gfx;
+
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+
+fn cw(i: int32) -> int32 { if i == 0 { 936 } else if i < 5 { 456 } else { 296 } }
+fn ch(i: int32) -> int32 { if i == 0 { 535 } else if i < 5 { 280 } else { 180 } }
+fn cr(i: int32) -> int32 { if i == 0 { 40 } else if i < 5 { 28 } else { 24 } }
+fn cb(i: int32) -> int32 { if i == 0 { 20 } else if i < 5 { 16 } else { 14 } }
+// Positions are chosen so no two shadows overlap, including their blur+2 padding: overlapping shapes
+// would make the canvas order-dependent for a reason that has nothing to do with the cache.
+fn cx(i: int32) -> int32 { if i == 0 { 72 } else { 72 + ((i - 1) % 2) * 480 } }
+fn cy(i: int32) -> int32 { if i == 0 { 20 } else if i < 5 { 620 + (i - 1) / 2 * 320 } else { 1280 + (i - 5) / 2 * 220 } }
+
+fn draw_ten(c: &mut gfx::Canvas, rev: bool) {
+  var k: int32 = 0;
+  while k < 10 {
+    let i = if rev { 9 - k } else { k };
+    gfx::shadow_round_rect(c, cx(i), cy(i), cw(i), ch(i), cr(i), cb(i), gfx::rgb(0, 0, 0));
+    k += 1;
+  }
+}
+
+fn draw_colours(c: &mut gfx::Canvas, rev: bool) {
+  var k: int32 = 0;
+  while k < 5 {
+    let i = if rev { 4 - k } else { k };
+    let col = if i == 0 { gfx::rgb(0, 0, 0) }
+      else if i == 1 { gfx::rgb(180, 0, 0) }
+      else if i == 2 { gfx::rgb(0, 140, 0) }
+      else if i == 3 { gfx::rgb(0, 0, 200) }
+      else { gfx::rgb(120, 120, 0) };
+    let cxi = 40 + (i % 3) * 340;
+    let cyi = 300 + (i / 3) * 220;
+    gfx::shadow_round_rect(c, cxi, cyi, 296, 180, 24, 14, col);
+    k += 1;
+  }
+}
+
+// five DISTINCT geometries through four slots: the fifth draw evicts the first, so this pair is the one
+// that fails if a slot's stored width, padding or buffer is left over from its previous tenant.
+fn draw_five(c: &mut gfx::Canvas, rev: bool) {
+  var k: int32 = 0;
+  while k < 5 {
+    let i = if rev { 4 - k } else { k };
+    gfx::shadow_round_rect(c, 40, 1500 + i * 220, 160 + i * 40, 110, 20, 10, gfx::rgb(0, 0, 0));
+    k += 1;
+  }
+}
+
+// the same five geometries in ONE colour against five DIFFERENT colours: if the key dropped colour these
+// two canvases would be identical, so the pair is the assertion that colour is part of the key.
+fn draw_colours_same(c: &mut gfx::Canvas) {
+  var k: int32 = 0;
+  while k < 5 {
+    let i = k;
+    let cxi = 40 + (i % 3) * 340;
+    let cyi = 300 + (i / 3) * 220;
+    gfx::shadow_round_rect(c, cxi, cyi, 296, 180, 24, 14, gfx::rgb(0, 0, 0));
+    k += 1;
+  }
+}
+
+// A shadow that runs off every edge of the canvas. The blit does its own clipping - one x clip and one y
+// test per row - where plot() used to clip per pixel, so this is the case where a wrong clip is silent:
+// the card is partly off-screen, nothing errors, and the edge of the mask is simply in the wrong place.
+// Five shapes, one off each edge and one off a corner, on a cleared canvas.
+fn draw_edges(c: &mut gfx::Canvas) {
+  gfx::shadow_round_rect(c, -30, 200, 300, 180, 24, 14, gfx::rgb(0, 0, 0));
+  gfx::shadow_round_rect(c, 400, -40, 300, 180, 24, 14, gfx::rgb(0, 0, 0));
+  gfx::shadow_round_rect(c, 960, 700, 300, 180, 24, 14, gfx::rgb(0, 0, 0));
+  gfx::shadow_round_rect(c, 300, 2300, 300, 180, 24, 14, gfx::rgb(0, 0, 0));
+  gfx::shadow_round_rect(c, -60, 2320, 400, 200, 30, 20, gfx::rgb(10, 20, 40));
+}
+
+fn main() {
+  var w: int32 = 0;
+  var h: int32 = 0;
+  unsafe { w = ruu_gfx_width() as int32; h = ruu_gfx_height() as int32; }
+  if w <= 0 || h <= 0 { w = 1080; h = 2400; }
+  let bg = gfx::rgb(241, 244, 250);
+  var c1 = gfx::new_canvas(w, h);
+  gfx::clear(&mut c1, bg);
+  draw_ten(&mut c1, false);
+  let ten_fwd = gfx::checksum(&c1);
+  gfx::clear(&mut c1, bg);
+  draw_ten(&mut c1, true);
+  let ten_rev = gfx::checksum(&c1);
+  gfx::clear(&mut c1, bg);
+  draw_colours(&mut c1, false);
+  let col_fwd = gfx::checksum(&c1);
+  gfx::clear(&mut c1, bg);
+  draw_colours(&mut c1, true);
+  let col_rev = gfx::checksum(&c1);
+  gfx::clear(&mut c1, bg);
+  draw_five(&mut c1, false);
+  let five_fwd = gfx::checksum(&c1);
+  gfx::clear(&mut c1, bg);
+  draw_five(&mut c1, true);
+  let five_rev = gfx::checksum(&c1);
+  gfx::clear(&mut c1, bg);
+  draw_colours_same(&mut c1);
+  let col_same = gfx::checksum(&c1);
+  gfx::clear(&mut c1, bg);
+  draw_edges(&mut c1);
+  let edge = gfx::checksum(&c1);
+  print("shadow_slots size=" + to_string(w) + "x" + to_string(h)
+    + " ten_fwd=" + to_string(ten_fwd) + " ten_rev=" + to_string(ten_rev)
+    + " col_fwd=" + to_string(col_fwd) + " col_rev=" + to_string(col_rev)
+    + " five_fwd=" + to_string(five_fwd) + " five_rev=" + to_string(five_rev)
+    + " col_same=" + to_string(col_same)
+    + " edge=" + to_string(edge));
+}
