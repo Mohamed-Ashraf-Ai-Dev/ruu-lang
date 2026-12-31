@@ -207,6 +207,26 @@ with the scroller's viewport.
 The canvas is the app's own; presenting it is `gfx` + the runtime's `ruu_gfx_*` entry points.
 `ruu_gfx_blit_rect(x, y, w, h)` is the nearest-sampled scaled present, so an integer upscale is
 pixel-exact, and `ruu_gfx_ready()` (also done lazily by blit and swap) reports the surface size.
+
+A program that wants the other sampler writes `gfx::present_rect(x, y, w, h)` for the FILTERED
+present or `gfx::present_rect_nearest(...)` for the nearest one. Same geometry, different filter: the
+nearest present keeps a hard step at an edge, the filtered one ramps it, which is what keeps an
+upscaled frame from looking like blocks. Both are wrappers over the runtime's
+`ruu_gfx_blit_rect_filtered` seam, and tests/gfx_present_filter.test.js proves the difference in
+pixels rather than by asserting that an argument was passed - a 4x4 two-colour canvas presented into
+12x12, where the nearest present has no pixel between the two source colours and the filtered one
+has a ramp that falls in red and rises in blue. It also builds a program that imports `gfx` and calls
+`gfx::present_rect`, so "the engine has the function" and "a program can reach it" are the same
+claim here rather than two.
+
+The seam is per backend and the call is the same on all four. `engine/gpu/gfx.ruu` is
+backend-neutral and routes both presents through `gfx_seam::blit_rect_filtered`, and each seam file
+declares that one function in its own idiom: `ruu_gfx_blit_rect_filtered` as an extern "C" for the
+host framebuffer (fb/shim_env.c) and the GLES surface an APK draws into (compiler/backend/llvm.js), and
+`gfx_blit_rect_filtered` as an extern "js" for wasm and the web canvas, bound on `globalThis.ruuHost`
+by compiler/backend/gfx_host.js. So a program that presents a filtered frame writes the same call and
+gets the same picture on every target - which is what the parity gate in
+tests/gfx_seam_parity.test.js measures rather than asserts.
 Read `ruu_gfx_width()`/`ruu_gfx_height()` only after `ruu_gfx_ready()` has returned true: before
 the surface exists they are 0, and a program that scaled by a size read too early drew at 1:1 in
 the corner of the screen. See docs/ANDROID_PLATFORM.md.

@@ -123,3 +123,55 @@ test('the filtered present blends at the boundary; the nearest present steps', {
   }
   assert.ok(differing > 0, 'the filtered and nearest presents must not be the same pixels');
 });
+
+// THE WRAPPER IS THE PART A PROGRAM CALLS, so it gets its own case. The two above reach the C seam
+// through the extern directly; a program that imports gfx writes `gfx::present_rect(x, y, w, h)` and
+// never names ruu_gfx_blit_rect_filtered at all. This builds exactly that program - no extern in the
+// source, one import - and requires its picture to be the filtered one, pixel for pixel. It is the
+// difference between "the engine has the function" and "a program can reach it", which is the
+// question that kept this row open: an unreachable function is invisible to every instrument here,
+// and a grep for a symbol name is not a test that a program can call it.
+function presentThroughGfx() {
+  const app = join(dir, 'via-gfx.ruu');
+  writeFileSync(app, `import gfx;
+
+fn main() {
+  var c = gfx::new_canvas(4, 4);
+  var y: int32 = 0;
+  while (y < 4) {
+    gfx::px_set(&mut c, 0, y, 0xFF0000FF);
+    gfx::px_set(&mut c, 1, y, 0xFF0000FF);
+    gfx::px_set(&mut c, 2, y, 0x0000FFFF);
+    gfx::px_set(&mut c, 3, y, 0x0000FFFF);
+    y = y + 1;
+  }
+  let r = gfx::present_rect(0, 0, 12, 12);
+  print("blit=" + to_string(r));
+}
+`);
+  const out = join(dir, 'build-via-gfx');
+  const root = new URL('..', import.meta.url).pathname;
+  const b = spawnSync(process.execPath, ['bin/ruu.js', 'build', app, '--backend=llvm', `--link=${shim}`, '--android-gfx',
+    `--module-root=${join(root, 'engine/gpu')}`, `--out=${out}`], { encoding: 'utf8', env: process.env });
+  assert.equal(b.status, 0, b.stderr);
+  const dump = join(dir, 'via-gfx.ppm');
+  const r = spawnSync(join(out, 'program'), [], {
+    encoding: 'utf8',
+    timeout: 20000,
+    env: { ...process.env, SHIM_W: '12', SHIM_H: '12', FB_DUMP: '1', SHIM_FB_DUMP_PATH: dump },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'blit=1');
+  return readPpm(dump);
+}
+
+test('gfx::present_rect is reachable from a program, and it is the filtered present', { skip }, () => {
+  const viaGfx = presentThroughGfx();
+  const filtered = present('filtered-for-wrapper', 'ruu_gfx_blit_rect_filtered(0, 0, 12, 12, 1)');
+  for (let y = 0; y < 12; y++) {
+    for (let x = 0; x < 12; x++) {
+      assert.deepEqual(viaGfx.at(x, y), filtered.at(x, y),
+        `gfx::present_rect must draw the filtered picture, and (${x},${y}) differs`);
+    }
+  }
+});
