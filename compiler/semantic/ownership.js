@@ -1486,10 +1486,40 @@ export class Ownership {
         if (holderBinding) {
           for (const a of e.args) {
             const bare = a && a.type === 'Borrow' ? a.operand : null;
-            if (!bare || bare.type !== 'Path' || bare.segments?.length !== 1) continue;
-            const origin = this.locals.get(bare.segments[0]);
-            if (!origin || origin.isParam || origin.isGlobal || origin === holderBinding) continue;
-            this.state.containerRefs.set(holderBinding, { place: bare.segments[0], originBinding: origin });
+            if (bare && bare.type === 'Path' && bare.segments?.length === 1) {
+              const origin = this.locals.get(bare.segments[0]);
+              if (!origin || origin.isParam || origin.isGlobal || origin === holderBinding) continue;
+              this.state.containerRefs.set(holderBinding, { place: bare.segments[0], originBinding: origin });
+              continue;
+            }
+            // AN ALIAS CARRIES THE BORROW JUST AS WELL, and the record already knows where it points:
+            //   { let q = P { n: 7 }; let b = &q; out.push(b); }   // accepted, printed "read 7"
+            // The argument is a Path, not a Borrow, so the arm above skipped it and the store was
+            // never recorded - while `out.push(&q)` in the same block was refused. Nothing new is
+            // needed to see it: state.refs is keyed by the BINDING (this.locals.get(name) is the same
+            // object), so the alias resolves to its origin place here, in this pass, with no help from
+            // the shadowing work and no dependence on how deep the alias chain is - `let c = b;` puts
+            // b's origins on c for the same reason.
+            // A PLACE INSIDE A LOCAL IS NOT THIS RULE'S CASE, exactly as for the direct form above: a
+            // borrow of a FIELD copies (`out.push(&w.p)` prints the right values), so an origin with a
+            // field in it is skipped rather than refused.
+            if (a && a.type === 'Path' && a.segments?.length === 1) {
+              const alias = this.locals.get(a.segments[0]);
+              if (!alias || !alias.isRef || alias === holderBinding) continue;
+              for (const o of this.state.refs.get(alias) ?? []) {
+                if (!o.place || o.temporary || o.place.includes('.')) continue;
+                // A BORROW OF A FIELD OR AN ELEMENT IS A COPY, exactly as the direct form above is:
+                // the block was materialised when the reference was taken, so the container holds a
+                // pointer to that block and not into the frame. Measured: `let b = &w.p; out.push(b);`
+                // prints `field 7` after the frame is reused, on main and on this tree, so the origin's
+                // own node is consulted and a field or index operand is skipped rather than refused.
+                const op = o.node && o.node.type === 'Borrow' ? o.node.operand : null;
+                if (op && (op.type === 'Field' || op.type === 'Index')) continue;
+                const origin = this.locals.get(o.place);
+                if (!origin || origin.isParam || origin.isGlobal || origin === holderBinding) continue;
+                this.state.containerRefs.set(holderBinding, { place: o.place, originBinding: origin });
+              }
+            }
           }
         }
       }
