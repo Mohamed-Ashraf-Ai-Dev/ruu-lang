@@ -17,9 +17,16 @@ const SUM = 'fn sum(xs: [int64]) -> int64 { var t: int64 = 0; for x in xs { t = 
 const SUMI = 'fn sumi(xs: [int64]) -> int64 { var t: int64 = 0; var i: uint64 = 0; while i < len(xs) { t = t + xs[i]; i = i + 1; } return t; }\n';
 const MAIN = (call) => 'fn main() {\n  var v: Vec<int64> = Vec::new();\n  v.push(1);\n  v.push(2);\n'
   + `  print(to_string(${call}(v)));\n  let b: [int64; 3] = [4, 5, 6];\n  print(to_string(${call}(b)));\n}\n`;
+// The `&mut` window: a fixed array and a Vec are both accepted by the interpreter, and llvm accepted
+// only the Vec form - it refused `bump(&mut b)` on a fixed array with a message that lists arrays as
+// acceptable while rejecting one, so the refusal was a missing branch and not a rule.
+const MUT = 'fn bump(xs: &mut [int64]) { xs[0] = 99; }\n'
+  + 'fn main() {\n  var b: [int64; 3] = [4, 5, 6];\n  bump(&mut b);\n  print(to_string(b[0]));\n'
+  + '  var v: Vec<int64> = Vec::new();\n  v.push(1);\n  v.push(2);\n  bump(&mut v);\n  print(to_string(v[0]));\n}\n';
 const PROGRAMS = {
-  'for over a window parameter': SUM + MAIN('sum'),
-  'indexing the same window (the control)': SUMI + MAIN('sumi'),
+  'for over a window parameter': { src: SUM + MAIN('sum'), out: '3\n15\n' },
+  'indexing the same window (the control)': { src: SUMI + MAIN('sumi'), out: '3\n15\n' },
+  'a mut window from a fixed array and from a Vec': { src: MUT, out: '99\n99\n' },
 };
 
 function run(tree, src, backend) {
@@ -35,10 +42,10 @@ function run(tree, src, backend) {
   } finally { rmSync(d, { recursive: true, force: true }); }
 }
 
-for (const [name, src] of Object.entries(PROGRAMS)) {
-  test(`${name}: the interpreter answers 3 and 15`, () => {
+for (const [name, { src, out }] of Object.entries(PROGRAMS)) {
+  test(`${name}: the interpreter answers what the source says`, () => {
     const ref = run(null, src, null);
-    assert.equal(ref.stdout, '3\n15\n');
+    assert.equal(ref.stdout, out);
   });
   for (const id of ['js', 'llvm']) {
     const a = getBackend(id).available();
