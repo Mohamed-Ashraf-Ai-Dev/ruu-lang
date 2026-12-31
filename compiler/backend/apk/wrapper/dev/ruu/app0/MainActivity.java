@@ -2882,11 +2882,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       if (accel == null) atomicWrite("accel.txt", "unavailable");
       else if (!sm.registerListener(accelListener, accel, SensorManager.SENSOR_DELAY_GAME)) atomicWrite("accel.txt", "unavailable register-failed");
     } catch (Throwable t) { atomicWrite("accel.txt", "unavailable " + t.getClass().getName()); }
+    // THE IME SAMPLER LIVES BETWEEN THESE TWO CALLBACKS. The keyboard can only move while the app is
+    // in front, and the read it performs is the only thing that carries the IME into the surface, so
+    // it starts here and stops in onPause - a timer with no lifecycle gate is a battery cost on every
+    // Ruu app ever built, and a check that only stopped it would be a dead feature that looks fine in
+    // a short run.
+    if (root != null) startInsetsSampler(root, sv);
   }
 
   @Override protected void onPause() {
     super.onPause();
     step("onPause");
+    stopInsetsSampler();
     // Sound does not outlive the foreground. A loaded sound or music track pauses and resumes where
     // it stopped; a one-shot effect is released, because the moment it was played for is gone.
     java.util.List<Map.Entry<Integer, MediaPlayer>> allSfx = new java.util.ArrayList<>();
@@ -3324,6 +3331,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
   private void setupInsets(final FrameLayout root, final SurfaceView sv) {
     final boolean bleed = fullBleed();
+    insBleed = bleed;
     root.setOnApplyWindowInsetsListener((v, wi) -> {
       int l, t, r, b;
       if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -3342,11 +3350,79 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     root.requestApplyInsets();
   }
 
-  private int insL, insT, insR, insB;
+  private int insL, insT, insR, insB, insIme;
+
+  // THE IME HEIGHT LAST APPLIED, AND THE BLEED FLAG THE APPLY NEEDS. -1 means nothing has been
+  // applied yet, which is different from an applied zero: the first sample has to be able to clear a
+  // stale padding, and a zero that was never applied must not look like a change.
+  private int insImeApplied = -1;
+  private boolean insBleed = false;
+  private Runnable insetsSamplerTick = null;
+  private boolean insetsSamplerRunning = false;
+
+  // THE KEYBOARD IS AN INSET NOTHING ELSE IN THIS FILE CAN SEE. The window's insets carry it whether
+  // or not the listener above is ever dispatched to - on this wrapper the listener is never entered,
+  // while root.getRootWindowInsets() on the same view reads ime=0,0,0,883 with the keyboard up (run
+  // 52906108653). So the value is read on a timer rather than waited for as a dispatch: half a second
+  // costs one getRootWindowInsets() call, and it is the read that makes the surface the content area.
+  private void startInsetsSampler(final FrameLayout root, final SurfaceView sv) {
+    if (insetsSamplerRunning || root == null) return;
+    insetsSamplerRunning = true;
+    insetsSamplerTick = new Runnable() {
+      public void run() {
+        readImeAndApply(root, sv);
+        if (root != null) root.postDelayed(this, 500);
+      }
+    };
+    root.post(insetsSamplerTick);
+  }
+
+  // STOPPED AS WELL AS STARTED. removeCallbacks AND the flag together: a stop that only cleared the
+  // flag would leave the posted runnable alive, and a start that only set the flag would stack a
+  // second chain on the next resume.
+  private void stopInsetsSampler() {
+    if (root != null && insetsSamplerTick != null) {
+      try { root.removeCallbacks(insetsSamplerTick); } catch (Throwable ignored) { }
+    }
+    insetsSamplerTick = null;
+    insetsSamplerRunning = false;
+  }
+
+  private void readImeAndApply(final FrameLayout root, final SurfaceView sv) {
+    try {
+      if (root == null) return;
+      if (android.os.Build.VERSION.SDK_INT >= 30) {
+        android.view.WindowInsets wi = root.getRootWindowInsets();
+        if (wi != null) applyIme(root, sv, wi.getInsets(android.view.WindowInsets.Type.ime()).bottom);
+      }
+    } catch (Throwable ignored) { }
+  }
+
+  // THE SURFACE IS THE PART THE KEYBOARD IS NOT COVERING. The padding goes on root, so the program
+  // sees a smaller surface while the keys are up, re-lays out as it does for any resize, and gets the
+  // full one back when they hide. A full-bleed program is not padded by the wrapper: it reads
+  // screen::ime() and lifts its own controls, so publishing the value is the whole of the job there.
+  private void applyIme(final FrameLayout root, final SurfaceView sv, final int ime) {
+    if (ime == insImeApplied) return;
+    insImeApplied = ime;
+    insIme = ime;
+    try {
+      if (insBleed) {
+        step("ime applied from read: ime=" + ime + " (full bleed: surface not padded)");
+      } else {
+        root.setPadding(root.getPaddingLeft(), root.getPaddingTop(), root.getPaddingRight(), ime);
+        step("ime applied from read: ime=" + ime + " rootH=" + root.getHeight()
+          + " svH=" + (sv == null ? -1 : sv.getHeight()));
+      }
+      publishScreen(root, sv, insBleed);
+    } catch (Throwable t) { step("ime apply from read failed: " + t); }
+  }
 
   // files/screen.txt: "<x> <y> <w> <h> <insetL> <insetT> <insetR> <insetB> <fullbleed 0|1> <screenX>
-  // <screenY>", the surface's rectangle in window coordinates (informational), the insets the program
-  // still has to keep clear of (zero unless full bleed), and where the surface sits ON THE DISPLAY.
+  // <screenY> <ime>", the surface's rectangle in window coordinates (informational), the insets the
+  // program still has to keep clear of (zero unless full bleed), where the surface sits ON THE
+  // DISPLAY, and the keyboard's height while it is up (0 while it is down, published whether or not
+  // the surface was padded by it, so a full-bleed program can lift its own controls out of the way).
   // Program coordinates start at the surface's own (0,0), draw and touch alike: that origin is never
   // to be subtracted. The display origin is a different fact and is published for whoever speaks
   // screen coordinates - adb input, a test driver, a screenshot annotator - because on a device whose
@@ -3360,7 +3436,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       sv.getLocationOnScreen(os);
       atomicWrite("screen.txt", on[0] + " " + on[1] + " " + sv.getWidth() + " " + sv.getHeight() + " "
         + (bleed ? insL : 0) + " " + (bleed ? insT : 0) + " " + (bleed ? insR : 0) + " " + (bleed ? insB : 0) + " " + (bleed ? 1 : 0)
-        + " " + os[0] + " " + os[1] + "\n");
+        + " " + os[0] + " " + os[1] + " " + insIme + "\n");
     } catch (Throwable ignored) { }
   }
 
