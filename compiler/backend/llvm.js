@@ -3717,7 +3717,17 @@ function stringParamNotKept(g, fnDecl, name) {
       const sig = g.fnTypes?.get(cn);
       n.args.forEach((a, i) => {
         if (!isP(a)) return;
-        if (cn === 'print' || cn === 'len') return;
+        // A NAME IS NOT A BUILTIN. `cn` is the callee path's single segment, so a program that
+        // defines its own `print` or `len` took this shortcut and its argument was treated as a read
+        // that keeps nothing: the caller freed the string at the end of its block while the user
+        // function had stored the pointer. Measured on 2b194165 - a module var, a user `fn len(s:
+        // string)` that stores its argument, and a caller that builds "a" + to_string(1) and passes
+        // it: llvm printed k=[k=[k=[k] three times where the interpreter printed k=[a1], and renaming
+        // the user function to len2 printed k=[a1] on both. The shortcut now requires that the name
+        // resolve to no user function with a body; a user one falls through to the same borrow test
+        // every other call gets.
+        const userDecl = g.fnByName?.get(cn);
+        if ((cn === 'print' || cn === 'len') && !(userDecl && userDecl.body)) return;
         if (!(sig && sig.borrowParams && sig.borrowParams.has(i))) ok = false;
       });
       for (const [k, v] of Object.entries(n)) {
