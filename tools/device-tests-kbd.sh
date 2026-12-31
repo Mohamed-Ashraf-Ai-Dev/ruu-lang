@@ -133,13 +133,21 @@ shoot kbd-up
 # script rather than about the wrapper. Two independent proofs are collected here - the device's own
 # rotation reading and a landscape frame - and with neither, the assertion is UNPROVEN, because a
 # rotation that did not happen measures nothing.
-rotation_now() { # the device's rotation from whichever of three sources answers first
-  { $ADB shell dumpsys window displays 2>/dev/null | grep -aoE 'cur=[0-3]' | head -1
-    $ADB shell dumpsys window 2>/dev/null | grep -aoE 'mRotation=[0-3]|ROTATION_(0|90|180|270)' | head -1
-    $ADB shell dumpsys display 2>/dev/null | grep -aoE 'mCurrentOrientation=[0-3]' | head -1
-  } | head -1 | tr -d '\r'
+# THREE SOURCES, EACH REPORTED SEPARATELY, because on this device class 'cur=' answered 1 at every
+# sample while the rotation was commanded - a source that answers confidently and never moves is
+# worse than one that answers nothing, and the first version of this block trusted whichever source
+# spoke first. Now every source is printed before/during/after and the rotation counts as proven if
+# ANY of them moves, so a stuck source is visible on the line rather than silently believed.
+rot_cur() { $ADB shell dumpsys window displays 2>/dev/null | grep -aoE 'cur=[0-3]' | head -1 | tr -d '\r'; }
+rot_win() { $ADB shell dumpsys window 2>/dev/null | grep -aoE 'mRotation=[0-3]|ROTATION_(0|90|180|270)' | head -1 | tr -d '\r'; }
+rot_dpy() { $ADB shell dumpsys display 2>/dev/null | grep -aoE 'mCurrentOrientation=[0-3]' | head -1 | tr -d '\r'; }
+# A DIMENSION, NOT A FLAGS WORD. "0x80810500" matches the same WxH shape as a frame size, so the
+# first version put the window flags into the dims line beside the real 1080x2337. Hex is excluded
+# and both numbers have to be a plausible surface size.
+swap_dims() {
+  grep -aoE '(^|[^0-9a-zA-Z])[0-9]{3,4}x[0-9]{3,4}([^0-9a-zA-Z]|$)' "$SHOTS/logcat-ruu.txt" 2>/dev/null \
+    | grep -aoE '[0-9]{3,4}x[0-9]{3,4}' | sort -u | tr '\n' ' '
 }
-swap_dims() { grep -aoE '[0-9]+x[0-9]+' "$SHOTS/logcat-ruu.txt" 2>/dev/null | sort -u | tr '\n' ' '; }
 landscape_seen() { # any WxH on the log with W > H: a frame drawn in landscape
   local d w h
   for d in $(swap_dims); do
@@ -152,23 +160,24 @@ landscape_seen() { # any WxH on the log with W > H: a frame drawn in landscape
 
 $ADB logcat -d -s ruu:I > "$SHOTS/logcat-ruu.txt" 2>/dev/null
 before_rot=$(grep -c 'inset dispatch' "$SHOTS/logcat-ruu.txt" 2>/dev/null || true)
-rot_before=$(rotation_now)
+rot_before="$(rot_cur)|$(rot_win)|$(rot_dpy)"
 dims_before=$(swap_dims)
 $ADB shell settings put system accelerometer_rotation 0 >/dev/null 2>&1
 $ADB shell settings put system user_rotation 1 >/dev/null 2>&1
 sleep 6
-rot_during=$(rotation_now)
+rot_during="$(rot_cur)|$(rot_win)|$(rot_dpy)"
 $ADB shell settings put system user_rotation 0 >/dev/null 2>&1
 sleep 6
 $ADB logcat -d -s ruu:I > "$SHOTS/logcat-ruu.txt" 2>/dev/null
 after_rot=$(grep -c 'inset dispatch' "$SHOTS/logcat-ruu.txt" 2>/dev/null || true)
-rot_after=$(rotation_now)
+rot_after="$(rot_cur)|$(rot_win)|$(rot_dpy)"
 dims_after=$(swap_dims)
-say "ROTATION: device before='${rot_before}' during='${rot_during}' after='${rot_after}'"
+say "ROTATION: sources before='${rot_before}' during='${rot_during}' after='${rot_after}'"
 say "ROTATION: swap dims before='${dims_before}' after='${dims_after}' dispatch lines before=${before_rot:-0} after=${after_rot:-0}"
 rotated=0
 if landscape_seen; then rotated=1; fi
-if [ -n "$rot_before" ] && [ "$rot_during" != "$rot_before" ]; then rotated=1; fi
+# ANY source moving is proof; a source that never moves is reported and not believed.
+if [ "$rot_during" != "$rot_before" ]; then rotated=1; fi
 if [ "$rotated" = "0" ]; then
   unproven "the rotation never took effect - no landscape frame in the log and no device rotation reading changed - so this assertion measured nothing; the two ROTATION lines above carry what was read"
 elif [ "${after_rot:-0}" -gt "${before_rot:-0}" ] 2>/dev/null; then
