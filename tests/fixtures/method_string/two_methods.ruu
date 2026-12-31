@@ -1,0 +1,21 @@
+struct A { s: string }
+struct B { s: string }
+impl A { fn name(&self) -> string { return "a" + self.s; } }
+impl B { fn name(&self) -> string { return "b" + self.s; } }
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  let a = A { s: "1" };
+  let b = B { s: "2" };
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    let x = a.name();
+    let y = b.name();
+    if x == "a1" { acc = acc + 1; }
+    if y == "b2" { acc = acc + 10; }
+    i += 1;
+  }
+  print(to_string(acc));
+  return core::ok(());
+}
