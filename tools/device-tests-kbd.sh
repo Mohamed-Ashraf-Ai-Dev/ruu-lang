@@ -126,19 +126,55 @@ shoot kbd-up
 # to fire on a rotation, because the surface size changes. If this also produces no dispatch lines
 # then the finding is general - the wrapper applies insets once and never again, on every app - and
 # the keyboard is only where it was first measured.
+# A ROTATION ASSERTION HAS TO PROVE THE ROTATION HAPPENED BEFORE IT JUDGES ANYTHING. The first
+# version of this block read only the dispatch count and, on run 52901135588, judged a rotation that
+# never took effect: every swap line in that run was 1080x2209, including the two that straddled the
+# window, so no landscape frame was ever drawn and the FAIL it printed was a finding about the
+# script rather than about the wrapper. Two independent proofs are collected here - the device's own
+# rotation reading and a landscape frame - and with neither, the assertion is UNPROVEN, because a
+# rotation that did not happen measures nothing.
+rotation_now() { # the device's rotation from whichever of three sources answers first
+  { $ADB shell dumpsys window displays 2>/dev/null | grep -aoE 'cur=[0-3]' | head -1
+    $ADB shell dumpsys window 2>/dev/null | grep -aoE 'mRotation=[0-3]|ROTATION_(0|90|180|270)' | head -1
+    $ADB shell dumpsys display 2>/dev/null | grep -aoE 'mCurrentOrientation=[0-3]' | head -1
+  } | head -1 | tr -d '\r'
+}
+swap_dims() { grep -aoE '[0-9]+x[0-9]+' "$SHOTS/logcat-ruu.txt" 2>/dev/null | sort -u | tr '\n' ' '; }
+landscape_seen() { # any WxH on the log with W > H: a frame drawn in landscape
+  local d w h
+  for d in $(swap_dims); do
+    w=${d%x*}; h=${d#*x}
+    case "$w$h" in ''|*[!0-9]*) continue ;; esac
+    [ "$w" -gt "$h" ] && return 0
+  done
+  return 1
+}
+
+$ADB logcat -d -s ruu:I > "$SHOTS/logcat-ruu.txt" 2>/dev/null
 before_rot=$(grep -c 'inset dispatch' "$SHOTS/logcat-ruu.txt" 2>/dev/null || true)
+rot_before=$(rotation_now)
+dims_before=$(swap_dims)
 $ADB shell settings put system accelerometer_rotation 0 >/dev/null 2>&1
 $ADB shell settings put system user_rotation 1 >/dev/null 2>&1
-sleep 4
+sleep 6
+rot_during=$(rotation_now)
 $ADB shell settings put system user_rotation 0 >/dev/null 2>&1
-sleep 4
+sleep 6
 $ADB logcat -d -s ruu:I > "$SHOTS/logcat-ruu.txt" 2>/dev/null
 after_rot=$(grep -c 'inset dispatch' "$SHOTS/logcat-ruu.txt" 2>/dev/null || true)
-say "ROTATION: dispatch lines before=${before_rot:-0} after=${after_rot:-0}"
-if [ "${after_rot:-0}" -gt "${before_rot:-0}" ] 2>/dev/null; then
-  pass "the inset listener fires on a rotation, so it is armed and the keyboard case is about the IME rather than about the listener"
+rot_after=$(rotation_now)
+dims_after=$(swap_dims)
+say "ROTATION: device before='${rot_before}' during='${rot_during}' after='${rot_after}'"
+say "ROTATION: swap dims before='${dims_before}' after='${dims_after}' dispatch lines before=${before_rot:-0} after=${after_rot:-0}"
+rotated=0
+if landscape_seen; then rotated=1; fi
+if [ -n "$rot_before" ] && [ "$rot_during" != "$rot_before" ]; then rotated=1; fi
+if [ "$rotated" = "0" ]; then
+  unproven "the rotation never took effect - no landscape frame in the log and no device rotation reading changed - so this assertion measured nothing; the two ROTATION lines above carry what was read"
+elif [ "${after_rot:-0}" -gt "${before_rot:-0}" ] 2>/dev/null; then
+  pass "the inset listener fires on a rotation that did happen, so it is armed and the keyboard case is about the IME rather than about the listener"
 else
-  fail "the inset listener did not fire on a rotation either: the wrapper applies insets once at setup and never again, which is every app and not only the keyboard"
+  fail "the rotation happened and the inset listener did not fire: the wrapper applies insets once at setup and never again, which is every app and not only the keyboard"
 fi
 # 3. KEYBOARD HIDDEN AGAIN. The surface has to come back, or the fix has made the surface a
 #    one-way door and every later frame is short.
