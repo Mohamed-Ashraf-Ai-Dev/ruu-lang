@@ -536,6 +536,40 @@ function pack(r) {
 // Locations differ in the last two numbers when a backend keeps the line but not the column.
 const stripLoc = (s) => s.replace(/:\d+:\d+:/g, ':<loc>:').replace(/:\d+:/g, ':<loc>:');
 
+// THE PATH IS NOT PART OF THE CLAIM, and it is not even stable: the interpreter prints a warning
+// against the path it was given - absolute, and a fresh temp directory on every run - while a runtime
+// error prints the bare filename. Two runs of the SAME backend therefore disagree on raw stderr text.
+const bare = (line) => line.replace(/(?:\S*\/)?([\w.\-+@]+\.ruu)/g, '$1');
+
+// A WARNING IS A DIFFERENT CHANNEL FROM A RUNTIME ERROR, and it belongs to the front end: the
+// interpreter prints the front end's warnings during the run, and a compiled program cannot, because
+// its compilation already happened and `ruu build` printed them then. So stderr is compared WITHOUT
+// the warning blocks, and the warnings are compared as a SET against what `ruu check` says about the
+// same program - two claims, two comparisons. Dropping the channel instead would hide a warning that
+// one path emits and the other does not, which is the class the four seeds of 31 December belonged to
+// and the reason those four read as findings for two weeks.
+const WARNING_BLOCK = /warning\[E\d+\]/;
+export function stripWarnings(s) {
+  const out = [];
+  let skip = 0;
+  for (const line of String(s || '').split('\n')) {
+    if (WARNING_BLOCK.test(line)) { skip = 3; continue; } // the warning line, its gutter, the source, the caret
+    if (skip) { skip -= 1; continue; }
+    out.push(bare(line));
+  }
+  return out.filter((l) => l.trim()).join('\n');
+}
+
+// The warnings a backend said, as a comparable set: location (bare name) plus code plus sentence.
+export function warningSet(s) {
+  const set = [];
+  for (const line of String(s || '').split('\n')) {
+    const m = /(\S+\.ruu:\d+:\d+): (warning\[E\d+\]: .*)$/.exec(line);
+    if (m) set.push(bare(m[1]) + ' ' + m[2]);
+  }
+  return set.sort();
+}
+
 // The first line pair that differs is the failure signature. Two programs that fail on the
 // same line pair are the same bug for reporting purposes, however different the rest of the
 // program is.
@@ -571,9 +605,28 @@ export function compare(res) {
   if (b.timedOut) return { klass: 'timeout', detail: 'the compiled program did not finish' };
   if (a.stdout !== b.stdout) return { klass: 'stdout', detail: `${a.stdout.length} vs ${b.stdout.length} bytes` };
   if (a.status !== b.status) return { klass: 'status', detail: `${a.status} vs ${b.status}` };
-  if (a.stderr !== b.stderr) {
-    if (stripLoc(a.stderr) === stripLoc(b.stderr)) return { klass: 'stderr-location', detail: 'only file:line:col differs' };
+  // THE RUNTIME ERROR IS COMPARED, THE FRONT END'S WARNINGS ARE NOT PART OF IT: the interpreter prints
+  // them at run time and the compiled path printed them at build time, so their presence on one side
+  // and not the other is not a divergence about the program.
+  const aErr = stripWarnings(a.stderr);
+  const bErr = stripWarnings(b.stderr);
+  if (aErr !== bErr) {
+    if (stripLoc(aErr) === stripLoc(bErr)) return { klass: 'stderr-location', detail: 'only file:line:col differs' };
     return { klass: 'stderr', detail: 'text differs' };
+  }
+  // AND THE WARNINGS ARE STILL A CLAIM: the set the interpreter printed during the run has to be the
+  // set the front end prints for the same program, or one path is emitting a diagnostic the other
+  // swallows - which is a real finding and the one dropping the channel would have hidden. Absent when
+  // the caller did not pass a check reading (the shrinker compares signatures, not channels).
+  if (res.checkStderr !== undefined) {
+    const fromRun = warningSet(a.stderr);
+    const fromCheck = warningSet(res.checkStderr);
+    if (fromRun.join('\n') !== fromCheck.join('\n')) {
+      return {
+        klass: 'warning-set',
+        detail: `${fromRun.length} warning(s) at run time against ${fromCheck.length} from check: ${firstDiff(fromRun.join('\n'), fromCheck.join('\n'))}`,
+      };
+    }
   }
   return null;
 }
@@ -722,6 +775,9 @@ if (invokedDirectly) {
       continue;
     }
     const res = runOnce(tree, file, out, opts.timeout);
+    // THE FRONT END'S READING, BESIDE THE RUN'S. compare() uses it to hold the warning SET to equality;
+    // without it a warning one path emits and the other swallows would be invisible.
+    res.checkStderr = chk.stderr;
     const diff = compare(res);
     if (!diff) { rmSync(out, { recursive: true, force: true }); continue; }
     counts.set(diff.klass, (counts.get(diff.klass) || 0) + 1);
