@@ -8,6 +8,14 @@ import { spawnSync } from 'node:child_process';
 import { llvmInternals } from '../compiler/backend/llvm.js';
 const { findZig } = llvmInternals;
 
+// WHAT THIS SWEEP DOES AND DOES NOT PROVE. It walks the directory, so every file here runs without
+// being named by any test - 78 of the 81 are in that position - and what it asserts is agreement: the
+// build exits 0 and stdout, stderr and status equal the interpreter's, on js, llvm and wasm. It does
+// NOT assert a cost or a leak for any of them, and for a fixture whose subject is an allocation that
+// is the wrong oracle, because all four backends leaking identically passes. A fixture written to
+// guard a number belongs where a counter is asserted (tests/swept_fixture_claims.test.js,
+// tools/leak/shapes.mjs, or a test that reads tools/leak/mtrack_live.c); see tests/fixtures/README.md.
+//
 // Every program in tests/fixtures/std_llvm calls std natives that the llvm and wasm
 // backends lower. Each is run on the interpreter, built for llvm and for wasm, and the
 // stdout, exit status and trap position must match the interpreter byte for byte.

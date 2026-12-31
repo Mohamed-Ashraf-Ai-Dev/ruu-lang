@@ -1,0 +1,26 @@
+// clear() ON A Vec<decimal> MUST FREE ITS ELEMENT BLOCKS. A decimal is one heap block per value, so
+// the two elements here are unreachable after clear() and clear() has to release them; this is the
+// decimal member of the block-prim family the vec_clear test pins, and it is a leak-gate row so that
+// a regression fails in the gate rather than in a profile.
+//
+// usage: decimal_vec_clear <n>        (needs --cap=args)
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 1 {
+    print("usage: decimal_vec_clear <n>");
+    return core::err("usage", "decimal_vec_clear <n>");
+  }
+  let n = string::parse_int(args[0])? as int64;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    var v: Vec<decimal> = Vec::new();
+    v.push(math::decimal_mul(1.5d, 2.25d));
+    v.push(math::decimal_mul(-1.5d, 0d));
+    v.clear();
+    acc = acc + (v.len() as int64);
+    i += 1;
+  }
+  print("done decimal-vec-clear {n} {acc}");
+  return core::ok(());
+}

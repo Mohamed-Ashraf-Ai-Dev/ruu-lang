@@ -1,0 +1,16 @@
+// THE TRAP THE IMMORTAL BIT EXISTS FOR, and the only shape that reaches it. `let d = 1.5d` is folded to
+// the module constant and has no slot, so no free site can name it; a let whose init is an `if` keeps a
+// slot that holds one of two constants. With the decimal free widened to accept any decimal-init let -
+// a site this tree does not have - the block-end free names this let, and the guard is what refuses it.
+// Without the guard the same program frees the module constant and dies.
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  var c: int64 = 1;
+  while i < 2000 {
+    let d = if c == 1 { 1.5d } else { 2.5d };
+    acc = acc + (math::decimal_scale(d) as int64);
+    i += 1;
+  }
+  print(to_string(acc));
+}

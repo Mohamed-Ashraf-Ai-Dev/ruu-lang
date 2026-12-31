@@ -81,17 +81,30 @@ permissions:
 # stopped.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  # A PUSH SUPERSEDES THE PREVIOUS PUSH ON THE SAME REF, so a cascade of landings certifies the tree
-  # that is actually main rather than queueing a full matrix for every tree it already replaced.
+  # CURRENT RULE, and the one that is live: only a pull request supersedes itself. The paragraph
+  # after this one is the direction this replaced. Both measurements are kept because both are true
+  # and somebody will propose the other one again; the marker is here so nobody restores it by
+  # accident while reading a comment that sounds like a decision.
   #
-  # Measured 29 Dec: eight landings in thirty minutes left run 52418848117 at 3835d258 - a tree
-  # superseded twice - still running fifty-two minutes later and holding this group, while the
-  # certification of 141b323f could not register a single job. Certifying a tree nobody will build
-  # from is worth nothing, and only current main is what anyone builds from.
+  # Why this way: a push run on main is the record that this exact tree was tested whole. Cancelling
+  # it does not save a run, it deletes a certificate - and the expensive one, because a main push run
+  # is the only evidence anyone can point at for what main is. At 11:28:52Z the landing of 2b926aaf0
+  # cancelled the push run for 87963937f (52494093104) with eight jobs green and the six lanes
+  # mid-flight; that landing has no certificate of its own and never will.
+  #
+  # REPLACED 29 Dec - a push cancelling a push - and its measurement, which is still true: eight
+  # landings in thirty minutes left 52418848117 at 3835d258 running fifty-two minutes and holding
+  # this group while the certification of 141b323f could not register a single job. Queueing behind
+  # an older tree costs time and the older run still finishes; cancelling costs the record. That
+  # asymmetry is the whole difference between the two directions.
+  #
+  # THIS RULE IS SHARED. ci.yml, arabic-device.yml and android-startup.yml all cancel only a
+  # pull_request; a push to main or a dispatch is never cancelled by anything. They must not drift
+  # apart, and a change to one belongs in the other two.
   #
   # The event name stays in the group, so a dispatch or a tag at a branch still gets its own run and
-  # is never killed by a push: that was the reason for the split and it still holds.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+  # is never killed by a push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # One source of truth for the zig version: it appears in ZIG_URL, it is the version each job
@@ -273,6 +286,31 @@ jobs:
       # next one fails here instead of arriving quietly.
       - name: No tracked bytecode
         run: node tools/tracked-cache-check.mjs
+
+      # tests/site_e2e.mjs builds examples/site/shop with `ruu site build`, serves the output over
+      # a local http server and drives it in headless Chrome: 24 checks in about 20 seconds, on the
+      # site's own router, forms, local storage and 404 handling. Nothing ran it - not a workflow,
+      # not an npm script - so the tree carried a suite that no gate reached, which reads as
+      # coverage and is not.
+      #
+      # It runs here, in the job a push and a pull request both get, because 20 s is cheap enough
+      # that leaving it unwired is not a judgement call. Not a lane: it is not a *.test.js file and
+      # it reports its own count. Not a job of its own: a job that runs one 20 s script pays the
+      # whole toolchain - zig, the vendored archives, the shim - to run it. The browser is the
+      # runner image's Chrome, which tests/chrome_driver.mjs finds by name; if it is missing the
+      # script throws instead of skipping, which is the behaviour wanted from a gate.
+      - name: Site end-to-end in headless Chrome
+        run: node tests/site_e2e.mjs "$RUNNER_TEMP/site-shots"
+
+      # A red in the step above is a page: the shots are what says which one. Only on failure, so
+      # a green run uploads nothing.
+      - name: Keep the site screenshots when this job fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-e2e-shots
+          path: ${{ runner.temp }}/site-shots
+          if-no-files-found: warn
 
   # The workflow files are checked by a schema-aware linter, not only by the tests that read their
   # conditions. On 2026-12-07 a job-level env used ${{ runner.temp }}: Python's yaml parser accepted
@@ -962,6 +1000,8 @@ jobs:
       sdl3: ${{ steps.paths.outputs.sdl3 }}
       physlab: ${{ steps.paths.outputs.physlab }}
       kitfont: ${{ steps.paths.outputs.kitfont }}
+      site: ${{ steps.paths.outputs.site }}
+      conformance: ${{ steps.paths.outputs.conformance }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -974,12 +1014,12 @@ jobs:
           # every event, so the run says what it decided instead of leaving a reader to infer it.
           set -uo pipefail
           all_true() {
-            for k in sdl3 physlab kitfont; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
-            echo "changes: could not compute the path filter ($1), so all three suites run"
+            for k in sdl3 physlab kitfont site conformance; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
+            echo "changes: could not compute the path filter ($1), so all five suites run"
           }
           if [ "${{ github.event_name }}" != "pull_request" ]; then
-            for k in sdl3 physlab kitfont; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
-            echo "changes: ${{ github.event_name }} is not a pull request, so all three suites run"
+            for k in sdl3 physlab kitfont site conformance; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
+            echo "changes: ${{ github.event_name }} is not a pull request, so all five suites run"
             exit 0
           fi
           git fetch --no-tags --depth=200 origin "${{ github.base_ref }}" \
@@ -990,8 +1030,14 @@ jobs:
           sdl3=$(hit '^compiler/backend/vendor/sdl3/|^tests/sdl\.test\.js$')
           physlab=$(hit '^examples/physlab/')
           kitfont=$(hit '^examples/physlab/|^tests/kitfont_device\.test\.js$|^examples/kit-demo/|^compiler/stdruu/kitfont')
-          { echo "sdl3=$sdl3"; echo "physlab=$physlab"; echo "kitfont=$kitfont"; } >> "$GITHUB_OUTPUT"
-          echo "changes: sdl3=$sdl3 physlab=$physlab kitfont=$kitfont on a pull request against ${{ github.base_ref }}, over $(printf '%s\n' "$changed" | wc -l) changed files"
+          # SITE AND CONFORMANCE RUN ON A NORMAL DAY FROM HERE. Both were reachable only by dispatch,
+          # schedule or tag, and both were red on main for three days because of it: a stale site test
+          # and a stale conformance oracle sat in lanes nothing ran. A suite whose only event is one
+          # that gets cancelled is not a gate.
+          site=$(hit '^compiler/site/|^tests/site/|^examples/site/')
+          conformance=$(hit '^conformance/|^compiler/|^std/')
+          { echo "sdl3=$sdl3"; echo "physlab=$physlab"; echo "kitfont=$kitfont"; echo "site=$site"; echo "conformance=$conformance"; } >> "$GITHUB_OUTPUT"
+          echo "changes: sdl3=$sdl3 physlab=$physlab kitfont=$kitfont site=$site conformance=$conformance on a pull request against ${{ github.base_ref }}, over $(printf '%s\n' "$changed" | wc -l) changed files"
 
   # tests/kitfont_device.test.js reads an APK: "the APK that ships carries no font bytes either" is a
   # claim about an artifact, and no host lane has one, so the suite skipped there. The skip gate
@@ -1263,6 +1309,11 @@ jobs:
   # and a lane that silently skipped a file is named by file.
   test:
     name: test (node ${{ matrix.node }})
+    # The reporting step below reads this run's jobs and their annotations through the API, which
+    # is the only way a job can be asked what it measured after the fact. Read-only.
+    permissions:
+      actions: read
+      contents: read
     # kitfont-device, physlab and sdl3 are here because the change that gave them a path-filtered
     # pull_request trigger is what makes the entries mean something: before it, nothing could put
     # those jobs on a pull request, so c54ba2a7 removed them as dead reads. A red in one of them on
@@ -1383,6 +1434,21 @@ jobs:
           done
           exit $bad
 
+      # REPORTING THAT CANNOT HOLD THE RUN ALIVE. This was its own job until 30 Dec, and a job needs a
+      # runner: while it waited for one, the run read `queued` and could not conclude, so the reporter
+      # that exists to catch a silent death was itself the reason no verdict arrived. On 30 Dec the
+      # queue was 14 runs deep and nothing had concluded since 10:24Z, every one of them held open by
+      # this job. It is a step in the job that already holds the gate now, `always()` so it still runs
+      # after a red, and it still exits 1 when the gate produced no verdict - a reporter that cannot
+      # fail a run would be the silent failure it was written to catch, one level up.
+      - name: report every job that ended without measuring anything
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: node tools/ci/no-verdict.mjs
+
   # The conformance suite is its own job on purpose. It runs 231 programs through three backends
   # and takes roughly 10 s per program, so about 39 minutes on its own. While it shared the test
   # job with the wasm and rest lanes, a slow rest lane (52 minutes on v50) pushed the job into its
@@ -1449,8 +1515,10 @@ jobs:
 
   conformance:
     name: conformance (node 22)
-    needs: [ancestry]
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
+    needs: [ancestry, changes]
+    # A pull request that touches the conformance programs, the compiler or std runs this lane, for the
+    # same reason as site: an oracle left stale on 28 December was red on main and nothing ran it.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'pull_request' && needs.changes.outputs.conformance == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -1584,8 +1652,11 @@ jobs:
   # and blocking, because a suite nobody runs is not a suite.
   site:
     name: site (node 22)
-    needs: [ancestry]
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
+    needs: [ancestry, changes]
+    # A pull request that touches the site compiler, its tests or its examples runs this lane. Before
+    # this clause the lane had no event that happens on a normal day, and a test left stale by
+    # 215a167f was red on main from 28 December until the dispatch run of 30 December found it.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'pull_request' && needs.changes.outputs.site == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -1725,60 +1796,12 @@ jobs:
             echo "| native (img, text, sql) | $((end - start)) s |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # tools/fuzz was run by nothing. It is the only thing that has ever reproduced both INTERP bug
-  # classes from a seed, so letting it stop running would mean the corpus rots and the next bug of
-  # that shape lands unnoticed. Seeds are fixed and the budget is bounded, so a run is reproducible
-  # and finishes: program N depends only on seed N, and any finding prints the single seed that
-  # regenerates it.
-  #
-  # Dispatch and nightly only, never on push: fuzzing on every push is how a fuzz lane gets
-  # disabled the first time it flakes. It fails the run on any new finding rather than reporting.
-  fuzz:
-    name: fuzz (grammar + differential)
-    needs: [ancestry]
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      # Both lanes compare the interpreter against the js backend, which needs no toolchain, so this
-      # job deliberately does not install zig: the point is a lane that always runs, not one that
-      # depends on the most fragile thing in the setup.
-      - name: Grammar fuzz
-        run: |
-          set -o pipefail
-          start=$(date +%s)
-          node tools/fuzz/grammar.mjs --seed 1 --count 600 --mode all --budget-ms 1200000 --backends js \
-            2>&1 | tee "$RUNNER_TEMP/fuzz-grammar.log"
-          end=$(date +%s)
-          {
-            echo "### grammar fuzz"
-            echo '```'
-            tail -n 14 "$RUNNER_TEMP/fuzz-grammar.log"
-            echo '```'
-            echo "wall time: $((end - start)) s"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Differential fuzz
-        run: |
-          set -o pipefail
-          start=$(date +%s)
-          node tools/fuzz/differential.mjs --seed 1 --count 200 --timeout 10000 \
-            2>&1 | tee "$RUNNER_TEMP/fuzz-differential.log"
-          end=$(date +%s)
-          {
-            echo "### differential fuzz (interpreter vs js)"
-            echo '```'
-            tail -n 14 "$RUNNER_TEMP/fuzz-differential.log"
-            echo '```'
-            echo "wall time: $((end - start)) s"
-          } >> "$GITHUB_STEP_SUMMARY"
-
+  # THE FUZZ SUITE LIVES IN ITS OWN WORKFLOW SINCE 31 DEC 2026, and the reason is a gate defect
+  # rather than tidiness: GitHub records a job killed at its own timeout-minutes as `cancelled`, and
+  # a cancelled job marks this whole check suite cancelled, which leaves the nine checks branch
+  # protection requires reading as "expected" instead of satisfied. This suite carries those nine;
+  # the fuzz suite is not one of them and must not be able to veto a landing from inside it. It is
+  # in .github/workflows/fuzz.yml with the same triggers and the same 45-minute cap.
   package:
     name: pack and install from the tarball
     needs: [ancestry]
@@ -3025,40 +3048,3 @@ jobs:
       app_name: PhysLab
       require_kitface: true
       require_line: physlab label .*seven_wide=true
-
-  # AFTER THE VERDICT, AND IT RUNS EVEN WHEN THE VERDICT DID NOT. On 27 Dec three jobs were killed by
-  # the runners rather than by the change they measured: run 52148157845 at 3641348a lane 0 (17:58:44Z
-  # to 19:08:45Z, "The hosted runner lost communication with the server"), run 52150347016 at 769800f0
-  # lane 1 (18:11:46Z to 19:08:47Z, the same words) and the same run's lane 2 (18:11:15Z to 18:42:15Z,
-  # "Process completed with exit code 143"). Two of them ended two seconds apart on different runs and
-  # different heads. In a job list all three read as a red about the branch.
-  #
-  # A lane cannot report on its own death, so the reporter has to be a job that outlives the lanes, and
-  # that is why this is a job and not a step. It reads its own run's jobs and their annotations, matches
-  # every signature of a runner ending a job - exit 143, "lost communication with the server", a
-  # completed job whose steps carry no conclusion, and a red that names no subject - and annotates the
-  # sentence that matters: no verdict about this head. A count keyed on "143" alone finds one of the
-  # three above, which is the defect this job exists to catch and would have been inside it.
-  no-verdict:
-    name: no verdict is not a failure
-    needs: [ancestry, test]
-    # `always()` so it outlives a killed lane, `!cancelled()` so it does NOT run for a run that was
-    # cancelled on purpose. Both halves are load-bearing. A cancelled run's remaining jobs are
-    # cancelled by GitHub, so there is nothing here to report; and a queued job in a cancelled run
-    # keeps the RUN alive, which is what held this concurrency group for eight minutes on 29 Dec
-    # after 52418848117 was cancelled - the reporter meant to catch a silent death was the thing
-    # keeping a dead run standing.
-    if: always() && !cancelled()
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - name: report every job that ended without measuring anything
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-        run: node tools/ci/no-verdict.mjs

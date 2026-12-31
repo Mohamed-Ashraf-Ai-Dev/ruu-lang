@@ -125,9 +125,14 @@ jobs:
           for i in $(seq 1 30); do
             sleep 10
             # shellcheck disable=SC2016  # $before here is a jq variable, not a shell one
+            # gh's --jq takes an expression and nothing else; it has no --argjson, so passing one is
+            # parsed as a command and the step dies with `unknown command "before" for "gh run list"`
+            # AFTER the dispatch has already happened - the rebuild runs and nothing ever reads it.
+            # That is what every nightly since 29 December did. The list is asked for as JSON and the
+            # subtraction is done by jq, which does have --argjson.
             run_id=$(gh run list --workflow=masrofy.yml --branch=masrofy-app --event=workflow_dispatch \
               --limit=20 --json databaseId \
-              --jq --argjson before "$before" '[.[].databaseId] - $before | .[0] // empty')
+              | jq -r --argjson before "$before" '[.[].databaseId] - $before | .[0] // empty')
             if [ -n "$run_id" ]; then break; fi
             echo "poll $i of 30: the dispatch has produced no run yet"
           done

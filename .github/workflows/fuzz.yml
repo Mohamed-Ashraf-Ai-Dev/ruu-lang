@@ -1,0 +1,90 @@
+name: fuzz
+
+# THE FUZZ SUITE HAS ITS OWN WORKFLOW BECAUSE A CANCELLED LANE MUST NOT MARK THE SUITE THAT CARRIES
+# THE REQUIRED CHECKS. Until 31 Dec 2026 this job lived in ci.yml, beside the nine jobs branch
+# protection requires. It was killed by its own timeout-minutes on every dispatch and every nightly
+# from 16 December, and GitHub records a job killed at its cap as `cancelled` - which made the whole
+# ci.yml check suite cancelled, which made branch protection read those nine checks as "expected"
+# rather than satisfied. The push of 3dc8f8ff was refused at 06:46 on 31 Dec with all nine of them
+# green, because of a job that is not one of the nine and never was.
+#
+# So: the same job, the same triggers, the same cap, in its own file. ci.yml's suite now concludes on
+# the jobs that gate a landing, and this one reports divergence on its own run, where a cancellation
+# is a fact about this lane rather than a veto on everybody else's landing.
+#
+# tools/fuzz was run by nothing once, and it is the only thing that has ever reproduced both INTERP
+# bug classes from a seed, so letting it stop running would mean the corpus rots and the next bug of
+# that shape lands unnoticed. Seeds are fixed and the budget is bounded, so a run is reproducible:
+# program N depends only on seed N, and any finding prints the single seed that regenerates it.
+#
+# Dispatch, nightly and a release tag, never a push to a branch: fuzzing on every push is how a fuzz
+# lane gets disabled the first time it flakes. It fails the run on any new finding rather than
+# reporting it.
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    name: fuzz (grammar + differential)
+    runs-on: ubuntu-latest
+    # THE CAP IS A HANG GUARD AND IT DOES NOT GROW TO FIT THE WORK. It stays at 45 minutes; the
+    # differential's count below is what was sized to it. From 16 December to 31 December this job
+    # was killed at exactly this number every night while asking for 200 programs, which needs about
+    # five hours at the 1.5 minutes a seed this runner spends - so the lane never reported anything,
+    # and its cancellation silently blocked every dispatch landing.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Both lanes compare the interpreter against the js backend, which needs no toolchain, so this
+      # job deliberately does not install zig: the point is a lane that always runs, not one that
+      # depends on the most fragile thing in the setup.
+      - name: Grammar fuzz
+        run: |
+          set -o pipefail
+          start=$(date +%s)
+          node tools/fuzz/grammar.mjs --seed 1 --count 600 --mode all --budget-ms 1200000 --backends js \
+            2>&1 | tee "$RUNNER_TEMP/fuzz-grammar.log"
+          end=$(date +%s)
+          {
+            echo "### grammar fuzz"
+            echo '```'
+            tail -n 14 "$RUNNER_TEMP/fuzz-grammar.log"
+            echo '```'
+            echo "wall time: $((end - start)) s"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # TWENTY PROGRAMS, NOT TWO HUNDRED, AND THE NUMBER IS MEASURED RATHER THAN CHOSEN. Run
+      # 52896937586 reached seed 29 in 42 minutes before its cap killed it: about 1.5 minutes a seed,
+      # most of it shrinking a finding. Twenty seeds is about half an hour, which leaves room for a
+      # slow seed inside the 45-minute cap. The exit status is unchanged - any finding still fails
+      # this job - so the count is how long the lane may run, not what it is willing to report.
+      - name: Differential fuzz
+        run: |
+          set -o pipefail
+          start=$(date +%s)
+          node tools/fuzz/differential.mjs --seed 1 --count 20 --timeout 10000 \
+            2>&1 | tee "$RUNNER_TEMP/fuzz-differential.log"
+          end=$(date +%s)
+          {
+            echo "### differential fuzz (interpreter vs js)"
+            echo '```'
+            tail -n 14 "$RUNNER_TEMP/fuzz-differential.log"
+            echo '```'
+            echo "wall time: $((end - start)) s"
+          } >> "$GITHUB_STEP_SUMMARY"

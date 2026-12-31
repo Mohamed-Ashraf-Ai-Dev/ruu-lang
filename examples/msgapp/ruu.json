@@ -1,0 +1,13 @@
+{
+  "name": "ruu_msg",
+  "package": "dev.ruu.msg",
+  "version": "0.1.0",
+  "versionCode": 1,
+  "entry": "main.ruu",
+  "orientation": "portrait",
+  "minSdk": 26,
+  "targetSdk": 35,
+  "sign": "debug",
+  "modules": ["../../engine/gpu"],
+  "permissions": ["android.permission.INTERNET", "android.permission.USE_BIOMETRIC"]
+}

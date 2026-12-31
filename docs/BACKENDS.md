@@ -235,8 +235,11 @@ fixtures that would catch a shallow copy handing back an alias.
 - a closure that captures a shielded local. A closure can capture a 128-bit local or
   parameter, by reference or with `move`: the capture cell is 16 bytes;
 - on the Android target, `os::exit` (the program is a library inside an app);
-- standard-library calls the backend has no lowering for: refused with a located diagnostic
-  naming the call.
+- a standard-library call this backend has no lowering for: refused with a located diagnostic
+  that names the call. This bullet deliberately names no construct, because there is no list to
+  keep: the diagnostic is the enumeration, and a call that gains a lowering stops being named by
+  it. The `concurrent::` bullet below is the family that is named and measured, and
+  `tools/refusal-sites.mjs --measure` builds every case the tree carries.
 - `concurrent::start_int64`, `concurrent::task_result` and `concurrent::cancel_task`: the
   structured task extension is refused with a located `E-BACKEND` naming the call, even though
   plain `async`/`await` is lowered. Overlapping tasks and cancellation need a scheduler this

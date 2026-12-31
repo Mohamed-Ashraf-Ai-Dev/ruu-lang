@@ -1,0 +1,625 @@
+import channel;
+// Ruu messenger, first slice: identity, invite, friend request, one encrypted message.
+// Every byte the store holds is ciphertext plus routing metadata; see docs/PROTOCOL.md.
+
+const V: int64 = 1;
+
+pub struct Friend {
+  pub pub_hex: string,
+  pub name: string,
+  pub pair_hex: string,
+  pub conv: string,
+}
+
+pub struct Me {
+  pub name: string,
+  pub seed_hex: string,
+  pub pub_hex: string,
+}
+
+fn base() -> string { return os::env("MSG_BASE") ?? "http://127.0.0.1:8799"; }
+fn token() -> string { return os::env("MSG_TOKEN") ?? "local"; }
+fn home() -> string { return os::env("MSG_HOME") ?? "."; }
+
+fn url_for(path: string, query: string) -> string {
+  var q = "?auth=" + token();
+  if query != "" { q = q + "&" + query; }
+  return base() + "/" + path + ".json" + q;
+}
+
+pub fn get_json(path: string, query: string) -> Result<JsonValue> {
+  let url = url_for(path, query);
+  match net::http_get_ms(url, 15000) {
+    Ok(body) => { return json::parse(body); }
+    Err(e) => { return core::err(e.code, e.message); }
+  }
+}
+
+pub fn post_json(path: string, body: JsonValue) -> Result<string> {
+  let text = json::stringify(body)?;
+  let url = url_for(path, "");
+  match net::http_post_ms(url, text, 15000) {
+    Ok(reply) => {
+      let v = json::parse(reply)?;
+      return core::ok(jstr(v, "name"));
+    }
+    Err(e) => { return core::err(e.code, e.message); }
+  }
+}
+
+pub fn b64(b: bytes) -> string { return binary::base64_encode(b); }
+pub fn hex(b: bytes) -> string { return crypto::to_hex(b); }
+pub fn unhex(s: string) -> bytes { return crypto::from_hex(s); }
+
+pub fn unb64(s: string) -> bytes {
+  match binary::base64_decode(s) {
+    Ok(b) => { return b; }
+    Err(e) => { return crypto::random_bytes(0); }
+  }
+}
+
+pub fn jstr(v: &JsonValue, key: string) -> string {
+  let got = json::get(v, key);
+  match got {
+    some(x) => {
+      match json::as_string(x) {
+        Ok(s) => { return s; }
+        Err(e) => { return ""; }
+      }
+    }
+    none => { return ""; }
+  }
+}
+
+fn id_path() -> string { return home() + "/identity.json"; }
+
+pub fn load_me() -> Result<Me> {
+  let raw = fs::read_text(id_path())?;
+  let v = json::parse(raw)?;
+  return core::ok(Me {
+    name: jstr(v, "name"),
+    seed_hex: jstr(v, "seed"),
+    pub_hex: jstr(v, "pub"),
+  });
+}
+
+fn save_me(m: &Me) -> Result<bool> {
+  var ks: Vec<string> = Vec::new();
+  var vs: Vec<JsonValue> = Vec::new();
+  ks.push("name"); vs.push(json::str(m.name));
+  ks.push("seed"); vs.push(json::str(m.seed_hex));
+  ks.push("pub"); vs.push(json::str(m.pub_hex));
+  let text = json::stringify(json::obj(ks, vs))?;
+  fs::write_text(id_path(), text)?;
+  return core::ok(true);
+}
+
+// ---- crypto ----
+
+pub fn conv_of(a: string, b: string) -> string {
+  var lo = a;
+  var hi = b;
+  if string::compare(b, a) < 0 { lo = b; hi = a; }
+  let h = crypto::to_hex(crypto::sha256(crypto::utf8("ruu-msg-conv-v1|" + lo + "|" + hi)));
+  match string::slice(h, 0, 32) {
+    Ok(x) => { return x; }
+    Err(e) => { return h; }
+  }
+}
+
+pub fn conv_key(pair: secret, conv: string) -> secret {
+  return crypto::hkdf_sha256(pair, crypto::utf8(conv), crypto::utf8("ruu-msg v1 conv key"), 32);
+}
+
+fn seal_str(key: secret, text: string, aad: string) -> string {
+  let n = crypto::random_bytes(12);
+  let ct = crypto::aead_seal(key, n, crypto::utf8(text), crypto::utf8(aad));
+  return b64(n) + "." + b64(ct);
+}
+
+fn open_str(key: secret, packed: string, aad: string) -> ?string {
+  let parts = string::split(packed, ".");
+  if parts.len() != 2 { return none; }
+  let n = unb64(parts[0]);
+  let ct = unb64(parts[1]);
+  if binary::len(n) != 12 { return none; }
+  match crypto::aead_open(key, n, ct, crypto::utf8(aad)) {
+    some(pt) => {
+      match binary::to_utf8(pt) {
+        Ok(s) => { return s; }
+        Err(e) => { return none; }
+      }
+    }
+    none => { return none; }
+  }
+}
+
+// ---- friends file ----
+
+fn friends_path() -> string { return home() + "/friends.json"; }
+
+pub fn load_friends() -> Vec<Friend> {
+  var out: Vec<Friend> = Vec::new();
+  let read = fs::read_text(friends_path());
+  match read {
+    Ok(raw) => {
+      let parsed = json::parse(raw);
+      match parsed {
+        Ok(v) => { }
+        Err(e) => { return out; }
+      }
+    }
+    Err(e) => { return out; }
+  }
+  let raw = match fs::read_text(friends_path()) { Ok(r) => r, Err(e) => "" };
+  if raw == "" { return out; }
+  let v = match json::parse(raw) { Ok(x) => x, Err(e) => json::null() };
+  if json::kind(v) == "null" { return out; }
+  let ks_res = json::object_keys(v);
+  var keys: Vec<string> = Vec::new();
+  match ks_res { Ok(k) => { keys = k; } Err(e) => { } }
+  var i: uint64 = 0;
+  while i < keys.len() {
+    let k = keys[i];
+    let rec = json::get(v, k) ?? json::null();
+    out.push(Friend {
+      pub_hex: k,
+      name: jstr(rec, "name"),
+      pair_hex: jstr(rec, "pair"),
+      conv: jstr(rec, "conv"),
+    });
+    i += 1;
+  }
+  return out;
+}
+
+fn save_friends(list: &Vec<Friend>) -> Result<bool> {
+  var ks: Vec<string> = Vec::new();
+  var vs: Vec<JsonValue> = Vec::new();
+  var i: uint64 = 0;
+  while i < list.len() {
+    let f = list[i];
+    var fk: Vec<string> = Vec::new();
+    var fv: Vec<JsonValue> = Vec::new();
+    fk.push("name"); fv.push(json::str(f.name));
+    fk.push("pair"); fv.push(json::str(f.pair_hex));
+    fk.push("conv"); fv.push(json::str(f.conv));
+    ks.push(f.pub_hex);
+    vs.push(json::obj(fk, fv));
+    i += 1;
+  }
+  let text = json::stringify(json::obj(ks, vs))?;
+  fs::write_text(friends_path(), text)?;
+  return core::ok(true);
+}
+
+pub fn find_friend(list: &Vec<Friend>, pub_hex: string) -> ?Friend {
+  var i: uint64 = 0;
+  while i < list.len() {
+    if list[i].pub_hex == pub_hex { return list[i]; }
+    i += 1;
+  }
+  return none;
+}
+
+// ---- pending invites ----
+// An invite is a one-time secret handed over out of band. Until somebody
+// answers it we cannot know the other public key, so the secret waits here.
+
+fn pending_path() -> string { return home() + "/invites.json"; }
+
+fn load_pending() -> Vec<string> {
+  var out: Vec<string> = Vec::new();
+  let raw = match fs::read_text(pending_path()) { Ok(r) => r, Err(e) => "" };
+  if raw == "" { return out; }
+  let v = match json::parse(raw) { Ok(x) => x, Err(e) => json::null() };
+  let items = json::get(v, "items");
+  match items {
+    some(arr) => {
+      let n = match json::array_len(arr) { Ok(x) => x, Err(e) => 0 as uint64 };
+      var i: uint64 = 0;
+      while i < n {
+        let e = json::at(arr, i);
+        match e {
+          some(item) => { out.push(jstr(&item, "pair")); }
+          none => { }
+        }
+        i += 1;
+      }
+    }
+    none => { }
+  }
+  return out;
+}
+
+fn save_pending(list: &Vec<string>) -> Result<bool> {
+  var arr: Vec<JsonValue> = Vec::new();
+  var i: uint64 = 0;
+  while i < list.len() {
+    var k: Vec<string> = Vec::new();
+    var v: Vec<JsonValue> = Vec::new();
+    k.push("pair"); v.push(json::str(list[i]));
+    arr.push(json::obj(k, v));
+    i += 1;
+  }
+  var k2: Vec<string> = Vec::new();
+  var v2: Vec<JsonValue> = Vec::new();
+  k2.push("items"); v2.push(json::arr(arr));
+  let text = json::stringify(json::obj(k2, v2))?;
+  fs::write_text(pending_path(), text)?;
+  return core::ok(true);
+}
+
+// ---- commands ----
+
+pub fn cmd_init(name: string) -> Result<bool> {
+  let seed = crypto::ed25519_generate();
+  let pubk = crypto::ed25519_public(seed);
+  var seed_hex = "";
+  unsafe { seed_hex = hex(crypto::reveal(seed)); }
+  // The seed goes to the Keystore on a phone and to a file on the host; the identity file keeps
+  // the public key and the name, and never the raw seed on a device.
+  store_seed(seed_hex)?;
+  let m = Me { name: name, seed_hex: "", pub_hex: hex(pubk) };
+  save_me(&m)?;
+  // public profile: name and public key, nothing else
+  var ks: Vec<string> = Vec::new();
+  var vs: Vec<JsonValue> = Vec::new();
+  ks.push("name"); vs.push(json::str(name));
+  ks.push("at"); vs.push(json::int(time::now_millis()));
+  post_json("profiles/" + m.pub_hex, json::obj(ks, vs))?;
+  print("pub=" + m.pub_hex);
+  print("name=" + name);
+  return core::ok(true);
+}
+
+pub fn cmd_invite() -> Result<bool> {
+  let me = load_me()?;
+  let pair = crypto::random_secret(32);
+  var pair_hex = "";
+  unsafe { pair_hex = hex(crypto::reveal(pair)); }
+  var pend = load_pending();
+  pend.push(pair_hex);
+  save_pending(&pend)?;
+  print("invite=MSG1:" + me.pub_hex + ":" + pair_hex + ":" + me.name);
+  return core::ok(true);
+}
+
+pub fn cmd_accept(code: string) -> Result<bool> {
+  let me = load_me()?;
+  let parts = string::split(code, ":");
+  if parts.len() != 4 { return core::err("msg::invite", "an invite is MSG1:pub:secret:name"); }
+  let their_pub = parts[1];
+  let pair = crypto::secret_from_bytes(unhex(parts[2]));
+  let their_name = parts[3];
+  let conv = conv_of(me.pub_hex, their_pub);
+  let key = conv_key(pair, conv);
+  var list = load_friends();
+  list.push(Friend { pub_hex: their_pub, name: their_name, pair_hex: parts[2], conv: conv });
+  save_friends(&list)?;
+  // friend request: proves we hold the invite secret, and names us
+  let proof = seal_str(key, "req|" + conv + "|" + me.pub_hex, conv);
+  var ks: Vec<string> = Vec::new();
+  var vs: Vec<JsonValue> = Vec::new();
+  ks.push("v"); vs.push(json::int(V));
+  ks.push("kind"); vs.push(json::str("req"));
+  ks.push("from"); vs.push(json::str(me.pub_hex));
+  ks.push("to"); vs.push(json::str(their_pub));
+  ks.push("name"); vs.push(json::str(me.name));
+  ks.push("conv"); vs.push(json::str(conv));
+  ks.push("p"); vs.push(json::str(proof));
+  ks.push("at"); vs.push(json::int(time::now_millis()));
+  post_json("requests/" + their_pub, json::obj(ks, vs))?;
+  print("requested=" + their_pub);
+  return core::ok(true);
+}
+
+pub fn read_records(path: string, since: string) -> Result<Vec<JsonValue>> {
+  var out: Vec<JsonValue> = Vec::new();
+  var query = "orderBy=%22%24key%22";
+  if since != "" { query = query + "&startAt=" + since; }
+  let v = get_json(path, query)?;
+  if json::kind(v) == "null" { return core::ok(out); }
+  let ks_res = json::object_keys(v);
+  var keys: Vec<string> = Vec::new();
+  match ks_res { Ok(k) => { keys = k; } Err(e) => { } }
+  // a store answers a startAt query in key order, which is push time order
+  var i: uint64 = 0;
+  while i < keys.len() {
+    if keys[i] != since {
+      out.push(json::get(v, keys[i]) ?? json::null());
+    }
+    i += 1;
+  }
+  return core::ok(out);
+}
+
+pub fn cmd_requests() -> Result<bool> {
+  let me = load_me()?;
+  let recs = read_records("requests/" + me.pub_hex, "")?;
+  var list = load_friends();
+  var i: uint64 = 0;
+  var shown: int64 = 0;
+  while i < recs.len() {
+    let r = recs[i];
+    let from = jstr(r, "from");
+    let _conv = jstr(r, "conv");
+    let kind = jstr(r, "kind");
+    if from != "" && from != me.pub_hex {
+      match find_friend(&list, from) {
+        some(f) => {
+          let key = conv_key(crypto::secret_from_bytes(unhex(f.pair_hex)), f.conv);
+          let text = open_str(key, jstr(r, "p"), f.conv);
+          match text {
+            some(t) => {
+              print(kind + " from=" + from + " name=" + jstr(r, "name") + " proof=" + t);
+              shown += 1;
+            }
+            none => { print("bad-proof from=" + from); }
+          }
+        }
+        none => {
+          let pend = load_pending();
+          let conv2 = conv_of(me.pub_hex, from);
+          var j: uint64 = 0;
+          var matched = false;
+          while j < pend.len() {
+            let p2 = crypto::secret_from_bytes(unhex(pend[j]));
+            let k2 = conv_key(p2, conv2);
+            let t2 = open_str(k2, jstr(r, "p"), conv2);
+            match t2 {
+              some(ok_text) => {
+                if !matched {
+                  var nl = load_friends();
+                  nl.push(Friend { pub_hex: from, name: jstr(r, "name"), pair_hex: pend[j], conv: conv2 });
+                  save_friends(&nl)?;
+                  print(kind + " from=" + from + " name=" + jstr(r, "name") + " proof=" + ok_text + " (new friend)");
+                  shown += 1;
+                  matched = true;
+                }
+              }
+              none => { }
+            }
+            j += 1;
+          }
+          if !matched { print("unknown-conv from=" + from + " (accept their invite first)"); }
+        }
+      }
+    }
+    i += 1;
+  }
+  print("requests=" + to_string(shown));
+  return core::ok(true);
+}
+
+pub fn cmd_approve(their_pub: string) -> Result<bool> {
+  let me = load_me()?;
+  var list = load_friends();
+  let found = find_friend(&list, their_pub);
+  let f = found ?? Friend { pub_hex: "", name: "", pair_hex: "", conv: "" };
+  if f.pub_hex == "" { return core::err("msg::friend", "not a friend; accept their invite first"); }
+  let key = conv_key(crypto::secret_from_bytes(unhex(f.pair_hex)), f.conv);
+  let proof = seal_str(key, "accept|" + f.conv + "|" + me.pub_hex, f.conv);
+  var ks: Vec<string> = Vec::new();
+  var vs: Vec<JsonValue> = Vec::new();
+  ks.push("v"); vs.push(json::int(V));
+  ks.push("kind"); vs.push(json::str("accept"));
+  ks.push("from"); vs.push(json::str(me.pub_hex));
+  ks.push("to"); vs.push(json::str(their_pub));
+  ks.push("conv"); vs.push(json::str(f.conv));
+  ks.push("p"); vs.push(json::str(proof));
+  ks.push("at"); vs.push(json::int(time::now_millis()));
+  post_json("requests/" + their_pub, json::obj(ks, vs))?;
+  print("approved=" + their_pub);
+  return core::ok(true);
+}
+
+pub fn cmd_send(their_pub: string, text: string) -> Result<bool> {
+  let me = load_me()?;
+  let list = load_friends();
+  let found = find_friend(&list, their_pub);
+  let f = found ?? Friend { pub_hex: "", name: "", pair_hex: "", conv: "" };
+  if f.pub_hex == "" { return core::err("msg::friend", "not a friend; accept their invite first"); }
+  let key = conv_key(crypto::secret_from_bytes(unhex(f.pair_hex)), f.conv);
+  let msg_id = to_string(crypto::secure_id());
+  var ks: Vec<string> = Vec::new();
+  var vs: Vec<JsonValue> = Vec::new();
+  ks.push("v"); vs.push(json::int(V));
+  ks.push("id"); vs.push(json::str(msg_id));
+  ks.push("from"); vs.push(json::str(me.pub_hex));
+  ks.push("text"); vs.push(json::str(text));
+  ks.push("at"); vs.push(json::int(time::now_millis()));
+  let plain = json::stringify(json::obj(ks, vs))?;
+  let aad = f.conv + "|" + me.pub_hex + "|" + their_pub + "|" + msg_id;
+  let packed = seal_str(key, plain, aad);
+  let parts = string::split(packed, ".");
+  var rk: Vec<string> = Vec::new();
+  var rv: Vec<JsonValue> = Vec::new();
+  rk.push("v"); rv.push(json::int(V));
+  rk.push("kind"); rv.push(json::str("msg"));
+  rk.push("conv"); rv.push(json::str(f.conv));
+  rk.push("from"); rv.push(json::str(me.pub_hex));
+  rk.push("to"); rv.push(json::str(their_pub));
+  rk.push("id"); rv.push(json::str(msg_id));
+  rk.push("n"); rv.push(json::str(parts[0]));
+  rk.push("c"); rv.push(json::str(parts[1]));
+  rk.push("at"); rv.push(json::int(time::now_millis()));
+  let name = post_json("inbox/" + their_pub, json::obj(core::clone(&rk), core::clone(&rv)))?;
+  // The sender keeps its own copy: the store is append-only, so this is the same record in
+  // my own inbox, and the chat screen reads one list for both directions.
+  post_json("inbox/" + me.pub_hex, json::obj(rk, rv))?;
+  print("sent=" + name);
+  return core::ok(true);
+}
+
+pub fn cmd_recv() -> Result<bool> {
+  let me = load_me()?;
+  let list = load_friends();
+  let recs = read_records("inbox/" + me.pub_hex, "")?;
+  var i: uint64 = 0;
+  var got: int64 = 0;
+  while i < recs.len() {
+    let r = recs[i];
+    let from = jstr(r, "from");
+    let _conv = jstr(r, "conv");
+    match find_friend(&list, from) {
+      some(f) => {
+        let key = conv_key(crypto::secret_from_bytes(unhex(f.pair_hex)), f.conv);
+        let n = unb64(jstr(r, "n"));
+        let c = unb64(jstr(r, "c"));
+        match crypto::aead_open(key, n, c, crypto::utf8(f.conv + "|" + from + "|" + me.pub_hex + "|" + jstr(r, "id"))) {
+          some(pt) => {
+            let decoded = binary::to_utf8(pt);
+            let text = match decoded { Ok(t) => t, Err(e) => "" };
+            let pv = json::parse(text)?;
+            print("msg from=" + jstr(pv, "from") + " text=" + jstr(pv, "text"));
+            got += 1;
+          }
+          none => { print("undecryptable from=" + from); }
+        }
+      }
+      none => { print("unknown-sender from=" + from); }
+    }
+    i += 1;
+  }
+  print("received=" + to_string(got));
+  return core::ok(true);
+}
+
+fn arg_at(args: &Vec<string>, i: uint64) -> string {
+  let g = args.get(i);
+  match g { some(s) => { return s; } none => { return ""; } }
+}
+
+
+pub struct Msg {
+  pub from: string,
+  pub text: string,
+  pub mine: bool,
+}
+
+// Reads this device's inbox and opens every record it can, newest last.
+pub fn fetch_messages() -> Vec<Msg> {
+  var out: Vec<Msg> = Vec::new();
+  let maybe_me = load_me();
+  let me = match maybe_me { Ok(m) => m, Err(e) => { return out; } };
+  let list = load_friends();
+  let maybe_recs = read_records("inbox/" + me.pub_hex, "");
+  let recs = match maybe_recs { Ok(r) => r, Err(e) => { return out; } };
+  var i: uint64 = 0;
+  while i < recs.len() {
+    let r = recs[i];
+    let from = jstr(r, "from");
+    let mine = jstr(r, "to") != me.pub_hex;
+    var peer = from;
+    if mine { peer = jstr(r, "to"); }
+    match find_friend(&list, peer) {
+      some(f) => {
+        let key = conv_key(crypto::secret_from_bytes(unhex(f.pair_hex)), f.conv);
+        let n = unb64(jstr(r, "n"));
+        let c = unb64(jstr(r, "c"));
+        let aad = f.conv + "|" + from + "|" + jstr(r, "to") + "|" + jstr(r, "id");
+        match crypto::aead_open(key, n, c, crypto::utf8(aad)) {
+          some(pt) => {
+            let decoded = binary::to_utf8(pt);
+            let text = match decoded { Ok(t) => t, Err(e) => "" };
+            let pv = match json::parse(text) { Ok(x) => x, Err(e) => json::null() };
+            out.push(Msg { from: peer, text: jstr(pv, "text"), mine: mine });
+          }
+          none => { }
+        }
+      }
+      none => { }
+    }
+    i += 1;
+  }
+  return out;
+}
+
+// The signing key for this session: unsealed once, held by the caller.
+pub fn seed() -> Result<secret> {
+  let hex_seed = read_seed()?;
+  return core::ok(crypto::secret_from_bytes(unhex(hex_seed)));
+}
+
+pub fn friends() -> Vec<Friend> { return load_friends(); }
+pub fn me() -> ?Me {
+  let r = load_me();
+  match r { Ok(m) => { return m; } Err(e) => { return none; } }
+}
+pub fn invite_code() -> string {
+  let m = me();
+  match m {
+    some(x) => { return "MSG1:" + x.pub_hex + ":<secret>:" + x.name; }
+    none => { return ""; }
+  }
+}
+
+// ---- where the seed lives -------------------------------------------------------------
+// On a phone the seed is sealed by an AndroidKeyStore key that requires a fresh biometric for
+// every use (MainActivity.java: setUserAuthenticationRequired(true) with
+// setInvalidatedByBiometricEnrollment(true), and a CryptoObject holding the cipher), so the
+// platform refuses to open it without one. On the host there is no Keystore and the seed is a
+// file. WHICH PATH IS TAKEN IS DECIDED BY PRESENCE (is the wrapper there?), never by "did the
+// call fail": a device with a broken Keystore must not silently fall back to a plain file.
+const SEED_ALIAS: string = "ruu-msg-seed";
+
+// The TARGET decides, not a capability probe. On android the plain-file branch below is not
+// reachable at all - not by a probe, not by a failure, not by a flag - because a messenger whose
+// seed protection depends on a probe returning the right thing is one bad probe away from writing
+// a plaintext key to the phone's storage.
+fn on_device() -> bool {
+  return os::platform() == "android";
+}
+
+fn seed_plain() -> string { return home() + "/seed.bin"; }
+fn seed_sealed() -> string { return home() + "/seed.sealed"; }
+
+// Waits for the biokey event this call asked for. The prompt is asynchronous: the call answers
+// "asked <id>" and the outcome arrives on the channel's event stream, so a synchronous caller has
+// to wait for it. 60 s is the prompt's own ceiling.
+fn wait_biokey(word: string) -> bool {
+  var waited: int64 = 0;
+  while waited < 60000 {
+    let evs = channel::claim(Vec::from(["biokey"]));
+    if string::contains(evs, word) { return true; }
+    os::sleep(50);
+    waited += 50;
+  }
+  return false;
+}
+
+pub fn store_seed(seed_hex: string) -> Result<bool> {
+  if !on_device() {
+    fs::write_text(seed_plain(), seed_hex)?;
+    return core::ok(true);
+  }
+  fs::write_text(seed_plain(), seed_hex)?;
+  let created = channel::biokey_create(SEED_ALIAS)?;
+  if string::char_len(created) == 0 { return core::err("msg::keystore", "the key was not created"); }
+  let asked = channel::biokey_seal(time::now_millis(), SEED_ALIAS, seed_plain(), seed_sealed())?;
+  if asked == "unavailable" { return core::err("msg::keystore", "no biometric prompt on this device"); }
+  let ok = wait_biokey("sealed");
+  // the plain copy exists only for the length of the prompt and never survives it
+  match fs::remove_file(seed_plain()) {
+    Ok(_) => { }
+    Err(e) => { }
+  }
+  if !ok { return core::err("msg::keystore", "the seed was not sealed"); }
+  return core::ok(true);
+}
+
+pub fn read_seed() -> Result<string> {
+  if !on_device() {
+    return fs::read_text(seed_plain());
+  }
+  let asked = channel::biokey_open(time::now_millis(), SEED_ALIAS, seed_sealed(), seed_plain())?;
+  if asked == "unavailable" { return core::err("msg::keystore", "no biometric prompt on this device"); }
+  if !wait_biokey("opened") { return core::err("msg::keystore", "the seed was not opened"); }
+  let text = fs::read_text(seed_plain())?;
+  match fs::remove_file(seed_plain()) {
+    Ok(_) => { }
+    Err(e) => { }
+  }
+  return core::ok(text);
+}

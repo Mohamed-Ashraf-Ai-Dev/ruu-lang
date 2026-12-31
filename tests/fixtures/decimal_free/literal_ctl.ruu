@@ -1,0 +1,15 @@
+// THE CONTROL THAT MUST NOT MOVE: a free here would release a block this block never built. It reads
+// 1.00 block / 32.00 B a call (measured at n=2,000: 2,001 blocks live, allocs 2,004), which is the
+// literal's own block, one per evaluation - a decimal literal DOES allocate, once per evaluation, and
+// the rule must not free it because the rule's gate is a call to a native. (An earlier version of this
+// header said it read 0 blocks a call and that a literal allocates nothing; both were wrong.)
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let d = 1.5d;
+    acc = acc + (math::decimal_scale(d) as int64);
+    i += 1;
+  }
+  print(to_string(acc));
+}

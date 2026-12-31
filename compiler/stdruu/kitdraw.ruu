@@ -88,6 +88,15 @@ fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>, fl: &ttf:
     if b.radius > 0 { gfx::fill_round_rect(c, x, y, w, h, b.radius as int32, pack(b.bg, 255)); }
     else { gfx::fill_rect(c, x, y, w, h, pack(b.bg, 255)); }
   }
+  if b.stroke_w > 0 && w > 0 && h > 0 {
+    // Drawn inside the box's own rect, so a border never grows the layout: a card with a border
+    // occupies the same pixels as one without.
+    if b.radius > 0 {
+      gfx::stroke_round_rect(c, x, y, w, h, b.radius as int32, b.stroke_w as int32, pack(b.stroke_c, 255));
+    } else {
+      gfx::stroke_rect(c, x, y, w, h, b.stroke_w as int32, pack(b.stroke_c, 255));
+    }
+  }
   if b.img >= 0 && (b.img as uint64) < imgs.len() {
     comp::blit_img_scaled(c, &imgs[b.img as uint64], x, y, w, h);
   }
@@ -103,8 +112,19 @@ fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>, fl: &ttf:
     // draw_label draws this box's text with it. It answers false when there is no table or the
     // table is the bitmap font, and only then is the 5x7 bitmap drawn - a face that is not there
     // must not turn into a blank label.
-    let drew = draw_label_with(fl, fr, c, b.text, (x as int64) + (l as int64), (x as int64) + (w as int64) - (b.pad.r as int64),
+    // A bold leaf draws with the bold pair when the app shipped one; otherwise it draws with the
+    // regular face rather than disappearing, the same rule kitfont uses for a missing bold.
+    var drew = false;
+    if b.bold && kittext::bold_ready() {
+      let fb = kittext::ltr_face_bold();
+      let frb = kittext::rtl_face_bold();
+      drew = draw_label_with(&fb, &frb, c, b.text,
+        (x as int64) + (l as int64), (x as int64) + (w as int64) - (b.pad.r as int64),
+        (y as int64) + (t as int64), ih as int64, b.text_align, pack(b.fg, 255));
+    } else {
+      drew = draw_label_with(fl, fr, c, b.text, (x as int64) + (l as int64), (x as int64) + (w as int64) - (b.pad.r as int64),
       (y as int64) + (t as int64), ih as int64, b.text_align, pack(b.fg, 255));
+    }
     if !drew {
       gfx::draw_text_bitmap(c, b.text, x + l, y + t + (ih - gfx::text_height(2)) / 2, 2, pack(b.fg, 255));
     }

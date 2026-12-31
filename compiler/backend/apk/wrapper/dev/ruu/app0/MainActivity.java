@@ -3344,16 +3344,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
   private int insL, insT, insR, insB;
 
-  // files/screen.txt: "<x> <y> <w> <h> <insetL> <insetT> <insetR> <insetB> <fullbleed 0|1>", the
-  // surface's rectangle in window coordinates (informational) and the insets the program still has to
-  // keep clear of (zero unless full bleed), read by compiler/stdruu/screen.ruu. Program coordinates
-  // start at the surface's own (0,0), draw and touch alike: that origin is never to be subtracted.
+  // files/screen.txt: "<x> <y> <w> <h> <insetL> <insetT> <insetR> <insetB> <fullbleed 0|1> <screenX>
+  // <screenY>", the surface's rectangle in window coordinates (informational), the insets the program
+  // still has to keep clear of (zero unless full bleed), and where the surface sits ON THE DISPLAY.
+  // Program coordinates start at the surface's own (0,0), draw and touch alike: that origin is never
+  // to be subtracted. The display origin is a different fact and is published for whoever speaks
+  // screen coordinates - adb input, a test driver, a screenshot annotator - because on a device whose
+  // window does not start at the top of the display the two spaces differ by exactly this much, and a
+  // tap computed from a program coordinate lands one status bar above the button without it.
   private void publishScreen(FrameLayout root, SurfaceView sv, boolean bleed) {
     try {
       int[] on = new int[2];
       sv.getLocationInWindow(on);
+      int[] os = new int[2];
+      sv.getLocationOnScreen(os);
       atomicWrite("screen.txt", on[0] + " " + on[1] + " " + sv.getWidth() + " " + sv.getHeight() + " "
-        + (bleed ? insL : 0) + " " + (bleed ? insT : 0) + " " + (bleed ? insR : 0) + " " + (bleed ? insB : 0) + " " + (bleed ? 1 : 0) + "\n");
+        + (bleed ? insL : 0) + " " + (bleed ? insT : 0) + " " + (bleed ? insR : 0) + " " + (bleed ? insB : 0) + " " + (bleed ? 1 : 0)
+        + " " + os[0] + " " + os[1] + "\n");
     } catch (Throwable ignored) { }
   }
 

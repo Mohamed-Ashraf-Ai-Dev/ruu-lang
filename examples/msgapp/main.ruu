@@ -1,0 +1,110 @@
+// The Android entry: the frame loop, the touch dispatch and nothing else. The screens and the
+// state machine live in ui.ruu with no platform call in them, which is why the host can drive the
+// same taps (host_tap.ruu) and prove the hit test without a phone.
+import gfx;
+import comp;
+import kit;
+import kitdraw;
+import kittext;
+import kitfaces;
+import font_plex;
+import font_data;
+import font_plex_bold;
+import font_data_bold;
+import touch;
+import ui;
+
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64) -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+
+fn main() {
+  var w: int64 = 0;
+  var h: int64 = 0;
+  unsafe {
+    w = ruu_gfx_width();
+    h = ruu_gfx_height();
+  }
+  if w <= 0 { w = 1080; }
+  if h <= 0 { h = 2400; }
+
+  var dummy = kit::box_col(0, kit::pad(0));
+  var titles: Vec<string> = Vec::new();
+  titles.push("رو");
+  var fk = kitfaces::build3(font_plex::font_b64(), font_data::font_b64(),
+    font_plex_bold::font_b64(), font_data_bold::font_b64(),
+    &dummy, &dummy, &titles, w * 22 / 360, w * 16 / 360, w * 28 / 360, w * 24 / 360);
+  kittext::set_current(&fk.m);
+  var u = ui::open(w, h);
+  var app = ui::app_open();
+  var dirty = true;
+  var frames: int64 = 0;
+  // ONE canvas for the life of the app. A canvas per frame is 10 MB at this size and the frame
+  // watch on the host ran out of memory with one, so this is a defect fixed rather than a habit.
+  var canvas = gfx::new_canvas(w as int32, h as int32);
+
+  while true {
+    // The surface is sized by the platform, asynchronously, and it can change again on a rotation.
+    // A layout built once in a guessed space puts every hit test in the wrong one: the finger
+    // arrives in the surface's own coordinates while the rect it is compared against came from
+    // another space, and the result is a tap that lands a status bar's height above the button and
+    // looks exactly like a broken hit test. So the size is read every pass, and a change rebuilds
+    // everything that depends on it.
+    unsafe {
+      let nw = ruu_gfx_width();
+      let nh = ruu_gfx_height();
+      if nw > 0 && nh > 0 && (nw != w || nh != h) {
+        w = nw;
+        h = nh;
+        canvas = gfx::new_canvas(w as int32, h as int32);
+        u = ui::open(w, h);
+        fk = kitfaces::build3(font_plex::font_b64(), font_data::font_b64(),
+          font_plex_bold::font_b64(), font_data_bold::font_b64(),
+          &dummy, &dummy, &titles, w * 22 / 360, w * 16 / 360, w * 28 / 360, w * 24 / 360);
+        kittext::set_current(&fk.m);
+        dirty = true;
+      }
+    }
+    let evs = touch::poll();
+    var i: uint64 = 0;
+    while i < evs.len() {
+      let e = evs[i];
+      if e.kind == "down" {
+        // The tree the finger lands on is the tree that was drawn: rebuilt, laid out, then hit.
+        var tree = ui::current(&app, &u, &fk.m);
+        kittext::layout(&mut tree, w, h, &fk.m);
+        let id = kit::hit(&tree, e.x, e.y);
+        if ui::on_tap(&mut app, id) { dirty = true; }
+      }
+      i += 1;
+    }
+    if dirty {
+      var tree = ui::current(&app, &u, &fk.m);
+      kittext::layout(&mut tree, w, h, &fk.m);
+      gfx::clear(&mut canvas, gfx::rgb(247, 242, 250));
+      let imgs: Vec<comp::Img> = Vec::new();
+      kitdraw::draw(&tree, &mut canvas, &imgs);
+      unsafe {
+        ruu_gfx_blit(0, 0);
+        ruu_gfx_swap();
+      }
+      dirty = false;
+      frames += 1;
+      // The state the device script reads: a screen number and a frame count, printed once a
+      // frame so the run can prove a tap moved it.
+      // The rect of the widget the device script taps, measured by the app rather than worked out
+      // by anyone reading the layout: the script reads the coordinate from this line, so a tap
+      // that lands on nothing is a real failure and not a wrong guess about where the button was.
+      var tap_at = "none";
+      let r = ui::find_rect(&tree, 11);
+      match r {
+        some(rect) => { tap_at = to_string(rect.x + rect.w / 2) + "," + to_string(rect.y + rect.h / 2); }
+        none => { }
+      }
+      print("frame=" + to_string(frames) + " screen=" + to_string(app.screen) + " status=" + app.status + " tap11=" + tap_at);
+    }
+    unsafe { ruu_gfx_sleep(16); }
+  }
+}

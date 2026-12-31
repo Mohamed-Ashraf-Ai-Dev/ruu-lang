@@ -1,0 +1,31 @@
+// A NATIVE'S DECIMAL RESULT IN ARGUMENT POSITION: the block math::decimal_mul hands back is passed
+// straight into another native and never freed, one block and 32 bytes a call.
+//
+// THE OPERANDS COME FROM AN ARGUMENT, NOT FROM LITERALS. An ownership row for a native has to use
+// operands the compiler cannot fold, or it measures the folder: math::decimal_scale(math::min_decimal(
+// 2.5d, 4.0d)) reads 13 allocations at n=2,000 and at 4,000, so the call never happens and the row
+// would read clean about a shape that is not running. Here the seed is parsed from an argument, and
+// the leak survives that (2,011 blocks / 68,282 B at n=2,000 and 4,011 / 132,282 at 4,000, with 2,018
+// and 4,018 allocations), so the row is about the position of the result and not about a fold.
+//
+// usage: decimal_result_in_arg <seed> <n>        (needs --cap=args)
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 2 {
+    print("usage: decimal_result_in_arg <seed> <n>");
+    return core::err("usage", "decimal_result_in_arg <seed> <n>");
+  }
+  let n = string::parse_int(args[1])? as int64;
+  let seed: decimal = match math::decimal_parse(args[0]) {
+    Ok(d) => { d }
+    Err(e) => { 0d }
+  };
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    acc = acc + (math::decimal_scale(math::decimal_mul(seed, seed)) as int64);
+    i += 1;
+  }
+  print("done decimal-result-in-arg {n} {acc}");
+  return core::ok(());
+}

@@ -1,0 +1,16 @@
+// (d) THE SHAPE THE HOIST DOES NOT HELP: decimal_mul(a, b) with both operands from variables, in
+// argument position. There is no literal to hoist here, so this reads 1.00 block a call before and
+// after - the call's result, live because nothing frees a temporary in argument position. It is the
+// baseline for that row, and it is here so a change that claims to fix argument temporaries has to
+// move THIS number and not only the ones the literals were inflating.
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  let a = math::decimal_add(1.0d, 0.5d);
+  let b = math::decimal_add(2.0d, 0.5d);
+  while i < 2000 {
+    acc = acc + (math::decimal_scale(math::decimal_mul(a, b)) as int64);
+    i += 1;
+  }
+  print(to_string(acc));
+}

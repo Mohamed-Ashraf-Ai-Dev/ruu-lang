@@ -12,6 +12,13 @@
 // What it accepts is the subset listed in `coverage` below. Anything outside it raises
 // UnsupportedByBackend with the node and the reason; nothing is approximated.
 //
+// THIS FILE'S LEAKS ARE FIXES APPLIED WHERE THE LEAK WAS MEASURED AND NOT AT THE SIBLING SITE: a
+// Vec's element free landed at the block end and not in clear(); a to_string result was marked fresh
+// on three of thirteen return paths; an element-family test named string and not the six other prims
+// that are one block each. The corollary is worth carrying: the next defect is more likely to sit
+// beside the last fix than in code nobody has touched, so a fix is not finished until the site
+// beside it has been asked the same question.
+//
 // Value representation: integers, bools and strings are single words (i64, i1, ptr to
 // immutable NUL-terminated UTF-8). Aggregates (structs, enums, tuples, arrays) and
 // decimals are pointers to heap blocks of 8-byte slots; a decimal block is { i128
@@ -158,6 +165,23 @@ const isAggType = (t) => !!t && !isStdBlockTy(t) && !isJoinHandleTy(t) && ((t.k 
 // The LLVM type for a Ruu type in the subset, resolved or in syntax form.
 // proof and verified are held as byte blocks and print and compare as bytes do.
 const BYTES_LIKE = new Set(['bytes', 'proof', 'verified']);
+
+// THE ELEMENT FAMILY THE ELEMENT WALKS FREE, decided in one place so that clear() and the block-end
+// element free cannot drift apart again. Every member is a prim whose value IS one heap block, so a
+// walk over a Vec's slots frees each one with a flat free. A string was the only member either walk
+// knew, and the other six leaked on BOTH paths: measured, a Vec<bytes> that pushes and clears read
+// 4 blocks an iteration and a Vec<decimal> read 7, and removing the clear() changed neither number,
+// because the block-end free was gated on the same string test.
+//
+// THE LIMIT, stated here rather than discovered later: opt, dyn and fn elements are not prims, so
+// Vec<?int32>.clear() and Vec<dyn T>.clear() keep the silent fall-through to the bare length store.
+function ownsBlockPrimName(name) {
+  return name === 'string' || name === 'bytes' || name === 'secure_id' || name === 'proof'
+    || name === 'verified' || name === 'secret' || DEC_TYPES.has(name);
+}
+function ownsBlockPrim(t) {
+  return !!t && t.k === 'prim' && ownsBlockPrimName(t.name);
+}
 function llvmType(t) {
   const name = syntaxTypeName(t);
   if (name) {
@@ -1734,7 +1758,18 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
       }
       return;
     }
-    if ((n.type === 'Borrow' || n.type === 'Closure') && mentionsName(name, n)) { ok = false; return; }
+    // A CLOSURE IS ASKED WHETHER IT CAPTURES THIS PARAMETER, not whether it spells its name. A
+    // closure that captures the parameter can keep it, so it still refuses; one that captures
+    // nothing has nothing of ours inside it, and walking its body would count its PARAMETER's own
+    // name as a use - `fn via(k: string) { let f = |k: int64| -> k + 1; let t = idf(k); }` refused
+    // the non-retaining proof for `k`, so the caller never freed its temporary: 1.00 block / ~5.4 B
+    // a call, measured. The checker records what a closure captures in e.captures, resolved by
+    // scope, which is the predicate the other proofs in this file already use.
+    if (n.type === 'Closure') {
+      if ((n.captures ?? []).some((c) => c && c.name === name)) { ok = false; }
+      return;
+    }
+    if (n.type === 'Borrow' && mentionsName(name, n)) { ok = false; return; }
     // A COMPARISON IS A USE THAT KEEPS NOTHING. `m[i] == k` reads the parameter's bytes and returns a
     // bool: the block is exactly where it was, so a callee whose only mention of the parameter is a
     // comparison is not keeping it and the caller's temporary can be freed. The walk used to reach
@@ -3237,6 +3272,36 @@ function externJsBlockReturn(fnDecl) {
   return !!fnDecl?.extern && fnDecl.extern.abi === 'js'
     && (fnDecl.extern.ret === 'string' || fnDecl.extern.ret === 'bytes');
 }
+// Natives that BUILD a decimal and return it: each allocates the 32-byte block and never hands back a
+// view of an argument or a static literal, so a local bound to one of these owns what it holds.
+const DECIMAL_VALUE_READS = new Set([
+  'math::decimal_scale', 'math::sign_decimal', 'math::decimal_is_zero', 'math::decimal_is_negative',
+]);
+
+// EVERY ENTRY BELOW WAS READ OUT OF ITS C BODY, because the question a free needs answered is what
+// the body DOES with its arguments and not what the name is for. A native that returns one of its
+// arguments hands back a block the CALLER owns, so a block-end free of the result is a second free
+// of that block. Three names that look like builders do exactly that, and the list held all three
+// until a fixture ran them: `let d = math::min_decimal(a, b)` in a loop aborted with "free(): double
+// free detected in tcache 2" at n=200, while the same program on main read clean.
+//   math::decimal_add       ruu_std_dec_add      llvm.js:19745  -> ruu_rt_dec_op:18063 -> dec_make -> dec_new:17946, a fresh block
+//   math::decimal_sub       ruu_std_dec_sub      llvm.js:19746  -> ruu_rt_dec_op, a fresh block
+//   math::decimal_mul       ruu_std_dec_mul      llvm.js:19712  -> ruu_rt_dec_op, a fresh block
+//   math::decimal_abs_diff  ruu_std_dec_abs_diff llvm.js:19747 -> dec_abs_of:19703 of the op's result:
+//                                                              that result, or its negation when negative
+// OFF THE LIST, each for the reason its own body gives:
+//   math::min_decimal  llvm.js:19708  `return ruu_rt_dec_cmp(a, b) <= 0 ? (char*)a : (char*)b;` - an ARGUMENT
+//   math::max_decimal  llvm.js:19709  the same, the other way round
+//   math::abs_decimal  llvm.js:19707  `if (!dec_is_neg(a)) return (char*)a;` - an argument whenever it is
+//                                      not negating, a new block when it is. A predicate cannot answer
+//                                      this one: the two directions disagree, so the free cannot be
+//                                      granted statically. `let d = math::abs_decimal(x)` therefore
+//                                      keeps the block it built when x is negative (1.00 block / 32.00 B
+//                                      a call, abs_neg.ruu) and that is a row of its own, not a limit.
+const DECIMAL_BLOCK_NATIVES = new Set([
+  'math::decimal_add', 'math::decimal_sub', 'math::decimal_mul', 'math::decimal_abs_diff',
+]);
+
 function freshStringValue(g, fnDecl, n, depth, exempt = null) {
   if (!n) return false;
   if (n.type === 'Interp') return true;
@@ -4222,6 +4287,13 @@ function onlyPlainReads(name, nodes, argOk = null) {
     }
     else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
       && STRING_VALUE_READS.has(n.callee.segments.join('::')) && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
+    // THE SAME RULE FOR A DECIMAL: a native that reads one and hands back a NUMBER cannot carry the
+    // block out of the frame, so a local read only through one of these may still be freed at the
+    // block's end. Without this the decimal free below fires only for a local nothing reads, which is
+    // dead code rather than a program: `acc += decimal_scale(d)` refused the proof and the block
+    // stayed live, 3.00 blocks / 96.00 B a pass, unchanged by the free branch alone.
+    else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+      && DECIMAL_VALUE_READS.has(n.callee.segments.join('::')) && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
     // A TAG PREDICATE IS A READ, NOT A TRANSFER. core::is_ok / is_err / is_none read one slot of the
     // value and return a bool; they cannot keep the block and cannot hand a pointer out of it, so a
     // local whose only use is one of these is still the block's owner at the end of the block. The
@@ -6959,6 +7031,7 @@ export class Generator {
     this.globals = []; // module-level string constants
     this.helpers = []; // generated helper functions (to_string, eq, clone, invariants)
     this.strings = new Map(); // literal text -> operand text
+    this.decConsts = new Map(); // decimal literal 'unscaled|scale|money' -> its module constant
     this.fnTypes = new Map(); // IR function name -> {name, ret:{lty,ty}, params:[{lty,ty}]}
     this.globalVars=new Map();
     this.consts = new Map(); // const name -> V (literal only)
@@ -7187,6 +7260,7 @@ export class Generator {
       const ready=f.reg(),done=f.block(),init=f.block();f.ins(`  ${ready} = load i1, ptr @ruu_globals_initialized`);f.ins(`  br i1 ${ready}, label %${done}, label %${init}`);f.terminated=true;f.startBlock(done);f.ins('  ret void');f.terminated=true;f.startBlock(init);f.ins('  store i1 true, ptr @ruu_globals_initialized');
       for(const it of program.items)if(it.type==='GlobalVar'){const slot=this.globalVars.get(it.name),v=f.expr(it.value);f.ins(`  store ${slot.lty} ${v.text}, ptr ${slot.ptr}`);f.ins(`  store i1 true, ptr ${slot.ready}`);}
     });
+    BRANCH_ASSERT_SITES = 0; // per build: the number below is this module's, not the process's
     const exportWrappers = this.exportWrappers(fns);
     CAP_FREE_DROPPED = 0; // per build: the count is read back when the object is produced
     const bodies = fns.filter((f) => !(f.extern && f.extern.abi === 'C')).map((f) => (f.extern ? this.externWrapper(f) : f.isAsync ? this.asyncFn(f) : new FnGen(this).run(f)));
@@ -7236,7 +7310,7 @@ export class Generator {
       '}',
       'attributes #99 = { noinline "wasm-export-name"="ruu_main" }',
     ].join('\n') : null;
-    return hoistStackSlots([
+    const moduleText = hoistStackSlots([
       `; Compiled from Ruu by the ruu ${this.wasm ? 'wasm' : 'llvm'} backend.`,
       ...(this.cStructTypes ? [...this.cStructTypes.values()].map((t) => t.def) : []),
       ...this.decls(),
@@ -7254,6 +7328,14 @@ export class Generator {
       ...(reactorMain ? [reactorMain, ...this.fbExports()] : []),
       '',
     ].join('\n'));
+    // THE COUNT, SAID OUT LOUD WHEN ASKED FOR. The entry points and the export wrappers are the
+    // module's own scaffolding and are not asserted; every other body in this text is. A reader who
+    // wants the two numbers in one place turns the variable on; the test reads them from here.
+    if (process.env.RUU_ASSERT_SITES) {
+      const defines = (moduleText.match(/^define /gm) ?? []).length;
+      process.stderr.write(`ruu: branch-condition assertions: ${BRANCH_ASSERT_SITES} bodies checked, ${defines} define lines in the module\n`);
+    }
+    return moduleText;
   }
 
   // The page finds the framebuffer through these: ruu_fb_ptr, ruu_fb_width, ruu_fb_height.
@@ -7634,6 +7716,7 @@ export class Generator {
       'declare void @ruu_rt_leave_call()',
       'declare ptr @ruu_rt_dec_lit(i128, i64, i64)',
       'declare ptr @ruu_rt_dec_lit_str(ptr, i64, i64)',
+      'declare void @ruu_rt_dec_free(ptr)',
       'declare ptr @ruu_rt_dec_op(i32, ptr, ptr, ptr, i32, i32)',
       'declare ptr @ruu_rt_dec_neg(ptr)',
       'declare i32 @ruu_rt_dec_cmp(ptr, ptr)',
@@ -7648,6 +7731,8 @@ export class Generator {
       'declare void @ruu_rt_vec_free(ptr)',
       'declare void @ruu_rt_vec_free_deep(ptr)',
       'declare void @ruu_rt_vec_free_elems(ptr)',
+      'declare void @ruu_rt_vec_free_elems_dec(ptr)',
+      'declare void @ruu_rt_vec_clear_elems_dec(ptr)',
       'declare void @ruu_rt_vec_free_elems_fields(ptr, ptr, i64)',
       'declare void @ruu_rt_vec_clear_elems_fields(ptr, ptr, i64)',
       'declare void @ruu_rt_vec_clear_elems(ptr)',
@@ -7781,6 +7866,31 @@ export class Generator {
     const operand = `getelementptr ([${bytes.length + 1} x i8], ptr ${name}, i64 0, i64 0)`;
     this.strings.set(s, operand);
     return operand;
+  }
+
+  // A DECIMAL LITERAL IS ONE BLOCK FOR THE PROGRAM, NOT ONE PER EVALUATION. A decimal value is a
+  // pointer to a 32-byte block - the runtime's representation note gives the layout - so a literal
+  // in a loop allocated a block an iteration and nothing released it: `decimal_mul(1.5d, 1.5d)`
+  // with the same literal twice read 3.00 blocks / 96.00 B a call, two literal blocks and the
+  // operation's result, against 2.00 for the same expression bound to a let. The block is a
+  // CONSTANT: the census of this file's decimal C surface is 43 functions that take a char*
+  // parameter, every decimal-block parameter among them is declared const char*, none writes
+  // through one, and the only const-dropping casts are the three borrow returns in dec_abs_of,
+  // ruu_std_dec_min and ruu_std_dec_max. So the literal is emitted once, as a private constant with
+  // the layout dec_new writes: { i128 unscaled, i64 scale, i64 flags }.
+  //
+  // THE FLAGS WORD CARRIES AN IMMORTAL BIT (4). The block lives in the program's constant data, so
+  // a free of it is a free of memory this program never allocated; ruu_rt_dec_free refuses it, and
+  // that function is the only free a decimal block goes through.
+  decConst(unscaled, scale, money) {
+    const key = `${unscaled}|${scale}|${money}`;
+    const hit = this.decConsts.get(key);
+    if (hit) return hit;
+    const name = `@.dec.${this.decConsts.size}`;
+    const flags = (money ? 1 : 0) | 4;
+    this.globals.push(`${name} = private unnamed_addr constant <{ i128, i64, i64 }> <{ i128 ${unscaled}, i64 ${scale}, i64 ${flags} }>, align 16`);
+    this.decConsts.set(key, name);
+    return name;
   }
 
   // ---- type environment ----
@@ -8130,9 +8240,13 @@ export class Generator {
     }
     sub.blocks.push(`${sub.curLabel}:`);
     sub.blocks.push(...sub.cur);
+    // Main's window parameters are part of the signature, and this fix's routing through finishDef is
+    // what puts a default method body inside assertBranchConditionsDefined's reach. Keeping only one
+    // side would either drop the window length arguments or leave the program's own default methods
+    // as the unchecked half - which is the defect this commit exists to close.
     const paramsText = ['ptr %p_self', ...rest.map((p, i) => `${paramLtys[i]} %p_${p.name}`),
       ...rest.filter((p, i) => isWindowParamTy(p.ty)).map((p) => `i64 %n_${p.name}`)].join(', ');
-    this.helpers.push(`define ${retLty} @${fname}(${paramsText}) {\n${sub.finishText()}\n}`);
+    this.helpers.push(sub.finishDef(`define ${retLty} @${fname}(${paramsText})`));
     return fname;
   }
 
@@ -9361,6 +9475,17 @@ class FnGen {
   // body, an async body and a closure body alike. NOT called body(): FnGen.body(block) already
   // emits a block's statements, and the first version of this method silently replaced it, which
   // turned every function into a crash on the first statement it tried to emit.
+  // THE ASSERTION RUNS ON EVERY FUNCTION THIS FILE ASSEMBLES, not only on the generated helpers.
+  // LLFn.done was its only caller, so a program's own functions - the ones a reader assumes are
+  // covered - were never checked, while the comment on assertBranchConditionsDefined says the check
+  // runs on every build. Every site that turns this generator's blocks into IR text goes through
+  // here: a program function, a helper body, and a default trait method.
+  finishDef(header) {
+    const body = this.finishText();
+    assertBranchConditionsDefined(header, body);
+    return `${header} {\n${body}\n}`;
+  }
+
   finishText() {
     if (this.tlsPending && this.tlsPending.length) {
       // The first label in blocks is the entry block: startBlock() pushes the label it is leaving,
@@ -9502,7 +9627,7 @@ class FnGen {
     }
     this.blocks.push(`${this.curLabel}:`);
     this.blocks.push(...this.cur);
-    return `define ${this.sig.ret.lty} @${this.sig.name}(${params}) {\n${this.finishText()}\n}`;
+    return this.finishDef(`define ${this.sig.ret.lty} @${this.sig.name}(${params})`);
   }
 
   // A generated helper body (invariant checks) that is not an IR function.
@@ -9515,7 +9640,7 @@ class FnGen {
     }
     this.blocks.push(`${this.curLabel}:`);
     this.blocks.push(...this.cur);
-    return `${header} {\n${this.finishText()}\n}`;
+    return this.finishDef(header);
   }
 
   body(block) {
@@ -9679,9 +9804,9 @@ class FnGen {
       if (isVecMapFilterInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
         const rty = st.init.ty;
         const elem = isVecTy(rty) ? this.g.vecElemOf(rty) : null;
-        if (elem && typeName(elem) === 'string'
+        if (elem && ownsBlockPrim(elem)
           && onlyVecOwnedStringSafe(this.g, st.name, tail ? [rest, tail] : rest).ok) {
-          st.freeVecStringElemsAtEnd = true;
+          st.freeVecBlockElemsAtEnd = true;
         }
       }
       // A Vec<Vec<scalar>> local that owns every inner block: its own push, len and is_empty only,
@@ -9705,19 +9830,55 @@ class FnGen {
         }
         st.freeVecDeepAtEnd = owned;
       }
+      // WHICH ELEMENT TYPES GET AN ELEMENT FREE AT ALL, AND WHAT THE ONES THAT DO NOT COST.
+      // The three selectors below cover exactly three kinds of element: Vec<string> (stringElem), a
+      // Vec of scalar-only structs (vecOfScalarStructName), and a Vec of structs whose element owns
+      // array fields (elemStructWithArrayFields). A Vec whose element is a BLOCK-OWNING PRIMITIVE -
+      // bytes, and decimal - matches none of them: vecOfScalar accepts only VEC_ELEM_SCALARS
+      // (int8..uint64, float32/64, bool) plus string, and neither struct selector applies to a
+      // primitive. So no element free is selected and the elements leak. Measured at 9936feb0 with
+      // the live counter at n=2,000: a Vec<bytes> pushing crypto::from_hex reads 2.00 blocks /
+      // 18.00 B an iteration (4,001 blocks / 36,096 B, allocs 8,004) and a Vec<decimal> pushing
+      // math::decimal_mul reads 3.00 blocks / 96.00 B (6,001 / 196,096, allocs 10,004). The
+      // allocation counts are what say the blocks are built and then kept, not never built.
+      //
+      // TEACHING THE FRESHNESS PROOF ALONE CANNOT MOVE THOSE NUMBERS. The freshness question is
+      // asked inside onlyVecDeepSafe, which only runs after one of these selectors has matched; a
+      // constructor it does not know is unreachable until the selector recognises the element type.
+      // Both halves are needed, and in that order: the selector first, the proof second.
+      //
+      // THE CENSUS THE PROOF WOULD HAVE TO COVER, read from std/signatures.js - the stdlib's own
+      // type table, not from names that look like constructors: 430 natives, of which 135 return a
+      // value that OWNS a block - string 51, Result<...> 48, bytes 9, decimal 7, JsonValue 10,
+      // StrSet 6, StrMap 4. Exactly ONE of the 135 is known to freshStringValue today: the bare
+      // `to_string` special case. A module-qualified native can never be known by that path, because
+      // the proof resolves a callee through g.fnByName (a .ruu function), and a native has no .ruu
+      // body for externJsBlockReturn to read or freshStringReturn to walk. That is the whole
+      // residual class, and it is why crypto::from_hex and math::decimal_mul read as "not fresh".
+
       // A Vec<S> of scalar-only structs whose every push is a struct literal: each element is a
       // fresh private block, so the elements are freed one by one before the buffer and header.
-      // A Vec<string>: the header and the buffer were always freed, the element strings were not.
-      // The element kind is what was missing, so the proof is about the elements (onlyVecOwnedStringSafe)
-      // and the free it selects is ruu_rt_vec_free_elems, which walks the slots.
-      const stringElem = st.ty && st.ty.type === 'NamedType' && st.ty.name === 'Vec' && Array.isArray(st.ty.args) &&
-        st.ty.args.length === 1 && st.ty.args[0] && st.ty.args[0].name === 'string';
+      // A Vec of a block prim: the header and the buffer were always freed, the element blocks were
+      // not. The element kind is what was missing, so the proof is about the elements
+      // (onlyVecOwnedStringSafe) and the free it selects is ruu_rt_vec_free_elems, which walks the
+      // slots. The TYPE gate is ownsBlockPrimName, the SAME predicate clearPlan's clear() arm reads:
+      // an arm in one place and a string test in the other is how this family leaked on both paths.
+      //
+      // THE SECOND GATE IS STILL STRING-SHAPED, and it is why this site does not yet free a
+      // Vec<bytes> or a Vec<decimal> at the block's end: the proof requires every push argument to
+      // be a block this block built (freshStringValue), and freshStringValue does not recognize
+      // crypto::from_hex or math::decimal_mul as building one, so the proof refuses. Measured, a
+      // Vec<bytes> that pushes and is dropped reads 4 blocks an iteration and a Vec<decimal> 7, the
+      // same with and without a clear() - the block-end half of this row is the freshness proof, not
+      // the type test, and widening the type alone would free elements the proof has not cleared.
+      const blockElem = st.ty && st.ty.type === 'NamedType' && st.ty.name === 'Vec' && Array.isArray(st.ty.args) &&
+        st.ty.args.length === 1 && st.ty.args[0] && ownsBlockPrimName(st.ty.args[0].name);
       // A filter or map RESULT is a fresh Vec whose slots hold blocks this expression built, so the
       // same element free applies to it. The predicate says the Vec is the binding's own; the escape
       // proof below still has to pass, which is what keeps an element that is read out and kept from
       // being freed under the reader.
-      if (stringElem && (isFreshVecNewInit(st.init) || isVecMapFilterInit(st.init)) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
-        st.freeVecStringElemsAtEnd = onlyVecOwnedStringSafe(this.g, st.name, tail ? [rest, tail] : rest).ok;
+      if (blockElem && (isFreshVecNewInit(st.init) || isVecMapFilterInit(st.init)) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
+        st.freeVecBlockElemsAtEnd = onlyVecOwnedStringSafe(this.g, st.name, tail ? [rest, tail] : rest).ok;
       }
       const elemName = vecOfScalarStructName(this.g, st.ty);
       if (elemName && isFreshVecElemsInit(st.init) && !assignsName(st.name, tail ? [rest, tail] : rest)) {
@@ -10175,12 +10336,18 @@ class FnGen {
   // the block-end path cannot drift apart.
   vecFreeCall(f, v0) {
     if (f.deep) return `call void @ruu_rt_vec_free_deep(ptr ${v0})`;
+    // A Vec<decimal>'s elements go through the decimal free for the same reason its clear() does.
+    if (f.elems && f.decElems) return `call void @ruu_rt_vec_free_elems_dec(ptr ${v0})`;
     if (f.elems) return `call void @ruu_rt_vec_free_elems(ptr ${v0})`;
     if (f.elemFields) {
       const c = this.elemFieldConst(f.elemFields);
       return `call void @ruu_rt_vec_free_elems_fields(ptr ${v0}, ptr ${c}, i64 ${f.elemFields.length})`;
     }
     if (f.vec) return `call void @ruu_rt_vec_free(ptr ${v0})`;
+    // A decimal block goes through the decimal free, which refuses a block this program did not
+    // build: a literal's block is the module constant decConst emits, and freeing it would free
+    // the program's own data.
+    if (f.decBlock) return `call void @ruu_rt_dec_free(ptr ${v0})`;
     return `call void @ruu_rt_free(ptr ${v0})`;
   }
 
@@ -10785,6 +10952,27 @@ class FnGen {
         // proof above is what decides whether anything else can still name it. A bytes local was
         // never freed at all, so every fs::read_bytes in a loop leaked its payload.
         if (s.freeAtEnd && s.init && v.freshLet && (typeName(v.ty) === 'string' || typeName(v.ty) === 'bytes') && !s.shield) this.frees().push({ name: s.name });
+        // A DECIMAL VALUE IS A BLOCK TOO, AND NOTHING WAS FREEING IT. This file's own representation
+        // note says decimals are pointers to heap blocks - { i128 unscaled, i64 scale, i64 money },
+        // 32 bytes - but `decimal` is a PRIM, so the branch above (string/bytes) and the aggregate
+        // branch below both miss it. Measured at 221fe27f with the live counter at n=2,000:
+        // `let d = math::decimal_mul(1.5d, 2.5d);` kept 3 blocks / 96.00 B a pass (6,001 / 196,096,
+        // allocs 6,004), and this branch takes it to 2 blocks / 64.00 B (4,001 / 132,096, allocs
+        // 6,004 - the allocation count does not move, which is what says the same blocks are built
+        // and one of them is now released).
+        // THE GATE IS FRESHNESS, and exactly one shape passes it here: a CALL to a native that builds
+        // a decimal and returns it. A decimal LITERAL allocates nothing (`let d = 1.5d;` reads allocs
+        // 4 for the whole program), and a parameter's block belongs to the caller - freeing either
+        // would release memory this block does not own. The whitelist is the natives whose
+        // implementation allocates and returns the block it built; a .ruu function returning a
+        // decimal is NOT on it, because its body may return a literal.
+        // `v.freshLet` is deliberately not required: it is false for a call result, and for this
+        // whitelist the callee's own implementation is the proof that the block is new.
+        // THE TWO BLOCKS THAT REMAIN ARE THE OPERAND TEMPORARIES the native call materialises, not
+        // the result's block; they belong to the argument-temporary family and are not this row.
+        if (s.freeAtEnd && s.init && v.lty === 'ptr' && typeName(v.ty) === 'decimal' && !s.shield
+            && s.init.type === 'Call' && s.init.callee?.type === 'Path' && Array.isArray(s.init.callee.segments)
+            && DECIMAL_BLOCK_NATIVES.has(s.init.callee.segments.join('::'))) this.frees().push({ name: s.name, decBlock: true });
         // AN AGGREGATE THE BINDING OWNS. A Result, enum or struct built by this expression is this
         // binding's own block - nothing else holds it - and the reads-only proof behind freeAtEnd is
         // what says no other name can reach it before the binding dies. Strings and bytes take the
@@ -10809,14 +10997,14 @@ class FnGen {
         else if (s.freeVecDeepAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, deep: true });
         // The element free also beats the shallow one, for the same reason as the deep one: a
         // Vec<S> that qualifies for the header-only free would leave every element block behind.
-        else if (s.freeVecStringElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
+        else if (s.freeVecBlockElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, decElems: !!(s.ty && s.ty.args && s.ty.args[0] && DEC_TYPES.has(s.ty.args[0].name)), borrowCleared: true });
         // The element-FIELD free beats the plain element free for the same reason deep beats
         // shallow: a Vec<S> whose elements own a field qualifies for both, and the plain one frees
         // the element blocks while every field under them becomes unreachable - one string block an
         // element, which is the whole leak this branch exists for. The element plan is a superset:
         // it frees the fields, then the elements, then the buffer and header.
         else if (s.freeVecElemFieldsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elemFields: s.freeVecElemFieldsAtEnd });
-        else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, borrowCleared: true });
+        else if (s.freeVecElemsAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, elems: true, decElems: !!(s.ty && s.ty.args && s.ty.args[0] && DEC_TYPES.has(s.ty.args[0].name)), borrowCleared: true });
         else if (s.freeVecAtEnd && s.init && v.freshVecLet && !s.shield) this.frees().push({ name: s.name, vec: true, borrowCleared: true });
         // An append local's buffer belongs to its cell, and the cell's own record is exact: a read
         // clears it, so the cell frees what it still holds at the binding's end and never a buffer
@@ -12225,13 +12413,15 @@ FnGen.prototype.exprInner = function (e) {
       const ipart = dot < 0 ? body : body.slice(0, dot);
       const fpart = dot < 0 ? '' : body.slice(dot + 1);
       const unscaled = BigInt((neg ? '-' : '') + (ipart + fpart));
-      const r = this.reg();
       if (unscaled > (1n << 127n) - 1n || unscaled < -(1n << 127n)) {
-        // Wider than 128 bits: the runtime reads the digits.
+        // Wider than 128 bits: the runtime reads the digits. That block has no static form, so this
+        // one case keeps building a block an evaluation - and it is a run-time block, so a free of
+        // it is an ordinary free.
+        const r = this.reg();
         this.ins(`  ${r} = call ptr @ruu_rt_dec_lit_str(ptr ${this.g.stringGlobal(unscaled.toString())}, i64 ${fpart.length}, i64 ${ty === 'money' ? 1 : 0})`);
-      } else
-      this.ins(`  ${r} = call ptr @ruu_rt_dec_lit(i128 ${unscaled}, i64 ${fpart.length}, i64 ${ty === 'money' ? 1 : 0})`);
-      return new V('ptr', r, ty, e.ty);
+        return new V('ptr', r, ty, e.ty);
+      }
+      return new V('ptr', this.g.decConst(unscaled, fpart.length, ty === 'money' ? 1 : 0), ty, e.ty);
     }
     case 'Path': {
       if (e.kind === 'variant' || (e.segments.length === 2 && e.ty && e.ty.k === 'named' && e.ty.kind === 'enum')) {
@@ -15104,6 +15294,16 @@ FnGen.prototype.fround32 = function (valText) {
 // anything the caller still owns. Which walker runs depends on what the elements own; when they own
 // nothing there is nothing to walk and the length store is the whole of clear().
 FnGen.prototype.clearPlan = function (elem) {
+  // A Vec of a block prim (ownsBlockPrim): every slot is a block the Vec owns, so the walk frees
+  // each slot flat and zeroes the length. That is verbatim what ruu_rt_vec_clear_elems already does
+  // for a Vec of scalar structs, so this arm selects it rather than widening the named guard: a
+  // non-prim element still takes the path it takes today. Before this arm a Vec<string> clear()
+  // fell through to the bare length store and leaked both pushed strings, measured at 2 blocks an
+  // iteration, and the same held for bytes at 4 and decimal at 7.
+  // A Vec<decimal> FIRST, because its slots are not ordinary blocks: a decimal block can be one of
+  // the program's module constants (see the DecimalLit case), and the flat walk below would free it.
+  if (elem && elem.k === 'prim' && DEC_TYPES.has(elem.name)) return 'call void @ruu_rt_vec_clear_elems_dec(ptr $V)';
+  if (ownsBlockPrim(elem)) return 'call void @ruu_rt_vec_clear_elems(ptr $V)';
   if (!elem || elem.k !== 'named' || typeof elem.name !== 'string') return null;
   const name = elem.name;
   // A Vec of Vecs: each inner block and its buffer.
@@ -15308,7 +15508,15 @@ FnGen.prototype.vecMethod = function (e, t, elem) {
 // quietly: not a wrong answer, a program with no meaning. Every branch condition has to be computed
 // earlier in the same function. This runs on every build, and it is exported so a test can drive it
 // with a body that does the wrong thing.
+// HOW MANY BODIES THE ASSERTION ACTUALLY RAN ON. The assertion itself cannot tell a build that
+// checked every function from one that checked none: it returns nothing and throws only on a
+// bad body, so a site that stops routing through it is invisible. The counter is the tell, and
+// RUU_ASSERT_SITES=1 prints it beside the number of define lines the module ended up with.
+// tests/branch_assert_coverage.test.js holds a build to it.
+let BRANCH_ASSERT_SITES = 0;
+export const branchAssertSites = () => BRANCH_ASSERT_SITES;
 export function assertBranchConditionsDefined(header, body) {
+  BRANCH_ASSERT_SITES += 1;
   const defined = new Set();
   for (const m of header.matchAll(/%([A-Za-z0-9._]+)/g)) defined.add(m[1]);
   for (const line of body.split('\n')) {
@@ -16908,6 +17116,26 @@ void ruu_rt_vec_clear_elems(char* v) {
   vec_len_set(v, 0);
 }
 
+// THE ELEMENT WALK FOR A Vec<decimal>, for clear() and for the block-end free. Every slot is a
+// 32-byte decimal block, and a decimal block can be one of the program's module constants (see the
+// DecimalLit case in the generator), so the walk goes through ruu_rt_dec_free, which refuses those.
+// A flat free here released constant data: measured on the tree that hoists literals, a
+// Vec<decimal> that pushed 1.5d and then clear()ed it died with rc=139.
+void ruu_rt_dec_free(void* p);
+void ruu_rt_vec_clear_elems_dec(char* v) {
+  if (!v) return;
+  char* d = vec_data(v);
+  int64_t n = vec_len_of(v);
+  for (int64_t i = 0; i < n; i++) { char* e; memcpy(&e, d + i * 8, sizeof e); if (e) ruu_rt_dec_free(e); }
+  vec_len_set(v, 0);
+}
+void ruu_rt_vec_free_elems_dec(char* v) {
+  if (!v) return;
+  ruu_rt_vec_clear_elems_dec(v);
+  free(vec_data(v));
+  free(v);
+}
+
 // clear() for a Vec<Vec<...>>: each inner block and its buffer go, the outer two do not.
 void ruu_rt_vec_clear_deep(char* v) {
   if (!v) return;
@@ -17940,6 +18168,15 @@ static void dec_scale_big(Big* r, const Big* a, int64_t scale) {
 }
 
 char* ruu_rt_dec_lit(__int128 u, int64_t s, int64_t m) { return dec_new(u, s, m); }
+// THE ONLY FREE A DECIMAL BLOCK GOES THROUGH. A literal's block is one module constant for the whole
+// program (see the DecimalLit case in the generator), so it is not this program's to release: the
+// flags word's immortal bit is set on every literal block and checked here. A block built at run time
+// carries the bit clear and is freed as usual.
+void ruu_rt_dec_free(void* p) {
+  if (!p) return;
+  if (dec_flags((const char*)p) & 4) return;
+  free(p);
+}
 // A literal wider than 128 bits: the digits, an optional leading '-'.
 char* ruu_rt_dec_lit_str(const char* digits, int64_t s, int64_t m) {
   Big b; big_init(&b);
@@ -21539,6 +21776,7 @@ static void* g_gfx_cfg = 0;
 static unsigned int g_fb_tex = 0;
 static int64_t g_fb_tex_w = 0, g_fb_tex_h = 0;
 static void* g_gfx_surf = 0;
+static int g_gfx_surf_gen = 0; // which surface a diagnostic line came from; a recreate makes a new one
 static int64_t g_gfx_w = 0, g_gfx_h = 0;
 // Every surface change bumps this counter. A program cannot detect a re-created surface through
 // ruu_gfx_ready(): ready() brings the surface up itself, so a poll of it always sees 1 and the
@@ -21681,6 +21919,7 @@ static int ruu_gfx_egl_up(void) {
   g_gfx_surf = eglCreateWindowSurface(g_gfx_dpy, c, g_gfx_win, 0);
   if (!g_gfx_surf) { ruu_gfx_egl_fail("eglCreateWindowSurface"); return 0; }
   g_gfx_gen++;
+  g_gfx_surf_gen++;
   ruu_step("gfx: eglMakeCurrent");
   if (eglMakeCurrent(g_gfx_dpy, g_gfx_surf, g_gfx_surf, g_gfx_ctx) != 1) { ruu_gfx_egl_fail("eglMakeCurrent"); eglDestroySurface(g_gfx_dpy, g_gfx_surf); g_gfx_surf = 0; return 0; }
   ruu_step("gfx: up");
@@ -21726,35 +21965,57 @@ int64_t ruu_gfx_blit_rect_filtered(int64_t x, int64_t y, int64_t dw, int64_t dh,
 // First-frame diagnostics. A black screen has two very different causes -- no EGL surface at
 // all, or a frame that reached the buffer and never reached the display -- and the device log
 // has to tell them apart without another rebuild. One line per process, on the render thread.
+//
+// WHERE THE SAMPLE IS TAKEN MATTERS MORE THAN WHEN IT IS TAKEN. This used to read one 4x4 block at
+// the framebuffer origin, which in GL is the BOTTOM-LEFT corner of the surface, and an app that
+// paints a band at the top of its surface leaves that corner black while drawing perfectly: arabic
+// run 52112909253 (main 120e84b3) printed nonblack=0 sum=0 for the first frame and for swap #1 at
+// 1080x2123, and that run's own capture has the surface rows below the drawn band pure black - the
+// corner block at surface y 2119..2122 reads 0,0,0 while the middle reads 16,18,26. So a correct
+// frame read as black, and the line could not tell "the program drew and the corner was never
+// painted" from "nothing was drawn at all".
+// The corner is still printed, because a frame that is black everywhere has to be visible as such,
+// and the centre of the frame is printed beside it: the centre is what the program composed. The
+// surface generation number is printed too, so a line taken on a surface that has since been
+// replaced is not read as a line about the surface that is on screen.
 static int g_gfx_diag_frame = 0;
 static int g_gfx_diag_swap_n = 0;
 static void ruu_gfx_diag_sample(const char* what, int n);
+static void ruu_gfx_diag_read4(int x, int y, int* nz, unsigned* sum) {
+  unsigned char px[4 * 4 * 4];
+  for (int i = 0; i < 64; i++) px[i] = 0;
+  glReadPixels(x, y, 4, 4, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, px);
+  int n = 0;
+  unsigned s = 0;
+  for (int i = 0; i < 64; i++) { if (px[i]) n++; s = s * 31u + (unsigned)px[i]; }
+  *nz = n;
+  *sum = s;
+}
 static void ruu_gfx_diag_first_frame(void) {
   if (g_gfx_diag_frame) return;
   g_gfx_diag_frame = 1;
   ruu_gfx_diag_sample("first frame", 0);
-  unsigned char px[4 * 4 * 4];
-  for (int i = 0; i < 64; i++) px[i] = 0;
-  glReadPixels(0, 0, 4, 4, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, px);
-  int nz = 0;
-  unsigned sum = 0;
-  for (int i = 0; i < 64; i++) { if (px[i]) nz++; sum = sum * 31u + (unsigned)px[i]; }
-  char b[160];
-  snprintf(b, sizeof b, "gfx first frame: %lldx%lld px4x4 nonblack=%d sum=%u", (long long)g_gfx_w, (long long)g_gfx_h, nz, sum);
-  __android_log_write(4, "ruu", b);
 }
-// The same 4x4 sample of the buffer that is about to be presented, so the log says what was on
-// screen at each swap. A frame that samples black explains a black screenshot without another
-// rebuild; a frame that samples content and still photographs black points at presentation.
+// The same sample of the buffer that is about to be presented, so the log says what was on screen at
+// each swap. A frame whose centre samples black explains a black screenshot without another rebuild;
+// a frame whose centre samples content and still photographs black points at presentation.
 static void ruu_gfx_diag_sample(const char* what, int n) {
-  unsigned char px[4 * 4 * 4];
-  for (int i = 0; i < 64; i++) px[i] = 0;
-  glReadPixels(0, 0, 4, 4, RUU_GL_RGBA, RUU_GL_UNSIGNED_BYTE, px);
-  int nz = 0;
-  unsigned sum = 0;
-  for (int i = 0; i < 64; i++) { if (px[i]) nz++; sum = sum * 31u + (unsigned)px[i]; }
-  char b[160];
-  snprintf(b, sizeof b, "gfx %s%s%d: %lldx%lld px4x4 nonblack=%d sum=%u", what, n ? " #" : "", n, (long long)g_gfx_w, (long long)g_gfx_h, nz, sum);
+  int w = (int)g_gfx_w;
+  int h = (int)g_gfx_h;
+  int cx = w > 8 ? w / 2 - 2 : 0;
+  int cy = h > 8 ? h / 2 - 2 : 0;
+  int nz_corner = 0;
+  int nz_mid = 0;
+  unsigned sum_corner = 0;
+  unsigned sum_mid = 0;
+  ruu_gfx_diag_read4(0, 0, &nz_corner, &sum_corner);
+  ruu_gfx_diag_read4(cx, cy, &nz_mid, &sum_mid);
+  char label[48];
+  if (n > 0) snprintf(label, sizeof label, "%s #%d", what, n);
+  else snprintf(label, sizeof label, "%s", what);
+  char b[256];
+  snprintf(b, sizeof b, "gfx %s: %dx%d surf#%d corner(0,0) nonblack=%d sum=%u centre(%d,%d) nonblack=%d sum=%u",
+           label, w, h, g_gfx_surf_gen, nz_corner, sum_corner, cx, cy, nz_mid, sum_mid);
   __android_log_write(4, "ruu", b);
 }
 int64_t ruu_gfx_swap(void) {
