@@ -189,7 +189,10 @@ test('an evidence directory that cannot be created exits 2 as a PRECONDITION wit
 function finishSource() {
   const script = readFileSync(join(root, 'tools/ci-device-run.sh'), 'utf8');
   const parts = [];
-  for (const name of ['write_verdict', 'finish']) {
+  // counts_line is extracted too, and that is not tidiness: the verdict text carries the counts, and a
+  // harness that left it out would compare against a sentence with a hole in it - which is how the
+  // GREEN-over-fail shape survived the tests that already existed here.
+  for (const name of ['write_verdict', 'counts_line', 'finish']) {
     const start = script.indexOf(`\n${name}() {`);
     assert.ok(start >= 0, `${name}() must exist in tools/ci-device-run.sh`);
     const end = script.indexOf('\n}\n', start);
@@ -210,7 +213,10 @@ function runFinish(state) {
     // zero case has its own test below.
     + `agg_checks=${state.checks === undefined ? 40 : state.checks}\n`
     + `nosummary=${JSON.stringify(state.nosummary || '')}\n`
-    + `agg_fail=0\nagg_skip=0\nagg_unproven=0\nagg_unproven_names=""\n`
+    // agg_fail is a parameter now, because the verdict has to be tested against a run whose
+    // scripts all exited 0 while their assertions failed: that is the shape run 52901135588
+    // printed, "checks=6 pass=4 fail=2", in a line that ended with the word GREEN.
+    + `agg_fail=${state.aggFail === undefined ? 0 : state.aggFail}\nagg_skip=0\nagg_unproven=0\nagg_unproven_names=""\n`
     + `${finishSource()}\nfinish\n`;
   const r = spawnSync('bash', ['-c', body], { encoding: 'utf8' });
   const vf = join(out, 'verdict.txt');
@@ -218,6 +224,24 @@ function runFinish(state) {
   rmSync(d, { recursive: true, force: true });
   return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), verdict };
 }
+
+// THE GATE READ THE SCRIPT'S EXIT CODE AND NOT ITS ASSERTIONS, and this is the shape it missed:
+// every script exits 0, so `failed` is 0, and the run prints "pass=4 fail=2" and writes GREEN. Run
+// 52901135588 did exactly that at 04:30:20, and 52906108653 did it again at 05:12:06. A script that
+// prints FAIL and returns 0 is one line of a shell script away, so the verdict cannot be left to it.
+test('a run whose assertions failed while every script exited 0 is RED, not GREEN', () => {
+  const r = runFinish({ failed: 0, ran: 1, checks: 6, aggFail: 2 });
+  assert.equal(r.code, 1, `the run exited ${r.code}; a green over failed assertions is the defect this test exists for: ${r.out}`);
+  assert.match(String(r.verdict), /^RED /, 'the verdict file must say RED');
+  assert.match(String(r.verdict), /fail=2/, 'the verdict must carry the count that made it red');
+  assert.match(r.out, /VERDICT: RED/);
+});
+
+test('a run with no failed assertion and no failed script is still GREEN', () => {
+  const r = runFinish({ failed: 0, ran: 1, checks: 6, aggFail: 0 });
+  assert.equal(r.code, 0, r.out);
+  assert.match(String(r.verdict), /^GREEN /);
+});
 
 test('a failed stage writes RED to the file and exits 1', () => {
   const r = runFinish({ failed: 1, ran: 2 });

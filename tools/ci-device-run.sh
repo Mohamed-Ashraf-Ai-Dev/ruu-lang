@@ -69,10 +69,26 @@ finish() { # finish: the one place a run that got to the end becomes a verdict
     write_verdict INVALID "$invalid"
     exit 3
   fi
-  if [ "${failed:-0}" -ne 0 ]; then
-    echo "::error::${failed} device script(s) failed; the evidence is in the device-tests-evidence artifact"
+  # THE VERDICT READS THE ASSERTIONS, NOT ONLY THE EXIT CODES. Until this line changed, RED needed a
+  # script that exited non-zero, so a script that printed FAIL and returned 0 was green: run
+  # 52901135588 wrote "RESULT: GREEN (... checks=6 pass=4 fail=2 ...)" at 04:30:20 and run 52906108653
+  # wrote "GREEN (... pass=3 fail=1 ...)" at 05:12:06, each with the failing assertion in the same log.
+  # A gate whose green does not depend on the thing it counted is not a gate, and the numbers that
+  # said otherwise were printed on the same line as the word.
+  #
+  # agg_fail is what every script reports about its own assertions; failed is what the shell says
+  # about the script. Both are now required to be zero, and the two are named separately in the
+  # message because they are different failures: a script that died, and a script that ran to the end
+  # and disagreed with itself.
+  if [ "${failed:-0}" -ne 0 ] || [ "${agg_fail:-0}" -ne 0 ]; then
+    if [ "${failed:-0}" -ne 0 ]; then
+      echo "::error::${failed} device script(s) failed; the evidence is in the device-tests-evidence artifact"
+      write_verdict RED "${failed} device script(s) failed; $(counts_line)"
+    else
+      echo "::error::${agg_fail} assertion(s) failed while every script exited 0; a script that reports a failure and returns success is not a pass"
+      write_verdict RED "${agg_fail} assertion(s) failed while every script exited 0; $(counts_line)"
+    fi
     echo "RESULT: RED ($(counts_line))"
-    write_verdict RED "${failed} device script(s) failed; $(counts_line)"
     exit 1
   fi
   # A run that ran NO script measured nothing, and a green over nothing is the defect this file
