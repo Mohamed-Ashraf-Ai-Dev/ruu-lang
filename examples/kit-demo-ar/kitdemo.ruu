@@ -46,6 +46,28 @@ extern "C" fn ruu_gfx_sleep(ms: int64);
 
 fn scr_w() -> int64 { return 360; }
 fn scr_h() -> int64 { return 640; }
+
+// The canvas is 360x640 and the surface is whatever the device gives us. These five functions turn
+// the surface into the two numbers everything else needs - the scale the canvas is drawn at, and
+// where its top-left corner sits on the surface - and they are the ONLY place the surface size is
+// interpreted, so the picture and the finger cannot be mapped by different arithmetic.
+//
+// THE CLAMP IS PART OF THE MAPPING, NOT A BLIT DETAIL. "if sw < 360 { sw = 360 }" is what turned a
+// pre-ready 0 into a 360x360 surface when this demo first ran on a phone, and it is kept for that
+// reason. A mapping that read the raw size while the blit read the clamped one would disagree with
+// itself in exactly the case the clamp exists for - the first frames of a run - so both go through
+// fit_w/fit_h and neither keeps its own copy.
+fn fit_w(w: int64) -> int64 { if w < 360 { return 360; } return w; }
+fn fit_h(h: int64) -> int64 { if h < 640 { return 640; } return h; }
+fn fit_k(w: int64, h: int64) -> int64 {
+  var k: int64 = w / 360;
+  let kh = h / 640;
+  if kh < k { k = kh; }
+  if k < 1 { k = 1; }
+  return k;
+}
+fn fit_ox(w: int64, k: int64) -> int64 { return (w - 360 * k) / 2; }
+fn fit_oy(h: int64, k: int64) -> int64 { return (h - 640 * k) / 2; }
 fn header_h() -> int64 { return 56; }
 fn footer_h() -> int64 { return 32; }
 fn toggle_id() -> int64 { return 100; }
@@ -260,11 +282,13 @@ fn run_ui() {
   }
   var sw: int64 = unsafe { ruu_gfx_width() };
   var sh: int64 = unsafe { ruu_gfx_height() };
-  var kk: int64 = sw / 360;
-  let kh0 = sh / 640;
-  if kh0 < kk { kk = kh0; }
-  if kk < 1 { kk = 1; }
-  mark("surface " + to_string(sw) + "x" + to_string(sh) + " k=" + to_string(kk));
+  var k: int64 = fit_k(fit_w(sw), fit_h(sh));
+  var ox: int64 = fit_ox(fit_w(sw), k);
+  var oy: int64 = fit_oy(fit_h(sh), k);
+  // The scale and the origin are printed because they are what a tap is mapped through: a run whose
+  // taps miss can be told from a run whose layout is wrong by these numbers alone.
+  mark("surface " + to_string(sw) + "x" + to_string(sh) + " k=" + to_string(k)
+    + " origin=" + to_string(ox) + "," + to_string(oy));
   // Self-diagnosis for the one screenshot after a build: p1 = the footer leaf carries the pad
   // its text is drawn inside, b1 = the theme button carries the pad its label is drawn inside.
   // Both are layout facts, so the numbers and the picture cannot disagree.
@@ -291,22 +315,53 @@ fn run_ui() {
   }
   var last_tap: int64 = 0;
   while true {
+    // THE SIZE IS READ AGAIN EVERY FRAME AND ACTED ON ONLY WHEN IT CHANGES. A surface that shrinks
+    // under a running program - the keyboard, a rotation, a split window - leaves a program that read
+    // it once drawing at the old scale with the bottom of its layout off the surface, and mapping the
+    // finger in a space the picture is not in. A rebuild every frame would be correct and would cost
+    // more than the defect, so the new size is compared with the last one and only a change pays.
+    let nw = unsafe { ruu_gfx_width() };
+    let nh = unsafe { ruu_gfx_height() };
+    if nw > 0 && nh > 0 && (nw != sw || nh != sh) {
+      sw = nw;
+      sh = nh;
+      k = fit_k(fit_w(sw), fit_h(sh));
+      ox = fit_ox(fit_w(sw), k);
+      oy = fit_oy(fit_h(sh), k);
+      // THE LAYOUT IS RE-RUN ON A CHANGE, ONCE, AND NOT EVERY FRAME. Today it reproduces the same
+      // tree: the chrome is laid out at scr_w()/scr_h() and the scroll viewport is built from the
+      // same two constants, so a size change moves the scale and the origin and nothing else. It is
+      // here so the conditional path is complete - if a metric ever comes from the surface instead of
+      // the canvas, this is where it enters, and it costs one pass per change rather than one per
+      // frame. The scroll object is NOT re-created: kitscroll::new would reset the scroll position to
+      // zero on every rotation, and layout_all re-lays the content into the existing viewport, which
+      // is the part that could depend on a metric.
+      layout_all(&mut chrome, &mut content, &mut sc, &fk.m);
+    }
     let evs = touch::poll();
     var i: uint64 = 0;
     while i < evs.len() {
       let e = evs[i];
-      let invp = kitscroll::in_viewport(&sc, e.x, e.y);
+      // ONE MAPPED EVENT PER EVENT, BUILT HERE AND PASSED TO ALL FIVE CONSUMERS. The finger arrives
+      // in the surface's own pixels and the tree is laid out in the 360x640 canvas; those are the
+      // same space only when the scale is 1 and the origin is 0. Mapping only the direct hit test
+      // below would leave the scroll claiming raw surface pixels and the buttons hit-testing raw
+      // pixels inside the content tree - the demo would scroll wrong and press wrong while the one
+      // call somebody checked looked fixed. So the mapping happens once, here, and every consumer
+      // takes the same event.
+      let ce = touch::Event { kind: e.kind, x: (e.x - ox) / k, y: (e.y - oy) / k, vx: e.vx, vy: e.vy };
+      let invp = kitscroll::in_viewport(&sc, ce.x, ce.y);
       if invp {
         // Dispatch is the point; whether the scroll claimed the event is not read here.
-        let _ = kitscroll::on_event(&mut sc, e);
-        kitbutton::on_event_in(&mut st, &content, kitscroll::viewport(&sc), e);
+        let _ = kitscroll::on_event(&mut sc, ce);
+        kitbutton::on_event_in(&mut st, &content, kitscroll::viewport(&sc), ce);
         // the token button row carries plain kit ids (no kitbutton state): hit-test directly
-        if e.kind == "down" {
-          let hid = kit::hit(&content, e.x, e.y);
+        if ce.kind == "down" {
+          let hid = kit::hit(&content, ce.x, ce.y);
           if hid >= 21 && hid <= 23 { last_tap = hid; }
         }
       } else {
-        kitbutton::on_event(&mut st, &chrome, e);
+        kitbutton::on_event(&mut st, &chrome, ce);
       }
       i += 1;
     }
@@ -321,7 +376,7 @@ fn run_ui() {
     } else if tapped > 0 {
       last_tap = tapped;
     }
-    chrome.children[2].text = "t" + to_string(last_tap) + " " + to_string(sw) + "x" + to_string(sh) + " k" + to_string(kk) + " p" + to_string(padok) + " b" + to_string(btnok);
+    chrome.children[2].text = "t" + to_string(last_tap) + " " + to_string(sw) + "x" + to_string(sh) + " k" + to_string(k) + " p" + to_string(padok) + " b" + to_string(btnok);
     let moved = kitscroll::tick(&mut sc, 16);
     if moved { kitscroll::sync(&mut sc, &mut content); }
     kitbutton::apply(&mut chrome, &st);
@@ -355,18 +410,14 @@ fn run_ui() {
     }
     unsafe {
       // The canvas is a fixed 360x640 logical screen; present it scaled to the real surface
-      // (an integer NEAREST upscale, so glyph edges stay crisp), centred, aspect preserved.
-      if sw < 360 { sw = 360; }
-      if sh < 640 { sh = 640; }
-      var k = sw / 360;
-      let kh = sh / 640;
-      if kh < k { k = kh; }
-      if k < 1 { k = 1; }
+      // (an integer NEAREST upscale, so glyph edges stay crisp), centred, aspect preserved. k and the
+      // origin are the ones the event mapping above used - one pair of numbers for the finger and the
+      // picture, clamped once by fit_w/fit_h, so they cannot disagree.
       let dw = 360 * k;
       let dh = 640 * k;
       let bgk = th.bg;
       ruu_gfx_clear((bgk / 65536) % 256, (bgk / 256) % 256, bgk % 256);
-      ruu_gfx_blit_rect((sw - dw) / 2, (sh - dh) / 2, dw, dh);
+      ruu_gfx_blit_rect(ox, oy, dw, dh);
       ruu_gfx_swap();
       ruu_gfx_sleep(16);
     }
