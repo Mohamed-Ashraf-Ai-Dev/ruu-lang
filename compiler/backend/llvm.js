@@ -10668,6 +10668,15 @@ class FnGen {
     const st = this.frees();
     for (let i = st.length - 1; i >= downTo; i--) {
       const f = st[i];
+      // A loop snapshot is a raw register, not a binding, so it has no slot to look up. It is the
+      // only record of this kind: the loop frees it at the block after the body, which is where a
+      // break and an ordinary finish go, and this releases it on a return from inside the body,
+      // which never reaches that block. The record is dropped once the loop's own free is emitted,
+      // so the two paths are mutually exclusive and neither frees twice.
+      if (f.rawSnapshotFree) {
+        this.ins(`  call void @${f.vecSnapshot ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${f.rawSnapshotFree})`);
+        continue;
+      }
       const slot = this.scope.get(f.name);
       // AN APPEND CELL IS RELEASED ON AN EARLY EXIT, and the cell can tell: every read that hands
       // the buffer out runs ruu_rt_share_local first, which clears the record, and the release frees
@@ -11475,11 +11484,14 @@ class FnGen {
       const len = winLen ?? `${Number(arr.ty.len)}`;
       // Same rule as the Vec loop below: a body that can write to the array walks a copy.
       let snappedArr = false;
+      let snapEntry = null;
       if (!(s.iter.type === 'Path' && s.iter.segments.length === 1 && !mentionsName(s.iter.segments[0], s.body) && this.iterIsPrivateLocal(s.iter.segments[0]))) {
         const snap = this.reg();
         this.ins(`  ${snap} = call ptr @ruu_rt_arr_snapshot(ptr ${arr.text}, i64 ${len})`);
         arr = new V(arr.lty, snap, arr.ruuTy, arr.ty);
         snappedArr = snap;
+        snapEntry = { rawSnapshotFree: snap };
+        this.frees().push(snapEntry);
       }
       const condB = this.block('for.cond'), bodyB = this.block('for.body'), stepB = this.block('for.step'), endB = this.block('for.end');
       const saved = this.scope;
@@ -11517,6 +11529,7 @@ class FnGen {
       this.br(condB);
       this.startBlock(endB);
       if (snappedArr) this.ins(`  call void @ruu_rt_free(ptr ${snappedArr})`);
+      if (snapEntry) { const at = this.frees().indexOf(snapEntry); if (at >= 0) this.frees().splice(at, 1); }
       this.scope = saved;
       return;
     }
@@ -11536,11 +11549,14 @@ class FnGen {
       // walk a snapshot of a Vec nothing in the body touches.
       const liveOk = s.iter.type === 'Path' && s.iter.segments.length === 1 && !mentionsBinding(s.iter.binding, s.iter.segments[0], s.body) && this.iterIsPrivateLocal(s.iter.segments[0]);
       let snapped = false;
+      let snapEntry = null;
       if (!liveOk) {
         const snap = this.reg();
         this.ins(`  ${snap} = call ptr @ruu_rt_vec_snapshot(ptr ${v.text})`);
         v = new V(v.lty, snap, v.ruuTy, v.ty);
         snapped = v.text;
+        snapEntry = { rawSnapshotFree: snap, vecSnapshot: true };
+        this.frees().push(snapEntry);
       }
       const condB = this.block('for.cond'), bodyB = this.block('for.body'), stepB = this.block('for.step'), endB = this.block('for.end');
       const saved = this.scope;
@@ -11585,6 +11601,7 @@ class FnGen {
       this.br(condB);
       this.startBlock(endB);
       if (snapped) this.ins(`  call void @ruu_rt_vec_free(ptr ${snapped})`);
+      if (snapEntry) { const at = this.frees().indexOf(snapEntry); if (at >= 0) this.frees().splice(at, 1); }
       this.scope = saved;
       return;
     }
