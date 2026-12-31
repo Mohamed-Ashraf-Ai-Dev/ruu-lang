@@ -6,11 +6,14 @@
 //                   cannot touch the Vec, so the loop reads it live: 1.00 allocation an iteration
 //                   instead of 2.00 (the snapshot and its buffer). On cd0ac1bf: 10,004 at n=2,000
 //                   and 20,004 at n=4,000; after: 6,004 and 12,004. The printed total is unchanged.
-//   shadow-closure  the same shadowing on a closure bound beside a struct local. NOT converted:
-//                   the free proof's generic walk still counts the closure parameter's own name, so
-//                   the local's block stays unfreed at 1.00 block / 8.00 B an iteration. It is
-//                   asserted as a floor rather than fixed, and the answer is asserted so a wrong
-//                   free - the failure this row can produce - would be read back.
+//   shadow-closure  the same shadowing on a closure bound beside a struct local. CONVERTED (stage 3):
+//                   the free proof's Borrow/Closure branch now asks the capture predicate the rest of
+//                   the file uses - does this closure CAPTURE the binding - and stops at the closure
+//                   instead of walking its body, because the parameter's own Path was counting as a
+//                   mention (2 mentions against 1 allowed, with the veto already lifted). Measured on
+//                   this tree: 1.00 block / 8.00 B an iteration before, 0.00 after. The answer is
+//                   asserted as well, because the failure this row can produce is a WRONG free, not
+//                   a missing one.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -67,11 +70,13 @@ test('a shadowing closure parameter is not a use of the shadowed binding', { tim
   const b = run('shadow-for', 4000, so, (k) => 3 * k);
   const perAlloc = (b.allocs - a.allocs) / 2000;
   assert.equal(perAlloc.toFixed(2), '3.00', `shadow-for: ${perAlloc} allocations an iteration - the loop is still walking a snapshot of a Vec the body never touches`);
-  // THE DECLARED SHAPE. The free proof's generic walk still counts the closure parameter's own name,
-  // so the struct's block stays unfreed; a free here would be the wrong direction and the answer
-  // above would read perturbed bytes.
+  // THE CONVERTED SHAPE. The proof asks whether the closure CAPTURES the binding and stops at the
+  // closure, so the parameter's own name no longer counts as a use of the local and the struct's
+  // block is freed at the end of every pass. 1.00 block / 8.00 B an iteration before this, 0.00
+  // after. The answer is asserted too: the failure this shape can produce is a WRONG free, and a
+  // wrong free reads back perturbed bytes rather than failing to build.
   const c = run('shadow-closure', 2000, so, (k) => 4 * k);
   const d2 = run('shadow-closure', 4000, so, (k) => 4 * k);
   const perBlocks = (d2.blocks - c.blocks) / 2000;
-  assert.ok(perBlocks >= 0.9, `shadow-closure: ${perBlocks} blocks per iteration - this shape is declared unfixed, so a flat reading means the free changed without the generic walk being converted`);
+  assert.equal(perBlocks.toFixed(2), '0.00', `shadow-closure: ${perBlocks} blocks per iteration - the struct local must be freed at the end of every pass now that the proof asks the capture predicate instead of comparing the name; a non-zero rate means the closure branch did not convert`);
 });
