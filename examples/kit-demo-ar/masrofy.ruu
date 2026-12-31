@@ -33,6 +33,21 @@ extern "C" fn ruu_gfx_sleep(ms: int64);
 
 fn scr_w() -> int64 { return 360; }
 fn scr_h() -> int64 { return 640; }
+
+// The scale this 360x640 canvas is drawn at, and where its top-left corner sits on the surface.
+// Both are functions of the surface, which can change under a running program - the keyboard, a
+// rotation, a split window - so both are recomputed when it does instead of being read once at
+// startup. One pair of numbers serves the picture and the finger: the blit uses them and the hit
+// test maps through them, which is the only way a tap can land on what is drawn.
+fn fit_k(w: int64, h: int64) -> int64 {
+  var k: int64 = w / 360;
+  let kh = h / 640;
+  if kh < k { k = kh; }
+  if k < 1 { k = 1; }
+  return k;
+}
+fn fit_ox(w: int64, k: int64) -> int64 { return (w - 360 * k) / 2; }
+fn fit_oy(h: int64, k: int64) -> int64 { return (h - 640 * k) / 2; }
 fn toggle_id() -> int64 { return 100; }
 
 fn titles() -> Vec<string> {
@@ -130,7 +145,13 @@ fn run_ui() {
   }
   var sw: int64 = unsafe { ruu_gfx_width() };
   var sh: int64 = unsafe { ruu_gfx_height() };
-  print("masrofy surface " + to_string(sw) + "x" + to_string(sh));
+  var k: int64 = fit_k(sw, sh);
+  var ox: int64 = fit_ox(sw, k);
+  var oy: int64 = fit_oy(sh, k);
+  // The scale and the origin are printed because they are what a tap is mapped through: a run whose
+  // taps miss can be told from a run whose layout is wrong by these two numbers alone.
+  print("masrofy surface " + to_string(sw) + "x" + to_string(sh)
+    + " k=" + to_string(k) + " origin=" + to_string(ox) + "," + to_string(oy));
 
   let cap_s = os::env("RUU_FRAMES") ?? "";
   var frame_cap: int64 = 0;
@@ -143,12 +164,34 @@ fn run_ui() {
   var taps: int64 = 0;
   var frames: int64 = 0;
   while true {
+    // THE SIZE IS READ AGAIN EVERY FRAME, AND ACTED ON ONLY WHEN IT CHANGES. A surface that shrinks
+    // under a running program leaves a program that read it once drawing at the old scale, with the
+    // bottom of its layout off the surface - and interpreting a finger in a space the picture is not
+    // in. Nothing here is re-laid out on a change, because the tree is laid out in the 360x640 canvas
+    // by construction (scr_w/scr_h) and does not depend on the surface: what a change moves is the
+    // scale and the origin, and those are the two numbers both the blit and the hit test read.
+    let nw = unsafe { ruu_gfx_width() };
+    let nh = unsafe { ruu_gfx_height() };
+    if nw > 0 && nh > 0 && (nw != sw || nh != sh) {
+      sw = nw;
+      sh = nh;
+      k = fit_k(sw, sh);
+      ox = fit_ox(sw, k);
+      oy = fit_oy(sh, k);
+    }
     let evs = touch::poll();
     var i: uint64 = 0;
     while i < evs.len() {
       let e = evs[i];
       if e.kind == "down" {
-        let hid = kit::hit(&root, e.x, e.y);
+        // THE FINGER ARRIVES IN THE SURFACE'S OWN PIXELS; the tree is laid out in the 360x640 canvas.
+        // Those are the same space only when the scale is 1 and the origin is 0 - at the emulator's
+        // scale of 3 a tap on the toggle reports x 900 against a box that ends at 312, hits nothing,
+        // and looks exactly like a broken hit test. Map it here, before kit::hit, and never inside it:
+        // kit::hit walks a tree that is in canvas coordinates and knows nothing about the surface.
+        let cx: int64 = (e.x - ox) / k;
+        let cy: int64 = (e.y - oy) / k;
+        let hid = kit::hit(&root, cx, cy);
         if hid == toggle_id() {
           if th.bg == kit::light().bg { th = kit::dark(); } else { th = kit::light(); }
           root = screen(&th, &tk, taps);
@@ -168,14 +211,13 @@ fn run_ui() {
     let imgs: Vec<comp::Img> = Vec::new();
     kitdraw::draw(&root, &mut c, &imgs);
     unsafe {
-      var k = sw / 360;
-      let kh = sh / 640;
-      if kh < k { k = kh; }
-      if k < 1 { k = 1; }
+      // The canvas is a fixed 360x640 logical screen; present it scaled to the real surface, centred,
+      // aspect preserved. k and the origin are the ones the hit test above mapped through - one pair
+      // of numbers for the finger and the picture, so they cannot disagree.
       let dw = 360 * k;
       let dh = 640 * k;
       ruu_gfx_clear((th.bg / 65536) % 256, (th.bg / 256) % 256, th.bg % 256);
-      ruu_gfx_blit_rect((sw - dw) / 2, (sh - dh) / 2, dw, dh);
+      ruu_gfx_blit_rect(ox, oy, dw, dh);
       ruu_gfx_swap();
       ruu_gfx_sleep(16);
     }
