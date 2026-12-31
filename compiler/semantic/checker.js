@@ -1047,7 +1047,13 @@ export class Checker {
       }
       return;
     }
-    if (want.k === 'ref') return this.bindTvar(want.inner, got.k === 'ref' ? got.inner : got, map);
+    // EVERY LEADING REFERENCE IS PEELED, not just one, so a type variable inside `&Vec<T>` binds
+    // from an argument that arrives as `&&mut Vec<int64>`.
+    if (want.k === 'ref') {
+      let g = got;
+      while (g && g.k === 'ref') g = g.inner;
+      return this.bindTvar(want.inner, g, map);
+    }
     if (want.k === 'named' && want.kind === 'tvar') {
       if (!map.has(want.name)) map.set(want.name, got);
       return;
@@ -1119,7 +1125,20 @@ export class Checker {
       // A temporary such as core::clone(&v) can be read for this call too, even
       // though it has no place to borrow. Mutable parameters still need a place.
       if (params[i].k === 'ref' && !params[i].mut && this.fits(got[i], params[i].inner)) return;
-      if (!this.fits(got[i], params[i])) this.mismatch(params[i], got[i], a);
+      // A REFERENCE ARGUMENT IS DEREFERENCED UNTIL IT FITS, OR IT DOES NOT FIT. `&&mut Vec<int64>`
+      // reaches a parameter written `&Vec<T>`; the rule is stated once here rather than as a
+      // coercion for one call site. It stops at the first shape that fits, and it refuses - naming
+      // the parameter and the argument - when no depth of peeling fits, so "peel until it fits"
+      // never becomes "peel until it is accepted".
+      if (!this.fits(got[i], params[i])) {
+        let peeled = got[i];
+        let ok = false;
+        while (params[i].k === 'ref' && peeled && peeled.k === 'ref') {
+          peeled = peeled.inner;
+          if (this.fits(peeled, params[i].inner)) { ok = true; break; }
+        }
+        if (!ok) this.mismatch(params[i], got[i], a);
+      }
     });
     return this.substTvar(sig.ret, map, at);
   }

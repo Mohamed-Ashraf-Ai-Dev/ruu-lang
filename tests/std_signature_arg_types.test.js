@@ -27,3 +27,21 @@ test('the builtin len still takes a string', () => {
 test('binary::len refuses a string, as it did', () => {
   assert.deepEqual(codes(main('print(to_string(binary::len("ab")));')), ['E0200']);
 });
+
+// PEELING MUST NOT BECOME ACCEPTING. A reference argument is dereferenced until it fits the
+// parameter, and the two cases below are what stops that rule from becoming "peel until something
+// passes": a reference to a STRING does not fit `&Vec<T>` at any depth, and a reference to a
+// reference to a Vec does. The refusal has to name the parameter as written and the argument it was
+// given, or a reader cannot tell which of the two is wrong.
+test('a reference to a string is still refused, at any depth of peeling', () => {
+  assert.deepEqual(codes(main('let s = "abc"; let r = &s; var n = collections::len(r); print(to_string(n));')), ['E0200']);
+  const diags = checkSource(main('let s = "abc"; let r = &s; var n = collections::len(r); print(to_string(n));')).diagnostics;
+  const d = diags.find((x) => x.code === 'E0200');
+  assert.match(d.message, /&Vec<T>/, 'the refusal names the parameter as it was written');
+  assert.match(d.message, /string/, 'and the argument it was given');
+});
+
+test('a reference to a reference to a Vec is peeled and accepted', () => {
+  assert.deepEqual(codes(main('var v: Vec<int64> = Vec::new(); v.push(1); let r = &v; print(to_string(collections::len(r)));')), []);
+  assert.deepEqual(codes("fn f(v: &mut Vec<int64>) -> uint64 { let r = &v; return collections::len(r); }\nfn main() { var v: Vec<int64> = Vec::new(); v.push(1); print(to_string(f(&mut v))); }"), []);
+});
