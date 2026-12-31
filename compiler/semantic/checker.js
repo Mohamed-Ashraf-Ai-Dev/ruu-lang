@@ -1018,6 +1018,20 @@ export class Checker {
     return false;
   }
 
+  // Whether a type still carries an unresolved type variable. `collections::len("a")` binds no T,
+  // so its parameter became `&Vec<ERR>` and fits() accepts anything against ERR, which is how a
+  // string read a Vec header and printed 12641 on llvm and wasm while the interpreter refused it.
+  hasErr(t) {
+    if (!t || typeof t !== 'object') return false;
+    if (t.k === 'err') return true;
+    if (t.k === 'ref' || t.k === 'opt') return this.hasErr(t.inner);
+    if (t.k === 'array') return this.hasErr(t.elem);
+    if (t.k === 'tuple') return t.elems.some((x) => this.hasErr(x));
+    if (t.k === 'fn') return t.params.some((x) => this.hasErr(x)) || this.hasErr(t.ret);
+    if (t.k === 'named' && Array.isArray(t.args)) return t.args.some((x) => this.hasErr(x));
+    return false;
+  }
+
   // Splits a spelled-out instance `Vec<T>` into its base and parsed argument types.
   instanceParts(t) {
     const i = t.name.indexOf('<');
@@ -1097,6 +1111,9 @@ export class Checker {
     });
     e.args.forEach((a, i) => {
       if (params[i].k === 'err') return;
+      // A type variable the arguments never bound is not a match. The parameter is reported as it
+      // was WRITTEN (`&Vec<T>`), because that is the type the reader has to satisfy.
+      if (this.hasErr(params[i])) return this.mismatch(sig.params[i], got[i], a);
       if (this.borrowArg(e, i, params[i], got[i])) return;
       // Std adapters read the value behind shared borrows and never retain them.
       // A temporary such as core::clone(&v) can be read for this call too, even
