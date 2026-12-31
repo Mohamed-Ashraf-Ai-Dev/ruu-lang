@@ -20,6 +20,10 @@ fn main() -> Result<()> {
     if math::decimal_is_zero(d) { acc = acc + 1; }
     i += 1;
   }
-  print("done decimal-literal-arg {n} {acc}");
+  let check: decimal = math::decimal_add(1.25d, 2.5d);
+  var ok: int64 = 0;
+  if math::decimal_compare(check, 3.75d) == 0 { ok = 1; }
+  let shown: string = math::decimal_format(check);
+  print("done decimal-literal-arg {n} {acc} {ok} {shown}");
   return core::ok(());
 }

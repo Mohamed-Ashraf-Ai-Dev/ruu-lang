@@ -21,6 +21,13 @@ fn main() -> Result<()> {
     acc = acc + (v.len() as int64);
     i += 1;
   }
-  print("done decimal-vec-clear {n} {acc}");
+  var pv: Vec<decimal> = Vec::new();
+  pv.push(math::decimal_mul(1.5d, 2.25d));
+  let check: decimal = pv[0];
+  var ok: int64 = 0;
+  if math::decimal_compare(check, 3.375d) == 0 { ok = 1; }
+  let shown: string = math::decimal_format(check);
+  pv.clear();
+  print("done decimal-vec-clear {n} {acc} {ok} {shown}");
   return core::ok(());
 }
