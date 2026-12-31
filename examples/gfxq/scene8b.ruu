@@ -1,5 +1,5 @@
 // Seven drawing-quality cases in one picture, drawn by the copy an APK builds against
-// (engine/gpu/gfx.llvm.ruu) and read back through the same surface it draws into, so these are the
+// (engine/gpu/gfx.ruu) and read back through the same surface it draws into, so these are the
 // pixels the phone produces rather than a second renderer's idea of them.
 //
 // The source patterns below are generated procedurally rather than drawn into a scratch canvas. That

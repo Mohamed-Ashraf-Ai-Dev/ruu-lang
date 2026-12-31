@@ -16,7 +16,7 @@
 // its own items, its imports and nothing else.
 //
 // One module, one file per target: a module may ship an implementation per backend or
-// surface next to the portable file - gfx.llvm.ruu, gfx.wasm.ruu, gfx.js.ruu, gfx.canvas.ruu
+// surface next to the portable file - gfx.ruu, gfx.wasm.ruu, gfx.js.ruu, gfx.canvas.ruu
 // - and `import gfx;` reads the file for the backend being compiled for, falling back to
 // gfx.ruu. A plain file and a suffixed one are one module in two variants, not a duplicate;
 // two plain files, or two files with the same suffix, still are a duplicate (E0402).
@@ -229,7 +229,7 @@ class Loader {
       }
       if (found.length) break;
     }
-    // A duplicate is two files of the same kind: gfx.ruu next to gfx.llvm.ruu is one
+    // A duplicate is two files of the same kind: gfx.ruu next to gfx.ruu is one
     // module in two variants, gfx.ruu in two directories is a fork that must not resolve
     // by search order.
     const byCls = new Map();

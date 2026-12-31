@@ -1,16 +1,8 @@
+import gfx_seam;
 import pixelsink;
 
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // Android seam: gfx_fb.ruu with the pixel seam on the GLES framebuffer externs.
-extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
-extern "C" fn ruu_gfx_fb_new_canvas(w: int64, h: int64) -> int64;
-extern "C" fn ruu_gfx_fb_use(id: int64);
-extern "C" fn ruu_gfx_fb_fill(v: int64);
-extern "C" fn ruu_gfx_fb_get(x: int64, y: int64) -> int64;
-extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
-extern "C" fn ruu_gfx_fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
-extern "C" fn ruu_gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
-extern "C" fn ruu_gfx_blit_rect_filtered(x: int64, y: int64, w: int64, h: int64, linear: int64) -> int64;
 
 // A canvas owns a surface: new_canvas asks the seam for a new one and keeps its id, and every seam
 // call below selects that id first. So two canvases hold their own pixels, which they did not until
@@ -175,9 +167,9 @@ pub fn new_canvas(w: int32, h: int32) -> Canvas {
   // Canvases with handles remove the limitation: a handle per canvas in the seam and every px_* call
   // through it. Until then the honest statement is the one above, not a refusal.
   assert(w > 0 && h > 0 && w <= 8192 && h <= 8192);
-  let id = unsafe { ruu_gfx_fb_new_canvas(w as int64, h as int64) };
+  let id = unsafe { gfx_seam::fb_new_canvas(w as int64, h as int64) };
   assert(id > 0);
-  unsafe { ruu_gfx_fb_fill(255); }
+  unsafe { gfx_seam::fb_fill(255); }
   return Canvas { w: w, h: h, fb: id, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
 }
 
@@ -191,16 +183,16 @@ pub fn surface_probe(w: int32, h: int32) -> Canvas {
 pub fn px_get(c: &Canvas, x: int32, y: int32) -> uint32 {
   if c.fb == 0 { return 0; }
   if x < 0 || y < 0 || x >= c.w || y >= c.h { return 0; }
-  unsafe { ruu_gfx_fb_use(c.fb); }
-  return (unsafe { ruu_gfx_fb_get(x as int64, y as int64) }) as uint32;
+  unsafe { gfx_seam::fb_use(c.fb); }
+  return (unsafe { gfx_seam::fb_get(x as int64, y as int64) }) as uint32;
 }
 
 // Sets one pixel, inside the clip rectangle only.
 pub fn px_set(c: &mut Canvas, x: int32, y: int32, v: uint32) {
   if c.fb == 0 { return; }
   if x < c.cx0 || y < c.cy0 || x >= c.cx1 || y >= c.cy1 { return; }
-  unsafe { ruu_gfx_fb_use(c.fb); }
-  unsafe { ruu_gfx_fb_set(x as int64, y as int64, v as int64); }
+  unsafe { gfx_seam::fb_use(c.fb); }
+  unsafe { gfx_seam::fb_set(x as int64, y as int64, v as int64); }
 }
 
 // Fills the rectangle [x0, x1) x [y0, y1) with an opaque value, cut to the clip rectangle.
@@ -224,7 +216,7 @@ pub fn px_fill_rect(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, 
     return;
   }
   if c.fb == 0 { return; }
-  if e > a && f > b { unsafe { ruu_gfx_fb_use(c.fb); } unsafe { ruu_gfx_fb_rect(a as int64, b as int64, (e - a) as int64, (f - b) as int64, v as int64); } }
+  if e > a && f > b { unsafe { gfx_seam::fb_use(c.fb); } unsafe { gfx_seam::fb_rect(a as int64, b as int64, (e - a) as int64, (f - b) as int64, v as int64); } }
 }
 
 // ---- transforms ----
@@ -446,11 +438,11 @@ pub fn rotate_region_into(c: &mut Canvas, cx: int32, cy: int32, size: int32, cos
 // picture. Two names rather than one default that changed under existing apps.
 
 pub fn present_rect(x: int64, y: int64, w: int64, h: int64) -> int64 {
-  return (unsafe { ruu_gfx_blit_rect_filtered(x, y, w, h, 1) });
+  return (unsafe { gfx_seam::blit_rect_filtered(x, y, w, h, 1) });
 }
 
 pub fn present_rect_nearest(x: int64, y: int64, w: int64, h: int64) -> int64 {
-  return (unsafe { ruu_gfx_blit_rect_filtered(x, y, w, h, 0) });
+  return (unsafe { gfx_seam::blit_rect_filtered(x, y, w, h, 0) });
 }
 
 // ---- clipping ----
@@ -473,8 +465,8 @@ pub fn blend_span(c: &mut Canvas, x: int32, y: int32, len: int32, color: uint32)
     return;
   }
   if c.fb == 0 { return; }
-  unsafe { ruu_gfx_fb_use(c.fb); }
-  unsafe { ruu_gfx_fb_blend_span(xa as int64, y as int64, (xb - xa) as int64, color as int64); }
+  unsafe { gfx_seam::fb_use(c.fb); }
+  unsafe { gfx_seam::fb_blend_span(xa as int64, y as int64, (xb - xa) as int64, color as int64); }
 }
 
 pub fn set_clip(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32) {
@@ -552,8 +544,8 @@ pub fn plot(c: &mut Canvas, x: int32, y: int32, color: uint32, cover: uint32) {
     if cv == 0 { return; }
   }
   if c.fb == 0 { return; }
-  unsafe { ruu_gfx_fb_use(c.fb); }
-  unsafe { ruu_gfx_fb_set(x as int64, y as int64, blend((unsafe { ruu_gfx_fb_get(x as int64, y as int64) }) as uint32, color, cv) as int64); }
+  unsafe { gfx_seam::fb_use(c.fb); }
+  unsafe { gfx_seam::fb_set(x as int64, y as int64, blend((unsafe { gfx_seam::fb_get(x as int64, y as int64) }) as uint32, color, cv) as int64); }
 }
 
 pub fn clear(c: &mut Canvas, color: uint32) {
@@ -1015,13 +1007,13 @@ pub fn draw_text_centered(c: &mut Canvas, s: string, x: int32, y: int32, w: int3
 // A checksum of the whole buffer (position-sensitive, no overflow), for tests.
 pub fn checksum(c: &Canvas) -> uint64 {
   if c.fb == 0 { return 1; }
-  unsafe { ruu_gfx_fb_use(c.fb); }
+  unsafe { gfx_seam::fb_use(c.fb); }
   var h: uint64 = 1;
   var y: int32 = 0;
   while y < c.h {
     var x: int32 = 0;
     while x < c.w {
-      h = (h * 31 + ((unsafe { ruu_gfx_fb_get(x as int64, y as int64) }) as uint64)) % 4294967291;
+      h = (h * 31 + ((unsafe { gfx_seam::fb_get(x as int64, y as int64) }) as uint64)) % 4294967291;
       x += 1;
     }
     y += 1;
@@ -1032,7 +1024,7 @@ pub fn checksum(c: &Canvas) -> uint64 {
 // The buffer as an ASCII PPM (P3): look at it by converting to PNG.
 pub fn ppm(c: &Canvas) -> string {
   var rows: Vec<string> = Vec::new();
-  if c.fb != 0 { unsafe { ruu_gfx_fb_use(c.fb); } }
+  if c.fb != 0 { unsafe { gfx_seam::fb_use(c.fb); } }
   rows.push("P3");
   rows.push("{c.w} {c.h}");
   rows.push("255");
@@ -1041,7 +1033,7 @@ pub fn ppm(c: &Canvas) -> string {
     var cells: Vec<string> = Vec::new();
     var x: int32 = 0;
     while x < c.w {
-      let v = (unsafe { ruu_gfx_fb_get(x as int64, y as int64) }) as uint32;
+      let v = (unsafe { gfx_seam::fb_get(x as int64, y as int64) }) as uint32;
       cells.push("{red(v)} {green(v)} {blue(v)}");
       x += 1;
     }

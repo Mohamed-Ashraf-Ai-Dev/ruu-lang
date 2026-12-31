@@ -1,0 +1,23 @@
+// The same drawing through the compiled program on two backends: llvm (the C seam) and wasm (the JS
+// seam). No extern "C" of its own, so the only thing that can differ between the two runs is the seam.
+//
+// The sequence is the shape the seam gate uses - a fill, rects with one clipped on two edges, a
+// translucent span and an opaque one, a rounded rect, and a present - because one rect proves almost
+// nothing.
+import gfx;
+
+fn main() {
+  let W: int32 = 64;
+  let H: int32 = 48;
+  var c = gfx::new_canvas(W, H);
+  gfx::clear(&mut c, gfx::rgb(17, 34, 51));
+  gfx::fill_rect(&mut c, 4, 4, 20, 10, gfx::rgb(255, 255, 255));
+  gfx::fill_rect(&mut c, -5, 40, 30, 20, gfx::rgb(0, 255, 0));
+  gfx::blend_span(&mut c, 0, 2, 30, gfx::rgba(128, 64, 32, 192));
+  gfx::blend_span(&mut c, 50, 3, 30, gfx::rgba(128, 64, 32, 192));
+  gfx::blend_span(&mut c, 0, 4, 10, gfx::rgba(16, 32, 48, 255));
+  gfx::fill_round_rect(&mut c, 30, 12, 24, 18, 6, gfx::rgba(200, 120, 40, 160));
+  print("checksum=" + to_string(gfx::checksum(&c)));
+  let ok = gfx::present_rect_nearest(0, 0, W as int64, H as int64);
+  print("present=" + to_string(ok));
+}

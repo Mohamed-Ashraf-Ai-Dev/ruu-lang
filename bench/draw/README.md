@@ -12,7 +12,7 @@ ratio between two calls that touch the same pixels belongs to the language.
 The row that matters is `round_translucent` against `round_opaque`. The inside of a rounded rect is
 full cover at any alpha, so the two must cost the same per pixel. On 26 Dec 2026 they did not:
 `round_opaque` was 0 ms and `round_translucent` 13-14 ms on a 972x400 card, because the interior
-fast path in `engine/gpu/gfx.llvm.ruu` was gated on `alpha(color) == 255` and every translucent
+fast path in `engine/gpu/gfx.ruu` was gated on `alpha(color) == 255` and every translucent
 rounded rect - which is what every shadow layer is, since there is no blur primitive - ran the
 float64 distance field over the whole rectangle with a `plot()` per pixel. A six-layer shadow was
 84 ms; it is 3 ms. Nothing in the tree noticed for weeks.

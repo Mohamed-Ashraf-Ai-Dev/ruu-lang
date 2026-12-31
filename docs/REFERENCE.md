@@ -2234,7 +2234,7 @@ foo.ruu:3:29: error[E0404]: 'helper' is not exported by module 'foo'
 Rename the file (`foo_test.ruu`, `try_foo.ruu`) rather than changing the import.
 
 One module can have one file per target. Next to the portable `gfx.ruu`, a module may ship
-`gfx.llvm.ruu`, `gfx.wasm.ruu`, `gfx.js.ruu` (backend) and `gfx.canvas.ruu` (surface). `import
+`gfx.ruu`, `gfx.wasm.ruu`, `gfx.js.ruu` (backend) and `gfx.canvas.ruu` (surface). `import
 gfx;` reads the file for the backend the build is for, and for the surface its target draws on
 before that (`--target=html` draws on a canvas, so `gfx.canvas.ruu` wins over `gfx.wasm.ruu`),
 falling back to `gfx.ruu`. The recognised suffixes are `canvas`, `llvm`, `wasm`, `js` and

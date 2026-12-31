@@ -126,7 +126,7 @@ test('coverage on a curve is exact on the axes and short elsewhere by no more th
 test('the mutation the rule must catch: a ramp without its half-pixel is rejected', () => {
   const mod = join(dir, 'gpu-mutated');
   cpSync(join(root, 'engine/gpu'), mod, { recursive: true });
-  const gfx = join(mod, 'gfx.llvm.ruu');
+  const gfx = join(mod, 'gfx.ruu');
   const src = readFileSync(gfx, 'utf8');
   const from = '      var k = unit(outer - d + 0.5);';
   assert.equal(src.split(from).length - 1, 1, 'ring() is still the ramp this mutation targets');

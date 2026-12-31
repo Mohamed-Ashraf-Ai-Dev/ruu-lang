@@ -35,7 +35,7 @@ const DECLARED = [
   'apps/tools/visual-gate.mjs',
   'compiler/backend/fbrow/blend_row.h',
   'compiler/backend/vendor/sdl3/src/video/SDL_pixels.c',
-  'engine/gpu/gfx.llvm.ruu',
+  'engine/gpu/gfx.ruu',
   'examples/demo/kitweb/gfx.canvas.ruu',
   'examples/gfx/gfx.ruu',
   'examples/gfx/gfx_fb.ruu',
