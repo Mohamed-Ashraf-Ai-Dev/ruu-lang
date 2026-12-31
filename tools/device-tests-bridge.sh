@@ -167,6 +167,15 @@ skip() { # skip <what>: a verdict with a named reason, and the first reason is k
   CHECKS=$((CHECKS+1)); SKIPS=$((SKIPS+1)); say "SKIP  $*"
 }
 
+has_name() { # has_name <name> <text>: the name as a whole field, never as a substring
+  # A NAME IS A FIELD. work.txt lines are "<seq> <name> <when>" and a work_list answer is
+  # "<n> <id> <name> <id> <name> ...", so `device-test` is matched as a whole word. The old
+  # *device-test* match also matched device-test-periodic: on run 52851742197 it passed at 22:24:40
+  # on the periodic job while the one-shot job this stage exists to prove had never run and had never
+  # written a line, and the same substring made the "both jobs are listed" row pass with one of them.
+  printf '%s\n' "$2" | tr -s ' \t' '\n\n' | grep -qx -- "$1"
+}
+
 want() { # want <what> <substring> <got>
   # Three failures that read differently on purpose, because they send you to different places. "The
   # app answered nothing" is a wrapper or a launch; "the app answered the wrong thing" is the wrapper's
@@ -1079,11 +1088,17 @@ if want_check work; then
   lw=0
   while [ "$lw" -lt 20 ]; do
     a=$(req work_list)
-    case "$a" in *device-test*) break ;; esac
+    if has_name device-test "$a"; then break; fi
     sleep 1
     lw=$((lw+1))
   done
-  want "work: both jobs are listed" "device-test" "$a"
+  # BOTH, BY NAME. This row says both jobs are listed, so it asks for both: the substring match it
+  # used to carry passed on device-test-periodic alone, which is one job and not the pair.
+  if has_name device-test "$a" && has_name device-test-periodic "$a"; then
+    pass "work: both jobs are listed ($a)"
+  else
+    fail "work: both jobs are listed (wanted device-test and device-test-periodic, got '${a:-nothing}')"
+  fi
   # A schedule that answers ok and never runs is the failure this check exists for: wait for the
   # job to fire (5 s after the enqueue) and read the line the wrapper writes when it does.
   w=0
@@ -1091,12 +1106,13 @@ if want_check work; then
     sleep 2
     w=$((w+2))
     ran=$(get work.txt)
-    case "$ran" in *device-test*) break ;; esac
+    if has_name device-test "$ran"; then break; fi
   done
-  case "$ran" in
-    *device-test*) pass "work: the job actually fired and wrote work.txt ($ran)" ;;
-    *) fail "work: the job never fired in ${w}s, work.txt says '${ran:-nothing}'" ;;
-  esac
+  if has_name device-test "$ran"; then
+    pass "work: the job actually fired and wrote work.txt ($ran)"
+  else
+    fail "work: the job never fired in ${w}s, work.txt says '${ran:-nothing}'"
+  fi
   a=$(req work_cancel "device-test")
   want "work: cancel" "ok" "$a"
   no_shot work "the work calls answer over the channel and draw nothing, so the app's screen is not this stage's evidence"
