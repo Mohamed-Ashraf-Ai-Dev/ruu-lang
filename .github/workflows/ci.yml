@@ -35,6 +35,14 @@ on:
         # which silently shadowed the `|| 'examples/bridge-device'` fallback below it: a dispatch that
         # named no example tested examples/androidapi, so the fallback never ran.
         default: examples/bridge-device
+      # WHICH SCRIPTS THIS DISPATCH RUNS. Without this input a dispatch cannot name a script at all:
+      # workflow_dispatch ignores an input a workflow does not declare, so a dispatch that asked for
+      # the keyboard suite ran the ten-script battery instead and reported green with the keyboard
+      # row in none of it. Empty means the battery, which is what a main push runs.
+      device-test-scripts:
+        description: space separated device scripts this dispatch runs (empty = the whole battery)
+        required: false
+        default: ''
   # The full suite, once a night, so a slow or flaky test cannot hide behind a green push.
   schedule:
     - cron: '0 3 * * *'
@@ -2161,6 +2169,12 @@ jobs:
       # through the channel, so the default is the bridge demo (dev.ruu.androidapi), overridable per
       # dispatch with an example name or an examples/ path.
       DEVICE_TEST_EXAMPLE: ${{ inputs.device-test-example || 'examples/bridge-device' }}
+      # A NAMED SCRIPT NEEDS TWO THINGS, NOT ONE. Naming the script decides what runs; the example
+      # decides what the job installs before it runs, and a script pointed at an app that is not its
+      # own skips in one line. tools/ci-device-run.sh builds each script's own example, so the pair
+      # cannot disagree about the product, and a script that skips anyway now fails the run as a
+      # precondition instead of passing it.
+      DEVICE_TEST_SCRIPTS: ${{ inputs.device-test-scripts }}
     steps:
       - uses: actions/checkout@v4
 

@@ -213,6 +213,9 @@ function runFinish(state) {
     // zero case has its own test below.
     + `agg_checks=${state.checks === undefined ? 40 : state.checks}\n`
     + `nosummary=${JSON.stringify(state.nosummary || '')}\n`
+    // A script that skipped instead of running: zero assertions beside a skip, named by the runner.
+    // The keyboard suite did exactly this inside a dispatch that named it, and the run went green.
+    + `norun=${JSON.stringify(state.norun || '')}\n`
     // agg_fail is a parameter now, because the verdict has to be tested against a run whose
     // scripts all exited 0 while their assertions failed: that is the shape run 52901135588
     // printed, "checks=6 pass=4 fail=2", in a line that ended with the word GREEN.
@@ -271,6 +274,18 @@ test('a script that ran and reported no summary line is a precondition naming it
   assert.match(String(r.verdict), /^PRECONDITION no summary line from: device-tests-splash/);
 });
 
+// A SKIP IS NOT A PASS, IN A DISPATCH MOST OF ALL. The keyboard suite skips in one line when the
+// installed package is not dev.ruu.todoapp, which is what a dispatch that names the script and leaves
+// the example at the bridge demo produces: "== 0 assertions, 0 failed, 1 skipped" read as a green run
+// with no COMPARE line anywhere in it. Zero assertions beside a skip means the suite said "this is
+// not my app" and measured nothing, so the run is a precondition that names the script.
+test('a script that skipped instead of running is a precondition, not a green', () => {
+  const r = runFinish({ failed: 0, ran: 1, checks: 1, norun: ' device-tests-kbd.sh (this run is pointed at dev.ruu.bridgedevice, not dev.ruu.todoapp)' });
+  assert.equal(r.code, 2, `the run exited ${r.code}; a skip read as a pass is the defect this test exists for: ${r.out}`);
+  assert.match(String(r.verdict), /^PRECONDITION a script skipped instead of running/);
+  assert.match(String(r.verdict), /device-tests-kbd\.sh/);
+});
+
 test('a run that ran scripts and reported no checks is a precondition, not a green', () => {
   const r = runFinish({ failed: 0, ran: 2, checks: 0 });
   assert.equal(r.code, 2);
@@ -314,9 +329,13 @@ test('every device script in the tree is one the runner actually runs', () => {
   // subject is being fixed, and it joins the battery when it is green. Naming it here keeps the
   // guard rather than removing it: a script in NEITHER list still fails this test, a script in both
   // fails the assertion below, and a name here that is no longer in the tree fails the ghosts check.
-  const DISPATCH_ONLY = {
-    'tools/device-tests-kbd.sh': 'the inset probe: dispatched by name while the IME fix is being measured, and it joins the battery when it is green',
-  };
+  // EMPTY, AND THE MECHANISM STAYS. The keyboard probe was the one entry: dispatched by name while
+  // the IME fix was being measured, and it joins the battery when it is green. It is green - run
+  // 52907680540 closed with "5 assertions, 0 failed, 0 skipped, 1 unproven" and a COMPARE line
+  // h_down=2209 h_up=1326 h_back=2209 - so it is in the battery now, and an entry here would make
+  // the assertion below fail. A future script that must be dispatched before it is trusted goes
+  // back in this map with the reason, and this test keeps both directions honest.
+  const DISPATCH_ONLY = {};
   const missing = inTree.filter((f) => !listed.includes(f) && !DISPATCH_ONLY[f]);
   assert.deepEqual(missing, [], `device scripts in the tree that the runner never runs: ${missing.join(', ')}`);
   const inBoth = listed.filter((f) => DISPATCH_ONLY[f]);

@@ -1067,6 +1067,14 @@ fi
 if want_check work; then
   section "WorkManager: one wake, and the periodic minimum"
   start_app || fail "work: the app did not start"
+  # THIS STAGE CAPTURES ITS OWN LOGCAT. Run 52943580088 failed here and could not say whether the
+  # one-shot was never dispatched or dispatched and died, because the stage's evidence was the
+  # channel transcript and the "in front" probes and nothing from the app itself. The wrapper now
+  # logs "job-start" at entry and "job-failed" with the throwable; this window is what makes those
+  # lines exist in the artifact. The keyboard stage has the same gap and wants the same line.
+  "$ADB" logcat -c >/dev/null 2>&1 || true
+  "$ADB" logcat -s ruu:* >"$OUT/work-logcat.txt" 2>/dev/null &
+  work_logcat_pid=$!
   a=$(req work_enqueue "device-test|5000")
   case "$a" in
     *unknown_service*|*refused*|*no_job_scheduler*)
@@ -1086,9 +1094,10 @@ if want_check work; then
   # never lists its own work fails and says what it said.
   a=""
   lw=0
+  listed_once=0
   while [ "$lw" -lt 20 ]; do
     a=$(req work_list)
-    if has_name device-test "$a"; then break; fi
+    if has_name device-test "$a"; then listed_once=1; break; fi
     sleep 1
     lw=$((lw+1))
   done
@@ -1111,8 +1120,14 @@ if want_check work; then
   if has_name device-test "$ran"; then
     pass "work: the job actually fired and wrote work.txt ($ran)"
   else
-    fail "work: the job never fired in ${w}s, work.txt says '${ran:-nothing}'"
+    if [ "$listed_once" -eq 1 ]; then
+      fail "work: the job was listed and never fired in ${w}s, work.txt says '${ran:-nothing}' (logcat in $OUT/work-logcat.txt)"
+    else
+      fail "work: the job was never listed and never fired in ${w}s, work.txt says '${ran:-nothing}' (the periodic is listed, so the scheduler works; logcat in $OUT/work-logcat.txt)"
+    fi
   fi
+  kill "$work_logcat_pid" >/dev/null 2>&1 || true
+  wait "$work_logcat_pid" 2>/dev/null || true
   a=$(req work_cancel "device-test")
   want "work: cancel" "ok" "$a"
   no_shot work "the work calls answer over the channel and draw nothing, so the app's screen is not this stage's evidence"

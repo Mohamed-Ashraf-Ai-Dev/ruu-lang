@@ -45,7 +45,46 @@ final class Work {
         new ComponentName(c.getPackageName(), RuuJobService.class.getName()));
     b.setMinimumLatency(delayMs < 0 ? 0 : delayMs);
     b.setExtras(bundle(name));
-    return schedule(c, s, b, name);
+    String r = schedule(c, s, b, name);
+    if (!r.equals("ok")) return r;
+    // "ok" HAS TO MEAN SCHEDULED, NOT ACCEPTED. JobScheduler.schedule() answers RESULT_SUCCESS and
+    // the job can still be absent from getAllPendingJobs() a second later and never run: run
+    // 52943580088 scheduled a 5 s one-shot at 10:06:25, the first work_list at 10:06:26 held only
+    // the periodic created a second later, twenty more samples over 26 s never listed it, and it
+    // never fired. Nothing in that run could say whether the platform dropped it or it dispatched
+    // and died, because neither the enqueue nor the job's handler left a trace.
+    //
+    // So the enqueue now looks for its own job before it says ok: pending in the scheduler, or a
+    // line already in work.txt because it dispatched faster than this check. If neither within
+    // 1.5 s, the answer is an error that names the name, and the failure lands at the call that
+    // lied instead of 26 seconds later in a check about something else.
+    for (int i = 0; i < 15; i++) {
+      if (pending(s, name) || inWorkFile(c, name)) return "ok";
+      try { Thread.sleep(100); } catch (InterruptedException ignored) { }
+    }
+    return "error not_listed " + name;
+  }
+
+  // Is this name in the scheduler right now? A job that is RUNNING is not pending, which is why the
+  // enqueue also accepts a line in work.txt as proof it exists.
+  private static boolean pending(JobScheduler s, String name) {
+    int id = idOf(name);
+    try {
+      for (JobInfo j : s.getAllPendingJobs()) if (j.getId() == id) return true;
+    } catch (Throwable ignored) { }
+    return false;
+  }
+
+  private static boolean inWorkFile(Context c, String name) {
+    try {
+      String t = read(new File(c.getFilesDir(), FILE));
+      String[] lines = t.split("\n");
+      for (int i = 0; i < lines.length; i++) {
+        String[] f = lines[i].trim().split(" ", 3);
+        if (f.length >= 2 && f[1].equals(name)) return true;
+      }
+    } catch (Throwable ignored) { }
+    return false;
   }
 
   // "periodic|<name>|<minutes>": every N minutes, minimum 15. A smaller N is refused by name
@@ -99,14 +138,25 @@ final class Work {
     JobScheduler s = js(c);
     if (s == null) return "error no_job_scheduler";
     StringBuilder out = new StringBuilder();
-    for (JobInfo j : s.getAllPendingJobs()) {
+    // ONE READ, because the count and the list have to describe the same moment. This used to call
+    // getAllPendingJobs() twice - once to build the list, once for the count it prints first - so a
+    // job that fired between the two calls gave a count that disagreed with its own list in the same
+    // sentence. Small, and the same class as everything this file exists to stop: an instrument
+    // reporting two facts from two different moments as if they were one.
+    java.util.List<JobInfo> jobs;
+    try {
+      jobs = s.getAllPendingJobs();
+    } catch (Throwable t) {
+      return "error " + t.getClass().getSimpleName() + " " + t.getMessage();
+    }
+    for (JobInfo j : jobs) {
       if (out.length() > 0) out.append(' ');
       String n = j.getExtras() == null ? "" : j.getExtras().getString("name", "");
       out.append(j.getId()).append(' ').append(n.length() == 0 ? "?" : n);
     }
     // Always a count first: "0 none" and "2 7101 devtest ..." cannot be confused, and a list call
     // that answers nothing at all is the one answer a program cannot act on.
-    int n = s.getAllPendingJobs().size();
+    int n = jobs.size();
     return n + " " + (out.length() == 0 ? "none" : out.toString());
   }
 
