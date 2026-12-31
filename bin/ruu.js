@@ -416,7 +416,7 @@ function moduleRootFlags() {
   return out;
 }
 
-// What this invocation compiles for: a module may ship gfx.llvm.ruu, gfx.wasm.ruu,
+// What this invocation compiles for: a module may ship gfx.ruu, gfx.wasm.ruu,
 // gfx.canvas.ruu and a portable gfx.ruu, and the loader reads the file for this build.
 // `run`, `check` and `test` execute in the interpreter, so that is their backend; `build`
 // defaults to js, as the build path does. --target=html draws on a canvas.

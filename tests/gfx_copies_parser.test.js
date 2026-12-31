@@ -98,7 +98,7 @@ test('a one-line function is one function, and the next one is not swallowed', (
 test('the real drawing code still parses: every copy yields the same body for a shared function', () => {
   const ref = functions('examples/gfx/gfx.ruu');
   assert.ok(ref.has('blend'), 'the reference parses');
-  for (const copy of ['engine/gpu/gfx.llvm.ruu', 'examples/demo/kitweb/gfx.canvas.ruu', 'examples/gfx/gfx_fb.ruu']) {
+  for (const copy of ['engine/gpu/gfx.ruu', 'examples/demo/kitweb/gfx.canvas.ruu', 'examples/gfx/gfx_fb.ruu']) {
     assert.equal(functions(copy).get('blend'), ref.get('blend'), `${copy}: blend is the same body`);
   }
 });

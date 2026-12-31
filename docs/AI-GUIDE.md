@@ -228,6 +228,29 @@ The device canvas modules (`gfx`, `gl`, `gl2d`, `gl3d`, `touch`, `scene`, `tween
 and `engine/gpu` is not part of the npm package, so point `--module-root` or `"modules"` at your
 checkout; the CPU canvas in `examples/gfx` does ship with the package.
 
+### Porting a host for a seam
+
+A module that reaches the platform through `extern "C"` cannot run on `js` or `wasm`, which call no C
+libraries. The shape that works is one backend-neutral module plus a per-backend seam submodule: `gfx.ruu`
+holds the drawing and `gfx_seam.llvm.ruu` declares the nine platform functions as `extern "C"`, while
+`gfx_seam.js.ruu` and `gfx_seam.wasm.ruu` declare the same nine as `extern "js"` and reach one JS host
+(`compiler/backend/gfx_host.js`). Both web backends share that host - the js backend binds its functions on
+`globalThis.ruuHost` and `wasm_host.js` turns the same names into wasm imports - so it is one seam with two
+spellings, not two seams.
+
+Two things cost an hour each the first time, and both are silent until they are not:
+
+- **`int64` is a `BigInt` on wasm and a number on js.** Every function whose signature says `int64`
+  receives a `BigInt` in a wasm host, so `v >> 24` throws `Cannot mix BigInt and other types` on the first
+  call. Convert at the top of each host function; the ABI types are the host's contract.
+- **A C `>> 32` on an `int64` is not a JS `>>> 32`.** `>>>` truncates to 32 bits before shifting, so the top
+  byte is lost and the picture still looks plausible. Divide by 4294967296 instead, with a comment saying
+  why. This was the only difference between two seams on their first comparison, and it showed up at pixel 0.
+
+And when you compare a port against the original, compare RGBA, not a PPM: a PPM has no alpha channel, so a
+present that writes alpha 254 instead of 255 passes a PPM comparison - it did, twice, before the dump carried
+four channels.
+
 Conventions that surprise people:
 
 - `print(x)` prints a line and takes a string; convert with `to_string(...)`.

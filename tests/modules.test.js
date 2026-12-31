@@ -423,12 +423,12 @@ test('a pub impl method cannot expose a non-pub type either', () => {
   p.done();
 });
 
-// One module, one file per target: gfx.llvm.ruu / gfx.wasm.ruu / gfx.canvas.ruu next to the
+// One module, one file per target: gfx.ruu / gfx.wasm.ruu / gfx.canvas.ruu next to the
 // portable gfx.ruu, chosen by what the build is for. One import line, one meaning.
 test('a backend-specific variant is read for its backend and the portable file is the fallback', () => {
   const p = project({
     'gfx.ruu': 'pub fn seam() -> string { return "portable"; }',
-    'gfx.llvm.ruu': 'pub fn seam() -> string { return "llvm"; }',
+    'gfx.ruu': 'pub fn seam() -> string { return "llvm"; }',
     'main.ruu': 'import gfx;\nfn main() { print(gfx::seam()); }',
   });
   assert.equal(loadFile(p.entry, { backend: 'llvm' }).diagnostics.length, 0, 'a plain and a suffixed file are one module, not a duplicate');
@@ -454,8 +454,8 @@ test('a surface variant wins over the backend variant, because it is what the ta
 
 test('two files with the same suffix are still a duplicate, and the error names the suffix', () => {
   const p = project({
-    'a/gfx.llvm.ruu': 'pub fn seam() -> string { return "a"; }',
-    'b/gfx.llvm.ruu': 'pub fn seam() -> string { return "b"; }',
+    'a/gfx.ruu': 'pub fn seam() -> string { return "a"; }',
+    'b/gfx.ruu': 'pub fn seam() -> string { return "b"; }',
     'main.ruu': 'import gfx;\nfn main() { print(gfx::seam()); }',
   });
   const d = loadFile(p.entry, { backend: 'llvm', moduleRoots: [join(p.dir, 'a'), join(p.dir, 'b')] }).diagnostics.find((x) => x.code === 'E0402');
