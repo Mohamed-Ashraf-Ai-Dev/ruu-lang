@@ -3336,7 +3336,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       step("window flags=0x" + Integer.toHexString(lp.flags) + " softInputMode=0x" + Integer.toHexString(lp.softInputMode)
         + " sdk=" + android.os.Build.VERSION.SDK_INT + " fullbleed=" + (bleed ? 1 : 0));
     } catch (Throwable t) { step("window facts unreadable: " + t); }
-    root.setOnApplyWindowInsetsListener((v, wi) -> {
+    View.OnApplyWindowInsetsListener insetsListener = (v, wi) -> {
       // THE FIRST LINE OF THE LISTENER, BEFORE ANY READ THAT CAN THROW. Two readings are consistent
       // with the artifact of run 52901135588 and they need different fixes: the listener is never
       // invoked (no line here at all), or it is invoked and something below throws before the
@@ -3375,11 +3375,55 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         + " imeVisible=" + (android.os.Build.VERSION.SDK_INT >= 30
             ? String.valueOf(wi.isVisible(android.view.WindowInsets.Type.ime())) : "n/a"));
       insL = l; insT = t; insR = r; insB = b; insIme = ime;
-      if (!bleed) v.setPadding(l, t, r, padB); else v.setPadding(0, 0, 0, 0);
+      // THE PADDING GOES ON root WHATEVER VIEW RECEIVED THE DISPATCH. If the listener ends up
+      // registered on more than one view in the chain, a dispatch to each must not pad twice: one
+      // target, one padding.
+      if (!bleed) root.setPadding(l, t, r, padB); else root.setPadding(0, 0, 0, 0);
       step("insets l=" + l + " t=" + t + " r=" + r + " b=" + b + " ime=" + ime
         + (bleed ? " (full bleed: not applied)" : " applied as padding bottom=" + padB));
       return wi;
-    });
+    };
+    root.setOnApplyWindowInsetsListener(insetsListener);
+    // AND THE SAME LISTENER ON THE CONTENT PARENT, BECAUSE root's WAS NEVER ENTERED. Run 52903814489
+    // showed the hierarchy live and attached on every sample (shown=1 vis=0 decorAttached=1
+    // vtoAlive=1 attached=1 hasWindow=1), the window carrying ime=0,0,0,883 with the keyboard up,
+    // and not one line from this listener - with requestApplyInsets called right after registration.
+    // Two views can answer which one the window actually dispatches to: whichever fires prints its
+    // own identity, and the padding lands on root either way, so a dispatch to either produces one
+    // padding and the log names the view that received it.
+    try {
+      View cv = findViewById(android.R.id.content);
+      // ViewGroup is not imported in this file, and the first build of this patch failed to compile
+      // on exactly that: "cannot find symbol: class ViewGroup" at these two lines. Qualified rather
+      // than imported, which is how this file already refers to View in the lines below.
+      if (cv instanceof android.view.ViewGroup && cv != root) {
+        ((android.view.ViewGroup) cv).setOnApplyWindowInsetsListener(insetsListener);
+        step("inset listener also registered on the content parent view=" + System.identityHashCode(cv));
+      } else {
+        step("inset listener NOT registered on a content parent (found " + (cv == null ? "none" : cv.getClass().getName()) + ")");
+      }
+    } catch (Throwable t) { step("inset listener content-parent registration failed: " + t); }
+    // THE HIERARCHY ITSELF, IN THE SAME LOG. If neither entry line appears the next question is the
+    // decor, and asking it in a second run costs a run. This line prints the chain from root upward
+    // with an identity per view, and root.getRootView()'s identity and class - so "which view does
+    // the window dispatch to" can be answered from one log, whichever view answers.
+    try {
+      StringBuilder chain = new StringBuilder();
+      android.view.View p = root;
+      int depth = 0;
+      while (p != null && depth < 12) {
+        if (depth > 0) chain.append(" < ");
+        chain.append(System.identityHashCode(p)).append(':').append(p.getClass().getSimpleName());
+        android.view.ViewParent vp = p.getParent();
+        p = (vp instanceof android.view.View) ? (android.view.View) vp : null;
+        depth++;
+      }
+      android.view.View rv = root.getRootView();
+      step("inset hierarchy: root=" + System.identityHashCode(root)
+        + " rootView=" + (rv == null ? -1 : System.identityHashCode(rv))
+        + " rootViewClass=" + (rv == null ? "null" : rv.getClass().getName())
+        + " chain=" + chain);
+    } catch (Throwable t) { step("inset hierarchy unreadable: " + t); }
     sv.addOnLayoutChangeListener((v, a, b2, c, d, e, f, g, h) -> publishScreen(root, sv, bleed));
     // WAS THE LISTENER EVER ARMED? A listener on a view that is not attached to a window receives
     // nothing, and the failure looks exactly like a device that never changes its insets: no error,
