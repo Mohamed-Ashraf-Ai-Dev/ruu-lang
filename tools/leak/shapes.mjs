@@ -28,6 +28,10 @@ const ownershipQuestionAcc = (n) => digitSum(n) + 7 * n;
 export const ECHO_ONLY_ROWS = ['once-at-module-scope', 'generic-field-literal-box', 'generic-field-local-bound-box', 'struct-vec-field-integration-nested', 'callee-local-string'];
 const echoOnly = 'echo-only: the fixture prints "done <name> <n>" and nothing computed from n, so a declared answer would be the echo itself - no stronger than the done-plus-last-arg check already in the tool';
 
+// skipOn: the backends this row cannot run on, because its fixture links a C shim with --link and only
+// the llvm backend links. A row that cannot run on a backend it does not name is a failure: a skip the
+// table did not declare is the shape that let 134 js and wasm cells never measure anything under a
+// green. Two rows carry it, both for that reason.
 export const SHAPES = [
   // EVERY ROW IS MEASURED AT AN n WHERE THE PEAK-RSS WITNESS CAN RESOLVE A LEAK. One page of RSS swing
   // is PAGE_SWING_BYTES (tools/leak/verdict.mjs), so a row's witness resolution is that page over its
@@ -102,11 +106,11 @@ export const SHAPES = [
   { shape: 'holders-source-first', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/holders.ruu', args: (k) => ['source-first', String(k)], ranAnswer: (k) => `done source-first ${k} ${3 * k}`, what: 'a Vec<Tag> whose source string outlives the push (measured 1 block / 32 B per iteration)' },
   { shape: 'holders-copy-first', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/holders.ruu', args: (k) => ['copy-first', String(k)], ranAnswer: (k) => `done copy-first ${k} ${7 * k}`, what: 'the same, with the copy holder dying first (measured 1 block / 32 B per iteration)' },
   { shape: 'mixed-push', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/mixed_push.ruu', args: (k) => ['x', String(k)], ranAnswer: (k) => `done mixed ${k} ${2 * k + 4}`, what: 'a mixed holder shape (measured 1 block / 32 B per iteration)' },
-  { shape: 'copy-count-shared', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/copy_count.ruu', args: (k) => ['shared', String(k), '1'], ranAnswer: (k) => `done shared ${k} 1 ${4 * k}`, what: 'a shared holder counted per read (measured 1 block / 32 B per iteration)' },
+  { shape: 'copy-count-shared', skipOn: ['js', 'wasm'], kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 0.9, floor: 30, src: 'examples/leak/copy_count.ruu', args: (k) => ['shared', String(k), '1'], ranAnswer: (k) => `done shared ${k} 1 ${4 * k}`, what: 'a shared holder counted per read (measured 1 block / 32 B per iteration)' },
   // rebind_push leaks at TWICE the slope of the others, 2 blocks and 64 B per iteration, and that is
   // the expected signature rather than an anomaly: it is the shape that rebinds the source after the
   // push, so it touches two payloads per iteration.
-  { shape: 'rebind-push', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 1.8, floor: 60, src: 'examples/leak/rebind_push.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done rebind ${k} ${2 * k}`, what: 'a holder that rebinds the source after the push (measured 2 blocks / 64 B per iteration)' },
+  { shape: 'rebind-push', skipOn: ['js', 'wasm'], kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 1.8, floor: 60, src: 'examples/leak/rebind_push.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done rebind ${k} ${2 * k}`, what: 'a holder that rebinds the source after the push (measured 2 blocks / 64 B per iteration)' },
   // THREE ROWS WHOSE FIXTURES CAME INTO THE REPO ON 25 DEC, and the decomposition they belong to.
   //
   // THE RETURNED-STRUCT DECOMPOSITION, four points, each one a file in this directory and each one

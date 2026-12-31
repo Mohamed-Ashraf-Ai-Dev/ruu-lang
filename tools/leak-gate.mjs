@@ -181,7 +181,10 @@ if (doc) {
   const judged = (r) => (r.instrument === 'exact counter' ? 'exact counter'
     : r.backend === 'llvm' ? 'NONE (the counter could not measure this row)' : String(r.instrument || 'peak RSS (node heap)'));
   const verdictOf = (r) => {
-    if (r.error) return `SKIPPED: ${String(r.error).slice(0, 160)}`;
+    // A ROW THAT DECLARED IT CANNOT RUN ON THIS BACKEND IS NOT A SKIP. The tool marks those rows
+    // `declared` and refuses any skip the table did not name; this line says which kind it is looking
+    // at, so a declared one is not read as a measurement that went missing.
+    if (r.error) return r.declared ? `NOT ON THIS BACKEND (declared): ${String(r.error).slice(0, 140)}` : `SKIPPED: ${String(r.error).slice(0, 160)}`;
     if (r.backend !== 'llvm') return 'upper bound (node GC), not a verdict';
     if (r.instrument !== 'exact counter' || typeof r.blocksPer !== 'number') {
       // A saturated counter is not a missing measurement, it is a measurement that says it is void.
@@ -199,7 +202,7 @@ if (doc) {
   }
 
   if (informational) {
-    const skipped = rows.filter((r) => r.error);
+    const skipped = rows.filter((r) => r.error && !r.declared);
     const over = rows.filter((r) => r.expect === 'freed' && typeof r.perIter === 'number' && r.perIter > (doc.threshold ?? BAR));
     info(`informational: ${rows.length} of ${EXPECTED.length} shapes reported${skipped.length ? `, ${skipped.length} did not run (${skipped.map((r) => r.shape).join(', ')})` : ''}${over.length ? `, ${over.length} over the bar (${over.map((r) => r.shape).join(', ')})` : ''}`);
     info('these rows are node peak RSS, an upper bound the tool never passes or fails: they are information, and the llvm leg is the verdict');
@@ -211,7 +214,7 @@ if (doc) {
     else fail('bar', `the log says threshold=${doc.threshold}, and the agreed bar is ${BAR} B/iteration`);
 
     // 2. nothing skipped
-    const skipped = rows.filter((r) => r.error);
+    const skipped = rows.filter((r) => r.error && !r.declared);
     if (skipped.length === 0) ok('no skipped shape', `${rows.length} rows all measured`);
     else fail('no skipped shape', `${skipped.length} of ${rows.length} did not measure: ${skipped.map((r) => `${r.shape} (${String(r.error).slice(0, 120)})`).join('; ')}`);
 
