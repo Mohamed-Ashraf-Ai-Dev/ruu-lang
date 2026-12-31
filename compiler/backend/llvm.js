@@ -11346,7 +11346,16 @@ class FnGen {
       if (!arr.ty || arr.ty.k !== 'array') throw new UnsupportedByBackend('llvm', s.iter, 'for over this value is not in the llvm backend yet');
       const elTy = arr.ty.elem;
       const lty = this.g.ltyChecked(elTy, s, 'the array element');
-      const len = Number(arr.ty.len);
+      // A window's length is a value, not a type fact: reading it out of the type gives 0, so the
+      // loop's first test was `icmp ult i64 %iv, 0`, the body never ran, and `for x in xs` over a
+      // `[int64]` parameter returned the initial value on this backend while the interpreter and js
+      // returned the sum. The length is in the frame as %n_<param>, the same fact checkedIndex uses
+      // one arm over. A window that is not a parameter has no length here and is refused, as before.
+      const winLen = this.windowLenOf(s.iter);
+      if (winLen === null && (arr.ty.len === null || arr.ty.len === undefined)) {
+        throw new UnsupportedByBackend('llvm', s.iter, 'for over a window that is not a parameter of this function is not in the llvm backend yet');
+      }
+      const len = winLen ?? `${Number(arr.ty.len)}`;
       // Same rule as the Vec loop below: a body that can write to the array walks a copy.
       let snappedArr = false;
       if (!(s.iter.type === 'Path' && s.iter.segments.length === 1 && !mentionsName(s.iter.segments[0], s.body) && this.iterIsPrivateLocal(s.iter.segments[0]))) {
