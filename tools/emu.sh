@@ -755,6 +755,13 @@ arabic_stage() {
   fi
   # The picture this stage paints, best effort. A screencap that fails is logged and the stage
   # carries on: a missing screenshot is not a failing assertion about Arabic.
+  #
+  # IF THIS STAGE EVER ADOPTS png_ok, KNOW WHAT IT BUYS. png_ok rejects a file that will not decode
+  # and a frame that is one single colour, and that is all: its own docstring says a usable
+  # screenshot is one with at least two distinct pixel values, so a status bar over an empty surface
+  # passes it, and so does a launcher frame or a crash dialog. The other stages run it because a
+  # blank capture there was a step that passed on nothing. Here it would buy "not a blank file" and
+  # would not buy "the app drew" - that is a content check, and it is a different instrument.
   if ! adb exec-out screencap -p > "$SHOTS/arabic.png" 2>/dev/null || [ ! -s "$SHOTS/arabic.png" ]; then
     rm -f "$SHOTS/arabic.png"
     echo "arabic: screencap produced no file; the stage has no picture and the assertions are unaffected" | tee -a "$SHOTS/taps.txt"
