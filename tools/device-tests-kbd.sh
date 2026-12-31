@@ -221,20 +221,31 @@ nd=$(grep -c 'inset dispatch' "$SHOTS/logcat-ruu.txt" 2>/dev/null || true)
 say "DISPATCHES: ${nd:-0} inset dispatch line(s) in logcat-ruu.txt"
 grep 'inset dispatch' "$SHOTS/logcat-ruu.txt" 2>/dev/null | tail -6 | sed 's/^/  /' | while read -r line; do say "$line"; done
 grep 'window flags=' "$SHOTS/logcat-ruu.txt" 2>/dev/null | tail -1 | sed 's/^/  /' | while read -r line; do say "$line"; done
-# THE MECHANISM THE WRAPPER ACTUALLY USES, ASSERTED. The dispatch lines above stay an observation,
-# because they cannot be an assertion: the string does not exist in this build and the listener that
-# would write it is never entered. The IME reaches the surface through the sampler, whose own line
-# says the value was APPLIED rather than merely read. A build that publishes an IME height and never
-# logs an applied value has the field without the fix; a build that publishes neither predates the
-# path entirely, and that is UNPROVEN with the reason rather than a pass.
+# THE MECHANISM THE WRAPPER ACTUALLY USES, ASSERTED. The IME reaches the surface through the read path,
+# whose own line says the value was APPLIED rather than merely read. A build that publishes an IME
+# height and never logs an applied value has the field without the fix; a build that publishes neither
+# predates the path entirely, and that is a failure with the reason rather than a pass.
+#
+# THE VALUE TO JUDGE IS THE ONE APPLIED WHILE THE KEYBOARD WAS UP, NOT THE LAST ONE IN THE LOG. This
+# check used to read `tail -1` and it failed a run for the right reason in the wrong place: the wrapper
+# logs one line per CHANGE, so the last line is the return to zero when the keyboard hides (run
+# 53038233940, "APPLY: last applied IME value=0" with the field published as 883 and the surface
+# correctly shrunk to 1326). A check that reads the last value asks the keyboard-down state whether the
+# keyboard-up state was applied. The largest applied value is the one that answers it, and it must equal
+# the height the build publishes while the keyboard is up.
 apply_last=$(grep -o 'ime applied from read: ime=[0-9]*' "$SHOTS/logcat-ruu.txt" 2>/dev/null | tail -1 | sed 's/.*ime=//')
-say "APPLY: last applied IME value=${apply_last:-none}"
+apply_max=$(grep -o 'ime applied from read: ime=[0-9]*' "$SHOTS/logcat-ruu.txt" 2>/dev/null | sed 's/.*ime=//' | sort -n | tail -1)
+say "APPLY: last applied IME value=${apply_last:-none} max applied IME value=${apply_max:-none} published IME field=${ime_field:-absent}"
 case "$ime_state" in
   PRESENT-AND-POSITIVE)
-    if [ -n "$apply_last" ] && [ "$apply_last" -gt 0 ] 2>/dev/null; then
-      pass "the wrapper applied the IME from the read path (ime=$apply_last)"
+    if [ -n "$apply_max" ] && [ "$apply_max" -gt 0 ] 2>/dev/null; then
+      if [ "$apply_max" = "$ime_field" ]; then
+        pass "the wrapper applied the IME height it publishes (ime=$apply_max) while the keyboard was up"
+      else
+        fail "the wrapper applied an IME height of $apply_max but publishes $ime_field: the value it acts on is not the value it reports"
+      fi
     else
-      fail "this build publishes an IME height of $ime_field but never logged an applied value: the field is published without being applied to the surface"
+      fail "this build publishes an IME height of $ime_field but never logged an applied value above zero: the field is published without being applied to the surface"
     fi ;;
   *)
     fail "this build publishes no IME height and logs no applied value, so it cannot keep any app's controls out of the keyboard: the read-and-apply path is absent from it, not unmeasured" ;;
