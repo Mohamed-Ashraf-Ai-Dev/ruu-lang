@@ -1,0 +1,11 @@
+var kept: string = "";
+fn len2(s: string) -> int64 { kept = s; return 0; }
+fn take(s: string) { let r = len2(s); }
+fn main() -> Result<()> {
+  {
+    let t = "a" + to_string(1);
+    take(t);
+  }
+  print("k=[" + kept + "]");
+  return core::ok(());
+}
