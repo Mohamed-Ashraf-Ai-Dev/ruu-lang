@@ -504,6 +504,13 @@ for s in $battery; do
     # edge-to-edge (fullscreen in ruu.json), which is the case where the IME does not resize the
     # window and the surface has to be padded by the wrapper instead.
     device-tests-kbd.sh) script_example="examples/todo-app"; script_timeout=600 ;;
+    # THE BIOMETRIC ROW AND ITS ENROLLED TWIN. Both drive examples/biokey-probe; the enrolled one is
+    # the same script with RUU_BIOMETRIC_ENROLL=1 exported, because the ask needs a file to live in
+    # rather than a dispatch input. Without these two lines the loop hands either script the package
+    # the job installed, the script skips for the wrong package, and with this tree's rule that skip
+    # is a PRECONDITION - so the entry is what makes a dispatch of the row measure anything.
+    device-tests-biokey.sh) script_example="examples/biokey-probe"; script_timeout=600 ;;
+    device-tests-biokey-enrolled.sh) script_example="examples/biokey-probe"; script_timeout=600 ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"

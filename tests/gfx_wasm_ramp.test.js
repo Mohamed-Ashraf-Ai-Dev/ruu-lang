@@ -86,9 +86,25 @@ async function runPage(file, { deadlineMs = 120000, startMs = 60000 } = {}) {
       const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
       return r.result && r.result.result ? r.result.result.value : undefined;
     };
-    // The page has no ready marker: its Run button is what starts the program, so the click is the
-    // first measurement - a page without the button is a page this test cannot drive at all.
-    const clicked = await evaluate(`(() => { const b = document.getElementById('run'); if (!b) return false; b.click(); return true; })()`);
+    // THE CLICK HAS TO WAIT FOR THE BUTTON, and this is the defect the two 122-second failures on
+    // 31 December were: run 52960892757's lane 2 at 12:20 and run 52967175944's lane 2 at 13:08 both
+    // reported `NOT MEASURED: the page never reached run-finished` with boot record
+    // "script-start | compile-start | compiled" AND `clicked false` in the same sentence. The page
+    // attaches its click listener at the END of its script, and this connection is ready before that
+    // script has necessarily run - so the click found no button, returned false, and nothing ever
+    // started the program. The page then sat at "compiled" for the full 120-second deadline, which
+    // reads as a hung page and was a page nobody asked to run.
+    //
+    // So: poll for a clickable button, click it, and confirm the click. If the page never offers one,
+    // say that in its own words instead of waiting out a deadline for a stage that cannot come.
+    let clicked = false;
+    const clickDeadline = Date.now() + startMs;
+    while (Date.now() < clickDeadline) {
+      clicked = await evaluate(`(() => { const b = document.getElementById('run'); if (!b || b.disabled) return false; b.click(); return true; })()`);
+      if (clicked) break;
+      await sleep(25);
+    }
+    if (!clicked) return { boot: '', text: '', stderr, clicked: false, why: `the page never offered a clickable Run button within ${startMs} ms, so nothing was ever asked to run` };
     const read = `JSON.stringify({ boot: (document.body && document.body.dataset.boot) || '', text: ((document.getElementById('out') || {}).textContent) || '' })`;
     const deadline = Date.now() + deadlineMs;
     let state = { boot: '', text: '' };

@@ -335,7 +335,14 @@ test('every device script in the tree is one the runner actually runs', () => {
   // h_down=2209 h_up=1326 h_back=2209 - so it is in the battery now, and an entry here would make
   // the assertion below fail. A future script that must be dispatched before it is trusted goes
   // back in this map with the reason, and this test keeps both directions honest.
-  const DISPATCH_ONLY = {};
+  const DISPATCH_ONLY = {
+    // The biometric row and its enrolled twin: dispatched by name, alongside the bridge script, in an
+    // emulator run that was already happening for something else. They are not in the battery because
+    // their subject is a keystore that needs a fingerprint enrolled first, and a row that cannot be
+    // measured on every push belongs in a dispatch rather than in a battery that then reds for it.
+    'tools/device-tests-biokey.sh': 'the biometric key row: needs an enrolled fingerprint, dispatched by name next to the bridge script',
+    'tools/device-tests-biokey-enrolled.sh': 'the same row with RUU_BIOMETRIC_ENROLL=1, the twin that exercises enrolment',
+  };
   const missing = inTree.filter((f) => !listed.includes(f) && !DISPATCH_ONLY[f]);
   assert.deepEqual(missing, [], `device scripts in the tree that the runner never runs: ${missing.join(', ')}`);
   const inBoth = listed.filter((f) => DISPATCH_ONLY[f]);
