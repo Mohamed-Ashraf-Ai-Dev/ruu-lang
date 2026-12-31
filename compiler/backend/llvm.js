@@ -11843,6 +11843,23 @@ class FnGen {
       this.br(join);
       this.startBlock(join);
     }
+    // A MODULE VAR HAS NO DEPTH, SO IT CAN NEVER BE SHOWN TO DIE FIRST. Every rule above that copies
+    // a borrowed block asks diesBefore, and diesBefore answers false before it looks at the source
+    // when the destination has no depth - which a module var never has. So `kept = xs[0]` stored the
+    // element's own pointer, and the element free that 4ba793a added released it under the store:
+    // measured on 2b194165 with one pushed string, the store and then clear(), three runs printed
+    // `kept=[<garbage>]` where the interpreter printed `kept=[v=7]`, and the same store with no
+    // clear() printed `kept=[v=7]`, which pins the trigger to the element free. A place stored into a
+    // module var is therefore copied: the destination owns a block of its own, which is also what
+    // lets a later store into it free the previous value.
+    // `localTarget` is TRUE for a module var too - it is a single-segment Path, and the flag means
+    // "resolved before the right side", not "is a local" - so the test here is the absence of a local
+    // slot rather than the absence of localTarget.
+    if (target.type === 'Path' && target.segments.length === 1 && !this.scope.get(target.segments[0])
+        && p.lty === 'ptr' && typeName(p.ty) === 'string' && this.g.globalVars.has(target.segments[0])
+        && livePlaceRoot(value)) {
+      v = this.strDup(v);
+    }
     this.ins(`  store ${p.lty} ${v.text}, ptr ${p.addr}`);
     // THE FLAG COMES FROM THE VALUE, NOT FROM THE ACT OF STORING. Setting it to 1 after any store
     // made it a claim about nothing: a literal's bytes are static, so the next store freed them and
