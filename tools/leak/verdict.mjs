@@ -137,9 +137,34 @@ export function judge(r, floors = {}) {
     }
   }
   if (r.expect === 'leak' || r.expect === 'retained') {
-    const under = !(r.bytesPer >= floor && r.blocksPer >= floorBlocks);
-    if (under) return r.expect === 'leak' ? `LEAK MISSING (under its ${floor} floor)` : `RETENTION LOST (under its ${floor} floor)`;
-    return r.expect === 'leak' ? `leak, declared (floor ${floor})` : `retained, declared (floor ${floor})`;
+    // TWO AXES, TWO FLOORS, AND THE LINE MUST NAME THE ONE THAT FAILED. A leak row is judged on
+    // bytes per iteration AND on blocks per iteration, and this used to answer "under its N floor"
+    // naming only the bytes floor, while the gate's own VACUOUS line quoted the BLOCKS number - so a
+    // row above its blocks floor and under its bytes floor produced a line that printed the axis that
+    // passed and never mentioned the one that failed. The failing axis is named first, with its
+    // number and its floor, and the other axis follows with its own.
+    const label = r.expect === 'leak' ? 'LEAK MISSING' : 'RETENTION LOST';
+    const bytesUnder = !(r.bytesPer >= floor);
+    const blocksUnder = !(r.blocksPer >= floorBlocks);
+    const rate = (x) => Number(x).toFixed(2);
+    const b = `bytes/iteration ${rate(r.bytesPer)} against a floor of ${floor}`;
+    const k = `blocks/iteration ${rate(r.blocksPer)} against a floor of ${floorBlocks}`;
+    // A FLOOR IS CALIBRATED AT ONE N, SO A RUN AT ANOTHER N CANNOT ANSWER IT. This is checked before
+    // either verdict, because the rate itself moves with the sample: ownership-edge-closure-return
+    // reads 26.00 B/iteration at n=100000 and 22.00 at n=2000 against a floor of 23, so `--n` alone
+    // turned a pinned leak into "the leak stopped leaking". The honest third answer is UNPROVEN with
+    // its reason - not a pass and not a fail - and it is the same shape the device suite uses for a
+    // capture it could not take.
+    const declaredN = typeof r.declaredN === 'number' ? r.declaredN : r.n;
+    if (typeof declaredN === 'number' && typeof r.rowN === 'number' && declaredN !== r.rowN) {
+      return `UNPROVEN floor calibrated at n=${declaredN}, measured at n=${r.rowN}: ${b}, ${k}`;
+    }
+    if (bytesUnder && blocksUnder) return `${label} ${b} and ${k}`;
+    if (bytesUnder) return `${label} ${b} (${k}, above its floor)`;
+    if (blocksUnder) return `${label} ${k} (${b}, above its floor)`;
+    return r.expect === 'leak'
+      ? `leak, declared (${b}, ${k})`
+      : `retained, declared (${b}, ${k})`;
   }
   return 'unknown expectation';
 }
