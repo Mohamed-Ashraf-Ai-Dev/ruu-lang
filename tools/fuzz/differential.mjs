@@ -36,7 +36,7 @@ import { spawnSync } from 'node:child_process';
 // ---------------------------------------------------------------- arguments
 
 function parseArgs(argv) {
-  const out = { seed: 1, count: 100, timeout: 10000, out: 'fuzz-findings', keep: false, probe: false, maxLines: 40, shrink: true };
+  const out = { seed: 1, count: 100, timeout: 10000, out: 'fuzz-findings', keep: false, probe: false, maxLines: 40, shrink: true, shrinkBudgetMs: 20000 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const m = /^--([a-z-]+)(?:=(.*))?$/.exec(a);
@@ -51,6 +51,7 @@ function parseArgs(argv) {
     else if (k === 'timeout') out.timeout = Number(value);
     else if (k === 'out') out.out = value;
     else if (k === 'max-lines') out.maxLines = Number(value);
+    else if (k === 'shrink-budget-ms') out.shrinkBudgetMs = Number(value);
   }
   return out;
 }
@@ -641,7 +642,16 @@ export function compare(res) {
 // Deletion works in blocks, largest first: at each block size every position is tried until
 // nothing more comes out, then the block halves, so the last pass is single lines. A removal
 // that breaks the syntax lands in another class, so it is never kept.
-function shrink(tree, text, sig0, timeout, workDir) {
+// A BUDGET, BECAUSE THE SHRINKER IS THE CLOCK. One seed costs about 1.5 s without shrinking and more
+// than 110 s with it, so a count cap does not bound this lane's runtime: a single pathological shrink
+// can eat a whole job's margin and cancel it at its cap, which is the failure the count cut was meant
+// to end arriving by a different door. When the budget runs out the finding is reported AS SHRUNK AS
+// FAR AS ALLOWED - with the program it had reached - rather than dropped, because a large repro that
+// reproduces is still a repro.
+function shrink(tree, text, sig0, timeout, workDir, budgetMs = 0) {
+  const startedAt = Date.now();
+  const overBudget = () => budgetMs > 0 && Date.now() - startedAt >= budgetMs;
+  let exhausted = false;
   let best = text;
   let block = Math.max(1, Math.floor(text.split('\n').length / 2));
   while (block >= 1) {
@@ -649,6 +659,7 @@ function shrink(tree, text, sig0, timeout, workDir) {
     let lines = best.split('\n');
     let i = 0;
     while (i < lines.length) {
+      if (overBudget()) { exhausted = true; break; }
       const candidate = lines.slice(0, i).concat(lines.slice(i + block)).join('\n');
       if (!candidate.trim()) { i += 1; continue; }
       const file = join(workDir, 'shrink.ruu');
@@ -665,9 +676,10 @@ function shrink(tree, text, sig0, timeout, workDir) {
         i += 1;
       }
     }
+    if (exhausted) break;
     if (!changed) block = Math.floor(block / 2);
   }
-  return best;
+  return { text: best, exhausted, ms: Date.now() - startedAt, budgetMs };
 }
 
 // ---------------------------------------------------------------- probe
@@ -792,7 +804,8 @@ if (invokedDirectly) {
     findings += 1;
     // --no-shrink records the whole program: shrinking is the expensive part, and a seed
     // re-runs the same program later, so a hunt and its minimization can be split.
-    const minimal = opts.shrink ? shrink(tree, text, sig, opts.timeout, work) : text;
+    const shrunk = opts.shrink ? shrink(tree, text, sig, opts.timeout, work, opts.shrinkBudgetMs) : null;
+    const minimal = shrunk ? shrunk.text : text;
     // The recorded outputs must belong to the program in the report: re-run the minimal
     // program rather than keeping the unshrunk program's outputs.
     let finalRes = res;
@@ -815,8 +828,12 @@ if (invokedDirectly) {
       build: { status: finalRes.build.status },
       repro: `node bin/ruu.js run ${join(dir, 'program.ruu')}`,
       reproJs: `node bin/ruu.js build ${join(dir, 'program.ruu')} --backend=js --out=/tmp/fz && node /tmp/fz/program.mjs`,
+      // Null when --no-shrink recorded the whole program; otherwise how long it took and whether the
+      // budget stopped it, so a reader knows a large repro is large because the clock ran out.
+      shrink: shrunk ? { ms: shrunk.ms, budgetMs: shrunk.budgetMs, exhausted: shrunk.exhausted } : null,
     }, null, 2) + '\n');
-    console.log(`${diff.klass}  seed=${seed}  ${diff.detail}  -> ${dir}`);
+    const shrinkNote = shrunk && shrunk.exhausted ? `  [shrunk as far as the ${shrunk.budgetMs} ms budget allowed]` : '';
+    console.log(`${diff.klass}  seed=${seed}  ${diff.detail}  -> ${dir}${shrinkNote}`);
     rmSync(out, { recursive: true, force: true });
   }
 
