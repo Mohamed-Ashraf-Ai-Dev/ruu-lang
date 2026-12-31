@@ -763,8 +763,15 @@ class Generator {
     // A bytes value is a Uint8Array in this runtime, and its elements are numbers, so the loop
     // variable is built with BigInt: every integer in this backend is a BigInt.
     const isBytes = s.iterKind === 'bytes';
+    // A window parameter (`xs: [int64]`) arrives as the array itself, not as a reference to one, so
+    // it is not dereferenced. R.deref on a plain array threw "R.deref is not a function or its return
+    // value is not iterable" and `for x in xs` never ran at all. A window is an array type with no
+    // length, which is the same test the llvm backend makes when it takes the bound from the frame.
+    const isWindow = s.iterKind === 'array' && (s.iter.ty?.len === null || s.iter.ty?.len === undefined);
     const src = isBytes
       ? `R.deref(${this.expr(s.iter)})`
+      : isWindow
+      ? `[...R.windowItems(${this.expr(s.iter)})]`
       : s.iterKind === 'array'
       ? `[...R.deref(${this.expr(s.iter)})]`
       : `R.deref(${this.expr(s.iter)}).$vec.slice()`;
