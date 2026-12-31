@@ -494,6 +494,14 @@ export function deref(v) {
   return v;
 }
 
+// A window (`xs: [int64]`) is handed to a function as whatever its caller had: a Vec, which is
+// {$vec: [...]} in this runtime, or a fixed array, which is a plain array. `for x in xs` needs the
+// elements and had no way to ask for them, so it threw before running a single iteration.
+export const windowItems = (w) => {
+  const v = deref(w);
+  return v && v.$vec ? v.$vec : v;
+};
+
 // The concrete type name behind a value, however many references deep it sits: the tag a
 // trait object dispatches on. Structs and enums carry their own name. A primitive carries
 // none, which is exactly why a primitive cannot be a trait object by value (the checker
