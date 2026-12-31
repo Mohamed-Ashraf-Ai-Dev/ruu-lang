@@ -21,6 +21,10 @@ fn main() -> Result<()> {
     if math::decimal_is_zero(r.amount) { acc = acc + 1; }
     i += 1;
   }
-  print("done decimal-field-store {n} {acc}");
+  let probe: Row = Row { amount: math::decimal_add(1.25d, 2.5d) };
+  var ok: int64 = 0;
+  if math::decimal_compare(probe.amount, 3.75d) == 0 { ok = 1; }
+  let shown: string = math::decimal_format(probe.amount);
+  print("done decimal-field-store {n} {acc} {ok} {shown}");
   return core::ok(());
 }

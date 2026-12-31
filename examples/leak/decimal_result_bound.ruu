@@ -19,9 +19,13 @@ fn main() -> Result<()> {
   var i: int64 = 0;
   while i < n {
     var d: decimal = math::decimal_mul(seed, seed);
-    acc = acc + (math::decimal_scale(d) as int64);
+    if math::decimal_is_zero(d) { acc = acc + 1; }
     i += 1;
   }
-  print("done decimal-result-bound {n} {acc}");
+  let check: decimal = math::decimal_mul(seed, seed);
+  var ok: int64 = 0;
+  if math::decimal_compare(check, 6.25d) == 0 { ok = 1; }
+  let shown: string = math::decimal_format(check);
+  print("done decimal-result-bound {n} {acc} {ok} {shown}");
   return core::ok(());
 }
