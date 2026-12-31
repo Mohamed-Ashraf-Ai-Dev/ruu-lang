@@ -2885,11 +2885,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       if (accel == null) atomicWrite("accel.txt", "unavailable");
       else if (!sm.registerListener(accelListener, accel, SensorManager.SENSOR_DELAY_GAME)) atomicWrite("accel.txt", "unavailable register-failed");
     } catch (Throwable t) { atomicWrite("accel.txt", "unavailable " + t.getClass().getName()); }
+    // THE IME SAMPLER LIVES BETWEEN THESE TWO CALLBACKS. It is the only thing that carries the IME
+    // into the surface, so it has to run whenever the keyboard can move - and it must not run when
+    // the app is not in front, which is every second it would otherwise be paying for nothing.
+    if (root != null) startInsetsSampler(root, sv);
   }
 
   @Override protected void onPause() {
     super.onPause();
     step("onPause");
+    stopInsetsSampler();
     // Sound does not outlive the foreground. A loaded sound or music track pauses and resumes where
     // it stopped; a one-shot effect is released, because the moment it was played for is gone.
     java.util.List<Map.Entry<Integer, MediaPlayer>> allSfx = new java.util.ArrayList<>();
@@ -3327,6 +3332,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
   private void setupInsets(final FrameLayout root, final SurfaceView sv) {
     final boolean bleed = fullBleed();
+    insBleed = bleed;
     // THE WINDOW'S OWN SETTINGS, ONCE, BEFORE ANY DISPATCH IS READ. If the IME inset arrives as zero
     // the reason can be the window rather than the listener: softInputMode decides whether the window
     // is resized for the keyboard at all, and the decor flags decide whether the system bars are
@@ -3465,6 +3471,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // Capped and change-only: a log that repeats the same line every layout is a log nobody reads.
   private int insetsProbeLines = 0;
   private String insetsProbeLast = "";
+  // The IME height last APPLIED to the surface, and the bleed flag publishScreen needs. -1 means
+  // nothing applied yet, which is different from an applied zero: the first sample must be able to
+  // clear a stale padding, and a zero that was never applied must not look like a change.
+  private int insImeApplied = -1;
+  private boolean insBleed = false;
   private boolean insetsProbeSampling = false;
 
   // A SAMPLER, BECAUSE A LAYOUT HOOK CANNOT SEE THE STATE THIS PROBE EXISTS FOR. In the broken state
@@ -3474,27 +3485,56 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
   // conclude the insets were measured; they were never sampled. Half-second samples for twenty
   // seconds, capped at twelve lines and printing only when the line changes, covers a keyboard show
   // and a hide at the frame cadence this runner has shown without filling the log.
+  private Runnable insetsSamplerTick = null;
+
   private void startInsetsSampler(final FrameLayout root, final SurfaceView sv) {
     if (insetsProbeSampling || root == null) return;
     insetsProbeSampling = true;
-    final long start = android.os.SystemClock.uptimeMillis();
-    root.post(new Runnable() {
+    // IT DOES NOT STOP AFTER TWENTY SECONDS ANY MORE. Twenty seconds was enough to OBSERVE a
+    // keyboard that was already up, and not enough to APPLY one that arrives later: the sampler is
+    // the only thing that will carry the IME into the surface now, so it runs for the life of the
+    // app. Half a second costs one getRootWindowInsets() call; the logging is still capped and still
+    // change-only, so the log stays the same size.
+    insetsSamplerTick = new Runnable() {
       public void run() {
         probeInsetsReach(root, sv);
-        if (android.os.SystemClock.uptimeMillis() - start > 20000 || insetsProbeLines >= 12) return;
-        root.postDelayed(this, 500);
+        if (root != null) root.postDelayed(this, 500);
       }
-    });
+    };
+    root.post(insetsSamplerTick);
+  }
+
+  // STOPPED AS WELL AS STARTED, because a 2 Hz main-looper timer with no lifecycle gate is a tax on
+  // every Ruu app ever built - it would run while the app is backgrounded and while the screen is
+  // off. The keyboard can only move while the app is in front, so the timer only needs to exist
+  // there. removeCallbacks AND the flag together: a stop that only cleared the flag would leave the
+  // posted runnable alive, and a start that only set the flag would stack a second chain.
+  private void stopInsetsSampler() {
+    if (root != null && insetsSamplerTick != null) {
+      try { root.removeCallbacks(insetsSamplerTick); } catch (Throwable ignored) { }
+    }
+    insetsSamplerTick = null;
+    insetsProbeSampling = false;
   }
 
   private void restartInsetsSampler() {
-    insetsProbeSampling = false;
+    stopInsetsSampler();
     if (root != null) startInsetsSampler(root, sv);
   }
 
   private void probeInsetsReach(FrameLayout root, SurfaceView sv) {
     try {
-      if (root == null || insetsProbeLines >= 12) return;
+      if (root == null) return;
+      // THE APPLY RUNS BEFORE THE LOG CAP AND BEFORE ANY LOGGING DECISION, because it is the fix and
+      // the logging is the instrument: a cap that silenced the apply would be the same defect as
+      // every other one tonight, an instrument quietly standing in for the thing it measures.
+      if (android.os.Build.VERSION.SDK_INT >= 23) {
+        android.view.WindowInsets wiNow = root.getRootWindowInsets();
+        if (wiNow != null && android.os.Build.VERSION.SDK_INT >= 30) {
+          applyImeFromRead(root, sv, wiNow.getInsets(android.view.WindowInsets.Type.ime()).bottom);
+        }
+      }
+      if (insetsProbeLines >= 12) return;
       String ri = "null";
       if (android.os.Build.VERSION.SDK_INT >= 23) {
         android.view.WindowInsets wi = root.getRootWindowInsets();
@@ -3533,6 +3573,31 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     } catch (Throwable t) {
       step("insets reach: unreadable: " + t);
     }
+  }
+
+  // THE IME IS PUBLISHED AND THE SURFACE RESIZED WITHOUT THE DISPATCH. Run 52906108653: the listener
+  // was registered on root AND on the content FrameLayout, neither was ever entered, and the same
+  // view's root insets carried ime=0,0,0,883 with the keyboard up. So the value is readable from a
+  // view whose listener never runs, and the wrapper does not need the dispatch to act on it - it
+  // needs a read that happens when the keyboard moves, which the clock sampler already is. The
+  // listeners stay registered: if dispatch ever does reach them the update is instant rather than
+  // one sample late, and they cost nothing when they do not fire.
+  private void applyImeFromRead(final FrameLayout root, final SurfaceView sv, final int ime) {
+    if (ime == insImeApplied) return;
+    insImeApplied = ime;
+    insIme = ime;
+    try {
+      if (insBleed) {
+        // A full-bleed program is not padded by the wrapper; it reads screen::ime() and lifts its
+        // own controls. Publishing the value is the whole of the wrapper's job there.
+        step("ime applied from read: ime=" + ime + " (full bleed: surface not padded)");
+      } else {
+        root.setPadding(root.getPaddingLeft(), root.getPaddingTop(), root.getPaddingRight(), ime);
+        step("ime applied from read: ime=" + ime + " rootH=" + root.getHeight()
+          + " svH=" + (sv == null ? -1 : sv.getHeight()));
+      }
+      publishScreen(root, sv, insBleed);
+    } catch (Throwable t) { step("ime apply from read failed: " + t); }
   }
 
   private void publishScreen(FrameLayout root, SurfaceView sv, boolean bleed) {
