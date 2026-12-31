@@ -2314,7 +2314,21 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
       walk(rv);
       return;
     }
-    if ((n.type === 'Borrow' || n.type === 'Closure') && mentionsName(name, n)) { ok = false; return; }
+    // A CLOSURE IS ASKED THE PRECISE QUESTION THE CHECKER ALREADY ANSWERS: does it CAPTURE this
+    // binding? `let f = |v: int64| -> int64 { return v + 1; };` beside `let v = S { v: 2 }` is a
+    // shadowing parameter, not a capture, and comparing the bare name refused the struct's free:
+    // 1.00 block / 8.00 B an iteration on tests/closure-shadow/shadow-closure.ruu, while the same
+    // program with the parameter renamed read flat. A borrow still compares by name: it names a
+    // place, and the place's root is the binding.
+    if (n.type === 'Closure') {
+      // A closure that CAPTURES this binding can carry it out of the block; one that does not has
+      // nothing of ours inside it, and walking its body would count its PARAMETER's name as a
+      // mention of this local (`|v: int64| -> v + 1` beside `let v = S { v: 2 }` counted 2 mentions
+      // against 1 allowed, so the proof said ok and the tally still refused).
+      if ((n.captures ?? []).some((c) => c && c.name === name)) { ok = false; }
+      return;
+    }
+    if (n.type === 'Borrow' && mentionsName(name, n)) { ok = false; return; }
     // A MENTION IS A PATH, NOT A STRING THAT HAPPENS TO EQUAL THE NAME. This walk compared every
     // string in the subtree, so a struct literal's field LABEL and another struct's field NAME
     // counted as uses of this local: `let x = S { a: 1, b: 2 }` beside `let t = T { x: "k" }` refused
@@ -2329,6 +2343,12 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
     }
   };
   walk(nodes);
+  if (process.env.RUU_DBG_W4) {
+    const st=(new Error()).stack.split('\n');
+    const fr=st.find((l)=>l.includes('llvm.js')&&!l.includes('onlyFieldReadsOrDroppedArg'))||'?';
+    const m=/llvm\.js:(\d+):/.exec(fr);
+    console.error(`[w4-out] ${name} mentions=${mentions} allowed=${allowed} ok=${ok} veto=${FIELD_VETO} at=${m?m[1]:'?'}`);
+  }
   return ok && mentions === allowed && mentions > 0;
 }
 
