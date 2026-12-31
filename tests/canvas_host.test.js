@@ -15,6 +15,14 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const cli = join(root, 'bin', 'ruu.js');
 const have = (cmd, args) => { try { execFileSync(cmd, args, { stdio: 'ignore' }); return true; } catch { return false; } };
+// A FAILURE MESSAGE IS A REPORT, NOT THE LOG. Two assertions in this file used to paste whole streams
+// as their message (r.stderr + r.stdout for a build, r.stdout alone for the marshal program), which
+// puts the one line that says what went wrong somewhere inside a page of compiler chatter. These
+// three helpers are what the messages are built from instead: the command, the exit status, and the
+// lines that carry the reason.
+const nonEmptyLines = (s) => String(s ?? '').split('\n').filter((l) => l.trim().length > 0);
+const tailLines = (s, n) => nonEmptyLines(s).slice(-n);
+const headLines = (s, n) => nonEmptyLines(s).slice(0, n);
 const zig = process.env.RUU_ZIG ? have(process.env.RUU_ZIG, ['version']) : have('zig', ['version']);
 const chrome = have('google-chrome', ['--version']);
 // ONE BUILD PER BACKEND, THREE RUNS. The ratio is a property of the screen, not of the build, so
@@ -25,7 +33,10 @@ const build = (src, backend, target) => {
   if (built.has(key)) return built.get(key);
   const out = mkdtempSync(join(tmpdir(), 'ruu-cv-'));
   const r = spawnSync(process.execPath, [cli, 'build', join(root, src), `--backend=${backend}`, ...(target ? [`--target=${target}`] : []), `--out=${out}`], { encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.equal(r.status, 0,
+    `ruu build ${src} --backend=${backend}${target ? ` --target=${target}` : ''} exited ${r.status}` +
+    `; stderr, last 8 lines: ${JSON.stringify(tailLines(r.stderr, 8))}` +
+    `; stdout, first 8 lines: ${JSON.stringify(headLines(r.stdout, 8))}`);
   built.set(key, out);
   return out;
 };
@@ -34,9 +45,16 @@ test('wasm host imports: every extern type crosses both ways', { skip: !zig }, (
   const out = build('examples/canvas/marshal.ruu', 'wasm');
   copyFileSync(join(root, 'examples/canvas/marshal_host.mjs'), join(out, 'host.mjs'));
   const r = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stderr);
-  assert.ok(!/FAIL/.test(r.stdout), r.stdout);
-  assert.equal((r.stdout.match(/^ok /gm) ?? []).length, 16);
+  const okCount = (r.stdout.match(/^ok /gm) ?? []).length;
+  const failing = nonEmptyLines(r.stdout).filter((l) => /FAIL/.test(l)).slice(0, 6);
+  const notOk = nonEmptyLines(r.stdout).filter((l) => !/^ok /.test(l)).slice(0, 6);
+  assert.equal(r.status, 0,
+    `the marshal program exited ${r.status}; ok lines ${okCount} of 16; lines that are not "ok ": ${JSON.stringify(notOk)}` +
+    `; stderr, last 8 lines: ${JSON.stringify(tailLines(r.stderr, 8))}`);
+  assert.ok(!/FAIL/.test(r.stdout),
+    `the marshal program printed FAIL: ${JSON.stringify(failing)}; ok lines ${okCount} of 16`);
+  assert.equal(okCount, 16,
+    `the marshal program printed ${okCount} ok lines, expected 16; lines that are not "ok ": ${JSON.stringify(notOk)}`);
 });
 
 // The 93 checks examples/canvas/api_check.ruu performs, in the order it performs them, as the page
@@ -212,8 +230,16 @@ for (const backend of ['js', 'wasm']) for (const dpr of RATIOS) {
     // The dump is kept as well, so the 207 KB the log only measured can be read after the run.
     const verdict = classifyCanvasFailure({ html: r.stdout, ready: page.ready });
     const dumpPath = captureCanvasDump({ html: r.stdout, tag: `${backend}-${verdict}` });
+    // A FRAME COUNT IS REPORTED ONLY IF THE PAGE RECORDS ONE, and it does not: api_check requests
+    // frames and asserts inside the callbacks, but nothing counts them into its output, the boot
+    // record, or the ready state. Adding a counter to the page so a message can print one is the
+    // opposite of what this file is for, so the message says which of the two it is instead of
+    // printing a number nobody measured.
+    const frameClause = typeof page.frames === 'number'
+      ? `; frames ${page.frames}`
+      : '; frame count: the page records none, so none is reported here';
     const why =
-      `${shape}; VERDICT ${verdict}; dump ${dumpPath}; ok lines ${okLines} of ${EXPECTED_CHECKS.length} expected; ` +
+      `${shape}; VERDICT ${verdict}; dump ${dumpPath}; ok lines ${okLines} of ${EXPECTED_CHECKS.length} expected${frameClause}; ` +
       `page ${page.ready ? `signalled ready after ${page.elapsedMs} ms` : `never signalled ready (deadline 30000 ms, waited ${page.elapsedMs} ms)`}` +
       `; boot record ${JSON.stringify(page.boot)}` +
       (r.stderr ? `; stderr ${JSON.stringify(r.stderr.trim().slice(0, 200))}` : '') +
@@ -241,8 +267,7 @@ for (const backend of ['js', 'wasm']) for (const dpr of RATIOS) {
       `; checks ${observed.length} of ${EXPECTED_CHECKS.length} expected` +
       (missing.length ? `; MISSING: ${JSON.stringify(missing)}` : '') +
       (unexpected.length ? `; UNEXPECTED: ${JSON.stringify(unexpected)}` : '') +
-      (orderOnly ? '; same checks, different order' : '') +
-      `; observed order: ${JSON.stringify(observed)}`;
+      (orderOnly ? `; same checks, different order; observed order: ${JSON.stringify(observed)}` : '');
     assert.ok(/^done$/m.test(text), setWhy);
     assert.ok(!/FAIL/.test(text), setWhy);
     // Set equality, not order equality. The list above states which checks must run; where a check
