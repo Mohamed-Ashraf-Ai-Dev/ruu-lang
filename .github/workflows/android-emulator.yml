@@ -619,19 +619,27 @@ jobs:
             *) verdict="RED - the app failed a check the script makes"
                echo "::error::device script RED: the app failed. See $LOG and the device-evidence artifact." ;;
           esac
+          # The values are read into variables before the summary is written. Backticks inside the
+          # echo strings are markdown, not shell, and actionlint's shellcheck reads them as legacy
+          # command substitution (SC2006) and as an executed $( ) inside a quoted string (SC2091) -
+          # which red'd this workflow on 31 December. A table cell does not need code formatting.
+          script_name=$(sed -n 's/^device_script: //p' "$LOG" | tail -1)
+          pkg=$(sed -n 's/^package: //p' "$LOG" | tail -1)
+          first_line=$(sed -n 1p "$LOG")
+          last_line=$(tail -n 1 "$LOG")
           echo "DEVICE VERDICT: $verdict"
           {
-            echo "### device script: `${{ inputs.device_script }}`"
+            echo "### device script: $script_name"
             echo ""
             echo "| field | value |"
             echo "| --- | --- |"
-            echo "| exit | `$code` |"
+            echo "| exit | $code |"
             echo "| verdict | $verdict |"
-            echo "| device script | `$(sed -n 's/^device_script: //p' "$LOG" | tail -1)` |"
-            echo "| package | `$(sed -n 's/^package: //p' "$LOG" | tail -1)` |"
-            echo "| first line | `$(sed -n 1p "$LOG")` |"
-            echo "| last line | `$(tail -n 1 "$LOG")` |"
-            echo "| evidence | `device-evidence` artifact |"
+            echo "| device script | $script_name |"
+            echo "| package | $pkg |"
+            echo "| first line | $first_line |"
+            echo "| last line | $last_line |"
+            echo "| evidence | device-evidence artifact |"
             if [ -n "$precondition" ]; then echo "| precondition | ${precondition} |"; fi
           } >> "$GITHUB_STEP_SUMMARY"
           # The job fails on anything but 0; only the annotation and the summary differ, which is the
