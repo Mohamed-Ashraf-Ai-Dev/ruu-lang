@@ -3337,6 +3337,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         + " sdk=" + android.os.Build.VERSION.SDK_INT + " fullbleed=" + (bleed ? 1 : 0));
     } catch (Throwable t) { step("window facts unreadable: " + t); }
     root.setOnApplyWindowInsetsListener((v, wi) -> {
+      // THE FIRST LINE OF THE LISTENER, BEFORE ANY READ THAT CAN THROW. Two readings are consistent
+      // with the artifact of run 52901135588 and they need different fixes: the listener is never
+      // invoked (no line here at all), or it is invoked and something below throws before the
+      // existing dispatch line is written (this line appears, the next does not). Nothing else in
+      // the wrapper distinguishes them, because root.getRootWindowInsets() carries the window's
+      // insets whether or not this listener ever runs.
+      step("inset listener entered view=" + System.identityHashCode(v));
       int l, t, r, b;
       if (android.os.Build.VERSION.SDK_INT >= 30) {
         android.graphics.Insets in = wi.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
@@ -3459,7 +3466,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
           ri = "present ime=" + ime + " bars=" + bars;
         }
       }
-      String line = "insets reach: attached=" + (root.isAttachedToWindow() ? 1 : 0)
+      // THE HIERARCHY'S OWN LIVENESS, beside the insets. rootInsets is the window's answer and is
+      // present whether or not this view's listener is called, so a reading that shows insets and
+      // no dispatch line is not a contradiction - it is a hierarchy that is receiving insets while
+      // our hook on it is not running. These fields say whether the view is in a live window at all.
+      String line = "insets reach: shown=" + (root.isShown() ? 1 : 0)
+        + " vis=" + root.getWindowVisibility()
+        + " decorAttached=" + (getWindow() != null && getWindow().peekDecorView() != null
+            && getWindow().peekDecorView().isAttachedToWindow() ? 1 : 0)
+        + " vtoAlive=" + (root.getViewTreeObserver().isAlive() ? 1 : 0)
+        + " attached=" + (root.isAttachedToWindow() ? 1 : 0)
         + " hasWindow=" + (root.getWindowToken() != null ? 1 : 0)
         + " rootInsets=" + ri
         + " rootH=" + root.getHeight()
