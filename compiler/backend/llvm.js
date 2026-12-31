@@ -1338,7 +1338,23 @@ function closureEscapes(name, stmts, tail) {
 function onlyCalled(name, nodes) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
-  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  // A COPY OF THE CLOSURE VALUE IS AN ALIAS OF THE OWNERSHIP, NOT A SECOND OWNER. `let g = f` makes
+  // g point at the SAME environment, so the environment is still freed once - by the binding that
+  // created it - and every mention of the copy has to be a call for that free to stay safe. Without
+  // this, a bare Path mention of the original (`let g = f;`) failed onlyCalled, no record was built
+  // at either branch, and the 24-byte environment was orphaned: 1.00 block / 24.00 B an iteration,
+  // measured. The alias set is transitive (f -> g -> h) and is collected before the walk, so the
+  // answer does not depend on the order the copies appear in.
+  const aliases = new Set([name]);
+  const collect = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) collect(x); return; }
+    if (n.type === 'Let' && !n.pattern && n.name && n.init && n.init.type === 'Path'
+      && n.init.segments && n.init.segments.length === 1 && aliases.has(n.init.segments[0])) aliases.add(n.name);
+    for (const [k, v] of Object.entries(n)) { if (typeof v !== 'string') collect(v); }
+  };
+  collect(nodes); collect(nodes);
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && aliases.has(n.segments[0]);
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
@@ -1349,6 +1365,9 @@ function onlyCalled(name, nodes) {
       return;
     }
     if (n.type === 'Closure') { ok = false; return; } // another closure capturing it could escape
+    // The copy itself: `let g = f` hands the value over without calling it, so it is a mention this
+    // proof allows - g's own uses are counted when the walk reaches them.
+    if (n.type === 'Let' && !n.pattern && n.init && isP(n.init)) { mentions++; allowed++; return; }
     // A MENTION IS A PATH, NOT A STRING THAT HAPPENS TO EQUAL THE NAME. This walk compared every
     // string in the subtree, so a struct literal's field LABEL counted as a use of the closure:
     // `let f = |x| x + k` beside `let t = T { f: 2 }` refused the environment's free and leaked two
@@ -4390,14 +4409,12 @@ function onlyPlainReads(name, nodes, argOk = null) {
     // that contains one runs the free once per path. The two siblings below already read them this
     // way; only this proof refused, and the refusal was one block an iteration.
     if (n.type === 'Break' || n.type === 'Continue') return;
-    // A CLOSURE VETOES ONLY WHEN IT CAPTURES THIS BINDING. FREE_DENY lists 'Closure', so this proof
-    // refused on the node's mere presence: a string local beside a closure that captured nothing and
-    // was never called stayed live at 1 block / 4.4 B an iteration, at any nesting depth, called or
-    // not. The veto exists for a closure that CAPTURES the binding - that closure can outlive the
-    // block and read a slot after the walk - and the checker already records exactly those in
-    // e.captures, resolved by scope, which is the same list collectCaptured heap-promotes and the
-    // same predicate onlyVecSafe and the vec element proof already use. A closure that cannot reach
-    // the local cannot carry its block out, so it does not refuse the free; a capture still does.
+    // A CLOSURE VETOES ONLY WHEN IT CAPTURES THIS BINDING. The blanket refusal on the node's
+    // presence cost 1 block / 4.4 B an iteration for every string local declared beside a closure
+    // that captured nothing and was never called. The question the entry is FOR is whether the
+    // closure can reach this local, and the checker already answers it: e.captures is resolved by
+    // scope, so a shadowing parameter of the same name is not in it. onlyVecSafe and the vec
+    // element proof ask exactly this and no more; this proof was the one that refused every closure.
     if (n.type === 'Closure') {
       if ((n.captures ?? []).some((c) => c && c.name === name)) ok = false;
       return;
