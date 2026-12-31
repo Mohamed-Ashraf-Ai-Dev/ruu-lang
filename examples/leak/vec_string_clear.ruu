@@ -1,0 +1,37 @@
+// clear() ON A Vec OF A NON-DECIMAL BLOCK PRIM. The table's only clear() row was decimal-vec-clear, and
+// that one records the half of 4ba793ab that did NOT close: decimals still retain 1.00 block / 32 B an
+// iteration. The half that DID close is a Vec of any other block prim, and it had no row at all - so a
+// regression there would have been invisible while the decimal row sat red and looked like the whole
+// story.
+//
+// PREDICTED BEFORE THE FIRST RUN: flat. A Vec<string> pushed into and cleared every iteration reads the
+// same LIVE pair at n and at 2n if the element blocks are freed with the clear, and it was measured at
+// 1 block / 4,096 B at both n=2,000 and n=4,000 before this row existed.
+//
+// usage: vec_string_clear <n>        (needs --cap=args)
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 1 {
+    print("usage: vec_string_clear <n>");
+    return core::err("usage", "vec_string_clear <n>");
+  }
+  let n = string::parse_int(args[0])? as int64;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    var v: Vec<string> = Vec::new();
+    v.push("owned-" + to_string(i));
+    acc = acc + (v.len() as int64);
+    v.clear();
+    i += 1;
+  }
+  // The value, asserted once outside the loop: the element a clear()ed Vec held before the clear.
+  var pv: Vec<string> = Vec::new();
+  pv.push("owned-" + to_string(7));
+  let check: string = pv[0];
+  var ok: int64 = 0;
+  if check == "owned-7" { ok = 1; }
+  pv.clear();
+  print("done vec-string-clear {n} {acc} {ok}");
+  return core::ok(());
+}

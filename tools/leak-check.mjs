@@ -216,9 +216,23 @@ for (const b of BACKENDS) {
     let cmd = b.cmd, pre = b.pre;
     if (s.src) {
       const p = programFor(b.name === 'interpreter' ? 'js' : b.name, s.src);
-      if (p.error) { rows.push({ backend: b.name, ...s, error: p.error }); continue; }
-      pre = b.name === 'interpreter' ? [join(root, 'bin/ruu.js'), 'run', s.src.startsWith('/') ? s.src : join(root, s.src), '--cap=args', '--'] : [];
-      cmd = b.name === 'interpreter' ? process.execPath : p.cmd;
+      // A BACKEND A ROW CANNOT RUN ON IS A DECLARATION, NOT A SKIP. Two rows link a C shim with
+      // --link, which only the llvm backend does; on js and wasm they cannot build and never could.
+      // Named on the row, that is a fact about the table. Unnamed, any skip on any backend is a
+      // failure - which is what this file did not have when every row with its own fixture was
+      // silently SKIPPED on js and wasm and the tool exited 0 anyway.
+      if (p.error) { rows.push({ backend: b.name, ...s, error: p.error, declared: (s.skipOn || []).includes(b.name) }); continue; }
+      // THREE WAYS TO START A ROW'S OWN PROGRAM, and the row used to get two of them wrong on js and
+      // wasm: cmd became the emitted program.mjs and pre became empty, so the harness handed a .mjs
+      // file to the OS as the program - no shebang, no exec bit - and python raised EACCES. Every row
+      // with its own fixture printed SKIPPED: exit 1 on those two backends and the tool exited 0,
+      // because skippedFatal looked only at llvm rows: 134 cells (67 rows x js and wasm) that had never
+      // measured anything, under a green. The emitted module is run BY NODE; only the native binary is
+      // run as itself.
+      pre = b.name === 'interpreter'
+        ? [join(root, 'bin/ruu.js'), 'run', s.src.startsWith('/') ? s.src : join(root, s.src), '--cap=args', '--']
+        : b.name === 'llvm' ? [] : [p.cmd];
+      cmd = b.name === 'llvm' ? p.cmd : process.execPath;
     }
     // A ROW'S OWN n. A row whose live set would exceed the counter's capacity at the run's n is
     // measured at its own, and its line says which - a row asserted above the ceiling is a row
@@ -242,10 +256,20 @@ for (const b of BACKENDS) {
     const a = peak(cmd, [...pre, ...argsFor(rowN)]);
     const c = peak(cmd, [...pre, ...argsFor(rowN * 2)]);
     if (typeof a !== 'number' || typeof c !== 'number') {
-      rows.push({ backend: b.name, ...s, error: (a.err || c.err || 'run failed') });
+      rows.push({ backend: b.name, ...s, error: (a.err || c.err || 'run failed'), declared: (s.skipOn || []).includes(b.name) });
       continue;
     }
     const perIter = (c - a) / rowN;
+    // THE INVOCATION IS PART OF THE MEASUREMENT, and it is recorded once per row because peak RSS and
+    // the exact counter run the SAME command line - the same fixture, the same padded arguments, at the
+    // same two sizes. A fixture read through a hand-built argv instead - `program 20000` where the row
+    // declares `program <mode> <n>` - prints a FLAT, PLAUSIBLE number for a fixture that leaks under the
+    // declared invocation, and flat-and-plausible is the worst wrong answer there is because it reads as
+    // a row that passes. With the command printed beside the number, a hand-built run shows itself.
+    // THE DESTINATION IS THE OPPOSITE OF THAT SENTENCE: nothing should be able to run a fixture except
+    // through its declared entry, so that no hand-built argv exists to compare against. That is a
+    // harness redesign, not a one-liner, and this line holds until it lands.
+    const argv = `${[cmd, ...pre, ...argsFor(rowN)].join(' ')}   |   ${[cmd, ...pre, ...argsFor(rowN * 2)].join(' ')}`;
     // The exact pair, native rows only: on node it counts node's heap, which is not the program's.
     let blocksPer = null, bytesPer = null, exactErr = null, baselineBlocks = null, ran = null, tail = '', outputLines = null;
     // THE NUMBER THAT FAILED, undivided. The pair is judged on an exact zero, so the verdict has to
@@ -328,7 +352,7 @@ for (const b of BACKENDS) {
       answerWrong = !exactErr && answerActual !== answerExpected;
       if (answerWrong) answerWhy = `the fixture printed "${answerActual}" at n=${rowN}, and the row declares "${answerExpected}"`;
     }
-    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, allocsPer, ran, tail, answerExpected, answerActual, answerWrong, answerWhy });
+    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, allocsPer, ran, tail, argv, answerExpected, answerActual, answerWrong, answerWhy });
   }
 }
 
@@ -399,7 +423,7 @@ if (json) {
   console.log('backend      shape          expect         n      live  load  instrument        peak(n)  peak(2n)  RSS B/it  blocks/it  B/it  allocs/it  result');
   for (const r of rows) {
     if (r.error) {
-      console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${''.padStart(9)} ${''.padStart(5)} ${'none'.padEnd(17)} ${''.padStart(7)}  ${''.padStart(8)}  ${''.padStart(8)}  ${''.padStart(9)} ${''.padStart(6)} ${''.padStart(10)}  SKIPPED: ${r.error}`);
+      console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${''.padStart(9)} ${''.padStart(5)} ${'none'.padEnd(17)} ${''.padStart(7)}  ${''.padStart(8)}  ${''.padStart(8)}  ${''.padStart(9)} ${''.padStart(6)} ${''.padStart(10)}  ${r.declared ? 'NOT ON THIS BACKEND (declared)' : 'SKIPPED'}: ${r.error}`);
       continue;
     }
     // Only the native backend measures the program's own allocator; on node the number belongs to
@@ -426,6 +450,9 @@ if (json) {
     // say so beside their verdict, and the reason is the table's own field rather than a note here.
     const answerNote = r.answerNone ? `  [no declared answer: ${r.answerNone}]` : '';
     console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)} ${ex(r.allocsPer)}  ${result}${answerNote}${onNote}`);
+    // THE COMMAND BESIDE THE NUMBER, on its own line so the table stays readable. A number with no
+    // invocation beside it is a number somebody reproduces with the wrong one.
+    if (r.argv) console.log(`${' '.repeat(12)} ${r.shape.padEnd(14)} argv: ${r.argv}`);
   }
 }
 // THE SUBSET ANNOUNCES ITSELF, after the table and before any verdict count, so a partial run cannot
@@ -488,13 +515,16 @@ const didNotRun = native.filter((r) => !r.exactErr && (r.ran === false
 // in the one line a reader takes as the whole table's verdict. Every row the table printed as SKIPPED
 // is counted here and NAMED, and the summary states how many rows were actually measured, because a
 // summary is a claim about the rows above it and nothing else.
-const skipped = rows.filter((r) => r.error);
+// A SKIP ON ANY BACKEND IS A FAILURE UNLESS THE ROW DECLARED IT. This read llvm only, so a js or wasm
+// row that could not run was counted in the summary, named on its line, and left the exit code alone.
+const declaredSkips = rows.filter((r) => r.error && r.declared);
+const skipped = rows.filter((r) => r.error && !r.declared);
 // The exit code keeps the meaning it had: a row that could not run on the backend this tool judges
 // (llvm) fails the run. A js or wasm row that could not run is COUNTED and NAMED above and does not
 // set the code, because those two backends are measured for their numbers and gated elsewhere.
-const skippedFatal = skipped.filter((r) => r.backend === 'llvm');
+const skippedFatal = skipped;
 const skippedNote = skipped.length ? ` (${skipped.map((r) => `${r.backend}/${r.shape}`).join(', ')})` : '';
-const measuredRows = rows.length - skipped.length;
+const measuredRows = rows.length - skipped.length - declaredSkips.length;
 // A row the counter refused to measure is neither a red nor a green: it is a run that proved
 // nothing, and it must fail. Without this bucket a saturated row on a declared-leak row fell through
 // every other filter and the tool exited 0 on a number it had already called void.
@@ -551,7 +581,8 @@ if (twiceCounted.length || inNoBucket.length) {
   if (json) console.error(line); else { console.log(''); console.log(line); }
   process.exit(2);
 }
-const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped${skippedNote} - ${measuredRows} of ${rows.length} rows measured`;
+const declaredNote = declaredSkips.length ? ` (${declaredSkips.map((r) => `${r.backend}/${r.shape}`).join(', ')})` : '';
+const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped${skippedNote}, ${declaredSkips.length} declared skip${declaredSkips.length === 1 ? '' : 's'}${declaredNote} - ${measuredRows} of ${rows.length} rows measured`;
 if (json) console.error(`summary: ${summary}`);
 else { console.log(''); console.log(`summary: ${summary}`); }
 process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skippedFatal.length ? 1 : 0);
