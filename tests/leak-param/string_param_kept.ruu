@@ -1,7 +1,9 @@
 // The negative control: the callee KEEPS the string by storing it into a struct it returns, so the
-// caller must not free it - the block outlives the call. The proof refuses this callee, the caller
-// keeps leaking, and that is the safe direction: freeing here would be a use after free in the
-// returned struct rather than a leak.
+// caller must not free it - the block outlives the call. Since 954e57089 the proof takes the struct
+// BLOCK, which is the callee's own, and refuses the FIELD, which holds a borrow: so the caller frees
+// the block and the string still leaks len+1 bytes an iteration. That is the safe direction, and it is
+// the direction this file is here to pin. Freeing the field would be a use after free in the returned
+// struct rather than a leak.
 struct Holder { name: string }
 fn keep(s: string) -> Holder {
   return Holder { name: s };

@@ -1,0 +1,9 @@
+// A FRESH STRING WRITTEN STRAIGHT INTO A STRUCT LITERAL'S FIELD. The literal took the block and
+// nothing released it when the struct died: measured 1.00 block / 6.9 B a call, where the same string
+// bound to a local first is flat. This is the shape every struct with a string field has.
+struct Box { s: string }
+fn main() {
+  var i: int64 = 0;
+  while (i < 2000) { let b = Box { s: "k" + to_string(i) }; if (b.s == "") { print("x"); } i = i + 1; }
+  print("done");
+}

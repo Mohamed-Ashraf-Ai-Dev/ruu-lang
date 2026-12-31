@@ -91,11 +91,25 @@ test('a struct field built by the callee costs what the record says per iteratio
     // row reads 0.00. Measured red at ffec6fd4 and green at the head that carries this line.
     str_path: { blocks: 0, bytes: 0 },
     // Was 2.00 / 48.00: two 24 B S blocks, the callee's return value and the caller's clone. The
-    // clone is gone - the caller takes the block the callee built, because a shallow clone never
-    // protected the field, it only orphaned the callee's block - so one block is left and it still
-    // leaks: no rule frees a struct block the binding never hands on, and the field is still refused.
-    // The refusal is what the second test asserts; this number is what is left under it.
-    share: { blocks: 1, bytes: 24 },
+    // clone went first, which left 1.00 / 24.00: the block was taken and no rule freed it, because
+    // one borrowed field refused the whole return proof. The proof answers per field now
+    // (freshStructReturn0 carries ownedFields beside litFields), so the block is taken AND freed and
+    // the row is 0.00. The borrowed FIELD is still not freed - it is a block the caller owns - and
+    // the third test asserts the field free stays refused.
+    share: { blocks: 0, bytes: 0 },
+    // The same callee built in a LOCAL and returned by name. The return proof already accepted the
+    // local - its field is fresh - but it dropped the literal's field list on the way out, so the
+    // caller took the block and freed no field and the string buffer leaked once per iteration.
+    // Red at 09704179d at 1.00 block / 6.00 B an iteration, green here at 0.00 / 0.00.
+    keep_return_local_str: { blocks: 0, bytes: 0 },
+    // The literal-return control for it: flat before and after, and here so a change to the local
+    // path cannot quietly make the literal path cost something.
+    keep_return_literal_str: { blocks: 0, bytes: 0 },
+    // A returned literal's string field built by a CALL rather than a concat. The proof refused the
+    // call (freshFieldValue's Call case asked only freshStructReturn) and the field plan admitted
+    // only a Path to a proof-cleared string, so the caller took the struct block and left the
+    // field's block behind: 1.00 block / 5.00 B an iteration at 2,000 -> 4,000, 0.00 here.
+    returned_literal_call_field: { blocks: 0, bytes: 0 },
     // A string local whose own value is a fresh temporary and whose loop appends to it: the init
     // block is the local's, nobody else has seen it, and the first append copies it into the cell's
     // buffer, so the init block is freed there. One block per iteration is left, which is the append
@@ -184,10 +198,11 @@ test('the free path is taken for a literal field and a Vec path, and refused for
   for (const name of ['str_lit', 'str_path', 'vec_path', 'nest', 'scalars']) {
     assert.match(decisions(name), /free=true/, `${name}: the struct free was not taken:\n${decisions(name)}`);
   }
-  for (const name of ['share']) {
-    const d = decisions(name);
-    assert.match(d, /free=false/, `${name}: the free must stay refused`);
-    assert.doesNotMatch(d, /free=true/, `${name}: a free was taken where no rule exists`);
+  // share joins the accepted list: its block is the callee's and the proof now answers per field, so
+  // the caller takes and frees it. What keeps share safe is the refused FIELD free, asserted from the
+  // IR in the third test, not a refused block free.
+  for (const name of ['share', 'share_heap']) {
+    assert.match(decisions(name), /free=true/, `${name}: the block free is the split's whole point and must be taken`);
   }
 });
 
@@ -223,10 +238,12 @@ test('the block free and the field free are asserted as separate facts', { timeo
     return ir.slice(at, ir.indexOf('\ndefine ', at + 10));
   };
   const FIELD_FREE = /= getelementptr i8, ptr %\w+, i64 \d+\n\s*%\w+ = load ptr, ptr %\w+\n\s*call void @ruu_rt_free\(ptr %\w+\)/;
+  // share and share_heap: the BLOCK is freed and the FIELD is not. The block free is what the split
+  // added; the refused field free is what keeps a borrowed string from being freed by its borrower.
   for (const name of ['share', 'share_heap']) {
     const d = decisions(name);
-    assert.match(d, /veto=no-fresh-return/, `${name}: the BLOCK free must stay refused, and the veto is the word that says so:\n${d}`);
-    assert.doesNotMatch(d, /free=true/, `${name}: a block free was registered where no rule exists:\n${d}`);
+    assert.match(d, /free=true/, `${name}: the block free must be taken:\n${d}`);
+    assert.doesNotMatch(d, /veto=no-fresh-return/, `${name}: the block free is still refused:\n${d}`);
     assert.doesNotMatch(mainBody(name), FIELD_FREE, `${name}: the FIELD free must stay refused, and the IR carries a field free`);
   }
   const d = decisions('heap_field_freed');
@@ -240,16 +257,22 @@ test('the block free and the field free are asserted as separate facts', { timeo
 // a ceiling, because a declared leak with a floor alone passes when the leak grows, and it carries
 // the owning row so "declared" cannot become "forgotten".
 //   OWNING ROW: todo-01MARYDAFXJAYDHGECZQVGDBZR
-test('share_heap is a declared leak inside its band, and its answer is asserted', { timeout: 600000 }, () => {
+// THE BAND IS REPLACED, NOT WIDENED. share_heap declared 2.00 blocks / 31.00 B and owned row
+// todo-01MARYDAFXJAYDHGECZQVGDBZR. The split of the return proof into block and owned fields took the
+// block the callee built, which was one of those two blocks, so that declared leak is gone and the row
+// is 1.00 block / 7.00 B. What is left is a different defect: the caller's own argument temporary,
+// which escapes into the returned struct and is freed by nobody. That is the borrow mark's row, with
+// its own fixtures, and this one keeps the number the split left so a change to either shows up here.
+test('share_heap is a declared leak at the number the split left, and its answer is asserted', { timeout: 600000 }, () => {
   requireToolchain();
   const so = shim();
   const a = build('share_heap', 2000, so), b = build('share_heap', 4000, so);
   const blocks = (b.blocks - a.blocks) / 2000;
   const bytes = (b.bytes - a.bytes) / 2000;
-  assert.ok(blocks >= 1.8 && blocks <= 2.2,
-    `share_heap: ${blocks} blocks per iteration, declared 2.00 with a band of 1.8-2.2 (owning row todo-01MARYDAFXJAYDHGECZQVGDBZR)`);
-  assert.ok(bytes >= 28 && bytes <= 34,
-    `share_heap: ${bytes} bytes per iteration, declared 31.00 with a band of 28-34 (owning row todo-01MARYDAFXJAYDHGECZQVGDBZR)`);
+  assert.equal(blocks.toFixed(2), '1.00',
+    `share_heap: ${blocks} blocks per iteration, declared 1.00 after the split took the callee-built block (the residual is the caller's argument temporary, the borrow-mark row)`);
+  assert.equal(bytes.toFixed(2), '7.00',
+    `share_heap: ${bytes} bytes per iteration, declared 7.00: the caller's argument temporary, one string block`);
   // The answer is the other half: it is what proves the program ran rather than exited.
   assert.equal(a.out, 'acc 23780', `share_heap at n=2,000 answered "${a.out}"`);
   assert.equal(b.out, 'acc 49780', `share_heap at n=4,000 answered "${b.out}"`);

@@ -8,14 +8,18 @@
 // so the block outlives the call and the caller must not free it. That row is expected to keep
 // leaking, and it is the row that would catch a proof that frees too eagerly.
 //
-// ITS NUMBER MOVED FROM 3.00 / 21.00 TO 2.00 / 13.00 ON 25 DEC, at 2da9ba9c, and the intent did not:
-// the string the callee keeps still leaks, 13.00 B an iteration at BOTH sizes - 4,002 blocks /
-// 29,002 B at n=2000 and 8,002 / 55,002 at n=4000, linear, which is the leak this row exists for.
-// What went is the third block: the caller used to CLONE the struct block its callee had already
-// built, and 2da9ba9c takes that block instead. A shallow clone never protected the string - it
-// pointed at the same buffer - so the clone was a second block with no owner. If this row ever reads
-// 1.00 or 0.00 the caller IS freeing the string the callee kept, and that is a use after free in the
-// returned struct, not a fix.
+// ITS NUMBER MOVED FROM 3.00 / 21.00 TO 2.00 / 13.00 ON 25 DEC at 2da9ba9c, and again to
+// 1.00 / 5.00 on 29 DEC at 954e57089, and the intent did not move either time. What the row is for is
+// unchanged: the string the callee keeps is never freed by the caller. At 954e57089 the caller started
+// taking the struct BLOCK, because the block is the callee's own, while the field - a borrow of the
+// caller's string - stays out of the list the caller frees. So the string still leaks len+1 bytes,
+// 5.00 B an iteration at BOTH sizes: 2,002 blocks / 13,002 B at n=2000 and 4,002 / 23,002 B at
+// n=4000, linear. Measured on that head, not inferred.
+//
+// THE BLOCK COUNT ALONE DOES NOT SAY WHICH WAY THIS MOVED, and the sentence here used to claim it
+// did. The discriminator is the BYTES. 5.00 B an iteration is the kept string leaking with the block
+// gone, which is this row's job and is safe. 8.00 B would be the 8-byte struct block surviving while
+// the 5-byte string is freed, and THAT is a use after free in the returned struct, not a fix.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -64,9 +68,11 @@ test('a string a callee only reads is freed by the caller, and one it keeps is n
   const rows = [
     ['string_param', 0, 0, '14890'],
     // 3 / 21 until 2da9ba9c: the third block was the caller's clone of the block the callee built.
-    // 2 / 13 now, and the 13 is the kept string still leaking, which is this row's job. Measured at
-    // n=2000 and n=4000 on that head, not inferred.
-    ['string_param_kept', 2, 13, '8012890'],
+    // 2 / 13 until 954e57089: the clone went, the block and the kept string both leaked.
+    // 1 / 5 from 954e57089: the caller takes the block, the kept string still leaks len+1 bytes, which
+    // is this row's job. 2,002 blocks / 13,002 B at n=2000 and 4,002 / 23,002 at n=4000, measured on
+    // that head. The bytes are what makes this safe rather than a use after free; see the header.
+    ['string_param_kept', 1, 5, '8012890'],
   ];
   for (const [name, blocks, bytes, out] of rows) {
     const got = perIteration(name, so);
