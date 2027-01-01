@@ -3320,6 +3320,7 @@ function freshStringValue(g, fnDecl, n, depth, exempt = null) {
     // append to itself or the return itself, and its only assignment must be those appends.
     const decls = [];
     const mentions = [];
+    let storeOfPlace = false, storeFresh = false;
     const seen = new Set();
     const walk = (x, parent, key) => {
       if (!x || typeof x !== 'object' || seen.has(x)) return;
@@ -3358,8 +3359,33 @@ function freshStringValue(g, fnDecl, n, depth, exempt = null) {
       if (p.type === 'Assign' && m.key === 'target' && (p.op === '+=' || (p.op === '='
         && p.value?.type === 'Binary' && p.value.op === '+' && p.value.left?.type === 'Path'
         && p.value.left.segments?.length === 1 && p.value.left.segments[0] === name))) continue;
+      // A STORE OF A VALUE THIS BODY BUILT IS THE NAME'S NEW BLOCK. `s = "v=" + to_string(i)` mentions
+      // `s` nowhere in its value, so the self-append clause above did not cover it, and the freshness
+      // proof said no - which made a callee that returns such a name not fresh, which made the
+      // caller's store not own the block it received: one block a call leaked on the caller-side
+      // fixture (100,007 live at n=100,000 and 200,007 at n=200,000) with the printed value right.
+      if (p.type === 'Assign' && m.key === 'target' && p.op === '=' && freshStringValue(g, fnDecl, p.value, depth)) { storeFresh = true; continue; }
+      // A STORE OF A PLACE, WHEN THE STORE PATH COPIES IT. The emitter copies a live place into a
+      // string slot it owns (ownFlag = 1), so after `kept = xs[0]` the name holds a block this body
+      // built - and until this clause the freshness proof said no, which made the CALLEE's return
+      // not fresh, which made the CALLER's store not own the block it received, which leaked exactly
+      // one block per pass on examples/leak/local_store_after_clear.ruu (1.00 block / 4.00 B a call
+      // with the printed value already right). The claim is not free: it is admitted only when the
+      // ownership proof passes for this name, which is the same predicate that decides whether the
+      // store copies at all, so no shape can be called fresh without the copy having happened.
+      if (p.type === 'Assign' && m.key === 'target' && p.op === '=' && livePlaceRoot(p.value)) {
+        const ownEsc = { value: false };
+        if (!onlyOwnStoresAndPlainReads(name, fnDecl.body, true, ownEsc)) return false;
+        storeOfPlace = true;
+        continue;
+      }
       return false;
     }
+    // The initialiser decides, unless a store of a place replaced it - the copy that store made is
+    // what the name holds, and it was built here whatever the initialiser was.
+    // EVERY store into the name was a block this body built - a fresh value, or a place the store
+    // path copied - so what the name holds now was built here, whatever its initialiser was.
+    if (storeOfPlace || storeFresh) return true;
     return freshStringValue(g, fnDecl, decls[0].init, depth);
   }
   return false;
@@ -4342,7 +4368,15 @@ function onlyPlainReads(name, nodes, argOk = null) {
 // mention of the name and allows only the reads, so an assignment target - which is a write, not a
 // read of the value being replaced - makes it fail for every reassigned local. Here the store's
 // target counts as allowed, and the value being stored is walked on its own.
-function onlyOwnStoresAndPlainReads(name, nodes) {
+// TWO KINDS OF MENTION, AND THEY NEED TWO DIFFERENT ANSWERS. A single-part interpolation
+// ("kept=[{last}]") RENDERS the string and keeps no pointer, so it is a plain read and the slot keeps
+// ownership. A `return name` is an ESCAPE: the block leaves the frame, so the slot must TRANSFER it
+// rather than free it where the binding dies - and a widening that admits both as "harmless reads"
+// and then frees on both hands the caller a block the callee has just released, which is the very
+// use-after-free this row exists to close, moved one frame up. So `allowReturn` admits the escape and
+// `escaped` reports it, and the caller decides: an escaping slot owns what it holds between stores
+// and gives the last value away instead of freeing it (varOwnStringEnd = false).
+function onlyOwnStoresAndPlainReads(name, nodes, allowReturn = false, escaped = null) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
   const isS = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
@@ -4358,13 +4392,19 @@ function onlyOwnStoresAndPlainReads(name, nodes) {
     // that value is walked here, so `return s` is an unallowed mention and refuses. The blanket deny
     // list exists because those constructs can carry a value out without naming it; a return names
     // what it carries, and break/continue carry nothing.
-    if (n.type === 'Return') { walk(n.value); return; }
+    if (n.type === 'Return') {
+      if (isS(n.value)) { mentions++; if (allowReturn) { allowed++; if (escaped) escaped.value = true; } return; }
+      walk(n.value); return;
+    }
     if (n.type === 'Break' || n.type === 'Continue') return;
     if (FREE_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
         (n.callee.segments[0] === 'print' || n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
     else if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) { if (isS(n.left)) allowed++; if (isS(n.right)) allowed++; }
-    else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 2) {
+    // ONE part is a read like any other: the interpolation renders the value through to_string and
+    // keeps no pointer to it. The >= 2 threshold refused `"kept=[{last}]"`, and that refusal is what
+    // kept a reassigned `last` from owning what it holds, so every pass leaked the value it replaced.
+    else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 1) {
       for (const p of n.parts) if (p.kind !== 'text' && isS(p.expr)) allowed++;
     }
     for (const [k, v] of Object.entries(n)) {
@@ -10042,9 +10082,20 @@ class FnGen {
         // plainly, so no other binding can hold the block this one owns. The emitter still checks
         // per store that the value being stored is one this block built; a store of anything else
         // drops the permission rather than freeing a block somebody else may hold.
-        if (typeName(vty) === 'string' && onlyOwnStoresAndPlainReads(st.name, tail ? [rest, tail] : rest)) {
-          st.varOwnString = true;
-          st.varOwnStringEnd = true; // the last value it holds is freed where the binding dies
+        if (typeName(vty) === 'string') {
+          const ownScope = tail ? [rest, tail] : rest;
+          const esc = { value: false };
+          if (onlyOwnStoresAndPlainReads(st.name, ownScope)) {
+            st.varOwnString = true;
+            st.varOwnStringEnd = true; // the last value it holds is freed where the binding dies
+          } else if (onlyOwnStoresAndPlainReads(st.name, ownScope, true, esc) && esc.value) {
+            // THE NAME ESCAPES THROUGH A RETURN, so the last value it holds is the CALLER's: the slot
+            // owns what it holds between stores (each store may free what it replaced) but must not
+            // free at death, or the caller reads a freed block. A transfer, not a free - the same
+            // split the Vec rule makes with its allowReturn, and for the same reason.
+            st.varOwnString = true;
+            st.varOwnStringEnd = false;
+          }
         }
         // The Vec sibling of the string rule above, and the shape compiler/stdruu/ttf.ruu:1263
         // dict_operands has: `var out = Vec::new(); var ops = Vec::new(); out = ops;
@@ -11785,6 +11836,18 @@ class FnGen {
           if (handoff) {
             this.ins(`  store i32 1, ptr ${slot.ownFlag}`);        // the destination takes it
             this.ins(`  store i32 0, ptr ${srcSlot.ownFlag}`);     // the source gives it up
+          } else if (slot.varOwnString && typeName(p.ty) === 'string' && livePlaceRoot(value)) {
+            // THE PLACE STORED INTO A LOCAL THIS BLOCK OWNS. A local destination HAS a depth, so the
+            // rule above asks diesBefore and answers by declaration order - but a place read out of a
+            // container dies when the container is MUTATED, and no depth comparison sees a clear().
+            // `kept = xs[0]` therefore stored the element's own pointer and `xs.clear()` freed the
+            // block under it: examples/leak/local_store_after_clear.ruu printed garbage on llvm at
+            // rc=0 with 0 ruu_rt_str_dup in the IR where the interpreter printed kept=[v=9], and the
+            // live counter read FLAT because the block really was freed. The store copies, and the
+            // copy is this slot's: ownFlag says so, so the next store frees what it replaced and the
+            // binding's death frees the last value (or hands it out, when the name escaped).
+            v = this.strDup(v);
+            this.ins(`  store i32 1, ptr ${slot.ownFlag}`);
           } else if (slot.varOwnString && this.diesBefore(value, slot)) {
             // THE BORROW THAT OUTLIVES ITS CONTAINER. `kept = xs[0].s` loaded the element's own
             // block and stored the pointer with the slot not owning it, so the Vec's teardown freed
@@ -11800,7 +11863,15 @@ class FnGen {
             // header this expression built and carries no mark, so the Vec proof is the predicate
             // that recognises it. A store of anything else leaves the slot not owning what it now
             // holds, and then nothing frees it.
-            const storeOwned = slot.varOwnVec ? (isFreshVecInit(value) || valueFresh) : valueFresh;
+            // A CALL THAT HANDS BACK A STRING IT BUILT IS A VALUE THIS BLOCK OWNS, the same question
+            // freshStringValue asks one level down. Without it the flag said "not owned" for every
+            // `last = build(i)` and the replaced value was never freed: the local-half fixture leaked
+            // exactly one 4-byte block per pass (1.00 block / 4.00 B a call) with the answer already
+            // right, which is the leak a copy without ownership buys.
+            const callFreshStr = !valueFresh && value?.type === 'Call' && value.callee?.type === 'Path'
+              && Array.isArray(value.callee.segments) && value.callee.segments.length === 1
+              && !!freshStringReturn(this.g, this.g.fnByName?.get(qkey(this.g, value.callee.segments)));
+            const storeOwned = slot.varOwnVec ? (isFreshVecInit(value) || valueFresh) : (valueFresh || callFreshStr);
             this.ins(`  store i32 ${storeOwned ? 1 : 0}, ptr ${slot.ownFlag}`);
           }
         }
