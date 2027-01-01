@@ -22,7 +22,14 @@
 //   sql::libversion() -> string               the SQLite engine version
 import { BadArg, safe } from './values.js';
 
-const native = () => { throw new BadArg('sql::unsupported_backend', 'sql:: needs the llvm backend (SQLite is a native C library there; the interpreter and the js backend have no engine)'); };
+// The functions this module cannot serve on the interpreter or the js backend, and why. ONE
+// place for the sentence: the run-time trap and the build refusal both read this list, so the
+// two cannot drift apart.
+export const UNAVAILABLE_REASON = "SQLite is a native C library there; the interpreter and the js backend have no engine";
+export const UNAVAILABLE = ['sql::bind_bytes', 'sql::bind_float', 'sql::bind_int', 'sql::bind_null', 'sql::bind_text', 'sql::changes', 'sql::clear_bindings', 'sql::close', 'sql::column_bytes', 'sql::column_count', 'sql::column_float', 'sql::column_int', 'sql::column_name', 'sql::column_text', 'sql::column_type', 'sql::errmsg', 'sql::exec', 'sql::finalize', 'sql::last_insert_id', 'sql::libversion', 'sql::open', 'sql::prepare', 'sql::reset', 'sql::step'];
+
+const native = () => { throw new BadArg('sql::unsupported_backend', `sql:: needs the llvm backend (${UNAVAILABLE_REASON})`); };
+
 
 export function register(reg) {
   reg.define('sql::open', 1, safe(native));
@@ -50,3 +57,4 @@ export function register(reg) {
   reg.define('sql::last_insert_id', 1, safe(native));
   reg.define('sql::libversion', 0, safe(native));
 }
+
