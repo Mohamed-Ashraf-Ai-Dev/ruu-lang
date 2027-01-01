@@ -47,5 +47,12 @@ if [ $# -eq 0 ]; then
     one libsqlite-android-x86_64.a -target x86_64-linux-android -ffreestanding -isystem "$DIR/../bionic/include"
   fi
 else
-  one "libsqlite-$1.a" -target "$2"
+  # The argument form takes a triple, so it has to add what that triple needs itself: a freestanding
+  # Android object cannot see bionic headers (zig ships none) and declares them from
+  # ../bionic/include. Without this the compile dies on the first `#include <stdio.h>` in the
+  # amalgamation.
+  case "$2" in
+    *android*) one "libsqlite-$1.a" -target "$2" -ffreestanding -isystem "$DIR/../bionic/include" ;;
+    *) one "libsqlite-$1.a" -target "$2" ;;
+  esac
 fi
