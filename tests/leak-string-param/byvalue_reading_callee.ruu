@@ -1,6 +1,10 @@
 // THE DEFECT, one arm only: a heap string passed BY VALUE to a callee that reads it with a read-only
 // native. 1.00 block per call before the fix (2,007 blocks / 14,226 B at n=2,000, 4,007 / 24,226 at
-// n=4,000), FLAT at 7 blocks / 4,226 B after it, shim silent both ways.
+// n=4,000), FLAT at 7 blocks / 4,230 B after it with the six-digit payload below (4,226 B when the payload grew with the counter), shim silent both ways.
+// THE PAYLOAD IS FIXED AT SIX DIGITS, for the reason examples/leak/callee_local_string.ruu gives for
+// its own fixture: to_string(1000 + i) grows from 4 to 7 digits across the range, so a byte floor read
+// from it is a floor on the average payload rather than on a per-call cost, and it moves if the row's
+// n moves. The block count is the same either way; the byte figure is the one that needed pinning.
 // THE ONE ARM PER FIXTURE IS LOAD-BEARING: an earlier fixture held the by-value and the `&s` borrow
 // arms in the SAME function, and `&s` puts the name in borrowedLocals for the whole function, which
 // suppressed the free in the other branch - so the same compiler looked unchanged. A fixture that
@@ -11,7 +15,7 @@ fn main() -> Result<()> {
   let args = os::args();
   let n = string::parse_int(args[0])? as int64;
   var acc: int64 = 0; var i: int64 = 0;
-  while i < n { let s = to_string(1000 + i); acc += peek_val(s); i += 1; }
+  while i < n { let s = to_string(100000 + (i % 900000)); acc += peek_val(s); i += 1; }
   print("done bv {n} {acc}");
   return core::ok(());
 }
