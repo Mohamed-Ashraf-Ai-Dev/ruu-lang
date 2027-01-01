@@ -4306,6 +4306,13 @@ function isFreshResultCall(g, n, depth = 0) {
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
   if (cp.segments.length === 2 && cp.segments[0] === 'Result'
       && (cp.segments[1] === 'Ok' || cp.segments[1] === 'Err')) return true;
+  // `core::ok(x)` / `core::err(x)` are the same constructor one layer down: the IR for
+  // `return core::ok(to_string(n))` is a `ruu_rt_alloc(16)` with the tag at +0 and the payload at +8,
+  // so the block is built by the call exactly as `Result::Ok` builds it. Without this the predicate
+  // answers false for EVERY user callee - resultReturnsFresh walks a return of `core::ok(...)` and
+  // finds neither form - and matchGen's freeScrut never fires on `match mk(i)`.
+  if (cp.segments.length === 2 && cp.segments[0] === 'core'
+      && (cp.segments[1] === 'ok' || cp.segments[1] === 'err')) return true;
   const key = cp.segments.join('::');
   const nat = STD_NATIVES[key];
   if (nat) return FRESH_RESULT_NATIVES.has(nat.c);
