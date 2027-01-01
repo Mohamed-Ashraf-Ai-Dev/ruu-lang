@@ -1199,7 +1199,7 @@ jobs:
         run: |
           set -euo pipefail
           node bin/ruu.js build examples/physlab/main.ruu \
-            --module-root=examples/gfx --module-root=examples/physlab \
+            --module-root=engine/gpu --module-root=examples/physlab \
             --backend=llvm --link="$RUNNER_TEMP/libshimenv.a" --out="$RUNNER_TEMP/physlab"
 
       - name: Run its tests on the interpreter
@@ -1208,7 +1208,7 @@ jobs:
         run: |
           set -o pipefail
           node bin/ruu.js test examples/physlab/test_physlab.ruu \
-            --module-root=examples/gfx --module-root=examples/physlab \
+            --module-root=engine/gpu --module-root=examples/physlab \
             --test-steps=300000000 --test-timeout-ms=120000 | tee "$RUNNER_TEMP/physlab-test.log"
 
   # tests/sdl.test.js links the vendored SDL3 archive, and nothing in CI built it, so the suite
