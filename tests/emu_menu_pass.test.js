@@ -27,10 +27,14 @@ const node = (label, bounds) => `<node index="1" text="${label}" resource-id="" 
 // which is what broke this test on the runner while it passed locally on a tree that had no
 // here-strings yet. The harness runs the code in the interpreter the code declares.
 function run(fixture) {
+  return runXml(`<?xml version="1.0"?><hierarchy rotation="0">${fixture}</hierarchy>`);
+}
+
+function runXml(document) {
   const dir = mkdtempSync(join(tmpdir(), 'ruu-menu-'));
   try {
     const xml = join(dir, 'ui.xml');
-    writeFileSync(xml, `<?xml version="1.0"?><hierarchy rotation="0">${fixture}</hierarchy>`);
+    writeFileSync(xml, document);
     const script = join(dir, 'pass.sh');
     writeFileSync(script, [
       'set -u',
@@ -70,5 +74,23 @@ test('a menu with all three buttons laid out passes and reports their bounds', (
   ].join(''));
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /"Run the program" bounds=\[0,380\]\[1080,508\]/, 'the pass must write the bounds it saw');
+  assert.match(r.out, /FAILED=0/, 'nothing may be marked failed');
+});
+
+// THE DEVICE'S OWN BYTES. This fixture is shots/kit-menu.xml from run 49757425091 (artifact
+// android-emulator-shots, id 16980775861, job 153283621921, head 203936e5), pulled off the ATD
+// image unchanged. The two fixtures above are what the source spells; this one is what the device
+// renders, and the two disagree on case: the dump says text="1. LOAD THE LIBRARY ONLY" for the
+// button the source calls "Load the library only". A byte-for-byte matcher fails here while every
+// button is present and inside the window, which is what the emulator run did - menu-kit and
+// menu-gpu both failed with "no node whose text contains" for three buttons that were on screen.
+// This test passes only if the match ignores case, and the bounds assertions still hold it.
+test('the device dump passes: the buttons are upper-case on screen and still inside the window', () => {
+  const dump = readFileSync(join(root, 'tests/fixtures/device-menu-kitdemo.xml'), 'utf8');
+  assert.match(dump, /text="1\. LOAD THE LIBRARY ONLY"/, 'the fixture must be the device dump, not a source-shaped one');
+  const r = runXml(dump);
+  assert.equal(r.status, 0, `the device dump must pass the pass:\n${r.out}`);
+  assert.match(r.out, /"Load the library only" bounds=\[0,136\]\[1080,268\]/, 'the pass must report the bounds the device gave');
+  assert.match(r.out, /"Run the program" bounds=\[0,400\]\[1080,532\]/, 'the third button must be found too');
   assert.match(r.out, /FAILED=0/, 'nothing may be marked failed');
 });
