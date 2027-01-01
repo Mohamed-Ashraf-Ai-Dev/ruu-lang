@@ -19455,6 +19455,7 @@ static char* js_number(JsP* p) {
     int64_t w; memcpy(&w, &f, 8);
     char* v = js_new(3, w);
     if (js_keep_raw(raw, len, f)) { int64_t rp = (int64_t)(intptr_t)raw; memcpy(v + 16, &rp, 8); }
+    else free(raw); /* kept: the value owns it and frees it; not kept: nothing else ever will */
     return v;
   }
   // an integer: fits int64 or is refused
@@ -19465,6 +19466,7 @@ static char* js_number(JsP* p) {
   int fits = neg ? u <= ((unsigned __int128)1 << 63) : u <= (((unsigned __int128)1 << 63) - 1);
   if (!fits) return js_fail(p, "integer does not fit in int64");
   int64_t iv = neg ? (int64_t)(0 - (uint64_t)u) : (int64_t)u;
+  free(raw); /* the source text of a number is a copy the value never keeps */
   return js_new(2, iv);
 }
 // json::decimal: a float whose hidden third word is the decimal's exact text, so it prints
