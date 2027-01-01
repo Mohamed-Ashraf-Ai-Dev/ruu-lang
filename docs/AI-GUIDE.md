@@ -228,29 +228,6 @@ The device canvas modules (`gfx`, `gl`, `gl2d`, `gl3d`, `touch`, `scene`, `tween
 and `engine/gpu` is not part of the npm package, so point `--module-root` or `"modules"` at your
 checkout; the CPU canvas in `examples/gfx` does ship with the package.
 
-### Porting a host for a seam
-
-A module that reaches the platform through `extern "C"` cannot run on `js` or `wasm`, which call no C
-libraries. The shape that works is one backend-neutral module plus a per-backend seam submodule: `gfx.ruu`
-holds the drawing and `gfx_seam.llvm.ruu` declares the nine platform functions as `extern "C"`, while
-`gfx_seam.js.ruu` and `gfx_seam.wasm.ruu` declare the same nine as `extern "js"` and reach one JS host
-(`compiler/backend/gfx_host.js`). Both web backends share that host - the js backend binds its functions on
-`globalThis.ruuHost` and `wasm_host.js` turns the same names into wasm imports - so it is one seam with two
-spellings, not two seams.
-
-Two things cost an hour each the first time, and both are silent until they are not:
-
-- **`int64` is a `BigInt` on wasm and a number on js.** Every function whose signature says `int64`
-  receives a `BigInt` in a wasm host, so `v >> 24` throws `Cannot mix BigInt and other types` on the first
-  call. Convert at the top of each host function; the ABI types are the host's contract.
-- **A C `>> 32` on an `int64` is not a JS `>>> 32`.** `>>>` truncates to 32 bits before shifting, so the top
-  byte is lost and the picture still looks plausible. Divide by 4294967296 instead, with a comment saying
-  why. This was the only difference between two seams on their first comparison, and it showed up at pixel 0.
-
-And when you compare a port against the original, compare RGBA, not a PPM: a PPM has no alpha channel, so a
-present that writes alpha 254 instead of 255 passes a PPM comparison - it did, twice, before the dump carried
-four channels.
-
 Conventions that surprise people:
 
 - `print(x)` prints a line and takes a string; convert with `to_string(...)`.
@@ -354,14 +331,39 @@ The full loop - layout the tree, draw it, poll `touch::poll()`, hand each event 
 `kitscroll::on_event` and `kitbutton::on_event_in`, then `kitbutton::take_tapped` - is in
 `examples/kit-demo/kitdemo.ruu`. Copy that shape; do not invent your own event plumbing.
 
-**`kitdraw::draw` renders every box's text with the 5x7 bitmap font** - titles, list rows, button
-labels, status lines - at scale 2 (compiler/stdruu/kitdraw.ruu:45). It is the one place in the kit
-that has not moved to a real face, and a screen drawn with it looks like a terminal no matter what
-the rest of the app does. `kittext` already MEASURES with a real face (`kittext::shaped_metrics`,
-`font::measure`), so the kit currently measures for one font and draws in another. For text a person
-reads, draw it through `font::`, or lay the runs out with `kittext` and draw them with
-`kitfont::draw_runs`, which is what `examples/kit-demo-ar/kitdemo.ruu:337` and
-`examples/apkraf/app.ruu:1236` do (`kitfont::draw_ltr_chain` and `draw_rtl_chain` draw one string).
+**`kitdraw::draw` draws every box's text with the faces the app laid out with.** It calls
+`draw_label_with` (compiler/stdruu/kitdraw.ruu:38) with `kittext::ltr_face()` and `rtl_face()`, picks
+the face per box from `bidi::is_rtl(b.text) && kittext::current_rtl_ok()`, and shapes the label at
+`kittext::current_px()`. The table it draws with is the last one the app applied - `kittext::apply`
+stores it (kittext.ruu:369-371) - so the ordinary loop, `kittext::apply(&mut root, &m)` then
+`kit::layout` then `kitdraw::draw`, draws real shaped glyphs and the app passes nothing new to
+kitdraw. That is what `examples/kit-demo/kitdemo.ruu` and `examples/kit-demo-ar/kitdemo.ruu` do.
+
+THE 5x7 BITMAP IS THE FALLBACK, NOT THE DEFAULT. `draw_label_with` returns false and the bitmap is
+drawn (kitdraw.ruu:129) only when one of these is missing:
+- `kittext::current_ready()` - no table has been applied at all;
+- `!kittext::current_bitmap()` - the table is the bitmap one, i.e. it came from
+  `kittext::bitmap_metrics` rather than `kittext::shaped_metrics` or `kitfaces::build`;
+- the chosen face parsed - `fr.ok` for a right-to-left label, `fl.ok` for a left-to-right one;
+- `px > 0` - `shaped_metrics` was given a real size.
+A bold leaf draws with the bold pair when the app shipped one (`build3`) and with the regular face
+when it did not; it does not fall back to the bitmap.
+
+Two things this path does NOT do, so you can see them before they surprise you.
+
+THE FACE IS PER BOX, NOT PER RUN. `draw_label_with` passes one face for the whole label - `fr` for a
+right-to-left label, `fl` for a left-to-right one - and the shaper's bidi pass then splits the runs and
+draws each in the correct order with that one face. The order is right; the FACE is not. An
+Arabic-dominant label such as "WhatsApp 3 رسائل" draws its Latin words in the Arabic face (cosmetic -
+the wrong typeface). An LTR-dominant label containing an Arabic word is not cosmetic: "Hello مرحبا"
+draws the Arabic run with the Latin face, whose subset carries no Arabic, and the word comes out as
+FIVE EMPTY BOXES. Rendered and measured, not inferred. If a label mixes scripts, give it the box whose
+direction matches the script you cannot afford to lose, or split it into two boxes - one per face.
+
+AND THE KIT HAS NO DEVICE SCALE FACTOR. `current_px` is the px you passed, so a canvas laid out at 360
+logical pixels and blitted up by k renders the text at the logical size and upscales it, which is soft
+on any screen above k=1. Lay the tree out at device pixels and pass the device px if you want the
+glyphs drawn at the screen's own resolution.
 
 ### Coordinates: what you draw at is what you hit at
 
