@@ -424,6 +424,21 @@ function fieldVecStorePlan(g, stmts, idx, wName, asg, curFn) {
   if (!plan && fty && /^Vec<.+>$/.test(String(fty.name ?? '')) && VEC_ELEM_SCALARS.has(String(fty.name).slice(4, -1).trim())) {
     plan = { name: String(fty.name).slice(4, -1).trim(), fields: [], scalarElems: true };
   }
+  // A NAMED STRUCT WITH NO OWNED FIELDS: the field holds a block of scalars - a Rect is four int64 -
+  // so the replaced block is freed whole: no elements, no fields inside it to free first. This is
+  // strictly LESS than the Vec rules above ask, not more: there is nothing inside the block that a
+  // borrow could alias, so after the store the field points at the new block and the old one is
+  // unreachable by construction. THE RESIDUAL, written here rather than in a report: a read of the
+  // freed block would not be seen by any instrument in this tree - there is no page-mprotecting
+  // interposer here - which is why the plan is restricted to a struct whose fields own nothing.
+  if (!plan && fty) {
+    const tn = String(typeName(fty) ?? fty.name ?? '');
+    if (/^[A-Za-z_][A-Za-z0-9_:]*$/.test(tn) && tn !== 'string' && tn !== 'bytes') {
+      let owned = null;
+      try { owned = ownedFieldsOfType(g, tn); } catch { owned = null; }
+      if (owned && owned.length === 0) plan = { name: tn, fields: [], plainBlock: true };
+    }
+  }
   if (!plan) { return null; }
   // Nothing in the block may hand the struct out: a borrow or a bare mention that is not the object
   // of a field would let someone else keep the block this store is about to free.
@@ -499,6 +514,9 @@ function fieldVecStorePlan(g, stmts, idx, wName, asg, curFn) {
     if (hit) { return null; }
   }
   const rhs = asg.value;
+  // A struct literal is a block this statement builds, the same way Vec::new() is: for a plain-block
+  // plan it is the fresh value the free is paired with.
+  if (plan.plainBlock && rhs && rhs.type === 'StructLit') { return plan; }
   if (isFreshVecNewInit(rhs)) { return plan; }
   if (!(rhs && rhs.type === 'Path' && rhs.segments?.length === 1)) { return null; }
   const nm = rhs.segments[0];
@@ -11772,7 +11790,10 @@ class FnGen {
       if (node.fieldVecFree) {
         const old = this.reg();
         this.ins(`  ${old} = load ptr, ptr ${p.addr}`);
-        if (node.fieldVecFree.scalarElems) {
+        if (node.fieldVecFree.plainBlock) {
+          // A block of scalars: the whole free is the block (see fieldVecStorePlan).
+          this.ins(`  call void @ruu_rt_free(ptr ${old})`);
+        } else if (node.fieldVecFree.scalarElems) {
           // Scalar elements live inside the buffer, so the buffer and the header are the whole free.
           this.ins(`  call void @ruu_rt_vec_free(ptr ${old})`);
         } else {
