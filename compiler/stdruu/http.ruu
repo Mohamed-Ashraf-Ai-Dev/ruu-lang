@@ -53,3 +53,15 @@ pub fn get_ms(url: string, ms: int64) -> Result<httpmsg::Response> { return fetc
 pub fn post(url: string, body: string) -> Result<httpmsg::Response> { return fetch("POST", url, body, DEFAULT_MS); }
 
 pub fn post_ms(url: string, body: string, ms: int64) -> Result<httpmsg::Response> { return fetch("POST", url, body, ms); }
+
+// A POST that carries headers: "Name: value" lines separated by a newline. The header block is the
+// only place a credential belongs - it is not in the URL, so it does not reach a log line, a shell
+// history or a transcript, and the native refuses a header line that would split the request.
+pub fn post_headers(url: string, body: string, headers: string, ms: int64) -> Result<httpmsg::Response> {
+  var raw: bytes = binary::zero(0);
+  match net::_fetch_raw_h("POST", url, body, headers, ms) {
+    Ok(b) => { raw = b; }
+    Err(e) => { return core::err(e.code, e.message); }
+  }
+  return httpmsg::parse(raw);
+}

@@ -3421,7 +3421,28 @@ const netParseReply = (buf) => {
 // headers included, with no judgement about the status, the framing or the encoding. netCallRaw
 // below adds the checks the string api promises; net::_fetch_raw hands the same bytes to
 // compiler/stdruu/http.ruu, so the reply is read in one place instead of once per backend.
-const netFetchRaw = (method, url, body, ms) => {
+// A caller's header block: "Name: value" lines separated by \n, refused rather than repaired - see
+// std/network.js, whose rule this is: the js backend has its own copy of the client, so the rule is
+// written twice and refused the same way in both.
+const netHeaderLines = (headers) => {
+  if (headers === null || headers === undefined || headers === '') return [];
+  if (headers.length > 8192) throw new BadArg('net::bad_header', 'the header block is longer than 8192 bytes');
+  const lines = headers.split('\n');
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  for (const line of lines) {
+    const at = line.indexOf(':');
+    if (line.length === 0) throw new BadArg('net::bad_header', 'a header line is empty');
+    if (at <= 0) throw new BadArg('net::bad_header', 'a header line is not Name: value');
+    if (/[\u0000-\u001f\u007f]/.test(line)) throw new BadArg('net::bad_header', 'a header line contains a control character');
+    const name = line.slice(0, at).toLowerCase();
+    if (name === 'host' || name === 'content-length' || name === 'connection') {
+      throw new BadArg('net::bad_header', `${line.slice(0, at)} is set by the runtime, not by the caller`);
+    }
+  }
+  return lines;
+};
+
+const netFetchRaw = (method, url, body, ms, headers) => {
   if (!IS_NODE) throw new BadArg('net::unsupported_backend', 'net is not available in the browser build');
   const wait = netCheckTimeout(ms === undefined ? NET_TIMEOUT_MS : ms);
   const u = netParseUrl(url);
@@ -3429,7 +3450,12 @@ const netFetchRaw = (method, url, body, ms) => {
   const hostHeader = u.port === (u.scheme === 'https' ? 443 : 80) ? u.host : `${u.host}:${u.port}`;
   let head = `${method} ${u.path} HTTP/1.0\r\nHost: ${hostHeader}\r\nUser-Agent: ruu\r\nConnection: close\r\n`;
   const b = body === null ? Buffer.alloc(0) : Buffer.from(body, 'utf8');
-  if (body !== null) head += `Content-Type: text/plain; charset=utf-8\r\nContent-Length: ${b.length}\r\n`;
+  const given = netHeaderLines(headers);
+  // A caller that sets its own Content-Type means it; the default is only for a caller that did not.
+  const typed = given.some((l) => l.slice(0, l.indexOf(':')).toLowerCase() === 'content-type');
+  if (body !== null && !typed) head += `Content-Type: text/plain; charset=utf-8\r\n`;
+  if (body !== null) head += `Content-Length: ${b.length}\r\n`;
+  for (const line of given) head += `${line}\r\n`;
   const r = hostCp.spawnSync(process.execPath, ['-e', netHelper(wait), u.host, String(u.port), u.scheme], {
     // The child holds the wait on the socket; this outer cap only catches a child that never gets
     // that far, so it sits above the wait rather than at it.
@@ -3463,6 +3489,13 @@ const netNatives = {
     if (typeof method !== 'string' || typeof body !== 'string') throw new BadArg('std::bad_arg', 'the method and the body must be strings');
     if (method !== 'GET' && method !== 'POST') throw new BadArg('std::bad_arg', 'the method must be GET or POST');
     return okRes(new Uint8Array(netFetchRaw(method, url, method === 'GET' ? null : body, netCheckTimeout(ms))));
+  }),
+  // The same, carrying a caller's header block: what a request that needs an Authorization header
+  // uses, and why a key never has to sit in a URL.
+  'net::_fetch_raw_h': safeNative((method, url, body, headers, ms) => {
+    if (typeof method !== 'string' || typeof body !== 'string' || typeof headers !== 'string') throw new BadArg('std::bad_arg', 'the method, the body and the headers must be strings');
+    if (method !== 'GET' && method !== 'POST') throw new BadArg('std::bad_arg', 'the method must be GET or POST');
+    return okRes(new Uint8Array(netFetchRaw(method, url, method === 'GET' ? null : body, netCheckTimeout(ms), headers)));
   }),
   // Interactive sockets and DNS are native-only (llvm, including android): the js backend
   // has only the one-shot http above.

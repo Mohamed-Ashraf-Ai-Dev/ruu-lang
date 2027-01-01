@@ -5006,6 +5006,7 @@ const STD_NATIVES = {
   'net::http_post_ms': { c: 'ruu_std_net_http_post_ms', args: ['ptr', 'ptr', 'i64'], ret: 'ptr' },
   // Internal to compiler/stdruu/http.ruu, not part of the public surface: the raw reply as bytes.
   'net::_fetch_raw': { c: 'ruu_std_net_fetch_raw', args: ['ptr', 'ptr', 'ptr', 'i64'], ret: 'ptr' },
+  'net::_fetch_raw_h': { c: 'ruu_std_net_fetch_raw_h', args: ['ptr', 'ptr', 'ptr', 'ptr', 'i64'], ret: 'ptr' },
   'net::dns_resolve': { c: 'ruu_std_net_dns_resolve', args: ['ptr'], ret: 'ptr' },
   'net::tcp_connect': { c: 'ruu_std_net_tcp_connect', args: ['ptr', 'i64'], ret: 'ptr' },
   'net::tcp_send': { c: 'ruu_std_net_tcp_send', args: ['i64', 'ptr'], ret: 'ptr' },
@@ -6231,7 +6232,7 @@ function usesTls(ll) {
   // so an https:// URL reaches the same client: the native one speaks TLS there (the interpreter
   // refuses it), which is why a program calling them needs the archive even if its own literals
   // are all http. dns_resolve and the tcp_* calls cannot reach TLS and pull nothing.
-  const tls = ['ruu_std_net_http_get', 'ruu_std_net_http_post', 'ruu_std_net_https_get', 'ruu_std_net_ws_connect', 'ruu_std_net_http_get_ms', 'ruu_std_net_http_post_ms', 'ruu_std_net_https_get_ms', 'ruu_std_net_fetch_raw'];
+  const tls = ['ruu_std_net_http_get', 'ruu_std_net_http_post', 'ruu_std_net_https_get', 'ruu_std_net_ws_connect', 'ruu_std_net_http_get_ms', 'ruu_std_net_http_post_ms', 'ruu_std_net_https_get_ms', 'ruu_std_net_fetch_raw', 'ruu_std_net_fetch_raw_h'];
   return tls.some((c) => new RegExp(`\\bcall\\s[^\\n]*@${c}\\(`).test(ll));
 }
 function bearsslLink(opts, target, ll) {
@@ -24592,12 +24593,51 @@ static const br_x509_class ruu_x509_vtable = {
   ruu_x509_get_pkey
 };
 #endif
+// A caller's header block: "Name: value" lines separated by \n. Refused rather than repaired when a
+// line is not a header, when a line carries a control character (a newline inside a value is a
+// request split in two, which is how a header injection reads on the wire), or when it tries to set
+// a header the runtime owns. Host, Content-Length and Connection decide how the request is framed
+// and how the reply is read; a caller that changes them is not making a request any more, it is
+// writing one.
+static int net_ci_eq(const char* a, const char* b, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    char x = a[i], y = b[i];
+    if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+    if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+    if (x != y) return 0;
+  }
+  return 1;
+}
+
+static const char* net_headers_problem(const char* headers) {
+  if (!headers || !*headers) return NULL;
+  if (strlen(headers) > 8192) return "the header block is longer than 8192 bytes";
+  const char* p = headers;
+  while (*p) {
+    const char* e = p;
+    while (*e && *e != '\n') e++;
+    size_t n = (size_t)(e - p);
+    const char* colon = (const char*)memchr(p, ':', n);
+    if (n == 0 || !colon || colon == p) return "a header line is not Name: value";
+    for (size_t i = 0; i < n; i++) {
+      unsigned char ch = (unsigned char)p[i];
+      if (ch < 0x20 || ch == 0x7f) return "a header line contains a control character";
+    }
+    size_t nl = (size_t)(colon - p);
+    if (nl == 4 && net_ci_eq(p, "host", 4)) return "Host is set by the runtime, not by the caller";
+    if (nl == 14 && net_ci_eq(p, "content-length", 14)) return "Content-Length is set by the runtime, not by the caller";
+    if (nl == 10 && net_ci_eq(p, "connection", 10)) return "Connection is set by the runtime, not by the caller";
+    p = *e ? e + 1 : e;
+  }
+  return NULL;
+}
+
 // The transport, and nothing more: the reply bytes exactly as they arrived, status line and
 // headers included, with no judgement about the status, the framing or the encoding. NULL on
 // success with *out/*outn set, an error Result otherwise. net_call below adds the checks the
 // string api promises; net::_fetch_raw hands the same bytes to compiler/stdruu/http.ruu, so the
 // reply is read in one place instead of once per backend.
-static char* net_fetch_raw(const char* method, const char* url, const char* body, long long timeout_ms, unsigned char** out, size_t* outn) {
+static char* net_fetch_raw(const char* method, const char* url, const char* body, const char* headers, long long timeout_ms, unsigned char** out, size_t* outn) {
   const char* p = url;
   char scheme[32]; size_t sl = 0;
   if (!((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z'))) return std_err("net::bad_url", "the url must look like http://host[:port]/path");
@@ -24653,13 +24693,38 @@ static char* net_fetch_raw(const char* method, const char* url, const char* body
     allow = *e ? e + 1 : e;
   }
   if (!ok) { free(pbuf); snprintf(g_net_msg, sizeof g_net_msg, "host not allowed: %s (allow it with --net-allow=%s)", host, host); return std_err("net::denied", g_net_msg); }
+  const char* hproblem = net_headers_problem(headers);
+  if (hproblem) { free(pbuf); return std_err("net::bad_header", hproblem); }
   size_t bl = body ? strlen(body) : 0;
+  size_t xl = headers ? strlen(headers) : 0;
   char hosthdr[300];
   if (port == 80) snprintf(hosthdr, sizeof hosthdr, "%s", host); else snprintf(hosthdr, sizeof hosthdr, "%s:%d", host, port);
-  size_t cap = o + strlen(method) + strlen(hosthdr) + bl + 300;
+  size_t cap = o + strlen(method) + strlen(hosthdr) + bl + xl * 2 + 320;
   char* req = (char*)malloc(cap);
   int rl = snprintf(req, cap, "%s %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: ruu\r\nConnection: close\r\n", method, pbuf, hosthdr);
-  if (body) rl += snprintf(req + rl, cap - (size_t)rl, "Content-Type: text/plain; charset=utf-8\r\nContent-Length: %zu\r\n", bl);
+  // A caller that sets its own Content-Type means it: the default is only for a caller that did not
+  // say, and sending both would be a request with two answers to the same question.
+  int typed = 0;
+  if (xl) {
+    const char* q = headers;
+    while (*q) {
+      const char* e2 = q; while (*e2 && *e2 != '\n') e2++;
+      size_t ln = (size_t)(e2 - q);
+      const char* cl = (const char*)memchr(q, ':', ln);
+      if (cl && (size_t)(cl - q) == 12 && net_ci_eq(q, "content-type", 12)) { typed = 1; break; }
+      q = *e2 ? e2 + 1 : e2;
+    }
+  }
+  if (body && !typed) rl += snprintf(req + rl, cap - (size_t)rl, "Content-Type: text/plain; charset=utf-8\r\n");
+  if (body) rl += snprintf(req + rl, cap - (size_t)rl, "Content-Length: %zu\r\n", bl);
+  if (xl) {
+    for (size_t i = 0; i < xl; i++) {
+      char c = headers[i];
+      if (c == '\n') { req[rl++] = '\r'; req[rl++] = '\n'; }
+      else req[rl++] = c;
+    }
+    req[rl++] = '\r'; req[rl++] = '\n';
+  }
   rl += snprintf(req + rl, cap - (size_t)rl, "\r\n");
   if (bl) { memcpy(req + rl, body, bl); rl += (int)bl; }
   free(pbuf);
@@ -24797,7 +24862,7 @@ static char* net_fetch_raw(const char* method, const char* url, const char* body
 static char* net_call(const char* method, const char* url, const char* body, long long timeout_ms) {
   unsigned char* buf = NULL;
   size_t n = 0;
-  char* early = net_fetch_raw(method, url, body, timeout_ms, &buf, &n);
+  char* early = net_fetch_raw(method, url, body, NULL, timeout_ms, &buf, &n);
   if (early) return early;
   size_t at = 0; int found = 0;
   for (size_t i = 0; i + 3 < n; i++) if (buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10) { at = i; found = 1; break; }
@@ -24851,7 +24916,28 @@ char* ruu_std_net_fetch_raw(const char* method, const char* url, const char* bod
   else if (strcmp(method, "POST") != 0) return std_err("std::bad_arg", "the method must be GET or POST");
   unsigned char* buf = NULL;
   size_t n = 0;
-  char* e = net_fetch_raw(method, url, body, (long long)ms, &buf, &n);
+  char* e = net_fetch_raw(method, url, body, NULL, (long long)ms, &buf, &n);
+  if (e) return e;
+  char* out = (char*)malloc(8 + n);
+  if (!out) { free(buf); return std_err("std::bad_alloc", "out of memory holding the reply"); }
+  int64_t len = (int64_t)n;
+  memcpy(out, &len, 8);
+  memcpy(out + 8, buf, n);
+  free(buf);
+  return std_ok_ptr(out);
+}
+
+// The same, with a caller's header block: "Name: value" lines separated by \n. This is what a
+// request to a service that wants an Authorization header needs, and it is the only way the tree
+// lets a program send one - the header travels inside the request, never in the URL, so a key does
+// not end up in a log line, a shell history or a transcript.
+char* ruu_std_net_fetch_raw_h(const char* method, const char* url, const char* body, const char* headers, int64_t ms) {
+  if (!RUU_NET_WAIT_OK(ms)) return net_bad_wait();
+  if (strcmp(method, "GET") == 0) body = NULL;
+  else if (strcmp(method, "POST") != 0) return std_err("std::bad_arg", "the method must be GET or POST");
+  unsigned char* buf = NULL;
+  size_t n = 0;
+  char* e = net_fetch_raw(method, url, body, headers, (long long)ms, &buf, &n);
   if (e) return e;
   char* out = (char*)malloc(8 + n);
   if (!out) { free(buf); return std_err("std::bad_alloc", "out of memory holding the reply"); }

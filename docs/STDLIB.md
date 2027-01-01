@@ -423,8 +423,13 @@ the value they pass on. The wait is set on the socket for that request (`SO_RCVT
 `SO_SNDTIMEO`, with a non-blocking connect under a poll on the same deadline), so it covers the
 connect, the send and the reply together, and a server that trickles bytes cannot hold a call open
 past it. A call that runs out of its wait fails with `std::timeout`, and the message says how long
-it waited, in milliseconds. There is no server, no redirect following and no
-header access. A program can reach no host unless the run names it: `--net-allow=host[,host]` on
+it waited, in milliseconds. There is no server and no redirect following. A request that needs a
+header - an `Authorization`, a provider's own - uses `http::post_headers(url, body, headers, ms)`,
+where the block is `Name: value` lines separated by a newline. A line that is not a header, one that
+carries a control character, or one that sets `Host`, `Content-Length` or `Connection` is refused
+with `net::bad_header`: the last three decide how the request is framed and how the reply is read,
+and a caller that changes them is not making a request any more, it is writing one. A caller that
+sets its own `Content-Type` replaces the default rather than adding a second one. A program can reach no host unless the run names it: `--net-allow=host[,host]` on
 `ruu run`, `ruu test` and `ruu build` (the list is baked into a built program, like `--fs-root`).
 The default is deny: a call to any other host returns `Err` with code `net::denied` and opens no
 socket. A host matches by its exact lower-case name, with no wildcard and no subdomains, and only
@@ -437,8 +442,9 @@ the certificate must match the url's host. Anchors come from the directory named
 else `/etc/ssl/certs`. With no anchors at all the call fails with `net::tls`. The default port is
 443 for `https` and 80 for `http`, and a request is never downgraded from https to http. TLS is
 compiled in on the native `llvm` host target only (it is linked by the program's TLS calls, not
-by `--net-allow` alone), and on a cross target only once that target's BearSSL archive is built; on
-the interpreter, `js` and `wasm`, `https://` is refused with `net::unsupported_scheme`. The request
+by `--net-allow` alone), and on a cross target only once that target's BearSSL archive is built. The
+interpreter and the `js` backend reach `https://` through node's own TLS client, so a request there
+is TLS as well; `wasm` has no socket and refuses `net::` by name. The request
 is HTTP/1.0 with `Connection: close`, a `Host` header, `User-Agent: ruu`, and for a post a
 `Content-Type: text/plain; charset=utf-8` and `Content-Length`. The reply body is whatever follows
 the header until the server closes. A fragment in the url is dropped, a path may hold only visible
@@ -447,7 +453,7 @@ ASCII, and the host is a name or an IPv4 address (no IPv6 literal). A 2xx reply 
 `std::nul_in_string`, because a NUL is valid UTF-8 and it is the string rule, not the encoding, that
 refuses it (SPEC S2.7). Each limit
 is the wait above (10 seconds by default) for the whole call, and 16 MiB of reply. Error codes:
-`net::bad_url`, `net::unsupported_scheme`, `net::denied`, `net::connect`, `std::timeout` (with the
+`net::bad_url`, `net::bad_header`, `net::unsupported_scheme`, `net::denied`, `net::connect`, `std::timeout` (with the
 wait in the message), `net::protocol`,
 `net::status` (any non-2xx, message `HTTP <code>`, the body is not returned), `net::not_utf8`,
 `std::nul_in_string` (a NUL in the body), `net::too_large` and, for https, `net::tls` (no trust anchors, a rejected certificate, a name

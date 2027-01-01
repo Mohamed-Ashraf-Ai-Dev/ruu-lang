@@ -35,8 +35,10 @@ test('MODULES lists every module file and each one registers functions', () => {
   // function is registered (the checker needs its signature) but is out of the public count and
   // out of the doc's tally. Held to exactly this list, so one cannot appear unnoticed: a new
   // internal name has to be written here, next to its reason.
-  //   net::_fetch_raw   the transport behind compiler/stdruu/http.ruu: the raw reply as bytes.
-  assert.deepEqual(reg.names().filter((n) => n.includes('::_')), ['net::_fetch_raw'], 'the internal names');
+  //   net::_fetch_raw     the transport behind compiler/stdruu/http.ruu: the raw reply as bytes.
+  //   net::_fetch_raw_h   the same, carrying a caller's header block: what a request that needs an
+  //                       Authorization header uses, and the reason a key never has to sit in a URL.
+  assert.deepEqual(reg.names().filter((n) => n.includes('::_')), ['net::_fetch_raw', 'net::_fetch_raw_h'], 'the internal names');
   // The exact count docs/STDLIB.md states. A range would let a module quietly
   // lose half its functions and still pass. The doc and this line move together:
   // fs::read_range was the 318th, img::blit the 319th, img::blit_row the 320th (img::blit_row_scaled

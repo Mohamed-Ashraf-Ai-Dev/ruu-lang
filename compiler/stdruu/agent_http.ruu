@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// The live transport for agent, and the reason it is a separate module.
+//
+// It is llvm-only, because net:: is: the sockets live in the llvm backend, and a module that calls
+// one cannot be compiled for wasm at all. Keeping the socket out of agent.ruu is what lets a
+// conversation, its tool schemas, the loop and a replay build and run on interp, js, llvm and wasm.
+// A program that replays never imports this; a program that talks to a model does, and pays for it
+// with a backend list of one.
+//
+// What it reaches: any https endpoint, a hosted provider included, because the request carries the
+// headers the provider asks for (net::_fetch_raw_h). The key travels in a header and never in the
+// URL, so it does not reach a log line, a shell history or a transcript - the transcript holds the
+// body and the reply, not the headers.
+import agent;
+import http;
+
+pub fn send(url: string, body: string, headers: string) -> Result<string> {
+  let r = http::post_headers(url, body, headers, 60000)?;
+  return http::body_text(&r);
+}
+
+// A hosted provider's address, with the real transport attached.
+pub fn client(provider: string, model: string, key: string) -> agent::Client {
+  var endpoint = "";
+  if provider == "openai" { endpoint = "https://api.openai.com/v1"; }
+  if provider == "anthropic" { endpoint = "https://api.anthropic.com/v1"; }
+  return agent::client_with(provider, model, endpoint, key, send);
+}
+
+// A compatible server, or a proxy: the shape stays the provider's, the address is yours.
+pub fn client_at(provider: string, model: string, endpoint: string, key: string) -> agent::Client {
+  return agent::client_with(provider, model, endpoint, key, send);
+}
