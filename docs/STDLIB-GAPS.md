@@ -73,13 +73,18 @@ two generators to agree.
 
 ### Thin, in the order I would take them
 
-- **net (14).** No timeouts, no TLS story. `net::http_get`/`https_get`/`http_post` exist but a
-  program cannot bound how long they take, and there is no statement of what https actually does.
-  This is its own piece of work: timeouts that cancel, and a TLS answer that is stated rather than
-  assumed, or an explicit "cannot do it" instead of a socket that talks plaintext.
-- **os (5).** `args`, `env`, `exit`, `sleep`, `platform`. Still no `os::cwd`, no `os::home_dir`,
-  no `os::cpu_count`, no monotonic clock. A wasm build has no blocking sleep: that limitation is
-  stated in STDLIB.md rather than hidden.
+- **net (18).** The two things this row used to name are closed: `net::http_get_ms`,
+  `net::http_post_ms` and `net::https_get_ms` bound a request (c58671c), and the TLS answer is stated
+  rather than assumed - BearSSL on the llvm backend, node's https on the interpreter and the js
+  backend, and `https_get_ms` is llvm-only and refused by name elsewhere (`std/network.js` header).
+  What a program still cannot do: run a server (there is no listen/accept, so every socket here is a
+  client), put TLS on a raw `net::tcp_*` socket (https is the only TLS surface), or take a websocket
+  as a server (`net::ws_*` is the client side only).
+- **os (11).** The listed gaps are closed (54a8055): `os::cwd`, `os::home_dir`, `os::cpu_count` and
+  `os::monotonic_ms` exist, each answer checked against the process that produced it, and a wasm build
+  answers `Err(os::no_cwd)` for cwd as STDLIB.md says. A wasm build still has no blocking sleep, which
+  is stated rather than hidden. Still absent: a process id, a host name, and any way to SET the
+  environment (`os::env` reads it).
 - **binary (20) plus `binio`.** Little endian, LEB128 varint with zigzag and crc32 now live in the
   pure-Ruu `binio` module, so a file format or a frame can be read and written. Deflate and gzip are
   closed (see the row above: `zip::`), so an HTTP body with `Content-Encoding: gzip` decodes. Still
