@@ -14,6 +14,9 @@ const stringLenSum = (n) => { let total = 0; for (let i = 0; i < n; i++) total +
 // reason - it used to be digitSum, which was right for the first ten inputs and silently wrong after
 // them, and a reader who trusted the name got a wrong total out of it.
 const digitLen = (n) => { let total = 0; for (let i = 0; i < n; i++) total += String(i).length; return total; };
+// THE SAME, FROM A BASE: a fixture that accumulates len(to_string(1000 + i)) over i in 0..n-1. Written
+// as arithmetic for the same reason as the two above - the declared answer follows the fixture's text.
+const lenSumFrom = (base, n) => { let total = 0; for (let i = 0; i < n; i++) total += String(base + i).length; return total; };
 
 // THE OWNERSHIP FAMILY'S PRINTED acc, AS ARITHMETIC. Every ownership row accumulates
 // len(to_string(i) + "-owned") over i in 0..n-1, which is the decimal length of each i plus six, so
@@ -181,6 +184,17 @@ export const SHAPES = [
   // has to prove in its own commit what it established about the fields inside those copies.
   { shape: 'vec-elem-pushed-variable', kind: 'linear', n: 200000, expect: 'leak', floorBlocks: 1.8, floor: 30, src: 'examples/leak/vec_elem_pushed_variable.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done vec-elem-pushed-variable ${k} acc ${(k * (k + 3)) / 2} p 7 9`, what: 'a Vec that was pushed a variable keeps its element free refused: two 16-byte element blocks an iteration stay live (measured 2 blocks / 32 B per iteration), and that is the safe direction against the crash the free causes' },
   { shape: 'holders-literal', expect: 'freed', src: 'examples/leak/holders.ruu', args: (k) => ['literal', String(k)], what: 'the same fixture with a literal source: retains nothing, identical pair at n and 2n' },
+
+  // A HEAP STRING PASSED TO A CALLEE THAT READS IT (todo-01MB8GAC2K5VQM95C92EDFB5BC). The row was
+  // 1.00 block / 32 B per call and nothing freed it; a read-only native call now counts as a plain
+  // read, so the parameter is a borrow, the caller keeps ownership and frees. ONE CALL FORM PER
+  // FIXTURE: with the by-value and the `&s` arms in the same function, `&s` puts the name in
+  // borrowedLocals for the whole function and the free in the other branch is suppressed.
+  { shape: 'byvalue-reading-callee', kind: 'linear', n: 100000, expect: 'freed', src: 'tests/leak-string-param/byvalue_reading_callee.ruu', args: (k) => [String(k)], answerLines: (k) => [`done bv ${k} ${lenSumFrom(1000, k)}`], what: 'FREED, and it was 1.00 block / 32 B per call: a heap string passed BY VALUE to a callee that reads it with string::char_len. Measured after the fix, LD_PRELOAD counter: 7 blocks / 4,226 B at n=2,000 and 7 / 4,226 at n=4,000, flat, against 2,007 / 14,226 and 4,007 / 24,226 before it. Shim silent at both sizes' },
+  { shape: 'unused-string-param', expect: 'freed', src: 'tests/leak-string-param/unused_param.ruu', args: (k) => [String(k)], answerLines: (k) => [`done c1 ${k} 0`], what: 'CONTROL for byvalue-reading-callee: an empty body with an unused string parameter. Flat at 7 blocks / 4,226 B at both sizes before and after - the callee keeps nothing, so it was already a borrow parameter and the caller already freed. The rule working, which is why the defect needs a callee that READS its argument' },
+  { shape: 'void-string-callee', expect: 'freed', src: 'tests/leak-string-param/void_callee.ruu', args: (k) => [String(k)], answerLines: (k) => [`done c3 ${k}`], what: 'CONTROL for byvalue-reading-callee: a void-returning callee with an empty body, built string. Flat at 7 blocks / 4,226 B at both sizes, so the defect is not the return path' },
+  { shape: 'returning-string-callee', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 5, src: 'tests/leak-string-param/returning_callee.ruu', args: (k) => [String(k)], answerLines: (k) => [`done c4 ${k} ${1000 + k - 1}`], what: 'STILL LEAKING AT 1.00 BLOCK PER CALL, and unchanged by the string-parameter fix: a callee that RETURNS its parameter, so the block leaves the frame and no drop may be armed there (4,007 blocks / 24,226 B at n=4,000 before AND after). The cost is the returned value\'s assignment, a different defect, and it is declared rather than fixed so the fix above cannot be credited with it' },
+  { shape: 'literal-string-arg', expect: 'freed', src: 'tests/leak-string-param/literal_arg.ruu', args: (k) => [String(k)], answerLines: (k) => ['sha256!', `done literal ${k} ${lenSumFrom(1000, k)}`], what: 'GUARD for any rule that frees a string parameter: a LITERAL argument is a static pointer in the module globals, and a withdrawn drop rule freed it - "free(): invalid pointer", and two calls to the same literal gave dfree a DOUBLE FREE. Asserting the two printed lines is the point: an allocation-only check would pass either way' },
 
   // ONE MECHANISM PER ROW: the struct's owned Vec field, the element clone, and the callee-local
   // string. The first two came in as two rows measured on whole programs; they are six here because

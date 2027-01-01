@@ -1,10 +1,21 @@
-// GUARD: a string LITERAL argument to a callee that reads it. A literal is a static pointer, so any
-// rule that frees a parameter must not free this - the withdrawn drop rule did, and this program
-// printed "free(): invalid pointer" and, called twice on the same literal, dfree's "DOUBLE FREE".
-// It passes on the current rule because the callee is a borrow parameter and the CALLER owns nothing.
+// GUARD: a string LITERAL argument to a callee that reads it, alongside a heap string passed the same
+// way. A literal is a static pointer, so any rule that frees a string parameter must not free this -
+// the withdrawn drop rule did, and the literal call printed "free(): invalid pointer" and, called
+// twice on the same literal, dfree's "DOUBLE FREE". The first line asserted is the literal's, the
+// second is the program's own summary; the loop is there so the row allocates and can be measured.
+// usage: literal_arg <n>   (needs --cap=args)
 fn line(name: string) -> string { return name + "!"; }
 fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
   print(line("sha256"));
-  print(line("sha512"));
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    let s = to_string(1000 + i);
+    acc += string::char_len(s) as int64;
+    i += 1;
+  }
+  print("done literal {n} {acc}");
   return core::ok(());
 }
