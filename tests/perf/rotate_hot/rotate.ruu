@@ -1,0 +1,52 @@
+// THE ROTATE'S INNER LOOP, ALONE, so a profiler sees one loop and no mode dispatch.
+//
+// This is the fixture behind the 44.47 us per rotate in the item: a 30 px square rotated 45 degrees
+// into a 43x43 destination, written through a Vec<uint32> used as a framebuffer. It depends on
+// nothing - no gfx, no shim - so it builds on any tree.
+//
+// N is a constant: build it twice (500 and 5000) and take the difference, so process startup and the
+// buffer fill cancel. run.sh does that and prints us per rotate.
+//
+// WHAT IT IS NOT: a test. It asserts nothing.
+const N: int64 = 500;
+
+fn main() {
+  let size: int32 = 30;
+  let cosfp: int32 = 46341;
+  let sinfp: int32 = 46341;
+  let side: int32 = 43;
+  let w: int32 = 400;
+  let hs = size / 2;
+  let hd = side / 2;
+  var v: Vec<uint32> = Vec::new();
+  var i: int64 = 0;
+  while i < (w as int64) * (w as int64) { v.push(0x0d0f13ff); i = i + 1; }
+  var iters: int64 = 0;
+  var k: int64 = 0;
+  while k < N {
+    var j: int32 = 0;
+    while j < side {
+      let oy = (j - hd) as int64;
+      var ii: int32 = 0;
+      while ii < side {
+        let ox = (ii - hd) as int64;
+        let fx = ox * (cosfp as int64) + oy * (sinfp as int64) + (hs as int64) * 65536;
+        let fy = -ox * (sinfp as int64) + oy * (cosfp as int64) + (hs as int64) * 65536;
+        let x0 = (fx >> 16) as int32;
+        let y0 = (fy >> 16) as int32;
+        var val: uint32 = 0xff000000;
+        if x0 < 0 || y0 < 0 || x0 >= size || y0 >= size { val = 0xff000000; }
+        else { val = v[((y0 as int64) * (w as int64) + (x0 as int64)) as uint64]; }
+        v[(((200 + j) as int64) * (w as int64) + ((200 + ii) as int64)) as uint64] = val;
+        iters = iters + 1;
+        ii = ii + 1;
+      }
+      j = j + 1;
+    }
+    k = k + 1;
+  }
+  var s: uint64 = 0;
+  var q: uint64 = 0;
+  while q < v.len() { s = (s + (v[q] as uint64)) % 1000000007; q = q + 1; }
+  print("sum=" + to_string(s as int64) + " iters=" + to_string(iters));
+}
