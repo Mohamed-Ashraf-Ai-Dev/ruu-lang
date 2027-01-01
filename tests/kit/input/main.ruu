@@ -1,0 +1,81 @@
+// A text field is only right if typing into it produces the text a person typed. Each check below can
+// fail for a different reason:
+//
+//  1. typing inserts at the caret and the caret follows;
+//  2. backspace removes the grapheme before the caret, not a byte and not half a letter;
+//  3. the caret can be moved and text inserted in the middle;
+//  4. a selection replaces what it covers when something is typed;
+//  5. ARABIC: a letter plus its diacritic is ONE grapheme, so the caret cannot be placed between them,
+//     backspace removes both together, and the mark is never left stranded on its own. This is the
+//     check the whole grapheme-index design exists for, and it is the one a byte or codepoint caret
+//     fails while looking perfectly correct in English.
+import unicode;
+import gfxinput;
+
+fn main() {
+  var fail: int64 = 0;
+  var i = gfxinput::new();
+
+  // 1: type five letters
+  var w: uint64 = 0;
+  while w < 5 { gfxinput::insert(&mut i, "hello"); gfxinput::clear_selection(&mut i); i.text = ""; w += 1; }
+  gfxinput::set_text(&mut i, "");
+  gfxinput::insert(&mut i, "h");
+  gfxinput::insert(&mut i, "e");
+  gfxinput::insert(&mut i, "l");
+  gfxinput::insert(&mut i, "l");
+  gfxinput::insert(&mut i, "o");
+  if gfxinput::value(&i) != "hello" { print("typed_wrong=" + gfxinput::value(&i)); fail += 1; }
+  if gfxinput::len(&i) != 5 { print("len_wrong=" + to_string(gfxinput::len(&i))); fail += 1; }
+  if i.caret != 5 { print("caret_wrong=" + to_string(i.caret)); fail += 1; }
+
+  // 2: backspace one
+  gfxinput::backspace(&mut i);
+  if gfxinput::value(&i) != "hell" { print("backspace_wrong=" + gfxinput::value(&i)); fail += 1; }
+  if i.caret != 4 { print("backspace_caret=" + to_string(i.caret)); fail += 1; }
+
+  // 3: move left twice and insert in the middle
+  gfxinput::left(&mut i, false);
+  gfxinput::left(&mut i, false);
+  gfxinput::insert(&mut i, "X");
+  if gfxinput::value(&i) != "heXll" { print("middle_insert_wrong=" + gfxinput::value(&i)); fail += 1; }
+
+  // 4: select all and type over it
+  gfxinput::select_all(&mut i);
+  if gfxinput::selection(&i) != "heXll" { print("selection_wrong=" + gfxinput::selection(&i)); fail += 1; }
+  gfxinput::insert(&mut i, "new");
+  if gfxinput::value(&i) != "new" { print("replace_wrong=" + gfxinput::value(&i)); fail += 1; }
+  if gfxinput::selected(&i) { print("selection_survived_replace"); fail += 1; }
+
+  // 5: Arabic - a letter and its fatha are one grapheme
+  gfxinput::set_text(&mut i, "");
+  let meem = unicode::from_code_point(0x0645);   // م
+  let fatha = unicode::from_code_point(0x064E);  // the mark above it
+  gfxinput::insert(&mut i, meem);
+  gfxinput::insert(&mut i, fatha);
+  let joined = gfxinput::len(&i);
+  print("arabic_letter_plus_mark_graphemes=" + to_string(joined) + " codepoints=" + to_string(unicode::code_points(gfxinput::value(&i)).len() as int64));
+  if joined != 1 { print("mark_not_joined_expected_1_got=" + to_string(joined)); fail += 1; }
+  // the caret cannot sit between the letter and its mark
+  if i.caret != 1 { print("caret_after_mark_expected_1_got=" + to_string(i.caret)); fail += 1; }
+  gfxinput::left(&mut i, false);
+  if i.caret != 0 { print("caret_landed_inside_a_grapheme=" + to_string(i.caret)); fail += 1; }
+  // backspace takes both
+  gfxinput::right(&mut i, false);
+  gfxinput::backspace(&mut i);
+  if gfxinput::len(&i) != 0 { print("backspace_left_a_stray_mark=" + to_string(gfxinput::len(&i))); fail += 1; }
+
+  // a whole word, then a selection in the middle of it
+  gfxinput::set_text(&mut i, "مرحبا");
+  if gfxinput::len(&i) != 5 { print("word_len_wrong=" + to_string(gfxinput::len(&i))); fail += 1; }
+  gfxinput::home(&mut i, false);
+  gfxinput::right(&mut i, false);
+  gfxinput::right(&mut i, false);
+  gfxinput::right(&mut i, true);
+  if gfxinput::selection(&i) != "ح" { print("arabic_selection_wrong=" + gfxinput::selection(&i)); fail += 1; }
+  gfxinput::insert(&mut i, "ب");
+  if gfxinput::len(&i) != 5 { print("replace_len_wrong=" + to_string(gfxinput::len(&i))); fail += 1; }
+
+  print("final_text=" + gfxinput::value(&i) + " graphemes=" + to_string(gfxinput::len(&i)) + " codepoints=" + to_string(unicode::code_points(gfxinput::value(&i)).len() as int64));
+  print("fails=" + to_string(fail));
+}
