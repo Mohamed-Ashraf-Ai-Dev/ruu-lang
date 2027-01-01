@@ -4299,6 +4299,53 @@ function onlyResultReads(name, nodes) {
 // temporary: the block was allocated for this expression alone.
 function isResultTyName(t) { return /^Result</.test(String(typeName(t) ?? t?.name ?? '')); }
 
+// DOES AN ARM BINDING HAND ITS BLOCK OUT OF THE ARM? A payload the callee built is the arm's to free
+// only when nothing in the arm can keep it: a return, a store into anything, a borrow, a closure that
+// captures it, or a call that keeps its argument all refuse. Reading it is not an escape - but only a
+// read the CALLEE does not keep, and that is not a question this walk answers on its own: `len(s)` is a
+// bare mention as a call argument, so the allowance below is exactly the guard the string-parameter
+// rule uses at :1542 - the name is one of the builtins that keep nothing AND it does not resolve to a
+// user function with a body. Without the second half, a user function named `len` that stores its
+// argument would be read as a read here and this rule would free a block that function kept. That is a
+// live use-after-free on another row, and this rule's correctness rests on the same guard.
+//
+// FORKED, DELIBERATELY, from the walk inside fieldVecStorePlan (:437) rather than extracted from it:
+// that rule has a measured row behind it and this patch must not be able to move it. Two copies is a
+// debt, and the extraction is owed as its own patch with fieldVecStorePlan's row as the control.
+function armPayloadEscapes(g, name, nodes) {
+  let escapes = false;
+  const seen = new Set();
+  const allowedArgs = new Set();
+  const walk = (n, asFieldBase) => {
+    if (escapes || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x, false); return; }
+    // A closure runs later and could keep the block; `Fn` cannot appear here but costs nothing.
+    if (n.type === 'Closure' || n.type === 'Fn') { escapes = true; return; }
+    if (n.type === 'Borrow') { if (borrowRootName(n) === name) escapes = true; return; }
+    if (n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
+      const segs = n.callee.segments;
+      const keepsNothing = segs.length === 1 && KEEPS_NOTHING_STRING_BUILTINS.has(segs[0])
+        && !(g.fnByName?.get(segs[0])?.body);
+      (n.args ?? []).forEach((a) => {
+        if (!a || a.type !== 'Path' || a.segments?.length !== 1 || a.segments[0] !== name) return;
+        if (keepsNothing) allowedArgs.add(a); else escapes = true;
+      });
+    }
+    if (n.type === 'Path' && n.segments?.length === 1 && n.segments[0] === name) {
+      if (!asFieldBase && !allowedArgs.has(n)) escapes = true;
+      return;
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') continue;
+      walk(v, n.type === 'Field' && k === 'object');
+    }
+  };
+  walk(nodes, false);
+  return escapes;
+}
+
 function isFreshResultCall(g, n, depth = 0) {
   if (!n || n.type !== 'Call' || depth > 6) return false;
   if (!isResultTyName(n.ty)) return false;
@@ -12289,7 +12336,21 @@ class FnGen {
       this.patMatch(p, scrut, nextB, recs);
       const saved = this.scope;
       this.scope = new Map(saved);
-      for (const r of recs) { if (scrut.owned) r.v.owned = true; this.bindLocal(r.name, this.maybeClone(r.v)); }
+      // THE PAYLOAD THIS ARM ALONE OWNS. The scrutinee is a call that builds its Result (freeScrut) and
+      // the callee's own body walk says the payload is built by it too. Only then is the binding the
+      // block's owner - and only when the arm cannot hand it out, because a payload that escapes is the
+      // caller's and freeing it here would be a use-after-free, which is strictly worse than the leak.
+      const scrutFn = m.scrutinee?.type === 'Call' && m.scrutinee.callee?.type === 'Path'
+        && m.scrutinee.callee.segments?.length === 1 ? this.g.fnByName?.get(m.scrutinee.callee.segments[0]) : null;
+      const ownedPayload = (freeScrut && scrutFn && recs.length === 1
+        && freshResultPayloadReturn(this.g, scrutFn)
+        && !armPayloadEscapes(this.g, recs[0].name, arm.body)) ? recs[0].name : null;
+      for (const r of recs) {
+        if (scrut.owned) r.v.owned = true;
+        // A fresh payload is TAKEN rather than copied, exactly as a fresh initialiser is at the Let.
+        if (r.name === ownedPayload) r.v.fresh = true;
+        this.bindLocal(r.name, this.maybeClone(r.v));
+      }
       if (arm.guard) {
         const g = this.expr(arm.guard);
         this.ins(`  br i1 ${this.asBool(g, arm.guard)}, label %${bodyB}, label %${nextB}`);
@@ -12298,7 +12359,16 @@ class FnGen {
         this.br(bodyB);
       }
       this.startBlock(bodyB);
+      // THE FREE IS PUSHED HERE AND NOT WHERE THE BINDING IS DECLARED. this.frees() is a per-block stack,
+      // and the binding is stored in the pattern-test block, which branches straight into this one - a
+      // push there would emit the free at the end of the pattern-test block, immediately after the store
+      // and BEFORE the arm reads it. Pushed here, the block-end flush frees it at the arm's end and
+      // emitExitFrees covers a return from inside the arm.
+      const armFreeMark = this.frees().length;
+      if (ownedPayload) this.frees().push({ name: ownedPayload });
       this.armBody(arm, slot, resultLty, asValue, m.ty);
+      if (this.terminated) this.frees().length = armFreeMark;
+      else this.flushFrees(armFreeMark);
       this.scope = saved;
       if (!this.terminated) this.br(endB);
       this.startBlock(nextB);
