@@ -1019,6 +1019,30 @@ function mentionsName(name, node, opts = {}) {
   };
   return walk(node);
 }
+// True when the subtree uses THE BINDING `id`, not merely a name that spells the same. A Path that
+// carries an id and differs from this one is a use of a DIFFERENT binding - a closure parameter
+// shadowing the local - so it does not count, and a Path with no id (a callee, a module path) is not
+// a use of a local at all. With no id to compare, this is mentionsName with its path matcher,
+// unchanged, so every caller that cannot name a binding stays exactly where it was.
+function mentionsBinding(id, fallbackName, node, opts = {}) {
+  if (id === undefined || id === null) return mentionsName(fallbackName, node, opts);
+  const skipNested = !!opts.skipNestedLoops;
+  const seen = new Set();
+  const walk = (n) => {
+    if (n === null || n === undefined) return false;
+    if (skipNested && n && typeof n === 'object' && !Array.isArray(n) && n !== node && (n.type === 'While' || n.type === 'Loop' || n.type === 'For')) return false;
+    if (typeof n !== 'object' || seen.has(n)) return false;
+    seen.add(n);
+    if (Array.isArray(n)) return n.some(walk);
+    if (n.type === 'Path' && n.segments && n.segments.length === 1) return n.binding === id;
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc') continue;
+      if (walk(v)) return true;
+    }
+    return false;
+  };
+  return walk(node);
+}
 // ---- the Vec header hoist proof ------------------------------------------------------------
 //
 // How a borrow actually reaches a call, measured 2026-12-08 because the proof was written on a
@@ -1314,7 +1338,23 @@ function closureEscapes(name, stmts, tail) {
 function onlyCalled(name, nodes) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
-  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
+  // A COPY OF THE CLOSURE VALUE IS AN ALIAS OF THE OWNERSHIP, NOT A SECOND OWNER. `let g = f` makes
+  // g point at the SAME environment, so the environment is still freed once - by the binding that
+  // created it - and every mention of the copy has to be a call for that free to stay safe. Without
+  // this, a bare Path mention of the original (`let g = f;`) failed onlyCalled, no record was built
+  // at either branch, and the 24-byte environment was orphaned: 1.00 block / 24.00 B an iteration,
+  // measured. The alias set is transitive (f -> g -> h) and is collected before the walk, so the
+  // answer does not depend on the order the copies appear in.
+  const aliases = new Set([name]);
+  const collect = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (Array.isArray(n)) { for (const x of n) collect(x); return; }
+    if (n.type === 'Let' && !n.pattern && n.name && n.init && n.init.type === 'Path'
+      && n.init.segments && n.init.segments.length === 1 && aliases.has(n.init.segments[0])) aliases.add(n.name);
+    for (const [k, v] of Object.entries(n)) { if (typeof v !== 'string') collect(v); }
+  };
+  collect(nodes); collect(nodes);
+  const isP = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && aliases.has(n.segments[0]);
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
@@ -1325,6 +1365,9 @@ function onlyCalled(name, nodes) {
       return;
     }
     if (n.type === 'Closure') { ok = false; return; } // another closure capturing it could escape
+    // The copy itself: `let g = f` hands the value over without calling it, so it is a mention this
+    // proof allows - g's own uses are counted when the walk reaches them.
+    if (n.type === 'Let' && !n.pattern && n.init && isP(n.init)) { mentions++; allowed++; return; }
     // A MENTION IS A PATH, NOT A STRING THAT HAPPENS TO EQUAL THE NAME. This walk compared every
     // string in the subtree, so a struct literal's field LABEL counted as a use of the closure:
     // `let f = |x| x + k` beside `let t = T { f: 2 }` refused the environment's free and leaked two
@@ -2271,7 +2314,21 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
       walk(rv);
       return;
     }
-    if ((n.type === 'Borrow' || n.type === 'Closure') && mentionsName(name, n)) { ok = false; return; }
+    // A CLOSURE IS ASKED THE PRECISE QUESTION THE CHECKER ALREADY ANSWERS: does it CAPTURE this
+    // binding? `let f = |v: int64| -> int64 { return v + 1; };` beside `let v = S { v: 2 }` is a
+    // shadowing parameter, not a capture, and comparing the bare name refused the struct's free:
+    // 1.00 block / 8.00 B an iteration on tests/closure-shadow/shadow-closure.ruu, while the same
+    // program with the parameter renamed read flat. A borrow still compares by name: it names a
+    // place, and the place's root is the binding.
+    if (n.type === 'Closure') {
+      // A closure that CAPTURES this binding can carry it out of the block; one that does not has
+      // nothing of ours inside it, and walking its body would count its PARAMETER's name as a
+      // mention of this local (`|v: int64| -> v + 1` beside `let v = S { v: 2 }` counted 2 mentions
+      // against 1 allowed, so the proof said ok and the tally still refused).
+      if ((n.captures ?? []).some((c) => c && c.name === name)) { ok = false; }
+      return;
+    }
+    if (n.type === 'Borrow' && mentionsName(name, n)) { ok = false; return; }
     // A MENTION IS A PATH, NOT A STRING THAT HAPPENS TO EQUAL THE NAME. This walk compared every
     // string in the subtree, so a struct literal's field LABEL and another struct's field NAME
     // counted as uses of this local: `let x = S { a: 1, b: 2 }` beside `let t = T { x: "k" }` refused
@@ -2286,6 +2343,12 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
     }
   };
   walk(nodes);
+  if (process.env.RUU_DBG_W4) {
+    const st=(new Error()).stack.split('\n');
+    const fr=st.find((l)=>l.includes('llvm.js')&&!l.includes('onlyFieldReadsOrDroppedArg'))||'?';
+    const m=/llvm\.js:(\d+):/.exec(fr);
+    console.error(`[w4-out] ${name} mentions=${mentions} allowed=${allowed} ok=${ok} veto=${FIELD_VETO} at=${m?m[1]:'?'}`);
+  }
   return ok && mentions === allowed && mentions > 0;
 }
 
@@ -3301,6 +3364,45 @@ const DECIMAL_VALUE_READS = new Set([
 const DECIMAL_BLOCK_NATIVES = new Set([
   'math::decimal_add', 'math::decimal_sub', 'math::decimal_mul', 'math::decimal_abs_diff',
 ]);
+
+// A NATIVE WHOSE RESULT MAY BE ITS OWN ARGUMENT, AND WHY NO FREE IS EVER GRANTED FOR ONE.
+// The whitelist above is a list of natives whose EVERY return builds a block. This is the other
+// class - TEN natives - and it was found by reading the runtime's C bodies rather than by trusting
+// the names: a
+// function whose return path is a conditional hands back an ARGUMENT on one arm and builds a block
+// on the other, so no single answer about ownership is true for the call. That is why
+// `let d = math::abs_decimal(x)` keeps 1.00 block / 32.00 B a call (tests/fixtures/decimal_free/
+// abs_neg.ruu): the free cannot be granted, and refusing it is the whole of the fix available
+// statically.
+//
+// TWO SHAPES, ONE RULE, and the next reader should not take one mechanism for both.
+//   DECIMAL, alias-or-new-value. dec_abs_of is `if (!dec_is_neg(a)) return (char*)a; return
+//   ruu_rt_dec_neg(a);` - the alias arm returns the caller's own block and leaves it valid, the other
+//   arm builds a 32-byte block nobody else holds. math::abs_decimal passes the caller's argument
+//   straight in and is in this set. math::decimal_abs_diff is NOT, although it returns dec_abs_of's
+//   result: it passes dec_abs_of a block ruu_rt_dec_op just built, so the alias arm hands back that
+//   intermediate and the caller's own arguments are never returned. It stays on the whitelist above,
+//   where its two fixtures already assert 0 and 1 block a call. The distinction is the parameter's
+//   NAME, not the shape of the call, and tests/native_alias_result.test.js carries it as a control.
+//   COLLECTIONS, alias-or-path-copy. map_insert returns `(char*)m` when the key is already there,
+//   pm_put2 returns `n` when the value is unchanged, pm_remove2 returns `n` when the key is absent,
+//   pm_merge returns `a` when `b` is empty; every other arm builds a node. Those nodes come from a
+//   bump arena (pm_node: 32,768 nodes per 1,572,864-byte chunk, ruu_rt_alloc, never freed), so there
+//   is no free to grant there either - what is real for them is the chunk, which is a row of its own.
+//
+// THE RULE: a native in this set is never granted a call-site or block-end free, whatever a
+// whitelist says. The free branch below consults this set as well as the whitelist, so an entry
+// added to both grants nothing. tests/native_alias_result.test.js holds the two sets disjoint and
+// re-derives this list from the shipped runtime C, so a native that gains an alias arm in the
+// runtime is a red test rather than a double free in somebody's money code.
+const ALIAS_RESULT_NATIVES = new Set([
+  'math::abs_decimal',
+  'collections::map_set', 'collections::map_remove', 'collections::map_merge',
+  'collections::smap_set', 'collections::smap_remove', 'collections::smap_merge',
+  'collections::set_add', 'collections::set_remove', 'collections::set_union',
+]);
+
+function nativeResultMayAliasArgument(name) { return ALIAS_RESULT_NATIVES.has(name); }
 
 function freshStringValue(g, fnDecl, n, depth, exempt = null) {
   if (!n) return false;
@@ -4327,6 +4429,16 @@ function onlyPlainReads(name, nodes, argOk = null) {
     // that contains one runs the free once per path. The two siblings below already read them this
     // way; only this proof refused, and the refusal was one block an iteration.
     if (n.type === 'Break' || n.type === 'Continue') return;
+    // A CLOSURE VETOES ONLY WHEN IT CAPTURES THIS BINDING. The blanket refusal on the node's
+    // presence cost 1 block / 4.4 B an iteration for every string local declared beside a closure
+    // that captured nothing and was never called. The question the entry is FOR is whether the
+    // closure can reach this local, and the checker already answers it: e.captures is resolved by
+    // scope, so a shadowing parameter of the same name is not in it. onlyVecSafe and the vec
+    // element proof ask exactly this and no more; this proof was the one that refused every closure.
+    if (n.type === 'Closure') {
+      if ((n.captures ?? []).some((c) => c && c.name === name)) ok = false;
+      return;
+    }
     if (FREE_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
         (n.callee.segments[0] === 'print' || n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
@@ -10556,6 +10668,15 @@ class FnGen {
     const st = this.frees();
     for (let i = st.length - 1; i >= downTo; i--) {
       const f = st[i];
+      // A loop snapshot is a raw register, not a binding, so it has no slot to look up. It is the
+      // only record of this kind: the loop frees it at the block after the body, which is where a
+      // break and an ordinary finish go, and this releases it on a return from inside the body,
+      // which never reaches that block. The record is dropped once the loop's own free is emitted,
+      // so the two paths are mutually exclusive and neither frees twice.
+      if (f.rawSnapshotFree) {
+        this.ins(`  call void @${f.vecSnapshot ? 'ruu_rt_vec_free' : 'ruu_rt_free'}(ptr ${f.rawSnapshotFree})`);
+        continue;
+      }
       const slot = this.scope.get(f.name);
       // AN APPEND CELL IS RELEASED ON AN EARLY EXIT, and the cell can tell: every read that hands
       // the buffer out runs ruu_rt_share_local first, which clears the record, and the release frees
@@ -11047,7 +11168,12 @@ class FnGen {
         // the result's block; they belong to the argument-temporary family and are not this row.
         if (s.freeAtEnd && s.init && v.lty === 'ptr' && typeName(v.ty) === 'decimal' && !s.shield
             && s.init.type === 'Call' && s.init.callee?.type === 'Path' && Array.isArray(s.init.callee.segments)
-            && DECIMAL_BLOCK_NATIVES.has(s.init.callee.segments.join('::'))) this.frees().push({ name: s.name, decBlock: true });
+            && DECIMAL_BLOCK_NATIVES.has(s.init.callee.segments.join('::'))
+            // AND NEVER FOR A NATIVE WHOSE RESULT MAY BE THE ARGUMENT ITSELF, whichever whitelist
+            // named it. See ALIAS_RESULT_NATIVES: ten natives return one of their own parameters on one path and
+            // build a block on another, and a free granted to one of those releases the caller's
+            // own block on the alias arm.
+            && !nativeResultMayAliasArgument(s.init.callee.segments.join('::'))) this.frees().push({ name: s.name, decBlock: true });
         // AN AGGREGATE THE BINDING OWNS. A Result, enum or struct built by this expression is this
         // binding's own block - nothing else holds it - and the reads-only proof behind freeAtEnd is
         // what says no other name can reach it before the binding dies. Strings and bytes take the
@@ -11346,14 +11472,26 @@ class FnGen {
       if (!arr.ty || arr.ty.k !== 'array') throw new UnsupportedByBackend('llvm', s.iter, 'for over this value is not in the llvm backend yet');
       const elTy = arr.ty.elem;
       const lty = this.g.ltyChecked(elTy, s, 'the array element');
-      const len = Number(arr.ty.len);
+      // A window's length is a value, not a type fact: reading it out of the type gives 0, so the
+      // loop's first test was `icmp ult i64 %iv, 0`, the body never ran, and `for x in xs` over a
+      // `[int64]` parameter returned the initial value on this backend while the interpreter and js
+      // returned the sum. The length is in the frame as %n_<param>, the same fact checkedIndex uses
+      // one arm over. A window that is not a parameter has no length here and is refused, as before.
+      const winLen = this.windowLenOf(s.iter);
+      if (winLen === null && (arr.ty.len === null || arr.ty.len === undefined)) {
+        throw new UnsupportedByBackend('llvm', s.iter, 'for over a window that is not a parameter of this function is not in the llvm backend yet');
+      }
+      const len = winLen ?? `${Number(arr.ty.len)}`;
       // Same rule as the Vec loop below: a body that can write to the array walks a copy.
       let snappedArr = false;
+      let snapEntry = null;
       if (!(s.iter.type === 'Path' && s.iter.segments.length === 1 && !mentionsName(s.iter.segments[0], s.body) && this.iterIsPrivateLocal(s.iter.segments[0]))) {
         const snap = this.reg();
         this.ins(`  ${snap} = call ptr @ruu_rt_arr_snapshot(ptr ${arr.text}, i64 ${len})`);
         arr = new V(arr.lty, snap, arr.ruuTy, arr.ty);
         snappedArr = snap;
+        snapEntry = { rawSnapshotFree: snap };
+        this.frees().push(snapEntry);
       }
       const condB = this.block('for.cond'), bodyB = this.block('for.body'), stepB = this.block('for.step'), endB = this.block('for.end');
       const saved = this.scope;
@@ -11391,6 +11529,7 @@ class FnGen {
       this.br(condB);
       this.startBlock(endB);
       if (snappedArr) this.ins(`  call void @ruu_rt_free(ptr ${snappedArr})`);
+      if (snapEntry) { const at = this.frees().indexOf(snapEntry); if (at >= 0) this.frees().splice(at, 1); }
       this.scope = saved;
       return;
     }
@@ -11405,13 +11544,19 @@ class FnGen {
       // The interpreter and the js backend walk a copy of the Vec, so a push or a write in
       // the body does not change what the loop sees. Read the live Vec only when the body
       // cannot touch it (the iterated value is a plain local the body never names).
-      const liveOk = s.iter.type === 'Path' && s.iter.segments.length === 1 && !mentionsName(s.iter.segments[0], s.body) && this.iterIsPrivateLocal(s.iter.segments[0]);
+      // THE BODY MUST NOT TOUCH THIS BINDING, NOT MERELY SPELL ITS NAME. A closure inside the body
+      // whose parameter is called `v` says nothing about the Vec `v`, and counting it made the loop
+      // walk a snapshot of a Vec nothing in the body touches.
+      const liveOk = s.iter.type === 'Path' && s.iter.segments.length === 1 && !mentionsBinding(s.iter.binding, s.iter.segments[0], s.body) && this.iterIsPrivateLocal(s.iter.segments[0]);
       let snapped = false;
+      let snapEntry = null;
       if (!liveOk) {
         const snap = this.reg();
         this.ins(`  ${snap} = call ptr @ruu_rt_vec_snapshot(ptr ${v.text})`);
         v = new V(v.lty, snap, v.ruuTy, v.ty);
         snapped = v.text;
+        snapEntry = { rawSnapshotFree: snap, vecSnapshot: true };
+        this.frees().push(snapEntry);
       }
       const condB = this.block('for.cond'), bodyB = this.block('for.body'), stepB = this.block('for.step'), endB = this.block('for.end');
       const saved = this.scope;
@@ -11456,6 +11601,7 @@ class FnGen {
       this.br(condB);
       this.startBlock(endB);
       if (snapped) this.ins(`  call void @ruu_rt_vec_free(ptr ${snapped})`);
+      if (snapEntry) { const at = this.frees().indexOf(snapEntry); if (at >= 0) this.frees().splice(at, 1); }
       this.scope = saved;
       return;
     }
@@ -11614,6 +11760,10 @@ class FnGen {
   windowArgLen(arg, where) {
     const t = arg && arg.ty;
     if (t && t.k === 'array' && t.len !== null && t.len !== undefined) return String(Number(t.len));
+    // `&mut b` on a fixed array: the reference's type is what carries the length, and the array it
+    // points at is the same N-element block a shared window would be. Without this the call was
+    // refused with a message that lists arrays as acceptable while rejecting one.
+    if (t && t.k === 'ref' && t.inner && t.inner.k === 'array' && t.inner.len !== null && t.inner.len !== undefined) return String(Number(t.inner.len));
     const pass = this.windowLenOf(arg);
     if (pass) return pass;
     // A STRING WINDOW IS FREE HERE: a Ruu string is a NUL-terminated char pointer, so the buffer is
@@ -14461,6 +14611,12 @@ FnGen.prototype.call = function (e) {
       else if (isVecTy(v.ty)) v = this.vecAsWindow(v);
       // A `&mut Vec<T>` argument to a `&mut [T]` parameter: the callee gets the buffer, so a write
       // through the window lands in the caller's Vec.
+      // A `&mut [T; N]` argument: the same dereference, and the block the local points at is the
+      // buffer. The Vec case below loads the data pointer out of the header; a fixed array IS the
+      // block, so one dereference is the whole of it.
+      else if (p.ty.k === 'ref' && v.ty && v.ty.k === 'ref' && v.ty.inner && v.ty.inner.k === 'array') {
+        v = this.derefV(v, e.args[i]);
+      }
       else if (p.ty.k === 'ref' && v.ty && v.ty.k === 'ref' && isVecTy(v.ty.inner)) {
         // Dereference first: `&mut v` is a pointer to the local, and the Vec header is what it points at.
         const hdr = this.derefV(v, e.args[i]);
@@ -27994,6 +28150,10 @@ char* ruu_std_sdl_error(void) {
 llvmInternals.assertBranchConditionsDefined = assertBranchConditionsDefined;
 llvmInternals.RUU_RT_C = RUU_RT_C;
 llvmInternals.STD_NATIVES = STD_NATIVES;
+llvmInternals.DECIMAL_BLOCK_NATIVES = DECIMAL_BLOCK_NATIVES;
+llvmInternals.ALIAS_RESULT_NATIVES = ALIAS_RESULT_NATIVES;
+llvmInternals.FRESH_RESULT_NATIVES = FRESH_RESULT_NATIVES;
+llvmInternals.FRESH_BYTES_NATIVES = FRESH_BYTES_NATIVES;
 llvmInternals.requireVendor = requireVendor;
 llvmInternals.fsDefines = fsDefines;
 llvmInternals.textArchives = textArchives;

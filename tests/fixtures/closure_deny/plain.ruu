@@ -1,0 +1,14 @@
+// BUILD WITH --cap=args. CONTROL: no closure in the block. Freed before the fix too.
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])?;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    let s = to_string(i);
+    acc = acc + (len(s) as int64);
+    i += 1;
+  }
+  print(to_string(acc));
+  return core::ok(());
+}

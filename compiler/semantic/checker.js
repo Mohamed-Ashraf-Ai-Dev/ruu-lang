@@ -319,7 +319,13 @@ export class Checker {
   declare(name, type, mutable, n, shield = false) {
     const top = this.scopes[this.scopes.length - 1];
     if (top.has(name)) this.err('E0102', `'${name}' is already declared in this scope`, n);
-    top.set(name, { ty: type, mutable, shield, node: n ?? null, used: false });
+    // EVERY BINDING HAS AN IDENTITY, because a name is not one: a closure parameter may shadow an
+    // outer local of the same name, and every reader that asks "does this subtree use the value I
+    // mean" - the backend's mentionsName and the 22 proofs that consult it - is asking about the
+    // BINDING, not the text. The id is per compilation and never reused, so two bindings that share
+    // a name never share an id.
+    this.bindSeq = (this.bindSeq ?? 0) + 1;
+    top.set(name, { ty: type, mutable, shield, node: n ?? null, used: false, id: this.bindSeq });
   }
 
   // ---- shield: no silent copies of sensitive values ----
@@ -1012,6 +1018,20 @@ export class Checker {
     return false;
   }
 
+  // Whether a type still carries an unresolved type variable. `collections::len("a")` binds no T,
+  // so its parameter became `&Vec<ERR>` and fits() accepts anything against ERR, which is how a
+  // string read a Vec header and printed 12641 on llvm and wasm while the interpreter refused it.
+  hasErr(t) {
+    if (!t || typeof t !== 'object') return false;
+    if (t.k === 'err') return true;
+    if (t.k === 'ref' || t.k === 'opt') return this.hasErr(t.inner);
+    if (t.k === 'array') return this.hasErr(t.elem);
+    if (t.k === 'tuple') return t.elems.some((x) => this.hasErr(x));
+    if (t.k === 'fn') return t.params.some((x) => this.hasErr(x)) || this.hasErr(t.ret);
+    if (t.k === 'named' && Array.isArray(t.args)) return t.args.some((x) => this.hasErr(x));
+    return false;
+  }
+
   // Splits a spelled-out instance `Vec<T>` into its base and parsed argument types.
   instanceParts(t) {
     const i = t.name.indexOf('<');
@@ -1027,7 +1047,13 @@ export class Checker {
       }
       return;
     }
-    if (want.k === 'ref') return this.bindTvar(want.inner, got.k === 'ref' ? got.inner : got, map);
+    // EVERY LEADING REFERENCE IS PEELED, not just one, so a type variable inside `&Vec<T>` binds
+    // from an argument that arrives as `&&mut Vec<int64>`.
+    if (want.k === 'ref') {
+      let g = got;
+      while (g && g.k === 'ref') g = g.inner;
+      return this.bindTvar(want.inner, g, map);
+    }
     if (want.k === 'named' && want.kind === 'tvar') {
       if (!map.has(want.name)) map.set(want.name, got);
       return;
@@ -1091,12 +1117,28 @@ export class Checker {
     });
     e.args.forEach((a, i) => {
       if (params[i].k === 'err') return;
+      // A type variable the arguments never bound is not a match. The parameter is reported as it
+      // was WRITTEN (`&Vec<T>`), because that is the type the reader has to satisfy.
+      if (this.hasErr(params[i])) return this.mismatch(sig.params[i], got[i], a);
       if (this.borrowArg(e, i, params[i], got[i])) return;
       // Std adapters read the value behind shared borrows and never retain them.
       // A temporary such as core::clone(&v) can be read for this call too, even
       // though it has no place to borrow. Mutable parameters still need a place.
       if (params[i].k === 'ref' && !params[i].mut && this.fits(got[i], params[i].inner)) return;
-      if (!this.fits(got[i], params[i])) this.mismatch(params[i], got[i], a);
+      // A REFERENCE ARGUMENT IS DEREFERENCED UNTIL IT FITS, OR IT DOES NOT FIT. `&&mut Vec<int64>`
+      // reaches a parameter written `&Vec<T>`; the rule is stated once here rather than as a
+      // coercion for one call site. It stops at the first shape that fits, and it refuses - naming
+      // the parameter and the argument - when no depth of peeling fits, so "peel until it fits"
+      // never becomes "peel until it is accepted".
+      if (!this.fits(got[i], params[i])) {
+        let peeled = got[i];
+        let ok = false;
+        while (params[i].k === 'ref' && peeled && peeled.k === 'ref') {
+          peeled = peeled.inner;
+          if (this.fits(peeled, params[i].inner)) { ok = true; break; }
+        }
+        if (!ok) this.mismatch(params[i], got[i], a);
+      }
     });
     return this.substTvar(sig.ret, map, at);
   }
@@ -2306,7 +2348,20 @@ export class Checker {
         if (exp && exp.k === 'err') return ERR; // the expected type already failed; not a second error
         return this.err('E0202', "cannot infer the type of 'none' here", e);
       case 'Paren': return this.expr(e.expr, exp);
-      case 'Path': return this.path(e, want);
+      case 'Path': {
+        const out = this.path(e, want);
+        // A PATH THAT NAMES A BINDING CARRIES WHICH ONE. Set here, at the one place every Path
+        // expression is checked, so a reader never has to re-resolve a name against a scope that
+        // has moved on. A Path that names no binding in scope - a module path, a call's callee, a
+        // type or variant name - carries nothing, and `undefined` means exactly that: this reader
+        // did not resolve it, which is a different answer from "it resolved to nothing".
+        if (e.type === 'Path' && e.segments && e.segments.length === 1) {
+          const b = this.lookup(e.segments[0]);
+          if (b) e.binding = b.id;
+          if (process.env.RUU_BIND_AUDIT) console.error(`[bind] ${e.segments[0]} -> ${b ? b.id : 'none'}`);
+        }
+        return out;
+      }
       case 'StructLit': return this.structLit(e, want);
       case 'TupleLit': {
         if (!e.elems.length) return UNIT;

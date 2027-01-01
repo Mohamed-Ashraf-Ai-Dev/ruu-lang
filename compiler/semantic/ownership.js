@@ -247,12 +247,26 @@ export class Ownership {
   // is right there, so the borrow is visible even when the result is not.
   callBorrowsBlockLocal(value) {
     if (!value || value.type !== 'Call') return null;
+    const places = new Set();
     for (const arg of value.args ?? []) {
-      if (!arg || arg.type !== 'Borrow') continue;
-      const root = arg.operand?.type === 'Path' && arg.operand.segments.length === 1 ? arg.operand.segments[0] : null;
-      if (root && this.declaredInThisBlock(root)) return root;
+      if (!arg) continue;
+      // `first(&v)` names the borrowed place at the call site; `first(b)` on a `let b = &v;` names it
+      // one step away, and argOrigins already resolves that step for the call's own result type. Both
+      // are the same borrow, and both have to leave a borrow RECORD: the origin says where the
+      // reference points, the record is what refuses a write to the place while the result is live.
+      if (arg.type === 'Borrow') {
+        const root = arg.operand?.type === 'Path' && arg.operand.segments.length === 1 ? arg.operand.segments[0] : null;
+        if (root && this.declaredInThisBlock(root)) places.add(root);
+        continue;
+      }
+      for (const origin of this.argOrigins(arg)) {
+        if (!origin || !origin.place) continue;
+        if (!this.declaredInThisBlock(origin.place.split('.')[0])) continue;
+        places.add(origin.place);
+        this.state.borrows.push({ place: origin.place, mut: false, owner: null });
+      }
     }
-    return null;
+    return places.size ? places : null;
   }
 
   // The binding a receiver names when the receiver is a place reached through a reference
@@ -715,7 +729,7 @@ export class Ownership {
         if (carriesRef(t) && this.danglingValues.has(s.init)) this.state.dangling.set(binding, { place: this.danglingValues.get(s.init), capture: false });
         this.rememberClosure(binding, s.init);
         const borrowedHere = carriesRef(t) ? this.callBorrowsBlockLocal(s.init) : null;
-        if (borrowedHere) this.state.refs.set(binding, new Set([...(this.state.refs.get(binding) ?? []), { place: borrowedHere, node: s.init }]));
+        if (borrowedHere) this.state.refs.set(binding, new Set([...(this.state.refs.get(binding) ?? []), ...[...borrowedHere].map((place) => ({ place, node: s.init }))]));
         if (carriesTuple(t)) this.state.tuples.set(binding, this.tupleParts(s.init));
         if (this.holdsRef(t)) this.recordPlaceRefs(s.name, s.init, t);
         // A reference copied into a new binding still borrows what it borrowed: `let b = &w; let r = b;`
@@ -1303,7 +1317,7 @@ export class Ownership {
           if (carriesRef(binding?.ty) && this.danglingValues.has(e.value)) this.state.dangling.set(binding, { place: this.danglingValues.get(e.value), capture: false });
           this.rememberClosure(binding, e.value);
           const borrowedHere = carriesRef(binding?.ty) ? this.callBorrowsBlockLocal(e.value) : null;
-          if (borrowedHere) this.state.refs.set(binding, new Set([...(this.state.refs.get(binding) ?? []), { place: borrowedHere, node: e.value }]));
+          if (borrowedHere) this.state.refs.set(binding, new Set([...(this.state.refs.get(binding) ?? []), ...[...borrowedHere].map((place) => ({ place, node: e.value }))]));
           if (carriesTuple(binding?.ty)) this.state.tuples.set(binding, this.tupleParts(e.value));
           if (this.holdsRef(binding?.ty)) this.recordPlaceRefs(e.target.segments[0], e.value, binding.ty);
           if (binding) this.ownBorrows(e.target.segments[0], this.storedOrigins(binding));

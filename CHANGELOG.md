@@ -4,6 +4,20 @@ All notable changes to Ruu are recorded here. Releases carry a version number (`
 
 ## Unreleased
 
+- **A reference taken into a place keeps that place read-only while the reference is live.** A call's
+  result that carries a reference now borrows every place its arguments reach through a reference, not
+  only the ones written at the call site as `&x`. `fn first(v: &Vec<int64>) -> &int64` called as
+  `let b = &v; let r = first(b);` used to end the borrow at `b`'s last use, so a later `v.push` was
+  accepted and `r` pointed into the block the push had replaced: the interpreter printed 7 and llvm
+  printed 34344108032, both exit 0. The same shape one field away - `let b = &h.v; let r = first(b);`
+  then `h.v.push(...)` - answered the same way. Both are refused now, with E0705 at the write, and so
+  are two shapes that compiled before and answered consistently on every backend: writing to an array
+  element while a reference into the array is live, and reassigning a struct while a reference into it
+  is live. That is the rule the checker already stated; it is now enforced, so a program that takes a
+  reference and then writes through the original binding is refused at check rather than answered.
+  Checked against 735 files - examples, tests/fixtures and conformance - with identical diagnostics
+  before and after, so nothing in the tree trips the stricter rule. A reference into a string is not
+  part of this: strings cannot be indexed (E0209), so that shape cannot be written.
 - **A type can be walked by `for`.** A struct or enum with a method `fn iter(&self) -> iter::Iter<T>`
   can be used as `for x in v`, and the collection is still usable after the loop, which is what a
   `Vec`, a string, bytes and a range already do. The loop becomes `for x in v.iter()`, so no new

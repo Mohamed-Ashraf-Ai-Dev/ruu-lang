@@ -135,12 +135,15 @@ test('a return edge, not a neighbour, changes the shape\'s block count by one', 
   const lbn = perIteration('loop-break-nested', so);
   assert.equal(ie.blocks, 1, `a plain if/else reads ${ie.blocks} blocks a call: a conditional is not an edge`);
   assert.equal(nby.blocks, 1, `a nested block that yields reads ${nby.blocks} blocks a call, the same as the nested one that returns`);
-  assert.equal(cr.blocks, 2, `a return from inside a closure reads ${cr.blocks} blocks a call, not the 2.00 the table declares since 38aa0e78`);
+  assert.equal(cr.blocks, 1, `a return from inside a closure reads ${cr.blocks} blocks a call, not the 1.00 the table declares since 736b506c, where a copied closure value became an alias of its environment rather than a second owner`);
   assert.equal(lbn.blocks, 1, `a break out of a loop inside a nested block reads ${lbn.blocks} blocks a call, the same as the break edge at the function's own level: nesting does not change the class`);
   assert.equal(lbn.bytes, exit.bytes, `the nested break reads ${lbn.bytes} B a call against the loop exit's ${exit.bytes}: a break inside a nested block must cost what a loop that ends by its own condition costs`);
-  // THE CLOSURE IS NOW THE ONLY CONSTRUCT IN THE 34 B CLASS. This assertion used to be an equality
-  // between the closure return and the nested break, which held while both were refused a free; the
-  // nested break has moved and the closure has not, so the property is the separation itself.
-  assert.ok(cr.bytes > early.bytes && cr.bytes > lbn.bytes, `the closure return reads ${cr.bytes} B a call against the return edge's ${early.bytes} and the nested break's ${lbn.bytes}: a return from inside a closure is still the largest edge in the family, and if it stops being so, either it was fixed or a row that was fixed has regressed`);
+  // THE CLOSURE WAS THE LAST CONSTRUCT IN THE 34 B CLASS, AND 736b506c TOOK IT OUT. Until then this
+  // assertion was a separation - the closure return read 2.00 blocks / 26.0 B while the nested break
+  // read 1.00 / 13.0 - and the property now is the opposite one: a return from inside a closure costs
+  // what the shape with no edge at all costs. Equality is the falsifiable form in both directions: a
+  // closure that is charged again fails it, and so does a plain shape that starts to cost more while
+  // the closure is called fixed.
+  assert.equal(cr.bytes, alone.bytes, `the closure return reads ${cr.bytes} B a call against the shape with no edge at ${alone.bytes}: since 736b506c a return from inside a closure costs what no edge costs, and a movement in either one has to be explained here`);
   assert.ok(early.bytes > alone.bytes, `the early return reads ${early.bytes} B a call against ${alone.bytes}: the extra block is not being counted in bytes`);
 });
