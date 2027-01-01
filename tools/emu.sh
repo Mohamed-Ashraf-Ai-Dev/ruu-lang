@@ -298,6 +298,11 @@ dump_state() {
     adb logcat -d -b crash,main -v brief 2>&1 | tail -200
     echo "== the app's own files"
     adb shell "run-as $pkg sh -c 'ls -l files; echo \"-- steps.txt\"; cat files/steps.txt; echo \"-- autorun.txt\"; cat files/autorun.txt'" 2>&1
+    # A LISTING IS NOT A CONTENT. Run 53113176024 needed to know whether 36 bytes of alarms.txt were a
+    # well-formed store the reader rejected or a format it did not understand, and the dump could only
+    # say "36". Size and bytes together, and the app's own alarm log beside them.
+    echo "== the alarm store, by size and by bytes"
+    adb shell "run-as $pkg sh -c 'echo \"-- wc -c files/alarms.txt\"; wc -c files/alarms.txt 2>/dev/null; echo \"-- files/alarms.txt\"; cat files/alarms.txt 2>/dev/null; echo; echo \"-- files/alarm_log.txt\"; cat files/alarm_log.txt 2>/dev/null'" 2>&1
   } > "$SHOTS/$tag-dump.txt" 2>&1 || true
   echo "diagnostics: $SHOTS/$tag-dump.txt" | tee -a "$SHOTS/taps.txt"
 }
