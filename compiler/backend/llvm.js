@@ -22237,6 +22237,66 @@ int64_t ruu_gfx_fb_new_canvas(int64_t w, int64_t h) {
   return id;
 }
 void ruu_gfx_fb_use(int64_t id) { ruu_gfx_surf_select(id); }
+// THE MASK THE SHADOW COMPOSITES THROUGH. This glue is the C a target links when it does not link
+// fb/shim_env.c - android is the one that matters - and gfx's neutral module calls the mask through
+// the seam, so a target without these three symbols fails to link the moment a shadow is drawn. That
+// is exactly what the android surface job caught: ld.lld undefined ruu_gfx_mask_new/set/blend.
+//
+// THE MIX IS plot()'s, NOT THE SPAN'S, and it is the same code as fb/shim_env.c's: cover 255, so a
+// fully opaque mask pixel writes the source, a zero one writes nothing, and everything between is
+// (s * a + d * (255 - a) + 127) / 255 on ENCODED values with the result's alpha set to 255. The span
+// writer mixes in LINEAR LIGHT, which is right for a span and wrong here.
+//
+// IT IS A REAL MASK ON THIS TARGET, NOT A ZERO. Returning 0 from ruu_gfx_mask_new would make every
+// shadow fall back to plot() on the phone, which would still draw the right pixels but would make the
+// device bench measure the same path twice - and the bench exists to measure the difference.
+static unsigned char* g_mask = 0;
+static int64_t g_mask_w = 0, g_mask_h = 0;
+int64_t ruu_gfx_mask_new(int64_t w, int64_t h) {
+  if (w <= 0 || h <= 0) return 0;
+  if (g_mask && g_mask_w == w && g_mask_h == h) return 1;
+  free(g_mask); g_mask = 0; g_mask_w = 0; g_mask_h = 0;
+  g_mask = (unsigned char*)malloc((size_t)(w * h * 4));
+  if (!g_mask) return 0;
+  g_mask_w = w; g_mask_h = h;
+  return 1;
+}
+void ruu_gfx_mask_set(int64_t i, int64_t v) {
+  if (!g_mask || i < 0 || i >= g_mask_w * g_mask_h) return;
+  unsigned char* p = g_mask + i * 4;
+  p[0] = (unsigned char)((v >> 24) & 255);
+  p[1] = (unsigned char)((v >> 16) & 255);
+  p[2] = (unsigned char)((v >> 8) & 255);
+  p[3] = (unsigned char)(v & 255);
+}
+void ruu_gfx_mask_blend(int64_t x, int64_t y, int64_t cx0, int64_t cy0, int64_t cx1, int64_t cy1) {
+  if (!g_fb || !g_mask) return;
+  int64_t x0 = x > cx0 ? x : cx0;
+  int64_t y0 = y > cy0 ? y : cy0;
+  int64_t x1 = x + g_mask_w; if (x1 > cx1) x1 = cx1;
+  int64_t y1 = y + g_mask_h; if (y1 > cy1) y1 = cy1;
+  if (x0 < 0) x0 = 0;
+  if (y0 < 0) y0 = 0;
+  if (x1 > g_fb_w) x1 = g_fb_w;
+  if (y1 > g_fb_h) y1 = g_fb_h;
+  if (x1 <= x0 || y1 <= y0) return;
+  g_fb_dirty = 1;
+  for (int64_t yy = y0; yy < y1; yy++) {
+    unsigned char* d = g_fb + (yy * g_fb_w + x0) * 4;
+    const unsigned char* s = g_mask + ((yy - y) * g_mask_w + (x0 - x)) * 4;
+    for (int64_t xx = x0; xx < x1; xx++) {
+      unsigned sa = s[3];
+      if (sa >= 255) { d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = 255; }
+      else if (sa != 0) {
+        d[0] = (unsigned char)((s[0] * sa + d[0] * (255 - sa) + 127) / 255);
+        d[1] = (unsigned char)((s[1] * sa + d[1] * (255 - sa) + 127) / 255);
+        d[2] = (unsigned char)((s[2] * sa + d[2] * (255 - sa) + 127) / 255);
+        d[3] = 255;
+      }
+      d += 4; s += 4;
+    }
+  }
+}
 void ruu_gfx_fb_free(int64_t id) {
   if (id < 1 || id > g_surf_n) return;
   free(g_surf_px[id - 1]); g_surf_px[id - 1] = 0; g_surf_w[id - 1] = 0; g_surf_h[id - 1] = 0;
