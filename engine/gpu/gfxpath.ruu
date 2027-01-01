@@ -28,15 +28,6 @@ import colls;
 // cost stays proportional to the shape's area.
 const SUBS: int64 = 4;
 
-// At most two fractional cells per span per sub-scanline, and a convex row has one span: 64 is far
-// more room than any sane row needs.
-const MAXPART: int64 = 64;
-
-// Crossings a row can hold. An edge crosses a sub-scanline at most once, so a path with more edges
-// than this in one row is beyond what the fixed table can carry and the extra crossings are dropped
-// rather than silently overwriting the first ones.
-const MAXCROSS: int64 = 128;
-
 // A flattened path: every curve is already a chain of lines by the time it lands here, so the filler
 // only ever has to intersect straight edges.
 pub struct Path {
@@ -215,13 +206,20 @@ pub fn fill(c: &mut gfx::Canvas, p: &Path, color: uint32, fill_rule: string) {
   z = 0;
   while z < w { cov.push(0); z += 1; }
   // at most two fractional cells per span per sub-scanline
+  // THE TABLES ARE SIZED FROM THE PATH, NOT FROM A NUMBER. 128 crossings and 64 fractional cells are
+  // enough for one polygon and not for a screen of small ones: the cells past the limit were dropped
+  // and the shapes came out combed, with background showing through their own edges. An edge crosses
+  // a sub-scanline at most once and a span has at most two fractional ends, so the edge count gives
+  // both limits exactly and nothing is dropped.
+  let maxcross = es.len() as int64 + 8;
+  let maxpart = maxcross * 2 + 8;
   var part_i: Vec<int64> = Vec::new();
   var part_v: Vec<int64> = Vec::new();
   var q: int64 = 0;
-  while q < MAXPART { part_i.push(0); part_v.push(0); q += 1; }
+  while q < maxpart { part_i.push(0); part_v.push(0); q += 1; }
   var cs: Vec<Cross> = Vec::new();
   var qc: int64 = 0;
-  while qc < MAXCROSS { cs.push(Cross { x: 0, dir: 0 }); qc += 1; }
+  while qc < maxcross { cs.push(Cross { x: 0, dir: 0 }); qc += 1; }
   var y = y0;
   while y < y1 {
     // Only the cells this row actually touches are cleared and summed. Clearing the whole width and
@@ -240,7 +238,7 @@ pub fn fill(c: &mut gfx::Canvas, p: &Path, color: uint32, fill_rule: string) {
         var dir: int64 = 0;
         if ed.y0 <= sy && ed.y1 > sy { dir = 1; }
         if ed.y1 <= sy && ed.y0 > sy { dir = -1; }
-        if dir != 0 && nc < MAXCROSS {
+        if dir != 0 && nc < maxcross {
           let num = (sy - ed.y0) * (ed.x1 - ed.x0);
           let den = ed.y1 - ed.y0;
           cs[nc as uint64] = Cross { x: ed.x0 + num / den, dir: dir };
@@ -279,7 +277,7 @@ pub fn fill(c: &mut gfx::Canvas, p: &Path, color: uint32, fill_rule: string) {
               if px1 - xa > rhi { rhi = px1 - xa; }
               if sx0 % 256 != 0 {
                 let idx = px - xa;
-                if idx >= 0 && idx < (xb - xa) && np < MAXPART { part_i[np as uint64] = idx; part_v[np as uint64] = 256 - (sx0 % 256); np += 1; }
+                if idx >= 0 && idx < (xb - xa) && np < maxpart { part_i[np as uint64] = idx; part_v[np as uint64] = 256 - (sx0 % 256); np += 1; }
                 px += 1;
               }
               if px1 > px {
@@ -289,7 +287,7 @@ pub fn fill(c: &mut gfx::Canvas, p: &Path, color: uint32, fill_rule: string) {
               }
               if sx1 % 256 != 0 {
                 let idx = px1 - xa;
-                if idx >= 0 && idx < (xb - xa) && np < MAXPART { part_i[np as uint64] = idx; part_v[np as uint64] = sx1 % 256; np += 1; }
+                if idx >= 0 && idx < (xb - xa) && np < maxpart { part_i[np as uint64] = idx; part_v[np as uint64] = sx1 % 256; np += 1; }
               }
             }
           }
@@ -298,7 +296,10 @@ pub fn fill(c: &mut gfx::Canvas, p: &Path, color: uint32, fill_rule: string) {
       }
       k += 1;
     }
-    if rhi <= rlo { y += 1; continue; }
+    // A row whose spans all fall inside ONE cell still has to be written: rlo == rhi is a real row,
+    // and skipping it dropped that row's coverage and left its diff entries in the array for the next
+    // row to pick up. Only a row that touched nothing is skipped, which is what rhi < rlo means.
+    if rhi < rlo { y += 1; continue; }
     if rlo < 0 { rlo = 0; }
     if rhi > (xb - xa) { rhi = xb - xa; }
     // the prefix pass over the row's own range: one add per cell
