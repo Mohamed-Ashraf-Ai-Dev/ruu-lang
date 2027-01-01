@@ -5,6 +5,10 @@
 // RETURNED to the caller. `l.text = to_string(i)` stores a copy the assignment owns; the caller
 // binds the returned struct and reads the field, then the binding dies.
 //
+// THE PAYLOAD IS FIXED AT SIX DIGITS, for the reason examples/leak/callee_local_string.ruu gives for its
+// own fixture: to_string(i) grows from 1 to 7 digits across the range, so a byte floor read from it is
+// a floor on the average payload rather than on a per-call cost, and it moves if the row's n moves.
+// The block count is the same either way; the byte figure is the one that needed pinning.
 // THIS FILE IS THE ROW'S FIXTURE. The row's probe was /tmp/p_field4.ruu, which did not survive the
 // /tmp wipe, so the row's number was a reconstruction until this file existed. The row is "a struct
 // returned from a function whose string field was assigned", recorded at 3.00 blocks / 36.5 B per
@@ -13,7 +17,9 @@
 // this file measures is 37.00. Do not read the two as a disagreement.
 //
 // WHAT IT READS ON 142f4f01, this file, counter tools/leak/mtrack_live.c, n=2000 -> 4000:
-// 3.00 blocks / 37.00 B per iteration (slope), answers correct at both sizes.
+// 3.00 blocks / 39.00 B per iteration (slope), answers correct at both sizes, with the six-digit
+// payload below. It read 37.00 B when the payload grew with the counter: same blocks, and the two
+// byte figures are the same defect at two payload widths, not a change in the defect.
 //
 // THE CONTROL IS returned_struct_assigned_field_flat.ruu: the same assignment in the caller's own
 // loop with no call and no return, which reads 0.00 / 0.00. A returned struct whose field was set in
@@ -29,7 +35,7 @@ struct L { text: string, n: int64 }
 
 fn make(i: int64) -> L {
   var l: L = L { text: "a", n: 0 };
-  l.text = to_string(i);
+  l.text = to_string(100000 + (i % 900000));
   return l;
 }
 

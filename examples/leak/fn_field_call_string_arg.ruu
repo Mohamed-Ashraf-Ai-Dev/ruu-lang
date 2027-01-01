@@ -5,12 +5,19 @@
 // value, where the callee only reads it. The row says the call through the field vetoes the
 // argument, so the caller never frees it.
 //
+// THE PAYLOAD IS FIXED AT SIX DIGITS, for the reason examples/leak/callee_local_string.ruu gives for its
+// own fixture: to_string(i) grows from 1 to 7 digits across the range, so a byte floor read from it is
+// a floor on the average payload rather than on a per-call cost, and it moves if the row's n moves.
+// The block count is the same either way; the byte figure is the one that needed pinning.
 // THIS FILE IS THE ROW'S FIXTURE. The row's probe was /tmp/p6.ruu, which did not survive the /tmp
 // wipe. The row was recorded at 2.00 blocks per call on 9a88ae04 and re-measured as 1.00 block /
 // 32.00 B on ea581b8d.
 //
 // WHAT IT READS ON 142f4f01, this file, counter tools/leak/mtrack_live.c, n=2000 -> 4000:
-// 1.00 block / 32.00 B per call, answers correct at both sizes.
+// 1.00 block / 32.00 B per call, answers correct at both sizes, and the figure did NOT move when the
+// payload was pinned to six digits: 22 characters and 23 both land in the same 32-byte size class, so
+// this row's byte floor was stable for a reason that has nothing to do with a fixed payload width.
+// That is worth knowing before anyone reads a stable byte figure as a fixed cost.
 //
 // READ fn_field_call_string_arg_direct.ruu BEFORE QUOTING THE ROW'S ATTRIBUTION. That control makes
 // the same call directly instead of through the field and reads the SAME 1.00 block / 32.00 B, so
@@ -33,7 +40,7 @@ fn main() -> Result<()> {
   var i: int64 = 0;
   var acc: int64 = 0;
   while i < n {
-    var s: string = to_string(i);
+    var s: string = to_string(100000 + (i % 900000));
     s = s + "xxxxxxxxxxxxxxxx";
     let h = H { f: take };
     acc += via(h, s);

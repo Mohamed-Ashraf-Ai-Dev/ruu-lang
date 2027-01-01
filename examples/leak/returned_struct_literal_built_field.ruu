@@ -12,9 +12,15 @@
 //
 // WHAT IT READS, this file, counter tools/leak/mtrack_live.c from the tree, LD_PRELOAD, last LIVE
 // line, n=2000 -> 4000, slope between the sizes so the 4096-byte stdio floor cancels:
-// 2.00 blocks / 21.00 B per iteration, answers correct at both sizes. Measured from THIS FILE and
-// not carried over from the probe that found the shape.
+// 2.00 blocks / 23.00 B per iteration, answers correct at both sizes, with the six-digit payload
+// below - 21.00 B when the payload grew with the counter, same blocks, and the two figures are the
+// same defect at two payload widths. Measured from THIS FILE and not carried over from the probe
+// that found the shape.
 //
+// THE PAYLOAD IS FIXED AT SIX DIGITS, for the reason examples/leak/callee_local_string.ruu gives for its
+// own fixture: to_string(i) grows from 1 to 7 digits across the range, so a byte floor read from it is
+// a floor on the average payload rather than on a per-call cost, and it moves if the row's n moves.
+// The block count is the same either way; the byte figure is the one that needed pinning.
 // WHY IT IS ITS OWN ROW: the returned struct's field here is a call result stored straight into the
 // literal, so there is no local for the return proof to follow and the field is never freed. The two
 // 0.00 rows above differ by exactly that - one has no return at all, the other has a local the proof
@@ -23,7 +29,7 @@
 struct L { text: string, n: int64 }
 
 fn make(i: int64) -> L {
-  return L { text: to_string(i), n: 0 };
+  return L { text: to_string(100000 + (i % 900000)), n: 0 };
 }
 
 fn main() -> Result<()> {
