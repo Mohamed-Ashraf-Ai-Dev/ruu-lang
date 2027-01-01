@@ -434,6 +434,20 @@ pub fn rotate_region_into(c: &mut Canvas, cx: int32, cy: int32, size: int32, cos
 // away at the last step. A 1:1 present is unaffected either way: the sample lands on a pixel
 // centre and the four neighbours weigh the same as one.
 
+// WHAT THE FILTERED PATH DOES TO A HAIRLINE, WRITTEN DOWN SO NOBODY CHASES IT AS A REGRESSION. On a
+// 1px diagonal edge - a stroke's arc, a thin slash - bilinear sampling turns each source pixel into a
+// soft blob, and the blobs along that edge read as BEADS or dots once the present is a multiple of the
+// canvas. That is bilinear's own texture on a hard one-pixel edge, not a fault in this call and not a
+// defect in whatever drew the line. It was measured on the stroke work, and the same dots were then
+// explained a second way from scratch before anyone found the note - which is why the note is here, at
+// the function, and not in a branch. If it ever needs to go away, the answer is supersampling the
+// source rather than a different filter in this call.
+//
+// THE OTHER SIDE OF THE SAME FACT, because the two decisions look contradictory until it is written
+// down: this is why present_rect_nearest is still right for pixel art scaled up by a whole number - a
+// grid of rounded cells drawn edge to edge is exact at nearest, and filtering it can only blur it - and
+// why an app that draws at a logical size and presents at 3x wants the filtered one, where the
+// alternative is every 1px anti-aliased ramp blown into a 3x3 block at the last step.
 // The blocky path, kept by name for pixel art scaled up exactly, and for anyone who wants the old
 // picture. Two names rather than one default that changed under existing apps.
 
