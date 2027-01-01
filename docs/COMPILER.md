@@ -3,8 +3,11 @@
 Created by Mohamed Ashraf. https://github.com/Mohamed-Ashraf-Ai-Dev/ruu-lang
 
 The compiler is JavaScript running on Node.js 20 or newer: no build step, no native extension, no
-network at compile time. `bin/ruu.js` is the command line and `compiler/` is the compiler, about
-44,000 lines of JavaScript in 73 files. This page says what each part does, what it produces, and
+network at compile time. `bin/ruu.js` is the command line and `compiler/` is the compiler: 54,598 lines of
+JavaScript in 82 files at commit `770d648a`, counted with
+`find compiler -name '*.js' -o -name '*.mjs' | grep -v vendor | xargs wc -l`. The number
+moves with every landing, so it is stated with the commit it was taken at rather than as a
+figure that reads as current for ever. This page says what each part does, what it produces, and
 where it stops.
 
 `docs/ARCHITECTURE.md` is the short version; `docs/BACKENDS.md` is the reference for what each
@@ -120,10 +123,14 @@ are shared, and `docs/BACKENDS.md` is where each backend's accepted subset is wr
 A refusal is a value, not an exception path: a backend throws `UnsupportedByBackend`, which carries
 the construct and its position, and the CLI prints it as a located `E-BACKEND` diagnostic and exits
 1. That is what keeps "this backend cannot compile that" distinguishable from "the compiler is
-broken". The four backends differ mostly in how often they need to say it: `js.js` has 26 refusal
-sites, `llvm.js` 231 (it is the largest file in the tree at 19,326 lines, including the C runtime it
-embeds), and `wasm.js` 6, because wasm reuses the llvm lowering and then refuses the things a
-`wasm32-wasi` module cannot do.
+broken". The four backends differ mostly in how often they need to say it: `js.js` has 33 refusal
+sites, `llvm.js` 213 (it is the largest first-party file in the tree, vendor excluded), and
+`wasm.js` 6, because wasm reuses the llvm lowering and then refuses the things a `wasm32-wasi`
+module cannot do. Those three numbers are a count of `UnsupportedByBackend` in each file, and
+`tests/backend_refusal_sites.test.js` keeps them equal to the tree: a refusal site added without
+this sentence changing turns the test red. The file itself is 26,400 lines at commit `770d648a`,
+and that figure is stated with its commit because it grows with every landing - it said 19,326
+here while the tree had moved on, and a line count with no commit beside it is wrong within a week.
 
 | Backend | What it produces | Where its limits are |
 |---|---|---|

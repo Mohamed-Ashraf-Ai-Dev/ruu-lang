@@ -39,14 +39,18 @@ header of `js.js` for the list.
 ### `llvm` - native executables through LLVM IR
 
 Emits textual LLVM IR and assembles and links it with the clang inside the zig
-distribution (`zig cc`), producing a native executable for this machine. The subset:
-integers up to 64 bits with the interpreter's checked semantics, bool, string, unit,
-control flow, structs by value (invariants enforced on build and field write), enums
-with payloads and match (guards, or-patterns, range patterns), tuples, fixed arrays with
-bounds-checked indexing, and exact decimals/money with div_round. A small C runtime
+distribution (`zig cc`), producing a native executable for this machine. A small C runtime
 reproduces the interpreter's semantics trap for trap, including the trap's file:line:col.
-Everything else is refused with a located error. See docs/BACKENDS.md for the subset,
-the toolchain download and the runtime's design.
+It accepts nearly everything the interpreter runs, with one known divergence: a `string`
+holding a NUL byte traps natively and not on the host.
+
+This page does not repeat the accept list. It used to, and the copy went two releases out
+of date while the backend kept gaining `Vec`, references, optionals, `impl` blocks, floats
+and the collections maps, which made the copy the thing a reader trusted. The lists kept
+beside the code, and therefore moving with it, are the `coverage` field of the backend
+object in `llvm.js`, "What it accepts" and "What it refuses" in `docs/BACKENDS.md`, and
+`conformance/MATRIX.md`, which records a run of every program in `conformance/programs/`
+on `js`, `llvm` and `wasm`.
 
 ### `wasm` - WebAssembly through the same lowering
 
@@ -57,15 +61,15 @@ stderr and the exit code. The accepted subset and trap behavior are the llvm bac
 
 ## What is still missing, and why
 
-Widening the native and wasm backends to the whole language needs, in order:
+The residue is short, and each item carries its reason in `docs/BACKENDS.md` under "What it
+refuses": a `Vec` or fixed array of `int128`/`uint128`; `core::clone` of an optional that
+holds an aggregate; a closure that captures a shielded local; `os::exit` on the Android
+target; the structured task extension (`concurrent::start_int64`, `concurrent::task_result`,
+`concurrent::cancel_task`); and any std call the backend has no lowering for, which is
+refused by name with a located `E-BACKEND`. Widening those needs the runtime work that
+section describes.
 
-1. Vec and its natives (growable storage with a length header, on the same heap-block
-   layout the fixed aggregates already use),
-2. an address-taken story for references (`&T` is a get/set pair in the interpreter's
-   model, not a pointer), which also unlocks methods and impl blocks,
-3. closures and dynamic dispatch, which need the runtime type of every value,
-4. optionals and `?`,
-5. the crypto natives, and floats once determinism is decided.
-
-Until those exist the backend refuses the constructs instead of emitting code that would
-mean something else.
+Anything not in that list is expected to work. If it does not, that is a defect rather than
+a gap, and `conformance/` is where it shows up: a program the backend cannot compile is
+recorded as `REFUSED` in the matrix, so this page and the matrix cannot drift apart without
+a row changing.

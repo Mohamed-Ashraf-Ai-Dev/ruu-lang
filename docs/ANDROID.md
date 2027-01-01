@@ -186,8 +186,11 @@ aab: native libraries for arm64-v8a, x86_64
 ```
 
 The line names the artifact it wrote: `apk built:` for an APK, `aab built:` for a bundle, and the
-same word leads the library line under it. `tests/aab_output_wording.test.js` holds that for every
-`--type`, both ways.
+same word leads the library line under it. `tests/ai_guide.test.js` and `tests/android_image.test.js`
+hold the `apk built:` wording, including that a failed build claims no artifact. The `aab built:`
+half is not asserted by any test at this commit - this paragraph used to name
+`tests/aab_output_wording.test.js`, which is on a branch and has never been on main - so a bundle
+that printed the wrong word would not be caught.
 
 Keep the keystore. A release key that is lost cannot sign an update for a package already on Play,
 and a debug-signed APK cannot replace a release-signed one.
