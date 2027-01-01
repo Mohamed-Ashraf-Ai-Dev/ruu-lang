@@ -137,6 +137,24 @@ fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>, fl: &ttf:
   }
 }
 
+// Draws only the part of the tree inside [x, x + w) by [y, y + h), and leaves every pixel outside it
+// as the last frame left it. The damage rectangle becomes the clip, so every fill stops at its edge;
+// the canvas keeps its pixels between frames, which is what makes a partial frame possible at all.
+//
+// A caller that knows what changed - one card's colour, a finger's hover, a progress bar - repaints
+// that rectangle instead of the screen. The rectangle has to cover everything the change touches,
+// including a shadow's spread, or the edge of the change is left behind.
+pub fn draw_damage(root: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>, x: int32, y: int32, w: int32, h: int32, bg: uint32) {
+  if w <= 0 || h <= 0 { return; }
+  // The rectangle goes back to the frame's background first. Drawing over last frame's pixels is not
+  // the same as drawing on a cleared canvas - a translucent edge composites twice and darkens - so a
+  // damage frame has to start where the full frame started.
+  gfx::px_fill_rect(c, x, y, x + w, y + h, bg);
+  gfx::set_clip(c, x, y, w, h);
+  draw(root, c, imgs);
+  gfx::clear_clip(c);
+}
+
 // Draws the laid-out tree. `imgs` is the image table that Box.img indexes.
 pub fn draw(root: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>) {
   // The app's two faces, copied once for the frame and borrowed down the tree: a face copied per

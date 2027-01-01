@@ -1,0 +1,83 @@
+// Which slice of a warm frame is which: empty tree, cards only, text only, everything.
+import kit;
+import kittext;
+import kitdraw;
+import kitfaces;
+import font_plex;
+import font_data;
+import comp;
+import gfx;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
+extern "C" fn ruu_gfx_swap();
+
+fn cards(th: &kit::Theme, t: &kit::Tokens, n: int64) -> kit::Box {
+  var root = kit::box_col(36, kit::pad2(36, 36));
+  root.cross = "stretch";
+  var k: int64 = 0;
+  while k < n {
+    var card = kit::tcard(th, t, kit::box_col(24, kit::pad(48)));
+    card.main_size = kit::hug();
+    card.cross_size = kit::fill(1);
+    kit::add(&mut card, kit::leaf("This quarter", kit::hug(), kit::hug()));
+    kit::add(&mut root, card);
+    k += 1;
+  }
+  return root;
+}
+
+fn texts(n: int64) -> kit::Box {
+  var root = kit::box_col(36, kit::pad2(36, 36));
+  root.cross = "stretch";
+  var k: int64 = 0;
+  while k < n {
+    kit::add(&mut root, kit::leaf("Revenue is up 24 percent on the same quarter last year.", kit::hug(), kit::hug()));
+    k += 1;
+  }
+  return root;
+}
+
+fn main() {
+  let W: int32 = 1080;
+  let H: int32 = 2400;
+  let plex = font_plex::font_b64();
+  let amiri = font_data::font_b64();
+  var titles: Vec<string> = Vec::new();
+  titles.push("Taps so far");
+  let empty = kit::box_col(0, kit::pad(0));
+  let fk = kitfaces::build2(plex, amiri, &empty, &empty, &titles, 54, 45, 0, 0);
+  let th = kit::light();
+  let t = kit::tokens();
+  var c = gfx::new_canvas(W, H);
+  let imgs: Vec<comp::Img> = Vec::new();
+  var e = kit::box_col(36, kit::pad2(36, 36));
+  kittext::layout(&mut e, W as int64, H as int64, &fk.m);
+  kittext::apply(&mut e, &fk.m);
+  var c3 = cards(&th, &t, 3);
+  kittext::layout(&mut c3, W as int64, H as int64, &fk.m);
+  kittext::apply(&mut c3, &fk.m);
+  var t7 = texts(7);
+  kittext::layout(&mut t7, W as int64, H as int64, &fk.m);
+  kittext::apply(&mut t7, &fk.m);
+  var both = cards(&th, &t, 3);
+  var k: int64 = 0;
+  while k < 7 { kit::add(&mut both, kit::leaf("Revenue is up 24 percent on the same quarter last year.", kit::hug(), kit::hug())); k += 1; }
+  kittext::layout(&mut both, W as int64, H as int64, &fk.m);
+  kittext::apply(&mut both, &fk.m);
+  var w0: int64 = 0;
+  var w1: int64 = 0;
+  var w2: int64 = 0;
+  var w3: int64 = 0;
+  var a = os::monotonic_ms();
+  var i: int64 = 0;
+  while i < 5 { kitdraw::draw(&e, &mut c, &imgs); i += 1; }
+  w0 = os::monotonic_ms() - a; a = os::monotonic_ms(); i = 0;
+  while i < 5 { kitdraw::draw(&c3, &mut c, &imgs); i += 1; }
+  w1 = os::monotonic_ms() - a; a = os::monotonic_ms(); i = 0;
+  while i < 5 { kitdraw::draw(&t7, &mut c, &imgs); i += 1; }
+  w2 = os::monotonic_ms() - a; a = os::monotonic_ms(); i = 0;
+  while i < 5 { kitdraw::draw(&both, &mut c, &imgs); i += 1; }
+  w3 = os::monotonic_ms() - a;
+  unsafe { ruu_gfx_blit_rect(0, 0, W as int64, H as int64); ruu_gfx_swap(); }
+  print("empty5=" + to_string(w0) + " cards3x5=" + to_string(w1) + " text7x5=" + to_string(w2) + " both5=" + to_string(w3));
+}

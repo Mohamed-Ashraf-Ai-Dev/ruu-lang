@@ -1,0 +1,102 @@
+// The kit bench: five lines, once, for a device run to read.
+//
+// Not a speed test first, a LINK test: if the shadow's mask composite does not link against the shim
+// the program never prints its first line, and that is a more useful answer than a number.
+//
+// Both shadow writers are measured in ONE process. Two builds would differ by the build as well as by
+// the change, and the pair is the whole point.
+//
+//   kit_bench ready
+//   kit_shadow mode=old cards=3 frames=N ms=N
+//   kit_shadow mode=new cards=3 frames=N ms=N
+//   kit_fill shape=triangle frames=N ms=N
+//   kit_fill shape=star frames=N ms=N
+//
+// frames is how many frames the ms covers: a percentile over three frames is not a frame time.
+import kit;
+import kittext;
+import kitdraw;
+import kitfaces;
+import font_plex;
+import font_data;
+import comp;
+import gfx;
+import gfxpath;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
+extern "C" fn ruu_gfx_swap();
+
+const FRAMES: int64 = 30;
+
+fn main() {
+  let W: int32 = 1080;
+  let H: int32 = 2400;
+  let plex = font_plex::font_b64();
+  let amiri = font_data::font_b64();
+  var titles: Vec<string> = Vec::new();
+  titles.push("Taps so far");
+  let empty = kit::box_col(0, kit::pad(0));
+  let fk = kitfaces::build2(plex, amiri, &empty, &empty, &titles, 54, 45, 0, 0);
+  let th = kit::light();
+  let t = kit::tokens();
+  var root = kit::box_col(36, kit::pad2(36, 36));
+  root.cross = "stretch";
+  kit::add(&mut root, kit::tapp_bar(&th, &t, "Ruu kit"));
+  var k: int64 = 0;
+  while k < 3 {
+    var card = kit::tcard(&th, &t, kit::box_col(24, kit::pad(48)));
+    card.main_size = kit::hug();
+    card.cross_size = kit::fill(1);
+    kit::add(&mut card, kit::leaf("This quarter", kit::hug(), kit::hug()));
+    kit::add(&mut card, kit::leaf("Revenue is up 24 percent on the same quarter last year.", kit::hug(), kit::hug()));
+    kit::add(&mut root, card);
+    k += 1;
+  }
+  kittext::layout(&mut root, W as int64, H as int64, &fk.m);
+  kittext::apply(&mut root, &fk.m);
+  var c = gfx::new_canvas(W, H);
+  let imgs: Vec<comp::Img> = Vec::new();
+  gfx::clear(&mut c, gfx::rgb(247, 248, 250));
+  print("kit_bench ready");
+  // the two shadow writers, same tree, same canvas, same run
+  gfx::shadow_set_native(false);
+  kitdraw::draw(&root, &mut c, &imgs);
+  var a = os::monotonic_ms();
+  var i: int64 = 0;
+  while i < FRAMES { gfx::clear(&mut c, gfx::rgb(247, 248, 250)); kitdraw::draw(&root, &mut c, &imgs); i += 1; }
+  let old_ms = os::monotonic_ms() - a;
+  print("kit_shadow mode=old cards=3 frames=" + to_string(FRAMES) + " ms=" + to_string(old_ms));
+  gfx::shadow_set_native(true);
+  kitdraw::draw(&root, &mut c, &imgs);
+  a = os::monotonic_ms(); i = 0;
+  while i < FRAMES { gfx::clear(&mut c, gfx::rgb(247, 248, 250)); kitdraw::draw(&root, &mut c, &imgs); i += 1; }
+  let new_ms = os::monotonic_ms() - a;
+  print("kit_shadow mode=new cards=3 frames=" + to_string(FRAMES) + " ms=" + to_string(new_ms));
+  // the path fill, two shapes
+  var tri = gfxpath::new();
+  gfxpath::move_to(&mut tri, 60, 200);
+  gfxpath::line_to(&mut tri, 1020, 200);
+  gfxpath::line_to(&mut tri, 60, 2200);
+  gfxpath::close(&mut tri);
+  var star = gfxpath::new();
+  gfxpath::move_to(&mut star, 540, 300);
+  gfxpath::line_to(&mut star, 900, 1900);
+  gfxpath::line_to(&mut star, 120, 800);
+  gfxpath::line_to(&mut star, 960, 800);
+  gfxpath::line_to(&mut star, 180, 1900);
+  gfxpath::close(&mut star);
+  let col = gfx::rgb(20, 90, 200);
+  gfx::clear(&mut c, gfx::rgb(247, 248, 250));
+  gfxpath::fill(&mut c, &tri, col, "nonzero");
+  a = os::monotonic_ms(); i = 0;
+  while i < FRAMES { gfxpath::fill(&mut c, &tri, col, "nonzero"); i += 1; }
+  let tri_ms = os::monotonic_ms() - a;
+  print("kit_fill shape=triangle frames=" + to_string(FRAMES) + " ms=" + to_string(tri_ms));
+  gfx::clear(&mut c, gfx::rgb(247, 248, 250));
+  gfxpath::fill(&mut c, &star, col, "even-odd");
+  a = os::monotonic_ms(); i = 0;
+  while i < FRAMES { gfxpath::fill(&mut c, &star, col, "even-odd"); i += 1; }
+  let star_ms = os::monotonic_ms() - a;
+  print("kit_fill shape=star frames=" + to_string(FRAMES) + " ms=" + to_string(star_ms));
+  unsafe { ruu_gfx_blit_rect(0, 0, W as int64, H as int64); ruu_gfx_swap(); }
+}

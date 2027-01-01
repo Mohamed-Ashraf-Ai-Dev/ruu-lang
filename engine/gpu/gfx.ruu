@@ -1564,6 +1564,8 @@ var SHADOW_R: int32 = 0;
 var SHADOW_BLUR: int32 = 0;
 var SHADOW_COLOR: uint32 = 0;
 var SHADOW_OK: bool = false;
+// True when the shim holds this mask as bytes and a composite can be one call.
+var SHADOW_NATIVE: bool = false;
 var SHADOW_BUF: Vec<uint32> = Vec::new();
 
 fn shadow_build(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int32, sw: int32, sh: int32) {
@@ -1576,6 +1578,14 @@ fn shadow_build(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int
   blur_shadow_half(sw, sh, blur);
   SHADOW_W = w; SHADOW_H = h; SHADOW_R = r; SHADOW_BLUR = blur; SHADOW_COLOR = color;
   SHADOW_OK = true;
+  // The same mask again, as bytes in the shim, so a frame can composite it in one call instead of one
+  // plot() per pixel. Uploaded here and only here: a rebuild is rare, a composite is every frame.
+  let up = gfx_seam::mask_new(sw as int64, sh as int64);
+  SHADOW_NATIVE = up != 0 && !SHADOW_FORCE_PLOT;
+  if SHADOW_NATIVE {
+    var q: int64 = 0;
+    while q < n { gfx_seam::mask_set(q, SHADOW_BUF[q as uint64] as int64); q += 1; }
+  }
 }
 
 pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, blur: int32, color: uint32) {
@@ -1583,14 +1593,68 @@ pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
   let e = blur + 2;
   let sw = w + 2 * e;
   let sh = h + 2 * e;
+  shadow_ensure(w, h, r, blur, color, e, sw, sh);
+  // ONE CALL PER FRAME, WHEN THE CLIP IS ON THE PIXEL GRID. The shim's mix is plot()'s own, so the
+  // pixels are the same ones the loop below writes; what changes is that the mask stops crossing the
+  // boundary once per pixel. A clip edge inside a pixel still goes through plot(), which is the only
+  // writer that carries the boundary fraction, and so does a canvas with no framebuffer behind it.
+  if SHADOW_NATIVE && c.fb != 0 && c.fx0 % 256 == 0 && c.fy0 % 256 == 0 && c.fx1 % 256 == 0 && c.fy1 % 256 == 0 {
+    gfx_seam::fb_use(c.fb);
+    gfx_seam::mask_blend((x - e) as int64, (y - e) as int64, c.cx0 as int64, c.cy0 as int64, c.cx1 as int64, c.cy1 as int64);
+    return;
+  }
+  shadow_plot(c, x, y, e, sw, sh);
+}
+
+// Which writer the shadow uses. On by default: the mask composite and plot() produce the same pixels
+// (tests/kit/shadow_row), so the choice is a speed choice and never a look choice. The bench turns it
+// off to measure the old path and the new one in the same process, on the same machine, in the same
+// run - a pair of numbers from two builds differs by the build as well as by the change.
+// A rebuild sets SHADOW_NATIVE from whether the mask reached the shim, so a switch that only wrote
+// SHADOW_NATIVE was overwritten by the next mask build - and a bench that measures "old" then "new"
+// would have measured the same path twice. The switch is remembered separately and the rebuild
+// respects it.
+var SHADOW_FORCE_PLOT: bool = false;
+
+pub fn shadow_set_native(on: bool) {
+  SHADOW_FORCE_PLOT = !on;
+  SHADOW_NATIVE = on && SHADOW_OK;
+}
+pub fn shadow_native() -> bool { return SHADOW_NATIVE; }
+
+// The same shadow, always through plot(): one call per pixel. Kept because it is the reference the
+// shim's composite is checked against - tests/kit/shadow_row draws one shadow through each and
+// requires the same checksum - and because a canvas without a framebuffer needs it.
+pub fn shadow_round_rect_plot(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, blur: int32, color: uint32) {
+  if w <= 0 || h <= 0 { return; }
+  let e = blur + 2;
+  let sw = w + 2 * e;
+  let sh = h + 2 * e;
+  shadow_ensure(w, h, r, blur, color, e, sw, sh);
+  shadow_plot(c, x, y, e, sw, sh);
+}
+
+fn shadow_ensure(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int32, sw: int32, sh: int32) {
   if !SHADOW_OK || SHADOW_W != w || SHADOW_H != h || SHADOW_R != r || SHADOW_BLUR != blur || SHADOW_COLOR != color {
     shadow_build(w, h, r, blur, color, e, sw, sh);
   }
-  var yy: int32 = 0;
-  while yy < sh {
-    var xx: int32 = 0;
-    while xx < sw {
-      plot(c, x - e + xx, y - e + yy, SHADOW_BUF[(yy * sw + xx) as uint64], 255);
+}
+
+fn shadow_plot(c: &mut Canvas, x: int32, y: int32, e: int32, sw: int32, sh: int32) {
+  // THE LOOP IS THE CLIP'S, NOT THE SHADOW'S. plot() already discards a pixel outside the clip, so
+  // starting at the clip's edge changes no pixel at all - it only stops walking the ones that would be
+  // thrown away. A shadow on a full screen costs the same as before; a shadow under a small clip, which
+  // is what a damage rectangle is, costs the clip instead of the card.
+  let y0 = imax(0, c.cy0 - (y - e));
+  let y1 = imin(sh, c.cy1 - (y - e));
+  let x0 = imax(0, c.cx0 - (x - e));
+  let x1 = imin(sw, c.cx1 - (x - e));
+  var yy: int32 = y0;
+  while yy < y1 {
+    var xx: int32 = x0;
+    let row = (yy * sw) as uint64;
+    while xx < x1 {
+      plot(c, x - e + xx, y - e + yy, SHADOW_BUF[row + (xx as uint64)], 255);
       xx += 1;
     }
     yy += 1;
