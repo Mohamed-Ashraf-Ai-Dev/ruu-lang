@@ -203,7 +203,17 @@ export const SHAPES = [
   // local's block is safe only because the memory leaked. Declared as a LEAK on purpose: the day a fix
   // frees either block this row stops leaking and the vacuity clause reds it, which is the signal that
   // the first free is about to be the first symptom.
-  { shape: 'struct-string-share', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 1.8, floor: 12, src: 'tests/leak-struct-string-share/struct_string_share.ruu', args: (k) => [String(k)], answerLines: (k) => [`done ${k} ${Array.from({ length: k }, (_, i) => 1 + String(1000 + i).length).reduce((a, b) => a + b, 0)} a${k - 1}`], what: 'SHARES AND LEAKS, it does not copy: a struct literal built from a string local inside a loop, kept past that local\'s block, read at the end. llvm host, exact counter, three sizes: live +2 blocks per iteration against 3 allocations and ONE free (to_string\'s temp) - a copy would be a fourth allocation and there are three. The shim and dfree are both SILENT, which is the point: the read is of LIVE leaked memory, so the safety is a consequence of the leak. All four backends print the same field at n=3 (interpreter, js, wasm, llvm), so this is the ownership model and not one backend; the other three are output-only evidence. ANY ROW THAT QUOTES MAIN\'S LOWER COUNT HERE AS THE GOOD FIGURE IS QUOTING A LEAK' },
+  //
+  // ITS OWN SUCCESSOR, written here because this row will still be GREEN on the day it goes stale. When
+  // #387's clone lands, `ruuh_clone_struct` copies the string field instead of sharing the pointer, so
+  // THE ALLOCATION COUNT MOVES FROM 3 TO 4 PER ITERATION and the holder block is still not freed - which
+  // means the row still reads `leak` and the gate stays green while its text quietly describes a
+  // mechanism that no longer exists. SO THE COUNT IS THE TRIPWIRE, NOT A READER NOTICING: the expected
+  // count after #387 is 4.00 allocations per iteration, the text must be rewritten from "shares and
+  // leaks" to "copies and leaks the holder", and the leak rate itself should not change (2.00 blocks a
+  // call, the holder plus whatever the clone adds). If a landing changes the count without rewriting
+  // this paragraph, that is the defect.
+  { shape: 'struct-string-share', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 1.8, floor: 12, src: 'tests/leak-struct-string-share/struct_string_share.ruu', args: (k) => [String(k)], answerLines: (k) => [`done ${k} ${Array.from({ length: k }, (_, i) => 1 + String(1000 + i).length).reduce((a, b) => a + b, 0)} a${k - 1}`], what: 'SHARES AND LEAKS, it does not copy: a struct literal built from a string local inside a loop, kept past that local\'s block, read at the end. llvm host, exact counter, three sizes: live +2 blocks per iteration against 3 allocations and ONE free (to_string\'s temp) - a copy would be a fourth allocation and there are three. The shim and dfree are both SILENT, which is the point: the read is of LIVE leaked memory, so the safety is a consequence of the leak. All four backends print the same field at n=3 (interpreter, js, wasm, llvm), so this is the ownership model and not one backend; the other three are output-only evidence. ANY ROW THAT QUOTES MAIN\'S LOWER COUNT HERE AS THE GOOD FIGURE IS QUOTING A LEAK. SUCCESSOR: when #387\'s clone lands the allocation count moves from 3.00 to 4.00 per iteration and this text must be rewritten to \"copies and leaks the holder\" - the row stays green either way, so the COUNT is the tripwire' },
 
   // ONE MECHANISM PER ROW: the struct's owned Vec field, the element clone, and the callee-local
   // string. The first two came in as two rows measured on whole programs; they are six here because
