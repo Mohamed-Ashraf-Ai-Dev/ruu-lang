@@ -1,0 +1,10 @@
+fn build() -> Vec<(string, int64)> {
+  var xs: Vec<(string, int64)> = Vec::new();
+  var i: int64 = 0;
+  while i < 3 { var t: Vec<(string, int64)> = Vec::new(); t.push(("k", i)); xs = t; i += 1; }
+  return xs;
+}
+fn main() {
+  let r = build();
+  print("len={r.len()}");
+}

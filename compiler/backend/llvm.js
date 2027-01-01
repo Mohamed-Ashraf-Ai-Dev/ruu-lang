@@ -3322,16 +3322,23 @@ function freshStringValue(g, fnDecl, n, depth, exempt = null) {
     const mentions = [];
     let storeOfPlace = false, storeFresh = false;
     const seen = new Set();
-    const walk = (x, parent, key) => {
+    // NEST COUNTS THE CONTROL FLOW BETWEEN THE BODY AND THE MENTION. A store inside a loop or a
+    // branch MAY NOT RUN, so it cannot make the name fresh on the paths where it does not - and
+    // `var s = ""; for t in v { s = s + ... } return s;` is exactly that shape: with an empty Vec the
+    // loop never runs and the name still holds the static literal, so a freshness claim taken from the
+    // in-loop store is a claim about a path that did not happen. It cost a double free on both
+    // compiled backends when a caller freed the returned "" (test693's `show(top(base(), 0))`).
+    const walk = (x, parent, key, nest = 0) => {
       if (!x || typeof x !== 'object' || seen.has(x)) return;
       seen.add(x);
-      if (Array.isArray(x)) { for (const y of x) walk(y, x, null); return; }
+      if (Array.isArray(x)) { for (const y of x) walk(y, x, null, nest); return; }
       if (x.type === 'Closure' || x.type === 'Fn') return;
       if (x.type === 'Let' && x.name === name && !x.pattern) decls.push(x);
-      if (x.type === 'Path' && x.segments?.length === 1 && x.segments[0] === name) mentions.push({ parent, key, node: x });
+      if (x.type === 'Path' && x.segments?.length === 1 && x.segments[0] === name) mentions.push({ parent, key, node: x, nest });
+      const deeper = NESTING.has(x.type) ? nest + 1 : nest;
       for (const [k, v] of Object.entries(x)) {
         if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-        if (v && typeof v === 'object') walk(v, x, k);
+        if (v && typeof v === 'object') walk(v, x, k, deeper);
       }
     };
     // A CALLER WITH NO FUNCTION TO ASK ABOUT gets "no": the answer is a fact about a body, and a null
@@ -3364,7 +3371,7 @@ function freshStringValue(g, fnDecl, n, depth, exempt = null) {
       // proof said no - which made a callee that returns such a name not fresh, which made the
       // caller's store not own the block it received: one block a call leaked on the caller-side
       // fixture (100,007 live at n=100,000 and 200,007 at n=200,000) with the printed value right.
-      if (p.type === 'Assign' && m.key === 'target' && p.op === '=' && freshStringValue(g, fnDecl, p.value, depth)) { storeFresh = true; continue; }
+      if (p.type === 'Assign' && m.key === 'target' && p.op === '=' && freshStringValue(g, fnDecl, p.value, depth)) { if (m.nest === 0) storeFresh = true; continue; }
       // A STORE OF A PLACE, WHEN THE STORE PATH COPIES IT. The emitter copies a live place into a
       // string slot it owns (ownFlag = 1), so after `kept = xs[0]` the name holds a block this body
       // built - and until this clause the freshness proof said no, which made the CALLEE's return
@@ -3376,7 +3383,7 @@ function freshStringValue(g, fnDecl, n, depth, exempt = null) {
       if (p.type === 'Assign' && m.key === 'target' && p.op === '=' && livePlaceRoot(p.value)) {
         const ownEsc = { value: false };
         if (!onlyOwnStoresAndPlainReads(name, fnDecl.body, true, ownEsc)) return false;
-        storeOfPlace = true;
+        if (m.nest === 0) storeOfPlace = true;
         continue;
       }
       return false;
@@ -4289,6 +4296,10 @@ const STRING_VALUE_READS = new Set(['string::byte_len', 'string::char_len', 'bin
 // cannot return a pointer into it. Used by onlyPlainReads, so a binding whose only use is one of
 // these is still the block's owner at the end of its block.
 const TAG_PREDICATES = new Set(['core::is_ok', 'core::is_err', 'core::is_none']);
+
+// THE NODES WHOSE BODY MAY NOT RUN. A store under one of these cannot establish what a name holds on
+// the path that skips it, so a freshness claim may not be taken from it.
+const NESTING = new Set(['While', 'For', 'Loop', 'If', 'Match']);
 
 function onlyPlainReads(name, nodes, argOk = null) {
   let mentions = 0, allowed = 0, ok = true;
