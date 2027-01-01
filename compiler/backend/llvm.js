@@ -359,6 +359,54 @@ function elemStructWithArrayFields(g, ty) {
 // A Vec field store whose replaced value this block owns. Returns the element plan, or null when any
 // part of the proof fails. Same question as the push rule asks about an element, asked about a field:
 // who owns the block the slot is holding.
+// DOES THIS LOCAL HAND ITS BLOCK OUT OF THE BLOCK IT LIVES IN? One traversal, two rules that ask the same
+// question: the field-store rule (:362) and the match-arm payload rule. They differ only in what they will
+// accept as a read rather than a handoff, and that difference is the `allowArg` policy the caller supplies:
+//   - field store: a call argument may mention the name when the callee's own parameter is a borrow that
+//     keeps nothing and replaces no aggregate field (nonRetainingBorrowParam), and only for the `&mut`
+//     parameter shape;
+//   - match arm: a call argument may mention the name only when the callee is one of the builtins that
+//     keep nothing AND the name does not resolve to a user function with a body - a user function named
+//     `len` that stores its argument is not a read, and reading it as one frees a block that function kept.
+// `refuseClosures` is the match arm's extra conservatism: a closure runs later and could keep the block.
+// The field-store rule keeps its own behaviour exactly (closures are not special-cased there), because its
+// rows are the control for this extraction and must not move.
+function localEscapesBlock(g, name, nodes, opts = {}) {
+  const allowArg = opts.allowArg ?? null;
+  let escapes = false;
+  const seen = new Set();
+  const allowedArgs = new Set();
+  const walk = (n, asFieldBase) => {
+    if (escapes || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x, false); return; }
+    if (opts.refuseClosures && (n.type === 'Closure' || n.type === 'Fn')) { escapes = true; return; }
+    // A borrow only matters when it roots at the value being stored: `&ba` of a local copy hands nothing
+    // out, `&mut w.pairs` hands out the field the store is about to free.
+    if (n.type === 'Borrow') { if (borrowRootName(n) === name) { escapes = true; } return; }
+    if (allowArg && n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
+      const segs = n.callee.segments;
+      (n.args ?? []).forEach((a, i) => {
+        if (!a || a.type !== 'Path' || a.segments?.length !== 1 || a.segments[0] !== name) return;
+        let ok = false;
+        try { ok = allowArg(segs, i) === true; } catch { ok = false; }
+        if (ok) allowedArgs.add(a); else { escapes = true; }
+      });
+    }
+    if (n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name) {
+      if (!asFieldBase && !allowedArgs.has(n)) { escapes = true; }
+      return;
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') continue;
+      walk(v, n.type === 'Field' && k === 'object');
+    }
+  };
+  for (const n of nodes) walk(n, false);
+  return escapes;
+}
+
 function fieldVecStorePlan(g, stmts, idx, wName, asg, curFn) {
   let wDecl = stmts.find((x) => x.type === 'Let' && !x.pattern && x.name === wName && x.init);
   // The binding may live in an ENCLOSING block: `var w = W { ... }` before a loop, with the store
@@ -434,34 +482,17 @@ function fieldVecStorePlan(g, stmts, idx, wName, asg, curFn) {
   // field-borrow rules already use. Any other call, a binding of the name, or a borrow of it still
   // refuses, and the local-literal shape keeps the strict walk it has always had.
   const viaParam = !wDecl;
-  let escapes = false;
-  const seen = new Set();
-  const allowedArgs = new Set();
-  const walk = (n, asFieldBase) => {
-    if (escapes || !n || typeof n !== 'object' || seen.has(n)) return;
-    seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) walk(x, false); return; }
-    // A borrow only matters when it roots at the struct being stored into: `&ba` of a local copy
-    // hands nothing out, `&mut w.pairs` hands out the field this store is about to free.
-    if (n.type === 'Borrow') { if (borrowRootName(n) === wName) { escapes = true; } return; }
-    if (n.type === 'Call' && viaParam && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
-      const key = qkey(g, n.callee.segments);
-      (n.args ?? []).forEach((a, i) => {
-        if (!a || a.type !== 'Path' || a.segments?.length !== 1 || a.segments[0] !== wName) return;
-        let ok = false;
-        try { ok = nonRetainingBorrowParam(g, key, i, 0, new Set()); } catch { ok = false; }
-        if (ok) allowedArgs.add(a); else { escapes = true; }
-      });
-    }
-    if (n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === wName) { if (!asFieldBase && !allowedArgs.has(n)) { escapes = true; } return; }
-    for (const [k, v] of Object.entries(n)) {
-      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (typeof v === 'string') continue;
-      walk(v, n.type === 'Field' && k === 'object');
-    }
-  };
+  // The traversal itself lives in localEscapesBlock, shared with the match-arm payload rule. This rule's
+  // policy is the one it has always had: a call argument may mention the struct when the callee's own
+  // parameter is a borrow that keeps nothing and replaces no aggregate field, and only for the `&mut`
+  // parameter shape - nonRetainingBorrowParam is that proof. Its rows are the control for the extraction
+  // and must read the same numbers before and after it.
   const walkOver = outerDecl ? [curFn.body] : stmts;
-  for (const st2 of walkOver) if (st2 !== stmts[idx]) walk(st2, false);
+  const escapes = localEscapesBlock(g, wName, walkOver.filter((st2) => st2 !== stmts[idx]), {
+    allowArg: viaParam
+      ? (segs, i) => { let ok = false; try { ok = nonRetainingBorrowParam(g, qkey(g, segs), i, 0, new Set()); } catch { ok = false; } return ok; }
+      : null,
+  });
   if (escapes) { return null; }
   // The field may already have been moved out earlier in this block (`let v = s.pairs;`). The value
   // it held belongs to the binding that took it, so freeing it here would free a live block.
@@ -4313,37 +4344,15 @@ function isResultTyName(t) { return /^Result</.test(String(typeName(t) ?? t?.nam
 // that rule has a measured row behind it and this patch must not be able to move it. Two copies is a
 // debt, and the extraction is owed as its own patch with fieldVecStorePlan's row as the control.
 function armPayloadEscapes(g, name, nodes) {
-  let escapes = false;
-  const seen = new Set();
-  const allowedArgs = new Set();
-  const walk = (n, asFieldBase) => {
-    if (escapes || !n || typeof n !== 'object' || seen.has(n)) return;
-    seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) walk(x, false); return; }
-    // A closure runs later and could keep the block; `Fn` cannot appear here but costs nothing.
-    if (n.type === 'Closure' || n.type === 'Fn') { escapes = true; return; }
-    if (n.type === 'Borrow') { if (borrowRootName(n) === name) escapes = true; return; }
-    if (n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
-      const segs = n.callee.segments;
-      const keepsNothing = segs.length === 1 && KEEPS_NOTHING_STRING_BUILTINS.has(segs[0])
-        && !(g.fnByName?.get(segs[0])?.body);
-      (n.args ?? []).forEach((a) => {
-        if (!a || a.type !== 'Path' || a.segments?.length !== 1 || a.segments[0] !== name) return;
-        if (keepsNothing) allowedArgs.add(a); else escapes = true;
-      });
-    }
-    if (n.type === 'Path' && n.segments?.length === 1 && n.segments[0] === name) {
-      if (!asFieldBase && !allowedArgs.has(n)) escapes = true;
-      return;
-    }
-    for (const [k, v] of Object.entries(n)) {
-      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (typeof v === 'string') continue;
-      walk(v, n.type === 'Field' && k === 'object');
-    }
-  };
-  walk(nodes, false);
-  return escapes;
+  return localEscapesBlock(g, name, [nodes], {
+    // A call argument may mention the payload only when the callee is a builtin that keeps nothing AND
+    // the name does not resolve to a user function with a body. Without the second half, a user function
+    // named `len` that stores its argument would be read as a read here and this rule would free a block
+    // that function kept - a live use-after-free on another row.
+    allowArg: (segs) => segs.length === 1 && KEEPS_NOTHING_STRING_BUILTINS.has(segs[0])
+      && !(g.fnByName?.get(segs[0])?.body),
+    refuseClosures: true,
+  });
 }
 
 function isFreshResultCall(g, n, depth = 0) {
