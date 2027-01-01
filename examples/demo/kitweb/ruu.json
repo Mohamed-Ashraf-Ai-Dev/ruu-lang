@@ -1,0 +1,7 @@
+{
+  "name": "ruu_kitweb",
+  "package": "dev.ruu.kitweb",
+  "version": "1.0.0",
+  "entry": "main.ruu",
+  "target": "js/html"
+}
