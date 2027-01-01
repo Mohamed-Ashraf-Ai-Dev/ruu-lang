@@ -22,6 +22,21 @@
 // those return Err(net::unsupported_backend): a one-shot http call fits a child process, an
 // interactive socket does not.
 //
+// A websocket read has FIVE outcomes and a caller is expected to tell them apart:
+//
+//   outcome                         code          message
+//   a frame arrived                 ok            -
+//   a close frame arrived           net::closed   the peer closed the connection
+//   no frame before the wait ended  std::timeout  no message within 10 seconds   <- a FRAME BOUNDARY
+//   the peer left mid-frame         net::io       the connection closed mid-frame
+//   the peer stalled mid-frame      net::io       the frame stalled in its <length|mask key|payload>:
+//                                                 the rest of it did not arrive within 10 seconds
+//
+// The last two share net::io on purpose: the frame was cut short either way. They are NOT
+// std::timeout, because nothing about a wait ending there means a retry will help - the peer did not
+// close, and a caller's recovery for a stall is not its recovery for a closed socket. Only the
+// frame-boundary wait reports std::timeout.
+//
 // A program can reach no host unless the run names it: `--net-allow=host[,host]`. The default
 // is deny, and a denied call opens no socket. A host matches by its exact lower-case name; there
 // is no wildcard, and an allowed name is not widened to its subdomains.
