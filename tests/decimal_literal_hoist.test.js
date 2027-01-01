@@ -83,8 +83,12 @@ test('a decimal literal is one block for the program; a call in argument positio
 // the free of the module constant segfaults. IF THE WIDENING DOES NOT APPLY, OR THE UNGUARDED BUILD
 // DOES NOT DIE, THIS TEST FAILS WITH THE REASON - it never skips, because a control that skips itself
 // in an environment it does not understand is not a control.
-const WIDEN_FROM = `            && s.init.type === 'Call' && s.init.callee?.type === 'Path' && Array.isArray(s.init.callee.segments)
-            && DECIMAL_BLOCK_NATIVES.has(s.init.callee.segments.join('::')))`;
+// THE WIDENING SPANS BOTH GATES AT THE SITE, not only the whitelist. Since b6495fec a second
+// condition sits between the whitelist and the push, `!nativeResultMayAliasArgument(...)`, and a
+// widening that removed only the first would leave the site unable to name a native on that list -
+// which is the shape the trap fixture reaches. Written as a pattern from the call test to the alias
+// test so that a comment added between them does not move the anchor a second time.
+const WIDEN_FROM = /            && s\.init\.type === 'Call'[\s\S]*?&& !nativeResultMayAliasArgument\(s\.init\.callee\.segments\.join\('::'\)\)\)/;
 const WIDEN_TO = '            )';
 const GUARD_LINE = 'if (f.decBlock) return `call void @ruu_rt_dec_free(ptr ${v0})`;';
 
@@ -98,7 +102,7 @@ const variant = (dropGuard) => {
   }
   const p = join(d, 'compiler/backend/llvm.js');
   let out = readFileSync(p, 'utf8');
-  assert.equal(out.split(WIDEN_FROM).length - 1, 1, 'the decimal free site moved, so this control no longer widens anything - rewrite it against the new site');
+  assert.equal((out.match(WIDEN_FROM) || []).length, 1, 'the decimal free site moved, so this control no longer widens anything - rewrite it against the new site');
   out = out.replace(WIDEN_FROM, WIDEN_TO);
   if (dropGuard) {
     assert.equal(out.split(`${GUARD_LINE}\n`).length - 1, 1, 'the decBlock branch moved, so this control no longer removes the guard - rewrite it');
