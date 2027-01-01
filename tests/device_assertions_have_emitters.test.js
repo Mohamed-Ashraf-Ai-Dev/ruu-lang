@@ -71,6 +71,24 @@ function corpus() {
 // The greps that read a log this run produced, and the plain-text head of each pattern. A pattern
 // built out of a variable, a sed expression or a regex metacharacter head is not a log string and is
 // skipped: this test is about strings a product has to emit, not about shell plumbing.
+// THE QUOTES ARE PAIRED IN ORDER, not matched by a regex over each quote character. A line that
+// carries a quoted escape - `tr -d '\r' | grep -o 'kit_bench ready'` - has an odd number of quotes
+// before the string that matters, so a global match consumes the closing quote of one pair as the
+// opening of the next and the real log string is never captured. That is how tools/device-tests-kit.sh
+// passed this guard while counting 'kit_bench ready', a string no code in the tree produces: the
+// guard measured nothing and said so with a green tick.
+function quotedSegments(line) {
+  const out = [];
+  let open = -1;
+  let q = '';
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (open === -1) { if (c === "'" || c === '"') { open = i; q = c; } }
+    else if (c === q) { out.push(line.slice(open + 1, i)); open = -1; }
+  }
+  return out;
+}
+
 const LOG_SOURCE = /logcat|RLOG|LC1|LC2|ruu_log|ruu-side-logcat|work-logcat|ptouch-logcat|"\$OUT|"\$SHOTS/;
 function countedStrings() {
   const rows = [];
@@ -79,7 +97,7 @@ function countedStrings() {
     lines.forEach((line, i) => {
       if (line.trimStart().startsWith('#')) return;
       if (!line.includes('grep') || !LOG_SOURCE.test(line)) return;
-      const lits = [...line.matchAll(/'([^']{4,90})'/g), ...line.matchAll(/"([^"]{4,90})"/g)].map((m) => m[1]);
+      const lits = quotedSegments(line);
       for (const lit of lits) {
         if (lit.includes('$') || lit.startsWith('s/') || lit.startsWith('%')) continue;
         const head = lit.match(/^[A-Za-z][A-Za-z0-9_:. -]{5,}/);
