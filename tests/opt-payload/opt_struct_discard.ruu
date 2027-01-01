@@ -1,0 +1,22 @@
+// An optional built by a callee from a six-scalar struct, unwrapped with ?? and discarded.
+// MEASURED ON 720d8317: 3.00 blocks / 104.004 B per iteration at n=500 and n=1000 (1,506 -> 3,006
+// blocks, 56,208 -> 108,210 B). Nothing here is freed: the optional's box, the struct block it
+// carries, and a copy of it. Declared, not fixed - the pin in opt_payload_ownership.test.js records
+// today's number so a fix has to move it and say why.
+struct H { a: int64, b: int64, c: int64, d: int64, e: int64, f: int64, }
+fn mk(n: int64) -> ?H { if n >= 0 { return H { a: n, b: 1, c: 2, d: 3, e: 4, f: 5 }; } return none; }
+fn main() {
+  let args = os::args();
+  match string::parse_int(args[0]) {
+    Ok(kk) => {
+      var sink: int64 = 0; var i: int64 = 0; let n = kk as int64;
+      while i < n {
+        let h = mk(i) ?? H { a: 0, b: 0, c: 0, d: 0, e: 0, f: 0 };
+        sink = sink + h.a;
+        i += 1;
+      }
+      print("r1 " + to_string(n) + " sink " + to_string(sink));
+    }
+    Err(_) => { print("bad"); }
+  }
+}
