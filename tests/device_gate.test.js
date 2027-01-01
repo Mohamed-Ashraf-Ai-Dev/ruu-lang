@@ -340,6 +340,7 @@ test('every device script in the tree is one the runner actually runs', () => {
     // emulator run that was already happening for something else. They are not in the battery because
     // their subject is a keystore that needs a fingerprint enrolled first, and a row that cannot be
     // measured on every push belongs in a dispatch rather than in a battery that then reds for it.
+    'tools/device-tests-kit.sh': 'the kit bench: installs its own bench APK and reads five timing lines off it, so it is dispatched by name (DEVICE_TEST_SCRIPTS=device-tests-kit.sh) rather than run on every push, where a shared runner would be the thing measured rather than the code',
     'tools/device-tests-biokey.sh': 'the biometric key row: needs an enrolled fingerprint, dispatched by name next to the bridge script',
     'tools/device-tests-biokey-enrolled.sh': 'the same row with RUU_BIOMETRIC_ENROLL=1, the twin that exercises enrolment',
   };

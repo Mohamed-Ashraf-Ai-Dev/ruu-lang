@@ -511,6 +511,11 @@ for s in $battery; do
     # is a PRECONDITION - so the entry is what makes a dispatch of the row measure anything.
     device-tests-biokey.sh) script_example="examples/biokey-probe"; script_timeout=600 ;;
     device-tests-biokey-enrolled.sh) script_example="examples/biokey-probe"; script_timeout=600 ;;
+    # THE KIT BENCH. It measures the shadow's two writers and the path filler on the phone, in one
+    # process, and prints five lines the script reads; the APK it installs is this example, so the
+    # entry is what lets a dispatch name the bench rather than hand it whatever package the job
+    # happened to install.
+    device-tests-kit.sh) script_example="examples/kit-bench"; script_timeout=600 ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"

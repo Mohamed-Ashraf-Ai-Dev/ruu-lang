@@ -44,7 +44,7 @@ const EXTERNAL = {
   'FAIL record_start':
     'produced by the ok() helper in examples/bridge-device/main.ruu:196-206, which prints FAIL <check> | <detail> from the check name rather than from a literal',
   'kit_bench ready':
-    'produced by the device fixture the kit run installs, tests/kit/bench/main.ruu:60, which prints it once the program has loaded and the three mask externs resolved; a fixture under tests/ is a legitimate producer when it is the artifact the device run installs rather than a test asserting its own string, and this sweep does not read tests/',
+    'produced by the device fixture the kit run installs, examples/kit-bench/main.ruu:60, which prints it once the program has loaded and the three mask externs resolved; a fixture under tests/ is a legitimate producer when it is the artifact the device run installs rather than a test asserting its own string, and this sweep does not read tests/',
   'ime applied from read: ime':
     'produced by the wrapper on wrapper/ime-inset-on-main (MainActivity.java:3411, step("ime applied from read: ime=" ...)); main does not carry that path yet, and the branch that needs this string fails when the build publishes no IME height',
 };

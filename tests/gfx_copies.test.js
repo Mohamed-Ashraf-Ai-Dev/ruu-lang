@@ -66,6 +66,18 @@ const PER_FILE = {
   'engine/gpu/gfx.ruu': new Set([
     'fill_rect', 'round_rect_dist', 'fill_round_rect', 'stroke_round_rect',
     'charset', 'font', 'blur_region', 'shadow_round_rect',
+    // WHICH SHADOW WRITER A FRAME USES, and it exists only here. The kit bench measures the mask
+    // composite and the plot() loop in one process, on the same machine, in the same run, so the
+    // switch has to be a property of this module rather than of a build - no other copy has a shadow
+    // implementation at all, and a copy that grew one would need its own switch named here.
+    // The plot() writer kept as the reference the shim's composite is checked against, and the
+    // bench's "old" side: same pixels, one call per pixel.
+    'shadow_round_rect_plot',
+    // The mask the composite reads: shadow_ensure allocates it in the shim and uploads it once per
+    // rebuild, and shadow_plot is the writer it is checked against. Neither exists in the other
+    // copies, which have no shadow implementation at all.
+    'shadow_ensure', 'shadow_plot',
+    'shadow_set_native', 'shadow_native',
     'rr_scan', 'inside_round_rect', 'fill_round_rect_buf', 'blur_buf', 'shadow_build',
     // the shadow build, after it stopped allocating per rebuild: the same deliberate difference as
     // blur_buf and shadow_build above - engine/gpu keeps its own shadow implementation, and this is
