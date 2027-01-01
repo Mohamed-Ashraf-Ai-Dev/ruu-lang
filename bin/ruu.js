@@ -12,7 +12,7 @@ import { LexError } from '../compiler/lexer/lexer.js';
 import { ParseError } from '../compiler/parser/parser.js';
 import { describeInternalError, installCrashHandlers, writeCrashReport, exitAfterDrain } from '../compiler/tools/internal-error.js';
 import { getBackend, listBackends, BackendError } from '../compiler/backend/index.js';
-import { BackendEnvironmentRefusal } from '../compiler/backend/errors.js';
+import { BackendEnvironmentRefusal, RuntimeBuildError } from '../compiler/backend/errors.js';
 import { SURFACE_BY_TARGET } from '../compiler/modules/loader.js';
 import { PackageError, renderPackageError } from '../compiler/package/errors.js';
 import { addDependency, findProjectRoot, importChecker, prepareEntry, removeDependency, relock, verifyProject, renderTree } from '../compiler/package/project.js';
@@ -323,6 +323,12 @@ function fail(file, e) {
     // file, instead of reporting a compiler bug.
     console.error(`${file}: error[E-MAIN]: ${e.message}`);
     console.error('  a program needs fn main() before it can be run or built');
+  } else if (e instanceof RuntimeBuildError) {
+    // The C a build compiles did not compile. That is a build error about a file the reader can
+    // open, not a crash in the compiler: the C compiler's own first error is printed as it gave it,
+    // and there is no crash report, because there is nothing to report a bug about.
+    console.error(`${file}: error[E-RUNTIME-C]: ${e.message}`);
+    if (e.detail) for (const l of e.detail.split('\n')) if (l.trim()) console.error(`  ${l.trim()}`);
   } else if (e instanceof BackendEnvironmentRefusal) {
     // A refusal about the MACHINE, not about the program: the toolchain, a flag or a target is
     // missing, and there is no line in the program to point at. It carries its own code so the

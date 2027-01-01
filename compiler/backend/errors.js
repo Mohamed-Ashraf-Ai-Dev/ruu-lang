@@ -46,6 +46,31 @@ export class BackendEnvironmentRefusal extends BackendError {
   }
 }
 
+// The C a build compiles did not compile - the embedded runtime, and anything spliced into it.
+//
+// This is not a crash in the compiler and it is not a machine problem: the C compiler said exactly
+// what is wrong with a file the reader can edit, and the C compiler's own first error is the message.
+// It used to be a plain Error, so the only frame above it was the internal-error handler and the
+// reader was told "this is a bug in ruu, not in your program" - which is the opposite of what
+// happened, and sends them to report a bug against the language they are trying to extend.
+//
+// The three refusals are separate because the action is separate:
+//   UnsupportedByBackend      fix the line in your program (it carries line:col)
+//   BackendEnvironmentRefusal fix the machine, the flag or the toolchain
+//   RuntimeBuildError         fix the C the build compiles
+// and a failure in ruu's own generated code is none of them: it stays an internal error.
+export class RuntimeBuildError extends BackendError {
+  constructor(what, firstError, detail = '') {
+    super(`${what} does not compile: ${firstError}`);
+    this.name = 'RuntimeBuildError';
+    this.what = what;
+    this.firstError = firstError;
+    this.detail = detail;
+    this.line = null;
+    this.col = null;
+  }
+}
+
 // A refusal raised by the generated-helper layer (clone, equality, to_string, ...). Those helpers
 // are keyed by type and carry no source node, so they say only what is refused; the frame that
 // holds the expression which needed the helper converts it to UnsupportedByBackend with that
