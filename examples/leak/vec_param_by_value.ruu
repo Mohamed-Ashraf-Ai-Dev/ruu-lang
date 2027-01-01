@@ -1,0 +1,40 @@
+// A VEC PASSED BY VALUE TO A FUNCTION LEAKS 3 BLOCKS / 104 B A CALL, and there is a test for this
+// shape that cannot see it. tests/vec_param_string_push_free.test.js pushes a struct through a
+// parameter and checks the program's stdout against the interpreter's, plus the IR, for a wrong free
+// - and a leak does not change stdout, so a leak cannot fail it. The test is there, the measurement
+// is not, and nothing connected the two: that is why this row exists. It is the same hole as a
+// fixture directory the census does not enumerate, one level down - not a directory the gate does not
+// look at, but a shape the gate has no line for while a test beside it says the shape is covered.
+// MEASURED with the LD_PRELOAD exact counter at n=100,000 and 200,000, and the rate does not depend
+// on the element kind: a Vec<Tag> struct with a static string field and a Vec<(string, int64)> tuple
+// both read 3.00 blocks / 104.00 B per call. Two smaller numbers from the same probes, recorded here
+// so nobody re-derives them: an empty Vec passed by value is 1.00 block / 24.00 B a call, and an
+// empty Vec dropped in its own block is FLAT - so the cost is the call boundary, not the vector.
+// They are not added into this fixture because one program doing both would read 4 blocks / 128 B and
+// the row could no longer say which shape the rate belonged to.
+// PREDICTION, written before the first run: leak, 3.00 blocks / 104.00 B per call at both n, with
+// the answer below; and it stays leaking until the parameter's ownership rule reaches a Vec.
+struct Tag { n: int64, s: string }
+
+fn show(v: Vec<Tag>) -> int64 {
+  var t: int64 = 0;
+  var i: uint64 = 0;
+  while i < v.len() { t += v[i].n; i += 1; }
+  return t;
+}
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var i: int64 = 0;
+  var total: int64 = 0;
+  while i < n {
+    var v: Vec<Tag> = Vec::new();
+    v.push(Tag { n: 5, s: "a" });
+    total += show(v);
+    i += 1;
+  }
+  print("total={total}");
+  print("done vec-param-by-value {n}");
+  return core::ok(());
+}
