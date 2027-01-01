@@ -182,7 +182,7 @@ change the 36-body cliff, so it is a positional-stability question and not a spe
 | --- | --- | --- |
 | 6 | settles, sleeps, slide 0.005 | settles, sleeps, slide 0.017 |
 | 10 | settles, sleeps, slide 0.025 | settles, sleeps, slide 0.032 |
-| 16 | topples: slide 12.8, angle 1.57 | holds, sleeps, slide 0.003 |
+| 16 | settles, sleeps, slide 0.067 (still awake at 600 steps) | holds, sleeps, slide 0.023 |
 | 20 | slide 2.56, never sleeps | not measured |
 | 24 | explodes: top body leaves the world | stands, slide 0.96, still awake |
 

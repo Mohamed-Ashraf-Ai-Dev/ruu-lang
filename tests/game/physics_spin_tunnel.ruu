@@ -39,6 +39,7 @@
 //
 // EXPIRY: a fix turns the first and fourth lines red. Re-pin them with the new numbers rather than
 // widening anything, and delete this paragraph only when the defect is gone.
+import fmath;
 import physics;
 
 fn check(name: string, ok: bool, detail: string) -> int64 {
@@ -72,7 +73,10 @@ fn main() {
   let a = run(60.0, 40.0, 0.1, 90);
   fails += check("spinning bar tunnels a 0.1 wall at 60 u/s (DEFECT)", a.0 > 3.0, "final_x " + to_string(a.0) + " submax " + to_string(a.2));
   let b = run(60.0, 0.0, 0.1, 90);
-  fails += check("the same bar without spin is stopped", b.0 < 3.0, "final_x " + to_string(b.0) + " submax " + to_string(b.2));
+  //    Stopped is the outcome and 1.45 is the geometry: the wall face at 2.95 minus the bar's own 1.5
+  //    half-length. Both are asserted, so a fix that turns this arm red has to keep the stop on the face
+  //    rather than merely short of the wall.
+  fails += check("the same bar without spin is stopped", b.0 < 3.0 && fmath::abs(b.0 - 1.45) <= 1.0e-6, "final_x " + to_string(b.0) + " submax " + to_string(b.2));
   let c = run(60.0, 40.0, 1.0, 90);
   fails += check("the same bar against a 1.0 wall is stopped", c.0 < 3.0, "final_x " + to_string(c.0) + " submax " + to_string(c.2));
   let d = run(60.0, -40.0, 0.1, 90);

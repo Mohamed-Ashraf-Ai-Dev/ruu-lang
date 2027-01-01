@@ -1879,7 +1879,10 @@ fn main() {
   let nyc = physics::y(&wnm, barec);
   // One pair, and one contact: the part is a surface of the body, not a body of its own, so the body
   // and the floor are the only pair in the world and the floor is the only body it touches.
-  let av_ok = near(cyc, 2.0, 2.0e-2) && near(nyc, 1.0, 2.0e-2) &&
+  //    The floor is a 40 x 1 box centred at y 0, so its face is y 0.5 and a 1 x 1 box with no part rests
+  //    at exactly 1.0: geometry, pinned at 1e-6. The carried body's 2.0 above it stays a 2e-2 bound because
+  //    it is a compound contact rather than a single face.
+  let av_ok = near(cyc, 2.0, 2.0e-2) && near(nyc, 1.0, 1.0e-6) &&
     cpc == 1 && ccn == 1 && cct[0 as uint64] == flrc && skirtc == carc &&
     physics::shape_count(&wcm, carc) == 2;
   print((if av_ok { "PASS " } else { "FAIL " }) +
