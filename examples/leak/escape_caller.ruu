@@ -1,0 +1,25 @@
+// THE ESCAPE IS A TRANSFER, NOT A FREE. A callee builds a string and returns it; the caller stores it
+// in a local that outlives the frame. If the callee's slot frees the value it hands out - a `return`
+// read as a plain read instead of an escape - the caller reads a freed block and the second free
+// aborts: llvm exits 134 "free(): double free detected in tcache 2". Fixed by 5f20cc02 (1 Jan,
+// varOwnStringEnd = false). tests/local_half_ownership.test.js caller_side is the one-shot version
+// and asserts its printed bytes; this is the rowed version, and it asks for the rate as well, which
+// stdout cannot.
+// PREDICTION, written before the first run: freed, 0.00 blocks / 0.00 B at n=100,000 and n=200,000;
+// RED before the fix as a non-zero exit (double free), not as a rate.
+fn build(i: int64) -> string {
+  var s: string = "";
+  s = "v=" + to_string(i % 10);
+  return s;
+}
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var i: int64 = 0;
+  var last: string = "";
+  var all: int64 = 0;
+  while i < n { last = build(i); all += len(last) as int64; i += 1; }
+  print("last=[{last}] all={all}");
+  print("done escape-caller {n}");
+  return core::ok(());
+}

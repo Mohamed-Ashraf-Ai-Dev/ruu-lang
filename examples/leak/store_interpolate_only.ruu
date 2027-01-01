@@ -1,0 +1,19 @@
+// A NAME THAT IS ONLY STORED AND INTERPOLATED, NEVER RETURNED. The slot owns what it holds, so every
+// store frees the value it replaced. This is the guard on the OTHER side of the same fix: if the
+// widening that admits a single-part interpolation as a plain read stops granting ownership, the
+// replaced value leaks once per pass and the counter sees it - which is the one direction stdout
+// cannot report. tests/local_half_ownership.test.js stored_only is the one-shot version.
+// PREDICTION, written before the first run: freed, 0.00 blocks / 0.00 B at n=100,000 and n=200,000.
+// This shape was FLAT BEFORE the fix as well - it is a guard against a future widening, not a
+// pre-existing defect - so on a pre-fix tree this row should read green while the other two go red.
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var i: int64 = 0;
+  var line: string = "";
+  var total: int64 = 0;
+  while i < n { line = "v=" + to_string(i % 10); total += len(line) as int64; i += 1; }
+  print("line=[{line}] total={total}");
+  print("done store-interpolate {n}");
+  return core::ok(());
+}
