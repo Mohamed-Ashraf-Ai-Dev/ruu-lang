@@ -56,6 +56,39 @@ case "$out" in *Success*) ;; *) fail "install of $apk failed: $out" ;; esac
 hash_file "$apk" | tee -a "$LOG"
 adb shell dumpsys package "$PKG" 2>/dev/null | grep -E "versionCode|versionName|lastUpdateTime" | head -3 | tee -a "$LOG"
 
+# THE TWO PERMISSIONS THIS STAGE NEEDS AND CANNOT ASK FOR. POST_NOTIFICATIONS is a runtime permission
+# from API 33 and SCHEDULE_EXACT_ALARM is special access from API 31: an app that declares them and is
+# never granted them posts into a silent no-op and gets an inexact alarm. This stage measures alarms,
+# not a consent dialog, so it grants both here; tests/alarm/alarmdemo.ruu asks for the notification one
+# itself for the run where nobody grants anything. Run 53110874335 on API 35 was the first time this
+# stage ran on an image with runtime notification permission at all, and its fire line read posted=0
+# exact=false for exactly this reason. Nothing below API 33/31 is asked, because the permissions do
+# not exist there and `pm grant` for an unknown permission fails.
+sdk=$(adb shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r')
+say "== sdk ${sdk:-unknown}: granting what this stage needs"
+if [ "${sdk:-0}" -ge 33 ] 2>/dev/null; then
+  adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 \
+    || say "::warning::could not grant POST_NOTIFICATIONS: a notification on API 33+ will be a silent no-op"
+fi
+# SCHEDULE_EXACT_ALARM IS APPOPS-BACKED SPECIAL ACCESS, NOT A RUNTIME PERMISSION, so `pm grant` does
+# not grant it: run 53113176024 printed "could not grant SCHEDULE_EXACT_ALARM", the app kept reporting
+# exact=false, and the alarm was scheduled kind=inexact with the permission declared in the manifest.
+# HYPOTHESIS, labelled because no run has tested it yet: canScheduleExactAlarms() reads the app-op, so
+# `appops set ... allow` is the instrument that flips it. The two readings below are what turns that
+# into a fact or a correction on the next run; keep both, and keep them unambiguous.
+if [ "${sdk:-0}" -ge 31 ] 2>/dev/null; then
+  adb shell appops set "$PKG" SCHEDULE_EXACT_ALARM allow >/dev/null 2>&1 \
+    || say "::warning::could not set the SCHEDULE_EXACT_ALARM app-op: the alarm will be inexact"
+fi
+# WHAT THE IMAGE ACTUALLY SAYS, IN TWO FORMS THAT CANNOT BE CONFUSED. POST_NOTIFICATIONS is a runtime
+# permission, so `pm grant` is the right instrument and its own granted= flag is the answer.
+# SCHEDULE_EXACT_ALARM is read by the app through canScheduleExactAlarms(), which is the app-op, so
+# the app-op's mode is the answer. A `dumpsys package | grep -E "POST_NOTIFICATIONS|SCHEDULE_EXACT_ALARM"`
+# used to stand here and it matched the REQUESTED PERMISSIONS block, where a permission is listed with
+# no grant state at all - so "declared" read as "granted", which is the defect this line replaces.
+say "POST_NOTIFICATIONS: $(adb shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r' | grep -m1 'android.permission.POST_NOTIFICATIONS: granted=' || echo 'no granted= line in dumpsys package')"
+say "SCHEDULE_EXACT_ALARM app-op: $(adb shell appops get "$PKG" SCHEDULE_EXACT_ALARM 2>/dev/null | tr -d '\r' | head -1)"
+
 # --- helpers -----------------------------------------------------------------
 # run_mode <mode line> <marker regex> <max seconds> : write the mode file, autorun the program,
 # wait for its done line, print the payload, and fail when it did not report ok=1.
@@ -161,7 +194,13 @@ printf '%s\n' "$notif" | tee -a "$LOG"
 
 # --- 4. a restart re-arms what was stored -----------------------------------
 # B was set ten minutes out and has not fired, so it is the one a restart must not lose.
-say "== reboot: B must come back armed"
+# A LINE FROM AN EARLIER BOOT IS NOT AN ANSWER, AND `tail -1` CANNOT TELL THEM APART. Run 53113176024
+# read a boot line stamped 1798792726152 - before set A (1798792726912) and four minutes before the
+# fire - and judged the reboot by it. That line was true when it was written (nothing was stored yet,
+# so rearm=0/0) and meant nothing about this boot. Count the lines before the reboot and require one
+# MORE afterwards, which is the same technique run_mode already uses for its done line.
+boot_before=$(app_log | grep -cE 'boot android.intent.action.BOOT_COMPLETED' || true)
+say "== reboot: B must come back armed (boot lines before: ${boot_before:-0})"
 adb reboot >/dev/null 2>&1 || fail "adb reboot failed"
 adb wait-for-device >/dev/null 2>&1 || fail "the device never came back on adb"
 i=0
@@ -172,13 +211,23 @@ while [ "$i" -lt "$BOOT_WAIT" ]; do
   i=$((i + 5))
 done
 [ "$booted" = "1" ] || fail "the device did not report sys.boot_completed=1 within ${BOOT_WAIT}s after the reboot"
-# The boot receiver runs at boot; give it a moment to write its line before reading.
-sleep 20
-boot_line=$(app_log | grep -E 'boot android.intent.action.BOOT_COMPLETED' | tail -1)
-[ -n "$boot_line" ] || fail "the boot receiver never ran: no boot line in the app's alarm log, so nothing was re-armed"
+# The boot receiver runs at boot; wait for a line that is NEW rather than for a fixed delay.
+boot_line=""
+boot_now=${boot_before:-0}
+i=0
+while [ "$i" -lt 60 ]; do
+  boot_now=$(app_log | grep -cE 'boot android.intent.action.BOOT_COMPLETED' || true)
+  boot_line=$(app_log | grep -E 'boot android.intent.action.BOOT_COMPLETED' | tail -1)
+  if [ "${boot_now:-0}" -gt "${boot_before:-0}" ] && [ -n "$boot_line" ]; then break; fi
+  sleep 5
+  i=$((i + 5))
+done
+[ "${boot_now:-0}" -gt "${boot_before:-0}" ] \
+  || fail "no NEW boot line within 60 s of the reboot: the app had ${boot_before:-0} boot line(s) before it and ${boot_now:-0} after, so the receiver did not run on this boot. A line from an earlier boot is not evidence about this one; the store on disk and the app's log are in the fail dump"
 say "boot: $boot_line"
 case "$boot_line" in
   *rearm=1/1*) ;;
+  *rearm=unreadable*) fail "the boot receiver RAN and could not read the alarm store: '$boot_line'. The store exists on disk; AlarmStore.load threw and rearmAll says so instead of reporting a re-arm of nothing" ;;
   *) fail "the boot receiver re-armed the wrong set: '$boot_line' (expected rearm=1/1, B only)" ;;
 esac
 
