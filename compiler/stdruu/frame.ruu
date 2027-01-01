@@ -29,6 +29,12 @@ pub struct Frame {
   pub w: int64, pub h: int64, pub gen: int64,
   pub last_ms: int64, pub dt: float64, pub dt_ms: int64, pub max_dt_ms: int64,
   pub n: int64, pub resized: bool, pub lost_ms: int64, pub resizes: int64, pub swap_fail: int64,
+  // What the program spent, as against what the display gave it. dt is the time between frames and
+  // includes the wait for vsync; work is the part the program was running. A frame that took 30 ms of
+  // work inside a 16 ms budget is over, and nothing but this number can say so.
+  pub target_ms: int64, pub work_ms: int64, pub work_last: int64, pub over_ms: int64,
+  // Left over from the last step() call, in milliseconds of simulation time not yet stepped.
+  pub acc_ms: int64,
 }
 
 // Block until the surface exists (the wrapper creates it after the program starts).
@@ -41,7 +47,8 @@ pub fn start() -> Frame {
   return Frame {
     w: unsafe { ruu_gfx_width() }, h: unsafe { ruu_gfx_height() }, gen: unsafe { ruu_gfx_surface_gen() },
     last_ms: time::now_millis(), dt: 0.0, dt_ms: 0, max_dt_ms: 50,
-    n: 0, resized: true, lost_ms: 0, resizes: 0, swap_fail: 0 };
+    n: 0, resized: true, lost_ms: 0, resizes: 0, swap_fail: 0,
+    target_ms: 16, work_ms: 0, work_last: 0, over_ms: 0, acc_ms: 0 };
 }
 
 pub fn begin(f: &mut Frame) {
@@ -71,6 +78,35 @@ pub fn begin(f: &mut Frame) {
     f.dt_ms = 0;
     f.dt = 0.0;
   }
+}
+
+// Call when the frame's own work is done and before end(): everything after this is the wait for the
+// next vsync, which is not the program's cost. spare_ms and over() read the result.
+pub fn mark_work(f: &mut Frame) {
+  let w = time::now_millis() - f.last_ms;
+  f.work_ms = w;
+  f.work_last = w;
+  if w > f.target_ms { f.over_ms += w - f.target_ms; }
+}
+
+// Milliseconds left in this frame's budget, negative when the last frame ran over it.
+pub fn spare_ms(f: &Frame) -> int64 { return f.target_ms - f.work_last; }
+
+pub fn over(f: &Frame) -> bool { return f.work_last > f.target_ms; }
+
+// How many fixed simulation steps this frame owes: the frame time accumulated, whole steps taken, the
+// remainder kept for the next frame, and never more than max_steps however long the frame was. The
+// clamp is what stops a stall - a garbage collection, the app coming back from the background - from
+// turning into a thousand steps in one frame and a simulation that jumps.
+pub fn steps(f: &mut Frame, fixed_ms: int64, max_steps: int64) -> int64 {
+  if fixed_ms <= 0 || max_steps <= 0 { return 0; }
+  f.acc_ms += f.dt_ms;
+  var n: int64 = 0;
+  while f.acc_ms >= fixed_ms && n < max_steps { f.acc_ms -= fixed_ms; n += 1; }
+  // A frame that owed more than max_steps drops what it could not run rather than paying it next
+  // frame, which would make the backlog permanent.
+  if f.acc_ms >= fixed_ms { f.acc_ms = f.acc_ms % fixed_ms; }
+  return n;
 }
 
 pub fn end(f: &mut Frame) {
