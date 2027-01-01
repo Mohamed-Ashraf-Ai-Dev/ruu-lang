@@ -305,7 +305,11 @@ export const SHAPES = [
   // out. Both fixtures are the SAME shape with one thing changed - what the arm does with `s` - so a
   // reading that moves one and not the other is the rule reaching one arm and not the other.
   // Both measured at n=100,000, the gate's own n, exact counter, llvm host, on the tree that added the
-  // rule: escape 200,009 blocks / 2,193,141 B, container 100,007 / 593,120. With the escape gate deleted
+  // rule: escape 200,014 blocks / 2,193,260 B, container 100,007 / 593,120, each identical on three
+  // consecutive runs, so these are single values and not a range. THE ROW IS THE AUTHORITY: it measures
+  // both on every gate run, and a figure here is a convenience that goes stale - the 200,009 / 2,193,141
+  // that stood here first was measured BEFORE the escape fixture grew its `padok` lines, i.e. it
+  // described a different program than the one the row runs. With the escape gate deleted
   // the escape fixture prints `escaped=[50505050] pad=[50505050]` / `done 5 0` and the container prints
   // `kept 5 acc 12` - a WRONG ANSWER - and the page-protection shim reports class=A access-after-free on
   // both. That is what makes these rows gates rather than numbers.
