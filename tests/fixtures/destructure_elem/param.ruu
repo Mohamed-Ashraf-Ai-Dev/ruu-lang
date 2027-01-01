@@ -1,0 +1,8 @@
+fn f(x: string, y: string) -> string {
+  let (a, b) = (x, y);
+  return a + b;
+}
+
+fn main() {
+  print(f("p", "q"));
+}

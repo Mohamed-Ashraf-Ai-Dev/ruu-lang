@@ -1,0 +1,4 @@
+fn main() {
+  let (a, b) = ("x", "y");
+  print(a + b);
+}

@@ -3733,6 +3733,48 @@ function freshTupleReturn(g, fnDecl, depth = 0) {
   return rets.every((r) => !!r && r.type === 'TupleLit');
 }
 
+// ONE ELEMENT OF A RETURNED TUPLE, AND IT IS A DIFFERENT QUESTION FROM THE BLOCK. freshTupleReturn
+// above answers "is the block the callee hands back its own", and that block is fresh whether its
+// parts are or not: `fn pair() -> (int32, string) { return (4, "four"); }` builds a block and puts
+// a STATIC literal's bytes in slot 1. The destructuring let copies each element out and frees it,
+// which is right for a block the callee built and an invalid free for a static one: measured at
+// 5a99381e, `let (n, s) = pair();` llvm rc=134 `free(): invalid pointer`, wasm rc=70 memory access
+// out of bounds, interpreter `4four` - and conformance/programs/36_tuples_patterns.ruu is that
+// shape, which is what made shard 7 of the sweep red.
+// So the question is asked per element, over EVERY return path, with the same freshness rule the
+// tuple binding's string parts already use (stringPart in markFreeLets): a literal is static, a
+// local this body built is owned, a call this body can prove is owned, and anything else is a
+// refusal. A path this cannot read answers NO - the element then keeps its leak, which is the
+// direction a wrong answer is allowed to fail in, and the row names it.
+function freshTupleElemReturn(g, fnDecl, i, depth = 0) {
+  if (!fnDecl || depth > 6) return false;
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return; // a nested body's returns are its own
+    if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
+  if (!rets.length) return false;
+  return rets.every((r) => {
+    if (!r || r.type !== 'TupleLit') return false;
+    const el = (r.elems ?? [])[i];
+    if (!el) return false;
+    return freshStringValue(g, fnDecl, el, depth + 1);
+  });
+}
+
 function freshStructReturn(g, fnDecl, depth = 0, blockOnly = false) {
   if (!fnDecl) return null; // the caller counted it, with the name
   const r = withCtx(g, fnDecl.name, () => freshStructReturn0(g, fnDecl, depth, blockOnly));
@@ -4263,6 +4305,15 @@ const STRING_VALUE_READS = new Set(['string::byte_len', 'string::char_len', 'bin
 // cannot return a pointer into it. Used by onlyPlainReads, so a binding whose only use is one of
 // these is still the block's owner at the end of its block.
 const TAG_PREDICATES = new Set(['core::is_ok', 'core::is_err', 'core::is_none']);
+
+// The nodes a match arm's binding lives in: its body, statements and tail together, which is what
+// the reads-only proof has to see before the binding may own its block.
+function armNodes(arm) {
+  const b = arm && arm.body;
+  if (!b) return [];
+  if (b.type !== 'Block') return [b];
+  return [...b.stmts, b.tail ?? null].filter(Boolean);
+}
 
 function onlyPlainReads(name, nodes, argOk = null) {
   let mentions = 0, allowed = 0, ok = true;
@@ -9707,6 +9758,44 @@ class FnGen {
     this.frees().push(entry);
   }
 
+  // A binding made outside a plain `let` - a match arm's payload, a catch-all, a destructuring
+  // element - was invisible to markFreeLets: its Let loop skips any let carrying a pattern and
+  // never sees an arm at all, so the block the binding received was never entered in any free
+  // list and leaked. Measured at db6c384c with the LD_PRELOAD counter: a catch-all binding 1.00
+  // block a call, an enum payload 1.00 of its 2.00, a `some(v)` payload the same, a tuple
+  // destructuring 2.00. This is the same free a plain let gets, under the same reads-only proof
+  // over the nodes the name lives in, and only when the binding OWNS the block: a Vec element is
+  // a borrow the vector's element walk frees, so ownership is tested first and a borrow gets
+  // nothing. String and bytes only for now - a struct payload would need its fields walked, which
+  // is a different free.
+  markOwnedBinding(name, v, owned) {
+    if (!name || !v || v.lty !== 'ptr' || !owned) return false;
+    const tn = typeName(v.ty);
+    if (tn !== 'string' && tn !== 'bytes') return false;
+    if (this.promote?.has(name) || this.borrowedLocals?.has(name)) return false;
+    if (this.scope.get(name)?.lty !== 'ptr') return false;
+    if (!onlyPlainReads(name, this.curArmNodes ?? [], (cn, i) => !!this.g.fnTypes?.get(cn)?.borrowParams?.has(i))) return false;
+    (this._armBindings ??= []).push(name);
+    return true;
+  }
+
+  // The mark/free pair a binding site uses around the arm body it belongs to. A mark rather than
+  // a bare list, so an arm nested in another arm's body frees only its own bindings.
+  armScopeStart() { return (this._armBindings ??= []).length; }
+
+  armScopeFree(mark) {
+    const st = (this._armBindings ??= []);
+    if (this.terminated) { st.length = mark; return; } // a return inside the arm already ran the drop stack
+    while (st.length > mark) {
+      const name = st.pop();
+      const slot = this.scope.get(name);
+      if (!slot || slot.lty !== 'ptr') continue;
+      const r = this.reg();
+      this.ins(`  ${r} = load ptr, ptr ${slot.ptr}`);
+      this.ins(`  call void @ruu_rt_free(ptr ${r})`);
+    }
+  }
+
   // Marks the `let s = <expr>` statements of one block whose string may be freed when the
   // block falls through: the rest of the block reads s only in ways that keep no pointer.
   markFreeLets(stmts, tail, vecOnly = false) {
@@ -9769,6 +9858,17 @@ class FnGen {
       if (assignsName(base, tail ? [after, tail] : after)) continue;
       if (!onlyFieldReadsOfBinding(mv.name, after, tail)) continue;
       (this.elemBorrowLets ??= new Set()).add(mv);
+    }
+    // `let (a, b) = pair;` binds its elements at the destructuring site, not in the Let loop
+    // below, so the same reads-only proof has to run here and that site reads the flag when it
+    // binds them. Two element strings leaked a call before this: 2.00 blocks / 14.0 B measured.
+    for (let di = 0; di < stmts.length; di++) {
+      const ds = stmts[di];
+      if (ds.type !== 'Let' || !ds.pattern || ds.pattern.type !== 'TuplePattern' || !ds.init) continue;
+      const drest = stmts.slice(di + 1);
+      const dnames = ds.pattern.elems.filter((el) => el.type === 'BindingPattern').map((el) => el.name);
+      const downed = dnames.filter((nm) => onlyPlainReads(nm, tail ? [drest, tail] : drest, (cn, i) => !!this.g.fnTypes?.get(cn)?.borrowParams?.has(i)));
+      if (downed.length) ds.freeElemsAtEnd = downed;
     }
     for (let i = 0; i < stmts.length; i++) {
       const st = stmts[i];
@@ -11142,6 +11242,7 @@ class FnGen {
     if (s.pattern.type !== 'TuplePattern') throw new UnsupportedByBackend('llvm', s.pattern, 'only tuple destructuring is in the llvm backend yet');
     const v = this.expr(s.init);
     if (!v.ty || v.ty.k !== 'tuple') throw new UnsupportedByBackend('llvm', s, 'destructuring a non-tuple is not in the llvm backend yet');
+    const builtTuple = !!s.init && (s.init.type === 'TupleLit' || s.init.type === 'Call');
     s.pattern.elems.forEach((el, i) => {
       if (el.type === 'WildcardPattern') return;
       if (el.type !== 'BindingPattern') throw new UnsupportedByBackend('llvm', el, 'this pattern element is not in the llvm backend yet');
@@ -11151,6 +11252,11 @@ class FnGen {
       const val = this.reg();
       this.ins(`  ${val} = load ${lty}, ptr ${addr}`);
       this.bindLocal(el.name, this.maybeClone(placeRead(new V(lty, val, typeName(elTy), elTy)))); // the tuple may be a live place
+      // The elements of a tuple this block built are the block's own, and markFreeLets recorded
+      // the names whose reads-only proof holds over the rest of the block.
+      const dtn = typeName(elTy);
+      if (builtTuple && (dtn === 'string' || dtn === 'bytes') && s.freeElemsAtEnd?.includes(el.name)
+          && this.destructuredElemOwned(s.init, i)) this.frees().push({ name: el.name });
     });
     // The parts are copied out, so the block they came from is dead here. When the source is a
     // block this statement built - a tuple literal, or a call whose result type is a tuple, which
@@ -12111,7 +12217,13 @@ class FnGen {
         this.startBlock(headB);
         const saved = this.scope;
         this.scope = new Map(saved);
-        if (p.type === 'BindingPattern') this.bindLocal(p.name, this.maybeClone(scrut));
+        const amark = this.armScopeStart();
+        this.curArmNodes = armNodes(arm);
+        if (p.type === 'BindingPattern') {
+          const bv = this.maybeClone(scrut);
+          this.bindLocal(p.name, bv);
+          this.markOwnedBinding(p.name, bv, bv.fresh === true); // heap-fresh only: see the arm-loop site
+        }
         if (guarded) {
           const g = this.expr(arm.guard);
           this.ins(`  br i1 ${this.asBool(g, arm.guard)}, label %${bodyB}, label %${nextB}`);
@@ -12119,6 +12231,7 @@ class FnGen {
           this.startBlock(bodyB);
         }
         this.armBody(arm, slot, resultLty, asValue, m.ty);
+        this.armScopeFree(amark);
         this.scope = saved;
         if (!this.terminated) this.br(endB);
         if (!guarded) break;
@@ -12130,10 +12243,34 @@ class FnGen {
       const bodyB = this.block('match.arm');
       const nextB = this.block('match.next');
       const recs = [];
+      // The mark and the arm's nodes come first: the pattern's own bindPayload runs inside
+      // patMatch and binds the payload there, so a mark taken afterwards sits above the binding
+      // it was meant to cover and the free never happens.
+      const amark = this.armScopeStart();
+      this.curArmNodes = armNodes(arm);
       this.patMatch(p, scrut, nextB, recs);
       const saved = this.scope;
       this.scope = new Map(saved);
-      for (const r of recs) { if (scrut.owned) r.v.owned = true; this.bindLocal(r.name, this.maybeClone(r.v)); }
+      for (const r of recs) {
+        if (scrut.owned) r.v.owned = true;
+        const rv = this.maybeClone(r.v);
+        this.bindLocal(r.name, rv);
+        // THE ARM-END FREE NEEDS A HEAP BLOCK, NOT JUST AN OWNED ONE. `owned` says the value is this
+        // block's to free; it does not say the value is a heap block at all. A payload binding can
+        // hold a STATIC literal - `Outer::P(Inner::B("x")) => "B " + t` binds the string "x" - and
+        // freeing that is `munmap_chunk(): invalid pointer`. That is what patterns_nested does with
+        // ownership alone as the gate: llvm rc=134, wasm rc=70 after 12 lines, and patterns_nested_more
+        // llvm rc=134 `double free or corruption (out)`. `fresh` is the mark that answers the other
+        // half of the question, and it is the same one the store path consults for the same reason
+        // (see the valueFresh comment beside a module-var store: a literal's bytes are static, so the
+        // next store freed them and the program died in munmap_chunk).
+        // MEASURED, /tmp/arm fixtures, n=2,000 -> 4,000, live counter: the two shapes this free was
+        // written for keep their win with the guard in place - a catch-all binding 1.00 block /
+        // 7.00 B a call on main becomes 0.00 (7 blocks / 4,226 B at both sizes), a tuple
+        // destructuring 2.00 / 14.00 becomes 0.00 - and the static-payload program goes from rc=134
+        // with no output to its correct four lines.
+        this.markOwnedBinding(r.name, rv, rv.fresh === true);
+      }
       if (arm.guard) {
         const g = this.expr(arm.guard);
         this.ins(`  br i1 ${this.asBool(g, arm.guard)}, label %${bodyB}, label %${nextB}`);
@@ -12143,6 +12280,7 @@ class FnGen {
       }
       this.startBlock(bodyB);
       this.armBody(arm, slot, resultLty, asValue, m.ty);
+      this.armScopeFree(amark);
       this.scope = saved;
       if (!this.terminated) this.br(endB);
       this.startBlock(nextB);
@@ -12346,6 +12484,26 @@ FnGen.prototype.storeSlot = function (ptrText, index, v, node) {
 // todo-01M9DNXXPFP9R7F84NXA54ZZPJ. Scope: tuple and array literals, the two places the emitter
 // stores an element into a fresh block. A string stored into a struct field or pushed into a Vec
 // is not covered here and the commit body says so.
+// Whether the element a destructuring let copied out of its source is a block this body may free.
+// The source is either a tuple literal this body just built or a call whose returns this proof can
+// read; in both cases the answer is asked per element and the refusal is the leak, never the free.
+// A tuple literal's element is asked with THIS function as the body, so a literal answers no (static
+// bytes), a parameter answers no (the caller's buffer), and a local this body built answers yes -
+// the same three answers stringPart gives, minus its Path shortcut, because a Path here can be a
+// parameter and stringPart's 'owned' reading leans on E0700 refusing the later read.
+FnGen.prototype.destructuredElemOwned = function (init, i) {
+  if (!init) return false;
+  if (init.type === 'TupleLit') {
+    const el = (init.elems ?? [])[i];
+    return !!el && freshStringValue(this.g, this.curFn, el, 0);
+  }
+  if (init.type === 'Call' && init.callee?.type === 'Path' && Array.isArray(init.callee.segments)) {
+    const decl = this.g.fnByName?.get(qkey(this.g, init.callee.segments));
+    return freshTupleElemReturn(this.g, decl, i, 0);
+  }
+  return false;
+};
+
 FnGen.prototype.storeElemCopy = function (el, v) {
   if (!el || el.type !== 'Path' || !el.segments || el.segments.length !== 1) return v;
   if (v.lty !== 'ptr' || v.ruuTy !== 'string') return v;
@@ -14493,7 +14651,9 @@ FnGen.prototype.patternCond = function (p, scrut, enumI, tag) {
             this.ins(`  ${val} = load ${lty}, ptr ${addr}`);
             const pv = new V(lty, val, typeName(pt), pt);
             if (scrut.owned) pv.owned = true;
-            this.bindLocal(el.name, this.maybeClone(pv));
+            const pev = this.maybeClone(pv);
+            this.bindLocal(el.name, pev);
+            this.markOwnedBinding(el.name, pev, !!(pv.owned || pev.owned || pev.fresh));
           });
         }
       : null;
@@ -14533,7 +14693,7 @@ FnGen.prototype.patternCond = function (p, scrut, enumI, tag) {
     if (sp.type === 'WildcardPattern') return { cond: isSome, bindPayload: null };
     if (sp.type === 'BindingPattern') {
       if (this.scope.has(sp.name)) throw new UnsupportedByBackend('llvm', sp, `optional pattern binding '${sp.name}' shadows an existing local`);
-      return { cond: isSome, bindPayload: () => { const { pv } = loadPayload(); if (scrut.owned) pv.owned = true; this.bindLocal(sp.name, this.maybeClone(pv)); } };
+      return { cond: isSome, bindPayload: () => { const { pv } = loadPayload(); if (scrut.owned) pv.owned = true; const oev = this.maybeClone(pv); this.bindLocal(sp.name, oev); this.markOwnedBinding(sp.name, oev, !!(pv.owned || oev.owned || oev.fresh)); } };
     }
     const fromB = this.curLabel;
     const testB = this.block('optp.test'), joinB = this.block('optp.join');

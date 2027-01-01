@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+//
+// A MATCH-ARM PAYLOAD BINDING THAT HOLDS A STATIC LITERAL. `Outer::P(Inner::B(t))` binds `t` to the
+// literal "x", whose bytes are static, and an arm-end free of that binding is
+// `munmap_chunk(): invalid pointer`.
+//
+// RED BEFORE, measured with the arm-end free gated on ownership alone (6fe361f3): this program exits
+// 134 on llvm with no output at all, and patterns_nested.ruu exits 134 on llvm and 70 on wasm for the
+// same reason. With the free gated on the heap-fresh mark it prints the four lines below.
+//
+// The output is asserted against the interpreter as well as against these literals, so a build that
+// printed the right words by luck on a broken interpreter still fails.
+enum Inner { A(int32), B(string) }
+enum Outer { P(Inner), Q }
+
+fn describe(o: Outer) -> string {
+  return match o {
+    Outer::P(Inner::B(t)) => "B " + t,
+    Outer::P(Inner::A(k)) => "A " + to_string(k),
+    Outer::Q => "Q",
+  };
+}
+
+fn main() {
+  print(describe(Outer::P(Inner::B("x"))));
+  print(describe(Outer::P(Inner::A(4))));
+  print(describe(Outer::Q));
+  print("done static-payload");
+}

@@ -1,0 +1,6 @@
+fn pair() -> (int32, string) { return (4, "four"); }
+
+fn main() {
+  let (n, s) = pair();
+  print(to_string(n) + s);
+}
