@@ -209,4 +209,6 @@ if (ran + skipped !== files.length) {
   process.exit(2);
 }
 console.log(`suite-walk: ran ${ran}, skipped ${skipped} already COMPLETE, ${bad} not COMPLETE, of ${files.length} asked for, log ${log}`);
-process.exit(bad ? 1 : 0);
+// exitCode, not exit(): the per-file lines above are what a killed walk is read against, and
+// process.exit() drops what has not been flushed when stdout is a pipe.
+process.exitCode = bad ? 1 : 0;
