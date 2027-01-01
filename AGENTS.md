@@ -46,3 +46,9 @@ verify an APK before handing it to anyone.
   `compiler/stdruu/` holds the higher-level modules (kit, gfx, gl, touch, channel, sound, ...).
 - Keep a program's output deterministic if you want to compare it: an example that prints random
   bytes cannot be checked against a reference.
+- A FEATURE IS NOT DONE UNTIL IT IS A PULL REQUEST. A patch attached to a message, a bundle, or a
+  commit on a local branch nobody has pushed is a draft, however finished it looks - and a draft is
+  invisible to the person who asked for the feature. Four finished language features sat that way on
+  25 Dec: one had a green gate and was never re-cut after `main` moved, two existed only as a file on
+  a disk, and one was committed onto a branch whose PR carried a different feature. The only state
+  that counts as built is a pull request a gate has seen. Until then, say "draft" and mean it.
