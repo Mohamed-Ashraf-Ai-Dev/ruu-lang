@@ -77,9 +77,8 @@ two generators to agree.
   program cannot bound how long they take, and there is no statement of what https actually does.
   This is its own piece of work: timeouts that cancel, and a TLS answer that is stated rather than
   assumed, or an explicit "cannot do it" instead of a socket that talks plaintext.
-- **os (5).** `args`, `env`, `exit`, `sleep`, `platform`. Still no `os::cwd`, no `os::home_dir`,
-  no `os::cpu_count`, no monotonic clock. A wasm build has no blocking sleep: that limitation is
-  stated in STDLIB.md rather than hidden.
+- **os (5).** `args`, `env`, `exit`, `sleep`, `platform`. A wasm build has no blocking sleep: that
+  limitation is stated in STDLIB.md rather than hidden.
 - **binary (20) plus `binio`.** Little endian, LEB128 varint with zigzag and crc32 now live in the
   pure-Ruu `binio` module, so a file format or a frame can be read and written. Deflate and gzip are
   closed (see the row above: `zip::`), so an HTTP body with `Content-Encoding: gzip` decodes. Still
