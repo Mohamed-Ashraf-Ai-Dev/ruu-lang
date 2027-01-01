@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { runChild, describeExit } from './_child_run.js';
 
 // Differential test over every std function (the older std_differential.test.js covers a different set): each case is one std call (usually with input that
 // makes it fail) printed between two marker lines. The interpreter and the js build must give
@@ -133,14 +133,8 @@ export const CASES = [
 const dir = mkdtempSync(join(tmpdir(), 'ruu-stddiff-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 const RUU = join(process.cwd(), 'bin', 'ruu.js');
-const sh = (args) => new Promise((res) => {
-  // cwd is the case directory, so a case that writes a file writes it here and not in the tree.
-  const c = spawn(process.execPath, args, { cwd: dir });
-  let o = '', e = '';
-  c.stdout.on('data', (d) => { o += d; });
-  c.stderr.on('data', (d) => { e += d; });
-  c.on('close', (code) => res({ code, o, e }));
-});
+// cwd is the case directory, so a case that writes a file writes it here and not in the tree.
+const sh = (args) => runChild(args, { cwd: dir });
 async function one(i, [, setup, obs]) {
   const p = join(dir, `c${i}.ruu`);
   writeFileSync(p, `fn main() {\n  ${setup}\n  print("before");\n  print(${obs});\n  print("after");\n}\n`);
@@ -151,11 +145,6 @@ async function one(i, [, setup, obs]) {
   const norm = (t) => t.split(p).join('P');
   return { p, a: { ...a, o: norm(a.o), e: norm(a.e) }, j: { ...j, o: norm(j.o), e: norm(j.e) } };
 }
-const results = [];
-let next = 0;
-await Promise.all(Array.from({ length: 6 }, async () => {
-  while (next < CASES.length) { const i = next++; results[i] = await one(i, CASES[i]); }
-}));
 // A leak is a Result or an optional reaching a plain value.
 //
 // Result:: here is BELT AND BRACES, NOT A CAUGHT BUG, and it has NO WITNESS. That is deliberate and
@@ -170,15 +159,35 @@ await Promise.all(Array.from({ length: 6 }, async () => {
 // comparison between the two sides can see. The parity test in std_parity.test.js compares answers
 // instead of looking for shapes, and it is the better instrument; this is the second net.
 const LEAK = /\[object Object\]|Result::|StdError|internal error|TypeError|Cannot read propert|undefined/;
-CASES.forEach(([label], i) => {
-  test(`std differential: ${label}`, () => {
-    const { a, j } = results[i];
+// ONE SUBTEST PER CASE, AND THE WORK INSIDE IT. The whole file used to build and run all 97 cases in a
+// collection phase before a single test existed. Two things followed from that, both measured: a run
+// killed in the collection phase reported NOTHING - an ad-hoc `timeout 45 node --test ...` gives TAP
+// with zero cases and no summary - and the duration the reporter printed for a case was the assertion
+// only, 0.02 to 3.03 ms, while the phase that took the file's whole minute went unmeasured. Making
+// the case the unit that runs fixes both: a killed run names the cases it got through, and a case's
+// duration is its own build and two runs.
+//
+// WHAT IS NOT KNOWN, and must not be written as if it were: the 62.1 s INCOMPLETE that started this
+// has NO identified cause. The tree's own ceiling is 1800 s per file (tests/run-tests.mjs,
+// FILE_CEILING_S, overridable by RUU_TEST_FILE_TIMEOUT_S) and no workflow lowers it, so the 60 second
+// figure in the history came from an ad-hoc `timeout 60` wrapper used in the experiments that
+// measured this file - not from the harness. The two kill modes are measured; the cause of that
+// particular INCOMPLETE is not.
+//
+// Six at a time, which is what the collection phase used: the box is 2 GB and a wider fan-out is what
+// would turn a slow run into a killed one.
+test('std differential over every std function', { concurrency: 6 }, async (t) => {
+  await Promise.all(CASES.map(([label], i) => t.test(`std differential: ${label}`, async () => {
+    const { a, j } = await one(i, CASES[i]);
     assert.equal(a.e.includes('error[E'), false, `the program compiles: ${a.e}`);
     assert.notEqual(j.code, 'build failed', j.e);
+    // A KILL IS NOT A DIVERGENCE, and the signal is named first so the case is not blamed for it.
+    assert.equal(a.signal, null, `${describeExit(a)} on case "${label}" (interpreter)`);
+    assert.equal(j.signal, null, `${describeExit(j)} on case "${label}" (js)`);
     assert.doesNotMatch(a.o + a.e, LEAK, 'interpreter output leaks an Err or a host error');
     assert.doesNotMatch(j.o + j.e, LEAK, 'js output leaks an Err or a host error');
     assert.equal(j.o, a.o, 'stdout differs between js and the interpreter');
     assert.equal(j.e, a.e, 'stderr (trap text or position) differs between js and the interpreter');
     assert.equal(j.code, a.code, 'exit code differs');
-  });
+  })));
 });
