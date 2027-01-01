@@ -309,11 +309,15 @@ export const SHAPES = [
   // consecutive runs, so these are single values and not a range. THE ROW IS THE AUTHORITY: it measures
   // both on every gate run, and a figure here is a convenience that goes stale - the 200,009 / 2,193,141
   // that stood here first was measured BEFORE the escape fixture grew its `padok` lines, i.e. it
-  // described a different program than the one the row runs. With the escape gate deleted
-  // the escape fixture prints `escaped=[50505050] pad=[50505050]` / `done 5 0` and the container prints
-  // `kept 5 acc 12` - a WRONG ANSWER - and the page-protection shim reports class=A access-after-free on
-  // both. That is what makes these rows gates rather than numbers.
-  { shape: 'match-arm-payload-escape', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 2.4, ceil: 26, floorBlocks: 1.7, floor: 18, tracks: 'todo-01MB98W0GZP6N2A7HYSTX51XQT', src: 'examples/leak/match_arm_payload_escape.ruu', args: (k) => [String(k)], answerLines: (k) => [`escaped=[4242]`, `padok true true`, `done ${k} ${matchArmAcc(k)}`], what: 'the `Ok(s)` payload RETURNED out of the arm inside a Result: 2.00 blocks / 21.9 B per iteration, refused by the rule on purpose, because freeing it would free the block the caller now owns. The `padok` line is the assertion that matters: the padding is built from the escaped string AFTER the match, and it asks whether the padding still CONTAINS the escaped text and is longer than it - a content question, so a broken build reads `50505050` and the row reds on the answer rather than on a magic number somebody would re-baseline' },
+  // described a different program than the one the row runs.
+  // THE RED-BEFORE IS DESCRIBED AND NOT QUOTED, because a quoted transcript is a copy of a program that
+  // moves - it has already gone stale here once. With the escape gate deleted: the verdict print at
+  // match_arm_payload_escape.ruu:28 reads false false, meaning the padding no longer holds the escaped
+  // text; the accumulator print at :29 comes back 0 instead of the sum the row computes; the container
+  // fixture's accumulator reads 12 where its sum is 5, which is a WRONG ANSWER rather than a leak; and
+  // the page-protection shim reports class=A access-after-free on both. The rows themselves carry the
+  // exact strings, and the rows measure them on every run - that is what makes these gates.
+  { shape: 'match-arm-payload-escape', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 2.4, ceil: 26, floorBlocks: 1.7, floor: 18, tracks: 'todo-01MB98W0GZP6N2A7HYSTX51XQT', src: 'examples/leak/match_arm_payload_escape.ruu', args: (k) => [String(k)], answerLines: (k) => [`escaped=[4242]`, `padok true true`, `done ${k} ${matchArmAcc(k)}`], what: 'the `Ok(s)` payload RETURNED out of the arm inside a Result: 2.00 blocks / 21.9 B per iteration, refused by the rule on purpose, because freeing it would free the block the caller now owns. The `padok` line is the assertion that matters: the padding is built from the escaped string AFTER the match, and it asks whether the padding still CONTAINS the escaped text and is longer than it - a content question, so a broken build makes that verdict line read false false and the row reds on CONTENT rather than on a magic number somebody would re-baseline. The fixture prints no padded number at all: quoting one would be quoting memory the allocator had already handed back' },
   { shape: 'match-arm-payload-container', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 1.4, ceil: 8, floorBlocks: 0.7, floor: 4, tracks: 'todo-01MB98W0GZP6N2A7HYSTX51XQT', src: 'examples/leak/match_arm_payload_container.ruu', args: (k) => [String(k)], answerLines: (k) => [`kept ${k} acc ${matchArmAcc(k)}`, `done ${k} ${matchArmAcc(k)}`], what: 'the same payload PUSHED into a Vec that outlives the arm: 1.00 block / 5.9 B per iteration, also refused - and the one that fails as a wrong answer if the refusal is removed' },
   // THE SURVEY, and it converged. Every construct below is the same escaping store with one construct
   // added, measured 2026-12-12 on main 425564d9 and re-measured 2026-12-25 at 38aa0e78, exact counter,
