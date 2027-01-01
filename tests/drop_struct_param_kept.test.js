@@ -14,17 +14,19 @@
 //   * the values must be the returned copy's and the run must not abort under MALLOC_CHECK_=3 and
 //     MALLOC_PERTURB_=165 - the caller frees the block, so a callee that also freed it would be a
 //     double free and abort loudly here;
-//   * the run must not grow, which is the caller-side defect above being gone.
+//   * the run must not retain, which is the caller-side defect above being gone - counted in blocks
+//     and bytes at exit by tools/leak/mtrack_live.c, at 200,000 and at 400,000 copies, rather than
+//     as a peak RSS reading under a 4096 kB bound.
 // Proved by forcing the rule: with passthroughArg made to accept any by-value aggregate argument, a
 // callee that DROPS its parameter gets that block freed twice - the caller's new free plus the
 // callee's own - and the run dies with SIGSEGV (measured on the moved shape in
 // drop_struct_param_fields.test.js). The gate is load-bearing, not decorative.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { getBackend } from '../compiler/backend/index.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'ruu-dropstructkept-'));
@@ -56,18 +58,20 @@ fn main() {
   print("acc " + to_string(acc));
 }`;
 
-const peakRssKb = (bin, arg) => new Promise((resolve, reject) => {
-  const p = spawn(bin, [arg], { stdio: 'ignore', env: HARD });
-  let peak = 0;
-  const tick = setInterval(() => {
-    try {
-      const m = /VmHWM:\s+(\d+) kB/.exec(readFileSync(`/proc/${p.pid}/status`, 'utf8'));
-      if (m) peak = Math.max(peak, Number(m[1]));
-    } catch { /* the process is gone, or /proc is not this kind of system */ }
-  }, 2);
-  p.on('error', (e) => { clearInterval(tick); reject(e); });
-  p.on('exit', (code) => { clearInterval(tick); resolve({ code, peak }); });
-});
+// Blocks outstanding at exit, from tools/leak/mtrack_live.c.
+const shim = () => {
+  const so = join(dir, 'mtrack_live.so');
+  const r = spawnSync('cc', ['-shared', '-fPIC', '-O2', '-o', so, join(process.cwd(), 'tools/leak/mtrack_live.c'), '-ldl'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `the allocation counter must build: ${r.stdout}${r.stderr}`);
+  return so;
+};
+const live = (bin, arg, so) => {
+  const r = spawnSync(bin, [arg], { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so, ...HARD } });
+  assert.equal(r.status, 0, `crashed: ${r.stdout}${r.stderr}`);
+  const m = /LIVE total=(\d+) bytes=(\d+)/.exec(r.stderr);
+  assert.ok(m, `the counter printed no exit line: ${r.stderr}`);
+  return { blocks: Number(m[1]), bytes: Number(m[2]), out: r.stdout };
+};
 
 test('llvm: a callee that returns its parameter keeps it and the caller still frees its own block', async (t) => {
   const a = getBackend('llvm').available();
@@ -84,8 +88,14 @@ test('llvm: a callee that returns its parameter keeps it and the caller still fr
   assert.equal(run.status, 0, `the run must not abort: ${run.stderr}`);
   assert.equal(run.stdout.trim(), 'acc 500000');
 
-  const base = await peakRssKb(bin, '0');
-  const many = await peakRssKb(bin, '400000');
-  assert.equal(many.code, 0, 'the 400,000-iteration run finished');
-  assert.ok(many.peak - base.peak < 4096, `the caller still leaks the block the callee handed back: ${many.peak - base.peak} kB retained over 400,000 copies`);
+  const so = shim();
+  // Six-digit arguments in both runs, so the parsed argument strings are the same size and the byte
+  // totals are comparable as well as the block counts.
+  const few = live(bin, '200000', so);
+  const many = live(bin, '400000', so);
+  assert.equal(few.out, 'acc 2500000\n', 'the 200,000-copy loop must actually run');
+  assert.equal(many.out, 'acc 5000000\n', 'the 400,000-copy loop must actually run');
+  console.log(`blocks: ${few.blocks} at 200000, ${many.blocks} at 400000 (${((many.blocks - few.blocks) / 200000).toFixed(3)} per copy); bytes: ${few.bytes} -> ${many.bytes}`);
+  assert.equal(many.blocks, few.blocks, `the caller still leaks the block the callee handed back: ${many.blocks} blocks outstanding after 400,000 copies, ${few.blocks} after 200,000`);
+  assert.equal(many.bytes, few.bytes, `the caller still leaks the block the callee handed back: ${many.bytes} B outstanding after 400,000 copies, ${few.bytes} B after 200,000`);
 });
