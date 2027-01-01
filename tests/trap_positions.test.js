@@ -27,9 +27,10 @@ test.after(() => rmSync(dir, { recursive: true, force: true }));
 
 const BACKENDS = ['js', 'llvm', 'wasm'];
 const LOCATED = /^(.*?):(\d+):(\d+): (runtime error .*)$/;
-// A built binary cannot be handed a capability at run time the way `ruu run --cap=` can, so its
-// capability trap says it was built without the capability and how to rebuild. That one sentence
-// is the only wording difference allowed, and only in this direction.
+// A built artifact cannot be handed a capability at run time the way `ruu run --cap=` can, so its
+// capability trap says it was built without the capability and how to rebuild. The split is
+// run-versus-build, not interpreter-versus-native, so this covers js as well as llvm and wasm.
+// That one sentence is the only wording difference allowed, and only in this direction.
 const BUILT_HINT = 'this binary was built without the capability: rebuild with --cap=';
 const INTERP_HINT = 'run with --cap=';
 const normalise = (t) => stripWarnings(t).split(BUILT_HINT).join(INTERP_HINT);

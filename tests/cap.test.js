@@ -36,15 +36,17 @@ test('a program argument can never grant a capability, and an unknown name is a 
   assert.equal(u.status, 2); assert.match(u.stderr, /unknown capability 'bogus'/);
 });
 for (const b of ['js', 'llvm', 'wasm']) {
-  test(`${b}: denied by default with the interpreter's trap, granted when built with --cap`, { skip: b !== 'js' && !process.env.RUU_ZIG && 'RUU_ZIG is not set' }, () => {
+  test(`${b}: denied by default with the built-artifact trap, granted when built with --cap`, { skip: b !== 'js' && !process.env.RUU_ZIG && 'RUU_ZIG is not set' }, () => {
     const go = (src, flags, tag) => {
       const out = join(dir, `${b}-${tag}`);
       const br = run([RUU, 'build', ...flags, src, `--backend=${b}`, `--out=${out}`]);
       assert.equal(br.status, 0, br.stderr);
       return b === 'llvm' ? spawnSync(join(out, 'program'), { encoding: 'utf8', env: { ...process.env, RUU_CAP_T: 'set' } }) : run([join(out, 'program.mjs')]);
     };
-    // llvm prints a real executable's sentence: the fix for it is a rebuild, not a run flag.
-    const built = b === 'llvm' || b === 'wasm'; // wasm links the same C runtime, so it prints the same sentence
+    // Every built artifact prints the built-artifact sentence, js included: a built artifact had the
+    // capability compiled in or it did not, so the remedy is a rebuild, not a run flag. Only the
+    // interpreter can name a flag to run with, because only it is handed one at run time.
+    const built = true;
     const envRe = built ? DENIED_ENV_BUILT : DENIED_ENV;
     const argsRe = built ? DENIED_ARGS_BUILT : DENIED_ARGS;
     let r = go(ENV, [], 'e0');

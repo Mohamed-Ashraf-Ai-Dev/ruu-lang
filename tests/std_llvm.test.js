@@ -74,14 +74,15 @@ for (const f of readdirSync(root).filter((x) => x.endsWith('.ruu'))) {
       // tests/fs_root_message.test.js pins that. There is no allowance here to hide a difference.
       assert.equal(mask(c.stdout), a.stdout);
       assert.equal(c.status, a.status);
-      // A built binary cannot be handed a capability at run time the way `ruu run --cap=` can, so
+      // A built artifact cannot be handed a capability at run time the way `ruu run --cap=` can, so
       // its capability trap says "this binary was built without the capability: rebuild with
-      // --cap=env" where the interpreter says "run with --cap=env". That one sentence is the only
-      // allowance, and only for this fixture on the two built backends: the line:col prefix, the
-      // native name and the (os::denied) tail are still compared byte for byte.
+      // --cap=env" where the interpreter says "run with --cap=env". The split is run-versus-build,
+      // not interpreter-versus-native: js is a built artifact too, so this allowance covers all
+      // three built backends and only this fixture. The line:col prefix, the native name and the
+      // (os::denied) tail are still compared byte for byte.
       const BUILT_CAP_HINT = 'this binary was built without the capability: rebuild with --cap=env';
       const INTERP_CAP_HINT = 'run with --cap=env';
-      const capAllowance = f === 'cap_denied_trap.ruu' && backend !== 'js';
+      const capAllowance = f === 'cap_denied_trap.ruu';
       const norm = (t) => (capAllowance ? t.split(BUILT_CAP_HINT).join(INTERP_CAP_HINT) : t);
       // The js backend used to give a crypto trap no line and column, and this comparison was
       // skipped for those fixtures on that backend. It reports the same position now - checked on
