@@ -175,7 +175,7 @@ fn run_ui() {
       let dw = 360 * k;
       let dh = 640 * k;
       ruu_gfx_clear((th.bg / 65536) % 256, (th.bg / 256) % 256, th.bg % 256);
-      ruu_gfx_blit_rect((sw - dw) / 2, (sh - dh) / 2, dw, dh);
+      gfx::present_rect((sw - dw) / 2, (sh - dh) / 2, dw, dh);
       ruu_gfx_swap();
       ruu_gfx_sleep(16);
     }
