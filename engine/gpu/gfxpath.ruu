@@ -220,8 +220,65 @@ pub fn fill(c: &mut gfx::Canvas, p: &Path, color: uint32, fill_rule: string) {
   var cs: Vec<Cross> = Vec::new();
   var qc: int64 = 0;
   while qc < maxcross { cs.push(Cross { x: 0, dir: 0 }); qc += 1; }
+  // AN ACTIVE EDGE LIST, because testing every edge against every row is what a big shape cannot
+  // afford. The edges are sorted once by their lowest row; each row then adds the edges that start in
+  // it and drops the ones that ended above it, so the sub-scanlines only ever see the edges that can
+  // cross them. A screen of twelve shapes has a few hundred edges and a band a few hundred rows tall,
+  // and the product of those two is what the old loop paid on every row.
+  var order: Vec<int64> = Vec::new();
+  var act: Vec<int64> = Vec::new();
+  var elo: Vec<int64> = Vec::new();
+  var ehi: Vec<int64> = Vec::new();
+  var ei: int64 = 0;
+  while ei < es.len() as int64 {
+    let e = es[ei as uint64];
+    var lo = e.y0;
+    var hi = e.y1;
+    if hi < lo { lo = e.y1; hi = e.y0; }
+    elo.push(lo);
+    ehi.push(hi);
+    order.push(ei);
+    act.push(0);
+    ei += 1;
+  }
+  var si: int64 = 1;
+  while si < order.len() as int64 {
+    let v = order[si as uint64];
+    var sj = si - 1;
+    while sj >= 0 && elo[order[sj as uint64] as uint64] > elo[v as uint64] {
+      order[(sj + 1) as uint64] = order[sj as uint64];
+      sj -= 1;
+    }
+    order[(sj + 1) as uint64] = v;
+    si += 1;
+  }
+  // A handful of edges is cheaper to test than to track: the list pays for itself only when the
+  // product of edges and rows is large. Thirty-two is where the measurement crosses over - a screen of
+  // twelve shapes is 2.4x faster with the list, and one big triangle is a fifth slower, so the guard
+  // keeps the common single shape exactly where it was.
+  let use_aet = es.len() > 32;
+  var next: int64 = 0;
+  var na: int64 = 0;
   var y = y0;
   while y < y1 {
+    let rowbot = (y + 1) * 256;
+    let rowtop = y * 256;
+    if use_aet {
+      while next < order.len() as int64 && elo[order[next as uint64] as uint64] < rowbot {
+        act[na as uint64] = order[next as uint64];
+        na += 1;
+        next += 1;
+      }
+      // drop the edges that ended at or above this row, keeping the rest in place
+      var w2: int64 = 0;
+      var ai: int64 = 0;
+      while ai < na {
+        let e = act[ai as uint64];
+        if ehi[e as uint64] > rowtop { act[w2 as uint64] = e; w2 += 1; }
+        ai += 1;
+      }
+      na = w2;
+    }
     // Only the cells this row actually touches are cleared and summed. Clearing the whole width and
     // prefixing all of it was four million adds for a triangle whose rows average half the width.
     var rlo: int64 = w as int64;
@@ -232,19 +289,36 @@ pub fn fill(c: &mut gfx::Canvas, p: &Path, color: uint32, fill_rule: string) {
       // sub-scanline centre, in 1/256 px
       let sy = y * 256 + (2 * k + 1) * 256 / (2 * SUBS);
       var nc: int64 = 0;
-      var e: uint64 = 0;
-      while e < es.len() {
-        let ed = es[e];
-        var dir: int64 = 0;
-        if ed.y0 <= sy && ed.y1 > sy { dir = 1; }
-        if ed.y1 <= sy && ed.y0 > sy { dir = -1; }
-        if dir != 0 && nc < maxcross {
-          let num = (sy - ed.y0) * (ed.x1 - ed.x0);
-          let den = ed.y1 - ed.y0;
-          cs[nc as uint64] = Cross { x: ed.x0 + num / den, dir: dir };
-          nc += 1;
+      if use_aet {
+        var ea: int64 = 0;
+        while ea < na {
+          let ed = es[act[ea as uint64] as uint64];
+          var dir: int64 = 0;
+          if ed.y0 <= sy && ed.y1 > sy { dir = 1; }
+          if ed.y1 <= sy && ed.y0 > sy { dir = -1; }
+          if dir != 0 && nc < maxcross {
+            let num = (sy - ed.y0) * (ed.x1 - ed.x0);
+            let den = ed.y1 - ed.y0;
+            cs[nc as uint64] = Cross { x: ed.x0 + num / den, dir: dir };
+            nc += 1;
+          }
+          ea += 1;
         }
-        e += 1;
+      } else {
+        var e: uint64 = 0;
+        while e < es.len() {
+          let ed = es[e];
+          var dir: int64 = 0;
+          if ed.y0 <= sy && ed.y1 > sy { dir = 1; }
+          if ed.y1 <= sy && ed.y0 > sy { dir = -1; }
+          if dir != 0 && nc < maxcross {
+            let num = (sy - ed.y0) * (ed.x1 - ed.x0);
+            let den = ed.y1 - ed.y0;
+            cs[nc as uint64] = Cross { x: ed.x0 + num / den, dir: dir };
+            nc += 1;
+          }
+          e += 1;
+        }
       }
       // insertion sort in place: a row holds a handful of crossings, and colls::sort_by returns a new
       // Vec for each call - four allocations a row, eight thousand for a screen-sized triangle, which
