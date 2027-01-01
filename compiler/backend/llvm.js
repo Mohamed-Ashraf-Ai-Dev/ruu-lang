@@ -12997,8 +12997,15 @@ FnGen.prototype.exprInner = function (e) {
         const r = this.reg();
         this.ins(`  ${r} = load ${lty}, ptr ${addr}`);
         // The wrapper has done its job once the payload is read. It is freed only when it is provably
-        // this call's own block (fresh); a wrapper that came from somewhere else belongs to its owner.
-        if (v.fresh) this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
+        // this call's own block; a wrapper that came from somewhere else belongs to its owner.
+        // THE SAME PREDICATE THE MATCH PATH USES, and the reason the two paths disagreed: matchGen asks
+        // isFreshResultCall about its scrutinee directly, while this site asked `v.fresh`, which the Call
+        // emitter never sets for a Result call - so a `?` over `parse_ok(1)` freed nothing while a `match
+        // parse_ok(1)` freed the same block. That is one hole at two sites, and the test at
+        // tests/leak_ownership_interaction.test.js:127 is what caught the asymmetry: the `?` form may
+        // never be charged more than the same Result unwrapped by hand.
+        const wrapperOwned = !!v.fresh || isFreshResultCall(this.g, e.operand) === true;
+        if (wrapperOwned) this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
         this.br(joinB);
         this.startBlock(joinB);
         const out = new V(lty, r, typeName(pt), pt);
