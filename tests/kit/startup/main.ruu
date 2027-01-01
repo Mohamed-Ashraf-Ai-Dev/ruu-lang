@@ -1,0 +1,81 @@
+// Where the first second goes, inside the program.
+//
+// The device number has always been tap-to-home ~2.45 s and the biggest slice was said to be process and
+// app load before any Ruu code runs. This measures the part a program can control, in the order it
+// happens, on the host at 1080x2400: decoding the two embedded faces, parsing them and building the
+// metrics, laying out a demo-shaped tree, and drawing the first frame.
+import kit;
+import kittext;
+import kitdraw;
+import kitfaces;
+import font_plex;
+import font_data;
+import comp;
+import gfx;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
+extern "C" fn ruu_gfx_swap();
+
+fn main() {
+  let W: int32 = 1080;
+  let H: int32 = 2400;
+  let t0 = os::monotonic_ms();
+  let plex = font_plex::font_b64();
+  let amiri = font_data::font_b64();
+  let t1 = os::monotonic_ms();
+  var titles: Vec<string> = Vec::new();
+  titles.push("Taps so far");
+  let empty = kit::box_col(0, kit::pad(0));
+  let fk = kitfaces::build2(plex, amiri, &empty, &empty, &titles, 54, 45, 0, 0);
+  let t2 = os::monotonic_ms();
+  // a demo-shaped tree: an app bar, three cards with a title and two body lines, and a button row
+  let th = kit::light();
+  let t = kit::tokens();
+  var root = kit::box_col(36, kit::pad2(36, 36));
+  root.cross = "stretch";
+  kit::add(&mut root, kit::tapp_bar(&th, &t, "Ruu kit"));
+  var k: int64 = 0;
+  while k < 3 {
+    var card = kit::tcard(&th, &t, kit::box_col(24, kit::pad(48)));
+    card.main_size = kit::hug();
+    card.cross_size = kit::fill(1);
+    kit::add(&mut card, kit::leaf("This quarter", kit::hug(), kit::hug()));
+    kit::add(&mut card, kit::leaf("Revenue is up 24 percent on the same quarter last year.", kit::hug(), kit::hug()));
+    kit::add(&mut card, kit::leaf("Drawn by kit into pixels on Android.", kit::hug(), kit::hug()));
+    kit::add(&mut root, card);
+    k += 1;
+  }
+  var row = kit::box_row(24, kit::pad(0));
+  row.main_size = kit::hug();
+  row.cross_size = kit::fill(1);
+  kit::add(&mut row, kit::leaf("Share", kit::hug(), kit::hug()));
+  kit::add(&mut row, kit::leaf("Export", kit::hug(), kit::hug()));
+  kit::add(&mut root, row);
+  let t3 = os::monotonic_ms();
+  kittext::layout(&mut root, W as int64, H as int64, &fk.m);
+  kittext::apply(&mut root, &fk.m);
+  let t4 = os::monotonic_ms();
+  var c = gfx::new_canvas(W, H);
+  gfx::clear(&mut c, gfx::rgb(247, 248, 250));
+  let t4b = os::monotonic_ms();
+  let imgs: Vec<comp::Img> = Vec::new();
+  kitdraw::draw(&root, &mut c, &imgs);
+  let t5 = os::monotonic_ms();
+  // a warm frame: same tree, same canvas, glyph caches now built
+  kitdraw::draw(&root, &mut c, &imgs);
+  var t5b = os::monotonic_ms();
+  var warm: int64 = 0;
+  var r2: int64 = 0;
+  while r2 < 5 { kitdraw::draw(&root, &mut c, &imgs); warm += os::monotonic_ms() - t5b; t5b = os::monotonic_ms(); r2 += 1; }
+  unsafe { ruu_gfx_blit_rect(0, 0, W as int64, H as int64); ruu_gfx_swap(); }
+  let t6 = os::monotonic_ms();
+  print("font_b64_ms=" + to_string(t1 - t0)
+    + " metrics_ms=" + to_string(t2 - t1)
+    + " tree_ms=" + to_string(t3 - t2)
+    + " layout_ms=" + to_string(t4 - t3)
+    + " first_draw_ms=" + to_string(t5 - t4)
+    + " present_ms=" + to_string(t6 - t5)
+    + " warm5_ms=" + to_string(warm)
+    + " canvas_ms=" + to_string(t4b - t4)
+    + " total_ms=" + to_string(t6 - t0));
+}

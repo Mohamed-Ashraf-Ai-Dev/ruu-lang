@@ -133,6 +133,69 @@ void ruu_gfx_fb_set(int64_t x, int64_t y, int64_t v) { if (!fb || x < 0 || y < 0
 int64_t ruu_gfx_fb_get(int64_t x, int64_t y) { if (!fb || x < 0 || y < 0 || x >= fw || y >= fh) return 0; unsigned char* p = fb + (y * fw + x) * 4; return ((int64_t)p[0] << 24) | ((int64_t)p[1] << 16) | ((int64_t)p[2] << 8) | p[3]; }
 #include "../compiler/backend/fbrow/blend_row.h"
 void ruu_gfx_fb_blend_row(int64_t x, int64_t y, int64_t len, const unsigned char* src) { ruu_fb_blend_row_impl(fb, fw, fh, x, y, len, src); }
+
+// ---- A SHADOW MASK THAT COMPOSITES IN ONE CALL, WITH plot()'s OWN RULE ---------------------------
+// shadow_round_rect composites its cached mask with one plot() call per pixel, and plot() crosses the
+// boundary four times: fb_use, fb_get, fb_set, and the blend itself. A 1088x234 card is about 254,000
+// such calls a frame, which is 7.7 ms of a 23 ms card. This holds the same mask as bytes and
+// composites a rectangle of it in one call.
+//
+// THE MIX IS plot()'s, NOT THE SPAN'S. plot() goes through gfx's blend() with cover 255, so its alpha
+// is (alpha * 255 + 127) / 255, which is alpha; at 255 it writes the source, at 0 it writes nothing,
+// and every other channel is (s * a + d * (255 - a) + 127) / 255 on ENCODED values, with the result's
+// alpha set to 255. ruu_gfx_fb_blend_row above mixes in LINEAR LIGHT, which is right for a span and
+// wrong here: routing the shadow through it would change every shadow pixel while claiming to be a
+// speed fix. The two rules are kept apart on purpose, and tests/kit/shadow_row is what holds them
+// together - it draws the same shadow through both writers and requires one checksum.
+static unsigned char* s_mask = 0;
+static int64_t s_mask_w = 0, s_mask_h = 0;
+int64_t ruu_gfx_mask_new(int64_t w, int64_t h) {
+  if (w <= 0 || h <= 0) return 0;
+  if (s_mask && s_mask_w == w && s_mask_h == h) return 1;
+  free(s_mask); s_mask = 0; s_mask_w = 0; s_mask_h = 0;
+  s_mask = (unsigned char*)malloc((size_t)(w * h * 4));
+  if (!s_mask) return 0;
+  s_mask_w = w; s_mask_h = h;
+  return 1;
+}
+void ruu_gfx_mask_set(int64_t i, int64_t v) {
+  if (!s_mask || i < 0 || i >= s_mask_w * s_mask_h) return;
+  unsigned char* p = s_mask + i * 4;
+  p[0] = (unsigned char)((v >> 24) & 255);
+  p[1] = (unsigned char)((v >> 16) & 255);
+  p[2] = (unsigned char)((v >> 8) & 255);
+  p[3] = (unsigned char)(v & 255);
+}
+// Composites the stored mask, whose top-left pixel sits at (x, y), into the framebuffer, cut to the
+// canvas clip [cx0, cx1) x [cy0, cy1). gfx only takes this path when the clip is on the pixel grid,
+// so the boundary fraction plot() applies at a mid-pixel clip edge does not arise here.
+void ruu_gfx_mask_blend(int64_t x, int64_t y, int64_t cx0, int64_t cy0, int64_t cx1, int64_t cy1) {
+  if (!fb || !s_mask) return;
+  int64_t x0 = x > cx0 ? x : cx0;
+  int64_t y0 = y > cy0 ? y : cy0;
+  int64_t x1 = x + s_mask_w; if (x1 > cx1) x1 = cx1;
+  int64_t y1 = y + s_mask_h; if (y1 > cy1) y1 = cy1;
+  if (x0 < 0) x0 = 0;
+  if (y0 < 0) y0 = 0;
+  if (x1 > fw) x1 = fw;
+  if (y1 > fh) y1 = fh;
+  if (x1 <= x0 || y1 <= y0) return;
+  for (int64_t yy = y0; yy < y1; yy++) {
+    unsigned char* d = fb + (yy * fw + x0) * 4;
+    const unsigned char* s = s_mask + ((yy - y) * s_mask_w + (x0 - x)) * 4;
+    for (int64_t xx = x0; xx < x1; xx++) {
+      unsigned sa = s[3];
+      if (sa >= 255) { d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = 255; }
+      else if (sa != 0) {
+        d[0] = (unsigned char)((s[0] * sa + d[0] * (255 - sa) + 127) / 255);
+        d[1] = (unsigned char)((s[1] * sa + d[1] * (255 - sa) + 127) / 255);
+        d[2] = (unsigned char)((s[2] * sa + d[2] * (255 - sa) + 127) / 255);
+        d[3] = 255;
+      }
+      d += 4; s += 4;
+    }
+  }
+}
 void ruu_gfx_fb_rect(int64_t x, int64_t y, int64_t w, int64_t h, int64_t v) { if (!fb) return; if (x < 0) { w += x; x = 0; } if (y < 0) { h += y; y = 0; } if (x + w > fw) w = fw - x; if (y + h > fh) h = fh - y; if (w <= 0 || h <= 0) return; for (int64_t r = y; r < y + h; r++) { unsigned char* p = fb + (r * fw + x) * 4; for (int64_t i = 0; i < w; i++) { *p++ = (v >> 24) & 255; *p++ = (v >> 16) & 255; *p++ = (v >> 8) & 255; *p++ = v & 255; } } }
 // A span is a row of pixels and every other primitive mixes in linear light, so this does too. It
 // lerped the ENCODED values, and one frame then held two rules: over black at a=64 the same

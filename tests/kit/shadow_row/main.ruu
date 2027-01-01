@@ -1,0 +1,109 @@
+// One shadow, two writers, one checksum.
+//
+// shadow_round_rect composites its cached mask in a single native call; shadow_round_rect_plot walks
+// the same mask one plot() at a time. The second is the definition of what a shadow looks like, so the
+// first is only allowed to be faster if it is also the same picture - not close, the same. Every case
+// below draws one shadow through each writer onto its own cleared canvas and requires one checksum.
+//
+// The matrix is there because a mask is built differently for each shape: a radius smaller than the
+// blur, a blur larger than the shape, a translucent shadow colour, a shadow taller than it is wide, and
+// a clip that cuts the shadow in half. A single big opaque case would pass while the corner ramp was
+// wrong.
+import gfx;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
+extern "C" fn ruu_gfx_swap();
+
+fn main() {
+  let W: int32 = 640;
+  let H: int32 = 480;
+  var a = gfx::new_canvas(W, H);
+  var b = gfx::new_canvas(W, H);
+  let bg = gfx::rgb(250, 250, 250);
+  var fail: int64 = 0;
+  var cases: int64 = 0;
+  // x, y, w, h, radius, blur, colour
+  var xs: Vec<int64> = Vec::new(); xs.push(40); xs.push(300);
+  var ws: Vec<int64> = Vec::new(); ws.push(200); ws.push(560);
+  var hs: Vec<int64> = Vec::new(); hs.push(120); hs.push(60);
+  var rs: Vec<int64> = Vec::new(); rs.push(0); rs.push(8); rs.push(40);
+  var bs: Vec<int64> = Vec::new(); bs.push(0); bs.push(6); bs.push(24);
+  var cs: Vec<int64> = Vec::new(); cs.push(gfx::rgba(0, 0, 0, 120) as int64); cs.push(gfx::rgba(20, 40, 90, 200) as int64); cs.push(gfx::rgba(255, 0, 0, 40) as int64);
+  var i: uint64 = 0;
+  while i < ws.len() {
+    var j: uint64 = 0;
+    while j < rs.len() {
+      var k: uint64 = 0;
+      while k < bs.len() {
+        var l: uint64 = 0;
+        while l < cs.len() {
+          let x = xs[i % 2] as int32;
+          let w = ws[i] as int32;
+          let h = hs[i] as int32;
+          let r = rs[j] as int32;
+          let bl = bs[k] as int32;
+          let col = cs[l] as uint32;
+          gfx::clear(&mut a, bg);
+          gfx::shadow_round_rect(&mut a, x, 60, w, h, r, bl, col);
+          gfx::clear(&mut b, bg);
+          gfx::shadow_round_rect_plot(&mut b, x, 60, w, h, r, bl, col);
+          let ca = gfx::checksum(&a);
+          let cb = gfx::checksum(&b);
+          cases += 1;
+          if ca != cb { print("FAIL native " + to_string(ca) + " plot " + to_string(cb) + " at w=" + to_string(w) + " h=" + to_string(h) + " r=" + to_string(r) + " blur=" + to_string(bl)); fail += 1; }
+          l += 1;
+        }
+        k += 1;
+      }
+      j += 1;
+    }
+    i += 1;
+  }
+  // The same, under an on-grid clip that cuts the shadow: the native path takes the clip, the loop
+  // takes it too, and the pixels outside it must stay the background in both.
+  gfx::clear(&mut a, bg);
+  gfx::set_clip(&mut a, 60, 40, 120, 90);
+  gfx::shadow_round_rect(&mut a, 80, 60, 300, 120, 12, 10, gfx::rgba(0, 0, 0, 150));
+  gfx::clear_clip(&mut a);
+  gfx::clear(&mut b, bg);
+  gfx::set_clip(&mut b, 60, 40, 120, 90);
+  gfx::shadow_round_rect_plot(&mut b, 80, 60, 300, 120, 12, 10, gfx::rgba(0, 0, 0, 150));
+  gfx::clear_clip(&mut b);
+  cases += 1;
+  if gfx::checksum(&a) != gfx::checksum(&b) { print("FAIL clipped: native " + to_string(gfx::checksum(&a)) + " plot " + to_string(gfx::checksum(&b))); fail += 1; }
+  // And under an off-grid clip, where both go through plot() and the boundary fraction applies.
+  gfx::clear(&mut a, bg);
+  gfx::set_clip_fp(&mut a, 60 * 256 + 128, 40 * 256 + 64, 120 * 256, 90 * 256);
+  gfx::shadow_round_rect(&mut a, 80, 60, 300, 120, 12, 10, gfx::rgba(0, 0, 0, 150));
+  gfx::clear_clip(&mut a);
+  gfx::clear(&mut b, bg);
+  gfx::set_clip_fp(&mut b, 60 * 256 + 128, 40 * 256 + 64, 120 * 256, 90 * 256);
+  gfx::shadow_round_rect_plot(&mut b, 80, 60, 300, 120, 12, 10, gfx::rgba(0, 0, 0, 150));
+  gfx::clear_clip(&mut b);
+  cases += 1;
+  if gfx::checksum(&a) != gfx::checksum(&b) { print("FAIL off-grid clip: native " + to_string(gfx::checksum(&a)) + " plot " + to_string(gfx::checksum(&b))); fail += 1; }
+  // The same shadow through both writers, side by side, and a count of the pixels that differ - a
+  // checksum says two frames agree, a count says how many pixels had to be right for that.
+  var na = gfx::new_canvas(W, H);
+  var nb = gfx::new_canvas(W, H);
+  gfx::clear(&mut na, bg);
+  gfx::shadow_round_rect(&mut na, 60, 120, 520, 200, 24, 18, gfx::rgba(0, 0, 0, 140));
+  gfx::clear(&mut nb, bg);
+  gfx::shadow_round_rect_plot(&mut nb, 60, 120, 520, 200, 24, 18, gfx::rgba(0, 0, 0, 140));
+  var diff: int64 = 0;
+  var y: int32 = 0;
+  while y < H {
+    var x: int32 = 0;
+    while x < W {
+      if gfx::px_get(&na, x, y) != gfx::px_get(&nb, x, y) { diff += 1; }
+      x += 1;
+    }
+    y += 1;
+  }
+  print("differing_pixels=" + to_string(diff) + " of " + to_string((W as int64) * (H as int64)));
+  if diff != 0 { print("FAIL the two writers disagree on " + to_string(diff) + " pixels"); fail += 1; }
+  match fs::write_text("out/shadow_row_native.ppm", gfx::ppm(&na)) { Ok(_) => { } Err(e) => { print("ppm_failed=" + e.code); } }
+  unsafe { ruu_gfx_blit_rect(0, 0, W as int64, H as int64); ruu_gfx_swap(); }
+  print("cases=" + to_string(cases) + " failures=" + to_string(fail));
+  if fail == 0 { print("OK"); }
+}
