@@ -3712,6 +3712,19 @@ function stringParamNotKept(g, fnDecl, name) {
     if (n.type === 'Closure' || n.type === 'Fn') { ok = false; return; }
     if (n.type === 'Return') { if (isP(n.value)) { ok = false; return; } walk(n.value); return; }
     if (n.type === 'Borrow') { ok = false; return; }
+    // A READ-ONLY NATIVE IS A PLAIN READ, NOT A TRANSFER. `string::char_len(s)` reads the bytes and
+    // returns a number, so the callee does not keep the block - but the walk below denied at the bare
+    // mention of the parameter, so the callee was judged a KEEPER, the caller handed ownership over at
+    // :9812, and the callee had no rule that frees a string parameter: one 32 B block per call,
+    // nothing freed, borrow and by-value identical (todo-01MB8GAC2K5VQM95C92EDFB5BC). Counting the
+    // read as a read makes the parameter a BORROW parameter instead, so the CALLER keeps ownership and
+    // frees it - the rule that already works everywhere else, and NO NEW FREE anywhere.
+    // The list is STRING_VALUE_READS, the same set onlyPlainReads consults for a local, so the two
+    // sides of the question cannot drift apart. Anything not in it still denies: a native whose
+    // retention is unknown keeps the conservative answer.
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+        && STRING_VALUE_READS.has(n.callee.segments.join('::')) && Array.isArray(n.args)
+        && n.args.length === 1 && isP(n.args[0])) return;
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 && Array.isArray(n.args)) {
       const cn = n.callee.segments[0];
       const sig = g.fnTypes?.get(cn);
