@@ -126,7 +126,9 @@ fn main() {
   let poly = physics::add_polygon(&mut w8, 0.0, 3.0, &tri, 1.0);
   i = 0;
   while i < 300 { physics::step(&mut w8, 1.0 / 60.0); i += 1; }
-  fails += check("polygon rests on the floor", near(max_vertex_y(&w8, poly), 9.5, 0.03), "lowest vertex " + to_string(max_vertex_y(&w8, poly)));
+  //    Same floor face at y 9.5, and the polygon's lowest vertex comes to rest on it: 9.5 exactly, pinned at
+  //    1e-6 for the same reason as the ball above.
+  fails += check("polygon rests on the floor", near(max_vertex_y(&w8, poly), 9.5, 1.0e-6), "lowest vertex " + to_string(max_vertex_y(&w8, poly)));
 
   // 8. a stack of six boxes stays put and goes to sleep
   var w9 = physics::new(0.0, 10.0);
@@ -139,7 +141,13 @@ fn main() {
   }
   i = 0;
   while i < 300 { physics::step(&mut w9, 1.0 / 60.0); i += 1; }
-  fails += check("stack holds", near(physics::y(&w9, ids[5]), 4.0, 0.02), "top " + to_string(physics::y(&w9, ids[5])));
+  //    A six-box stack converges rather than landing on a value: the ideal top is 4.0 and this tree
+  //    reaches 4.000375603925747, 3.8e-4 off, because the stack's contacts are solved rather than placed.
+  //    So this is a bound with a derivation, not a pin. It has to admit today's convergence and it has to
+  //    red on the resting height the face manifold replaced, which put the same top at 4.001503068979415,
+  //    1.5e-3 off. 1e-3 sits between the two on purpose: the 2e-2 it used to carry would have passed a
+  //    stack sinking ten times deeper than the defect this change fixed.
+  fails += check("stack holds", near(physics::y(&w9, ids[5]), 4.0, 1.0e-3), "top " + to_string(physics::y(&w9, ids[5])));
   fails += check("stack sleeps", physics::sleeping_bodies(&w9) == 6, "sleeping " + to_string(physics::sleeping_bodies(&w9)));
 
   // 9. the same run twice gives the same numbers, bit for bit

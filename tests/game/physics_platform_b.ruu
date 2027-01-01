@@ -1311,8 +1311,10 @@ fn main() {
   let bo_down = physics::cast_circle(&wbo, 2.5, -2.0, 0.25, 0.0, 4.0);
   let bo_up_hits = !(bo_up == none);
   let bo_down_hits = !(bo_down == none);
+  //    The platform cell is a 1-tall box centred at y 0, so its face is -0.5 and a 0.5 box dropped onto it
+  //    rests at exactly -0.25: pinned at 1e-6 rather than a centimetre.
   let bo_ok = bo_ids.len() == 4 && !bo_solid_oneway && !bo_slope_oneway && bo_platform_oneway &&
-    fmath::abs(bo_ray_y) < 0.001 && fmath::abs(bo_drop_y + 0.25) < 0.02 && !bo_up_hits && bo_down_hits;
+    fmath::abs(bo_ray_y) < 0.001 && fmath::abs(bo_drop_y + 0.25) <= 1.0e-6 && !bo_up_hits && bo_down_hits;
   print((if bo_ok { "PASS " } else { "FAIL " }) +
     "one-way platforms come from the grid: the grid gave " + to_string(bo_ids.len()) + " bodies, the solid cell is " +
     "one-way " + yn(bo_solid_oneway) + ", the slope cell " + yn(bo_slope_oneway) + ", the platform " +
@@ -1466,8 +1468,11 @@ fn main() {
   bui = 0;
   while bui < 135 { physics::step(&mut wbx, 1.0 / 60.0); bui += 1; }
   let bx_rest = physics::y(&wbx, bx_crate);
-  let bu_ok = bu_refused && bu_set && bu_count == 30 && bu_expired == 0 && fmath::abs(bu_landed - 4.25) < 0.02 &&
-    fmath::abs(bu_rest + 0.7475) < 0.02 && fmath::abs(bx_rest + 0.7475) < 0.02;
+  //    All three of these are geometry now: the one-way platform's face is -0.5 with a 0.5 crate on it, so
+  //    the crate rests at -0.75; the floor is a 20 x 1 box centred at 5, so its face is 4.5 and the dropped
+  //    crate lands at 4.25. The -0.7475 these used to hold to 2e-2 was a measurement of the old manifold.
+  let bu_ok = bu_refused && bu_set && bu_count == 30 && bu_expired == 0 && fmath::abs(bu_landed - 4.25) <= 1.0e-6 &&
+    fmath::abs(bu_rest + 0.75) <= 1.0e-6 && fmath::abs(bx_rest + 0.75) <= 1.0e-6;
   print((if bu_ok { "PASS " } else { "FAIL " }) +
     "a body drops through a one-way platform when told to: it rested at y " + to_string(bu_rest) +
     ", drop_through(30) counted " + to_string(bu_count) + " and expired to " + to_string(bu_expired) +
