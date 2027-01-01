@@ -71,7 +71,7 @@ test('physics_stack.ruu: the measured stacking thresholds hold (js)', { timeout:
   assert.ok(!got.buildFailed, got.err);
   assert.equal(got.status, 0, got.err);
   assert.match(got.out, /^FAILS 0$/m, got.out);
-  assert.equal((got.out.match(/^PASS /gm) || []).length, 10, got.out);
+  assert.equal((got.out.match(/^PASS /gm) || []).length, 13, got.out);
 });
 
 // physics_sleep.ruu states the requirement that every grid of boxes at rest sleeps within 300 steps.

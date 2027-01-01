@@ -11,6 +11,12 @@
 //     than 0.5 rad off axis. Nothing here topples any more: the tallest stack this file builds
 //     stands with a slide of 0.0037 and an angle of 0.0083 rad, so "did not topple" is asserted
 //     as slide < 1.0 and |angle| < 0.1, which is the same bound read the other way.
+// The ten-iteration edge is asserted, not just described: see rows 11-13. At 16 boxes and 10/4 the
+// 0.06701 that crosses the 0.05 bar is a settling transient the DEFAULT sleep threshold froze - a
+// looser threshold freezes a larger offset and a tighter one leaves 0.02302, which is what the
+// scene reads with sleep disabled. Those rows assert the budget claim, that dependence, and the
+// column's monotonicity in height, so none of them pins a number the sleep rule can move.
+//
 //   - "blows up" is a bound: some body is more than 50 units from the origin, which for a stack
 //     that started inside x in [-0.1, 0.1] and y in [-15, 9] can only be the solver throwing it.
 //     Nothing blows up any more either: the 20- and 24-box stacks end 9.97 and 13.95 from the
@@ -44,6 +50,43 @@ fn check(name: string, ok: bool, detail: string) -> int64 {
 fn run_stack(nb: int64, vel: int64, pos: int64, steps: int64) -> (float64, float64, float64, bool, float64) {
   var w = physics::new(0.0, 10.0);
   physics::set_iterations(&mut w, vel, pos);
+  physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
+  var ids: Vec<int64> = Vec::new();
+  var i: int64 = 0;
+  while i < nb {
+    let dx = if i % 2 == 0 { 0.02 } else { -0.02 };
+    let da = if i % 3 == 0 { 0.01 } else { -0.005 };
+    ids.push(physics::add_box_rot(&mut w, dx, 8.5 - (i as float64), 1.0, 1.0, da, 1.0));
+    i += 1;
+  }
+  let top = ids[(nb - 1) as uint64];
+  let x0 = physics::x(&w, top);
+  i = 0;
+  while i < steps {
+    physics::step(&mut w, 1.0 / 60.0);
+    i += 1;
+  }
+  var maxabs = 0.0;
+  var k: int64 = 0;
+  while k < nb {
+    let ax = glmath::abs(physics::x(&w, ids[k as uint64]));
+    let ay = glmath::abs(physics::y(&w, ids[k as uint64]));
+    if ax > maxabs { maxabs = ax; }
+    if ay > maxabs { maxabs = ay; }
+    k += 1;
+  }
+  return (glmath::abs(physics::x(&w, top) - x0), physics::y(&w, top),
+    physics::angle(&w, top), physics::is_sleeping(&w, top), maxabs);
+}
+
+// The same stack with the sleep threshold as a parameter. The default rule decides WHERE the
+// settling transient is frozen, so a slide reading is only meaningful beside the threshold that
+// took it: at 16 boxes and 10/4 the same scene reads 0.06701 under the default 0.05 and 0.02302
+// under 0.01, and 0.02302 is what the scene settles to with sleep disabled entirely.
+fn run_stack_thr(nb: int64, vel: int64, pos: int64, steps: int64, thr: float64) -> (float64, float64, float64, bool, float64) {
+  var w = physics::new(0.0, 10.0);
+  physics::set_iterations(&mut w, vel, pos);
+  physics::set_sleep(&mut w, true, thr, thr, 0.5);
   physics::add_static_box(&mut w, 0.0, 10.0, 40.0, 1.0);
   var ids: Vec<int64> = Vec::new();
   var i: int64 = 0;
@@ -119,13 +162,51 @@ fn main() {
   let s16b = run_stack(16, 16, 8, steps);
   fails += check("stack 16 holds and sleeps at 16/8", s16b.0 < 0.05 && s16b.3 && glmath::abs(s16b.2) < 0.1, detail("16/8", s16b));
 
+  // 11-13. THE TEN-ITERATION EDGE, ASSERTED AS PROPERTIES. The comment above says sixteen boxes do
+  // not hold the 0.05 bar at 10/4, and until these rows that claim lived only in prose. It cannot
+  // be asserted as `slide < 0.05` at 10/4, because at that budget the slide is not a property of the
+  // solver: it is where the sleep rule froze a settling transient. Same scene, same 900 steps, same
+  // 16 boxes: thr 0.05 (default) freezes 0.06701 asleep, thr 0.02 freezes 0.01914 asleep, thr 0.01
+  // is still awake at 0.02302, and with sleep disabled the scene reads 0.02302 - the same number to
+  // every digit as 0.01/0.01. The frozen offset is not a monotone function of the threshold either:
+  // set_sleep(0.05, 0.05) reads 0.07834 asleep, looser than the default rule's 0.06701, and
+  // set_sleep(0.02, 0.02) reads 0.01914. What the numbers say is narrower and enough: the default
+  // rule freezes a transient, and a rule tight enough not to fire leaves the scene's own 0.02302.
+  // The default is sleep_lin 8.33e-3 / sleep_after 0.5 = 0.01666 with sleep_ang 0.05, so a reading
+  // is only meaningful beside the thresholds that took it.
+  // So the rows below assert the budget claim, the sleep dependence, and the shape of the column,
+  // and every detail line prints the threshold and the sleep state beside the number.
+  let s16c = run_stack(16, 10, 4, steps);
+  let s16d = run_stack_thr(16, 10, 4, steps, 0.01);
+  // The budget row asserts the ordering, not the crossing. slide(10/4) is the frozen transient and it
+  // sat 34% above the 0.05 bar at 903c4289: a row whose whole margin is a transient would go red on a
+  // tree change for a reason nobody would guess, and a row that fails inexplicably gets deleted rather
+  // than fixed. The claim is that this height needs more than ten velocity iterations, which is the
+  // ordering; the crossing stays in the print, where a reader can still see that 16/4 cleared the bar
+  // and 10/4 did not.
+  fails += check("stack 16 needs more than ten velocity iterations to meet the 0.05 bar",
+    s16a.0 < 0.05 && s16c.0 > s16a.0,
+    "default sleep both, bar 0.05: 16/4 slide=" + to_string(s16a.0) + " asleep=" + to_string(s16a.3)
+      + " | 10/4 slide=" + to_string(s16c.0) + " asleep=" + to_string(s16c.3));
+  fails += check("the 10/4 slide is where the sleep rule froze a transient, not an equilibrium",
+    s16d.0 < s16c.0 && !s16d.3 && s16c.3,
+    "16 boxes at 10/4: sleep 0.01/0.01 slide=" + to_string(s16d.0) + " asleep=" + to_string(s16d.3)
+      + " | sleep default slide=" + to_string(s16c.0) + " asleep=" + to_string(s16c.3));
+  fails += check("the 10/4 slide grows with stack height",
+    s6a.0 < s10a.0 && s10a.0 < s16c.0,
+    "10/4 default sleep: 6 boxes slide=" + to_string(s6a.0) + " 10 boxes slide=" + to_string(s10a.0)
+      + " 16 boxes slide=" + to_string(s16c.0));
+
   // 7-10. twenty and twenty-four boxes used to be past what this solver held at EITHER iteration
   // count: the pile was thrown out of the world (bodies 85 to 206 units away), not merely slid.
   // That defect stopped reproducing with adaptive per-island iterations, and these four were the
   // red test the header above asks for: 20 boxes now end 9.97 from the origin asleep at both
-  // counts (slides 0.281 and 0.214), 24 boxes end 13.96 and 13.95 asleep (slides 0.121 and 0.328).
-  // So the assertion is the defect read backwards - inside the world, not toppled, asleep - and
-  // the measured slide stays in the detail line.
+  // counts, 24 boxes end 13.96 and 13.95 asleep. THE SLIDES IN THIS PARAGRAPH ARE SNAPSHOTS, NOT
+  // CONSTANTS: on 903c4289 at 10/4 and 16/8 they read 0.064340 and 0.028955 for twenty boxes and
+  // 0.135517 and 0.066671 for twenty-four, where an earlier tree read 0.281/0.214 and 0.121/0.328.
+  // They move because the sleep rule freezes a settling transient (see rows 11-13), so the rows
+  // assert the 1.0 bound and the asleep flag and print the slide; nothing here asserts a value.
+  // So the assertion is the defect read backwards - inside the world, not toppled, asleep.
   let s20a = run_stack(20, 10, 4, steps);
   fails += check("stack 20 stays in the world and sleeps at 10/4", s20a.4 < 50.0 && glmath::abs(s20a.0) < 1.0 && s20a.3 && glmath::abs(s20a.2) < 0.1, detail("10/4", s20a));
   let s20b = run_stack(20, 16, 8, steps);
