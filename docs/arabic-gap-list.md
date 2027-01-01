@@ -7,15 +7,19 @@ Everything else is a decision with its date, or evidence of absence in the appen
 ## What this list does not cover
 
 This list is about shaping on a face: what our shaper does with a string and a font's own tables. It
-does not say which face a screen is drawn with, at what resolution, or whether the bitmap path was
-taken - and those three are what he pointed at when he said «الخط». Two of them are elsewhere:
+does not say which face a screen is drawn with, at what resolution, whether the bitmap path was
+taken, or what a line's height is. Each of those is elsewhere:
 
 - **which face is drawn, and whether the bitmap was taken** - `docs/AI-GUIDE.md`: the `kitdraw::draw`
-  paragraph (box text - titles, list rows, button labels, status lines - is still the 5x7 bitmap font
-  at scale 2, `compiler/stdruu/kitdraw.ruu:45`) and the `font::` / `gfxtext` section above it, where
-  `gfxtext::loaded()` reports whether a face is loaded at all.
+  paragraph (it draws with the table the app applied - `kittext::apply` stores it and `draw_label_with`
+  draws with it - and the 5x7 bitmap is only the FALLBACK, reached when no table has been applied, the
+  table is the bitmap one, the chosen face did not parse, or px <= 0) and the `font::` / `gfxtext`
+  section above it, where `gfxtext::loaded()` reports whether a face is loaded at all.
 - **at what resolution** - `docs/RATIO-GAPS.md`, the device-pixel-ratio matrix and the gaps it
   declares.
+- **leading and spacing** - the kit's, not the shaper's: a paragraph that reads crowded is the kit's
+  line height rather than anything the shaper did, and it is measured with the kit's type tokens
+  (`lh_title`, `lh_body`) and the kit's leading test, not here.
 
 Naming the boundary is what keeps the rest of this list credible: every entry below is measured with a
 face actually loaded, and a program that never loads one draws none of it - it draws the bitmap font,
