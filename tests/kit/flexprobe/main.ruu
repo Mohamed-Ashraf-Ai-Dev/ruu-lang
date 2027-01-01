@@ -1,0 +1,46 @@
+import kit;
+import kittext;
+import kitfaces;
+import font_plex;
+import font_data;
+
+fn row_at(W: int64, label_fill: bool, m: &kittext::Metrics) -> int64 {
+  var row = kit::box_row(8, kit::pad2(12, 12));
+  row.main_size = kit::fixed(W);
+  row.cross_size = kit::hug();
+  var label = kit::leaf("قايمة البيت", kit::hug(), kit::hug());
+  if label_fill { label.main_size = kit::fill(1); label.min_w = 60; }
+  var num = kit::leaf("12,450.75", kit::hug(), kit::hug());
+  num.main_size = kit::fixed(90);
+  kit::add(&mut row, label);
+  kit::add(&mut row, num);
+  kittext::layout(&mut row, W, 200, m);
+  kittext::apply(&mut row, m);
+  var out: int64 = 0;
+  var i: uint64 = 0;
+  while i < row.children.len() {
+    let c = &row.children[i];
+    if c.rect.x < row.rect.x { out += 1; }
+    if c.rect.x + c.rect.w > row.rect.x + row.rect.w { out += 1; }
+    i += 1;
+  }
+  print("W=" + to_string(W) + " label_fill=" + to_string(label_fill) + " label_w=" + to_string(row.children[0].rect.w)
+    + " num_w=" + to_string(row.children[1].rect.w) + " outside=" + to_string(out) + " overflows=" + to_string(kit::overflows(&row)));
+  return out;
+}
+
+fn main() {
+  let plex = font_plex::font_b64();
+  let amiri = font_data::font_b64();
+  var titles: Vec<string> = Vec::new();
+  titles.push("Taps so far");
+  let empty = kit::box_col(0, kit::pad(0));
+  let fk = kitfaces::build2(plex, amiri, &empty, &empty, &titles, 54, 45, 0, 0);
+  var out: int64 = 0;
+  out += row_at(360, false, &fk.m);
+  out += row_at(360, true, &fk.m);
+  out += row_at(240, false, &fk.m);
+  out += row_at(240, true, &fk.m);
+  out += row_at(120, true, &fk.m);
+  print("total_outside=" + to_string(out));
+}
