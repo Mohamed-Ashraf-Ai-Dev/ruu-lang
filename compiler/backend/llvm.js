@@ -3259,6 +3259,51 @@ function freshStringReturn(g, fnDecl, depth = 0) {
   return ok;
 }
 
+// DOES EVERY PATH OF THIS CALLEE HAND BACK A RESULT WHOSE PAYLOAD THE CALLEE BUILT? The table
+// FRESH_RESULT_RETURNS answers that for two stdlib callees and says in its own comment that it claims
+// nothing about the payload, so a user callee needs the body walk - and the walk already exists one
+// function up. This is freshStringReturn's traversal with the leaf test moved ONE LEVEL IN: every
+// return must be `core::ok(<expr>)`, and <expr> must be fresh. Same cycle set, same cache, same depth
+// cap, same refusals (extern, async, method, requires/ensures), same tail-as-a-return rule. Nothing
+// about the traversal is new; only what it accepts at the bottom.
+function freshResultPayloadReturn(g, fnDecl, depth = 0) {
+  if (!fnDecl || depth > 6) return false;
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
+  g._frpBusy ??= new Set();
+  g._frpCache ??= new Map();
+  if (g._frpBusy.has(fnDecl)) return false; // a call cycle: not cleared, and not assumed either
+  if (g._frpCache.has(fnDecl)) return g._frpCache.get(fnDecl);
+  g._frpBusy.add(fnDecl);
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return; // a nested body's returns are its own
+    if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
+  let ok = rets.length > 0;
+  for (const r of rets) {
+    let e = r;
+    while (e && (e.type === 'Paren' || e.type === 'Cast')) e = e.expr ?? e.value;
+    if (!e || e.type !== 'Call' || e.callee?.type !== 'Path' || !Array.isArray(e.callee.segments)
+      || e.callee.segments.join('::') !== 'core::ok' || (e.args ?? []).length !== 1) { ok = false; break; }
+    if (!freshStringValue(g, fnDecl, e.args[0], depth)) { ok = false; break; }
+  }
+  g._frpBusy.delete(fnDecl);
+  g._frpCache.set(fnDecl, ok);
+  return ok;
+}
+
 // One return value: does this expression hand the caller a block built here?
 // True when `fnDecl` is an extern "js" fn whose result is a string or a bytes. THE HOST BUILDS THAT
 // BLOCK IN THE PROGRAM'S OWN HEAP and keeps nothing: putStr and putBytes allocate with the program's
@@ -10940,7 +10985,14 @@ class FnGen {
           // A value a block, a branch or a cloned callee handed over is already this binding's. The
           // mark is only ever set where the value really owns its blocks (a deep clone, a last-use
           // read of a local that owns one, an if whose branches both do), so taking it is a move.
-          const takesOwned = !!v0.ownsClone;
+          // A VALUE THIS EXPRESSION BUILT IS TAKEN, NOT CLONED. `v0.fresh` is the emitter's own mark that
+          // the initialiser allocated the block (the Try emitter sets it when the callee's body walk
+          // proves it built the payload), so cloning here would orphan the block it just built - the
+          // same defect the freshStructCall and clonedCall arms above exist for, one kind of value
+          // further on. Measured before this line: a `?`-bound string read 2.00 blocks an iteration
+          // while the direct form read flat, because the clone made `v.text !== v0.text` and
+          // v.freshLet false, so the block-end free was never armed.
+          const takesOwned = !!v0.ownsClone || !!v0.fresh;
           v = (this.movedFieldLets?.has(s) || this.elemBorrowLets?.has(s)) ? v0
             : (freshStructCall || clonedCall || takesOwned ? v0 : this.maybeClone(v0));
           if (s.varOwnFields) v.varOwnFields = s.varOwnFields;
@@ -10951,6 +11003,7 @@ class FnGen {
           const declTy = s.ty ? this.g.resolveSyntax(s.ty, this.subst) : null;
           if (declTy) v = this.coerceForTarget(v, declTy, s.init);
           // the very pointer the initializer allocated, untouched by clone or coercion
+          if (process.env.RUU_LDBG && s.init?.type === 'Try') process.stderr.write(`LDBG ${s.name} v0.fresh=${!!v0.fresh} sameText=${v.text === v0.text} lty=${v.lty} takesOwned=${takesOwned}\n`);
           v.freshLet = !!v0.fresh && v.text === v0.text && v.lty === 'ptr';
           v.freshVecLet = (v.text === v0.text || (!!v0.aliased && isVecTy(v0.ty) && v.text !== v0.text)) && v.lty === 'ptr';
         } else {
@@ -12863,8 +12916,24 @@ FnGen.prototype.exprInner = function (e) {
         this.br(joinB);
         this.startBlock(joinB);
         const out = new V(lty, r, typeName(pt), pt);
-        // The payload came out of a block this call built, so it is the binding's to free.
-        out.fresh = !!v.fresh;
+        // A `?` OVER A CALL WHOSE CALLEE BUILT THE PAYLOAD hands back a FRESH payload, and that is the
+        // only case in which this expression owns what it yields. The callee is asked through the body
+        // walk, not through a name: freshResultReturn is a two-row table of stdlib callees whose own
+        // comment says it claims nothing about the payload. When the walk cannot prove it, the payload
+        // stays non-fresh and nothing frees it - the direction that leaks, not the one that frees a
+        // block the callee still owns.
+        let payloadBuilt = false;
+        if (e.operand?.type === 'Call' && e.operand.callee?.type === 'Path' && Array.isArray(e.operand.callee.segments)
+          && e.operand.callee.segments.length === 1) {
+          const fn = this.g.fnByName?.get(e.operand.callee.segments[0]);
+          payloadBuilt = !!(fn && freshResultPayloadReturn(this.g, fn));
+        }
+        // The payload came out of a block this call built, so it is the binding's to free - and "this
+        // call built it" is the CALLEE'S BODY WALK, not the wrapper's freshness. The wrapper and the
+        // payload are two blocks: freshResultReturn (:3876) answers for the wrapper from a two-row
+        // table of stdlib callees and says in its own comment that it claims nothing about the payload,
+        // so on `v.fresh` alone a user callee's payload was never owned and never freed.
+        out.fresh = !!v.fresh || payloadBuilt;
         return out;
       }
       if (!v.ty || v.ty.k !== 'opt' || v.lty !== 'ptr') throw new UnsupportedByBackend('llvm', e, '? on this value is not in the llvm backend yet');
