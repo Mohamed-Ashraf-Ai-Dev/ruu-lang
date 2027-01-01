@@ -158,6 +158,15 @@ class Loader {
   variants() {
     const out = [];
     for (const v of [this.surface, this.backend]) if (v && !out.includes(v)) out.push(v);
+    // AN INTERPRETED BUILD READS THE NATIVE SEAM WHEN IT HAS NONE OF ITS OWN. `ruu check`, `ruu run`
+    // and `ruu test` execute in the interpreter, which has no framebuffer and no host. Before the
+    // seam split a gfx program read the one llvm implementation with a note; after it there are
+    // three implementations and none of them is the interpreter's, so every `ruu check` of a gfx
+    // program became E0403 "names no backend" and five documentation blocks that the compiler is
+    // supposed to accept stopped compiling. A check is a static check of the program that will be
+    // built, so it reads the native seam; running a gfx program in the interpreter still cannot
+    // draw, which was already true.
+    if (this.backend === 'interpreted' && !out.includes('llvm')) out.push('llvm');
     return out;
   }
 
