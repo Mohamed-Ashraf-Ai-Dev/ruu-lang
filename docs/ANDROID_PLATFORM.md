@@ -1342,6 +1342,14 @@ that reads at its own pace sees each share once. The body is escaped with `%` (n
 itself), and `channel::unesc` undoes it, which is the same escaping the rest of the channel protocol
 uses.
 
+The location watch has one trap of its own. The first fix a listener delivers after `loc_watch` is
+usually the provider's cached position, which the platform hands to a newly registered listener before
+any real update arrives: it is a correct coordinate about a place the device may have left an hour
+ago. It is not an error and it is not a missing value, so nothing about it looks wrong. The fix
+carries its age in `Fix.age_ms`, field 5 of the `loc.txt` line, and a program that needs a fresh
+position must read that field rather than trusting the first fix. Measured on an emulator: the first
+fix after `loc_watch` was Alexandria while every fix pushed in that run was Cairo.
+
 ### A callback whose type is a class: call state, and who is calling
 
     channel::call_watch(id) -> Result<string>   start the watch; "watching <state> numbers=<0|1>"
