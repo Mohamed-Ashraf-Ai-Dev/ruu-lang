@@ -1,0 +1,292 @@
+// A stroke is only right if its area is the area the geometry says it is, and if its joints and caps
+// are the shapes they are named after. Each check below can fail for a different reason:
+//
+//  1. a straight line with butt caps covers length x width, exactly - a wrong width or a cap that
+//     leaks shows up here first;
+//  2. round caps add a half disc at each end and square caps add a half square: two shapes that differ
+//     from each other and from the butt line by a number I can write down;
+//  3. a closed rectangle covers its perimeter band, corners counted once - a joint that double-counts
+//     or a joint that leaves a gap both move this number;
+//  4. miter, round and bevel joints cover three different amounts, in a known order, on the same
+//     rectangle: miter the most, bevel the least, round between them;
+//  5. a polyline that doubles back over itself covers the band once, with no hole where its two passes
+//     overlap - the one way a nonzero union of pieces can go wrong;
+//  6. a single point under a round cap is a disc of the stroke's radius.
+//
+// Coverage is summed from the pixels, not counted, so a half-covered edge pixel counts as half.
+import gfx;
+import gfxpath;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
+extern "C" fn ruu_gfx_swap();
+
+// Sum of coverage in a region, in 1/255 of a pixel. The background is 250 grey and a pixel at coverage
+// c over it comes out at 250 - 250*c/255, so dividing that back out is what makes this an area
+// measurement rather than a measurement of the blend's own rounding.
+fn region_cover(c: &gfx::Canvas, x0: int32, y0: int32, x1: int32, y1: int32) -> int64 {
+  var sum: int64 = 0;
+  var y = y0;
+  while y < y1 {
+    var x = x0;
+    while x < x1 {
+      let r = gfx::red(gfx::px_get(c, x, y) as uint32) as int64;
+      if r < 250 { sum += (250 - r) * 255 / 250; }
+      x += 1;
+    }
+    y += 1;
+  }
+  return sum;
+}
+
+fn near(got: int64, want: int64, permille: int64) -> bool {
+  let d = got - want;
+  if d < 0 { if -d * 1000 > want * permille { return false; } return true; }
+  if d * 1000 > want * permille { return false; }
+  return true;
+}
+
+fn main() {
+  let W: int32 = 640;
+  let H: int32 = 480;
+  var fail: int64 = 0;
+  let bg = gfx::rgb(250, 250, 250);
+  let ink = gfx::rgb(0, 0, 0);
+  var c = gfx::new_canvas(W, H);
+  gfx::clear(&mut c, bg);
+  // what an empty pixel of this canvas actually reads back as, so "is this pixel inked" is a
+  // comparison against the canvas rather than against a guess about how rgb() packs its bytes
+  let empty = gfx::px_get(&c, 5, 5);
+
+  // 1. a straight line, width 8, butt caps
+  var ln = gfxpath::new();
+  gfxpath::move_to(&mut ln, 40, 100);
+  gfxpath::line_to(&mut ln, 240, 100);
+  gfx::clear(&mut c, bg);
+  gfxpath::stroke(&mut c, &ln, 8, "miter", "butt", ink);
+  let a_butt = region_cover(&c, 20, 80, 260, 120);
+  let want_butt: int64 = 200 * 8 * 255;
+  print("butt_line_cover=" + to_string(a_butt) + " want=" + to_string(want_butt) + " err_permille=" + to_string((a_butt - want_butt) * 1000 / want_butt));
+  if !near(a_butt, want_butt, 5) { print("FAIL a butt-capped line does not cover length x width"); fail += 1; }
+
+  // 2. the same line with round and with square caps
+  gfx::clear(&mut c, bg);
+  gfxpath::stroke(&mut c, &ln, 8, "miter", "round", ink);
+  let a_round = region_cover(&c, 20, 80, 260, 120);
+  // 1600 + one disc of radius 4 = 1600 + 50.27
+  let want_round: int64 = (1600 * 255) + 50 * 255;
+  print("round_cap_cover=" + to_string(a_round) + " want_about=" + to_string(want_round) + " minus_butt=" + to_string((a_round - a_butt) / 255));
+  if !near(a_round, want_round, 10) { print("FAIL round caps do not add one disc"); fail += 1; }
+  gfx::clear(&mut c, bg);
+  gfxpath::stroke(&mut c, &ln, 8, "miter", "square", ink);
+  let a_square = region_cover(&c, 20, 80, 260, 120);
+  let want_square: int64 = 208 * 8 * 255;
+  print("square_cap_cover=" + to_string(a_square) + " want=" + to_string(want_square) + " err_permille=" + to_string((a_square - want_square) * 1000 / want_square));
+  if !near(a_square, want_square, 5) { print("FAIL square caps do not extend the line by half a width at each end"); fail += 1; }
+
+  // 3 and 4. a closed rectangle at width 4, with each joint in turn
+  var box = gfxpath::new();
+  gfxpath::move_to(&mut box, 60, 200);
+  gfxpath::line_to(&mut box, 260, 200);
+  gfxpath::line_to(&mut box, 260, 320);
+  gfxpath::line_to(&mut box, 60, 320);
+  gfxpath::close(&mut box);
+  // The band between the outer and the inner rectangle: (204*124) - (196*116) = 2560, which is also
+  // perimeter x width because a miter joint fills each corner square exactly once. A bevel cuts one
+  // 2x2 triangle out of each of the four corners (8 px), and a round joint cuts a quarter disc of
+  // radius 2 instead (3.14 px), so the three joints have three different areas and a known order.
+  let want_box: int64 = 2560 * 255;
+  gfx::clear(&mut c, bg);
+  gfxpath::stroke(&mut c, &box, 4, "miter", "butt", ink);
+  let a_miter = region_cover(&c, 40, 180, 280, 340);
+  gfx::clear(&mut c, bg);
+  gfxpath::stroke(&mut c, &box, 4, "round", "butt", ink);
+  let a_rj = region_cover(&c, 40, 180, 280, 340);
+  gfx::clear(&mut c, bg);
+  gfxpath::stroke(&mut c, &box, 4, "bevel", "butt", ink);
+  let a_bevel = region_cover(&c, 40, 180, 280, 340);
+  print("rect_miter_cover=" + to_string(a_miter) + " round=" + to_string(a_rj) + " bevel=" + to_string(a_bevel) + " want_miter=" + to_string(want_box));
+  if !near(a_miter, want_box, 5) { print("FAIL a closed rectangle does not cover its perimeter band"); fail += 1; }
+  if a_rj >= a_miter { print("FAIL a round joint covers as much as a miter, which it cannot: it cuts the corner"); fail += 1; }
+  if a_bevel >= a_rj { print("FAIL a bevel covers as much as a round joint, which it cannot: it cuts more"); fail += 1; }
+  // the corner a miter fills and a bevel does not: the outer corner pixel itself
+  gfx::clear(&mut c, bg);
+  gfxpath::stroke(&mut c, &box, 4, "miter", "butt", ink);
+  let corner_miter = gfx::px_get(&c, 261, 198);
+  gfx::clear(&mut c, bg);
+  gfxpath::stroke(&mut c, &box, 4, "bevel", "butt", ink);
+  let corner_bevel = gfx::px_get(&c, 261, 198);
+  print("outer_corner_px miter=" + to_string(corner_miter as uint32) + " bevel=" + to_string(corner_bevel as uint32));
+  if corner_miter == empty { print("FAIL the miter joint leaves the outer corner empty"); fail += 1; }
+  if corner_bevel != empty { print("FAIL the bevel joint fills the outer corner the miter is for"); fail += 1; }
+
+  // 5. a polyline that doubles back over itself: no hole where the two passes overlap
+  var spike = gfxpath::new();
+  gfxpath::move_to(&mut spike, 40, 400);
+  gfxpath::line_to(&mut spike, 200, 400);
+  gfxpath::line_to(&mut spike, 40, 400);
+  gfx::clear(&mut c, bg);
+  gfxpath::stroke(&mut c, &spike, 8, "miter", "butt", ink);
+  let a_spike = region_cover(&c, 20, 380, 220, 420);
+  let want_spike: int64 = 160 * 8 * 255;
+  let mid = gfx::px_get(&c, 120, 400);
+  print("doubled_back_cover=" + to_string(a_spike) + " want=" + to_string(want_spike) + " middle_px=" + to_string(mid as uint32));
+  if !near(a_spike, want_spike, 10) { print("FAIL a doubled-back polyline does not cover its band once"); fail += 1; }
+  if mid == empty { print("FAIL the doubled-back polyline has a hole in the middle"); fail += 1; }
+
+  // 6. one point under a round cap is a disc
+  var dot = gfxpath::new();
+  gfxpath::move_to(&mut dot, 500, 400);
+  gfx::clear(&mut c, bg);
+  gfxpath::stroke(&mut c, &dot, 16, "miter", "round", ink);
+  let a_dot = region_cover(&c, 470, 370, 530, 430);
+  // radius 8: 201.06 px
+  let want_dot: int64 = 201 * 255;
+  print("single_point_disc_cover=" + to_string(a_dot) + " want_about=" + to_string(want_dot));
+  if !near(a_dot, want_dot, 30) { print("FAIL a single point under a round cap is not a disc of the stroke's radius"); fail += 1; }
+
+  // 7. a curve cut into many short segments: every point along it must be inked. This is the check
+  // that a stroke is not combed, and it is the one that fails when the filler's per-row tables are
+  // too small for a shape made of many small contours - the fractional cells past the limit are
+  // dropped and the band comes out striped with background showing through.
+  var curve = gfxpath::new();
+  gfxpath::move_to(&mut curve, 60, 300);
+  gfxpath::quad_to(&mut curve, 180, 200, 300, 300);
+  gfx::clear(&mut c, bg);
+  gfxpath::stroke(&mut c, &curve, 6, "miter", "butt", ink);
+  var gaps: int64 = 0;
+  var samples: int64 = 0;
+  var t: int64 = 1;
+  while t < 64 {
+    // the same quadratic the path was built from, evaluated here independently
+    let u = 64 - t;
+    let qx = (u * u * 60 + 2 * u * t * 180 + t * t * 300) / 4096;
+    let qy = (u * u * 300 + 2 * u * t * 200 + t * t * 300) / 4096;
+    let px = gfx::px_get(&c, qx as int32, qy as int32);
+    if px == empty { gaps += 1; }
+    samples += 1;
+    t += 1;
+  }
+  print("curve_samples=" + to_string(samples) + " background_pixels_on_the_curve=" + to_string(gaps));
+  if gaps != 0 { print("FAIL a stroked curve has background showing through it"); fail += 1; }
+
+  // WHAT IT COSTS, on a canvas the size of a phone. A stroke is an outline plus one fill, so the
+  // number to know is what a screen of them adds to a frame: twelve outlines - a card, three rules, a
+  // curve, a chart line and six small ones - and the same twelve shapes filled, as the floor.
+  let PW: int32 = 1080;
+  let PH: int32 = 2400;
+  var big = gfx::new_canvas(PW, PH);
+  var screen = gfxpath::new();
+  // the card
+  gfxpath::move_to(&mut screen, 60, 200);
+  gfxpath::line_to(&mut screen, 1020, 200);
+  gfxpath::line_to(&mut screen, 1020, 700);
+  gfxpath::line_to(&mut screen, 60, 700);
+  gfxpath::close(&mut screen);
+  // three rules
+  var r: int64 = 0;
+  while r < 3 {
+    gfxpath::move_to(&mut screen, 80, 800 + r * 60);
+    gfxpath::line_to(&mut screen, 1000, 800 + r * 60);
+    r += 1;
+  }
+  // a curve
+  gfxpath::move_to(&mut screen, 80, 1200);
+  gfxpath::quad_to(&mut screen, 540, 1000, 1000, 1200);
+  // a chart line of 40 segments
+  gfxpath::move_to(&mut screen, 80, 1500);
+  var cj: int64 = 0;
+  while cj < 40 {
+    gfxpath::line_to(&mut screen, 80 + cj * 23, 1500 + ((cj * 97) % 180) - 90);
+    cj += 1;
+  }
+  // six small boxes
+  var sb: int64 = 0;
+  while sb < 6 {
+    let bx = 100 + sb * 160;
+    gfxpath::move_to(&mut screen, bx, 1900);
+    gfxpath::line_to(&mut screen, bx + 120, 1900);
+    gfxpath::line_to(&mut screen, bx + 120, 2020);
+    gfxpath::line_to(&mut screen, bx, 2020);
+    gfxpath::close(&mut screen);
+    sb += 1;
+  }
+  let col2 = gfx::rgb(20, 90, 200);
+  gfx::clear(&mut big, bg);
+  let t0 = os::monotonic_ms();
+  var fr: int64 = 0;
+  while fr < 5 { gfxpath::stroke(&mut big, &screen, 4, "miter", "butt", col2); fr += 1; }
+  let s5 = os::monotonic_ms() - t0;
+  gfx::clear(&mut big, bg);
+  let t1 = os::monotonic_ms();
+  fr = 0;
+  while fr < 5 { gfxpath::fill(&mut big, &screen, col2, "nonzero"); fr += 1; }
+  let f5 = os::monotonic_ms() - t1;
+  print("screen_12_strokes_5_frames_ms=" + to_string(s5) + " per_frame_ms=" + to_string(s5 / 5)
+    + " same_12_shapes_filled_5_frames_ms=" + to_string(f5) + " per_frame_ms=" + to_string(f5 / 5));
+  // and a screen that is what a screen actually has: a card outline, a rule and a curve
+  var small = gfxpath::new();
+  gfxpath::move_to(&mut small, 60, 200);
+  gfxpath::line_to(&mut small, 1020, 200);
+  gfxpath::line_to(&mut small, 1020, 700);
+  gfxpath::line_to(&mut small, 60, 700);
+  gfxpath::close(&mut small);
+  gfxpath::move_to(&mut small, 80, 800);
+  gfxpath::line_to(&mut small, 1000, 800);
+  gfxpath::move_to(&mut small, 80, 900);
+  gfxpath::quad_to(&mut small, 540, 780, 1000, 900);
+  gfx::clear(&mut big, bg);
+  let t2 = os::monotonic_ms();
+  fr = 0;
+  while fr < 20 { gfxpath::stroke(&mut big, &small, 3, "round", "butt", col2); fr += 1; }
+  let s20 = os::monotonic_ms() - t2;
+  print("three_stroke_screen_20_frames_ms=" + to_string(s20) + " per_frame_ms=" + to_string(s20 / 20)
+    + " per_stroke_ms=" + to_string(s20 / 60));
+
+  // a picture, for eyes rather than numbers
+  gfx::clear(&mut c, bg);
+  gfxpath::stroke(&mut c, &box, 4, "miter", "butt", gfx::rgb(20, 90, 200));
+  gfxpath::stroke(&mut c, &ln, 8, "round", "round", gfx::rgb(200, 40, 60));
+  var zig = gfxpath::new();
+  gfxpath::move_to(&mut zig, 340, 60);
+  gfxpath::line_to(&mut zig, 400, 140);
+  gfxpath::line_to(&mut zig, 460, 60);
+  gfxpath::line_to(&mut zig, 520, 140);
+  gfxpath::line_to(&mut zig, 580, 60);
+  gfxpath::stroke(&mut c, &zig, 10, "round", "round", gfx::rgb(20, 120, 90));
+  var arc = gfxpath::new();
+  gfxpath::move_to(&mut arc, 340, 400);
+  gfxpath::quad_to(&mut arc, 460, 300, 580, 400);
+  gfxpath::stroke(&mut c, &arc, 3, "miter", "butt", gfx::rgb(120, 60, 160));
+  // a five-point star, walked as the ten points of the outline rather than as a self-crossing
+  // pentagram, so the picture shows a stroked star and not a tangle
+  var star = gfxpath::new();
+  var sp: int64 = 0;
+  while sp < 10 {
+    // angles of the five outer and five inner points, in degrees from -90, taken round a circle
+    let deg = -90 + sp * 36;
+    var r_out: int64 = 46;
+    if sp % 2 == 1 { r_out = 19; }
+    // sine and cosine in 1/4096, from a table of the ten angles this loop can produce
+    var cxv: int64 = 0;
+    var cyv: int64 = 0;
+    if deg == -90 { cxv = 0; cyv = -4096; }
+    if deg == -54 { cxv = 2408; cyv = -3314; }
+    if deg == -18 { cxv = 3896; cyv = -1266; }
+    if deg == 18 { cxv = 3896; cyv = 1266; }
+    if deg == 54 { cxv = 2408; cyv = 3314; }
+    if deg == 90 { cxv = 0; cyv = 4096; }
+    if deg == 126 { cxv = -2408; cyv = 3314; }
+    if deg == 162 { cxv = -3896; cyv = 1266; }
+    if deg == 198 { cxv = -3896; cyv = -1266; }
+    if deg == 234 { cxv = -2408; cyv = -3314; }
+    let sx2 = 120 + cxv * r_out / 4096;
+    let sy2 = 430 + cyv * r_out / 4096;
+    if sp == 0 { gfxpath::move_to(&mut star, sx2, sy2); } else { gfxpath::line_to(&mut star, sx2, sy2); }
+    sp += 1;
+  }
+  gfxpath::close(&mut star);
+  gfxpath::stroke(&mut c, &star, 3, "miter", "butt", gfx::rgb(0, 0, 0));
+  match fs::write_text("out/stroke.ppm", gfx::ppm(&c)) { Ok(_) => { } Err(e) => { print("ppm_failed=" + e.code); } }
+  unsafe { ruu_gfx_blit_rect(0, 0, W as int64, H as int64); ruu_gfx_swap(); }
+  print("fails=" + to_string(fail));
+}
