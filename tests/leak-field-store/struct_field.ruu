@@ -1,0 +1,28 @@
+// A store of a struct VALUE into a struct field replaces a block nothing frees.
+//
+// `b.rect = Rect { ... }` allocates the new Rect (32 B: four int64, no owned fields) and never
+// releases the Rect the field held before it. One live block per store, measured: n=2,000 reads
+// 2,015 blocks / 68,594 B live and n=4,000 reads 4,015 / 132,594, a delta of exactly n. The sibling
+// fixtures here (mut_param, same_block) cover the same rule for a VEC field, where the replaced list
+// is freed; a struct-valued field is not covered by it.
+//
+// The allocation itself is the representation, not waste: a struct value is a heap block in the IR
+// (the store emits ruu_rt_alloc(32), four stores, then the pointer into the field), so making the
+// store not allocate would mean by-value structs, which is a different and much larger change.
+// What is missing is the free of the replaced block.
+// usage: struct_field <n>   (needs --cap=args)
+import kit;
+
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  var b = kit::box_col(0, kit::pad(0));
+  var i: int64 = 0;
+  while i < n {
+    b.rect = kit::Rect { x: i, y: 0, w: 8, h: 8 };
+    i = i + 1;
+  }
+  // touched so nothing above can be optimised away, and asserted by the reader of the output
+  print("done struct-field {n} {b.rect.x}");
+  return core::ok(());
+}

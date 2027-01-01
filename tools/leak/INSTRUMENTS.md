@@ -8,6 +8,13 @@ Those three tuple-container commits are not on main: they are the head of PR #13
 
 **`RUU_SITE_INSTR=1` (emitter site counters).** The backend gives every emitted `ruu_rt_alloc` (and the Vec allocators) a site id, increments the site's counter on allocation, and decrements it when the block is dropped at a site the free pass recognised. At exit it prints one line per site: `SITELIVE <id> total=<allocations> live=<allocated minus dropped>`.
 
+**The line comes from the IR itself.** With the flag on, every emitted instruction carries its
+statement's line and file as a trailing IR comment (`; L533@kittext.ruu`) — the LLVM parser drops
+comments, so the artifact is the same code — and the site table prints that line beside the id. That
+is what turns "72 blocks a frame in kit::layout_into" into "kit.ruu:439, the `nat` Vec". A debug
+artifact's DWARF covers the C runtime and not the Ruu frames, so addr2line on a Ruu frame answers
+`??:?`; this is the only instrument in the tree that names a Ruu line for an allocation.
+
 It counts **only the blocks the emitter allocates through `ruu_rt_alloc` and friends** — struct blocks, tuple blocks, Vec blocks and buffers. It cannot see a string's character buffer, because the runtime allocates that itself.
 
 **`tools/leak/mtrack_live.c`, preloaded.** Wraps `malloc`/`calloc`/`realloc`/`free`, tracks every live pointer in a hash table, and at exit prints `LIVE total=<blocks> bytes=<bytes>` plus one line per size bucket (`LIVE size=0 count=6000` means 6,000 live blocks smaller than 16 bytes; `size=99999` is the 4096-byte bucket).
@@ -59,6 +66,8 @@ lines while the failure lines, the ones a reader most needs to recognise, went u
 | `mtrack_site.c` | `SITE TOTAL cnt=<n> bytes=<n>` | the sum over every site |
 | `dfree.c` | `DOUBLE FREE ` | a block freed twice, with the pointer |
 | `RUU_SITE_INSTR` | `SITELIVE <id> total=<n> live=<n>` | one line per emitted allocation site |
+| `RUU_SITE_INSTR` | `S <id> <allocations> <line> <fileid>` | one line per emitted allocation site, with the SOURCE LINE and file of the statement that emitted it (0 when the site is in a generated helper, which has no statement) |
+| `RUU_SITE_INSTR` | `F <fileid> <name>` | the file table the site rows index into, printed first |
 | `RUU_SITE_INSTR` | `SITEINSTR lost=` | inserts the table had to drop; anything but zero makes every live number a lower bound |
 | `RUU_SITE_INSTR` | `SITEINSTR table rows=` | the table's own resident cost, printed last in each dump |
 | `RUU_SITE_INSTR` | `SITEINSTR grow-failed cap=` | the table could not grow: a named error and a non-zero exit |
