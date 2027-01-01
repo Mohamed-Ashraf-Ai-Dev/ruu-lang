@@ -18,8 +18,9 @@
 // four sub-scanlines a row and the horizontal coverage of each span is exact, so an edge at any angle
 // gets the coverage it actually covers rather than a yes or a no.
 //
-// WHAT THIS IS NOT YET. Stroking: no caps, no joins, no dashes. A stroke on top of a wrong fill tells
-// you nothing, so the fill came first. The fill blends one pixel at a time through plot(), which is
+// Stroking is here too: stroke() turns the path into its outline - quads for the segments, wedges for
+// the joints, caps for the open ends - and fills that once under nonzero, so a stroke anti-aliases by
+// the same rule a filled shape does. What is still missing is dashes. The fill blends one pixel at a time through plot(), which is
 // correct and not yet fast; the mask-row writer in the shim is where that goes next.
 import gfx;
 import colls;
@@ -37,10 +38,11 @@ pub struct Path {
   pub cx: int64,           // current point, 1/256 px
   pub cy: int64,
   pub open: bool,
+  pub closed: Vec<bool>,  // per subpath: close() was called on it, so a stroke joins instead of capping
 }
 
 pub fn new() -> Path {
-  return Path { xs: Vec::new(), ys: Vec::new(), starts: Vec::new(), cx: 0, cy: 0, open: false };
+  return Path { xs: Vec::new(), ys: Vec::new(), starts: Vec::new(), cx: 0, cy: 0, open: false, closed: Vec::new() };
 }
 
 fn push_pt(p: &mut Path, x: int64, y: int64) {
@@ -53,6 +55,7 @@ fn push_pt(p: &mut Path, x: int64, y: int64) {
 // Starts a new subpath. A fill closes it; a stroke will not.
 pub fn move_to(p: &mut Path, x: int64, y: int64) {
   p.starts.push(p.xs.len() as int64);
+  p.closed.push(false);
   push_pt(p, x * 256, y * 256);
   p.open = true;
 }
@@ -68,6 +71,7 @@ pub fn close(p: &mut Path) {
   p.cx = p.xs[s as uint64];
   p.cy = p.ys[s as uint64];
   p.open = false;
+  p.closed[p.closed.len() - 1] = true;
 }
 
 fn abs64(v: int64) -> int64 { if v < 0 { return -v; } return v; }
@@ -459,4 +463,323 @@ pub fn fill(c: &mut gfx::Canvas, p: &Path, color: uint32, fill_rule: string) {
     }
     y += 1;
   }
+}
+// ---- stroking -----------------------------------------------------------------------------------
+//
+// A stroke is not a second rasterizer. It is an outline, built here and handed to the fill above:
+// every segment becomes a quad, every joint a wedge, every open end a cap, and the whole set is filled
+// once under nonzero. That is why a stroke anti-aliases by exactly the rule a filled shape does, and
+// why two pieces of the outline overlapping cannot double-blend - the fill blends one coverage mask,
+// not one polygon at a time.
+//
+//   gfxpath::stroke(&mut c, &p, 4, "round", "butt", gfx::rgb(20, 90, 200));
+//
+// `width` is whole pixels. `join` is "miter", "round" or "bevel"; `cap` is "butt", "round" or
+// "square"; anything else is read as miter and butt. A closed subpath has no caps and joins all the
+// way round. A one-point subpath draws a dot only under the round cap.
+
+// A round joint or cap is a fan of chords. One step of 15 degrees, in 1/4096: cos 3957, sin 1060.
+// The chord of a 15 degree step never strays more than 0.3 per cent of the radius inside the arc,
+// which is a fortieth of a pixel on a stroke eight pixels wide.
+const ROT_C: int64 = 3957;
+const ROT_S: int64 = 1060;
+const MAXSTEPS: int64 = 24;
+
+fn isqrt(v: int64) -> int64 {
+  if v <= 0 { return 0; }
+  var x = v;
+  var y = (x + 1) / 2;
+  while y < x { x = y; y = (x + v / x) / 2; }
+  return x;
+}
+
+fn rot15(x: int64, y: int64) -> int64 {
+  // returns the rotated x; the caller keeps the pair together through rot_x/rot_y
+  return (x * ROT_C - y * ROT_S) / 4096;
+}
+
+fn rot15y(x: int64, y: int64) -> int64 {
+  return (x * ROT_S + y * ROT_C) / 4096;
+}
+
+fn rot15b(x: int64, y: int64) -> int64 {
+  return (x * ROT_C + y * ROT_S) / 4096;
+}
+
+fn rot15by(x: int64, y: int64) -> int64 {
+  return (-x * ROT_S + y * ROT_C) / 4096;
+}
+
+// Appends one closed contour, forced to positive winding so that two overlapping pieces add their
+// windings instead of cancelling. Without this a polyline that doubles back over itself punches a hole
+// where its two passes overlap, which is the one way a nonzero union can go wrong.
+fn add_contour(dst: &mut Path, xs: &Vec<int64>, ys: &Vec<int64>) {
+  let n = xs.len();
+  if n < 3 { return; }
+  var area: int64 = 0;
+  var i: uint64 = 0;
+  while i < n {
+    let j = (i + 1) % n;
+    area += xs[i] * ys[j] - xs[j] * ys[i];
+    i += 1;
+  }
+  dst.starts.push(dst.xs.len() as int64);
+  dst.closed.push(true);
+  if area >= 0 {
+    var k: uint64 = 0;
+    while k < n { dst.xs.push(xs[k]); dst.ys.push(ys[k]); k += 1; }
+  } else {
+    var k = n;
+    while k > 0 { k -= 1; dst.xs.push(xs[k]); dst.ys.push(ys[k]); }
+  }
+}
+
+fn emit3(dst: &mut Path, xs: &mut Vec<int64>, ys: &mut Vec<int64>,
+         x1: int64, y1: int64, x2: int64, y2: int64, x3: int64, y3: int64) {
+  xs.clear(); ys.clear();
+  xs.push(x1); ys.push(y1);
+  xs.push(x2); ys.push(y2);
+  xs.push(x3); ys.push(y3);
+  add_contour(dst, xs, ys);
+}
+
+fn emit4(dst: &mut Path, xs: &mut Vec<int64>, ys: &mut Vec<int64>,
+         x1: int64, y1: int64, x2: int64, y2: int64, x3: int64, y3: int64, x4: int64, y4: int64) {
+  xs.clear(); ys.clear();
+  xs.push(x1); ys.push(y1);
+  xs.push(x2); ys.push(y2);
+  xs.push(x3); ys.push(y3);
+  xs.push(x4); ys.push(y4);
+  add_contour(dst, xs, ys);
+}
+
+struct Dir { nx: int64, ny: int64, dx: int64, dy: int64, len: int64 }
+
+fn dir_of(x0: int64, y0: int64, x1: int64, y1: int64, hw: int64) -> Dir {
+  let dx = x1 - x0;
+  let dy = y1 - y0;
+  let len = isqrt(dx * dx + dy * dy);
+  if len == 0 { return Dir { nx: 0, ny: 0, dx: 0, dy: 0, len: 0 }; }
+  return Dir { nx: -dy * hw / len, ny: dx * hw / len, dx: dx, dy: dy, len: len };
+}
+
+// A round joint is ONE contour, not a fan of triangles: the vertex, then the arc from u round to w,
+// then back to the vertex. One contour a joint instead of thirteen keeps the fill's per-row tables -
+// 64 fractional cells, 128 crossings - far away from their limits, and a fan of triangles at a disc's
+// radius put them over: the fractional cells of the radial edges were dropped and the disc came out
+// nine per cent short with its inside mottled.
+fn arc_pie(dst: &mut Path, xs: &mut Vec<int64>, ys: &mut Vec<int64>,
+           vx: int64, vy: int64, ux: int64, uy: int64, wx: int64, wy: int64) {
+  xs.clear(); ys.clear();
+  xs.push(vx); ys.push(vy);
+  xs.push(vx + ux); ys.push(vy + uy);
+  // WHICH WAY ROUND IS THE CROSS PRODUCT, NOT A DOT PRODUCT. Two offsets at a shallow joint are
+  // nearly parallel, and "does one step move towards w" is then decided by a difference of two numbers
+  // that are almost equal - the sign flips at random and the arc sweeps the long way round, which puts
+  // a tooth of ink outside the band at every shallow joint. The cross product of the two offsets has
+  // the same sign as the turn at any angle, so the sweep is always the short way.
+  let plus = ux * wy - uy * wx > 0;
+  let near = (ux * ux + uy * uy) * 99 / 100;
+  var px = ux;
+  var py = uy;
+  var step: int64 = 0;
+  while step < MAXSTEPS {
+    var qx = rot15(px, py);
+    var qy = rot15y(px, py);
+    if !plus { qx = rot15b(px, py); qy = rot15by(px, py); }
+    if qx * wx + qy * wy >= near { break; }
+    xs.push(vx + qx); ys.push(vy + qy);
+    px = qx;
+    py = qy;
+    step += 1;
+  }
+  xs.push(vx + wx); ys.push(vy + wy);
+  add_contour(dst, xs, ys);
+}
+
+// A half disc from u round to -u, on the side the guide points at: twelve steps of 15 degrees.
+fn cap_pie(dst: &mut Path, xs: &mut Vec<int64>, ys: &mut Vec<int64>,
+           vx: int64, vy: int64, ux: int64, uy: int64, gx: int64, gy: int64) {
+  xs.clear(); ys.clear();
+  xs.push(vx); ys.push(vy);
+  xs.push(vx + ux); ys.push(vy + uy);
+  let plus = ux * gy - uy * gx > 0;
+  var px = ux;
+  var py = uy;
+  var step: int64 = 0;
+  while step < 12 {
+    var qx = rot15(px, py);
+    var qy = rot15y(px, py);
+    if !plus { qx = rot15b(px, py); qy = rot15by(px, py); }
+    xs.push(vx + qx); ys.push(vy + qy);
+    px = qx;
+    py = qy;
+    step += 1;
+  }
+  xs.push(vx - ux); ys.push(vy - uy);
+  add_contour(dst, xs, ys);
+}
+
+// A whole disc as one contour of 24 points, for a single point under a round cap.
+fn disc_pie(dst: &mut Path, xs: &mut Vec<int64>, ys: &mut Vec<int64>, vx: int64, vy: int64, r: int64) {
+  xs.clear(); ys.clear();
+  var px = r;
+  var py: int64 = 0;
+  var i: int64 = 0;
+  while i < 24 {
+    xs.push(vx + px); ys.push(vy + py);
+    let qx = rot15(px, py);
+    let qy = rot15y(px, py);
+    px = qx;
+    py = qy;
+    i += 1;
+  }
+  add_contour(dst, xs, ys);
+}
+
+// The outline of `p` at `width`, filled under nonzero.
+pub fn stroke(c: &mut gfx::Canvas, p: &Path, width: int64, join: string, cap: string, color: uint32) {
+  if width <= 0 { return; }
+  let hw = width * 128;
+  let round_join = join == "round";
+  let bevel = join == "bevel";
+  let round_cap = cap == "round";
+  let square_cap = cap == "square";
+  var out = new();
+  var xs: Vec<int64> = Vec::new();
+  var ys: Vec<int64> = Vec::new();
+  var s: uint64 = 0;
+  while s < p.starts.len() {
+    let a = p.starts[s];
+    var b: int64 = p.xs.len() as int64;
+    if s + 1 < p.starts.len() { b = p.starts[s + 1]; }
+    let n = b - a;
+    let shut = p.closed[s];
+    if n == 1 && round_cap {
+      disc_pie(&mut out, &mut xs, &mut ys, p.xs[a as uint64], p.ys[a as uint64], hw);
+    }
+    if n >= 2 {
+      var nseg = n - 1;
+      if shut { nseg = n; }
+      // one quad per segment
+      var i: int64 = 0;
+      while i < nseg {
+        let i0 = (a + i) as uint64;
+        var i1 = a + i + 1;
+        if i1 >= b { i1 = a; }
+        let iu = i1 as uint64;
+        let d = dir_of(p.xs[i0], p.ys[i0], p.xs[iu], p.ys[iu], hw);
+        if d.len > 0 {
+          emit4(&mut out, &mut xs, &mut ys,
+            p.xs[i0] + d.nx, p.ys[i0] + d.ny,
+            p.xs[iu] + d.nx, p.ys[iu] + d.ny,
+            p.xs[iu] - d.nx, p.ys[iu] - d.ny,
+            p.xs[i0] - d.nx, p.ys[i0] - d.ny);
+        }
+        i += 1;
+      }
+      // one wedge per joint
+      var njoint = n - 2;
+      if shut { njoint = n; }
+      var j: int64 = 0;
+      while j < njoint {
+        // indices inside this subpath, wrapping at its end for a closed one
+        var kvi = j + 1;
+        if kvi >= n { kvi = kvi - n; }
+        var kpi = j;
+        var kni = j + 2;
+        if kni >= n { kni = kni - n; }
+        let vi = (a + kvi) as uint64;
+        let pi = (a + kpi) as uint64;
+        let ni = (a + kni) as uint64;
+        let da = dir_of(p.xs[pi], p.ys[pi], p.xs[vi], p.ys[vi], hw);
+        let db = dir_of(p.xs[vi], p.ys[vi], p.xs[ni], p.ys[ni], hw);
+        if da.len > 0 && db.len > 0 {
+          let cross = da.dx * db.dy - da.dy * db.dx;
+          if cross == 0 {
+            if da.dx * db.dx + da.dy * db.dy < 0 && round_join {
+              // a reversal: the two passes lie on top of each other, and a round joint caps the turn
+              arc_pie(&mut out, &mut xs, &mut ys, p.xs[vi], p.ys[vi], da.nx, da.ny, -da.nx, -da.ny);
+            }
+          } else {
+            var sgn: int64 = 1;
+            if cross > 0 { sgn = -1; }
+            let oax = sgn * da.nx;
+            let oay = sgn * da.ny;
+            let obx = sgn * db.nx;
+            let oby = sgn * db.ny;
+            var did: int64 = 0;
+            if round_join {
+              arc_pie(&mut out, &mut xs, &mut ys, p.xs[vi], p.ys[vi], oax, oay, obx, oby);
+              did = 1;
+            }
+            if did == 0 && !bevel {
+              // miter: the bisector reaches hw / cos(half the turn) from the vertex
+              let bx2 = oax + obx;
+              let by2 = oay + oby;
+              let l2 = isqrt(bx2 * bx2 + by2 * by2);
+              var ok: int64 = 0;
+              if l2 > 0 {
+                let reach = 2 * hw * hw / l2;
+                if reach <= 4 * hw {
+                  let mx = p.xs[vi] + bx2 * (2 * hw * hw) / (l2 * l2);
+                  let my = p.ys[vi] + by2 * (2 * hw * hw) / (l2 * l2);
+                  emit4(&mut out, &mut xs, &mut ys,
+                    p.xs[vi] + oax, p.ys[vi] + oay, mx, my,
+                    p.xs[vi] + obx, p.ys[vi] + oby, p.xs[vi], p.ys[vi]);
+                  ok = 1;
+                }
+              }
+              if ok == 0 {
+                emit3(&mut out, &mut xs, &mut ys,
+                  p.xs[vi] + oax, p.ys[vi] + oay, p.xs[vi] + obx, p.ys[vi] + oby, p.xs[vi], p.ys[vi]);
+              }
+            }
+            if did == 0 && bevel {
+              emit3(&mut out, &mut xs, &mut ys,
+                p.xs[vi] + oax, p.ys[vi] + oay, p.xs[vi] + obx, p.ys[vi] + oby, p.xs[vi], p.ys[vi]);
+            }
+          }
+        }
+        j += 1;
+      }
+      // caps, on an open subpath only
+      if !shut {
+        let d0 = dir_of(p.xs[a as uint64], p.ys[a as uint64], p.xs[(a + 1) as uint64], p.ys[(a + 1) as uint64], hw);
+        let dn = dir_of(p.xs[(b - 2) as uint64], p.ys[(b - 2) as uint64], p.xs[(b - 1) as uint64], p.ys[(b - 1) as uint64], hw);
+        let sx = p.xs[a as uint64];
+        let sy = p.ys[a as uint64];
+        let ex = p.xs[(b - 1) as uint64];
+        let ey = p.ys[(b - 1) as uint64];
+        if d0.len > 0 {
+          if round_cap {
+            cap_pie(&mut out, &mut xs, &mut ys, sx, sy, d0.nx, d0.ny, -d0.dx, -d0.dy);
+          }
+          if square_cap {
+            let ext = hw;
+            let ux = d0.dx * ext / d0.len;
+            let uy = d0.dy * ext / d0.len;
+            emit4(&mut out, &mut xs, &mut ys,
+              sx + d0.nx, sy + d0.ny, sx - d0.nx, sy - d0.ny,
+              sx - d0.nx - ux, sy - d0.ny - uy, sx + d0.nx - ux, sy + d0.ny - uy);
+          }
+        }
+        if dn.len > 0 {
+          if round_cap {
+            cap_pie(&mut out, &mut xs, &mut ys, ex, ey, dn.nx, dn.ny, dn.dx, dn.dy);
+          }
+          if square_cap {
+            let ext = hw;
+            let ux = dn.dx * ext / dn.len;
+            let uy = dn.dy * ext / dn.len;
+            emit4(&mut out, &mut xs, &mut ys,
+              ex + dn.nx, ey + dn.ny, ex - dn.nx, ey - dn.ny,
+              ex - dn.nx + ux, ey - dn.ny + uy, ex + dn.nx + ux, ey + dn.ny + uy);
+          }
+        }
+      }
+    }
+    s += 1;
+  }
+  if out.xs.len() > 0 { fill(c, &out, color, "nonzero"); }
 }
