@@ -76,9 +76,15 @@ const FILE_CEILING_MS = FILE_CEILING_S * 1000;
 
 let totalTests = 0;
 let totalFails = 0;
+let totalPasses = 0;
+let totalSkips = 0;
 const timedOut = [];
 const incomplete = [];
 const leftover = [];
+// Files that ran and skipped EVERY test in them. Not failures - a backend that is not installed is
+// a legitimate reason to skip - but they are counted and named, because a file that ran nothing
+// must not be read as a file that passed.
+const nothingRan = [];
 
 // Kill every group this file created and wait, bounded, for them to be empty. The file's own group
 // was created here (the child is spawned detached), so -pgid is a group this runner owns; the browser
@@ -168,8 +174,20 @@ function runOne(file) {
       }
       const tests = tail.match(/^# tests (\d+)$/m);
       const fails = tail.match(/^# fail (\d+)$/m);
+      // A SKIPPED TEST AND A PASSING TEST PRINTED THE SAME WORD, and the count that told them apart was
+      // in the child's own summary and dropped by this reader. tests/agg_alias_borrow_kept.test.js sat
+      // green on main for exactly this reason: the lane it ran in had no llvm backend, its test called
+      // t.skip, node printed "# pass 0 / # skipped 1", and this line printed "ok <file> - 1 tests,
+      // 0 fail" - the same line a file that ran and passed prints. It went red only when a lane change
+      // moved it to a lane where the backend existed, and that was the first time it had ever run.
+      // A word is not a count, so the counts are read here and printed below.
+      const passes = tail.match(/^# pass (\d+)$/m);
+      const skips = tail.match(/^# skipped (\d+)$/m);
+      const num = (m) => (m ? Number(m[1]) : null);
       if (tests) totalTests += Number(tests[1]);
       if (fails) totalFails += Number(fails[1]);
+      if (passes) totalPasses += Number(passes[1]);
+      if (skips) totalSkips += Number(skips[1]);
       const complete = code === 0 && tests !== null && fails !== null && fails[1] === '0';
       // A FILE THAT DECLARED NO TESTS IS NOT A FILE THAT PASSED. `# tests 0` with `# fail 0` and exit 0
       // satisfies every other condition here, so it used to print "ok <file> - 0 tests, 0 fail" - a
@@ -185,8 +203,19 @@ function runOne(file) {
       const subtests = [...tail.matchAll(/^# Subtest: (.+)$/gm)].map((m) => m[1].trim());
       const onlyTheFile = subtests.length === 1 && (subtests[0] === file || subtests[0] === basename(file));
       const empty = complete && (tests[1] === '0' || onlyTheFile);
-      if (complete && !empty) {
-        process.stdout.write(`RUU-RUN: ok ${file} - ${tests[1]} tests, 0 fail, ${secs}s\n`);
+      // EVERY TEST SKIPPED IS ITS OWN OUTCOME, not an "ok". A file whose backend was missing ran
+      // nothing, and the lane should still be green - skipping is legitimate - but the line must say
+      // so, and the lane summary must count it, or the next person reads a green lane as coverage.
+      const allSkipped = complete && !empty && num(skips) !== null && num(skips) === Number(tests[1]);
+      const tally = `${tests[1]} tests, ${num(passes) ?? '?'} passed, ${num(skips) ?? '?'} skipped, ${num(fails) ?? '?'} fail`;
+      if (complete && !empty && !allSkipped) {
+        process.stdout.write(`RUU-RUN: ok ${file} - ${tally}, ${secs}s\n`);
+      } else if (allSkipped) {
+        nothingRan.push(file);
+        process.stdout.write(
+          `RUU-RUN: NOTHING RAN ${file} - ${tally}, ${secs}s. Every test in this file skipped, so it ` +
+            `exercised nothing and this is not a pass for that file.\n`,
+        );
       } else if (empty) {
         incomplete.push(file);
         process.stdout.write(
@@ -217,11 +246,15 @@ for (const f of files) {
 }
 
 if (timedOut.length === 0 && incomplete.length === 0 && leftover.length === 0) {
-  process.stdout.write(`RUU-RUN: COMPLETE - ${totalTests} tests, 0 fail, ${files.length} files asked\n`);
+  process.stdout.write(
+    `RUU-RUN: COMPLETE - ${totalTests} tests: ${totalPasses} passed, ${totalSkips} skipped, ${totalFails} fail, ` +
+      `${files.length} files asked${nothingRan.length ? `, ${nothingRan.length} file(s) ran nothing (${nothingRan.join(', ')})` : ''}\n`,
+  );
   process.exit(0);
 }
 process.stdout.write(
-  `RUU-RUN: INCOMPLETE - ${totalTests} tests, ${totalFails} fail, ${files.length} files asked; ` +
+  `RUU-RUN: INCOMPLETE - ${totalTests} tests: ${totalPasses} passed, ${totalSkips} skipped, ${totalFails} fail, ` +
+    `${files.length} files asked${nothingRan.length ? `, ${nothingRan.length} file(s) ran nothing (${nothingRan.join(', ')})` : ''}; ` +
     `${timedOut.length} timed out${timedOut.length ? ` (${timedOut.join(', ')})` : ''}, ` +
     `${incomplete.length} did not complete${incomplete.length ? ` (${incomplete.join(', ')})` : ''}, ` +
     `${leftover.length} left a browser group alive${leftover.length ? ` (${leftover.join(', ')})` : ''}. ` +
