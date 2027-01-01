@@ -6,15 +6,32 @@ the end of a statement is freed instead of stranded", it was true of a let bindi
 as a statement about every path - so a Result in a loop leaked 1.00 block / 16.0 B a call for as long
 as nobody asked the question. This file asks it of every such line.
 
-**Tree: 2894b4a0** (`2894b4a02d8abba08f617e9511d2a22f9fdefbeb`), `compiler/backend/llvm.js`, 26264
-lines. Every line number below is a line on that tree. 0016's net edits all sit past line 22490, so
-none of these numbers move when it lands.
+**Line numbers: tree 2894b4a0** (`2894b4a02d8abba08f617e9511d2a22f9fdefbeb`), `compiler/backend/llvm.js`,
+26264 lines. Every line number below is a line on THAT tree, not on the tree you are reading. The map
+keys on the sentence, so a stale number is a reading aid and not an identity - and the count below is
+re-derived per tree rather than carried.
 
-## How to re-enumerate, and why the count is 111 and not 83
+## How to re-enumerate, and why the count is not the 83 in 305df60f
 
 The set is produced by `tools/free-claims.mjs`, which is in this commit. Its predicate is one
 regular expression over `//` comment lines, printed by `node tools/free-claims.mjs --print-predicate`.
-On this tree it yields **111 candidate lines**.
+On tree 2894b4a0 it yielded **111 candidate lines**. On 1d10fb15c (`1d10fb15c55ebc88d53a2d82e193c2d88ff85e31`)
+it yields **129**, and **128** after the change that deleted `onlyFieldReads` - that comment carried one
+matching line, and the entry that keyed on it went with it.
+
+AND THE MAP DOES NOT CHECK CLEAN ON THIS TREE, which is stated here rather than discovered:
+`node tools/free-claims.mjs --check docs/FREE-CLAIMS.md` on 1d10fb15c reports
+`FAIL: 128 candidates, 110 judged, 126 unjudged, 108 stale`. The stale ones are not a regression from
+this change - the map was written at 2894b4a0 and every line number moved since - but a reader who runs
+the check deserves to know before they conclude the map is maintained. Re-keying it is its own piece of
+work and is not attempted here.
+
+AN ENTRY KEYED ON COMMENT TEXT FAILS OPEN. The map's identity is a sentence, and another change can
+delete the sentence: when that happened here the entry did not go red, it simply stopped referring to
+anything, and the only reason it was noticed is that the same change was reading this file. A map whose
+key can be deleted by the thing it describes needs either a check that every key still resolves on the
+tree, or a key that cannot vanish. `tools/free-claims.mjs` has `--print-predicate` and no write mode, so
+this file is maintained by hand; that is its own defect and it is recorded rather than fixed here.
 
 The 83 quoted in 305df60f's commit message came from an ad-hoc grep whose exact pattern was not
 recorded, and it cannot be reproduced: the comment lines matching "the word free" number 256, the
@@ -174,9 +191,6 @@ unfalsifiable, and each one carries the fixture that would settle it.
 - **L1810 SOUND** - the counted capture free the emitter drops
   claim: "the free is flushed. It is counted rather than thrown because these programs run today and turning"
   only path? NO. The harness assertion it promises exists: tests/leak_struct_fields.test.js:265 requires the count to be zero under RUU_LEAK_AUDIT=1. Its 2026-12-08 number names no fixture path, which is recorded in FINDINGS rather than here.
-- **L1923 SOUND** - a struct local whose every mention is a field read
-  claim: "borrowed, captured or reassigned - the block can be freed at the end of the block. Field reads"
-  only path? NO. onlyFieldReads is the sentence's implementation.
 - **L1974 SOUND** - a nested struct field reached through the outer field
   claim: "nested struct field. A nested struct's own fields are freed by the same walk, so the reads that"
   only path? NO. The path array below is the sentence's implementation.
