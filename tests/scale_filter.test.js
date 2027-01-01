@@ -125,7 +125,7 @@ test('blit_scaled_filtered is a bilinear interpolation in linear light, per pixe
 test('the mutation the rule must catch: mixing encoded taps instead of light is rejected', () => {
   const mod = join(dir, 'gpu-mutated');
   cpSync(join(root, 'engine/gpu'), mod, { recursive: true });
-  const gfx = join(mod, 'gfx.llvm.ruu');
+  const gfx = join(mod, 'gfx.ruu');
   const src = readFileSync(gfx, 'utf8');
   const from = '  let l = ((lin_of[c00] as int64) * w00 + (lin_of[c10] as int64) * w10 + (lin_of[c01] as int64) * w01 + (lin_of[c11] as int64) * w11 + 32512) / 65025;\n  return enc_of[(l >> 4) as uint64];';
   assert.equal(src.split(from).length - 1, 1, 'bilin_channel is still the body this mutation targets');

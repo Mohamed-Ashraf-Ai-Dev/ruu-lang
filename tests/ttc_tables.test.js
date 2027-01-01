@@ -150,7 +150,7 @@ function run() {
       ['compiler/stdruu/gsub.ruu', 'gsub.ruu'],
       ['compiler/stdruu/joining_data.ruu', 'joining_data.ruu'],
       ['compiler/stdruu/paths.ruu', 'paths.ruu'],
-      ['engine/gpu/gfx.llvm.ruu', 'gfx.llvm.ruu']]) {
+      ['engine/gpu/gfx.ruu', 'gfx.ruu']]) {
       copyFileSync(join(root, src), join(d, dst));
     }
     writeFileSync(join(d, 'ruu.json'), JSON.stringify({ name: 'ttc_tables', version: '0.1.0', entry: 'prog.ruu' }));

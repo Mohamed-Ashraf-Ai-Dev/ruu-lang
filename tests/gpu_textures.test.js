@@ -22,8 +22,13 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dir = mkdtempSync(join(tmpdir(), 'ruu-tex4-'));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
+// ONE MODULE ROOT, AND IT IS engine/gpu. This test used to pass examples/gfx as a second root
+// because that is where a gfx module lived; the seam split gave engine/gpu its own neutral
+// engine/gpu/gfx.ruu, so passing both makes the name 'gfx' resolve twice and the build refuses with
+// E0402 before anything runs. examples/gfx/gfx.ruu is an older 1,076-line fork of the rasterizer that
+// the examples in that directory still build against by entry directory; it is not needed here.
 test('four textures are live at once and each draws its own pixels', opts, () => {
-  const b = spawnSync('node', [join(root, 'bin', 'ruu.js'), 'build', join(root, 'examples/gpu/tex4_check.ruu'), '--backend=llvm', `--link=${shim}`, `--module-root=${join(root, 'engine/gpu')}`, `--module-root=${join(root, 'examples/gfx')}`, `--out=${join(dir, 'tex4')}`], {
+  const b = spawnSync('node', [join(root, 'bin', 'ruu.js'), 'build', join(root, 'examples/gpu/tex4_check.ruu'), '--backend=llvm', `--link=${shim}`, `--module-root=${join(root, 'engine/gpu')}`, `--out=${join(dir, 'tex4')}`], {
     env: { ...process.env, RUU_ZIG: zig },
     encoding: 'utf8',
   });

@@ -79,7 +79,7 @@ test('the mutation the assertions must catch: nearest-centre sampling is rejecte
   const mod = join(dir, 'gpu-mutated');
   const cp = spawnSync('cp', ['-r', join(root, 'engine/gpu'), mod], { encoding: 'utf8' });
   assert.equal(cp.status, 0, cp.stderr);
-  const gfx = join(mod, 'gfx.llvm.ruu');
+  const gfx = join(mod, 'gfx.ruu');
   const src = readFileSync(gfx, 'utf8');
   const from = '    let syy = sy + (j * sh) / dh;';
   assert.equal(src.split(from).length - 1, 1, 'the row rule is still the one this mutation targets');

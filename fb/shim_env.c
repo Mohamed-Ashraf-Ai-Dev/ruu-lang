@@ -242,6 +242,23 @@ static int64_t ruu_gfx_blit_rect_impl(int64_t x, int64_t y, int64_t dw, int64_t 
     }
   }
   // Written to a temp file and renamed, so a dump is never half a file when the run is killed.
+  //
+  // FB_DUMP_RGBA writes a PAM (P7) with four channels instead of a PPM's three, because the PPM cannot
+  // carry ALPHA and a gate that compares PPMs therefore cannot see an alpha defect at all. A present
+  // that wrote alpha 254 instead of 255 passed both of this project's seam gates until this existed.
+  if (getenv("FB_DUMP_RGBA")) {
+    const char* dp = getenv("SHIM_FB_DUMP_PATH");
+    const char* path = dp && *dp ? dp : "/tmp/fb_dump.pam";
+    char tmp[512];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE* f = fopen(tmp, "wb");
+    if (f) {
+      fprintf(f, "P7\nWIDTH %lld\nHEIGHT %lld\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", (long long)s_sw, (long long)s_sh);
+      fwrite(s_surf, 1, (size_t)(s_sw * s_sh * 4), f);
+      fclose(f);
+      rename(tmp, path);
+    }
+  }
   if (getenv("FB_DUMP")) {
     // SHIM_FB_DUMP_PATH lets a test (or a parallel run) dump somewhere other than the shared
     // /tmp/fb_dump.ppm, so two runs never race for one file.

@@ -21,7 +21,7 @@
 // holds pixels back (a browser canvas that batches into an ImageData) would otherwise return from
 // a draw with the text still in a buffer, and the symptom is text that sometimes does not appear.
 //
-// Implementations live with the surface they draw into: gfx::Canvas in engine/gpu/gfx.llvm.ruu, the
+// Implementations live with the surface they draw into: gfx::Canvas in engine/gpu/gfx.ruu, the
 // browser canvas in compiler/stdruu/canvas.ruu, and a recording sink in the tests, which is how the
 // same shaped output is proved to reach two different surfaces unchanged.
 pub trait PixelSink {
@@ -83,7 +83,7 @@ impl PixelSink for NullSink {
   fn flush(&mut self) {}
 }
 
-// ---- the 5x7 bitmap, moved here from gfx.llvm.ruu -----------------------------------------------
+// ---- the 5x7 bitmap, moved here from gfx.ruu -----------------------------------------------
 // It lived in the llvm canvas, which made the fallback an llvm privilege: a wasm build could not
 // draw it because it could not import the module that owned the data. The data is the same; what
 // changed is that it draws through any sink.

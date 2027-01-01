@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
-// The rounded-rect fill of the graphics kit (engine/gpu/gfx.llvm.ruu), on the host
+// The rounded-rect fill of the graphics kit (engine/gpu/gfx.ruu), on the host
 // framebuffer shim: one 66x66 r33 box at (10, 10) on a 1080x2400 canvas, drawn
 // 2000 times. The C bench beside this file draws the same shape with the same
 // arithmetic; bench/rr_fill/run.mjs compares the two images by sha256 and reports

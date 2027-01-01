@@ -63,7 +63,7 @@ const SEAM = new Set([
 // with only the pixel seam written by hand. That is the real answer, and it is a change with its
 // own performance question (it deletes engine/gpu's fast paths), so it is not done here.
 const PER_FILE = {
-  'engine/gpu/gfx.llvm.ruu': new Set([
+  'engine/gpu/gfx.ruu': new Set([
     'fill_rect', 'round_rect_dist', 'fill_round_rect', 'stroke_round_rect',
     'charset', 'font', 'blur_region', 'shadow_round_rect',
     'rr_scan', 'inside_round_rect', 'fill_round_rect_buf', 'blur_buf', 'shadow_build',
@@ -119,7 +119,7 @@ const REF = 'examples/gfx/gfx.ruu';
 
 test('the rasterizer has exactly four copies, and a fifth one has to be a decision', () => {
   assert.deepEqual(FILES, [
-    'engine/gpu/gfx.llvm.ruu',
+    'engine/gpu/gfx.ruu',
     'examples/demo/kitweb/gfx.canvas.ruu',
     'examples/gfx/gfx.ruu',
     'examples/gfx/gfx_fb.ruu',

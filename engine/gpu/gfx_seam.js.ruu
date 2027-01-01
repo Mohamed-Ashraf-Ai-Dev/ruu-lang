@@ -1,0 +1,21 @@
+// The web seam: the same nine functions as host functions (compiler/backend/gfx_host.js), reached
+// with extern "js" - the js backend binds them on globalThis.ruuHost and wasm_host.js turns the same
+// names into wasm imports, so one host implementation serves both web backends.
+extern "js" fn gfx_fb_init(w: int64, h: int64) -> int64;
+pub fn fb_init(w: int64, h: int64) -> int64 { unsafe { gfx_fb_init(w, h) } }
+extern "js" fn gfx_fb_new_canvas(w: int64, h: int64) -> int64;
+pub fn fb_new_canvas(w: int64, h: int64) -> int64 { unsafe { gfx_fb_new_canvas(w, h) } }
+extern "js" fn gfx_fb_use(id: int64);
+pub fn fb_use(id: int64) { unsafe { gfx_fb_use(id) } }
+extern "js" fn gfx_fb_fill(v: int64);
+pub fn fb_fill(v: int64) { unsafe { gfx_fb_fill(v) } }
+extern "js" fn gfx_fb_get(x: int64, y: int64) -> int64;
+pub fn fb_get(x: int64, y: int64) -> int64 { unsafe { gfx_fb_get(x, y) } }
+extern "js" fn gfx_fb_set(x: int64, y: int64, v: int64);
+pub fn fb_set(x: int64, y: int64, v: int64) { unsafe { gfx_fb_set(x, y, v) } }
+extern "js" fn gfx_fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
+pub fn fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64) { unsafe { gfx_fb_rect(x, y, w, h, v) } }
+extern "js" fn gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
+pub fn fb_blend_span(x: int64, y: int64, len: int64, v: int64) { unsafe { gfx_fb_blend_span(x, y, len, v) } }
+extern "js" fn gfx_blit_rect_filtered(x: int64, y: int64, w: int64, h: int64, linear: int64) -> int64;
+pub fn blit_rect_filtered(x: int64, y: int64, w: int64, h: int64, linear: int64) -> int64 { unsafe { gfx_blit_rect_filtered(x, y, w, h, linear) } }
