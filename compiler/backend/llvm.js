@@ -4303,6 +4303,13 @@ function onlyPlainReads(name, nodes, argOk = null) {
     // stayed live, 3.00 blocks / 96.00 B a pass, unchanged by the free branch alone.
     else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
       && DECIMAL_VALUE_READS.has(n.callee.segments.join('::')) && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
+    // A NEGATION IS A READ THAT BUILDS A NEW BLOCK. `-p` hands back a fresh decimal (ruu_rt_dec_neg
+    // allocates on every path) and keeps nothing of the operand's, so a local read only as the
+    // operand is still the owner of its own block. Without this clause the decimal free fires for the
+    // NEGATION's binding and not for the operand's: `let p = math::decimal_add(seed, 0d); let m = -p;`
+    // freed m and leaked p, 1.00 block / 32.00 B a call - and the row read that as the negation
+    // leaking, when the block that stayed was the operand's.
+    else if (n.type === 'Unary' && n.op === '-' && isS(n.operand)) allowed++;
     // A TAG PREDICATE IS A READ, NOT A TRANSFER. core::is_ok / is_err / is_none read one slot of the
     // value and return a bool; they cannot keep the block and cannot hand a pointer out of it, so a
     // local whose only use is one of these is still the block's owner at the end of the block. The
@@ -10979,9 +10986,20 @@ class FnGen {
         // whitelist the callee's own implementation is the proof that the block is new.
         // THE TWO BLOCKS THAT REMAIN ARE THE OPERAND TEMPORARIES the native call materialises, not
         // the result's block; they belong to the argument-temporary family and are not this row.
+        // A NEGATION IS A BLOCK THIS EXPRESSION BUILT TOO, and it was the shape the whitelist missed:
+        // `let m: decimal = -p;` has a Unary init, so it never reached the call test above, and the
+        // block ruu_rt_dec_neg allocated was never freed - 1.00 block / 32.00 B a call even when a
+        // container took the value (2,011 blocks / 68,282 B at n=2,000, 4,011 / 132,282 at 4,000,
+        // measured on 47260bd3). ruu_rt_dec_neg allocates on EVERY path - dec_new for the small case,
+        // dec_make for the big one - and never returns its argument, so the block is this
+        // expression's. The operand is a place read, which is why the negation does not fall under
+        // the argument-box free: nothing is passed to a native that could release it.
+        const decInitFresh = !!s.init && (
+          (s.init.type === 'Call' && s.init.callee?.type === 'Path' && Array.isArray(s.init.callee.segments)
+            && DECIMAL_BLOCK_NATIVES.has(s.init.callee.segments.join('::')))
+          || (s.init.type === 'Unary' && s.init.op === '-' && isDecType(s.init.ty)));
         if (s.freeAtEnd && s.init && v.lty === 'ptr' && typeName(v.ty) === 'decimal' && !s.shield
-            && s.init.type === 'Call' && s.init.callee?.type === 'Path' && Array.isArray(s.init.callee.segments)
-            && DECIMAL_BLOCK_NATIVES.has(s.init.callee.segments.join('::'))) this.frees().push({ name: s.name, decBlock: true });
+            && decInitFresh) this.frees().push({ name: s.name, decBlock: true });
         // AN AGGREGATE THE BINDING OWNS. A Result, enum or struct built by this expression is this
         // binding's own block - nothing else holds it - and the reads-only proof behind freeAtEnd is
         // what says no other name can reach it before the binding dies. Strings and bytes take the
