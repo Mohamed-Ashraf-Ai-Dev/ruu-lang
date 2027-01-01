@@ -1315,6 +1315,49 @@ jobs:
   # lists is that set exactly once, and is red unless every lane job succeeded. A cancelled, skipped
   # or failed lane is red here and never green: a run that measured nothing must not read as a pass,
   # and a lane that silently skipped a file is named by file.
+  # THE 32 ASSERTING FIXTURES UNDER tests/game HAD NO GATE AT ALL. Until this job, the directory was
+  # named twice in this file, both times tests/game/physics_bench.ruu, inside a job that runs on
+  # dispatch, the nightly or a [bench] push - so on a pull request not one of those fixtures ran, and
+  # a fixture could sit red there for as long as nobody dispatched. That is the largest single
+  # instance of the class this repository keeps finding: a green that names something it never runs.
+  #
+  # ONE JOB, BOTH HALVES, TWO STEPS. The halves are computed from the measured table in
+  # tests/game_fixtures.test.js and asserted against the tree by its first test, so a fixture cannot
+  # leave the split quietly - the union is checked in the file rather than here. Two steps rather
+  # than two jobs because a red should name the half without a second runner, and because the table's
+  # job is to order the work, not to make the workflow wider.
+  #
+  # TIMEOUT 40 RATHER THAN 20: the four fixtures that do not finish inside 90 s on a quiet box are in
+  # the slow half, and a cap that a slow fixture hits is a red about the cap rather than about the
+  # program. Nothing here is dispatched, nightly or path-filtered: it runs on every push and every
+  # pull request.
+  game-fixtures:
+    name: game fixtures (node 22)
+    needs: [ancestry]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The cheap half first: the table against the tree. If a fixture was added, removed or renamed,
+      # this fails in a second rather than after the slow half has spent ten minutes running.
+      - name: The table and the tree name the same fixtures
+        run: node --test --test-reporter=tap tests/game_fixtures.test.js
+
+      - name: The fast half
+        env:
+          RUU_GAME_HALF: fast
+        run: node --test --test-reporter=tap tests/game_fixtures.test.js
+
+      - name: The slow half
+        env:
+          RUU_GAME_HALF: slow
+        run: node --test --test-reporter=tap tests/game_fixtures.test.js
+
   test:
     name: test (node ${{ matrix.node }})
     # The reporting step below reads this run's jobs and their annotations through the API, which
@@ -1326,7 +1369,7 @@ jobs:
     # pull_request trigger is what makes the entries mean something: before it, nothing could put
     # those jobs on a pull request, so c54ba2a7 removed them as dead reads. A red in one of them on
     # a path-matching pull request now stops a merge; a skipped one does not, and the table says why.
-    needs: [ancestry, test-lanes, workflows, leak-gate, std-differential, kitfont-device, physlab, sdl3]
+    needs: [ancestry, test-lanes, workflows, leak-gate, std-differential, kitfont-device, physlab, sdl3, game-fixtures]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1432,7 +1475,8 @@ jobs:
           # meant to run is how a gate becomes something people route around. Anything else - a
           # failure, a cancellation - is a red, because it means the suite was asked to run and did
           # not finish cleanly.
-          for pair in "kitfont-device:$kit" "physlab:$phys" "sdl3:$sdl"; do
+          game='${{ needs['game-fixtures'].result }}'
+          for pair in "kitfont-device:$kit" "physlab:$phys" "sdl3:$sdl" "game-fixtures:$game"; do
             uname_job="${pair%%:*}"
             ures="${pair##*:}"
             case "$ures" in
