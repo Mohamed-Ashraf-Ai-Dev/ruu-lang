@@ -2,7 +2,7 @@ name: suite walk
 
 # The full suite, one file per invocation, one line per file in the log this job uploads:
 #
-#   FILE <path> <secs>s rc=<rc> RUU-RUN: COMPLETE|INCOMPLETE|NO SUMMARY [skipped=N reason="..."]
+#   FILE <path> <secs>s rc=<rc> RUU-RUN: COMPLETE|INCOMPLETE|NOT JUDGED|NO SUMMARY [skipped=N reason="..."]
 #
 # It exists because the same walk run by hand in one shell is not a record anyone can re-run: it
 # dies with the shell, and the local box paused it every forty minutes. Here it has the toolchain,
@@ -192,6 +192,7 @@ jobs:
           name: suite-walk-${{ github.sha }}-lane${{ matrix.lane }}
           path: |
             ${{ runner.temp }}/suite-walk.log
+            ${{ runner.temp }}/suite-walk.log.json
             ${{ runner.temp }}/suite-walk-logs
           if-no-files-found: warn
 
