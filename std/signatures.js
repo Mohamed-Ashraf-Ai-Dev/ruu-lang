@@ -220,6 +220,7 @@ export const SIGNATURES = {
   'string::is_alphabetic': { params: ['string'], ret: 'bool' },
   'string::is_digit': { params: ['string'], ret: 'bool' },
   'string::is_ascii': { params: ['string'], ret: 'bool' },
+  'string::is_rtl': { params: ['string'], ret: 'bool' },
   'string::is_valid_identifier': { params: ['string'], ret: 'bool' },
   'string::is_numeric_text': { params: ['string'], ret: 'bool' },
   'string::has_control_chars': { params: ['string'], ret: 'bool' },

@@ -1,0 +1,24 @@
+// THE SAME DEFECT WITH A STRUCT-LITERAL RECEIVER, which isolates which half of the proof is missing.
+//
+// struct_field.ruu's receiver comes from a CALL (`var b = kit::box_col(...)`), and
+// fieldVecStorePlan refuses a receiver that is not a struct literal bound in the block, so it could
+// be refusing for that reason alone. This fixture makes the receiver a literal - `var p = P { ... }`
+// - and the store still leaks 1.00 block / 32 B per iteration (2,009 blocks / 68,274 B live at
+// n=2,000, 4,009 / 132,274 at n=4,000). So the proof refuses BEFORE the receiver question is reached:
+// what it cannot build is a plan for a field whose type is a struct rather than a Vec. Two gaps, and
+// this fixture is the one that says which comes first.
+// usage: struct_lit_receiver <n>   (needs --cap=args)
+import kit;
+struct P { pub r: kit::Rect, pub n: int64 }
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  var p = P { r: kit::Rect { x: 0, y: 0, w: 0, h: 0 }, n: 0 };
+  var i: int64 = 0;
+  while i < n {
+    p.r = kit::Rect { x: i, y: 0, w: 8, h: 8 };
+    i = i + 1;
+  }
+  print("done lit-receiver {n} {p.r.x}");
+  return core::ok(());
+}

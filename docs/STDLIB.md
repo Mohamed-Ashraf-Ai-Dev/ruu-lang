@@ -277,6 +277,12 @@ check, so `"99999999999999999999"` is true, and `parse_int` is what finds it too
 exact on every backend and read no locale or Unicode table. They check text; they do not clean it,
 and a `true` is not a proof that the text is safe for any particular use.
 
+The direction of a string: `is_rtl(s)` is true when it holds a strong right-to-left letter -
+Hebrew, Arabic, Syriac, the Arabic supplement and the Arabic presentation forms (1424-1983,
+1872-1919, 64336-65023, 65136-65279). It walks the string's own characters, so it allocates nothing,
+which matters because the kit asks it once per label per frame. `bidi::is_rtl` is the same answer and
+delegates to it.
+
 The pattern and the replacement are both plain text, not patterns: `replace` and
 `replace_all` write the replacement literally (`$&` and `$$` mean themselves in both), and
 `count` counts non-overlapping matches. `replace` and `replace_all` need a non-empty pattern,

@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// THE MEASURING PATH, AS A PROGRAM THE GATE CAN RUN.
+// The row this fixture answers used to be measured by hand against a scene in a scratch directory
+// that nobody can now name, and it carried five owner figures (ttf::gpos_place, shape::codepoints,
+// gpos_apply, ui::tw, gsub::apply_sub) with no source anywhere in the tree. This file is that scene,
+// rebuilt: Arabic leaves laid out by the kit, every frame re-running the whole measuring path -
+// kittext::apply (metrics, shaping, the gpos placement) then kit::layout (ui::tw) then
+// kittext::collect_runs - for the frame count in argv[1].
+// It prints a DENOMINATOR the scene cannot fake: the run count and the summed run width of the last
+// frame. A shaper that returns fewer runs, or the same runs at the wrong advance, changes that line
+// even when every allocation figure stays put, which is what makes the allocation count below it
+// worth reading. It lives in examples/kit-demo-ar because that is where font_data and font_plex are:
+// a fixture that cannot resolve its imports is not a fixture.
+// usage: measure_path <frames>   (needs --cap=args)
+import kit;
+import kittext;
+import kitfont;
+import kitfaces;
+import font_plex;
+import font_data;
+
+fn leaf_text(i: int64) -> string {
+  // Three Arabic phrases of different lengths and shapes, cycled so the scene is not one string
+  // repeated: a metrics cache keyed by text would otherwise measure a lookup instead of a shape.
+  if i % 3 == 0 { return "مرحبا بالعالم"; }
+  if i % 3 == 1 { return "السلام عليكم ورحمة الله"; }
+  return "كتاب";
+}
+
+fn row(i: int64) -> kit::Box {
+  var r = kit::box_row(0, kit::pad2(16, 6));
+  r.main_size = kit::fixed(160);
+  r.cross_size = kit::fixed(56);
+  kit::add(&mut r, kit::leaf(leaf_text(i), kit::hug(), kit::hug()));
+  kit::add(&mut r, kit::leaf("row " + to_string(i), kit::hug(), kit::hug()));
+  return r;
+}
+
+fn main() -> Result<()> {
+  let args = os::args();
+  let frames = string::parse_int(args[0])? as int64;
+  var root = kit::box_col(0, kit::pad(8));
+  root.cross_size = kit::fill(1);
+  var i: int64 = 0;
+  while i < 24 { kit::add(&mut root, row(i)); i = i + 1; }
+  let no_titles: Vec<string> = Vec::new();
+  var fk = kitfaces::build(font_plex::font_b64(), font_data::font_b64(), &root, &no_titles, 75, 54, 84, 63);
+  var runs_n: int64 = 0;
+  var sum_w: int64 = 0;
+  var frame: int64 = 0;
+  while frame < frames {
+    kittext::apply(&mut root, &fk.m);
+    kit::layout(&mut root, 1080, 2400);
+    let runs = kittext::collect_runs(&root);
+    runs_n = runs.len() as int64;
+    var w: int64 = 0;
+    var k: uint64 = 0;
+    while k < runs.len() { w = w + runs[k].w; k += 1; }
+    sum_w = w;
+    frame = frame + 1;
+  }
+  print("done measure-path {frames} runs {runs_n} sum_w {sum_w} ok {fk.ok}");
+  return core::ok(());
+}

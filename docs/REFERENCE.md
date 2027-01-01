@@ -2706,6 +2706,10 @@ Result::Ok(2.34)
 `parse_float`, `format_int`, `compare`, `lines`, and the character classes `is_alphabetic`,
 `is_digit`, `is_alphanumeric`, `is_whitespace`, `is_uppercase`, `is_lowercase` and
 `is_punctuation`. Input checks: `is_ascii`, `is_valid_identifier`, `is_numeric_text`,
+
+Direction: `is_rtl(s)` is true when the string holds a strong right-to-left letter (Hebrew, Arabic,
+Syriac, the Arabic supplement and the Arabic presentation forms). It walks the string in place and
+allocates nothing; `bidi::is_rtl` delegates to it.
 `has_control_chars` and `max_len_ok` (see docs/STDLIB.md for the exact rules).
 
 Indices count code points and ranges are half-open `[start, end)`. `find` and `rfind` return

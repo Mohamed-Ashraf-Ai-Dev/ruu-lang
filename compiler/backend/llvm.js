@@ -424,6 +424,21 @@ function fieldVecStorePlan(g, stmts, idx, wName, asg, curFn) {
   if (!plan && fty && /^Vec<.+>$/.test(String(fty.name ?? '')) && VEC_ELEM_SCALARS.has(String(fty.name).slice(4, -1).trim())) {
     plan = { name: String(fty.name).slice(4, -1).trim(), fields: [], scalarElems: true };
   }
+  // A NAMED STRUCT WITH NO OWNED FIELDS: the field holds a block of scalars - a Rect is four int64 -
+  // so the replaced block is freed whole: no elements, no fields inside it to free first. This is
+  // strictly LESS than the Vec rules above ask, not more: there is nothing inside the block that a
+  // borrow could alias, so after the store the field points at the new block and the old one is
+  // unreachable by construction. THE RESIDUAL, written here rather than in a report: a read of the
+  // freed block would not be seen by any instrument in this tree - there is no page-mprotecting
+  // interposer here - which is why the plan is restricted to a struct whose fields own nothing.
+  if (!plan && fty) {
+    const tn = String(typeName(fty) ?? fty.name ?? '');
+    if (/^[A-Za-z_][A-Za-z0-9_:]*$/.test(tn) && tn !== 'string' && tn !== 'bytes') {
+      let owned = null;
+      try { owned = ownedFieldsOfType(g, tn); } catch { owned = null; }
+      if (owned && owned.length === 0) plan = { name: tn, fields: [], plainBlock: true };
+    }
+  }
   if (!plan) { return null; }
   // Nothing in the block may hand the struct out: a borrow or a bare mention that is not the object
   // of a field would let someone else keep the block this store is about to free.
@@ -499,6 +514,9 @@ function fieldVecStorePlan(g, stmts, idx, wName, asg, curFn) {
     if (hit) { return null; }
   }
   const rhs = asg.value;
+  // A struct literal is a block this statement builds, the same way Vec::new() is: for a plain-block
+  // plan it is the fresh value the free is paired with.
+  if (plan.plainBlock && rhs && rhs.type === 'StructLit') { return plan; }
   if (isFreshVecNewInit(rhs)) { return plan; }
   if (!(rhs && rhs.type === 'Path' && rhs.segments?.length === 1)) { return null; }
   const nm = rhs.segments[0];
@@ -5087,6 +5105,7 @@ const STD_NATIVES = {
   'string::is_alphabetic': { c: 'ruu_std_str_is_alphabetic', args: ['ptr'], ret: 'bool' },
   'string::is_digit': { c: 'ruu_std_str_is_digit', args: ['ptr'], ret: 'bool' },
   'string::is_ascii': { c: 'ruu_std_str_is_ascii', args: ['ptr'], ret: 'bool' },
+  'string::is_rtl': { c: 'ruu_std_str_is_rtl', args: ['ptr'], ret: 'bool' },
   'string::is_valid_identifier': { c: 'ruu_std_str_is_ident', args: ['ptr'], ret: 'bool' },
   'string::is_numeric_text': { c: 'ruu_std_str_is_numtext', args: ['ptr'], ret: 'bool' },
   'string::has_control_chars': { c: 'ruu_std_str_has_ctl', args: ['ptr'], ret: 'bool' },
@@ -5295,6 +5314,17 @@ export default {
 // own counter, bumped just before the call, and print the totals from a global destructor. It
 // answers "which allocation site runs four million times" from the IR itself, with no symbol
 // table, no sampler and no change to the runtime ABI - so it needs no android or wasm branch.
+// WHICH SOURCE LINE, NOT ONLY WHICH SITE. A site id says an allocation happened somewhere in
+// kit::layout_into; it cannot say where, and a debug artifact's DWARF covers the C runtime rather
+// than the Ruu frames (addr2line on a Ruu frame answers ??:?), so a reader stops at the function
+// name. With RUU_SITE_INSTR on, every emitted instruction carries its statement's line as a trailing
+// IR comment - the parser drops comments, so the code is unchanged - and the site table prints that
+// line beside the id. Comments are only added when the instrument is on, so no other artifact moves.
+// READ ONCE PER EMITTER INSTANCE, NOT THROUGH A MODULE BINDING. The emitter classes do not all run in
+// this module's scope: a module-level const and a module-level arrow both answered "is not defined"
+// at run time when an instruction was emitted, so the flag is cached on the instance and read from
+// there. An env lookup per instruction would tax every build for an instrument that is usually off.
+
 const SITES_RT_C = String.raw`// Diagnostic only (RUU_SITE_INSTR): live blocks per emitted allocation site. Nothing allocates
 // through here; the instrumented IR calls note() with the block a site just returned and drop()
 // before every free, so the exit dump is the survivor count per site - the number a sampler
@@ -5581,10 +5611,19 @@ function instrumentSites(ll) {
   for (const line of ll.split('\n')) if (!/^declare/.test(line) && re.test(line)) n++;
   const gep = (id) => `getelementptr ([${n} x i64], ptr @ruu_site_counts, i64 0, i64 ${id})`;
   const out = [];
+  const lines = [];
+  const files = [];
+  const fileOf = [];
   let id = 0;
   for (const line of ll.split('\n')) {
     const m = /^\s*(%[-\w.$]+) = call ptr @(?:\w+)\(/.exec(line);
     if (!/^declare/.test(line) && re.test(line)) {
+      // The line the emitter wrote on this instruction, when it wrote one.
+      const lm = / ; L(\d+)@(\S*)\s*$/.exec(line);
+      lines[id] = lm ? Number(lm[1]) : 0;
+      const fname = lm ? lm[2] : '';
+      if (!files.includes(fname)) files.push(fname);
+      fileOf[id] = files.indexOf(fname);
       out.push(`  %ruu_site_pre${id} = load i64, ptr ${gep(id)}`);
       out.push(`  %ruu_site_inc${id} = add i64 %ruu_site_pre${id}, 1`);
       out.push(`  store i64 %ruu_site_inc${id}, ptr ${gep(id)}`);
@@ -5600,15 +5639,27 @@ function instrumentSites(ll) {
   const dump = [];
   for (let i = 0; i < n; i++) {
     dump.push(`  %ruu_site_v${i} = load i64, ptr ${gep(i)}`);
-    dump.push(`  %ruu_site_p${i} = call i32 (ptr, ...) @printf(ptr @.ruu_site_fmt, i64 ${i}, i64 %ruu_site_v${i})`);
+    dump.push(`  %ruu_site_p${i} = call i32 (ptr, ...) @printf(ptr @.ruu_site_fmt, i64 ${i}, i64 %ruu_site_v${i}, i64 ${lines[i] ?? 0}, i64 ${fileOf[i] ?? 0})`);
   }
+  // THE FILE TABLE: one line per distinct file, printed once, so a site row can say "kit.ruu:533"
+  // instead of "line 533" in a program made of six files.
+  const fileDump = [];
+  const fileGlobals = [];
+  files.forEach((fname, i) => {
+    const bytes = Buffer.from(fname + '\0', 'utf8');
+    fileGlobals.push(`@.ruu_site_file${i} = private unnamed_addr constant [${bytes.length} x i8] c"${fname.replace(/[^ -~]/g, '?')}\\00"`);
+    fileDump.push(`  %ruu_site_f${i} = call i32 (ptr, ...) @printf(ptr @.ruu_site_ffmt, i64 ${i}, ptr @.ruu_site_file${i})`);
+  });
   return out.join('\n') + `
+${fileGlobals.join('\n')}
+@.ruu_site_ffmt = private unnamed_addr constant [11 x i8] c"F %lld %s\\0A\\00"
 @ruu_site_counts = internal global [${n} x i64] zeroinitializer
-@.ruu_site_fmt = private unnamed_addr constant [13 x i8] c"S %lld %lld\\0A\\00"
+@.ruu_site_fmt = private unnamed_addr constant [23 x i8] c"S %lld %lld %lld %lld\\0A\\00"
 declare i32 @printf(ptr, ...)
 declare void @ruu_site_note(ptr, i64)
 declare void @ruu_site_drop(ptr)
 define internal void @ruu_dump_sites() {
+${fileDump.join('\n')}
 ${dump.join('\n')}
   ret void
 }
@@ -6994,7 +7045,7 @@ class LLFn {
   }
   reg() { return this.g.reg(); }
   block(p) { return this.g.block(p); }
-  ins(s) { if (!this.terminated) this.cur.push(s); }
+  ins(s) { if (!this.terminated) this.cur.push((this.siteLines ??= !!process.env.RUU_SITE_INSTR) && this.curStmt && this.curStmt.line ? `${s} ; L${this.curStmt.line}@${(this.curStmt.file ?? '').split('/').pop()}` : s); }
   startBlock(label) {
     this.blocks.push(`${this.curLabel}:`);
     this.blocks.push(...this.cur);
@@ -9413,6 +9464,7 @@ class FnGen {
 
   ins(s) {
     if (this.terminated) return;
+    if ((this.siteLines ??= !!process.env.RUU_SITE_INSTR) && this.curStmt && this.curStmt.line) s = `${s} ; L${this.curStmt.line}@${(this.curStmt.file ?? '').split('/').pop()}`;
     if (this.depthGuard && /^\s*ret /.test(s)) {
       // leave: the depth counter is a runtime global, decremented inline
       const d = this.reg(), d1 = this.reg();
@@ -11738,7 +11790,10 @@ class FnGen {
       if (node.fieldVecFree) {
         const old = this.reg();
         this.ins(`  ${old} = load ptr, ptr ${p.addr}`);
-        if (node.fieldVecFree.scalarElems) {
+        if (node.fieldVecFree.plainBlock) {
+          // A block of scalars: the whole free is the block (see fieldVecStorePlan).
+          this.ins(`  call void @ruu_rt_free(ptr ${old})`);
+        } else if (node.fieldVecFree.scalarElems) {
           // Scalar elements live inside the buffer, so the buffer and the header are the whole free.
           this.ins(`  call void @ruu_rt_vec_free(ptr ${old})`);
         } else {
@@ -19875,6 +19930,24 @@ static int32_t std_all_in(const char* s, const uint32_t* r, int n, const uint32_
 }
 int32_t ruu_std_str_is_alphabetic(const char* s) { return std_all_in(s, ruu_alpha_R, ruu_alpha_N, 0, 0); }
 int32_t ruu_std_str_is_ascii(const char* s) { for (; *s; s++) if ((unsigned char)*s >= 0x80) return 0; return 1; }
+// THE DIRECTION OF A STRING, WALKED IN PLACE. It reads the string's own bytes and decodes UTF-8
+// itself, so asking a string its direction allocates nothing and needs no copy of it. The four
+// ranges are bidi.ruu's, unchanged: 1424-1983 (Hebrew, Arabic, Syriac and the Arabic supplement),
+// 1872-1919, and the two Arabic presentation-form blocks 64336-65023 and 65136-65279.
+int32_t ruu_std_str_is_rtl(const char* s) {
+  const unsigned char* p = (const unsigned char*)s;
+  while (*p) {
+    unsigned int c = *p; int step = 1;
+    if (*p < 0x80) { c = *p; step = 1; }
+    else if ((*p & 0xE0) == 0xC0) { c = ((unsigned)(p[0] & 0x1F) << 6) | (p[1] & 0x3F); step = 2; }
+    else if ((*p & 0xF0) == 0xE0) { c = ((unsigned)(p[0] & 0x0F) << 12) | ((unsigned)(p[1] & 0x3F) << 6) | (p[2] & 0x3F); step = 3; }
+    else if ((*p & 0xF8) == 0xF0) { c = ((unsigned)(p[0] & 0x07) << 18) | ((unsigned)(p[1] & 0x3F) << 12) | ((unsigned)(p[2] & 0x3F) << 6) | (p[3] & 0x3F); step = 4; }
+    else { p++; continue; }
+    if ((c >= 1424 && c <= 1983) || (c >= 1872 && c <= 1919) || (c >= 64336 && c <= 65023) || (c >= 65136 && c <= 65279)) return 1;
+    p += step;
+  }
+  return 0;
+}
 int32_t ruu_std_str_is_ident(const char* s) {
   if (!*s) return 0;
   for (size_t i = 0; s[i]; i++) {

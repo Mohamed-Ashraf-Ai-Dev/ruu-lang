@@ -7,36 +7,19 @@
 
 // True when the text has a strong right-to-left letter (Hebrew, Arabic blocks and the Arabic
 // presentation forms): such runs are drawn right-anchored through the RTL shaper.
-// THE SAME ANSWER WITHOUT THE VECTOR. This decoded the whole string into a Vec and walked it, so
-// every call allocated - and the kit asks it once per label per frame, which measured 186
-// allocations a frame on a twelve-label screen. The ranges are unchanged; the decode is inline, so
-// asking a string its direction allocates nothing.
+//
+// THE ANSWER COMES FROM A NATIVE THAT WALKS THE STRING IN PLACE. This used to decode the whole
+// string into a bytes block with binary::from_utf8 and decode UTF-8 by hand, which allocated once
+// per call - and the kit asks it once per label per frame, before the width cache is even consulted,
+// so every text leaf on a screen paid a bytes block a frame to answer a question about its own bytes.
+// string::is_rtl (ruu_std_str_is_rtl on llvm, the same walk in the js and interpreter tables) reads
+// the string's own characters and allocates nothing. The four ranges are unchanged and are the same
+// four in every backend: 1424-1983 (Hebrew, Arabic, Syriac and the Arabic supplement), 1872-1919,
+// 64336-65023 and 65136-65279 (the Arabic presentation forms).
+// tests/bidi_is_rtl.test.js pins the answers on all four backends, with the literals that a
+// hand-rolled decoder gets wrong.
 pub fn is_rtl(t: string) -> bool {
-  let b = binary::from_utf8(t);
-  var i: int64 = 0;
-  let n = binary::len(b) as int64;
-  while i < n {
-    let b0 = byte_at(b, i);
-    var c: int64 = 0;
-    var step: int64 = 1;
-    if b0 < 128 { c = b0; }
-    else if b0 < 224 {
-      c = ((b0 - 192) * 64) + (byte_at(b, i + 1) - 128);
-      step = 2;
-    } else if b0 < 240 {
-      c = ((b0 - 224) * 4096) + ((byte_at(b, i + 1) - 128) * 64) + (byte_at(b, i + 2) - 128);
-      step = 3;
-    } else {
-      c = ((b0 - 240) * 262144) + ((byte_at(b, i + 1) - 128) * 4096) + ((byte_at(b, i + 2) - 128) * 64) + (byte_at(b, i + 3) - 128);
-      step = 4;
-    }
-    if c >= 1424 && c <= 1983 { return true; }
-    if c >= 1872 && c <= 1919 { return true; }
-    if c >= 64336 && c <= 65023 { return true; }
-    if c >= 65136 && c <= 65279 { return true; }
-    i += step;
-  }
-  return false;
+  return string::is_rtl(t);
 }
 
 // UTF-8 decode to code points.
