@@ -3302,6 +3302,15 @@ const DECIMAL_BLOCK_NATIVES = new Set([
   'math::decimal_add', 'math::decimal_sub', 'math::decimal_mul', 'math::decimal_abs_diff',
 ]);
 
+// THE THREE NAMES THAT HAND BACK ONE OF THEIR ARGUMENTS, and the reason a computed decimal in
+// argument position can be freed at all: every OTHER decimal native reads what it is handed and
+// returns a number, a string, or a block it built itself, so the block the caller computed for that
+// position has no other owner and is freed once the call returns. These three return the argument
+// itself - min_decimal and max_decimal by comparison, abs_decimal whenever the value is not negative -
+// so a free here would free the RESULT, which is the double free the DECIMAL_BLOCK_NATIVES comment
+// above records from a fixture rather than from reading.
+const DECIMAL_ARG_RETURNING = new Set(['math::min_decimal', 'math::max_decimal', 'math::abs_decimal']);
+
 function freshStringValue(g, fnDecl, n, depth, exempt = null) {
   if (!n) return false;
   if (n.type === 'Interp') return true;
@@ -14249,6 +14258,17 @@ FnGen.prototype.call = function (e) {
       // leave the frame through them" - and a block handed out by an extern "js" fn is the case that
       // showed it: `binary::len(t_bytes(b))` grew 96 bytes a call.
       if (v.fresh && STRING_VALUE_READS.has(t.fn)) argFrees.push(v.text);
+      // A COMPUTED DECIMAL IN ARGUMENT POSITION IS A BLOCK THIS EXPRESSION OWNS AND NOBODY ELSE CAN
+      // REACH. Without this free, math::decimal_compare(math::decimal_mul(seed, seed), limit)
+      // retained 1.00 block / 32.00 B a call - measured on 78a32221 at n=2,000 and n=4,000 under the
+      // gate's counter: 2,011 blocks / 68,282 B and 4,011 / 132,282, against 8 blocks / 4,255 B flat
+      // when both sides are hoisted out of the loop. The block is the product's; the comparison reads
+      // it and hands back an i64. Only a call to one of DECIMAL_BLOCK_NATIVES is freed here, because
+      // only those four are proved to build the block they return, and the three names that return an
+      // argument are excluded on top of that.
+      if (n.args[i] === 'ptr' && typeName(a.ty) === 'decimal' && !DECIMAL_ARG_RETURNING.has(t.fn)
+          && a.type === 'Call' && a.callee?.type === 'Path' && Array.isArray(a.callee.segments)
+          && DECIMAL_BLOCK_NATIVES.has(a.callee.segments.join('::'))) argFrees.push(v.text);
       return `${v.lty} ${v.text}`;
     }).join(', ') + (n.loc ? `${e.args.length ? ', ' : ''}ptr ${this.loc(e.callee).replace(', i32 ', ', i32 ')}` : '');
     const freeArgs = () => { for (const f of argFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`); };
