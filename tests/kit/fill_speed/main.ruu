@@ -1,0 +1,76 @@
+// What a screen of filled shapes costs, and what it draws, so that a change to the filler's row loop
+// can be shown to be a speed change and nothing else.
+//
+// The screen is the one the graphics programme measures everything against: a card, three rules, a
+// quadratic curve, a forty-segment chart line and six small boxes, on a canvas the size of a phone.
+// The checksum is the whole canvas, so any pixel that moves for any reason shows up in it.
+import gfx;
+import gfxpath;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
+extern "C" fn ruu_gfx_swap();
+
+fn main() {
+  let W: int32 = 1080;
+  let H: int32 = 2400;
+  var c = gfx::new_canvas(W, H);
+  let bg = gfx::rgb(250, 250, 250);
+  let col = gfx::rgb(20, 90, 200);
+  var screen = gfxpath::new();
+  gfxpath::move_to(&mut screen, 60, 200);
+  gfxpath::line_to(&mut screen, 1020, 200);
+  gfxpath::line_to(&mut screen, 1020, 700);
+  gfxpath::line_to(&mut screen, 60, 700);
+  gfxpath::close(&mut screen);
+  var r: int64 = 0;
+  while r < 3 {
+    gfxpath::move_to(&mut screen, 80, 800 + r * 60);
+    gfxpath::line_to(&mut screen, 1000, 800 + r * 60);
+    r += 1;
+  }
+  gfxpath::move_to(&mut screen, 80, 1200);
+  gfxpath::quad_to(&mut screen, 540, 1000, 1000, 1200);
+  gfxpath::move_to(&mut screen, 80, 1500);
+  var cj: int64 = 0;
+  while cj < 40 {
+    gfxpath::line_to(&mut screen, 80 + cj * 23, 1500 + ((cj * 97) % 180) - 90);
+    cj += 1;
+  }
+  var sb: int64 = 0;
+  while sb < 6 {
+    let bx = 100 + sb * 160;
+    gfxpath::move_to(&mut screen, bx, 1900);
+    gfxpath::line_to(&mut screen, bx + 120, 1900);
+    gfxpath::line_to(&mut screen, bx + 120, 2020);
+    gfxpath::line_to(&mut screen, bx, 2020);
+    gfxpath::close(&mut screen);
+    sb += 1;
+  }
+  gfx::clear(&mut c, bg);
+  gfxpath::fill(&mut c, &screen, col, "nonzero");
+  let sum = gfx::checksum(&c);
+  let t0 = os::monotonic_ms();
+  var fr: int64 = 0;
+  while fr < 5 { gfxpath::fill(&mut c, &screen, col, "nonzero"); fr += 1; }
+  let ms5 = os::monotonic_ms() - t0;
+  print("twelve_shapes_checksum=" + to_string(sum) + " per_frame_ms=" + to_string(ms5 / 5));
+
+  // one big triangle: a third of the screen, the shape a fill is usually asked for
+  var tri = gfxpath::new();
+  gfxpath::move_to(&mut tri, 60, 300);
+  gfxpath::line_to(&mut tri, 1020, 300);
+  gfxpath::line_to(&mut tri, 60, 2300);
+  gfxpath::close(&mut tri);
+  gfx::clear(&mut c, bg);
+  gfxpath::fill(&mut c, &tri, col, "nonzero");
+  let sum2 = gfx::checksum(&c);
+  let t1 = os::monotonic_ms();
+  fr = 0;
+  while fr < 5 { gfxpath::fill(&mut c, &tri, col, "nonzero"); fr += 1; }
+  let ms5b = os::monotonic_ms() - t1;
+  // 960 * 2000 / 2 = 960,000 px
+  print("triangle_960k_px_checksum=" + to_string(sum2) + " per_fill_ms=" + to_string(ms5b / 5));
+
+  match fs::write_text("out/fill_speed.ppm", gfx::ppm(&c)) { Ok(_) => { } Err(e) => { print("ppm_failed=" + e.code); } }
+  unsafe { ruu_gfx_blit_rect(0, 0, W as int64, H as int64); ruu_gfx_swap(); }
+}
