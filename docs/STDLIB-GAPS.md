@@ -73,13 +73,17 @@ two generators to agree.
 
 ### Thin, in the order I would take them
 
-- **net (14).** No timeouts, no TLS story. `net::http_get`/`https_get`/`http_post` exist but a
-  program cannot bound how long they take, and there is no statement of what https actually does.
-  This is its own piece of work: timeouts that cancel, and a TLS answer that is stated rather than
-  assumed, or an explicit "cannot do it" instead of a socket that talks plaintext.
-- **os (5).** `args`, `env`, `exit`, `sleep`, `platform`. Still no `os::cwd`, no `os::home_dir`,
-  no `os::cpu_count`, no monotonic clock. A wasm build has no blocking sleep: that limitation is
-  stated in STDLIB.md rather than hidden.
+- **net (14).** The timeouts are closed: `net::http_get_ms`, `net::http_post_ms` and
+  `net::https_get_ms` exist on all four surfaces and wait on the socket, and `net::timeout` is
+  `std::timeout` with the wait in the message (see the Closed table above). What is still open is
+  the TLS story: there is no statement of what https actually does, so what remains is a TLS answer
+  that is stated rather than assumed, or an explicit "cannot do it" instead of a socket that talks
+  plaintext.
+- **os (5).** `args`, `env`, `exit`, `sleep`, `platform`. `os::cwd`, `os::home_dir`, `os::cpu_count`
+  and `os::monotonic_ms` are closed on all four backends, each answer checked against the process
+  that produced it, with wasm's stated differences (`Err(os::no_cwd)` and one cpu) - see the Closed
+  table above. A wasm build has no blocking sleep: that limitation is stated in STDLIB.md rather
+  than hidden.
 - **binary (20) plus `binio`.** Little endian, LEB128 varint with zigzag and crc32 now live in the
   pure-Ruu `binio` module, so a file format or a frame can be read and written. Deflate and gzip are
   closed (see the row above: `zip::`), so an HTTP body with `Content-Encoding: gzip` decodes. Still
@@ -102,8 +106,9 @@ two generators to agree.
   `shuffle` for strings or arbitrary values, no byte fill, no stated distribution beyond uniform.
 - **process (2).** `run`, `spawn`. No capture of stdout/stderr, no timeout, no kill, no wait with a
   status. A program cannot supervise what it starts.
-- **time (13).** Clock and formatting; the date arithmetic now lives in `calendar`. Still no
-  duration type, no monotonic instant, no parsing of times other than ISO.
+- **time (13).** Clock and formatting; the date arithmetic now lives in `calendar`. A monotonic
+  clock is `os::monotonic_ms` (closed, see above). Still no duration type, and no parsing of times
+  other than ISO.
 - **reflect (2).** `field_names`, `variant_name`. Thin by nature; note it and move on.
 
 ### Fine as they are
