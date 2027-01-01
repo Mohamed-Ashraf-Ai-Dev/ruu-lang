@@ -1523,6 +1523,9 @@ const str = {
   'string::reverse': safeNative((s) => charsOf(checkStr(s)).reverse().join('')),
   'string::is_alphabetic': safeNative((s) => /^[\p{Alphabetic}]+$/u.test(checkStr(s))),
   'string::is_ascii': safeNative((s) => /^[\x00-\x7f]*$/.test(checkStr(s))),
+  // THE SAME WALK THE RTL SHAPER NEEDS, over the string's own characters: no bytes block, no copy.
+  // The ranges are bidi.ruu's four, unchanged, so this and the Ruu decoder cannot drift apart.
+  'string::is_rtl': safeNative((s) => { for (const ch of checkStr(s)) { const c = ch.codePointAt(0); if ((c >= 1424 && c <= 1983) || (c >= 1872 && c <= 1919) || (c >= 64336 && c <= 65023) || (c >= 65136 && c <= 65279)) return true; } return false; }),
   'string::is_valid_identifier': safeNative((s) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(checkStr(s))),
   'string::is_numeric_text': safeNative((s) => /^[+-]?[0-9]+$/.test(checkStr(s))),
   'string::has_control_chars': safeNative((s) => /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(checkStr(s))),
