@@ -1,9 +1,29 @@
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // Cost measurement for the physics module: a pile of boxes falling onto a static floor.
-// Usage: ruu run tests/game/physics_bench.ruu --cap=args -- <bodies> <steps> <cols> <vel_iters> <pos_iters>
-// The last two are optional and default to the module's 10 and 4, so the cost of a solver setting
-// can be measured against the same scene.
+// Usage: ruu run tests/game/physics_bench.ruu --cap=args -- <bodies> <steps> <cols> <vel_iters> <pos_iters> <vel_cap>
+// The last three are optional and default to the module's 10, 4 and 50, so the cost of a solver
+// setting can be measured against the same scene. `<vel_cap>` is what separates the adaptive
+// top-up's cost from its iterations: equal to `<vel_iters>` turns the top-up off, above it turns it
+// on, and both run the identical scene.
 // Prints the work done and a checksum, so the harness can time it and compare backends.
+//
+// QUOTE THE PAIR, NEVER THE ABSOLUTE. Wall-clock ms/step from this file does not survive a machine
+// rebuild: measured across one, the same two trees read 153.9 and 101.9 ms/step before and 106.8 and
+// 71.0 after, about 30% faster on both sides, while the RATIO between them came back 1.51 and then
+// 1.50. So a claim about cost is two runs of this file taken back to back in one session on one
+// machine, with the command and the printed scene line beside them; a single number with a commit
+// hash on it is a reading of the machine it ran on, and the checksum is what says whether the work
+// was the same. The checksum and the work columns here are comparable across machines and sessions;
+// the wall clock is not.
+//
+// Three things this file refuses to do, because it printed a scene it did not run once and the only
+// reason anyone noticed was a checksum on another box that did not match:
+//   - a leading `--` is args[0] on this runtime, so a command that passes it shifts every argument by
+//     one. It is skipped here rather than inherited.
+//   - a velocity budget without a position budget, or either of them at zero or below, is refused by
+//     name. `if vel > 0 && pos > 0` used to fall through to the default silently, so the bench printed
+//     `iters 20/0` while solving at 10/4.
+//   - the line prints the budget the run used, marked `set` or `default`, not the numbers it parsed.
 import physics;
 
 fn arg_or(args: &Vec<string>, i: int64, fallback: int64) -> int64 {
@@ -16,14 +36,48 @@ fn arg_or(args: &Vec<string>, i: int64, fallback: int64) -> int64 {
 
 fn main() {
   let args = os::args();
-  let n = arg_or(&args, 0, 100);
-  let steps = arg_or(&args, 1, 30);
-  let cols = arg_or(&args, 2, 20);
-  let vel = arg_or(&args, 3, 0);
-  let pos = arg_or(&args, 4, 0);
+  var base: int64 = 0;
+  if (args.len() as int64) > 0 && args[0 as uint64] == "--" { base = 1; }
+  let n = arg_or(&args, base + 0, 100);
+  let steps = arg_or(&args, base + 1, 30);
+  let cols = arg_or(&args, base + 2, 20);
+  let vel = arg_or(&args, base + 3, 0);
+  let pos = arg_or(&args, base + 4, 0);
+  let cap = arg_or(&args, base + 5, 0);
+  // AN ARGUMENT THIS BENCH DOES NOT READ IS A SCENE IT DOES NOT RUN. This bench grew a sixth argument
+  // (the velocity cap) while main's still took five, so a command written for one and run on the other
+  // printed a scene line that did not describe the run: the sixth argument was silently dropped and the
+  // cap stayed at its default. That produced a false red in a measurement of this file, which is the
+  // expensive kind. So an over-long command is refused by name, and a non-integer argument is refused
+  // too rather than falling back to a default nobody asked for - a silently defaulted argument is the
+  // same lie as a silently ignored one.
+  let given = (args.len() as int64) - base;
+  if given > 6 {
+    print("REFUSED " + to_string(given) + " arguments: this bench reads at most 6 (<bodies> <steps> <cols> <vel_iters> <pos_iters> <vel_cap>) and an argument it does not read is a scene it does not run");
+    return;
+  }
+  var ai: int64 = 0;
+  while ai < given {
+    match string::parse_int(args[(base + ai) as uint64]) {
+      Ok(v) => { }
+      Err(e) => {
+        print("REFUSED argument " + to_string(ai + 1) + " is not an integer, so the scene it names is not the scene that would run");
+        return;
+      }
+    }
+    ai += 1;
+  }
+  let budget_given = (args.len() as int64) > base + 3;
+  // A budget is a pair or nothing. Half a pair, or a zero in either half, is a mistake in the command
+  // rather than a scene, and running it anyway is how a printed budget stops matching the run.
+  if budget_given && (vel <= 0 || pos <= 0) {
+    print("REFUSED budget " + to_string(vel) + "/" + to_string(pos) + ": give both a velocity and a position budget above zero, or neither");
+    return;
+  }
 
   var w = physics::new(0.0, 10.0);
   if vel > 0 && pos > 0 { physics::set_iterations(&mut w, vel, pos); }
+  if cap > 0 { w.vel_cap = cap; }
   physics::add_static_box(&mut w, 0.0, 10.0, 60.0, 1.0);
   var i: int64 = 0;
   while i < n {
@@ -59,5 +113,7 @@ fn main() {
     sum = sum + physics::x(&w, i + 1) + physics::y(&w, i + 1);
     i += 1;
   }
-  print("iters " + to_string(vel) + "/" + to_string(pos) + " bodies " + to_string(n) + " steps " + to_string(steps) + " pairs_end " + to_string(physics::pair_count(&w)) + " pairs_max " + to_string(pair_max) + " pairs_avg " + to_string(pair_acc / (steps as float64)) + " contacts_end " + to_string(physics::contact_points(&w)) + " contacts_max " + to_string(contact_max) + " avg_contacts " + to_string(acc / (steps as float64)) + " checksum " + to_string(sum));
+  var budget = "10/4 default";
+  if vel > 0 && pos > 0 { budget = to_string(vel) + "/" + to_string(pos) + " set"; }
+  print("iters " + budget + " cap " + to_string(w.vel_cap) + " bodies " + to_string(n) + " steps " + to_string(steps) + " pairs_end " + to_string(physics::pair_count(&w)) + " pairs_max " + to_string(pair_max) + " pairs_avg " + to_string(pair_acc / (steps as float64)) + " contacts_end " + to_string(physics::contact_points(&w)) + " contacts_max " + to_string(contact_max) + " avg_contacts " + to_string(acc / (steps as float64)) + " checksum " + to_string(sum));
 }
