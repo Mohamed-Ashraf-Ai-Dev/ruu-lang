@@ -1,0 +1,19 @@
+import gfx;
+fn main() {
+  var c = gfx::new_canvas(1080, 600);
+  gfx::clear(&mut c, gfx::rgb(250, 250, 250));
+  gfx::shadow_set_native(false);
+  print("after set false: native=" + to_string(gfx::shadow_native()));
+  gfx::shadow_round_rect(&mut c, 100, 100, 800, 300, 24, 18, gfx::rgba(0, 0, 0, 140));
+  print("after first draw: native=" + to_string(gfx::shadow_native()));
+  var a = os::monotonic_ms();
+  var i: int64 = 0;
+  while i < 20 { gfx::shadow_round_rect(&mut c, 100, 100, 800, 300, 24, 18, gfx::rgba(0, 0, 0, 140)); i += 1; }
+  let plot_ms = os::monotonic_ms() - a;
+  gfx::shadow_set_native(true);
+  print("after set true: native=" + to_string(gfx::shadow_native()));
+  a = os::monotonic_ms(); i = 0;
+  while i < 20 { gfx::shadow_round_rect(&mut c, 100, 100, 800, 300, 24, 18, gfx::rgba(0, 0, 0, 140)); i += 1; }
+  let native_ms = os::monotonic_ms() - a;
+  print("old20=" + to_string(plot_ms) + " new20=" + to_string(native_ms));
+}

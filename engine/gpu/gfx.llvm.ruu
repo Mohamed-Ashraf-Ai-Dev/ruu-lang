@@ -1592,7 +1592,7 @@ fn shadow_build(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int
   // The same mask again, as bytes in the shim, so a frame can composite it in one call instead of one
   // plot() per pixel. Uploaded here and only here: a rebuild is rare, a composite is every frame.
   let up = unsafe { ruu_gfx_mask_new(sw as int64, sh as int64) };
-  SHADOW_NATIVE = up != 0;
+  SHADOW_NATIVE = up != 0 && !SHADOW_FORCE_PLOT;
   if SHADOW_NATIVE {
     var q: int64 = 0;
     while q < n { unsafe { ruu_gfx_mask_set(q, SHADOW_BUF[q as uint64] as int64); } q += 1; }
@@ -1616,6 +1616,22 @@ pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
   }
   shadow_plot(c, x, y, e, sw, sh);
 }
+
+// Which writer the shadow uses. On by default: the mask composite and plot() produce the same pixels
+// (tests/kit/shadow_row), so the choice is a speed choice and never a look choice. The bench turns it
+// off to measure the old path and the new one in the same process, on the same machine, in the same
+// run - a pair of numbers from two builds differs by the build as well as by the change.
+// A rebuild sets SHADOW_NATIVE from whether the mask reached the shim, so a switch that only wrote
+// SHADOW_NATIVE was overwritten by the next mask build - and a bench that measures "old" then "new"
+// would have measured the same path twice. The switch is remembered separately and the rebuild
+// respects it.
+var SHADOW_FORCE_PLOT: bool = false;
+
+pub fn shadow_set_native(on: bool) {
+  SHADOW_FORCE_PLOT = !on;
+  SHADOW_NATIVE = on && SHADOW_OK;
+}
+pub fn shadow_native() -> bool { return SHADOW_NATIVE; }
 
 // The same shadow, always through plot(): one call per pixel. Kept because it is the reference the
 // shim's composite is checked against - tests/kit/shadow_row draws one shadow through each and
