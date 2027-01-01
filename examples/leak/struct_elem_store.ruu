@@ -1,0 +1,26 @@
+// THE STRUCT-ELEMENT STORE: one slot, one struct, written in a loop. Nothing else is allocated in
+// the loop body, so what the counter reads is the store and nothing else.
+//
+// BEFORE the element-store free this read ONE block an iteration and 11 frees FLAT - the free count
+// did not grow with n at all, so nothing on the path was ever freed - and 25.6 million of these
+// stores died at 9,456,969 allocations under a 300 MB cap. AFTER it the block the slot held is
+// freed before the store, and the row reads 0.00 blocks / 0.00 B an iteration. The answer is
+// asserted because a compiler that skipped the store would read flat and print the wrong total.
+struct P { pub x: int64, pub y: int64 }
+
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  var v: Vec<P> = Vec::new();
+  v.push(P { x: 0, y: 0 });
+  let p = P { x: 7, y: 9 };
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    v[0] = p;
+    acc += v[0].x + v[0].y;
+    i += 1;
+  }
+  print("done struct-elem-store {n} {acc}");
+  return core::ok(());
+}

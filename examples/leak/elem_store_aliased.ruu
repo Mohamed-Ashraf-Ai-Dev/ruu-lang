@@ -1,0 +1,32 @@
+// THE ELEMENT STORE WHOSE DESTINATION IS STILL HELD BY A LIVE LOCAL. This is a swap written the
+// way the stdlib's own font reader writes one (compiler/stdruu/sysfont.ruu:242-244): a local takes
+// the destination's value, the destination is overwritten, and the local is stored back.
+//
+// WHY THIS ONE KEEPS ITS LEAK AND IS NOT REFUSED. A free before the store at `v[0] = v[1]` would
+// free the block `t` still points at, and the next statement writes that block back into the
+// vector - a use-after-free, which is the one direction the element-store free must never take. So
+// the compiler leaves this shape at today's behaviour: the store clones, the replaced block is
+// orphaned, and it reads 2.00 blocks / 32.00 B an iteration. What closes it is the struct-string
+// share clone (todo-01MB8QJV5P65JGVZC3ZP2RCD6R), not a wider free.
+//
+// The answer is asserted because a compiler that dropped either store would read flat.
+struct P { pub x: int64, pub y: int64 }
+
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  var v: Vec<P> = Vec::new();
+  v.push(P { x: 1, y: 2 });
+  v.push(P { x: 3, y: 4 });
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    let t = v[0];
+    v[0] = v[1];
+    v[1] = t;
+    acc += v[0].x;
+    i += 1;
+  }
+  print("done swap {n} {acc}");
+  return core::ok(());
+}
