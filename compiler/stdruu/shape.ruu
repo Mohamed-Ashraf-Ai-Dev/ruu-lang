@@ -10,7 +10,7 @@
 // adjustments, cursive joins, base-mark and mark-on-mark anchors, and the chained-context
 // lookups that reach them. A font with no GPOS is laid out on its advances alone, which is what
 // HarfBuzz does with such a font too. There is no second, generated source of positions: the
-// shaper used to read mark_data/kern_data, tables probed offline from this one font, and they
+// shaper used to read mark_data/kern_data (both deleted), tables probed offline from one font, and they
 // could not describe a pair the probe never shaped.
 //
 // Bidi: kittext's pass (one implementation for every backend): levels from a UAX#9
