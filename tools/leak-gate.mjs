@@ -155,16 +155,39 @@ const UNROWED_OK = new Map([
   ['struct_passthrough_readback.ruu', 'read-after-call passthrough probe from the struct-local family'],
 ]);
 
-if (!informational) {
-  const dir = join(root, 'examples/leak');
+// A CENSUS IS ONLY WORTH RUNNING WHERE THE FIXTURES ARE, AND THIS ONE RAN IN ONE DIRECTORY. On
+// 1 January two heap-ownership fixes (5f20cc02, a9b0a374) landed with their fixtures under
+// tests/fixtures/local_half, which nothing here looked at, so a fix that changed who frees what went
+// in with no row asking about it and no check to notice. The tests there do cover it - and they
+// compare the built program's stdout to the interpreter's, where a leak is invisible. The one-shot
+// fixtures stay where their test reads them; the three shapes now have rate versions in examples/leak,
+// and every file in that directory is listed below with the row that covers the same shape or the
+// reason it is a control.
+const LOCAL_HALF_CONTROLS = new Map([
+  ['caller_side.ruu', 'the one-shot version of escape-caller-string (examples/leak/escape_caller.ruu), asserting its printed bytes against the interpreter: the escape is a transfer, and a plain read there frees what the callee handed out'],
+  ['p1_param_stored.ruu', 'CONTROL, green before and after the fix: a borrowed parameter stored into a local, never reassigned. It shows the parameter store was not the site'],
+  ['p2_param_reassigned.ruu', 'CONTROL, green before and after: a borrowed parameter stored, then reassigned in a loop. The parameter store was the suspected site and this is the measurement that it is not'],
+  ['p3_param_returned.ruu', 'CONTROL, green before and after: a borrowed parameter stored, then returned. The escape through a parameter local'],
+  ['p4_fresh_reassigned.ruu', 'CONTROL, green before and after: a fresh value stored, then reassigned'],
+  ['p5_cond_store.ruu', 'the one-shot version of cond-store-escape (examples/leak/cond_store_escape.ruu): RED before a9b0a374, green after. The row is the same shape in a loop, because a crash is visible to both and a rate is not'],
+  ['stored_only.ruu', 'the one-shot version of store-interpolate-only (examples/leak/store_interpolate_only.ruu): a name only stored and interpolated, never returned'],
+]);
+
+function census(label, relDir, controls) {
+  const dir = join(root, relDir);
   const files = readdirSync(dir).filter((f) => f.endsWith('.ruu')).sort();
   const rowed = new Map(SHAPES.filter((s) => s.src).map((s) => [s.src.split('/').pop(), s.shape]));
-  const unrowed = files.filter((f) => !rowed.has(f) && !UNROWED_OK.has(f));
-  const stale = [...UNROWED_OK.keys()].filter((f) => !files.includes(f) || rowed.has(f));
-  if (!unrowed.length) ok('every fixture in examples/leak is measured by a row or listed as a control', `${files.length} files: ${files.filter((f) => rowed.has(f)).length} with a row, ${UNROWED_OK.size} controls with a reason each`);
-  else fail('every fixture in examples/leak is measured by a row or listed as a control', `no row and no reason: ${unrowed.join(', ')} - add a row to tools/leak/shapes.mjs, or a line to UNROWED_OK in this file saying what the program is and why a row would measure nothing new. A program no row names is never built, so nothing it does can red anything`);
-  if (!stale.length) ok('the unrowed list still describes the directory', `${UNROWED_OK.size} entries, every file present and none of them rowed`);
-  else fail('the unrowed list still describes the directory', `stale: ${stale.map((f) => `${f} (${files.includes(f) ? 'it has a row now' : 'the file is gone'})`).join(', ')} - a line that outlives its file is a list nobody re-read`);
+  const unrowed = files.filter((f) => !rowed.has(f) && !controls.has(f));
+  const stale = [...controls.keys()].filter((f) => !files.includes(f) || rowed.has(f));
+  if (!unrowed.length) ok(`every fixture in ${label} is measured by a row or listed as a control`, `${files.length} files: ${files.filter((f) => rowed.has(f)).length} with a row, ${controls.size} controls with a reason each`);
+  else fail(`every fixture in ${label} is measured by a row or listed as a control`, `no row and no reason: ${unrowed.join(', ')} - add a row to tools/leak/shapes.mjs, or a line to the controls list in this file saying what the program is and why a row would measure nothing new. A program no row names is never built, so nothing it does can red anything`);
+  if (!stale.length) ok('the unrowed list still describes the directory', `${controls.size} entries in ${label}, every file present and none of them rowed`);
+  else fail('the unrowed list still describes the directory', `stale in ${label}: ${stale.map((f) => `${f} (${files.includes(f) ? 'it has a row now' : 'the file is gone'})`).join(', ')} - a line that outlives its file is a list nobody re-read`);
+}
+
+if (!informational) {
+  census('examples/leak', 'examples/leak', UNROWED_OK);
+  census('tests/fixtures/local_half', 'tests/fixtures/local_half', LOCAL_HALF_CONTROLS);
 }
 
 if (doc) {

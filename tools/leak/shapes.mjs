@@ -375,4 +375,12 @@ export const SHAPES = [
   // cannot see this class - the block really was freed while the print read it - and it is now FLAT
   // and right rather than green and wrong.
   { shape: 'local-store-after-clear', expect: 'freed', n: 100000, src: 'examples/leak/local_store_after_clear.ruu', args: (k) => [String(k)], answerLines: (k) => ['kept=[v=9]', `done local-store-after-clear ${k}`], what: 'THE LOCAL HALF OF 86be7e27, CLOSED. The store `kept = xs[0]` took the element pointer because the destination slot has no depth, clear() then freed the block, and the print read it: the counter read FLAT at 7 blocks / 4,226 B at n=1,000 and n=2,000, so every count-based judgement called this clean while the value was garbage. The store now copies, the slot owns the copy, and the row is 0 blocks / 0 B per call with the answer right. It went stale the moment the value was right, which is what the declaration was for' },
+  // THE THREE SHAPES THE LOCAL-HALF FIX LANDED WITHOUT. 5f20cc02 and a9b0a374 went into main on
+  // 1 January, and their fixtures sat in tests/fixtures/local_half, which the examples/leak census
+  // does not look at - so a heap-ownership fix landed with no row asking about it. The tests there
+  // compare the built program's stdout to the interpreter's, and a leak does not change stdout, so a
+  // regression would print the same bytes and go green everywhere. These are the rate versions: the
+  // same shapes in a loop, with the answer asserted as well as the count.
+  { shape: 'escape-caller-string', expect: 'freed', n: 100000, src: 'examples/leak/escape_caller.ruu', args: (k) => [String(k)], answerLines: (k) => [`last=[v=9] all=${3 * k}`, `done escape-caller ${k}`], what: 'a callee builds a string and returns it, and the caller stores it in a local across the loop - the escape read as a plain read is 5f20cc02s defect: the callee frees what it hands out and the second free aborts' },
+  { shape: 'store-interpolate-only', expect: 'freed', n: 100000, src: 'examples/leak/store_interpolate_only.ruu', args: (k) => [String(k)], answerLines: (k) => [`line=[v=9] total=${3 * k}`, `done store-interpolate ${k}`], what: 'a name only stored and interpolated, never returned, so the slot owns what it holds and every store frees what it replaced - the OTHER side of the same fix: if the widening stops granting ownership the replaced value leaks once per pass, which stdout cannot show' },
 ];
