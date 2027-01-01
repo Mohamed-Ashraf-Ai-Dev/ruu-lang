@@ -158,6 +158,9 @@ export function register(reg) {
   reg.define('string::is_alphabetic', 1, safe((s) => /^[\p{Alphabetic}]+$/u.test(checkStr(s))));
   // Input checks. Plain, ASCII-only rules; none of them reads a locale or a Unicode table.
   reg.define('string::is_ascii', 1, safe((s) => /^[\x00-\x7f]*$/.test(checkStr(s))));
+  // The direction of a string, answered without decoding it into a bytes block: the four RTL ranges
+  // bidi.ruu uses, walked over the string's own characters.
+  reg.define('string::is_rtl', 1, safe((s) => { for (const ch of checkStr(s)) { const c = ch.codePointAt(0); if ((c >= 1424 && c <= 1983) || (c >= 1872 && c <= 1919) || (c >= 64336 && c <= 65023) || (c >= 65136 && c <= 65279)) return true; } return false; }));
   reg.define('string::is_valid_identifier', 1, safe((s) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(checkStr(s))));
   reg.define('string::is_numeric_text', 1, safe((s) => /^[+-]?[0-9]+$/.test(checkStr(s))));
   reg.define('string::has_control_chars', 1, safe((s) => /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(checkStr(s))));

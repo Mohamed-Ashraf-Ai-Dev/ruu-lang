@@ -15,6 +15,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { built, tmp, clean } from './_fourway.js';
 
 const ruu = new URL('../bin/ruu.js', import.meta.url).pathname;
 const src = new URL('./bidi_is_rtl/main.ruu', import.meta.url).pathname;
@@ -41,6 +42,34 @@ const CASES = [
   ['123', false, 'digits only'],
   ['...', false, 'punctuation only'],
 ];
+
+// THE SAME TABLE ON THE OTHER THREE BACKENDS. The answer comes from a native now (string::is_rtl,
+// ruu_std_str_is_rtl on llvm and the same walk in the js and interpreter tables), and a native that
+// exists on one backend and not another is a program that answers differently per target - which is
+// exactly what this table is here to catch. The interpreter case above stays as the oracle it was.
+test('is_rtl: the same answers on js, llvm and wasm', () => {
+  const dir = tmp();
+  try {
+    for (const backend of ['js', 'llvm', 'wasm']) {
+      const r = built(src, backend, dir);
+      assert.equal(r.status, 0, `${backend}: ${String(r.out)}\n${String(r.err)}`);
+      const got = new Map();
+      for (const line of String(r.out).split('\n')) {
+        const m = /^(\d+)\|([01])$/.exec(line.trim());
+        if (m) got.set(Number(m[1]), m[2] === '1');
+      }
+      assert.equal(got.size, CASES.length, `${backend}: one line per literal:\n${r.out}`);
+      const wrong = [];
+      CASES.forEach(([s, want, why], i) => {
+        const have = got.get(i);
+        if (have !== want) wrong.push(`${backend}: ${JSON.stringify(s)} (${why}): expected ${want}, got ${have}`);
+      });
+      assert.deepEqual(wrong, [], `is_rtl disagrees with the table on ${backend}:\n${wrong.join('\n')}`);
+    }
+  } finally {
+    clean(dir);
+  }
+});
 
 test('is_rtl: the direction of a string, over the cases a hand-rolled decoder gets wrong', () => {
   const r = spawnSync(process.execPath, [ruu, 'run', src], { encoding: 'utf8' });

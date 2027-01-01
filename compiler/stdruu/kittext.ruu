@@ -366,9 +366,22 @@ fn is_text_leaf(b: &kit::Box) -> bool {
 }
 
 // Rewrites hug text leaves under `b` to fixed sizes measured with `m` (see the header).
+//
+// SET_CURRENT RUNS ONCE PER CALL, NOT ONCE PER BOX. It used to be the first statement of the
+// recursive body, so every box in the tree re-stored the same four faces into cur_m: four deep clones
+// of a ttf::Font per box, per frame, none of them freed - measured 100.50 clones a frame at 25 boxes
+// and 196.50 at 49 with tools/leak/owner_sites.sh. THE STORE MUST COPY (a module var has no depth, so
+// a borrow stored into it would dangle) but THE REPETITION BOUGHT NOTHING: apply passes the same `m`
+// down unchanged, and the last set_current in any recursion stores exactly what the first one did.
+// A caller that applies two different Metrics in one frame still gets the right table for each
+// subtree, because each top-level call sets it before its own subtree.
 pub fn apply(b: &mut kit::Box, m: &Metrics) {
   // The table the app laid out with is the table the default draw path draws with (draw_label).
   set_current(m);
+  apply_tree(b, m);
+}
+
+fn apply_tree(b: &mut kit::Box, m: &Metrics) {
   // No early-out for the default table: kit::layout now traps on a hug text leaf it reaches with
   // no metrics at all, so a caller that explicitly pins the default (a test asserting the old
   // 8px/char numbers) must still have its leaves rewritten to fixed sizes here.
@@ -393,7 +406,7 @@ pub fn apply(b: &mut kit::Box, m: &Metrics) {
         if is_row { b.children[i].cross_size = kit::fixed(h + ph); } else { b.children[i].cross_size = kit::fixed(w + pw); }
       }
     } else {
-      apply(&mut b.children[i], m);
+      apply_tree(&mut b.children[i], m);
     }
     i += 1;
   }

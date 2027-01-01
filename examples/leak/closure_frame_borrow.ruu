@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// A CLOSURE THAT CAPTURES A FRAME LOCAL AND STORES IT INTO A CONTAINER THAT OUTLIVES THE BLOCK.
+// The local `s` is declared inside the loop body, so its frame slot dies at the end of every
+// iteration. The closure `keep` captures it and pushes it into `out`, which lives to the end of main.
+// Nothing here reads a freed block on any backend: the printed `bad 0` is the fixture checking every
+// element's length against 2 + digits(j) after the loop, so a capture that went stale, aliased the
+// slot, or handed the container a freed pointer shows up as a wrong total or a non-zero bad count.
+// The expected total is 2n + digitLen(n), which the shape table computes rather than pastes.
+// usage: closure_frame_borrow <n>   (needs --cap=args)
+fn digitsOf(x: int64) -> int64 {
+  var v = x;
+  var d: int64 = 1;
+  while v >= 10 { v = v / 10; d = d + 1; }
+  return d;
+}
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  var out: Vec<string> = Vec::new();
+  var i: int64 = 0;
+  while i < n {
+    var s: string = "v=" + to_string(i);
+    let keep = || { out.push(s); };
+    keep();
+    i = i + 1;
+  }
+  var total: int64 = 0;
+  var bad: int64 = 0;
+  var j: uint64 = 0;
+  while j < out.len() {
+    let got = len(out[j]) as int64;
+    let want = 2 + digitsOf(j as int64);
+    total = total + got;
+    if got != want { bad = bad + 1; }
+    j = j + 1;
+  }
+  print("done closure-frame-borrow {n} {out.len()} {total} bad {bad}");
+  return core::ok(());
+}

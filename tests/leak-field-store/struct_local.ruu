@@ -1,0 +1,19 @@
+// THE CONTROL for struct_field.ruu: the same Rect literal built in a loop, stored into a LOCAL
+// instead of a field. If this reads flat and the field version reads 1.00 block per store, the
+// difference is the field store's replaced block and not the literal itself.
+// usage: struct_local <n>   (needs --cap=args)
+import kit;
+
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  var last: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    let r = kit::Rect { x: i, y: 0, w: 8, h: 8 };
+    last = r.x;
+    i = i + 1;
+  }
+  print("done struct-local {n} {last}");
+  return core::ok(());
+}
