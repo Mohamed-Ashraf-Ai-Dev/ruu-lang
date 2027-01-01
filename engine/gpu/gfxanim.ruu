@@ -1,0 +1,122 @@
+// gfxanim: declare a motion once and let the library run it.
+//
+// Why it exists. A program could already read its own frame time and step a number by hand, which
+// means every animated thing in every app carried its own `t += dt` and its own arithmetic to turn that
+// into a position. A timeline turns that inside out: the motion is DECLARED as keys on named tracks,
+// and asking for a track's value at the current time is one call.
+//
+//   var tl = gfxanim::new();
+//   let x = gfxanim::track(&mut tl, 1000);      // a track 1000 ms long
+//   gfxanim::key(&mut tl, x, 0, 0.0);
+//   gfxanim::key(&mut tl, x, 500, 120.0);
+//   gfxanim::key(&mut tl, x, 1000, 240.0);
+//   gfxanim::play(&mut tl);
+//   ...each frame...
+//   gfxanim::advance(&mut tl, dt_ms);
+//   let px = gfxanim::value(&tl, x);            // interpolated, no allocation
+//
+// STORAGE IS FLAT AND PER-FRAME WORK ALLOCATES NOTHING. Keys live in three parallel arrays - track,
+// time, value - and a track is a contiguous run of them, so sampling is a search inside a run and a
+// lerp. A Vec of structs would cost one heap block per key write and would be read every frame; the
+// flat arrays cost nothing to read and nothing to sample.
+//
+// TIMES ARE MILLISECONDS AND ARE THE CALLER'S CLOCK, not this module's. advance() takes the delta the
+// program already measured, so a timeline runs at whatever rate the program reports rather than
+// assuming 60 Hz, and a paused timeline simply is not advanced.
+//
+// WHAT THIS IS NOT, said plainly so nobody assumes it: no easing curves beyond linear (a track lerps
+// between keys), no per-track loops or delays, no events at a time. Those are follow-ons, and the
+// linear sampler below is the piece they would all sit on.
+pub struct Timeline {
+  pub tk: Vec<int64>,   // track index, one per key
+  pub tt: Vec<int64>,   // key time, ms
+  pub tv: Vec<float64>, // key value
+  pub track_len: Vec<int64>, // duration of each track, ms
+  pub dur: int64,
+  pub t: int64,
+  pub playing: bool,
+  pub dir: int64,
+  pub looping: bool,
+}
+
+pub fn new() -> Timeline {
+  return Timeline {
+    tk: Vec::new(), tt: Vec::new(), tv: Vec::new(), track_len: Vec::new(),
+    dur: 0, t: 0, playing: false, dir: 1, looping: false,
+  };
+}
+
+// Add a track of the given length in milliseconds and return its index.
+pub fn track(tl: &mut Timeline, len_ms: int64) -> int64 {
+  var l = len_ms;
+  if l <= 0 { l = 1; }
+  tl.track_len.push(l);
+  if l > tl.dur { tl.dur = l; }
+  return tl.track_len.len() as int64 - 1;
+}
+
+// Put a key on a track. Keys are kept in time order within their track, so they may be added in any
+// order; two keys at the same time keep the later one. Setup only - nothing here runs per frame.
+pub fn key(tl: &mut Timeline, tr: int64, at_ms: int64, v: float64) {
+  if tr < 0 || tr >= tl.track_len.len() as int64 { return; }
+  // find the insertion point: the run of this track, in time order
+  var i: int64 = 0;
+  while i < tl.tk.len() as int64 {
+    if tl.tk[i as uint64] == tr && tl.tt[i as uint64] == at_ms { tl.tv[i as uint64] = v; return; }
+    if tl.tk[i as uint64] == tr && tl.tt[i as uint64] > at_ms { break; }
+    i += 1;
+  }
+  tl.tk.insert(i as uint64, tr);
+  tl.tt.insert(i as uint64, at_ms);
+  tl.tv.insert(i as uint64, v);
+}
+
+pub fn play(tl: &mut Timeline) { tl.playing = true; }
+pub fn pause(tl: &mut Timeline) { tl.playing = false; }
+pub fn seek(tl: &mut Timeline, at_ms: int64) { tl.t = at_ms; if tl.t < 0 { tl.t = 0; } if tl.t > tl.dur { tl.t = tl.dur; } }
+pub fn set_looping(tl: &mut Timeline, on: bool) { tl.looping = on; }
+pub fn reverse(tl: &mut Timeline) { tl.dir = 0 - tl.dir; }
+pub fn done(tl: &Timeline) -> bool { return !tl.playing; }
+
+// Advance by the caller's delta. Returns whether the timeline is still running.
+pub fn advance(tl: &mut Timeline, dt_ms: int64) -> bool {
+  if !tl.playing || dt_ms <= 0 { return tl.playing; }
+  tl.t += tl.dir * dt_ms;
+  if tl.t > tl.dur {
+    if tl.looping { tl.t = tl.t - tl.dur; if tl.t < 0 { tl.t = 0; } }
+    else { tl.t = tl.dur; tl.playing = false; }
+  }
+  if tl.t < 0 {
+    if tl.looping { tl.t = tl.dur + tl.t; if tl.t > tl.dur { tl.t = tl.dur; } }
+    else { tl.t = 0; tl.playing = false; }
+  }
+  return tl.playing;
+}
+
+// The value of a track at the timeline's current time. Before the first key it is the first key's
+// value and after the last it is the last key's, so a track is defined for every time in its length.
+pub fn value(tl: &Timeline, tr: int64) -> float64 {
+  if tr < 0 || tr >= tl.track_len.len() as int64 { return 0.0; }
+  var first: int64 = -1;
+  var prev_i: int64 = -1;
+  var next_i: int64 = -1;
+  var i: int64 = 0;
+  while i < tl.tk.len() as int64 {
+    if tl.tk[i as uint64] == tr {
+      if first < 0 { first = i; }
+      if tl.tt[i as uint64] <= tl.t { prev_i = i; }
+      if tl.tt[i as uint64] >= tl.t { next_i = i; break; }
+    }
+    i += 1;
+  }
+  if first < 0 { return 0.0; }
+  if prev_i < 0 { return tl.tv[first as uint64]; }
+  if next_i < 0 { return tl.tv[prev_i as uint64]; }
+  let t0 = tl.tt[prev_i as uint64];
+  let t1 = tl.tt[next_i as uint64];
+  let v0 = tl.tv[prev_i as uint64];
+  let v1 = tl.tv[next_i as uint64];
+  if t1 <= t0 { return v1; }
+  let f = ((tl.t - t0) as float64) / ((t1 - t0) as float64);
+  return v0 + (v1 - v0) * f;
+}
