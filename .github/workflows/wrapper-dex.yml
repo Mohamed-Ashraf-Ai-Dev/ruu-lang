@@ -15,6 +15,15 @@ name: wrapper-dex
 #     and say which, because "not byte-stable" is not a diagnosis.
 on:
   workflow_dispatch:
+  # AND ON A PULL REQUEST THAT CHANGES THE WRAPPER JAVA, because that is the change that makes the
+  # dex drift and the change a human used to have to repair by hand. Paths are the Java itself, the
+  # build script, and the digest tool - a change to any of them can move the dex.
+  pull_request:
+    paths:
+      - 'compiler/backend/apk/wrapper/dev/**/*.java'
+      - 'tools/build-wrapper.sh'
+      - 'tools/wrapper-src-digest.mjs'
+      - '.github/workflows/wrapper-dex.yml'
 
 permissions:
   contents: read
@@ -24,8 +33,22 @@ jobs:
     name: build and check the wrapper dex
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # The repair step below commits the rebuilt dex to the branch it is checking. That needs a
+    # write token, and it is why the step itself refuses main and refuses a fork.
+    permissions:
+      contents: write
+    # One repair per branch at a time: two runs on the same ref would race to commit the same two
+    # files, and the loser's push is rejected rather than merged into a tree it did not build.
+    concurrency:
+      group: wrapper-dex-${{ github.ref }}
+      cancel-in-progress: false
     steps:
+      # A pull_request run checks out the MERGE commit by default, and pushing that to the branch
+      # would put a merge commit on a branch nobody asked for. The head commit is what the repair
+      # has to build from and push to, so that is what is checked out here.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.ref }}
 
       - uses: actions/setup-node@v4
         with:
@@ -56,6 +79,7 @@ jobs:
       # green run that meant nothing - on 2026-12-14 a run at 488e3797 printed a 924-byte
       # difference and still passed.
       - name: Compare with the committed dex
+        id: compare
         run: |
           set -euo pipefail
           # Compare the fresh build with the committed dex itself. Checking `git diff` here would
@@ -65,11 +89,50 @@ jobs:
           sha256sum "$RUNNER_TEMP/classes.dex" "$committed"
           if cmp -s "$RUNNER_TEMP/classes.dex" "$committed"; then
             echo "VERDICT: the committed dex is byte-identical to a fresh build on this runner"
+            echo "drifted=false" >> "$GITHUB_OUTPUT"
           else
-            echo "::error::the committed dex is not the dex this tree builds: $(stat -c %s "$committed") B committed, $(stat -c %s "$RUNNER_TEMP/classes.dex") B fresh, from the same Java. A dex the repo cannot reproduce silently ignores the next Java edit, so this is a failure and not a report. Commit the fresh build from this run's wrapper-dex artifact."
-            exit 1
+            echo "::error::the committed dex is not the dex this tree builds: $(stat -c %s "$committed") B committed, $(stat -c %s "$RUNNER_TEMP/classes.dex") B fresh, from the same Java. A dex the repo cannot reproduce silently ignores the next Java edit."
+            echo "drifted=true" >> "$GITHUB_OUTPUT"
           fi
 
+
+      # THE GUARD DETECTED IT; THIS REPAIRS IT. Before this step existed, the correct dex was
+      # produced on every run and uploaded, and nothing could put it in the tree - so every wrapper
+      # Java change needed a human to dispatch, download, commit and re-run. That is what happened
+      # to #867 on 2026-01-01: the lane could not build a dex and a person built one by hand.
+      #
+      # WHAT MAKES IT SAFE, each condition load-bearing:
+      #   * never on main - main is repaired by a pull request, not by a workflow committing to it;
+      #   * never for a fork - a pull_request from a fork gets a read-only token, and this step must
+      #     not be the thing that discovers it by failing halfway;
+      #   * the dex is built HERE, from the Java that is in the checkout, by the same script the
+      #     guard checks against - not copied from a cache or an artifact;
+      #   * the commit is a new commit, never an amend, so the branch's history says a machine
+      #     changed the dex and the run id is in the message;
+      #   * the push is a plain push: if the branch moved under this run it is rejected, the run
+      #     fails, and the next run repairs the new head rather than writing a tree it did not build.
+      - name: Commit the rebuilt dex back to this branch
+        id: repair
+        if: steps.compare.outputs.drifted == 'true' && github.ref_name != 'main' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: |
+          set -euo pipefail
+          git config user.name "Mohamed Ashraf"
+          git config user.email "255666083+Mohamed-Ashraf-Ai-Dev@users.noreply.github.com"
+          bash tools/build-wrapper.sh | tee "$RUNNER_TEMP/repair.log"
+          git add compiler/backend/apk/wrapper/classes.dex compiler/backend/apk/wrapper/classes.dex.java-sha256
+          if git diff --cached --quiet; then
+            echo "::error::the fresh build differs from the committed dex but writing it changed nothing staged, so this repair would be a no-op. Read the log above before re-running."
+            exit 1
+          fi
+          git commit -m "wrapper: the dex is rebuilt from the Java in this tree" -m "Written by wrapper-dex run $GITHUB_RUN_ID on $GITHUB_REF_NAME, because tests/apk_wrapper_dex.test.js found the committed dex was not the dex this tree builds. The commit carries only classes.dex and classes.dex.java-sha256, both built here from the Java in the checkout."
+          git push origin "HEAD:${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || github.ref_name }}"
+          echo "repaired=true" >> "$GITHUB_OUTPUT"
+
+      - name: Fail when the dex drifted and was not repaired
+        if: steps.compare.outputs.drifted == 'true' && steps.repair.outputs.repaired != 'true'
+        run: |
+          echo "::error::the committed dex is not the dex this tree builds, and this run could not repair it (on main, or from a fork). Commit the fresh build from this run's wrapper-dex artifact, or open a pull request from a branch in this repository so the repair can run."
+          exit 1
 
       # Uploaded before the tests and always: when a test fails, the built dex is exactly what the
       # next commit needs, and an artifact that only appears on success is useless here.
