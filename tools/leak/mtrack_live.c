@@ -1,3 +1,13 @@
+/* A WARNING ABOUT A DIFFERENT COUNTER, kept here because this is the file a merge would bring.
+   A header-based rewrite of this counter exists on the local branch scratch/series-10 at
+   8c632de2 (72e67427, 1da70a31, c837d60e), and it HANGS on every program it is preloaded into:
+   killed at 60 s on a closure fixture at n=2000, 25 s at n=200, and 12 s on a trivial string loop
+   with no closures - CPU-bound, no output, no progress. This table counter does the same three
+   fixtures in 13-14 ms. Nothing later on that branch fixes it.
+   SO: anything wanted from scratch/series-10 must be taken WITHOUT tools/leak/mtrack_live.c. That
+   branch's own copy of this file carries the same warning at its top, added at 0bf19db6, but its
+   prerequisite is not on origin, so the note is repeated here where a merge would see it. */
+
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
