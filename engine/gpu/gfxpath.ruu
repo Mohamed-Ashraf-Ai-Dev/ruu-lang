@@ -257,6 +257,10 @@ pub fn fill(c: &mut gfx::Canvas, p: &Path, color: uint32, fill_rule: string) {
   // twelve shapes is 2.4x faster with the list, and one big triangle is a fifth slower, so the guard
   // keeps the common single shape exactly where it was.
   let use_aet = es.len() > 32;
+  var ax: Vec<int64> = Vec::new();
+  var adir: Vec<int64> = Vec::new();
+  var qa: int64 = 0;
+  while qa < es.len() as int64 { ax.push(0); adir.push(0); qa += 1; }
   var next: int64 = 0;
   var na: int64 = 0;
   var y = y0;
@@ -290,19 +294,51 @@ pub fn fill(c: &mut gfx::Canvas, p: &Path, color: uint32, fill_rule: string) {
       let sy = y * 256 + (2 * k + 1) * 256 / (2 * SUBS);
       var nc: int64 = 0;
       if use_aet {
+        // THE ACTIVE LIST IS KEPT IN X ORDER, and each sub-scanline only nudges it. Sorting a row's
+        // crossings from scratch is an insertion sort over crossings that are already almost in order:
+        // forty stripes in a row is eighty crossings, four sub-scanlines, five hundred rows, six
+        // million comparisons, and it was 21 ms for a fill of the same box a single contour fills in
+        // nothing. Carrying the order forward from the previous sub-scanline, where the crossings have
+        // moved by a quarter of a pixel, makes each pass linear.
         var ea: int64 = 0;
         while ea < na {
           let ed = es[act[ea as uint64] as uint64];
           var dir: int64 = 0;
-          if ed.y0 <= sy && ed.y1 > sy { dir = 1; }
-          if ed.y1 <= sy && ed.y0 > sy { dir = -1; }
-          if dir != 0 && nc < maxcross {
-            let num = (sy - ed.y0) * (ed.x1 - ed.x0);
-            let den = ed.y1 - ed.y0;
-            cs[nc as uint64] = Cross { x: ed.x0 + num / den, dir: dir };
+          var xv: int64 = 0;
+          let den = ed.y1 - ed.y0;
+          if den != 0 {
+            if ed.y0 <= sy && ed.y1 > sy { dir = 1; }
+            if ed.y1 <= sy && ed.y0 > sy { dir = -1; }
+            if dir != 0 { xv = ed.x0 + (sy - ed.y0) * (ed.x1 - ed.x0) / den; }
+          }
+          ax[ea as uint64] = xv;
+          adir[ea as uint64] = dir;
+          ea += 1;
+        }
+        var si2: int64 = 1;
+        while si2 < na {
+          let vx2 = ax[si2 as uint64];
+          let vd = adir[si2 as uint64];
+          let vi2 = act[si2 as uint64];
+          var sj2 = si2 - 1;
+          while sj2 >= 0 && ax[sj2 as uint64] > vx2 {
+            ax[(sj2 + 1) as uint64] = ax[sj2 as uint64];
+            adir[(sj2 + 1) as uint64] = adir[sj2 as uint64];
+            act[(sj2 + 1) as uint64] = act[sj2 as uint64];
+            sj2 -= 1;
+          }
+          ax[(sj2 + 1) as uint64] = vx2;
+          adir[(sj2 + 1) as uint64] = vd;
+          act[(sj2 + 1) as uint64] = vi2;
+          si2 += 1;
+        }
+        var ea2: int64 = 0;
+        while ea2 < na && nc < maxcross {
+          if adir[ea2 as uint64] != 0 {
+            cs[nc as uint64] = Cross { x: ax[ea2 as uint64], dir: adir[ea2 as uint64] };
             nc += 1;
           }
-          ea += 1;
+          ea2 += 1;
         }
       } else {
         var e: uint64 = 0;
