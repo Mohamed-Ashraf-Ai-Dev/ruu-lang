@@ -56,7 +56,13 @@ export function capVerdict(r, floors = {}) {
     return `CAP NOT MEASURED (the row declares ${cap} B at n=${atN} and no total was read: a cap nobody measured is not a pass)`;
   }
   if (r.boundedBytes > cap) {
-    return `LEAK OVER ITS CAP (${r.boundedBytes} B at n=${r.boundedAt ?? atN}, cap ${cap} B)`;
+    // A CAP THAT EQUALS ITS MEASUREMENT IS AN EQUALITY, so this red is what a legitimate change to the
+    // runtime's baseline looks like as well as what a leak looks like. The message says which is which
+    // in one line rather than making the reader work it out: a lane that added a field to a runtime
+    // struct sees four of these and they are not about its change.
+    const over = r.boundedBytes - cap;
+    return `LEAK OVER ITS CAP (measured ${r.boundedBytes} B at n=${r.boundedAt ?? atN}, cap ${cap} B: over by ${over} B - ` +
+      'a change that moves the runtime baseline is expected to update this number with the reason, and a change that does not is a leak)';
   }
   return null;
 }
