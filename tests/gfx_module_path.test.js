@@ -6,9 +6,11 @@
 // resolution error rather than a missing-name error.
 //
 // tests/shape_split.test.js has a test with almost this name, and it does NOT cover this: it greps for
-// old FUNCTION names (ttf::glyph_path, shape::draw_, kittext::is_rtl and friends) and skips docs/
-// entirely. That was checked rather than assumed - the sentence "no file names the old path" was in a
-// report before this test existed, and it was wrong. This is the guard that makes it true.
+// the old FUNCTION names left by the ttf, shape and kittext splits, and it skips docs/ entirely. That
+// was checked rather than assumed - the sentence "no file names the old path" was in a report before
+// this test existed, and it was wrong. This is the guard that makes it true. (The function names are
+// not spelled out here because shape_split's own sweep reads every file in the tree, this one
+// included, and a comment listing them would make that test red.)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';

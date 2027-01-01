@@ -158,15 +158,6 @@ class Loader {
   variants() {
     const out = [];
     for (const v of [this.surface, this.backend]) if (v && !out.includes(v)) out.push(v);
-    // AN INTERPRETED BUILD READS THE NATIVE SEAM WHEN IT HAS NONE OF ITS OWN. `ruu check`, `ruu run`
-    // and `ruu test` execute in the interpreter, which has no framebuffer and no host. Before the
-    // seam split a gfx program read the one llvm implementation with a note; after it there are
-    // three implementations and none of them is the interpreter's, so every `ruu check` of a gfx
-    // program became E0403 "names no backend" and five documentation blocks that the compiler is
-    // supposed to accept stopped compiling. A check is a static check of the program that will be
-    // built, so it reads the native seam; running a gfx program in the interpreter still cannot
-    // draw, which was already true.
-    if (this.backend === 'interpreted' && !out.includes('llvm')) out.push('llvm');
     return out;
   }
 
@@ -208,6 +199,15 @@ class Loader {
         let hit = null;
         for (const sfx of suffixes) if (avail.has(sfx)) { hit = { file: avail.get(sfx), cls: sfx }; break; }
         if (!hit && avail.has('')) hit = { file: avail.get(''), cls: '' };
+        // AN INTERPRETED BUILD READS THE NATIVE SEAM WHEN THERE IS NO PORTABLE FILE AND NONE OF ITS
+        // OWN. `ruu check`, `ruu run` and `ruu test` execute in the interpreter, which has no
+        // framebuffer and no host. Before the seam split a gfx program read the one llvm
+        // implementation with a note; after it there are three implementations and none of them is
+        // the interpreter's, so every check of a gfx program became E0403 "names no backend" and
+        // five documentation blocks the compiler is supposed to accept stopped compiling. This sits
+        // AFTER the portable check on purpose: a portable file is the fallback for a backend with no
+        // variant of its own, and a check is a static check of the program that will be built.
+        if (!hit && this.backend === 'interpreted' && avail.has('llvm')) hit = { file: avail.get('llvm'), cls: 'llvm' };
         if (!hit) {
           // No portable file and nothing for this build's backend. One implementation is
           // unambiguous, so read it and say so; more than one is a question only the user
