@@ -16,6 +16,7 @@
 // WHAT THIS IS NOT: it does not draw. Rendering a field - the box, the text, the caret, the selection
 // highlight, and the Arabic shaping that has to happen on every keystroke rather than once at the end -
 // is the next piece, and it sits on this state rather than replacing it.
+import gfx;
 import unicode;
 
 pub struct Input {
@@ -127,4 +128,111 @@ pub fn selection(i: &Input) -> string {
   if !selected(i) { return ""; }
   let r = sel_range(i);
   match unicode::slice_graphemes(i.text, r.0, r.1) { some(s) => { return s; } none => { return ""; } }
+}
+
+// ---- drawing -----------------------------------------------------------------------------------
+//
+// The field's appearance, without the text. A box, the selection highlight, the caret, and the
+// clipping that keeps all three inside the box when the text is longer than the field is wide.
+//
+// THE ADVANCE IS A PARAMETER, not something this module knows. Glyph advance belongs to the face and
+// the shaper - a letter's width depends on which of its four Arabic forms it took - so the field asks
+// its caller how wide a run of graphemes is rather than guessing. The shaped-text patch supplies a
+// real one; the fixture supplies a fixed one so that the geometry can be asserted without a font.
+pub struct Field {
+  pub x: int64,
+  pub y: int64,
+  pub w: int64,
+  pub h: int64,
+  pub pad: int64,
+  pub bg: uint32,
+  pub fg: uint32,
+  pub sel: uint32,
+  pub caret_c: uint32,
+  pub border: uint32,
+  pub border_w: int64,
+}
+
+pub fn field(x: int64, y: int64, w: int64, h: int64) -> Field {
+  return Field {
+    x: x, y: y, w: w, h: h, pad: 12,
+    bg: gfx::rgb(255, 255, 255),
+    fg: gfx::rgb(20, 20, 20),
+    sel: gfx::rgb(190, 215, 250),
+    caret_c: gfx::rgb(20, 20, 20),
+    border: gfx::rgb(200, 200, 205),
+    border_w: 2,
+  };
+}
+
+fn grapheme_list(i: &Input) -> Vec<string> { return unicode::graphemes(i.text); }
+
+// The x offset of grapheme boundary `at` inside the field's text area, before clipping.
+fn boundary_x(g: &Vec<string>, at: uint64, advance: fn(string) -> int64) -> int64 {
+  var x: int64 = 0;
+  var k: uint64 = 0;
+  while k < at && k < g.len() {
+    x += advance(g[k]);
+    k += 1;
+  }
+  return x;
+}
+
+// Draw the field into `dst`. Nothing is drawn outside [f.x, f.x + f.w) x [f.y, f.y + f.h): the box is
+// the clip, and a caret past the right edge is pinned to it rather than drawn over the page.
+pub fn draw(dst: &mut gfx::Canvas, i: &Input, f: &Field, advance: fn(string) -> int64) {
+  // the box
+  var yy: int64 = 0;
+  while yy < f.h {
+    var xx: int64 = 0;
+    while xx < f.w {
+      var col = f.bg;
+      if xx < f.border_w || yy < f.border_w || xx >= f.w - f.border_w || yy >= f.h - f.border_w { col = f.border; }
+      gfx::px_set(dst, (f.x + xx) as int32, (f.y + yy) as int32, col);
+      xx += 1;
+    }
+    yy += 1;
+  }
+  let g = grapheme_list(i);
+  let inner_x = f.x + f.pad;
+  let inner_w = f.w - 2 * f.pad;
+  if inner_w <= 0 { return; }
+
+  // the selection, clipped to the inner area
+  if selected(i) {
+    let r = sel_range(i);
+    var sx0 = boundary_x(&g, r.0, advance);
+    var sx1 = boundary_x(&g, r.1, advance);
+    if sx0 > inner_w { sx0 = inner_w; }
+    if sx1 > inner_w { sx1 = inner_w; }
+    var yy2: int64 = f.border_w + 4;
+    while yy2 < f.h - f.border_w - 4 {
+      var xx2 = sx0;
+      while xx2 < sx1 {
+        gfx::px_set(dst, (inner_x + xx2) as int32, (f.y + yy2) as int32, f.sel);
+        xx2 += 1;
+      }
+      yy2 += 1;
+    }
+  }
+
+  // the caret, pinned inside the inner area
+  var cx = boundary_x(&g, i.caret, advance);
+  if cx > inner_w - 1 { cx = inner_w - 1; }
+  if cx < 0 { cx = 0; }
+  var cy: int64 = f.border_w + 2;
+  while cy < f.h - f.border_w - 2 {
+    gfx::px_set(dst, (inner_x + cx) as int32, (f.y + cy) as int32, f.caret_c);
+    cy += 1;
+  }
+}
+
+// Where the caret is drawn, for a test to assert against rather than to read back from pixels.
+pub fn caret_x(i: &Input, f: &Field, advance: fn(string) -> int64) -> int64 {
+  let g = grapheme_list(i);
+  let inner_w = f.w - 2 * f.pad;
+  var cx = boundary_x(&g, i.caret, advance);
+  if cx > inner_w - 1 { cx = inner_w - 1; }
+  if cx < 0 { cx = 0; }
+  return f.x + f.pad + cx;
 }

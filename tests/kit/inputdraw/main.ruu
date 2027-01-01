@@ -1,0 +1,83 @@
+// The field's appearance is right if the box is where it was asked for, the caret is where the text
+// says it should be, the selection covers exactly the graphemes it names, and none of the three draws
+// outside the box. Each check can fail for a different reason:
+//
+//  1. the caret sits at pad + (advance of every grapheme before it) - an off-by-one in the caret index
+//     or in the advance accumulation moves it by one glyph;
+//  2. the selection covers exactly the graphemes between its ends and no more - a range that is
+//     inclusive on both ends paints one glyph too many, which is the classic selection bug;
+//  3. a text longer than the field pins the caret to the inner right edge instead of drawing it past
+//     the box, and the box's own border is the last thing drawn - that is the clipping;
+//  4. nothing outside the box is touched, which is checked by reading the pixels just outside it.
+//
+// The advance is a fixed 24 px here because this fixture is about geometry, not about glyphs. The
+// shaped-text patch replaces it with a real one and asserts the same four things.
+import gfx;
+import unicode;
+import gfxinput;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
+extern "C" fn ruu_gfx_swap();
+
+fn adv(s: string) -> int64 { return 24; }
+
+fn main() {
+  var fail: int64 = 0;
+  let W: int32 = 1080;
+  let H: int32 = 2400;
+  var c = gfx::new_canvas(W, H);
+  let page = gfx::rgb(250, 250, 250);
+  gfx::clear(&mut c, page);
+
+  // 1 and 2: a field with ten graphemes, caret in the middle, a selection of three
+  var f = gfxinput::field(80, 200, 920, 120);
+  var i = gfxinput::new();
+  gfxinput::set_text(&mut i, "abcdefghij");
+  // the selection runs 2..5 but the caret sits at its START, so the far boundary is not covered by the
+  // caret and can be probed for the off-by-one that an inclusive range paints there.
+  i.caret = 2;
+  i.anchor = 5;
+  let want_caret = 80 + f.pad + 2 * 24;
+  let got_caret = gfxinput::caret_x(&i, &f, adv);
+  print("caret_x want=" + to_string(want_caret) + " got=" + to_string(got_caret));
+  if got_caret != want_caret { fail += 1; }
+
+  gfxinput::draw(&mut c, &i, &f, adv);
+  // the selection paints the inner area between graphemes 2 and 5, and not one pixel more
+  let sel_in = gfx::px_get(&c, (80 + f.pad + 2 * 24 + 1) as int32, 260);
+  let sel_end = gfx::px_get(&c, (80 + f.pad + 5 * 24) as int32, 260);
+  if sel_in != f.sel { print("selection_not_painted_at_its_start"); fail += 1; }
+  // the boundary pixel itself is OUTSIDE the selection: a range painted inclusively on both ends lands
+  // exactly here, which is why the probe is on the boundary and not one past it.
+  if sel_end == f.sel { print("selection_painted_past_its_end"); fail += 1; }
+  let caret_px = gfx::px_get(&c, got_caret as int32, 260);
+  if caret_px != f.caret_c { print("caret_pixel_missing"); fail += 1; }
+
+  // 3: a text longer than the field pins the caret inside the box
+  var f2 = gfxinput::field(80, 400, 300, 120);
+  var j = gfxinput::new();
+  gfxinput::set_text(&mut j, "abcdefghijklmnopqrstuvwxyz0123");
+  let want_pin = 80 + f2.pad + (300 - 2 * f2.pad - 1);
+  let got_pin = gfxinput::caret_x(&j, &f2, adv);
+  print("pinned_caret_x want=" + to_string(want_pin) + " got=" + to_string(got_pin));
+  if got_pin != want_pin { fail += 1; }
+  gfxinput::draw(&mut c, &j, &f2, adv);
+  if gfx::px_get(&c, got_pin as int32, 460) != f2.caret_c { print("pinned_caret_missing"); fail += 1; }
+  // the border is the last column inside the box, and the pixel past it is untouched page
+  let inside_edge = gfx::px_get(&c, (80 + 300 - 1) as int32, 460);
+  let outside = gfx::px_get(&c, (80 + 300) as int32, 460);
+  if inside_edge != f2.border { print("box_border_missing_at_its_edge"); fail += 1; }
+  if outside != page { print("field_drew_outside_its_box"); fail += 1; }
+  // and above the box
+  if gfx::px_get(&c, 200, 399) != page { print("field_drew_above_its_box"); fail += 1; }
+
+  // 4: an empty field still shows a caret at the left of the inner area
+  var f3 = gfxinput::field(80, 600, 400, 120);
+  var k = gfxinput::new();
+  gfxinput::draw(&mut c, &k, &f3, adv);
+  if gfx::px_get(&c, (80 + f3.pad) as int32, 660) != f3.caret_c { print("empty_field_has_no_caret"); fail += 1; }
+
+  match fs::write_text("out/inputdraw.ppm", gfx::ppm(&c)) { Ok(_) => { } Err(e) => { print("ppm_failed=" + e.code); } }
+  unsafe { ruu_gfx_blit_rect(0, 0, W as int64, H as int64); ruu_gfx_swap(); }
+  print("fails=" + to_string(fail));
+}
