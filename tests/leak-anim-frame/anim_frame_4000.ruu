@@ -1,0 +1,32 @@
+// A timeline advanced and sampled in a loop, N frames. The answer is printed so the run proves the
+// motion as well as the allocation: the same file at two frame counts is what makes a per-frame figure
+// a difference between two runs of one binary shape rather than a run-to-run comparison.
+import gfx;
+import gfxanim;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
+extern "C" fn ruu_gfx_swap();
+
+fn main() {
+  var c = gfx::new_canvas(64, 64);
+  var tl = gfxanim::new();
+  let x = gfxanim::track(&mut tl, 1000);
+  let o = gfxanim::track(&mut tl, 1000);
+  gfxanim::key(&mut tl, x, 0, 0.0);
+  gfxanim::key(&mut tl, x, 500, 120.0);
+  gfxanim::key(&mut tl, x, 1000, 240.0);
+  gfxanim::key(&mut tl, o, 0, 255.0);
+  gfxanim::key(&mut tl, o, 1000, 40.0);
+  gfxanim::set_looping(&mut tl, true);
+  gfxanim::play(&mut tl);
+  var acc: int64 = 0;
+  var f: int64 = 0;
+  while f < 4000 {
+    gfxanim::advance(&mut tl, 16);
+    acc += (gfxanim::value(&tl, x) * 100.0) as int64;
+    acc += (gfxanim::value(&tl, o) * 100.0) as int64;
+    f += 1;
+  }
+  print("frames=4000 answer=" + to_string(acc));
+  unsafe { ruu_gfx_blit_rect(0, 0, 64, 64); ruu_gfx_swap(); }
+}
