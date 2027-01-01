@@ -38,7 +38,9 @@ const skip = missing.length === 0 || CI_REQUIRED
 function runFixture(fixture) {
   const out = mkdtempSync(join(tmpdir(), `kit-${fixture}-`));
   const b = spawnSync('node', [ruu, 'build', `tests/kit/${fixture}/main.ruu`, '--backend=llvm', `--link=${SHIM}`,
-    '--cap=env', '--module-root=engine/gpu', '--module-root=compiler/stdruu', `--out=${out}`],
+    // examples/kit-demo last: it is where font_plex and font_data live, and the four fixtures that
+    // need no font still resolve theirs from the two roots above, which are searched first.
+    '--cap=env', '--module-root=engine/gpu', '--module-root=compiler/stdruu', '--module-root=examples/kit-demo', `--out=${out}`],
   { encoding: 'utf8', cwd: root, env: { ...process.env, RUU_ZIG: ZIG }, maxBuffer: 32 * 1024 * 1024 });
   assert.equal(b.status, 0, `building tests/kit/${fixture}/main.ruu failed:\n${b.stdout}${b.stderr}`);
   const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', cwd: root, maxBuffer: 32 * 1024 * 1024 });
@@ -106,6 +108,24 @@ test('frame_steps: the step accumulator gives 5 steps at 16 ms, 1 2 1 2 2 at 10 
   assert.ok(stall, `no stall line:\n${out}`);
   assert.equal(stall[1], '4', `a 200 ms stall at an 8 ms step ran ${stall[1]} steps instead of the clamp of 4`);
   assert.ok(Number(stall[2]) < 8, `the stall kept ${stall[2]} ms of backlog instead of dropping it, so the next frame pays it`);
+});
+
+test('overflow: a row that needs 399px inside 120px paints nothing outside its own rect', { skip }, () => {
+  const out = runFixture('overflow');
+  assertClean('overflow', out);
+
+  // THE CLIP IS THE CLAIM. A row whose label and number together need 399 px is laid out in a 120 px
+  // row; before a box clipped its own drawing, that row painted across the whole canvas (2788 pixels
+  // of a 1080x600 canvas outside its own rect, measured by removing the clip). The check is the pixel
+  // count outside the rect that is not the background, so it does not depend on which glyphs land
+  // where.
+  const rect = out.match(/^row_rect=(-?\d+),(-?\d+),(\d+),(\d+) pixels_outside=(\d+)$/m);
+  assert.ok(rect, `no row_rect line:\n${out}`);
+  assert.equal(rect[5], '0', `the row painted ${rect[5]} pixels outside its own ${rect[3]}x${rect[4]} rect, so a box does not clip its own drawing`);
+
+  const over = out.match(/^rows_over_bounds=(\d+)$/m);
+  assert.ok(over, `no rows_over_bounds line:\n${out}`);
+  assert.ok(Number(over[1]) > 0, 'no row in this fixture needs more than its width, so the clip is never asked to do anything and the zero above means nothing');
 });
 
 test('path_speed: the fill cost is recorded, not gated', { skip }, (t) => {

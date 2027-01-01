@@ -80,10 +80,23 @@ fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>, fl: &ttf:
   // A box whose rect is entirely outside the canvas clip paints nothing. Its children are tested
   // on their own rects, so a subtree that reaches back into the clip still draws.
   let outside = w <= 0 || h <= 0 || b.rect.y + b.rect.h <= (c.cy0 as int64) || b.rect.y >= (c.cy1 as int64) || b.rect.x + b.rect.w <= (c.cx0 as int64) || b.rect.x >= (c.cx1 as int64);
+  // The clip this box will restore is the one it was handed, saved before anything narrows it.
+  let px0 = c.cx0; let py0 = c.cy0; let px1 = c.cx1; let py1 = c.cy1;
   if !outside {
   if b.sh_blur > 0 && w > 0 && h > 0 {
     gfx::shadow_round_rect(c, x, y + 3, w, h, b.radius as int32, b.sh_blur as int32, (b.sh_color as uint32));
   }
+  // A BOX DOES NOT PAINT OUTSIDE ITSELF. Its shadow is the one thing that may, because a shadow is
+  // outside the shape by definition and is drawn above, before this clip. Everything else - its
+  // background, its own text and every child - is cut to its rect, so a child measured wider than the
+  // row it sits in cannot spill across the screen. The layout can still be wrong, and
+  // tests/kit/overflow reports that separately; what this guarantees is that a wrong number stays
+  // inside the box that owns it instead of landing on top of whatever is next to it.
+  var nx0 = x; if c.cx0 > nx0 { nx0 = c.cx0; }
+  var ny0 = y; if c.cy0 > ny0 { ny0 = c.cy0; }
+  var nx1 = x + w; if c.cx1 < nx1 { nx1 = c.cx1; }
+  var ny1 = y + h; if c.cy1 < ny1 { ny1 = c.cy1; }
+  if nx1 > nx0 && ny1 > ny0 { gfx::set_clip(c, nx0, ny0, nx1 - nx0, ny1 - ny0); }
   if b.bg >= 0 {
     if b.radius > 0 { gfx::fill_round_rect(c, x, y, w, h, b.radius as int32, pack(b.bg, 255)); }
     else { gfx::fill_rect(c, x, y, w, h, pack(b.bg, 255)); }
@@ -135,6 +148,7 @@ fn draw_into(b: &kit::Box, c: &mut gfx::Canvas, imgs: &Vec<comp::Img>, fl: &ttf:
     draw_into(&b.children[i], c, imgs, fl, fr);
     i += 1;
   }
+  gfx::set_clip(c, px0, py0, px1 - px0, py1 - py0);
 }
 
 // Draws only the part of the tree inside [x, x + w) by [y, y + h), and leaves every pixel outside it
