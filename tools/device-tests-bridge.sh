@@ -50,6 +50,9 @@ PKG="${RUU_DEVICE_PACKAGE:-${PACKAGE:-dev.ruu.bridgedevice}}"
 APK="${RUU_DEVICE_APK:-${APK:-}}"
 OUT="${RUU_DEVICE_OUT:-${OUT:-$PWD/device-evidence}}"
 ADB="${ADB:-adb}"
+# The dumpsys fields below are the platform image's, not ours: one helper decides what a missing
+# field means, so a renamed field fails the row instead of reading as the negative.
+. "$(dirname "$0")/device-dumpsys-field.sh"
 ONLY="${ONLY:-}"
 
 # The one package this script knows how to drive. The job installs one APK and runs every lane's
@@ -523,13 +526,12 @@ focused_window() { # the window that actually has input focus, or empty
   # for the whole lane while our activity was still topResumed: every back press went to that dialog,
   # Settings never opened, and the harness read all of it as the app misbehaving. The stack says what
   # is resumed; this says where the keys and taps actually go.
-  "$ADB" shell dumpsys window 2>/dev/null | grep -m1 'mCurrentFocus' \
+  dumpsys_field "the window that has input focus" 'mCurrentFocus' dumpsys window \
     | sed -E 's/.*mCurrentFocus=//' | tr -d '\r'
 }
 
 top_activity() {
-  "$ADB" shell dumpsys activity activities 2>/dev/null \
-    | grep -m1 -E 'topResumedActivity|mResumedActivity' \
+  dumpsys_field "the resumed activity" 'mResumedActivity|topResumedActivity' dumpsys activity activities \
     | sed -E 's/.*ActivityRecord\{[^ ]+ [^ ]+ ([^ }]+).*/\1/' | tr -d '\r'
 }
 
@@ -1299,9 +1301,9 @@ if want_check net; then
     # Independent: the system's default network. Only asserted when dumpsys answers in a shape this
     # script recognises, because a parse that guesses is how a check starts failing for the wrong
     # reason on a device nobody is holding.
-    sys=$("$ADB" shell dumpsys connectivity 2>/dev/null | tr -d '\r' | grep -m1 'Active default network' || true)
+    sys=$(dumpsys_field "net: the system's default network" 'Active default network' dumpsys connectivity)
     case "$sys" in
-      '') skip "net: this device's dumpsys connectivity did not report a default network to compare against" ;;
+      '') : ;; # dumpsys_field has already failed the row and named the field it could not find
       *none*) if [ "$conn" = 0 ]; then pass "net: the system reports no default network either"
                else fail "net: the bridge says connected=1, the system says no default network"; fi ;;
       *) if [ "$conn" = 1 ]; then pass "net: the system reports a default network too"
@@ -1463,7 +1465,13 @@ if want_check ruu_side; then
         "$ADB" shell pm grant "$PKG" android.permission.ACCESS_FINE_LOCATION >/dev/null 2>&1 || true
         "$ADB" shell pm grant "$PKG" android.permission.ACCESS_COARSE_LOCATION >/dev/null 2>&1 || true
         loc_mode=$("$ADB" shell settings get secure location_mode 2>/dev/null | tr -d '\r')
-        fine_granted=$("$ADB" shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r' | grep -c 'ACCESS_FINE_LOCATION: granted=true')
+        # A COUNT OF ZERO IS BOTH "not granted" AND "the field is gone". The helper separates them.
+        fine_line=$(dumpsys_field "location: whether the app holds ACCESS_FINE_LOCATION" 'ACCESS_FINE_LOCATION: granted=' dumpsys package "$PKG")
+        case "$fine_line" in
+          *'granted=true'*) fine_granted=1 ;;
+          '') fine_granted=unknown ;;
+          *) fine_granted=0 ;;
+        esac
         bridge_gps=$(req gps)
         say "ruu_side: location_mode=${loc_mode:-unknown} ACCESS_FINE_LOCATION granted=${fine_granted:-unknown} bridge gps='${bridge_gps:-none}'"
         "$ADB" shell am start -n "$PKG/dev.ruu.app0.MainActivity" --es ruu_mode program >/dev/null 2>&1
@@ -1648,7 +1656,7 @@ if want_check pick; then
     want "pick: the picker was launched" "ok" "$a"
   fi
   sleep 2
-  fg=$("$ADB" shell dumpsys activity activities 2>/dev/null | grep -m1 -i "mResumedActivity\|topResumedActivity")
+  fg=$(dumpsys_field "pick: the activity in front" 'mResumedActivity|topResumedActivity' dumpsys activity activities)
   case "$fg" in
     *documentsui*|*DocumentsUI*) pass "pick: DocumentsUI is in front" ;;
     *) skip "pick: the picker's activity is not the AOSP one on this device, so the screenshot is the evidence ($fg)" ;;

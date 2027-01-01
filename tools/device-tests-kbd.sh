@@ -35,6 +35,7 @@
 set -uo pipefail
 
 ADB="${ADB:-adb}"
+. "$(dirname "$0")/device-dumpsys-field.sh"
 EXPECT_PKG="dev.ruu.todoapp"
 PKG="${RUU_DEVICE_PACKAGE:-${RUU_PACKAGE:-${PACKAGE:-$EXPECT_PKG}}}"
 ACTIVITY="${RUU_ACTIVITY:-dev.ruu.app0.MainActivity}"
@@ -69,7 +70,9 @@ kbd_req() { # kbd_req <id> <show|hide>: the wrapper's own request file, a new id
 screen_txt() { $ADB shell "run-as $PKG cat files/screen.txt" 2>/dev/null | tr -d '\r' | tail -1; }
 field() { printf '%s\n' "$1" | awk -v n="$2" '{print $n}'; }
 fields() { printf '%s\n' "$1" | wc -w | tr -d ' '; }
-ime_shown() { $ADB shell dumpsys input_method 2>/dev/null | grep -ao 'mInputShown=[a-z]*' | tail -1 | cut -d= -f2; }
+ime_shown() { # the device's own answer, and a FAIL rather than "false" when the field is not in the dump
+  dumpsys_field "the IME state" 'mInputShown=' dumpsys input_method | grep -ao 'mInputShown=[a-z]*' | tail -1 | cut -d= -f2
+}
 shoot() { $ADB exec-out screencap -p > "$SHOTS/$1.png" 2>/dev/null; }
 # A value that changes when the app writes one of its own files. stat -c %Y is seconds since the
 # epoch; the ls fallback is minute-granular, so a difference it reports is proof and a match it
@@ -243,9 +246,13 @@ fi
 # WHAT THE WRAPPER SAID AT SETUP, read from the device's logcat. No count of inset applications is kept:
 # a full device run at 46cf877e contained ZERO occurrences of the listener's own line in 12.7 MB of
 # evidence, so on this build the count is not observable and a zero would be indistinguishable from a
-# listener that never ran (todo-01MB77TE3ZG43WDWPFVHWVHZR8 carries the finding). The window facts are
-# printed because they are a measurement; the rotation is judged by the surface's shape above.
-grep 'window flags=' "$SHOTS/logcat-ruu.txt" 2>/dev/null | tail -1 | sed 's/^/  /' | while read -r line; do say "$line"; done
+# listener that never ran (todo-01MB77TE3ZG43WDWPFVHWVHZR8 carries the finding). The rotation is judged
+# by the surface's shape above.
+#
+# A 'window flags=' LINE USED TO BE PRINTED HERE AS "THE WINDOW FACTS". No build in this tree ever wrote
+# that string - the emitter guard accepted it only because vendored SDL3 contains the phrase - so the
+# line printed nothing on every run and was read as a measurement that came back empty. A print that
+# claims to be a measurement is worse than no print: no guard covered it.
 # THE MECHANISM THE WRAPPER ACTUALLY USES, ASSERTED. The IME reaches the surface through the read path,
 # whose own line says the value was APPLIED rather than merely read. A build that publishes an IME
 # height and never logs an applied value has the field without the fix; a build that publishes neither
