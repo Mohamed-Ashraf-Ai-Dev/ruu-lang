@@ -73,3 +73,26 @@ test('counts with no file list names the missing list instead of throwing', () =
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a lane row whose cases do not add up is an error, and the table has the column that shows it', () => {
+  // The shape that fired on 16 Dec: 893 tests, 891 pass, 0 fail, and no skip column at all, so two
+  // cases were in no column and nothing in the output could say which. The row now has to reconcile.
+  const dir = mkdtempSync(join(tmpdir(), 'test-lanes-arity-'));
+  try {
+    writeFileSync(join(dir, 'l0.json'), JSON.stringify({ lane: 0, lanes: 1, files: ['tests/a.test.js'], tests: 893, pass: 891, fail: 0, skipped: 0, complete: true }));
+    const bad = run(['--lanes', '1', '--check', '--records', dir]);
+    assert.equal(bad.status, 1, `a row that does not add up passed: ${bad.out}`);
+    assert.match(bad.out, /2 case\(s\) are in no column/,
+      `the failure does not account for the missing cases (${bad.out.length} bytes captured): ${bad.out.slice(-1200)}`);
+    assert.match(bad.out, /\| lane \| files \| tests \| pass \| fail \| skip \| complete \|/, `the table has no skip column: ${bad.out}`);
+    assert.match(bad.out, /\| 0 \| 1 \| 893 \| 891 \| 0 \| 0 \| true \|/, `the row does not print its skip count: ${bad.out}`);
+
+    // The same row with the two skipped cases declared is silent about that column, so the error
+    // cannot be a sentence that appears for every lane.
+    writeFileSync(join(dir, 'l0.json'), JSON.stringify({ lane: 0, lanes: 1, files: ['tests/a.test.js'], tests: 893, pass: 891, fail: 0, skipped: 2, complete: true }));
+    const ok = run(['--lanes', '1', '--check', '--records', dir]);
+    assert.doesNotMatch(ok.out, /in no column/, `a reconciling row was reported as short: ${ok.out}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
