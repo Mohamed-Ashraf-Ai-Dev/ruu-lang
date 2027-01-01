@@ -4979,6 +4979,7 @@ const STD_NATIVES = {
   'testing::eq_bool': { c: 'ruu_std_testing_eq_bool', args: ['bool', 'bool', 'ptr'], ret: 'ptr' },
   'testing::eq_bytes': { c: 'ruu_std_testing_eq_bytes', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr' },
   'testing::eq_decimal': { c: 'ruu_std_testing_eq_decimal', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr' },
+  'testing::json_free': { c: 'ruu_std_json_free', args: ['ptr'], ret: 'void' },
   '$testing_ok': { c: 'ruu_std_testing_ok', args: [], ret: 'ptr' },
   '$testing_fail': { c: 'ruu_std_testing_fail3', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr' },
   '$testing_show_str': { c: 'ruu_std_testing_show_str', args: ['ptr'], ret: 'ptr' },
@@ -19468,6 +19469,38 @@ static char* js_number(JsP* p) {
   int64_t iv = neg ? (int64_t)(0 - (uint64_t)u) : (int64_t)u;
   free(raw); /* the source text of a number is a copy the value never keeps */
   return js_new(2, iv);
+}
+/* THE INVERSE OF js_value, AND IT MUST STAY ITS INVERSE. js_value builds exactly four shapes that own
+   memory, and this walks the same four: tag 5 (array) is a 24-byte value block whose word 1 points at
+   an 8-byte struct block holding ONE vec of item pointers; tag 6 (object) is the same value block
+   pointing at a 16-byte struct block holding TWO vecs, keys then vals; tag 4 (string) keeps a
+   dup'd C string in word 1; tag 3 (float) keeps the source text in word 2 when js_keep_raw said the
+   double would not print back digit for digit (dup_range's copy, or ruu_rt_dec_to_string's for
+   json::decimal). Tags 0, 1 and 2 (null, bool, int) own nothing below their value block. Every block
+   here came from ruu_rt_alloc or malloc and goes back with free, which is what ruu_rt_free is.
+   A shape added to js_value without an arm here is a leak; an arm here that frees something js_value
+   does not build is a use-after-free. The two functions change together or not at all. */
+void ruu_std_json_free(char* v) {
+  if (!v) return;
+  int64_t tag; memcpy(&tag, v, 8);
+  if (tag == 5) {
+    char* st = js_ptr(v, 1);
+    char* items = js_ptr(st, 0);
+    for (int64_t i = 0, n = vec_len_of(items); i < n; i++) { char* e; memcpy(&e, vec_data(items) + i * 8, 8); ruu_std_json_free(e); }
+    ruu_rt_vec_free(items); free(st);
+  } else if (tag == 6) {
+    char* st = js_ptr(v, 1);
+    char* keys = js_ptr(st, 0); char* vals = js_ptr(st, 1);
+    for (int64_t i = 0, n = vec_len_of(keys); i < n; i++) { char* k; memcpy(&k, vec_data(keys) + i * 8, 8); free(k); }
+    for (int64_t i = 0, n = vec_len_of(vals); i < n; i++) { char* e; memcpy(&e, vec_data(vals) + i * 8, 8); ruu_std_json_free(e); }
+    ruu_rt_vec_free(keys); ruu_rt_vec_free(vals); free(st);
+  } else if (tag == 4) {
+    free(js_ptr(v, 1));
+  } else if (tag == 3) {
+    char* raw = js_ptr(v, 2);
+    if (raw) free(raw);
+  }
+  free(v);
 }
 // json::decimal: a float whose hidden third word is the decimal's exact text, so it prints
 // back digit for digit; the double beside it is that text read with strtod, as Number() does.
