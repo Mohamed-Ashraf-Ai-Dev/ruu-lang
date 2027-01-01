@@ -143,8 +143,15 @@ fn main() {
     Ok(pl) => {
       var p = pl;
       print("pool-voices " + to_string(p.voices.len()));
+      // ONE GAP MEASURED, THEN FOUR MORE. The five triggers are sequential - each one is a call into
+      // the wrapper - so the total is five round trips and the only honest bound is five times a gap
+      // measured in this same run. The first trigger is timed alone and printed, so the test never
+      // has to guess what a round trip costs on the machine it is running on.
       let t0 = time::now_millis();
-      var n: int64 = 0;
+      match sound::pool_trigger(&mut p) { Ok(_) => { } Err(e) => { print("pool-trigger ERR " + e.code); } }
+      let t1 = time::now_millis();
+      print("pool-1-trigger-ms " + to_string(t1 - t0));
+      var n: int64 = 1;
       while n < 5 {
         match sound::pool_trigger(&mut p) { Ok(_) => { } Err(e) => { print("pool-trigger ERR " + e.code); } }
         n += 1;
