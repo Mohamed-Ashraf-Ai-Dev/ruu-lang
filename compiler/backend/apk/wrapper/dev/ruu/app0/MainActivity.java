@@ -3342,7 +3342,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         r = wi.getSystemWindowInsetRight(); b = wi.getSystemWindowInsetBottom();
       }
       insL = l; insT = t; insR = r; insB = b;
-      if (!bleed) v.setPadding(l, t, r, b); else v.setPadding(0, 0, 0, 0);
+      if (v instanceof FrameLayout) applyPadding((FrameLayout) v);
       step("insets l=" + l + " t=" + t + " r=" + r + " b=" + b + (bleed ? " (full bleed: not applied)" : " applied as padding"));
       return wi;
     });
@@ -3388,6 +3388,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     insetsSamplerRunning = false;
   }
 
+  // THE BOTTOM PADDING HAS TWO SOURCES AND ONE SLOT: the system bars and the keyboard. Each writer
+  // used to set it from its own number, so whoever wrote last won - and the IME read path writes on
+  // its first tick with 0, which on API 35 replaced the navigation-bar inset the listener had just
+  // applied within a second of startup. The evidence is one app's own crashlog (run 53110874335,
+  // dev.ruu.todoapp, API 35): "insets l=0 t=0 r=0 b=66 applied as padding" then "surface 1080x2334",
+  // then 584 ms later "ime applied from read: ime=0" and "surface 1080x2400" - the app's bottom 66 px
+  // under the navigation bar for the rest of the run. On API 34 nothing showed, because the decor
+  // had already inset the window and the padding was 0 before 0 was written over it.
+  //
+  // One rule for both writers: the bottom is the larger of the two, because the keyboard sits over
+  // the bar rather than beside it, and a zero from either source must not clear the other's value.
+  private void applyPadding(final FrameLayout root) {
+    if (root == null) return;
+    if (insBleed) { root.setPadding(0, 0, 0, 0); return; }
+    root.setPadding(insL, insT, insR, Math.max(insB, insIme));
+  }
+
   private void readImeAndApply(final FrameLayout root, final SurfaceView sv) {
     try {
       if (root == null) return;
@@ -3410,9 +3427,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
       if (insBleed) {
         step("ime applied from read: ime=" + ime + " (full bleed: surface not padded)");
       } else {
-        root.setPadding(root.getPaddingLeft(), root.getPaddingTop(), root.getPaddingRight(), ime);
-        step("ime applied from read: ime=" + ime + " rootH=" + root.getHeight()
-          + " svH=" + (sv == null ? -1 : sv.getHeight()));
+        applyPadding(root);
+        step("ime applied from read: ime=" + ime + " insB=" + insB + " bottom=" + Math.max(insB, ime)
+          + " rootH=" + root.getHeight() + " svH=" + (sv == null ? -1 : sv.getHeight()));
       }
       publishScreen(root, sv, insBleed);
     } catch (Throwable t) { step("ime apply from read failed: " + t); }
