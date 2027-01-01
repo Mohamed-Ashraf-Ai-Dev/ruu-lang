@@ -814,14 +814,26 @@ function onlyFieldReadsOfBinding(nm, nodes, tail) {
   const walk = (n) => {
     if (!ok || !n || typeof n !== 'object' || seen.has(n)) return;
     seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) { if (typeof x === 'string') { if (x === nm) ok = false; } else walk(x); } return; }
+    // A MENTION IS A PATH, not a string that happens to equal the name. The sweep used to compare every
+    // string in the subtree, so a field label, a field's name or a string literal equal to the binding's
+    // name counted as a use of the binding and refused the element walk. Measured on /tmp/fmw/vp_collide.ruu
+    // (a Vec<P> where P owns a Vec, `let b = v[0]`, and one `print("b")` in the tail): 6,001 blocks /
+    // 212,096 B live, against 1 block / 4,096 B for the same program with the literal renamed - the
+    // false mention cost 3 blocks per element, the element block and its Vec's header and buffer.
+    // A bare Path is the mention; `b.a` is not, because isFieldOfN walks only the index and the Field's
+    // own `name` is a string that is never a Path.
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
     if (n.type === 'Let' && !n.pattern && n.name === nm) { walk(n.init); return; }
     if (n.type === 'Assign' && (isN(n.target) || isFieldOfN(n.target))) { ok = false; return; }
     if (isFieldOfN(n)) { walk(n.index ?? null); return; }
+    // A bare use of the binding - an argument, a return, a store into another aggregate - is not a read
+    // through a field, so it refuses. This branch replaces the string comparison: without it the sweep
+    // counts nothing and the proof would answer "field reads only" for a binding passed to a call.
+    if (isN(n)) { ok = false; return; }
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (typeof v === 'string') { if (v === nm) ok = false; }
-      else walk(v);
+      if (typeof v === 'string') continue;
+      walk(v);
     }
   };
   walk(nodes);
