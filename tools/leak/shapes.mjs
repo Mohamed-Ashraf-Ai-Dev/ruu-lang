@@ -24,8 +24,8 @@ const lenSumFrom = (base, n) => { let total = 0; for (let i = 0; i < n; i++) tot
 // the 7 in its own helper. Written as arithmetic for the reason stringLenAt is: a pasted total is a
 // snapshot that goes stale silently at the first n nobody measured, and this total is the number
 // those rows exist to prove right.
-const ownershipAcc = (n) => digitLen(n) + 6 * n;
-const ownershipQuestionAcc = (n) => digitLen(n) + 7 * n;
+const ownershipAcc = (n) => 6 * n + 6 * n;
+const ownershipQuestionAcc = (n) => 6 * n + 7 * n;
 // THE FIVE ROWS THAT CANNOT DECLARE AN ANSWER, NAMED RATHER THAN LEFT SILENT. Each prints only
 // "done <name> <n>" - the argument echoed back, with nothing computed from it on any line - so a
 // declared answer would be that same echo, worth no more than the done-plus-last-arg check the tool
@@ -152,7 +152,7 @@ export const SHAPES = [
   // no reassignment with the same callee 0.00, and a single-expression concat with the same callee
   // 0.00 - all five measured on 142f4f01. So this row pins the number for the shape that exists and
   // its name is the fixture's, not a mechanism's.
-  { shape: 'fn-field-call-string-arg', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 32, ceilBlocks: 1.5, ceil: 40, src: 'examples/leak/fn_field_call_string_arg.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done fn-field-call-string-arg ${k} ${2 * (6 * k + 16 * k)}`, what: 'a reassigned string local handed by value to a callee and then pushed into a Vec: 1.00 block / 32.00 B a call (2,007 blocks / 68,226 B to 4,007 / 132,226 at n=2,000 -> 4,000, and the same 32.00 B at n=100,000). The call goes through a function-valued field and the direct-call control reads the same, so the field is NOT the mechanism - the withdrawn row is named in the comment above and the pair that leaks is reassignment plus a hand-off' },
+  { shape: 'fn-field-call-string-arg', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 0.9, floor: 32, ceilBlocks: 1.5, ceil: 40, src: 'examples/leak/fn_field_call_string_arg.ruu', args: (k) => [String(k)], ranAnswer: (k) => `done fn-field-call-string-arg ${k} ${2 * (6 * k + 16 * k)}`, what: 'a reassigned string local handed by value to a callee and then pushed into a Vec: 1.00 block / 32.00 B a call (2,007 blocks / 68,226 B to 4,007 / 132,226 at n=2,000 -> 4,000, and the same 32.00 B at n=100,000). The call goes through a function-valued field and the direct-call control reads the same, so the field is NOT the mechanism - the withdrawn row is named in the comment above and the pair that leaks is reassignment plus a hand-off A STABLE BYTE FIGURE IS NOT EVIDENCE OF A FIXED COST: this row read 32.00 B before its payload was pinned to six digits and 32.00 B after it, because a 22-character payload and a 23-byte one both land in the same 32-byte size class - so the figure was stable for a reason that has nothing to do with a fixed payload width. It is the mirror of returning-string-callee, which read 7.00 B as an average before its payload was pinned and 7.00 B as a fixed cost after it: the same number twice, two different claims, and only the payload width tells them apart.' },
   // A FREED MODE INSIDE A LEAKING FIXTURE, kept on purpose: holders.ruu's literal mode hands the Vec
   // a literal, so nothing is retained and the pair is identical at n and 2n. It is the proof that
   // pair equality is the right assertion: a shape that retains nothing gives the same pair twice.

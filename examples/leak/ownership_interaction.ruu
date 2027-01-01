@@ -78,52 +78,57 @@
 // of being read as a clean row: absence is a failure here, not a silence.
 struct Holder { s: string }
 
+// THE PAYLOAD IS FIXED AT SIX DIGITS, for the reason examples/leak/callee_local_string.ruu gives for its
+// own fixture: to_string(i) grows from 1 to 6 digits across the range, so a byte floor read from it is a
+// floor on the average payload rather than on a per-call cost, and it moves if the row's n moves. The
+// block count is the same either way; the byte figure is the one that needed pinning. THIS FILE CARRIES
+// FIFTEEN ROWS through its dispatch, so this one edit moves fifteen readings at once.
 fn make(s: string) -> Holder { return Holder { s: s }; }
 
 fn len_of(h: Holder) -> int64 { return len(h.s) as int64; }
 
 fn alone(i: int64) -> int64 {
-  let s = to_string(i) + "-owned";
+  let s = to_string(100000 + (i % 900000)) + "-owned";
   let h = make(s);
-  let want = to_string(i) + "-owned";
+  let want = to_string(100000 + (i % 900000)) + "-owned";
   if h.s != want { return -1; }
   return len_of(h);
 }
 
 fn with_neighbour(i: int64) -> int64 {
-  let s = to_string(i) + "-owned";
+  let s = to_string(100000 + (i % 900000)) + "-owned";
   let h = make(s);
-  let want = to_string(i) + "-owned";
+  let want = to_string(100000 + (i % 900000)) + "-owned";
   if h.s != want { return -1; }
   // THE NEIGHBOUR, AND THE CONTROL FOR THE MODE BELOW IT: builds and compares a second string,
   // touches nothing the shape owns, and does not leave the function. If this mode ever reads more
   // than `alone`, a neighbour by itself is enough and the third mode is not the explanation.
-  let t = to_string(i) + "-neighbour";
-  let want_t = to_string(i) + "-neighbour";
+  let t = to_string(100000 + (i % 900000)) + "-neighbour";
+  let want_t = to_string(100000 + (i % 900000)) + "-neighbour";
   if t != want_t { return -2; }
   return len_of(h);
 }
 
 fn early_return(i: int64) -> int64 {
-  let s = to_string(i) + "-owned";
+  let s = to_string(100000 + (i % 900000)) + "-owned";
   let h = make(s);
-  let want = to_string(i) + "-owned";
+  let want = to_string(100000 + (i % 900000)) + "-owned";
   if h.s != want { return -1; }
   // THE SAME NEIGHBOUR, EXCEPT IT LEAVES THE FUNCTION. Everything above is identical to the mode
   // above it, including the string it builds and the comparison it makes; the only difference is that
   // this branch returns instead of falling through to the tail. That is the whole of the third mode:
   // one control-flow edge, no other edit.
-  let t = to_string(i) + "-neighbour";
-  let want_t = to_string(i) + "-neighbour";
+  let t = to_string(100000 + (i % 900000)) + "-neighbour";
+  let want_t = to_string(100000 + (i % 900000)) + "-neighbour";
   if t == want_t { return -2; }
   return len_of(h);
 }
 
 
 fn break_edge(i: int64) -> int64 {
-  let s = to_string(i) + "-owned";
+  let s = to_string(100000 + (i % 900000)) + "-owned";
   let h = make(s);
-  let want = to_string(i) + "-owned";
+  let want = to_string(100000 + (i % 900000)) + "-owned";
   if h.s != want { return -1; }
   // THE BREAK EDGE: a loop left by `break`, in the same function as the value it owns. Nothing else
   // in the function changes: the head above and the tail below are the same three statements as
@@ -138,9 +143,9 @@ fn break_edge(i: int64) -> int64 {
 }
 
 fn continue_edge(i: int64) -> int64 {
-  let s = to_string(i) + "-owned";
+  let s = to_string(100000 + (i % 900000)) + "-owned";
   let h = make(s);
-  let want = to_string(i) + "-owned";
+  let want = to_string(100000 + (i % 900000)) + "-owned";
   if h.s != want { return -1; }
   // THE CONTINUE EDGE: the loop body is left early and the loop runs again.
   var j: int64 = 0;
@@ -155,9 +160,9 @@ fn continue_edge(i: int64) -> int64 {
 }
 
 fn loop_exit(i: int64) -> int64 {
-  let s = to_string(i) + "-owned";
+  let s = to_string(100000 + (i % 900000)) + "-owned";
   let h = make(s);
-  let want = to_string(i) + "-owned";
+  let want = to_string(100000 + (i % 900000)) + "-owned";
   if h.s != want { return -1; }
   // THE LOOP EXIT: the loop ends by its own condition, with no break and no continue.
   var j: int64 = 0;
@@ -168,9 +173,9 @@ fn loop_exit(i: int64) -> int64 {
 
 
 fn match_return(i: int64) -> int64 {
-  let s = to_string(i) + "-owned";
+  let s = to_string(100000 + (i % 900000)) + "-owned";
   let h = make(s);
-  let want = to_string(i) + "-owned";
+  let want = to_string(100000 + (i % 900000)) + "-owned";
   if h.s != want { return -1; }
   // THE MATCH ARM THAT RETURNS: the value is read inside one arm, which leaves the function from
   // there instead of falling through to the tail below.
@@ -183,9 +188,9 @@ fn match_return(i: int64) -> int64 {
 }
 
 fn nested_return(i: int64) -> int64 {
-  let s = to_string(i) + "-owned";
+  let s = to_string(100000 + (i % 900000)) + "-owned";
   let h = make(s);
-  let want = to_string(i) + "-owned";
+  let want = to_string(100000 + (i % 900000)) + "-owned";
   if h.s != want { return -1; }
   // THE RETURN FROM A NESTED BLOCK: the return sits inside a block expression rather than at the
   // function's own level. If the number matches the return edge above it, the edge is the return and
@@ -209,9 +214,9 @@ fn question_control(i: int64) -> Result<int64> {
     Ok(v) => { v }
     Err(e) => { return core::err(e.code, e.message); }
   };
-  let s = to_string(i) + "-owned";
+  let s = to_string(100000 + (i % 900000)) + "-owned";
   let h = make(s);
-  let want = to_string(i) + "-owned";
+  let want = to_string(100000 + (i % 900000)) + "-owned";
   if h.s != want { return core::err("mismatch", "the stored bytes are not what was built"); }
   return core::ok(len_of(h) + t);
 }
@@ -224,18 +229,18 @@ fn question_propagation(i: int64) -> Result<int64> {
   // own allocations came back as part of the edge's cost: 5.00 blocks against the shape's 2.00, which
   // would have been recorded as the edge and was mostly the parse.
   let t = parse_ok(1)?;
-  let s = to_string(i) + "-owned";
+  let s = to_string(100000 + (i % 900000)) + "-owned";
   let h = make(s);
-  let want = to_string(i) + "-owned";
+  let want = to_string(100000 + (i % 900000)) + "-owned";
   if h.s != want { return core::err("mismatch", "the stored bytes are not what was built"); }
   return core::ok(len_of(h) + t);
 }
 
 
 fn match_fallthrough(i: int64) -> int64 {
-  let s = to_string(i) + "-owned";
+  let s = to_string(100000 + (i % 900000)) + "-owned";
   let h = make(s);
-  let want = to_string(i) + "-owned";
+  let want = to_string(100000 + (i % 900000)) + "-owned";
   if h.s != want { return -1; }
   // THE CONTROL FOR THE MATCH ROW: the same match, no arm returns.
   let tag = i % 2;
@@ -247,9 +252,9 @@ fn match_fallthrough(i: int64) -> int64 {
 }
 
 fn if_else(i: int64) -> int64 {
-  let s = to_string(i) + "-owned";
+  let s = to_string(100000 + (i % 900000)) + "-owned";
   let h = make(s);
-  let want = to_string(i) + "-owned";
+  let want = to_string(100000 + (i % 900000)) + "-owned";
   if h.s != want { return -1; }
   // A PLAIN CONDITIONAL, both branches falling through: no edge at all.
   let tag = i % 2;
@@ -259,9 +264,9 @@ fn if_else(i: int64) -> int64 {
 }
 
 fn nested_block_yield(i: int64) -> int64 {
-  let s = to_string(i) + "-owned";
+  let s = to_string(100000 + (i % 900000)) + "-owned";
   let h = make(s);
-  let want = to_string(i) + "-owned";
+  let want = to_string(100000 + (i % 900000)) + "-owned";
   if h.s != want { return -1; }
   // THE CONTROL FOR THE NESTED RETURN ROW: the same nested block, yielding instead of returning.
   let v: int64 = {
@@ -272,9 +277,9 @@ fn nested_block_yield(i: int64) -> int64 {
 }
 
 fn closure_return(i: int64) -> int64 {
-  let s = to_string(i) + "-owned";
+  let s = to_string(100000 + (i % 900000)) + "-owned";
   let h = make(s);
-  let want = to_string(i) + "-owned";
+  let want = to_string(100000 + (i % 900000)) + "-owned";
   if h.s != want { return -1; }
   // A RETURN FROM INSIDE A CLOSURE that captures nothing.
   let f = |x: int64| { if x >= 0 { return x; } x };
@@ -282,9 +287,9 @@ fn closure_return(i: int64) -> int64 {
 }
 
 fn loop_break_nested(i: int64) -> int64 {
-  let s = to_string(i) + "-owned";
+  let s = to_string(100000 + (i % 900000)) + "-owned";
   let h = make(s);
-  let want = to_string(i) + "-owned";
+  let want = to_string(100000 + (i % 900000)) + "-owned";
   if h.s != want { return -1; }
   // A BREAK OUT OF A LOOP THAT SITS INSIDE A NESTED BLOCK.
   var j: int64 = 0;
