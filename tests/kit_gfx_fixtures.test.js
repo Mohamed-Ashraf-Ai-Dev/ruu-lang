@@ -128,6 +128,57 @@ test('overflow: a row that needs 399px inside 120px paints nothing outside its o
   assert.ok(Number(over[1]) > 0, 'no row in this fixture needs more than its width, so the clip is never asked to do anything and the zero above means nothing');
 });
 
+test('flexprobe: a flexible child takes what is left, and the row says so when it cannot', { skip }, (t) => {
+  const out = runFixture('flexprobe');
+  // A PROBE, NOT A CHECK: the fixture prints a line per width and no OK, because the question it
+  // answers is what a row does at 360, 240 and 120, not whether one number is right. What is
+  // asserted here is the invariant across the five rows.
+  const rows = [...out.matchAll(/^W=(\d+) label_fill=(true|false) label_w=(\d+) num_w=(\d+) outside=(\d+) overflows=(true|false)$/gm)];
+  assert.equal(rows.length, 5, `expected five rows, got ${rows.length}:\n${out}`);
+  for (const r of rows) {
+    const [, W, fill, labelW, , outside, over] = r;
+    // A row that paints outside itself is exactly a row that reports it cannot fit. Either half
+    // alone is a lie: pixels outside with overflows=false is a clip that lied, and overflows=true
+    // with nothing outside is a signal nobody needed.
+    assert.equal(Number(outside) > 0, over === 'true',
+      `at W=${W} fill=${fill}: outside=${outside} but overflows=${over}, so the signal and the pixels disagree`);
+    // WHAT FILL MEANS, measured rather than assumed: the label and the number together fit the row
+    // exactly when the row says it does not overflow, and do not fit when it says it does. A fill
+    // child is not "wider than a hug child" - at 240 the hug label is 153 and overflows the row while
+    // the fill label shrinks to 118 and fits, which is the whole point of the property.
+    const need = Number(labelW) + Number(r[4]);
+    if (over === 'false') assert.ok(need <= Number(W), `at W=${W} fill=${fill} the row says it fits but ${labelW}+${r[4]}=${need} is wider than ${W}`);
+    else assert.ok(need > Number(W), `at W=${W} fill=${fill} the row says it overflows but ${labelW}+${r[4]}=${need} fits in ${W}`);
+    if (fill === 'true' && over === 'false') {
+      // Only against a hug child that FITS: a hug label wider than the row is the overflow case
+      // above, and comparing a fill that fits with a hug that does not is comparing two different
+      // questions.
+      const unfilled = rows.find((o) => o[1] === W && o[2] === 'false' && o[6] === 'false');
+      if (unfilled) assert.ok(Number(labelW) >= Number(unfilled[3]),
+        `at W=${W} a fill child that fits got ${labelW} where a hug child got ${unfilled[3]}, so fill took nothing from the space left over`);
+    }
+  }
+  const total = out.match(/^total_outside=(\d+)$/m);
+  assert.ok(total, `no total_outside line:\n${out}`);
+  const sum = rows.reduce((a, r) => a + Number(r[5]), 0);
+  assert.equal(Number(total[1]), sum, `total_outside=${total[1]} is not the sum of the rows (${sum})`);
+  t.diagnostic(`${rows.map((r) => `W=${r[1]} fill=${r[2]} outside=${r[5]}`).join('; ')}; total_outside=${total[1]}`);
+});
+
+test('ellipsis: a label that does not fit is cut at its logical end, and says so', { skip }, () => {
+  const out = runFixture('ellipsis');
+  assertClean('ellipsis', out);
+  const rows = [...out.matchAll(/^W=(\d+) label="(.*)" label_w=(\d+) avail=(\d+) number="(.*)" overflows=(true|false)$/gm)];
+  assert.equal(rows.length, 4, `expected four rows, got ${rows.length}:\n${out}`);
+  const wide = rows[0];
+  assert.ok(wide[2].length > 0, 'the widest row lost its label entirely, so the mark is not being placed at the logical end');
+  assert.match(wide[2], /(\.\.\.|\u2026)$/, `the widest row's label "${wide[2]}" does not end in an ellipsis mark`);
+  for (const r of rows.slice(1)) {
+    assert.equal(r[2], '', `at W=${r[1]} the label is "${r[2]}" where the available width ${r[4]} cannot hold even the mark`);
+    assert.equal(r[6], 'true', `at W=${r[1]} the label was dropped and overflows=${r[6]}, so nothing tells the app the label is missing`);
+  }
+});
+
 test('path_speed: the fill cost is recorded, not gated', { skip }, (t) => {
   const out = runFixture('path_speed');
   const tri = out.match(/^triangle_960k_px_5_fills_ms=(\d+) per_fill_ms=(\d+) rect_1\.92M_px_5_fills_ms=(\d+) per_fill_ms=(\d+)$/m);
