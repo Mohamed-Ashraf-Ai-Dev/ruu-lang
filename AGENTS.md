@@ -10,6 +10,13 @@ ten documents to read in order, a one-page syntax cheat sheet, the standard modu
 for each UI stack, the exact commands, the common mistakes, and the honest limits of what an app
 can do today.
 
+## History
+
+This repository's history was rewritten once, on 25 December 2026, to remove a personal email
+address from every commit that carried it. Trees did not change; every sha did. If your clone
+predates that date, read `docs/HISTORY_REWRITE.md` before you merge, rebase or cherry-pick anything
+across it.
+
 ## The five commands
 
     node bin/ruu.js check  path/to/app.ruu                 # type and ownership check
