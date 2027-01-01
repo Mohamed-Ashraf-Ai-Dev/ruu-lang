@@ -1,0 +1,13 @@
+# The ten lines the keyboard probe exists to produce. Taken from examples/keyboard-probe/main.ruu.
+probe=password
+transport=
+secret_err=
+secret=[
+text_in_file=[
+file_has_secret=
+after_hide_file_has_secret=
+sel_first=
+waited_sel_ms=
+sel_before=
+sel_after=
+after=[
