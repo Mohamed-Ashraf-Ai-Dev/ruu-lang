@@ -12,6 +12,14 @@
 // allocations a frame on a twelve-label screen. The ranges are unchanged; the decode is inline, so
 // asking a string its direction allocates nothing.
 pub fn is_rtl(t: string) -> bool {
+  // AN ASCII STRING CANNOT BE RTL, AND ASKING THAT ALLOCATES NOTHING: string::is_ascii is a native
+  // scan over the bytes the string already holds (ruu_std_str_is_ascii walks the char* in place).
+  // Every NON-ASCII string still pays the one bytes block below, because the language has no
+  // zero-copy view of a string's bytes - binary::from_utf8 copies, and the str natives that read a
+  // string either copy (slice) or allocate (chars), so there is nothing cheaper to call. The kit asks
+  // this once per label per frame before the width cache is even consulted, so the ASCII half of a
+  // screen's text is the half that can stop allocating here.
+  if string::is_ascii(t) { return false; }
   let b = binary::from_utf8(t);
   var i: int64 = 0;
   let n = binary::len(b) as int64;

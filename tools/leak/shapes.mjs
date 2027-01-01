@@ -23,6 +23,14 @@ const digitLen = (n) => { let total = 0; for (let i = 0; i < n; i++) total += St
 // those rows exist to prove right.
 const ownershipAcc = (n) => digitLen(n) + 6 * n;
 const ownershipQuestionAcc = (n) => digitLen(n) + 7 * n;
+const measurePathRuns = 48;
+const measurePathSumW = 9358;
+// THE MEASURING PATH'S DENOMINATOR, as the two numbers the scene prints. examples/kit-demo-ar/
+// measure_path.ruu lays out 24 rows (48 leaves, every third one an Arabic phrase) and prints the run
+// count and the summed run width of its last frame. Measured on main 07b9801a: 48 runs, sum_w 9358,
+// identical on the interpreter and on the llvm build. They are constants rather than arithmetic
+// because the scene is a fixed list of strings; if the fixture's text changes, this line changes and
+// the row reds, which is the point of declaring it.
 // THE FIVE ROWS THAT CANNOT DECLARE AN ANSWER, NAMED RATHER THAN LEFT SILENT. Each prints only
 // "done <name> <n>" - the argument echoed back, with nothing computed from it on any line - so a
 // declared answer would be that same echo, worth no more than the done-plus-last-arg check the tool
@@ -301,6 +309,53 @@ export const SHAPES = [
   { shape: 'ownership-edge-if-else', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 1.2, ceil: 15, floorBlocks: 0.8, floor: 11, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['if-else', String(k)], answerLines: (k) => [`acc ${ownershipAcc(k)} bad 0`, `done if-else ${k} bad 0`], what: 'NEGATIVE: a plain if/else with both branches falling through reads 1.00 block / 13.0 B, the same as no control flow at all' },
   { shape: 'ownership-edge-nested-block-yield', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 1.2, ceil: 15, floorBlocks: 0.8, floor: 11, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['nested-block-yield', String(k)], answerLines: (k) => [`acc ${ownershipAcc(k)} bad 0`, `done nested-block-yield ${k} bad 0`], what: 'NEGATIVE, and the control for the nested-return row: the same nested block yielding a value instead of returning reads 1.00 / 13.0, so the nested block itself costs nothing either way' },
   { shape: 'ownership-edge-closure-return', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 2.3, ceil: 29, floorBlocks: 1.7, floor: 23, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['closure-return', String(k)], answerLines: (k) => [`acc ${ownershipAcc(k)} bad 0`, `done closure-return ${k} bad 0`], what: 'a return from inside a closure: 2.00 blocks / 26.0 B per iteration, the largest edge in the family and a different size from the function-level return. It did NOT move with the break and continue rows in cca0c895: a closure is still refused by FREE_DENY. It did move with 38aa0e78, by the same 1.00 / 8.00 as every other row' },
+  // THE CLOSURE THAT CAPTURES A FRAME LOCAL AND STORES IT INTO A CONTAINER THAT OUTLIVES THE BLOCK,
+  // rebuilt into the tree because the tree is the only place a row can be re-run from: the old
+  // measuring copies lived in a scratch directory that was gone before anyone asked for the number
+  // again. The pair is the row and its control. THE CONTROL IS THE POINT: the same loop, the same
+  // container, the same push, with the closure removed, reads 7 blocks / 4,230 B at n=100,000 and
+  // 8 blocks / 4,238 B at n=200,000 - flat, nothing per iteration - so the 1.00 block per iteration
+  // in the row above is the capture and not the container. Both print the same answer, so the leak
+  // is not a wrong result on any backend: `bad 0` is the fixture checking every element's length
+  // against 2 + digits(j) after the loop, and the expected total is arithmetic in the table, not a
+  // pasted number. Only the block count is a stable witness here: the bytes figure is the captured
+  // 4-byte string plus the container's own geometric growth buffer, so it moves with the pair's
+  // sizes (19.49 B per iteration at 100k/200k, 15.19 at 2k/4k) and the band below is wide on purpose.
+  { shape: 'closure-frame-borrow', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 1.2, ceil: 40, floorBlocks: 0.8, floor: 8, src: 'examples/leak/closure_frame_borrow.ruu', args: (k) => [String(k)], answerLines: (k) => [`done closure-frame-borrow ${k} ${k} ${2 * k + digitLen(k)} bad 0`], what: 'a closure that captures a loop-body local and pushes it into a Vec that outlives the block: 1.00 block / 19.49 B per iteration on main 07b9801a, and every element reads back correct, so this is a leak and not a use-after-free. The captured string is allocated once per iteration and never freed' },
+  { shape: 'closure-frame-borrow-control', kind: 'linear', n: 2000, expect: 'freed', src: 'examples/leak/closure_frame_borrow_control.ruu', args: (k) => [String(k)], answerLines: (k) => [`done closure-frame-borrow-control ${k} ${k} ${2 * k + digitLen(k)} bad 0`], what: 'NEGATIVE and the control for the row above: the same loop, container and push with the closure removed reads 7 blocks / 4,226 B at n=2,000 and the same 7 / 4,226 at n=4,000, flat, and prints the same answer - so the container costs nothing and the capture is the whole of the sibling row' },
+  // THE MEASURING PATH, REBUILT INTO THE TREE. The row it answers used to carry five owner figures
+  // (ttf::gpos_place, shape::codepoints, gpos_apply, ui::tw, gsub::apply_sub) measured against a
+  // scene in a scratch directory that no longer exists, so no number on that row could be re-run by
+  // anyone. This row measures the same path as a program: Arabic leaves through the kit, every frame
+  // re-running kittext::apply, kit::layout and kittext::collect_runs, at n=200 and n=400 frames.
+  // On main 07b9801a it read 369.00 blocks / 28,092 B per frame (77,413 blocks / 7,843,900 B live at
+  // 200 frames, 151,213 / 13,462,300 at 400) over 836.00 allocations per frame, so just under half of
+  // what the path allocates was never freed.
+  // AFTER THE SET_CURRENT HOIST in compiler/stdruu/kittext.ruu it read 225.00 blocks / 9,084 B per
+  // frame (48,613 / 4,042,300 at 200 frames; 93,613 / 5,859,100 at 400) over 692.00 allocations per
+  // frame: 144 blocks and 19,008 B a frame gone, 5.76 allocations per box per frame.
+  // AFTER THE is_rtl ASCII FAST PATH in compiler/stdruu/bidi.ruu it reads 177.00 blocks / 8,384 B per
+  // frame (39,013 / 3,902,300 at 200 frames; 74,413 / 5,579,100 at 400) over 376.00 allocations per
+  // frame: 48 more blocks and 316 allocations a frame gone, which is the ASCII half of the scene's
+  // leaves no longer building a bytes block to answer a question about bytes it already holds. The
+  // remaining 48.20 crypto_block a frame is the ARABIC half, and that half genuinely cannot be done
+  // without a copy: binary::from_utf8 copies and there is no zero-copy string->bytes view.
+  // The denominator is unmoved at 48 runs / 9,358 units through all of it. The declaration moved with
+  // each measurement, because a floor left where the old leak was is a row that cannot tell a fix
+  // from a regression.
+  // THE SPLIT IS MEASURED, and it does not support the row's old premise. tools/leak/owner_sites.sh
+  // buckets every live block by its owning function, and at 200 frames the path's 369 blocks per
+  // frame belong to: a deep clone of ttf::Font 100.05 blocks / 16,808 B, crypto_block 96.20 / 4,494,
+  // kit::layout_into 72.00 / 2,304, kittext::collect_into 48.00 / 3,072, kittext::set_current
+  // 25.00 / 2,400, vec_grow 5.68 / 1,335, and 25.46 / 789 in chains with no non-runtime frame.
+  // THE FIVE NAMES THE ROW CARRIED ARE 1.2% OF IT: gpos_apply 1.77 blocks / 53 B per frame,
+  // apply_sub 1.50 / 36, gpos_place 0.94 / 28, shape::codepoints 0.14 / 3, and ui::tw appears as no
+  // frame at all - it is inlined into kit::layout_into's 72.00, which is where its cost now sits.
+  // So the old five-owner figure described a tree and a font set nobody can name, and on this tree
+  // the same path leaks somewhere else. One-time and not per frame: kitfaces::load_font 4 blocks /
+  // 1,488,514 B. The row's answer is the scene's own denominator, so a shaper that stops producing 48
+  // runs of 9358 units reds even if every allocation figure stayed put.
+  { shape: 'measure-path-arabic', kind: 'linear', n: 200, expect: 'leak', ceilBlocks: 190, ceil: 9000, floorBlocks: 168, floor: 7700, src: 'examples/kit-demo-ar/measure_path.ruu', args: (k) => [String(k)], answerLines: (k) => [`done measure-path ${k} runs ${measurePathRuns} sum_w ${measurePathSumW} ok true`], what: 'the measuring path as a runnable scene: Arabic text through the kit, apply + layout + collect_runs per frame, 369.00 blocks / 28,092 B leaked per frame on main 07b9801a (225.00 / 9,084 after the set_current hoist, 177.00 / 8,384 after the is_rtl ASCII path, same denominator) over 836.00 allocations, with the scene printing 48 runs and 9,358 units of run width on every backend. The split, measured by tools/leak/owner_sites.sh: a deep clone of ttf::Font 100.05 blocks / 16,808 B per frame, crypto_block 96.20 / 4,494, kit::layout_into 72.00 / 2,304, kittext::collect_into 48.00 / 3,072, set_current 25.00 / 2,400. The five owners this row used to name are 1.2% of the leak (gpos_apply 1.77, apply_sub 1.50, gpos_place 0.94, codepoints 0.14 blocks per frame) and ui::tw is inlined into layout_into, so the old five-owner figure described a tree and a font set nobody can now name' },
   { shape: 'ownership-edge-loop-break-nested', kind: 'linear', n: 100000, expect: 'leak', ceilBlocks: 1.2, ceil: 15, floorBlocks: 0.8, floor: 11, tracks: 'todo-01M9NG07W22H7RWGSEJ8SCX5VX', src: 'examples/leak/ownership_interaction.ruu', args: (k) => ['loop-break-nested', String(k)], answerLines: (k) => [`acc ${ownershipAcc(k)} bad 0`, `done loop-break-nested ${k} bad 0`], what: 'a break out of a loop that sits inside a nested block: 1.00 block / 13.0 B since 38aa0e78, the same as the break edge at the function\'s own level, so nesting never changed the class. Was 3.00 / 34.0 before cca0c895' },
   // ONE HAND-OFF, TWO ROWS, AND THEY MUST STAY TWO. A Vec local that is declared fresh, handed a Vec
   // this body built, re-pointed and returned. Both rows are FREED on 50b5812c, which is the commit
