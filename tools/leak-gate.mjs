@@ -89,8 +89,25 @@ const info = (note) => console.log(`INFO ${note}`);
 let doc = null;
 if (checkOnly) {
   console.log(`leak gate: checking a captured log, ${checkOnly} (backend ${backend}, n=${n})`);
+  // THE TOOL WRITES MORE THAN ITS JSON. tools/leak-check.mjs prints the document, then a "summary:"
+  // line, and the harness appends its own "note:" lines after that - so a capture taken straight from
+  // the tool is not JSON and this parser rejected it, which cost two runs tonight and would cost the
+  // next person the same. The document is the object at the front; everything from the first line that
+  // starts "summary:" or "note:" is trailer. This is a pre-existing limitation of this parser and not
+  // something the headroom report introduced.
+  const trimTrailer = (text) => {
+    let cut = text.length;
+    for (const marker of ['\nsummary: ', '\nnote: ']) {
+      const i = text.indexOf(marker);
+      if (i >= 0 && i < cut) cut = i;
+    }
+    return text.slice(0, cut);
+  };
   try {
-    doc = JSON.parse(readFileSync(checkOnly, 'utf8'));
+    const raw = readFileSync(checkOnly, 'utf8');
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch { parsed = JSON.parse(trimTrailer(raw)); }
+    doc = parsed;
   } catch (e) {
     fail('log readable', `${checkOnly} is not JSON: ${e.message}`);
   }
