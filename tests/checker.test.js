@@ -221,3 +221,35 @@ test('one error does not cascade into many', () => {
 test('shift amount does not decide the result type', () => {
   ok(fn('let s: uint32 = 3; let a: int64 = 1 << s; let b: uint8 = 1 >> s;'));
 });
+
+// E0210 NAMES THE FIX, NOT JUST THE FAILURE. Ruu has no literal suffix and no implicit widening - an
+// annotation is the intended spelling and it already works - so a message that says only "does not fit
+// in int32" sends the writer looking for a bug in their arithmetic instead of at their missing type.
+// These tests pin the WORDING, not only the code: the code-only assertion beside them is what let the
+// message drift in the first place.
+const e0210 = (src) => checkSource(src).diagnostics.find((d) => d.code === 'E0210');
+
+test('E0210 on an oversized literal names the annotation as the fix', () => {
+  const d = e0210(fn('let x = 1099511628211;'));
+  assert.ok(d, 'expected E0210');
+  assert.match(d.message, /annotate the binding or the parameter/, 'the message must name the fix');
+  assert.match(d.message, /int64 = 1099511628211/, 'and show the annotated form with the literal the writer typed');
+  assert.match(d.message, /nothing supplies one/, 'and say why the type defaulted');
+});
+
+test('E0210 on a negated oversized literal names it too, with the sign kept', () => {
+  const d = e0210(fn('let x = -3750763034362895579;'));
+  assert.ok(d, 'expected E0210');
+  assert.match(d.message, /int64 = -3750763034362895579/, 'the example must keep the sign the writer typed');
+});
+
+test('E0210 where a type IS in view says the type is too small, not that one is missing', () => {
+  const d = e0210(fn('let a: int8 = 300;'));
+  assert.ok(d, 'expected E0210');
+  assert.match(d.message, /the type in view is too small/);
+  assert.doesNotMatch(d.message, /nothing supplies one/, 'a present annotation is not a missing one');
+});
+
+test('the annotated form the message recommends is accepted', () => {
+  ok(fn('let x: int64 = 1099511628211; let y: int64 = -3750763034362895579;'));
+});
