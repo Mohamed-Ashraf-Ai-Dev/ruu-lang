@@ -143,6 +143,16 @@ shoot kbd-up
 # to fire on a rotation, because the surface size changes. If this also produces no dispatch lines
 # then the finding is general - the wrapper applies insets once and never again, on every app - and
 # the keyboard is only where it was first measured.
+# WHERE THE ROTATION QUESTION IS ACTUALLY ANSWERED, so nobody writes another rotation assertion into a
+# probe that cannot rotate its own example: tools/device-tests-lifecycle.sh, against
+# examples/android-lifecycle, which declares no orientation in ruu.json and can therefore rotate. That
+# probe reads the platform's rotation back - display_rotation(), and rotation_stuck() comparing before
+# and after - BEFORE it judges anything the app reported, so a rotation the emulator silently refused
+# is a failure of the test rather than a finding about the app. Its own comment records
+# `settings put system user_rotation 1` having "silently done nothing on that emulator" once, which is
+# the same lesson as a count that reads zero for two different reasons. This probe asks the platform to
+# rotate and then assumes it did: the difference between the two is one line of platform read-back.
+# examples/todo-app is portrait-locked, so the assertion below can never fail here and says so.
 # THE SURFACE IS THE WITNESS, AND IT IS THE ONLY ONE. This block used to judge the rotation by
 # counting 'inset dispatch' lines, a string no code in this tree writes: the count read 0 on every run,
 # which cannot be told apart from a listener that never fired, and it failed a main landing's
@@ -168,7 +178,7 @@ rot_after=$(screen_txt)
 rot_w1=$(field "$rot_after" 3); rot_h1=$(field "$rot_after" 4)
 say "ROTATION: surface ${rot_w0:-?}x${rot_h0:-?} before, ${rot_w1:-?}x${rot_h1:-?} after"
 if [ -n "$rot_w0" ] && [ -n "$rot_h0" ] && [ "$rot_w0" = "$rot_w1" ] && [ "$rot_h0" = "$rot_h1" ]; then
-  unproven "the rotation was not exercised: the surface kept its shape (${rot_w0}x${rot_h0} before, ${rot_w1}x${rot_h1} after), so no landscape frame was ever drawn and this run says nothing about the rotation path. examples/todo-app/ruu.json declares orientation portrait, so this example cannot rotate: a rotatable example is what would make this assertion test something"
+  unproven "the rotation was not exercised: the surface kept its shape (${rot_w0}x${rot_h0} before, ${rot_w1}x${rot_h1} after), so no landscape frame was ever drawn and this run says nothing about the rotation path. examples/todo-app/ruu.json declares orientation portrait, so this example cannot rotate. The rotation question is answered by tools/device-tests-lifecycle.sh against examples/android-lifecycle, which reads the platform's rotation back before it judges anything: this assertion cannot fail here, and a PASS from it would mean nothing"
 elif [ "${after_rot:-0}" -gt "${before_rot:-0}" ] 2>/dev/null; then
   pass "the surface changed shape on a rotation and the inset listener fired, so it is armed and the keyboard case is about the IME rather than about the listener"
 else
