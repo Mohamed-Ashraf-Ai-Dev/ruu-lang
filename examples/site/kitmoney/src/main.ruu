@@ -1,0 +1,144 @@
+// The proof page for two kit APIs: kit::money, which writes an amount the way an Arabic screen
+// writes it, and kit::bar_fill_rect, which puts a progress fill at the end the screen starts reading
+// from. It is small on purpose: every string and every rect it draws comes from those two calls, so
+// a wrong one is visible rather than described. Nothing here formats a number by hand.
+import kit;
+import canvas;
+import text;
+import web;
+
+var W: float64 = 360.0;
+var H: float64 = 800.0;
+var g_cv: int32 = 0;
+const MARGIN: float64 = 18.0;
+const GAP: float64 = 14.0;
+
+fn face() -> string { return "'Noto Sans Arabic', system-ui, 'Segoe UI', sans-serif"; }
+fn page_bg() -> string { return "#F4F1E8"; }
+fn card_bg() -> string { return "#FFFDF7"; }
+fn ink() -> string { return "#1C1E1C"; }
+fn muted() -> string { return "#55594E"; }
+fn track_col() -> string { return "#E6E2D5"; }
+fn fill_col() -> string { return "#2C7A52"; }
+fn header_bg() -> string { return "#1C5C3C"; }
+
+fn layout() {
+  W = web::width();
+  H = web::height();
+  if W < 280.0 { W = 280.0; }
+  if H < 420.0 { H = 420.0; }
+}
+
+fn card(c: int32, y: float64, h: float64) {
+  canvas::set_fill(c, card_bg());
+  canvas::fill_round_rect(c, MARGIN, y, W - 2.0 * MARGIN, h, 18.0);
+}
+
+fn draw() {
+  let c = g_cv;
+  let right = W - MARGIN - 18.0;
+  let left = MARGIN + 18.0;
+  canvas::set_fill(c, page_bg());
+  canvas::fill_rect(c, 0.0, 0.0, W, H);
+  canvas::set_fill(c, header_bg());
+  canvas::fill_rect(c, 0.0, 0.0, W, 96.0);
+  canvas::set_text_align(c, "right");
+  canvas::set_text_baseline(c, "alphabetic");
+  canvas::set_fill(c, "#FFFFFF");
+  canvas::set_font(c, "700 24px " + face());
+  canvas::fill_text(c, "فلوس وشريط", right, 52.0);
+  canvas::set_font(c, "400 14px " + face());
+  canvas::fill_text(c, "من kit::money و kit::bar_fill_rect", right, 76.0);
+
+  // 1. one amount, with its currency: kit::money_with
+  var y: float64 = 116.0;
+  card(c, y, 92.0);
+  canvas::set_fill(c, muted());
+  canvas::set_font(c, "400 14px " + face());
+  canvas::fill_text(c, "المجموع", right, y + 30.0);
+  canvas::set_fill(c, ink());
+  canvas::set_font(c, "700 30px " + face());
+  canvas::fill_text(c, kit::money_with(123456, "ج.م"), right, y + 68.0);
+
+  // 2. the same formatter at four sizes, so the grouping is read rather than assumed
+  y = y + 92.0 + GAP;
+  card(c, y, 148.0);
+  canvas::set_fill(c, muted());
+  canvas::set_font(c, "400 13px " + face());
+  canvas::fill_text(c, "نفس الأرقام بأحجام مختلفة", right, y + 26.0);
+  canvas::set_fill(c, ink());
+  canvas::set_font(c, "400 18px " + face());
+  canvas::fill_text(c, kit::money(0), right, y + 56.0);
+  canvas::fill_text(c, kit::money(3200), right, y + 84.0);
+  canvas::fill_text(c, kit::money(58425), right, y + 112.0);
+  canvas::fill_text(c, kit::money(12345678), right, y + 140.0);
+  canvas::set_fill(c, muted());
+  canvas::set_font(c, "400 13px " + face());
+  canvas::set_text_align(c, "left");
+  canvas::fill_text(c, "0", left, y + 56.0);
+  canvas::fill_text(c, "32.00", left, y + 84.0);
+  canvas::fill_text(c, "584.25", left, y + 112.0);
+  canvas::fill_text(c, "123456.78", left, y + 140.0);
+
+  // 3. the bar, filled from the right because the screen reads right to left
+  y = y + 148.0 + GAP;
+  card(c, y, 96.0);
+  canvas::set_text_align(c, "right");
+  canvas::set_fill(c, muted());
+  canvas::set_font(c, "400 14px " + face());
+  canvas::fill_text(c, "٢ من ٧ اشتُروا", right, y + 30.0);
+  let track = kit::Rect { x: left as int64, y: (y + 46.0) as int64, w: (W - 2.0 * MARGIN - 36.0) as int64, h: 8 };
+  canvas::set_fill(c, track_col());
+  canvas::fill_round_rect(c, track.x as float64, track.y as float64, track.w as float64, track.h as float64, 4.0);
+  let fill = kit::bar_fill_rect(track, 2, 7, true);
+  canvas::set_fill(c, fill_col());
+  canvas::fill_round_rect(c, fill.x as float64, fill.y as float64, fill.w as float64, fill.h as float64, 4.0);
+  canvas::set_fill(c, muted());
+  canvas::set_font(c, "400 12px " + face());
+  canvas::fill_text(c, "اتجاه القراءة: من اليمين", right, y + 82.0);
+
+  // 4. the control: the same track and the same 2 of 7, filled from the left
+  y = y + 96.0 + GAP;
+  card(c, y, 96.0);
+  canvas::set_fill(c, muted());
+  canvas::set_font(c, "400 14px " + face());
+  canvas::fill_text(c, "نفس الشريط من الشمال (للمقارنة)", right, y + 30.0);
+  let track2 = kit::Rect { x: left as int64, y: (y + 46.0) as int64, w: track.w, h: 8 };
+  canvas::set_fill(c, track_col());
+  canvas::fill_round_rect(c, track2.x as float64, track2.y as float64, track2.w as float64, track2.h as float64, 4.0);
+  let fill2 = kit::bar_fill_rect(track2, 2, 7, false);
+  canvas::set_fill(c, fill_col());
+  canvas::fill_round_rect(c, fill2.x as float64, fill2.y as float64, fill2.w as float64, fill2.h as float64, 4.0);
+  canvas::set_fill(c, muted());
+  canvas::set_font(c, "400 12px " + face());
+  canvas::fill_text(c, "٢ من ٧ برضه", right, y + 82.0);
+}
+
+fn on_resize(e: web::Event) {
+  layout();
+  canvas::resize(g_cv, W as int32, H as int32);
+  setup_page();
+  draw();
+}
+
+// The canvas is the page: no body margin and no inline-block baseline gap, or the document is a
+// few pixels taller than the viewport and a page that draws its own frame scrolls a little.
+fn setup_page() {
+  let body = web::body();
+  body.set_style("margin", "0");
+  body.set_style("padding", "0");
+  body.set_style("background", "#F4F1E8");
+  let c = canvas::node(g_cv);
+  c.set_style("display", "block");
+  c.set_style("width", to_string(W) + "px");
+  c.set_style("height", to_string(H) + "px");
+}
+
+fn main() {
+  layout();
+  g_cv = canvas::create(W as int32, H as int32);
+  canvas::mount(g_cv);
+  setup_page();
+  draw();
+  let _resize = web::on(web::window(), "resize", on_resize);
+}

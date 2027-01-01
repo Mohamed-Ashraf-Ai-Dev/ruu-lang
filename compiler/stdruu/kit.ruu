@@ -333,6 +333,92 @@ pub fn rtl(b: Box) -> Box {
   return o;
 }
 
+// ---- money and progress ------------------------------------------------------------------------
+
+// Arabic-Indic digits. An Arabic line writes its numbers in these, and a Latin run inside it reads
+// as another language's number, so the kit formats with them rather than leaving every screen to
+// carry its own digit table.
+fn ar_digit(d: int64) -> string {
+  if d == 1 { return "١"; }
+  if d == 2 { return "٢"; }
+  if d == 3 { return "٣"; }
+  if d == 4 { return "٤"; }
+  if d == 5 { return "٥"; }
+  if d == 6 { return "٦"; }
+  if d == 7 { return "٧"; }
+  if d == 8 { return "٨"; }
+  if d == 9 { return "٩"; }
+  return "٠";
+}
+
+fn ar_num(n: int64) -> string {
+  if n == 0 { return "٠"; }
+  var v = n;
+  var out = "";
+  while v > 0 {
+    out = ar_digit(v % 10) + out;
+    v = v / 10;
+  }
+  return out;
+}
+
+// Grouped from the right as the digits are built, with U+066C (the Arabic thousands separator)
+// rather than a Latin comma: an Arabic reader groups by three the same way and expects the Arabic
+// mark. Ungrouped, a six-figure amount is one unbroken run of glyphs with nothing to count by.
+fn ar_grouped(n: int64) -> string {
+  if n == 0 { return "٠"; }
+  var v = n;
+  var out = "";
+  var k: int64 = 0;
+  while v > 0 {
+    if k > 0 && k % 3 == 0 { out = "٬" + out; }
+    out = ar_digit(v % 10) + out;
+    v = v / 10;
+    k += 1;
+  }
+  return out;
+}
+
+// "١٬٢٣٤٫٥٦": two decimals always, a thousands separator every three digits counted from the right
+// (U+066C), and the decimal mark U+066B. Cents in, a string out, so the amount a screen draws is the
+// same string everywhere and a formatter cannot drift from the screen that shows it. A negative
+// amount keeps its sign in front of the first digit; the sign is the only Latin character in it.
+pub fn money(cents: int64) -> string {
+  var neg = false;
+  var v = cents;
+  if v < 0 { neg = true; v = 0 - v; }
+  let whole = v / 100;
+  let frac = v % 100;
+  var out = ar_grouped(whole) + "٫";
+  if frac < 10 { out = out + "٠"; }
+  out = out + ar_num(frac);
+  if neg { out = "-" + out; }
+  return out;
+}
+
+// The same string with a currency or unit after it: money_with(3200, "ج.م") is "٣٢٫٠٠ ج.م".
+pub fn money_with(cents: int64, suffix: string) -> string {
+  return money(cents) + " " + suffix;
+}
+
+// The filled part of a progress track, as a rect to paint. The fill is anchored at the end the
+// reading direction starts from: on a right-to-left screen it sits against the track's RIGHT edge,
+// so it grows towards the count label above it instead of draining away from it. part is clamped
+// into 0..total, and total <= 0 fills nothing, so an empty list draws no bar rather than a track
+// that claims a proportion it does not have.
+pub fn bar_fill_rect(track: Rect, part: int64, total: int64, rtl_dir: bool) -> Rect {
+  if total <= 0 || part <= 0 || track.w <= 0 {
+    return Rect { x: track.x, y: track.y, w: 0, h: track.h };
+  }
+  var p = part;
+  if p > total { p = total; }
+  let fw = track.w * p / total;
+  if rtl_dir {
+    return Rect { x: track.x + track.w - fw, y: track.y, w: fw, h: track.h };
+  }
+  return Rect { x: track.x, y: track.y, w: fw, h: track.h };
+}
+
 // Text measurement for hug sizing. Default is a fixed 8px per character, kept only for tests that
 // pin the fallback: layout() no longer uses it (see text_w).
 pub fn measure(t: string) -> int64 {
