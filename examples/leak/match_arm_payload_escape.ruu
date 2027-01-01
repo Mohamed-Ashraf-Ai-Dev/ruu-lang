@@ -16,7 +16,16 @@ fn main() -> Result<()> {
   }
   let one: string = pick(4242)?;
   let pad: string = to_string(n) + to_string(acc) + to_string(one);
-  print("escaped=[{one}] pad=[{pad}]");
+  // THE ASSERTION THE ROW MAKES IS A QUESTION ABOUT CONTENT, NOT A MAGIC NUMBER. `pad` is built from the
+  // escaped string AFTER the match returned, so if the payload was freed the padding holds whatever the
+  // allocator left there - in the broken build it reads 50505050. Asking "does the padding still contain
+  // the escaped text, and is it longer than the escaped text alone" fails on content, which is a red
+  // nobody can re-baseline; asserting the padded number literally would be a red somebody re-baselines.
+  let parts = string::split(pad, "4242");
+  let padHasIt = len(parts) == 2;
+  let padLonger = len(pad) > len(one);
+  print("escaped=[{one}]");
+  print("padok {padHasIt} {padLonger}");
   print("done {n} {acc}");
   return core::ok(());
 }
