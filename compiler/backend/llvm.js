@@ -1007,10 +1007,24 @@ function mentionsName(name, node, opts = {}) {
   const walk = (n) => {
     if (n === null || n === undefined) return false;
     if (skipNested && n && typeof n === 'object' && !Array.isArray(n) && n !== node && (n.type === 'While' || n.type === 'Loop' || n.type === 'For')) return false;
-    if (typeof n === 'string') return n === name;
     if (typeof n !== 'object' || seen.has(n)) return false;
     seen.add(n);
     if (Array.isArray(n)) return n.some(walk);
+    // A MENTION IS A PATH, NOT A STRING THAT HAPPENS TO EQUAL THE NAME - and this walk was the last
+    // one in the file that still compared every string, so it counted a struct literal's field
+    // LABEL, another struct's field NAME, and the text of a string literal as uses of the local.
+    // A false mention here is not a harmless extra refusal: every caller of this function consults
+    // it to decide whether a block may be freed, so a stricter matcher makes each of them MORE
+    // PERMISSIVE - sixteen vetoes that stop vetoing, three optimisations that switch on, three
+    // freshness checks that stop refusing. That is the direction to be afraid of, and it is why the
+    // conversion ships with tests/mentions-name/literal-closure.ruu: on main that fixture leaks
+    // 1.00 block / 8.00 B an iteration because `let lbl = "v"` inside a closure was read as a capture
+    // of the local `v`, and after this line it is flat.
+    // A one-segment Path contributes exactly one string - its segment - so this counts the same real
+    // uses and drops only the non-uses. What it does NOT do is resolve bindings: a closure parameter
+    // named `v` still shadows nothing here, because its uses are ordinary one-segment Paths. That
+    // needs the resolved binding, not the text, and it is its own change.
+    if (n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name) return true;
     for (const [k, v] of Object.entries(n)) {
       if (k === 'ty' || k === 'resolved' || k === 'loc') continue;
       if (walk(v)) return true;
@@ -1509,8 +1523,8 @@ function methodSelfKeepsNothing(g, callee, depth, seen) {
   return nonRetainingBorrowParam(g, key, -1, depth + 1, seen, null, decl) === true;
 }
 
-function nonRetainingBorrowParam(g, fnName, paramIdx, depth, seen, onlyField = null, decl) {
-  return withCtx(g, fnName, () => nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField, decl));
+function nonRetainingBorrowParam(g, fnName, paramIdx, depth, seen, onlyField = null, decl, scalarOk = false) {
+  return withCtx(g, fnName, () => nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField, decl, scalarOk));
 }
 // TWO OF THESE ARE THE ONLY ONES THAT CAN FIRE, and the other two used to be here because they
 // looked like coverage. This set is matched against a callee path with ONE segment, and `byte_len`
@@ -1522,7 +1536,7 @@ function nonRetainingBorrowParam(g, fnName, paramIdx, depth, seen, onlyField = n
 // row instead of silently turning a table entry back into a claim. Deleting the dead names moves no
 // number, which is exactly why the test and not the list is what guards this.
 const KEEPS_NOTHING_STRING_BUILTINS = new Set(['len', 'print']);
-function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = null, decl) {
+function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = null, decl, scalarOk = false) {
   if (depth > 4) return false;
   // THE CALLER'S OWN VIEW OF THE DECLARATION, when it has one. The emitter has already resolved the
   // callee it is about to call, so looking the same name up again here is a second, weaker answer to a
@@ -1564,10 +1578,22 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
   // what the walk can answer. A string parameter the callee only reads or copies keeps nothing, so a
   // temporary the caller built for that argument can be freed at the call site.
   const byValueString = !!pty && String(typeName(pty) ?? pty.name ?? '') === 'string';
-  if (!byValueString && (!ptyRaw || ptyRaw.k !== 'ref' || !ptyRaw.inner || ptyRaw.inner.k !== 'named')) return false;
+  // THE SAME ADMISSION, ONE GATE EARLIER. A scalar referent is not `named`, so the ref gate below
+  // would have refused it before the type test that scalarOk exists for. Both gates have to admit
+  // the same shape or the flag is a switch that turns nothing on.
+  const scalarRaw = !!ptyRaw && ptyRaw.k === 'ref' && !!ptyRaw.inner && ptyRaw.inner.k === 'prim';
+  if (!byValueString && (!ptyRaw || ptyRaw.k !== 'ref' || !ptyRaw.inner || (ptyRaw.inner.k !== 'named' && !(scalarOk && scalarRaw)))) return false;
   // A struct parameter or a Vec parameter. The rest of this walk is type-agnostic: it asks whether
   // the parameter is stored, returned or handed to something that could keep it.
-  const innerOk = byValueString || pty.kind === 'struct' || pty.name === 'Vec';
+  // A SCALAR REFERENT, ONLY WHEN THE CALLER ASKED FOR IT. A `&int32` parameter hands the callee a
+  // pointer INTO the caller's block, and the question this walk answers - is that pointer stored,
+  // returned or handed on - does not depend on what is at the other end of it. The gate above exists
+  // because the callers that came first were asking about struct and Vec borrows; a caller asking
+  // about a field borrow of a struct local asks it about a scalar, so it passes scalarOk and the
+  // same walk answers. Every existing caller keeps the old answer: the flag defaults to false, and
+  // widening the gate for them would change a decision this row has no measurement for.
+  const scalarReferent = !!pty && pty.k === 'prim' && !/^(string|bytes)$/.test(String(typeName(pty) ?? pty.name ?? ''));
+  const innerOk = byValueString || pty.kind === 'struct' || pty.name === 'Vec' || (scalarOk && scalarReferent);
   if (!innerOk) return false;
   const pm = fnDecl.params[declIdx];
   if (!pm || !pm.name) return false;
@@ -1725,7 +1751,7 @@ function nonRetainingBorrowParam0(g, fnName, paramIdx, depth, seen, onlyField = 
           // or into the block, which is as dangerous as the whole borrow and is cleared the same
           // way: only when the callee provably keeps nothing at that parameter. The walk is keyed
           // on the callee's parameter, so the element's own type is what the next step asks about.
-          if (!rootsAtP(a.operand) || !cn || !nonRetainingBorrowParam(g, cn, i, depth + 1, seen, onlyField)) { ok = false; return; }
+          if (!rootsAtP(a.operand) || !cn || !nonRetainingBorrowParam(g, cn, i, depth + 1, seen, onlyField, undefined, scalarOk)) { ok = false; return; }
         }
         else walk(a, n);
       }
@@ -1813,6 +1839,19 @@ function nonRetainingFieldBorrow(g, fnName, i) {
   g._nonRetainCache ??= new Map();
   const ck = fnName + ':' + i;
   if (!g._nonRetainCache.has(ck)) g._nonRetainCache.set(ck, nonRetainingBorrowParam(g, fnName, i, 0, new Set()));
+  return g._nonRetainCache.get(ck);
+}
+
+// A borrow of a SCALAR FIELD of a local - `sink(&s.v)` where v is an int32 - is the same question as
+// the struct-borrow proof above with one type admitted: the callee holds a pointer into the caller's
+// block for the call's duration and keeps nothing, so the block is still the caller's to free when
+// the call returns. It is a separate entry point rather than a widened gate because every existing
+// caller of nonRetainingBorrowParam must keep the answer it has today; this one asks on behalf of
+// the field-borrow rule and nothing else.
+function nonRetainingScalarBorrow(g, fnName, i) {
+  g._nonRetainCache ??= new Map();
+  const ck = fnName + ':' + i + ':scalar';
+  if (!g._nonRetainCache.has(ck)) g._nonRetainCache.set(ck, nonRetainingBorrowParam(g, fnName, i, 0, new Set(), null, undefined, true));
   return g._nonRetainCache.get(ck);
 }
 
@@ -2217,6 +2256,21 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
         // A borrow of the local as an argument hands the pointer to the callee for the call's
         // duration only when the callee provably keeps nothing; then the scope-end free is safe.
         if (a && a.type === 'Borrow' && borrowRootName(a) === name && borrowCleared && borrowCleared(n, i)) {
+          mentions++; allowed++; took = true; consumed.push(a);
+        }
+        // A BORROW OF A FIELD OF THIS LOCAL - `sink(&s.v)` - IS A DIFFERENT QUESTION FROM A BORROW
+        // OF THE WHOLE VALUE, and asking the whole-value proof about it refuses for a reason that
+        // is not about this block: the callee's parameter is the FIELD's type, so the escape
+        // summary is asked about a borrow whose parameter does not exist. The field-borrow proof
+        // beside this one is the right question and the struct-field walk already trusts it (see
+        // its Call branch, which calls nonRetainingFieldBorrow for exactly this shape): the callee
+        // reads through the pointer into the block and keeps nothing, so the block is this
+        // binding's to free when the call returns. A callee the proof cannot see keeps the veto -
+        // a veto is a leak and a leak is the safe direction.
+        if (a && a.type === 'Borrow' && a.operand && a.operand.type === 'Field' && isP(a.operand.object)
+            && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+            && (nonRetainingFieldBorrow(g, qkey(g, n.callee.segments), i) === true
+                || nonRetainingScalarBorrow(g, qkey(g, n.callee.segments), i) === true)) {
           mentions++; allowed++; took = true; consumed.push(a);
         }
       }
@@ -10877,6 +10931,20 @@ class FnGen {
           this.vecLiteralOwnsElems = !!s.freeVecElemFieldsAtEnd;
           const v0 = this.expr(s.init);
           this.vecLiteralOwnsElems = savedOwns;
+          // A LITERAL BOUND IN A CLOSURE BODY IS BUILT HERE, SO THE BINDING TAKES IT. The takes pass
+          // marks a literal node $owned (compiler/ir/takes.js 354) and this emitter turns that into
+          // `owned` on the value, which is why a named function's binding takes the block it just
+          // built instead of copying it. A closure body never runs that pass, so the literal arrived
+          // unmarked, the binding cloned it, and the block it cloned FROM was orphaned - 1.00 block /
+          // 8.00 B an iteration, and 2.00 / 13.00 when the literal also built a string, because the
+          // shallow clone shares the field's block and the orphan takes the string with it.
+          // This is that same mark in the same currency, at the one site that needs it. Nothing
+          // reached through a parameter or a capture is touched: a capture is a shared cell and a
+          // take through one must stay blocked, which is what takes.js's own `blocked` scan is for.
+          if (this.inClosureBody && v0 && !v0.owned && !v0.fresh && s.init
+              && (s.init.type === 'StructLit' || s.init.type === 'TupleLit' || s.init.type === 'ArrayLit')) {
+            v0.owned = true;
+          }
           // A call that provably hands back a wholly fresh struct has already allocated the block
           // the binding owns, so the binding takes it: copying it orphans the callee's block, which
           // is the per-call leak the clone class named. Nothing else holds that block.
@@ -14997,6 +15065,7 @@ FnGen.prototype.closureLit = function (e) {
     for (const i of own) sub.frees().push({ name: e.params[i].name });
   }
   sub.enterCall(e);
+  sub.inClosureBody = true; // see the literal-bind mark in stmt()'s Let branch
   sub.body(e.body);
   if (!sub.terminated) {
     sub.emitExitFrees(0); // the owned parameter, on the fall-through exit

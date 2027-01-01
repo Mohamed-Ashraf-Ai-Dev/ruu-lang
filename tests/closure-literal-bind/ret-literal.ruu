@@ -1,0 +1,19 @@
+// THE CONTROL: THE LITERAL LEAVES THE CLOSURE. `f` returns T { v: 5 }, so that block belongs to the
+// caller and the closure must NOT free it. The mark this patch adds is for a literal the body BINDS,
+// not for one it hands out - a take here would be a use-after-free, and under MALLOC_PERTURB_=165 the
+// read through `t` would see 0xA5 bytes instead of 5.
+struct T {
+  v: int32,
+}
+
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let f = |x: int64| -> T { return T { v: 5 }; };
+    let t = f(1);
+    acc = acc + (t.v as int64);
+    i += 1;
+  }
+  print("done ret-literal " + to_string(acc));
+}
