@@ -17,13 +17,29 @@ name: fuzz
 # that shape lands unnoticed. Seeds are fixed and the budget is bounded, so a run is reproducible:
 # program N depends only on seed N, and any finding prints the single seed that regenerates it.
 #
-# Dispatch, nightly and a release tag, never a push to a branch: fuzzing on every push is how a fuzz
-# lane gets disabled the first time it flakes. It fails the run on any new finding rather than
-# reporting it.
+# Dispatch, nightly and a release tag, and now a BOUNDED run on every push to main.
+#
+# THE PUSH TRIGGER IS A DELIBERATE REVERSAL OF THE RULE ABOVE, and the reason is measured: the nightly
+# cron has fired ONCE in two days, and that once at 10:28:45Z where its cron names 03:00Z - run
+# 53125707274, the only run this workflow has ever made. The cron was not changed (this file has one
+# commit, 6dee37e7, which introduced it), the file is on the default branch, and the repository is not
+# idle, so the schedule is not something a change here can fix. A lane that depends on it is a lane
+# that mostly does not run.
+#
+# So the coverage moves to the event that happens anyway: a push to main. It is BOUNDED rather than
+# widened - 8 programs and a 900-second wall budget against the nightly's 20 and 2,400 - because the
+# defect this file was written around is a lane that outlives its own clock. The step FAILS when it
+# spends more than its budget or runs fewer programs than it asked for: a bounded run that quietly
+# stops early is the same defect as a job that reports a pass while measuring half of what its name
+# says. The nightly cron stays, because the day it fires on time it is the better coverage.
+#
+# Still never on a push to any branch other than main, and still failing the run on any new finding
+# rather than reporting it.
 on:
   schedule:
     - cron: '0 3 * * *'
   push:
+    branches: ['main']
     tags: ['v*']
   workflow_dispatch:
 
@@ -69,22 +85,47 @@ jobs:
             echo "wall time: $((end - start)) s"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # TWENTY PROGRAMS, NOT TWO HUNDRED, AND THE NUMBER IS MEASURED RATHER THAN CHOSEN. Run
-      # 52896937586 reached seed 29 in 42 minutes before its cap killed it: about 1.5 minutes a seed,
-      # most of it shrinking a finding. Twenty seeds is about half an hour, which leaves room for a
-      # slow seed inside the 45-minute cap. The exit status is unchanged - any finding still fails
-      # this job - so the count is how long the lane may run, not what it is willing to report.
+      # TWENTY PROGRAMS ON THE NIGHTLY, EIGHT ON A PUSH TO MAIN, AND BOTH NUMBERS ARE MEASURED RATHER
+      # THAN CHOSEN. Run 52896937586 reached seed 29 in 42 minutes before its cap killed it: about 1.5
+      # minutes a seed, most of it shrinking a finding. Twenty seeds is about half an hour, which
+      # leaves room for a slow seed inside the 45-minute cap - the one run that completed took 27m54s
+      # for 20 programs. Eight is about twelve minutes, which is what a push to main can afford to
+      # wait for. The exit status is unchanged - any finding still fails this job - so the count is how
+      # long the lane may run, not what it is willing to report.
+      #
+      # THE BUDGET IS ENFORCED, NOT DOCUMENTED. Two failures are new here and both are the reason the
+      # push trigger is safe to add: a run that spends more than its wall budget fails, and a run that
+      # reports fewer programs than it asked for fails. Without the second one, a lane that dies at
+      # program three would exit non-zero on its own account - but a lane that stops early for any
+      # reason that is not an error would read as a short green.
       - name: Differential fuzz
+        env:
+          FUZZ_EVENT: ${{ github.event_name }}
         run: |
           set -o pipefail
+          if [ "$FUZZ_EVENT" = "push" ]; then COUNT=8; BUDGET=900; else COUNT=20; BUDGET=2400; fi
           start=$(date +%s)
-          node tools/fuzz/differential.mjs --seed 1 --count 20 --timeout 10000 \
-            2>&1 | tee "$RUNNER_TEMP/fuzz-differential.log"
+          status=0
+          node tools/fuzz/differential.mjs --seed 1 --count "$COUNT" --timeout 10000 \
+            2>&1 | tee "$RUNNER_TEMP/fuzz-differential.log" || status=$?
           end=$(date +%s)
+          elapsed=$((end - start))
+          ran=$(grep -oE '[0-9]+ programs' "$RUNNER_TEMP/fuzz-differential.log" | tail -1 | awk '{print $1}')
+          ran=${ran:-0}
+          echo "::notice::differential fuzz: ${ran} of ${COUNT} programs in ${elapsed}s of a ${BUDGET}s budget, exit ${status}"
           {
             echo "### differential fuzz (interpreter vs js)"
             echo '```'
             tail -n 14 "$RUNNER_TEMP/fuzz-differential.log"
             echo '```'
-            echo "wall time: $((end - start)) s"
+            echo "programs: ${ran} of ${COUNT} asked; wall time: ${elapsed} s of a ${BUDGET} s budget"
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$elapsed" -gt "$BUDGET" ]; then
+            echo "::error::the differential lane spent ${elapsed}s against its ${BUDGET}s budget: the bound is what keeps this lane inside the job's clock, and a bound that is only a comment is not a bound"
+            exit 1
+          fi
+          if [ "$ran" -lt "$COUNT" ]; then
+            echo "::error::the differential lane ran ${ran} of the ${COUNT} programs it asked for: a bounded run that stops early reads as a short green, which is the defect this bound exists to prevent"
+            exit 1
+          fi
+          exit "$status"
