@@ -65,11 +65,20 @@ test('the tree as it stands has no unread fixture directory', () => {
   assert.deepEqual(unreached.map((u) => u.dir), [], 'a tests/leak-* directory no test and no row names is never built');
 });
 
-test('the census reds the directory the withdrawn patch added, and only that one', () => {
-  const dirs = [...realDirs(), 'tests/leak-string-param'].sort();
+// THE FAIL-FIRST CASE, AND IT IS AGAINST THE REAL TREE RATHER THAN A HYPOTHETICAL. The directory this
+// was first written against - tests/leak-string-param - has since been given rows of its own, so the
+// tree as it stands names it and the census is right to pass it. What made it the case worth writing
+// was the state the withdrawn patch left it in: real fixtures, and nothing naming them. That state is
+// reconstructed here by stripping the lines that name the directory from every consumer, so the files
+// and every other consumer stay real and only the naming goes.
+test('the census reds a real directory once the rows stop naming it, and only that one', () => {
+  const dirs = realDirs();
   const filesByDir = realFiles(dirs);
-  filesByDir['tests/leak-string-param'] = ['tests/leak-string-param/reading_callee.ruu', 'tests/leak-string-param/returning_callee.ruu', 'tests/leak-string-param/unused_param.ruu', 'tests/leak-string-param/void_callee.ruu'];
-  const unreached = unreachedFixtureDirs({ dirs, filesByDir, consumers: realConsumers() });
-  assert.deepEqual(unreached.map((u) => u.dir), ['tests/leak-string-param']);
-  assert.equal(unreached[0].files.length, 4);
+  const target = 'tests/leak-string-param';
+  assert.ok(dirs.includes(target), `the directory the withdrawn patch added is not in the tree, so this case has nothing real to point at (found ${dirs.length} leak-* directories)`);
+  assert.ok(filesByDir[target].length >= 4, `expected the four string-parameter fixtures, found ${filesByDir[target].length}`);
+  const consumers = realConsumers().map((c) => c.split('\n').filter((l) => !l.includes('leak-string-param')).join('\n'));
+  const unreached = unreachedFixtureDirs({ dirs, filesByDir, consumers });
+  assert.deepEqual(unreached.map((u) => u.dir), [target], 'with nothing naming it, this directory must be the one the census reds - and it must be the only one, or the rest of the tree has an unread directory too');
+  assert.equal(unreached[0].files.length, filesByDir[target].length);
 });
