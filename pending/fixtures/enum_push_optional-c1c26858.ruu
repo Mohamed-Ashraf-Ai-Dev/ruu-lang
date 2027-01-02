@@ -1,0 +1,11 @@
+struct Inner { a: int64 }
+struct O { opt: ?Inner, tag: int64 }
+fn f(n: int64) -> int64 {
+  var v: Vec<O> = Vec::new();
+  var inner: Inner = Inner { a: n };
+  var maybe: ?Inner = inner;
+  let o = O { opt: maybe, tag: n };
+  v.push(o);
+  return (v.len() as int64) + o.tag;
+}
+fn main() { var acc: int64 = 0; var i: int64 = 0; while i < 1000 { acc = acc + f(i); i += 1; } print("acc " + to_string(acc)); }

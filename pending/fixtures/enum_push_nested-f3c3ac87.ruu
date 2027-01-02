@@ -1,0 +1,9 @@
+struct Inner { a: int64 }
+struct N { inner: Inner, tag: int64 }
+fn f(n: int64) -> int64 {
+  var v: Vec<N> = Vec::new();
+  let x = N { inner: Inner { a: n }, tag: n };
+  v.push(x);
+  return (v.len() as int64) + x.inner.a;
+}
+fn main() { var acc: int64 = 0; var i: int64 = 0; while i < 1000 { acc = acc + f(i); i += 1; } print("acc " + to_string(acc)); }
