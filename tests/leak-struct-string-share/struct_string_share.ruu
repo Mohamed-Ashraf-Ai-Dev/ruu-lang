@@ -1,0 +1,40 @@
+// A STRUCT BUILT FROM A STRING LOCAL SHARES THAT STRING'S BLOCK, AND NOTHING FREES IT.
+//
+// The shape: a struct literal built inside a loop from a string local, kept past the end of that local's
+// block, then read. The field reads the LAST iteration's bytes and nothing faults - because the block
+// was never freed, not because it was copied.
+//
+// MEASURED, llvm host build, exact counter, three sizes: live grows EXACTLY 2 blocks per iteration
+// (2,008 / 4,008 / 8,008 at n=1,000 / 2,000 / 4,000) against 3 allocations per iteration and ONE free -
+// to_string's temp. The concat string that the field points at and the holder block itself both survive.
+// A copy would be a fourth allocation per iteration and there are three, so this is SHARING, not copying.
+// THE SHIM AND DFREE ARE BOTH SILENT, which is what makes this dangerous rather than benign: the read is
+// of LIVE leaked memory.
+//
+// ALL FOUR BACKENDS PRINT THE SAME FIELD (interpreter, js, wasm and llvm each print "done 3 6 a2" at
+// n=3), so this is the OWNERSHIP MODEL's sharing and not one backend's codegen. The other three are
+// output-only evidence: the exact counter is an llvm host instrument and is not run on them.
+//
+// WHY THIS FILE EXISTS: the safety here is a consequence of the leak. The first change that frees either
+// block - the plainBlock plan extended to a struct that owns a field, the closure capture fix, the
+// string-drop work, or removing the clone - turns the shared pointer into a use-after-free on the
+// backend the apps ship on. THE PLAINBLOCK PLAN MUST LAND WITH THIS FIXTURE IN THE GATE, NOT BEFORE IT.
+//
+// usage: struct_string_share <n>   (needs --cap=args)
+struct Holder { pub s: string }
+fn make(s: string) -> Holder { return Holder { s: s }; }
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  var h: Holder = Holder { s: "" };
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    let s = "a" + to_string(i);
+    h = make(s);
+    acc += string::char_len(h.s) as int64;
+    i += 1;
+  }
+  print("done {n} {acc} {h.s}");
+  return core::ok(());
+}
