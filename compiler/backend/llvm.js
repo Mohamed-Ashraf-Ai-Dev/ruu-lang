@@ -2804,6 +2804,23 @@ function ownedStructFieldFrees(g, tyName, litFields, name, nodes, borrowCleared,
       out.push({ index, kind: 'struct', sub: ownedStructFieldFreesFromType(g, t.name, name, nodes, borrowCleared) });
       return;
     }
+    // AN OPTIONAL FIELD: the box and the payload the literal built. The box is allocated where the
+    // optional was built, and the value written where an optional is expected is MOVED into it - the
+    // checker refuses a later read of the source with E0700 (measured: `var maybe: ?Inner = y;` then
+    // `y.tag` is "'y.tag' was moved and cannot be used here"). So the payload is the box's block and
+    // nothing else can reach it, which is what makes the free below sound. The payload's own fields
+    // are freed by its generated drop, the same one the spawn path uses.
+    if (t && t.k === 'opt') {
+      const inner = t.inner;
+      if (!inner || inner.k !== 'named' || inner.kind !== 'struct') return;
+      const movedLocal = src.type === 'Path' && Array.isArray(src.segments) && src.segments.length === 1
+        && !usesNameAsPath(nodes, src.segments[0]);
+      const inPlace = src.type === 'StructLit' && src.ty && src.ty.name === inner.name;
+      if (!movedLocal && !inPlace) return;
+      if (!onlyFieldInnerReads(name, field.name, nodes, VEC_METHODS, borrowCleared)) return;
+      out.push({ index, kind: 'opt', ty: inner });
+      return;
+    }
     // A closure field whose value is a local this block built and nothing later uses: the
     // environment is a block like any other, but it is freed through the closure's own walk so the
     // cells it holds are released by kind. The value must be a bare local - a copy of someone else's
@@ -7975,6 +7992,7 @@ export class Generator {
       'declare void @ruu_rt_vec_free_elems(ptr)',
       'declare void @ruu_rt_vec_free_elems_dec(ptr)',
       'declare void @ruu_rt_vec_free_with(ptr, ptr)',
+      'declare void @ruu_rt_opt_free(ptr, ptr)',
       'declare void @ruu_rt_vec_clear_elems_dec(ptr)',
       'declare void @ruu_rt_vec_free_elems_fields(ptr, ptr, i64)',
       'declare void @ruu_rt_vec_clear_elems_fields(ptr, ptr, i64)',
@@ -10772,6 +10790,10 @@ class FnGen {
         // behaviour - it keeps the rule true by construction rather than by that coincidence.
         if (f.sub && f.sub.length) this.emitStructFieldFrees(p, f.sub, exitPath);
         this.ins(`  call void @ruu_rt_free(ptr ${p})`);
+      } else if (f.kind === 'opt') {
+        // The payload first, through its own generated drop, then the box: ruu_rt_opt_free is the
+        // mirror of makeClone's optional branch and the same order makeDrop uses.
+        this.ins(`  call void @ruu_rt_opt_free(ptr ${p}, ptr @${this.g.dropName(f.ty)})`);
       } else if (f.kind === 'tuple') {
         // A tuple field is one block, allocated where its literal was built, so the plain free is
         // the whole of it.
@@ -20165,6 +20187,16 @@ void ruu_rt_vec_free_with(char* v, void (*f)(char*)) {
   if (f) for (int64_t i = 0; i < n; i++) { char* e; memcpy(&e, d + i * 8, sizeof e); if (e) f(e); }
   free(d);
   free(v);
+}
+
+// Frees an optional a block owns: the payload through its own drop, then the box. The mirror of
+// makeClone's optional branch, which allocates the box and puts the cloned payload in its first slot.
+// The payload drop is the payload type's generated drop, so a struct payload's own fields go with it;
+// with drop null only the box is freed. A null box is a none and frees nothing.
+void ruu_rt_opt_free(char* box, void (*drop)(char*)) {
+  if (!box) return;
+  if (drop) { char* payload; memcpy(&payload, box, sizeof payload); if (payload) drop(payload); }
+  free(box);
 }
 
 // error_code / error_message of a Result (Ok has no error: empty string) or of a bare StdError.
