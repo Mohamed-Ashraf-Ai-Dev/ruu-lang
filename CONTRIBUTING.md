@@ -155,6 +155,30 @@ the same head can report first, and pushing on those cancels the same group. Wor
 then would have cancelled the `CI` run, which was the required gate, along with the arabic device
 stage and the device bridge, all still queued at that head.
 
+### Regenerate the catalogue in the commit that changes a message
+
+Two documents are generated from the compiler's own messages: `docs/ERRORS.md` by
+`node tools/gen-errors.mjs`, and the refusal table in `docs/SPEC.md` by
+`node tools/gen-spec-errors.mjs`. Both take `--check`, and `tests/errors_doc.test.js` and
+`tests/spec_errors.test.js` run it, so a stale document is a red whose failure message names the
+generator to run.
+
+A commit that changes any message those catalogues are built from regenerates the document in the
+same commit. Not in a follow-up commit, and not with a note that the document is behind.
+
+Both costs of skipping it were paid in one night. #893 changed a refusal message and left
+`docs/SPEC.md` stale. #922 changed two error messages, one gaining an ellipsis and one losing a
+clause, and left `docs/ERRORS.md` stale; its test lane went red on `1 !== 0` in
+`tests/errors_doc.test.js` carrying the generator's own sentence. Each was a one-line
+regeneration, and each cost a gate run and a re-head.
+
+The regeneration belongs in the commit because the diff is where a reviewer reads what a message
+now says. As a second commit it is a diff nobody reads, and the run in between is a gate that
+cannot go green.
+
+If you do not know whether your change reaches a message, run both generators without `--check`
+and commit whatever they rewrite. An empty diff is the answer that it did not.
+
 ### Check that the batch is the union of its members
 
 Concurrency is about not destroying a gate; this is about not trusting one.
