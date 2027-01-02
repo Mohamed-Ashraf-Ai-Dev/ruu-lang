@@ -67,6 +67,9 @@ Each entry is one test file, the marker it carries, and what it cannot see.
   matrix, and that is the place a wasm-only ratio defect shows.
 - **`tests/gl_wasm_host_release.test.js`** - INDEPENDENT. GL host release paths on a fake context.
   Nothing is drawn.
+- **`tests/page_endpoint_budget.test.js`** - INDEPENDENT. It proves the probe's connect budget with an
+  injected connect function and a clock that only moves when the code sleeps. No browser is
+  launched and nothing is drawn, so there is no page for a ratio to change.
 - **`tests/site/boot_wasm_wasi.test.js`** - GAP. It proves a wasm site's boot shim answers os::args,
   the clock and crypto::random_bytes from the page. The assertions are printed text.
 - **`tests/site/fake_dom_canvas.test.js`** - INDEPENDENT. This is the site prerender, where a canvas
