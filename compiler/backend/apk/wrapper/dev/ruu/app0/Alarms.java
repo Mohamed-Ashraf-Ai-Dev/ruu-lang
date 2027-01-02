@@ -150,6 +150,14 @@ public final class Alarms {
   // log rather than dropped silently: the user set it and deserves to see it was missed.
   public static String rearmAll(Context c) {
     List<AlarmStore.A> list = AlarmStore.load(c);
+    // "unreadable" rather than "0/0": a store that could not be read must not be reported as a store
+    // with nothing in it, because the second sentence is a claim about the user's alarms and the first
+    // is a claim about this process.
+    String readError = AlarmStore.loadError();
+    if (readError != null) {
+      log(c, "rearm could not read the alarm store: " + readError);
+      return "unreadable";
+    }
     int total = list.size();
     int armed = 0;
     int missed = 0;

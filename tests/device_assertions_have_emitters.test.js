@@ -113,6 +113,64 @@ function countedStrings() {
   return rows;
 }
 
+// THE LINE READ WITH `tail -1` IS NOT NECESSARILY THIS RUN'S LINE. Run 53113176024 judged a reboot by a
+// boot line stamped 1798792726152 - 760 ms BEFORE the alarms were set and 210 s before the fire - because
+// `tail -1` handed the script a line from an earlier boot, whose rearm=0/0 was true when it was written
+// and said nothing about the reboot. No check on the string's producer can catch that: the string was
+// fine, the line was stale. So it is its own rule. A value read as the last of a kind must be a value
+// this run added, and the way this battery already says that is to count the lines of that kind before
+// the event and require one more after it (tools/alarm-run.sh's reboot step, run_mode's done line).
+//
+// The allowlist is for reads that are NOT freshness claims. It is deliberately not checked for staleness
+// in the other direction: an entry retires by deletion on the day the script stops needing it.
+const TAIL_LAST_OK = {
+  'alarmdemo selftest mode':
+    'the line is printed by the same launch that printed the done line run_mode waited for: run_mode counts alarmdemo done mode=selftest before and requires one more, and the mode line comes first in that launch, so a stale one cannot be reached without the done-line count failing first (tools/alarm-run.sh:141 and :148)',
+  'window flags':
+    'a dead print: no build in this tree writes the string, and the emitter widening deletes the line from tools/device-tests-kbd.sh. This entry retires with the line, not with a change of mind',
+  'ime applied from read: ime':
+    'the value kept is the MAXIMUM applied IME height over the capture (apply_max, tools/device-tests-kbd.sh), not the last line: a line from an earlier launch in the same capture can only raise that maximum, and the capture carries its own positive control (startup marks onCreate_ms=) which fails the row when the capture belongs to no launch. apply_last is printed beside it and is not asserted on',
+};
+
+// The scripts that judge a device by a line it wrote: the battery, plus the alarm stage, which is where
+// this rule was earned.
+function deviceScripts() {
+  return readdirSync(join(root, 'tools'))
+    .filter((f) => /^(device-tests-.*|alarm-run)\.sh$/.test(f))
+    .sort();
+}
+
+const LOG_ACCUM = /logcat|RLOG|LC1|LC2|ruu_log|ruu-side-logcat|work-logcat|ptouch-logcat|"\$OUT|"\$SHOTS/;
+
+function tailLastReads() {
+  const rows = [];
+  for (const name of deviceScripts()) {
+    const lines = readFileSync(join(root, 'tools', name), 'utf8').split('\n');
+    lines.forEach((line, i) => {
+      if (line.trimStart().startsWith('#')) return;
+      // app_log is the app's own log read through run-as, and it is a log source for this rule even
+      // though it is a shell function rather than a path: the boot line that started this came through
+      // it, and a rule that could not see that line would have been written for nothing.
+      // A LOG IS A HISTORY AND A DUMPSYS IS A READING. This rule is about histories: a line that
+      // accumulates across launches can be stale, while `dumpsys` is asked at the moment of the
+      // question and cannot. So the sources here are the logcat-shaped ones plus app_log, the app's own
+      // log read through run-as - which is the one the boot line came through, and a rule that could
+      // not see that line would have been written for nothing.
+      if (!line.includes('grep') || !(LOG_ACCUM.test(line) || /\bapp_log\b/.test(line))) return;
+      if (!/\|\s*tail\s+-1\b/.test(line)) return;
+      for (const lit of quotedSegments(line)) {
+        if (lit.includes('$')) continue;
+        const head = lit.match(/^[A-Za-z][A-Za-z0-9_:. -]{5,}/);
+        if (!head) continue;
+        const prefix = head[0].replace(/[ .:-]+$/, '');
+        if (prefix.length < 6) continue;
+        rows.push({ where: `tools/${name}:${i + 1}`, file: `tools/${name}`, prefix });
+      }
+    });
+  }
+  return rows;
+}
+
 const tree = corpus();
 
 test('every log string a device script counts has a producer, or an allowlist entry naming one', () => {
@@ -135,4 +193,16 @@ test('the allowlist names a producer for every entry and carries nothing stale',
   const used = new Set(countedStrings().map((r) => r.prefix));
   const stale = Object.keys(EXTERNAL).filter((p) => !used.has(p));
   assert.deepEqual(stale, [], `allowlist entries no script uses any more: ${stale.join(', ')}. Delete them rather than leave a reason for a string nothing greps`);
+});
+
+test('a line read with tail -1 has a count beside it, so a stale line cannot pass as a fresh one', () => {
+  const missing = [];
+  for (const { where, file, prefix } of tailLastReads()) {
+    if (TAIL_LAST_OK[prefix]) continue;
+    const body = readFileSync(join(root, file), 'utf8');
+    const counted = body.split('\n').some((l) => /grep\s+-[a-zA-Z]*c[a-zA-Z]*\b/.test(l) && l.includes(prefix));
+    if (!counted) missing.push(`${where} takes the last '${prefix}' line with no count of that kind before it`);
+  }
+  assert.deepEqual(missing, [],
+    `device assertions that would accept a line from an earlier run: ${missing.join('; ')}. Count the lines of that kind before the event and require one more after it, or read a value this run wrote rather than the last of a kind. If the read is not a freshness claim at all, add it to TAIL_LAST_OK with the reason`);
 });

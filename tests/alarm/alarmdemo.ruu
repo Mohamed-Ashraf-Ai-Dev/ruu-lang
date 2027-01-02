@@ -21,6 +21,7 @@
 // Every mode ends with "alarmdemo done mode=<m> ok=<1|0>".
 import channel;
 import android;
+import androidapi;
 
 fn mode_file() -> string {
   let d = os::env("GFX_DIR") ?? "";
@@ -257,9 +258,45 @@ fn do_buzz() -> bool {
   return ok;
 }
 
+// POST_NOTIFICATIONS IS A RUNTIME PERMISSION FROM API 33, AND THIS DEMO POSTS A NOTIFICATION, so it
+// asks for it. On an image where the harness has already granted it (tools/alarm-run.sh does) the
+// answer arrives at once and no dialog appears; on one where nobody granted it, the app asks instead
+// of posting into a silent no-op. Run 53110874335 on API 35 was the first time this stage ran on an
+// image with runtime notification permission at all: the alarm fired and the fire line read posted=0,
+// because nothing in the tree had ever asked.
+// The SDK number as an int64. Each example that reads one carries this three-line conversion because
+// androidapi::static_field answers a Ref, the same shape examples/notify_bridge and examples/perm-proof
+// use; there is no shared helper to import.
+fn int_of(r: Result<androidapi::Ref>) -> int64 {
+  match r {
+    Ok(v) => { match androidapi::as_int(v) { Ok(n) => { return n; } Err(e) => { return -1; } } }
+    Err(e) => { return -1; }
+  }
+}
+
+fn ask_notify_permission() {
+  let sdkInt = int_of(androidapi::static_field("android.os.Build$VERSION", "SDK_INT"));
+  if sdkInt < 33 { print("alarmdemo notify_perm=not-needed"); return; }
+  match androidapi::request_permissions(2, "android.permission.POST_NOTIFICATIONS") {
+    Ok(code) => { print("alarmdemo notify_perm=asked code=" + to_string(code)); }
+    Err(e) => { print("alarmdemo notify_perm=" + core::error_code(e) + " " + core::error_message(e)); return; }
+  }
+  var state = "";
+  let t0 = time::now_millis();
+  while time::now_millis() - t0 < 5000 && string::char_len(state) == 0 {
+    match androidapi::next_event(500) {
+      Ok(e) => { if e.kind == "permission" { state = androidapi::permission_state(e); } }
+      Err(e) => { }
+    }
+  }
+  if string::char_len(state) == 0 { print("alarmdemo notify_perm=no-answer-in-5s"); }
+  else { print("alarmdemo notify_perm=" + state); }
+}
+
 fn main() -> Result<()> {
   var mode = mode_file();
   if string::char_len(mode) == 0 { mode = "set"; }
+  ask_notify_permission();
   let f = string::split(mode, " ");
   let cmd = f[0];
   var ok = false;

@@ -37,7 +37,16 @@ public final class AlarmStore {
     return s.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ');
   }
 
+  // A READ THAT FAILS AND A STORE THAT IS EMPTY BOTH PRODUCE AN EMPTY LIST, and a caller that cannot
+  // tell them apart reports "nothing to re-arm" for a file it never read. load() records why the last
+  // read failed, or null when it did not, so rearmAll can say which happened instead of returning
+  // "0/0" - a line that reads as "nothing to do" when it means "I could not look". Run 53113176024
+  // had a 36-byte store on disk (exactly one alarm line) and a boot line reading rearm=0/0.
+  private static String lastError;
+  public static String loadError() { return lastError; }
+
   public static synchronized List<A> load(Context c) {
+    lastError = null;
     List<A> out = new ArrayList<A>();
     File f = file(c);
     if (!f.exists()) return out;
@@ -58,7 +67,8 @@ public final class AlarmStore {
         try { at = Long.parseLong(p[1].trim()); } catch (Throwable t) { continue; }
         out.add(new A(p[0], at, p.length > 2 ? p[2] : "", p.length > 3 ? p[3] : ""));
       }
-    } catch (Throwable ignored) {
+    } catch (Throwable t) {
+      lastError = t.getClass().getSimpleName() + (t.getMessage() == null ? "" : ": " + t.getMessage());
     } finally {
       try { if (r != null) r.close(); } catch (Throwable ignored) { }
     }
