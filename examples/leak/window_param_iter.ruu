@@ -1,0 +1,43 @@
+// A WINDOW PARAMETER, ITERATED AND INDEXED, AND A `&mut` WINDOW OVER A FIXED ARRAY. Three commits on
+// main on 31 December made these compile and iterate (77dfb2dc a `&mut` window over a fixed array is
+// compiled rather than refused, f8af0b26 a window parameter is iterated as the value the caller
+// passed, 9b2bae80 `for x in xs` over a window takes its bound from the frame), and NOTHING MEASURED
+// THEM: tests/window_for.test.js compares stdout against the interpreter, and a leak does not change
+// stdout. This row is the measurement.
+// THE SHAPE: every pass builds a Vec, passes it as a window twice (once indexed, once mutated through
+// `&mut`), and passes a fixed array as a window too, so the array arm and the Vec arm are both
+// exercised in the same program - the two arms that took different fixes.
+// PREDICTION, written before the first run: freed, 0.00 blocks / 0.00 B at n and 2n, with the answer
+// below; the window itself allocates nothing, so what is measured is whether the call frees what the
+// caller still owns.
+fn sum(xs: [int64]) -> int64 {
+  var t: int64 = 0;
+  for x in xs { t = t + x; }
+  return t;
+}
+fn sumi(xs: [int64]) -> int64 {
+  var t: int64 = 0;
+  var i: uint64 = 0;
+  while i < len(xs) { t = t + xs[i]; i = i + 1; }
+  return t;
+}
+fn bump(xs: &mut [int64]) { xs[0] = 99; }
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  let b: [int64; 3] = [4, 5, 6];
+  var i: int64 = 0;
+  var total: int64 = 0;
+  while i < n {
+    var v: Vec<int64> = Vec::new();
+    v.push(1);
+    v.push(2);
+    bump(&mut v);
+    total += sum(v) + sumi(v) + sum(b) + sumi(b);
+    i += 1;
+  }
+  print("total={total}");
+  print("done window-param-iter {n}");
+  return core::ok(());
+}
