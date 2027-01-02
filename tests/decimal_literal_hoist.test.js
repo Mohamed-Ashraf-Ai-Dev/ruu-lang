@@ -55,10 +55,14 @@ const run = (name, n, so) => {
 const SCALE = { arg_twice: 2, let_alone: 1, let_call: 2, computed_arg: 2, vec_clear: 1, vec_native: 2 };
 // Blocks that must stay live per call, and allocations per call. Before the hoist the same four read
 // 3.00 / 1.00 / 2.00 / 1.00 blocks: the literal shapes moved, the computed shape did not.
-const BLOCKS = { arg_twice: 1, let_alone: 0, let_call: 0, computed_arg: 1, vec_clear: 0, vec_native: 1 };
+// A COMPUTED DECIMAL IN ARGUMENT POSITION IS FREED once the native has read it (1 Jan), so arg_twice
+// and computed_arg read 0.00 blocks a call where they read 1.00 before: the block the expression
+// built for that position had no other owner, and the row that used to count it as a leak was
+// counting a block nothing could reach.
+const BLOCKS = { arg_twice: 0, let_alone: 0, let_call: 0, computed_arg: 0, vec_clear: 0, vec_native: 1 };
 const ALLOCS = { arg_twice: 1, let_alone: 0, let_call: 1, computed_arg: 1, vec_clear: 2, vec_native: 3 };
 
-test('a decimal literal is one block for the program; a call in argument position is not', { skip: !zigOk && 'no zig' }, () => {
+test('a decimal literal is one block for the program, and a call in argument position is freed', { skip: !zigOk && 'no zig' }, () => {
   const so = shim();
   for (const name of ['arg_twice', 'let_alone', 'let_call', 'computed_arg', 'vec_clear', 'vec_native']) {
     const a = run(name, 2000, so);
@@ -83,9 +87,12 @@ test('a decimal literal is one block for the program; a call in argument positio
 // the free of the module constant segfaults. IF THE WIDENING DOES NOT APPLY, OR THE UNGUARDED BUILD
 // DOES NOT DIE, THIS TEST FAILS WITH THE REASON - it never skips, because a control that skips itself
 // in an environment it does not understand is not a control.
-const WIDEN_FROM = `            && s.init.type === 'Call' && s.init.callee?.type === 'Path' && Array.isArray(s.init.callee.segments)
-            && DECIMAL_BLOCK_NATIVES.has(s.init.callee.segments.join('::')))`;
-const WIDEN_TO = '            )';
+// THE SITE THIS WIDENS MOVED on 1 Jan: the decimal free site's condition is now a named predicate
+// (decInitFresh, which also admits a negation), so the control widens THAT rather than re-deriving the
+// inline test it replaced. The property is unchanged - a free site that accepts any decimal-init let -
+// and the assertion below still fails loudly if the text moves again.
+const WIDEN_FROM = '            && decInitFresh) this.frees().push({ name: s.name, decBlock: true });';
+const WIDEN_TO = '            ) this.frees().push({ name: s.name, decBlock: true });';
 const GUARD_LINE = 'if (f.decBlock) return `call void @ruu_rt_dec_free(ptr ${v0})`;';
 
 const variant = (dropGuard) => {

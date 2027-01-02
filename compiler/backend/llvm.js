@@ -3423,6 +3423,15 @@ const DECIMAL_BLOCK_NATIVES = new Set([
   'math::decimal_add', 'math::decimal_sub', 'math::decimal_mul', 'math::decimal_abs_diff',
 ]);
 
+// THE THREE NAMES THAT HAND BACK ONE OF THEIR ARGUMENTS, and the reason a computed decimal in
+// argument position can be freed at all: every OTHER decimal native reads what it is handed and
+// returns a number, a string, or a block it built itself, so the block the caller computed for that
+// position has no other owner and is freed once the call returns. These three return the argument
+// itself - min_decimal and max_decimal by comparison, abs_decimal whenever the value is not negative -
+// so a free here would free the RESULT, which is the double free the DECIMAL_BLOCK_NATIVES comment
+// above records from a fixture rather than from reading.
+const DECIMAL_ARG_RETURNING = new Set(['math::min_decimal', 'math::max_decimal', 'math::abs_decimal']);
+
 function freshStringValue(g, fnDecl, n, depth, exempt = null) {
   if (!n) return false;
   if (n.type === 'Interp') return true;
@@ -4502,6 +4511,13 @@ function onlyPlainReads(name, nodes, argOk = null) {
     // stayed live, 3.00 blocks / 96.00 B a pass, unchanged by the free branch alone.
     else if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
       && DECIMAL_VALUE_READS.has(n.callee.segments.join('::')) && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
+    // A NEGATION IS A READ THAT BUILDS A NEW BLOCK. `-p` hands back a fresh decimal (ruu_rt_dec_neg
+    // allocates on every path) and keeps nothing of the operand's, so a local read only as the
+    // operand is still the owner of its own block. Without this clause the decimal free fires for the
+    // NEGATION's binding and not for the operand's: `let p = math::decimal_add(seed, 0d); let m = -p;`
+    // freed m and leaked p, 1.00 block / 32.00 B a call - and the row read that as the negation
+    // leaking, when the block that stayed was the operand's.
+    else if (n.type === 'Unary' && n.op === '-' && isS(n.operand)) allowed++;
     // A TAG PREDICATE IS A READ, NOT A TRANSFER. core::is_ok / is_err / is_none read one slot of the
     // value and return a bool; they cannot keep the block and cannot hand a pointer out of it, so a
     // local whose only use is one of these is still the block's owner at the end of the block. The
@@ -11212,9 +11228,20 @@ class FnGen {
         // whitelist the callee's own implementation is the proof that the block is new.
         // THE TWO BLOCKS THAT REMAIN ARE THE OPERAND TEMPORARIES the native call materialises, not
         // the result's block; they belong to the argument-temporary family and are not this row.
+        // A NEGATION IS A BLOCK THIS EXPRESSION BUILT TOO, and it was the shape the whitelist missed:
+        // `let m: decimal = -p;` has a Unary init, so it never reached the call test above, and the
+        // block ruu_rt_dec_neg allocated was never freed - 1.00 block / 32.00 B a call even when a
+        // container took the value (2,011 blocks / 68,282 B at n=2,000, 4,011 / 132,282 at 4,000,
+        // measured on 47260bd3). ruu_rt_dec_neg allocates on EVERY path - dec_new for the small case,
+        // dec_make for the big one - and never returns its argument, so the block is this
+        // expression's. The operand is a place read, which is why the negation does not fall under
+        // the argument-box free: nothing is passed to a native that could release it.
+        const decInitFresh = !!s.init && (
+          (s.init.type === 'Call' && s.init.callee?.type === 'Path' && Array.isArray(s.init.callee.segments)
+            && DECIMAL_BLOCK_NATIVES.has(s.init.callee.segments.join('::')))
+          || (s.init.type === 'Unary' && s.init.op === '-' && isDecType(s.init.ty)));
         if (s.freeAtEnd && s.init && v.lty === 'ptr' && typeName(v.ty) === 'decimal' && !s.shield
-            && s.init.type === 'Call' && s.init.callee?.type === 'Path' && Array.isArray(s.init.callee.segments)
-            && DECIMAL_BLOCK_NATIVES.has(s.init.callee.segments.join('::'))) this.frees().push({ name: s.name, decBlock: true });
+            && decInitFresh) this.frees().push({ name: s.name, decBlock: true });
         // AN AGGREGATE THE BINDING OWNS. A Result, enum or struct built by this expression is this
         // binding's own block - nothing else holds it - and the reads-only proof behind freeAtEnd is
         // what says no other name can reach it before the binding dies. Strings and bytes take the
@@ -14592,6 +14619,17 @@ FnGen.prototype.call = function (e) {
       // leave the frame through them" - and a block handed out by an extern "js" fn is the case that
       // showed it: `binary::len(t_bytes(b))` grew 96 bytes a call.
       if (v.fresh && STRING_VALUE_READS.has(t.fn)) argFrees.push(v.text);
+      // A COMPUTED DECIMAL IN ARGUMENT POSITION IS A BLOCK THIS EXPRESSION OWNS AND NOBODY ELSE CAN
+      // REACH. Without this free, math::decimal_compare(math::decimal_mul(seed, seed), limit)
+      // retained 1.00 block / 32.00 B a call - measured on 78a32221 at n=2,000 and n=4,000 under the
+      // gate's counter: 2,011 blocks / 68,282 B and 4,011 / 132,282, against 8 blocks / 4,255 B flat
+      // when both sides are hoisted out of the loop. The block is the product's; the comparison reads
+      // it and hands back an i64. Only a call to one of DECIMAL_BLOCK_NATIVES is freed here, because
+      // only those four are proved to build the block they return, and the three names that return an
+      // argument are excluded on top of that.
+      if (n.args[i] === 'ptr' && typeName(a.ty) === 'decimal' && !DECIMAL_ARG_RETURNING.has(t.fn)
+          && a.type === 'Call' && a.callee?.type === 'Path' && Array.isArray(a.callee.segments)
+          && DECIMAL_BLOCK_NATIVES.has(a.callee.segments.join('::'))) argFrees.push(v.text);
       return `${v.lty} ${v.text}`;
     }).join(', ') + (n.loc ? `${e.args.length ? ', ' : ''}ptr ${this.loc(e.callee).replace(', i32 ', ', i32 ')}` : '');
     const freeArgs = () => { for (const f of argFrees) this.ins(`  call void @ruu_rt_free(ptr ${f})`); };

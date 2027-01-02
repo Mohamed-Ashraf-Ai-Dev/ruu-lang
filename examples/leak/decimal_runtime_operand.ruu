@@ -30,6 +30,10 @@ fn main() -> Result<()> {
     if math::decimal_is_zero(d) { acc = acc + 1; }
     i += 1;
   }
-  print("done decimal-runtime-operand {n} {acc}");
+  let check: decimal = math::decimal_add(seed, seed);
+  var ok: int64 = 0;
+  if math::decimal_compare(check, 5.0d) == 0 { ok = 1; }
+  let shown: string = math::decimal_format(check);
+  print("done decimal-runtime-operand {n} {acc} {ok} {shown}");
   return core::ok(());
 }

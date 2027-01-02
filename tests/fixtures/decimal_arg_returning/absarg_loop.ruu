@@ -1,0 +1,15 @@
+// THE SAME SHAPE 2,000 TIMES. The one-shot above reads one wrong value; the loop reads a length that
+// is wrong in a way a count catches: 4 characters a pass with the exclusion (8,000 in total), 39 a
+// pass without it (78,000). The block is freed and immediately reused by the loop's own allocations,
+// so nothing crashes and a freed-page shim reports no fire - the printed value is the only witness.
+fn main() -> Result<()> {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let d = math::decimal_format(math::abs_decimal(math::decimal_mul(1.5d, 2.5d)));
+    acc = acc + (len(d) as int64);
+    i += 1;
+  }
+  print("done " + to_string(acc));
+  return core::ok(());
+}

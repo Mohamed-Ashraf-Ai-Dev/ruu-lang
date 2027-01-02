@@ -1,0 +1,39 @@
+// A NEGATION OF A RUNTIME DECIMAL, AND THE BLOCK THAT WAS ACTUALLY STAYING. The row this fixture is
+// for said the negation leaks a block even when a container takes it; the measurement says otherwise
+// and the fixture keeps the distinction: the NEGATION's block is freed by its binding (ruu_rt_dec_neg
+// allocates on every path), and the block that stayed was the OPERAND's, because the reads-only proof
+// did not count `-p` as a plain read of p. Two clauses, one shape:
+//   `let p = math::decimal_add(seed, 0d); let m = -p; v.push(m); v.clear();`  was 1.00 block / 32.00 B
+//   a call (2,011 blocks / 68,282 B at n=2,000, 4,011 / 132,282 at 4,000) and is 0.00 / 0.00 now.
+//
+// The answer is a VALUE: the negation of 2.5 formatted, and a compare of it against -2.5d, which is 0
+// only when the negation is exactly the arithmetic negation.
+//
+// usage: decimal_neg_runtime <seed> <n>        (needs --cap=args)
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 2 {
+    print("usage: decimal_neg_runtime <seed> <n>");
+    return core::err("usage", "decimal_neg_runtime <seed> <n>");
+  }
+  let n = string::parse_int(args[1])? as int64;
+  let seed: decimal = match math::decimal_parse(args[0]) {
+    Ok(d) => { d }
+    Err(e) => { 0d }
+  };
+  var v: Vec<decimal> = Vec::new();
+  var i: int64 = 0;
+  while i < n {
+    let p: decimal = math::decimal_add(seed, 0d);
+    let m: decimal = -p;
+    v.push(m);
+    v.clear();
+    i += 1;
+  }
+  let q: decimal = math::decimal_add(seed, 0d);
+  let r: decimal = -q;
+  let shown: string = math::decimal_format(r);
+  let cmp: int64 = math::decimal_compare(r, -2.5d);
+  print("done decimal-neg-runtime {n} {cmp} {shown}");
+  return core::ok(());
+}

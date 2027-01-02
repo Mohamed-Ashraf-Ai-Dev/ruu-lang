@@ -21,6 +21,10 @@ fn main() -> Result<()> {
     if math::decimal_is_zero(d) { acc = acc + 1; }
     i += 1;
   }
-  print("done decimal-native-loop {n} {acc}");
+  let check: decimal = math::decimal_add(rate, rate);
+  var ok: int64 = 0;
+  if math::decimal_compare(check, 5.0d) == 0 { ok = 1; }
+  let shown: string = math::decimal_format(check);
+  print("done decimal-native-loop {n} {acc} {ok} {shown}");
   return core::ok(());
 }

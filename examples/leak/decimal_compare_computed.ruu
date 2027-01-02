@@ -1,0 +1,39 @@
+// A COMPUTED DECIMAL IN ARGUMENT POSITION, WHICH IS THE ARGUMENT BOX: the block math::decimal_mul
+// hands back is passed straight into math::decimal_compare, the comparison reads it and returns an
+// i64, and until the argument free landed nothing released that block - 1.00 block / 32.00 B a call,
+// measured on 78a32221 at n=2,000 (2,011 blocks / 68,282 B) and n=4,000 (4,011 / 132,282) against 8
+// blocks / 4,255 B flat with both sides hoisted out of the loop.
+//
+// THE OPERANDS ARE PARSED FROM AN ARGUMENT so nothing in the loop can fold, which is the rule
+// decimal_result_in_arg.ruu taught: a literal operand can make the call disappear and a row about a
+// shape that is not running reads clean.
+//
+// The answer is asserted as a VALUE, not as an exponent: decimal_scale returns the scale field of the
+// block, so `6.25` and `6.24` would satisfy it equally. cmp is 1 (6.25 > 4.0) and shown is the
+// formatted product.
+//
+// usage: decimal_compare_computed <seed> <n>        (needs --cap=args)
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 2 {
+    print("usage: decimal_compare_computed <seed> <n>");
+    return core::err("usage", "decimal_compare_computed <seed> <n>");
+  }
+  let n = string::parse_int(args[1])? as int64;
+  let seed: decimal = match math::decimal_parse(args[0]) {
+    Ok(d) => { d }
+    Err(e) => { 0d }
+  };
+  let limit: decimal = 4.0d;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    if math::decimal_compare(math::decimal_mul(seed, seed), limit) <= 0 { acc = acc + 1; }
+    i += 1;
+  }
+  let check: decimal = math::decimal_mul(seed, seed);
+  let cmp: int64 = math::decimal_compare(check, limit);
+  let shown: string = math::decimal_format(check);
+  print("done decimal-compare-computed {n} {acc} {cmp} {shown}");
+  return core::ok(());
+}
