@@ -1340,10 +1340,14 @@ console.log('loaded');
   assert.doesNotMatch(r.stderr, /ExperimentalWarning/);
 });
 
-// A trap that names a backend must name the backend the program was BUILT for. The C runtime is one
-// text shared by llvm and wasm (compiler/backend/llvm.js), so a hard-coded "llvm" inside it reached
-// wasm builds and told the reader to look at a backend the program was not built with. Removing the
-// `#define RUU_BACKEND_NAME "wasm"` the wasm backend prepends turns this test red.
+// THE "NAMES THE BUILT BACKEND, NOT THE OTHER ONE" PROPERTY IS GONE WITH ITS LAST USER. It existed
+// because the shared C runtime trapped with a message naming a backend, and the C runtime text is one
+// file serving llvm and wasm (compiler/backend/llvm.js), so the name had to be passed in - the wasm
+// backend prepended `#define RUU_BACKEND_NAME "wasm"` and the runtime defaulted it to "llvm". SPEC
+// S2.7 moved the NUL refusal from a trap to an Err, and the message is the language's rule rather
+// than the machine's, so nothing in the runtime names a backend any more: the macro had no user and
+// both the default and the prepend are deleted. The test below is the claim that survived, and it is
+// the stronger one - the message names NO backend, so it cannot name the wrong one.
 test('fs::read_text refuses a NUL with an Err that names no backend, on wasm', opts, () => {
   const dir = tempDir();
   writeFileSync(join(dir, 'nul.txt'), Buffer.from([0x61, 0x00, 0x62]));
