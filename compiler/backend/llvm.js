@@ -996,7 +996,7 @@ function onlyVecSafe(name, nodes, allowReturn = false, g = null) {
       // block back when the callee is a passthrough - it returns the parameter unchanged and never
       // frees it - so any other by-value mention still vetoes the free.
       let byVal = 0, byValOk = 0;
-      (n.args ?? []).forEach((a, i) => { if (a && isV(a)) { byVal++; if (passthroughArg(g, n, i)) byValOk++; } });
+      (n.args ?? []).forEach((a, i) => { if (a && isV(a)) { byVal++; if (passthroughArg(g, n, i) || spawnCopiesPayload(n, i)) byValOk++; } });
       if (byVal) {
         if (byValOk !== byVal) { ok = false; return; }
         mentions += byVal; allowed += byVal;
@@ -2212,6 +2212,22 @@ let CAP_FREE_DROPPED = 0;
 // file uses: a builtin that keeps nothing AND does not resolve to a user function with a body (a user
 // function named `len` that stores its argument is not a read), or a callee whose own parameter is a
 // borrow that keeps nothing and replaces no aggregate field.
+// DOES THIS CALL COPY THE ARGUMENT AND KEEP NO POINTER TO IT? The two spawn paths do. Their payload
+// argument is deep-cloned for the worker (a structured clone on the hosted backends, the type's own
+// generated clone on llvm) and the COPY is what the thread sees and what the worker's frame frees;
+// ownership.js says the same thing to the checker ("a transfer copies, so the payload is not
+// consumed"), which is why the design's own fixture reads its value after the join. So the argument
+// is a read that keeps nothing, and the caller's block is still the caller's to free at the block's
+// end. Without this the local was treated as escaping into the runtime and was never freed at all:
+// measured at 619bd221, 7.00 blocks / 488 B a spawn of which the caller's own value was 3 blocks /
+// 104 B (16 struct + 24 vec header + 64 push data) against the job block's 280.
+function spawnCopiesPayload(call, i) {
+  const cp = call.callee;
+  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments) || i !== 1) return false;
+  const name = (cp.resolvedSegs ?? cp.segments).join('::');
+  return name === 'concurrent::spawn_owned' || name === 'concurrent::spawn_vec_int64';
+}
+
 function callKeepsNothingAtArg(g, call, i) {
   const cp = call.callee;
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
@@ -2275,6 +2291,9 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
         // argument is a move, and that one still vetoes: the caller must not free a block it handed
         // over.
         if (isP(n.args[i]) && !n.args[i].$owned && (droppedStructArg(g, n, i) || byValueAggArg(g, n, i, 'onlyFieldReadsOrDroppedArg/arg') === true)) { mentions++; allowed++; took = true; continue; }
+        // The spawn path copies its payload and keeps nothing of the caller's (spawnCopiesPayload),
+        // so this is a read that keeps no pointer and the block is still this binding's to free.
+        if (isP(n.args[i]) && spawnCopiesPayload(n, i)) { mentions++; allowed++; took = true; continue; }
         // A passthrough callee gives the block back unchanged and never frees the parameter, so the
         // $owned annotation on this argument is not a transfer the caller has to account for.
         if (isP(n.args[i]) && passthroughArg(g, n, i)) { mentions++; allowed++; took = true; continue; }
