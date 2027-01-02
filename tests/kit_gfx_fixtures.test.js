@@ -15,7 +15,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,7 +43,13 @@ function runFixture(fixture) {
     '--cap=env', '--module-root=engine/gpu', '--module-root=compiler/stdruu', '--module-root=examples/kit-demo', `--out=${out}`],
   { encoding: 'utf8', cwd: root, env: { ...process.env, RUU_ZIG: ZIG }, maxBuffer: 32 * 1024 * 1024 });
   assert.equal(b.status, 0, `building tests/kit/${fixture}/main.ruu failed:\n${b.stdout}${b.stderr}`);
-  const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', cwd: root, maxBuffer: 32 * 1024 * 1024 });
+  // THE FIXTURES WRITE out/<name>.ppm, and a fresh checkout has no out/, so every one of them printed
+  // ppm_failed=fs::not_found and a reader had to work out that the word failed was not a failure. The
+  // run gets a cwd that already has out/ in it: the fixtures read nothing from their working
+  // directory, so this changes only where the picture lands.
+  const work = join(out, 'work');
+  mkdirSync(join(work, 'out'), { recursive: true });
+  const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8', cwd: work, maxBuffer: 32 * 1024 * 1024 });
   assert.equal(r.status, 0, `tests/kit/${fixture}/main.ruu exited ${r.status}:\n${r.stdout}${r.stderr}`);
   return r.stdout;
 }
@@ -187,4 +193,34 @@ test('path_speed: the fill cost is recorded, not gated', { skip }, (t) => {
   // person needs is that it is printed, parseable and comparable between two runs of two trees.
   t.diagnostic(`triangle 960k px: ${tri[1]} ms for 5 fills, ${tri[2]} ms each; rect 1.92M px: ${tri[3]} ms for 5, ${tri[4]} ms each`);
   assert.ok(Number(tri[2]) > 0, 'the per-fill figure is zero, so the timer did not measure the fills');
+});
+
+// THE SHAPED-ARABIC HALF. Three claims, and each one is a number rather than a description, because a
+// description passes when nothing was shaped: shaped and unshaped differ in checksum AND in ink
+// coverage, joining is narrower than apart, and the caret sits inside the field's inner area after a
+// five-grapheme word typed one keystroke at a time.
+test('inputarabic: shaping on every keystroke, joining narrower, and the caret between joined letters', { skip }, () => {
+  const out = runFixture('inputarabic');
+  assertClean('inputarabic', out);
+  const num = (k) => {
+    const m = new RegExp(`${k}=(-?\\d+)`).exec(out);
+    assert.ok(m, `inputarabic printed no ${k}= line:\n${out}`);
+    return Number(m[1]);
+  };
+  const shapedCk = num('shaped_ck');
+  const apartCk = num('apart_ck');
+  const shapedPx = num('shaped_px');
+  const apartPx = num('apart_px');
+  assert.notEqual(shapedCk, apartCk,
+    `shaped and unshaped have the same checksum (${shapedCk}), so nothing was shaped and every other assertion here would pass for the wrong reason`);
+  assert.notEqual(shapedPx, apartPx, `shaped and unshaped cover the same ink (${shapedPx}), so nothing was shaped`);
+  const shapedW = num('shaped_w');
+  const apartW = num('apart_w');
+  assert.ok(shapedW < apartW, `the shaped pair must be narrower than the letters drawn apart: shaped ${shapedW} against apart ${apartW}`);
+  const prefixW = num('prefix_w');
+  const caretX = num('caret_x');
+  const right = num('right');
+  assert.ok(prefixW > 0, `the shaped prefix has no width (${prefixW})`);
+  assert.ok(caretX > 0 && caretX < right, `the caret at ${caretX} is not inside a field whose right edge is ${right}`);
+  assert.equal(num('fails'), 0, `the fixture reported its own failures:\n${out}`);
 });
