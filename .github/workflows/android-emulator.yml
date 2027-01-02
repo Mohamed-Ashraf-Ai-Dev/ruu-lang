@@ -46,9 +46,16 @@ on:
           - google_apis
           - google_atd
         default: google_apis
+      # API 33 AND NOT 30, BECAUSE THE ALARM STAGE'S SUBJECT DOES NOT EXIST ON 30. POST_NOTIFICATIONS
+      # is a runtime permission from API 33; on API 30 the permission is not defined at all, so the
+      # alarm stage's notification check could not fail there. Every alarm green before 2027-01-01 was
+      # a green on an image that cannot exercise what that stage measures. The stage names its own
+      # scope now - tools/alarm-run.sh prints the sdk and the granted= line on every run - so a run on
+      # the wrong image reads as a run on the wrong image instead of as a pass. A dispatch that wants
+      # the older image still gets it by naming 30 here.
       api_level:
         description: Android API level of the system image (google_atd exists for 30, 31 and 33).
-        default: "30"
+        default: "33"
       app_entry:
         description: >-
           Entry file of the app to run on the emulator, e.g. examples/physlab/main.ruu. The default is
@@ -122,10 +129,12 @@ on:
           x86_64 library is there, and runs it natively.
         type: string
         default: google_apis
+      # 33 for the same reason the dispatch input above says: the alarm stage's own subject starts
+      # at API 33, and a caller that does not pass this input should not be the one that hides it.
       api_level:
         type: string
         description: Android API level of the system image (google_atd exists for 30, 31 and 33).
-        default: "30"
+        default: "33"
       app_entry:
         type: string
         description: >-
@@ -462,7 +471,7 @@ jobs:
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$SDKMANAGER" ] || SDKMANAGER="$(find "$ANDROID_HOME"/cmdline-tools -maxdepth 3 -path '*/bin/sdkmanager' 2>/dev/null | sort | sed -n '1p')"
           AVDMANAGER="$(dirname "$SDKMANAGER")/avdmanager"
-          IMAGE="system-images;android-${{ inputs.api_level || '30' }};${{ inputs.system_image || 'google_apis' }};x86_64"
+          IMAGE="system-images;android-${{ inputs.api_level || '33' }};${{ inputs.system_image || 'google_apis' }};x86_64"
           echo "system image: $IMAGE"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           "$SDKMANAGER" "platform-tools" "emulator" "$IMAGE" >/tmp/sdkmanager.log 2>&1
