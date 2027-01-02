@@ -47,6 +47,9 @@ function harness(dumpsys, body) {
     'PKG=dev.ruu.bridgedevice',
     `OUT=${out}`,
     'CHECKS=0; FAILS=0; SKIPS=0; UNPROVEN=0',
+    // The functions under test read their dumpsys fields through the shared helper, exactly as the
+    // real script does, so the harness loads the same file rather than a copy of its body.
+    `. ${JSON.stringify(join(root, 'tools/device-dumpsys-field.sh'))}`,
     'say() { printf "%s\\n" "$*"; }',
     extract('top_activity'),
     extract('front_is_ours'),
