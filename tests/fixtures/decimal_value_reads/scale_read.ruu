@@ -1,0 +1,11 @@
+fn main() -> Result<()> {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let d = math::decimal_mul(1.5d, 2.5d);
+    acc = acc + (math::decimal_scale(d) as int64);
+    i += 1;
+  }
+  print("done " + to_string(acc));
+  return core::ok(());
+}
