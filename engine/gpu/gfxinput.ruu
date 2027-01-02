@@ -151,6 +151,10 @@ pub struct Field {
   pub caret_c: uint32,
   pub border: uint32,
   pub border_w: int64,
+  // RIGHT TO LEFT. A field that holds Arabic runs its text from the right edge, so the caret and the
+  // selection are measured from that edge rather than from the left padding. Getting this wrong puts a
+  // perfectly correct caret in the wrong place, which is the failure this flag exists to prevent.
+  pub rtl: bool,
 }
 
 pub fn field(x: int64, y: int64, w: int64, h: int64) -> Field {
@@ -162,20 +166,32 @@ pub fn field(x: int64, y: int64, w: int64, h: int64) -> Field {
     caret_c: gfx::rgb(20, 20, 20),
     border: gfx::rgb(200, 200, 205),
     border_w: 2,
+    rtl: false,
   };
+}
+
+// THE CALLER'S METRICS, as a context rather than a bare function pointer. The widget cannot know about
+// fonts - engine/gpu does not import the text stack - so the advance comes from the caller. Passing it
+// as a value rather than as `fn(string) -> int64` is what lets a caller with a font in scope answer,
+// which is what Arabic needs: the caret's position has to come from the shaper's measure, and a bare
+// function pointer has nowhere to keep the face.
+//
+// draw() takes the context and draws the caret itself, so a caller cannot draw a box and forget the
+// caret: a field with no cursor looks like focus with a missing pointer, which is a worse failure than
+// a caret in the wrong place.
+pub trait Measure {
+  // THE WIDTH OF THE FIRST n GRAPHEMES, measured as one run rather than summed grapheme by grapheme.
+  // That is not a convenience: in Arabic the joining across a boundary changes the width of both
+  // letters, so a per-grapheme advance added up cannot equal the width of the run. A field that placed
+  // its caret from per-grapheme sums would drift further from the truth with every letter typed.
+  fn width_of_prefix(&self, s: string, n: uint64) -> int64;
 }
 
 fn grapheme_list(i: &Input) -> Vec<string> { return unicode::graphemes(i.text); }
 
 // The x offset of grapheme boundary `at` inside the field's text area, before clipping.
-fn boundary_x(g: &Vec<string>, at: uint64, advance: fn(string) -> int64) -> int64 {
-  var x: int64 = 0;
-  var k: uint64 = 0;
-  while k < at && k < g.len() {
-    x += advance(g[k]);
-    k += 1;
-  }
-  return x;
+fn boundary_x<M: Measure>(i: &Input, at: uint64, m: &M) -> int64 {
+  return m.width_of_prefix(i.text, at);
 }
 
 // Draw the field into `dst`. Nothing is drawn outside [f.x, f.x + f.w) x [f.y, f.y + f.h): the box is
@@ -183,7 +199,7 @@ fn boundary_x(g: &Vec<string>, at: uint64, advance: fn(string) -> int64) -> int6
 // The box and the selection, without the caret. A caller that places its own caret - one measured by
 // the shaper rather than by a fixed advance, which is what Arabic needs - draws this and then puts the
 // caret where its own metrics say.
-pub fn draw_box(dst: &mut gfx::Canvas, i: &Input, f: &Field, advance: fn(string) -> int64) {
+pub fn draw_box<M: Measure>(dst: &mut gfx::Canvas, i: &Input, f: &Field, m: &M) {
   // the box
   var yy: int64 = 0;
   while yy < f.h {
@@ -204,10 +220,11 @@ pub fn draw_box(dst: &mut gfx::Canvas, i: &Input, f: &Field, advance: fn(string)
   // the selection, clipped to the inner area
   if selected(i) {
     let r = sel_range(i);
-    var sx0 = boundary_x(&g, r.0, advance);
-    var sx1 = boundary_x(&g, r.1, advance);
+    var sx0 = boundary_x(i, r.0, m);
+    var sx1 = boundary_x(i, r.1, m);
     if sx0 > inner_w { sx0 = inner_w; }
     if sx1 > inner_w { sx1 = inner_w; }
+    if f.rtl { let a = inner_w - sx1; let b = inner_w - sx0; sx0 = a; sx1 = b; }
     var yy2: int64 = f.border_w + 4;
     while yy2 < f.h - f.border_w - 4 {
       var xx2 = sx0;
@@ -222,13 +239,18 @@ pub fn draw_box(dst: &mut gfx::Canvas, i: &Input, f: &Field, advance: fn(string)
 }
 
 // The box, the selection and the caret.
-pub fn draw(dst: &mut gfx::Canvas, i: &Input, f: &Field, advance: fn(string) -> int64) {
-  draw_box(dst, i, f, advance);
+// The caret on its own, for a caller that draws text between the box and the caret. draw() below is
+// box + selection + caret in one call and is what a caller with no text to draw should use; the three
+// are separate only because the widget cannot draw text itself (it has no font), so the text has to be
+// drawn between two of its calls. Naming them draw_box and draw_caret is deliberate: a caller who uses
+// them is choosing to place the caret, not forgetting to.
+pub fn draw_caret<M: Measure>(dst: &mut gfx::Canvas, i: &Input, f: &Field, m: &M) {
   let g = grapheme_list(i);
   let inner_x = f.x + f.pad;
   let inner_w = f.w - 2 * f.pad;
   if inner_w <= 0 { return; }
-  var cx = boundary_x(&g, i.caret, advance);
+  var cx = boundary_x(i, i.caret, m);
+  if f.rtl { cx = inner_w - cx; }
   if cx > inner_w - 1 { cx = inner_w - 1; }
   if cx < 0 { cx = 0; }
   var cy: int64 = f.border_w + 2;
@@ -238,11 +260,18 @@ pub fn draw(dst: &mut gfx::Canvas, i: &Input, f: &Field, advance: fn(string) -> 
   }
 }
 
+// Box, selection and caret in one call.
+pub fn draw<M: Measure>(dst: &mut gfx::Canvas, i: &Input, f: &Field, m: &M) {
+  draw_box(dst, i, f, m);
+  draw_caret(dst, i, f, m);
+}
+
 // Where the caret is drawn, for a test to assert against rather than to read back from pixels.
-pub fn caret_x(i: &Input, f: &Field, advance: fn(string) -> int64) -> int64 {
+pub fn caret_x<M: Measure>(i: &Input, f: &Field, m: &M) -> int64 {
   let g = grapheme_list(i);
   let inner_w = f.w - 2 * f.pad;
-  var cx = boundary_x(&g, i.caret, advance);
+  var cx = boundary_x(i, i.caret, m);
+  if f.rtl { cx = inner_w - cx; }
   if cx > inner_w - 1 { cx = inner_w - 1; }
   if cx < 0 { cx = 0; }
   return f.x + f.pad + cx;

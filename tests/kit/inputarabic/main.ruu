@@ -52,7 +52,15 @@ fn inked(c: &gfx::Canvas, x0: int32, y0: int32, x1: int32, y1: int32) -> int64 {
   return n;
 }
 
-fn fixed_adv(s: string) -> int64 { return 32; }
+// the caller's metrics, with the face in scope - which is the point of passing a context rather than a
+// function pointer: the shaper's own measure is what places the caret.
+struct Shaped { f: ttf::Font, px: int64 }
+impl gfxinput::Measure for Shaped {
+  fn width_of_prefix(&self, s: string, n: uint64) -> int64 {
+    let head = unicode::slice_graphemes(s, 0, n) ?? "";
+    return font::measure_face_right(&self.f, head, self.px);
+  }
+}
 
 fn main() {
   var fail: int64 = 0;
@@ -107,14 +115,19 @@ fn main() {
   // the field: the widget's box, the shaper's text, the caret at the shaped width of the prefix
   gfx::clear(&mut c, page);
   var fd = gfxinput::field(80, 300, 920, 140);
-  gfxinput::draw_box(&mut c, &i, &fd, fixed_adv);
+  fd.rtl = true;
+  let sh = Shaped { f: f, px: px };
+  gfxinput::draw_box(&mut c, &i, &fd, &sh);
   let right = 80 + fd.w - fd.pad;
   let prefix = unicode::slice_graphemes(gfxinput::value(&i), 0, 3) ?? "";
   let prefix_w = font::measure_face_right(&f, prefix, px);
   shapedraw::draw_rtl_px(&mut c, &f, gfxinput::value(&i), right, 300 + 96, px, ink);
+  gfxinput::draw_caret(&mut c, &i, &fd, &sh);
+  // THE WIDGET PLACES THE CARET: nothing is drawn here. The caret in the picture is gfxinput::draw's,
+  // placed from the shaper's measure through the Measure context, and the check below reads its pixel
+  // back to prove it is there and where the measure says it should be.
   var caret_x: int32 = (right - prefix_w) as int32;
-  var cy: int64 = 300 + 40;
-  while cy < 300 + 110 { gfx::px_set(&mut c, caret_x, cy as int32, gfx::rgb(200, 0, 0)); cy += 1; }
+  if gfx::px_get(&c, caret_x, 300 + 60) != fd.caret_c { print("FAIL the widget did not place the caret at the shaped boundary"); fail += 1; }
   print("prefix_w=" + to_string(prefix_w) + " caret_x=" + to_string(caret_x) + " right=" + to_string(right));
   if prefix_w <= 0 { print("FAIL the shaped prefix has no width"); fail += 1; }
   if (caret_x as int64) <= 80 + fd.pad || (caret_x as int64) >= right { print("FAIL the caret is outside the field inner area"); fail += 1; }

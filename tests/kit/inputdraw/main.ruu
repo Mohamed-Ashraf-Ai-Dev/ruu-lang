@@ -19,10 +19,15 @@ import gfxinput;
 extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
 extern "C" fn ruu_gfx_swap();
 
-fn adv(s: string) -> int64 { return 24; }
+// the caller's metrics: a fixed 24 px a grapheme, which is what this fixture is about
+struct Fixed { }
+impl gfxinput::Measure for Fixed {
+  fn width_of_prefix(&self, s: string, n: uint64) -> int64 { return 24 * (n as int64); }
+}
 
 fn main() {
   var fail: int64 = 0;
+  let fx = Fixed { };
   let W: int32 = 1080;
   let H: int32 = 2400;
   var c = gfx::new_canvas(W, H);
@@ -38,11 +43,11 @@ fn main() {
   i.caret = 2;
   i.anchor = 5;
   let want_caret = 80 + f.pad + 2 * 24;
-  let got_caret = gfxinput::caret_x(&i, &f, adv);
+  let got_caret = gfxinput::caret_x(&i, &f, &fx);
   print("caret_x want=" + to_string(want_caret) + " got=" + to_string(got_caret));
   if got_caret != want_caret { fail += 1; }
 
-  gfxinput::draw(&mut c, &i, &f, adv);
+  gfxinput::draw(&mut c, &i, &f, &fx);
   // the selection paints the inner area between graphemes 2 and 5, and not one pixel more
   let sel_in = gfx::px_get(&c, (80 + f.pad + 2 * 24 + 1) as int32, 260);
   let sel_end = gfx::px_get(&c, (80 + f.pad + 5 * 24) as int32, 260);
@@ -58,10 +63,10 @@ fn main() {
   var j = gfxinput::new();
   gfxinput::set_text(&mut j, "abcdefghijklmnopqrstuvwxyz0123");
   let want_pin = 80 + f2.pad + (300 - 2 * f2.pad - 1);
-  let got_pin = gfxinput::caret_x(&j, &f2, adv);
+  let got_pin = gfxinput::caret_x(&j, &f2, &fx);
   print("pinned_caret_x want=" + to_string(want_pin) + " got=" + to_string(got_pin));
   if got_pin != want_pin { fail += 1; }
-  gfxinput::draw(&mut c, &j, &f2, adv);
+  gfxinput::draw(&mut c, &j, &f2, &fx);
   if gfx::px_get(&c, got_pin as int32, 460) != f2.caret_c { print("pinned_caret_missing"); fail += 1; }
   // the border is the last column inside the box, and the pixel past it is untouched page
   let inside_edge = gfx::px_get(&c, (80 + 300 - 1) as int32, 460);
@@ -74,7 +79,7 @@ fn main() {
   // 4: an empty field still shows a caret at the left of the inner area
   var f3 = gfxinput::field(80, 600, 400, 120);
   var k = gfxinput::new();
-  gfxinput::draw(&mut c, &k, &f3, adv);
+  gfxinput::draw(&mut c, &k, &f3, &fx);
   if gfx::px_get(&c, (80 + f3.pad) as int32, 660) != f3.caret_c { print("empty_field_has_no_caret"); fail += 1; }
 
   match fs::write_text("out/inputdraw.ppm", gfx::ppm(&c)) { Ok(_) => { } Err(e) => { print("ppm_failed=" + e.code); } }
