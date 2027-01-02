@@ -1,0 +1,9 @@
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  var m = collections::map_new();
+  var i: int64 = 0;
+  while i < n { m = collections::map_set(m, "k", i); i += 1; }
+  print("done " + to_string(collections::map_len(core::clone(&m))));
+  return core::ok(());
+}
