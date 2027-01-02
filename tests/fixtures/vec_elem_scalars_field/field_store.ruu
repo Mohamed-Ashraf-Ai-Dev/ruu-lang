@@ -1,0 +1,15 @@
+struct Bag { pairs: Vec<int64> }
+fn main() -> Result<()> {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    var w: Bag = Bag { pairs: Vec::new() };
+    var np: Vec<int64> = Vec::new();
+    np.push(i);
+    w.pairs = np;
+    acc = acc + (w.pairs.len() as int64);
+    i += 1;
+  }
+  print("done " + to_string(acc));
+  return core::ok(());
+}
