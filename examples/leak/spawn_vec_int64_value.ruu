@@ -1,0 +1,19 @@
+fn work(v: Vec<int64>) -> int64 { return v.len() as int64; }
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var i: int64 = 0;
+  var total: int64 = 0;
+  while i < n {
+    var v: Vec<int64> = Vec::new();
+    v.push(1);
+    let h = concurrent::spawn_vec_int64(work, v);
+    total += concurrent::join_int64(h);
+    i += 1;
+  }
+  print("total={total}");
+  // THE BASELINE LINE: the counter row must be able to say the shape ran, and a program whose only
+  // output is a total cannot - the gate reads a "done" line carrying n as the proof the loop happened.
+  print("done sp-vecint {n}");
+  return core::ok(());
+}

@@ -1,0 +1,23 @@
+struct Inner { items: Vec<int64>, tag: int64 }
+struct Outer { inner: Inner, opt: ?Inner, tag: int64 }
+fn work(o: Outer) -> int64 { return o.tag; }
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var i: int64 = 0;
+  var total: int64 = 0;
+  while i < n {
+    var x: Inner = Inner { items: Vec::new(), tag: 1 };
+    x.items.push(1);
+    var y: Inner = Inner { items: Vec::new(), tag: 3 };
+    y.items.push(2);
+    var maybe: ?Inner = y;
+    var o: Outer = Outer { inner: x, opt: maybe, tag: 2 };
+    let h = concurrent::spawn_owned(work, o);
+    total += concurrent::join_int64(h) + o.tag;
+    i += 1;
+  }
+  print("total={total}");
+  print("done sp-outer {n}");
+  return core::ok(());
+}

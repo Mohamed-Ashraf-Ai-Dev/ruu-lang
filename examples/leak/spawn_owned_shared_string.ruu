@@ -1,0 +1,20 @@
+struct S { name: string, tag: int64 }
+fn work(s: S) -> int64 { return len(s.name) as int64 + s.tag; }
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var i: int64 = 0;
+  var total: int64 = 0;
+  var bad: int64 = 0;
+  while i < n {
+    var s: S = S { name: "abcdefghij", tag: 1 };
+    let h = concurrent::spawn_owned(work, s);
+    total += concurrent::join_int64(h) + len(s.name) as int64;
+    if s.name != "abcdefghij" { bad += 1; }
+    i += 1;
+  }
+  print("total={total}");
+  print("bad={bad}");
+  print("done sp-strf {n}");
+  return core::ok(());
+}
