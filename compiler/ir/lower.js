@@ -186,6 +186,27 @@ class Lowerer {
   }
 
   forLoop(e) {
+    // `iterKind` answers "what does this loop walk". The checker has already refused every type it
+    // cannot answer for: E0214 "value cannot be iterated" (compiler/semantic/codes.js:53) is raised
+    // at compiler/semantic/checker.js:1876 for anything that is not a range, an array, a vec-shaped
+    // value, bytes or an iter::Iter. Measured on all four surfaces, `for x in 5`,
+    // `for x in (1, 2)`, `for kv in map` and `for ch in "hi"` each stop there with a located E0214.
+    //
+    // THE LAST ARM BELOW DEPENDS ON THAT, AND IS UNREACHABLE TODAY. Bytes is the case that shows the
+    // dependency working: when the checker learned to walk a bytes value, this chain learned it in
+    // the same change (the two arms above the last one), because a bytes value that fell through
+    // would be lowered as a vec. This pass cannot refuse instead of falling through: it has no error
+    // channel at all (compileIr is called bare from compiler/ir/run.js:16, and there is no throw, no
+    // `this.err`, no position and no error type here). So the dependency is recorded here and pinned
+    // from outside by tests/iteration_kind_dependency.test.js: the refused shapes stay refused, and
+    // the bytes loop stays correct, on all four surfaces.
+    //
+    // What the last arm would do was measured by removing the E0214 raise and building
+    // `for x in 5`: js compiles it as a vec and the artifact then dies at run time with a host
+    // TypeError and no Ruu diagnostic at all, llvm and wasm refuse with a located E-BACKEND naming
+    // the value, and the interpreter dies with an internal error (BigInt mixed with a number). None
+    // of the three names this site, and the interpreter never reads iterKind anyway - it dispatches
+    // on the runtime value (compiler/interpreter/interpreter.js:490-502).
     const t = e.iter.ty;
     const kind = !t ? 'unknown'
       : t.k === 'range' ? 'range'
