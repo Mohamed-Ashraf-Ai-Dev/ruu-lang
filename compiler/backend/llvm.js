@@ -1080,6 +1080,15 @@ function mentionsName(name, node, opts = {}) {
 const VEC_HEADER_MUTATORS = new Set(['push', 'insert', 'append', 'remove', 'clear', 'pop', 'reserve',
   'truncate', 'extend', 'sort', 'retain', 'drain', 'fill', 'swap', 'reverse', 'resize', 'set_len']);
 // Methods known to read the header and keep nothing.
+//
+// THIS SET IS CORRECT BY CONSTRUCTION RATHER THAN BY A TEST, and both directions were measured on
+// f454d766 before that was written down. Removing a member only makes the hoist proof refuse: the
+// compiler re-reads the length every pass, the program stays correct, and nothing observable moves,
+// because being conservative here costs speed and never correctness. Adding a wrong name moves nothing
+// either, and the reason is the ORDER above: VEC_HEADER_MUTATORS is consulted first, so 'clear' added
+// here leaves every test in tests/vec_header_hoist.test.js green. The ordering is the guard, which is
+// why the mutator list is held to the language by tests/vec_header_mutators_complete.test.js - that
+// test is where this set's safety actually lives.
 const VEC_HEADER_READERS = new Set(['len', 'is_empty']);
 // Scalar referents a borrow can have. A borrow of one of these cannot reach a Vec header: the
 // callee gets no pointer to anything that holds a length or a data pointer. Anything else - a Vec,
