@@ -126,10 +126,10 @@ both.
 He only meets this in text that uses those letters, which is why it sits below entry 2. When it
 happens it is a box, not a wrong shape.
 
-Correction, 2 Jan: this entry used to say 47, with the letters given as U+08A1-U+08B4 and
-U+08BE-U+08C7. That was measured before the tree shipped the full face. On the face it ships now the
-count from the face's cmap is 107 + 81, and the ranges are wider in both directions: U+08AC and
-U+08B6-U+08BD are present, and the whole of U+0870-U+089F is absent and was not named at all.
+Correction, 2 Jan: the ranges this entry used to give were measured before the tree shipped the full
+face, and they were wrong in both directions - U+08AC and U+08B6-U+08BD are present in the face, and
+the whole of U+0870-U+089F, 48 code points, was absent and not named at all. Every count above comes
+from the shipped face's own cmap, per range, not from a total.
 
 Decision, 29 Dec: out of scope while the face the tree ships is Amiri 1.002, which does not carry
 these code points. The fix, the day a program needs one of these orthographies, is a face that carries
