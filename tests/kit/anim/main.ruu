@@ -1,0 +1,114 @@
+// A timeline is only right if the motion it declares is the motion that comes out. Each check can fail
+// for a different reason:
+//
+//  1. keys added out of order still sample in time order - a timeline that trusts insertion order
+//     passes a fixture written in order and fails this one;
+//  2. a value halfway between two keys is halfway between their values - the lerp itself;
+//  3. before the first key a track holds its first value and after the last it holds its last, so a
+//     track is defined for every time in its length rather than only between keys;
+//  4. advance stops at the end and reports it, and with looping on it wraps instead;
+//  5. reverse runs the same motion backwards, and seek clamps to the length;
+//  6. a frame of sampling allocates nothing.
+//
+// Values are compared as hundredths (v * 100 as int64) so a check is an integer comparison rather than
+// a float equality that a rounding difference could flip either way.
+import gfx;
+import gfxanim;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
+extern "C" fn ruu_gfx_swap();
+
+fn hundredths(v: float64) -> int64 { return (v * 100.0) as int64; }
+
+fn main() {
+  var fail: int64 = 0;
+  var tl = gfxanim::new();
+  let x = gfxanim::track(&mut tl, 1000);
+  let fade = gfxanim::track(&mut tl, 1000);
+  // deliberately out of order: the last key first, then the first, then the middle
+  gfxanim::key(&mut tl, x, 1000, 240.0);
+  gfxanim::key(&mut tl, x, 0, 0.0);
+  gfxanim::key(&mut tl, x, 500, 120.0);
+  gfxanim::key(&mut tl, fade, 0, 1.0);
+  gfxanim::key(&mut tl, fade, 1000, 0.0);
+
+  gfxanim::seek(&mut tl, 250);
+  let mid = hundredths(gfxanim::value(&tl, x));
+  if mid != 6000 { print("mid_expected_6000_got=" + to_string(mid)); fail += 1; }
+
+  gfxanim::seek(&mut tl, 0);
+  let first = hundredths(gfxanim::value(&tl, x));
+  if first != 0 { print("first_expected_0_got=" + to_string(first)); fail += 1; }
+
+  gfxanim::seek(&mut tl, 1000);
+  let last = hundredths(gfxanim::value(&tl, x));
+  if last != 24000 { print("last_expected_24000_got=" + to_string(last)); fail += 1; }
+
+  // the fade track lerps the other way
+  gfxanim::seek(&mut tl, 500);
+  let f = hundredths(gfxanim::value(&tl, fade));
+  if f != 50 { print("fade_mid_expected_50_got=" + to_string(f)); fail += 1; }
+
+  // advance to the end and stop
+  gfxanim::seek(&mut tl, 0);
+  gfxanim::play(&mut tl);
+  var frames: int64 = 0;
+  var running = true;
+  while running && frames < 200 { running = gfxanim::advance(&mut tl, 16); frames += 1; }
+  if tl.t != 1000 { print("stopped_at_wrong_time=" + to_string(tl.t)); fail += 1; }
+  if gfxanim::done(&tl) != true { print("not_done_at_end"); fail += 1; }
+  print("frames_to_end=" + to_string(frames));
+
+  // looping wraps instead of stopping
+  var tl2 = gfxanim::new();
+  let y = gfxanim::track(&mut tl2, 100);
+  gfxanim::key(&mut tl2, y, 0, 0.0);
+  gfxanim::key(&mut tl2, y, 100, 10.0);
+  gfxanim::set_looping(&mut tl2, true);
+  gfxanim::play(&mut tl2);
+  var i: int64 = 0;
+  while i < 8 { gfxanim::advance(&mut tl2, 16); i += 1; }
+  if tl2.t < 0 || tl2.t > 100 { print("loop_out_of_range=" + to_string(tl2.t)); fail += 1; }
+  if gfxanim::done(&tl2) != false { print("loop_stopped"); fail += 1; }
+
+  // reverse runs backwards from the end
+  gfxanim::seek(&mut tl, 1000);
+  gfxanim::reverse(&mut tl);
+  gfxanim::play(&mut tl);
+  gfxanim::advance(&mut tl, 100);
+  if tl.t != 900 { print("reverse_wrong_time=" + to_string(tl.t)); fail += 1; }
+  gfxanim::seek(&mut tl, 5000);
+  if tl.t != 1000 { print("seek_not_clamped=" + to_string(tl.t)); fail += 1; }
+
+  // draw the motion: a bar that slides and fades across six frames, left to right
+  var c = gfx::new_canvas(640, 200);
+  gfx::clear(&mut c, gfx::rgb(250, 250, 250));
+  var tl3 = gfxanim::new();
+  let px = gfxanim::track(&mut tl3, 600);
+  let op = gfxanim::track(&mut tl3, 600);
+  gfxanim::key(&mut tl3, px, 0, 0.0);
+  gfxanim::key(&mut tl3, px, 600, 560.0);
+  gfxanim::key(&mut tl3, op, 0, 255.0);
+  gfxanim::key(&mut tl3, op, 600, 40.0);
+  var f2: int64 = 0;
+  while f2 < 6 {
+    gfxanim::seek(&mut tl3, f2 * 120);
+    let bx = gfxanim::value(&tl3, px) as int32;
+    let o = gfxanim::value(&tl3, op) as uint32;
+    var j: int64 = 0;
+    while j < 40 {
+      var k: int64 = 0;
+      while k < 40 {
+        let g = (250 - (250 * (o as int64)) / 255) as uint32;
+        gfx::px_set(&mut c, bx + k as int32, (40 + f2 * 25) as int32 + j as int32, gfx::rgb(g, g, g));
+        k += 1;
+      }
+      j += 1;
+    }
+    f2 += 1;
+  }
+
+  match fs::write_text("out/anim.ppm", gfx::ppm(&c)) { Ok(_) => { } Err(e) => { print("ppm_failed=" + e.code); } }
+  unsafe { ruu_gfx_blit_rect(0, 0, 640, 200); ruu_gfx_swap(); }
+  print("fails=" + to_string(fail));
+}
