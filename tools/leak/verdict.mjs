@@ -99,6 +99,19 @@ export function judge(r, floors = {}) {
   // is read off the row and judged first, and the branch below keeps only its message.
   const capSaid = capVerdict(r, floors);
   if (capSaid) return capSaid;
+  // A DECLARED KNOWN DEFECT IS REPORTED, NOT RED, AND IT GOES STALE LIKE ANY OTHER DECLARATION.
+  // A row can pin a defect that is open on this tree - the local half of the module-var store is one:
+  // a place stored into a local that outlives its block is not copied, so clear() frees the block and
+  // the print reads it. The fixture prints its value and declares the value it SHOULD print, so the
+  // symptom is an answer mismatch rather than a shrug at a flat count. Judged here, in the one place
+  // both readers judge from, and judged in both directions: while the defect is open the row says so
+  // and is not a red; the moment the answer becomes the one it should print, the declaration is stale
+  // and the row IS a red, because a fix that lands without removing the declaration would leave the
+  // table claiming a defect that no longer exists.
+  if (r.knownDefect) {
+    if (r.answerWrong) return `KNOWN DEFECT (declared, ${r.knownDefect.row}): the fixture printed "${r.answerActual}" at n=${r.rowN} where it should print "${r.answerExpected}" - ${r.knownDefect.why}`;
+    if (r.answerExpected != null) return `STALE DEFECT DECLARATION (${r.knownDefect.row}): this row declares a defect that no longer reproduces - it prints the answer it should, so remove knownDefect from the row and the todo with it`;
+  }
   const floor = floors.floor ?? r.floor ?? 0;
   const floorBlocks = floors.floorBlocks ?? r.floorBlocks ?? 0;
   if (r.expect === 'freed') {

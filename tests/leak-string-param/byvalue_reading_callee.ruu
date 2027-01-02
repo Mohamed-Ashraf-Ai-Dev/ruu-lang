@@ -1,0 +1,17 @@
+// THE DEFECT, one arm only: a heap string passed BY VALUE to a callee that reads it with a read-only
+// native. 1.00 block per call before the fix (2,007 blocks / 14,226 B at n=2,000, 4,007 / 24,226 at
+// n=4,000), FLAT at 7 blocks / 4,226 B after it, shim silent both ways.
+// THE ONE ARM PER FIXTURE IS LOAD-BEARING: an earlier fixture held the by-value and the `&s` borrow
+// arms in the SAME function, and `&s` puts the name in borrowedLocals for the whole function, which
+// suppressed the free in the other branch - so the same compiler looked unchanged. A fixture that
+// tests two call forms in one function measures neither.
+// usage: byvalue_reading_callee <n>   (needs --cap=args)
+fn peek_val(s: string) -> int64 { return string::char_len(s) as int64; }
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  var acc: int64 = 0; var i: int64 = 0;
+  while i < n { let s = to_string(1000 + i); acc += peek_val(s); i += 1; }
+  print("done bv {n} {acc}");
+  return core::ok(());
+}

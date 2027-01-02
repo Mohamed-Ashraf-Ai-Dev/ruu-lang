@@ -302,6 +302,13 @@ it is where the three hosted and native paths differ in mechanism and agree in r
 backends hand the value across as structured clone, and `llvm` clones the block with
 `ruu_rt_vec_clone` at the spawn site because native threads share an address space.
 
+`spawn_owned(worker, x)` does the same for a value of your own type: `worker` is a top-level
+`fn(T) -> int64` where T is the type of `x`, and the worker gets an owned COPY - a struct's Vec
+field is the worker's own, so a push inside the worker does not change the parent's value. A
+payload that cannot be copied is refused at the call, naming the field: a function value cannot be
+revived on the other side, a handle is a runtime object rather than data, and a `secret` would be
+copied out of the type that guards it. wasm has no threads, so it refuses the operation by name.
+
 This name is a SHORTHAND, not a fourth mechanism: it is `spawn(move || ...)` with a `Vec<int64>`
 payload, in the same way `spawn_int64` is that form with an int64 payload and `spawn_string` and
 `spawn_bytes` are it with those. When the general form lands, these four are documented as its

@@ -1,0 +1,97 @@
+// kit-metrics: a body-size Arabic paragraph and a mixed-direction line, laid out at device pixels.
+//
+// The kit's line heights are still the numbers the 5x7 bitmap font wanted (18 px title with a 24 px
+// line, 15 px body with a 22 px line). A real face at 45 px needs its own leading, and kittext already
+// knows how to take it: shaped_metrics uses the face's ascent + descent when line_h is 0 or less. So
+// the conversion is a number the app passes, not a change to the kit - and this app draws both, so the
+// difference is a picture rather than an argument.
+//
+// MODE=derived   line height from the face (what the kit does when it is told 0)
+// MODE=legacy    line height 22 x 3 = 66 px for a 45 px face (the 5x7-era number)
+import kit;
+import kittext;
+import kitdraw;
+import kitfaces;
+import font_plex;
+import font_data;
+import comp;
+import ttf;
+import gfx;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
+extern "C" fn ruu_gfx_swap();
+
+fn k3(v: int64) -> int64 { return v * 3; }
+
+const PARA: string = "هذا نص عربي طويل بما يكفي ليلتف على أكثر من سطر، حتى نرى المسافة بين السطور والتفاف الكلمات في بطاقة حقيقية على شاشة الهاتف.";
+const MIXED: string = "افتح WhatsApp ثم اضغط على زر الإرسال";
+
+fn main() {
+  let W: int32 = 1080;
+  let H: int32 = 2400;
+  var c = gfx::new_canvas(W, H);
+  gfx::clear(&mut c, gfx::rgb(247, 248, 250));
+  let th = kit::light();
+  let t = kit::tokens();
+  let ord = os::env("MODE") ?? "";
+  // three candidates for a body-size Arabic paragraph's leading:
+  //   legacy  22 x 3 = 66, the 5x7-era number
+  //   derived 0, which the kit fills in from the LATIN face (58 at 45 px)
+  //   arabic  0, but measured on the ARABIC face, which is 79 at 45 px
+  var lh: int64 = 0;
+  if ord == "legacy" { lh = k3(t.lh_body); }
+  if ord == "arabic" { lh = -1; }
+
+  // the metrics first, from the faces alone: wrapping needs them, and a leaf inside a tree cannot be
+  // borrowed back out of it (E0700), so the paragraph is wrapped before it is added
+  var titles: Vec<string> = Vec::new();
+  let empty = kit::box_col(0, kit::pad(0));
+  var fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &empty, &empty, &titles,
+    k3(t.ty_title), k3(t.ty_body), 0, lh);
+  if lh < 0 {
+    // the Arabic face's own leading, which is what a paragraph of Arabic should be set to
+    let ar = ttf::ascent_px(&fk.m.fr, k3(t.ty_body)) + ttf::descent_px(&fk.m.fr, k3(t.ty_body));
+    fk.m.line_h = ar;
+  }
+  print("font_ok=" + to_string(if fk.ok { 1 } else { 0 }) + " rtl_ok=" + to_string(if fk.ok_rtl { 1 } else { 0 })
+    + " body_px=" + to_string(k3(t.ty_body)) + " line_h=" + to_string(fk.m.line_h)
+    + " legacy_would_be=" + to_string(k3(t.lh_body)));
+  let inner: int64 = 1080 - 2 * k3(t.sp3) - 2 * k3(t.card_pad);
+  // the line height the kit derives comes from the LATIN face; an Arabic paragraph should be led by
+  // the Arabic face's own ascent + descent, so both numbers are printed
+  let lat_lh = ttf::ascent_px(&fk.m.f, k3(t.ty_body)) + ttf::descent_px(&fk.m.f, k3(t.ty_body));
+  let ar_lh = ttf::ascent_px(&fk.m.fr, k3(t.ty_body)) + ttf::descent_px(&fk.m.fr, k3(t.ty_body));
+  print("lh_latin_face=" + to_string(lat_lh) + " lh_arabic_face=" + to_string(ar_lh));
+
+  var card1 = kit::tcard(&th, &t, kit::box_col(k3(t.sp2), kit::pad(k3(t.card_pad))));
+  card1.main_size = kit::hug();
+  card1.cross_size = kit::fill(1);
+  var p = kit::rtl(kit::box_row(0, kit::pad(0)));
+  p.main_size = kit::hug();
+  p.cross_size = kit::fill(1);
+  var para = kit::themed_leaf(&th, PARA, kit::hug(), kit::hug());
+  kittext::wrap_leaf(&mut para, &fk.m, inner);
+  kit::add(&mut p, para);
+  kit::add(&mut card1, p);
+
+  var card2 = kit::tcard(&th, &t, kit::box_col(k3(t.sp2), kit::pad(k3(t.card_pad))));
+  card2.main_size = kit::hug();
+  card2.cross_size = kit::fill(1);
+  var q = kit::rtl(kit::box_row(0, kit::pad(0)));
+  q.main_size = kit::hug();
+  q.cross_size = kit::fill(1);
+  kit::add(&mut q, kit::themed_leaf(&th, MIXED, kit::hug(), kit::hug()));
+  kit::add(&mut card2, q);
+
+  var root = kit::box_col(k3(t.sp3), kit::pad2(k3(t.sp3), k3(t.sp3)));
+  root.cross = "stretch";
+  kit::add(&mut root, card1);
+  kit::add(&mut root, card2);
+
+  kittext::layout(&mut root, W as int64, H as int64, &fk.m);
+  kittext::apply(&mut root, &fk.m);
+  let imgs: Vec<comp::Img> = Vec::new();
+  kitdraw::draw(&root, &mut c, &imgs);
+  unsafe { ruu_gfx_blit_rect(0, 0, W as int64, H as int64); ruu_gfx_swap(); }
+  print("drawn " + to_string(W as int64) + "x" + to_string(H as int64));
+}

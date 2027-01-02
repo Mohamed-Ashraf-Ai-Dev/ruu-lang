@@ -1,0 +1,31 @@
+// ARM E: the ESCAPE - the payload leaves the arm inside a returned Result. The Ok payload leaves the match inside a returned Result. If the join-time free
+// of the scrutinee reclaims the payload, the caller holds a freed block.
+fn mk(n: int64) -> Result<string> { return core::ok(to_string(n)); }
+fn pick(n: int64) -> Result<string> {
+  match mk(n) { Ok(s) => { return core::ok(s); }, _ => { return core::ok("none"); } }
+}
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    let t: string = pick(i)?;
+    acc += len(t) as int64;
+    i += 1;
+  }
+  let one: string = pick(4242)?;
+  let pad: string = to_string(n) + to_string(acc) + to_string(one);
+  // THE ASSERTION THE ROW MAKES IS A QUESTION ABOUT CONTENT, NOT A MAGIC NUMBER. `pad` is built from the
+  // escaped string AFTER the match returned, so if the payload was freed the padding holds whatever the
+  // allocator left in the freed block. Asking "does the padding still contain
+  // the escaped text, and is it longer than the escaped text alone" fails on content, which is a red
+  // nobody can re-baseline; asserting the padded number literally would be a red somebody re-baselines.
+  let parts = string::split(pad, "4242");
+  let padHasIt = len(parts) == 2;
+  let padLonger = len(pad) > len(one);
+  print("escaped=[{one}]");
+  print("padok {padHasIt} {padLonger}");
+  print("done {n} {acc}");
+  return core::ok(());
+}

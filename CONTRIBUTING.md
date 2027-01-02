@@ -212,3 +212,65 @@ place it shows.
 Worked example: the 21 December batch (#505) carries the paths-filtered `ci.yml` it will itself be
 judged by, so its gate is the first run under the new filters - the run deciding whether the filters
 are right. A green there is only worth something after its job list has been read.
+
+### A commit that exists only in a worktree does not exist
+
+A commit is saved when a ref on the origin holds it, not when `git log` prints it. Worktrees are
+scratch: they share one repository, and the gitdir entry of every one of them lives inside the
+primary clone. Delete the primary clone and every worktree becomes `fatal: not a git repository` in
+the same instant, taking whatever they held - uncommitted or committed and unpushed - with them.
+
+So push the ref as soon as the commit is worth keeping, even when the pull request is not ready. An
+unpushed commit and no commit at all are the same thing the moment the directory goes.
+
+Worked example, 2 January 2027: the working machine reached 97% of its 30 GB cap while six CI runs
+were in flight. Clearing space removed the primary clone, `/tmp/wf11`, and thirteen worktrees went
+with it in one command. Origin was untouched - every branch was still at the sha that had been
+reported - but one commit existed only locally, the fix for #914's red lane. It survived only
+because the changed file had been copied to `/tmp` to be run twice, and it was re-committed from
+that copy.
+
+Two rules follow from it:
+
+- **The primary clone is never what you delete under disk pressure.** Prune worktrees instead,
+  oldest first, with `git worktree remove <path>`, so the gitdir entry goes with the tree. An
+  `rm -rf` of a worktree leaves the entry behind and the next `git worktree add` refuses the path.
+- **Read the room before a run, not after it fails.** `tools/disk-room.sh` prints the free space,
+  the worktree count and their sizes, lists them oldest first, and exits 1 when either number is
+  past its limit (`--need-mb`, `--max-worktrees`). It reads and never deletes: the prune commands it
+  prints are for you to run, oldest first, and the primary clone is never among them. Run it before
+  a batch of builds rather than discovering the cap mid-flight, when the thing you delete is
+  whatever is nearest and the nearest thing is the one everything else points at.
+
+### The identity that lands is the one on both columns
+
+`ci.yml` refuses a pull request whose commits do not carry
+`Mohamed Ashraf <255666083+Mohamed-Ashraf-Ai-Dev@users.noreply.github.com>` in BOTH the author and
+the committer column. That check runs after the push and on a fifty-minute gate, so run the same
+check locally first, in the same command as the push:
+
+    bash tools/check-identity.sh origin/main..HEAD && git push <remote> <branch>
+
+The `&&` is the whole point: a refused check then leaves nothing pushed, and the push cannot happen
+on its own.
+
+Set the identity in the environment, not on the command line. `-c user.email=...` beats every
+config in the repository, so `git config user.email` reads correctly while the commit carries
+something else:
+
+    GIT_AUTHOR_NAME="Mohamed Ashraf" \
+    GIT_AUTHOR_EMAIL="255666083+Mohamed-Ashraf-Ai-Dev@users.noreply.github.com" \
+    GIT_COMMITTER_NAME="Mohamed Ashraf" \
+    GIT_COMMITTER_EMAIL="255666083+Mohamed-Ashraf-Ai-Dev@users.noreply.github.com" \
+    git commit -F message.txt
+
+An amend does not repair an author: `git commit --amend --no-edit` keeps the author column from the
+commit being amended, so a commit made with the wrong address keeps it through any number of
+amends. `--reset-author` is what rewrites both columns from the environment.
+
+Worked example, 2 January 2027, three attempts at one commit: `-c user.email` produced
+`Mohamed-Ashraf-Ai-Dev@users.noreply.github.com` - the noreply address without the `255666083+`
+prefix - and the guard refused it; `--amend --no-edit` kept that author and the guard refused
+again; `--amend --reset-author` with both columns in the environment pushed. Nothing reached origin
+on either refusal, which is the guard earning its place: each refusal happened in the same command
+as the push it stopped.

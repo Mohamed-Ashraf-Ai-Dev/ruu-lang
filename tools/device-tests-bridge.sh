@@ -20,6 +20,24 @@
 # assertion may pass only because a frame came quickly, and a reply that carries no view data must
 # not wait for the UI thread. A fixed sleep followed by one read measures the rasteriser.
 #
+# THE SCHEDULER'S OWN VIEW, TAKEN DURING A STAGE RATHER THAN BEFORE IT. The pre-launch dump in
+# ci-device-run.sh answers a different question (what the platform parsed from the manifest), and it
+# cannot see a job a stage scheduled, because it runs before the app is launched. This one is called
+# from inside a stage, writes into OUT like everything else here, and labels every section so an empty
+# answer says which section was empty instead of looking like evidence.
+jobs_dump() {
+  local f="$OUT/work-jobscheduler-$1.txt"
+  {
+    echo "== when: $1, taken during the work stage (after the enqueue answered ok, before work_cancel)"
+    echo "== dumpsys jobscheduler, the blocks that mention $PKG"
+    "$ADB" shell "dumpsys jobscheduler | grep -E -n -B3 -A12 '$PKG'" 2>&1 || true
+    echo "== dumpsys jobscheduler totals"
+    "$ADB" shell "dumpsys jobscheduler | grep -E 'Registered|Total|JOB #'" 2>&1 | head -20 || true
+    echo "== end of dump"
+  } > "$f" 2>&1 || true
+  echo "  scheduler dump at $1: $f"
+}
+
 # One PASS or FAIL line per assertion, and the exit status is non-zero if anything failed. Every
 # check takes a screenshot. At the end logcat, the screenshots and the app's own files/ directory
 # are written under $OUT, whether the run passed or failed, because the point of a failing run is
@@ -1086,6 +1104,14 @@ if want_check work; then
   want "work: periodic at the 15 minute minimum" "ok" "$a"
   a=$(req work_periodic "too-soon|5")
   want "work: a period under 15 minutes is refused, not rounded" "error" "$a"
+  # THE SCHEDULER'S OWN VIEW, TAKEN WHILE THE JOBS ARE SUPPOSED TO EXIST. The dumpsys in
+  # ci-device-run.sh runs before the app is launched, so it cannot see a job this stage scheduled -
+  # which is why the 1 January run's dumpsys-jobservice.txt had no dev.ruu block at all and could not
+  # say whether the platform ever held the one-shot. This capture is taken after the enqueue has
+  # answered ok (this tree's Work.enqueue only says ok once the job is pending or already in
+  # work.txt) and before work_cancel, so it is the only instrument aimed at the window. It is written
+  # whatever the stage goes on to decide, because the point of a failing run is the evidence.
+  jobs_dump after-enqueue
   # WorkManager's enqueue returns before getWorkInfos is guaranteed to see the work, so ONE sample of
   # work_list right after the enqueue is a sample of a race. Run 50224644880 asked at 04:30:40, two
   # seconds after an enqueue that had just answered ok, was told "ok 0 none", and then found both jobs
@@ -1108,6 +1134,10 @@ if want_check work; then
   else
     fail "work: both jobs are listed (wanted device-test and device-test-periodic, got '${a:-nothing}')"
   fi
+  # The second capture, at the moment the row above decides: the same scheduler read, taken before
+  # the fire-wait and before work_cancel, so a failure here can be read against what the platform
+  # itself said about the jobs rather than against what the wrapper relayed.
+  jobs_dump after-list
   # A schedule that answers ok and never runs is the failure this check exists for: wait for the
   # job to fire (5 s after the enqueue) and read the line the wrapper writes when it does.
   w=0
