@@ -1,0 +1,130 @@
+// gfxinput: a text field's state - the buffer, the caret and the selection - with the caret on a
+// GRAPHEME boundary rather than a byte or a codepoint.
+//
+// Why the caret is a grapheme index. A byte index cuts a UTF-8 sequence in half; a codepoint index
+// looks right in English and still cuts an Arabic letter from its diacritic, because a fatha is a
+// codepoint of its own that belongs to the letter before it. Backspacing a codepoint caret over
+// "مَ" leaves the mark behind with no letter to sit on, which renders as a stray mark and is the
+// classic way an Arabic field looks broken. A grapheme index moves the letter and its marks together,
+// and unicode::boundaries is what decides where the boundaries are.
+//
+// THE BUFFER IS A STRING AND EVERY EDIT REBUILDS IT. That is O(n) per keystroke and it is the right
+// trade for a field: a field holds tens of graphemes, and rebuilding one is cheaper than the bookkeeping
+// a gap buffer needs. It is written down here so nobody later assumes this is the structure for a
+// document.
+//
+// WHAT THIS IS NOT: it does not draw. Rendering a field - the box, the text, the caret, the selection
+// highlight, and the Arabic shaping that has to happen on every keystroke rather than once at the end -
+// is the next piece, and it sits on this state rather than replacing it.
+import unicode;
+
+pub struct Input {
+  pub text: string,
+  pub caret: uint64,   // grapheme index, 0..grapheme_len(text)
+  pub anchor: int64,   // grapheme index where the selection started, -1 when there is none
+}
+
+pub fn new() -> Input {
+  return Input { text: "", caret: 0, anchor: -1 };
+}
+
+pub fn set_text(i: &mut Input, s: string) {
+  i.text = s;
+  i.caret = unicode::grapheme_len(i.text);
+  i.anchor = -1;
+}
+
+pub fn value(i: &Input) -> string { return i.text; }
+pub fn len(i: &Input) -> uint64 { return unicode::grapheme_len(i.text); }
+
+pub fn selected(i: &Input) -> bool {
+  return i.anchor >= 0 && (i.anchor as uint64) != i.caret;
+}
+
+// The selection as (lo, hi) in graphemes, or (caret, caret) when there is none.
+fn sel_range(i: &Input) -> (uint64, uint64) {
+  if !selected(i) { return (i.caret, i.caret); }
+  let a = i.anchor as uint64;
+  if a < i.caret { return (a, i.caret); }
+  return (i.caret, a);
+}
+
+fn head(i: &Input, at: uint64) -> string {
+  match unicode::slice_graphemes(i.text, 0, at) { some(s) => { return s; } none => { return ""; } }
+}
+
+fn tail(i: &Input, at: uint64) -> string {
+  match unicode::slice_graphemes(i.text, at, unicode::grapheme_len(i.text)) { some(s) => { return s; } none => { return ""; } }
+}
+
+pub fn clear_selection(i: &mut Input) {
+  if !selected(i) { return; }
+  let r = sel_range(i);
+  i.text = head(i, r.0) + tail(i, r.1);
+  i.caret = r.0;
+  i.anchor = -1;
+}
+
+// Insert a typed string at the caret, replacing the selection. The string may be a whole grapheme -
+// a letter plus its marks - and it is inserted as one unit.
+pub fn insert(i: &mut Input, s: string) {
+  clear_selection(i);
+  let prefix = head(i, i.caret) + s;
+  i.text = prefix + tail(i, i.caret);
+  // the caret goes to the grapheme boundary AFTER the inserted text, counted on the new prefix rather
+  // than added to the old caret: inserting a diacritic merges it into the letter before it, so the
+  // grapheme count of the prefix can be the same as before the insert.
+  i.caret = unicode::grapheme_len(prefix);
+  i.anchor = -1;
+}
+
+// Delete the grapheme before the caret, or the selection if there is one. A letter and its marks go
+// together, which is the whole point of a grapheme caret.
+pub fn backspace(i: &mut Input) {
+  if selected(i) { clear_selection(i); return; }
+  if i.caret == 0 { return; }
+  let at = i.caret - 1;
+  i.text = head(i, at) + tail(i, i.caret);
+  i.caret = at;
+  i.anchor = -1;
+}
+
+// Delete the grapheme after the caret, or the selection.
+pub fn delete_forward(i: &mut Input) {
+  if selected(i) { clear_selection(i); return; }
+  if i.caret >= unicode::grapheme_len(i.text) { return; }
+  i.text = head(i, i.caret) + tail(i, i.caret + 1);
+  i.anchor = -1;
+}
+
+pub fn left(i: &mut Input, shift: bool) {
+  if !shift && selected(i) { let r = sel_range(i); i.caret = r.0; i.anchor = -1; return; }
+  if i.caret > 0 { if shift { if i.anchor < 0 { i.anchor = i.caret as int64; } } else { i.anchor = -1; } i.caret -= 1; }
+}
+
+pub fn right(i: &mut Input, shift: bool) {
+  if !shift && selected(i) { let r = sel_range(i); i.caret = r.1; i.anchor = -1; return; }
+  if i.caret < unicode::grapheme_len(i.text) { if shift { if i.anchor < 0 { i.anchor = i.caret as int64; } } else { i.anchor = -1; } i.caret += 1; }
+}
+
+pub fn home(i: &mut Input, shift: bool) {
+  if shift && i.anchor < 0 { i.anchor = i.caret as int64; } else if !shift { i.anchor = -1; }
+  i.caret = 0;
+}
+
+pub fn end(i: &mut Input, shift: bool) {
+  if shift && i.anchor < 0 { i.anchor = i.caret as int64; } else if !shift { i.anchor = -1; }
+  i.caret = unicode::grapheme_len(i.text);
+}
+
+pub fn select_all(i: &mut Input) {
+  i.anchor = 0;
+  i.caret = unicode::grapheme_len(i.text);
+}
+
+// The selected text, or "" when there is no selection.
+pub fn selection(i: &Input) -> string {
+  if !selected(i) { return ""; }
+  let r = sel_range(i);
+  match unicode::slice_graphemes(i.text, r.0, r.1) { some(s) => { return s; } none => { return ""; } }
+}
