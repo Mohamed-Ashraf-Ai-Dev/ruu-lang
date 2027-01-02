@@ -73,7 +73,15 @@ export const SHAPES = [
   { shape: 'closurevec', expect: 'freed', what: 'closure capturing a Vec' },
   { shape: 'movevec', expect: 'freed', what: 'move closure capturing a Vec (original and copy)' },
   { shape: 'vecvec', expect: 'freed', what: 'Vec<Vec<int32>> holding one inner Vec' },
-  { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function' },
+  // A ROW THAT WAS A NAME AND NOTHING ELSE. This row's what: line said "a fresh concat string passed
+  // to a function" and stopped there - no figures, no rate - which tells a reader the shape is
+  // measured when all that existed was a name. Measured at f4186687 under the exact counter: 0.00
+  // blocks / 0.00 B per iteration at n=100,000 AND at n=200,000, 2.00 allocations a pass, live total
+  // 9 blocks at both sizes, so the concat's header and its buffer are both released and the row is
+  // flat. The 4 B step the 1 January work recorded for a heap-built string passed to a function is not
+  // visible at either of those sizes here; these are the numbers this tree prints, and a row that says
+  // 0.00 with a note beside it is a row a reader can check.
+  { shape: 'stringarg', expect: 'freed', what: 'a fresh concat string passed to a function: freed, 0.00 blocks / 0.00 B per iteration at n=100,000 and at n=200,000, 2.00 allocations a pass (the note above has the live totals)' },
   { shape: 'veccallback', expect: 'freed', what: 'a Vec passed to a closure' },
   // THE BYTES RESULTS THE CALLER NOW OWNS. binary::concat, binary::repeat and binary::zero each build
   // their own block (bin_new) on every return path, so the block nobody else holds belongs to the
