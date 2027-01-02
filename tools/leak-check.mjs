@@ -102,6 +102,76 @@ const build = (backend, out, from = src) => {
   const r = spawnSync(process.execPath, [join(root, 'bin/ruu.js'), 'build', full, `--backend=${backend}`, `--out=${out}`, '--cap=args', ...link], { encoding: 'utf8' });
   return r.status === 0 ? null : (r.stdout + r.stderr).trim().split('\n').slice(-3).join(' | ');
 };
+// A WRONG FREE IS NOT A NUMBER THAT IS TOO HIGH. It is a program that reads its own freed memory and
+// prints something plausible, and no counter on this page can see it: mtrack_live counts what is
+// outstanding, mtrack_site counts where it came from, dfree sees a second free. tools/leak/mprotect_uaf.c
+// is the instrument that can, because a freed block is mprotected PROT_NONE and never handed back, so
+// the next read or write faults with the address and the instruction.
+// IT CANNOT RUN THE WHOLE TABLE: every allocation gets its own mapping and a guard page, which is fine
+// at n=2 and hopeless at n=100,000. So it runs a NAMED SUBSET at a small n - a wrong free faults at
+// n=1 - and a non-zero exit is the failure, because the shim exits 4 on a fault and 3 when its own
+// bookkeeping cannot answer. The subset is the shapes the board has written frees for: a struct field,
+// an optional payload, a spawn payload, a Vec element field and a match arm.
+const mprotectMode = process.argv.includes('--mprotect');
+// THE SUBSET IS PICKED BY WHAT THE BOARD HAS WRITTEN FREES FOR, one row each, and every name here is a
+// row in tools/leak/shapes.mjs so the fixture and the arguments come from the same place the table reads
+// them: the struct field (return-built-string-field), a struct's own Vec field (field-vec-three), a store
+// into a local whose source was then cleared (local-store-after-clear, the shape the shim itself found),
+// a wrapper's block freed at the call site (result-rand-int-in), the spawn payload (spawn-owned-value), an
+// optional payload (spawn-owned-nested-optional), a Vec element's field (vec-element-string-field) and a
+// match arm's payload (match-arm-payload-escape). The spawn and optional rows land with #922, so on a tree
+// before it those two SKIP by name rather than fail - a subset that reported a missing row as a wrong free
+// would be the false red this file exists to avoid.
+const MPROTECT_SUBSET = (argOf('mprotect-rows', '') || [
+  'return-built-string-field', 'field-vec-three', 'local-store-after-clear', 'result-rand-int-in',
+  'spawn-owned-value', 'spawn-owned-nested-optional', 'vec-element-string-field', 'match-arm-payload-escape',
+].join(',')).split(',').map((x) => x.trim()).filter(Boolean);
+const mprotectN = Number(argOf('mprotect-n', '2'));
+if (mprotectMode) {
+  const so = join(work, 'mprotect_uaf.so');
+  // THE SHIM'S SOURCE PATH IS OVERRIDABLE SO THIS MODE'S REFUSAL CAN BE SEEN. Every fixture in the tree
+  // is clean today - struct_local was the one that faulted and it was fixed - so a tree-wide run exits 0
+  // and proves only half of what the mode claims. RUU_MPROTECT_C points the build at a shim that faults,
+  // which is how the FAILED branch below is exercised through the real code path instead of by reading it.
+  const shimSrc = process.env.RUU_MPROTECT_C || join(root, 'tools/leak/mprotect_uaf.c');
+  let soErr = null;
+  for (const cc of [process.env.CC || 'cc', 'cc', 'gcc']) {
+    const r = spawnSync(cc, ['-shared', '-fPIC', '-O1', '-o', so, shimSrc, '-ldl'], { encoding: 'utf8' });
+    if (r.status === 0) { soErr = null; break; }
+    soErr = (r.stderr || r.stdout || '').trim().split('\n').slice(-2).join(' | ');
+  }
+  if (soErr) { console.error(`leak check: could not build tools/leak/mprotect_uaf.c: ${soErr}`); process.exit(2); }
+  console.log(`mprotect: ${MPROTECT_SUBSET.length} row${MPROTECT_SUBSET.length === 1 ? '' : 's'} at n=${mprotectN}, one mapping a block, a fault is the failure`);
+  // A FAULT AND A BUILD FAILURE ARE NOT THE SAME RED. A fixture that will not build means this row
+  // measured nothing, and reporting it as a wrong free would accuse the compiler of the toolchain's
+  // absence - the exact confusion the nightly differential's exit-1 case statement exists to prevent.
+  let bad = 0, buildBad = 0, skipped = 0;
+  for (const name of MPROTECT_SUBSET) {
+    const s = SHAPES.find((x) => x.shape === name);
+    // A SUBSET THAT NAMES A ROW THIS TREE DOES NOT HAVE IS NOT AN ERROR: rows land at different times
+    // and the same command has to be runnable on a tree one PR behind. It says so and counts itself,
+    // because a skip nobody sees is the shape this whole file exists to refuse.
+    if (!s) { skipped++; console.log(`mprotect ${name.padEnd(32)} SKIP no such row in this table`); continue; }
+    if (!s.src) { skipped++; console.log(`mprotect ${name.padEnd(32)} SKIP no fixture of its own`); continue; }
+    const out = join(work, `mp-${name.replace(/[^a-z0-9]+/gi, '_')}`);
+    const bErr = build('llvm', out, s.src);
+    if (bErr) { console.log(`mprotect ${name.padEnd(32)} BUILD FAILED ${bErr}`); buildBad++; continue; }
+    const args = (s.args ? s.args(mprotectN) : [String(mprotectN)]).map(String);
+    const r = spawnSync(join(out, 'program'), args, { encoding: 'utf8', env: { ...process.env, LD_PRELOAD: so } });
+    const err = (r.stderr || '').trim();
+    const fires = /MPROTECT_UAF fires=0/.test(err);
+    if (r.status === 0 && fires) { console.log(`mprotect ${name.padEnd(32)} clean exit 0, fires=0`); continue; }
+    bad++;
+    const fault = err.split('\n').find((l) => l.startsWith('MPROTECT_UAF')) || err.split('\n').slice(-1)[0] || '(no stderr)';
+    console.log(`mprotect ${name.padEnd(32)} FAILED exit ${r.status}: ${fault}`);
+  }
+  const ran = MPROTECT_SUBSET.length - skipped;
+  if (bad) console.log(`mprotect: ${bad} of ${ran} rows faulted - a wrong free is a fault, not a number`);
+  else if (buildBad) console.log(`mprotect: nothing measured - ${buildBad} of ${ran} rows did not build, which is the toolchain and not the compiler`);
+  else console.log(`mprotect: all ${ran} rows clean${skipped ? `, ${skipped} skipped` : ''}`);
+  process.exit(bad ? 1 : buildBad ? 2 : 0);
+}
+
 // One program per (backend, fixture): the ten shapes share leakcheck.ruu, the declared-leak rows
 // bring their own fixture. Built lazily, once each.
 const programFor = (backend, from) => {

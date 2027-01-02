@@ -58,6 +58,15 @@ lines while the failure lines, the ones a reader most needs to recognise, went u
 | `mtrack_site.c` | `SITE cnt=<n> bytes=<n>` | one line per allocation site, with its backtrace |
 | `mtrack_site.c` | `SITE TOTAL cnt=<n> bytes=<n>` | the sum over every site |
 | `dfree.c` | `DOUBLE FREE ` | a block freed twice, with the pointer |
+| `mprotect_uaf.c` | `MPROTECT_UAF fires=0` | a clean run: nothing touched a freed block, exit 0 |
+| `mprotect_uaf.c` | `MPROTECT_UAF access-after-free at %p rip=%p ripoff=0x%lx in=%s sym=%s` | a read or write landed in a freed block, with the address, the instruction, the offset and the symbol; exit 4 |
+| `mprotect_uaf.c` | `MPROTECT_UAF class=%s %s` | which kind of fault it was and why, printed before the block line |
+| `mprotect_uaf.c` | `MPROTECT_UAF block base=%p size=%lu faultoff=%lu` | the block the fault landed in: its base, its requested size and the offset of the fault from it |
+| `mprotect_uaf.c` | `MPROTECT_UAF alloc[%d] %p off=%p in=%s sym=%s` | one line per allocation that matches the faulting address, oldest first, with where it was taken |
+| `mprotect_uaf.c` | `MPROTECT_UAF class=N no block matches this address` | the fault was in the arena but matches no block base: exit 3, and the shim, not the program, is what to look at |
+| `mprotect_uaf.c` | `MPROTECT_UAF free of a pointer into the arena that is not a block base` | an interior or bogus free: exit 3 |
+| `mprotect_uaf.c` | `MPROTECT_UAF double free (dfree.c is the instrument for this one)` | a block freed twice, reported and NOT fatal here, because dfree.c owns that case |
+| `mprotect_uaf.c` | `MPROTECT_UAF arena mmap failed` | the shim could not map its arena: exit 3, nothing measured |
 | `RUU_SITE_INSTR` | `SITELIVE <id> total=<n> live=<n>` | one line per emitted allocation site |
 | `RUU_SITE_INSTR` | `SITEINSTR lost=` | inserts the table had to drop; anything but zero makes every live number a lower bound |
 | `RUU_SITE_INSTR` | `SITEINSTR table rows=` | the table's own resident cost, printed last in each dump |

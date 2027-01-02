@@ -40,6 +40,7 @@ const SOURCES = [
   ['tools/leak/mtrack_site.c', /"((?:SITE)[^"]*)"/g],
   ['tools/leak/dfree.c', /"((?:DOUBLE FREE)[^"]*)"/g],
   ['compiler/backend/llvm.js', /ruus_puts\(line, "((?:SITELIVE|SITEINSTR)[^"]*)"/g],
+  ['tools/leak/mprotect_uaf.c', /"((?:MPROTECT_UAF)[^"]*)"/g],
 ];
 
 const all = new Set();
@@ -54,8 +55,21 @@ for (const [file, re] of SOURCES) {
   });
 }
 
+// EVERY MPROTECT_UAF LINE SHARES ITS FIRST TOKEN, so key() collapses all of them to one string and the
+// check above would be satisfied by a single mention while nine lines went unquoted. The mprotector is
+// the one instrument whose failure lines a reader meets under pressure - a fault report and three hard
+// exits - so it is compared as FULL literals rather than as keys. A line that is renamed or dropped
+// without the doc moving fails here.
+test('every MPROTECT_UAF line the source prints is quoted in INSTRUMENTS.md', () => {
+  const src = readFileSync(join(root, 'tools/leak/mprotect_uaf.c'), 'utf8');
+  const lines = new Set();
+  for (const m of src.matchAll(/"((?:MPROTECT_UAF)[^"]*)"/g)) lines.add(m[1].replace(/\\n$/, ''));
+  assert.ok(lines.size >= 8, `the source prints its lines (${lines.size} found)`);
+  for (const l of lines) assert.ok(doc.includes(l), `INSTRUMENTS.md quotes the whole line '${l}'`);
+});
+
 test('INSTRUMENTS.md quotes no report line that nothing prints', () => {
-  const quoted = [...doc.matchAll(/`((?:LIVE|SITE|DOUBLE FREE|SITELIVE|SITEINSTR)[^`]*)`/g)].map((m) => key(m[1]));
+  const quoted = [...doc.matchAll(/`((?:LIVE|SITE|DOUBLE FREE|SITELIVE|SITEINSTR|MPROTECT_UAF)[^`]*)`/g)].map((m) => key(m[1]));
   assert.ok(quoted.length >= 4, `the doc quotes the report lines (${quoted.length} found)`);
   for (const q of quoted) {
     assert.ok([...all].some((a) => a.startsWith(q) || q.startsWith(a)),

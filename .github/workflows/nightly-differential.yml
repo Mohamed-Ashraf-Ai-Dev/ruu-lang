@@ -120,6 +120,35 @@ jobs:
           esac
           exit "$rc"
 
+      # THE FREED-PAGE SHIM HAD NO JOB. tools/leak/mprotect_uaf.c landed in #914 and nothing preloaded it, so
+      # the only instrument in this tree that can see a WRONG FREE ran when a person remembered. The leak
+      # gate's counters cannot see one at all: a block that was freed and then read is not outstanding, so
+      # mtrack_live reads clean while the program reads its own freed memory. This step runs a NAMED SUBSET at
+      # n=2 under the mprotector and fails on a non-zero exit - a fault is exit 4 with the address and the
+      # instruction, a shim that cannot answer is exit 3, and either one is red here.
+      # IT CANNOT BE THE WHOLE TABLE: the shim gives every block its own mapping and a guard page, which is
+      # fine at n=2 and hopeless at n=100,000. A wrong free faults at n=1, which is how it found struct_local
+      # on its first real use.
+      # IT RUNS AFTER THE DIFFERENTIAL AND WITH if: always() ON PURPOSE. A shim that stopped working must not
+      # cost the night its four hundred programs, and it must still be reported on a night the differential
+      # is red. Exit 2 is the shim not building, which is not a finding about the compiler and says so.
+      - name: The freed-page shim has a job (a named subset under the mprotector)
+        if: always()
+        run: |
+          set -uo pipefail
+          set +e
+          node tools/leak-check.mjs --mprotect --mprotect-n=2 2>&1 | tee mprotect-nightly.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "mprotect exit=$rc" >> "$GITHUB_STEP_SUMMARY"
+          case "$rc" in
+            0) ;;
+            1) echo "::error::A WRONG FREE: a named row ran under tools/leak/mprotect_uaf.c and the program faulted on its own freed memory, or the shim could not answer (exit 3). The MPROTECT_UAF line above names the row, the address and the instruction. This is the one failure class the leak counters cannot see." ;;
+            2) echo "::error::NOT A FINDING: the mprotector did not build, so this step measured nothing. Read the cc output above." ;;
+            *) echo "::error::the mprotector step did not finish: exit $rc" ;;
+          esac
+          exit "$rc"
+
       - name: Keep the findings
         if: always()
         uses: actions/upload-artifact@v4
@@ -127,5 +156,6 @@ jobs:
           name: indep-nightly-${{ github.run_id }}
           path: |
             indep-nightly.log
+            mprotect-nightly.log
             indep-findings/
           if-no-files-found: warn
