@@ -179,6 +179,21 @@ cannot go green.
 If you do not know whether your change reaches a message, run both generators without `--check`
 and commit whatever they rewrite. An empty diff is the answer that it did not.
 
+### A number in a fixture comment is a prediction; a number in a row is an assertion
+
+The leak fixtures open with a PREDICTION, written before the fixture's first run, and the row in
+`tools/leak/shapes.mjs` carries the ASSERTION, set from what the gate printed at that tree. The two
+are allowed to disagree, and the disagreement is the finding rather than a mistake to tidy up.
+
+`examples/leak/window_param_iter.ruu` predicts, in its own comment, `freed, 0.00 blocks / 0.00 B`,
+and it measures 2.00 blocks / 88.00 B an iteration. That gap is a leak nobody had measured before
+the row existed, and it is only visible because both numbers were kept.
+
+So do not edit the prediction to match the measurement: it records what the change was believed to
+do, and the next reader comparing the two learns where the belief was wrong. And do not edit the row
+to match the prediction: the row is what the gate checks, and moving it to a believed number is
+re-pinning a gate to make it green, which is the one thing a row may never do.
+
 ### Check that the batch is the union of its members
 
 Concurrency is about not destroying a gate; this is about not trusting one.
