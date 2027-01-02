@@ -608,7 +608,7 @@ for s in $battery; do
   # a timestamped "kit_bench ready" passed the digit test and was reported as a number, which is the
   # one line this filter exists to drop. Tested both ways below the line - with the timestamp the old
   # form kept "kit_bench ready" and this one drops it, and neither form drops a real measurement.
-  ann_numbers="$ann_numbers$(grep -aE '^([0-9]{2}:[0-9]{2}:[0-9]{2} )?([A-Z][A-Z0-9_]{2,}[ :]|kit_[a-z_]+ |== result:)' "$out/$(basename "$s" .sh).log" 2>/dev/null \
+  ann_numbers="$ann_numbers$(grep -aE '^([0-9]{2}:[0-9]{2}:[0-9]{2} )?([A-Z][A-Z0-9_]{2,}[ :]|kit_[a-z_]+ |== result:|[0-9]+ assertions, )' "$out/$(basename "$s" .sh).log" 2>/dev/null \
     | grep -avE '^([0-9]{2}:[0-9]{2}:[0-9]{2} )?(PASS|FAIL|SKIP|UNPROVEN)\b' \
     | awk '{ p = $0; sub(/^[0-9][0-9]:[0-9][0-9]:[0-9][0-9] /, "", p); if (p ~ /[0-9]/) print }' \
     | head -6 \
@@ -732,10 +732,20 @@ ls -la "$out" "$out/screenshots" "$out/files" || true
 # THE NUMBERS, IN THE ONE PLACE A LANE WITHOUT A TOKEN CAN READ THEM. Without this line a green device
 # run is a verdict and not a measurement, and a lane that reports it as a measurement is reporting
 # something it did not see.
+#
+# THE COUNTS GO IN THE NOTICE WHETHER OR NOT THERE ARE MEASUREMENT LINES, and the pattern now takes
+# the assertion summary too. Run 53275860027 at f4186687 was the first main push carrying this notice
+# and it printed "this device run printed no measurement lines" and nothing else: device-bridge.yml
+# restricts the battery to device-tests-bridge.sh, which closes with "155 assertions, 2 failed, 5
+# skipped, 12 unproven, 6 screenshots" - a line that begins with a digit and matched neither an
+# uppercase label, a kit_ line nor "== result:". So 155 assertions reached the only channel a lane
+# without a token can read as zero. That is the same two-format lesson the summary parser above
+# already learned, one grep further along.
 if [ -n "$ann_numbers" ]; then
-  echo "::notice title=device numbers::frame_gate=${frame_gate_state} ; $(printf '%s' "$ann_numbers" | sed 's/|$//; s/|/ ; /g')"
+  echo "::notice title=device numbers::frame_gate=${frame_gate_state} ; $(counts_line) ; $(printf '%s' "$ann_numbers" | sed 's/|$//; s/|/ ; /g')"
 else
-  echo "::warning::this device run printed no measurement lines (no uppercase label, no kit_ line, no result line), so the verdict is the whole of what it produced"
+  echo "::notice title=device numbers::frame_gate=${frame_gate_state} ; $(counts_line)"
+  echo "::warning::this device run printed no measurement lines (no uppercase label, no kit_ line, no result line, no assertion summary), so the counts in the notice are the whole of what it produced"
 fi
 
 # The verdicts above were produced under a condition that makes them unreadable, so the run ends
