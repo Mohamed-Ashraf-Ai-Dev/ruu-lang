@@ -1,0 +1,10 @@
+// THE RESULT OF abs_decimal ON A COMPUTED VALUE IS THE BLOCK IT WAS HANDED. `dec_abs_of` returns
+// `(char*)a` whenever the value is not negative, so the argument-position free must skip a call whose
+// callee is abs_decimal - DECIMAL_ARG_RETURNING, llvm.js:3312. Without that exclusion the box frees
+// the product's block once the call returns, the result aliases it, and decimal_format reads it back.
+// With the exclusion this prints d=[3.75]; without it, d=[-1632042062071515594581941742189379092.48].
+fn main() -> Result<()> {
+  let d = math::decimal_format(math::abs_decimal(math::decimal_mul(1.5d, 2.5d)));
+  print("d=[" + d + "]");
+  return core::ok(());
+}
