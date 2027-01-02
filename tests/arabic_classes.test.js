@@ -47,7 +47,7 @@ function expected() {
     const p = l.trim().split(/\s+/);
     out[p[0]] = p.slice(1).map(Number);
   }
-  assert.deepEqual(Object.keys(out).sort(), ['CALT', 'DFLT', 'MARKLIG', 'NEST'], 'classes_expected.txt must carry one line per fixture');
+  assert.deepEqual(Object.keys(out).sort(), ['CALT', 'DFLT', 'MARKLIG', 'NEST', 'NEST_OOR'], 'classes_expected.txt must carry one line per fixture');
   return out;
 }
 
@@ -86,6 +86,9 @@ fn main() {
   let n = load("classes_nest.ttf");
   var o: Vec<int64> = Vec::new(); o.push(0x61); o.push(0x62);
   print("NEST" + shape(&n, o));
+  let q = load("classes_nest_oor.ttf");
+  var r: Vec<int64> = Vec::new(); r.push(0x61); r.push(0x62); r.push(0x63);
+  print("NEST_OOR" + shape(&q, r));
 }
 `;
 
@@ -102,6 +105,7 @@ function run() {
       ['tests/arabic_hb/classes_calt.ttf', 'classes_calt.ttf'],
       ['tests/arabic_hb/classes_dflt.ttf', 'classes_dflt.ttf'],
       ['tests/arabic_hb/classes_nest.ttf', 'classes_nest.ttf'],
+      ['tests/arabic_hb/classes_nest_oor.ttf', 'classes_nest_oor.ttf'],
     ]) copyFileSync(join(root, src), join(d, dst));
     writeFileSync(join(d, 'ruu.json'), JSON.stringify({ name: 'classes', version: '0.1.0', entry: 'prog.ruu' }));
     writeFileSync(join(d, 'prog.ruu'), program);
@@ -111,7 +115,7 @@ function run() {
     const out = {};
     for (const l of String(r.stdout).split('\n')) {
       const p = l.trim().split(/\s+/);
-      if (['MARKLIG', 'CALT', 'DFLT', 'NEST'].includes(p[0])) out[p[0]] = p.slice(1).filter(Boolean).map(Number);
+      if (['MARKLIG', 'CALT', 'DFLT', 'NEST', 'NEST_OOR'].includes(p[0])) out[p[0]] = p.slice(1).filter(Boolean).map(Number);
     }
     got = out;
     return got;
@@ -161,4 +165,30 @@ test('NEST: a nested lookup after an insertion is applied at the inserted glyph'
     `starting at that glyph: HarfBuzz makes [${want.join(' ')}] (a, ins, c) in logical order; we ` +
     `make [${have.join(' ')}]. Shifting the second record's index by the insertion lands one slot ` +
     `past the inserted glyph, the nested context cannot match, and b stays b: 1 3 2.`);
+});
+
+// WHAT THIS CASE IS AND IS NOT. It is the only arrangement in which the match-position update in
+// gsub.run_records can be seen: a record whose sequence index is out of range for the rule's own
+// input and only becomes valid once an earlier record's insertion has grown the buffer.
+//
+// It is NOT evidence that the update matches a real font, and it must not be read as that. After a
+// recursed lookup changes the buffer length, HarfBuzz (hb-ot-layout-gsubgpos.hh:1790-1850) moves the
+// later match positions by delta and fills the entries the insertion created; when the matched glyphs
+// are consecutive, as they are in every real rule, that lands every pre-existing index back on the
+// glyph it already named, so a shaper doing no update at all agrees. Measured: 648 fonts carry no
+// insertion followed by a later record two or more sequence indices on, and not one chain rule nests
+// a ligature and then runs another record. HarfBuzz tolerates an out-of-range record; no font emits
+// one. THIS GUARDS THE BLOCK; IT DOES NOT SHOW THE BLOCK MATCHES A FONT.
+test('NEST_OOR: an out-of-range record is applied only because the insertion grew the buffer', () => {
+  const want = expected().NEST_OOR;
+  const have = run().NEST_OOR;
+  assert.ok(have, 'the probe printed no NEST_OOR line');
+  // logical order on both sides
+  assert.deepEqual(have, want,
+    `a b c, with the first record inserting after a and the second record naming sequence index 3, ` +
+    `which no three-glyph input has: HarfBuzz makes [${want.join(' ')}] (a, ins, b, c2) in logical ` +
+    `order; we make [${have.join(' ')}]. A shaper that does not update the match positions after the ` +
+    `insertion never sees index 3, skips the record, and leaves c as c: 1 4 2 3. ` +
+    `HarfBuzz tolerates an out-of-range record and no font emits one, so this guards the block; it ` +
+    `does not show the block matches a font.`);
 });
