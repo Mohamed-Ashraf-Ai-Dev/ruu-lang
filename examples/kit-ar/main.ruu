@@ -1,0 +1,70 @@
+// kit-ar: the smallest kit app that draws Arabic, laid out in DEVICE pixels.
+//
+// WHY IT EXISTS. A kit frame that is laid out at a fixed 360x640 and presented with an integer
+// nearest blit renders every glyph at 14 px and blows it up three times on a 1080-wide screen. Latin
+// survives that; Arabic does not, because the joins and the marks are the fine detail, and a
+// one-pixel join becomes a three-pixel staircase. This app lays the tree out at the device's own
+// width with every token multiplied by the same factor, so the face is rasterised at 45 px (body)
+// and 54 px (title) and presented 1:1 - nothing is upscaled.
+//
+// THE KIT HAS NO LOGICAL-CANVAS CONSTANT: kittext::layout takes (w, h) and the metrics take px, so
+// "the screen is 360 wide" is an APP decision, not a kit one. That is why the fix for the upscaling
+// defect is this pattern rather than a change to kit.
+//
+// BUILD (the module roots are the three directories the demo uses):
+//   ruu build examples/kit-ar/main.ruu --backend=llvm --link=<shim_env.o> --cap=args \
+//     --module-root=compiler/stdruu --module-root=engine/gpu --module-root=examples/kit-demo
+// RUN, and take the picture (1080x420 is the canvas the app asks for):
+//   FB_DUMP=1 SHIM_FB_DUMP_PATH=/tmp/kit-ar.ppm SHIM_W=1080 SHIM_H=420 ./program
+// tests/kit_ar_device_pixels.test.js does exactly that and asserts the two properties below.
+import kit;
+import kittext;
+import kitdraw;
+import kitfaces;
+import font_plex;
+import font_data;
+import comp;
+import gfx;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
+extern "C" fn ruu_gfx_swap();
+
+fn k3(v: int64) -> int64 { return v * 3; }
+
+fn main() {
+  let W: int32 = 1080;
+  let H: int32 = 420;
+  var c = gfx::new_canvas(W, H);
+  gfx::clear(&mut c, gfx::rgb(247, 248, 250));
+  let th = kit::light();
+  let t = kit::tokens();
+  var card = kit::tcard(&th, &t, kit::box_col(k3(t.sp2), kit::pad(k3(t.card_pad))));
+  card.main_size = kit::hug();
+  card.cross_size = kit::fill(1);
+  var title = kit::rtl(kit::box_row(0, kit::pad(0)));
+  title.main_size = kit::hug();
+  title.cross_size = kit::fill(1);
+  kit::add(&mut title, kit::themed_leaf(&th, "العربية", kit::hug(), kit::hug()));
+  kit::add(&mut card, title);
+  var line = kit::rtl(kit::box_row(0, kit::pad(0)));
+  line.main_size = kit::hug();
+  line.cross_size = kit::fill(1);
+  kit::add(&mut line, kit::themed_leaf(&th, "لا، شكراً", kit::hug(), kit::hug()));
+  kit::add(&mut card, line);
+  var root = kit::box_col(k3(t.sp3), kit::pad2(k3(t.sp3), k3(t.sp3)));
+  root.cross = "stretch";
+  kit::add(&mut root, card);
+
+  var titles: Vec<string> = Vec::new();
+  titles.push("العربية");
+  var empty = kit::box_col(0, kit::pad(0));
+  let fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &empty, &root, &titles,
+    k3(t.ty_title), k3(t.ty_body), k3(t.lh_title), k3(t.lh_body));
+  print("font_ok=" + to_string(if fk.ok { 1 } else { 0 }) + " rtl_ok=" + to_string(if fk.ok_rtl { 1 } else { 0 }));
+  kittext::layout(&mut root, W as int64, H as int64, &fk.m);
+  kittext::apply(&mut root, &fk.m);
+  let imgs: Vec<comp::Img> = Vec::new();
+  kitdraw::draw(&root, &mut c, &imgs);
+  unsafe { ruu_gfx_blit_rect(0, 0, W as int64, H as int64); ruu_gfx_swap(); }
+  print("drawn " + to_string(W as int64) + "x" + to_string(H as int64) + " at device pixels");
+}
