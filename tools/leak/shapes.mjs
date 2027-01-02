@@ -470,4 +470,13 @@ export const SHAPES = [
   // the size of a Result block and which I cannot name a mechanism for. A row that pinned 0.00 here would
   // be pinning a claim this measurement does not support.
   { shape: 'native-result-freed', kind: 'linear', n: 100000, expect: 'leak', floorBlocks: 1.8, floor: 12, ceilBlocks: 2.4, ceil: 16, src: 'examples/leak/native_result_freed.ruu', args: (k) => [String(k)], answerLines: (k) => [`acc ${nativeResultAcc(k)}`, `done native-result ${k}`], what: 'TWO MARKED NATIVES AND WHAT MARKING THEM FREED: string::parse_int and math::div_floor called with a value that changes every pass read 4.00 blocks / 42.00 B a call with the ownership tables as they were on f454d766 and 2.00 / 10.00 with both natives marked - the 2.00 / 32.00 that went is the two Result wrappers. The residual 2.00 / 10.00 is 1 block / 5 B a call, measured and not explained: a control that runs only to_string is flat at 6 blocks / 4,210 B at n=2,000 and 4,000, so it belongs to the native call, and the row declares it rather than pinning a zero this measurement does not support' },
+  // THE THIRD FIXTURE OF THE MAP-ARENA FAMILY, AND THE ONLY ONE THAT ASSERTS A VALUE. The other two pin
+  // what the arena allocates; this one reads map_len back through a clone on every pass and accumulates
+  // it, so an arena that loses a node or counts one twice prints a WRONG TOTAL while the counter reads
+  // exactly what it read before - a wrong value is invisible to every byte judgement in this table.
+  // Measured on f454d766: 9 blocks / 1,642,618 B at n=2,000 and at 4,000, flat, with acc = n, len 1 and
+  // last = n-1 printed at both. It is a declared total rather than a freed row for the reason the alias
+  // arm is: the pair is flat because the fixture allocates nothing per pass (21 allocations in the whole
+  // run), and a freed row's guard would call that vacuous.
+  { shape: 'map-arena-len-value', kind: 'bounded', n: 4000, expect: 'leak', floorBytes: 1641618, capBytes: 1643618, src: 'examples/leak/map_acc.ruu', args: (k) => [String(k)], answerLines: (k) => [`acc ${k} len 1 last ${k - 1}`, `done map-acc ${k}`], what: 'THE VALUE THE ARENA HAS TO KEEP RIGHT: map_len read through a clone every pass, accumulated, with the stored value read back once at the end - acc = n, len 1, last = n-1, at n=2,000 and n=4,000, against 9 blocks / 1,642,618 B at both. A broken arena prints a wrong total here while the counter is unchanged, which is the class no byte judgement in this table can see; the row exists for the value, and the declared answer is the assertion' },
 ];
