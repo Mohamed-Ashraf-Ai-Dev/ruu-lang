@@ -96,6 +96,19 @@ on:
           satisfy the exit assertion, and a check that fails every interactive app is a check nobody
           would leave switched on. Example: physlab label .*seven_wide=true
         default: ""
+      app_soak_minutes:
+        description: >-
+          Minutes to hold the requested app up after its frame is captured, sampling its frame times
+          and CPU every ten seconds into soak.txt in the artifact. "0", the default, is today's run:
+          launch, wait, capture, done. Any other value is the only way this workflow can answer "does
+          it keep drawing" rather than "did it draw once" - a photograph taken eight seconds after
+          launch cannot tell an app drawing at 60 Hz from one that stopped drawing at all, and the
+          only program meant to run for minutes draws only when dirty. Each sample records the frames
+          presented since the last one, the median and p90 spacing between frames, and the process's
+          CPU as a percentage of one core, so an app that draws nothing and spins reads differently
+          from one that draws nothing and idles. The app must still be running at the end of the
+          window or the stage fails; the cap is 20 minutes because this job has a 60-minute clock.
+        default: "0"
       device_script:
         description: >-
           A script to run inside the emulator job after the requested app is installed, for an app
@@ -179,6 +192,12 @@ on:
           satisfy the exit assertion, and a check that fails every interactive app is a check nobody
           would leave switched on. Example: physlab label .*seven_wide=true
         default: ""
+      app_soak_minutes:
+        type: string
+        description: >-
+          Minutes to hold the requested app up after its frame is captured, sampling frame times and
+          CPU into soak.txt. "0" is today's run. See the workflow_dispatch input of the same name.
+        default: "0"
       device_script:
         type: string
         description: >-
@@ -513,6 +532,9 @@ jobs:
           RUU_REQUIRE_LINE: ${{ inputs.require_line }}
           # Seconds between launch and capture. The app stage fails if no usable PNG comes back.
           RUU_APP_WAIT: "8"
+          # Minutes to hold the app up after the capture, sampling its frames and CPU into soak.txt.
+          # "0" is the default and does nothing, so every existing dispatch is unchanged.
+          RUU_APP_SOAK_MINUTES: ${{ inputs.app_soak_minutes }}
           # THE REQUESTED DEVICE SCRIPT RUNS IN THIS SHELL, NOT IN A STEP OF ITS OWN. The emulator
           # lives only inside this step - tools/emu.sh's exit trap kills it - so a separate step after
           # this one always talked to a machine that had been switched off: run 52043824607's device
