@@ -435,6 +435,14 @@ failed=0
 # row was observed or a third of them were not, which is how "a check that could not run" became a
 # pass in the first place.
 agg_checks=0; agg_fail=0; agg_skip=0; agg_unproven=0; agg_unproven_names=""
+# THE NUMBERS A DEVICE RUN MEASURES HAVE TO BE READABLE WITHOUT A TOKEN. Every script prints its
+# measurements with say, so they reach the step log - and a step log needs authentication, exactly as
+# the evidence artifact does. A lane without a token therefore gets a verdict and no numbers: run
+# 53121643269's kit job was GREEN and its four millisecond values existed in three places none of which
+# that lane could open (artifact zip 401, job log 403, run log 403). Annotations are the one channel
+# that is public, so each script's measurement lines are collected here and emitted once at the end as
+# a single notice - one annotation rather than one per line, because GitHub caps annotations per step.
+ann_numbers=""
 # DEVICE_TEST_SCRIPTS restricts the run to the scripts it names (space separated basenames, or full
 # paths). The pull_request bridge gate runs ONE script - the one that drives the wrapper through the
 # channel, which is where a codegen change shows up first - because eight scripts is a main-push
@@ -567,6 +575,24 @@ for s in $battery; do
     > "$out/$(basename "$s" .sh).log"
   rc=${PIPESTATUS[0]}
   cat "$out/$(basename "$s" .sh).log"
+  # THE MEASUREMENT LINES, collected for the public notice. The pattern is the convention the scripts
+  # already follow rather than a new one: an uppercase label followed by a space or a colon (COMPARE,
+  # TAP, ROTATION, HIDDEN, DOWN, UP), a kit_* bench line, or a result line - and a line with a digit in
+  # it, so "kit_bench ready" (which says the program loaded, not how fast) is not reported as a number.
+  # The PASS, FAIL, SKIP and UNPROVEN lines are excluded: they are verdicts, and there are hundreds.
+  # Six per script, so one noisy script cannot
+  # crowd the notice out, and the label is prefixed so a number is never read without the suite it came
+  # from. A script that prints none contributes nothing, which is itself visible in the notice.
+  # THE DIGIT TEST IS ON THE LINE WITHOUT ITS TIMESTAMP, and that is not a detail. The filter accepts
+  # an optional "HH:MM:SS " prefix, so `grep '[0-9]'` over the whole line was satisfied by the CLOCK:
+  # a timestamped "kit_bench ready" passed the digit test and was reported as a number, which is the
+  # one line this filter exists to drop. Tested both ways below the line - with the timestamp the old
+  # form kept "kit_bench ready" and this one drops it, and neither form drops a real measurement.
+  ann_numbers="$ann_numbers$(grep -aE '^([0-9]{2}:[0-9]{2}:[0-9]{2} )?([A-Z][A-Z0-9_]{2,}[ :]|kit_[a-z_]+ |== result:)' "$out/$(basename "$s" .sh).log" 2>/dev/null \
+    | grep -avE '^([0-9]{2}:[0-9]{2}:[0-9]{2} )?(PASS|FAIL|SKIP|UNPROVEN)\b' \
+    | awk '{ p = $0; sub(/^[0-9][0-9]:[0-9][0-9]:[0-9][0-9] /, "", p); if (p ~ /[0-9]/) print }' \
+    | head -6 \
+    | sed "s/^/$(basename "$s" .sh): /" | tr '\n' '|')"
   # This script's own summary line is the one place it states what it observed. A script that
   # reached no summary at all is not zero of everything: it is one unproven row, named.
   slog="$out/$(basename "$s" .sh).log"
@@ -682,6 +708,15 @@ echo "== collecting evidence"
 "$adb" shell dumpsys activity activities > "$out/activities.txt" 2>/dev/null || true
 "$adb" shell pm list packages 2>/dev/null | grep -F "$pkg" > "$out/installed.txt" || true
 ls -la "$out" "$out/screenshots" "$out/files" || true
+
+# THE NUMBERS, IN THE ONE PLACE A LANE WITHOUT A TOKEN CAN READ THEM. Without this line a green device
+# run is a verdict and not a measurement, and a lane that reports it as a measurement is reporting
+# something it did not see.
+if [ -n "$ann_numbers" ]; then
+  echo "::notice title=device numbers::$(printf '%s' "$ann_numbers" | sed 's/|$//; s/|/ ; /g')"
+else
+  echo "::warning::this device run printed no measurement lines (no uppercase label, no kit_ line, no result line), so the verdict is the whole of what it produced"
+fi
 
 # The verdicts above were produced under a condition that makes them unreadable, so the run ends
 # here as INVALID rather than as a pass or a product failure. Both facts are in the log: what the
