@@ -82,6 +82,20 @@ const informational = process.argv.includes('--informational');
 
 const failures = [];
 const fail = (check, why) => { failures.push(`${check}: ${why}`); console.log(`FAIL ${check}: ${why}`); };
+// WHICH FAILURES ARE VERDICTS AND WHICH ARE THE RUN ITSELF. Under --informational the verdicts are
+// printed and NOT gated: the js and wasm rows are node's peak RSS, an upper bound whose meaning is not
+// established, and a leg that reds on them turns main red for numbers nobody has read. Everything that
+// is not on this list is the run - a tool that exited non-zero, a document that would not parse, a shape
+// that did not run, a loop length or a bar that is not the one this run asked for - and a leg that did
+// not measure must not report green. Until 2 Jan it exited 0 on all of it.
+const VERDICT_CHECKS = new Set([
+  'no program red',
+  'no stale declaration',
+  'no ceiling breached',
+  'no row over the total it declares',
+  'no row under the total it declares',
+  'every declared answer is the answer its fixture printed',
+]);
 const ok = (check, note = '') => console.log(`ok   ${check}${note ? `: ${note}` : ''}`);
 const info = (note) => console.log(`INFO ${note}`);
 
@@ -103,8 +117,10 @@ if (checkOnly) {
   writeFileSync(logPath, out);
   console.log(`leak check exited ${r.status}${r.signal ? ` (signal ${r.signal})` : ''}; output kept at ${logPath}`);
   if (informational) {
-    if (r.status === 0) info(`the tool exited 0 (not gated)`);
-    else info(`the tool exited ${r.status} - reported, not gated`);
+    // A TOOL THAT DID NOT FINISH IS NOT A VERDICT. This printed a line and let the leg exit 0, so a
+    // nightly js or wasm run whose tool crashed read as a green about a tree it never measured.
+    if (r.status === 0) info('the tool exited 0');
+    else fail('tool exit', `exit ${r.status} under --informational: the tool did not finish, so this leg measured nothing; the whole output is at ${logPath}`);
   } else if (r.status === 0) ok('tool exit', '0');
   else {
     fail('tool exit', `exit ${r.status} - ${
@@ -115,7 +131,7 @@ if (checkOnly) {
   try {
     doc = JSON.parse(r.stdout || '');
   } catch {
-    if (informational) info('the tool wrote no readable JSON; nothing to report for this backend');
+    if (informational) fail('tool output', `stdout is not the --json document under --informational, so nothing below could be checked and this leg measured nothing; output at ${logPath}`);
     else fail('tool output', `stdout is not the --json document, so nothing below could be checked; output at ${logPath}`);
   }
 }
@@ -202,6 +218,19 @@ if (doc) {
     const skipped = rows.filter((r) => r.error);
     const over = rows.filter((r) => r.expect === 'freed' && typeof r.perIter === 'number' && r.perIter > (doc.threshold ?? BAR));
     info(`informational: ${rows.length} of ${EXPECTED.length} shapes reported${skipped.length ? `, ${skipped.length} did not run (${skipped.map((r) => r.shape).join(', ')})` : ''}${over.length ? `, ${over.length} over the bar (${over.map((r) => r.shape).join(', ')})` : ''}`);
+    // EVERY SHAPE HAS TO BE IN THE DOCUMENT, not only the ones that happened to run. The verdict checks
+    // below are not reached on this leg by design, so without this a document with no rows in it printed
+    // "0 of 87 shapes reported" and the leg exited 0 - a green about a tree that was never measured. This
+    // is not a verdict about a leak: it is the question of whether the run covered the table at all.
+    // AND A ROW THAT DID NOT RUN IS NOT A ROW THIS LEG MEASURED. The document says why it did not run -
+    // a crash, a build that failed, a program that could not be executed - and on this leg that reason was
+    // printed and the leg exited 0. It is not a verdict about a leak: it is the question of whether the
+    // number a reader sees next to the row exists at all.
+    const didNotRun = rows.filter((r) => r.error);
+    if (didNotRun.length) fail('every row ran', `${didNotRun.length} of ${rows.length} rows did not run on this leg: ${didNotRun.slice(0, 5).map((r) => `${r.shape} (${String(r.error).slice(0, 70)})`).join('; ')}${didNotRun.length > 5 ? '; ...' : ''}`);
+    const seenShapes = new Set(rows.map((r) => r.shape));
+    const absent = EXPECTED.filter((x) => !seenShapes.has(x));
+    if (absent.length) fail('every shape reported', `${absent.length} of ${EXPECTED.length} shapes are absent from the document, so this leg measured ${rows.length} of them: ${absent.slice(0, 8).join(', ')}${absent.length > 8 ? ', ...' : ''}`);
     info('these rows are node peak RSS, an upper bound the tool never passes or fails: they are information, and the llvm leg is the verdict');
   } else {
     // 5. the loop length and the bar this run asked for
@@ -338,6 +367,12 @@ if (doc) {
 
 if (informational) {
   console.log('LEAK GATE: informational run, not part of the verdict');
+  const harness = failures.filter((f) => !VERDICT_CHECKS.has(f.split(':')[0]));
+  if (harness.length) {
+    console.log(`LEAK GATE: HARNESS FAILED - ${harness.length} of the ${failures.length} failure(s) here are the run and not a verdict, so this leg measured nothing: ${harness.join(' | ')}`);
+    process.exit(1);
+  }
+  if (failures.length) console.log(`LEAK GATE: ${failures.length} verdict failure(s) printed above and NOT gated on this leg`);
   process.exit(0);
 }
 console.log(failures.length === 0 ? 'LEAK GATE PASSED' : `LEAK GATE FAILED: ${failures.length} check${failures.length === 1 ? '' : 's'}`);
