@@ -172,9 +172,14 @@ fn para_metrics(m: &kittext::Metrics, tk: &kit::Tokens) -> kittext::Metrics {
 // every line leaf into a literal 22 by the time this runs, and applying pm to fixed leaves changes
 // nothing at all. Re-hugging the paragraph's own subtree is what gives pm something to size; the
 // rest of the screen keeps the token heights it was given and is not touched here.
+// MAIN AXIS ONLY, AND THAT IS THE WHOLE OF IT: the freeze is on the HEIGHT, so resetting the height
+// is the fix and resetting the width as well would be a second change to repair the first. The
+// paragraph box's cross is a fill of the card's inner width; a re-hug that took it back to hug would
+// narrow the box to its widest line, and nothing on this screen would show it - rtl mirroring keeps
+// the ink flush right - so the defect would be invisible here and real for the next caller. The
+// line leaves wrap_leaf builds are hug on both axes already, so they lose nothing by this.
 fn rehug(b: &mut kit::Box) {
   b.main_size = kit::hug();
-  b.cross_size = kit::hug();
   var i: uint64 = 0;
   while i < b.children.len() {
     rehug(&mut b.children[i]);
