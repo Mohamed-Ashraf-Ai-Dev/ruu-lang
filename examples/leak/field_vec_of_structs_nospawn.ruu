@@ -1,0 +1,18 @@
+struct Bag { items: Vec<int64>, tag: int64 }
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var i: int64 = 0;
+  var total: int64 = 0;
+  while i < n {
+    var v: Vec<Bag> = Vec::new();
+    var b: Bag = Bag { items: Vec::new(), tag: 1 };
+    b.items.push(1);
+    v.push(b);
+    total += v.len() as int64;
+    i += 1;
+  }
+  print("total={total}");
+  print("done nospawn-vecbag2 {n}");
+  return core::ok(());
+}
