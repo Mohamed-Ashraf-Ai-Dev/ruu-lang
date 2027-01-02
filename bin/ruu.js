@@ -35,7 +35,7 @@ process.stdout.on('error',pipeError(1));process.stderr.on('error',pipeError(2));
 function forward(fd,data){try{writeSync(fd,data);}catch(error){pipeError(fd)(error);}}
 
 // Run user code on a measured 64 MiB worker stack, not Node's small default stack.
-const { isMainThread, Worker } = await import('node:worker_threads');
+const { isMainThread, Worker, workerData } = await import('node:worker_threads');
 if (isMainThread && process.argv[2] === 'lsp') {
   // The language server talks over this process's own stdin and stdout, so it does not get a worker.
   const { runServer } = await import('../compiler/lsp/server.js');
@@ -59,7 +59,7 @@ if (isMainThread) {
   const osMb = Math.floor((await import('node:os')).totalmem() / 1048576);
   const envMb = Number(process.env.RUU_HEAP_MB);
   const heapMb = envMb > 0 ? Math.floor(envMb) : Math.min(16384, Math.max(2048, Math.floor(osMb * 0.8)));
-  const worker = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2), resourceLimits: { stackSizeMb: 64, maxOldGenerationSizeMb: heapMb }, stdout: true, stderr: true });
+  const worker = new Worker(new URL(import.meta.url), { argv: process.argv.slice(2), resourceLimits: { stackSizeMb: 64, maxOldGenerationSizeMb: heapMb }, stdout: true, stderr: true, workerData: { stderrIsTTY: !!process.stderr.isTTY } });
   worker.stdout.on('data', data => forward(1, data));
   worker.stderr.on('data', data => forward(2, data));
   worker.on('error', error => {
@@ -554,12 +554,15 @@ try {
     process.exit(2);
   }
 
-  // A run or a build prints a program's warnings above its output, at most this many per file,
-  // and then a line that carries the true number left and how to see them: a program with forty
-  // unused bindings must not print forty lines before its own output, and a cap that hides the
-  // total would be the same defect as a gate that reports success over a skip. `ruu check`
-  // prints every one, because that is the command for reading them.
+  // A build prints a program's source warnings above its artifact, and a run prints the warnings
+  // that are about the execution itself (E0235), at most this many per file, and then a line that
+  // carries the true number left and how to see them: a program with forty unused bindings must not
+  // print forty lines before its own output, and a cap that hides the total would be the same defect
+  // as a gate that reports success over a skip. `ruu check` prints every one, because that is the
+  // command for reading them.
   const WARN_CAP = 10;
+  // The warnings a RUN prints: the ones that describe this execution rather than the source text.
+  const RUN_WARNINGS = new Set(['E0235']);
   const printWarnings = (file, diagnostics) => {
     const byFile = new Map();
     for (const d of diagnostics) {
@@ -598,10 +601,34 @@ try {
       for (const d of r.diagnostics) if (d.severity === 'error') console.error(render(file, d));
       process.exit(1);
     }
-    // A warning that survives the check is printed before the program runs, so it sits above
-    // the output it is about instead of being lost in it. E0235 (a dropped Result) is here
-    // because the program it describes can fail without saying so.
-    printWarnings(file, r.diagnostics);
+    // A RUN PRINTS THE WARNINGS THAT ARE ABOUT THE EXECUTION, NOT THE ONES ABOUT THE SOURCE.
+    // E0235 (a dropped Result) is here because the program it describes can fail without saying so,
+    // and the run is the moment it fails. Everything else - E0236's dead branch, an unused binding,
+    // a no-effect statement, an unresolved import - is a property of the source text, identical on
+    // every run, and it belongs where the source is read: `ruu check` prints every one and a build
+    // prints them above its artifact. Printing them here as well is what made the interpreter and a
+    // compiled artifact incomparable: the artifact has no checker in it to print them, so the same
+    // program produced two different stderr streams depending on which backend ran it.
+    printWarnings(file, r.diagnostics.filter((d) => RUN_WARNINGS.has(d.code)));
+    // A PERSON WHO ONLY EVER RUNS A FILE WOULD OTHERWISE NEVER LEARN THE CHECKER HAD SOMETHING TO SAY.
+    // The filter above is silent about source warnings, and the "N more, not shown; `ruu check` lists
+    // every one" line lives inside printWarnings, downstream of the filter, so it cannot fire for them
+    // either. Say it once here - but only to a terminal. A comparison is never a terminal: the tests,
+    // CI and the wasm parity sweep all pipe stderr, and the property the filter bought is that a run's
+    // stderr equals a compiled artifact's byte for byte, so a piped run must say nothing about the
+    // source. `run` and `test` share this line, so both get the pointer.
+    //
+    // THE TERMINAL-NESS IS DECIDED ON THE MAIN THREAD AND CARRIED IN workerData. The whole CLI body
+    // runs inside a Worker (line 62) so user code gets a measured stack, and the worker's stderr is a
+    // forwarded stream with no isTTY: read here, `process.stderr.isTTY` is undefined at a real
+    // terminal and this gate would be dead code that always said no. That is how it was found.
+    const stderrIsTerminal = workerData?.stderrIsTTY ?? !!process.stderr.isTTY;
+    if (stderrIsTerminal) {
+      const aboutTheSource = r.diagnostics.filter((d) => d.severity === 'warning' && !RUN_WARNINGS.has(d.code)).length;
+      if (aboutTheSource > 0) {
+        console.error(`ruu: ${aboutTheSource} warning${aboutTheSource === 1 ? '' : 's'} about the source not shown; \`ruu check ${file}\` lists every one`);
+      }
+    }
     if (cmd === 'test') {
       const positive = (flag, fallback) => {
         const raw = flagValue(flag);

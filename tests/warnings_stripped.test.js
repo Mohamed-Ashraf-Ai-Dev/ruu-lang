@@ -39,17 +39,23 @@ test('a block for another file and the not-shown count are dropped too', () => {
   assert.equal(stripWarnings(`${mod}\n${cap}\n${TRAP}\n`), `${TRAP}\n`);
 });
 
-test('end to end: the interpreter stderr carrying a warning equals the artifact stderr', () => {
+// RETARGETED 2 Jan 2027, and this is the test the change was for. It used to assert that the
+// interpreter printed E0228, that the artifact could not, and that stripping the warning made the two
+// sides equal - which described the defect rather than a property worth having. Now a run prints no
+// source warning on either backend, so the two stderr streams are EQUAL UNSTRIPPED: the comparison this
+// suite exists for needs no stripper at all. The stripper stays, with its own unit tests above, because
+// a message that arrives with a warning in front of it can still come from a build log.
+test('end to end: the interpreter stderr and the artifact stderr are equal, unstripped', () => {
   const src = join(dir, 'warn_trap.ruu');
   writeFileSync(src, 'fn main() {\n  let unused = 5;\n  let z = 1 / 0;\n  print(to_string(z));\n}\n');
   const interp = spawnSync(process.execPath, ['bin/ruu.js', 'run', src], { encoding: 'utf8' });
-  assert.match(interp.stderr, /warning\[E0228\]/, 'the interpreter prints the warning, which is the thing being dropped');
+  assert.doesNotMatch(interp.stderr, /warning\[E0228\]/, 'a run must not print a warning about the source text - that is what made the two sides differ');
   const out = join(dir, 'warn_trap_out');
   const b = spawnSync(process.execPath, ['bin/ruu.js', 'build', src, '--backend=js', `--out=${out}`], { encoding: 'utf8' });
   assert.equal(b.status, 0, b.stderr);
+  assert.match(b.stderr, /warning\[E0228\]/, 'the build still reports it, which is where a source warning belongs');
   const artifact = spawnSync(process.execPath, [join(out, 'program.mjs')], { encoding: 'utf8' });
   assert.equal(artifact.status, interp.status);
-  assert.notEqual(artifact.stderr, interp.stderr, 'unstripped, the two sides differ by the warning alone');
-  assert.equal(artifact.stderr, stripWarnings(interp.stderr), 'stripped, they are the same answer');
+  assert.equal(artifact.stderr, interp.stderr, 'the two backends now produce the same stderr for the same program, with no stripping');
   assert.match(artifact.stderr, /runtime error \[/, 'and the reason is still in what was compared');
 });

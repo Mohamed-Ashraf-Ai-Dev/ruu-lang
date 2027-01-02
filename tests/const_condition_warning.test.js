@@ -83,3 +83,38 @@ test('the two false bindings in docs/GAME_PHYSICS.md are arguments, not conditio
     'fn main() { let drop_held = false; let jump_pressed = false; step(drop_held, jump_pressed); }\n');
   assert.equal(r.warns, false, r.out);
 });
+
+// ---- where the warning is emitted ------------------------------------------------------------
+// E0236 IS A PROPERTY OF THE SOURCE, so it is printed where the source is read - `ruu check` prints
+// every one, a build prints them above its artifact - and NEVER by a run, on either backend. Before
+// this test the interpreter printed it and a compiled artifact could not, because the artifact has no
+// checker in it: the same program produced two different stderr streams depending on which backend
+// ran it. The three assertions below are the whole rule, and the run-side one is the only witness
+// there has ever been - nothing asserted that the warning appeared at run, so nothing would have
+// noticed it coming back.
+//
+// E0235 IS THE EXCEPTION AND IT IS A REAL ONE: a dropped Result describes this execution's failure and
+// still prints at run. That direction is asserted by tests/ease_dropped_result.test.js, which is what
+// stops a change like this one from silencing the one warning that belongs to the run.
+import { spawnSync as spawnSync2 } from 'node:child_process';
+
+test('a run prints the program output and no E0236, while check still reports it', () => {
+  const f = join(dir, 'run_silent.ruu');
+  writeFileSync(f, 'fn main() -> Result<()> { if 1 == 2 { print("never"); } print("x"); return core::ok(()); }\n');
+  const run = spawnSync2(process.execPath, ['bin/ruu.js', 'run', f], { encoding: 'utf8' });
+  assert.equal(run.stdout.trim(), 'x', `the program must still run: ${run.stdout}${run.stderr}`);
+  assert.doesNotMatch(run.stderr, /E0236/, `a run must not print a source warning; it printed: ${run.stderr}`);
+  const chk = spawnSync2(process.execPath, ['bin/ruu.js', 'check', f], { encoding: 'utf8' });
+  assert.match(chk.stderr, /E0236/, 'check must still report it - that is where a source warning is read');
+});
+
+test('a compiled artifact prints the program output and no E0236', () => {
+  const f = join(dir, 'built_silent.ruu');
+  writeFileSync(f, 'fn main() -> Result<()> { if 1 == 2 { print("never"); } print("x"); return core::ok(()); }\n');
+  const out = join(dir, 'built_out');
+  const b = spawnSync2(process.execPath, ['bin/ruu.js', 'build', f, '--backend=llvm', `--out=${out}`], { encoding: 'utf8' });
+  assert.equal(b.status, 0, `the build must succeed: ${b.stdout}${b.stderr}`);
+  const r = spawnSync2(join(out, 'program'), [], { encoding: 'utf8' });
+  assert.equal(r.stdout.trim(), 'x', `the artifact must run: ${r.stdout}${r.stderr}`);
+  assert.doesNotMatch(r.stderr, /E0236/, `a compiled artifact must not print a source warning; it printed: ${r.stderr}`);
+});

@@ -27,9 +27,13 @@ fn main() {
 
 - `2:18` is the line and the column of the token the diagnostic is about. `ruu check` prints the
   path before it (`app.ruu:2:18:`); a diagnostic from an imported module names that module's file.
-- `error[E0200]` is the severity and the code. Only `error` stops a build. `warning` is printed and
+- `error[E0200]` is the severity and the code. Only `error` stops a build. A `warning` is printed and
   the program still runs: `E0228` (a binding that is never used) and `E0229` (an expression
-  statement with no effect) are the two the checker reports.
+  statement with no effect) are the two the checker reports. A warning about the source text is
+  printed where the source is read - `ruu check` prints every one and `ruu build` prints them above
+  its artifact - and not by `ruu run`, which prints only the warnings that are about the execution
+  itself (`E0235`, a Result whose failure would be silent) and, at a terminal, one line saying how
+  many source warnings it did not print.
 - The message names the rule, not just the symptom, and usually names the fix.
 - The `|` lines are the source line and a caret under the column. There is one caret, not a span,
   and it points at the token that failed.
