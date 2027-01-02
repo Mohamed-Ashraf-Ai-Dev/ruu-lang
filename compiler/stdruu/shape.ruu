@@ -268,6 +268,20 @@ pub struct Lay {
   pub w: int64,
 }
 
+// HIDE A CODEPOINT ONLY WHEN THE LOADED FACE CANNOT DRAW IT. The hidden list is a BIDI concern - characters
+// with no visual form in the bidi algorithm - and it was consulted as though it were a shaping concern. The
+// five prepended concatenation marks on that list are NOT default-ignorable, and the platform face DRAWS them
+// (U+0605 / U+0890 / U+0891 / U+08E2 are cmap gids 220 / 216 / 213 / 194 there), so hiding them deleted a
+// mark the font had and the number that belongs inside it came out beside nothing - and for U+08E2 the digits
+// fell back to their plain forms, silently undoing the enclosed-number work. A default-ignorable point is
+// always hidden; a prepended mark is hidden only when this face answers .notdef for it, where hiding and
+// drawing the box are the same visible outcome.
+pub fn hidden_for_face(f: &ttf::Font, cp: int64) -> bool {
+  if !bidi::bidi_hidden(cp) { return false; }
+  if !bidi::bidi_prepended(cp) { return true; }
+  return ttf::glyph_id(f, cp) == 0;
+}
+
 fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int64) -> Lay {
   var out: Vec<int64> = Vec::new();   // triples: gid, x_fp, y_fp
   let cps = codepoints(s);
@@ -278,7 +292,7 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
   var hidg: Vec<int64> = Vec::new();
   var i: int64 = 0;
   while i < n {
-    if bidi::bidi_hidden(mc[i as uint64]) { hidg.push(ttf::glyph_id(f, mc[i as uint64])); }
+    if hidden_for_face(f, mc[i as uint64]) { hidg.push(ttf::glyph_id(f, mc[i as uint64])); }
     i += 1;
   }
   let gs = gsub::find_table_at(f.data, f.face, 1196643650);   // 'GSUB'
@@ -327,7 +341,7 @@ fn lay_rtl_raw(f: &ttf::Font, s: string, x_right: int64, y_base: int64, px: int6
       var sub2: Vec<int64> = Vec::new();
       var k = a;
       while k < b {
-        if !bidi::bidi_hidden(mc[k as uint64]) { sub2.push(mc[k as uint64]); }
+        if !hidden_for_face(f, mc[k as uint64]) { sub2.push(mc[k as uint64]); }
         k += 1;
       }
       let shaped2 = run_glyphs(f, sub2);
