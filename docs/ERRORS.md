@@ -900,7 +900,7 @@ Emitted from: `compiler/semantic/ownership.js`
 
 Messages:
 
-- `'...' was already moved`
+- `'...' was already moved...`
 - `'...' was already partially moved`
 - `cannot consume an outer concurrency handle in a repeating loop; create or receive it inside the loop`
 
@@ -1315,7 +1315,7 @@ Messages:
 
 - `channel capacity must be between 1 and 1048576`
 - `channel endpoint is invalid or moved`
-- `join handle is invalid or already joined`
+- `join handle is invalid`
 - `mutex poisoned`
 
 #### `[contract]`
