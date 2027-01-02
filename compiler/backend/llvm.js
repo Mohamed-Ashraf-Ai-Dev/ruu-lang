@@ -4452,6 +4452,17 @@ function resultReturnsFresh(g, fnDecl, depth = 0) {
 
 // Natives that read a bytes block and hand back a VALUE: they cannot carry a pointer out of the block,
 // so a local read only through them may still be freed at scope end.
+//
+// TWO SHAPES HAVE BEEN TRIED AND NEITHER REACHED THIS SET, measured on f454d766 by deleting
+// 'binary::len' from it and rebuilding: `binary::len(binary::from_utf8("hello"))` in argument position,
+// and `let b: bytes = binary::from_utf8("hello"); binary::len(b)`. Both read the same live count as the
+// unedited compiler - 2 blocks / 4,112 B flat over 2,000 passes, allocs 5 -> 2,005 - with the control
+// proved live first, because a syntax error injected into the same file stopped the build. So on those
+// two shapes the free happens by another route and this membership decides nothing.
+// THE MEMBER STAYS. It says what the set is for, and the question is open rather than settled: a shape
+// that would settle it is a bytes local whose only use is through one of these natives AND whose block
+// carries no freshness flag of its own - a bytes that arrived as a parameter or out of a struct field,
+// where the reads-only proof is the only thing that could allow the free.
 const BYTES_PLAIN_READS = new Set(['binary::len', 'binary::get', 'binary::compare', 'binary::equal_ct']);
 
 // Natives that read a string and hand back a NUMBER: the block they read cannot leave the frame
