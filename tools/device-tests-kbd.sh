@@ -35,6 +35,7 @@
 set -uo pipefail
 
 ADB="${ADB:-adb}"
+. "$(dirname "$0")/device-dumpsys-field.sh"
 EXPECT_PKG="dev.ruu.todoapp"
 PKG="${RUU_DEVICE_PACKAGE:-${RUU_PACKAGE:-${PACKAGE:-$EXPECT_PKG}}}"
 ACTIVITY="${RUU_ACTIVITY:-dev.ruu.app0.MainActivity}"
@@ -69,17 +70,38 @@ kbd_req() { # kbd_req <id> <show|hide>: the wrapper's own request file, a new id
 screen_txt() { $ADB shell "run-as $PKG cat files/screen.txt" 2>/dev/null | tr -d '\r' | tail -1; }
 field() { printf '%s\n' "$1" | awk -v n="$2" '{print $n}'; }
 fields() { printf '%s\n' "$1" | wc -w | tr -d ' '; }
-ime_shown() { $ADB shell dumpsys input_method 2>/dev/null | grep -ao 'mInputShown=[a-z]*' | tail -1 | cut -d= -f2; }
+ime_shown() { # the device's own answer, and a FAIL rather than "false" when the field is not in the dump
+  dumpsys_field "the IME state" 'mInputShown=' dumpsys input_method | grep -ao 'mInputShown=[a-z]*' | tail -1 | cut -d= -f2
+}
 shoot() { $ADB exec-out screencap -p > "$SHOTS/$1.png" 2>/dev/null; }
 # A value that changes when the app writes one of its own files. stat -c %Y is seconds since the
 # epoch; the ls fallback is minute-granular, so a difference it reports is proof and a match it
 # reports is not, and the tap step treats the two differently on purpose.
-app_mtime() { # app_mtime <name under files/>
-  local v
-  v=$($ADB shell "run-as $PKG sh -c 'stat -c %Y files/$1 2>/dev/null'" 2>/dev/null | tr -d '\r' | tail -1)
-  case "$v" in ''|*[!0-9]*) : ;; *) echo "S:$v"; return ;; esac
-  v=$($ADB shell "run-as $PKG sh -c 'ls -ln files/$1 2>/dev/null'" 2>/dev/null | tr -d '\r' | tail -1)
-  [ -n "$v" ] && echo "L:$v"
+# THE APP'S FILE, AS CONTENT RATHER THAN AS A TIMESTAMP. A hash answers "did the app rewrite this"
+# at a resolution no filesystem timestamp on Android can promise, and it answers it the same way on
+# every device. ABSENT and UNREADABLE are kept apart on purpose: a file that is not there after a tap
+# the window received is a MEASUREMENT of the app not acting, while a run-as that does not answer is
+# an instrument that could not look, and folding the two together is how a run went green on an
+# assertion that had proved nothing.
+app_state() { # app_state <name under files/>: S:<sha256> | EMPTY | ABSENT | UNREADABLE
+  local v alive
+  v=$($ADB shell "run-as $PKG sh -c 'cat files/$1 2>/dev/null'" 2>/dev/null | tr -d '\r')
+  if [ -n "$v" ]; then printf '%s' "$v" | sha256sum | cut -d' ' -f1 | sed 's/^/S:/'; return; fi
+  alive=$($ADB shell "run-as $PKG sh -c 'ls files/ 2>/dev/null'" 2>/dev/null | tr -d '\r')
+  case "$alive" in
+    '') echo UNREADABLE ;;
+    *) if printf '%s' "$alive" | grep -qx "$1"; then echo EMPTY; else echo ABSENT; fi ;;
+  esac
+}
+
+# A KNOWN FILE BEFORE THE TAP, so the assertion reads a difference rather than a hope. The app reads
+# todos.txt once at startup and the Clear done handler rewrites it from its own list, so a seed
+# written after the launch cannot change the layout - it only guarantees that "unchanged" is a
+# possible answer and that the file exists before the tap. Without it, absent-before and
+# absent-after are the same reading and the tap proves nothing either way.
+seed_todo() {
+  $ADB shell "run-as $PKG sh -c 'printf \"seed\\tdone\\n\" > files/todos.txt'" >/dev/null 2>&1
+  say "TAP    seeded files/todos.txt: $(app_state todos.txt)"
 }
 wait_state() { # wait_state <1|0> <seconds>: wait until the IME is shown (1) or gone (0)
   local want="$1" limit="$2" waited=0 now=""
@@ -243,9 +265,13 @@ fi
 # WHAT THE WRAPPER SAID AT SETUP, read from the device's logcat. No count of inset applications is kept:
 # a full device run at 46cf877e contained ZERO occurrences of the listener's own line in 12.7 MB of
 # evidence, so on this build the count is not observable and a zero would be indistinguishable from a
-# listener that never ran (todo-01MB77TE3ZG43WDWPFVHWVHZR8 carries the finding). The window facts are
-# printed because they are a measurement; the rotation is judged by the surface's shape above.
-grep 'window flags=' "$SHOTS/logcat-ruu.txt" 2>/dev/null | tail -1 | sed 's/^/  /' | while read -r line; do say "$line"; done
+# listener that never ran (todo-01MB77TE3ZG43WDWPFVHWVHZR8 carries the finding). The rotation is judged
+# by the surface's shape above.
+#
+# A 'window flags=' LINE USED TO BE PRINTED HERE AS "THE WINDOW FACTS". No build in this tree ever wrote
+# that string - the emitter guard accepted it only because vendored SDL3 contains the phrase - so the
+# line printed nothing on every run and was read as a measurement that came back empty. A print that
+# claims to be a measurement is worse than no print: no guard covered it.
 # THE MECHANISM THE WRAPPER ACTUALLY USES, ASSERTED. The IME reaches the surface through the read path,
 # whose own line says the value was APPLIED rather than merely read. A build that publishes an IME
 # height and never logs an applied value has the field without the fix; a build that publishes neither
@@ -319,13 +345,14 @@ if [ "$tk" -ge 1 ] 2>/dev/null; then
     # the app drew anything: a pixel test would pass on a clock tick while the button was dead. The
     # app's own write is the observable that only the button produces, so that is what is asserted.
     # The two frames are still captured, because a person reading this later wants to see them.
-    td_before=$(app_mtime todos.txt)
+    seed_todo
+    td_before=$(app_state todos.txt)
     shoot tap-before
     $ADB logcat -c >/dev/null 2>&1
     $ADB shell input tap "$t_dx" "$t_dy" >/dev/null 2>&1
     sleep 4
     $ADB logcat -d -s ruu:I > "$SHOTS/logcat-tap.txt" 2>/dev/null
-    td_after=$(app_mtime todos.txt)
+    td_after=$(app_state todos.txt)
     shoot tap-after
     say "TAP    files/todos.txt before=${td_before:-absent} after=${td_after:-absent}"
     tap_line="input down raw=$t_dx,$t_dy"
@@ -339,24 +366,21 @@ if [ "$tk" -ge 1 ] 2>/dev/null; then
       fail "no touch reached the app's window after input tap: the finger went somewhere else and nothing about the button was measured"
     fi
     case "$td_before|$td_after" in
-      "|") unproven "files/todos.txt could not be read on the device (neither stat nor ls answered), so the app's response to the tap was not measured" ;;
-      "|"*S:*|"|"*L:*) pass "the app acted on the tap: files/todos.txt appeared (${td_after#*:}), which only the Clear done handler does" ;;
-      S:*"|S:"*)
-        if [ "${td_before#S:}" != "${td_after#S:}" ]; then
-          pass "the app acted on the tap: files/todos.txt was rewritten (${td_before#S:} -> ${td_after#S:}), which only the Clear done handler does"
+      *UNREADABLE*)
+        unproven "files/todos.txt could not be read on the device (run-as itself did not answer), so the app's response to the tap was not measured" ;;
+      *)
+        if [ "$td_before" = "$td_after" ]; then
+          if [ "$td_before" = "ABSENT" ]; then
+            fail "the app did not act on the tap: files/todos.txt does not exist after a tap the window received, and the seed written before the tap is gone too. The Clear done handler calls remove_done and then save unconditionally (examples/todo-app/main.ruu), so a tap that hit that button always leaves the file; its absence means the button was not hit, which with the keyboard up is the touch mapping rather than the handler"
+          else
+            fail "the app received the tap at surface ($tcx,$tcy) and did not act on it: files/todos.txt is unchanged (${td_after}). Either the app never maps the finger from surface pixels into its own canvas, which is the second half of this row's defect and leaves every button drawn and dead with the keyboard up, or it lays out at a scale other than the k=$tk origin=($tox,$toy) this script computes from the surface. Both readings are a broken control, and the tap point above says which rect was hit"
+          fi
         else
-          fail "the app received the tap at surface ($tcx,$tcy) and did not act on it: files/todos.txt is unchanged (${td_after#S:}). Either the app never maps the finger from surface pixels into its own canvas, which is the second half of this row's defect and leaves every button drawn and dead with the keyboard up, or it lays out at a scale other than the k=$tk origin=($tox,$toy) this script computes from the surface. Both readings are a broken control, and the tap point above says which rect was hit"
+          pass "the app acted on the tap: files/todos.txt changed (${td_before} -> ${td_after}), which only the Clear done handler does"
         fi ;;
-      L:*"|L:"*)
-        if [ "$td_before" != "$td_after" ]; then
-          pass "the app acted on the tap: files/todos.txt changed"
-        else
-          unproven "the only timestamp this build let this script read has minute granularity and did not move, so the app's response to the tap was not established either way"
-        fi ;;
-      *) unproven "files/todos.txt answered in a form this script does not compare (before=${td_before:-absent} after=${td_after:-absent}), so the app's response to the tap was not measured" ;;
     esac
     if $ADB shell pidof "$PKG" 2>/dev/null | tr -d '\r' | grep -q .; then
-      pass "$PKG was still running after the tap, so the write above belongs to the app and not to a launcher or another window"
+      pass "$PKG was still running after the tap, so the tap did not leave the app for a launcher or another window. This says where the finger went, NOT that anything was written: the line above is the only thing that says whether the app acted"
     else
       fail "$PKG was not running after the tap: the tap left the app, so what it measured was another window"
     fi

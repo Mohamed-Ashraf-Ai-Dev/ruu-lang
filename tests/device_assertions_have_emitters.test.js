@@ -47,6 +47,27 @@ const EXTERNAL = {
     'produced by the device fixture the kit run installs, examples/kit-bench/main.ruu:60, which prints it once the program has loaded and the three mask externs resolved; a fixture under tests/ is a legitimate producer when it is the artifact the device run installs rather than a test asserting its own string, and this sweep does not read tests/',
   'ime applied from read: ime':
     'produced by the wrapper on wrapper/ime-inset-on-main (MainActivity.java:3411, step("ime applied from read: ime=" ...)); main does not carry that path yet, and the branch that needs this string fails when the build publishes no IME height',
+
+  // THE PLATFORM'S OWN STRINGS. Each of these is a field name in a dumpsys, so its meaning belongs to
+  // the image rather than to this tree: a rename turns the count into a zero, and the script reads that
+  // zero as the negative ("the IME was never shown", "the permission was not granted"). They are named
+  // here with the command that produces them and the image they were last seen on, and the assertions
+  // that read them go through tools/device-dumpsys-field.sh, which fails the row when the FIELD is
+  // missing instead of returning a value.
+  'mInputShown':
+    'produced by `adb shell dumpsys input_method` on the device: the mInputShown= field, seen on the API 34 CI image (run 46cf877e, 1 Jan)',
+  'mCurrentFocus':
+    'produced by `adb shell dumpsys window` on the device: the mCurrentFocus= field, seen on the API 34 CI image (run 46cf877e, 1 Jan)',
+  'mResumedActivity':
+    'produced by `adb shell dumpsys activity activities` on the device: the mResumedActivity: field, seen on the API 34 CI image (run 46cf877e, 1 Jan); newer images print topResumedActivity instead, which is why the assertion accepts both',
+  'Active default network':
+    'produced by `adb shell dumpsys connectivity` on the device: the Active default network: field, seen on the API 34 CI image (run 46cf877e, 1 Jan)',
+  'ACCESS_FINE_LOCATION: granted':
+    'produced by `adb shell dumpsys package <pkg>` on the device: the requested-permissions block prints ACCESS_FINE_LOCATION: granted=, seen on the API 34 CI image (run 46cf877e, 1 Jan)',
+  'requested permissions':
+    'produced by `adb shell dumpsys package <pkg>` on the device: the requested permissions: section header, seen on the API 34 CI image (run 46cf877e, 1 Jan). tools/device-tests-biokey.sh prints this block rather than asserting on it',
+  'EV_ABS':
+    'produced by `adb shell getevent -lp` on the device: the kernel ABS capability lines. MEANINGLESS RATHER THAN WRONG - the string really is the kernel\'s, and the ptouch step already treats an empty capture as a capture failure (evdev_live), so do not "fix" this by pointing the count at a tree string',
 };
 
 const SOURCE = /\.(java|kt|ruu|c|h|rs|js|mjs|sh|xml|py|cpp|ll|json)$/;
@@ -60,6 +81,11 @@ function corpus() {
       const p = join(dir, name);
       const rel = p.slice(root.length + 1);
       if (SKIP_DIRS.test(rel)) continue;
+      // A VENDORED TREE IS NOT A PRODUCER. 'window flags=' was accepted for months because
+      // vendor/sdl3/src/video/SDL_video.c contains the phrase, so the guard found a producer in a
+      // third-party library that has nothing to do with the wrapper and the tick went green on a
+      // string the shipped build never writes.
+      if (/(^|\/)vendor(\/|$)/.test(rel)) continue;
       const st = statSync(p);
       if (st.isDirectory()) { if (name !== '.git' && name !== 'node_modules') walk(p); continue; }
       if (!SOURCE.test(name) || BINARY.test(name) || st.size > 3_000_000) continue;
@@ -91,15 +117,32 @@ function quotedSegments(line) {
   return out;
 }
 
-const LOG_SOURCE = /logcat|RLOG|LC1|LC2|ruu_log|ruu-side-logcat|work-logcat|ptouch-logcat|"\$OUT|"\$SHOTS/;
+// AND A DUMPSYS IS A LOG SOURCE. This filter used to name only logcat-shaped sources, so every
+// assertion reading `dumpsys ... | grep` was outside this test by construction: a green tick said
+// nothing about them. Eleven such assertions exist and each one turns a renamed field into a zero
+// that reads as the negative.
+const LOG_SOURCE = /logcat|RLOG|LC1|LC2|ruu_log|ruu-side-logcat|work-logcat|ptouch-logcat|"\$OUT|"\$SHOTS|dumpsys/;
 function countedStrings() {
   const rows = [];
   for (const name of readdirSync(join(root, 'tools')).filter((f) => /^device-tests-.*\.sh$/.test(f)).sort()) {
     const lines = readFileSync(join(root, 'tools', name), 'utf8').split('\n');
     lines.forEach((line, i) => {
       if (line.trimStart().startsWith('#')) return;
-      if (!line.includes('grep') || !LOG_SOURCE.test(line)) return;
+      // A dumpsys_field CALL IS A COUNT, and its second quoted argument is the field the device has to
+      // print. Without this the helper would be a way of hiding a platform string from the guard.
+      const viaHelper = /\bdumpsys_field\b/.test(line) && !line.trimStart().startsWith('dumpsys_field()');
+      if (!viaHelper && (!line.includes('grep') || !LOG_SOURCE.test(line))) return;
       const lits = quotedSegments(line);
+      if (viaHelper) {
+        const lit = lits[1];
+        if (!lit || lit.includes('$')) return;
+        const head = lit.match(/^[A-Za-z][A-Za-z0-9_:. -]{5,}/);
+        if (!head) return;
+        const prefix = head[0].replace(/[ .:-]+$/, '');
+        if (prefix.length < 6) return;
+        rows.push({ where: `tools/${name}:${i + 1}`, prefix });
+        return;
+      }
       for (const lit of lits) {
         if (lit.includes('$') || lit.startsWith('s/') || lit.startsWith('%')) continue;
         const head = lit.match(/^[A-Za-z][A-Za-z0-9_:. -]{5,}/);
