@@ -21074,6 +21074,7 @@ char* ruu_std_crypto_hmac_sha256(const char* kb, const char* mb) {
   if (kn > 64) {
     char* kh = ruu_std_crypto_sha256(kb);
     memcpy(k, crypto_data(kh), 32);
+    ruu_rt_wipe_secret(kh); free(kh);
   } else {
     memcpy(k, (const unsigned char*)kb + 8, (size_t)kn);
   }
@@ -21082,11 +21083,15 @@ char* ruu_std_crypto_hmac_sha256(const char* kb, const char* mb) {
   for (int i = 0; i < 64; i++) id[i] = k[i] ^ 0x36;
   memcpy(id + 64, (const unsigned char*)mb + 8, (size_t)mn);
   char* ih = ruu_std_crypto_sha256(inner);
+  ruu_rt_wipe_secret(inner); free(inner);
   char* outer = crypto_block(64 + 32);
   unsigned char* od = crypto_data(outer);
   for (int i = 0; i < 64; i++) od[i] = k[i] ^ 0x5c;
   memcpy(od + 64, crypto_data(ih), 32);
-  return ruu_std_crypto_sha256(outer);
+  ruu_rt_wipe_secret(ih); free(ih);
+  char* out = ruu_std_crypto_sha256(outer);
+  ruu_rt_wipe_secret(outer); free(outer);
+  return out;
 }
 
 static const uint64_t ARGON2_IV[8] = {
@@ -21868,8 +21873,10 @@ int32_t ruu_std_crypto_ed25519_verify(const char* pkb, const char* msg, const ch
 char* ruu_std_crypto_hkdf_sha256(const char* ikm, const char* salt, const char* info, int64_t len, const char* file, int32_t line, int32_t col) {
   if ((uint64_t)len > 255u * 32u) ruu_rt_trap(file, line, col, "crypto", "HKDF output length out of range");
   const char* s = salt;
-  if (crypto_len(salt) == 0) { s = crypto_block(32); memset(crypto_data(s), 0, 32); }
+  char* zs = NULL;
+  if (crypto_len(salt) == 0) { zs = crypto_block(32); memset(crypto_data(zs), 0, 32); s = zs; }
   char* prk = ruu_std_crypto_hmac_sha256(s, ikm);
+  if (zs) { free(zs); zs = NULL; }
   int64_t in = crypto_len(info);
   char* out = crypto_block(len);
   unsigned char t[32]; int64_t tl = 0, o = 0;
@@ -21884,7 +21891,10 @@ char* ruu_std_crypto_hkdf_sha256(const char* ikm, const char* salt, const char* 
     int64_t take = len - o < 32 ? len - o : 32;
     memcpy(crypto_data(out) + o, t, (size_t)take);
     o += take;
+    ruu_rt_wipe_secret(m); free(m);
+    ruu_rt_wipe_secret(h); free(h);
   }
+  ruu_rt_wipe_secret(prk); free(prk);
   return out;
 }
 #if defined(__wasi__)
