@@ -11,7 +11,13 @@ let entryDir = null;
 export function setEntryDir(dir) { entryDir = dir || null; }
 export function spawnInt64(moduleUrl, entry, input, context = null, kind = 'int64') {
   const state = new SharedArrayBuffer(16 + ERROR_CAPACITY);
-  if(kind==='string'||kind==='bytes'){if(kind==='bytes')input=new Uint8Array(input);}else if(kind!=='int64'&&kind!=='vec_int64')input=transferShared(input,kind);
+  // A TRANSFER COPIES, and for an `owned` payload the copy is the message itself: worker_threads
+  // structured-clones what it posts, so the worker gets its own value and the parent's is untouched -
+  // the same rule ownership.js states for the payload and the same rule the design's fixture checks.
+  // An owned payload is a plain Ruu value (structs, Vecs, strings, int64s), which structured clone
+  // copies; anything it could not copy - a function value, a secret - is refused at the spawn site
+  // in the checker, so a worker never receives half a value.
+  if(kind==='string'||kind==='bytes'){if(kind==='bytes')input=new Uint8Array(input);}else if(kind!=='int64'&&kind!=='vec_int64'&&kind!=='owned')input=transferShared(input,kind);
   const data = {state, moduleUrl, entry, input, context, kind, runtimeUrl:import.meta.url, ruuConcurrent:true, entryDir};
   const worker = new Worker(`
     const {workerData:d}=require('node:worker_threads');
@@ -28,7 +34,7 @@ export function spawnInt64(moduleUrl, entry, input, context = null, kind = 'int6
     (async()=>{
       try {
         runtime=await import(d.runtimeUrl);
-        input=(d.kind==='int64'||d.kind==='string'||d.kind==='bytes'||d.kind==='vec_int64')?d.input:runtime.adoptShared(d.input,d.kind);
+        input=(d.kind==='int64'||d.kind==='string'||d.kind==='bytes'||d.kind==='vec_int64'||d.kind==='owned')?d.input:runtime.adoptShared(d.input,d.kind);
         const m=await import(d.moduleUrl);
         const value=d.context ? await m.runInt64Worker(d.context,d.entry,input) : await m[d.entry](input);
         if(typeof value!=='bigint'||value<-(1n<<63n)||value>=(1n<<63n))throw new Error('worker did not return int64');

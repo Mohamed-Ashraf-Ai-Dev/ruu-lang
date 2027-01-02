@@ -1545,7 +1545,7 @@ export class Ownership {
     // parent's afterwards. Consuming it here would make the design's own fixture - the worker mutates
     // its copy and the parent's Vec is unchanged - impossible to write at all.
     const segs = c.type === 'Path' ? (c.resolvedSegs ?? c.segments) : null;
-    const transferred = !!segs && segs.join('::') === 'concurrent::spawn_vec_int64';
+    const transferred = !!segs && (segs.join('::') === 'concurrent::spawn_vec_int64' || segs.join('::') === 'concurrent::spawn_owned');
     e.args.forEach((a, i) => this.expr(a, !((win && win.has(i)) || (transferred && i === 1))));
     // A callee that stores its reference parameter outlives this frame, so a reference to a value
     // THIS call owns may not be handed to it. The fact is per callee and computed to a fixed point,
