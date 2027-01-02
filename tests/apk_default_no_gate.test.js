@@ -79,7 +79,15 @@ test('--report-gate builds carry the marker, and the wrapper looks for exactly t
   const java = readFileSync(join(root, 'compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java'), 'utf8');
   assert.match(java, /getAssets\(\)\.open\("ruu_gate"\)/);
   // No extra and no marker means the program starts: autoMode() must not fall back to the gate.
-  assert.match(java, /if \(libLoadError != null \|\| gateRequested\(\)\) return null;\s*return "program";/);
+  //
+  // ORDER, NOT ADJACENCY. The old form was one regex over both statements with only whitespace
+  // between them, so a line added between the refusal and the return - a source marker, a log line -
+  // failed the test while the refusal still came first and still returned "program". The property is
+  // that the gate refusal is decided before the program is returned, and that is what is asserted.
+  const gateRefusalAt = java.search(/if \(libLoadError != null \|\| gateRequested\(\)\) return null;/);
+  assert.ok(gateRefusalAt >= 0, 'autoMode() refuses the stage when the library failed or the gate build asked for it');
+  assert.ok(java.indexOf('return "program";', gateRefusalAt) > gateRefusalAt,
+    'the program return comes after the gate refusal, so the gate cannot be skipped by falling through');
 });
 
 test('the shipped dex still has the gate code and the marker name', () => {

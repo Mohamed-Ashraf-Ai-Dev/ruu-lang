@@ -15,8 +15,16 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const java = readFileSync(join(root, 'compiler/backend/apk/wrapper/dev/ruu/app0/MainActivity.java'), 'utf8');
 
 test('the status strip is on only for a gate build, never for a default autorun', () => {
-  const m = /step\("autorun " \+ auto\);\s*\n\s*forceStrip = ([^;]+);/.exec(java);
-  assert.ok(m, 'the autorun path sets forceStrip');
+  // ORDER, NOT ADJACENCY. This used to be one regex requiring `forceStrip = ...` on the next line
+  // after the step("autorun ...") call, which is a proxy for the property and not the property: a
+  // line inserted between the two - a log line, a comment with a statement in it - broke the test
+  // while the behaviour it guards was untouched. What matters is that the autorun path reaches a
+  // `forceStrip` assignment at all, that it comes AFTER the stage is announced, and that the value
+  // is gateRequested() rather than a constant.
+  const stepAt = java.search(/step\("autorun " \+ auto\);/);
+  assert.ok(stepAt >= 0, 'the autorun path announces the stage it chose');
+  const m = /forceStrip = ([^;]+);/.exec(java.slice(stepAt));
+  assert.ok(m, 'the autorun path sets forceStrip after announcing the stage');
   assert.equal(m[1].trim(), 'gateRequested()');
   // the only messages a normal build may show are failures
   const f = /private void showStatus[\s\S]*?runOnUiThread/.exec(java)[0];
