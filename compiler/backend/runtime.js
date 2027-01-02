@@ -3551,7 +3551,7 @@ const osNatives = {
   // there is the error, not a guess.
   'os::cwd': safeNative(() => {
     const p = globalThis.process;
-    if (!p || typeof p.cwd !== 'function') return errRes('os::no_cwd', 'this build has no working directory');
+    if (!p || typeof p.cwd !== 'function') return errRes('os::no_cwd', 'this host has no working directory');
     try {
       return okRes(p.cwd());
     } catch (e) {
