@@ -4,7 +4,7 @@
 // uses, so a bare local run and CI run the same programs. Null only when there is no zig, and the
 // caller's skip then says so. -mcpu=baseline matches the CI recipe: a host-native object would
 // not run on a different machine.
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -24,10 +24,46 @@ export function shimKey(rootDir) {
   return h.digest('hex').slice(0, 16);
 }
 
+// THE SHIM NAMES ITSELF. An environment variable that substitutes a prebuilt native library for the
+// one in the tree is a memory, like a remote-tracking ref or a head quoted from a message - and until
+// this line existed nothing in a measurement said which library it had measured. alpha_blend_unit was
+// RED locally on main and on the branch while CI on the same tree was GREEN, because RUU_SHIMENV
+// pointed at a libshimenv.a built before the 25 Dec blend_row.h coverage change; the lane had to be
+// red in two places at once before the contradiction surfaced, and every local pixel number taken
+// while that variable was set is indistinguishable after the fact from a good one.
+let announced = false;
+function announce(identity, envPath) {
+  if (announced) return;
+  announced = true;
+  console.log(`RUU-SHIM: ${identity.source} ${identity.path} sha256=${identity.sha256}`);
+  if (!envPath) return;
+  // THE WARNING IS FOR THE PERSON WHO SET IT AND FORGOT. A substituted library is only dangerous when
+  // nobody remembers it is there, so the warning compares its mtime with the newest source it shadows
+  // and says so in one line rather than leaving a reader to work it out from a red test.
+  let newest = 0, newestFile = '';
+  for (const rel of ['fb/shim_env.c', ...SHIM_HEADERS]) {
+    try {
+      const t = statSync(join(root, rel)).mtimeMs;
+      if (t > newest) { newest = t; newestFile = rel; }
+    } catch { /* a missing source is the caller's problem, not this line's */ }
+  }
+  const stale = newest > identity.mtimeMs;
+  console.log(`RUU-SHIM: WARNING RUU_SHIMENV is set, so this run measures ${envPath} and not the tree: `
+    + `the library is ${stale ? 'OLDER' : 'newer'} than ${newestFile} `
+    + `(${new Date(identity.mtimeMs).toISOString()} against ${new Date(newest).toISOString()}). `
+    + `Unset it to measure the tree.`);
+}
+
+export function shimIdentity(file) {
+  const st = statSync(file);
+  const sha256 = createHash('sha256').update(readFileSync(file)).digest('hex').slice(0, 16);
+  return { path: file, sha256, mtimeMs: st.mtimeMs, source: process.env.RUU_SHIMENV === file ? 'RUU_SHIMENV' : 'built from tree' };
+}
+
 let cached;
 export function hostShim() {
   const env = process.env.RUU_SHIMENV;
-  if (env && existsSync(env)) return env;
+  if (env && existsSync(env)) { announce(shimIdentity(env), env); return env; }
   if (cached !== undefined) return cached;
   let zig = process.env.RUU_ZIG;
   if (!zig) { try { zig = llvmInternals.findZig(); } catch { zig = null; } }
@@ -47,5 +83,6 @@ export function hostShim() {
     const r = spawnSync(zig, ['cc', '-O2', '-mcpu=baseline', '-c', src, '-o', o], { encoding: 'utf8' });
     if (r.status !== 0) throw new Error(`cannot build fb/shim_env.c: ${r.stderr}`);
   }
+  announce(shimIdentity(o), null);
   return (cached = o);
 }
