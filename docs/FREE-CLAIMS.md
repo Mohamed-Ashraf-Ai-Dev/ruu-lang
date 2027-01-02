@@ -6,7 +6,7 @@ the end of a statement is freed instead of stranded", it was true of a let bindi
 as a statement about every path - so a Result in a loop leaked 1.00 block / 16.0 B a call for as long
 as nobody asked the question. This file asks it of every such line.
 
-**Tree: 2894b4a0** (`2894b4a02d8abba08f617e9511d2a22f9fdefbeb`), `compiler/backend/llvm.js`, 26264
+**Tree: 2894b4a0** (`2894b4a02d8abba08f617e9511d2a22f9fdefbeb`), `compiler/backend/llvm.js`, 26264 <!-- not-on-main: 2894b4a02d8abba08f617e9511d2a22f9fdefbeb the measured tree for the rows below, as a full sha; a branch commit, not a landed change --> <!-- not-on-main: 2894b4a0 the measured tree for the rows below, as a short sha; a branch commit, not a landed change -->
 lines. Every line number below is a line on that tree. 0016's net edits all sit past line 22490, so
 none of these numbers move when it lands.
 
@@ -68,7 +68,7 @@ unfalsifiable, and each one carries the fixture that would settle it.
 
 - **L12367 WRONG** - the expression-statement path (a call result dropped at the end of a statement), plus the let-binding path it was read as covering
   claim: "instead of cloning it, and a value dropped at the end of a statement is freed instead of"
-  only path? NO. On 2894b4a0 a loop calling core::ok still reads 1.00 block / 16.0 B a call (0009's measurement, reproduced there); the sentence is true of the let binding only. Fixed for aggregate call returns by 0009, which is LOCAL STACK ONLY and not on main.
+  only path? NO. On 2894b4a0 a loop calling core::ok still reads 1.00 block / 16.0 B a call (0009's measurement, reproduced there); the sentence is true of the let binding only. Fixed for aggregate call returns by 0009, which is LOCAL STACK ONLY and not on main. <!-- not-on-main: 2894b4a0 the measured tree for the rows below, as a short sha; a branch commit, not a landed change -->
 - **L2391 SOUND** - the block that binds a call result
   claim: "Site 2: a struct value that arrives as a call result, freed at the end of the block that binds"
   only path? NO. Names its path ("the end of the block that binds it") and states the proof freshStructReturn requires. Silent about a call result consumed by `match`, which still reads 1.00 block / 16.0 B (gate row result-call-match).
@@ -203,7 +203,7 @@ unfalsifiable, and each one carries the fixture that would settle it.
   only path? NO. The bare-local and unused-name checks below are the sentence's implementation.
 - **L2355 SOUND** - a tuple arriving as a path in a struct field
   claim: "as a path is a borrowed pointer into a block a binding still owns, so it is NOT freed here -"
-  only path? NO. The TupleLit-only branch below is the sentence's implementation; its cited number (1.00 block at edc66974) names no fixture.
+  only path? NO. The TupleLit-only branch below is the sentence's implementation; its cited number (1.00 block at edc66974) names no fixture. <!-- not-on-main: edc66974 a branch merge; the same tree is on main at f980122e -->
 - **L2364 SOUND** - the single predicate behind the string-field veto and free
   claim: "free, so a field can never be freed by a rule that would not have allowed the write."
   only path? NO. assignedOwnedStringField decides both, as stated.
@@ -409,7 +409,7 @@ unfalsifiable, and each one carries the fixture that would settle it.
 ## What the map found
 
 - **Two WRONG claims, both about a call result.** L12367 (the `core::ok` comment) and L10740 (a
-  match on a call's Result) describe a block being freed that, on 2894b4a0, is not freed when the
+  match on a call's Result) describe a block being freed that, on 2894b4a0, is not freed when the <!-- not-on-main: 2894b4a0 the measured tree for the rows below, as a short sha; a branch commit, not a landed change -->
   call builds it. Both are fixed on a local stack (0009 and 0010) and **neither fix is on main**.
   Until those land, main still leaks 1.00 block / 16.0 B a call on both shapes.
 - **Nine UNKNOWN, and five of them are the same shape:** "frees it on every exit" (L6560, L13415),

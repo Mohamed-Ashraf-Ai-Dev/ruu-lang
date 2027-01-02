@@ -220,7 +220,7 @@ Three rules keep that from becoming a place to hide:
 1. **Stage by path, never by everything.** `git add -A` stages whatever is in the working tree,
    including files a tool wrote while you were working and files that belong to another branch. Two
    pull requests here have been contaminated by it ten days apart, in different lanes: the second was
-   9bd829ed, where a workflow file written for its own PR and a `leak-gate-llvm.json` from a local
+   188acfec, where a workflow file written for its own PR and a `leak-gate-llvm.json` from a local
    run went into a leak-gate commit with `git add -A`, and that commit started a run named
    arabic-device against a branch that has nothing to do with Arabic. Both files were removed in the
    next commit, and the run they started could only confuse the contexts on that pull request.
