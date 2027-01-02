@@ -56,3 +56,7 @@ examples/android-llm/assets/
 
 # the site builder writes <project>/dist; a build is published by .github/workflows/pages.yml, not committed
 examples/site/*/dist/
+
+# Python bytecode
+__pycache__/
+*.pyc
