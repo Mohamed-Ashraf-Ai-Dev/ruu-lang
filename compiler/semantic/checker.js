@@ -291,6 +291,15 @@ export class Checker {
     const scope = this.scopes.pop();
     if (!scope) return;
     for (const [name, b] of scope) {
+      // A JOIN HANDLE IS MUST-USE. Dropping one abandons a thread nobody can wait for and hides the
+      // failure of the work it was running, which is the same silent failure E0235 refuses for a
+      // Result - so this is an error rather than a warning, and it fires whether or not the binding
+      // was otherwise read. It is checked here, before the unused-binding rule, because a handle that
+      // was read but never joined is the case that matters.
+      if (b.ty?.k === 'named' && b.ty.name === 'JoinInt64' && !b.joined && b.node && b.node.type === 'Let') {
+        this.err('E0800', `'${name}' is a join handle and is never joined: call concurrent::join_int64(${name}) where its work ends, so the thread is waited for and its failure is not lost`, b.node);
+        continue;
+      }
       if (b.used || !b.node || b.node.type !== 'Let') continue;
       // A leading underscore is the way to say the binding is deliberately unused.
       if (name.startsWith('_')) continue;
@@ -319,7 +328,7 @@ export class Checker {
   declare(name, type, mutable, n, shield = false) {
     const top = this.scopes[this.scopes.length - 1];
     if (top.has(name)) this.err('E0102', `'${name}' is already declared in this scope`, n);
-    top.set(name, { ty: type, mutable, shield, node: n ?? null, used: false });
+    top.set(name, { ty: type, mutable, shield, node: n ?? null, used: false, joined: false });
   }
 
   // ---- shield: no silent copies of sensitive values ----
@@ -3198,6 +3207,14 @@ export class Checker {
       if(e.args.length!==1){for(const a of e.args)this.expr(a,null);return this.err('E0800','join_int64 takes one owned JoinInt64 handle',e);}
       const ht=this.expr(e.args[0],handle);
       if(!this.fits(ht,handle))this.mismatch(handle,ht,e.args[0]);
+      // A JOIN IS THE USE THAT SATISFIES THE HANDLE. Recorded on the binding so the scope's own
+      // check can tell a handle that was joined from one that was dropped on the floor; the check
+      // is in pop(), next to the unused-binding rule it is a stronger form of.
+      const a0 = e.args[0]?.type === 'Paren' ? e.args[0].expr : e.args[0];
+      if (a0?.type === 'Path' && a0.segments?.length === 1) {
+        const b = this.lookup(a0.segments[0]);
+        if (b) b.joined = true;
+      }
       return integer;
     }
     for(const a of e.args)this.expr(a,null);

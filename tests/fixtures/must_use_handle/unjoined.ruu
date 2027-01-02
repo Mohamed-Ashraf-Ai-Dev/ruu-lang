@@ -1,0 +1,5 @@
+fn work(n: int64) -> int64 { return n + 1; }
+fn main() {
+  let h = concurrent::spawn_int64(work, 1);
+  print("dropped");
+}
