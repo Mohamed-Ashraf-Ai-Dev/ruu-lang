@@ -275,6 +275,14 @@ if (doc) {
     const answerNoneNames = answerNoneRows.length ? ` (echo-only, named in the table: ${answerNoneRows.map((r) => r.shape).join(', ')})` : '';
     if (!answerMoved.length) ok('every declared answer is the answer its fixture printed', `${answerDeclared.length} of ${nativeRows.length} llvm rows declare one; the other ${nativeRows.length - answerDeclared.length} make a count-only claim${answerNoneNames}`);
     else fail('every declared answer is the answer its fixture printed', `the row and its fixture disagree: ${answerMoved.map((r) => `${r.shape}: printed "${r.answerActual}" at n=${r.rowN}, declares "${r.answerExpected}"`).join('; ')}`);
+    // THE OTHER SIDE OF A DECLARED TOTAL. A cap reds a total that grows; without this, a total that
+    // FALLS - the chunk starting to be freed, or the fixture quietly ceasing to take nodes - was a
+    // green with a smaller number in it. The floor is judged by the shared verdict, so this file does
+    // not re-derive the comparison; it counts and names the rows the judge reds.
+    const underTotal = nativeRows.filter((r) => String(verdictOf(r)).startsWith('UNDER ITS DECLARED TOTAL'));
+    const floorTotalRows = nativeRows.filter((r) => (ROW_OF.get(r.shape) || {}).floorBytes != null);
+    if (!underTotal.length) ok('no row under the total it declares', `every row that declares a floor on its total is at or above it (${floorTotalRows.length} of ${nativeRows.length} llvm rows declare one)`);
+    else fail('no row under the total it declares', `under the total they declare: ${underTotal.map((r) => `${r.shape} ${r.boundedBytes ?? 'NOT MEASURED'} B at n=${r.boundedAt ?? r.atN} against floor ${(ROW_OF.get(r.shape) || {}).floorBytes} B`).join(', ')} - a declared total that falls is a fix landing or a shape that stopped running, and either way a person moves the row with a reason that names the commit`);
     if (!overCap.length) ok('no row over the total it declares', 'every row that declares a cap is at or under it');
     else fail('no row over the total it declares', `over the total they declare: ${overCap.map((r) => `${r.shape} ${r.boundedBytes ?? 'NOT MEASURED'} B at n=${r.boundedAt ?? r.atN} against cap ${r.capBytes} B`).join(', ')}`);
     if (!freedLeaks.length) ok('no program red', 'every row the table says frees reports the same [blocks, bytes] at n and 2n');
@@ -332,7 +340,7 @@ if (doc) {
     // "nothing grew" and reads as "nothing found" - while the five counts that are the verdict sat
     // three lines up. The witness lines are diagnostics; they now come first, and the verdict is the
     // last thing printed before the PASSED/FAILED line, which carries no number at all.
-    console.log(`verdict: ${freedLeaks.length} program red, ${answerMoved.length} answer moved (${answerDeclared.length} of ${nativeRows.length} rows declare an answer), ${staleDecl.length} stale declaration, ${ceilBreach.length} ceiling breached (${ceilingRows.length} of ${nativeRows.length} rows carry a ceiling), ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
+    console.log(`verdict: ${freedLeaks.length} program red, ${answerMoved.length} answer moved (${answerDeclared.length} of ${nativeRows.length} rows declare an answer), ${staleDecl.length} stale declaration, ${underTotal.length} under its total, ${ceilBreach.length} ceiling breached (${ceilingRows.length} of ${nativeRows.length} rows carry a ceiling), ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
   }
 }
 

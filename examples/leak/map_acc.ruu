@@ -1,0 +1,29 @@
+// BUILD WITH --cap=args. The fixture reads os::args; without the capability it exits at that call.
+//
+// THE THIRD FIXTURE OF THE MAP-ARENA FAMILY, AND THE ONLY ONE THAT ASSERTS A VALUE. map_newval.ruu and
+// map_sameval.ruu pin what the arena allocates; this one reads map_len back through a clone on every
+// pass and accumulates it, so a broken arena - a lost node, a node counted twice, a chunk boundary that
+// wraps - prints a WRONG TOTAL rather than only leaking a chunk. The counter cannot see a wrong value:
+// the bytes would be identical. That is the whole reason this fixture exists next to the other two, and
+// it is an instance of todo-01M9G8AJZWR3Q6SSFWWGXPV9B2 rather than a new idea.
+//
+// THE CLONE COSTS 8 B A PASS, measured: collections::map_len(core::clone(&m)) allocates a small block
+// per call, so this fixture's pair at n and 2n is NOT flat the way the fresh-path row is. That is
+// declared in the row rather than removed from the fixture, because removing it would remove the read
+// the fixture is for. The value is the point; the 8 B is the price of asking.
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var m = collections::map_new();
+  var i: int64 = 0;
+  var acc: int64 = 0;
+  while i < n {
+    m = collections::map_set(m, "k", i);
+    acc = acc + (collections::map_len(core::clone(&m)) as int64);
+    i += 1;
+  }
+  let last = collections::map_get(core::clone(&m), "k") ?? -1;
+  print("acc {acc} len {collections::map_len(core::clone(&m))} last {last}");
+  print("done map-acc {n}");
+  return core::ok(());
+}

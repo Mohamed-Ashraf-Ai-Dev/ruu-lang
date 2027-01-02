@@ -50,13 +50,22 @@ export const allocatedSomething = (r) =>
 // drifted once already.
 export function capVerdict(r, floors = {}) {
   const cap = floors.capBytes ?? r.capBytes;
-  if (typeof cap !== 'number') return null;
+  // A DECLARED TOTAL HAS TWO SIDES, AND THIS HAD ONE UNTIL 2 JAN. capBytes reds a total that grows; a
+  // total that FALLS - a chunk that started being freed, a fixture that stopped taking nodes - passed
+  // the cap in silence, which is the same hole a rate row would have with a floor and no ceiling. The
+  // map arena chunk's rows carry both, and the number is the same on each side: the cap IS the
+  // measurement, so any movement in either direction is a red.
+  const floorB = floors.floorBytes ?? r.floorBytes;
+  if (typeof cap !== 'number' && typeof floorB !== 'number') return null;
   const atN = floors.atN ?? r.atN ?? r.rowN;
   if (typeof r.boundedBytes !== 'number') {
-    return `CAP NOT MEASURED (the row declares ${cap} B at n=${atN} and no total was read: a cap nobody measured is not a pass)`;
+    return `CAP NOT MEASURED (the row declares ${cap ?? floorB} B at n=${atN} and no total was read: a cap nobody measured is not a pass)`;
   }
-  if (r.boundedBytes > cap) {
+  if (typeof cap === 'number' && r.boundedBytes > cap) {
     return `LEAK OVER ITS CAP (${r.boundedBytes} B at n=${r.boundedAt ?? atN}, cap ${cap} B)`;
+  }
+  if (typeof floorB === 'number' && r.boundedBytes < floorB) {
+    return `UNDER ITS DECLARED TOTAL (${r.boundedBytes} B at n=${r.boundedAt ?? atN}, declared at least ${floorB} B) - the shape no longer allocates what it declares: a total that falls is a fix landing or a shape that stopped running, and either way a person moves the row in tools/leak/shapes.mjs with a reason that names the commit`;
   }
   return null;
 }
@@ -133,8 +142,12 @@ export function judge(r, floors = {}) {
     return 'zero';
   }
   if (r.kind === 'bounded') {
+    // THE BAND IS NAMED WHEN THE ROW DECLARES ONE. A row that pins a total on both sides is a row
+    // where any movement is a red, so its line says so: "declared 1,642,636..1,642,636 B" reads as
+    // the exact number it is, and a reader can see that the row is not a cap with slack under it.
+    const band = typeof r.floorBytes === 'number' ? `declared ${r.floorBytes}..${r.capBytes} B` : `cap ${r.capBytes} B`;
     return typeof r.boundedBytes === 'number' && r.boundedBytes <= r.capBytes
-      ? `bounded, declared (${r.boundedBytes} B at n=${r.boundedAt}, cap ${r.capBytes} B)`
+      ? `bounded, declared (${r.boundedBytes} B at n=${r.boundedAt}, ${band})`
       : `LEAK OVER ITS CAP (${r.boundedBytes} B at n=${r.boundedAt}, cap ${r.capBytes} B)`;
   }
   // A CEILING IS THE OTHER DIRECTION AND A DIFFERENT DEFECT. A floor holds a declared leak: under it,

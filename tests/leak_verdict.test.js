@@ -36,6 +36,28 @@ const freedOverCap = {
   capBytes: 4262, atN: 10000, boundedBytes: 4350, boundedAt: 10000,
 };
 
+// THE OTHER SIDE OF A DECLARED TOTAL, added 2 Jan with the map arena chunk's rows. Until then a row
+// could declare a cap and only ever be red for growing: a total that FALLS - the chunk starting to be
+// freed, or the fixture quietly ceasing to take nodes - passed the cap with a smaller number in it.
+// floorBytes is the same number as the cap on these rows, because the cap IS the measurement.
+const chunkUnderFloor = {
+  kind: 'bounded', expect: 'leak', rowN: 66000, blocksPer: 0, bytesPer: 0, allocsPer: 1,
+  floorBytes: 4788364, capBytes: 4788364, atN: 66000, boundedBytes: 3215500, boundedAt: 66000,
+};
+
+test('a declared total that falls under its floor is a red, not a smaller cap', () => {
+  const verdict = judge(chunkUnderFloor);
+  assert.match(verdict, /^UNDER ITS DECLARED TOTAL/);
+  assert.match(verdict, /3215500 B at n=66000/);
+  assert.match(verdict, /declared at least 4788364 B/);
+});
+
+test('a declared total exactly on its floor and cap is declared, and names the band', () => {
+  const verdict = judge({ ...chunkUnderFloor, boundedBytes: 4788364 });
+  assert.match(verdict, /^bounded, declared/);
+  assert.match(verdict, /declared 4788364\.\.4788364 B/);
+});
+
 test('a freed row over the total it declares is a cap breach, not a zero', () => {
   const verdict = judge(freedOverCap);
   assert.match(verdict, /^LEAK OVER ITS CAP/, `expected a cap breach, got: ${verdict}`);
