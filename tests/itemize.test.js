@@ -34,7 +34,11 @@ test('itemization puts each character in the font that has it', { skip: !zig ? '
     copyFileSync(join(repo, 'compiler/stdruu/ttf.ruu'), join(d, 'ttf.ruu'));
     for (const f of ['font_plex.ruu', 'font_data.ruu']) copyFileSync(join(repo, 'examples/kit-demo', f), join(d, f));
     copyFileSync(join(repo, 'compiler/stdruu/paths.ruu'), join(d, 'paths.ruu'));
-    copyFileSync(join(repo, 'engine/gpu/gfx.llvm.ruu'), join(d, 'gfx.llvm.ruu'));
+    // gfx is backend-neutral now: it imports gfx_seam, and the seam ships one file per backend.
+    // Copying gfx.ruu alone left the scratch module dir with a module that imports a file that is
+    // not there, which is how this test went red on the seam split.
+    copyFileSync(join(repo, 'engine/gpu/gfx.ruu'), join(d, 'gfx.ruu'));
+    for (const f of ['gfx_seam.llvm.ruu', 'gfx_seam.wasm.ruu', 'gfx_seam.js.ruu']) copyFileSync(join(repo, 'engine/gpu', f), join(d, f));
     copyFileSync(join(repo, 'compiler/stdruu/itemize.ruu'), join(d, 'itemize.ruu'));
     copyFileSync(join(repo, 'tests/itemize/mixed.ruu'), join(d, 'prog.ruu'));
     writeFileSync(join(d, 'ruu.json'), JSON.stringify({ name: 'itemize_fixture', version: '0.1.0', entry: 'prog.ruu' }));
@@ -95,7 +99,11 @@ test('the kit draws Arabic in the fallback face and Latin exactly as before', { 
       'liga_data.ruu', 'gsub.ruu', 'joining_data.ruu', 'bidi.ruu', 'shapedraw.ruu', 'ttfpath.ruu']) copyFileSync(join(repo, 'compiler/stdruu', f), join(d, f));
     for (const f of ['font_plex.ruu', 'font_data.ruu']) copyFileSync(join(repo, 'examples/kit-demo', f), join(d, f));
     copyFileSync(join(repo, 'compiler/stdruu/paths.ruu'), join(d, 'paths.ruu'));
-    copyFileSync(join(repo, 'engine/gpu/gfx.llvm.ruu'), join(d, 'gfx.llvm.ruu'));
+    // gfx is backend-neutral now: it imports gfx_seam, and the seam ships one file per backend.
+    // Copying gfx.ruu alone left the scratch module dir with a module that imports a file that is
+    // not there, which is how this test went red on the seam split.
+    copyFileSync(join(repo, 'engine/gpu/gfx.ruu'), join(d, 'gfx.ruu'));
+    for (const f of ['gfx_seam.llvm.ruu', 'gfx_seam.wasm.ruu', 'gfx_seam.js.ruu']) copyFileSync(join(repo, 'engine/gpu', f), join(d, f));
     for (const f of ['kit.ruu', 'kittext.ruu', 'kitfont.ruu', 'itemize.ruu']) copyFileSync(join(repo, 'compiler/stdruu', f), join(d, f));
     copyFileSync(join(repo, 'tests/itemize/chain_draw.ruu'), join(d, 'prog.ruu'));
     writeFileSync(join(d, 'ruu.json'), JSON.stringify({ name: 'chain_draw_fixture', version: '0.1.0', entry: 'prog.ruu' }));

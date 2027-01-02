@@ -1,0 +1,10 @@
+// THE ADDRESS SHAPE. At 2b926aaf0 this compiled and printed an address on llvm
+// (`read 140150935909952` in the measurement) where the interpreter printed `read 7`: make()
+// returned a Holder whose field pointed at keep's by-value parameter, and keep returned it.
+// The return-site rule refused the borrow written HERE (`return Holder { p: &p }`) and could not
+// see the same reference coming back out of a callee. It is refused now.
+struct P { n: int64 }
+struct Holder { p: &P }
+fn make(p: &P) -> Holder { return Holder { p }; }
+fn keep(p: P) -> Holder { return make(&p); }
+fn main() -> Result<()> { let x = P { n: 7 }; let h = keep(x); print("read {h.p.n}"); return core::ok(()); }

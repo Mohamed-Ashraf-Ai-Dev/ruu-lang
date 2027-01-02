@@ -119,9 +119,34 @@ apk_for() {                        # apk_for <package> -> path, or nothing
   return 1
 }
 
-apk_or_fail() {                    # apk_or_fail <stage> <package> -> path, or 1 having said why
-  local apk
-  if apk=$(apk_for "$2") && [ -n "$apk" ]; then printf '%s\n' "$apk"; return 0; fi
+# THE REQUESTED APP, SEARCHED WHERE THE WORKFLOW BUILDS IT. out/app exists so a requested build cannot
+# collide with a demo's APK, and then apk_for looked in out/ first anyway, so a requested app whose
+# package matches a demo's was never the APK that got installed. Run 53169083562 is what that costs:
+# app_entry=examples/kit-demo-ar/kitdemo.ruu, app_package=dev.ruu.kitdemo, the requested build in
+# out/app, and the stage installed out/dev.ruu.kitdemo-debug.apk - the demo's gated APK - launched it
+# into its report gate and recorded "app.png is a usable frame of dev.ruu.kitdemo". The picture was of
+# the gate, the app in it was the wrong one, and both the package check and png_ok passed.
+apk_for_requested() {              # apk_for_requested <package> -> path, or nothing
+  local pkg=$1 apk a
+  for apk in "out/app/$pkg-debug.apk" "out/app/$pkg.apk" out/app/"$pkg"-*.apk; do
+    [ -f "$apk" ] && { printf '%s\n' "$apk"; return 0; }
+  done
+  for a in out/app/*.apk; do
+    [ -f "$a" ] || continue
+    if [ "$(apk_package "$a")" = "$pkg" ]; then printf '%s\n' "$a"; return 0; fi
+  done
+  # A dispatch that names no entry builds nothing in out/app; fall back to the ordinary search so a
+  # run with no requested app behaves exactly as it did before this function existed.
+  apk_for "$pkg"
+}
+
+apk_or_fail() {                    # apk_or_fail <stage> <package> [requested] -> path, or 1 having said why
+  local apk finder=apk_for
+  # THE APP STAGE ASKS FOR THE REQUESTED BUILD FIRST. apk_for searches out/ before out/app, which is
+  # right for the demo stages and wrong for the one stage whose subject is the requested app: when the
+  # requested app shares a package name with a demo, the demo's APK is what a plain search finds.
+  [ "${3:-}" = requested ] && finder=apk_for_requested
+  if apk=$("$finder" "$2") && [ -n "$apk" ]; then printf '%s\n' "$apk"; return 0; fi
   echo "::error::no APK for the $1 stage (package $2) in out/: nothing there carries that package under any name" | tee -a "$SHOTS/taps.txt"
   # What it saw, so the message cannot be false the way "the image stage did not run" was.
   { echo "out/ holds:"; ls -l out 2>/dev/null | sed 's/^/  /'; } | tee -a "$SHOTS/taps.txt"
@@ -1005,7 +1030,7 @@ app_stage() {
     return 1
   fi
   local apk
-  apk=$(apk_or_fail app "$pkg") || return 1
+  apk=$(apk_or_fail app "$pkg" requested) || return 1
   install_strict "$apk" "$pkg" || return 1
   launch "$pkg"
   local pid
@@ -1018,10 +1043,40 @@ app_stage() {
   # The frame has to be on the screen before the capture: an app that has not drawn yet screenshots
   # as a blank surface.
   sleep "${RUU_APP_WAIT:-8}"
+  # THE REPORT GATE IS A SCREEN AND NOT A PICTURE OF THE APP. A build with --report-gate opens on
+  # three buttons and waits for a tap; run 53169083562 photographed exactly that, and png_ok called
+  # it "a usable frame of dev.ruu.kitdemo" because a gate is neither empty nor a solid colour. Tap
+  # the button that starts the program, the same one a person would press, and then capture.
+  local glog
+  glog=$(wrapper_log "$pkg" 2>/dev/null || true)
+  if printf '%s\n' "$glog" | grep -q 'report gate shown, waiting for a tap'; then
+    echo "app: $pkg opened on the report gate; tapping \"Run the program\" before the capture" | tee -a "$SHOTS/taps.txt"
+    tap_label "Run the program" || echo "::warning::the \"Run the program\" tap did not land; the check below decides whether the capture is usable" | tee -a "$SHOTS/taps.txt"
+    sleep 3
+  fi
   shoot "$pkg" app.png 0
   if ! python3 tools/png_ok.py "$SHOTS/app.png"; then
     echo "::error::no usable screenshot of $pkg (package $pkg, pid $pid): $SHOTS/app.png is missing, empty, unreadable or a solid frame" | tee -a "$SHOTS/taps.txt"
     dump_state "$pkg" app-fail
+    return 1
+  fi
+  # AND THE CAPTURE IS REFUSED WHEN THE GATE IS WHAT IT CAUGHT, in the gate's own words. A frame
+  # that is neither empty nor solid passes png_ok whether it shows the app or the screen in front of
+  # it, so the log has to say which: the wrapper prints "report gate shown, waiting for a tap" when
+  # it is holding the program back, and it prints "native returned; drawing" when the program has
+  # the frame. Both are quoted in the failure so the next reader sees the evidence and not a verdict.
+  # THE ORDER IS THE TEST, NOT THE PRESENCE. A log that spans two launches carries the previous
+  # program's "native returned; drawing" above this launch's gate line, so asking whether the program
+  # line exists answers yes on the very capture this refuses - the motivating case did not trip the
+  # first version of this check, and it is written against the real log from run 53169083562, which
+  # holds both. What decides it is which line came LAST: a gate line after every program line means
+  # the frame on screen is the gate.
+  glog=$(wrapper_log "$pkg" 2>/dev/null || true)
+  glast=$(printf '%s\n' "$glog" | grep -n 'report gate shown, waiting for a tap' | tail -1 | cut -d: -f1)
+  plast=$(printf '%s\n' "$glog" | grep -nE 'native returned; drawing|stage program started|run: main returned|program stopped' | tail -1 | cut -d: -f1)
+  if [ -n "$glast" ] && { [ -z "$plast" ] || [ "$glast" -gt "$plast" ]; }; then
+    echo "::error::app.png is the REPORT GATE and not $pkg: the wrapper's last line of its kind is \"report gate shown, waiting for a tap\" (line $glast) with no program start after it (last program line: ${plast:-none}). A gate screen is neither empty nor solid, so png_ok accepts it - which is how run 53169083562 recorded \"a usable frame of dev.ruu.kitdemo\" over a picture of three buttons. The picture is at $SHOTS/app.png." | tee -a "$SHOTS/taps.txt"
+    dump_state "$pkg" app-gate
     return 1
   fi
   echo "app.png is a usable frame of $pkg (pid $pid)" | tee -a "$SHOTS/taps.txt"
@@ -1082,19 +1137,114 @@ done
 # `emu_stage arabic arabic_stage` cannot fail the script by its own status; the failure is recorded
 # here and this script exits 1 on it. That distinction used to live only in a comment beside a
 # `|| true`, and a `|| true` that is load-bearing for later stages reads as "cannot fail".
+# ---------------------------------------------------------------------------------------------
+# THE LAST TWO THINGS THAT TALK TO THE DEVICE, BEFORE THE TEARDOWN THAT KILLS IT.
+#
+# Both used to be workflow steps AFTER this one, and this script's exit trap runs `adb emu kill`.
+# So both ran against a machine that had already been switched off: on run 52043824607 the requested
+# device script exited 2 saying adb was not pointed at a booted device, and the primaryCpuAbi step
+# before it recorded nothing and said so. Neither could have measured anything, whatever the script
+# or the app did, and a flag to keep the emulator alive would only move that to whoever remembered to
+# set it. They run here instead, in the shell that owns the emulator, and the trap tears it down after
+# them. The three-exit contract is unchanged: 0 PASS, 2 PRECONDITION, anything else RED.
+ABI_OUT="${RUU_DEVICE_ABI_OUT:-/tmp/abi.txt}"
+DEVICE_CODE=0
+ABI_UNRECORDED=0
+# WHICH PACKAGE'S ABI, and it is the one this run dispatches. This used to read dev.ruu.nogate out of
+# out/nogate whatever the dispatch asked for, so a naql run could work perfectly and record some other
+# app's ABI - and a reader takes that line as the app's. It reads RUU_DEVICE_PACKAGE now and says in
+# the log which package and which APK it used.
+ABI_PKG="${RUU_DEVICE_PACKAGE:-dev.ruu.nogate}"
+if ! adb get-state >/dev/null 2>&1; then
+  echo "emulator not reachable: primaryCpuAbi not recorded for $ABI_PKG" | tee -a "$ABI_OUT"
+  ABI_UNRECORDED=1
+else
+  abilist=$(adb shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r')
+  echo "abilist: $abilist" | tee "$ABI_OUT"
+  echo "package: $ABI_PKG" | tee -a "$ABI_OUT"
+  # The dispatched app is already installed by the app stage; read it where it stands rather than
+  # installing a second copy over it.
+  abi=$(adb shell dumpsys package "$ABI_PKG" 2>/dev/null | tr -d '\r' | awk -F= '/primaryCpuAbi=/{print $2; exit}')
+  if [ -z "$abi" ]; then
+    apk=$(find out/app out/nogate -maxdepth 1 -type f -name "*.apk" 2>/dev/null | sort | sed -n "1p")
+    if [ -n "$apk" ] && adb install -r "$apk" >/tmp/abi-install.txt 2>&1; then
+      echo "installed $apk to read its ABI" | tee -a "$ABI_OUT"
+      abi=$(adb shell dumpsys package "$ABI_PKG" 2>/dev/null | tr -d '\r' | awk -F= '/primaryCpuAbi=/{print $2; exit}')
+    else
+      echo "note: no APK for $ABI_PKG installed and none found to install" | tee -a "$ABI_OUT"
+      sed -n 1,20p /tmp/abi-install.txt 2>/dev/null || true
+    fi
+  fi
+  if [ -z "$abi" ]; then
+    # A GREEN THAT MEANS NOTHING is what this step used to be: it printed "not recorded" and exited 0.
+    # It exits 2 now, the precondition state, and the job says so out loud.
+    echo "::error::primaryCpuAbi was not recorded for $ABI_PKG, so this run proves nothing about which ABI the app ran as" | tee -a "$ABI_OUT"
+    ABI_UNRECORDED=1
+  else
+    echo "primaryCpuAbi: $abi" | tee -a "$ABI_OUT"
+    case "$abilist:$abi" in
+      *x86_64*:x86_64) echo "the APK installed natively on x86_64" | tee -a "$ABI_OUT" ;;
+      *) echo "::warning::primaryCpuAbi is '$abi' on an image whose abilist is '$abilist'" | tee -a "$ABI_OUT" ;;
+    esac
+  fi
+fi
+
+if [ -n "${RUU_DEVICE_SCRIPT:-}" ]; then
+  DS_LOG="${RUU_DEVICE_OUT:-/tmp}/device-script.log"
+  mkdir -p "$(dirname "$DS_LOG")"
+  {
+    echo "device_script: $RUU_DEVICE_SCRIPT"
+    echo "package: ${RUU_DEVICE_PACKAGE:-<unset>}"
+    echo "evidence: ${RUU_DEVICE_OUT:-<unset>}"
+  } > "$DS_LOG"
+  command -v node >/dev/null 2>&1 && echo "node: $(node --version)" >> "$DS_LOG" \
+    || echo "::warning::node is not on PATH for the device script"
+  bash "$RUU_DEVICE_SCRIPT" 2>&1 | tee -a "$DS_LOG"
+  DEVICE_CODE=${PIPESTATUS[0]}
+  echo "exit: $DEVICE_CODE" >> "$DS_LOG"
+  echo "== device script"
+  echo "   script: $RUU_DEVICE_SCRIPT"
+  echo "   exit: $DEVICE_CODE"
+  echo "   first line: $(sed -n 1p "$DS_LOG")"
+  echo "   last line: $(tail -n 1 "$DS_LOG")"
+fi
+
 code=0
-if [ "$FAILED" != "0" ]; then code=1; fi
+# WHY THE CODE IS WHAT IT IS, printed in the contract block below. The block used to print
+# "stages failed: none" beside "exit code: 2" and left the reader to work out that the thing that
+# failed was the ABI proof rather than a stage: on run 53002960819 that pair read as a contradiction,
+# and the exit reason now says which of the four set the code.
+reason="every stage that ran passed and the ABI proof was recorded"
+if [ "$FAILED" != "0" ]; then code=1; reason="a stage failed: see stages failed above"
+elif [ "$DEVICE_CODE" = "2" ]; then code=2; reason="the device script exited 2 (PRECONDITION)"
+elif [ "$DEVICE_CODE" != "0" ]; then code=1; reason="the device script exited $DEVICE_CODE"
+elif [ "$ABI_UNRECORDED" != "0" ]; then code=2; reason="the ABI proof was not recorded (PRECONDITION, not a failed stage)"
+fi
 echo ""
 echo "== emu.sh contract"
 echo "   EMU_ONLY: ${EMU_ONLY:-<unset: every stage runs>}"
 echo "   stages run:${RAN_STAGES:- none}"
 echo "   stages skipped:${SKIPPED_STAGES:- none}"
 echo "   stages failed:${FAILED_STAGES:- none}"
+echo "   device script:${RUU_DEVICE_SCRIPT:- none} (exit ${DEVICE_CODE:-n/a})"
+if [ "${ABI_UNRECORDED:-0}" = "0" ]; then
+  echo "   primaryCpuAbi: recorded for ${ABI_PKG:-<unset>}"
+else
+  echo "   primaryCpuAbi: NOT RECORDED for ${ABI_PKG:-<unset>}"
+fi
 echo "   exit code: $code"
-echo "   a failed stage sets FAILED=1 and this is the status the job sees; no stage is retried here"
+echo "   exit reason: $reason"
+echo "   a failed stage sets FAILED=1; an unrecorded primaryCpuAbi is a PRECONDITION and sets 2 with no stage failing; the job sees this code, and no stage is retried here"
 echo "== end emu.sh contract"
 
-if [ "$FAILED" != "0" ]; then
-  echo "::error::the emulator run did not show the scene; see $SHOTS/*-dump.txt" | tee -a "$SHOTS/taps.txt"
-  exit 1
+if [ "$code" = "1" ]; then
+  # A RED HERE IS NOT ALWAYS THE SCENE. The requested device script sets this exit too, and on run
+  # 52546704337 the scene was fine while the script failed on its own checks: the annotation said
+  # "the emulator run did not show the scene" about an app that had drawn everything. Name which.
+  if [ "${DEVICE_CODE:-0}" != "0" ]; then
+    echo "::error::the requested device script failed with exit $DEVICE_CODE, so this red is the script and not the scene; its log is ${DS_LOG:-the device-evidence artifact}" | tee -a "$SHOTS/taps.txt"
+  else
+    echo "::error::the emulator run did not show the scene; see $SHOTS/*-dump.txt" | tee -a "$SHOTS/taps.txt"
+  fi
 fi
+exit "$code"

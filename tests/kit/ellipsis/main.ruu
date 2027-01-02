@@ -1,0 +1,113 @@
+// An Arabic label that does not fit its slot, and a number beside it that must never be cut.
+//
+// The row is narrow on purpose. The label is flexible with a floor, so it yields what it can; what is
+// left is still not enough for the words, and the label is cut with an ellipsis at its LOGICAL end -
+// the left edge in Arabic - while the number keeps every digit.
+import kit;
+import kittext;
+import kitfaces;
+import font_plex;
+import font_data;
+import gfx;
+import kitdraw;
+import comp;
+
+fn main() {
+  let plex = font_plex::font_b64();
+  let amiri = font_data::font_b64();
+  var titles: Vec<string> = Vec::new();
+  titles.push("Taps so far");
+  let empty = kit::box_col(0, kit::pad(0));
+  let fk = kitfaces::build2(plex, amiri, &empty, &empty, &titles, 54, 45, 0, 0);
+  var fail: int64 = 0;
+  let full = "قايمة البيت الكبيرة";
+  var widths: Vec<int64> = Vec::new();
+  widths.push(360); widths.push(200); widths.push(140); widths.push(120);
+  var i: uint64 = 0;
+  while i < widths.len() {
+    let W = widths[i];
+    var row = kit::box_row(8, kit::pad2(12, 12));
+    row.main_size = kit::fixed(W);
+    row.cross_size = kit::hug();
+    var label = kit::leaf(full, kit::hug(), kit::hug());
+    label.main_size = kit::fill(1);
+    label.min_w = 40;
+    var num = kit::leaf("12,450.75", kit::hug(), kit::hug());
+    num.main_size = kit::fixed(kittext::measure(&fk.m, "12,450.75") + num.pad.l + num.pad.r);
+    kit::add(&mut row, label);
+    kit::add(&mut row, num);
+    kittext::layout(&mut row, W, 200, &fk.m);
+    kittext::apply(&mut row, &fk.m);
+    let lt = row.children[0].text;
+    let nt = row.children[1].text;
+    let lw = kittext::measure(&fk.m, lt);
+    let avail = row.children[0].rect.w - row.children[0].pad.l - row.children[0].pad.r;
+    print("W=" + to_string(W) + " label=\"" + lt + "\" label_w=" + to_string(lw) + " avail=" + to_string(avail)
+      + " number=\"" + nt + "\" overflows=" + to_string(kittext::overflows(&row, &fk.m)));
+    // the number is never touched
+    if nt != "12,450.75" { print("FAIL the number was altered"); fail += 1; }
+    // a cut label must fit its slot, and must say it was cut
+    if lw > avail { print("FAIL the label is still wider than its slot"); fail += 1; }
+    if lw != kittext::measure(&fk.m, full) {
+      // a shortened label ends in an ellipsis, or is empty when not even the ellipsis fits its slot
+      let empty = string::char_len(lt) == 0;
+      if !empty && !string::ends_with(lt, "...") { print("FAIL a shortened label does not end in an ellipsis"); fail += 1; }
+    }
+    i += 1;
+  }
+  // A FIXED CHILD THAT DOES NOT FIT IS REPORTED, NEVER CUT TO FIT. A number in a 40px slot keeps
+  // every digit in the tree and is clipped on screen; kittext::overflows says so.
+  var narrow = kit::box_row(8, kit::pad2(4, 4));
+  narrow.main_size = kit::fixed(80);
+  narrow.cross_size = kit::hug();
+  var nn = kit::leaf("12,450.75", kit::hug(), kit::hug());
+  nn.main_size = kit::fixed(40);
+  kit::add(&mut narrow, nn);
+  kittext::layout(&mut narrow, 80, 200, &fk.m);
+  kittext::apply(&mut narrow, &fk.m);
+  let reported = kittext::overflows(&narrow, &fk.m);
+  print("narrow_fixed_number text=\"" + narrow.children[0].text + "\" overflows=" + to_string(reported));
+  if narrow.children[0].text != "12,450.75" { print("FAIL the number was altered"); fail += 1; }
+  if !reported { print("FAIL a clipped fixed number was not reported"); fail += 1; }
+
+  // a picture: three rows at three widths, in one column so they are placed by layout rather than by
+  // hand - a hand-placed rect is what made the first attempt draw everything on the top edge.
+  let PW: int32 = 400;
+  let PH: int32 = 300;
+  var c = gfx::new_canvas(PW, PH);
+  gfx::clear(&mut c, gfx::rgb(247, 248, 250));
+  let th = kit::light();
+  let imgs: Vec<comp::Img> = Vec::new();
+  var ws: Vec<int64> = Vec::new(); ws.push(360); ws.push(300); ws.push(260);
+  var col = kit::box_col(10, kit::pad(10));
+  col.main_size = kit::fixed(300);
+  col.cross_size = kit::fixed(400);
+  var r: uint64 = 0;
+  while r < 3 {
+    var row = kit::box_row(8, kit::pad2(12, 12));
+    // inside a COLUMN the main axis is vertical, so the row's height hugs and its width is the
+    // cross size - the first attempt put the width in main_size and got three 360px-tall rows
+    row.main_size = kit::hug();
+    row.cross_size = kit::fixed(ws[r]);
+    row.bg = th.card_bg;
+    row.radius = 8;
+    // an Arabic row reads right to left: the label belongs at the right and the number at the left
+    row.rtl = true;
+    var label = kit::leaf(full, kit::hug(), kit::hug());
+    label.main_size = kit::fill(1);
+    label.min_w = 40;
+    label.fg = th.fg;
+    var num = kit::leaf("12,450.75", kit::hug(), kit::hug());
+    num.main_size = kit::fixed(kittext::measure(&fk.m, "12,450.75"));
+    num.fg = th.muted;
+    kit::add(&mut row, label);
+    kit::add(&mut row, num);
+    kit::add(&mut col, row);
+    r += 1;
+  }
+  kittext::layout(&mut col, 400, 300, &fk.m);
+  kittext::apply(&mut col, &fk.m);
+  kitdraw::draw(&col, &mut c, &imgs);
+  match fs::write_text("out/ellipsis.ppm", gfx::ppm(&c)) { Ok(_) => { } Err(e) => { print("ppm_failed=" + e.code); } }
+  if fail == 0 { print("OK"); } else { print("FAILED " + to_string(fail)); }
+}

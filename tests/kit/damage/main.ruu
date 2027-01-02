@@ -1,0 +1,94 @@
+// A partial frame must equal the whole frame it stands in for.
+//
+// The canvas keeps its pixels between frames, so a program that knows what changed can repaint one
+// rectangle instead of the screen. That is only worth having if the rectangle lands exactly where a
+// full repaint would have: same pixels, byte for byte, and only outside it may the two frames differ.
+// So: draw a full frame, change one card's colour, draw the full frame again and keep its checksum as
+// the reference; then from the same starting frame, make the same change and draw only the card's
+// rectangle, and require the two checksums to be equal.
+import kit;
+import kittext;
+import kitdraw;
+import kitfaces;
+import font_plex;
+import font_data;
+import comp;
+import gfx;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
+extern "C" fn ruu_gfx_swap();
+
+fn main() {
+  let W: int32 = 1080;
+  let H: int32 = 2400;
+  let plex = font_plex::font_b64();
+  let amiri = font_data::font_b64();
+  var titles: Vec<string> = Vec::new();
+  titles.push("Taps so far");
+  let empty = kit::box_col(0, kit::pad(0));
+  let fk = kitfaces::build2(plex, amiri, &empty, &empty, &titles, 54, 45, 0, 0);
+  let th = kit::light();
+  let t = kit::tokens();
+  var root = kit::box_col(36, kit::pad2(36, 36));
+  root.cross = "stretch";
+  kit::add(&mut root, kit::tapp_bar(&th, &t, "Ruu kit"));
+  var k: int64 = 0;
+  while k < 3 {
+    var card = kit::tcard(&th, &t, kit::box_col(24, kit::pad(48)));
+    card.main_size = kit::hug();
+    card.cross_size = kit::fill(1);
+    kit::add(&mut card, kit::leaf("This quarter", kit::hug(), kit::hug()));
+    kit::add(&mut root, card);
+    k += 1;
+  }
+  kittext::layout(&mut root, W as int64, H as int64, &fk.m);
+  kittext::apply(&mut root, &fk.m);
+  var c = gfx::new_canvas(W, H);
+  let imgs: Vec<comp::Img> = Vec::new();
+  gfx::clear(&mut c, gfx::rgb(247, 248, 250));
+  kitdraw::draw(&root, &mut c, &imgs);
+  // the card that changes, and a rectangle that covers it including its shadow
+  let ci: uint64 = 1;
+  let bx = root.children[ci].rect.x - 40;
+  let by = root.children[ci].rect.y - 40;
+  let bw = root.children[ci].rect.w + 80;
+  let bh = root.children[ci].rect.h + 80;
+  let before = gfx::checksum(&c);
+  // full frame, one card recoloured
+  let old_bg = root.children[ci].bg;
+  root.children[ci].bg = gfx::rgb(255, 214, 102) as int64;
+  gfx::clear(&mut c, gfx::rgb(247, 248, 250));
+  kitdraw::draw(&root, &mut c, &imgs);
+  let full = gfx::checksum(&c);
+  // back to the starting frame, then the same change drawn as damage only
+  root.children[ci].bg = old_bg;
+  gfx::clear(&mut c, gfx::rgb(247, 248, 250));
+  kitdraw::draw(&root, &mut c, &imgs);
+  let back = gfx::checksum(&c);
+  root.children[ci].bg = gfx::rgb(255, 214, 102) as int64;
+  kitdraw::draw_damage(&root, &mut c, &imgs, bx as int32, by as int32, bw as int32, bh as int32, gfx::rgb(247, 248, 250));
+  let damage = gfx::checksum(&c);
+  // timing: whole frame against the same change as damage
+  // the damage path from a cleared frame, compared with the full frame above
+  var a = os::monotonic_ms();
+  var i: int64 = 0;
+  while i < 20 { kitdraw::draw(&root, &mut c, &imgs); i += 1; }
+  let full20 = os::monotonic_ms() - a;
+  a = os::monotonic_ms(); i = 0;
+  while i < 20 { kitdraw::draw_damage(&root, &mut c, &imgs, bx as int32, by as int32, bw as int32, bh as int32, gfx::rgb(247, 248, 250)); i += 1; }
+  let dmg20 = os::monotonic_ms() - a;
+  // a full frame after 20 damage frames must come back to the full-frame checksum
+  gfx::clear(&mut c, gfx::rgb(247, 248, 250));
+  kitdraw::draw(&root, &mut c, &imgs);
+  let after = gfx::checksum(&c);
+  print("damage_rect=" + to_string(bx) + "," + to_string(by) + "," + to_string(bw) + "," + to_string(bh)
+    + " before=" + to_string(before) + " full=" + to_string(full) + " back=" + to_string(back)
+    + " damage=" + to_string(damage) + " after=" + to_string(after)
+    + " full20_ms=" + to_string(full20) + " damage20_ms=" + to_string(dmg20));
+  var fail: int64 = 0;
+  if back != before { print("FAIL: the restore frame is not the starting frame"); fail += 1; }
+  if full == before { print("FAIL: the recolour did not change the frame"); fail += 1; }
+  if damage != full { print("FAIL: a damage frame differs from the full frame it stands in for"); fail += 1; }
+  if after != full { print("FAIL: a full frame after damage frames is not the full frame"); fail += 1; }
+  if fail > 0 { print("FAILED " + to_string(fail)); } else { print("OK"); }
+}

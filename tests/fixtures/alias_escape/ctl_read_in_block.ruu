@@ -1,0 +1,11 @@
+struct P { n: int64 }
+fn main() {
+  var out: Vec<&P> = Vec::new();
+  {
+    let q = P { n: 7 };
+    let b = &q;
+    out.push(b);
+    let r = out[0];
+    print("inside " + to_string(r.n));
+  }
+}

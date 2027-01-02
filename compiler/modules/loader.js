@@ -16,7 +16,7 @@
 // its own items, its imports and nothing else.
 //
 // One module, one file per target: a module may ship an implementation per backend or
-// surface next to the portable file - gfx.llvm.ruu, gfx.wasm.ruu, gfx.js.ruu, gfx.canvas.ruu
+// surface next to the portable file - gfx.ruu, gfx.wasm.ruu, gfx.js.ruu, gfx.canvas.ruu
 // - and `import gfx;` reads the file for the backend being compiled for, falling back to
 // gfx.ruu. A plain file and a suffixed one are one module in two variants, not a duplicate;
 // two plain files, or two files with the same suffix, still are a duplicate (E0402).
@@ -199,6 +199,15 @@ class Loader {
         let hit = null;
         for (const sfx of suffixes) if (avail.has(sfx)) { hit = { file: avail.get(sfx), cls: sfx }; break; }
         if (!hit && avail.has('')) hit = { file: avail.get(''), cls: '' };
+        // AN INTERPRETED BUILD READS THE NATIVE SEAM WHEN THERE IS NO PORTABLE FILE AND NONE OF ITS
+        // OWN. `ruu check`, `ruu run` and `ruu test` execute in the interpreter, which has no
+        // framebuffer and no host. Before the seam split a gfx program read the one llvm
+        // implementation with a note; after it there are three implementations and none of them is
+        // the interpreter's, so every check of a gfx program became E0403 "names no backend" and
+        // five documentation blocks the compiler is supposed to accept stopped compiling. This sits
+        // AFTER the portable check on purpose: a portable file is the fallback for a backend with no
+        // variant of its own, and a check is a static check of the program that will be built.
+        if (!hit && this.backend === 'interpreted' && avail.has('llvm')) hit = { file: avail.get('llvm'), cls: 'llvm' };
         if (!hit) {
           // No portable file and nothing for this build's backend. One implementation is
           // unambiguous, so read it and say so; more than one is a question only the user
@@ -229,7 +238,7 @@ class Loader {
       }
       if (found.length) break;
     }
-    // A duplicate is two files of the same kind: gfx.ruu next to gfx.llvm.ruu is one
+    // A duplicate is two files of the same kind: gfx.ruu next to gfx.ruu is one
     // module in two variants, gfx.ruu in two directories is a fork that must not resolve
     // by search order.
     const byCls = new Map();

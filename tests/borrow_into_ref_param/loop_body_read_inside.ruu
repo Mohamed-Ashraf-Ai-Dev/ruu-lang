@@ -1,0 +1,14 @@
+// The control that pins WHERE the rule fires: the same store as loop_body_store.ruu, but the element
+// is read inside the iteration, while the place it borrows is still alive. This must stay accepted.
+struct P { n: int64 }
+fn main() -> Result<()> {
+  var out: Vec<&P> = Vec::new();
+  var i: int64 = 0;
+  while (i < 3) {
+    let q = P { n: i };
+    out.push(&q);
+    print("same {out[len(out) - 1].n}");
+    i += 1;
+  }
+  return core::ok(());
+}

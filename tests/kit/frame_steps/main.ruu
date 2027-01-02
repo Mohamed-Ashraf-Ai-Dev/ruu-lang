@@ -1,0 +1,50 @@
+// The frame clock's arithmetic, with the clock taken out.
+//
+// dt and work time are read from the system, so a test that waited for real frames would be slow and
+// would fail on a loaded machine. Everything below is the same code fed known frame times: the step
+// accumulator, the budget, and the clamp that keeps a stall from becoming a thousand simulation steps.
+import frame;
+
+fn main() {
+  var fail: int64 = 0;
+  var f = frame::Frame {
+    w: 1080, h: 2400, gen: 1, last_ms: 0, dt: 0.0, dt_ms: 0, max_dt_ms: 50,
+    n: 0, resized: false, lost_ms: 0, resizes: 0, swap_fail: 0,
+    target_ms: 16, work_ms: 0, work_last: 0, over_ms: 0, acc_ms: 0 };
+  // 16 ms frames at a 16 ms step: one step each, no remainder.
+  var total: int64 = 0;
+  var i: int64 = 0;
+  while i < 5 { f.dt_ms = 16; total += frame::steps(&mut f, 16, 4); i += 1; }
+  print("16ms x5 at 16ms step = " + to_string(total) + " steps, acc " + to_string(f.acc_ms));
+  if total != 5 { print("FAIL expected 5 steps"); fail += 1; }
+  if f.acc_ms != 0 { print("FAIL expected no remainder"); fail += 1; }
+  // 16 ms frames at a 10 ms step: 1, 2, 1, 2, 1 steps and a 0 remainder at the end.
+  f.acc_ms = 0;
+  total = 0;
+  i = 0;
+  var counts = "";
+  while i < 5 { f.dt_ms = 16; let n = frame::steps(&mut f, 10, 4); counts = counts + to_string(n) + " "; total += n; i += 1; }
+  print("16ms x5 at 10ms step = " + counts + "= " + to_string(total) + ", acc " + to_string(f.acc_ms));
+  if counts != "1 2 1 2 2 " { print("FAIL expected 1 2 1 2 2"); fail += 1; }
+  // A 200 ms stall at an 8 ms step must not become 25 steps.
+  f.acc_ms = 0;
+  f.dt_ms = 200;
+  let stalled = frame::steps(&mut f, 8, 4);
+  print("200ms stall at 8ms step, max 4 = " + to_string(stalled) + " steps, acc " + to_string(f.acc_ms));
+  if stalled != 4 { print("FAIL the clamp did not hold"); fail += 1; }
+  if f.acc_ms >= 8 { print("FAIL the backlog was kept instead of dropped"); fail += 1; }
+  // A frame shorter than the step owes nothing and keeps the remainder.
+  f.acc_ms = 0;
+  f.dt_ms = 3;
+  let small = frame::steps(&mut f, 8, 4);
+  if small != 0 || f.acc_ms != 3 { print("FAIL a short frame should owe nothing and keep 3 ms, got " + to_string(small) + " and " + to_string(f.acc_ms)); fail += 1; }
+  f.dt_ms = 6;
+  let next = frame::steps(&mut f, 8, 4);
+  if next != 1 || f.acc_ms != 1 { print("FAIL 3 + 6 ms at an 8 ms step is one step and 1 ms left, got " + to_string(next) + " and " + to_string(f.acc_ms)); fail += 1; }
+  // The budget: work under target leaves room, work over it does not.
+  f.work_last = 12; f.target_ms = 16;
+  if frame::spare_ms(&f) != 4 || frame::over(&f) { print("FAIL 12 ms of work in a 16 ms budget is 4 ms spare"); fail += 1; }
+  f.work_last = 21;
+  if frame::spare_ms(&f) != -5 || !frame::over(&f) { print("FAIL 21 ms of work in a 16 ms budget is 5 ms over"); fail += 1; }
+  if fail == 0 { print("OK"); } else { print("FAILED " + to_string(fail)); }
+}

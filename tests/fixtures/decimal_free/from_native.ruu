@@ -1,0 +1,15 @@
+// A decimal built by a native and read through a number-returning one. A decimal VALUE is a 32-byte
+// heap block (llvm.js's representation note), but `decimal` is a prim, so neither the string/bytes
+// branch nor the aggregate branch ever freed it: this shape kept 3 blocks / 96.00 B an iteration
+// before the block-end decimal free, and 2 blocks / 64.00 B after it. The two that remain are the
+// operand temporaries the call materialises - the argument-temporary family, not this rule.
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let d = math::decimal_mul(1.5d, 2.5d);
+    acc = acc + (math::decimal_scale(d) as int64);
+    i += 1;
+  }
+  print(to_string(acc));
+}

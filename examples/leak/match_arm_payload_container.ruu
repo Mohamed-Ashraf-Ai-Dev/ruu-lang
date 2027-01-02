@@ -1,0 +1,19 @@
+// ARM F: the payload ESCAPES into a container that outlives the arm block. If the arm binding takes
+// ownership and frees at the arm's end, every element of `kept` dangles.
+fn mk(n: int64) -> Result<string> { return core::ok(to_string(n)); }
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  var i: int64 = 0;
+  var kept: Vec<string> = Vec::new();
+  while i < n {
+    match mk(i) { Ok(s) => { kept.push(s); }, _ => { print("none"); } }
+    i += 1;
+  }
+  var acc: int64 = 0;
+  var j: uint64 = 0;
+  while j < len(kept) { acc += len(kept[j]) as int64; j += 1; }
+  print("kept {len(kept) as int64} acc {acc}");
+  print("done {n} {acc}");
+  return core::ok(());
+}

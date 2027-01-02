@@ -46,12 +46,29 @@ pub struct Metrics {
   pub has_bold: bool,      // both bold faces parsed: a bold run can be drawn
 }
 
-// Metrics from the faces themselves at `px`. A line height of 0 or less means the font's own
-// (ascent + descent at that size).
+// The leading a face asks for at `px`: ascent + descent, and the larger of the two faces when both are
+// there, because a line may be Arabic or Latin and the layout does not know which until it draws.
+pub fn face_leading(f: &ttf::Font, fr: &ttf::Font, px: int64) -> int64 {
+  var lead: int64 = 0;
+  if f.ok { lead = ttf::ascent_px(f, px) + ttf::descent_px(f, px); }
+  if fr.ok {
+    let a = ttf::ascent_px(fr, px) + ttf::descent_px(fr, px);
+    if a > lead { lead = a; }
+  }
+  return lead;
+}
+
+// Metrics from the faces themselves at `px`. A line height of 0 or less means the faces' own
+// leading: the taller of the two, since a line may be either script.
 pub fn shaped_metrics(f: ttf::Font, fr: ttf::Font, px: int64, line_h: int64) -> Metrics {
   var m = Metrics { f: f, fr: fr, rtl_ok: fr.ok, bitmap: false, px: px, px_title: px, line_h: line_h, line_h_title: line_h, titles: Vec::new(),
     fb: ttf::empty_font(binary::zero(0)), frb: ttf::empty_font(binary::zero(0)), has_bold: false };
-  if m.line_h <= 0 && m.f.ok { m.line_h = ttf::ascent_px(&m.f, px) + ttf::descent_px(&m.f, px); }
+  // THE LEADING COMES FROM THE FACE THAT DRAWS THE LINE, and when both faces can draw one, from the
+  // taller of them. Deriving it from the Latin face alone under-leads Arabic badly: at 45 px the Latin
+  // face asks for 58 and the Arabic face for 79, so a paragraph of Arabic set to the Latin number has
+  // its lines 21 px too close. A line is not known in advance to be one script, so the answer is the
+  // maximum rather than a choice.
+  if m.line_h <= 0 { m.line_h = face_leading(&m.f, &m.fr, px); }
   m.line_h_title = m.line_h;
   return m;
 }
@@ -127,7 +144,7 @@ pub fn current_is_title(s: string) -> bool { return cur_is_title(s); }
 pub fn set_title_size(m: &mut Metrics, px_title: int64, line_h_title: int64, titles: &Vec<string>) {
   m.px_title = px_title;
   m.line_h_title = line_h_title;
-  if m.line_h_title <= 0 && m.f.ok { m.line_h_title = ttf::ascent_px(&m.f, px_title) + ttf::descent_px(&m.f, px_title); }
+  if m.line_h_title <= 0 { m.line_h_title = face_leading(&m.f, &m.fr, px_title); }
   var i: uint64 = 0;
   while i < titles.len() { m.titles.push(titles[i]); i += 1; }
 }
@@ -503,6 +520,91 @@ fn apply_root(b: &mut kit::Box, m: &Metrics) {
 pub fn layout(root: &mut kit::Box, w: int64, h: int64, m: &Metrics) {
   apply(root, m);
   kit::layout(root, w, h);
+  ellipsise(root, m);
+}
+
+// THE LAST RESORT INSIDE A SLOT THAT IS STILL TOO SMALL. A flexible child yields space, and a floor
+// (kit::Box.min_w) stops it vanishing; if the text it holds still does not fit the rect it was given,
+// the text is cut and an ellipsis marks the cut. Only a leaf whose main size is "fill" is touched:
+// a fixed-width child - a number, a timestamp, a price - is never ellipsised, because a number that
+// ends in an ellipsis is not a shorter number, it is a wrong one.
+//
+// THE MARK IS THREE DOTS, NOT U+2026, and that is a measurement rather than a preference: the face the
+// kit ships draws a notdef box for an ellipsis character standing on its own, because a string of pure
+// punctuation is not Arabic and is shaped with the Latin face. Three dots exist in both faces, shape
+// the same way, and sit at the logical end of an Arabic run.
+//
+// WHERE THE ELLIPSIS GOES: at the LOGICAL end. Arabic runs right to left, so its logical end is the
+// left edge, and the string keeps its beginning - which is what a reader of that language expects to
+// survive. Keeping the tail instead would leave the leftmost, least informative part of the word.
+fn ellipsise_into(b: &mut kit::Box, m: &Metrics) {
+  if len(b.text) > 0 && b.children.len() == 0 && b.main_size.kind == "fill" {
+    let avail = b.rect.w - b.pad.l - b.pad.r;
+    if avail <= 0 {
+      // no slot at all: nothing fits, and drawing the whole string into a zero-width box would be
+      // the same silent loss the ellipsis exists to make visible
+      if measure(m, b.text) > 0 { b.text = ""; }
+    } else if measure(m, b.text) > avail {
+      // THE MARK IS RESERVED FIRST, THEN THE TEXT IS CUT AROUND IT. Cutting the text and appending a
+      // mark afterwards is what let the mark itself be truncated - a single dot where an ellipsis
+      // belonged, which reads as a full stop the app never wrote.
+      let mark = "...";
+      let mw = measure(m, mark);
+      if mw >= avail {
+        // not even the mark fits: draw nothing rather than a fragment of a mark
+        b.text = "";
+      } else {
+        // The mark is measured WITH the text it terminates, not on its own: an ellipsis after
+        // Arabic is shaped by the Arabic face and is not the same width as the same three dots
+        // standing alone, so reserving the standalone width under-reserves and the label ends up a
+        // few pixels wider than its slot.
+        let chars = string::chars(b.text);
+        var keep = chars.len();
+        var out = "";
+        while keep > 0 {
+          var cand = "";
+          var k: uint64 = 0;
+          while k < keep { cand = cand + chars[k]; k += 1; }
+          cand = cand + mark;
+          if measure(m, cand) <= avail { out = cand; break; }
+          keep -= 1;
+        }
+        // a mark with no text in front of it is not an ellipsis of anything: the mark would then be
+        // shaped on its own, in the other face, and the same element would show two different marks
+        b.text = out;
+      }
+    }
+  }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    ellipsise_into(&mut b.children[i], m);
+    i += 1;
+  }
+}
+
+// Rewrites every text leaf that is flexible and still too wide, in place, after layout.
+pub fn ellipsise(root: &mut kit::Box, m: &Metrics) { ellipsise_into(root, m); }
+
+// True when the laid-out tree cannot show what it was given: a child outside its parent, or a text
+// leaf wider than the box that holds it. The second case is the one the ellipsis does NOT cover - a
+// FIXED child is never cut to fit, so a number in a slot too small for it stays whole in the tree and
+// is clipped on screen, which is silent loss. This is how the app finds out instead.
+fn wide_into(b: &kit::Box, m: &Metrics) -> bool {
+  if len(b.text) > 0 && b.children.len() == 0 {
+    let avail = b.rect.w - b.pad.l - b.pad.r;
+    if measure(m, b.text) > avail { return true; }
+  }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    if wide_into(&b.children[i], m) { return true; }
+    i += 1;
+  }
+  return false;
+}
+
+pub fn overflows(root: &kit::Box, m: &Metrics) -> bool {
+  if kit::overflows(root) { return true; }
+  return wide_into(root, m);
 }
 
 pub struct Run {

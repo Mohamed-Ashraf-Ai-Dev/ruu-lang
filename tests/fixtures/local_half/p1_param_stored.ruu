@@ -1,0 +1,12 @@
+fn take(xs_in: Vec<(string, int64)>) -> int64 {
+  var xs = xs_in;
+  var n: int64 = 0;
+  if xs.len() > 0 { n = xs[0].1; }
+  return n;
+}
+fn main() {
+  var v: Vec<(string, int64)> = Vec::new();
+  v.push(("a", 5));
+  let n = take(v);
+  print("n={n}");
+}

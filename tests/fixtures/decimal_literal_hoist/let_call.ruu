@@ -1,0 +1,16 @@
+// (c) A LITERAL BOUND TO A LET AND USED AT A CALL SITE IN THE SAME SCOPE. The one that double-frees
+// if the hoist is done wrong: `d` holds the module constant, `r` is a block the call built and is
+// freed at the block's end, and a free that reached `d` would release the constant while the next
+// iteration still reads it. Run under MALLOC_CHECK_=3 for that reason - a block count would not show
+// a second free of a pointer that is not in the heap at all.
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let d = 1.5d;
+    let r = math::decimal_mul(d, 2.5d);
+    acc = acc + (math::decimal_scale(r) as int64);
+    i += 1;
+  }
+  print(to_string(acc));
+}

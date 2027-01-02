@@ -1384,7 +1384,17 @@ export class Checker {
         return true;
       }
       case 'OptionalType': return actual.k === 'opt' && this.infer(tn.inner, actual.inner, params, binds, selfNode);
-      case 'RefType': return actual.k === 'ref' && this.infer(tn.inner, actual.inner, params, binds, selfNode);
+      // A reference parameter takes a borrow, and that borrow is inserted AFTER inference, so an
+      // argument written bare - `first(v)` for a `&Vec<T>` parameter - arrives here as the value
+      // rather than as a `&`. Inferring through the reference is the rule `fits` already applies when
+      // it accepts a place for a `&T` parameter; without it, every generic function whose only
+      // parameter is a reference had to be called with an explicit type argument. This decides the
+      // TYPE only: whether the borrow is allowed - an immutable place for `&mut`, a moved value for
+      // `&` - is still decided afterwards by the borrow check, which is not touched here.
+      case 'RefType':
+        return actual.k === 'ref'
+          ? this.infer(tn.inner, actual.inner, params, binds, selfNode)
+          : this.infer(tn.inner, actual, params, binds, selfNode);
       case 'ArrayType': return actual.k === 'array' && this.infer(tn.elem, actual.elem, params, binds, selfNode);
       case 'TupleType':
         return actual.k === 'tuple' && actual.elems.length === tn.elems.length &&
@@ -3093,6 +3103,61 @@ export class Checker {
     const payloadWant={spawn_atomic_bool:ty.named('struct','AtomicBool'),spawn_string:str,spawn_bytes:byt,spawn_sender_string:ty.named('struct','SenderString'),spawn_receiver_string:ty.named('struct','ReceiverString'),spawn_sender_bytes:ty.named('struct','SenderBytes'),spawn_receiver_bytes:ty.named('struct','ReceiverBytes')};
     const abool=ty.named('struct','AtomicBool'),boolean=prim('bool');
     const ops={...payloadOps,atomic_bool:[[boolean],abool],clone_atomic_bool:[[ty.ref(false,abool)],abool],atomic_load_bool:[[ty.ref(false,abool)],boolean],atomic_store_bool:[[ty.ref(false,abool),boolean],UNIT],atomic_swap_bool:[[ty.ref(false,abool),boolean],boolean],atomic_compare_swap_bool:[[ty.ref(false,abool),boolean,boolean],boolean],clone_sender:[[ty.ref(false,sender)],sender],try_send_int64:[[ty.ref(false,sender),integer],prim('bool')],try_recv_int64:[[ty.ref(false,receiver)],ty.opt(integer)],start_int64:[[future],task],task_result:[[task],future],cancel_task:[[task],UNIT],sleep_int64:[[integer],ty.named('struct','FutureInt64')],atomic_int64:[[integer],atomic],clone_atomic:[[ty.ref(false,atomic)],atomic],atomic_load:[[ty.ref(false,atomic)],integer],atomic_store:[[ty.ref(false,atomic),integer],UNIT],atomic_add:[[ty.ref(false,atomic),integer],integer],mutex_int64:[[integer],mutex],clone_mutex:[[ty.ref(false,mutex)],mutex],channel_int64:[[integer],ty.tuple([sender,receiver])],send_int64:[[ty.ref(false,sender),integer],UNIT],recv_int64:[[ty.ref(false,receiver)],integer],close_sender:[[sender],UNIT],close_receiver:[[receiver],UNIT]};
+    // A WORKER THAT CARRIES ANY OWNED VALUE: `spawn_owned(worker, x)` with `worker: fn(T) -> int64`.
+    // The payload type is read off the ARGUMENT, the way spawn_vec_int64 reads a Vec's element,
+    // because a builtin's name cannot carry a type - which is why the family had one name per payload
+    // and a user struct had none. A TRANSFER COPIES (see the rule in ownership.js): the worker gets
+    // its own value and the parent's is untouched, so the payload has to be a value the language can
+    // clone, and a runtime handle is not data.
+    if (name === 'concurrent::spawn_owned') {
+      if (e.args.length !== 2) { for (const a of e.args) this.expr(a, null); return this.err('E0800', 'spawn_owned takes a top-level worker and one value to send', e); }
+      const worker = e.args[0];
+      this.expr(worker, null);
+      const input = this.expr(e.args[1], null);
+      // WHAT CANNOT TRAVEL IS NAMED AT THE SPAWN SITE, with the field it sits in: a runtime handle
+      // (a mutex, an atomic, a channel endpoint, a join handle - objects, not data), a function value
+      // (the transfer has no way to revive a closure on the other side) and a secret (it would be
+      // copied out of the type that guards it). A payload that arrived half-built would fail in the
+      // worker with nothing pointing at the spawn, so the refusal happens here instead.
+      const HANDLE_SET = new Set(['MutexInt64','AtomicInt64','AtomicBool','SenderInt64','ReceiverInt64','SenderString','ReceiverString','SenderBytes','ReceiverBytes','JoinInt64','TaskInt64','FutureInt64']);
+      const untransferable = (t, path) => {
+        if (!t) return null;
+        if ((t.k === 'named' || t.k === 'prim') && HANDLE_SET.has(t.name)) return { path, what: `'${t.name}', a runtime handle rather than data` };
+        if (t.k === 'fn') return { path, what: 'a function value, which the transfer has no way to revive on the other side' };
+        if (t.k === 'prim' && t.name === 'secret') return { path, what: "a 'secret', which would be copied out of the type that guards it" };
+        if (t.k === 'opt' || t.k === 'ref') return untransferable(t.inner, path);
+        if (t.k === 'array') return untransferable(t.elem, path);
+        if (t.k === 'tuple') { for (let i = 0; i < t.elems.length; i++) { const r = untransferable(t.elems[i], `${path}.${i}`); if (r) return r; } return null; }
+        if (t.k === 'named') {
+          const info = this.instanceInfo.get(t.name);
+          // THE INSTANCE FIRST, THEN THE TEMPLATE: `Holder<int64>` has its own entry in the struct
+          // table with the fields already resolved (`item` is `prim int64`, not the parameter T), and
+          // reading the template instead would walk a type parameter and miss every real field.
+          const st = this.structs.get(t.name) ?? (info ? this.structs.get(info.base) : null);
+          // The struct table maps a field NAME to its resolved TYPE - `[["name","prim"],["run","fn"]]`
+          // for a struct with a string and a function field - so the walk reads the entry, not a
+          // `{name, ty}` pair. Reading it as a pair is what made the first version silently pass.
+          if (st && st.fields && typeof st.fields.entries === 'function') {
+            for (const [fname, fty] of st.fields.entries()) {
+              const r = untransferable(fty, path ? `${path}.${fname}` : fname);
+              if (r) return r;
+            }
+          }
+        }
+        return null;
+      };
+      const bad = untransferable(input, '');
+      if (bad) {
+        const where = bad.path ? `its field '${bad.path}' is ${bad.what}` : `it is ${bad.what}`;
+        return this.err('E0800', `a ${ty.show(input)} cannot travel to a worker: ${where}. Share a handle instead of copying it, or send owned data through one`, e.args[1]);
+      }
+      const sig = worker.type === 'Path' && worker.segments.length === 1 && !this.lookup(worker.segments[0]) ? this.fns.get(worker.segments[0]) : null;
+      if (!sig || (sig.node?.extern || sig.node?.isAsync) || sig.params.length !== 1 || !ty.equal(sig.params[0].ty, input) || !ty.isPrim(sig.ret, 'int64')) {
+        this.err('E0800', `worker must be a top-level fn(${ty.show(input)}) -> int64; references and capturing closures are not Send in this gate`, worker);
+      }
+      e.concurrentWorker = sig?.node?.name ?? null;
+      return handle;
+    }
     // A WORKER THAT CARRIES OWNED DATA: `spawn_vec_int64(worker, data)` with
     // `worker: fn(Vec<int64>) -> int64`. The payload type is read off the argument because a Vec's
     // element lives in its instance, not in a name; the worker's parameter must be the same Vec.

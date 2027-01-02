@@ -35,6 +35,14 @@ on:
         # which silently shadowed the `|| 'examples/bridge-device'` fallback below it: a dispatch that
         # named no example tested examples/androidapi, so the fallback never ran.
         default: examples/bridge-device
+      # WHICH SCRIPTS THIS DISPATCH RUNS. Without this input a dispatch cannot name a script at all:
+      # workflow_dispatch ignores an input a workflow does not declare, so a dispatch that asked for
+      # the keyboard suite ran the ten-script battery instead and reported green with the keyboard
+      # row in none of it. Empty means the battery, which is what a main push runs.
+      device-test-scripts:
+        description: space separated device scripts this dispatch runs (empty = the whole battery)
+        required: false
+        default: ''
   # The full suite, once a night, so a slow or flaky test cannot hide behind a green push.
   schedule:
     - cron: '0 3 * * *'
@@ -1000,6 +1008,8 @@ jobs:
       sdl3: ${{ steps.paths.outputs.sdl3 }}
       physlab: ${{ steps.paths.outputs.physlab }}
       kitfont: ${{ steps.paths.outputs.kitfont }}
+      site: ${{ steps.paths.outputs.site }}
+      conformance: ${{ steps.paths.outputs.conformance }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1012,12 +1022,12 @@ jobs:
           # every event, so the run says what it decided instead of leaving a reader to infer it.
           set -uo pipefail
           all_true() {
-            for k in sdl3 physlab kitfont; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
-            echo "changes: could not compute the path filter ($1), so all three suites run"
+            for k in sdl3 physlab kitfont site conformance; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
+            echo "changes: could not compute the path filter ($1), so all five suites run"
           }
           if [ "${{ github.event_name }}" != "pull_request" ]; then
-            for k in sdl3 physlab kitfont; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
-            echo "changes: ${{ github.event_name }} is not a pull request, so all three suites run"
+            for k in sdl3 physlab kitfont site conformance; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
+            echo "changes: ${{ github.event_name }} is not a pull request, so all five suites run"
             exit 0
           fi
           git fetch --no-tags --depth=200 origin "${{ github.base_ref }}" \
@@ -1028,8 +1038,14 @@ jobs:
           sdl3=$(hit '^compiler/backend/vendor/sdl3/|^tests/sdl\.test\.js$')
           physlab=$(hit '^examples/physlab/')
           kitfont=$(hit '^examples/physlab/|^tests/kitfont_device\.test\.js$|^examples/kit-demo/|^compiler/stdruu/kitfont')
-          { echo "sdl3=$sdl3"; echo "physlab=$physlab"; echo "kitfont=$kitfont"; } >> "$GITHUB_OUTPUT"
-          echo "changes: sdl3=$sdl3 physlab=$physlab kitfont=$kitfont on a pull request against ${{ github.base_ref }}, over $(printf '%s\n' "$changed" | wc -l) changed files"
+          # SITE AND CONFORMANCE RUN ON A NORMAL DAY FROM HERE. Both were reachable only by dispatch,
+          # schedule or tag, and both were red on main for three days because of it: a stale site test
+          # and a stale conformance oracle sat in lanes nothing ran. A suite whose only event is one
+          # that gets cancelled is not a gate.
+          site=$(hit '^compiler/site/|^tests/site/|^examples/site/')
+          conformance=$(hit '^conformance/|^compiler/|^std/')
+          { echo "sdl3=$sdl3"; echo "physlab=$physlab"; echo "kitfont=$kitfont"; echo "site=$site"; echo "conformance=$conformance"; } >> "$GITHUB_OUTPUT"
+          echo "changes: sdl3=$sdl3 physlab=$physlab kitfont=$kitfont site=$site conformance=$conformance on a pull request against ${{ github.base_ref }}, over $(printf '%s\n' "$changed" | wc -l) changed files"
 
   # tests/kitfont_device.test.js reads an APK: "the APK that ships carries no font bytes either" is a
   # claim about an artifact, and no host lane has one, so the suite skipped there. The skip gate
@@ -1183,7 +1199,7 @@ jobs:
         run: |
           set -euo pipefail
           node bin/ruu.js build examples/physlab/main.ruu \
-            --module-root=examples/gfx --module-root=examples/physlab \
+            --module-root=engine/gpu --module-root=examples/physlab \
             --backend=llvm --link="$RUNNER_TEMP/libshimenv.a" --out="$RUNNER_TEMP/physlab"
 
       - name: Run its tests on the interpreter
@@ -1192,7 +1208,7 @@ jobs:
         run: |
           set -o pipefail
           node bin/ruu.js test examples/physlab/test_physlab.ruu \
-            --module-root=examples/gfx --module-root=examples/physlab \
+            --module-root=engine/gpu --module-root=examples/physlab \
             --test-steps=300000000 --test-timeout-ms=120000 | tee "$RUNNER_TEMP/physlab-test.log"
 
   # tests/sdl.test.js links the vendored SDL3 archive, and nothing in CI built it, so the suite
@@ -1507,8 +1523,10 @@ jobs:
 
   conformance:
     name: conformance (node 22)
-    needs: [ancestry]
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
+    needs: [ancestry, changes]
+    # A pull request that touches the conformance programs, the compiler or std runs this lane, for the
+    # same reason as site: an oracle left stale on 28 December was red on main and nothing ran it.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'pull_request' && needs.changes.outputs.conformance == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -1642,8 +1660,11 @@ jobs:
   # and blocking, because a suite nobody runs is not a suite.
   site:
     name: site (node 22)
-    needs: [ancestry]
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
+    needs: [ancestry, changes]
+    # A pull request that touches the site compiler, its tests or its examples runs this lane. Before
+    # this clause the lane had no event that happens on a normal day, and a test left stale by
+    # 215a167f was red on main from 28 December until the dispatch run of 30 December found it.
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'pull_request' && needs.changes.outputs.site == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -1783,60 +1804,12 @@ jobs:
             echo "| native (img, text, sql) | $((end - start)) s |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # tools/fuzz was run by nothing. It is the only thing that has ever reproduced both INTERP bug
-  # classes from a seed, so letting it stop running would mean the corpus rots and the next bug of
-  # that shape lands unnoticed. Seeds are fixed and the budget is bounded, so a run is reproducible
-  # and finishes: program N depends only on seed N, and any finding prints the single seed that
-  # regenerates it.
-  #
-  # Dispatch and nightly only, never on push: fuzzing on every push is how a fuzz lane gets
-  # disabled the first time it flakes. It fails the run on any new finding rather than reporting.
-  fuzz:
-    name: fuzz (grammar + differential)
-    needs: [ancestry]
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      # Both lanes compare the interpreter against the js backend, which needs no toolchain, so this
-      # job deliberately does not install zig: the point is a lane that always runs, not one that
-      # depends on the most fragile thing in the setup.
-      - name: Grammar fuzz
-        run: |
-          set -o pipefail
-          start=$(date +%s)
-          node tools/fuzz/grammar.mjs --seed 1 --count 600 --mode all --budget-ms 1200000 --backends js \
-            2>&1 | tee "$RUNNER_TEMP/fuzz-grammar.log"
-          end=$(date +%s)
-          {
-            echo "### grammar fuzz"
-            echo '```'
-            tail -n 14 "$RUNNER_TEMP/fuzz-grammar.log"
-            echo '```'
-            echo "wall time: $((end - start)) s"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Differential fuzz
-        run: |
-          set -o pipefail
-          start=$(date +%s)
-          node tools/fuzz/differential.mjs --seed 1 --count 200 --timeout 10000 \
-            2>&1 | tee "$RUNNER_TEMP/fuzz-differential.log"
-          end=$(date +%s)
-          {
-            echo "### differential fuzz (interpreter vs js)"
-            echo '```'
-            tail -n 14 "$RUNNER_TEMP/fuzz-differential.log"
-            echo '```'
-            echo "wall time: $((end - start)) s"
-          } >> "$GITHUB_STEP_SUMMARY"
-
+  # THE FUZZ SUITE LIVES IN ITS OWN WORKFLOW SINCE 31 DEC 2026, and the reason is a gate defect
+  # rather than tidiness: GitHub records a job killed at its own timeout-minutes as `cancelled`, and
+  # a cancelled job marks this whole check suite cancelled, which leaves the nine checks branch
+  # protection requires reading as "expected" instead of satisfied. This suite carries those nine;
+  # the fuzz suite is not one of them and must not be able to veto a landing from inside it. It is
+  # in .github/workflows/fuzz.yml with the same triggers and the same 45-minute cap.
   package:
     name: pack and install from the tarball
     needs: [ancestry]
@@ -2196,6 +2169,12 @@ jobs:
       # through the channel, so the default is the bridge demo (dev.ruu.androidapi), overridable per
       # dispatch with an example name or an examples/ path.
       DEVICE_TEST_EXAMPLE: ${{ inputs.device-test-example || 'examples/bridge-device' }}
+      # A NAMED SCRIPT NEEDS TWO THINGS, NOT ONE. Naming the script decides what runs; the example
+      # decides what the job installs before it runs, and a script pointed at an app that is not its
+      # own skips in one line. tools/ci-device-run.sh builds each script's own example, so the pair
+      # cannot disagree about the product, and a script that skips anyway now fails the run as a
+      # precondition instead of passing it.
+      DEVICE_TEST_SCRIPTS: ${{ inputs.device-test-scripts }}
     steps:
       - uses: actions/checkout@v4
 

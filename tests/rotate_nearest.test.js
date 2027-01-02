@@ -2,7 +2,7 @@
 //
 // WHY THIS FILE EXISTS. The fix landed and the probe did not come with a runner:
 // tests/rotate_nearest/main.ruu has been in the tree since the nearest path started rounding
-// (engine/gpu/gfx.llvm.ruu: "THE NEAREST PATH ROUNDS; the filtered one does not, and must not"),
+// (engine/gpu/gfx.ruu: "THE NEAREST PATH ROUNDS; the filtered one does not, and must not"),
 // and `git grep -n rotate_nearest` found it mentioned only in comments. A probe nothing runs is
 // an instrument on a shelf: a revert to truncation would pass every gate in the pool, because the
 // only invariant that looks at this path is tile 8's "the nearest row holds exactly 2 values at
@@ -121,7 +121,7 @@ test('a truncating sampler fails this test, and by the documented number', { ski
   test.after(() => rmSync(d, { recursive: true, force: true }));
   const gpu = join(d, 'gpu');
   cpSync(join(root, 'engine', 'gpu'), gpu, { recursive: true });
-  const file = join(gpu, 'gfx.llvm.ruu');
+  const file = join(gpu, 'gfx.ruu');
   const before = readFileSync(file, 'utf8');
   const after = before
     .replace('let xnr = ((fx + 32768) >> 16) as int32;', 'let xnr = (fx >> 16) as int32;')

@@ -331,14 +331,39 @@ The full loop - layout the tree, draw it, poll `touch::poll()`, hand each event 
 `kitscroll::on_event` and `kitbutton::on_event_in`, then `kitbutton::take_tapped` - is in
 `examples/kit-demo/kitdemo.ruu`. Copy that shape; do not invent your own event plumbing.
 
-**`kitdraw::draw` renders every box's text with the 5x7 bitmap font** - titles, list rows, button
-labels, status lines - at scale 2 (compiler/stdruu/kitdraw.ruu:45). It is the one place in the kit
-that has not moved to a real face, and a screen drawn with it looks like a terminal no matter what
-the rest of the app does. `kittext` already MEASURES with a real face (`kittext::shaped_metrics`,
-`font::measure`), so the kit currently measures for one font and draws in another. For text a person
-reads, draw it through `font::`, or lay the runs out with `kittext` and draw them with
-`kitfont::draw_runs`, which is what `examples/kit-demo-ar/kitdemo.ruu:337` and
-`examples/apkraf/app.ruu:1236` do (`kitfont::draw_ltr_chain` and `draw_rtl_chain` draw one string).
+**`kitdraw::draw` draws every box's text with the faces the app laid out with.** It calls
+`draw_label_with` (compiler/stdruu/kitdraw.ruu:38) with `kittext::ltr_face()` and `rtl_face()`, picks
+the face per box from `bidi::is_rtl(b.text) && kittext::current_rtl_ok()`, and shapes the label at
+`kittext::current_px()`. The table it draws with is the last one the app applied - `kittext::apply`
+stores it (kittext.ruu:369-371) - so the ordinary loop, `kittext::apply(&mut root, &m)` then
+`kit::layout` then `kitdraw::draw`, draws real shaped glyphs and the app passes nothing new to
+kitdraw. That is what `examples/kit-demo/kitdemo.ruu` and `examples/kit-demo-ar/kitdemo.ruu` do.
+
+THE 5x7 BITMAP IS THE FALLBACK, NOT THE DEFAULT. `draw_label_with` returns false and the bitmap is
+drawn (kitdraw.ruu:129) only when one of these is missing:
+- `kittext::current_ready()` - no table has been applied at all;
+- `!kittext::current_bitmap()` - the table is the bitmap one, i.e. it came from
+  `kittext::bitmap_metrics` rather than `kittext::shaped_metrics` or `kitfaces::build`;
+- the chosen face parsed - `fr.ok` for a right-to-left label, `fl.ok` for a left-to-right one;
+- `px > 0` - `shaped_metrics` was given a real size.
+A bold leaf draws with the bold pair when the app shipped one (`build3`) and with the regular face
+when it did not; it does not fall back to the bitmap.
+
+Two things this path does NOT do, so you can see them before they surprise you.
+
+THE FACE IS PER BOX, NOT PER RUN. `draw_label_with` passes one face for the whole label - `fr` for a
+right-to-left label, `fl` for a left-to-right one - and the shaper's bidi pass then splits the runs and
+draws each in the correct order with that one face. The order is right; the FACE is not. An
+Arabic-dominant label such as "WhatsApp 3 رسائل" draws its Latin words in the Arabic face (cosmetic -
+the wrong typeface). An LTR-dominant label containing an Arabic word is not cosmetic: "Hello مرحبا"
+draws the Arabic run with the Latin face, whose subset carries no Arabic, and the word comes out as
+FIVE EMPTY BOXES. Rendered and measured, not inferred. If a label mixes scripts, give it the box whose
+direction matches the script you cannot afford to lose, or split it into two boxes - one per face.
+
+AND THE KIT HAS NO DEVICE SCALE FACTOR. `current_px` is the px you passed, so a canvas laid out at 360
+logical pixels and blitted up by k renders the text at the logical size and upscales it, which is soft
+on any screen above k=1. Lay the tree out at device pixels and pass the device px if you want the
+glyphs drawn at the screen's own resolution.
 
 ### Coordinates: what you draw at is what you hit at
 

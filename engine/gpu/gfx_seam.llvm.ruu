@@ -1,0 +1,27 @@
+// The native seam: the nine functions gfx reaches through, as fb/shim_env.c or the phone bridge
+// provides them. gfx itself is backend-neutral (gfx.ruu); this file is the only place that says the
+// names are C symbols.
+extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
+pub fn fb_init(w: int64, h: int64) -> int64 { unsafe { ruu_gfx_fb_init(w, h) } }
+extern "C" fn ruu_gfx_fb_new_canvas(w: int64, h: int64) -> int64;
+pub fn fb_new_canvas(w: int64, h: int64) -> int64 { unsafe { ruu_gfx_fb_new_canvas(w, h) } }
+extern "C" fn ruu_gfx_fb_use(id: int64);
+pub fn fb_use(id: int64) { unsafe { ruu_gfx_fb_use(id) } }
+extern "C" fn ruu_gfx_fb_fill(v: int64);
+pub fn fb_fill(v: int64) { unsafe { ruu_gfx_fb_fill(v) } }
+extern "C" fn ruu_gfx_fb_get(x: int64, y: int64) -> int64;
+pub fn fb_get(x: int64, y: int64) -> int64 { unsafe { ruu_gfx_fb_get(x, y) } }
+extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
+pub fn fb_set(x: int64, y: int64, v: int64) { unsafe { ruu_gfx_fb_set(x, y, v) } }
+extern "C" fn ruu_gfx_fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
+pub fn fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64) { unsafe { ruu_gfx_fb_rect(x, y, w, h, v) } }
+extern "C" fn ruu_gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
+pub fn fb_blend_span(x: int64, y: int64, len: int64, v: int64) { unsafe { ruu_gfx_fb_blend_span(x, y, len, v) } }
+extern "C" fn ruu_gfx_blit_rect_filtered(x: int64, y: int64, w: int64, h: int64, linear: int64) -> int64;
+pub fn blit_rect_filtered(x: int64, y: int64, w: int64, h: int64, linear: int64) -> int64 { unsafe { ruu_gfx_blit_rect_filtered(x, y, w, h, linear) } }
+extern "C" fn ruu_gfx_mask_new(w: int64, h: int64) -> int64;
+pub fn mask_new(w: int64, h: int64) -> int64 { unsafe { ruu_gfx_mask_new(w, h) } }
+extern "C" fn ruu_gfx_mask_set(i: int64, v: int64);
+pub fn mask_set(i: int64, v: int64) { unsafe { ruu_gfx_mask_set(i, v) } }
+extern "C" fn ruu_gfx_mask_blend(x: int64, y: int64, cx0: int64, cy0: int64, cx1: int64, cy1: int64);
+pub fn mask_blend(x: int64, y: int64, cx0: int64, cy0: int64, cx1: int64, cy1: int64) { unsafe { ruu_gfx_mask_blend(x, y, cx0, cy0, cx1, cy1) } }

@@ -1,0 +1,27 @@
+// THE CONTROL for decimal_result_in_arg.ruu: the same call with the same unfoldable operands, its
+// result bound to a local and then passed on. 11 blocks / 4,282 B at n=2,000 and at 4,000, flat,
+// against 2,011 / 68,282 for the argument-position version - so the pair is a statement about where
+// the RESULT goes, with the operands held constant.
+//
+// usage: decimal_result_bound <seed> <n>        (needs --cap=args)
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 2 {
+    print("usage: decimal_result_bound <seed> <n>");
+    return core::err("usage", "decimal_result_bound <seed> <n>");
+  }
+  let n = string::parse_int(args[1])? as int64;
+  let seed: decimal = match math::decimal_parse(args[0]) {
+    Ok(d) => { d }
+    Err(e) => { 0d }
+  };
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    var d: decimal = math::decimal_mul(seed, seed);
+    acc = acc + (math::decimal_scale(d) as int64);
+    i += 1;
+  }
+  print("done decimal-result-bound {n} {acc}");
+  return core::ok(());
+}

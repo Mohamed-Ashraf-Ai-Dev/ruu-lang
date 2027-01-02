@@ -14,7 +14,7 @@ the `web` module. **The type is the browser's own** - `system-ui` at real sizes,
 
 The first version of this app drew with `gfx_fb::draw_text_bitmap`, the 5x7 fallback font, and it
 looked like one. The rasterizer that has the real shaper is `font::`, and `font::` draws into
-`gfx::Canvas` (`compiler/stdruu/font.ruu:215`), which is `engine/gpu/gfx.llvm.ruu` - llvm only, so a
+`gfx::Canvas` (`compiler/stdruu/font.ruu:215`), which is `engine/gpu/gfx.ruu` - llvm only, so a
 page cannot use it and the page's real-text path is `canvas`. That is why this file imports `canvas`
 and not `gfx_fb`.
 

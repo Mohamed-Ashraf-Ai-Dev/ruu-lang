@@ -153,6 +153,15 @@ jobs:
         env:
           EMU_ONLY: arabic
           SHOTS_DIR: shots
+          # THE PACKAGE THIS STAGE DRIVES, NAMED BECAUSE emu.sh's DEFAULT BELONGS TO ANOTHER LANE.
+          # The ABI record at the end of tools/emu.sh reads RUU_DEVICE_PACKAGE and falls back to
+          # dev.ruu.nogate, which this workflow never installs and never builds (it builds into
+          # out/, and emu.sh looks in out/app and out/nogate). With the default, run 52988410520 on
+          # a9cee3d1 finished the stage and then exited 2 with "primaryCpuAbi was not recorded for
+          # dev.ruu.nogate", so the job went red on a measurement of an app it never ran. Naming the
+          # package here makes the record read the app this run actually installed. Do not delete it
+          # as redundant with emu.sh: that default is the one the nogate lane needs.
+          RUU_DEVICE_PACKAGE: dev.ruu.arabic
         run: |
           set -uo pipefail
           bash tools/emu.sh; st=$?

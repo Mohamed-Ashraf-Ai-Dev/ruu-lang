@@ -1,0 +1,10 @@
+// THE RENAME CONTROL for collide_2000.ruu: the closure's parameter is `z` instead of `k`. Nothing
+// else differs - same call, same temporary, same loop - and this program reads flat. The pair is what
+// makes the site visible: the leak follows the NAME, not the shape.
+fn idf(s: string) -> string { return s; }
+fn via(k: string) { let f = |z: int64| -> int64 { return z + 1; }; let t = idf(k); }
+fn main() {
+  var i: int32 = 0;
+  while (i < 2000) { via("k" + to_string(i)); i = i + 1; }
+  print("done");
+}

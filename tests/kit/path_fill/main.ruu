@@ -1,0 +1,161 @@
+// A path fill is only right if it agrees with what was already there and with the rule it claims.
+//
+// Three checks that can each fail for a different reason:
+//  1. a rectangle drawn as a path equals the rectangle drawn by fill_rect, byte for byte - the filler
+//     and the primitive must agree where both can express the same shape;
+//  2. a self-intersecting star fills its middle under nonzero and leaves it empty under even-odd -
+//     the two rules must disagree exactly where the definition says they do;
+//  3. the total coverage of a triangle equals its area, which no edge or winding bug can fake.
+import gfx;
+import gfxpath;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
+extern "C" fn ruu_gfx_swap();
+
+fn main() {
+  let W: int32 = 640;
+  let H: int32 = 480;
+  var fail: int64 = 0;
+  var a = gfx::new_canvas(W, H);
+  var b = gfx::new_canvas(W, H);
+  let bg = gfx::rgb(250, 250, 250);
+  let col = gfx::rgb(20, 90, 200);
+
+  // 1. rectangle through the path, against fill_rect
+  var p = gfxpath::new();
+  gfxpath::move_to(&mut p, 40, 60);
+  gfxpath::line_to(&mut p, 240, 60);
+  gfxpath::line_to(&mut p, 240, 180);
+  gfxpath::line_to(&mut p, 40, 180);
+  gfxpath::close(&mut p);
+  gfx::clear(&mut a, bg);
+  gfxpath::fill(&mut a, &p, col, "nonzero");
+  gfx::clear(&mut b, bg);
+  gfx::fill_rect(&mut b, 40, 60, 200, 120, col);
+  let rect_path = gfx::checksum(&a);
+  let rect_ref = gfx::checksum(&b);
+  print("rect: path " + to_string(rect_path) + " fill_rect " + to_string(rect_ref));
+  if rect_path != rect_ref { print("FAIL a path rectangle is not the rectangle fill_rect draws"); fail += 1; }
+
+  // 2. a five-point star drawn as one self-intersecting polygon
+  var star = gfxpath::new();
+  gfxpath::move_to(&mut star, 400, 80);
+  gfxpath::line_to(&mut star, 480, 300);
+  gfxpath::line_to(&mut star, 320, 160);
+  gfxpath::line_to(&mut star, 480, 160);
+  gfxpath::line_to(&mut star, 320, 300);
+  gfxpath::close(&mut star);
+  gfx::clear(&mut a, bg);
+  gfxpath::fill(&mut a, &star, col, "nonzero");
+  gfx::clear(&mut b, bg);
+  gfxpath::fill(&mut b, &star, col, "even-odd");
+  // the middle of the star: filled by nonzero, empty by even-odd
+  let mid = gfx::px_get(&a, 400, 190);
+  let mid_eo = gfx::px_get(&b, 400, 190);
+  print("star centre: nonzero " + to_string(mid) + " even-odd " + to_string(mid_eo));
+  if mid == (bg as uint32) { print("FAIL nonzero left the star's middle empty"); fail += 1; }
+  if mid_eo != (bg as uint32) { print("FAIL even-odd filled the star's middle"); fail += 1; }
+  // a point on an arm: filled by both
+  let arm = gfx::px_get(&a, 400, 100);
+  let arm_eo = gfx::px_get(&b, 400, 100);
+  if arm == (bg as uint32) || arm_eo == (bg as uint32) { print("FAIL an arm is empty in one of the rules"); fail += 1; }
+
+  // 3. the coverage of a right triangle equals its area
+  var tri = gfxpath::new();
+  gfxpath::move_to(&mut tri, 60, 240);
+  gfxpath::line_to(&mut tri, 260, 240);
+  gfxpath::line_to(&mut tri, 60, 400);
+  gfxpath::close(&mut tri);
+  gfx::clear(&mut a, bg);
+  gfxpath::fill(&mut a, &tri, gfx::rgb(0, 0, 0), "nonzero");
+  // sum coverage from the pixel's own alpha-free colour: count pixels by how dark they are
+  var cover: int64 = 0;
+  var y: int32 = 235;
+  while y < 405 {
+    var x: int32 = 55;
+    while x < 265 {
+      let v = gfx::px_get(&a, x, y) as uint32;
+      let r = gfx::red(v) as int64;
+      // A pixel at coverage c over the 250 grey background comes out at 250 - 250*c/255, because the
+      // blend mixes encoded values. Dividing that back out is what makes this an area measurement
+      // rather than a measurement of the blend's own 2 per cent: without it the triangle reads 1.96
+      // per cent short and the fill is blamed for the arithmetic of the test.
+      cover += (250 - r) * 255 / 250;
+      x += 1;
+    }
+    y += 1;
+  }
+  // area of the triangle is 200 * 160 / 2 = 16000 px, and 255 units of coverage per px
+  let want: int64 = 16000 * 255;
+  let err = cover - want;
+  print("triangle coverage " + to_string(cover) + " want " + to_string(want) + " error " + to_string(err) + " (" + to_string(err * 100 / want) + "%)");
+  if err < -want / 200 || err > want / 200 { print("FAIL the triangle's area is off by more than 0.5%"); fail += 1; }
+
+  // 4. a circle out of four cubic curves, against the circle primitive. The curves are the part a
+  // rectangle cannot test: a wrong control point or a wrong t lands on the arc and the two shapes
+  // disagree along the whole edge rather than at one pixel.
+  var circ = gfxpath::new();
+  let cx: int64 = 480;
+  let cy: int64 = 380;
+  let rr: int64 = 70;
+  let kk: int64 = 39;
+  gfxpath::move_to(&mut circ, cx + rr, cy);
+  gfxpath::cubic_to(&mut circ, cx + rr, cy + kk, cx + kk, cy + rr, cx, cy + rr);
+  gfxpath::cubic_to(&mut circ, cx - kk, cy + rr, cx - rr, cy + kk, cx - rr, cy);
+  gfxpath::cubic_to(&mut circ, cx - rr, cy - kk, cx - kk, cy - rr, cx, cy - rr);
+  gfxpath::cubic_to(&mut circ, cx + kk, cy - rr, cx + rr, cy - kk, cx + rr, cy);
+  gfxpath::close(&mut circ);
+  gfx::clear(&mut a, bg);
+  gfxpath::fill(&mut a, &circ, gfx::rgb(0, 0, 0), "nonzero");
+  gfx::clear(&mut b, bg);
+  gfx::fill_circle(&mut b, cx as int32, cy as int32, rr as int32, gfx::rgb(0, 0, 0));
+  // Two different questions, and only one of them is about the shape:
+  //  - do the two areas agree? a wrong control point or a wrong t changes the area;
+  //  - are the pixels that differ all within a couple of pixels of the radius? an edge that lands a
+  //    fraction of a pixel apart is a coverage difference, not a shape difference, and 4 sub-scanlines
+  //    against the primitive's own coverage will always differ somewhere on the rim.
+  // The control offset is 39 for a radius of 70 where a true circle wants 38.66, so the rim is expected
+  // to move by about a third of a pixel before the coverage rule is even considered.
+  var cover_a: int64 = 0;
+  var cover_b: int64 = 0;
+  var off: int64 = 0;
+  var far: int64 = 0;
+  var area: int64 = 0;
+  var yy: int32 = (cy - rr - 4) as int32;
+  while yy < (cy + rr + 4) as int32 {
+    var xx: int32 = (cx - rr - 4) as int32;
+    while xx < (cx + rr + 4) as int32 {
+      let ra = gfx::red(gfx::px_get(&a, xx, yy) as uint32) as int64;
+      let rb = gfx::red(gfx::px_get(&b, xx, yy) as uint32) as int64;
+      cover_a += (250 - ra) * 255 / 250;
+      cover_b += (250 - rb) * 255 / 250;
+      if ra < 250 || rb < 250 { area += 1; }
+      let d = ra - rb;
+      if d > 8 || d < -8 {
+        off += 1;
+        let dx = (xx as int64) - cx;
+        let dy = (yy as int64) - cy;
+        let d2 = dx * dx + dy * dy;
+        let lo = (rr - 3) * (rr - 3);
+        let hi = (rr + 3) * (rr + 3);
+        if d2 < lo || d2 > hi { far += 1; }
+      }
+      xx += 1;
+    }
+    yy += 1;
+  }
+  let dcov = cover_a - cover_b;
+  print("circle: coverage path " + to_string(cover_a) + " primitive " + to_string(cover_b) + " difference " + to_string(dcov * 100 / cover_b) + "%, " + to_string(off) + " pixels differ, " + to_string(far) + " of them away from the rim");
+  if dcov * 1000 > cover_b * 5 || dcov * 1000 < -(cover_b * 5) { print("FAIL the cubic circle covers a different area from the circle primitive by more than 0.5%"); fail += 1; }
+  if far != 0 { print("FAIL " + to_string(far) + " pixels differ away from the rim, which is a shape difference and not a coverage one"); fail += 1; }
+
+  // a picture of all of it, for eyes rather than numbers
+  gfx::clear(&mut b, bg);
+  gfxpath::fill(&mut b, &p, col, "nonzero");
+  gfxpath::fill(&mut b, &star, gfx::rgba(200, 40, 60, 200), "even-odd");
+  gfxpath::fill(&mut b, &tri, gfx::rgb(20, 140, 90), "nonzero");
+  gfxpath::fill(&mut b, &circ, gfx::rgba(90, 60, 180, 220), "nonzero");
+  match fs::write_text("out/path_fill.ppm", gfx::ppm(&b)) { Ok(_) => { } Err(e) => { print("ppm_failed=" + e.code); } }
+  unsafe { ruu_gfx_blit_rect(0, 0, W as int64, H as int64); ruu_gfx_swap(); }
+  if fail == 0 { print("OK"); } else { print("FAILED " + to_string(fail)); }
+}

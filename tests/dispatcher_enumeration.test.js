@@ -259,6 +259,12 @@ const EXPECTED = [
   ],
   [
     "compiler/semantic/ownership.js",
+    "n.type",
+    "SILENT",
+    1
+  ],
+  [
+    "compiler/semantic/ownership.js",
     "s.type",
     "CAUGHT",
     1

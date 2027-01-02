@@ -1,0 +1,351 @@
+// Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
+// gfxpath: paths for the software rasterizer - the shape the rest of gfx could not draw.
+//
+// Everything else in gfx is a rectangle, a line, a circle or a rounded rectangle, and every one of
+// them takes its arguments as pixels. A star, a triangle, a glyph outline, a map outline or a custom
+// progress arc has no way in. This is that way in: a path built from lines and curves, filled by the
+// nonzero or the even-odd rule, with anti-aliased edges.
+//
+//   var p = gfxpath::new();
+//   gfxpath::move_to(&mut p, 100, 100);
+//   gfxpath::line_to(&mut p, 300, 140);
+//   gfxpath::quad_to(&mut p, 360, 260, 300, 380);
+//   gfxpath::close(&mut p);
+//   gfxpath::fill(&mut c, &p, gfx::rgb(20, 90, 200), "nonzero");
+//
+// COORDINATES. A path takes whole pixels at the call and keeps them in 1/256 of a pixel, the same
+// fixed point the clip uses, so a curve can land between two pixels. The fill's edges are resolved at
+// four sub-scanlines a row and the horizontal coverage of each span is exact, so an edge at any angle
+// gets the coverage it actually covers rather than a yes or a no.
+//
+// WHAT THIS IS NOT YET. Stroking: no caps, no joins, no dashes. A stroke on top of a wrong fill tells
+// you nothing, so the fill came first. The fill blends one pixel at a time through plot(), which is
+// correct and not yet fast; the mask-row writer in the shim is where that goes next.
+import gfx;
+import colls;
+
+// Sub-scanlines per pixel row. Four is the usual compromise: a shallow edge still gets a ramp and the
+// cost stays proportional to the shape's area.
+const SUBS: int64 = 4;
+
+// At most two fractional cells per span per sub-scanline, and a convex row has one span: 64 is far
+// more room than any sane row needs.
+const MAXPART: int64 = 64;
+
+// Crossings a row can hold. An edge crosses a sub-scanline at most once, so a path with more edges
+// than this in one row is beyond what the fixed table can carry and the extra crossings are dropped
+// rather than silently overwriting the first ones.
+const MAXCROSS: int64 = 128;
+
+// A flattened path: every curve is already a chain of lines by the time it lands here, so the filler
+// only ever has to intersect straight edges.
+pub struct Path {
+  pub xs: Vec<int64>,      // vertices in 1/256 px, subpaths concatenated
+  pub ys: Vec<int64>,
+  pub starts: Vec<int64>,  // index in xs where each subpath begins
+  pub cx: int64,           // current point, 1/256 px
+  pub cy: int64,
+  pub open: bool,
+}
+
+pub fn new() -> Path {
+  return Path { xs: Vec::new(), ys: Vec::new(), starts: Vec::new(), cx: 0, cy: 0, open: false };
+}
+
+fn push_pt(p: &mut Path, x: int64, y: int64) {
+  p.xs.push(x);
+  p.ys.push(y);
+  p.cx = x;
+  p.cy = y;
+}
+
+// Starts a new subpath. A fill closes it; a stroke will not.
+pub fn move_to(p: &mut Path, x: int64, y: int64) {
+  p.starts.push(p.xs.len() as int64);
+  push_pt(p, x * 256, y * 256);
+  p.open = true;
+}
+
+pub fn line_to(p: &mut Path, x: int64, y: int64) {
+  if !p.open { move_to(p, x, y); return; }
+  push_pt(p, x * 256, y * 256);
+}
+
+pub fn close(p: &mut Path) {
+  if !p.open { return; }
+  let s = p.starts[p.starts.len() - 1];
+  p.cx = p.xs[s as uint64];
+  p.cy = p.ys[s as uint64];
+  p.open = false;
+}
+
+fn abs64(v: int64) -> int64 { if v < 0 { return -v; } return v; }
+
+fn segments_for(ax: int64, ay: int64, bx: int64, by: int64) -> int64 {
+  // The control polygon's length decides how finely a curve is cut: about one segment per 4 px, never
+  // fewer than 4 and never more than 64. A short curve cannot spend 64 segments and a long one needs
+  // more than 4 to look smooth.
+  let dx = abs64(bx - ax) / 256;
+  let dy = abs64(by - ay) / 256;
+  var n = (dx + dy) / 4;
+  if n < 4 { n = 4; }
+  if n > 64 { n = 64; }
+  return n;
+}
+
+// A quadratic curve, cut into lines. The control point is in whole pixels like the endpoints.
+pub fn quad_to(p: &mut Path, cx: int64, cy: int64, x: int64, y: int64) {
+  if !p.open { move_to(p, x, y); return; }
+  let x0 = p.cx;
+  let y0 = p.cy;
+  let qx = cx * 256;
+  let qy = cy * 256;
+  let x1 = x * 256;
+  let y1 = y * 256;
+  let n = segments_for(x0, y0, qx, qy) + segments_for(qx, qy, x1, y1);
+  var i: int64 = 1;
+  while i <= n {
+    // de Casteljau at t = i / n, in fixed point: t in 1/4096 so the divisions stay integer
+    let t = (i * 4096) / n;
+    let u = 4096 - t;
+    let px = (u * u / 4096 * x0 + 2 * u * t / 4096 * qx + t * t / 4096 * x1) / 4096;
+    let py = (u * u / 4096 * y0 + 2 * u * t / 4096 * qy + t * t / 4096 * y1) / 4096;
+    push_pt(p, px, py);
+    i += 1;
+  }
+  p.cx = x1;
+  p.cy = y1;
+}
+
+// A cubic curve, cut into lines the same way.
+pub fn cubic_to(p: &mut Path, c1x: int64, c1y: int64, c2x: int64, c2y: int64, x: int64, y: int64) {
+  if !p.open { move_to(p, x, y); return; }
+  let x0 = p.cx;
+  let y0 = p.cy;
+  let ax = c1x * 256;
+  let ay = c1y * 256;
+  let bx = c2x * 256;
+  let by = c2y * 256;
+  let x1 = x * 256;
+  let y1 = y * 256;
+  let n = segments_for(x0, y0, ax, ay) + segments_for(ax, ay, bx, by) + segments_for(bx, by, x1, y1);
+  var i: int64 = 1;
+  while i <= n {
+    let t = (i * 4096) / n;
+    let u = 4096 - t;
+    // (u^3 x0 + 3 u^2 t a + 3 u t^2 b + t^3 x1) / 4096^3, kept in two integer stages so no product
+    // exceeds int64: u, t <= 4096, so u^2 <= 2^24 and u^2 * t / 4096 <= 2^24, and the same above.
+    let u2 = u * u / 4096;
+    let t2 = t * t / 4096;
+    let px = (u2 * u / 4096 * x0 + 3 * (u2 * t / 4096) * ax + 3 * (t2 * u / 4096) * bx + t2 * t / 4096 * x1) / 4096;
+    let py = (u2 * u / 4096 * y0 + 3 * (u2 * t / 4096) * ay + 3 * (t2 * u / 4096) * by + t2 * t / 4096 * y1) / 4096;
+    push_pt(p, px, py);
+    i += 1;
+  }
+  p.cx = x1;
+  p.cy = y1;
+}
+
+struct Edge { x0: int64, y0: int64, x1: int64, y1: int64 }
+struct Cross { x: int64, dir: int64 }
+
+fn edges_of(p: &Path) -> Vec<Edge> {
+  var out: Vec<Edge> = Vec::new();
+  var s: uint64 = 0;
+  while s < p.starts.len() {
+    let a = p.starts[s];
+    var b: int64 = p.xs.len() as int64;
+    if s + 1 < p.starts.len() { b = p.starts[s + 1]; }
+    var i = a;
+    while i < b {
+      var j = i + 1;
+      if j >= b { j = a; }
+      if i != j {
+        out.push(Edge { x0: p.xs[i as uint64], y0: p.ys[i as uint64], x1: p.xs[j as uint64], y1: p.ys[j as uint64] });
+      }
+      i += 1;
+    }
+    s += 1;
+  }
+  return out;
+}
+
+fn less_cross(a: Cross, b: Cross) -> bool { return a.x < b.x; }
+
+// Fills the path. `rule` is "nonzero" or "even-odd"; anything else is read as nonzero.
+//
+// Four sub-scanlines a row, the horizontal coverage of each span computed exactly, and the result
+// blended through the same plot() every other shape uses - so a path edge anti-aliases by the same
+// rule as a circle's.
+pub fn fill(c: &mut gfx::Canvas, p: &Path, color: uint32, fill_rule: string) {
+  let es = edges_of(p);
+  if es.len() == 0 { return; }
+  let evenodd = fill_rule == "even-odd";
+  // the path's vertical extent, in pixels
+  var ymin: int64 = p.ys[0];
+  var ymax: int64 = p.ys[0];
+  var xmin: int64 = p.xs[0];
+  var xmax: int64 = p.xs[0];
+  var i: uint64 = 0;
+  while i < p.ys.len() {
+    if p.ys[i] < ymin { ymin = p.ys[i]; }
+    if p.ys[i] > ymax { ymax = p.ys[i]; }
+    if p.xs[i] < xmin { xmin = p.xs[i]; }
+    if p.xs[i] > xmax { xmax = p.xs[i]; }
+    i += 1;
+  }
+  var y0 = ymin / 256;
+  var y1 = ymax / 256 + 1;
+  if y0 < c.cy0 as int64 { y0 = c.cy0 as int64; }
+  if y1 > c.cy1 as int64 { y1 = c.cy1 as int64; }
+  let xa = xmin / 256;
+  let xb = xmax / 256 + 1;
+  if xb <= xa || y1 <= y0 { return; }
+  let w = (xb - xa + 1) as uint64;
+  // THE ROW IS BUILT AS DIFFERENCES, THEN PREFIX-SUMMED ONCE. Adding 256 to every cell of a long run,
+  // four times a row - once per sub-scanline - was 7.7 million adds for a screen-sized triangle, and it
+  // was most of what the fill cost. A run is two writes instead: +256 where it starts, -256 where it
+  // ends, and one pass at the end turns the whole row into coverage. The cells at a span's two ends
+  // carry a fraction rather than a whole 256, so they are collected separately and added after the
+  // prefix pass, where they belong to exactly one cell each.
+  var diff: Vec<int64> = Vec::new();
+  var cov: Vec<int64> = Vec::new();
+  var z: uint64 = 0;
+  while z < w + 1 { diff.push(0); z += 1; }
+  z = 0;
+  while z < w { cov.push(0); z += 1; }
+  // at most two fractional cells per span per sub-scanline
+  var part_i: Vec<int64> = Vec::new();
+  var part_v: Vec<int64> = Vec::new();
+  var q: int64 = 0;
+  while q < MAXPART { part_i.push(0); part_v.push(0); q += 1; }
+  var cs: Vec<Cross> = Vec::new();
+  var qc: int64 = 0;
+  while qc < MAXCROSS { cs.push(Cross { x: 0, dir: 0 }); qc += 1; }
+  var y = y0;
+  while y < y1 {
+    // Only the cells this row actually touches are cleared and summed. Clearing the whole width and
+    // prefixing all of it was four million adds for a triangle whose rows average half the width.
+    var rlo: int64 = w as int64;
+    var rhi: int64 = 0;
+    var np: int64 = 0;
+    var k: int64 = 0;
+    while k < SUBS {
+      // sub-scanline centre, in 1/256 px
+      let sy = y * 256 + (2 * k + 1) * 256 / (2 * SUBS);
+      var nc: int64 = 0;
+      var e: uint64 = 0;
+      while e < es.len() {
+        let ed = es[e];
+        var dir: int64 = 0;
+        if ed.y0 <= sy && ed.y1 > sy { dir = 1; }
+        if ed.y1 <= sy && ed.y0 > sy { dir = -1; }
+        if dir != 0 && nc < MAXCROSS {
+          let num = (sy - ed.y0) * (ed.x1 - ed.x0);
+          let den = ed.y1 - ed.y0;
+          cs[nc as uint64] = Cross { x: ed.x0 + num / den, dir: dir };
+          nc += 1;
+        }
+        e += 1;
+      }
+      // insertion sort in place: a row holds a handful of crossings, and colls::sort_by returns a new
+      // Vec for each call - four allocations a row, eight thousand for a screen-sized triangle, which
+      // cost more than the arithmetic it was sorting.
+      var si: int64 = 1;
+      while si < nc {
+        let v = cs[si as uint64];
+        var sj = si - 1;
+        while sj >= 0 && cs[sj as uint64].x > v.x { cs[(sj + 1) as uint64] = cs[sj as uint64]; sj -= 1; }
+        cs[(sj + 1) as uint64] = v;
+        si += 1;
+      }
+      if nc >= 2 {
+        var winding: int64 = 0;
+        var ci: int64 = 0;
+        while ci + 1 < nc {
+          winding += cs[ci as uint64].dir;
+          var inside = false;
+          if evenodd { inside = (ci % 2) == 0; } else { inside = winding != 0; }
+          if inside {
+            var sx0 = cs[ci as uint64].x;
+            var sx1 = cs[(ci + 1) as uint64].x;
+            if sx0 < xmin { sx0 = xmin; }
+            if sx1 > xmax { sx1 = xmax; }
+            if sx1 > sx0 {
+              var px = sx0 / 256;
+              let px1 = sx1 / 256;
+              // rlo and rhi are indices into the row's buffers, which start at xa, not pixel numbers
+              if px - xa < rlo { rlo = px - xa; }
+              if px1 - xa > rhi { rhi = px1 - xa; }
+              if sx0 % 256 != 0 {
+                let idx = px - xa;
+                if idx >= 0 && idx < (xb - xa) && np < MAXPART { part_i[np as uint64] = idx; part_v[np as uint64] = 256 - (sx0 % 256); np += 1; }
+                px += 1;
+              }
+              if px1 > px {
+                let i0 = px - xa;
+                let i1 = px1 - xa;
+                if i0 >= 0 && i0 <= (xb - xa) && i1 >= 0 && i1 <= (xb - xa) { diff[i0 as uint64] = diff[i0 as uint64] + 256; diff[i1 as uint64] = diff[i1 as uint64] - 256; }
+              }
+              if sx1 % 256 != 0 {
+                let idx = px1 - xa;
+                if idx >= 0 && idx < (xb - xa) && np < MAXPART { part_i[np as uint64] = idx; part_v[np as uint64] = sx1 % 256; np += 1; }
+              }
+            }
+          }
+          ci += 1;
+        }
+      }
+      k += 1;
+    }
+    if rhi <= rlo { y += 1; continue; }
+    if rlo < 0 { rlo = 0; }
+    if rhi > (xb - xa) { rhi = xb - xa; }
+    // the prefix pass over the row's own range: one add per cell
+    var acc: int64 = 0;
+    var zc: uint64 = rlo as uint64;
+    while zc <= (rhi as uint64) { acc += diff[zc]; cov[zc] = acc; zc += 1; }
+    // cleared AFTER it is read, not before it is written: the spans above have already gone into it,
+    // and clearing at the top of the row wiped them before the prefix pass could see them.
+    var zr: uint64 = rlo as uint64;
+    while zr <= (rhi as uint64) { diff[zr] = 0; zr += 1; }
+    var zp: int64 = 0;
+    while zp < np { cov[part_i[zp as uint64] as uint64] = cov[part_i[zp as uint64] as uint64] + part_v[zp as uint64]; zp += 1; }
+    // cov is in 1/256 px per sub-scanline: full coverage over all SUBS of them is SUBS * 256.
+    //
+    // THE INTERIOR GOES THROUGH THE RECTANGLE WRITER, THE EDGE THROUGH plot(). A pixel whose coverage
+    // is full is just a pixel of the fill colour, and a run of them is a rectangle the native writer
+    // takes in one call; only the few pixels an edge crosses need their coverage. The first version
+    // blended every covered pixel through plot() and a 960,000 px triangle cost 34 ms a fill against
+    // 0.2 ms for a rectangle of twice the area - the same pixels, seventeen thousand times the price,
+    // because plot() crosses the boundary four times for each one of them.
+    let full = SUBS * 256;
+    var px = xa + rlo;
+    let pxb = xa + rhi + 1;
+    while px < pxb {
+      let idx = px - xa;
+      let s = cov[idx as uint64];
+      if s >= full {
+        // a run of fully covered pixels, written as one rectangle
+        var run = px;
+        while run < pxb && cov[(run - xa) as uint64] >= full { run += 1; }
+        var rx0 = px;
+        if rx0 < c.cx0 as int64 { rx0 = c.cx0 as int64; }
+        var rx1 = run;
+        if rx1 > c.cx1 as int64 { rx1 = c.cx1 as int64; }
+        if rx1 > rx0 { gfx::fill_rect(c, rx0 as int32, y as int32, (rx1 - rx0) as int32, 1, color); }
+        px = run;
+      } else {
+        if s > 0 {
+          var a = s * 255 / full;
+          if a > 255 { a = 255; }
+          if a > 0 && px >= c.cx0 as int64 && px < c.cx1 as int64 {
+            gfx::plot(c, px as int32, y as int32, color, a as uint32);
+          }
+        }
+        px += 1;
+      }
+    }
+    y += 1;
+  }
+}

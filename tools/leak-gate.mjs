@@ -266,7 +266,14 @@ if (doc) {
     })());
     if (!unjudged.length) ok('every row judged by the exact counter', `${nativeRows.length} llvm rows, one instrument each`);
     else fail('every row judged by the exact counter', `not judged: ${unjudged.map((r) => r.shape).join(', ')} - a row the counter could not measure is not a green`);
-    if (!answerMoved.length) ok('every declared answer is the answer its fixture printed', `${answerDeclared.length} of ${nativeRows.length} llvm rows declare one; the other ${nativeRows.length - answerDeclared.length} make a count-only claim`);
+    // THE ROWS THAT DECLARE NOTHING ARE NAMED, NOT COUNTED AWAY. "the other N make a count-only
+    // claim" read the same whether those rows were exempt on purpose or forgotten, which is the
+    // difference this line exists to show: every expect-leak row either declares an answer or
+    // carries the table's own sentence saying why it cannot, and the echo-only ones are listed here
+    // by name so a reader of the gate knows which claims are count-only BY DECISION.
+    const answerNoneRows = nativeRows.filter((r) => r.answerNone);
+    const answerNoneNames = answerNoneRows.length ? ` (echo-only, named in the table: ${answerNoneRows.map((r) => r.shape).join(', ')})` : '';
+    if (!answerMoved.length) ok('every declared answer is the answer its fixture printed', `${answerDeclared.length} of ${nativeRows.length} llvm rows declare one; the other ${nativeRows.length - answerDeclared.length} make a count-only claim${answerNoneNames}`);
     else fail('every declared answer is the answer its fixture printed', `the row and its fixture disagree: ${answerMoved.map((r) => `${r.shape}: printed "${r.answerActual}" at n=${r.rowN}, declares "${r.answerExpected}"`).join('; ')}`);
     if (!overCap.length) ok('no row over the total it declares', 'every row that declares a cap is at or under it');
     else fail('no row over the total it declares', `over the total they declare: ${overCap.map((r) => `${r.shape} ${r.boundedBytes ?? 'NOT MEASURED'} B at n=${r.boundedAt ?? r.atN} against cap ${r.capBytes} B`).join(', ')}`);

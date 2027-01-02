@@ -1,0 +1,13 @@
+var kept: string = "";
+fn build(n: int64) -> int64 {
+  var xs: Vec<string> = Vec::new();
+  xs.push("v=" + to_string(n));
+  kept = xs[0];
+  xs.clear();
+  return 1;
+}
+fn main() -> Result<()> {
+  let r = build(7);
+  print("kept=[" + kept + "] r=" + to_string(r));
+  return core::ok(());
+}

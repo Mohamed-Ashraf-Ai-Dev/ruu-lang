@@ -1,6 +1,6 @@
 // A PIXEL COMPARED AGAINST ZERO IS A CATEGORY ERROR, not a style preference.
 //
-// gfx::px_get returns 0 only OUT of bounds (engine/gpu/gfx.llvm.ruu: `if x < 0 || y < 0 || x >= c.w
+// gfx::px_get returns 0 only OUT of bounds (engine/gpu/gfx.ruu: `if x < 0 || y < 0 || x >= c.w
 // || y >= c.h { return 0; }`), and gfx::rgb(r, g, b) is rgba(r, g, b, 255), so a cleared surface
 // reads 0x000000FF and every in-bounds pixel is nonzero. There is no program in which an in-bounds
 // `px_get(...) != 0` means "this pixel was drawn": it is true everywhere.

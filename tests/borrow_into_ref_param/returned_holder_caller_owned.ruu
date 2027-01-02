@@ -1,0 +1,7 @@
+// THE CONTROL. The reference points at a place the CALLER owns, so the Holder is legal and prints
+// `read 7` on both backends. If this ever stops being accepted, the returned-ref rule has widened
+// past the escape and is refusing a useful shape.
+struct P { n: int64 }
+struct Holder { p: &P }
+fn make(p: &P) -> Holder { return Holder { p }; }
+fn main() -> Result<()> { let x = P { n: 7 }; let h = make(&x); print("read {h.p.n}"); return core::ok(()); }

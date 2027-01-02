@@ -1,16 +1,8 @@
+import gfx_seam;
 import pixelsink;
 
 // Copyright (c) 2026 Mohamed Ashraf. MIT licensed; see LICENSE.
 // Android seam: gfx_fb.ruu with the pixel seam on the GLES framebuffer externs.
-extern "C" fn ruu_gfx_fb_init(w: int64, h: int64) -> int64;
-extern "C" fn ruu_gfx_fb_new_canvas(w: int64, h: int64) -> int64;
-extern "C" fn ruu_gfx_fb_use(id: int64);
-extern "C" fn ruu_gfx_fb_fill(v: int64);
-extern "C" fn ruu_gfx_fb_get(x: int64, y: int64) -> int64;
-extern "C" fn ruu_gfx_fb_set(x: int64, y: int64, v: int64);
-extern "C" fn ruu_gfx_fb_rect(x: int64, y: int64, w: int64, h: int64, v: int64);
-extern "C" fn ruu_gfx_fb_blend_span(x: int64, y: int64, len: int64, v: int64);
-extern "C" fn ruu_gfx_blit_rect_filtered(x: int64, y: int64, w: int64, h: int64, linear: int64) -> int64;
 
 // A canvas owns a surface: new_canvas asks the seam for a new one and keeps its id, and every seam
 // call below selects that id first. So two canvases hold their own pixels, which they did not until
@@ -175,9 +167,9 @@ pub fn new_canvas(w: int32, h: int32) -> Canvas {
   // Canvases with handles remove the limitation: a handle per canvas in the seam and every px_* call
   // through it. Until then the honest statement is the one above, not a refusal.
   assert(w > 0 && h > 0 && w <= 8192 && h <= 8192);
-  let id = unsafe { ruu_gfx_fb_new_canvas(w as int64, h as int64) };
+  let id = unsafe { gfx_seam::fb_new_canvas(w as int64, h as int64) };
   assert(id > 0);
-  unsafe { ruu_gfx_fb_fill(255); }
+  unsafe { gfx_seam::fb_fill(255); }
   return Canvas { w: w, h: h, fb: id, cx0: 0, cy0: 0, cx1: w, cy1: h, fx0: 0, fy0: 0, fx1: w * 256, fy1: h * 256 };
 }
 
@@ -191,16 +183,16 @@ pub fn surface_probe(w: int32, h: int32) -> Canvas {
 pub fn px_get(c: &Canvas, x: int32, y: int32) -> uint32 {
   if c.fb == 0 { return 0; }
   if x < 0 || y < 0 || x >= c.w || y >= c.h { return 0; }
-  unsafe { ruu_gfx_fb_use(c.fb); }
-  return (unsafe { ruu_gfx_fb_get(x as int64, y as int64) }) as uint32;
+  unsafe { gfx_seam::fb_use(c.fb); }
+  return (unsafe { gfx_seam::fb_get(x as int64, y as int64) }) as uint32;
 }
 
 // Sets one pixel, inside the clip rectangle only.
 pub fn px_set(c: &mut Canvas, x: int32, y: int32, v: uint32) {
   if c.fb == 0 { return; }
   if x < c.cx0 || y < c.cy0 || x >= c.cx1 || y >= c.cy1 { return; }
-  unsafe { ruu_gfx_fb_use(c.fb); }
-  unsafe { ruu_gfx_fb_set(x as int64, y as int64, v as int64); }
+  unsafe { gfx_seam::fb_use(c.fb); }
+  unsafe { gfx_seam::fb_set(x as int64, y as int64, v as int64); }
 }
 
 // Fills the rectangle [x0, x1) x [y0, y1) with an opaque value, cut to the clip rectangle.
@@ -224,7 +216,7 @@ pub fn px_fill_rect(c: &mut Canvas, x0: int32, y0: int32, x1: int32, y1: int32, 
     return;
   }
   if c.fb == 0 { return; }
-  if e > a && f > b { unsafe { ruu_gfx_fb_use(c.fb); } unsafe { ruu_gfx_fb_rect(a as int64, b as int64, (e - a) as int64, (f - b) as int64, v as int64); } }
+  if e > a && f > b { unsafe { gfx_seam::fb_use(c.fb); } unsafe { gfx_seam::fb_rect(a as int64, b as int64, (e - a) as int64, (f - b) as int64, v as int64); } }
 }
 
 // ---- transforms ----
@@ -446,11 +438,11 @@ pub fn rotate_region_into(c: &mut Canvas, cx: int32, cy: int32, size: int32, cos
 // picture. Two names rather than one default that changed under existing apps.
 
 pub fn present_rect(x: int64, y: int64, w: int64, h: int64) -> int64 {
-  return (unsafe { ruu_gfx_blit_rect_filtered(x, y, w, h, 1) });
+  return (unsafe { gfx_seam::blit_rect_filtered(x, y, w, h, 1) });
 }
 
 pub fn present_rect_nearest(x: int64, y: int64, w: int64, h: int64) -> int64 {
-  return (unsafe { ruu_gfx_blit_rect_filtered(x, y, w, h, 0) });
+  return (unsafe { gfx_seam::blit_rect_filtered(x, y, w, h, 0) });
 }
 
 // ---- clipping ----
@@ -473,8 +465,8 @@ pub fn blend_span(c: &mut Canvas, x: int32, y: int32, len: int32, color: uint32)
     return;
   }
   if c.fb == 0 { return; }
-  unsafe { ruu_gfx_fb_use(c.fb); }
-  unsafe { ruu_gfx_fb_blend_span(xa as int64, y as int64, (xb - xa) as int64, color as int64); }
+  unsafe { gfx_seam::fb_use(c.fb); }
+  unsafe { gfx_seam::fb_blend_span(xa as int64, y as int64, (xb - xa) as int64, color as int64); }
 }
 
 pub fn set_clip(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32) {
@@ -552,8 +544,8 @@ pub fn plot(c: &mut Canvas, x: int32, y: int32, color: uint32, cover: uint32) {
     if cv == 0 { return; }
   }
   if c.fb == 0 { return; }
-  unsafe { ruu_gfx_fb_use(c.fb); }
-  unsafe { ruu_gfx_fb_set(x as int64, y as int64, blend((unsafe { ruu_gfx_fb_get(x as int64, y as int64) }) as uint32, color, cv) as int64); }
+  unsafe { gfx_seam::fb_use(c.fb); }
+  unsafe { gfx_seam::fb_set(x as int64, y as int64, blend((unsafe { gfx_seam::fb_get(x as int64, y as int64) }) as uint32, color, cv) as int64); }
 }
 
 pub fn clear(c: &mut Canvas, color: uint32) {
@@ -1015,13 +1007,13 @@ pub fn draw_text_centered(c: &mut Canvas, s: string, x: int32, y: int32, w: int3
 // A checksum of the whole buffer (position-sensitive, no overflow), for tests.
 pub fn checksum(c: &Canvas) -> uint64 {
   if c.fb == 0 { return 1; }
-  unsafe { ruu_gfx_fb_use(c.fb); }
+  unsafe { gfx_seam::fb_use(c.fb); }
   var h: uint64 = 1;
   var y: int32 = 0;
   while y < c.h {
     var x: int32 = 0;
     while x < c.w {
-      h = (h * 31 + ((unsafe { ruu_gfx_fb_get(x as int64, y as int64) }) as uint64)) % 4294967291;
+      h = (h * 31 + ((unsafe { gfx_seam::fb_get(x as int64, y as int64) }) as uint64)) % 4294967291;
       x += 1;
     }
     y += 1;
@@ -1032,7 +1024,7 @@ pub fn checksum(c: &Canvas) -> uint64 {
 // The buffer as an ASCII PPM (P3): look at it by converting to PNG.
 pub fn ppm(c: &Canvas) -> string {
   var rows: Vec<string> = Vec::new();
-  if c.fb != 0 { unsafe { ruu_gfx_fb_use(c.fb); } }
+  if c.fb != 0 { unsafe { gfx_seam::fb_use(c.fb); } }
   rows.push("P3");
   rows.push("{c.w} {c.h}");
   rows.push("255");
@@ -1041,7 +1033,7 @@ pub fn ppm(c: &Canvas) -> string {
     var cells: Vec<string> = Vec::new();
     var x: int32 = 0;
     while x < c.w {
-      let v = (unsafe { ruu_gfx_fb_get(x as int64, y as int64) }) as uint32;
+      let v = (unsafe { gfx_seam::fb_get(x as int64, y as int64) }) as uint32;
       cells.push("{red(v)} {green(v)} {blue(v)}");
       x += 1;
     }
@@ -1572,6 +1564,8 @@ var SHADOW_R: int32 = 0;
 var SHADOW_BLUR: int32 = 0;
 var SHADOW_COLOR: uint32 = 0;
 var SHADOW_OK: bool = false;
+// True when the shim holds this mask as bytes and a composite can be one call.
+var SHADOW_NATIVE: bool = false;
 var SHADOW_BUF: Vec<uint32> = Vec::new();
 
 fn shadow_build(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int32, sw: int32, sh: int32) {
@@ -1584,6 +1578,14 @@ fn shadow_build(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int
   blur_shadow_half(sw, sh, blur);
   SHADOW_W = w; SHADOW_H = h; SHADOW_R = r; SHADOW_BLUR = blur; SHADOW_COLOR = color;
   SHADOW_OK = true;
+  // The same mask again, as bytes in the shim, so a frame can composite it in one call instead of one
+  // plot() per pixel. Uploaded here and only here: a rebuild is rare, a composite is every frame.
+  let up = gfx_seam::mask_new(sw as int64, sh as int64);
+  SHADOW_NATIVE = up != 0 && !SHADOW_FORCE_PLOT;
+  if SHADOW_NATIVE {
+    var q: int64 = 0;
+    while q < n { gfx_seam::mask_set(q, SHADOW_BUF[q as uint64] as int64); q += 1; }
+  }
 }
 
 pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, blur: int32, color: uint32) {
@@ -1591,14 +1593,68 @@ pub fn shadow_round_rect(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32,
   let e = blur + 2;
   let sw = w + 2 * e;
   let sh = h + 2 * e;
+  shadow_ensure(w, h, r, blur, color, e, sw, sh);
+  // ONE CALL PER FRAME, WHEN THE CLIP IS ON THE PIXEL GRID. The shim's mix is plot()'s own, so the
+  // pixels are the same ones the loop below writes; what changes is that the mask stops crossing the
+  // boundary once per pixel. A clip edge inside a pixel still goes through plot(), which is the only
+  // writer that carries the boundary fraction, and so does a canvas with no framebuffer behind it.
+  if SHADOW_NATIVE && c.fb != 0 && c.fx0 % 256 == 0 && c.fy0 % 256 == 0 && c.fx1 % 256 == 0 && c.fy1 % 256 == 0 {
+    gfx_seam::fb_use(c.fb);
+    gfx_seam::mask_blend((x - e) as int64, (y - e) as int64, c.cx0 as int64, c.cy0 as int64, c.cx1 as int64, c.cy1 as int64);
+    return;
+  }
+  shadow_plot(c, x, y, e, sw, sh);
+}
+
+// Which writer the shadow uses. On by default: the mask composite and plot() produce the same pixels
+// (tests/kit/shadow_row), so the choice is a speed choice and never a look choice. The bench turns it
+// off to measure the old path and the new one in the same process, on the same machine, in the same
+// run - a pair of numbers from two builds differs by the build as well as by the change.
+// A rebuild sets SHADOW_NATIVE from whether the mask reached the shim, so a switch that only wrote
+// SHADOW_NATIVE was overwritten by the next mask build - and a bench that measures "old" then "new"
+// would have measured the same path twice. The switch is remembered separately and the rebuild
+// respects it.
+var SHADOW_FORCE_PLOT: bool = false;
+
+pub fn shadow_set_native(on: bool) {
+  SHADOW_FORCE_PLOT = !on;
+  SHADOW_NATIVE = on && SHADOW_OK;
+}
+pub fn shadow_native() -> bool { return SHADOW_NATIVE; }
+
+// The same shadow, always through plot(): one call per pixel. Kept because it is the reference the
+// shim's composite is checked against - tests/kit/shadow_row draws one shadow through each and
+// requires the same checksum - and because a canvas without a framebuffer needs it.
+pub fn shadow_round_rect_plot(c: &mut Canvas, x: int32, y: int32, w: int32, h: int32, r: int32, blur: int32, color: uint32) {
+  if w <= 0 || h <= 0 { return; }
+  let e = blur + 2;
+  let sw = w + 2 * e;
+  let sh = h + 2 * e;
+  shadow_ensure(w, h, r, blur, color, e, sw, sh);
+  shadow_plot(c, x, y, e, sw, sh);
+}
+
+fn shadow_ensure(w: int32, h: int32, r: int32, blur: int32, color: uint32, e: int32, sw: int32, sh: int32) {
   if !SHADOW_OK || SHADOW_W != w || SHADOW_H != h || SHADOW_R != r || SHADOW_BLUR != blur || SHADOW_COLOR != color {
     shadow_build(w, h, r, blur, color, e, sw, sh);
   }
-  var yy: int32 = 0;
-  while yy < sh {
-    var xx: int32 = 0;
-    while xx < sw {
-      plot(c, x - e + xx, y - e + yy, SHADOW_BUF[(yy * sw + xx) as uint64], 255);
+}
+
+fn shadow_plot(c: &mut Canvas, x: int32, y: int32, e: int32, sw: int32, sh: int32) {
+  // THE LOOP IS THE CLIP'S, NOT THE SHADOW'S. plot() already discards a pixel outside the clip, so
+  // starting at the clip's edge changes no pixel at all - it only stops walking the ones that would be
+  // thrown away. A shadow on a full screen costs the same as before; a shadow under a small clip, which
+  // is what a damage rectangle is, costs the clip instead of the card.
+  let y0 = imax(0, c.cy0 - (y - e));
+  let y1 = imin(sh, c.cy1 - (y - e));
+  let x0 = imax(0, c.cx0 - (x - e));
+  let x1 = imin(sw, c.cx1 - (x - e));
+  var yy: int32 = y0;
+  while yy < y1 {
+    var xx: int32 = x0;
+    let row = (yy * sw) as uint64;
+    while xx < x1 {
+      plot(c, x - e + xx, y - e + yy, SHADOW_BUF[row + (xx as uint64)], 255);
       xx += 1;
     }
     yy += 1;

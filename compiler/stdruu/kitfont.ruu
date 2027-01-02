@@ -287,6 +287,27 @@ pub fn uncovered(k: &FontKit, t: string) -> string {
   return s;
 }
 
+// The uncovered characters of every text leaf in a laid-out tree, in order. An app that prints this
+// once after layout knows whether anything on the screen will draw as an empty box or, worse, as
+// nothing at all - which is how a number loses its decimal separator and reads as a different number.
+// Coverage is a fact the faces can answer; the point of this function is that somebody asks.
+fn uncovered_into(k: &FontKit, b: &kit::Box, out: &mut string) {
+  if len(b.text) > 0 {
+    *out = *out + uncovered(k, b.text);
+  }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    uncovered_into(k, &b.children[i], out);
+    i += 1;
+  }
+}
+
+pub fn uncovered_tree(k: &FontKit, root: &kit::Box) -> string {
+  var out = "";
+  uncovered_into(k, root, &mut out);
+  return out;
+}
+
 pub fn covered_text(k: &FontKit, t: string) -> string {
   let ch = chain_of(k);
   let cps = kittext::codepoints(t);

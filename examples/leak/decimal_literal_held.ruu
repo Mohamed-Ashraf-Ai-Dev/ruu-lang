@@ -1,0 +1,22 @@
+// A DECIMAL LITERAL BUILT ONCE AND HELD FOR THE PROGRAM'S LIFE. Every rate in the gate is blind to a
+// one-time allocation: it cancels between n and 2n and clears any ceiling. This row exists so the
+// hoisted literal's one block is visible as a total, not as a rate.
+//
+// usage: decimal_literal_held <n>        (needs --cap=args)
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 1 {
+    print("usage: decimal_literal_held <n>");
+    return core::err("usage", "decimal_literal_held <n>");
+  }
+  let n = string::parse_int(args[0])? as int64;
+  let rate: decimal = 2.5d;
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    if math::decimal_is_zero(rate) { acc = acc + 1; }
+    i += 1;
+  }
+  print("done decimal-literal-held {n} {acc}");
+  return core::ok(());
+}

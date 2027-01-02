@@ -1,9 +1,16 @@
-// A wasm build that imports `gfx` reads the llvm implementation and dies at codegen. The note that
-// says so is true and, on its own, useless: it names the module the build cannot use and suggests
-// passing --backend=llvm, which is not a route to anything for someone who wants the web. The route
-// is `canvas`, a different module rather than a different suffix of this one, so the note names it.
-// Only the fallback carries the sentence - a build that resolves its own implementation is not told
-// about another module's, which the second case checks.
+// THE ROUTE THE NOTE POINTED AT IS NOW AN IMPLEMENTATION.
+//
+// A wasm build that imported `gfx` used to read the llvm implementation and die at codegen, and the
+// loader's note said so: it named `canvas` as the route for anyone who wanted the web, because there
+// was no wasm implementation of this module to point at. The seam split is that route arriving -
+// engine/gpu/gfx.ruu is backend-neutral and engine/gpu/gfx_seam.wasm.ruu is the web host, bound to
+// compiler/backend/gfx_host.js - so the same build now compiles and the note has nothing to say.
+//
+// This pins the new state, and it fails in the direction that matters: take the wasm seam away and
+// the build stops writing program.wasm (it reports E0403, because gfx_seam then has two
+// implementations and this build names none of them), which is what the old note was warning about.
+// The note itself is still exercised for a module that really has one implementation, in
+// tests/modules.test.js.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -25,20 +32,16 @@ function build(backend, dir) {
   return `${r.stdout}${r.stderr}`;
 }
 
-test('a wasm build that imports gfx is told where the web route is', skip, () => {
+test('a wasm build that imports gfx compiles, because gfx has a wasm seam of its own', skip, () => {
   const dir = mkdtempSync(join(tmpdir(), 'route-'));
   test.after(() => rmSync(dir, { recursive: true, force: true }));
   const out = build('wasm', dir);
-  assert.match(out, /module 'gfx' has only the llvm implementation/,
-    `the fallback note no longer fires, so this test is checking nothing:\n${out.slice(0, 600)}`);
-  assert.match(out, /the route to drawing and to real type is the canvas module/,
-    `the note names the module the build cannot use and not the one that works on the web:\n${out.slice(0, 600)}`);
-  assert.match(out, /fill_text/, 'the note does not name the call that draws the text');
-  // Order matters: a wasm build must be offered the web route BEFORE the flag that abandons it.
-  const routeAt = out.indexOf('the route to drawing and to real type');
-  const flagAt = out.indexOf('pass --backend=llvm');
-  assert.ok(routeAt >= 0 && flagAt >= 0 && routeAt < flagAt,
-    `the note offers --backend=llvm before the web route, which reads as advice to abandon the web:\n${out.slice(0, 600)}`);
+  assert.equal(/has only the llvm implementation/.test(out), false,
+    `a wasm build that has a seam of its own was told it was falling back to another backend:\n${out.slice(0, 600)}`);
+  assert.equal(/the route to drawing and to real type is the canvas module/.test(out), false,
+    `a wasm build that now draws through its own seam was sent to the canvas module instead:\n${out.slice(0, 600)}`);
+  assert.match(out, /program\.wasm/,
+    `the wasm build wrote no program.wasm, so it did not compile the program at all:\n${out.slice(0, 800)}`);
 });
 
 test('a build that resolves its own implementation is not told about another module', skip, () => {

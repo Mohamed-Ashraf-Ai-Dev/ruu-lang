@@ -925,8 +925,10 @@ Emitted from: `compiler/semantic/checker.js`, `compiler/semantic/ownership.js`
 Messages:
 
 - `a global borrow requires a non-escaping leaf function with no closures or indirect calls`
+- `cannot hand a reference to '...' to '...', which stores it in a container: it borrows a place this call owns, so it dies when the call returns and the container would hold a dead reference`
 - `cannot hand a reference to '...' to '...', which stores it in a container: it is a parameter this call owns, so it dies when the call returns and the container would hold a dead reference`
 - `cannot return '...': it holds a borrow of a value this call owns, so it would outlive the frame that owns that value`
+- `cannot return what '...' builds from '...': its parameter '...' holds a reference into a place this call owns, so the aggregate would outlive the frame that owns that place`
 - `cannot store a borrow of '...' through '...': the borrow belongs to this call and the place it is stored in outlives the call`
 - `explicit references to module vars cannot escape; pass the global place directly to a borrowing function`
 - `module vars cannot store references`
@@ -998,6 +1000,7 @@ Emitted from: `compiler/semantic/checker.js`
 Messages:
 
 - `... is not supported in async functions yet`
+- `a ... cannot travel to a worker: .... Share a handle instead of copying it, or send owned data through one`
 - `a move closure cannot capture '...': a copy of a join handle is a second join of the same worker; join it where it was spawned`
 - `a reusable closure cannot capture a concurrency handle: a handle can be consumed by one call and used by the next, and a closure that is called more than once cannot promise it will not; make it a move closure`
 - `a Vec<...> cannot travel to a worker: '...' is a runtime handle, not data. Share a handle instead - concurrent::clone_mutex, concurrent::clone_atomic or a channel endpoint - and send owned data through it`
@@ -1027,6 +1030,7 @@ Messages:
 - `opaque concurrency types cannot have user impl blocks`
 - `references in async functions are not supported in this gate`
 - `spawn_int64 takes a top-level worker and an int64 input`
+- `spawn_owned takes a top-level worker and one value to send`
 - `spawn_vec_int64 carries a Vec<int64> in this gate, found a Vec<...>`
 - `spawn_vec_int64 takes a top-level worker and a Vec<int64> input`
 - `this expression cannot contain await in the first async gate`

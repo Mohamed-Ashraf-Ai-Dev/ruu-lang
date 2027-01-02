@@ -69,10 +69,26 @@ finish() { # finish: the one place a run that got to the end becomes a verdict
     write_verdict INVALID "$invalid"
     exit 3
   fi
-  if [ "${failed:-0}" -ne 0 ]; then
-    echo "::error::${failed} device script(s) failed; the evidence is in the device-tests-evidence artifact"
+  # THE VERDICT READS THE ASSERTIONS, NOT ONLY THE EXIT CODES. Until this line changed, RED needed a
+  # script that exited non-zero, so a script that printed FAIL and returned 0 was green: run
+  # 52901135588 wrote "RESULT: GREEN (... checks=6 pass=4 fail=2 ...)" at 04:30:20 and run 52906108653
+  # wrote "GREEN (... pass=3 fail=1 ...)" at 05:12:06, each with the failing assertion in the same log.
+  # A gate whose green does not depend on the thing it counted is not a gate, and the numbers that
+  # said otherwise were printed on the same line as the word.
+  #
+  # agg_fail is what every script reports about its own assertions; failed is what the shell says
+  # about the script. Both are now required to be zero, and the two are named separately in the
+  # message because they are different failures: a script that died, and a script that ran to the end
+  # and disagreed with itself.
+  if [ "${failed:-0}" -ne 0 ] || [ "${agg_fail:-0}" -ne 0 ]; then
+    if [ "${failed:-0}" -ne 0 ]; then
+      echo "::error::${failed} device script(s) failed; the evidence is in the device-tests-evidence artifact"
+      write_verdict RED "${failed} device script(s) failed; $(counts_line)"
+    else
+      echo "::error::${agg_fail} assertion(s) failed while every script exited 0; a script that reports a failure and returns success is not a pass"
+      write_verdict RED "${agg_fail} assertion(s) failed while every script exited 0; $(counts_line)"
+    fi
     echo "RESULT: RED ($(counts_line))"
-    write_verdict RED "${failed} device script(s) failed; $(counts_line)"
     exit 1
   fi
   # A run that ran NO script measured nothing, and a green over nothing is the defect this file
@@ -85,6 +101,15 @@ finish() { # finish: the one place a run that got to the end becomes a verdict
   if [ -n "${nosummary:-}" ]; then
     echo "::error::no summary line from:${nosummary} - those scripts ran and measured nothing, so this run's total is not the battery's"
     write_verdict PRECONDITION "no summary line from:${nosummary}"
+    exit 2
+  fi
+  # A NAMED SCRIPT THAT SKIPPED IS NOT A PASS. The zero-assertion rule below only catches a run
+  # where EVERY script measured nothing; this one catches the dispatch that named one script and got
+  # a green over a skip, which is the shape that let the keyboard row go unmeasured inside a passing
+  # run. The script did not decide it was not applicable - the wiring pointed it at the wrong app.
+  if [ -n "${norun:-}" ]; then
+    echo "::error::a script skipped instead of running:${norun} - a skip is not a pass, so this run measured nothing for it"
+    write_verdict PRECONDITION "a script skipped instead of running:${norun}"
     exit 2
   fi
   if [ "${ran:-0}" -gt 0 ] && [ "${agg_checks:-0}" -eq 0 ]; then
@@ -433,7 +458,12 @@ if [ -n "$device_scripts" ]; then
   done
   battery="${battery# }"
 else
-  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh tools/device-tests-asset.sh tools/device-tests-msgapp.sh"
+  # THE KEYBOARD SUITE IS IN THE BATTERY, because it was in nothing: the nightly ran ten scripts and
+  # none of them touched the IME, so the one row about the keyboard inset was measured only when
+  # somebody dispatched it by hand - and a dispatch of it was the shape that skipped and went green.
+  # It closes with a COMPARE line (surface height down, up, down again) rather than with a word, and
+  # that line exists in a run or the row was not measured.
+  battery="tools/device-tests-bridge.sh tools/device-tests-lifecycle.sh tools/device-tests-tls.sh tools/device-tests-camera-loop.sh tools/device-tests-splash.sh tools/device-tests-callwatch.sh tools/device-tests-zip.sh tools/device-tests-regex.sh tools/device-tests-asset.sh tools/device-tests-msgapp.sh tools/device-tests-kbd.sh"
 fi
 for s in $battery; do
   if [ ! -f "$s" ]; then
@@ -470,6 +500,22 @@ for s in $battery; do
     # The app's own packaged files: assets/ in the APK, read back through the wrapper.
     device-tests-asset.sh) script_example="examples/asset-probe" ;;
     device-tests-msgapp.sh) script_example="examples/msgapp"; script_timeout=600 ;;
+    # The keyboard inset: examples/todo-app is the app that reads the keyboard, and its window is
+    # edge-to-edge (fullscreen in ruu.json), which is the case where the IME does not resize the
+    # window and the surface has to be padded by the wrapper instead.
+    device-tests-kbd.sh) script_example="examples/todo-app"; script_timeout=600 ;;
+    # THE BIOMETRIC ROW AND ITS ENROLLED TWIN. Both drive examples/biokey-probe; the enrolled one is
+    # the same script with RUU_BIOMETRIC_ENROLL=1 exported, because the ask needs a file to live in
+    # rather than a dispatch input. Without these two lines the loop hands either script the package
+    # the job installed, the script skips for the wrong package, and with this tree's rule that skip
+    # is a PRECONDITION - so the entry is what makes a dispatch of the row measure anything.
+    device-tests-biokey.sh) script_example="examples/biokey-probe"; script_timeout=600 ;;
+    device-tests-biokey-enrolled.sh) script_example="examples/biokey-probe"; script_timeout=600 ;;
+    # THE KIT BENCH. It measures the shadow's two writers and the path filler on the phone, in one
+    # process, and prints five lines the script reads; the APK it installs is this example, so the
+    # entry is what lets a dispatch name the bench rather than hand it whatever package the job
+    # happened to install.
+    device-tests-kit.sh) script_example="examples/kit-bench"; script_timeout=600 ;;
   esac
   script_pkg="$pkg"
   script_apk="$apk"
@@ -574,6 +620,17 @@ for s in $battery; do
     # camera row went from skip=5 to skip=7 between two runs of the same script, both GREEN, because
     # fail() converts to a skip when the top window is not ours. So the names go on the page: a row
     # that stops measuring then shows up as a named absence instead of a count that drifts.
+    # A SCRIPT THAT SKIPPED EVERYTHING DID NOT RUN ITS SUITE, and a run that names it must not come
+    # back green with nothing measured. device-tests-kbd.sh skips in one line when the installed
+    # package is not dev.ruu.todoapp, which is exactly what a dispatch that names the script and
+    # leaves the example at the bridge demo produces: the run reported GREEN with no COMPARE line
+    # anywhere in it. Zero assertions beside at least one skip is the signature - the suite said
+    # "this is not my app" and measured nothing - and it is a PRECONDITION, because the wiring is
+    # what is wrong, not the product. Named here with the script and its own skip line, so the
+    # verdict says which script and why instead of only that something was skipped.
+    if [ "$1" -eq 0 ] && [ "$3" -gt 0 ]; then
+      norun="${norun:-} $(basename "$s" .sh) ($(grep -a -m1 'SKIP ' "$slog" 2>/dev/null | sed -E 's/^[0-9:]+ +SKIP:? +//' | cut -c1-110))"
+    fi
     sskip=$(grep -a 'SKIP ' "$slog" 2>/dev/null | sed -E 's/^[0-9:]+ +SKIP +//' | cut -c1-60 | tr '\n' ';')
     [ -n "$sskip" ] && printf '%s skipped: %s\n' "$(basename "$s" .sh)" "$sskip" >> "$out/scripts-counts.txt"
     # UNPROVEN rows are named for the same reason a skip is: a row that did not measure must be

@@ -20,6 +20,24 @@
 # assertion may pass only because a frame came quickly, and a reply that carries no view data must
 # not wait for the UI thread. A fixed sleep followed by one read measures the rasteriser.
 #
+# THE SCHEDULER'S OWN VIEW, TAKEN DURING A STAGE RATHER THAN BEFORE IT. The pre-launch dump in
+# ci-device-run.sh answers a different question (what the platform parsed from the manifest), and it
+# cannot see a job a stage scheduled, because it runs before the app is launched. This one is called
+# from inside a stage, writes into OUT like everything else here, and labels every section so an empty
+# answer says which section was empty instead of looking like evidence.
+jobs_dump() {
+  local f="$OUT/work-jobscheduler-$1.txt"
+  {
+    echo "== when: $1, taken during the work stage (after the enqueue answered ok, before work_cancel)"
+    echo "== dumpsys jobscheduler, the blocks that mention $PKG"
+    "$ADB" shell "dumpsys jobscheduler | grep -E -n -B3 -A12 '$PKG'" 2>&1 || true
+    echo "== dumpsys jobscheduler totals"
+    "$ADB" shell "dumpsys jobscheduler | grep -E 'Registered|Total|JOB #'" 2>&1 | head -20 || true
+    echo "== end of dump"
+  } > "$f" 2>&1 || true
+  echo "  scheduler dump at $1: $f"
+}
+
 # One PASS or FAIL line per assertion, and the exit status is non-zero if anything failed. Every
 # check takes a screenshot. At the end logcat, the screenshots and the app's own files/ directory
 # are written under $OUT, whether the run passed or failed, because the point of a failing run is
@@ -165,6 +183,15 @@ skip() { # skip <what>: a verdict with a named reason, and the first reason is k
   if [ "${SECTION_SKIPS:-0}" -eq 0 ]; then SECTION_SKIP_WHY=$1; fi
   SECTION_SKIPS=$(( ${SECTION_SKIPS:-0} + 1 ))
   CHECKS=$((CHECKS+1)); SKIPS=$((SKIPS+1)); say "SKIP  $*"
+}
+
+has_name() { # has_name <name> <text>: the name as a whole field, never as a substring
+  # A NAME IS A FIELD. work.txt lines are "<seq> <name> <when>" and a work_list answer is
+  # "<n> <id> <name> <id> <name> ...", so `device-test` is matched as a whole word. The old
+  # *device-test* match also matched device-test-periodic: on run 52851742197 it passed at 22:24:40
+  # on the periodic job while the one-shot job this stage exists to prove had never run and had never
+  # written a line, and the same substring made the "both jobs are listed" row pass with one of them.
+  printf '%s\n' "$2" | tr -s ' \t' '\n\n' | grep -qx -- "$1"
 }
 
 want() { # want <what> <substring> <got>
@@ -1058,6 +1085,14 @@ fi
 if want_check work; then
   section "WorkManager: one wake, and the periodic minimum"
   start_app || fail "work: the app did not start"
+  # THIS STAGE CAPTURES ITS OWN LOGCAT. Run 52943580088 failed here and could not say whether the
+  # one-shot was never dispatched or dispatched and died, because the stage's evidence was the
+  # channel transcript and the "in front" probes and nothing from the app itself. The wrapper now
+  # logs "job-start" at entry and "job-failed" with the throwable; this window is what makes those
+  # lines exist in the artifact. The keyboard stage has the same gap and wants the same line.
+  "$ADB" logcat -c >/dev/null 2>&1 || true
+  "$ADB" logcat -s ruu:* >"$OUT/work-logcat.txt" 2>/dev/null &
+  work_logcat_pid=$!
   a=$(req work_enqueue "device-test|5000")
   case "$a" in
     *unknown_service*|*refused*|*no_job_scheduler*)
@@ -1069,6 +1104,14 @@ if want_check work; then
   want "work: periodic at the 15 minute minimum" "ok" "$a"
   a=$(req work_periodic "too-soon|5")
   want "work: a period under 15 minutes is refused, not rounded" "error" "$a"
+  # THE SCHEDULER'S OWN VIEW, TAKEN WHILE THE JOBS ARE SUPPOSED TO EXIST. The dumpsys in
+  # ci-device-run.sh runs before the app is launched, so it cannot see a job this stage scheduled -
+  # which is why the 1 January run's dumpsys-jobservice.txt had no dev.ruu block at all and could not
+  # say whether the platform ever held the one-shot. This capture is taken after the enqueue has
+  # answered ok (this tree's Work.enqueue only says ok once the job is pending or already in
+  # work.txt) and before work_cancel, so it is the only instrument aimed at the window. It is written
+  # whatever the stage goes on to decide, because the point of a failing run is the evidence.
+  jobs_dump after-enqueue
   # WorkManager's enqueue returns before getWorkInfos is guaranteed to see the work, so ONE sample of
   # work_list right after the enqueue is a sample of a race. Run 50224644880 asked at 04:30:40, two
   # seconds after an enqueue that had just answered ok, was told "ok 0 none", and then found both jobs
@@ -1077,13 +1120,24 @@ if want_check work; then
   # never lists its own work fails and says what it said.
   a=""
   lw=0
+  listed_once=0
   while [ "$lw" -lt 20 ]; do
     a=$(req work_list)
-    case "$a" in *device-test*) break ;; esac
+    if has_name device-test "$a"; then listed_once=1; break; fi
     sleep 1
     lw=$((lw+1))
   done
-  want "work: both jobs are listed" "device-test" "$a"
+  # BOTH, BY NAME. This row says both jobs are listed, so it asks for both: the substring match it
+  # used to carry passed on device-test-periodic alone, which is one job and not the pair.
+  if has_name device-test "$a" && has_name device-test-periodic "$a"; then
+    pass "work: both jobs are listed ($a)"
+  else
+    fail "work: both jobs are listed (wanted device-test and device-test-periodic, got '${a:-nothing}')"
+  fi
+  # The second capture, at the moment the row above decides: the same scheduler read, taken before
+  # the fire-wait and before work_cancel, so a failure here can be read against what the platform
+  # itself said about the jobs rather than against what the wrapper relayed.
+  jobs_dump after-list
   # A schedule that answers ok and never runs is the failure this check exists for: wait for the
   # job to fire (5 s after the enqueue) and read the line the wrapper writes when it does.
   w=0
@@ -1091,12 +1145,19 @@ if want_check work; then
     sleep 2
     w=$((w+2))
     ran=$(get work.txt)
-    case "$ran" in *device-test*) break ;; esac
+    if has_name device-test "$ran"; then break; fi
   done
-  case "$ran" in
-    *device-test*) pass "work: the job actually fired and wrote work.txt ($ran)" ;;
-    *) fail "work: the job never fired in ${w}s, work.txt says '${ran:-nothing}'" ;;
-  esac
+  if has_name device-test "$ran"; then
+    pass "work: the job actually fired and wrote work.txt ($ran)"
+  else
+    if [ "$listed_once" -eq 1 ]; then
+      fail "work: the job was listed and never fired in ${w}s, work.txt says '${ran:-nothing}' (logcat in $OUT/work-logcat.txt)"
+    else
+      fail "work: the job was never listed and never fired in ${w}s, work.txt says '${ran:-nothing}' (the periodic is listed, so the scheduler works; logcat in $OUT/work-logcat.txt)"
+    fi
+  fi
+  kill "$work_logcat_pid" >/dev/null 2>&1 || true
+  wait "$work_logcat_pid" 2>/dev/null || true
   a=$(req work_cancel "device-test")
   want "work: cancel" "ok" "$a"
   no_shot work "the work calls answer over the channel and draw nothing, so the app's screen is not this stage's evidence"

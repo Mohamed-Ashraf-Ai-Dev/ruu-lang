@@ -54,7 +54,7 @@ test('shape::draw_ltr is gone: the call is refused at its own line', () => {
   const d = join(dir, 'p');
   // paths.ruu is compiler/stdruu's now, not engine/gpu's: this copy asked for it where it used to
   // live and died with ENOENT before it could test the refusal at all.
-  for (const [from, x] of [['engine/gpu', 'gfx.llvm.ruu'], ['compiler/stdruu', 'paths.ruu']]) { try { readdirSync(d); } catch { spawnSync('mkdir', ['-p', d]); } copyFileSync(join(root, from, x), join(d, x)); }
+  for (const [from, x] of [['engine/gpu', 'gfx.ruu'], ['compiler/stdruu', 'paths.ruu']]) { try { readdirSync(d); } catch { spawnSync('mkdir', ['-p', d]); } copyFileSync(join(root, from, x), join(d, x)); }
   const f = join(d, 'q.ruu');
   writeFileSync(f, `import shape;
 import ttf;

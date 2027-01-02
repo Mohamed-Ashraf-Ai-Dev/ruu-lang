@@ -1,0 +1,102 @@
+// A row with Arabic in it and a number beside it, at widths the phone actually uses.
+//
+// This is the shape of the ring defect: something measured smaller than it draws, so it spills the row
+// it sits in. Text is measured, not guessed, so a row that cannot hold its two children has to say so
+// rather than paint outside its bounds. The fixture reports, for each width, what each child was laid
+// out to and how far outside its parent any of them ended up.
+import kit;
+import kittext;
+import kitfaces;
+import font_plex;
+import font_data;
+import gfx;
+import kitdraw;
+import comp;
+
+fn main() {
+  let plex = font_plex::font_b64();
+  let amiri = font_data::font_b64();
+  var titles: Vec<string> = Vec::new();
+  titles.push("Taps so far");
+  let empty = kit::box_col(0, kit::pad(0));
+  let fk = kitfaces::build2(plex, amiri, &empty, &empty, &titles, 54, 45, 0, 0);
+  let th = kit::light();
+  var widths: Vec<int64> = Vec::new();
+  widths.push(360); widths.push(320); widths.push(240); widths.push(180); widths.push(120);
+  var i: uint64 = 0;
+  var spills: int64 = 0;
+  while i < widths.len() {
+    let W = widths[i];
+    var row = kit::box_row(8, kit::pad2(12, 12));
+    row.main_size = kit::fixed(W);
+    row.cross_size = kit::hug();
+    row.bg = th.card_bg;
+    var label = kit::leaf("قايمة البيت", kit::hug(), kit::hug());
+    label.fg = th.fg;
+    var num = kit::leaf("12,450.75", kit::hug(), kit::hug());
+    num.fg = th.muted;
+    kit::add(&mut row, label);
+    kit::add(&mut row, num);
+    kittext::layout(&mut row, W, 200, &fk.m);
+    kittext::apply(&mut row, &fk.m);
+    let rw = row.rect.w;
+    var lw: int64 = 0;
+    var nw: int64 = 0;
+    var out: int64 = 0;
+    if row.children.len() >= 2 {
+      lw = row.children[0].rect.w;
+      nw = row.children[1].rect.w;
+      let c0 = row.children[0].rect.x + row.children[0].rect.w;
+      let c1 = row.children[1].rect.x + row.children[1].rect.w;
+      if row.children[0].rect.x < row.rect.x { out += 1; }
+      if c0 > row.rect.x + row.rect.w { out += 1; }
+      if row.children[1].rect.x < row.rect.x { out += 1; }
+      if c1 > row.rect.x + row.rect.w { out += 1; }
+      if row.children[0].rect.x > row.children[1].rect.x { out += 1; }
+    }
+    print("width=" + to_string(W) + " row=" + to_string(rw) + " label=" + to_string(lw) + " number=" + to_string(nw)
+      + " children_total=" + to_string(lw + nw + 8 + 24) + " outside=" + to_string(out));
+    spills += out;
+    i += 1;
+  }
+  print("rows_over_bounds=" + to_string(spills));
+  // THE PIXELS ARE THE PART THAT MATTERS. A row too narrow for its children is a layout defect and is
+  // reported above; a row that PAINTS outside itself is a defect on the screen. The narrowest case is
+  // drawn on a canvas whose background is a colour nothing in the row uses, and every pixel outside the
+  // row's rect is counted.
+  let W2: int32 = 400;
+  let H2: int32 = 300;
+  let bg = gfx::rgb(247, 248, 250);
+  var row2 = kit::box_row(8, kit::pad2(12, 12));
+  row2.main_size = kit::fixed(120);
+  row2.cross_size = kit::hug();
+  row2.bg = th.card_bg;
+  var l2 = kit::leaf("قايمة البيت", kit::hug(), kit::hug());
+  l2.fg = th.fg;
+  var n2 = kit::leaf("12,450.75", kit::hug(), kit::hug());
+  n2.fg = th.muted;
+  kit::add(&mut row2, l2);
+  kit::add(&mut row2, n2);
+  // placed at 40,40 so there is canvas on every side of it
+  var outer = kit::box_col(0, kit::pad(0));
+  outer.rect = kit::Rect { x: 40, y: 40, w: 400, h: 300 };
+  kittext::layout(&mut row2, 120, 200, &fk.m);
+  kittext::apply(&mut row2, &fk.m);
+  var c = gfx::new_canvas(W2, H2);
+  gfx::clear(&mut c, bg);
+  let imgs: Vec<comp::Img> = Vec::new();
+  kitdraw::draw(&row2, &mut c, &imgs);
+  var outside_px: int64 = 0;
+  var yy: int32 = 0;
+  while yy < H2 {
+    var xx: int32 = 0;
+    while xx < W2 {
+      let inside = xx >= (row2.rect.x as int32) && xx < (row2.rect.x + row2.rect.w) as int32 && yy >= (row2.rect.y as int32) && yy < (row2.rect.y + row2.rect.h) as int32;
+      if !inside && gfx::px_get(&c, xx, yy) != bg { outside_px += 1; }
+      xx += 1;
+    }
+    yy += 1;
+  }
+  print("row_rect=" + to_string(row2.rect.x) + "," + to_string(row2.rect.y) + "," + to_string(row2.rect.w) + "," + to_string(row2.rect.h) + " pixels_outside=" + to_string(outside_px));
+  if outside_px > 0 { print("FAIL the row painted outside its own rect"); } else { print("OK"); }
+}

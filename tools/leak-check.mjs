@@ -296,12 +296,17 @@ for (const b of BACKENDS) {
     // reordering that leaves the pair flat and the arithmetic gone. The pair is about blocks and
     // cannot see any of that. A row that declares its printed answer - ranAnswer, a function of the n
     // the row ran at - is judged on that answer as well, so the value and the count fail together.
-    // A row with no declared answer is not judged on one; this is not a rule that can be satisfied
-    // by writing nothing, because the row that declares an answer is the row that can be caught.
+    // A ROW WITH NO DECLARED ANSWER IS NOT JUDGED ON ONE, AND THAT IS NOT A HOLE A ROW CAN SLIP
+    // THROUGH BY SAYING NOTHING: every expect-leak row either declares an answer or names in the
+    // table why it cannot (answerNone, the echo-only rows, whose output catches a loop that stops
+    // short and cannot catch wrong arithmetic), and tests/leak_answer_coverage.test.js reds a row
+    // that carries neither. The declaration is what makes the row catchable; the exemption is a
+    // sentence somebody had to write.
     // A ROW DECLARES EITHER ITS WHOLE PRINTED ANSWER (answerLines, in order from the first line) OR
-    // JUST ITS LAST LINE (ranAnswer). answerLines exists because two of the three rows that make a
-    // value claim print the value BEFORE their summary line, and a last-line check could not see it;
-    // the last-line form stays for the twelve rows that already use it.
+    // JUST ITS LAST LINE (ranAnswer). answerLines exists because a row can print its value BEFORE its
+    // summary line - the ownership rows print acc on the line above done - and a last-line check
+    // could not see it. Which form a row uses is a fact about where its fixture prints, so neither
+    // form is the default and neither carries a count: a count here is what went stale before.
     let answerExpected = null, answerActual = null, answerWrong = false, answerWhy = null;
     if (typeof s.answerLines === 'function') {
       const want = s.answerLines(rowN);
@@ -323,7 +328,7 @@ for (const b of BACKENDS) {
       answerWrong = !exactErr && answerActual !== answerExpected;
       if (answerWrong) answerWhy = `the fixture printed "${answerActual}" at n=${rowN}, and the row declares "${answerExpected}"`;
     }
-    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, allocsPer, ran, tail, answerExpected, answerActual, answerWrong, answerWhy });
+    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, allocsPer, ran, tail, knownDefect: s.knownDefect || null, answerExpected, answerActual, answerWrong, answerWhy });
   }
 }
 
@@ -416,7 +421,11 @@ if (json) {
     // did NOT measure the same shape, where the figure is.
     const missOn = (skippedBackendsByShape.get(r.shape) || []).filter((b) => b !== r.backend);
     const onNote = missOn.length ? ` [measured on ${r.backend}; ${missOn.join(', ')} skipped]` : '';
-    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)} ${ex(r.allocsPer)}  ${result}${onNote}`);
+    // THE EXEMPTION ON THE ROW'S OWN LINE, where a reader looks. A row that declares no answer used
+    // to look exactly like a row whose declaration was simply forgotten; now the five echo-only rows
+    // say so beside their verdict, and the reason is the table's own field rather than a note here.
+    const answerNote = r.answerNone ? `  [no declared answer: ${r.answerNone}]` : '';
+    console.log(`${r.backend.padEnd(12)} ${r.shape.padEnd(14)} ${r.expect.padEnd(7)} ${String(r.rowN ?? '').padStart(8)} ${live.padStart(9)} ${load.padStart(5)} ${String(r.instrument).padEnd(17)} ${mb(r.peakN)}  ${mb(r.peak2N)}  ${r.perIter.toFixed(1).padStart(8)}  ${ex(r.blocksPer)} ${ex(r.bytesPer)} ${ex(r.allocsPer)}  ${result}${answerNote}${onNote}`);
   }
 }
 // THE SUBSET ANNOUNCES ITSELF, after the table and before any verdict count, so a partial run cannot
@@ -496,7 +505,13 @@ const refused = rows.filter((r) => r.backend === 'llvm' && !r.error && r.exactEr
 // total, a freed row that is not zero, a wrong answer, a row this file has no name for. The buckets
 // do not suppress each other: a breach and a vacuous row in one run are one of each.
 const GREEN_VERDICT = /^(zero\b|bounded, declared|leak, declared|retained, declared|upper bound)/;
-const accounted = new Set([...vacuous, ...refused, ...didNotRun]);
+// A KNOWN DEFECT IS ACCOUNTED, NOT RED. The row says so itself (knownDefect in the table) and the
+// shared judge decides in both directions: reported while the defect is open, a red the moment the
+// answer it declares is the answer it prints, because a fix that lands without removing the
+// declaration would leave the table claiming a defect that no longer exists.
+const KNOWN_DEFECT_VERDICT = /^KNOWN DEFECT/;
+const knownDefects = native.filter((r) => KNOWN_DEFECT_VERDICT.test(String(r.verdict || '')));
+const accounted = new Set([...vacuous, ...refused, ...didNotRun, ...knownDefects]);
 // A ROW WITH NO VERDICT IS NOT A RED ROW. `verdict === undefined` used to fall through this filter
 // into programRed, so the JSON path's 61 unjudged rows were reported as 61 program red - a summary
 // that described a bug in this file as a tree full of defects. Red now requires a verdict that says
@@ -522,7 +537,7 @@ for (const r of vacuous) {
 // file has no name for, silently green. The check runs on the rows, not on the counters, so it
 // cannot agree with a counter that is wrong.
 const counted = new Map();
-for (const bucket of [programRed, vacuous, refused, didNotRun]) for (const r of bucket) counted.set(r, (counted.get(r) ?? 0) + 1);
+for (const bucket of [programRed, vacuous, refused, didNotRun, knownDefects]) for (const r of bucket) counted.set(r, (counted.get(r) ?? 0) + 1);
 const twiceCounted = [...counted].filter(([, c]) => c > 1).map(([r]) => `${r.backend}/${r.shape}`);
 // A green verdict is the fifth category and not a bucket: those rows are the passes, and they are
 // counted here so "in no bucket" means a row this file has no name for rather than every clean row.
@@ -542,7 +557,7 @@ if (twiceCounted.length || inNoBucket.length) {
   if (json) console.error(line); else { console.log(''); console.log(line); }
   process.exit(2);
 }
-const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped${skippedNote} - ${measuredRows} of ${rows.length} rows measured`;
+const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped${skippedNote} - ${measuredRows} of ${rows.length} rows measured${knownDefects.length ? `, ${knownDefects.length} known defect declared (${knownDefects.map((r) => `${r.shape} -> ${r.knownDefect.row}`).join(', ')})` : ''}`;
 if (json) console.error(`summary: ${summary}`);
 else { console.log(''); console.log(`summary: ${summary}`); }
 process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skippedFatal.length ? 1 : 0);

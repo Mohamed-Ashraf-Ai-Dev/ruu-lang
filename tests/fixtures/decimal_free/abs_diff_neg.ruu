@@ -1,0 +1,16 @@
+// THE OTHER DIRECTION OF THE SAME NATIVE, and it reads 1.00 block a call. abs_diff computes the
+// difference and then dec_abs_of negates it when it is negative, which allocates a SECOND block; the
+// free releases the block the let holds and the intermediate is nobody's. That is a row of its own -
+// the native's intermediate - not a limit of this rule, and this number is what it will have to move.
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  let a = math::decimal_add(1.0d, 0.0d);
+  let b = math::decimal_add(2.0d, 0.5d);
+  while i < 2000 {
+    let d = math::decimal_abs_diff(a, b);
+    acc = acc + (math::decimal_scale(d) as int64);
+    i += 1;
+  }
+  print(to_string(acc));
+}

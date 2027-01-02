@@ -1,0 +1,36 @@
+// What a path costs to fill, at the size a screen actually is.
+//
+// The fill blends one pixel at a time through plot(), so this is the number that says whether a path is
+// a shape or a curiosity: a triangle that covers a third of a 1080x2400 screen, five times, and the
+// same for the rectangle primitive as the floor.
+import gfx;
+import gfxpath;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
+extern "C" fn ruu_gfx_swap();
+
+fn main() {
+  let W: int32 = 1080;
+  let H: int32 = 2400;
+  var c = gfx::new_canvas(W, H);
+  let bg = gfx::rgb(250, 250, 250);
+  let col = gfx::rgb(20, 90, 200);
+  var tri = gfxpath::new();
+  gfxpath::move_to(&mut tri, 60, 200);
+  gfxpath::line_to(&mut tri, 1020, 200);
+  gfxpath::line_to(&mut tri, 60, 2200);
+  gfxpath::close(&mut tri);
+  gfx::clear(&mut c, bg);
+  gfxpath::fill(&mut c, &tri, col, "nonzero");
+  var a = os::monotonic_ms();
+  var i: int64 = 0;
+  while i < 5 { gfxpath::fill(&mut c, &tri, col, "nonzero"); i += 1; }
+  let fill5 = os::monotonic_ms() - a;
+  a = os::monotonic_ms(); i = 0;
+  while i < 5 { gfx::fill_rect(&mut c, 60, 200, 960, 2000, col); i += 1; }
+  let rect5 = os::monotonic_ms() - a;
+  // the triangle covers 960 * 2000 / 2 = 960,000 px
+  print("triangle_960k_px_5_fills_ms=" + to_string(fill5) + " per_fill_ms=" + to_string(fill5 / 5)
+    + " rect_1.92M_px_5_fills_ms=" + to_string(rect5) + " per_fill_ms=" + to_string(rect5 / 5));
+  unsafe { ruu_gfx_blit_rect(0, 0, W as int64, H as int64); ruu_gfx_swap(); }
+}

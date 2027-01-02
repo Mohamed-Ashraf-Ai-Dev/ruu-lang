@@ -1,0 +1,12 @@
+// CONTROL: empty body, unused parameter. FLAT at 7 blocks / 4,226 B at n=2,000 and n=4,000 - the
+// callee keeps nothing, so it is a borrow parameter and the CALLER frees. The rule working.
+// usage: unused_param <n>   (needs --cap=args)
+fn nothing(s: string) -> int64 { return 0; }
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  var acc: int64 = 0; var i: int64 = 0;
+  while i < n { let s = to_string(1000 + i); acc += nothing(s); i += 1; }
+  print("done c1 {n} {acc}");
+  return core::ok(());
+}

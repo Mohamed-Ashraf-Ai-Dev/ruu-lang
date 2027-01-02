@@ -1,0 +1,18 @@
+// BUILD WITH --cap=args; reads os::args. THE OWNERSHIP FIXTURE for the local half of 86be7e27: the
+// name is stored and interpolated, never returned, so the slot owns what it holds and every store
+// frees what it replaced. It must be FLAT - measured 7 blocks / 4,230 B at n=100,000 and n=200,000 -
+// and it fails if the widening that admits a single-part interpolation as a plain read stops granting
+// ownership: the value it replaced then leaks once per pass.
+// (b) A NAME THAT IS ONLY STORED AND INTERPOLATED, NEVER RETURNED: the slot owns what it holds, so
+// every store frees what it replaced and the last value is freed where the binding dies. FLAT.
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var i: int64 = 0;
+  var line: string = "";
+  var total: int64 = 0;
+  while i < n { line = "v=" + to_string(i % 10); total += len(line) as int64; i += 1; }
+  print("line=[{line}] total={total}");
+  print("done stored-only {n}");
+  return core::ok(());
+}

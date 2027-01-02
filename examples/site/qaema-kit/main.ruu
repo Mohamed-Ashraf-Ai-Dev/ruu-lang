@@ -1,0 +1,244 @@
+// قايمة البيت, drawn by the widget layer instead of by hand.
+//
+// Same content as examples/site/qaema: the same seven items, the same prices, the same total, the
+// same colours measured off the page it replaces. What changes is who owns the geometry - the header,
+// the total card, the rows and the bottom bar are boxes with padding and a theme, not coordinates.
+import kit;
+import kittext;
+import kitdraw;
+import kitfaces;
+import kitfont;
+import font_plex;
+import font_data;
+import comp;
+import gfx;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
+extern "C" fn ruu_gfx_swap();
+
+// the same colours qaema measured off the built page
+fn header_bg() -> int64 { return 0x1C5C3C; }
+fn page_bg() -> int64 { return 0xF4F1E8; }
+fn card_bg() -> int64 { return 0xFFFDF7; }
+fn ink() -> int64 { return 0x1C1E1C; }
+fn muted() -> int64 { return 0x55594E; }
+fn track() -> int64 { return 0xE6E2D5; }
+fn fill_col() -> int64 { return 0x2C7A52; }
+fn ring_col() -> int64 { return 0x6F7869; }
+fn on_header() -> int64 { return 0xFAF8F0; }
+fn on_header_soft() -> int64 { return 0xD6E6DA; }
+
+fn ar_digit(d: int64) -> string {
+  if d == 0 { return "٠"; } if d == 1 { return "١"; } if d == 2 { return "٢"; } if d == 3 { return "٣"; }
+  if d == 4 { return "٤"; } if d == 5 { return "٥"; } if d == 6 { return "٦"; } if d == 7 { return "٧"; }
+  if d == 8 { return "٨"; } return "٩";
+}
+
+fn ar_num(n: int64) -> string {
+  if n == 0 { return "٠"; }
+  var v = n;
+  var out = "";
+  while v > 0 { out = ar_digit(v % 10) + out; v = v / 10; }
+  return out;
+}
+
+// THE SEPARATOR IS A FULL STOP, NOT U+066B. qaema's own money() uses ".", and the Arabic decimal
+// separator that looks more correct has no glyph in the face we ship: it is dropped without a mark,
+// so «٥٨٤٫٢٥» renders as ٥٨٤٢٥ - a number that is off by a factor of a hundred and reads as if the
+// app could not add up. A missing glyph inside a number is silent corruption, so the app keeps the
+// character the face can actually draw.
+fn money(cents: int64) -> string {
+  let whole = cents / 100;
+  let frac = cents % 100;
+  var f = ar_num(frac);
+  if frac < 10 { f = "٠" + f; }
+  return ar_num(whole) + "." + f + " ج.م";
+}
+
+// qaema's rows carry the number alone; only the total carries the currency
+fn money_bare(cents: int64) -> string {
+  let whole = cents / 100;
+  let frac = cents % 100;
+  var f = ar_num(frac);
+  if frac < 10 { f = "٠" + f; }
+  return ar_num(whole) + "." + f;
+}
+
+fn leaf(text: string, colour: int64) -> kit::Box {
+  var b = kit::leaf(text, kit::hug(), kit::hug());
+  b.fg = colour;
+  return b;
+}
+
+fn main() {
+  let W: int32 = 360;
+  let H: int32 = 824;
+  let plex = font_plex::font_b64();
+  let amiri = font_data::font_b64();
+  var titles: Vec<string> = Vec::new();
+  titles.push("قايمة البيت");
+  titles.push("المجموع");
+  let empty = kit::box_col(0, kit::pad(0));
+  let fk = kitfaces::build2(plex, amiri, &empty, &empty, &titles, 28, 20, 0, 0);
+  var names: Vec<string> = Vec::new();
+  names.push("لبن"); names.push("طماطم"); names.push("فراخ كيلو"); names.push("شاي العروسة");
+  names.push("جبنة رومي"); names.push("عيش"); names.push("بيض");
+  var cents: Vec<int64> = Vec::new();
+  cents.push(3200); cents.push(2000); cents.push(18000); cents.push(4775);
+  cents.push(26000); cents.push(1250); cents.push(3200);
+  var total: int64 = 0;
+  var q: uint64 = 0;
+  while q < cents.len() { total += cents[q]; q += 1; }
+  print("total_cents=" + to_string(total) + " money=" + money(total));
+  if total != 58425 { print("FAIL the total is not the one qaema shows"); }
+
+  var root = kit::box_col(0, kit::pad(0));
+  root.main_size = kit::fixed(H as int64);
+  root.cross_size = kit::fixed(W as int64);
+  root.bg = page_bg();
+  root.rtl = true;
+
+  // ---- header -----------------------------------------------------------------------------------
+  var head = kit::box_col(4, kit::pad2(18, 18));
+  head.pad.t = 18;
+  head.pad.b = 14;
+  head.main_size = kit::hug();
+  head.cross_size = kit::fill(1);
+  head.bg = header_bg();
+  var h1 = leaf("قايمة البيت", on_header());
+  var h2 = leaf("مشتريات الأسبوع", on_header_soft());
+  kit::add(&mut head, h1);
+  kit::add(&mut head, h2);
+  kit::add(&mut root, head);
+
+  // ---- the total card ---------------------------------------------------------------------------
+  var card = kit::box_col(8, kit::pad2(16, 14));
+  card.main_size = kit::hug();
+  card.cross_size = kit::fill(1);
+  card.bg = card_bg();
+  card.radius = 16;
+  card.sh_blur = 10;
+  card.sh_color = 0x1C1E1C0F;
+  kit::add(&mut card, leaf("المجموع", muted()));
+  var amount = kit::leaf(money(total), kit::hug(), kit::hug());
+  amount.fg = ink();
+  amount.bold = true;
+  kit::add(&mut card, amount);
+  // the bar: a track with a fill, drawn right to left because the page reads right to left
+  var bar = kit::box_row(0, kit::pad(0));
+  bar.main_size = kit::fixed(6);
+  bar.cross_size = kit::fill(1);
+  bar.bg = track();
+  bar.radius = 3;
+  var done = kit::box_row(0, kit::pad(0));
+  done.main_size = kit::fill(2);    // two of seven bought: the width, in a row
+  done.cross_size = kit::fill(1);
+  done.bg = fill_col();
+  done.radius = 3;
+  kit::add(&mut bar, done);
+  // the rest of the track: with one fill child it would take the whole width and the bar would read
+  // as full, which is what the first render showed
+  var rest = kit::box_row(0, kit::pad(0));
+  rest.main_size = kit::fill(5);
+  rest.cross_size = kit::fill(1);
+  rest.bg = -1;
+  kit::add(&mut bar, rest);
+  kit::add(&mut card, bar);
+  kit::add(&mut card, leaf("٢ من ٧ اتشروا", muted()));
+  kit::add(&mut root, card);
+
+  // ---- the rows ---------------------------------------------------------------------------------
+  var list = kit::box_col(6, kit::pad2(18, 0));
+  list.main_size = kit::hug();
+  list.cross_size = kit::fill(1);
+  var i: uint64 = 0;
+  while i < names.len() {
+    var row = kit::box_row(10, kit::pad2(14, 10));
+    row.main_size = kit::fixed(64);
+    row.cross_size = kit::fill(1);
+    row.bg = card_bg();
+    row.radius = 16;
+    row.sh_blur = 6;
+    row.sh_color = 0x1C1E1C0C;
+    // the ring: a box with a radius half its size and a stroke, which is what the widget layer gives
+    // every app instead of a hand-placed circle
+    var ring = kit::box_col(0, kit::pad(0));
+    ring.main_size = kit::fixed(32);
+    ring.cross_size = kit::fixed(32);
+    ring.radius = 16;
+    ring.stroke_w = 2;
+    ring.stroke_c = ring_col();
+    ring.bg = -1;
+    var words = kit::box_col(2, kit::pad(0));
+    words.main_size = kit::fill(1);
+    words.cross_size = kit::hug();
+    // inside a COLUMN the main axis is vertical, so a leaf's height hugs and its width fills
+    var nm = leaf(names[i], ink());
+    nm.main_size = kit::hug();
+    nm.cross_size = kit::fill(1);
+    var pr = leaf(money_bare(cents[i]), muted());
+    pr.main_size = kit::hug();
+    pr.cross_size = kit::hug();
+    kit::add(&mut words, nm);
+    kit::add(&mut words, pr);
+    kit::add(&mut row, ring);
+    kit::add(&mut row, words);
+    kit::add(&mut list, row);
+    i += 1;
+  }
+  kit::add(&mut root, list);
+
+  // ---- the bottom bar ---------------------------------------------------------------------------
+  var spacer = kit::box_col(0, kit::pad(0));
+  spacer.main_size = kit::fixed(10);
+  spacer.cross_size = kit::fill(1);
+  kit::add(&mut root, spacer);
+  var barrow = kit::box_row(8, kit::pad2(18, 10));
+  barrow.main_size = kit::hug();
+  barrow.cross_size = kit::fill(1);
+  var field = kit::box_row(0, kit::pad2(14, 12));
+  field.main_size = kit::fill(1);
+  field.cross_size = kit::fixed(48);
+  field.bg = 0xFBF9F2;
+  field.radius = 12;
+  field.stroke_w = 1;
+  field.stroke_c = 0x857F6C;
+  var hint = leaf("مثال: طماطم ٢٥", muted());
+  hint.main_size = kit::fill(1);
+  kit::add(&mut field, hint);
+  var addbtn = kit::box_row(0, kit::pad2(18, 14));
+  addbtn.main_size = kit::fixed(96);
+  addbtn.cross_size = kit::fixed(48);
+  addbtn.bg = fill_col();
+  addbtn.radius = 12;
+  var addlabel = leaf("أضف", on_header());
+  addlabel.main_size = kit::fill(1);
+  addlabel.text_align = "center";
+  kit::add(&mut addbtn, addlabel);
+  kit::add(&mut barrow, field);
+  kit::add(&mut barrow, addbtn);
+  kit::add(&mut root, barrow);
+
+  kittext::layout(&mut root, W as int64, H as int64, &fk.m);
+  kittext::apply(&mut root, &fk.m);
+  var c = gfx::new_canvas(W, H);
+  gfx::clear(&mut c, gfx::rgb(244, 241, 232));
+  let imgs: Vec<comp::Img> = Vec::new();
+  kitdraw::draw(&root, &mut c, &imgs);
+  print("overflows=" + to_string(kittext::overflows(&root, &fk.m)));
+  // NOTHING ON THIS SCREEN MAY DRAW AS A MISSING GLYPH. A character the faces do not cover draws as
+  // an empty box on the host and as nothing at all in some runs - and inside a number that reads as a
+  // different number. This is the check that makes that visible instead of plausible.
+  let gaps = kitfont::uncovered_tree(&fk, &root);
+  print("uncovered_chars=" + to_string(string::char_len(gaps)) + " [" + gaps + "]");
+  if string::char_len(gaps) > 0 { print("FAIL the screen carries characters no face can draw"); }
+  var bar1 = &root.children[1].children[2];
+  print("bar rect=" + to_string(bar1.rect.x) + "," + to_string(bar1.rect.w) + " kids=" + to_string(bar1.children.len()));
+  var bi: uint64 = 0;
+  while bi < bar1.children.len() {
+    print("  bar kid " + to_string(bi) + " x=" + to_string(bar1.children[bi].rect.x) + " w=" + to_string(bar1.children[bi].rect.w) + " bg=" + to_string(bar1.children[bi].bg));
+    bi += 1;
+  }
+  match fs::write_text("out/qaema_kit.ppm", gfx::ppm(&c)) { Ok(_) => { } Err(e) => { print("ppm_failed=" + e.code); } }
+  unsafe { ruu_gfx_blit_rect(0, 0, W as int64, H as int64); ruu_gfx_swap(); }
+}

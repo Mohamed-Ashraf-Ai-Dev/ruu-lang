@@ -40,7 +40,8 @@ const GATED = {
   conformance: 'conformance on node 22',
   site: 'the site suite',
   native: 'the native conformance lane',
-  fuzz: 'the fuzz suite',
+  // fuzz is NOT here since 31 Dec 2026: it moved to .github/workflows/fuzz.yml, so it no longer
+  // carries a condition in this file to hold. The test below keeps the move and its triggers.
   'device-tests': 'the emulator device tests',
   'physics-bench': 'the physics bench',
   'leak-gate-nightly': 'the nightly leak run, which a release tag carries as well as the nightly schedule',
@@ -261,4 +262,36 @@ test('the evaluator refuses a condition it cannot read instead of guessing', () 
   assert.equal(evaluate("failure() && github.event_name == 'schedule'", { ...MAIN, github: { ...MAIN.github, event_name: 'schedule' }, failure: true }), true);
   assert.equal(evaluate("failure() && github.event_name == 'schedule'", { ...MAIN, github: { ...MAIN.github, event_name: 'schedule' }, failure: false }), false);
   assert.equal(evaluate("failure() && github.event_name == 'schedule'", TAG), false);
+});
+
+// THE FUZZ SUITE MOVED OUT OF ci.yml ON 31 DEC 2026, and these assertions are what keep it moved.
+// It sat beside the nine jobs branch protection requires, it is killed at its own timeout-minutes on
+// every dispatch and every nightly, and GitHub records that as `cancelled` - which marks the whole
+// ci.yml check suite cancelled and leaves those nine checks reading as "expected" rather than
+// satisfied. The push of 3dc8f8ff was refused at 06:46 on 31 Dec with all nine of them green, because
+// of a job that is not one of the nine.
+//
+// So the move is held here: the job is not in ci.yml, it is in its own workflow, it keeps the three
+// triggers that made it a nightly and a release-tag lane, and its differential count fits inside the
+// cap it is given. That last one is the assertion that would have caught the fourteen dead nights:
+// 200 programs at the 1.5 minutes a seed this runner spends cannot finish inside 45 minutes.
+const FUZZ = join(root, '.github/workflows/fuzz.yml');
+
+test('the fuzz suite runs in its own workflow, and its work fits inside its own cap', () => {
+  assert.equal(table.some((j) => j.id === 'fuzz'), false,
+    'fuzz is back in ci.yml: a job killed at its own cap marks the whole check suite cancelled, and the nine required checks then read as "expected"');
+  const text = readFileSync(FUZZ, 'utf8');
+  const job = jobs(text).find((j) => j.id === 'fuzz');
+  assert.ok(job, 'fuzz.yml has no fuzz job');
+  const from = text.split('\n').slice(job.line - 1).join('\n');
+  assert.match(text, /cron: '0 3 \* \* \*'/, 'the fuzz suite lost its nightly schedule');
+  assert.match(text, /workflow_dispatch:/, 'the fuzz suite lost its dispatch trigger');
+  assert.match(text, /tags: \['v\*'\]/, 'the fuzz suite lost the release-tag trigger that made it part of a release gate');
+  const timeout = /timeout-minutes:\s*(\d+)/.exec(from);
+  assert.ok(timeout, 'the fuzz job declares no timeout, so a hang would run to the six-hour default');
+  assert.equal(Number(timeout[1]), 45, 'the fuzz cap is a hang guard and stays at 45 minutes');
+  const count = /--count (\d+)/.exec(from.slice(from.indexOf('Differential fuzz')));
+  assert.ok(count, 'the differential step no longer passes a --count');
+  assert.ok(Number(count[1]) <= 25,
+    `the differential asks for ${count[1]} programs inside a ${timeout[1]}-minute cap, and this runner spends about 1.5 minutes a seed: the lane would be killed before it could report, which is exactly how it was blind from 16 to 31 December`);
 });

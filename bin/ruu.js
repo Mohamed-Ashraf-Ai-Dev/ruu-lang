@@ -416,13 +416,21 @@ function moduleRootFlags() {
   return out;
 }
 
-// What this invocation compiles for: a module may ship gfx.llvm.ruu, gfx.wasm.ruu,
+// What this invocation compiles for: a module may ship gfx.ruu, gfx.wasm.ruu,
 // gfx.canvas.ruu and a portable gfx.ruu, and the loader reads the file for this build.
 // `run`, `check` and `test` execute in the interpreter, so that is their backend; `build`
 // defaults to js, as the build path does. --target=html draws on a canvas.
 function variantFor() {
-  const backend = flagValue('--backend') ?? (cmd === 'build' ? 'js' : 'interpreted');
+  const explicit = flagValue('--backend');
   const target = flagValue('--target');
+  // `ruu build android <app>` compiles through the llvm backend - compiler/backend/apk/build_android.js
+  // calls getBackend('llvm') - so the module variants it reads have to be llvm's. This defaulted to
+  // js for every build, which resolved engine/gpu/gfx_seam to the js host, and the llvm backend then
+  // refused that file's `extern "js"` declarations: "llvm cannot compile Fn at 4:1: extern JS
+  // functions need a host". Every `ruu build android` of a gfx program stopped building the moment
+  // the seam was split into one file per backend.
+  const android = cmd === 'build' && (file === 'android' || String(target ?? '').includes('android'));
+  const backend = explicit ?? (cmd === 'build' ? (android ? 'llvm' : 'js') : 'interpreted');
   return { backend, surface: SURFACE_BY_TARGET[target] ?? null };
 }
 

@@ -148,6 +148,7 @@ export class Ownership {
   // ---- driver ----
   program(program) {
     this.storingRefParams = computeStoringRefParams(program);
+    this.returnedRefParams = computeReturnedRefParams(program);
     for (const it of program.items) {
       if(it.type==='GlobalVar')this.fn({params:[],body:{type:'Block',stmts:[{type:'Let',name:'$global_init',init:it.value}],tail:null}});
       else if (it.type === 'Fn') this.fn(it);
@@ -163,13 +164,13 @@ export class Ownership {
     if (selfType) {
       // `self` is a parameter of the method; record its type so field types resolve.
       const selfParam = f.params.find((p) => p.name === 'self');
-      if (selfParam) this.locals.set('self', { ty: selfParam.ty ?? selfParam.tyResolved, isRef: isRefNode(selfParam), isParam: true });
+      if (selfParam) this.locals.set('self', { ty: selfParam.ty ?? selfParam.tyResolved, isRef: isRefNode(selfParam), isParam: true, blockId: 0 });
     }
     for (const p of f.params) {
       if (p.name === 'self') continue;
-      this.locals.set(p.name, { ty: p.ty ?? p.tyResolved, isRef: isRefNode(p), isParam: true });
+      this.locals.set(p.name, { ty: p.ty ?? p.tyResolved, isRef: isRefNode(p), isParam: true, blockId: 0 });
     }
-    this.state = { moved: new Map(), borrows: [], refs: new Map(), tuples: new Map(), targets:new Map(), dangling: new Map(), placeRefs: new Map(), danglingPlaces: new Map() };
+    this.state = { moved: new Map(), borrows: [], refs: new Map(), tuples: new Map(), targets:new Map(), dangling: new Map(), placeRefs: new Map(), danglingPlaces: new Map(), containerRefs: new Map() };
     // Bindings that name the referent of a reference parameter: the parameters themselves, and any
     // local that copied one. A method that writes through one of these stores into the caller.
     this.referentAliases = new Set();
@@ -177,6 +178,12 @@ export class Ownership {
     // into. It is legal while the frame lives and illegal the moment it is returned, because the
     // caller would hold a reference to a parameter that dies with the call.
     this.frameHolding = new Set();
+    // WHICH BLOCK DECLARED EACH BINDING, so a store can ask whether the container outlives the place
+    // it is given. Block 0 is the function body: parameters and globals are declared there. A block
+    // gets a fresh id in block() and remembers its parent, so "is A inside B" is a walk up the chain.
+    this.blockSeq = 0;
+    this.blockParent = new Map();
+    this.curBlock = 0;
     this.refValues = new WeakMap();
     // A block expression whose value is a reference to a value the block declared: `{ let b = ...; &b }`.
     this.danglingValues = new WeakMap();
@@ -283,6 +290,19 @@ export class Ownership {
     return binding;
   }
 
+  // Whether the block that declared `inner` is a STRICT descendant of the block that declared
+  // `outer` - that is, whether the inner binding's block ends first. Block 0 is the function body and
+  // has no parent, so the walk stops there.
+  blockEndsInside(inner, outer) {
+    if (inner == null || outer == null || inner === outer) return false;
+    let cur = this.blockParent.get(inner);
+    for (let i = 0; i < 256 && cur != null; i++) {
+      if (cur === outer) return true;
+      cur = this.blockParent.get(cur);
+    }
+    return false;
+  }
+
   // The origin of a reference argument that borrows this frame - a local, a by-value parameter or a
   // temporary - or null when the argument is not a reference or points outside the frame.
   frameBorrow(arg) {
@@ -333,7 +353,11 @@ export class Ownership {
 
   readPlace(place, n, ty) {
     const dead = this.danglingAncestor(place);
-    if (dead) {
+    // A container marked dead by a store in THIS block is not dead yet: the block has not ended. The
+    // loop body is walked twice, so without this the second walk reads the store's own block.
+    if (dead && dead.blockNode && dead.blockNode === this.curBlockNode) {
+      // the block has not ended here; fall through to the ordinary checks
+    } else if (dead) {
       const owner = dead.place.split('.')[0];
       return this.report('E0707', dead.capture
         ? `'${place}' captures '${dead.place}', which died at the end of its block: a closure cannot outlive what it captures. Call it inside the block, or declare '${owner}' outside it`
@@ -435,6 +459,12 @@ export class Ownership {
 
   // ---- blocks and statements ----
   block(b) {
+    const savedBlock = this.curBlock;
+    const savedBlockNode = this.curBlockNode;
+    const blockId = ++this.blockSeq;
+    this.blockParent.set(blockId, savedBlock);
+    this.curBlock = blockId;
+    this.curBlockNode = b;
     const savedLocals = this.locals;
     const outerMoved = new Map(this.state.moved);
     (this.blockStarts ??= []).push(savedLocals);
@@ -500,6 +530,18 @@ export class Ownership {
       const dead = deadHere(origins);
       if (dead) this.state.danglingPlaces.set(place, { place: dead, capture: false });
     }
+    // A CONTAINER STORE IS THE SAME RULE AS THE REFERENCE BINDING ABOVE, which is why it is here rather
+    // than at the store: a container declared outside this block that was given a borrow of a place
+    // declared inside it holds a dead reference the moment the block ends. The store site recorded the
+    // pair; the refusal happens when the container is read, which is where the dead value is used.
+    for (const [holder, rec] of (this.state.containerRefs ?? new Map())) {
+      if (!rec || !rec.originBinding) continue;
+      if (declaredHere.has(holder) || !declaredHere.has(rec.originBinding)) continue;
+      // blockNode is the source block the store was in. A read in THAT block is not after it - and the
+      // distinction is load-bearing rather than cosmetic: loopBody walks a loop body twice, so the
+      // record from the first walk is visible while the second walk reads the same source lines.
+      this.state.dangling.set(holder, { place: rec.place, capture: false, blockNode: b });
+    }
     // A closure that captured a value this block declared and was handed to a binding outside it
     // carries that borrow out with it: calling it after the block reads a dead value.
     for (const [holder, names] of this.closureBorrows) {
@@ -517,6 +559,8 @@ export class Ownership {
     }
     this.lastUse = savedLast;
     this.locals = savedLocals;
+    this.curBlock = savedBlock;
+    this.curBlockNode = savedBlockNode;
     this.blockStarts.pop();
   }
 
@@ -541,7 +585,7 @@ export class Ownership {
 
   withChild(fn) {
     const saved = this.state;
-    this.state = { moved: new Map(saved.moved), borrows: [...saved.borrows], refs: new Map(saved.refs), tuples: new Map(saved.tuples), targets:new Map(saved.targets), dangling: new Map(saved.dangling), placeRefs: new Map(saved.placeRefs), danglingPlaces: new Map(saved.danglingPlaces) };
+    this.state = { moved: new Map(saved.moved), borrows: [...saved.borrows], refs: new Map(saved.refs), tuples: new Map(saved.tuples), targets:new Map(saved.targets), dangling: new Map(saved.dangling), placeRefs: new Map(saved.placeRefs), danglingPlaces: new Map(saved.danglingPlaces), containerRefs: new Map(saved.containerRefs) };
     try { return fn(this.state); } finally {
       const mine = this.state;
       this.state = saved;
@@ -561,6 +605,7 @@ export class Ownership {
     }
     // A reference left pointing into a block that ended on any path is dangling after the join.
     for (const [binding, place] of mine.dangling) if (!saved.dangling.has(binding)) saved.dangling.set(binding, place);
+    for (const [holder, rec] of (mine.containerRefs ?? new Map())) if (!saved.containerRefs.has(holder)) saved.containerRefs.set(holder, rec);
     // The same for a reference stored in a field. The join unions the places: a store on one path
     // and a different store on the other leaves the field possibly pointing at either, and one
     // side alone is enough to make a read after the branch unsafe.
@@ -585,7 +630,7 @@ export class Ownership {
     const states = [];
     const results = [];
     for (const fn of fns) {
-      this.state = { moved: new Map(base.moved), borrows: [...base.borrows], refs: new Map(base.refs), tuples: new Map(base.tuples), targets: new Map(base.targets), dangling: new Map(base.dangling), placeRefs: new Map(base.placeRefs), danglingPlaces: new Map(base.danglingPlaces) };
+      this.state = { moved: new Map(base.moved), borrows: [...base.borrows], refs: new Map(base.refs), tuples: new Map(base.tuples), targets: new Map(base.targets), dangling: new Map(base.dangling), placeRefs: new Map(base.placeRefs), danglingPlaces: new Map(base.danglingPlaces), containerRefs: new Map(base.containerRefs) };
       results.push(fn(this.state));
       states.push(this.state);
     }
@@ -636,7 +681,7 @@ export class Ownership {
           for (const [i, pat] of (s.pattern.elems ?? []).entries()) {
             if (pat.type !== 'BindingPattern') continue;
             const et = t && t.k === 'tuple' ? t.elems[i] : null;
-            const binding = { ty: et, isRef: et?.k === 'ref', isParam: false };
+            const binding = { ty: et, isRef: et?.k === 'ref', isParam: false, blockId: this.curBlock };
             this.locals.set(pat.name, binding);
             const part = this.tupleParts(s.init)?.[i];
             if (carriesRef(et)) this.state.refs.set(binding, part?.origins ?? new Set());
@@ -645,7 +690,7 @@ export class Ownership {
           }
           break;
         }
-        const binding = { ty: t, isRef: t?.k === 'ref', isParam: false };
+        const binding = { ty: t, isRef: t?.k === 'ref', isParam: false, blockId: this.curBlock };
         this.locals.set(s.name, binding);
         // `let w = out` on a reference parameter names the same referent, so a value stored through
         // `w` outlives the call exactly as one stored through `out` does. Remember the alias; the
@@ -708,6 +753,7 @@ export class Ownership {
           // would hold a reference to a parameter that dies with the call. Reading it in the same
           // frame stays legal, which is why the refusal is here and not at the store.
           this.returnFrameContainer(s.value);
+          this.returnRefThroughCall(s.value);
         }
         this.state.borrows = [];
         this.state.diverged = true;
@@ -962,6 +1008,45 @@ export class Ownership {
   // `var v: Vec<&P> = Vec::new(); v.push(&p); return v;` - the callee's own container carrying a
   // borrow of a parameter out of the frame. Accepted until now, and on llvm the caller's read of it
   // segfaulted (exit 139) while the interpreter printed a value.
+  // A RETURN VALUE THAT IS AN AGGREGATE BUILT BY A CALLEE CAN CARRY A REFERENCE OUT OF THIS FRAME.
+  // `return make(&p)` with `fn make(p: &P) -> Holder` returns a struct whose field points at the
+  // parameter this call owns: at 2b926aaf0 that compiled and llvm printed an address (measured
+  // `read 140150935909952`) where the interpreter printed `read 7`. The return-site rule already
+  // refuses a borrow written into the aggregate HERE (`return Holder { p: &p }`); what it could not
+  // see was the same reference coming back out of a callee, which is what returnedRefParams says.
+  returnRefThroughCall(e) {
+    const seen = new Set();
+    const walk = (n) => {
+      if (!n || typeof n !== 'object' || seen.has(n)) return;
+      seen.add(n);
+      if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+      if (n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.args)) {
+        const cs = n.callee.resolvedSegs ?? n.callee.segments;
+        const key = Array.isArray(cs) ? cs.join('::') : cs;
+        const set = this.returnedRefParams?.get(key) ?? (Array.isArray(cs) && cs.length === 1 ? this.returnedRefParams?.get(cs[0]) : null);
+        if (set && set.size) {
+          for (const j of set) {
+            const a = n.args[j];
+            if (!a) continue;
+            const origin = this.frameBorrow(a);
+            if (!origin || !origin.place) continue;
+            const root = this.locals.get(origin.place.split('.')[0]);
+            if (!root || root.isGlobal || root.isRef) continue;
+            const pname = (this.curFn?.params ?? [])[j]?.name ?? `#${j}`;
+            this.report('E0703',
+              `cannot return what '${key}' builds from '${origin.place}': its parameter '${pname}' holds a reference into a place this call owns, so the aggregate would outlive the frame that owns that place`,
+              a);
+          }
+        }
+      }
+      for (const [k, v] of Object.entries(n)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (v && typeof v === 'object') walk(v);
+      }
+    };
+    walk(e);
+  }
+
   returnFrameContainer(e) {
     let root = e;
     for (;;) {
@@ -1370,6 +1455,73 @@ export class Ownership {
             if (this.frameBorrow(a)) { this.frameHolding.add(holder); break; }
           }
         }
+        // A CONTAINER THIS FRAME OWNS CAN STILL OUTLIVE THE PLACE IT IS GIVEN, when that place is a
+        // local declared in a block that ends before the container does:
+        //   var out: Vec<&P> = Vec::new();
+        //   while (...) { let q = P { n: i }; out.push(&q); }   // out holds &q, q dies each iteration
+        // The container does die with the frame, which is why the frame-ownership rule above lets the
+        // store through; q dies one BLOCK earlier, which is the part nothing asked about. llvm and wasm
+        // then print the last iteration's value for every element, with no diagnostic.
+        // THE OPERAND MUST BE A BARE PATH, and that is a condition rather than tidying: a borrow of a
+        // FIELD of the same local copies (`out.push(&w.p)` with w a loop-body struct prints the right
+        // values on llvm), and a borrow of a temporary is not a path at all - tests/traits.test.js:164
+        // pushes `&Rect { w: 1.0, h: 2.0 }` into a local container and reads it back, and must stay
+        // accepted. Widening this to fields or temporaries is a regression, not a tidy-up.
+        // RECORDED, NOT REFUSED HERE, because the pass already has this rule and states it where the
+        // dead value is used: at the end of a block it marks a binding declared OUTSIDE the block whose
+        // borrow came from a place declared INSIDE it, and readPlace refuses the read with E0707 ("a
+        // reference cannot outlive the value it borrows"). A reference BINDING has always joined that
+        // record; a CONTAINER STORE was the one thing that did not, so
+        //   var out: Vec<&P> = Vec::new();
+        //   while (...) { let q = P { n: i }; out.push(&q); }   // out holds &q, q dies each iteration
+        // was accepted, and llvm and wasm printed the last iteration's value for every element with no
+        // diagnostic. Joining the existing record is the whole fix; nothing new is analysed.
+        // THE OPERAND MUST BE A BARE PATH, and that is a condition rather than tidying: a borrow of a
+        // FIELD of the same local copies (`out.push(&w.p)` with w a loop-body struct prints the right
+        // values on llvm, at one extra block per iteration), and a borrow of a temporary is not a path
+        // at all - tests/traits.test.js:164 pushes `&Rect { w: 1.0, h: 2.0 }` into a local container and
+        // reads it back, and must stay accepted. Widening this to fields or temporaries is a regression.
+        const holderPlace = this.placeOf(c.object)?.path;
+        const holderBinding = holderPlace ? this.locals.get(holderPlace.split('.')[0]) : null;
+        if (holderBinding) {
+          for (const a of e.args) {
+            const bare = a && a.type === 'Borrow' ? a.operand : null;
+            if (bare && bare.type === 'Path' && bare.segments?.length === 1) {
+              const origin = this.locals.get(bare.segments[0]);
+              if (!origin || origin.isParam || origin.isGlobal || origin === holderBinding) continue;
+              this.state.containerRefs.set(holderBinding, { place: bare.segments[0], originBinding: origin });
+              continue;
+            }
+            // AN ALIAS CARRIES THE BORROW JUST AS WELL, and the record already knows where it points:
+            //   { let q = P { n: 7 }; let b = &q; out.push(b); }   // accepted, printed "read 7"
+            // The argument is a Path, not a Borrow, so the arm above skipped it and the store was
+            // never recorded - while `out.push(&q)` in the same block was refused. Nothing new is
+            // needed to see it: state.refs is keyed by the BINDING (this.locals.get(name) is the same
+            // object), so the alias resolves to its origin place here, in this pass, with no help from
+            // the shadowing work and no dependence on how deep the alias chain is - `let c = b;` puts
+            // b's origins on c for the same reason.
+            // A PLACE INSIDE A LOCAL IS NOT THIS RULE'S CASE, exactly as for the direct form above: a
+            // borrow of a FIELD copies (`out.push(&w.p)` prints the right values), so an origin with a
+            // field in it is skipped rather than refused.
+            if (a && a.type === 'Path' && a.segments?.length === 1) {
+              const alias = this.locals.get(a.segments[0]);
+              if (!alias || !alias.isRef || alias === holderBinding) continue;
+              for (const o of this.state.refs.get(alias) ?? []) {
+                if (!o.place || o.temporary || o.place.includes('.')) continue;
+                // A BORROW OF A FIELD OR AN ELEMENT IS A COPY, exactly as the direct form above is:
+                // the block was materialised when the reference was taken, so the container holds a
+                // pointer to that block and not into the frame. Measured: `let b = &w.p; out.push(b);`
+                // prints `field 7` after the frame is reused, on main and on this tree, so the origin's
+                // own node is consulted and a field or index operand is skipped rather than refused.
+                const op = o.node && o.node.type === 'Borrow' ? o.node.operand : null;
+                if (op && (op.type === 'Field' || op.type === 'Index')) continue;
+                const origin = this.locals.get(o.place);
+                if (!origin || origin.isParam || origin.isGlobal || origin === holderBinding) continue;
+                this.state.containerRefs.set(holderBinding, { place: o.place, originBinding: origin });
+              }
+            }
+          }
+        }
       }
       if (mode === 'value') this.expr(c.object, true);
       else {
@@ -1393,7 +1545,7 @@ export class Ownership {
     // parent's afterwards. Consuming it here would make the design's own fixture - the worker mutates
     // its copy and the parent's Vec is unchanged - impossible to write at all.
     const segs = c.type === 'Path' ? (c.resolvedSegs ?? c.segments) : null;
-    const transferred = !!segs && segs.join('::') === 'concurrent::spawn_vec_int64';
+    const transferred = !!segs && (segs.join('::') === 'concurrent::spawn_vec_int64' || segs.join('::') === 'concurrent::spawn_owned');
     e.args.forEach((a, i) => this.expr(a, !((win && win.has(i)) || (transferred && i === 1))));
     // A callee that stores its reference parameter outlives this frame, so a reference to a value
     // THIS call owns may not be handed to it. The fact is per callee and computed to a fixed point,
@@ -1407,11 +1559,43 @@ export class Ownership {
         e.args.forEach((a, j) => {
           if (!stored.has(j)) return;
           const bare = a && a.type === 'Borrow' ? a.operand : a;
-          if (!bare || bare.type !== 'Path' || bare.segments?.length !== 1) return;
-          const b = this.locals.get(bare.segments[0]);
-          if (!b || !b.isParam || b.isRef) return;
+          const named = bare && bare.type === 'Path' && bare.segments?.length === 1 ? bare.segments[0] : null;
+          if (named) {
+            const b = this.locals.get(named);
+            if (b && b.isParam && !b.isRef) {
+              this.report('E0703',
+                `cannot hand a reference to '${named}' to '${segs.join('::')}', which stores it in a container: it is a parameter this call owns, so it dies when the call returns and the container would hold a dead reference`,
+                a);
+              return;
+            }
+          }
+          // THE BORROW CAN TRAVEL THROUGH A LOCAL FIRST, AND THE PLACE IT BORROWS CAN BE ANY PLACE
+          // THIS FRAME OWNS. `let b: &P = &p; stash(b, out);` hands the helper a path to a local, so
+          // the test above - which asks whether the ARGUMENT names a parameter - never sees the
+          // parameter. And `let q = P { n: 7 }; stash(&q, out);` borrows a frame LOCAL, which the
+          // parameter test never sees either: measured ACCEPTED at 87963937f, and the caller's read
+          // of it printed `read 1` on llvm where the interpreter printed `read 7` - a wrong answer,
+          // not a leak. frameBorrow resolves a local back to the place it borrows, which is the
+          // question this rule is actually asking: does the reference the callee stores point into a
+          // value THIS call owns and drops?
+          //
+          // THE DESTINATION MUST OUTLIVE THIS FRAME, or there is nothing to refuse. `let v =
+          // Vec::new(); stash(&q, &mut v);` stores a borrow of a frame local in a container this
+          // frame owns, and both die together - legal, and it must stay legal. That is the
+          // Field-branch rule's shape: paramReached names the destination that escapes, paramRoot
+          // the one that dies here. So the refusal needs both halves.
+          // The stored set names the REFERENCE parameters, not the container, so the container is
+          // whichever OTHER argument is a reference parameter of this frame - the one destination
+          // that outlives the call. `let v = Vec::new(); stash(&q, &mut v)` has none, and stays
+          // legal.
+          const escapes = e.args.some((x, k) => k !== j && !!this.paramReached(x));
+          if (!escapes) return;
+          const origin = this.frameBorrow(a);
+          if (!origin || !origin.place) return;
+          const root = this.locals.get(origin.place.split('.')[0]);
+          if (!root || root.isGlobal || root.isRef) return;
           this.report('E0703',
-            `cannot hand a reference to '${bare.segments[0]}' to '${segs.join('::')}', which stores it in a container: it is a parameter this call owns, so it dies when the call returns and the container would hold a dead reference`,
+            `cannot hand a reference to '${origin.place}' to '${segs.join('::')}', which stores it in a container: it borrows a place this call owns, so it dies when the call returns and the container would hold a dead reference`,
             a);
         });
       }
@@ -1553,6 +1737,115 @@ function computeStoringRefParams(program) {
     }
   }
   return stores;
+}
+
+// WHICH PARAMETERS' REFERENCES A FUNCTION HANDS BACK INSIDE ITS RETURN VALUE, to a fixed point.
+// This is the set-valued sibling of computeStoringRefParams, and it exists because that one's
+// `returns` map is single-indexed: it answers "this function returns parameter 3", while an
+// aggregate can carry several parameters' references at once and the map has no way to say so.
+// Extending it would have been the wrong shape, not just the wrong size.
+//
+// The set is built from the references the returned value CONTAINS: a bare reference parameter,
+// a local bound from one, a field of an aggregate literal, an element of a tuple, and a call to a
+// function already in the set (its argument at that index). A reference the function creates into
+// its own frame - `return Holder { p: &q }` - is not this map's business: the return-site rule
+// already refuses it by name.
+function computeReturnedRefParams(program) {
+  const fns = new Map();
+  for (const it of program.items) {
+    if (it.type === 'Fn' && it.body) fns.set(it.name, it);
+    else if (it.type === 'Impl') {
+      for (const m of it.methods) {
+        if (!m.body) continue;
+        const owner = it.targetTy?.name ?? it.target;
+        fns.set(owner ? `${owner}::${m.name}` : m.name, m);
+      }
+    }
+  }
+  const out = new Map([...fns.keys()].map((k) => [k, new Set()]));
+  const returnsOf = (n) => {
+    const rets = [];
+    const seen = new Set();
+    const walk = (x) => {
+      if (!x || typeof x !== 'object' || seen.has(x)) return;
+      seen.add(x);
+      if (Array.isArray(x)) { for (const y of x) walk(y); return; }
+      if (x.type === 'Closure' || x.type === 'Fn') return;
+      if (x.type === 'Return') { rets.push(x.value ?? null); return; }
+      for (const [k, v] of Object.entries(x)) {
+        if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+        if (v && typeof v === 'object') walk(v);
+      }
+    };
+    walk(n.body);
+    if (n.body.tail) rets.push(n.body.tail);
+    return rets;
+  };
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [key, f] of fns) {
+      const names = (f.params ?? []).map((p) => p.name);
+      const indexOfParam = (nm) => (nm === 'self' ? -1 : names.indexOf(nm));
+      const prov = new Map();
+      const addAll = (set, from) => { for (const i of from) set.add(i); };
+      const refsIn = (n) => {
+        const acc = new Set();
+        if (!n || typeof n !== 'object') return acc;
+        switch (n.type) {
+          case 'Path': {
+            if (Array.isArray(n.segments) && n.segments.length === 1) {
+              const i = indexOfParam(n.segments[0]);
+              if (i >= 0) acc.add(i);
+              else { const p = prov.get(n.segments[0]); if (p) addAll(acc, p); }
+            }
+            return acc;
+          }
+          case 'Paren': return refsIn(n.expr);
+          case 'Cast': return refsIn(n.expr ?? n.value);
+          case 'StructLit': { for (const fld of n.fields ?? []) addAll(acc, refsIn(fld.value)); return acc; }
+          case 'TupleLit': { for (const el of n.elems ?? []) addAll(acc, refsIn(el)); return acc; }
+          case 'Call': {
+            if (n.callee?.type !== 'Path' || !Array.isArray(n.args)) return acc;
+            const cs = n.callee.resolvedSegs ?? n.callee.segments;
+            const ck = Array.isArray(cs) ? cs.join('::') : cs;
+            const set = out.get(ck) ?? (Array.isArray(cs) && cs.length === 1 ? out.get(cs[0]) : null);
+            if (set && set.size) for (const j of set) if (n.args[j]) addAll(acc, refsIn(n.args[j]));
+            return acc;
+          }
+          default: return acc;
+        }
+      };
+      for (let again = true; again;) {
+        again = false;
+        const seenB = new Set();
+        const scan = (n) => {
+          if (!n || typeof n !== 'object' || seenB.has(n)) return;
+          seenB.add(n);
+          if (Array.isArray(n)) { for (const x of n) scan(x); return; }
+          if (n.type === 'Let' && typeof n.name === 'string' && n.init) {
+            const r = refsIn(n.init);
+            if (r.size) {
+              const cur = prov.get(n.name) ?? new Set();
+              const before = cur.size;
+              addAll(cur, r);
+              prov.set(n.name, cur);
+              if (cur.size !== before) again = true;
+            }
+          }
+          for (const [k, v] of Object.entries(n)) {
+            if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+            if (v && typeof v === 'object') scan(v);
+          }
+        };
+        scan(f.body);
+      }
+      const set = out.get(key);
+      for (const r of returnsOf(f)) {
+        for (const i of refsIn(r)) if (!set.has(i)) { set.add(i); changed = true; }
+      }
+    }
+  }
+  return out;
 }
 
 // Container methods that STORE the argument they are given.

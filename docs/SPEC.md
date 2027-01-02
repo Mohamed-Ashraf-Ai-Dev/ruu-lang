@@ -372,7 +372,7 @@ nearest first. It MUST NOT look next to the importing file and MUST NOT search a
 directory. A name that resolves to two files is `E0402`, which names both; a name that resolves
 nowhere is `E0401`, which lists every file it looked for.
 
-**S7.3** One module may ship one file per backend or surface: `gfx.ruu` next to `gfx.llvm.ruu`,
+**S7.3** One module may ship one file per backend or surface: `gfx.ruu` next to `gfx.ruu`,
 `gfx.wasm.ruu`, `gfx.js.ruu` or `gfx.canvas.ruu`. `import gfx;` reads the variant for the backend
 being built (or the surface it draws on, before the backend), falling back to `gfx.ruu`. `ruu run`,
 `check` and `test` resolve as `interpreted`. A plain file beside a suffixed one is one module in two

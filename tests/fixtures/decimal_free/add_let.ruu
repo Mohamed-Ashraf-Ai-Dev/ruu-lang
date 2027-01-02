@@ -1,0 +1,14 @@
+// decimal_add BUILDS the block it returns (ruu_std_dec_add -> ruu_rt_dec_op -> dec_make -> dec_new),
+// so the let owns it and the block-end free releases it: 0.00 blocks live, 1.00 allocation a call.
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  let a = math::decimal_add(1.0d, 0.5d);
+  let b = math::decimal_add(2.0d, 0.25d);
+  while i < 2000 {
+    let d = math::decimal_add(a, b);
+    acc = acc + (math::decimal_scale(d) as int64);
+    i += 1;
+  }
+  print(to_string(acc));
+}

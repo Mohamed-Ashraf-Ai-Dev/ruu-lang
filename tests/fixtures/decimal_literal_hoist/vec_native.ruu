@@ -1,0 +1,16 @@
+// A NATIVE'S RESULT PUSHED INTO A Vec<decimal> AND THE Vec DROPPED AT THE BLOCK'S END. The element
+// walk refuses this shape's proof, so the pushed block stays live - 1.00 block / 32.00 B a call -
+// which is the Vec element row already on the board, not this change: before the hoist the same
+// shape read 3.00 blocks (the two literal operands and the product), so the hoist takes two of the
+// three away and leaves the row's own block standing.
+fn main() {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    var v: Vec<decimal> = Vec::new();
+    v.push(math::decimal_mul(1.5d, 2.5d));
+    acc = acc + (math::decimal_scale(v[0]) as int64);
+    i += 1;
+  }
+  print(to_string(acc));
+}

@@ -1,0 +1,37 @@
+// BUILD WITH --cap=args. The fixture reads os::args; without the capability it exits at that call.
+//
+// THE LOCAL HALF OF 86be7e27, WHICH THAT COMMIT NAMES AS STILL OPEN. The store `kept = xs[0]` takes
+// the element's pointer because the destination slot has no depth, so the copy the proof believes it
+// made is not made, and clear() then frees the block. The module-var half is fixed (a place stored
+// into a module var is copied); this is the same program with the module var replaced by a LOCAL that
+// outlives the block the element came from.
+//
+// THE SYMPTOM IS THE PRINTED VALUE, NOT THE COUNT. On llvm this prints garbage - "kept=[kept=[k]" on
+// the tree it was written on, and different bytes on other runs - while the interpreter prints
+// kept=[v=9]. The counter reads FLAT at 7 blocks / 4,226 B at n=1,000 and at n=2,000, which is a freed
+// row, green, while the program reads a block it has freed. That is the whole reason this fixture
+// declares its answer: a counter cannot see this class and would call it clean.
+//
+// Under the poison run (tools/leak-poison.mjs) it dies on the read with SIGSEGV, which is the one
+// instrument in the tree that catches it.
+//
+// WHEN THE LOCAL HALF IS FIXED this fixture prints kept=[v=9] and the poison run stops trapping; both
+// are then stale declarations and both must come off in the same change.
+fn build(i: int64) -> string {
+  var kept: string = "";
+  var xs: Vec<string> = Vec::new();
+  xs.push("v=" + to_string(i % 10));
+  kept = xs[0];
+  xs.clear();
+  return kept;
+}
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var i: int64 = 0;
+  var last: string = "";
+  while i < n { last = build(i); i += 1; }
+  print("kept=[{last}]");
+  print("done local-store-after-clear {n}");
+  return core::ok(());
+}

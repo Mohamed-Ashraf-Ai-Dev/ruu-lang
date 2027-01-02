@@ -1,6 +1,6 @@
 // A fast path gated on a condition nobody re-examines is the bug class this test exists for.
 //
-// engine/gpu/gfx.llvm.ruu fills the inside of a rounded rect as plain full-cover rects and runs the
+// engine/gpu/gfx.ruu fills the inside of a rounded rect as plain full-cover rects and runs the
 // per-pixel distance field only on the 1px ring and the corner boxes. Until 26 Dec 2026 that path
 // was gated on `alpha(color) == 255`, so every translucent rounded rect - and a shadow in this
 // language IS a stack of translucent rounded rects, there being no blur primitive - ran the field
@@ -51,6 +51,6 @@ test('a translucent rounded rect costs the same per pixel as an opaque one',
     + `so one translucent fill is ${(translucent / 20).toFixed(2)} ms against ${(opaque / 20).toFixed(2)} ms `
     + `opaque (allowed: ${ceiling} ms for 20, i.e. ${FACTOR}x or +${SLACK_MS} ms). The interior of a translucent `
     + 'shape is full cover exactly like an opaque one, so the opaque interior has a fast path the translucent '
-    + 'one is not taking - look at fill_round_rect in engine/gpu/gfx.llvm.ruu. A shadow is a stack of these, '
+    + 'one is not taking - look at fill_round_rect in engine/gpu/gfx.ruu. A shadow is a stack of these, '
     + 'so every app pays it. Reproduce with: bash bench/draw/run.sh');
 });

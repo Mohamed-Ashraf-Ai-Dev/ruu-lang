@@ -1,6 +1,6 @@
 // A seam function has to be defined on EVERY target that links it, and a host test cannot tell you
 // whether it is: fb/shim_env.c is the host shim, the Android twin lives in compiler/backend/llvm.js,
-// and a function declared in engine/gpu/gfx.llvm.ruu and defined in only one of them links on that
+// and a function declared in engine/gpu/gfx.ruu and defined in only one of them links on that
 // one and fails on the other.
 //
 // That is not hypothetical. The canvas-handles change declared ruu_gfx_fb_new_canvas and

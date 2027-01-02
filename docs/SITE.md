@@ -141,3 +141,24 @@ is in.
   phone. `chartjs::fit_width`, `chartjs::chart_type(chart)` (the "bar"/"line" type from the
   config; `js::Value.kind()` is the JavaScript typeof, now also `type_of()`).
 - Example and test: examples/site/lab, tests/site/lab.e2e.mjs.
+
+## What a built canvas page ships: no prerendered canvas node
+
+A canvas site ships NO `<canvas>` element in its prerendered page, and the page it opens carries exactly
+one canvas - the one the runtime creates and mounts. The prerender DOM has no drawing context, so a
+canvas node in it can only ever be blank, and shipping it put an empty box above the runtime's canvas,
+pushed the app below the fold, and made the app's own `querySelector('canvas')` size the wrong element.
+
+The canvas NODE goes, at any depth, and nothing else: a canvas nested in a wrapper is still a canvas
+node, while the `h1` or paragraph that shares that wrapper is page content and stays. A `gl::start` site
+follows the same rule - `ui_host.js` and `gl_host.js` ship, the page keeps its content, and the canvas
+node goes - and a canvas program on the prerender sees a no-op 2d context and "no WebGL" so its setup
+code runs without drawing.
+
+THREE PLACES ENCODE THIS RULE, AND A CHANGE TO CANVAS SHIPPING HAS TO UPDATE THEM TOGETHER:
+- `compiler/site/build.js`, the strip itself (`stripCanvas`, next to the comment that records why);
+- `tests/site/fake_dom_canvas.test.js`, which asserts the built page has no canvas node and both hosts
+  are installed in the right order;
+- `tests/site_canvas_prerender.test.js`, the end-to-end build that asserts the page it opens is one
+  canvas. This is the test that states the rule in words: a built canvas site ships no prerendered
+  canvas, and the page it opens is one canvas.

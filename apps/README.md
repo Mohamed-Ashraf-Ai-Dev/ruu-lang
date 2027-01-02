@@ -62,7 +62,7 @@ against a counter that answers 0. A check nobody has watched go red is not a che
 
 A page cannot use Ruu's own shaper. `font::draw_face(c: &mut gfx::Canvas, ...)`
 (`compiler/stdruu/font.ruu:215`) draws into `gfx::Canvas`, and `gfx` resolves only to
-`engine/gpu/gfx.llvm.ruu`. On the wasm and js backends that import does not build, so a program in a
+`engine/gpu/gfx.ruu`. On the wasm and js backends that import does not build, so a program in a
 page has no way to reach `font::` - the documented text API is the one that cannot work on the web.
 The workaround is a different module the author has to know about (`canvas`, Canvas 2D over
 `extern "js"`), and text drawn that way is shaped by the browser's font stack, not by the language:

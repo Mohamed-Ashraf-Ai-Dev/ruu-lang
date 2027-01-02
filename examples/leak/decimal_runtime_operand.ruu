@@ -1,0 +1,35 @@
+// THE CONTROL THAT SEPARATES "A LEAK" FROM "A FOLD": the same loop as decimal_native_loop.ruu, with
+// the operand parsed from an ARGUMENT at runtime instead of bound from a decimal literal. Nothing in
+// this program can be folded, so what it measures is the call and the block it returns.
+//
+// Measured on BOTH trees - 28815d17 before the literal hoist and 3b09a1fb after it - it reads 11
+// blocks / 4,282 B at n=2,000 and at 4,000, flat, identical. That is the measurement that says the
+// 2.00 blocks / 64.00 B an iteration decimal_native_loop reads on the pre-hoist tree was the LITERAL
+// reached through the binding, and not the value handed to the native: the same call with an operand
+// that cannot be folded was already free.
+//
+// THE SEED IS THE FIRST ARGUMENT AND n THE LAST, because the gate proves a row ran by finding
+// the n it was given in the fixture's last line - the last argument is the one it looks for.
+//
+// usage: decimal_runtime_operand <seed> <n>        (needs --cap=args)
+fn main() -> Result<()> {
+  let args = os::args();
+  if args.len() < 2 {
+    print("usage: decimal_runtime_operand <seed> <n>");
+    return core::err("usage", "decimal_runtime_operand <seed> <n>");
+  }
+  let n = string::parse_int(args[1])? as int64;
+  let seed: decimal = match math::decimal_parse(args[0]) {
+    Ok(d) => { d }
+    Err(e) => { 0d }
+  };
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < n {
+    var d: decimal = math::decimal_add(seed, seed);
+    if math::decimal_is_zero(d) { acc = acc + 1; }
+    i += 1;
+  }
+  print("done decimal-runtime-operand {n} {acc}");
+  return core::ok(());
+}
