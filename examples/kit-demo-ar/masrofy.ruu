@@ -6,6 +6,17 @@
 // root carries rtl, and the type comes from the embedded Amiri subset through kittext, so the
 // screen exercises the shaped RTL path on a device rather than in a probe.
 //
+// THE ONE WRAPPED PARAGRAPH IS THE NOTE CARD, and it is here for a reason a reader of the screen
+// cannot see: every other string is one line inside its own leaf, so the vertical rhythm above it
+// comes from the card gaps and the container's spacing token. A paragraph is the only leaf whose
+// height can come from the face's own leading, and THIS ONE ASKS FOR IT: it is laid out with a
+// metrics whose line height is 0, which kittext reads as "the faces' own" (the taller of the two at
+// this size). The token is 22 px, so three lines add 3 x 22 to the card when the token is used and
+// 3 x the face's leading when the face answers - which is the one place on this screen a leading
+// change can be seen at all, and the reason a single-line-per-leaf screen photographs identically
+// before and after one. The rest of the screen keeps the token on purpose: a one-line row is a
+// different question from a paragraph, and the answer to it is not the face's ascent plus descent.
+//
 //   ruu build examples/kit-demo-ar/masrofy.ruu --backend=llvm --link=<shim>   host render
 //   ruu build android examples/kit-demo-ar/masrofy.ruu --package=... --out=... installable APK
 //   RUU_FRAMES=2 ./program   draws two frames and exits (for a still, and for CI)
@@ -34,6 +45,15 @@ extern "C" fn ruu_gfx_sleep(ms: int64);
 fn scr_w() -> int64 { return 360; }
 fn scr_h() -> int64 { return 640; }
 fn toggle_id() -> int64 { return 100; }
+fn para_id() -> int64 { return 300; }
+
+// A paragraph, not a label: enough Arabic at the body size to break across more than one line at this
+// width. Every other string on this screen is one line in its own leaf, so the vertical rhythm above
+// comes from the card gaps; a wrapped leaf is the only thing on the screen that reads the face's own
+// line height, which is what makes it the one place a leading change shows.
+fn para_text() -> string {
+  return "أنفقت هذا الشهر أكثر مما أنفقت الشهر الماضي، وأكبر بند فيه هو المواصلات. لو استخدمت المترو بدل السيارة في الطريق اليومي لوفرت نحو مائتي جنيه.";
+}
 
 fn titles() -> Vec<string> {
   var v: Vec<string> = Vec::new();
@@ -91,6 +111,15 @@ fn screen(th: &kit::Theme, tk: &kit::Tokens, taps: int64) -> kit::Box {
   kit::add(&mut list, txn(th, tk, "إنترنت", "٢٥٠٫٠٠"));
   kit::add(&mut root, list);
 
+  // The note card: one wrapped paragraph, below the transactions and above the spring, so every
+  // card above it keeps the height it had and the spring takes the difference.
+  var note = kit::tcard(th, tk, kit::box_col(0, kit::pad(tk.card_pad)));
+  note.cross_size = kit::fill(1);
+  var para = kit::themed_leaf(th, para_text(), kit::hug(), kit::fill(1));
+  para.id = para_id();
+  kit::add(&mut note, para);
+  kit::add(&mut root, note);
+
   // The list hugs its content; the spring between it and the actions puts the actions and the
   // footer at the bottom of the screen, where a person expects them. A list that stretched to the
   // buttons instead read as a card that had swallowed the page.
@@ -107,19 +136,106 @@ fn screen(th: &kit::Theme, tk: &kit::Tokens, taps: int64) -> kit::Box {
   return root;
 }
 
+// Break the paragraph into one leaf per line, at the width layout actually gave it. Called after a
+// first layout rather than before, because the width a card leaves for text is the layout's answer
+// and not an arithmetic guess about pads and gaps.
+fn wrap_para(b: &mut kit::Box, m: &kittext::Metrics) -> int64 {
+  if b.id == para_id() {
+    let inner = b.rect.w - b.pad.l - b.pad.r;
+    kittext::wrap_leaf(b, m, inner);
+    return b.children.len() as int64;
+  }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    let n = wrap_para(&mut b.children[i], m);
+    if n > 0 { return n; }
+    i += 1;
+  }
+  return 0;
+}
+
+// THE PARAGRAPH'S OWN TABLE, built from the same two faces at the same px with a line height of 0,
+// which kittext fills from the faces themselves. Nothing else about it differs: the size, the faces
+// and the title sizes are the screen's, so the only number that can move is the line height.
+fn para_metrics(m: &kittext::Metrics, tk: &kit::Tokens) -> kittext::Metrics {
+  var pm = kittext::shaped_metrics(m.f, m.fr, tk.ty_body, 0);
+  kittext::set_title_size(&mut pm, tk.ty_title, tk.lh_title, &titles());
+  return pm;
+}
+
+// Size the paragraph's lines with the face's leading and put the screen's own table back, so the
+// draw path is unchanged: draw_label centres a line inside its box, so the boxes are what move and
+// every other leaf keeps the height the tokens gave it.
+// A LEAF'S HEIGHT IS FROZEN BY THE FIRST apply(), SO IT HAS TO BE MADE A HUG AGAIN BEFORE A
+// DIFFERENT TABLE CAN SIZE IT. kittext::apply writes a text leaf's height only `if main_size.kind ==
+// "hug"` and then stores it as a FIXED size - so the screen's own apply(root, m) has already turned
+// every line leaf into a literal 22 by the time this runs, and applying pm to fixed leaves changes
+// nothing at all. Re-hugging the paragraph's own subtree is what gives pm something to size; the
+// rest of the screen keeps the token heights it was given and is not touched here.
+// MAIN AXIS ONLY, AND THAT IS THE WHOLE OF IT: the freeze is on the HEIGHT, so resetting the height
+// is the fix and resetting the width as well would be a second change to repair the first. The
+// paragraph box's cross is a fill of the card's inner width; a re-hug that took it back to hug would
+// narrow the box to its widest line, and nothing on this screen would show it - rtl mirroring keeps
+// the ink flush right - so the defect would be invisible here and real for the next caller. The
+// line leaves wrap_leaf builds are hug on both axes already, so they lose nothing by this.
+fn rehug(b: &mut kit::Box) {
+  b.main_size = kit::hug();
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    rehug(&mut b.children[i]);
+    i += 1;
+  }
+}
+
+fn apply_para(b: &mut kit::Box, pm: &kittext::Metrics) -> bool {
+  if b.id == para_id() {
+    rehug(b);
+    kittext::apply(b, pm);
+    return true;
+  }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    if apply_para(&mut b.children[i], pm) { return true; }
+    i += 1;
+  }
+  return false;
+}
+
+// apply, lay out, wrap the paragraph, and lay out again when it actually broke: a leaf that fits on
+// one line leaves the tree exactly as it was. The paragraph is sized by its own table after the
+// screen has been sized by the tokens, because the note card is the only box that should move.
+fn layout_screen(root: &mut kit::Box, m: &kittext::Metrics, pm: &kittext::Metrics) -> int64 {
+  kittext::apply(root, m);
+  kit::layout(root, scr_w(), scr_h());
+  let n = wrap_para(root, m);
+  if n > 1 {
+    kittext::apply(root, m);
+    kit::layout(root, scr_w(), scr_h());
+    // THE PARAGRAPH IS SIZED BY pm AND LAID OUT WITH pm STILL CURRENT, and the screen's own table is
+    // restored only after that layout has run. Restoring it between the apply and the layout is what
+    // made the third pair identical: the layout would then measure with the token table again.
+    // No second wrap here - wrap_leaf has already built one leaf per line and cleared the text, so a
+    // re-wrap returns immediately; the line break does not depend on the line height.
+    apply_para(root, pm);
+    kit::layout(root, scr_w(), scr_h());
+    kittext::set_current(m);
+  }
+  return n;
+}
+
 fn run_ui() {
   let tk = kit::tokens();
   var th = kit::light();
   var root = screen(&th, &tk, 0);
   var fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &root, &root, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+  let pm = para_metrics(&fk.m, &tk);
   // The line the device capability run reads, in its own format, from the faces this app actually
   // built its metrics with - not from a constant: ok is both faces parsed, rtl is the Arabic face
   // parsed, and the two identities are the faces own numbers, the same ones the device log shows.
   print("kitface ok=" + to_string(fk.ok) + " chain=2 rtl=" + to_string(fk.ok_rtl)
     + " face=" + to_string(fk.m.f.identity) + " rtlface=" + to_string(fk.m.fr.identity)
     + " px=" + to_string(tk.ty_body));
-  kittext::apply(&mut root, &fk.m);
-  kit::layout(&mut root, scr_w(), scr_h());
+  layout_screen(&mut root, &fk.m, &pm);
 
   var up: int64 = 0;
   var tries: int64 = 0;
@@ -152,13 +268,11 @@ fn run_ui() {
         if hid == toggle_id() {
           if th.bg == kit::light().bg { th = kit::dark(); } else { th = kit::light(); }
           root = screen(&th, &tk, taps);
-          kittext::apply(&mut root, &fk.m);
-          kit::layout(&mut root, scr_w(), scr_h());
+          layout_screen(&mut root, &fk.m, &pm);
         } else if hid > 0 {
           taps += 1;
           root = screen(&th, &tk, taps);
-          kittext::apply(&mut root, &fk.m);
-          kit::layout(&mut root, scr_w(), scr_h());
+          layout_screen(&mut root, &fk.m, &pm);
         }
       }
       i += 1;
@@ -189,8 +303,9 @@ fn selftest() {
   let th = kit::light();
   var root = screen(&th, &tk, 0);
   var fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &root, &root, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
-  kittext::apply(&mut root, &fk.m);
-  kit::layout(&mut root, scr_w(), scr_h());
+  let pm = para_metrics(&fk.m, &tk);
+  let plines = layout_screen(&mut root, &fk.m, &pm);
+  print("masrofy para_lines=" + to_string(plines));
   // The first card's title leaf must sit at the card's right edge: in a mirrored tree the cross
   // start of a column is the right side, and this number is the layout fact behind the picture.
   let bar = &root.children[0];
