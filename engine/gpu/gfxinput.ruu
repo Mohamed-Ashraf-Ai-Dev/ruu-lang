@@ -180,7 +180,10 @@ fn boundary_x(g: &Vec<string>, at: uint64, advance: fn(string) -> int64) -> int6
 
 // Draw the field into `dst`. Nothing is drawn outside [f.x, f.x + f.w) x [f.y, f.y + f.h): the box is
 // the clip, and a caret past the right edge is pinned to it rather than drawn over the page.
-pub fn draw(dst: &mut gfx::Canvas, i: &Input, f: &Field, advance: fn(string) -> int64) {
+// The box and the selection, without the caret. A caller that places its own caret - one measured by
+// the shaper rather than by a fixed advance, which is what Arabic needs - draws this and then puts the
+// caret where its own metrics say.
+pub fn draw_box(dst: &mut gfx::Canvas, i: &Input, f: &Field, advance: fn(string) -> int64) {
   // the box
   var yy: int64 = 0;
   while yy < f.h {
@@ -216,7 +219,15 @@ pub fn draw(dst: &mut gfx::Canvas, i: &Input, f: &Field, advance: fn(string) -> 
     }
   }
 
-  // the caret, pinned inside the inner area
+}
+
+// The box, the selection and the caret.
+pub fn draw(dst: &mut gfx::Canvas, i: &Input, f: &Field, advance: fn(string) -> int64) {
+  draw_box(dst, i, f, advance);
+  let g = grapheme_list(i);
+  let inner_x = f.x + f.pad;
+  let inner_w = f.w - 2 * f.pad;
+  if inner_w <= 0 { return; }
   var cx = boundary_x(&g, i.caret, advance);
   if cx > inner_w - 1 { cx = inner_w - 1; }
   if cx < 0 { cx = 0; }

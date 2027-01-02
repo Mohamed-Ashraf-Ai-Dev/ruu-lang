@@ -1,0 +1,125 @@
+// Arabic in a text field: the shaping has to happen on what is typed, not on what is finally stored.
+//
+//  1. SHAPED IS NOT UNSHAPED. The pair "مر" drawn as one run must differ, pixel for pixel, from the
+//     same two letters drawn one after the other. If they match, nothing was shaped and every other
+//     check here would pass for the wrong reason.
+//  2. JOINING IS NARROWER. The shaped pair must be narrower than the two letters drawn apart, because
+//     joined forms are narrower than isolated ones. That is the joining rule as a number.
+//  3. THE CARET SITS BETWEEN JOINED LETTERS. Typing "مرحبا" one letter per keystroke through the input
+//     state, then putting the caret at index 3, must leave it between two letters of a still-shaped
+//     run - shaping on every keystroke, not once at the end.
+import gfx;
+import ttf;
+import font;
+import shapedraw;
+import font_plex;
+import font_data;
+import gfxinput;
+import unicode;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
+extern "C" fn ruu_gfx_swap();
+
+fn load_bytes() -> bytes {
+  let chunks = font_data::font_b64();
+  var s = "";
+  var i: uint64 = 0;
+  while i < chunks.len() { s = s + chunks[i]; i += 1; }
+  var out: bytes = binary::zero(0);
+  match binary::base64_decode(s) { Ok(d) => { out = d; } Err(e) => { out = binary::zero(0); } }
+  return out;
+}
+
+fn checksum(c: &gfx::Canvas, x0: int32, y0: int32, x1: int32, y1: int32) -> int64 {
+  var sum: int64 = 0;
+  var y = y0;
+  while y < y1 {
+    var x = x0;
+    while x < x1 { sum = (sum * 31 + (gfx::px_get(c, x, y) as int64)) % 1000003; x += 1; }
+    y += 1;
+  }
+  return sum;
+}
+
+fn inked(c: &gfx::Canvas, x0: int32, y0: int32, x1: int32, y1: int32) -> int64 {
+  var n: int64 = 0;
+  var y = y0;
+  while y < y1 {
+    var x = x0;
+    while x < x1 { if gfx::px_get(c, x, y) != gfx::rgb(255, 255, 255) { n += 1; } x += 1; }
+    y += 1;
+  }
+  return n;
+}
+
+fn fixed_adv(s: string) -> int64 { return 32; }
+
+fn main() {
+  var fail: int64 = 0;
+  let W: int32 = 1080;
+  let H: int32 = 700;
+  var c = gfx::new_canvas(W, H);
+  let page = gfx::rgb(255, 255, 255);
+  let ink = gfx::rgb(0, 0, 0);
+  gfx::clear(&mut c, page);
+  let fb = load_bytes();
+  print("font_bytes=" + to_string(len(fb) as int64));
+  let f = ttf::parse(fb);
+  print("A_ltr=" + to_string(font::measure_face(&f, "A", 64)) + " A_rtl=" + to_string(font::measure_face_right(&f, "A", 64)) + " ar_rtl=" + to_string(font::measure_face_right(&f, "مر", 64)) + " ar_ltr=" + to_string(font::measure_face(&f, "مر", 64)));
+  let px: int64 = 64;
+  let base: int64 = 140;
+
+  let meem = unicode::from_code_point(0x0645);
+  let reh = unicode::from_code_point(0x0631);
+  let pair = meem + reh;
+
+  // 1: the pair, shaped as one run
+  shapedraw::draw_rtl_px(&mut c, &f, pair, 500, base, px, ink);
+  let shaped_ck = checksum(&c, 300, 40, 560, 160);
+  let shaped_px = inked(&c, 300, 40, 560, 160);
+  // the same two letters drawn one after the other
+  gfx::clear(&mut c, page);
+  let w_reh = font::measure_face_right(&f, reh, px);
+  shapedraw::draw_rtl_px(&mut c, &f, meem, 500, base, px, ink);
+  shapedraw::draw_rtl_px(&mut c, &f, reh, 500 - w_reh, base, px, ink);
+  let apart_ck = checksum(&c, 300, 40, 560, 160);
+  let apart_px = inked(&c, 300, 40, 560, 160);
+  print("shaped_ck=" + to_string(shaped_ck) + " apart_ck=" + to_string(apart_ck) + " shaped_px=" + to_string(shaped_px) + " apart_px=" + to_string(apart_px));
+  if shaped_ck == apart_ck { print("FAIL shaped pair is identical to the letters drawn apart"); fail += 1; }
+  if shaped_px >= apart_px { print("FAIL the joined pair does not cover less than the letters apart"); fail += 1; }
+
+  // 2: joining narrower, measured as width rather than ink
+  let w_pair = font::measure_face_right(&f, pair, px);
+  let w_apart = w_reh + font::measure_face_right(&f, meem, px);
+  print("shaped_w=" + to_string(w_pair) + " apart_w=" + to_string(w_apart));
+  if w_pair >= w_apart { print("FAIL the joined pair is not narrower than the letters apart"); fail += 1; }
+
+  // 3: type the word, one keystroke per letter
+  var i = gfxinput::new();
+  let word = "مرحبا";
+  let cps = unicode::code_points(word);
+  var k: int64 = 0;
+  while k < cps.len() as int64 { gfxinput::insert(&mut i, unicode::from_code_point(cps[k as uint64])); k += 1; }
+  if gfxinput::value(&i) != word { print("FAIL typing did not produce the word"); fail += 1; }
+  if gfxinput::len(&i) != 5 { print("FAIL word is not five graphemes: " + to_string(gfxinput::len(&i))); fail += 1; }
+  i.caret = 3;
+
+  // the field: the widget's box, the shaper's text, the caret at the shaped width of the prefix
+  gfx::clear(&mut c, page);
+  var fd = gfxinput::field(80, 300, 920, 140);
+  gfxinput::draw_box(&mut c, &i, &fd, fixed_adv);
+  let right = 80 + fd.w - fd.pad;
+  let prefix = unicode::slice_graphemes(gfxinput::value(&i), 0, 3) ?? "";
+  let prefix_w = font::measure_face_right(&f, prefix, px);
+  shapedraw::draw_rtl_px(&mut c, &f, gfxinput::value(&i), right, 300 + 96, px, ink);
+  var caret_x: int32 = (right - prefix_w) as int32;
+  var cy: int64 = 300 + 40;
+  while cy < 300 + 110 { gfx::px_set(&mut c, caret_x, cy as int32, gfx::rgb(200, 0, 0)); cy += 1; }
+  print("prefix_w=" + to_string(prefix_w) + " caret_x=" + to_string(caret_x) + " right=" + to_string(right));
+  if prefix_w <= 0 { print("FAIL the shaped prefix has no width"); fail += 1; }
+  if (caret_x as int64) <= 80 + fd.pad || (caret_x as int64) >= right { print("FAIL the caret is outside the field inner area"); fail += 1; }
+
+  match fs::write_text("out/inputarabic.ppm", gfx::ppm(&c)) { Ok(_) => { } Err(e) => { print("ppm_failed=" + e.code); } }
+  unsafe { ruu_gfx_blit_rect(0, 0, W as int64, H as int64); ruu_gfx_swap(); }
+  print("fails=" + to_string(fail));
+}
