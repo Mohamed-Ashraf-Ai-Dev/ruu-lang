@@ -1077,8 +1077,14 @@ function mentionsName(name, node, opts = {}) {
 // loop preheader is only sound if nothing in the body can write a header, and the rule has to be
 // about the whole body rather than one binding: `let b = v;` copies the header POINTER, so two
 // bindings can share one header and a push on either moves what the other one sees.
-const VEC_HEADER_MUTATORS = new Set(['push', 'insert', 'append', 'remove', 'clear', 'pop', 'reserve',
-  'truncate', 'extend', 'sort', 'retain', 'drain', 'fill', 'swap', 'reverse', 'resize', 'set_len']);
+// FIVE NAMES, AND THEY ARE THE FIVE THE LANGUAGE DECLARES. Every method that takes a mutable Vec
+// borrow is listed here except `set`, which writes an element through the data pointer and cannot move
+// the length or the capacity. The list is held to the language by
+// tests/vec_header_mutators_complete.test.js, which derives the enumeration from the checker's Vec
+// table: a method that arrives with `self(true)` and is not classified here reds that test. Twelve
+// names that no Vec method declared used to sit in this set as forward coverage; the enumeration is
+// that coverage, so they were removed rather than left to make five decisions look like seventeen.
+const VEC_HEADER_MUTATORS = new Set(['push', 'insert', 'remove', 'clear', 'pop']);
 // Methods known to read the header and keep nothing.
 const VEC_HEADER_READERS = new Set(['len', 'is_empty']);
 // Scalar referents a borrow can have. A borrow of one of these cannot reach a Vec header: the
