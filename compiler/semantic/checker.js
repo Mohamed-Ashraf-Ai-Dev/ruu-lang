@@ -984,7 +984,13 @@ export class Checker {
       const el = this.vecElem(from.inner);
       if (el) return this.fits(el, to.inner.elem);
       if (ty.isPrim(from.inner, 'string') && ty.isPrim(to.inner.elem, 'uint8')) return true;
-      if (from.inner.k === 'array' && from.inner.len !== null) return this.fits(from.inner.elem, to.inner.elem);
+      // The same refusal through a borrow: a byte window is a string's packed bytes, not an array's
+      // eight-byte slots. `tag(&b)` with `b: [uint8; 3]` was accepted and read at one-byte stride
+      // across eight-byte slots - the interpreter printed 65 66 67 and llvm printed nothing.
+      if (from.inner.k === 'array' && from.inner.len !== null) {
+        if (isByteElem(to.inner.elem)) return false;
+        return this.fits(from.inner.elem, to.inner.elem);
+      }
     }
     if (to.k === 'ref' && to.inner.k === 'dyn' && from.k === 'ref') {
       const src = from.inner;
@@ -2050,7 +2056,8 @@ export class Checker {
     const win = (t) => (t?.k === 'array' && t.len === null) ? t : (t?.k === 'ref' && t.inner?.k === 'array' && t.inner.len === null ? t.inner : null);
     const ew = win(expected);
     if (ew && isByteElem(ew.elem)) {
-      const el = this.vecElem(found) ?? (found?.k === 'array' && found.len !== null ? found.elem : null);
+      const src = found?.k === 'ref' ? found.inner : found;
+      const el = this.vecElem(src) ?? (src?.k === 'array' && src.len !== null ? src.elem : null);
       if (el && isByteElem(el)) return '; a [uint8] window is over a string\'s bytes, which are one byte apart, and an array or a Vec is a block of eight-byte slots: pass a string, and read a byte out of a byte container with `binary::get`';
     }
     return '';

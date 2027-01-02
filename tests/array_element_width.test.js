@@ -84,3 +84,18 @@ fn main() {
   assert.match(r.stderr, /a \[uint8\] window is over a string's bytes/);
   assert.match(r.stderr, /binary::get/);
 });
+
+// The same refusal through a borrow: `tag(&b)` with `b: [uint8; 3]` was accepted and read at a
+// one-byte stride across eight-byte slots - the interpreter printed 65 66 67 and llvm printed nothing.
+test('a borrowed array of bytes does not fit a &[uint8] window either', () => {
+  const p = write('bwb.ruu', `fn at(s: &[uint8], i: uint64) -> int64 { return s[i] as int64; }
+fn main() {
+  let b: [uint8; 3] = [65, 66, 67];
+  print(to_string(at(&b, 1)));
+}
+`);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /E0200/);
+  assert.match(r.stderr, /a \[uint8\] window is over a string's bytes/);
+});
