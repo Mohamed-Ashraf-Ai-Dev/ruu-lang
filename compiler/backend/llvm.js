@@ -2014,6 +2014,13 @@ function escapeSummary(g, callNode, i, onlyField = null, ctx = null) {
     // was silently in charge of. One pass over the corpus answers "which programs depended on it"
     // without building each of them twice.
     if (process.env.RUU_DBG_SUMMARY) process.stderr.write(`summary-ambiguous ${g._srcFile ?? '?'} ${g._ctx?.[g._ctx.length - 1] ?? '?'} ${key}\n`);
+    // AND THE SITE IS DENIED HERE, not left to fall through. This counted the ambiguity and then went
+    // on to look the bare key up: when no function carries that bare name the lookup answered noBody,
+    // so the deny happened by accident and the counter said ambiguous; when one DID carry it - a
+    // root-level function sharing the name - the summary read THAT body and could answer ok, which is
+    // a proof about a body that may not be the one emitted. The counter alone made the refusal look
+    // like a missing body, which is the one thing a counter exists to prevent.
+    return { ok: false, reason: 'ambiguous' };
   }
   // A builtin has no Ruu body to read, so it can clear the veto only through the non-retaining
   // table, which states the emitter fact instead. The default stays deny: no row, no clearing.

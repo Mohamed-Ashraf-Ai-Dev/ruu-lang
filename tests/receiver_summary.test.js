@@ -41,15 +41,22 @@ test('a call through a closure in a field is counted, and it is a deny', () => {
   assert.match(summaryDenyLine(g), /ambiguous=0/);
 });
 
-test('a bare name two modules both define is counted as ambiguous', () => {
+test('a bare name two modules both define is counted as ambiguous, and DENIED', () => {
   const g = gen([['a::helper', { name: 'helper', body: null }], ['b::helper', { name: 'helper', body: null }]]);
   assert.equal(bareNameCount(g, 'helper'), 2);
-  escapeSummary(g, path('helper'), 0);
+  const s = escapeSummary(g, path('helper'), 0);
   assert.match(summaryDenyLine(g), /ambiguous=1/);
+  // THE COUNT IS NOT THE DENY. If bareOwners started returning the first owner instead of refusing,
+  // the counter line would still read ambiguous=1 while the summary had answered about a body that
+  // may not be the one emitted - so the refusal itself is asserted here, the way the fieldCallable
+  // case above asserts it.
+  assert.equal(s.ok, false, 'a bare name two modules define must not be answered');
+  assert.equal(s.reason, 'ambiguous');
   // One body, one name: nothing ambiguous about it.
   const h = gen([['a::solo', { name: 'solo', body: null }]]);
-  escapeSummary(h, path('solo'), 0);
+  const s2 = escapeSummary(h, path('solo'), 0);
   assert.match(summaryDenyLine(h), /ambiguous=0/);
+  assert.notEqual(s2.reason, 'ambiguous');
 });
 
 test('a path callee that resolves to one body and keeps the pointer counts retains, not noBody', () => {
@@ -63,10 +70,17 @@ test('a path callee that resolves to one body and keeps the pointer counts retai
   assert.match(summaryDenyLine(g), /noBody=0 ambiguous=0 fieldCallable=0/);
 });
 
-test('a forwarded parameter the walk clears moves no counter at all', () => {
+test('a forwarded parameter the walk clears moves no counter at all', (t) => {
   // The other half: a counter that always moves says nothing. A real build of a struct borrow
   // forwarded to a callee that only reads a scalar field, so the emitter asks the summary and the
   // answer is yes.
+  //
+  // THIS CASE BUILDS, SO IT NEEDS ZIG, AND WITHOUT ZIG IT IS A PRECONDITION RATHER THAN A RED. It
+  // used to assert the build's exit status and fail with "expected 0, actual 1" and nothing about
+  // why - a lane with no toolchain read a missing compiler as a broken walk, which is the mirror of
+  // a gate passing over an absence. A build that fails BECAUSE zig is absent now skips with the
+  // precondition named; a build that fails for any other reason still fails, with its output; and a
+  // build that succeeds still has to read the zero line.
   const d = mkdtempSync(join(tmpdir(), 'ruu-summary-int-'));
   try {
     const file = join(d, 'fwd.ruu');
@@ -74,7 +88,12 @@ test('a forwarded parameter the walk clears moves no counter at all', () => {
     const r = spawnSync(process.execPath, [join(process.cwd(), 'bin', 'ruu.js'), 'build', file, '--backend=llvm', '--out=' + join(d, 'out')], {
       encoding: 'utf8', env: { ...process.env, RUU_DBG_SUMMARY: '1' }, timeout: 180000,
     });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const out = (r.stdout || '') + (r.stderr || '');
+    if (r.status !== 0 && /zig cc not found/.test(out)) {
+      t.skip('precondition: no zig toolchain, so the build never ran and this case says nothing about the walk (set RUU_ZIG or put zig on PATH)');
+      return;
+    }
+    assert.equal(r.status, 0, out);
     assert.match(r.stderr, /summary-deny noBody=0 ambiguous=0 fieldCallable=0 retains=0/);
   } finally { rmSync(d, { recursive: true, force: true }); }
 });
