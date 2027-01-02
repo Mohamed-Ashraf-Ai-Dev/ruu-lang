@@ -21757,11 +21757,14 @@ static void ed_modL(unsigned char* r, int64_t x[64]) {
 static void ed_reduce(unsigned char* r) { int64_t x[64]; for (int i = 0; i < 64; i++) x[i] = (int64_t)r[i]; for (int i = 0; i < 64; i++) r[i] = 0; ed_modL(r, x); }
 static char* ed_sha512_of(const unsigned char* d, int64_t n) {
   char* b = crypto_block(n); if (n) memcpy(crypto_data(b), d, (size_t)n);
-  return ruu_std_crypto_sha512(b);
+  char* h = ruu_std_crypto_sha512(b);
+  ruu_rt_wipe_secret(b); free(b);
+  return h;
 }
 static void ed_expand(unsigned char d[64], const char* seed) {
   char* h = ruu_std_crypto_sha512(seed);
   memcpy(d, crypto_data(h), 64);
+  ruu_rt_wipe_secret(h); free(h);
   d[0] &= 248; d[31] &= 127; d[31] |= 64;
 }
 static void ed_check_seed(const char* seed, const char* file, int32_t line, int32_t col) {
@@ -21785,14 +21788,18 @@ char* ruu_std_crypto_ed25519_sign(const char* seed, const char* msg, const char*
   unsigned char* buf = (unsigned char*)malloc((size_t)(64 + n));
   memcpy(buf, d + 32, 32);
   if (n) memcpy(buf + 32, (const unsigned char*)msg + 8, (size_t)n);
-  memcpy(r, crypto_data(ed_sha512_of(buf, 32 + n)), 64);
+  char* dr = ed_sha512_of(buf, 32 + n);
+  memcpy(r, crypto_data(dr), 64);
+  ruu_rt_wipe_secret(dr); free(dr);
   ed_reduce(r);
   char* out = crypto_block(64);
   unsigned char* sm = crypto_data(out);
   ed_scalarbase(p, r); ed_pack_pt(sm, p);                    /* R */
   memcpy(buf, sm, 32); memcpy(buf + 32, pk, 32);
   if (n) memcpy(buf + 64, (const unsigned char*)msg + 8, (size_t)n);
-  memcpy(h, crypto_data(ed_sha512_of(buf, 64 + n)), 64);
+  char* dh = ed_sha512_of(buf, 64 + n);
+  memcpy(h, crypto_data(dh), 64);
+  ruu_rt_wipe_secret(dh); free(dh);
   ed_reduce(h);
   int64_t x[64];
   for (int i = 0; i < 64; i++) x[i] = 0;
@@ -21857,7 +21864,9 @@ int32_t ruu_std_crypto_ed25519_verify(const char* pkb, const char* msg, const ch
   memcpy(buf, sig, 32); memcpy(buf + 32, pk, 32);
   if (n) memcpy(buf + 64, (const unsigned char*)msg + 8, (size_t)n);
   unsigned char h[64];
-  memcpy(h, crypto_data(ed_sha512_of(buf, 64 + n)), 64);
+  char* dv = ed_sha512_of(buf, 64 + n);
+  memcpy(h, crypto_data(dv), 64);
+  ruu_rt_wipe_secret(dv); free(dv);
   free(buf);
   ed_reduce(h);
   edgf lhs[4], rhs[4], base[4], kA[4];
@@ -21962,6 +21971,8 @@ char* ruu_std_crypto_prove(const char* key, const char* ctx, const char* payload
   memcpy(crypto_data(out), m, (size_t)mn);
   memcpy(crypto_data(out) + mn, (const unsigned char*)sig + 8, 64);
   out[8 + mn + 64] = 0;
+  free(msg);
+  ruu_rt_wipe_secret(sig); free(sig);
   return out;
 }
 char* ruu_std_crypto_verify_proof(const char* pub, const char* ctx, const char* proof) {
