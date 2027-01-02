@@ -64,6 +64,25 @@ on:
 # and evaluates every one of those conditions for both refs, so deleting a tag clause turns that test
 # red rather than quietly returning the repository to a gate a release event cannot satisfy.
 
+# A PUSH TO MAIN IS NOT THE WHOLE GATE, AND THIS IS WHERE THE NEXT PERSON CHANGING AN `if:` SEES WHY.
+#
+# Four gated jobs name a push to main explicitly, with `github.ref == 'refs/heads/main'`: device-tests,
+# physlab, sdl3 and kitfont-device. Three do not: conformance (node 22), conformance (native lane) and
+# site (node 22) admit workflow_dispatch, schedule, a tag, and a pull request whose changed paths touch
+# them - and nothing else. A push to main is not in those three conditions.
+#
+# So a green push run on main has never said anything about conformance or the site suite, and it never
+# has. On the push run for a9cee3d1 (52988410519) those three were three of seven skipped jobs, and a
+# skip reads as green to anyone who is not counting skips separately. What actually measures them is the
+# nightly schedule: that is the run whose reds name the site suite's two canvas assertions and the 251
+# conformance oracle, and neither can appear in a push run at all.
+#
+# The rule that follows, for whoever adds or edits a lane here: if the lane's verdict is something a
+# landing on main is supposed to have been certified against, give it `github.ref == 'refs/heads/main'`
+# and accept the cost on every push. If it is deliberately too slow for that, leave it off - and say in
+# its own comment which run does measure it and how often, because a lane with no run at all is a lane
+# nobody can read as anything but green.
+
 permissions:
   contents: read
   # Read-only, and only for the identity check below: it lists this pull request's commits
