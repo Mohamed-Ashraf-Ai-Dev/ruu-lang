@@ -763,8 +763,15 @@ class Generator {
     // A bytes value is a Uint8Array in this runtime, and its elements are numbers, so the loop
     // variable is built with BigInt: every integer in this backend is a BigInt.
     const isBytes = s.iterKind === 'bytes';
+    // A window parameter (`xs: [int64]`) arrives as the array itself, not as a reference to one, so
+    // it is not dereferenced. R.deref on a plain array threw "R.deref is not a function or its return
+    // value is not iterable" and `for x in xs` never ran at all. A window is an array type with no
+    // length, which is the same test the llvm backend makes when it takes the bound from the frame.
+    const isWindow = s.iterKind === 'array' && (s.iter.ty?.len === null || s.iter.ty?.len === undefined);
     const src = isBytes
       ? `R.deref(${this.expr(s.iter)})`
+      : isWindow
+      ? `[...R.windowItems(${this.expr(s.iter)})]`
       : s.iterKind === 'array'
       ? `[...R.deref(${this.expr(s.iter)})]`
       : `R.deref(${this.expr(s.iter)}).$vec.slice()`;
@@ -1354,7 +1361,7 @@ class Generator {
         const worker=e.concurrentWorker??e.args[0]?.segments?.[0];
         const workerName=workerFnName(this.fnNames,e,worker);
         (this.names.workerEntries??=new Set()).add(worker);
-        return `spawnInt64(import.meta.url,${JSON.stringify(workerName)},${this.expr(e.args[1])},null,${JSON.stringify(({spawn_sender_int64:'sender',spawn_receiver_int64:'receiver',spawn_atomic_int64:'atomic',spawn_mutex_int64:'mutex',spawn_atomic_bool:'atomicbool',spawn_string:'string',spawn_bytes:'bytes',spawn_vec_int64:'vec_int64',spawn_sender_string:'sender',spawn_receiver_string:'receiver',spawn_sender_bytes:'sender',spawn_receiver_bytes:'receiver'})[e.callee.segments[1]]??'int64')})`;
+        return `spawnInt64(import.meta.url,${JSON.stringify(workerName)},${this.expr(e.args[1])},null,${JSON.stringify(({spawn_sender_int64:'sender',spawn_receiver_int64:'receiver',spawn_atomic_int64:'atomic',spawn_mutex_int64:'mutex',spawn_atomic_bool:'atomicbool',spawn_string:'string',spawn_bytes:'bytes',spawn_vec_int64:'vec_int64',spawn_owned:'owned',spawn_sender_string:'sender',spawn_receiver_string:'receiver',spawn_sender_bytes:'sender',spawn_receiver_bytes:'receiver'})[e.callee.segments[1]]??'int64')})`;
       }
       const op={atomic_bool:'atomicBool',clone_atomic_bool:'cloneAtomicBool',atomic_load_bool:'atomicLoadBool',atomic_store_bool:'atomicStoreBool',atomic_swap_bool:'atomicSwapBool',atomic_compare_swap_bool:'atomicCompareSwapBool',mutex_try_update:'mutexTryUpdate',channel_string:'channelString',send_string:'sendString',recv_string:'recvString',try_send_string:'trySendString',try_recv_string:'tryRecvString',clone_sender_string:'cloneSenderString',close_sender_string:'closeSenderString',close_receiver_string:'closeReceiverString',channel_bytes:'channelBytes',send_bytes:'sendBytes',recv_bytes:'recvBytes',try_send_bytes:'trySendBytes',try_recv_bytes:'tryRecvBytes',clone_sender_bytes:'cloneSenderBytes',close_sender_bytes:'closeSenderBytes',close_receiver_bytes:'closeReceiverBytes',clone_sender:'cloneSender',try_send_int64:'trySendInt64',try_recv_int64:'tryRecvInt64',start_int64:'startInt64',task_result:'taskResult',cancel_task:'cancelTask',sleep_int64:'sleepInt64',atomic_int64:'atomicInt64',clone_atomic:'cloneAtomic',atomic_load:'atomicLoad',atomic_store:'atomicStore',atomic_add:'atomicAdd',mutex_int64:'mutexInt64',clone_mutex:'cloneMutex',mutex_update:'mutexUpdate',join_int64:'joinInt64',channel_int64:'channelInt64',send_int64:'sendInt64',recv_int64:'recvInt64',close_sender:'closeSender',close_receiver:'closeReceiver'}[e.callee.segments[1]];
       const args=(e.callee.segments[1]==='mutex_update'||e.callee.segments[1]==='mutex_try_update')?`R.deref(${this.expr(e.args[0])}),${workerFnName(this.fnNames,e,e.concurrentWorker)}`:e.args.map(a=>`R.deref(${this.expr(a)})`).join(',');

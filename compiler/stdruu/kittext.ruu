@@ -46,12 +46,29 @@ pub struct Metrics {
   pub has_bold: bool,      // both bold faces parsed: a bold run can be drawn
 }
 
-// Metrics from the faces themselves at `px`. A line height of 0 or less means the font's own
-// (ascent + descent at that size).
+// The leading a face asks for at `px`: ascent + descent, and the larger of the two faces when both are
+// there, because a line may be Arabic or Latin and the layout does not know which until it draws.
+pub fn face_leading(f: &ttf::Font, fr: &ttf::Font, px: int64) -> int64 {
+  var lead: int64 = 0;
+  if f.ok { lead = ttf::ascent_px(f, px) + ttf::descent_px(f, px); }
+  if fr.ok {
+    let a = ttf::ascent_px(fr, px) + ttf::descent_px(fr, px);
+    if a > lead { lead = a; }
+  }
+  return lead;
+}
+
+// Metrics from the faces themselves at `px`. A line height of 0 or less means the faces' own
+// leading: the taller of the two, since a line may be either script.
 pub fn shaped_metrics(f: ttf::Font, fr: ttf::Font, px: int64, line_h: int64) -> Metrics {
   var m = Metrics { f: f, fr: fr, rtl_ok: fr.ok, bitmap: false, px: px, px_title: px, line_h: line_h, line_h_title: line_h, titles: Vec::new(),
     fb: ttf::empty_font(binary::zero(0)), frb: ttf::empty_font(binary::zero(0)), has_bold: false };
-  if m.line_h <= 0 && m.f.ok { m.line_h = ttf::ascent_px(&m.f, px) + ttf::descent_px(&m.f, px); }
+  // THE LEADING COMES FROM THE FACE THAT DRAWS THE LINE, and when both faces can draw one, from the
+  // taller of them. Deriving it from the Latin face alone under-leads Arabic badly: at 45 px the Latin
+  // face asks for 58 and the Arabic face for 79, so a paragraph of Arabic set to the Latin number has
+  // its lines 21 px too close. A line is not known in advance to be one script, so the answer is the
+  // maximum rather than a choice.
+  if m.line_h <= 0 { m.line_h = face_leading(&m.f, &m.fr, px); }
   m.line_h_title = m.line_h;
   return m;
 }
@@ -127,7 +144,7 @@ pub fn current_is_title(s: string) -> bool { return cur_is_title(s); }
 pub fn set_title_size(m: &mut Metrics, px_title: int64, line_h_title: int64, titles: &Vec<string>) {
   m.px_title = px_title;
   m.line_h_title = line_h_title;
-  if m.line_h_title <= 0 && m.f.ok { m.line_h_title = ttf::ascent_px(&m.f, px_title) + ttf::descent_px(&m.f, px_title); }
+  if m.line_h_title <= 0 { m.line_h_title = face_leading(&m.f, &m.fr, px_title); }
   var i: uint64 = 0;
   while i < titles.len() { m.titles.push(titles[i]); i += 1; }
 }
