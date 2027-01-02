@@ -1,0 +1,105 @@
+// What a fill does when a screen holds many shapes, and when a shape is thinner than a pixel.
+//
+// Both checks are about the filler's own bookkeeping, not about any shape in particular, and both
+// were failing before this fixture existed:
+//
+//  1. FORTY SMALL CIRCLES IN ONE BAND. Each row crosses eighty edges and carries up to a hundred and
+//     sixty fractional cells. The filler kept 128 and 64 in fixed tables and dropped what did not fit,
+//     silently, so the circles' edges lost coverage - a comb of background showing through the shapes
+//     themselves. The area of forty circles is a number no dropped cell can leave alone.
+//  2. A TRIANGLE ONE PIXEL WIDE AND TWO HUNDRED TALL. Almost every one of its rows is narrower than a
+//     pixel, so its spans fall inside a single cell, and a row like that was skipped as if it were
+//     empty: the triangle's coverage vanished and its difference entries were left in the array for
+//     the next row to inherit. Its area is a hundred pixels, and it is the cheapest shape there is to
+//     get wrong.
+//
+// Coverage is summed from the pixels, so a half-covered pixel counts as half.
+import gfx;
+import gfxpath;
+
+extern "C" fn ruu_gfx_blit_rect(x: int64, y: int64, w: int64, h: int64);
+extern "C" fn ruu_gfx_swap();
+
+fn region_cover(c: &gfx::Canvas, x0: int32, y0: int32, x1: int32, y1: int32) -> int64 {
+  var sum: int64 = 0;
+  var y = y0;
+  while y < y1 {
+    var x = x0;
+    while x < x1 {
+      let r = gfx::red(gfx::px_get(c, x, y) as uint32) as int64;
+      if r < 250 { sum += (250 - r) * 255 / 250; }
+      x += 1;
+    }
+    y += 1;
+  }
+  return sum;
+}
+
+fn main() {
+  let W: int32 = 640;
+  let H: int32 = 480;
+  var fail: int64 = 0;
+  let bg = gfx::rgb(250, 250, 250);
+  let ink = gfx::rgb(0, 0, 0);
+  var c = gfx::new_canvas(W, H);
+
+  // 1. forty circles of radius 12 in one row, each four cubics, all in one path and one fill
+  var many = gfxpath::new();
+  let r: int64 = 6;
+  let kk: int64 = 3;
+  var i: int64 = 0;
+  while i < 40 {
+    let cx = 30 + i * 15;
+    let cy: int64 = 100;
+    gfxpath::move_to(&mut many, cx + r, cy);
+    gfxpath::cubic_to(&mut many, cx + r, cy + kk, cx + kk, cy + r, cx, cy + r);
+    gfxpath::cubic_to(&mut many, cx - kk, cy + r, cx - r, cy + kk, cx - r, cy);
+    gfxpath::cubic_to(&mut many, cx - r, cy - kk, cx - kk, cy - r, cx, cy - r);
+    gfxpath::cubic_to(&mut many, cx + kk, cy - r, cx + r, cy - kk, cx + r, cy);
+    gfxpath::close(&mut many);
+    i += 1;
+  }
+  gfx::clear(&mut c, bg);
+  gfxpath::fill(&mut c, &many, ink, "nonzero");
+  let got = region_cover(&c, 0, 88, 640, 112);
+  // THE REFERENCE IS THE SAME FORTY CIRCLES FROM THE CIRCLE PRIMITIVE, not pi r squared. The path's
+  // circles are sixteen-sided (four segments a cubic), which is 2.6 per cent less area than a true
+  // circle by construction, so comparing against pi would blame the curve's own flattening on the
+  // filler. The primitive is a true circle and anti-aliases by the same rule, so the two agree to
+  // within the flattening and a dropped cell shows up as a difference many times that.
+  var d2c = gfx::new_canvas(W, H);
+  gfx::clear(&mut d2c, bg);
+  i = 0;
+  while i < 40 {
+    gfx::fill_circle(&mut d2c, (30 + i * 15) as int32, 100, 6, ink);
+    i += 1;
+  }
+  let prim = region_cover(&d2c, 0, 88, 640, 112);
+  print("forty_circles path=" + to_string(got) + " circle_primitive=" + to_string(prim) + " path_is_" + to_string((got - prim) * 1000 / prim) + "_permille_of_it");
+  let d = got - prim;
+  // four per cent: the flattening costs about twenty-six, and a dropped cell costs a hundred or more
+  if d * 100 > prim * 4 || -d * 100 > prim * 4 { print("FAIL forty circles in one fill differ from the same forty circles from the primitive by more than four per cent, which is dropped coverage and not the curve"); fail += 1; }
+
+  // 2. a triangle one pixel wide at the top and two hundred tall: 100 px of area
+  var sliver = gfxpath::new();
+  gfxpath::move_to(&mut sliver, 500, 200);
+  gfxpath::line_to(&mut sliver, 500, 400);
+  gfxpath::line_to(&mut sliver, 501, 200);
+  gfxpath::close(&mut sliver);
+  gfx::clear(&mut c, bg);
+  gfxpath::fill(&mut c, &sliver, ink, "nonzero");
+  let got2 = region_cover(&c, 495, 195, 510, 405);
+  let want2: int64 = 100 * 255;
+  print("one_pixel_sliver_cover=" + to_string(got2) + " want_about=" + to_string(want2) + " err_permille=" + to_string((got2 - want2) * 1000 / want2));
+  let d2 = got2 - want2;
+  // two per cent: the tip of the triangle is a fraction of a pixel and the last row rounds
+  if d2 * 100 > want2 * 2 || -d2 * 100 > want2 * 2 { print("FAIL a shape thinner than a pixel does not cover its own area"); fail += 1; }
+
+  // a picture of both
+  gfx::clear(&mut c, bg);
+  gfxpath::fill(&mut c, &many, gfx::rgb(20, 90, 200), "nonzero");
+  gfxpath::fill(&mut c, &sliver, gfx::rgb(200, 40, 60), "nonzero");
+  match fs::write_text("out/path_rows.ppm", gfx::ppm(&c)) { Ok(_) => { } Err(e) => { print("ppm_failed=" + e.code); } }
+  unsafe { ruu_gfx_blit_rect(0, 0, W as int64, H as int64); ruu_gfx_swap(); }
+  print("fails=" + to_string(fail));
+}
