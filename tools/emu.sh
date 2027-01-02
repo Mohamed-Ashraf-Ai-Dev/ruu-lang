@@ -373,11 +373,23 @@ launch() {
   if [ -n "$mode" ]; then
     # Two independent paths to the same place, because one of them failed silently once: the
     # intent extra, and a file the app reads at launch (written through run-as, which works for a
-    # debuggable APK). If either arrives, the stage starts; steps.txt records which.
+    # debuggable APK). If either arrives, the stage starts.
+    #
+    # WHICH PATH IT WAS IS NOT IN steps.txt, and this comment used to say it was. steps.txt records
+    # the mode the app started ("autorun program") and has never recorded the source; the sentence
+    # "steps.txt records which" is how a report that the source "moved from steps.txt to the log"
+    # got written about something that was never in steps.txt. The source is the wrapper's own line,
+    # "autorun via extra|file|default", written to crashlog.txt and to logcat under the ruu tag.
+    #
+    # The file is SINGLE USE: the wrapper deletes files/autorun.txt as it reads it, so the clear
+    # below is a belt for a launch that never reached that point rather than the only way a stale
+    # file gets removed - it cannot be the only way, because it is the same run-as that fails on a
+    # non-debuggable APK.
     adb shell "run-as $pkg sh -c 'echo $mode > files/autorun.txt'" >/dev/null 2>&1 || \
       echo "::warning::could not write files/autorun.txt for $pkg (not debuggable?)" | tee -a "$SHOTS/taps.txt"
     adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" --es ruu_mode "$mode" 2>&1 | tee -a "$SHOTS/launch.txt"
   else
+    # The wrapper has already deleted the file if a previous launch read it; this is the belt.
     adb shell "run-as $pkg sh -c 'rm -f files/autorun.txt'" >/dev/null 2>&1 || true
     adb shell am start -n "$pkg/dev.ruu.app0.MainActivity" 2>&1 | tee -a "$SHOTS/launch.txt"
   fi
