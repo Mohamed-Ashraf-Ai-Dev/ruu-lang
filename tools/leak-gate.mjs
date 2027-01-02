@@ -45,7 +45,7 @@
 //   node tools/leak-gate.mjs --backend=js   --n=1000000 --informational
 //   node tools/leak-gate.mjs --check-only FILE --backend=llvm --n=100000   # a captured log
 import { spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SHAPES } from './leak/shapes.mjs';
@@ -129,42 +129,94 @@ if (checkOnly) {
 // THE SIX OWNERSHIP FIXES ARE THE ARGUMENT FOR HAVING IT: they landed with no counter row moving,
 // because nothing in the table had a shape for them, so nothing in the table could have seen them
 // either way. A file sitting in this directory with no row is the same blindness with a filename on it.
-// The list is a REASON per file, not a shrug: each line says what the program is and why a row would
-// measure nothing the table does not already measure. A new fixture with no row and no line here
-// reds, and so does a line here whose file has since got a row or has gone - an allowlist that has
-// stopped describing the directory is a list nobody re-read.
+//
+// THE CENSUS IS ABOUT RUNNERS, NOT REASONS, AND THE LANE LINK IS THE ARGUMENT FOR THAT. A rowed
+// fixture runs because ci.yml's leak-gate job runs on every pull request and the required test job
+// lists it in needs - and that is a fact about the workflow file, not about this census. Move
+// leak-gate to the nightly leg and this check stays green over 44 fixtures that no pull request runs,
+// and nothing here would notice. The same held one level down for the allowlist: a line that says
+// what a program is and why a row would measure nothing new says nothing about whether anything ever
+// EXECUTES it, and when that was measured sixteen of the nineteen entries here were named by their
+// allowlist line and by nothing else in the tree. So an entry now names its RUNNER as well as its
+// reason, and the gate checks that the runner exists and mentions the file. An entry with no runner
+// fails. That is the rule that stops the seventeenth, and it is worth more than the sixteen it caught.
+//
+// WHAT IS IN THE FILE SET, and why the rest is out. The set is every .ruu in examples/leak plus every
+// file a row names outside it, keyed by PATH - the rowed set and the censused set are one set, so a
+// row pointing at tests/field-read-on-call-result/field.ruu is covered instead of invisible in both
+// directions, which is where it was when this keyed rows by basename. Out of the set, deliberately:
+//   - tools/leak/fixtures/*.ruu: two programs kept beside the three-point numbers in MEASUREMENTS.md.
+//     No row names them and no row measures them; they are compiled on every pull request by
+//     tests/leak_unrowed_build.test.js, which is the runner named for them below.
+//   - examples/leak/alloc_probe.c: not a .ruu program the runtime builds. It is the extern "C" shim
+//     the probe fixtures link against, and tools/leak-check.mjs compiles it into liballoc_probe.a on
+//     every run, so it is executed by the gate itself rather than unexecuted.
+//   - .ruu files under tests/: each is owned by the test beside it, and that test is what runs it.
+//     This census does not second-guess that ownership and does not cover those files.
 const UNROWED_OK = new Map([
-  ['absence_indexed_callee.ruu', 'control from the absence-branches work: a callee reached through a Vec index, used to show the summary cannot name it. Not a leak shape'],
-  ['absence_method_receiver.ruu', 'control from the absence-branches work: a method call on a borrowed receiver, used to show the parameter escapes through the receiver'],
-  ['bytesescape.ruu', 'four ways a bytes local escapes its block: the rows cover the allocation, this varies the escape path'],
-  ['element_clone_big.ruu', 'sizing probe for the per-element block of a 24-byte struct; element-clone-two and element-clone-nested are the rows'],
-  ['field_vec_empty_control.ruu', 'the empty-Vec control for field-vec-three: the 7 blocks / 4,226 B baseline that row is read against'],
-  ['fn_field_call_string_arg_direct.ruu', 'the direct-call control for fn-field-call-string-arg: same body, no struct, no function value'],
-  ['leakretain.ruu', 'the leak bar own self-test: keeps k one-MiB buffers alive so a memory check can be seen going red. A tool for testing instruments, not a shape'],
-  ['slg_m1.ruu', 'probe from the struct-local series that separated the family; slg_m2 is the rowed member and this is the measurement record of a variant'],
-  ['slg_m1b.ruu', 'probe from the struct-local series; slg_m2 is the rowed member, this is a variant kept as its measurement record'],
-  ['slg_m2b.ruu', 'probe from the struct-local series; slg_m2 is the rowed member, this is a variant kept as its measurement record'],
-  ['slg_m2p.ruu', 'probe from the struct-local series; slg_m2 is the rowed member, this is a variant kept as its measurement record'],
-  ['slg_m3.ruu', 'probe from the struct-local series; slg_m2 is the rowed member, this is a variant kept as its measurement record'],
-  ['slg_m4.ruu', 'probe from the struct-local series; slg_m2 is the rowed member, this is a variant kept as its measurement record'],
-  ['slg_m5.ruu', 'probe from the struct-local series; slg_m2 is the rowed member, this is a variant kept as its measurement record'],
-  ['struct_local_flat.ruu', 'the flat-field control for struct-local-one-string (return-built-string-field)'],
-  ['struct_local_global.ruu', 'the module-global variant of the struct-local family, measured while cutting return-built-string-field'],
-  ['struct_local_loop.ruu', 'the plain-block variant of the struct-local family: a declared struct local never dropped, the smallest shape of the family'],
-  ['struct_local_prim.ruu', 'the primitive-field control for the struct-local family'],
-  ['struct_passthrough_readback.ruu', 'read-after-call passthrough probe from the struct-local family'],
+  ['examples/leak/absence_indexed_callee.ruu', { why: 'control from the absence-branches work: a callee reached through a Vec index, used to show the summary cannot name it. Not a leak shape', run: 'tests/leak_unrowed_build.test.js' }],
+  ['examples/leak/absence_method_receiver.ruu', { why: 'control from the absence-branches work: a method call on a borrowed receiver, used to show the parameter escapes through the receiver', run: 'tests/leak_unrowed_build.test.js' }],
+  ['examples/leak/bytesescape.ruu', { why: 'four ways a bytes local escapes its block: the rows cover the allocation, this varies the escape path', run: 'tests/leak_bytes_scope.test.js' }],
+  ['examples/leak/element_clone_big.ruu', { why: 'sizing probe for the per-element block of a 24-byte struct; element-clone-two and element-clone-nested are the rows', run: 'tests/leak_unrowed_build.test.js' }],
+  ['examples/leak/field_vec_empty_control.ruu', { why: 'the empty-Vec control for field-vec-three: the 7 blocks / 4,226 B baseline that row is read against', run: 'tests/leak_unrowed_build.test.js' }],
+  ['examples/leak/fn_field_call_string_arg_direct.ruu', { why: 'the direct-call control for fn-field-call-string-arg: same body, no struct, no function value', run: 'tests/leak_unrowed_build.test.js' }],
+  ['examples/leak/leakretain.ruu', { why: 'the leak bar own self-test: keeps k one-MiB buffers alive so a memory check can be seen going red. A tool for testing instruments, not a shape', run: 'tests/leak_zero.test.js' }],
+  ['examples/leak/slg_m1.ruu', { why: 'probe from the struct-local series that separated the family; slg_m2 is the rowed member and this is the measurement record of a variant', run: 'tests/leak_unrowed_build.test.js' }],
+  ['examples/leak/slg_m1b.ruu', { why: 'probe from the struct-local series; slg_m2 is the rowed member, this is a variant kept as its measurement record', run: 'tests/leak_unrowed_build.test.js' }],
+  ['examples/leak/slg_m2b.ruu', { why: 'probe from the struct-local series; slg_m2 is the rowed member, this is a variant kept as its measurement record', run: 'tests/leak_unrowed_build.test.js' }],
+  ['examples/leak/slg_m2p.ruu', { why: 'probe from the struct-local series; slg_m2 is the rowed member, this is a variant kept as its measurement record', run: 'tests/leak_unrowed_build.test.js' }],
+  ['examples/leak/slg_m3.ruu', { why: 'probe from the struct-local series; slg_m2 is the rowed member, this is a variant kept as its measurement record', run: 'tests/leak_unrowed_build.test.js' }],
+  ['examples/leak/slg_m4.ruu', { why: 'probe from the struct-local series; slg_m2 is the rowed member, this is a variant kept as its measurement record', run: 'tests/leak_unrowed_build.test.js' }],
+  ['examples/leak/slg_m5.ruu', { why: 'probe from the struct-local series; slg_m2 is the rowed member, this is a variant kept as its measurement record', run: 'tests/leak_unrowed_build.test.js' }],
+  ['examples/leak/struct_local_flat.ruu', { why: 'the flat-field control for struct-local-one-string (return-built-string-field)', run: 'tests/leak_unrowed_build.test.js' }],
+  ['examples/leak/struct_local_global.ruu', { why: 'the module-global variant of the struct-local family, measured while cutting return-built-string-field', run: 'tests/leak_unrowed_build.test.js' }],
+  ['examples/leak/struct_local_loop.ruu', { why: 'the plain-block variant of the struct-local family: a declared struct local never dropped, the smallest shape of the family', run: 'tests/leak_unrowed_build.test.js' }],
+  ['examples/leak/struct_local_prim.ruu', { why: 'the primitive-field control for the struct-local family', run: 'tests/leak_unrowed_build.test.js' }],
+  ['examples/leak/struct_passthrough_readback.ruu', { why: 'read-after-call passthrough probe from the struct-local family', run: 'tests/leak_unrowed_build.test.js' }],
+  ['tools/leak/fixtures/three_point_escaping.ruu', { why: 'the escaping program behind the three-point numbers in tools/leak/MEASUREMENTS.md; no row names it and no row measures it', run: 'tests/leak_unrowed_build.test.js' }],
+  ['tools/leak/fixtures/three_point_nonescaping.ruu', { why: 'the non-escaping program behind the three-point numbers in tools/leak/MEASUREMENTS.md; no row names it and no row measures it', run: 'tests/leak_unrowed_build.test.js' }],
 ]);
 
 if (!informational) {
-  const dir = join(root, 'examples/leak');
-  const files = readdirSync(dir).filter((f) => f.endsWith('.ruu')).sort();
-  const rowed = new Map(SHAPES.filter((s) => s.src).map((s) => [s.src.split('/').pop(), s.shape]));
+  // THE KEY IS THE PATH, and the set is the rowed set: every .ruu in examples/leak plus every file a
+  // row names outside it. Keyed by basename against the examples/leak listing, the two were different
+  // sets - a row pointing anywhere else was invisible in both directions.
+  const rowed = new Map(SHAPES.filter((s) => s.src).map((s) => [s.src, s.shape]));
+  const files = [...new Set([
+    ...readdirSync(join(root, 'examples/leak')).filter((f) => f.endsWith('.ruu')).map((f) => `examples/leak/${f}`),
+    ...rowed.keys(),
+  ])].sort();
+  // A row naming a file that is not there. Without this the file is in neither list below: it is not
+  // in the directory listing, and it is rowed, so it is not unrowed either.
+  const absent = files.filter((p) => !existsSync(join(root, p)));
   const unrowed = files.filter((f) => !rowed.has(f) && !UNROWED_OK.has(f));
-  const stale = [...UNROWED_OK.keys()].filter((f) => !files.includes(f) || rowed.has(f));
-  if (!unrowed.length) ok('every fixture in examples/leak is measured by a row or listed as a control', `${files.length} files: ${files.filter((f) => rowed.has(f)).length} with a row, ${UNROWED_OK.size} controls with a reason each`);
-  else fail('every fixture in examples/leak is measured by a row or listed as a control', `no row and no reason: ${unrowed.join(', ')} - add a row to tools/leak/shapes.mjs, or a line to UNROWED_OK in this file saying what the program is and why a row would measure nothing new. A program no row names is never built, so nothing it does can red anything`);
-  if (!stale.length) ok('the unrowed list still describes the directory', `${UNROWED_OK.size} entries, every file present and none of them rowed`);
-  else fail('the unrowed list still describes the directory', `stale: ${stale.map((f) => `${f} (${files.includes(f) ? 'it has a row now' : 'the file is gone'})`).join(', ')} - a line that outlives its file is a list nobody re-read`);
+  // A line is stale when its file is gone, or when the file has since got a row. The existence test is
+  // on the disk, not on the census set: an entry may sit outside the set on purpose (the two records in
+  // tools/leak/fixtures), and holding it to a set it is not in would call a correct line stale.
+  const stale = [...UNROWED_OK.keys()].filter((f) => !existsSync(join(root, f)) || rowed.has(f));
+  // THE RUNNER, CHECKED RATHER THAN NAMED. A line that names a file which does not exist, or a file
+  // that never mentions the fixture, is a line claiming a runner it does not have.
+  const runnerless = [...UNROWED_OK].filter(([f, e]) => {
+    const p = join(root, e.run);
+    if (!existsSync(p)) return true;
+    // The runner must name the file. Runners name it differently - a test that builds one path writes
+    // the path, a test that builds a family writes the basename - so either is accepted, and nothing
+    // weaker than the file's own name is.
+    const text = readFileSync(p, 'utf8');
+    return !text.includes(f) && !text.includes(f.split('/').pop());
+  });
+  const rowedCount = files.filter((f) => rowed.has(f)).length;
+  const controlCount = files.filter((f) => UNROWED_OK.has(f)).length;
+  const outsideCount = UNROWED_OK.size - controlCount;
+  const outsideNote = outsideCount ? `, plus ${outsideCount} control(s) kept outside the set` : '';
+  if (!absent.length) ok('every fixture a row names is on disk', `${files.length} files in the set: ${rowedCount} rowed, ${controlCount} controls${outsideNote}`);
+  else fail('every fixture a row names is on disk', `no such file: ${absent.join(', ')} - a row whose fixture is gone measures nothing, and this is the line that names the file rather than reporting the row as SKIPPED somewhere above`);
+  if (!unrowed.length) ok('every fixture in the census is measured by a row or listed as a control', `${files.length} files: ${rowedCount} with a row, ${controlCount} controls with a reason and a runner each${outsideNote}`);
+  else fail('every fixture in the census is measured by a row or listed as a control', `no row and no reason: ${unrowed.join(', ')} - add a row to tools/leak/shapes.mjs, or a line to UNROWED_OK in this file saying what the program is, why a row would measure nothing new, and which file runs it. A program no row names is never built, so nothing it does can red anything`);
+  if (!stale.length) ok('the unrowed list still describes the census', `${UNROWED_OK.size} entries, every file present and none of them rowed`);
+  else fail('the unrowed list still describes the census', `stale: ${stale.map((f) => `${f} (${existsSync(join(root, f)) ? 'it has a row now' : 'the file is gone'})`).join(', ')} - a line that outlives its file is a list nobody re-read`);
+  if (!runnerless.length) ok('every control names a runner that mentions it', `${UNROWED_OK.size} entries, each runner on disk and naming its fixture`);
+  else fail('every control names a runner that mentions it', `${runnerless.map(([f, e]) => `${f} -> ${e.run}`).join(', ')} - an entry whose runner is missing, or which the runner never mentions, is a reason with no execution behind it. Name the test or tool that runs the file, and make it name the file`);
 }
 
 if (doc) {
