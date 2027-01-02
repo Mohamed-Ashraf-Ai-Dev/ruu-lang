@@ -2206,6 +2206,40 @@ const FIELD_DBG = process.env.RUU_DBG_FIELD === '1' ? (...a) => console.error('[
 // whose capture is declared inside a block expression drops its Vec free here and leaves 3.00 blocks
 // / 96.00 B per iteration behind.
 let CAP_FREE_DROPPED = 0;
+// DOES THE CALLEE AT THIS ARGUMENT KEEP THE POINTER? The question the bare-path checks below ask about
+// `f(x)` is the same one a field read hands over - `f(p.s)` passes the field's block by value - and the
+// answer comes from the callee, never from the argument's shape. Two proofs, the same two the rest of this
+// file uses: a builtin that keeps nothing AND does not resolve to a user function with a body (a user
+// function named `len` that stores its argument is not a read), or a callee whose own parameter is a
+// borrow that keeps nothing and replaces no aggregate field.
+function callKeepsNothingAtArg(g, call, i) {
+  const cp = call.callee;
+  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
+  const segs = cp.segments;
+  if (segs.length === 1 && KEEPS_NOTHING_STRING_BUILTINS.has(segs[0]) && !(g.fnByName?.get(segs[0])?.body)) return true;
+  try { return nonRetainingBorrowParam(g, qkey(g, segs), i, 0, new Set()) === true; } catch { return false; }
+}
+
+// CAN THE RETENTION WALK JUDGE THIS PARAMETER AT ALL? nonRetainingBorrowParam answers only for the types it
+// was built for - a string, a by-value string, a struct, a Vec - and returns false for everything else, the
+// same value it returns for a callee that was walked and found to STORE its argument. Those two are not the
+// same answer, and using the false as a veto makes every call with a field argument a refusal: measured, it
+// took decimal-field-store from its declared 1.00 block to 2.00 (the struct's field free refused because
+// `math::decimal_is_zero(r.amount)` cannot be judged), which is a declared leak made worse by a fix aimed at
+// a crash. So the veto fires only where the walk could actually have said yes.
+function retentionJudgedAtArg(g, call, i) {
+  const cp = call.callee;
+  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
+  const segs = cp.segments;
+  if (segs.length === 1 && KEEPS_NOTHING_STRING_BUILTINS.has(segs[0]) && !(g.fnByName?.get(segs[0])?.body)) return true;
+  const sig = g.fnTypes?.get(qkey(g, segs));
+  const raw = sig?.params?.[segs.length > 1 ? i + 1 : i]?.ty;
+  const pty = raw && raw.k === 'ref' ? raw.inner : raw;
+  if (!pty) return false;
+  const tn = String(typeName(pty) ?? pty.name ?? '');
+  return tn === 'string' || tn === 'bytes' || pty.kind === 'struct' || pty.name === 'Vec';
+}
+
 function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
   let mentions = 0, allowed = 0, ok = true;
   let info = null;
@@ -2244,6 +2278,17 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
         // A passthrough callee gives the block back unchanged and never frees the parameter, so the
         // $owned annotation on this argument is not a transfer the caller has to account for.
         if (isP(n.args[i]) && passthroughArg(g, n, i)) { mentions++; allowed++; took = true; continue; }
+        // A FIELD READ PASSED BY VALUE HANDS THE FIELD'S BLOCK OVER. Without this the generic recursion at
+        // the end of this branch walks the argument, meets `Field && isP(object)` and counts the handoff as a
+        // read that keeps nothing - which is how `keep(p.s)` freed the field at the block's end and printed
+        // k=[] where the interpreter printed k=[a1]. The allowance is the callee's own proof, so `len(p.s)`
+        // and `print(p.s)` still free while `keep(p.s)` vetoes: a veto is a leak, and a leak is the safe
+        // direction.
+        const fa = n.args[i];
+        if (fa && fa.type === 'Field' && rootsAtName(fa)) {
+          if (callKeepsNothingAtArg(g, n, i) || !retentionJudgedAtArg(g, n, i)) { mentions++; allowed++; took = true; continue; }
+          ok = false; return;
+        }
         const a = n.args[i];
         // A borrow of the local as an argument hands the pointer to the callee for the call's
         // duration only when the callee provably keeps nothing; then the scope-end free is safe.
@@ -3806,7 +3851,12 @@ function stringParamNotKept(g, fnDecl, name) {
       const sig = g.fnTypes?.get(cn);
       n.args.forEach((a, i) => {
         if (!isP(a)) return;
-        if (cn === 'print' || cn === 'len') return;
+        // A NAME IS NOT A BUILTIN. The guard is the one at :1542, and it is here for the same measured
+        // reason: a USER function named `len` that stores its argument was read as a read that keeps
+        // nothing, so the parameter was judged a borrow, the caller freed the argument at its block's
+        // end, and the stored pointer dangled - llvm printed `k=[k=[k=[k]` where the interpreter printed
+        // `k=[a1]`. Only the name that does not resolve to a user function with a body is the builtin.
+        if (KEEPS_NOTHING_STRING_BUILTINS.has(cn) && !(g.fnByName?.get(cn)?.body)) return;
         if (!(sig && sig.borrowParams && sig.borrowParams.has(i))) ok = false;
       });
       for (const [k, v] of Object.entries(n)) {

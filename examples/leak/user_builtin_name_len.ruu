@@ -1,0 +1,27 @@
+// A USER FUNCTION NAMED `len` THAT STORES ITS ARGUMENT. The name was matched against the builtins that keep
+// nothing without asking whether it resolves to a user function with a body, so the parameter was judged a
+// borrow, the caller freed the argument at its block's end, and the stored pointer dangled: llvm printed
+// k=[k=[k=[k] where the interpreter printed k=[a1].
+//
+// usage: user_builtin_name_len <n>        (needs --cap=args)
+var kept: string = "";
+
+fn len(s: string) -> int64 { kept = s; return 0; }
+
+fn take(s: string) { len(s); }
+
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  var i: int64 = 0;
+  while i < n {
+    {
+      let t = "a" + to_string(1);
+      take(t);
+    }
+    i += 1;
+  }
+  print("k=[{kept}]");
+  print("done user-builtin-name-len {n}");
+  return core::ok(());
+}
