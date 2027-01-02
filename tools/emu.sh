@@ -18,6 +18,18 @@
 
 set -uo pipefail
 
+# THE NOTICE MACHINERY IS THE BATTERY'S, NOT A SECOND COPY OF IT. tools/ci-notice.sh holds the counts
+# line and the measurement filter; the battery sources it and so does this. The arabic stage prints
+# lowercase keyed lines (shaped_checksum, ayah_ink_lo, ayah_scan_span_px) rather than the battery's
+# uppercase labels, which is a different pattern and not a different idea - so it is the same file
+# with the keyed pattern passed in.
+notice_sh="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-notice.sh"
+if [ ! -f "$notice_sh" ]; then
+  echo "::error::PRECONDITION: $notice_sh is missing, so this stage's numbers cannot be published"
+  exit 2
+fi
+. "$notice_sh"
+
 # adb and the emulator are not on PATH in a plain run step; point at the SDK explicitly.
 if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
   ANDROID_HOME="$ANDROID_SDK_ROOT"
@@ -1236,6 +1248,19 @@ echo "   exit code: $code"
 echo "   exit reason: $reason"
 echo "   a failed stage sets FAILED=1; an unrecorded primaryCpuAbi is a PRECONDITION and sets 2 with no stage failing; the job sees this code, and no stage is retried here"
 echo "== end emu.sh contract"
+
+# THE ARABIC STAGE'S NUMBERS, IN THE ONE PLACE A LANE WITHOUT A TOKEN CAN READ THEM. Its checksums and
+# ink spans used to exist only in the artifact, so a green arabic run was a verdict with no numbers
+# beside it - the same position the battery was in before the notice. Another stage opts in by adding
+# its own log here; it does not add its own filter.
+if [ -f "$SHOTS/arabic.assert.log" ]; then
+  arabic_numbers=$(notice_lines "$SHOTS/arabic.assert.log" 8 "$CI_NOTICE_KEYED_RE")
+  if [ -n "$arabic_numbers" ]; then
+    notice_emit "arabic numbers" "$arabic_numbers"
+  else
+    echo "::warning::the arabic stage printed no keyed measurement lines, so this run's annotation carries a verdict and no numbers"
+  fi
+fi
 
 if [ "$code" = "1" ]; then
   # A RED HERE IS NOT ALWAYS THE SCENE. The requested device script sets this exit too, and on run
