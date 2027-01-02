@@ -3300,7 +3300,10 @@ function freshClosureEnvReturn(g, fnDecl, depth = 0) {
 
 function freshStringReturn(g, fnDecl, depth = 0) {
   if (!fnDecl || depth > 6) return false;
-  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
+  // A METHOD IS JUDGED BY ITS BODY LIKE ANY OTHER FUNCTION. The kind refusal that stood here was dead
+  // weight for this shape - removing it alone moved no number, because the method call's emission path
+  // never asked this function at all - and it comes off with the call site that now does.
+  if (fnDecl.extern || fnDecl.isAsync) return false;
   if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
   if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
   g._fsrBusy ??= new Set();
@@ -14534,7 +14537,23 @@ FnGen.prototype.call = function (e) {
     const r = this.reg();
     this.ins(`  ${r} = call ${sig.ret.lty} @${sig.name}(${args})`);
     freeTemps();
-    return new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
+    const rv = new V(sig.ret.lty, r, typeName(sig.ret.ty), sig.ret.ty);
+    // A METHOD'S RESULT IS THE CALLER'S BLOCK WHEN ITS BODY BUILDS IT, the same rule the free-function
+    // path applies and the only one it did not apply here. A method call is emitted on this path, which
+    // ended by handing back a plain V, so the result was never marked fresh however freshStringReturn
+    // would have answered - and freshStringReturn refused a method by its kind in any case. Measured on
+    // 2b194165 with the live counter, one body, one consumer: as a method, 1.00 block / 3.00 B a call
+    // (2,007 -> 4,007 blocks at n=2,000 and 4,000, allocations identical at 2.00 a call); the same body
+    // as a named function, flat at 7 blocks / 4,226 B with the same allocations, which is what says the
+    // difference was ownership and not the argument temporaries.
+    // AND THE DECLARATION MUST BE THIS METHOD'S. fnByName is keyed by the BARE name (see the note
+    // beside methodSelfKeepsNothing), so `get(t.name)` can answer with a DIFFERENT owner's method that
+    // happens to share the name - and a proof answered by the wrong body marks a result fresh that the
+    // right body would not, which is a free of a block the callee did not build. The owner and the kind
+    // are checked here rather than trusted.
+    const mdeclOwned = mdecl && mdecl.kind === 'method' && mdecl.owner === t.owner ? mdecl : null;
+    if (sig.ret.lty === 'ptr' && typeName(sig.ret.ty) === 'string' && freshStringReturn(this.g, mdeclOwned)) return fresh(rv);
+    return rv;
   }
   if (t.fn && (t.fn.startsWith('core::') || t.fn.startsWith('reflect::')) && !this.g.fnTypes.get(t.fn) && CORE_LOWERED.has(t.fn)) return this.coreCall(e, t.fn);
   if (t.fn === 'testing::eq' && !this.g.fnTypes.get(t.fn)) return this.testingEq(e);
