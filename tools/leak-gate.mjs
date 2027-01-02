@@ -49,6 +49,7 @@ import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SHAPES } from './leak/shapes.mjs';
+import { unreachedFixtureDirs } from './leak/census.mjs';
 import { judge, pairResidual, PAGE_SWING_BYTES, rssResolution, rssUndecidable } from './leak/verdict.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -165,6 +166,30 @@ if (!informational) {
   else fail('every fixture in examples/leak is measured by a row or listed as a control', `no row and no reason: ${unrowed.join(', ')} - add a row to tools/leak/shapes.mjs, or a line to UNROWED_OK in this file saying what the program is and why a row would measure nothing new. A program no row names is never built, so nothing it does can red anything`);
   if (!stale.length) ok('the unrowed list still describes the directory', `${UNROWED_OK.size} entries, every file present and none of them rowed`);
   else fail('the unrowed list still describes the directory', `stale: ${stale.map((f) => `${f} (${files.includes(f) ? 'it has a row now' : 'the file is gone'})`).join(', ')} - a line that outlives its file is a list nobody re-read`);
+}
+
+// THE SECOND CENSUS, FOR THE OTHER FIXTURE TREE. The check above covers examples/leak, where a row
+// names a file. The tests/leak-* directories are reached by a TEST or by a row instead, and a
+// directory neither names is never built - four fixtures for a string-parameter free sat in
+// tests/leak-string-param/ exactly that way while this gate ran and passed. Same idea, one level up,
+// and the unit is the directory because that is what a consumer names.
+if (!informational) {
+  const tdir = join(root, 'tests');
+  const dirs = readdirSync(tdir, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && e.name.startsWith('leak-'))
+    .map((e) => `tests/${e.name}`).sort();
+  const filesByDir = {};
+  for (const d of dirs) filesByDir[d] = readdirSync(join(root, d)).filter((f) => f.endsWith('.ruu')).map((f) => `${d}/${f}`);
+  // THE CENSUS'S OWN TEST IS NOT A CONSUMER. It names every fixture directory by design - that is
+  // what it is for - so counting it would make this check pass for a directory nothing else reads.
+  const consumers = [
+    ...readdirSync(tdir).filter((f) => f.endsWith('.js') && f !== 'leak_fixture_census.test.js').map((f) => readFileSync(join(tdir, f), 'utf8')),
+    readFileSync(join(root, 'tools/leak/shapes.mjs'), 'utf8'),
+  ];
+  const unreached = unreachedFixtureDirs({ dirs, filesByDir, consumers });
+  const files = dirs.reduce((t, d) => t + filesByDir[d].length, 0);
+  if (!unreached.length) ok('every tests/leak-* fixture directory is read by a test or a row', `${dirs.length} directories, ${files} fixtures`);
+  else fail('every tests/leak-* fixture directory is read by a test or a row', `nobody reads: ${unreached.map((u) => `${u.dir} (${u.files.length} fixture${u.files.length === 1 ? '' : 's'}: ${u.files.map((f) => f.split('/').pop()).join(', ')})`).join('; ')} - add the test that builds them, or a row in tools/leak/shapes.mjs. A directory no reader names is never built, so nothing in it can red anything`);
 }
 
 if (doc) {
