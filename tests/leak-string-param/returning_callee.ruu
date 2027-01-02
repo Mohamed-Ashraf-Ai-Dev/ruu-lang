@@ -1,0 +1,15 @@
+// MUST STAY AT ZERO NEW FREES: the callee RETURNS its parameter, so the block leaves the frame.
+// 4,007 blocks / 24,226 B at n=4,000 before and after the fix - unchanged, which is what makes the
+// change safe on this path. It leaks 1 block a call for a different cause (the returned value's
+// assignment) and that is NOT claimed as fixed.
+// usage: returning_callee <n>   (needs --cap=args)
+fn echo(s: string) -> string { return s; }
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  var last: string = "";
+  var i: int64 = 0;
+  while i < n { let s = to_string(1000 + i); last = echo(s); i += 1; }
+  print("done c4 {n} {last}");
+  return core::ok(());
+}

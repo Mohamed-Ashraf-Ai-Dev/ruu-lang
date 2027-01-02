@@ -140,7 +140,7 @@ The last line is the point of the `&Vec<T>` rule below: `len` and `slice` borrow
 Each is a file with `export function register(reg)` and one `reg.define(name, arity, fn)` per
 function. 411 functions in total across 24 modules (binary 21, collections 51, core 15, ffi 5, float 21, fs 24,
 img 10, io 7, json 23, math 41, mz 16, net 17, os 9, path 9, process 2, rand 6, reflect 3, rx 7, sdl 7,
-sql 24, string 46, testing 11, text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
+sql 24, string 46, testing 12, text 23, time 13), plus the wasm-rendering surface in `wasm.js`, 32 `crypto::` natives and 11 `Vec<T>` natives. The 24 `sql::` functions are the low-level engine under the `sqlite` module (`compiler/stdruu/sqlite.ruu`); on the interpreter and the js backend they answer `Err(sql::unsupported_backend)`.
 
 ### core
 
@@ -731,7 +731,12 @@ implementations range-check as well for a value that arrives through a cast.
 ### testing
 
 `eq_int`, `eq_string`, `eq_bool`, `eq_bytes`, `eq_decimal`, `eq`, `check`, `fail`, `describe`,
-`passed`, `require`.
+`passed`, `require`, `json_free`.
+
+`json_free(v)` releases a `JsonValue` tree. It is for test and leak fixtures that build a document and
+must hand it back: on the llvm backend it is a real recursive free, and on the interpreter and the js
+backend it is a no-op because their values are host values the collector owns - the same source runs on
+both, which is the point.
 
 The `eq_*`/`check`/`fail` helpers return `Result<()>` with code `test::failed`, so a program
 can collect failures and print a report. `require` raises a language-level trap, which is what

@@ -1,0 +1,27 @@
+// A STRUCT FIELD PASSED BY VALUE TO A CALLEE THAT KEEPS THE POINTER. `keep(p.s)` hands the field's block
+// over, and the block-end free must not fire on it: the outer retention veto counted a field read as a read
+// that keeps nothing, so llvm freed the block and printed k=[] where the interpreter printed k=[a1].
+//
+// usage: field_arg_kept <n>        (needs --cap=args)
+var kept: string = "";
+
+fn keep(s: string) { kept = s; }
+
+struct P { s: string }
+
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  var i: int64 = 0;
+  while i < n {
+    {
+      let label = "a" + to_string(1);
+      let p = P { s: label };
+      keep(p.s);
+    }
+    i += 1;
+  }
+  print("k=[{kept}]");
+  print("done field-arg-kept {n}");
+  return core::ok(());
+}

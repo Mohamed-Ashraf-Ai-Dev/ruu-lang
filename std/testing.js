@@ -90,6 +90,14 @@ export function register(reg) {
     if (typeof cond !== 'boolean') throw new BadArg('std::bad_arg', 'check needs a bool');
     return cond ? ok(undefined) : err('test::failed', `${label(what) ?? 'check'}: condition is false`);
   }));
+  // A DOCUMENTED NO-OP ON THIS BACKEND, and it is a true statement rather than a stub: an interpreter
+  // JsonValue is a host value the collector owns, so there is nothing for a program to reclaim and
+  // nothing this function could free. It exists so the same source runs on both backends - on llvm the
+  // same call is ruu_std_json_free and it really does reclaim the tree (compiler/backend/llvm.js:19645).
+  // Registering the NAME without a body would be the defect, not the fix: the registry test compares
+  // registered names against std/signatures.js in both directions, so a name with nothing behind it is
+  // exactly what it refuses.
+  reg.define('testing::json_free', 1, safe((_v) => undefined));
   reg.define('testing::fail', 1, safe((what) => err('test::failed', label(what) ?? 'failed')));
   reg.define('testing::describe', 1, safe((r) => {
     if (isOk(r)) return 'ok';

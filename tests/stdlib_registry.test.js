@@ -54,7 +54,10 @@ test('MODULES lists every module file and each one registers functions', () => {
   // reflect::field_types was the 411th: the static type of each struct field, on the interpreter and
   // js as well as the compiled backends, documented in docs/STDLIB.md's reflect section, whose tally
   // says reflect 3.
-  assert.equal(names.length, 411, `expected the 411 documented functions, got ${names.length}`);
+  // testing::json_free was the 412th: the test-only release of a JsonValue tree, a real recursive free on
+  // llvm and a documented no-op on the interpreter and js, whose values the host collects. The count moves
+  // with the doc's testing tally (11 -> 12) in the same commit, which is the rule this line exists for.
+  assert.equal(names.length, 412, `expected the 412 documented functions, got ${names.length}`);
   for (const prefix of ['core::', 'collections::', 'math::', 'string::', 'io::', 'fs::', 'time::', 'json::', 'binary::', 'testing::', 'img::', 'text::', 'sql::', 'process::', 'ffi::', 'float::', 'path::', 'rand::', 'mz::', 'rx::', 'sdl3::']) {
     assert.ok(names.some((n) => n.startsWith(prefix)), `no functions registered for ${prefix}`);
   }
