@@ -134,6 +134,9 @@ if (checkOnly) {
 // reds, and so does a line here whose file has since got a row or has gone - an allowlist that has
 // stopped describing the directory is a list nobody re-read.
 const UNROWED_OK = new Map([
+  ['map_newval.ruu', 'the map-arena family: sets the same key to a NEW value every pass and reads len through a clone, so the arena entry being replaced is the thing that could leak. No row yet because the row that measures the arena is not on main - these three programs landed so they outlive the box they were written on'],
+  ['map_sameval.ruu', 'the control for map_newval: the same key set to the SAME value every pass, so anything this one leaks is the set path rather than a value being replaced'],
+  ['map_acc.ruu', 'the third of the map-arena family: it reads map_len through a clone every pass and accumulates it, so a broken arena prints a wrong total rather than only leaking'],
   ['absence_indexed_callee.ruu', 'control from the absence-branches work: a callee reached through a Vec index, used to show the summary cannot name it. Not a leak shape'],
   ['absence_method_receiver.ruu', 'control from the absence-branches work: a method call on a borrowed receiver, used to show the parameter escapes through the receiver'],
   ['bytesescape.ruu', 'four ways a bytes local escapes its block: the rows cover the allocation, this varies the escape path'],
