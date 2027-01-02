@@ -1,0 +1,109 @@
+name: leak poison
+
+# A USE-AFTER-FREE THAT PRINTS THE RIGHT NUMBER PASSES EVERY COMPARISON THE CORPUS MAKES. The corpus
+# checks exit code and stdout; a read of a freed block that happens to print the right value therefore
+# passes it, and three members of that class turned up in one evening, each found by a person reading
+# code rather than by a run. tools/leak/poison_free.c makes such a read a SIGSEGV and
+# tools/leak-poison.mjs runs the whole table through it.
+#
+# PATH-FILTERED ON PURPOSE, AND NOT NIGHTLY. An emulator-sized build-and-run of every row is real cost,
+# and it is only worth paying on a change that can move the allocator, the frees, or the corpus itself.
+# A nightly-only run was the alternative and it is worse: a use-after-free that lands on a Tuesday is
+# found on a Wednesday, after five other merges have built on it.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'tools/leak/**'
+      - 'tools/leak-check.mjs'
+      - 'tools/leak-gate.mjs'
+      - 'compiler/**'
+  workflow_dispatch:
+
+env:
+  # The same version ci.yml pins, and the install step below checks the binary reports it: a poison run
+  # against a different zig measures a different compiler.
+  ZIG_VERSION: 0.17.1
+  ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+
+jobs:
+  poison:
+    name: poison run (llvm)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Cache zig ${{ env.ZIG_VERSION }}
+        id: zig-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/zig
+          key: zig-${{ runner.os }}-${{ runner.arch }}-${{ env.ZIG_VERSION }}
+      - name: Install zig ${{ env.ZIG_VERSION }}
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.zig-cache.outputs.cache-hit }}" != "true" ]; then
+            mkdir -p "$RUNNER_TEMP/zig"
+            curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "$ZIG_URL"
+            tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          fi
+          v="$("$RUNNER_TEMP/zig/zig" version)"
+          if [ "$v" != "$ZIG_VERSION" ]; then
+            echo "ZIG_URL installed zig $v, but ZIG_VERSION is $ZIG_VERSION" >&2
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+
+      # THE INSTRUMENT IS PROVED LIVE BEFORE ANY ROW IS MEASURED, and this step is first for that
+      # reason. tools/leak/poison_selftest.c reads a byte of a block it freed: without the poison it
+      # prints a garbage character and exits 0, which is the whole defect, so the plain run below is
+      # asserted to exit 0 to show the defect is real on this machine. Under the poison the same read
+      # must die. An instrument that stopped firing would report every row clean, and a clean run from
+      # an instrument nobody checked is indistinguishable from a corpus with no defect in it.
+      - name: The poison fires before anything is measured
+        run: |
+          set -euo pipefail
+          cc -shared -fPIC -O1 -o "$RUNNER_TEMP/poison.so" tools/leak/poison_free.c -ldl
+          cc -O0 -o "$RUNNER_TEMP/poison_selftest" tools/leak/poison_selftest.c
+          set +e
+          plain_out="$("$RUNNER_TEMP/poison_selftest" 2>&1)"; plain_st=$?
+          set -e
+          if [ "$plain_st" -ne 0 ]; then
+            echo "::error::the self-test did not exit 0 WITHOUT the poison, so it is not exercising the shape this lane exists for: $plain_out"
+            exit 1
+          fi
+          echo "without the poison the freed read prints and exits 0: $plain_out"
+          set +e
+          poisoned_out="$(LD_PRELOAD="$RUNNER_TEMP/poison.so" "$RUNNER_TEMP/poison_selftest" 2>&1)"; poisoned_st=$?
+          set -e
+          if [ "$poisoned_st" -eq 0 ]; then
+            echo "::error::the poison did not fire - the self-test read a freed block and exited 0, so every row below would be reported clean by an instrument that does nothing. Output: $poisoned_out"
+            exit 1
+          fi
+          echo "the poison fired: the same read died with status $poisoned_st (a signal), so the instrument is live on this machine"
+
+      - name: The corpus under the poison
+        env:
+          RUU_ZIG: ${{ runner.temp }}/zig/zig
+        run: |
+          set -euo pipefail
+          # Said in the job's own output, because the first reader of a green run here will otherwise
+          # read it as coverage it does not have. Zero trapped is the current state of the corpus, not
+          # a verdict that the corpus is free of this class: the instrument can only see a heap block
+          # that was freed and then read, and the shapes it cannot see are named in tools/leak-poison.mjs.
+          echo "Zero trapped is a BASELINE, not a pass: it says no fixture in the table reads a freed heap block today, not that none can. A stack use-after-scope has no free() to poison, a leak is never freed, a stale read the optimiser removes never happens, and only the native program runs under this instrument."
+          node tools/leak-poison.mjs
+
+      - name: Keep the poison run's evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: leak-poison-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/poison*
+          if-no-files-found: warn
