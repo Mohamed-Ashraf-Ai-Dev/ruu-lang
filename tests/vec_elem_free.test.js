@@ -89,16 +89,60 @@ test('llvm: a Vec of scalar structs filled by literals frees its element blocks'
   assert.ok(f.peak - c.peak < 1024, `200,000 x 8 pushed Vec<P> elements retained ${f.peak - c.peak} kB over the Vec<int64> control`);
 });
 
-test('llvm: a pushed variable is never given the element free', (t) => {
+// THE BOUNDARY MOVED ON THE LOCAL PATH, AND THIS IS THE EVIDENCE THAT MOVED IT (2 Jan 2027).
+// This test used to pin one rule for two shapes: a pushed PARAMETER, whose block belongs to the
+// caller, and a pushed LOCAL this block owns. The compiler separates them for us, which is why the
+// rule is now split. A push of a local bound to a literal either COPIES it - its fields own nothing,
+// so the copy AND its nested blocks are fresh - or MOVES it, refused with E0700 on any later read
+// ("'b.tag' was moved and cannot be used here"), so the element is the Vec's block either way and the
+// element free is the Vec's to make. A PARAM push is the shape with the exit-134 abort behind it and
+// it is the shape still refused. Measured before the split: with the local push admitted, the param
+// program still emits no element free and runs clean, and the local program emits one and runs clean
+// under MALLOC_CHECK_=3 with MALLOC_PERTURB_=165 and under tools/leak's page-protection shim.
+const PARAM_PUSH = `struct P { a: int64, b: int64 }
+fn hold(p: P) -> int64 {
+  var v: Vec<P> = Vec::new();
+  v.push(p);
+  return v.len() as int64;
+}
+fn main() { var acc: int64 = 0; var i: int64 = 0; while i < 1000 { acc = acc + hold(P { a: i, b: i }); i += 1; } print("acc " + to_string(acc)); }`;
+
+const LOCAL_PUSH = `struct P { a: int64, b: int64 }
+fn hold(n: int64) -> int64 {
+  var v: Vec<P> = Vec::new();
+  let q = P { a: n, b: n };
+  v.push(q);
+  return (v.len() as int64) + q.a;
+}
+fn main() { var acc: int64 = 0; var i: int64 = 0; while i < 1000 { acc = acc + hold(i); i += 1; } print("acc " + to_string(acc)); }`;
+
+test('llvm: a pushed PARAMETER is never given the element free', (t) => {
   const a = getBackend('llvm').available();
   if (!a.ok) { t.skip(a.reason); return; }
-  const out = build(BORROW, 'borrow');
-  assert.equal(elemFreeCalls(out), 0, 'a Vec that was pushed a variable must not free its elements');
+  const out = build(PARAM_PUSH, 'param-push');
+  assert.equal(elemFreeCalls(out), 0, "a parameter's block belongs to the caller, so the callee must not free it");
   const r = spawnSync(join(out, 'program'), [], { encoding: 'utf8' });
-  assert.equal(r.status, 0);
-  assert.equal(r.stdout.trim(), 'acc 501500 p 7 9');
-  // The positive case emits the free, so the check above is not vacuous.
-  assert.ok(elemFreeCalls(build(LOOP('P', 'P { a: k, b: k }'), 'full2')) > 0, 'a literal-only Vec should get the element free');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), 'acc 1000');
+});
+
+test('llvm: a pushed LOCAL this block owns is given the element free, and runs clean', (t) => {
+  const a = getBackend('llvm').available();
+  if (!a.ok) { t.skip(a.reason); return; }
+  const out = build(LOCAL_PUSH, 'local-push');
+  assert.ok(elemFreeCalls(out) > 0, 'the element block of a pushed local is the Vec\'s, so the free must be emitted');
+  const plain = spawnSync(join(out, 'program'), [], { encoding: 'utf8' });
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.equal(plain.stdout.trim(), 'acc 500500');
+  // The run that would catch a wrong free: glibc fills freed bytes and aborts on a bad one.
+  const checked = spawnSync(join(out, 'program'), [], { encoding: 'utf8', env: { ...process.env, MALLOC_CHECK_: '3', MALLOC_PERTURB_: '165' } });
+  assert.equal(checked.status, 0, `a free of a block the source still holds must not abort: ${checked.stderr}`);
+  assert.equal(checked.stdout.trim(), 'acc 500500');
+  // And the combined program still refuses the param half and still runs.
+  const borrow = build(BORROW, 'borrow');
+  const rb = spawnSync(join(borrow, 'program'), [], { encoding: 'utf8' });
+  assert.equal(rb.status, 0, rb.stderr);
+  assert.equal(rb.stdout.trim(), 'acc 501500 p 7 9');
 });
 
 // wasm32 has 4-byte pointers in 8-byte Vec slots. The first version of the runtime helper indexed

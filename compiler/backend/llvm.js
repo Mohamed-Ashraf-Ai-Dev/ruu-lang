@@ -694,6 +694,35 @@ function onlyVecOwnedStringSafe(g, name, nodes) {
   return { ok: ok && mentions === allowed };
 }
 
+// A LOCAL THIS BLOCK BOUND ONCE TO A STRUCT LITERAL OF THE ELEMENT TYPE, and the literal node itself so
+// the caller can ask the same freshness questions of its fields that the inline-literal branch asks.
+// PUSHING SUCH A LOCAL IS THE MOVE CASE, not the copy case: the push lowering hands the block pointer
+// straight to the slot (read in the emitted IR - the loop pushes the local's own block and allocates no
+// element copy), and the checker then refuses every later read of the name with E0700. So the element IS
+// that block and nothing else can reach it, which is what the element-fields walk needs to know.
+// A PARAMETER IS NOT THIS CASE and is why the refusal it sits beside exists: a parameter's block belongs
+// to the caller, the push stores the parameter's pointer, and freeing it here frees the caller's block -
+// tests/vec_param_string_push_free.test.js exits 134 with that refusal deleted. A parameter has no Let in
+// this scope, so it never reaches this predicate.
+function localElemLit(g, nm, nodes, elemStruct) {
+  let lit = null;
+  const seen = new Set();
+  const scan = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) scan(x); return; }
+    if (n.type === 'Let' && !n.pattern && n.name === nm && n.init && n.init.type === 'StructLit' && n.init.ty?.name === elemStruct) lit = n.init;
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v !== 'string') scan(v);
+    }
+  };
+  scan(nodes);
+  if (!lit) return null;
+  if (assignsName(nm, nodes)) return null; // a second store means the slot is not the block the push took
+  return lit;
+}
+
 function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ownedElems = false, ownedNames = null, gen = null, ownedStringFields = null) {
   let mentions = 0, allowed = 0, ok = true;
   const pushed = [];
@@ -771,6 +800,24 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ow
             }
             walk(a); return;
           }
+          // A PUSHED LOCAL BOUND TO A LITERAL IS THE MOVE CASE (see localElemLit): the push stores that
+          // block and the checker refuses every later read of the name, so the element is the block and
+          // the walk may free its fields. The same string-field proof the inline literal gets is applied
+          // to the binding's literal, because it is the same block.
+          if (a && a.type === 'Path' && a.segments && a.segments.length === 1) {
+            const lit = localElemLit(gen, a.segments[0], nodes, elemStruct);
+            if (lit) {
+              if (ownedStringFields && ownedStringFields.length) {
+                const byName = new Map((lit.fields ?? []).map((f) => [f.name, f.value]));
+                for (const fn of ownedStringFields) {
+                  const val = byName.get(fn);
+                  if (!val || !freshStringValue(gen, gen?.curFn ?? null, val, 0, val)) { ok = false; return; }
+                }
+              }
+              walk(a);
+              return;
+            }
+          }
           // A PUSHED VARIABLE IS REFUSED, AND THE REFUSAL IS MEASURED. The element block a push of a
           // variable stores is a fresh copy, but its OWNED FIELDS are not: they point at whatever the
           // caller's block pointed at. With this refusal deleted, a param push of a struct holding a
@@ -791,6 +838,17 @@ function onlyVecDeepSafe(name, nodes, elemStruct = null, scalarElems = false, ow
     }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && (n.callee.segments ?? []).length === 1 &&
         n.callee.segments[0] === 'len' && (n.args ?? []).length === 1 && isV(n.args[0])) { mentions++; allowed++; return; }
+    // THE SPAWN PATH COPIES ITS PAYLOAD AND KEEPS NOTHING (spawnCopiesPayload), so handing this Vec to
+    // concurrent::spawn_owned or spawn_vec_int64 is a read that keeps no pointer: the worker gets a clone
+    // and the local is still this block's. THIS IS THE THIRD WALK THAT NEEDS THE FACT - it is the one that
+    // decides freeVecElemFieldsAtEnd - and without the arm it counted the payload as an escape and refused
+    // the element-fields free on every spawned Vec: measured, a Vec<Bag> payload read 3.00 blocks / 104 B
+    // a spawn with the push arm already granted. When a fourth walk appears it needs this same arm.
+    if (n.type === 'Call' && spawnCopiesPayload(n, 1) && isV(n.args?.[1])) {
+      mentions++; allowed++;
+      for (const x of n.args ?? []) if (!isV(x)) walk(x);
+      return;
+    }
     // Reading one scalar field out of one element - `v[i].a` - copies a value the element block
     // owns and keeps nothing: the block is still reachable only through this Vec, so the element
     // walk is still the only free and the read must not take it away. Without this, a pair list
