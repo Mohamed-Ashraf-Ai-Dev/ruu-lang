@@ -1,0 +1,11 @@
+fn main() -> Result<()> {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    let b: bytes = binary::from_utf8("hello");
+    acc = acc + (binary::len(b) as int64);
+    i += 1;
+  }
+  print("done " + to_string(acc));
+  return core::ok(());
+}
