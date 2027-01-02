@@ -1,0 +1,24 @@
+// A struct with a string field, built by its literal in a loop and dropped at the end of each
+// iteration. THE STRUCT'S OWN BLOCK IS FREED; THE STRING'S CHARACTER BLOCK IS NOT.
+// MEASURED ON 720d8317, exact counter, n=500 and n=1000, one binary:
+//   a 1-4 character runtime string:  1.00 block / 4.004 B per iteration
+//   a 44-character runtime string:   1.00 block / 45.004 B per iteration
+// One block either way, and its size tracks the string's length - so the block that leaks is the
+// characters, not the struct. The 45 versus 4 is what distinguishes those two readings; a single
+// fixture with a short string could not tell them apart.
+struct R { name: string, n: int64, }
+fn main() {
+  let args = os::args();
+  match string::parse_int(args[0]) {
+    Ok(kk) => {
+      var sink: int64 = 0; var i: int64 = 0; let n = kk as int64;
+      while i < n {
+        let r = R { name: to_string(i) + "-0123456789012345678901234567890123456789", n: i };
+        sink = sink + string::char_len(r.name) as int64;
+        i += 1;
+      }
+      print("s3 " + to_string(n) + " sink " + to_string(sink));
+    }
+    Err(_) => { print("bad"); }
+  }
+}

@@ -1,0 +1,20 @@
+// The optional's payload OWNS a Vec: the box carries a struct whose field owns a buffer, so a fix
+// has to walk the payload and not only free the box. MEASURED ON 720d8317: 5.00 blocks /
+// 128.004 B per iteration at n=500 and n=1000 (2,506 -> 5,006 blocks, 68,208 -> 132,210 B).
+// Declared, not fixed.
+struct V { n: int64, v: Vec<int64>, }
+fn mk(n: int64) -> ?V { var v: Vec<int64> = Vec::new(); v.push(n); v.push(n + 1); return V { n: n, v: v }; }
+fn main() {
+  let args = os::args();
+  match string::parse_int(args[0]) {
+    Ok(kk) => {
+      var sink: int64 = 0; var i: int64 = 0; let n = kk as int64;
+      while i < n {
+        match mk(i) { some(x) => { sink = sink + x.n; }, none => {} }
+        i += 1;
+      }
+      print("r4 " + to_string(n) + " sink " + to_string(sink));
+    }
+    Err(_) => { print("bad"); }
+  }
+}
