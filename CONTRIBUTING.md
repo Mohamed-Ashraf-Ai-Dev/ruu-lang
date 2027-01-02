@@ -235,9 +235,12 @@ Two rules follow from it:
 - **The primary clone is never what you delete under disk pressure.** Prune worktrees instead,
   oldest first, with `git worktree remove <path>`, so the gitdir entry goes with the tree. An
   `rm -rf` of a worktree leaves the entry behind and the next `git worktree add` refuses the path.
-- **Read the room before a run, not after it fails.** `df -h .` and a worktree count cost a second;
-  discovering the cap mid-flight means deleting whatever is nearest, and the nearest thing is the
-  one everything else points at.
+- **Read the room before a run, not after it fails.** `tools/disk-room.sh` prints the free space,
+  the worktree count and their sizes, lists them oldest first, and exits 1 when either number is
+  past its limit (`--need-mb`, `--max-worktrees`). It reads and never deletes: the prune commands it
+  prints are for you to run, oldest first, and the primary clone is never among them. Run it before
+  a batch of builds rather than discovering the cap mid-flight, when the thing you delete is
+  whatever is nearest and the nearest thing is the one everything else points at.
 
 ### The identity that lands is the one on both columns
 
