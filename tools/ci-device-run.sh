@@ -583,9 +583,15 @@ for s in $battery; do
   # Six per script, so one noisy script cannot
   # crowd the notice out, and the label is prefixed so a number is never read without the suite it came
   # from. A script that prints none contributes nothing, which is itself visible in the notice.
+  # THE DIGIT TEST IS ON THE LINE WITHOUT ITS TIMESTAMP, and that is not a detail. The filter accepts
+  # an optional "HH:MM:SS " prefix, so `grep '[0-9]'` over the whole line was satisfied by the CLOCK:
+  # a timestamped "kit_bench ready" passed the digit test and was reported as a number, which is the
+  # one line this filter exists to drop. Tested both ways below the line - with the timestamp the old
+  # form kept "kit_bench ready" and this one drops it, and neither form drops a real measurement.
   ann_numbers="$ann_numbers$(grep -aE '^([0-9]{2}:[0-9]{2}:[0-9]{2} )?([A-Z][A-Z0-9_]{2,}[ :]|kit_[a-z_]+ |== result:)' "$out/$(basename "$s" .sh).log" 2>/dev/null \
     | grep -avE '^([0-9]{2}:[0-9]{2}:[0-9]{2} )?(PASS|FAIL|SKIP|UNPROVEN)\b' \
-    | grep -aE '[0-9]' | head -6 \
+    | awk '{ p = $0; sub(/^[0-9][0-9]:[0-9][0-9]:[0-9][0-9] /, "", p); if (p ~ /[0-9]/) print }' \
+    | head -6 \
     | sed "s/^/$(basename "$s" .sh): /" | tr '\n' '|')"
   # This script's own summary line is the one place it states what it observed. A script that
   # reached no summary at all is not zero of everything: it is one unproven row, named.
