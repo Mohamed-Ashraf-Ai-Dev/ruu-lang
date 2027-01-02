@@ -1,0 +1,13 @@
+fn main() -> Result<()> {
+  var acc: int64 = 0;
+  var i: int64 = 0;
+  while i < 2000 {
+    var v: Vec<int64> = Vec::new();
+    v.push(i);
+    let x = string::parse_int("1")?;
+    acc = acc + (v.len() as int64) + x;
+    i += 1;
+  }
+  print("done " + to_string(acc));
+  return core::ok(());
+}
