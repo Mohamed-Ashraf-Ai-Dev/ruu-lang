@@ -7873,7 +7873,7 @@ export class Generator {
       'declare ptr @ruu_rt_spawn_int64(ptr, i64)',
       'declare i64 @ruu_rt_join_int64(ptr, ptr, i32, i32)',
       'declare i64 @ruu_rt_task_await(ptr, ptr, i32, i32)',
-      'declare ptr @ruu_rt_spawn_ptr(ptr, ptr, i32)',
+      'declare ptr @ruu_rt_spawn_ptr(ptr, ptr, i32, ptr)',
       'declare ptr @ruu_rt_chan_new(i64, ptr, i32, i32)',
       'declare void @ruu_rt_chan_send(ptr, i64, ptr, i32, i32)',
       'declare i64 @ruu_rt_chan_recv(ptr, ptr, i32, i32)',
@@ -7955,6 +7955,7 @@ export class Generator {
       'declare void @ruu_rt_vec_free_deep(ptr)',
       'declare void @ruu_rt_vec_free_elems(ptr)',
       'declare void @ruu_rt_vec_free_elems_dec(ptr)',
+      'declare void @ruu_rt_vec_free_with(ptr, ptr)',
       'declare void @ruu_rt_vec_clear_elems_dec(ptr)',
       'declare void @ruu_rt_vec_free_elems_fields(ptr, ptr, i64)',
       'declare void @ruu_rt_vec_clear_elems_fields(ptr, ptr, i64)',
@@ -9083,6 +9084,110 @@ export class Generator {
     }
     f.ins('  ret ptr %out');
     this.helpers.push(f.done(`define ptr @${fname}(ptr %v)`));
+  }
+
+  // The counterpart of cloneName: frees exactly what a deep clone allocated, and nothing else.
+  // THE PAIR HAS TO STAY IN STEP. It walks the same three shapes makeClone walks, in the same order,
+  // and frees the blocks the clone made: a deep Vec's elements (through the element's own drop), its
+  // buffer and its header; an optional's payload and then its box; a struct/tuple/array's copied
+  // slots and then its block; an enum's live variant payloads and then its block. A slot the clone
+  // SHARED with its source - a string field, a scalar - is not freed here, because the source still
+  // owns it. That is the rule that makes this safe to call on a copy whose original is alive.
+  dropName(ty) {
+    return this.helper(`drop_${typeKey(ty)}`, (fname) => this.makeDrop(fname, ty));
+  }
+
+  makeDrop(fname, ty) {
+    const f = new LLFn(this);
+    // A null is a none, or a payload the program never built. Nothing to free, and every nested call
+    // below relies on this guard rather than testing its own slot.
+    const bodyB = f.block('drop.body'), endB = f.block('drop.end');
+    const isn = f.reg();
+    f.ins(`  ${isn} = icmp eq ptr %v, null`);
+    f.ins(`  br i1 ${isn}, label %${endB}, label %${bodyB}`);
+    f.terminated = true;
+    f.startBlock(bodyB);
+    // The same predicate makeClone uses with deep = true: what a deep clone COPIES is what a deep
+    // drop frees. isVecTy is a named struct here, so a Vec slot is in this set and its own drop is
+    // the Vec branch below.
+    const copies = (t) => isAggType(t) || (t && t.k === 'opt');
+    const dropSlot = (offset, slotTy) => {
+      const addr = f.reg();
+      f.ins(`  ${addr} = getelementptr i8, ptr %v, i64 ${offset * 8}`);
+      if (isWideTy(slotTy)) {
+        // makeClone put a wide slot in a 16-byte cell it allocated: free the cell, not the slot.
+        const cell = f.reg();
+        f.ins(`  ${cell} = load ptr, ptr ${addr}`);
+        f.ins(`  call void @ruu_rt_free(ptr ${cell})`);
+        return;
+      }
+      // A trait object has no drop in its vtable (the last slot is the payload's clone), so its
+      // block is left to the collector this backend does not have. NAMED, not widened: a dyn slot
+      // inside a spawned payload still leaks, and the row for that shape is not this one.
+      if (slotTy && slotTy.k === 'dyn') return;
+      if (!copies(slotTy)) return;
+      const val = f.reg();
+      f.ins(`  ${val} = load ptr, ptr ${addr}`);
+      f.ins(`  call void @${this.dropName(slotTy)}(ptr ${val})`);
+    };
+    const slots = (t) => {
+      if (t.k === 'tuple') return t.elems;
+      if (t.k === 'array') return Array(Number(t.len)).fill(t.elem);
+      return null;
+    };
+    if (isVecTy(ty)) {
+      const elem = this.vecElemOf(ty);
+      const elemDrop = elem && (isAggType(elem) || elem.k === 'opt') ? `@${this.dropName(elem)}` : null;
+      if (elemDrop) f.ins(`  call void @ruu_rt_vec_free_with(ptr %v, ptr ${elemDrop})`);
+      else f.ins('  call void @ruu_rt_vec_free(ptr %v)');
+    } else if (ty.k === 'opt') {
+      const inner = ty.inner;
+      const ilty = inner && inner.k === 'never' ? 'i64' : llvmType(inner);
+      if (ilty !== 'void') {
+        const payload = f.reg();
+        f.ins(`  ${payload} = load ${ilty}, ptr %v`);
+        if (inner && (isAggType(inner) || inner.k === 'opt')) f.ins(`  call void @${this.dropName(inner)}(ptr ${payload})`);
+      }
+      f.ins('  call void @ruu_rt_free(ptr %v)');
+    } else if (ty.k === 'named' && ty.kind === 'struct') {
+      const info = this.structInfo(ty.name);
+      info.fields.forEach((field, i) => dropSlot(i, field.ty));
+      f.ins('  call void @ruu_rt_free(ptr %v)');
+    } else if (ty.k === 'named' && ty.kind === 'enum') {
+      const info = this.enumInfo(ty.name);
+      const tag = f.reg();
+      f.ins(`  ${tag} = load i64, ptr %v`);
+      const enumEndB = f.block('drop.enum.end');
+      info.variants.forEach((variant, k) => {
+        const live = variant.types.map((t, i) => ({ t, i })).filter(({ t }) => copies(t) || isWideTy(t));
+        if (!live.length) return;
+        const thisB = f.block('drop.enum.v'), nextB = f.block('drop.enum.next');
+        const c = f.reg();
+        f.ins(`  ${c} = icmp eq i64 ${tag}, ${k}`);
+        f.ins(`  br i1 ${c}, label %${thisB}, label %${nextB}`);
+        f.terminated = true;
+        f.startBlock(thisB);
+        live.forEach(({ t, i }) => dropSlot(1 + i, t));
+        f.br(enumEndB);
+        f.startBlock(nextB);
+      });
+      if (!f.terminated) f.br(enumEndB);
+      f.startBlock(enumEndB);
+      f.ins('  call void @ruu_rt_free(ptr %v)');
+    } else if (slots(ty)) {
+      slots(ty).forEach((el, i) => dropSlot(i, el));
+      f.ins('  call void @ruu_rt_free(ptr %v)');
+    } else if (ty.k === 'prim' || ty.k === 'unit') {
+      // A by-value trait object's primitive payload: the clone is one cell, and the value in it is
+      // not a block.
+      f.ins('  call void @ruu_rt_free(ptr %v)');
+    } else {
+      throw new BackendRefusal(`drop for ${describeType(ty)} is not in the llvm backend yet`);
+    }
+    f.br(endB);
+    f.startBlock(endB);
+    f.ins('  ret void');
+    this.helpers.push(f.done(`define void @${fname}(ptr %v)`));
   }
 
   // The invariant check of a struct: each field is bound by name, the invariant
@@ -14205,7 +14310,7 @@ FnGen.prototype.concurrentOp = function (e, op) {
     const sig = topFn(e.args[0], 1, 'ptr');
     const h = handleOf(e.args[1]);
     const r = this.reg();
-    this.ins(`  ${r} = call ptr @ruu_rt_spawn_ptr(ptr @${sig.name}, ptr ${h}, i32 ${d.spawn})`);
+    this.ins(`  ${r} = call ptr @ruu_rt_spawn_ptr(ptr @${sig.name}, ptr ${h}, i32 ${d.spawn}, ptr null)`);
     return new V('ptr', r, typeName(e.ty), e.ty);
   }
   if (d.spawnCopy) {
@@ -14216,7 +14321,9 @@ FnGen.prototype.concurrentOp = function (e, op) {
     const cp = this.reg();
     this.ins(`  ${cp} = call ptr @${d.spawnCopy}(ptr ${inp.text})`);
     const r = this.reg();
-    this.ins(`  ${r} = call ptr @ruu_rt_spawn_ptr(ptr @${sig.name}, ptr ${cp}, i32 0)`);
+    // A string or bytes copy is freed by the worker's own frame, which is what the by-value string
+    // parameter rule already emits for the callee (:7116), so no drop is passed here.
+    this.ins(`  ${r} = call ptr @ruu_rt_spawn_ptr(ptr @${sig.name}, ptr ${cp}, i32 0, ptr null)`);
     return new V('ptr', r, typeName(e.ty), e.ty);
   }
   const parts = [];
@@ -14271,8 +14378,11 @@ FnGen.prototype.concurrentCall = function (e) {
     // A WORKER THAT CARRIES AN OWNED VALUE, and the copy is the whole point: native threads share an
     // address space, so a block handed straight to a worker would be the parent's, and a push inside
     // the worker would change the parent's value. The type's own deep clone - the one core::clone
-    // uses - gives the worker its own value, and the worker's frame frees it as it does for any
-    // by-value value. A number is not carried here: spawn_int64 exists for that.
+    // uses - gives the worker its own value, and the worker's frame frees it through the type's own
+    // generated drop. It used to say "the worker's frame frees it as it does for any by-value value"
+    // and that was false: a by-value STRUCT parameter is the caller's (only a string parameter is
+    // freed by the callee), so the copy was nobody's and the row measured 7.00 blocks / 488 B a
+    // spawn. A number is not carried here: spawn_int64 exists for that.
     const w = e.args[0];
     const sig = w && w.type === 'Path' && w.segments.length === 1 ? this.g.fnTypes.get(w.segments[0]) : null;
     if (!sig || sig.cabi || sig.params.length !== 1 || sig.ret.lty !== 'i64' || this.scope.has(w.segments[0])) {
@@ -14283,8 +14393,9 @@ FnGen.prototype.concurrentCall = function (e) {
     if (v.ty && (isAggType(v.ty) || v.ty.k === 'opt')) {
       const cp = this.reg();
       this.ins(`  ${cp} = call ptr @${this.g.at(e, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
+      const dr = this.g.at(e, () => this.g.dropName(v.ty));
       const r = this.reg();
-      this.ins(`  ${r} = call ptr @ruu_rt_spawn_ptr(ptr @${sig.name}, ptr ${cp}, i32 0)`);
+      this.ins(`  ${r} = call ptr @ruu_rt_spawn_ptr(ptr @${sig.name}, ptr ${cp}, i32 0, ptr @${dr})`);
       return new V('ptr', r, typeName(e.ty), e.ty);
     }
     throw new UnsupportedByBackend('llvm', e, 'spawn_owned on the llvm backend carries a struct or an optional; a number goes through spawn_int64');
@@ -14293,7 +14404,9 @@ FnGen.prototype.concurrentCall = function (e) {
     // A WORKER THAT CARRIES OWNED DATA, and the copy is the whole point: native threads share an
     // address space, so a Vec pointer handed straight to a worker would be the parent's buffer and a
     // push inside the worker would change the parent's Vec. The clone gives the worker its own block,
-    // and the worker's frame frees it as it does for any by-value Vec.
+    // and the worker's frame frees it through the Vec's generated drop. The callee cannot do it: the
+    // worker fn is passed as a value to the runtime, and markDropParams excludes exactly that case.
+    // The row measured 5.00 blocks / 400 B a spawn before this.
     const w = e.args[0];
     const sig = w && w.type === 'Path' && w.segments.length === 1 ? this.g.fnTypes.get(w.segments[0]) : null;
     if (!sig || sig.cabi || sig.params.length !== 1 || sig.params[0].lty !== 'ptr' || sig.ret.lty !== 'i64' || this.scope.has(w.segments[0])) {
@@ -14303,8 +14416,9 @@ FnGen.prototype.concurrentCall = function (e) {
     if (v.lty !== 'ptr') throw new UnsupportedByBackend('llvm', e, 'spawn_vec_int64 takes a Vec');
     const cp = this.reg();
     this.ins(`  ${cp} = call ptr @ruu_rt_vec_clone(ptr ${v.text}, ptr null)`);
+    const dr = this.g.at(e, () => this.g.dropName(v.ty));
     const r = this.reg();
-    this.ins(`  ${r} = call ptr @ruu_rt_spawn_ptr(ptr @${sig.name}, ptr ${cp}, i32 0)`);
+    this.ins(`  ${r} = call ptr @ruu_rt_spawn_ptr(ptr @${sig.name}, ptr ${cp}, i32 0, ptr @${dr})`);
     return new V('ptr', r, typeName(e.ty), e.ty);
   }
   if (op === 'spawn_int64') {
@@ -17929,6 +18043,7 @@ struct ruu_job {
   pthread_t th; int started; int joined; int status; /* 0 running, 1 done, 2 failed */
   int64_t (*fn)(int64_t); int64_t arg; int64_t result; char* msg; jmp_buf jb;
   int64_t (*fnp)(void*); void* argp; int epk; /* a handle worker: the handle, and 1/2 when it is a sender/receiver closed at exit */
+  void (*dropfn)(void*); /* the generated drop for a payload the spawn path COPIED for this worker, or null */
 };
 // Mutexes held by the running thread's mutex_update callbacks: a trap or exit inside one poisons and unlocks it.
 struct ruu_lockrec { pthread_mutex_t* mu; int* poison; struct ruu_lockrec* prev; jmp_buf jb; char buf[700]; };
@@ -17967,6 +18082,13 @@ static void* ruu_worker_main(void* q) {
   ruu_stack_limit = (uintptr_t)&here - RUU_WORKER_STACK + RUU_STACK_MARGIN;
   if (setjmp(j->jb) == 0) {
     j->result = j->fnp ? j->fnp(j->argp) : j->fn(j->arg);
+    // THE COPY IS THE WORKER'S. spawn_owned and spawn_vec_int64 deep-clone the payload so the
+    // worker has its own value, and nothing in the parent's frame names that copy: the parent's own
+    // value is the parent's, and the callee's frame treats a by-value aggregate as borrowed. So the
+    // frame that ran the worker frees it, through the type's own generated drop. A worker that
+    // traps (the longjmp arm above) skips this, which leaks the copy in a program that is already
+    // unwinding to a trap.
+    if (j->dropfn) j->dropfn(j->argp);
     __atomic_store_n(&j->status, 1, __ATOMIC_RELEASE);
   } else {
     __atomic_store_n(&j->status, 2, __ATOMIC_RELEASE);
@@ -17994,10 +18116,10 @@ void* ruu_rt_spawn_int64(int64_t (*fn)(int64_t), int64_t arg) {
   return j;
 }
 // A worker that takes a channel endpoint, atomic or mutex handle: fn(handle) -> int64.
-void* ruu_rt_spawn_ptr(int64_t (*fn)(void*), void* arg, int32_t epk) {
+void* ruu_rt_spawn_ptr(int64_t (*fn)(void*), void* arg, int32_t epk, void (*drop)(void*)) {
   struct ruu_job* j = (struct ruu_job*)ruu_xmalloc(sizeof(struct ruu_job));
   memset(j, 0, sizeof(struct ruu_job));
-  j->fnp = fn; j->argp = arg; j->epk = epk;
+  j->fnp = fn; j->argp = arg; j->epk = epk; j->dropfn = drop;
   pthread_attr_t a;
   int rc = pthread_attr_init(&a);
   if (rc == 0) {
@@ -19996,6 +20118,21 @@ char* ruu_rt_vec_clone(char* v, char* (*f)(char*)) {
     vec_data_set(out, d); vec_cap_set(out, n); vec_len_set(out, n);
   }
   return out;
+}
+
+// Frees a Vec a deep clone built: every element through the element's own drop, then the buffer and
+// the header. The exact counterpart of ruu_rt_vec_clone's callback - the clone builds the elements,
+// this takes them apart - so a Vec of structs that own blocks, which a spawn path copied for its
+// worker, can be freed by the worker that received it. With f null it frees what ruu_rt_vec_free
+// frees. The walk reads each slot with memcpy at a stride of 8, like the other element walkers here:
+// a slot is 8 bytes on every target but a pointer is 4 on wasm32.
+void ruu_rt_vec_free_with(char* v, void (*f)(char*)) {
+  if (!v) return;
+  char* d = vec_data(v);
+  int64_t n = vec_len_of(v);
+  if (f) for (int64_t i = 0; i < n; i++) { char* e; memcpy(&e, d + i * 8, sizeof e); if (e) f(e); }
+  free(d);
+  free(v);
 }
 
 // error_code / error_message of a Result (Ok has no error: empty string) or of a bare StdError.
