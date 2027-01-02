@@ -1013,6 +1013,123 @@ alarm_stage() {
 
 emu_stage alarm alarm_stage
 
+# THE SOAK: HOLD THE APP UP FOR MINUTES AND SAMPLE ITS FRAMES INSTEAD OF PHOTOGRAPHING IT ONCE.
+#
+# WHY THIS EXISTS. Every measurement this repo has of a running app is one photograph taken eight
+# seconds after launch, and the only program meant to run for minutes draws only when dirty - so a
+# frame that looks right cannot tell an app drawing at 60 Hz from one that stopped drawing at all.
+# "Apps respond slowly" is a row that has never had a number behind it for longer than one frame.
+#
+# WHAT IT MEASURES, three things per sample, because each of them fails differently:
+#   FRAMES   from `dumpsys SurfaceFlinger --latency` on the app's own layer, which is the frame clock
+#            a native surface actually reports. An app that stopped drawing reads 0 new frames, and
+#            that is a result rather than a missing measurement.
+#   INTERVAL the median and p90 spacing between consecutive presented frames, in ms. A steady 60 Hz
+#            frame is 16.7 ms; a janky one has a p90 far above its median.
+#   CPU      utime+stime from /proc/<pid>/stat across the window, as a percentage of one core. An app
+#            that draws nothing and still burns a core is spinning; one that draws nothing and burns
+#            nothing is idle by design, which is a different sentence to write about it.
+# RUU_APP_SOAK_MINUTES=0, the default, skips all of it: a dispatch that does not ask for a soak runs
+# exactly what it ran before this function existed.
+soak_app() {
+  local pkg="$1" pid="$2"
+  local minutes="${RUU_APP_SOAK_MINUTES:-0}"
+  if [ -z "$minutes" ] || [ "$minutes" = "0" ]; then return 0; fi
+  case "$minutes" in
+    *[!0-9]*)
+      echo "::error::RUU_APP_SOAK_MINUTES='$minutes' is not a whole number of minutes, so the soak has no length to run for" | tee -a "$SHOTS/taps.txt"
+      return 1 ;;
+  esac
+  if [ "$minutes" -gt 20 ]; then
+    echo "::error::RUU_APP_SOAK_MINUTES=$minutes is past the 20-minute cap: this job has a 60-minute clock and the stages around the app need the rest of it" | tee -a "$SHOTS/taps.txt"
+    return 1
+  fi
+  local out="$SHOTS/soak.txt"
+  local layer
+  layer=$(adb shell dumpsys SurfaceFlinger --list 2>/dev/null | tr -d '\r' | grep -i -- "$pkg" | tail -1)
+  : > "$out"
+  {
+    echo "# soak of $pkg (pid $pid) for $minutes minute(s), one sample every 10 s"
+    echo "# layer=${layer:-none-found}"
+    printf '# %6s %7s %7s %8s %10s %8s %8s %s\n' sample seconds new_frames frames median_ms p90_ms cpu_pct pid
+  } >> "$out"
+
+  # utime+stime in jiffies. The comm field can hold spaces and parentheses, so the fields are counted
+  # from the closing one rather than from the start of the line.
+  soak_cpu() {
+    adb shell cat "/proc/$pid/stat" 2>/dev/null | tr -d '\r' |
+      awk '{ for (i=1;i<=NF;i++) if ($i ~ /\)$/) { print $(i+12) + $(i+13); exit } }'
+  }
+
+  local start now sample=0 prev_max=0 prev_cpu prev_t first_cpu="" first_t=""
+  local lat="$SHOTS/.soak-latency.txt"
+  start=$(date +%s); prev_t=$start; prev_cpu=$(soak_cpu); first_cpu=$prev_cpu; first_t=$start
+  local deadline=$((start + minutes * 60))
+  while :; do
+    now=$(date +%s)
+    if [ "$now" -ge "$deadline" ]; then break; fi
+    sleep 10
+    now=$(date +%s)
+    sample=$((sample + 1))
+    if [ -n "$layer" ]; then
+      adb shell dumpsys SurfaceFlinger --latency "$layer" 2>/dev/null | tr -d '\r' > "$lat"
+    else
+      : > "$lat"
+    fi
+    local measured newframes median p90
+    measured=$(awk -v pmax="$prev_max" '
+      { if (NF >= 3 && $2 ~ /^[0-9]+$/ && ($2 + 0) > 0) t[n++] = $2 + 0 }
+      END {
+        m = 0;
+        for (i = 1; i < n; i++) { d = (t[i] - t[i-1]) / 1000000.0; if (d > 0) iv[m++] = d }
+        for (i = 1; i < m; i++) { v = iv[i]; j = i - 1; while (j >= 0 && iv[j] > v) { iv[j+1] = iv[j]; j-- } iv[j+1] = v }
+        med = 0; p90 = 0;
+        if (m > 0) { med = iv[int((m - 1) / 2)]; p90 = iv[int((m - 1) * 0.9)] }
+        nf = 0; mx = 0;
+        for (i = 0; i < n; i++) { if (t[i] > pmax) nf++; if (t[i] > mx) mx = t[i] }
+        printf "%d %.2f %.2f %d %d\n", nf, med, p90, n, mx
+      }' "$lat" 2>/dev/null)
+    newframes=$(echo "$measured" | cut -d' ' -f1); median=$(echo "$measured" | cut -d' ' -f2)
+    p90=$(echo "$measured" | cut -d' ' -f3); local inbuf=$(echo "$measured" | cut -d' ' -f4)
+    local maxt=$(echo "$measured" | cut -d' ' -f5)
+    if [ -n "$maxt" ] && [ "$maxt" != "0" ]; then prev_max=$maxt; fi
+    local cpu now_cpu alive cpu_pct="-"
+    now_cpu=$(soak_cpu)
+    alive=$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')
+    if [ -n "$now_cpu" ] && [ -n "$prev_cpu" ]; then
+      cpu_pct=$(awk -v a="$prev_cpu" -v b="$now_cpu" -v dt="$((now - prev_t))" 'BEGIN { if (dt <= 0) { print "-"; exit } printf "%.1f", (b - a) / dt }')
+      prev_cpu=$now_cpu
+    fi
+    prev_t=$now
+    printf '  %6d %7d %7s %8s %10s %8s %8s %s\n' "$sample" "$((now - start))" "${newframes:-0}" "${inbuf:-0}" "${median:-0}" "${p90:-0}" "${cpu_pct:--}" "${alive:-gone}" >> "$out"
+    if [ -z "$alive" ]; then
+      echo "soak: $pkg is gone at sample $sample ($((now - start)) s in)" | tee -a "$SHOTS/taps.txt"
+      break
+    fi
+  done
+
+  # The whole window in one line, so a reader who never opens the sample table still gets a number.
+  local end_cpu end_t total_frames
+  end_t=$(date +%s); end_cpu=$(soak_cpu)
+  total_frames=$(awk 'NR > 3 && $3 != "" { s += $3 } END { print s + 0 }' "$out")
+  {
+    printf '# window %d s, %d samples, %d new frames presented, cpu %s jiffies over %d s\n' \
+      "$((end_t - start))" "$sample" "$total_frames" \
+      "$(awk -v a="$first_cpu" -v b="$end_cpu" 'BEGIN { if (a == "" || b == "") { print "unmeasured"; exit } print (b - a) }')" "$((end_t - start))"
+  } >> "$out"
+  if [ "$sample" -gt 0 ]; then
+    shoot "$pkg" app-soak.png 0 || true
+  fi
+  echo "soak: $pkg held for $((end_t - start)) s in $sample samples, $total_frames new frames; the samples are in soak.txt" | tee -a "$SHOTS/taps.txt"
+  local final_pid
+  final_pid=$(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')
+  if [ -z "$final_pid" ]; then
+    echo "::error::soak: $pkg did not survive the soak (pid $pid gone at the end); an app that is supposed to run for minutes stopped before the window closed, and soak.txt says at which sample" | tee -a "$SHOTS/taps.txt"
+    return 1
+  fi
+  return 0
+}
+
 # THE REQUESTED APP. Every other stage in this file is about one named demo; this one is about
 # whatever app the workflow was asked for, which is the question "what does this app look like on a
 # device" that comes back every time a screen is called cheap. The package arrives as
@@ -1113,6 +1230,10 @@ app_stage() {
   if [ -n "${RUU_REQUIRE_LINE:-}" ]; then
     RUU_REQUIRE_LOG="$RUU_REQUIRE_LINE" require_log "$pkg" false || return 1
   fi
+  # AND DOES IT KEEP DRAWING, OR DID IT DRAW ONCE AND STOP? The photograph above cannot answer that
+  # and neither can any other stage in this file, so a run that asks for a soak holds the app up and
+  # samples it. Last, so a soak never changes whether the assertions above pass.
+  soak_app "$pkg" "$pid" || return 1
   return 0
 }
 
