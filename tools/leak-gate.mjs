@@ -89,8 +89,25 @@ const info = (note) => console.log(`INFO ${note}`);
 let doc = null;
 if (checkOnly) {
   console.log(`leak gate: checking a captured log, ${checkOnly} (backend ${backend}, n=${n})`);
+  // THE TOOL WRITES MORE THAN ITS JSON. tools/leak-check.mjs prints the document, then a "summary:"
+  // line, and the harness appends its own "note:" lines after that - so a capture taken straight from
+  // the tool is not JSON and this parser rejected it, which cost two runs tonight and would cost the
+  // next person the same. The document is the object at the front; everything from the first line that
+  // starts "summary:" or "note:" is trailer. This is a pre-existing limitation of this parser and not
+  // something the headroom report introduced.
+  const trimTrailer = (text) => {
+    let cut = text.length;
+    for (const marker of ['\nsummary: ', '\nnote: ']) {
+      const i = text.indexOf(marker);
+      if (i >= 0 && i < cut) cut = i;
+    }
+    return text.slice(0, cut);
+  };
   try {
-    doc = JSON.parse(readFileSync(checkOnly, 'utf8'));
+    const raw = readFileSync(checkOnly, 'utf8');
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch { parsed = JSON.parse(trimTrailer(raw)); }
+    doc = parsed;
   } catch (e) {
     fail('log readable', `${checkOnly} is not JSON: ${e.message}`);
   }
@@ -333,6 +350,32 @@ if (doc) {
     // three lines up. The witness lines are diagnostics; they now come first, and the verdict is the
     // last thing printed before the PASSED/FAILED line, which carries no number at all.
     console.log(`verdict: ${freedLeaks.length} program red, ${answerMoved.length} answer moved (${answerDeclared.length} of ${nativeRows.length} rows declare an answer), ${staleDecl.length} stale declaration, ${ceilBreach.length} ceiling breached (${ceilingRows.length} of ${nativeRows.length} rows carry a ceiling), ${unjudged.length} not judged (of ${nativeRows.length} llvm rows)`);
+    // THE IMPROVING DIRECTION, REPORTED AND NEVER FAILED. A ceiling or a cap that sits far above what
+    // the row measures banks headroom: a regression that takes a reading from 1.00 to 2.00 lands under
+    // a declared 3.00 and reads green, because only the failing direction was ever compared. A floor
+    // far below the reading is the same slack the other way round. The thresholds are printed in the
+    // output rather than only living in the code, so the next person can argue with 0.75 and 1.25
+    // instead of guessing what the line means.
+    //
+    // IT REPORTS AND DOES NOT FAIL, deliberately: widening the gate to fail on this before anyone has
+    // seen the distribution is how a gate starts failing for reasons nobody chose. The day someone
+    // decides it should fail, that is a separate decision made with the distribution in hand.
+    const CEIL_SLACK = 0.75, FLOOR_SLACK = 1.25;
+    const slackRows = [];
+    const note = (r, kind, declared, measured) => slackRows.push({ shape: r.shape, kind, declared, measured, ratio: measured / declared });
+    for (const r of nativeRows) {
+      if (typeof r.ceilBlocks === 'number' && typeof r.blocksPer === 'number' && r.ceilBlocks > 0 && r.blocksPer / r.ceilBlocks <= CEIL_SLACK) note(r, 'ceiling blocks', r.ceilBlocks, r.blocksPer);
+      if (typeof r.ceil === 'number' && typeof r.bytesPer === 'number' && r.ceil > 0 && r.bytesPer / r.ceil <= CEIL_SLACK) note(r, 'ceiling bytes', r.ceil, r.bytesPer);
+      if (typeof r.capBytes === 'number' && typeof r.boundedBytes === 'number' && r.capBytes > 0 && r.boundedBytes / r.capBytes <= CEIL_SLACK) note(r, 'cap bytes', r.capBytes, r.boundedBytes);
+      if (typeof r.floorBlocks === 'number' && typeof r.blocksPer === 'number' && r.floorBlocks > 0 && r.blocksPer / r.floorBlocks >= FLOOR_SLACK) note(r, 'floor blocks', r.floorBlocks, r.blocksPer);
+      if (typeof r.floor === 'number' && typeof r.bytesPer === 'number' && r.floor > 0 && r.bytesPer / r.floor >= FLOOR_SLACK) note(r, 'floor bytes', r.floor, r.bytesPer);
+    }
+    // WORST FIRST, because the line that matters is the one furthest from its declaration and a list in
+    // row order buries it under a family that sits on the threshold.
+    slackRows.sort((a, b) => (b.kind.startsWith('floor') ? b.ratio - 1 : 1 - b.ratio) - (a.kind.startsWith('floor') ? a.ratio - 1 : 1 - a.ratio));
+    console.log(`headroom: a CEILING or CAP is listed when measured/declared is at or below ${CEIL_SLACK}, a FLOOR when measured/floor is at or above ${FLOOR_SLACK} - reported, never failed, and no line below changes the exit code`);
+    for (const s of slackRows) console.log(`  ${s.kind.padEnd(13)} ${s.shape.padEnd(34)} declared ${s.declared.toFixed(2).padStart(9)}  measured ${s.measured.toFixed(2).padStart(9)}  ratio ${s.ratio.toFixed(2)}`);
+    if (!slackRows.length) console.log('  no row is banking headroom');
   }
 }
 
