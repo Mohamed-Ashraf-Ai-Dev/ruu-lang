@@ -56,15 +56,21 @@ precondition() { # precondition <what>: our own wiring is wrong, and nothing was
   exit 2
 }
 
+# THE NOTICE MACHINERY IS ONE FILE, SHARED WITH tools/emu.sh. The counts line and the measurement
+# filter were about to exist in two copies - the battery's and the arabic stage's - and a filter in
+# two copies is a filter that disagrees with itself. tools/ci-notice.sh holds both.
+notice_sh="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-notice.sh"
+if [ ! -f "$notice_sh" ]; then
+  echo "::error::PRECONDITION: $notice_sh is missing, so this run's numbers cannot be published; a run whose numbers cannot be read is not a measurement"
+  exit 2
+fi
+. "$notice_sh"
+
 counts_line() { # counts_line: every row the run produced, and the unproven ones by name
-  local passed=$((agg_checks - agg_fail - agg_skip - agg_unproven))
   # The script count is printed BESIDE the check count, because a total without the number of things
   # it summed is the number that read as the battery while covering one script.
-  local line="scripts=${ran:-0} checks=${agg_checks} pass=${passed} fail=${agg_fail} skip=${agg_skip} unproven=${agg_unproven}"
-  if [ "$agg_unproven" -gt 0 ]; then
-    line="$line unproven_rows:$(printf '%s' "$agg_unproven_names" | sed 's/^ *//' | cut -c1-400)"
-  fi
-  printf '%s' "$line"
+  notice_counts "${ran:-0}" "$agg_checks" "$((agg_checks - agg_fail - agg_skip - agg_unproven))" \
+    "$agg_fail" "$agg_skip" "$agg_unproven" "$agg_unproven_names"
 }
 
 finish() { # finish: the one place a run that got to the end becomes a verdict
@@ -608,11 +614,7 @@ for s in $battery; do
   # a timestamped "kit_bench ready" passed the digit test and was reported as a number, which is the
   # one line this filter exists to drop. Tested both ways below the line - with the timestamp the old
   # form kept "kit_bench ready" and this one drops it, and neither form drops a real measurement.
-  ann_numbers="$ann_numbers$(grep -aE '^([0-9]{2}:[0-9]{2}:[0-9]{2} )?([A-Z][A-Z0-9_]{2,}[ :]|kit_[a-z_]+ |== result:|[0-9]+ assertions, )' "$out/$(basename "$s" .sh).log" 2>/dev/null \
-    | grep -avE '^([0-9]{2}:[0-9]{2}:[0-9]{2} )?(PASS|FAIL|SKIP|UNPROVEN)\b' \
-    | awk '{ p = $0; sub(/^[0-9][0-9]:[0-9][0-9]:[0-9][0-9] /, "", p); if (p ~ /[0-9]/) print }' \
-    | head -6 \
-    | sed "s/^/$(basename "$s" .sh): /" | tr '\n' '|')"
+  ann_numbers="$ann_numbers$(notice_lines "$out/$(basename "$s" .sh).log" 6)"
   # This script's own summary line is the one place it states what it observed. A script that
   # reached no summary at all is not zero of everything: it is one unproven row, named.
   slog="$out/$(basename "$s" .sh).log"
@@ -742,9 +744,9 @@ ls -la "$out" "$out/screenshots" "$out/files" || true
 # without a token can read as zero. That is the same two-format lesson the summary parser above
 # already learned, one grep further along.
 if [ -n "$ann_numbers" ]; then
-  echo "::notice title=device numbers::frame_gate=${frame_gate_state} ; $(counts_line) ; $(printf '%s' "$ann_numbers" | sed 's/|$//; s/|/ ; /g')"
+  notice_emit "device numbers" "frame_gate=${frame_gate_state} ; $(counts_line) ; ${ann_numbers}"
 else
-  echo "::notice title=device numbers::frame_gate=${frame_gate_state} ; $(counts_line)"
+  notice_emit "device numbers" "frame_gate=${frame_gate_state} ; $(counts_line)"
   echo "::warning::this device run printed no measurement lines (no uppercase label, no kit_ line, no result line, no assertion summary), so the counts in the notice are the whole of what it produced"
 fi
 
