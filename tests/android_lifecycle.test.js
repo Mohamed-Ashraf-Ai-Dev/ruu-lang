@@ -21,10 +21,19 @@ test('the status strip is on only for a gate build, never for a default autorun'
   // while the behaviour it guards was untouched. What matters is that the autorun path reaches a
   // `forceStrip` assignment at all, that it comes AFTER the stage is announced, and that the value
   // is gateRequested() rather than a constant.
+  //
+  // AND THE WINDOW IS BOUNDED, because order alone is a fact about today's file: the only other
+  // `forceStrip` assignments in MainActivity.java are the three menu buttons (3528, 3533, 3538), all
+  // BEFORE this line, so an unbounded search finds the right one - until someone adds a forceStrip
+  // after the autorun branch and the test starts passing on a file where the autorun path sets
+  // nothing. The width is measured, not guessed: on this tree the assignment sits 418 characters
+  // after the step line, so the window is 800 - near enough to keep the assignment inside this block
+  // and wide enough that an added comment does not turn the test red for the reason the old adjacency
+  // did. A block that outgrows 800 is a block worth reading anyway.
   const stepAt = java.search(/step\("autorun " \+ auto\);/);
   assert.ok(stepAt >= 0, 'the autorun path announces the stage it chose');
-  const m = /forceStrip = ([^;]+);/.exec(java.slice(stepAt));
-  assert.ok(m, 'the autorun path sets forceStrip after announcing the stage');
+  const m = /forceStrip = ([^;]+);/.exec(java.slice(stepAt, stepAt + 800));
+  assert.ok(m, 'the autorun path sets forceStrip within 800 characters of announcing the stage');
   assert.equal(m[1].trim(), 'gateRequested()');
   // the only messages a normal build may show are failures
   const f = /private void showStatus[\s\S]*?runOnUiThread/.exec(java)[0];
