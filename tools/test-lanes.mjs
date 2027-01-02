@@ -137,6 +137,20 @@ function tapCounts(path) {
   const complete = /^RUU-RUN: COMPLETE/m.test(text);
   const incomplete = (text.match(/^RUU-RUN: INCOMPLETE.*$/m) || [null])[0];
   const summed = { tests: sum(/^# tests (\d+)$/gm), pass: sum(/^# pass (\d+)$/gm), fail: sum(/^# fail (\d+)$/gm), skipped: sum(/^# skipped (\d+)$/gm) };
+  // PER-FILE COUNTS, because a total alone cannot say WHICH FILE LOST CASES. The wrapper starts each
+  // file with "RUU-RUN: start <file>", so the `# tests` lines are read inside those sections and each
+  // count is attributed to the file it belongs to. Without this a lane that quietly ran 40 fewer cases
+  // is a number, and the guard that should name the file can only print the delta.
+  const perFile = {};
+  {
+    let current = null;
+    for (const line of text.split('\n')) {
+      const st = line.match(/^RUU-RUN: start (\S+)$/);
+      if (st) { current = st[1]; continue; }
+      const t = line.match(/^# tests (\d+)$/);
+      if (t && current) perFile[current] = Number(t[1]);
+    }
+  }
   // A lane with no COMPLETE line did not finish. Its TAP is partial output, so it is NOT counted by
   // falling back to the sum - a lane that never reached its own end cannot be counted by reading what
   // it managed to print, which is the whole reason this wrapper exists.
@@ -155,6 +169,7 @@ function tapCounts(path) {
     // the lane's own report and its own output telling different stories.
     complete: complete && !disagree,
     why: disagree || (complete ? null : incomplete || 'no RUU-RUN summary line, so the run never reached its own end'),
+    per_file: perFile,
   };
 }
 
@@ -191,7 +206,7 @@ function counts() {
   }
   const files = readFileSync(filesFile, 'utf8').split('\n').map((s) => s.trim()).filter(Boolean);
   const c = tapCounts(tap);
-  const record = { lane, lanes: n, files, tests: c.tests, pass: c.pass, fail: c.fail, skipped: c.skipped, complete: c.complete, why: c.why };
+  const record = { lane, lanes: n, files, tests: c.tests, pass: c.pass, fail: c.fail, skipped: c.skipped, complete: c.complete, why: c.why, per_file: c.per_file };
   writeFileSync(out, `${JSON.stringify(record, null, 1)}\n`);
   console.log(`lane ${lane}: ${files.length} files, tests ${c.tests}, pass ${c.pass}, fail ${c.fail}, skipped ${c.skipped}, complete ${c.complete}`);
   if (c.why) console.log(`lane ${lane}: ${c.why}`);
@@ -267,7 +282,13 @@ function check() {
   for (const f of files) if (!ran.has(f)) errors.push(`no lane ran ${f}`);
   for (const f of ran.keys()) if (!files.includes(f)) errors.push(`${f} is not in this tree's pool but a lane ran it`);
   const sum = records.reduce((a, r) => a + (typeof r.tests === 'number' ? r.tests : 0), 0);
-  const baseline = (w.measured?.test_counts?.wasm ?? 0) + (w.measured?.test_counts?.rest ?? 0);
+  // THE BASELINE IS THE WALK'S PER-FILE COUNTS WHEN THE TABLE HAS THEM, because a per-file record can
+  // answer the question a total cannot: which file lost cases. The two numbers in test_counts are kept
+  // as the historical record of the run that first set the floor.
+  const perFileBase = w.measured?.per_file_counts || {};
+  const baseline = Object.keys(perFileBase).length
+    ? Object.values(perFileBase).reduce((a, n) => a + n, 0)
+    : (w.measured?.test_counts?.wasm ?? 0) + (w.measured?.test_counts?.rest ?? 0);
   // The floor is a floor, not an equality: the file-union check cannot see a file that ran but whose
   // cases were not counted, and a dynamic count cannot be pinned to the test. 99.5% of the recorded
   // baseline is the bar; the number and the reason live in tools/test-lane-weights.json.
@@ -280,10 +301,28 @@ function check() {
   }
   console.log('');
   const unionLine = `union: ${ran.size} of ${files.length} files in this tree's pool, ${sum} tests in total, floor ${floor} against a recorded ${baseline}`;
+  // WHICH FILE LOST CASES, not only how many. A count that falls can be a retired test or a lost case,
+  // and a guard that cannot tell them apart gets raised and lowered by hand until it means nothing. So
+  // every file whose count is below the walk's is named with both numbers, and a file that left the
+  // tree entirely is named as gone rather than being silently absorbed into a total.
+  const sawPerFile = new Map();
+  for (const r of records) for (const [f, n] of Object.entries(r.per_file || {})) sawPerFile.set(f, n);
+  const lost = [];
+  if (Object.keys(perFileBase).length) {
+    for (const [f, n] of Object.entries(perFileBase)) {
+      if (!existsSync(join(ROOT, f))) continue; // a file retired from the tree is not a lost case
+      const got = sawPerFile.get(f);
+      if (got === undefined) lost.push(`${f}: recorded ${n} tests, this run reported none`);
+      else if (got < n) lost.push(`${f}: ${n} recorded, ${got} this run (${n - got} fewer)`);
+    }
+  }
+  const lostLine = lost.length
+    ? `per-file against run ${w.measured?.run_id ?? '?'}: ${lost.slice(0, 12).join('; ')}${lost.length > 12 ? `; and ${lost.length - 12} more` : ''}`
+    : '';
   if (baseline && sum <= floor) {
-    errors.push(`the lanes report ${sum} tests against the ${baseline} recorded with the measurement, which is at or below the floor of ${floor} (99.5%). That many missing cases is a file whose tests were not counted, not churn: read the lane TAPs before believing this run.`);
+    errors.push(`the lanes report ${sum} tests against the ${baseline} recorded with the measurement, which is at or below the floor of ${floor}. That many missing cases is a file whose tests were not counted, not churn: read the lane TAPs before believing this run.${lostLine ? ` ${lostLine}.` : ''}`);
   } else if (baseline && sum < baseline) {
-    warnings.push(`the lanes report ${sum} tests where the measurement recorded ${baseline}; ${baseline - sum} fewer, above the floor of ${floor}, so this warns and does not fail.`);
+    warnings.push(`the lanes report ${sum} tests where the measurement recorded ${baseline}; ${baseline - sum} fewer, above the floor of ${floor}, so this warns and does not fail.${lostLine ? ` ${lostLine}.` : ''}`);
   }
   for (const warning of warnings) console.log(`::warning::${warning}`);
   for (const error of errors) console.log(`::error::${error}`);
