@@ -175,6 +175,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
   };
   private File dir;
+  // Which of autoMode()'s paths chose the stage: extra, file, default, none. Read by the caller so
+  // the launch line says where the mode came from; see autoMode().
+  private String autoSource = "none";
   private final Handler handler = new Handler();
   private String lastHttpReq = "", lastSndReq = "", lastKbdReq = "", lastChanReq = "";
   private long evtSeq = 0;
@@ -3120,6 +3123,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     } else {
       note("autorun " + auto);
       step("autorun " + auto);
+      // The source is its own line, through appendLog (crashlog.txt and logcat) rather than step(),
+      // because step() also sets the stage label the report prints and that label must stay the mode
+      // alone. A separate line also leaves every existing matcher for "autorun <mode>" matching
+      // exactly what it matched before.
+      appendLog("autorun via " + autoSource);
       forceStrip = gateRequested(); // the status strip is the gate build's diagnostic; a normal build shows only failures
       if (auto.equals("library")) startLibraryOnly();
       else if (auto.equals("surface")) startSurfaceOnly();
@@ -3446,17 +3454,35 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
   // ruu_mode=program|surface|library starts that stage at launch, or --ez autorun true for
   // program. With no extra at all the program starts directly, unless the build carries the report-gate marker.
+  //
+  // WHICH PATH CHOSE THE STAGE IS PART OF THE ANSWER, and autoSource carries it out to the caller:
+  // the intent extra and files/autorun.txt are two independent ways to the same stage, and a run that
+  // cannot tell them apart cannot tell "the driver's extra arrived" from "a file an earlier launch
+  // left behind did".
   private String autoMode() {
     try {
+      autoSource = "none";
       android.content.Intent it = getIntent();
       if (it == null) return null;
       String m = it.getStringExtra("ruu_mode");
-      if (m == null && it.getBooleanExtra("autorun", false)) m = "program";
+      if (m != null) autoSource = "extra";
+      if (m == null && it.getBooleanExtra("autorun", false)) { m = "program"; autoSource = "extra"; }
       if (m == null) {
         // A second path that does not depend on the intent arriving at all: a driver with adb
         // can write files/autorun.txt with `run-as` before launching, and the app reads it.
+        //
+        // THE FILE IS SINGLE USE: it is read and deleted in the same breath. The driver cannot clear
+        // it on a non-debuggable APK - `run-as` is how the file was written, and `run-as` failing is
+        // the reason the write warned in the first place - so the one process that can always delete
+        // it is this one, which owns this directory on every device, debuggable or not. Without the
+        // delete, a file left behind by an earlier launch starts a stage on the next launch that
+        // asked for none, and that launch measures something it was never told to measure.
         String f = readFile("autorun.txt");
-        if (f != null && f.trim().length() > 0) m = f.trim();
+        if (f != null && f.trim().length() > 0) {
+          m = f.trim();
+          autoSource = "file";
+          try { new java.io.File(dir, "autorun.txt").delete(); } catch (Throwable ignored) { }
+        }
       }
       if (m == null) {
         // No stage was asked for. A normal build opens straight into the program. The report gate
@@ -3464,6 +3490,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         // marker), or when the library failed to load, because the report is then the only place
         // the reason can be read.
         if (libLoadError != null || gateRequested()) return null;
+        autoSource = "default";
         return "program";
       }
       m = m.trim().toLowerCase(java.util.Locale.ROOT);
