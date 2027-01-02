@@ -23,12 +23,17 @@ import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+// THE PROBES INCLUDE <stdlib.h> AND THAT IS LOAD-BEARING TOO. They are compiled by whatever `cc` the
+// runner provides, and gcc 14 and later default to C23, where an implicit function declaration is an
+// ERROR rather than a warning: without the include the probe never links, and the test fails on the
+// compiler's own output instead of on the shim. gcc 11 accepts the same source silently, so a local run
+// is not evidence about the runner - the include is what makes the two agree.
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const cc = process.env.CC || 'cc';
 
-const UAF = 'int main(void){ char *p = malloc(16); p[0] = 1; free(p); volatile char c = p[0]; return c == 0; }\n';
-const OVER = 'int main(void){ char *p = malloc(16); p[0] = 1; p[15] = 2; volatile char c = p[16]; return c == 0; }\n';
-const LEGAL = 'int main(void){ char *p = malloc(16); p[0] = 1; p[15] = 2; volatile char c = p[15]; free(p); return c == 2 ? 0 : 1; }\n';
+const UAF = '#include <stdlib.h>\nint main(void){ char *p = malloc(16); p[0] = 1; free(p); volatile char c = p[0]; return c == 0; }\n';
+const OVER = '#include <stdlib.h>\nint main(void){ char *p = malloc(16); p[0] = 1; p[15] = 2; volatile char c = p[16]; return c == 0; }\n';
+const LEGAL = '#include <stdlib.h>\nint main(void){ char *p = malloc(16); p[0] = 1; p[15] = 2; volatile char c = p[15]; free(p); return c == 2 ? 0 : 1; }\n';
 
 function build(work, src, name) {
   const c = join(work, `${name}.c`);
