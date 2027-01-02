@@ -1,0 +1,72 @@
+// rotation-probe: the smallest program that can prove a rotation reached the app.
+//
+// The device lane's rotation assertion used to run against examples/todo-app, whose ruu.json
+// declares "orientation": "portrait" - a portrait-locked activity cannot produce a landscape frame,
+// so the assertion could only ever say UNPROVEN. This example is the subject that assertion needs:
+// its ruu.json has no "orientation" key at all, and it releases the manifest's lock at startup by
+// asking for "unspecified" (-1), which is the platform's "no request, follow the system". That is
+// the value that follows `settings put system user_rotation`, which is the instrument the device
+// test drives; "sensor" would follow the accelerometer instead and would not move on user_rotation.
+//
+// WHAT IT PRINTS, and this is the claim the assertion should read: one line per rotation EDGE, not
+// per frame, because screen::rotation() returns the change once and only records where the screen
+// started on its first call. A shape change proves the surface resized; this line proves the
+// program was TOLD it rotated, and those are different claims.
+//
+//   probe rotation=landscape w=2337 h=1080
+//
+// The frame differs by orientation as well - a different clear colour and a bar of a different
+// width - so a screenshot shows the rotation too, for the half-fix where the surface resizes and
+// the content is still laid out portrait.
+//
+// Build: node bin/ruu.js build android examples/rotation-probe/main.ruu --out=build
+import screen;
+
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_clear(r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_rect(x: int64, y: int64, w: int64, h: int64, r: int64, g: int64, b: int64);
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+fn main() {
+  // THE LOCK IS RELEASED FIRST, and the result is printed either way: a run where this failed is a
+  // run whose later silence about rotation means nothing, and the line says so rather than hiding it.
+  match screen::lock("unspecified") {
+    Ok(b) => { print("probe lock=unspecified ok=" + to_string(b) + " now=" + screen::orientation()); }
+    Err(e) => { print("probe lock=unspecified err=" + e.code + " " + e.message); }
+  }
+
+  while true {
+    // The edge: the new orientation and the size that came with it, once per change.
+    match screen::rotation() {
+      some(o) => {
+        print("probe rotation=" + o.orientation + " w=" + to_string(o.w) + " h=" + to_string(o.h));
+      }
+      none => { }
+    }
+
+    // The frame, differing by orientation so a screenshot is evidence too.
+    var w: int64 = 0;
+    var h: int64 = 0;
+    unsafe {
+      w = ruu_gfx_width();
+      h = ruu_gfx_height();
+    }
+    let now = screen::orientation();
+    unsafe {
+      if now == "landscape" {
+        ruu_gfx_clear(0, 70, 0);
+        ruu_gfx_rect(20, 20, w - 40, 40, 240, 240, 240);
+        ruu_gfx_rect(20, h - 80, w - 40, 60, 240, 200, 40);
+      } else {
+        ruu_gfx_clear(0, 0, 70);
+        ruu_gfx_rect(20, 20, w - 40, 40, 240, 240, 240);
+        ruu_gfx_rect(w / 3, h / 2, w / 3, h / 4, 240, 200, 40);
+      }
+      ruu_gfx_swap();
+      ruu_gfx_sleep(50);
+    }
+  }
+}
