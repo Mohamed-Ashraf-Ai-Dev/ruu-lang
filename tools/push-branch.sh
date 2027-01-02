@@ -83,6 +83,26 @@ if ! identity_out=$(sh "$self/check-identity.sh" "$base..$branch" 2>&1); then
   exit 1
 fi
 
+# THE HOOK MUST BE ABLE TO RUN, AND A CONFIG READ DOES NOT PROVE IT CAN. A command-line
+# GIT_CONFIG_PARAMETERS beats every config file, so a clone whose config says
+# core.hooksPath=tools/hooks can still run no hooks at all: on 30 Dec this box set
+# core.hooksPath=/dev/null there, and the first proof push went through with the hook "installed" and
+# nothing firing. So this clears that override for its own git calls - the only way the hook fires
+# from every box rather than from the boxes that happen to be configured - and then asserts that git
+# RESOLVES a hook that exists and is executable. That is a positive test, not a reading of intent:
+# it cannot pass when hooks are disabled, and it names the command that fixes it.
+if [ -n "${GIT_CONFIG_PARAMETERS:-}" ]; then
+  echo "push-branch: clearing GIT_CONFIG_PARAMETERS for this push so the pre-push hook can run (was: $GIT_CONFIG_PARAMETERS)"
+  unset GIT_CONFIG_PARAMETERS
+fi
+hook=$(git rev-parse --git-path hooks)/pre-push
+if [ ! -x "$hook" ]; then
+  echo "push-branch: REFUSE - git resolves the pre-push hook to '$hook', which is not an executable file." >&2
+  echo "push-branch: nothing is pushed from a box whose hook cannot fire. Fix it with: git config core.hooksPath tools/hooks" >&2
+  exit 2
+fi
+echo "push-branch: pre-push hook resolves to $hook and is executable"
+
 # THE DESTINATION IS WRITTEN OUT, both in the refspec and in the lease. `git push origin HEAD` does not
 # create refs/heads/HEAD - it pushes to the remote's default branch - so the branch name alone is not a
 # destination, and a lease pinned to refs/heads/HEAD would then be guarding a ref the push never touches.
