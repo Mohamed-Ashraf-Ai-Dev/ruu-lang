@@ -519,6 +519,7 @@ export const SIGNATURES = {
 
   // ---- testing ----
   'testing::eq_int': { params: ['int64', 'int64', 'string'], ret: 'Result<()>' },
+  'testing::json_free': { params: ['JsonValue'], ret: 'void' },
   'testing::eq_string': { params: ['string', 'string', 'string'], ret: 'Result<()>' },
   'testing::eq_bool': { params: ['bool', 'bool', 'string'], ret: 'Result<()>' },
   'testing::eq_bytes': { params: ['bytes', 'bytes', 'string'], ret: 'Result<()>' },

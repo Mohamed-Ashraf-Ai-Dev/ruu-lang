@@ -359,6 +359,54 @@ function elemStructWithArrayFields(g, ty) {
 // A Vec field store whose replaced value this block owns. Returns the element plan, or null when any
 // part of the proof fails. Same question as the push rule asks about an element, asked about a field:
 // who owns the block the slot is holding.
+// DOES THIS LOCAL HAND ITS BLOCK OUT OF THE BLOCK IT LIVES IN? One traversal, two rules that ask the same
+// question: the field-store rule (:362) and the match-arm payload rule. They differ only in what they will
+// accept as a read rather than a handoff, and that difference is the `allowArg` policy the caller supplies:
+//   - field store: a call argument may mention the name when the callee's own parameter is a borrow that
+//     keeps nothing and replaces no aggregate field (nonRetainingBorrowParam), and only for the `&mut`
+//     parameter shape;
+//   - match arm: a call argument may mention the name only when the callee is one of the builtins that
+//     keep nothing AND the name does not resolve to a user function with a body - a user function named
+//     `len` that stores its argument is not a read, and reading it as one frees a block that function kept.
+// `refuseClosures` is the match arm's extra conservatism: a closure runs later and could keep the block.
+// The field-store rule keeps its own behaviour exactly (closures are not special-cased there), because its
+// rows are the control for this extraction and must not move.
+function localEscapesBlock(g, name, nodes, opts = {}) {
+  const allowArg = opts.allowArg ?? null;
+  let escapes = false;
+  const seen = new Set();
+  const allowedArgs = new Set();
+  const walk = (n, asFieldBase) => {
+    if (escapes || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x, false); return; }
+    if (opts.refuseClosures && (n.type === 'Closure' || n.type === 'Fn')) { escapes = true; return; }
+    // A borrow only matters when it roots at the value being stored: `&ba` of a local copy hands nothing
+    // out, `&mut w.pairs` hands out the field the store is about to free.
+    if (n.type === 'Borrow') { if (borrowRootName(n) === name) { escapes = true; } return; }
+    if (allowArg && n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
+      const segs = n.callee.segments;
+      (n.args ?? []).forEach((a, i) => {
+        if (!a || a.type !== 'Path' || a.segments?.length !== 1 || a.segments[0] !== name) return;
+        let ok = false;
+        try { ok = allowArg(segs, i) === true; } catch { ok = false; }
+        if (ok) allowedArgs.add(a); else { escapes = true; }
+      });
+    }
+    if (n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name) {
+      if (!asFieldBase && !allowedArgs.has(n)) { escapes = true; }
+      return;
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') continue;
+      walk(v, n.type === 'Field' && k === 'object');
+    }
+  };
+  for (const n of nodes) walk(n, false);
+  return escapes;
+}
+
 function fieldVecStorePlan(g, stmts, idx, wName, asg, curFn) {
   let wDecl = stmts.find((x) => x.type === 'Let' && !x.pattern && x.name === wName && x.init);
   // The binding may live in an ENCLOSING block: `var w = W { ... }` before a loop, with the store
@@ -434,34 +482,17 @@ function fieldVecStorePlan(g, stmts, idx, wName, asg, curFn) {
   // field-borrow rules already use. Any other call, a binding of the name, or a borrow of it still
   // refuses, and the local-literal shape keeps the strict walk it has always had.
   const viaParam = !wDecl;
-  let escapes = false;
-  const seen = new Set();
-  const allowedArgs = new Set();
-  const walk = (n, asFieldBase) => {
-    if (escapes || !n || typeof n !== 'object' || seen.has(n)) return;
-    seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) walk(x, false); return; }
-    // A borrow only matters when it roots at the struct being stored into: `&ba` of a local copy
-    // hands nothing out, `&mut w.pairs` hands out the field this store is about to free.
-    if (n.type === 'Borrow') { if (borrowRootName(n) === wName) { escapes = true; } return; }
-    if (n.type === 'Call' && viaParam && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
-      const key = qkey(g, n.callee.segments);
-      (n.args ?? []).forEach((a, i) => {
-        if (!a || a.type !== 'Path' || a.segments?.length !== 1 || a.segments[0] !== wName) return;
-        let ok = false;
-        try { ok = nonRetainingBorrowParam(g, key, i, 0, new Set()); } catch { ok = false; }
-        if (ok) allowedArgs.add(a); else { escapes = true; }
-      });
-    }
-    if (n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === wName) { if (!asFieldBase && !allowedArgs.has(n)) { escapes = true; } return; }
-    for (const [k, v] of Object.entries(n)) {
-      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (typeof v === 'string') continue;
-      walk(v, n.type === 'Field' && k === 'object');
-    }
-  };
+  // The traversal itself lives in localEscapesBlock, shared with the match-arm payload rule. This rule's
+  // policy is the one it has always had: a call argument may mention the struct when the callee's own
+  // parameter is a borrow that keeps nothing and replaces no aggregate field, and only for the `&mut`
+  // parameter shape - nonRetainingBorrowParam is that proof. Its rows are the control for the extraction
+  // and must read the same numbers before and after it.
   const walkOver = outerDecl ? [curFn.body] : stmts;
-  for (const st2 of walkOver) if (st2 !== stmts[idx]) walk(st2, false);
+  const escapes = localEscapesBlock(g, wName, walkOver.filter((st2) => st2 !== stmts[idx]), {
+    allowArg: viaParam
+      ? (segs, i) => { let ok = false; try { ok = nonRetainingBorrowParam(g, qkey(g, segs), i, 0, new Set()); } catch { ok = false; } return ok; }
+      : null,
+  });
   if (escapes) { return null; }
   // The field may already have been moved out earlier in this block (`let v = s.pairs;`). The value
   // it held belongs to the binding that took it, so freeing it here would free a live block.
@@ -3259,6 +3290,51 @@ function freshStringReturn(g, fnDecl, depth = 0) {
   return ok;
 }
 
+// DOES EVERY PATH OF THIS CALLEE HAND BACK A RESULT WHOSE PAYLOAD THE CALLEE BUILT? The table
+// FRESH_RESULT_RETURNS answers that for two stdlib callees and says in its own comment that it claims
+// nothing about the payload, so a user callee needs the body walk - and the walk already exists one
+// function up. This is freshStringReturn's traversal with the leaf test moved ONE LEVEL IN: every
+// return must be `core::ok(<expr>)`, and <expr> must be fresh. Same cycle set, same cache, same depth
+// cap, same refusals (extern, async, method, requires/ensures), same tail-as-a-return rule. Nothing
+// about the traversal is new; only what it accepts at the bottom.
+function freshResultPayloadReturn(g, fnDecl, depth = 0) {
+  if (!fnDecl || depth > 6) return false;
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
+  g._frpBusy ??= new Set();
+  g._frpCache ??= new Map();
+  if (g._frpBusy.has(fnDecl)) return false; // a call cycle: not cleared, and not assumed either
+  if (g._frpCache.has(fnDecl)) return g._frpCache.get(fnDecl);
+  g._frpBusy.add(fnDecl);
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return; // a nested body's returns are its own
+    if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
+  let ok = rets.length > 0;
+  for (const r of rets) {
+    let e = r;
+    while (e && (e.type === 'Paren' || e.type === 'Cast')) e = e.expr ?? e.value;
+    if (!e || e.type !== 'Call' || e.callee?.type !== 'Path' || !Array.isArray(e.callee.segments)
+      || e.callee.segments.join('::') !== 'core::ok' || (e.args ?? []).length !== 1) { ok = false; break; }
+    if (!freshStringValue(g, fnDecl, e.args[0], depth)) { ok = false; break; }
+  }
+  g._frpBusy.delete(fnDecl);
+  g._frpCache.set(fnDecl, ok);
+  return ok;
+}
+
 // One return value: does this expression hand the caller a block built here?
 // True when `fnDecl` is an extern "js" fn whose result is a string or a bytes. THE HOST BUILDS THAT
 // BLOCK IN THE PROGRAM'S OWN HEAP and keeps nothing: putStr and putBytes allocate with the program's
@@ -4254,6 +4330,31 @@ function onlyResultReads(name, nodes) {
 // temporary: the block was allocated for this expression alone.
 function isResultTyName(t) { return /^Result</.test(String(typeName(t) ?? t?.name ?? '')); }
 
+// DOES AN ARM BINDING HAND ITS BLOCK OUT OF THE ARM? A payload the callee built is the arm's to free
+// only when nothing in the arm can keep it: a return, a store into anything, a borrow, a closure that
+// captures it, or a call that keeps its argument all refuse. Reading it is not an escape - but only a
+// read the CALLEE does not keep, and that is not a question this walk answers on its own: `len(s)` is a
+// bare mention as a call argument, so the allowance below is exactly the guard the string-parameter
+// rule uses at :1542 - the name is one of the builtins that keep nothing AND it does not resolve to a
+// user function with a body. Without the second half, a user function named `len` that stores its
+// argument would be read as a read here and this rule would free a block that function kept. That is a
+// live use-after-free on another row, and this rule's correctness rests on the same guard.
+//
+// FORKED, DELIBERATELY, from the walk inside fieldVecStorePlan (:437) rather than extracted from it:
+// that rule has a measured row behind it and this patch must not be able to move it. Two copies is a
+// debt, and the extraction is owed as its own patch with fieldVecStorePlan's row as the control.
+function armPayloadEscapes(g, name, nodes) {
+  return localEscapesBlock(g, name, [nodes], {
+    // A call argument may mention the payload only when the callee is a builtin that keeps nothing AND
+    // the name does not resolve to a user function with a body. Without the second half, a user function
+    // named `len` that stores its argument would be read as a read here and this rule would free a block
+    // that function kept - a live use-after-free on another row.
+    allowArg: (segs) => segs.length === 1 && KEEPS_NOTHING_STRING_BUILTINS.has(segs[0])
+      && !(g.fnByName?.get(segs[0])?.body),
+    refuseClosures: true,
+  });
+}
+
 function isFreshResultCall(g, n, depth = 0) {
   if (!n || n.type !== 'Call' || depth > 6) return false;
   if (!isResultTyName(n.ty)) return false;
@@ -4261,6 +4362,13 @@ function isFreshResultCall(g, n, depth = 0) {
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
   if (cp.segments.length === 2 && cp.segments[0] === 'Result'
       && (cp.segments[1] === 'Ok' || cp.segments[1] === 'Err')) return true;
+  // `core::ok(x)` / `core::err(x)` are the same constructor one layer down: the IR for
+  // `return core::ok(to_string(n))` is a `ruu_rt_alloc(16)` with the tag at +0 and the payload at +8,
+  // so the block is built by the call exactly as `Result::Ok` builds it. Without this the predicate
+  // answers false for EVERY user callee - resultReturnsFresh walks a return of `core::ok(...)` and
+  // finds neither form - and matchGen's freeScrut never fires on `match mk(i)`.
+  if (cp.segments.length === 2 && cp.segments[0] === 'core'
+      && (cp.segments[1] === 'ok' || cp.segments[1] === 'err')) return true;
   const key = cp.segments.join('::');
   const nat = STD_NATIVES[key];
   if (nat) return FRESH_RESULT_NATIVES.has(nat.c);
@@ -4979,6 +5087,7 @@ const STD_NATIVES = {
   'testing::eq_bool': { c: 'ruu_std_testing_eq_bool', args: ['bool', 'bool', 'ptr'], ret: 'ptr' },
   'testing::eq_bytes': { c: 'ruu_std_testing_eq_bytes', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr' },
   'testing::eq_decimal': { c: 'ruu_std_testing_eq_decimal', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr' },
+  'testing::json_free': { c: 'ruu_std_json_free', args: ['ptr'], ret: 'void' },
   '$testing_ok': { c: 'ruu_std_testing_ok', args: [], ret: 'ptr' },
   '$testing_fail': { c: 'ruu_std_testing_fail3', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr' },
   '$testing_show_str': { c: 'ruu_std_testing_show_str', args: ['ptr'], ret: 'ptr' },
@@ -10939,7 +11048,14 @@ class FnGen {
           // A value a block, a branch or a cloned callee handed over is already this binding's. The
           // mark is only ever set where the value really owns its blocks (a deep clone, a last-use
           // read of a local that owns one, an if whose branches both do), so taking it is a move.
-          const takesOwned = !!v0.ownsClone;
+          // A VALUE THIS EXPRESSION BUILT IS TAKEN, NOT CLONED. `v0.fresh` is the emitter's own mark that
+          // the initialiser allocated the block (the Try emitter sets it when the callee's body walk
+          // proves it built the payload), so cloning here would orphan the block it just built - the
+          // same defect the freshStructCall and clonedCall arms above exist for, one kind of value
+          // further on. Measured before this line: a `?`-bound string read 2.00 blocks an iteration
+          // while the direct form read flat, because the clone made `v.text !== v0.text` and
+          // v.freshLet false, so the block-end free was never armed.
+          const takesOwned = !!v0.ownsClone || !!v0.fresh;
           v = (this.movedFieldLets?.has(s) || this.elemBorrowLets?.has(s)) ? v0
             : (freshStructCall || clonedCall || takesOwned ? v0 : this.maybeClone(v0));
           if (s.varOwnFields) v.varOwnFields = s.varOwnFields;
@@ -10950,6 +11066,7 @@ class FnGen {
           const declTy = s.ty ? this.g.resolveSyntax(s.ty, this.subst) : null;
           if (declTy) v = this.coerceForTarget(v, declTy, s.init);
           // the very pointer the initializer allocated, untouched by clone or coercion
+          if (process.env.RUU_LDBG && s.init?.type === 'Try') process.stderr.write(`LDBG ${s.name} v0.fresh=${!!v0.fresh} sameText=${v.text === v0.text} lty=${v.lty} takesOwned=${takesOwned}\n`);
           v.freshLet = !!v0.fresh && v.text === v0.text && v.lty === 'ptr';
           v.freshVecLet = (v.text === v0.text || (!!v0.aliased && isVecTy(v0.ty) && v.text !== v0.text)) && v.lty === 'ptr';
         } else {
@@ -11346,7 +11463,16 @@ class FnGen {
       if (!arr.ty || arr.ty.k !== 'array') throw new UnsupportedByBackend('llvm', s.iter, 'for over this value is not in the llvm backend yet');
       const elTy = arr.ty.elem;
       const lty = this.g.ltyChecked(elTy, s, 'the array element');
-      const len = Number(arr.ty.len);
+      // A window's length is a value, not a type fact: reading it out of the type gives 0, so the
+      // loop's first test was `icmp ult i64 %iv, 0`, the body never ran, and `for x in xs` over a
+      // `[int64]` parameter returned the initial value on this backend while the interpreter and js
+      // returned the sum. The length is in the frame as %n_<param>, the same fact checkedIndex uses
+      // one arm over. A window that is not a parameter has no length here and is refused, as before.
+      const winLen = this.windowLenOf(s.iter);
+      if (winLen === null && (arr.ty.len === null || arr.ty.len === undefined)) {
+        throw new UnsupportedByBackend('llvm', s.iter, 'for over a window that is not a parameter of this function is not in the llvm backend yet');
+      }
+      const len = winLen ?? `${Number(arr.ty.len)}`;
       // Same rule as the Vec loop below: a body that can write to the array walks a copy.
       let snappedArr = false;
       if (!(s.iter.type === 'Path' && s.iter.segments.length === 1 && !mentionsName(s.iter.segments[0], s.body) && this.iterIsPrivateLocal(s.iter.segments[0]))) {
@@ -11614,6 +11740,10 @@ class FnGen {
   windowArgLen(arg, where) {
     const t = arg && arg.ty;
     if (t && t.k === 'array' && t.len !== null && t.len !== undefined) return String(Number(t.len));
+    // `&mut b` on a fixed array: the reference's type is what carries the length, and the array it
+    // points at is the same N-element block a shared window would be. Without this the call was
+    // refused with a message that lists arrays as acceptable while rejecting one.
+    if (t && t.k === 'ref' && t.inner && t.inner.k === 'array' && t.inner.len !== null && t.inner.len !== undefined) return String(Number(t.inner.len));
     const pass = this.windowLenOf(arg);
     if (pass) return pass;
     // A STRING WINDOW IS FREE HERE: a Ruu string is a NUL-terminated char pointer, so the buffer is
@@ -12228,7 +12358,21 @@ class FnGen {
       this.patMatch(p, scrut, nextB, recs);
       const saved = this.scope;
       this.scope = new Map(saved);
-      for (const r of recs) { if (scrut.owned) r.v.owned = true; this.bindLocal(r.name, this.maybeClone(r.v)); }
+      // THE PAYLOAD THIS ARM ALONE OWNS. The scrutinee is a call that builds its Result (freeScrut) and
+      // the callee's own body walk says the payload is built by it too. Only then is the binding the
+      // block's owner - and only when the arm cannot hand it out, because a payload that escapes is the
+      // caller's and freeing it here would be a use-after-free, which is strictly worse than the leak.
+      const scrutFn = m.scrutinee?.type === 'Call' && m.scrutinee.callee?.type === 'Path'
+        && m.scrutinee.callee.segments?.length === 1 ? this.g.fnByName?.get(m.scrutinee.callee.segments[0]) : null;
+      const ownedPayload = (freeScrut && scrutFn && recs.length === 1
+        && freshResultPayloadReturn(this.g, scrutFn)
+        && !armPayloadEscapes(this.g, recs[0].name, arm.body)) ? recs[0].name : null;
+      for (const r of recs) {
+        if (scrut.owned) r.v.owned = true;
+        // A fresh payload is TAKEN rather than copied, exactly as a fresh initialiser is at the Let.
+        if (r.name === ownedPayload) r.v.fresh = true;
+        this.bindLocal(r.name, this.maybeClone(r.v));
+      }
       if (arm.guard) {
         const g = this.expr(arm.guard);
         this.ins(`  br i1 ${this.asBool(g, arm.guard)}, label %${bodyB}, label %${nextB}`);
@@ -12237,7 +12381,16 @@ class FnGen {
         this.br(bodyB);
       }
       this.startBlock(bodyB);
+      // THE FREE IS PUSHED HERE AND NOT WHERE THE BINDING IS DECLARED. this.frees() is a per-block stack,
+      // and the binding is stored in the pattern-test block, which branches straight into this one - a
+      // push there would emit the free at the end of the pattern-test block, immediately after the store
+      // and BEFORE the arm reads it. Pushed here, the block-end flush frees it at the arm's end and
+      // emitExitFrees covers a return from inside the arm.
+      const armFreeMark = this.frees().length;
+      if (ownedPayload) this.frees().push({ name: ownedPayload });
       this.armBody(arm, slot, resultLty, asValue, m.ty);
+      if (this.terminated) this.frees().length = armFreeMark;
+      else this.flushFrees(armFreeMark);
       this.scope = saved;
       if (!this.terminated) this.br(endB);
       this.startBlock(nextB);
@@ -12857,13 +13010,36 @@ FnGen.prototype.exprInner = function (e) {
         const r = this.reg();
         this.ins(`  ${r} = load ${lty}, ptr ${addr}`);
         // The wrapper has done its job once the payload is read. It is freed only when it is provably
-        // this call's own block (fresh); a wrapper that came from somewhere else belongs to its owner.
-        if (v.fresh) this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
+        // this call's own block; a wrapper that came from somewhere else belongs to its owner.
+        // THE SAME PREDICATE THE MATCH PATH USES, and the reason the two paths disagreed: matchGen asks
+        // isFreshResultCall about its scrutinee directly, while this site asked `v.fresh`, which the Call
+        // emitter never sets for a Result call - so a `?` over `parse_ok(1)` freed nothing while a `match
+        // parse_ok(1)` freed the same block. That is one hole at two sites, and the test at
+        // tests/leak_ownership_interaction.test.js:127 is what caught the asymmetry: the `?` form may
+        // never be charged more than the same Result unwrapped by hand.
+        const wrapperOwned = !!v.fresh || isFreshResultCall(this.g, e.operand) === true;
+        if (wrapperOwned) this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
         this.br(joinB);
         this.startBlock(joinB);
         const out = new V(lty, r, typeName(pt), pt);
-        // The payload came out of a block this call built, so it is the binding's to free.
-        out.fresh = !!v.fresh;
+        // A `?` OVER A CALL WHOSE CALLEE BUILT THE PAYLOAD hands back a FRESH payload, and that is the
+        // only case in which this expression owns what it yields. The callee is asked through the body
+        // walk, not through a name: freshResultReturn is a two-row table of stdlib callees whose own
+        // comment says it claims nothing about the payload. When the walk cannot prove it, the payload
+        // stays non-fresh and nothing frees it - the direction that leaks, not the one that frees a
+        // block the callee still owns.
+        let payloadBuilt = false;
+        if (e.operand?.type === 'Call' && e.operand.callee?.type === 'Path' && Array.isArray(e.operand.callee.segments)
+          && e.operand.callee.segments.length === 1) {
+          const fn = this.g.fnByName?.get(e.operand.callee.segments[0]);
+          payloadBuilt = !!(fn && freshResultPayloadReturn(this.g, fn));
+        }
+        // The payload came out of a block this call built, so it is the binding's to free - and "this
+        // call built it" is the CALLEE'S BODY WALK, not the wrapper's freshness. The wrapper and the
+        // payload are two blocks: freshResultReturn (:3876) answers for the wrapper from a two-row
+        // table of stdlib callees and says in its own comment that it claims nothing about the payload,
+        // so on `v.fresh` alone a user callee's payload was never owned and never freed.
+        out.fresh = !!v.fresh || payloadBuilt;
         return out;
       }
       if (!v.ty || v.ty.k !== 'opt' || v.lty !== 'ptr') throw new UnsupportedByBackend('llvm', e, '? on this value is not in the llvm backend yet');
@@ -14461,6 +14637,12 @@ FnGen.prototype.call = function (e) {
       else if (isVecTy(v.ty)) v = this.vecAsWindow(v);
       // A `&mut Vec<T>` argument to a `&mut [T]` parameter: the callee gets the buffer, so a write
       // through the window lands in the caller's Vec.
+      // A `&mut [T; N]` argument: the same dereference, and the block the local points at is the
+      // buffer. The Vec case below loads the data pointer out of the header; a fixed array IS the
+      // block, so one dereference is the whole of it.
+      else if (p.ty.k === 'ref' && v.ty && v.ty.k === 'ref' && v.ty.inner && v.ty.inner.k === 'array') {
+        v = this.derefV(v, e.args[i]);
+      }
       else if (p.ty.k === 'ref' && v.ty && v.ty.k === 'ref' && isVecTy(v.ty.inner)) {
         // Dereference first: `&mut v` is a pointer to the local, and the Vec header is what it points at.
         const hdr = this.derefV(v, e.args[i]);
@@ -19455,6 +19637,7 @@ static char* js_number(JsP* p) {
     int64_t w; memcpy(&w, &f, 8);
     char* v = js_new(3, w);
     if (js_keep_raw(raw, len, f)) { int64_t rp = (int64_t)(intptr_t)raw; memcpy(v + 16, &rp, 8); }
+    else free(raw); /* kept: the value owns it and frees it; not kept: nothing else ever will */
     return v;
   }
   // an integer: fits int64 or is refused
@@ -19465,7 +19648,40 @@ static char* js_number(JsP* p) {
   int fits = neg ? u <= ((unsigned __int128)1 << 63) : u <= (((unsigned __int128)1 << 63) - 1);
   if (!fits) return js_fail(p, "integer does not fit in int64");
   int64_t iv = neg ? (int64_t)(0 - (uint64_t)u) : (int64_t)u;
+  free(raw); /* the source text of a number is a copy the value never keeps */
   return js_new(2, iv);
+}
+/* THE INVERSE OF js_value, AND IT MUST STAY ITS INVERSE. js_value builds exactly four shapes that own
+   memory, and this walks the same four: tag 5 (array) is a 24-byte value block whose word 1 points at
+   an 8-byte struct block holding ONE vec of item pointers; tag 6 (object) is the same value block
+   pointing at a 16-byte struct block holding TWO vecs, keys then vals; tag 4 (string) keeps a
+   dup'd C string in word 1; tag 3 (float) keeps the source text in word 2 when js_keep_raw said the
+   double would not print back digit for digit (dup_range's copy, or ruu_rt_dec_to_string's for
+   json::decimal). Tags 0, 1 and 2 (null, bool, int) own nothing below their value block. Every block
+   here came from ruu_rt_alloc or malloc and goes back with free, which is what ruu_rt_free is.
+   A shape added to js_value without an arm here is a leak; an arm here that frees something js_value
+   does not build is a use-after-free. The two functions change together or not at all. */
+void ruu_std_json_free(char* v) {
+  if (!v) return;
+  int64_t tag; memcpy(&tag, v, 8);
+  if (tag == 5) {
+    char* st = js_ptr(v, 1);
+    char* items = js_ptr(st, 0);
+    for (int64_t i = 0, n = vec_len_of(items); i < n; i++) { char* e; memcpy(&e, vec_data(items) + i * 8, 8); ruu_std_json_free(e); }
+    ruu_rt_vec_free(items); free(st);
+  } else if (tag == 6) {
+    char* st = js_ptr(v, 1);
+    char* keys = js_ptr(st, 0); char* vals = js_ptr(st, 1);
+    for (int64_t i = 0, n = vec_len_of(keys); i < n; i++) { char* k; memcpy(&k, vec_data(keys) + i * 8, 8); free(k); }
+    for (int64_t i = 0, n = vec_len_of(vals); i < n; i++) { char* e; memcpy(&e, vec_data(vals) + i * 8, 8); ruu_std_json_free(e); }
+    ruu_rt_vec_free(keys); ruu_rt_vec_free(vals); free(st);
+  } else if (tag == 4) {
+    free(js_ptr(v, 1));
+  } else if (tag == 3) {
+    char* raw = js_ptr(v, 2);
+    if (raw) free(raw);
+  }
+  free(v);
 }
 // json::decimal: a float whose hidden third word is the decimal's exact text, so it prints
 // back digit for digit; the double beside it is that text read with strtod, as Number() does.

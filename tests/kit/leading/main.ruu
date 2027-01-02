@@ -1,0 +1,29 @@
+// leading: what the kit derives when a caller asks for 0, at body size, for both faces.
+//
+// The kit's own numbers are the LATIN face's (lh_body 22 against Plex's 19.3 at 15 px). What this prints
+// is the derive path: line_h 0 means "the face's own leading", and the question the test asks is which
+// face. Before the fix it was the Latin one, which under-leads Arabic by 21 px at 45 px; a paragraph of
+// Arabic set to it has its lines too close, and the number the kit replaced was closer than the number
+// it derived.
+import kit;
+import kittext;
+import kitfaces;
+import font_plex;
+import font_data;
+import ttf;
+
+const BODY: int64 = 45;
+
+fn main() {
+  var titles: Vec<string> = Vec::new();
+  let empty = kit::box_col(0, kit::pad(0));
+  // line height 0: derive it from the faces
+  let fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &empty, &empty, &titles,
+    BODY, BODY, 0, 0);
+  let latin = ttf::ascent_px(&fk.m.f, BODY) + ttf::descent_px(&fk.m.f, BODY);
+  let arabic = ttf::ascent_px(&fk.m.fr, BODY) + ttf::descent_px(&fk.m.fr, BODY);
+  print("font_ok=" + to_string(if fk.ok { 1 } else { 0 }) + " rtl_ok=" + to_string(if fk.ok_rtl { 1 } else { 0 })
+    + " body_px=" + to_string(BODY)
+    + " latin_leading=" + to_string(latin) + " arabic_leading=" + to_string(arabic)
+    + " derived=" + to_string(fk.m.line_h) + " derived_title=" + to_string(fk.m.line_h_title));
+}
