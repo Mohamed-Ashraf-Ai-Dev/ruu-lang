@@ -242,6 +242,50 @@ Two rules follow from it:
   a batch of builds rather than discovering the cap mid-flight, when the thing you delete is
   whatever is nearest and the nearest thing is the one everything else points at.
 
+### A sha in a header is not a date
+
+A lane that reads a ref and quotes it states the sha **and the moment it was read**, and when the sha
+is not live main, how far behind it is:
+
+    main = f454d766ee8ee2b336a7693b977e0e7a9e8c0495 (live main, 2027-01-02T07:52:10Z)
+    main = 3f2f2493883218147433a3f10c5b2b04c93e0dac (28 commits behind live main, read 2026-12-31T23:41Z)
+
+The second line is the one that matters, because it is the one a reader cannot get from a bare sha. A
+sha in a header is not a date and not a distance: it reads as current whether it is four minutes or
+four days old, and the difference is invisible exactly when it is largest.
+
+Two failures make a clone answer about the wrong tree, and both are silent:
+
+- **A clone of a working tree.** On 25 December two lanes cloned another lane's working tree, so their
+  `origin/main` was that tree's local branch, 1423 commits from the real one, and they started rebasing
+  onto a history that was not main. Nothing in the output of a clone says which kind it is; only the
+  origin URL does.
+- **A fetch that cannot update.** A fetch into a ref that is not a fast-forward is a no-op: no error, no
+  output, exit 0. On 1 January the census clone carried a corrupt pack, its `git fetch origin main` had
+  changed nothing for days, and 46 refs were measured against a main 28 commits old and reported as "at
+  main". Every command it broke exited zero.
+
+Which arm has actually been watched is narrower than what the check covers: a filesystem-path origin has
+been reproduced and refused, and a stamp that disagrees with the live sha has been reproduced and refused,
+but a silent no-op fetch has not - the read-back below compares the clone's ref against the sha the origin
+advertises, so it should catch one, and nobody has yet watched it fire. Treat that arm as unproven until
+someone does.
+
+So before any ancestry claim, verify the clone, and let the wrapper print the line you will quote:
+
+    node tools/ci/clone-provenance.mjs --repo <clone>          # origin is a URL, not a working tree
+    node tools/ci/read-at.mjs --repo <clone>                   # stamps '<sha> (live main, <time>)'
+
+`read-at.mjs` reads the ref live, fetches it, compares what the clone holds against what the origin
+advertises, and refuses to print a stamp when they differ. It exits 1 for a wrong clone and 2 when the
+check could not run - a check that could not run is not a pass. Quote its line rather than a sha you
+remember.
+
+**And re-prove rather than cite.** A proof that a fetch works has a half-life of one landing: the line
+above was true at 07:52Z, and by the next morning it named a main that no longer existed, because a
+landing moved main between the proof and the report. That is not an argument for proving less often -
+it is the argument for the stamp carrying its time, so that a stale proof is visible as one.
+
 ### The identity that lands is the one on both columns
 
 `ci.yml` refuses a pull request whose commits do not carry
