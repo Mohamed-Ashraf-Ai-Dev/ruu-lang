@@ -804,3 +804,49 @@ for (const backend of ['js', 'llvm', 'wasm']) {
     assert.equal(r.stdout.trim(), '1\n3\n4\n5\n8\n21\n5\n3');
   });
 }
+
+// THE TRAIT METHOD IN THE LIBRARY, which is what the operator traits were for: a type that says
+// what its own order is gets sorted by it, without the caller passing a comparator.
+// `impl Ord for Money { fn cmp(&self, o: Money) -> int64 }` and `colls::sort_with(&v)` sort by it.
+//
+// The tags make stability checkable by eye: 250:1 and 250:3 have equal cents, and 1 comes before 3
+// in the input, so a stable sort keeps them in that order; 100:2 and 100:4 the same. An unstable
+// sort of four items would usually still get this right, which is why the case is written with two
+// equal pairs rather than one.
+const ORD_PROGRAM = `import colls;
+
+struct Money { cents: int64, tag: int64 }
+
+impl Ord for Money {
+  fn cmp(&self, o: Money) -> int64 {
+    return self.cents - o.cents;
+  }
+}
+
+fn main() {
+  var v: Vec<Money> = Vec::new();
+  v.push(Money { cents: 250, tag: 1 });
+  v.push(Money { cents: 100, tag: 2 });
+  v.push(Money { cents: 250, tag: 3 });
+  v.push(Money { cents: 100, tag: 4 });
+  let s = colls::sort_with(&v);
+  var i: uint64 = 0;
+  while i < s.len() { print(to_string(s[i].cents) + ":" + to_string(s[i].tag)); i = i + 1; }
+}
+`;
+
+test('a type with its own order is sorted by it, stably, on the interpreter', () => {
+  const p = write('ordsort.ruu', ORD_PROGRAM);
+  const r = spawnSync(process.execPath, [ruu, 'run', p], { encoding: 'utf8', timeout: 120000, cwd: dir });
+  assert.equal(r.stderr, '', r.stderr);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '100:2\n100:4\n250:1\n250:3');
+});
+
+for (const backend of ['js', 'llvm', 'wasm']) {
+  test(`a type with its own order is sorted by it on ${backend}`, () => {
+    const r = buildAndRun(backend, 'ordsort', ORD_PROGRAM);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), '100:2\n100:4\n250:1\n250:3');
+  });
+}

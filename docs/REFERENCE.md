@@ -1294,6 +1294,12 @@ position, never return a sentinel that flows onward.
 are values of the type, and `a * 2` is refused on either side rather than converting the number into
 a value of the type. A type that wants to scale by a number writes `mul_int` and calls it.
 
+A TYPE CAN SAY WHAT ITS OWN ORDER IS. `impl Ord for V { fn cmp(&self, o: V) -> int64 }` returns a
+negative number when `self` comes before `o`, zero when they are equal in that order, and a positive
+number when it comes after; `colls::sort_with(&v)` then sorts by it, stably, without the caller
+passing a comparator. The method must answer for every pair of values and answer the same way for
+the same pair, because a comparator that changes its mind makes a sort's result arbitrary.
+
 A TYPE CAN DEFINE `==` AND `!=`. `impl Eq for V { fn eq(self, o: V) -> bool { ... } }` makes `a == b`
 mean `a.eq(b)`, and `a != b` mean `!(a.eq(b))`: `!=` is the negation of the same call and never a
 second method, so a type cannot be given two ways to disagree with itself. Without an impl, two
