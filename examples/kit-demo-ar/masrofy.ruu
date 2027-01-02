@@ -9,9 +9,13 @@
 // THE ONE WRAPPED PARAGRAPH IS THE NOTE CARD, and it is here for a reason a reader of the screen
 // cannot see: every other string is one line inside its own leaf, so the vertical rhythm above it
 // comes from the card gaps and the container's spacing token. A paragraph is the only leaf whose
-// height comes from the face's own line height (three lines add 3 x lh_body to the card, not 3 x
-// the body px), which makes it the one place on this screen where a leading change is visible at
-// all - and the reason a single-line-per-leaf screen photographs identically before and after one.
+// height can come from the face's own leading, and THIS ONE ASKS FOR IT: it is laid out with a
+// metrics whose line height is 0, which kittext reads as "the faces' own" (the taller of the two at
+// this size). The token is 22 px, so three lines add 3 x 22 to the card when the token is used and
+// 3 x the face's leading when the face answers - which is the one place on this screen a leading
+// change can be seen at all, and the reason a single-line-per-leaf screen photographs identically
+// before and after one. The rest of the screen keeps the token on purpose: a one-line row is a
+// different question from a paragraph, and the answer to it is not the face's ascent plus descent.
 //
 //   ruu build examples/kit-demo-ar/masrofy.ruu --backend=llvm --link=<shim>   host render
 //   ruu build android examples/kit-demo-ar/masrofy.ruu --package=... --out=... installable APK
@@ -150,14 +154,43 @@ fn wrap_para(b: &mut kit::Box, m: &kittext::Metrics) -> int64 {
   return 0;
 }
 
+// THE PARAGRAPH'S OWN TABLE, built from the same two faces at the same px with a line height of 0,
+// which kittext fills from the faces themselves. Nothing else about it differs: the size, the faces
+// and the title sizes are the screen's, so the only number that can move is the line height.
+fn para_metrics(m: &kittext::Metrics, tk: &kit::Tokens) -> kittext::Metrics {
+  var pm = kittext::shaped_metrics(m.f, m.fr, tk.ty_body, 0);
+  kittext::set_title_size(&mut pm, tk.ty_title, tk.lh_title, &titles());
+  return pm;
+}
+
+// Size the paragraph's lines with the face's leading and put the screen's own table back, so the
+// draw path is unchanged: draw_label centres a line inside its box, so the boxes are what move and
+// every other leaf keeps the height the tokens gave it.
+fn apply_para(b: &mut kit::Box, pm: &kittext::Metrics, m: &kittext::Metrics) -> bool {
+  if b.id == para_id() {
+    kittext::apply(b, pm);
+    kittext::set_current(m);
+    return true;
+  }
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    if apply_para(&mut b.children[i], pm, m) { return true; }
+    i += 1;
+  }
+  return false;
+}
+
 // apply, lay out, wrap the paragraph, and lay out again when it actually broke: a leaf that fits on
-// one line leaves the tree exactly as it was.
-fn layout_screen(root: &mut kit::Box, m: &kittext::Metrics) -> int64 {
+// one line leaves the tree exactly as it was. The paragraph is sized by its own table after the
+// screen has been sized by the tokens, because the note card is the only box that should move.
+fn layout_screen(root: &mut kit::Box, m: &kittext::Metrics, pm: &kittext::Metrics) -> int64 {
   kittext::apply(root, m);
   kit::layout(root, scr_w(), scr_h());
   let n = wrap_para(root, m);
   if n > 1 {
     kittext::apply(root, m);
+    kit::layout(root, scr_w(), scr_h());
+    apply_para(root, pm, m);
     kit::layout(root, scr_w(), scr_h());
   }
   return n;
@@ -168,13 +201,14 @@ fn run_ui() {
   var th = kit::light();
   var root = screen(&th, &tk, 0);
   var fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &root, &root, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
+  let pm = para_metrics(&fk.m, &tk);
   // The line the device capability run reads, in its own format, from the faces this app actually
   // built its metrics with - not from a constant: ok is both faces parsed, rtl is the Arabic face
   // parsed, and the two identities are the faces own numbers, the same ones the device log shows.
   print("kitface ok=" + to_string(fk.ok) + " chain=2 rtl=" + to_string(fk.ok_rtl)
     + " face=" + to_string(fk.m.f.identity) + " rtlface=" + to_string(fk.m.fr.identity)
     + " px=" + to_string(tk.ty_body));
-  layout_screen(&mut root, &fk.m);
+  layout_screen(&mut root, &fk.m, &pm);
 
   var up: int64 = 0;
   var tries: int64 = 0;
@@ -207,11 +241,11 @@ fn run_ui() {
         if hid == toggle_id() {
           if th.bg == kit::light().bg { th = kit::dark(); } else { th = kit::light(); }
           root = screen(&th, &tk, taps);
-          layout_screen(&mut root, &fk.m);
+          layout_screen(&mut root, &fk.m, &pm);
         } else if hid > 0 {
           taps += 1;
           root = screen(&th, &tk, taps);
-          layout_screen(&mut root, &fk.m);
+          layout_screen(&mut root, &fk.m, &pm);
         }
       }
       i += 1;
@@ -242,7 +276,8 @@ fn selftest() {
   let th = kit::light();
   var root = screen(&th, &tk, 0);
   var fk = kitfaces::build2(font_plex::font_b64(), font_data::font_b64(), &root, &root, &titles(), tk.ty_title, tk.ty_body, tk.lh_title, tk.lh_body);
-  let plines = layout_screen(&mut root, &fk.m);
+  let pm = para_metrics(&fk.m, &tk);
+  let plines = layout_screen(&mut root, &fk.m, &pm);
   print("masrofy para_lines=" + to_string(plines));
   // The first card's title leaf must sit at the card's right edge: in a mirrored tree the cross
   // start of a column is the right side, and this number is the layout fact behind the picture.
