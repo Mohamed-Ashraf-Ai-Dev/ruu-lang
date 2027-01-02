@@ -158,6 +158,21 @@ pub fn mirror_of(cp: int64) -> int64 {
 }
 
 // True when cp is default-ignorable: shaped for joining context, then hidden.
+// THE PREPENDED CONCATENATION MARK CLASS, named once. Unicode keeps these Cf characters OUT of
+// Default_Ignorable_Code_Point because they are drawn as a mark with something inside them, so whether one
+// may be hidden is a question about the FACE and not about the list. BIDI_HID holds five of them (U+0605,
+// U+070F, U+0890, U+0891, U+08E2); the shaper asks shape::hidden_for_face, which hides one only when this
+// face's cmap answers .notdef.
+pub fn bidi_prepended(cp: int64) -> bool {
+  if cp >= 1536 && cp <= 1541 { return true; }    // U+0600..U+0605 ARABIC NUMBER SIGN .. ARABIC NUMBER MARK ABOVE
+  if cp == 1757 { return true; }                  // U+06DD ARABIC END OF AYAH
+  if cp == 1807 { return true; }                  // U+070F SYRIAC ABBREVIATION MARK
+  if cp == 2192 || cp == 2193 { return true; }    // U+0890, U+0891 ARABIC POUND MARK ABOVE / PIASTRE MARK ABOVE
+  if cp == 2274 { return true; }                  // U+08E2 ARABIC DISPUTED END OF AYAH
+  if cp == 69821 || cp == 69837 { return true; }  // U+110BD, U+110CD KAITHI NUMBER SIGN
+  return false;
+}
+
 pub fn bidi_hidden(cp: int64) -> bool {
   return bidi_has(&BIDI_HID, cp);
 }

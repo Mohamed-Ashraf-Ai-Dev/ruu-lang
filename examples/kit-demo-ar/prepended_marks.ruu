@@ -1,0 +1,45 @@
+// prepended_marks: THE PLATFORM FACE'S OWN ANSWER for the prepended concatenation marks the hidden list
+// carries, and for the shape the row calls its worst case.
+//
+// Run it on a device or the emulator: the platform face is what this is about, and sysfont reads it from
+// /system/fonts, which a host does not have. On a host every bundled face is a subset that draws none of
+// these, so the answer there is correct and tells you nothing - tests/bidi_hidden_face.test.js is the host
+// half (the regression guard that hiding stays right where the face has nothing).
+//
+// WHAT IT PRINTS, and what each line is evidence of:
+//   GID <face> <cp> <gid> hidden <b>   - the face's cmap answer and what the shaper will do with it. The
+//                                        row's defect was `hidden true` beside a non-zero gid, which is a
+//                                        mark the font HAS being deleted before the shaper sees it.
+//   RUN <face> <gid,gid,...>           - U+08E2 followed by the digits ١٢ shaped through the real path. The
+//                                        mark must be PRESENT (a non-zero gid first) and the digits must be
+//                                        the enclosed forms, not the plain ones.
+import ttf;
+import shape;
+import sysfont;
+
+fn main() {
+  let faces = sysfont::open_chain_metrics();
+  var cps: Vec<int64> = Vec::from([1541, 1807, 2192, 2193, 2274]);
+  var i: uint64 = 0;
+  while i < faces.len() {
+    let f = faces[i].font;
+    var j: uint64 = 0;
+    while j < cps.len() {
+      let cp = cps[j];
+      print("GID " + to_string(i) + " " + to_string(cp) + " " + to_string(ttf::glyph_id(f, cp)) + " hidden " + to_string(shape::hidden_for_face(f, cp)));
+      j += 1;
+    }
+    // U+08E2 then ARABIC-INDIC DIGIT ONE and TWO, the row's worst case.
+    let s = "\u{08E2}\u{0661}\u{0662}";
+    let laid = shape::layout_rtl(f, s, 0, 0, 64);
+    var line = "";
+    var k: uint64 = 0;
+    while k < laid.len() as uint64 {
+      if k > 0 { line = line + ","; }
+      line = line + to_string(laid[k]);
+      k = k + 1;
+    }
+    print("RUN " + to_string(i) + " " + line);
+    i += 1;
+  }
+}
