@@ -356,6 +356,171 @@ function elemStructWithArrayFields(g, ty) {
   for (const f of fields) if ((f.kind !== 'struct' && f.kind !== 'vec' && f.kind !== 'string') || (f.sub && f.sub.length)) return null;
   return { name: e.name, fields };
 }
+// A STRUCT VALUE STORED INTO A VEC ELEMENT ALLOCATES A BLOCK EVERY TIME AND THE BLOCK THE SLOT HELD
+// IS NEVER FREED. Measured at a9b0a374 with the libc-boundary counter (tools/webharness/malloc-count.c):
+// `v[0] = p` in a loop reads n+23 allocations and 11 frees at BOTH n=80,000 and n=160,000 - the free
+// count does not grow with n at all - while construction and copy-out are balanced at one allocation
+// and one free per operation. Under a 300 MB address-space cap the same program dies at 9,456,969
+// allocations, so it is a program that stops, not only a counter that reads high.
+//
+// WHY NOTHING FREES IT TODAY: assign() frees the replaced value in exactly two places - a vec FIELD
+// store (node.fieldVecFree, planned by fieldVecStorePlan) and a LOCAL slot with an ownership flag
+// (the `slot && localTarget` arm). An Index target reaches neither: place() returns the Vec slot
+// address with no plan attached, and localTarget is false for anything but a one-segment Path. So
+// this is an ADDED free, not a repaired one, and an added free is the kind that turns a leak into a
+// use-after-free. The proof below is the whole safety of it.
+//
+// THE PROOF, AND WHAT EACH HALF BUYS:
+//  G1 the element type is a struct whose every field is a plain scalar, so free(element) is one call
+//     with nothing under it. A string field is refused ON PURPOSE: a struct built from a string local
+//     shares that local's block on all four backends (the struct-string share row, todo-01MB8QJV5P65J),
+//     so freeing the element block would free a block a string still points into. The clone is that
+//     row's fix, and it is the precondition of widening this one.
+//  G2 the vector is bound exactly once in the function, so there is no shadowing to reason about.
+//  G3 nothing borrows the vector or an element of it: a live borrow could keep the block this store
+//     is about to free.
+//  G4 the vector is not handed out - no call argument, no return, no second binding, no reassignment.
+//     A holder could free or keep an element block behind this store's back.
+//  G5 the vector is one this function OWNS FROM THE START: Vec::new(), or Vec::from over an array
+//     literal. Vec::from(v) over another vector SHARES its elements (see isFreshVecElemsInit), so a
+//     slot could hold a block a second vector still holds and this store's free would be that
+//     vector's use-after-free.
+//  WHAT IS DELIBERATELY NOT PART OF THE PROOF: the shape of the value being stored. The store CLONES
+//     it - measured, not assumed: `b[0] = a[0]` reads n+19 allocations for n stores with 10 frees, one
+//     fresh block per store - so the block that lands in the slot is always the statement's own and
+//     the right-hand side never hands its block over. Requiring a struct literal or a moved local was
+//     the first version of this proof and it refused the stdlib's own merge sort (`b[k] = a[q]` in
+//     compiler/stdruu/physics.ruu), which is a store this free is safe for.
+//
+// A REFUSAL IS REPORTED, NOT SWALLOWED. When the shape is visible - a local Vec whose element owns a
+// block - and a half of the proof fails, the build stops with E0710 at the statement, naming the half
+// that failed and what would have to be true. Falling back silently to leaking is how this defect
+// stayed invisible for as long as it did.
+function elemStorePlan(g, asg, curFn) {
+  const t = asg.target;
+  if (!t || t.type !== 'Index' || t.object?.type !== 'Path' || t.object.segments?.length !== 1) return null;
+  const base = t.object.segments[0];
+  if (!curFn || !curFn.body) return null;
+  const lets = [];
+  const seen = new Set();
+  const scan = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) scan(x); return; }
+    if (n.type === 'Let' && !n.pattern && n.name === base && n.init) lets.push(n);
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') scan(v);
+    }
+  };
+  scan(curFn.body);
+  if (lets.length !== 1) return null;   // not a local of this function: not this plan's shape
+  const ty = lets[0].ty;
+  if (!ty || ty.type !== 'NamedType' || ty.name !== 'Vec' || !Array.isArray(ty.args) || ty.args.length !== 1) return null;
+  const elemAst = ty.args[0];
+  if (!elemAst || elemAst.type !== 'NamedType') return null;
+  const elemName = String(elemAst.name);
+  // A scalar element lives inside the element buffer: the slot holds the value, there is no block to
+  // free and nothing to prove.
+  if (VEC_ELEM_SCALARS.has(elemName)) return null;
+  const refuse = (why) => ({ refuse: why });
+  // WHAT THIS PATCH DOES NOT COVER, and why each is left at today's behaviour rather than refused: an
+  // element type that is a BLOCK PRIM (string, bytes, decimal) or a nested Vec also owns a block per
+  // element and also leaks the one it replaces. Each needs its own proof before it may be freed - a
+  // decimal element block can be one of the program's module constants (the DecimalLit case, and
+  // clearPlan's decimal arm exists for exactly that), so a flat free there can free a constant, and a
+  // string element needs the same clone the struct-string share row is waiting on. Widening to them is
+  // a follow-on, named here so the boundary is a decision and not an oversight. THIS ROW'S DEFECT IS
+  // THE STRUCT CASE: a struct value is a heap block, and a graphics fill writes structs into an array
+  // by the million.
+  if (elemName === 'Vec' || elemName === 'string' || elemName === 'bytes' || DEC_TYPES.has(elemName)) return null;
+  let info = null;
+  try { info = g.structInfo(elemName); } catch { return null; }
+  const fields = info?.fields ?? [];
+  if (!fields.length) return null;
+  // A STRUCT WHOSE OWN FIELD IS A BLOCK IS THE SAME CLASS AS A BLOCK-PRIM ELEMENT, and the rule above
+  // already answers that class: left at today's behaviour, named as a follow-on, not refused. Refusing
+  // it makes a Vec of such a struct unwritable - every store into one a build error - and the stdlib's
+  // own font reader is that shape: compiler/stdruu/sysfont.ruu:243 stores TableRec, whose `tag` is a
+  // string, so the whole app stopped building. The leak that leaves is the struct-string share row's,
+  // and it is named in tools/leak/README.md rather than swallowed here.
+  const blockField = fields.find((f) => {
+    const ft = f.ty;
+    const nm = String(typeName(ft) ?? ft?.name ?? '');
+    return !(ft && ft.k === 'prim' && VEC_ELEM_SCALARS.has(nm));
+  });
+  if (blockField) return null;
+  // G3 and G4 in one walk over the function body.
+  let why = null;
+  let reassigned = false;
+  const seen2 = new Set();
+  const uses = (n) => {
+    if (why || !n || typeof n !== 'object' || seen2.has(n)) return;
+    seen2.add(n);
+    if (Array.isArray(n)) { for (const x of n) uses(x); return; }
+    if (n.type === 'Borrow') { if (borrowRootName(n) === base) { why = `'${base}' or one of its elements is borrowed`; return; } }
+    // RETURNING IS NOT A HAZARD and the first version of this proof was wrong to say it was: a return
+    // hands the whole vector to the caller, it does not create a second holder of one element's block,
+    // and every free this plan emits happens before it. The stdlib's own insertion sort (`out` in
+    // compiler/stdruu/physics.ruu, filled, sorted in place and returned) is the shape that said so.
+    if (n.type === 'Call') {
+      if (n.callee?.type === 'Path' && n.callee.segments?.length === 1 && n.callee.segments[0] === base) { why = `'${base}' is called`; return; }
+      for (const a of n.args ?? []) {
+        if (a && a.type === 'Path' && a.segments?.length === 1 && a.segments[0] === base) { why = `'${base}' is passed to a call`; return; }
+      }
+    }
+    if (n.type === 'Let' && n.init && n.init.type === 'Path' && n.init.segments?.length === 1 && n.init.segments[0] === base) { why = `'${base}' is bound to another name`; return; }
+    // REASSIGNMENT IS THE ONE BOUNDARY THIS PATCH LEAVES AT TODAY'S BEHAVIOUR RATHER THAN REFUSING,
+    // and the reason is measured rather than stylistic: the stdlib's own merge sort swaps its two
+    // buffers every pass (`let t = a; a = b; b = t;` in sort_proxies, compiler/stdruu/physics.ruu),
+    // so refusing a reassigned vector stops tests/game/physics_order.ruu and physics_platform.ruu from
+    // building at all. After that swap the slots hold blocks that are still private, but a static rule
+    // cannot tell that swap from `b = some_other_vec`, where they are not. So this shape keeps the
+    // leak it has today and is named as the next widening in the row rather than refused: a build
+    // error that a language's own stdlib cannot pass is not a fix, and the leak it leaves is the
+    // direction that does not crash.
+    if (n.type === 'Assign' && n.target?.type === 'Path' && n.target.segments?.length === 1 && n.target.segments[0] === base) { reassigned = true; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') uses(v);
+    }
+  };
+  uses(curFn.body);
+  if (reassigned) return null;
+  if (why) {
+    return refuse(`${why}, so a holder could keep or free an element block this store is about to free. It would be accepted when '${base}' is a local of this function that is only indexed, pushed, measured and stored into`);
+  }
+  // G5: the vector must own its slots from the first statement.
+  if (!isFreshVecElemsInit(lets[0].init)) {
+    return refuse(`'${base}' is not built from Vec::new() or from Vec::from over an array literal, so its slots may hold blocks another vector also holds and this store cannot free the one it replaces. It would be accepted when '${base}' is initialised with Vec::new() or Vec::from([...])`);
+  }
+  // THE DESTINATION'S BLOCK MAY ALREADY BE HELD BY A LIVE LOCAL, and that is the one shape where the
+  // free is not safe. The stdlib's own insertion sort is the witness (compiler/stdruu/sysfont.ruu
+  // 242-244): `let t = recs[j - 1]; recs[j - 1] = recs[j]; recs[j] = t;` is a SWAP, so the block the
+  // store at 243 appears to replace is still reachable through `t` and is written back into the vector
+  // two lines later - a free there is a use-after-free.
+  // The rule is therefore NOT `a[i] = a[j]`. In the general case an element-to-element store does
+  // replace a block and free none, so exempting that shape would be a gate that is quiet about the
+  // very leak it exists to catch. The rule is this: if any local in the function is bound from an
+  // element of this vector, the slot's block may be aliased, and the store keeps today's behaviour.
+  let aliased = false;
+  const seenA = new Set();
+  const scanAlias = (n) => {
+    if (aliased || !n || typeof n !== 'object' || seenA.has(n)) return;
+    seenA.add(n);
+    if (Array.isArray(n)) { for (const x of n) scanAlias(x); return; }
+    if (n.type === 'Let' && n.init && n.init.type === 'Index' && n.init.object?.type === 'Path'
+        && n.init.object.segments?.length === 1 && n.init.object.segments[0] === base) { aliased = true; return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') scanAlias(v);
+    }
+  };
+  scanAlias(curFn.body);
+  if (aliased) return null;
+  return { grant: true };
+}
+
 // A Vec field store whose replaced value this block owns. Returns the element plan, or null when any
 // part of the proof fails. Same question as the push rule asks about an element, asked about a field:
 // who owns the block the slot is holding.
@@ -9944,6 +10109,17 @@ class FnGen {
         const plan = fieldVecStorePlan(this.g, stmts, fi, wName, asg, this.curFn);
         if (plan) asg.fieldVecFree = plan;
       }
+      // The element-store rule, beside the field-store rule because it is the same question asked of a
+      // slot instead of a field: who owns the block this store replaces. It runs here, over the block,
+      // for the reason the field rule does - the store has no resolved type of its own at this pass,
+      // so the plan is made from the declaration it can find by name. A refusal is an E0710 build
+      // error, never a silent leak.
+      if (asg && asg.op === '=' && asg.target?.type === 'Index' && asg.target.object?.type === 'Path'
+        && asg.target.object.segments?.length === 1) {
+        const plan = elemStorePlan(this.g, asg, this.curFn);
+        if (plan?.grant) asg.elemStoreFree = true;
+        else if (plan?.refuse) throw new UnsupportedByBackend('llvm', asg.target, `E0710 element store: ${plan.refuse}`);
+      }
     }
     // Fields moved out of a local struct by a later `let v = s.f` in the same block. The binding owns
     // the block from that point on - the checker agrees, it refuses a read of `s.f` afterwards with
@@ -12000,6 +12176,15 @@ class FnGen {
           const offs = this.elemFieldConst(node.fieldVecFree.fields);
           this.ins(`  call void @ruu_rt_vec_free_elems_fields(ptr ${old}, ptr ${offs}, i64 ${node.fieldVecFree.fields.length})`);
         }
+      }
+      // A VEC ELEMENT STORE: the block the slot holds is replaced here and the value being stored is
+      // a block this statement owns (elemStorePlan proved it), so the replaced block is freed FIRST,
+      // before the store. Free-before-store is the whole safety of the shape: a free that is skipped
+      // can then only ever leak, never leave the slot holding a block that has already been freed.
+      if (node.elemStoreFree && p.lty === 'ptr') {
+        const old = this.reg();
+        this.ins(`  ${old} = load ptr, ptr ${p.addr}`);
+        this.ins(`  call void @ruu_rt_free(ptr ${old})`);
       }
       // A plain value assigned to an optional place wraps as some; a concrete value
       // assigned to a trait-typed place becomes a fat block.

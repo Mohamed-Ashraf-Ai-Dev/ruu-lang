@@ -120,6 +120,7 @@ export const CODES = {
   E0707: 'a reference outlives the value it borrows',
   E0708: 'a borrowed parameter is kept past the call',
   E0709: 'borrowed is not allowed on this parameter',
+  E0710: 'element write cannot prove it owns the value it replaces',
 
   E0800: 'concurrency handle misuse, or an unsupported construct in an async function',
   E0801: 'library collections cannot be built with a struct literal',

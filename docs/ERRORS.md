@@ -991,6 +991,12 @@ Messages:
 
 **What to do:** `borrowed` is a promise that the callee only reads the value: drop `mut`, pass a move type by value or as `&T`, and use it only on a Ruu function parameter (an extern parameter is already the caller's).
 
+#### `E0710` element write cannot prove it owns the value it replaces
+
+Message: (no literal message at the emit site)
+
+**What to do:** A `Vec` element store replaces the block the slot already holds, and the compiler could not prove the slot owns it: store into a vector this function built with `Vec::new()` or `Vec::from([...])`, index it and `push` into it without borrowing it, handing it to a call or binding it to a second name - and `push` a value rather than overwriting a slot you already filled.
+
 ### E08xx: concurrency and library collections
 
 #### `E0800` concurrency handle misuse, or an unsupported construct in an async function

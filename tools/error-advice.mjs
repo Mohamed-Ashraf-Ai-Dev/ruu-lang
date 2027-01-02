@@ -106,6 +106,7 @@ export const ADVICE = {
   E0709: '`borrowed` is a promise that the callee only reads the value: drop `mut`, pass a move type by value or as `&T`, and use it only on a Ruu function parameter (an extern parameter is already the caller\'s).',
 
   // concurrency and library collections
+  E0710: 'A `Vec` element store replaces the block the slot already holds, and the compiler could not prove the slot owns it: store into a vector this function built with `Vec::new()` or `Vec::from([...])`, index it and `push` into it without borrowing it, handing it to a call or binding it to a second name - and `push` a value rather than overwriting a slot you already filled.',
   E0800: 'A concurrency handle is move-only and consumed once (`join`, `close`, `await`): pass it by value, do not clone or format it, and check the async gate in docs/CONCURRENCY.md.',
   E0801: 'A library collection is built with its constructor (`Vec::new()`, `Vec::from([...])`), not a struct literal.',
 
