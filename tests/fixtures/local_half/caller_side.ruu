@@ -1,0 +1,25 @@
+// BUILD WITH --cap=args; reads os::args. THE CALLER-SIDE FIXTURE for the local half of 86be7e27.
+// `build` returns a string it built; main stores it in a local across 100,000 calls. If the callee's
+// slot frees the value it hands out - a `return name` read as a plain read instead of an escape - the
+// caller reads a freed block: measured with that wrong reading, llvm exits 134 "free(): double free
+// detected in tcache 2" and wasm prints "kept" with the value gone. With the escape handled as a
+// transfer (varOwnStringEnd = false) the program is correct and FLAT: 7 blocks / 4,230 B at both
+// n=100,000 and n=200,000 under the interposer.
+// (a) A RETURNED STRING USED BY THE CALLER AFTER THE CALLEE'S FRAME IS GONE. If the callee's slot
+// frees the value it hands out (a return read as a plain read), the caller reads a freed block.
+fn build(i: int64) -> string {
+  var s: string = "";
+  s = "v=" + to_string(i % 10);
+  return s;
+}
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var i: int64 = 0;
+  var last: string = "";
+  var all: int64 = 0;
+  while i < n { last = build(i); all += len(last) as int64; i += 1; }
+  print("last=[{last}] all={all}");
+  print("done caller-side {n}");
+  return core::ok(());
+}

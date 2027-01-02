@@ -119,9 +119,34 @@ apk_for() {                        # apk_for <package> -> path, or nothing
   return 1
 }
 
-apk_or_fail() {                    # apk_or_fail <stage> <package> -> path, or 1 having said why
-  local apk
-  if apk=$(apk_for "$2") && [ -n "$apk" ]; then printf '%s\n' "$apk"; return 0; fi
+# THE REQUESTED APP, SEARCHED WHERE THE WORKFLOW BUILDS IT. out/app exists so a requested build cannot
+# collide with a demo's APK, and then apk_for looked in out/ first anyway, so a requested app whose
+# package matches a demo's was never the APK that got installed. Run 53169083562 is what that costs:
+# app_entry=examples/kit-demo-ar/kitdemo.ruu, app_package=dev.ruu.kitdemo, the requested build in
+# out/app, and the stage installed out/dev.ruu.kitdemo-debug.apk - the demo's gated APK - launched it
+# into its report gate and recorded "app.png is a usable frame of dev.ruu.kitdemo". The picture was of
+# the gate, the app in it was the wrong one, and both the package check and png_ok passed.
+apk_for_requested() {              # apk_for_requested <package> -> path, or nothing
+  local pkg=$1 apk a
+  for apk in "out/app/$pkg-debug.apk" "out/app/$pkg.apk" out/app/"$pkg"-*.apk; do
+    [ -f "$apk" ] && { printf '%s\n' "$apk"; return 0; }
+  done
+  for a in out/app/*.apk; do
+    [ -f "$a" ] || continue
+    if [ "$(apk_package "$a")" = "$pkg" ]; then printf '%s\n' "$a"; return 0; fi
+  done
+  # A dispatch that names no entry builds nothing in out/app; fall back to the ordinary search so a
+  # run with no requested app behaves exactly as it did before this function existed.
+  apk_for "$pkg"
+}
+
+apk_or_fail() {                    # apk_or_fail <stage> <package> [requested] -> path, or 1 having said why
+  local apk finder=apk_for
+  # THE APP STAGE ASKS FOR THE REQUESTED BUILD FIRST. apk_for searches out/ before out/app, which is
+  # right for the demo stages and wrong for the one stage whose subject is the requested app: when the
+  # requested app shares a package name with a demo, the demo's APK is what a plain search finds.
+  [ "${3:-}" = requested ] && finder=apk_for_requested
+  if apk=$("$finder" "$2") && [ -n "$apk" ]; then printf '%s\n' "$apk"; return 0; fi
   echo "::error::no APK for the $1 stage (package $2) in out/: nothing there carries that package under any name" | tee -a "$SHOTS/taps.txt"
   # What it saw, so the message cannot be false the way "the image stage did not run" was.
   { echo "out/ holds:"; ls -l out 2>/dev/null | sed 's/^/  /'; } | tee -a "$SHOTS/taps.txt"
@@ -1010,7 +1035,7 @@ app_stage() {
     return 1
   fi
   local apk
-  apk=$(apk_or_fail app "$pkg") || return 1
+  apk=$(apk_or_fail app "$pkg" requested) || return 1
   install_strict "$apk" "$pkg" || return 1
   launch "$pkg"
   local pid
@@ -1023,10 +1048,40 @@ app_stage() {
   # The frame has to be on the screen before the capture: an app that has not drawn yet screenshots
   # as a blank surface.
   sleep "${RUU_APP_WAIT:-8}"
+  # THE REPORT GATE IS A SCREEN AND NOT A PICTURE OF THE APP. A build with --report-gate opens on
+  # three buttons and waits for a tap; run 53169083562 photographed exactly that, and png_ok called
+  # it "a usable frame of dev.ruu.kitdemo" because a gate is neither empty nor a solid colour. Tap
+  # the button that starts the program, the same one a person would press, and then capture.
+  local glog
+  glog=$(wrapper_log "$pkg" 2>/dev/null || true)
+  if printf '%s\n' "$glog" | grep -q 'report gate shown, waiting for a tap'; then
+    echo "app: $pkg opened on the report gate; tapping \"Run the program\" before the capture" | tee -a "$SHOTS/taps.txt"
+    tap_label "Run the program" || echo "::warning::the \"Run the program\" tap did not land; the check below decides whether the capture is usable" | tee -a "$SHOTS/taps.txt"
+    sleep 3
+  fi
   shoot "$pkg" app.png 0
   if ! python3 tools/png_ok.py "$SHOTS/app.png"; then
     echo "::error::no usable screenshot of $pkg (package $pkg, pid $pid): $SHOTS/app.png is missing, empty, unreadable or a solid frame" | tee -a "$SHOTS/taps.txt"
     dump_state "$pkg" app-fail
+    return 1
+  fi
+  # AND THE CAPTURE IS REFUSED WHEN THE GATE IS WHAT IT CAUGHT, in the gate's own words. A frame
+  # that is neither empty nor solid passes png_ok whether it shows the app or the screen in front of
+  # it, so the log has to say which: the wrapper prints "report gate shown, waiting for a tap" when
+  # it is holding the program back, and it prints "native returned; drawing" when the program has
+  # the frame. Both are quoted in the failure so the next reader sees the evidence and not a verdict.
+  # THE ORDER IS THE TEST, NOT THE PRESENCE. A log that spans two launches carries the previous
+  # program's "native returned; drawing" above this launch's gate line, so asking whether the program
+  # line exists answers yes on the very capture this refuses - the motivating case did not trip the
+  # first version of this check, and it is written against the real log from run 53169083562, which
+  # holds both. What decides it is which line came LAST: a gate line after every program line means
+  # the frame on screen is the gate.
+  glog=$(wrapper_log "$pkg" 2>/dev/null || true)
+  glast=$(printf '%s\n' "$glog" | grep -n 'report gate shown, waiting for a tap' | tail -1 | cut -d: -f1)
+  plast=$(printf '%s\n' "$glog" | grep -nE 'native returned; drawing|stage program started|run: main returned|program stopped' | tail -1 | cut -d: -f1)
+  if [ -n "$glast" ] && { [ -z "$plast" ] || [ "$glast" -gt "$plast" ]; }; then
+    echo "::error::app.png is the REPORT GATE and not $pkg: the wrapper's last line of its kind is \"report gate shown, waiting for a tap\" (line $glast) with no program start after it (last program line: ${plast:-none}). A gate screen is neither empty nor solid, so png_ok accepts it - which is how run 53169083562 recorded \"a usable frame of dev.ruu.kitdemo\" over a picture of three buttons. The picture is at $SHOTS/app.png." | tee -a "$SHOTS/taps.txt"
+    dump_state "$pkg" app-gate
     return 1
   fi
   echo "app.png is a usable frame of $pkg (pid $pid)" | tee -a "$SHOTS/taps.txt"

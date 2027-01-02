@@ -1,0 +1,10 @@
+fn same(xs_in: Vec<(string, int64)>) -> Vec<(string, int64)> {
+  var xs = xs_in;
+  return xs;
+}
+fn main() {
+  var v: Vec<(string, int64)> = Vec::new();
+  v.push(("a", 5));
+  let w = same(v);
+  print("len={w.len()}");
+}

@@ -359,6 +359,54 @@ function elemStructWithArrayFields(g, ty) {
 // A Vec field store whose replaced value this block owns. Returns the element plan, or null when any
 // part of the proof fails. Same question as the push rule asks about an element, asked about a field:
 // who owns the block the slot is holding.
+// DOES THIS LOCAL HAND ITS BLOCK OUT OF THE BLOCK IT LIVES IN? One traversal, two rules that ask the same
+// question: the field-store rule (:362) and the match-arm payload rule. They differ only in what they will
+// accept as a read rather than a handoff, and that difference is the `allowArg` policy the caller supplies:
+//   - field store: a call argument may mention the name when the callee's own parameter is a borrow that
+//     keeps nothing and replaces no aggregate field (nonRetainingBorrowParam), and only for the `&mut`
+//     parameter shape;
+//   - match arm: a call argument may mention the name only when the callee is one of the builtins that
+//     keep nothing AND the name does not resolve to a user function with a body - a user function named
+//     `len` that stores its argument is not a read, and reading it as one frees a block that function kept.
+// `refuseClosures` is the match arm's extra conservatism: a closure runs later and could keep the block.
+// The field-store rule keeps its own behaviour exactly (closures are not special-cased there), because its
+// rows are the control for this extraction and must not move.
+function localEscapesBlock(g, name, nodes, opts = {}) {
+  const allowArg = opts.allowArg ?? null;
+  let escapes = false;
+  const seen = new Set();
+  const allowedArgs = new Set();
+  const walk = (n, asFieldBase) => {
+    if (escapes || !n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x, false); return; }
+    if (opts.refuseClosures && (n.type === 'Closure' || n.type === 'Fn')) { escapes = true; return; }
+    // A borrow only matters when it roots at the value being stored: `&ba` of a local copy hands nothing
+    // out, `&mut w.pairs` hands out the field the store is about to free.
+    if (n.type === 'Borrow') { if (borrowRootName(n) === name) { escapes = true; } return; }
+    if (allowArg && n.type === 'Call' && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
+      const segs = n.callee.segments;
+      (n.args ?? []).forEach((a, i) => {
+        if (!a || a.type !== 'Path' || a.segments?.length !== 1 || a.segments[0] !== name) return;
+        let ok = false;
+        try { ok = allowArg(segs, i) === true; } catch { ok = false; }
+        if (ok) allowedArgs.add(a); else { escapes = true; }
+      });
+    }
+    if (n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name) {
+      if (!asFieldBase && !allowedArgs.has(n)) { escapes = true; }
+      return;
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (typeof v === 'string') continue;
+      walk(v, n.type === 'Field' && k === 'object');
+    }
+  };
+  for (const n of nodes) walk(n, false);
+  return escapes;
+}
+
 function fieldVecStorePlan(g, stmts, idx, wName, asg, curFn) {
   let wDecl = stmts.find((x) => x.type === 'Let' && !x.pattern && x.name === wName && x.init);
   // The binding may live in an ENCLOSING block: `var w = W { ... }` before a loop, with the store
@@ -434,34 +482,17 @@ function fieldVecStorePlan(g, stmts, idx, wName, asg, curFn) {
   // field-borrow rules already use. Any other call, a binding of the name, or a borrow of it still
   // refuses, and the local-literal shape keeps the strict walk it has always had.
   const viaParam = !wDecl;
-  let escapes = false;
-  const seen = new Set();
-  const allowedArgs = new Set();
-  const walk = (n, asFieldBase) => {
-    if (escapes || !n || typeof n !== 'object' || seen.has(n)) return;
-    seen.add(n);
-    if (Array.isArray(n)) { for (const x of n) walk(x, false); return; }
-    // A borrow only matters when it roots at the struct being stored into: `&ba` of a local copy
-    // hands nothing out, `&mut w.pairs` hands out the field this store is about to free.
-    if (n.type === 'Borrow') { if (borrowRootName(n) === wName) { escapes = true; } return; }
-    if (n.type === 'Call' && viaParam && n.callee?.type === 'Path' && Array.isArray(n.callee.segments)) {
-      const key = qkey(g, n.callee.segments);
-      (n.args ?? []).forEach((a, i) => {
-        if (!a || a.type !== 'Path' || a.segments?.length !== 1 || a.segments[0] !== wName) return;
-        let ok = false;
-        try { ok = nonRetainingBorrowParam(g, key, i, 0, new Set()); } catch { ok = false; }
-        if (ok) allowedArgs.add(a); else { escapes = true; }
-      });
-    }
-    if (n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === wName) { if (!asFieldBase && !allowedArgs.has(n)) { escapes = true; } return; }
-    for (const [k, v] of Object.entries(n)) {
-      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-      if (typeof v === 'string') continue;
-      walk(v, n.type === 'Field' && k === 'object');
-    }
-  };
+  // The traversal itself lives in localEscapesBlock, shared with the match-arm payload rule. This rule's
+  // policy is the one it has always had: a call argument may mention the struct when the callee's own
+  // parameter is a borrow that keeps nothing and replaces no aggregate field, and only for the `&mut`
+  // parameter shape - nonRetainingBorrowParam is that proof. Its rows are the control for the extraction
+  // and must read the same numbers before and after it.
   const walkOver = outerDecl ? [curFn.body] : stmts;
-  for (const st2 of walkOver) if (st2 !== stmts[idx]) walk(st2, false);
+  const escapes = localEscapesBlock(g, wName, walkOver.filter((st2) => st2 !== stmts[idx]), {
+    allowArg: viaParam
+      ? (segs, i) => { let ok = false; try { ok = nonRetainingBorrowParam(g, qkey(g, segs), i, 0, new Set()); } catch { ok = false; } return ok; }
+      : null,
+  });
   if (escapes) { return null; }
   // The field may already have been moved out earlier in this block (`let v = s.pairs;`). The value
   // it held belongs to the binding that took it, so freeing it here would free a live block.
@@ -2175,6 +2206,40 @@ const FIELD_DBG = process.env.RUU_DBG_FIELD === '1' ? (...a) => console.error('[
 // whose capture is declared inside a block expression drops its Vec free here and leaves 3.00 blocks
 // / 96.00 B per iteration behind.
 let CAP_FREE_DROPPED = 0;
+// DOES THE CALLEE AT THIS ARGUMENT KEEP THE POINTER? The question the bare-path checks below ask about
+// `f(x)` is the same one a field read hands over - `f(p.s)` passes the field's block by value - and the
+// answer comes from the callee, never from the argument's shape. Two proofs, the same two the rest of this
+// file uses: a builtin that keeps nothing AND does not resolve to a user function with a body (a user
+// function named `len` that stores its argument is not a read), or a callee whose own parameter is a
+// borrow that keeps nothing and replaces no aggregate field.
+function callKeepsNothingAtArg(g, call, i) {
+  const cp = call.callee;
+  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
+  const segs = cp.segments;
+  if (segs.length === 1 && KEEPS_NOTHING_STRING_BUILTINS.has(segs[0]) && !(g.fnByName?.get(segs[0])?.body)) return true;
+  try { return nonRetainingBorrowParam(g, qkey(g, segs), i, 0, new Set()) === true; } catch { return false; }
+}
+
+// CAN THE RETENTION WALK JUDGE THIS PARAMETER AT ALL? nonRetainingBorrowParam answers only for the types it
+// was built for - a string, a by-value string, a struct, a Vec - and returns false for everything else, the
+// same value it returns for a callee that was walked and found to STORE its argument. Those two are not the
+// same answer, and using the false as a veto makes every call with a field argument a refusal: measured, it
+// took decimal-field-store from its declared 1.00 block to 2.00 (the struct's field free refused because
+// `math::decimal_is_zero(r.amount)` cannot be judged), which is a declared leak made worse by a fix aimed at
+// a crash. So the veto fires only where the walk could actually have said yes.
+function retentionJudgedAtArg(g, call, i) {
+  const cp = call.callee;
+  if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
+  const segs = cp.segments;
+  if (segs.length === 1 && KEEPS_NOTHING_STRING_BUILTINS.has(segs[0]) && !(g.fnByName?.get(segs[0])?.body)) return true;
+  const sig = g.fnTypes?.get(qkey(g, segs));
+  const raw = sig?.params?.[segs.length > 1 ? i + 1 : i]?.ty;
+  const pty = raw && raw.k === 'ref' ? raw.inner : raw;
+  if (!pty) return false;
+  const tn = String(typeName(pty) ?? pty.name ?? '');
+  return tn === 'string' || tn === 'bytes' || pty.kind === 'struct' || pty.name === 'Vec';
+}
+
 function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
   let mentions = 0, allowed = 0, ok = true;
   let info = null;
@@ -2213,6 +2278,17 @@ function onlyFieldReadsOrDroppedArg(g, name, nodes, borrowCleared, tyName) {
         // A passthrough callee gives the block back unchanged and never frees the parameter, so the
         // $owned annotation on this argument is not a transfer the caller has to account for.
         if (isP(n.args[i]) && passthroughArg(g, n, i)) { mentions++; allowed++; took = true; continue; }
+        // A FIELD READ PASSED BY VALUE HANDS THE FIELD'S BLOCK OVER. Without this the generic recursion at
+        // the end of this branch walks the argument, meets `Field && isP(object)` and counts the handoff as a
+        // read that keeps nothing - which is how `keep(p.s)` freed the field at the block's end and printed
+        // k=[] where the interpreter printed k=[a1]. The allowance is the callee's own proof, so `len(p.s)`
+        // and `print(p.s)` still free while `keep(p.s)` vetoes: a veto is a leak, and a leak is the safe
+        // direction.
+        const fa = n.args[i];
+        if (fa && fa.type === 'Field' && rootsAtName(fa)) {
+          if (callKeepsNothingAtArg(g, n, i) || !retentionJudgedAtArg(g, n, i)) { mentions++; allowed++; took = true; continue; }
+          ok = false; return;
+        }
         const a = n.args[i];
         // A borrow of the local as an argument hands the pointer to the callee for the call's
         // duration only when the callee provably keeps nothing; then the scope-end free is safe.
@@ -3259,6 +3335,51 @@ function freshStringReturn(g, fnDecl, depth = 0) {
   return ok;
 }
 
+// DOES EVERY PATH OF THIS CALLEE HAND BACK A RESULT WHOSE PAYLOAD THE CALLEE BUILT? The table
+// FRESH_RESULT_RETURNS answers that for two stdlib callees and says in its own comment that it claims
+// nothing about the payload, so a user callee needs the body walk - and the walk already exists one
+// function up. This is freshStringReturn's traversal with the leaf test moved ONE LEVEL IN: every
+// return must be `core::ok(<expr>)`, and <expr> must be fresh. Same cycle set, same cache, same depth
+// cap, same refusals (extern, async, method, requires/ensures), same tail-as-a-return rule. Nothing
+// about the traversal is new; only what it accepts at the bottom.
+function freshResultPayloadReturn(g, fnDecl, depth = 0) {
+  if (!fnDecl || depth > 6) return false;
+  if (fnDecl.extern || fnDecl.isAsync || fnDecl.kind === 'method') return false;
+  if (!fnDecl.body || fnDecl.body.type !== 'Block') return false;
+  if ((fnDecl.requires ?? []).length || (fnDecl.ensures ?? []).length) return false;
+  g._frpBusy ??= new Set();
+  g._frpCache ??= new Map();
+  if (g._frpBusy.has(fnDecl)) return false; // a call cycle: not cleared, and not assumed either
+  if (g._frpCache.has(fnDecl)) return g._frpCache.get(fnDecl);
+  g._frpBusy.add(fnDecl);
+  const rets = [];
+  const seen = new Set();
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || seen.has(n)) return;
+    seen.add(n);
+    if (Array.isArray(n)) { for (const x of n) walk(x); return; }
+    if (n.type === 'Closure' || n.type === 'Fn') return; // a nested body's returns are its own
+    if (n.type === 'Return') { rets.push(n.value ?? null); return; }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
+      if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(fnDecl.body);
+  if (fnDecl.body.tail) rets.push(fnDecl.body.tail);
+  let ok = rets.length > 0;
+  for (const r of rets) {
+    let e = r;
+    while (e && (e.type === 'Paren' || e.type === 'Cast')) e = e.expr ?? e.value;
+    if (!e || e.type !== 'Call' || e.callee?.type !== 'Path' || !Array.isArray(e.callee.segments)
+      || e.callee.segments.join('::') !== 'core::ok' || (e.args ?? []).length !== 1) { ok = false; break; }
+    if (!freshStringValue(g, fnDecl, e.args[0], depth)) { ok = false; break; }
+  }
+  g._frpBusy.delete(fnDecl);
+  g._frpCache.set(fnDecl, ok);
+  return ok;
+}
+
 // One return value: does this expression hand the caller a block built here?
 // True when `fnDecl` is an extern "js" fn whose result is a string or a bytes. THE HOST BUILDS THAT
 // BLOCK IN THE PROGRAM'S OWN HEAP and keeps nothing: putStr and putBytes allocate with the program's
@@ -3320,17 +3441,25 @@ function freshStringValue(g, fnDecl, n, depth, exempt = null) {
     // append to itself or the return itself, and its only assignment must be those appends.
     const decls = [];
     const mentions = [];
+    let storeOfPlace = false, storeFresh = false;
     const seen = new Set();
-    const walk = (x, parent, key) => {
+    // NEST COUNTS THE CONTROL FLOW BETWEEN THE BODY AND THE MENTION. A store inside a loop or a
+    // branch MAY NOT RUN, so it cannot make the name fresh on the paths where it does not - and
+    // `var s = ""; for t in v { s = s + ... } return s;` is exactly that shape: with an empty Vec the
+    // loop never runs and the name still holds the static literal, so a freshness claim taken from the
+    // in-loop store is a claim about a path that did not happen. It cost a double free on both
+    // compiled backends when a caller freed the returned "" (test693's `show(top(base(), 0))`).
+    const walk = (x, parent, key, nest = 0) => {
       if (!x || typeof x !== 'object' || seen.has(x)) return;
       seen.add(x);
-      if (Array.isArray(x)) { for (const y of x) walk(y, x, null); return; }
+      if (Array.isArray(x)) { for (const y of x) walk(y, x, null, nest); return; }
       if (x.type === 'Closure' || x.type === 'Fn') return;
       if (x.type === 'Let' && x.name === name && !x.pattern) decls.push(x);
-      if (x.type === 'Path' && x.segments?.length === 1 && x.segments[0] === name) mentions.push({ parent, key, node: x });
+      if (x.type === 'Path' && x.segments?.length === 1 && x.segments[0] === name) mentions.push({ parent, key, node: x, nest });
+      const deeper = NESTING.has(x.type) ? nest + 1 : nest;
       for (const [k, v] of Object.entries(x)) {
         if (k === 'ty' || k === 'resolved' || k === 'loc' || k === 'line' || k === 'col') continue;
-        if (v && typeof v === 'object') walk(v, x, k);
+        if (v && typeof v === 'object') walk(v, x, k, deeper);
       }
     };
     // A CALLER WITH NO FUNCTION TO ASK ABOUT gets "no": the answer is a fact about a body, and a null
@@ -3358,8 +3487,33 @@ function freshStringValue(g, fnDecl, n, depth, exempt = null) {
       if (p.type === 'Assign' && m.key === 'target' && (p.op === '+=' || (p.op === '='
         && p.value?.type === 'Binary' && p.value.op === '+' && p.value.left?.type === 'Path'
         && p.value.left.segments?.length === 1 && p.value.left.segments[0] === name))) continue;
+      // A STORE OF A VALUE THIS BODY BUILT IS THE NAME'S NEW BLOCK. `s = "v=" + to_string(i)` mentions
+      // `s` nowhere in its value, so the self-append clause above did not cover it, and the freshness
+      // proof said no - which made a callee that returns such a name not fresh, which made the
+      // caller's store not own the block it received: one block a call leaked on the caller-side
+      // fixture (100,007 live at n=100,000 and 200,007 at n=200,000) with the printed value right.
+      if (p.type === 'Assign' && m.key === 'target' && p.op === '=' && freshStringValue(g, fnDecl, p.value, depth)) { if (m.nest === 0) storeFresh = true; continue; }
+      // A STORE OF A PLACE, WHEN THE STORE PATH COPIES IT. The emitter copies a live place into a
+      // string slot it owns (ownFlag = 1), so after `kept = xs[0]` the name holds a block this body
+      // built - and until this clause the freshness proof said no, which made the CALLEE's return
+      // not fresh, which made the CALLER's store not own the block it received, which leaked exactly
+      // one block per pass on examples/leak/local_store_after_clear.ruu (1.00 block / 4.00 B a call
+      // with the printed value already right). The claim is not free: it is admitted only when the
+      // ownership proof passes for this name, which is the same predicate that decides whether the
+      // store copies at all, so no shape can be called fresh without the copy having happened.
+      if (p.type === 'Assign' && m.key === 'target' && p.op === '=' && livePlaceRoot(p.value)) {
+        const ownEsc = { value: false };
+        if (!onlyOwnStoresAndPlainReads(name, fnDecl.body, true, ownEsc)) return false;
+        if (m.nest === 0) storeOfPlace = true;
+        continue;
+      }
       return false;
     }
+    // The initialiser decides, unless a store of a place replaced it - the copy that store made is
+    // what the name holds, and it was built here whatever the initialiser was.
+    // EVERY store into the name was a block this body built - a fresh value, or a place the store
+    // path copied - so what the name holds now was built here, whatever its initialiser was.
+    if (storeOfPlace || storeFresh) return true;
     return freshStringValue(g, fnDecl, decls[0].init, depth);
   }
   return false;
@@ -3679,12 +3833,30 @@ function stringParamNotKept(g, fnDecl, name) {
     if (n.type === 'Closure' || n.type === 'Fn') { ok = false; return; }
     if (n.type === 'Return') { if (isP(n.value)) { ok = false; return; } walk(n.value); return; }
     if (n.type === 'Borrow') { ok = false; return; }
+    // A READ-ONLY NATIVE IS A PLAIN READ, NOT A TRANSFER. `string::char_len(s)` reads the bytes and
+    // returns a number, so the callee does not keep the block - but the walk below denied at the bare
+    // mention of the parameter, so the callee was judged a KEEPER, the caller handed ownership over at
+    // :9812, and the callee had no rule that frees a string parameter: one 32 B block per call,
+    // nothing freed, borrow and by-value identical (todo-01MB8GAC2K5VQM95C92EDFB5BC). Counting the
+    // read as a read makes the parameter a BORROW parameter instead, so the CALLER keeps ownership and
+    // frees it - the rule that already works everywhere else, and NO NEW FREE anywhere.
+    // The list is STRING_VALUE_READS, the same set onlyPlainReads consults for a local, so the two
+    // sides of the question cannot drift apart. Anything not in it still denies: a native whose
+    // retention is unknown keeps the conservative answer.
+    if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && Array.isArray(n.callee.segments)
+        && STRING_VALUE_READS.has(n.callee.segments.join('::')) && Array.isArray(n.args)
+        && n.args.length === 1 && isP(n.args[0])) return;
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 && Array.isArray(n.args)) {
       const cn = n.callee.segments[0];
       const sig = g.fnTypes?.get(cn);
       n.args.forEach((a, i) => {
         if (!isP(a)) return;
-        if (cn === 'print' || cn === 'len') return;
+        // A NAME IS NOT A BUILTIN. The guard is the one at :1542, and it is here for the same measured
+        // reason: a USER function named `len` that stores its argument was read as a read that keeps
+        // nothing, so the parameter was judged a borrow, the caller freed the argument at its block's
+        // end, and the stored pointer dangled - llvm printed `k=[k=[k=[k]` where the interpreter printed
+        // `k=[a1]`. Only the name that does not resolve to a user function with a body is the builtin.
+        if (KEEPS_NOTHING_STRING_BUILTINS.has(cn) && !(g.fnByName?.get(cn)?.body)) return;
         if (!(sig && sig.borrowParams && sig.borrowParams.has(i))) ok = false;
       });
       for (const [k, v] of Object.entries(n)) {
@@ -4208,6 +4380,31 @@ function onlyResultReads(name, nodes) {
 // temporary: the block was allocated for this expression alone.
 function isResultTyName(t) { return /^Result</.test(String(typeName(t) ?? t?.name ?? '')); }
 
+// DOES AN ARM BINDING HAND ITS BLOCK OUT OF THE ARM? A payload the callee built is the arm's to free
+// only when nothing in the arm can keep it: a return, a store into anything, a borrow, a closure that
+// captures it, or a call that keeps its argument all refuse. Reading it is not an escape - but only a
+// read the CALLEE does not keep, and that is not a question this walk answers on its own: `len(s)` is a
+// bare mention as a call argument, so the allowance below is exactly the guard the string-parameter
+// rule uses at :1542 - the name is one of the builtins that keep nothing AND it does not resolve to a
+// user function with a body. Without the second half, a user function named `len` that stores its
+// argument would be read as a read here and this rule would free a block that function kept. That is a
+// live use-after-free on another row, and this rule's correctness rests on the same guard.
+//
+// FORKED, DELIBERATELY, from the walk inside fieldVecStorePlan (:437) rather than extracted from it:
+// that rule has a measured row behind it and this patch must not be able to move it. Two copies is a
+// debt, and the extraction is owed as its own patch with fieldVecStorePlan's row as the control.
+function armPayloadEscapes(g, name, nodes) {
+  return localEscapesBlock(g, name, [nodes], {
+    // A call argument may mention the payload only when the callee is a builtin that keeps nothing AND
+    // the name does not resolve to a user function with a body. Without the second half, a user function
+    // named `len` that stores its argument would be read as a read here and this rule would free a block
+    // that function kept - a live use-after-free on another row.
+    allowArg: (segs) => segs.length === 1 && KEEPS_NOTHING_STRING_BUILTINS.has(segs[0])
+      && !(g.fnByName?.get(segs[0])?.body),
+    refuseClosures: true,
+  });
+}
+
 function isFreshResultCall(g, n, depth = 0) {
   if (!n || n.type !== 'Call' || depth > 6) return false;
   if (!isResultTyName(n.ty)) return false;
@@ -4215,6 +4412,13 @@ function isFreshResultCall(g, n, depth = 0) {
   if (!cp || cp.type !== 'Path' || !Array.isArray(cp.segments)) return false;
   if (cp.segments.length === 2 && cp.segments[0] === 'Result'
       && (cp.segments[1] === 'Ok' || cp.segments[1] === 'Err')) return true;
+  // `core::ok(x)` / `core::err(x)` are the same constructor one layer down: the IR for
+  // `return core::ok(to_string(n))` is a `ruu_rt_alloc(16)` with the tag at +0 and the payload at +8,
+  // so the block is built by the call exactly as `Result::Ok` builds it. Without this the predicate
+  // answers false for EVERY user callee - resultReturnsFresh walks a return of `core::ok(...)` and
+  // finds neither form - and matchGen's freeScrut never fires on `match mk(i)`.
+  if (cp.segments.length === 2 && cp.segments[0] === 'core'
+      && (cp.segments[1] === 'ok' || cp.segments[1] === 'err')) return true;
   const key = cp.segments.join('::');
   const nat = STD_NATIVES[key];
   if (nat) return FRESH_RESULT_NATIVES.has(nat.c);
@@ -4263,6 +4467,10 @@ const STRING_VALUE_READS = new Set(['string::byte_len', 'string::char_len', 'bin
 // cannot return a pointer into it. Used by onlyPlainReads, so a binding whose only use is one of
 // these is still the block's owner at the end of its block.
 const TAG_PREDICATES = new Set(['core::is_ok', 'core::is_err', 'core::is_none']);
+
+// THE NODES WHOSE BODY MAY NOT RUN. A store under one of these cannot establish what a name holds on
+// the path that skips it, so a freshness claim may not be taken from it.
+const NESTING = new Set(['While', 'For', 'Loop', 'If', 'Match']);
 
 function onlyPlainReads(name, nodes, argOk = null) {
   let mentions = 0, allowed = 0, ok = true;
@@ -4342,7 +4550,15 @@ function onlyPlainReads(name, nodes, argOk = null) {
 // mention of the name and allows only the reads, so an assignment target - which is a write, not a
 // read of the value being replaced - makes it fail for every reassigned local. Here the store's
 // target counts as allowed, and the value being stored is walked on its own.
-function onlyOwnStoresAndPlainReads(name, nodes) {
+// TWO KINDS OF MENTION, AND THEY NEED TWO DIFFERENT ANSWERS. A single-part interpolation
+// ("kept=[{last}]") RENDERS the string and keeps no pointer, so it is a plain read and the slot keeps
+// ownership. A `return name` is an ESCAPE: the block leaves the frame, so the slot must TRANSFER it
+// rather than free it where the binding dies - and a widening that admits both as "harmless reads"
+// and then frees on both hands the caller a block the callee has just released, which is the very
+// use-after-free this row exists to close, moved one frame up. So `allowReturn` admits the escape and
+// `escaped` reports it, and the caller decides: an escaping slot owns what it holds between stores
+// and gives the last value away instead of freeing it (varOwnStringEnd = false).
+function onlyOwnStoresAndPlainReads(name, nodes, allowReturn = false, escaped = null) {
   let mentions = 0, allowed = 0, ok = true;
   const seen = new Set();
   const isS = (n) => n && n.type === 'Path' && n.segments && n.segments.length === 1 && n.segments[0] === name;
@@ -4358,13 +4574,19 @@ function onlyOwnStoresAndPlainReads(name, nodes) {
     // that value is walked here, so `return s` is an unallowed mention and refuses. The blanket deny
     // list exists because those constructs can carry a value out without naming it; a return names
     // what it carries, and break/continue carry nothing.
-    if (n.type === 'Return') { walk(n.value); return; }
+    if (n.type === 'Return') {
+      if (isS(n.value)) { mentions++; if (allowReturn) { allowed++; if (escaped) escaped.value = true; } return; }
+      walk(n.value); return;
+    }
     if (n.type === 'Break' || n.type === 'Continue') return;
     if (FREE_DENY.has(n.type)) { ok = false; return; }
     if (n.type === 'Call' && n.callee && n.callee.type === 'Path' && n.callee.segments && n.callee.segments.length === 1 &&
         (n.callee.segments[0] === 'print' || n.callee.segments[0] === 'len') && n.args && n.args.length === 1 && isS(n.args[0])) allowed++;
     else if (n.type === 'Binary' && (CMP_OPS.has(n.op) || n.op === '+')) { if (isS(n.left)) allowed++; if (isS(n.right)) allowed++; }
-    else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 2) {
+    // ONE part is a read like any other: the interpolation renders the value through to_string and
+    // keeps no pointer to it. The >= 2 threshold refused `"kept=[{last}]"`, and that refusal is what
+    // kept a reassigned `last` from owning what it holds, so every pass leaked the value it replaced.
+    else if (n.type === 'Interp' && Array.isArray(n.parts) && n.parts.filter((p) => !(p.kind === 'text' && p.value === '')).length >= 1) {
       for (const p of n.parts) if (p.kind !== 'text' && isS(p.expr)) allowed++;
     }
     for (const [k, v] of Object.entries(n)) {
@@ -4915,6 +5137,7 @@ const STD_NATIVES = {
   'testing::eq_bool': { c: 'ruu_std_testing_eq_bool', args: ['bool', 'bool', 'ptr'], ret: 'ptr' },
   'testing::eq_bytes': { c: 'ruu_std_testing_eq_bytes', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr' },
   'testing::eq_decimal': { c: 'ruu_std_testing_eq_decimal', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr' },
+  'testing::json_free': { c: 'ruu_std_json_free', args: ['ptr'], ret: 'void' },
   '$testing_ok': { c: 'ruu_std_testing_ok', args: [], ret: 'ptr' },
   '$testing_fail': { c: 'ruu_std_testing_fail3', args: ['ptr', 'ptr', 'ptr'], ret: 'ptr' },
   '$testing_show_str': { c: 'ruu_std_testing_show_str', args: ['ptr'], ret: 'ptr' },
@@ -10042,9 +10265,20 @@ class FnGen {
         // plainly, so no other binding can hold the block this one owns. The emitter still checks
         // per store that the value being stored is one this block built; a store of anything else
         // drops the permission rather than freeing a block somebody else may hold.
-        if (typeName(vty) === 'string' && onlyOwnStoresAndPlainReads(st.name, tail ? [rest, tail] : rest)) {
-          st.varOwnString = true;
-          st.varOwnStringEnd = true; // the last value it holds is freed where the binding dies
+        if (typeName(vty) === 'string') {
+          const ownScope = tail ? [rest, tail] : rest;
+          const esc = { value: false };
+          if (onlyOwnStoresAndPlainReads(st.name, ownScope)) {
+            st.varOwnString = true;
+            st.varOwnStringEnd = true; // the last value it holds is freed where the binding dies
+          } else if (onlyOwnStoresAndPlainReads(st.name, ownScope, true, esc) && esc.value) {
+            // THE NAME ESCAPES THROUGH A RETURN, so the last value it holds is the CALLER's: the slot
+            // owns what it holds between stores (each store may free what it replaced) but must not
+            // free at death, or the caller reads a freed block. A transfer, not a free - the same
+            // split the Vec rule makes with its allowReturn, and for the same reason.
+            st.varOwnString = true;
+            st.varOwnStringEnd = false;
+          }
         }
         // The Vec sibling of the string rule above, and the shape compiler/stdruu/ttf.ruu:1263
         // dict_operands has: `var out = Vec::new(); var ops = Vec::new(); out = ops;
@@ -10864,7 +11098,14 @@ class FnGen {
           // A value a block, a branch or a cloned callee handed over is already this binding's. The
           // mark is only ever set where the value really owns its blocks (a deep clone, a last-use
           // read of a local that owns one, an if whose branches both do), so taking it is a move.
-          const takesOwned = !!v0.ownsClone;
+          // A VALUE THIS EXPRESSION BUILT IS TAKEN, NOT CLONED. `v0.fresh` is the emitter's own mark that
+          // the initialiser allocated the block (the Try emitter sets it when the callee's body walk
+          // proves it built the payload), so cloning here would orphan the block it just built - the
+          // same defect the freshStructCall and clonedCall arms above exist for, one kind of value
+          // further on. Measured before this line: a `?`-bound string read 2.00 blocks an iteration
+          // while the direct form read flat, because the clone made `v.text !== v0.text` and
+          // v.freshLet false, so the block-end free was never armed.
+          const takesOwned = !!v0.ownsClone || !!v0.fresh;
           v = (this.movedFieldLets?.has(s) || this.elemBorrowLets?.has(s)) ? v0
             : (freshStructCall || clonedCall || takesOwned ? v0 : this.maybeClone(v0));
           if (s.varOwnFields) v.varOwnFields = s.varOwnFields;
@@ -10875,6 +11116,7 @@ class FnGen {
           const declTy = s.ty ? this.g.resolveSyntax(s.ty, this.subst) : null;
           if (declTy) v = this.coerceForTarget(v, declTy, s.init);
           // the very pointer the initializer allocated, untouched by clone or coercion
+          if (process.env.RUU_LDBG && s.init?.type === 'Try') process.stderr.write(`LDBG ${s.name} v0.fresh=${!!v0.fresh} sameText=${v.text === v0.text} lty=${v.lty} takesOwned=${takesOwned}\n`);
           v.freshLet = !!v0.fresh && v.text === v0.text && v.lty === 'ptr';
           v.freshVecLet = (v.text === v0.text || (!!v0.aliased && isVecTy(v0.ty) && v.text !== v0.text)) && v.lty === 'ptr';
         } else {
@@ -11271,7 +11513,16 @@ class FnGen {
       if (!arr.ty || arr.ty.k !== 'array') throw new UnsupportedByBackend('llvm', s.iter, 'for over this value is not in the llvm backend yet');
       const elTy = arr.ty.elem;
       const lty = this.g.ltyChecked(elTy, s, 'the array element');
-      const len = Number(arr.ty.len);
+      // A window's length is a value, not a type fact: reading it out of the type gives 0, so the
+      // loop's first test was `icmp ult i64 %iv, 0`, the body never ran, and `for x in xs` over a
+      // `[int64]` parameter returned the initial value on this backend while the interpreter and js
+      // returned the sum. The length is in the frame as %n_<param>, the same fact checkedIndex uses
+      // one arm over. A window that is not a parameter has no length here and is refused, as before.
+      const winLen = this.windowLenOf(s.iter);
+      if (winLen === null && (arr.ty.len === null || arr.ty.len === undefined)) {
+        throw new UnsupportedByBackend('llvm', s.iter, 'for over a window that is not a parameter of this function is not in the llvm backend yet');
+      }
+      const len = winLen ?? `${Number(arr.ty.len)}`;
       // Same rule as the Vec loop below: a body that can write to the array walks a copy.
       let snappedArr = false;
       if (!(s.iter.type === 'Path' && s.iter.segments.length === 1 && !mentionsName(s.iter.segments[0], s.body) && this.iterIsPrivateLocal(s.iter.segments[0]))) {
@@ -11539,6 +11790,10 @@ class FnGen {
   windowArgLen(arg, where) {
     const t = arg && arg.ty;
     if (t && t.k === 'array' && t.len !== null && t.len !== undefined) return String(Number(t.len));
+    // `&mut b` on a fixed array: the reference's type is what carries the length, and the array it
+    // points at is the same N-element block a shared window would be. Without this the call was
+    // refused with a message that lists arrays as acceptable while rejecting one.
+    if (t && t.k === 'ref' && t.inner && t.inner.k === 'array' && t.inner.len !== null && t.inner.len !== undefined) return String(Number(t.inner.len));
     const pass = this.windowLenOf(arg);
     if (pass) return pass;
     // A STRING WINDOW IS FREE HERE: a Ruu string is a NUL-terminated char pointer, so the buffer is
@@ -11785,6 +12040,18 @@ class FnGen {
           if (handoff) {
             this.ins(`  store i32 1, ptr ${slot.ownFlag}`);        // the destination takes it
             this.ins(`  store i32 0, ptr ${srcSlot.ownFlag}`);     // the source gives it up
+          } else if (slot.varOwnString && typeName(p.ty) === 'string' && livePlaceRoot(value)) {
+            // THE PLACE STORED INTO A LOCAL THIS BLOCK OWNS. A local destination HAS a depth, so the
+            // rule above asks diesBefore and answers by declaration order - but a place read out of a
+            // container dies when the container is MUTATED, and no depth comparison sees a clear().
+            // `kept = xs[0]` therefore stored the element's own pointer and `xs.clear()` freed the
+            // block under it: examples/leak/local_store_after_clear.ruu printed garbage on llvm at
+            // rc=0 with 0 ruu_rt_str_dup in the IR where the interpreter printed kept=[v=9], and the
+            // live counter read FLAT because the block really was freed. The store copies, and the
+            // copy is this slot's: ownFlag says so, so the next store frees what it replaced and the
+            // binding's death frees the last value (or hands it out, when the name escaped).
+            v = this.strDup(v);
+            this.ins(`  store i32 1, ptr ${slot.ownFlag}`);
           } else if (slot.varOwnString && this.diesBefore(value, slot)) {
             // THE BORROW THAT OUTLIVES ITS CONTAINER. `kept = xs[0].s` loaded the element's own
             // block and stored the pointer with the slot not owning it, so the Vec's teardown freed
@@ -11800,7 +12067,15 @@ class FnGen {
             // header this expression built and carries no mark, so the Vec proof is the predicate
             // that recognises it. A store of anything else leaves the slot not owning what it now
             // holds, and then nothing frees it.
-            const storeOwned = slot.varOwnVec ? (isFreshVecInit(value) || valueFresh) : valueFresh;
+            // A CALL THAT HANDS BACK A STRING IT BUILT IS A VALUE THIS BLOCK OWNS, the same question
+            // freshStringValue asks one level down. Without it the flag said "not owned" for every
+            // `last = build(i)` and the replaced value was never freed: the local-half fixture leaked
+            // exactly one 4-byte block per pass (1.00 block / 4.00 B a call) with the answer already
+            // right, which is the leak a copy without ownership buys.
+            const callFreshStr = !valueFresh && value?.type === 'Call' && value.callee?.type === 'Path'
+              && Array.isArray(value.callee.segments) && value.callee.segments.length === 1
+              && !!freshStringReturn(this.g, this.g.fnByName?.get(qkey(this.g, value.callee.segments)));
+            const storeOwned = slot.varOwnVec ? (isFreshVecInit(value) || valueFresh) : (valueFresh || callFreshStr);
             this.ins(`  store i32 ${storeOwned ? 1 : 0}, ptr ${slot.ownFlag}`);
           }
         }
@@ -12133,7 +12408,21 @@ class FnGen {
       this.patMatch(p, scrut, nextB, recs);
       const saved = this.scope;
       this.scope = new Map(saved);
-      for (const r of recs) { if (scrut.owned) r.v.owned = true; this.bindLocal(r.name, this.maybeClone(r.v)); }
+      // THE PAYLOAD THIS ARM ALONE OWNS. The scrutinee is a call that builds its Result (freeScrut) and
+      // the callee's own body walk says the payload is built by it too. Only then is the binding the
+      // block's owner - and only when the arm cannot hand it out, because a payload that escapes is the
+      // caller's and freeing it here would be a use-after-free, which is strictly worse than the leak.
+      const scrutFn = m.scrutinee?.type === 'Call' && m.scrutinee.callee?.type === 'Path'
+        && m.scrutinee.callee.segments?.length === 1 ? this.g.fnByName?.get(m.scrutinee.callee.segments[0]) : null;
+      const ownedPayload = (freeScrut && scrutFn && recs.length === 1
+        && freshResultPayloadReturn(this.g, scrutFn)
+        && !armPayloadEscapes(this.g, recs[0].name, arm.body)) ? recs[0].name : null;
+      for (const r of recs) {
+        if (scrut.owned) r.v.owned = true;
+        // A fresh payload is TAKEN rather than copied, exactly as a fresh initialiser is at the Let.
+        if (r.name === ownedPayload) r.v.fresh = true;
+        this.bindLocal(r.name, this.maybeClone(r.v));
+      }
       if (arm.guard) {
         const g = this.expr(arm.guard);
         this.ins(`  br i1 ${this.asBool(g, arm.guard)}, label %${bodyB}, label %${nextB}`);
@@ -12142,7 +12431,16 @@ class FnGen {
         this.br(bodyB);
       }
       this.startBlock(bodyB);
+      // THE FREE IS PUSHED HERE AND NOT WHERE THE BINDING IS DECLARED. this.frees() is a per-block stack,
+      // and the binding is stored in the pattern-test block, which branches straight into this one - a
+      // push there would emit the free at the end of the pattern-test block, immediately after the store
+      // and BEFORE the arm reads it. Pushed here, the block-end flush frees it at the arm's end and
+      // emitExitFrees covers a return from inside the arm.
+      const armFreeMark = this.frees().length;
+      if (ownedPayload) this.frees().push({ name: ownedPayload });
       this.armBody(arm, slot, resultLty, asValue, m.ty);
+      if (this.terminated) this.frees().length = armFreeMark;
+      else this.flushFrees(armFreeMark);
       this.scope = saved;
       if (!this.terminated) this.br(endB);
       this.startBlock(nextB);
@@ -12762,13 +13060,36 @@ FnGen.prototype.exprInner = function (e) {
         const r = this.reg();
         this.ins(`  ${r} = load ${lty}, ptr ${addr}`);
         // The wrapper has done its job once the payload is read. It is freed only when it is provably
-        // this call's own block (fresh); a wrapper that came from somewhere else belongs to its owner.
-        if (v.fresh) this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
+        // this call's own block; a wrapper that came from somewhere else belongs to its owner.
+        // THE SAME PREDICATE THE MATCH PATH USES, and the reason the two paths disagreed: matchGen asks
+        // isFreshResultCall about its scrutinee directly, while this site asked `v.fresh`, which the Call
+        // emitter never sets for a Result call - so a `?` over `parse_ok(1)` freed nothing while a `match
+        // parse_ok(1)` freed the same block. That is one hole at two sites, and the test at
+        // tests/leak_ownership_interaction.test.js:127 is what caught the asymmetry: the `?` form may
+        // never be charged more than the same Result unwrapped by hand.
+        const wrapperOwned = !!v.fresh || isFreshResultCall(this.g, e.operand) === true;
+        if (wrapperOwned) this.ins(`  call void @ruu_rt_free(ptr ${v.text})`);
         this.br(joinB);
         this.startBlock(joinB);
         const out = new V(lty, r, typeName(pt), pt);
-        // The payload came out of a block this call built, so it is the binding's to free.
-        out.fresh = !!v.fresh;
+        // A `?` OVER A CALL WHOSE CALLEE BUILT THE PAYLOAD hands back a FRESH payload, and that is the
+        // only case in which this expression owns what it yields. The callee is asked through the body
+        // walk, not through a name: freshResultReturn is a two-row table of stdlib callees whose own
+        // comment says it claims nothing about the payload. When the walk cannot prove it, the payload
+        // stays non-fresh and nothing frees it - the direction that leaks, not the one that frees a
+        // block the callee still owns.
+        let payloadBuilt = false;
+        if (e.operand?.type === 'Call' && e.operand.callee?.type === 'Path' && Array.isArray(e.operand.callee.segments)
+          && e.operand.callee.segments.length === 1) {
+          const fn = this.g.fnByName?.get(e.operand.callee.segments[0]);
+          payloadBuilt = !!(fn && freshResultPayloadReturn(this.g, fn));
+        }
+        // The payload came out of a block this call built, so it is the binding's to free - and "this
+        // call built it" is the CALLEE'S BODY WALK, not the wrapper's freshness. The wrapper and the
+        // payload are two blocks: freshResultReturn (:3876) answers for the wrapper from a two-row
+        // table of stdlib callees and says in its own comment that it claims nothing about the payload,
+        // so on `v.fresh` alone a user callee's payload was never owned and never freed.
+        out.fresh = !!v.fresh || payloadBuilt;
         return out;
       }
       if (!v.ty || v.ty.k !== 'opt' || v.lty !== 'ptr') throw new UnsupportedByBackend('llvm', e, '? on this value is not in the llvm backend yet');
@@ -13938,7 +14259,7 @@ FnGen.prototype.concurrentOp = function (e, op) {
 FnGen.prototype.concurrentCall = function (e) {
   const op = e.callee.segments.length === 2 ? e.callee.segments[1] : '';
   if (this.g.wasm || this.g.noThreads) throw new UnsupportedByBackend('llvm', e, `concurrent::${op || e.callee.segments.join('::')} needs native threads: the wasm target refuses it (the native llvm targets, including Windows and Android, have it, as does the js backend)`);
-  if (CONC_OPS[op] === undefined && op !== 'spawn_int64' && op !== 'spawn_vec_int64' && op !== 'join_int64') throw new UnsupportedByBackend('llvm', e, `concurrent::${e.callee.segments.slice(1).join('::')} is not in the llvm backend yet (native threads cover spawn_int64, join_int64, int64, string and bytes channels, atomics and mutexes; the structured async task extension is refused)`);
+  if (CONC_OPS[op] === undefined && op !== 'spawn_int64' && op !== 'spawn_vec_int64' && op !== 'spawn_owned' && op !== 'join_int64') throw new UnsupportedByBackend('llvm', e, `concurrent::${e.callee.segments.slice(1).join('::')} is not in the llvm backend yet (native threads cover spawn_int64, join_int64, int64, string and bytes channels, atomics and mutexes; the structured async task extension is refused)`);
   // NOT YET, not never. The language has decided the meaning: a module var is a per-worker copy
   // (REFERENCE.md, module variables and workers). The js backend and the interpreter give a worker
   // its own copy by running the module initializers again in the new worker; the native-thread
@@ -13946,6 +14267,28 @@ FnGen.prototype.concurrentCall = function (e) {
   // explaining a future the language has decided against.
   if (this.g.globalVars.size) throw new UnsupportedByBackend('llvm', e, 'concurrent workers are refused in a program with module-level variables for now: a module var is a per-worker copy, and the native-thread lowering that would give a worker its own copy is not written yet');
   if (CONC_OPS[op] !== undefined) return this.concurrentOp(e, op);
+  if (op === 'spawn_owned') {
+    // A WORKER THAT CARRIES AN OWNED VALUE, and the copy is the whole point: native threads share an
+    // address space, so a block handed straight to a worker would be the parent's, and a push inside
+    // the worker would change the parent's value. The type's own deep clone - the one core::clone
+    // uses - gives the worker its own value, and the worker's frame frees it as it does for any
+    // by-value value. A number is not carried here: spawn_int64 exists for that.
+    const w = e.args[0];
+    const sig = w && w.type === 'Path' && w.segments.length === 1 ? this.g.fnTypes.get(w.segments[0]) : null;
+    if (!sig || sig.cabi || sig.params.length !== 1 || sig.ret.lty !== 'i64' || this.scope.has(w.segments[0])) {
+      throw new UnsupportedByBackend('llvm', e, 'spawn_owned on the llvm backend takes a top-level fn(T) -> int64');
+    }
+    let v = this.expr(e.args[1]);
+    while (v.ty?.k === 'ref') v = this.derefV(v, e.args[1]);
+    if (v.ty && (isAggType(v.ty) || v.ty.k === 'opt')) {
+      const cp = this.reg();
+      this.ins(`  ${cp} = call ptr @${this.g.at(e, () => this.g.cloneName(v.ty, true))}(ptr ${v.text})`);
+      const r = this.reg();
+      this.ins(`  ${r} = call ptr @ruu_rt_spawn_ptr(ptr @${sig.name}, ptr ${cp}, i32 0)`);
+      return new V('ptr', r, typeName(e.ty), e.ty);
+    }
+    throw new UnsupportedByBackend('llvm', e, 'spawn_owned on the llvm backend carries a struct or an optional; a number goes through spawn_int64');
+  }
   if (op === 'spawn_vec_int64') {
     // A WORKER THAT CARRIES OWNED DATA, and the copy is the whole point: native threads share an
     // address space, so a Vec pointer handed straight to a worker would be the parent's buffer and a
@@ -14366,6 +14709,12 @@ FnGen.prototype.call = function (e) {
       else if (isVecTy(v.ty)) v = this.vecAsWindow(v);
       // A `&mut Vec<T>` argument to a `&mut [T]` parameter: the callee gets the buffer, so a write
       // through the window lands in the caller's Vec.
+      // A `&mut [T; N]` argument: the same dereference, and the block the local points at is the
+      // buffer. The Vec case below loads the data pointer out of the header; a fixed array IS the
+      // block, so one dereference is the whole of it.
+      else if (p.ty.k === 'ref' && v.ty && v.ty.k === 'ref' && v.ty.inner && v.ty.inner.k === 'array') {
+        v = this.derefV(v, e.args[i]);
+      }
       else if (p.ty.k === 'ref' && v.ty && v.ty.k === 'ref' && isVecTy(v.ty.inner)) {
         // Dereference first: `&mut v` is a pointer to the local, and the Vec header is what it points at.
         const hdr = this.derefV(v, e.args[i]);
@@ -19360,6 +19709,7 @@ static char* js_number(JsP* p) {
     int64_t w; memcpy(&w, &f, 8);
     char* v = js_new(3, w);
     if (js_keep_raw(raw, len, f)) { int64_t rp = (int64_t)(intptr_t)raw; memcpy(v + 16, &rp, 8); }
+    else free(raw); /* kept: the value owns it and frees it; not kept: nothing else ever will */
     return v;
   }
   // an integer: fits int64 or is refused
@@ -19370,7 +19720,40 @@ static char* js_number(JsP* p) {
   int fits = neg ? u <= ((unsigned __int128)1 << 63) : u <= (((unsigned __int128)1 << 63) - 1);
   if (!fits) return js_fail(p, "integer does not fit in int64");
   int64_t iv = neg ? (int64_t)(0 - (uint64_t)u) : (int64_t)u;
+  free(raw); /* the source text of a number is a copy the value never keeps */
   return js_new(2, iv);
+}
+/* THE INVERSE OF js_value, AND IT MUST STAY ITS INVERSE. js_value builds exactly four shapes that own
+   memory, and this walks the same four: tag 5 (array) is a 24-byte value block whose word 1 points at
+   an 8-byte struct block holding ONE vec of item pointers; tag 6 (object) is the same value block
+   pointing at a 16-byte struct block holding TWO vecs, keys then vals; tag 4 (string) keeps a
+   dup'd C string in word 1; tag 3 (float) keeps the source text in word 2 when js_keep_raw said the
+   double would not print back digit for digit (dup_range's copy, or ruu_rt_dec_to_string's for
+   json::decimal). Tags 0, 1 and 2 (null, bool, int) own nothing below their value block. Every block
+   here came from ruu_rt_alloc or malloc and goes back with free, which is what ruu_rt_free is.
+   A shape added to js_value without an arm here is a leak; an arm here that frees something js_value
+   does not build is a use-after-free. The two functions change together or not at all. */
+void ruu_std_json_free(char* v) {
+  if (!v) return;
+  int64_t tag; memcpy(&tag, v, 8);
+  if (tag == 5) {
+    char* st = js_ptr(v, 1);
+    char* items = js_ptr(st, 0);
+    for (int64_t i = 0, n = vec_len_of(items); i < n; i++) { char* e; memcpy(&e, vec_data(items) + i * 8, 8); ruu_std_json_free(e); }
+    ruu_rt_vec_free(items); free(st);
+  } else if (tag == 6) {
+    char* st = js_ptr(v, 1);
+    char* keys = js_ptr(st, 0); char* vals = js_ptr(st, 1);
+    for (int64_t i = 0, n = vec_len_of(keys); i < n; i++) { char* k; memcpy(&k, vec_data(keys) + i * 8, 8); free(k); }
+    for (int64_t i = 0, n = vec_len_of(vals); i < n; i++) { char* e; memcpy(&e, vec_data(vals) + i * 8, 8); ruu_std_json_free(e); }
+    ruu_rt_vec_free(keys); ruu_rt_vec_free(vals); free(st);
+  } else if (tag == 4) {
+    free(js_ptr(v, 1));
+  } else if (tag == 3) {
+    char* raw = js_ptr(v, 2);
+    if (raw) free(raw);
+  }
+  free(v);
 }
 // json::decimal: a float whose hidden third word is the decimal's exact text, so it prints
 // back digit for digit; the double beside it is that text read with strtod, as Number() does.

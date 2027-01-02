@@ -328,7 +328,7 @@ for (const b of BACKENDS) {
       answerWrong = !exactErr && answerActual !== answerExpected;
       if (answerWrong) answerWhy = `the fixture printed "${answerActual}" at n=${rowN}, and the row declares "${answerExpected}"`;
     }
-    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, allocsPer, ran, tail, answerExpected, answerActual, answerWrong, answerWhy });
+    rows.push({ backend: b.name, ...s, instrument, rowN, exactLive, exactLoad, peakN: a, peak2N: c, perIter, blocksPer, bytesPer, exactDeltaBlocks, exactDeltaBytes, boundedBytes, boundedAt, exactErr, baselineBlocks, allocsPer, ran, tail, knownDefect: s.knownDefect || null, answerExpected, answerActual, answerWrong, answerWhy });
   }
 }
 
@@ -505,7 +505,13 @@ const refused = rows.filter((r) => r.backend === 'llvm' && !r.error && r.exactEr
 // total, a freed row that is not zero, a wrong answer, a row this file has no name for. The buckets
 // do not suppress each other: a breach and a vacuous row in one run are one of each.
 const GREEN_VERDICT = /^(zero\b|bounded, declared|leak, declared|retained, declared|upper bound)/;
-const accounted = new Set([...vacuous, ...refused, ...didNotRun]);
+// A KNOWN DEFECT IS ACCOUNTED, NOT RED. The row says so itself (knownDefect in the table) and the
+// shared judge decides in both directions: reported while the defect is open, a red the moment the
+// answer it declares is the answer it prints, because a fix that lands without removing the
+// declaration would leave the table claiming a defect that no longer exists.
+const KNOWN_DEFECT_VERDICT = /^KNOWN DEFECT/;
+const knownDefects = native.filter((r) => KNOWN_DEFECT_VERDICT.test(String(r.verdict || '')));
+const accounted = new Set([...vacuous, ...refused, ...didNotRun, ...knownDefects]);
 // A ROW WITH NO VERDICT IS NOT A RED ROW. `verdict === undefined` used to fall through this filter
 // into programRed, so the JSON path's 61 unjudged rows were reported as 61 program red - a summary
 // that described a bug in this file as a tree full of defects. Red now requires a verdict that says
@@ -531,7 +537,7 @@ for (const r of vacuous) {
 // file has no name for, silently green. The check runs on the rows, not on the counters, so it
 // cannot agree with a counter that is wrong.
 const counted = new Map();
-for (const bucket of [programRed, vacuous, refused, didNotRun]) for (const r of bucket) counted.set(r, (counted.get(r) ?? 0) + 1);
+for (const bucket of [programRed, vacuous, refused, didNotRun, knownDefects]) for (const r of bucket) counted.set(r, (counted.get(r) ?? 0) + 1);
 const twiceCounted = [...counted].filter(([, c]) => c > 1).map(([r]) => `${r.backend}/${r.shape}`);
 // A green verdict is the fifth category and not a bucket: those rows are the passes, and they are
 // counted here so "in no bucket" means a row this file has no name for rather than every clean row.
@@ -551,7 +557,7 @@ if (twiceCounted.length || inNoBucket.length) {
   if (json) console.error(line); else { console.log(''); console.log(line); }
   process.exit(2);
 }
-const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped${skippedNote} - ${measuredRows} of ${rows.length} rows measured`;
+const summary = `${programRed.length} program red, ${vacuous.length} vacuous (a declared leak stopped leaking, or a row did not run), ${refused.length} refused by the counter, ${didNotRun.length} did not run, ${skipped.length} skipped${skippedNote} - ${measuredRows} of ${rows.length} rows measured${knownDefects.length ? `, ${knownDefects.length} known defect declared (${knownDefects.map((r) => `${r.shape} -> ${r.knownDefect.row}`).join(', ')})` : ''}`;
 if (json) console.error(`summary: ${summary}`);
 else { console.log(''); console.log(`summary: ${summary}`); }
 process.exit(programRed.length || vacuous.length || refused.length || didNotRun.length || skippedFatal.length ? 1 : 0);

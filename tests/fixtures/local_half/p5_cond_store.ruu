@@ -1,0 +1,16 @@
+// A STORE INSIDE A FOR BODY MAY NOT RUN, so it cannot make the name fresh on the path that skips it:
+// with an empty Vec the loop never runs and `s` is still the static literal "". A caller that frees
+// the returned block then frees static bytes - llvm `munmap_chunk(): invalid pointer`, wasm an
+// out-of-bounds access - which is what the local-half freshness chain did before the nesting rule.
+fn show(v: Vec<(string, int64)>) -> string {
+  var s = "";
+  for t in v { s = s + t.0 + "=" + to_string(t.1) + ";"; }
+  return s;
+}
+fn main() {
+  var empty: Vec<(string, int64)> = Vec::new();
+  print(show(empty));
+  var one: Vec<(string, int64)> = Vec::new();
+  one.push(("a", 5));
+  print(show(one));
+}

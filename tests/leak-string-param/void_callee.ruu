@@ -1,0 +1,12 @@
+// CONTROL: a void-returning callee with an empty body. FLAT at both sizes, so the defect is not the
+// return path.
+// usage: void_callee <n>   (needs --cap=args)
+fn touch(s: string) { }
+fn main() -> Result<()> {
+  let args = os::args();
+  let n = string::parse_int(args[0])? as int64;
+  var i: int64 = 0;
+  while i < n { let s = to_string(1000 + i); touch(s); i += 1; }
+  print("done c3 {n}");
+  return core::ok(());
+}
