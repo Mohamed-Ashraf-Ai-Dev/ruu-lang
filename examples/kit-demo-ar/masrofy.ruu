@@ -166,15 +166,31 @@ fn para_metrics(m: &kittext::Metrics, tk: &kit::Tokens) -> kittext::Metrics {
 // Size the paragraph's lines with the face's leading and put the screen's own table back, so the
 // draw path is unchanged: draw_label centres a line inside its box, so the boxes are what move and
 // every other leaf keeps the height the tokens gave it.
-fn apply_para(b: &mut kit::Box, pm: &kittext::Metrics, m: &kittext::Metrics) -> bool {
+// A LEAF'S HEIGHT IS FROZEN BY THE FIRST apply(), SO IT HAS TO BE MADE A HUG AGAIN BEFORE A
+// DIFFERENT TABLE CAN SIZE IT. kittext::apply writes a text leaf's height only `if main_size.kind ==
+// "hug"` and then stores it as a FIXED size - so the screen's own apply(root, m) has already turned
+// every line leaf into a literal 22 by the time this runs, and applying pm to fixed leaves changes
+// nothing at all. Re-hugging the paragraph's own subtree is what gives pm something to size; the
+// rest of the screen keeps the token heights it was given and is not touched here.
+fn rehug(b: &mut kit::Box) {
+  b.main_size = kit::hug();
+  b.cross_size = kit::hug();
+  var i: uint64 = 0;
+  while i < b.children.len() {
+    rehug(&mut b.children[i]);
+    i += 1;
+  }
+}
+
+fn apply_para(b: &mut kit::Box, pm: &kittext::Metrics) -> bool {
   if b.id == para_id() {
+    rehug(b);
     kittext::apply(b, pm);
-    kittext::set_current(m);
     return true;
   }
   var i: uint64 = 0;
   while i < b.children.len() {
-    if apply_para(&mut b.children[i], pm, m) { return true; }
+    if apply_para(&mut b.children[i], pm) { return true; }
     i += 1;
   }
   return false;
@@ -190,8 +206,14 @@ fn layout_screen(root: &mut kit::Box, m: &kittext::Metrics, pm: &kittext::Metric
   if n > 1 {
     kittext::apply(root, m);
     kit::layout(root, scr_w(), scr_h());
-    apply_para(root, pm, m);
+    // THE PARAGRAPH IS SIZED BY pm AND LAID OUT WITH pm STILL CURRENT, and the screen's own table is
+    // restored only after that layout has run. Restoring it between the apply and the layout is what
+    // made the third pair identical: the layout would then measure with the token table again.
+    // No second wrap here - wrap_leaf has already built one leaf per line and cleared the text, so a
+    // re-wrap returns immediately; the line break does not depend on the line height.
+    apply_para(root, pm);
     kit::layout(root, scr_w(), scr_h());
+    kittext::set_current(m);
   }
   return n;
 }
