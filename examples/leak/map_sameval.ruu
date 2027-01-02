@@ -1,0 +1,28 @@
+// BUILD WITH --cap=args. The fixture reads os::args; without the capability it exits at that call.
+//
+// THE CONTROL FOR map_newval.ruu, AND IT IS THE HALF THAT MAKES THE CHUNK TRUSTWORTHY. Same call
+// shape, same loop, same key - but the value is CONSTANT, so pm_put2 hands the root back instead of
+// taking the fresh path, and no node is taken at all. Measured on f454d766 with the runner's padded
+// argument: 66,000 inserts read 10 blocks / 1,642,650 B, exactly the total the fresh path reads at
+// 32,768 where it still has one chunk. So the 3,145,728 B the fresh path adds by 66,000 is nodes and
+// chunks, and not the loop, the key or the map.
+//
+// IT IS A DECLARED TOTAL AND NOT A FREED ROW, deliberately: a freed row is judged by the pair at n and
+// 2n reading the same [blocks, bytes], which this program does - but the same guard that stops a freed
+// row being green on a fixture that builds nothing (allocations per iteration under a half) would call
+// this row vacuous, because allocating nothing is the point. A declared total says what this program
+// actually does, and a chunk appearing here would be a chunk the alias arm took.
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var m = collections::map_new();
+  var i: int64 = 0;
+  while i < n {
+    m = collections::map_set(m, "k", 7);
+    i += 1;
+  }
+  let last = collections::map_get(core::clone(&m), "k") ?? -1;
+  print("len {collections::map_len(core::clone(&m))} last {last}");
+  print("done map-sameval {n}");
+  return core::ok(());
+}

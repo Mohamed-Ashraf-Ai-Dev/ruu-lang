@@ -1,0 +1,37 @@
+// BUILD WITH --cap=args. The fixture reads os::args; without the capability it exits at that call and
+// reads a small flat total, which looks exactly like a row that is not leaking.
+//
+// THE MAP ARENA CHUNK, AS A NUMBER. pm_node bump-allocates from a static chunk of 32,768 nodes, one
+// ruu_rt_alloc of 1,572,864 B per chunk, and nothing ever frees a node or a chunk. A Map set with a
+// CHANGING value takes the fresh path on every call, so every call takes a node, and the total steps up
+// by exactly one chunk each time the node count crosses a boundary. Measured on f454d766 with the live
+// counter: 32,768 inserts read 10 blocks / 1,642,650 B and 32,769 read 11 / 3,215,514 - the edge is the
+// node count itself, not an approximate size, and the difference is 1,572,864 B, which is the chunk.
+// THOSE ARE THE RUNNER'S FIGURES. tools/leak-check.mjs pads a numeric argument to a constant width, and
+// the padded string costs 14 B more than the plain one, so a hand run of this same program reads
+// 1,642,636 at 32,768. The row pins the tool's number because the tool is what the gate judges.
+//
+// WHY THIS IS A DECLARED TOTAL AND NOT A RATE. The cost is a STEP: one chunk per 32,768 inserts and
+// nothing in between. A per-iteration rate would be an average that is true of no n the program ever
+// runs at, and the row at 40,000 exists to say so - it is 7,231 inserts past the row at 32,769 and
+// reads exactly the same bytes.
+//
+// NO PER-ITERATION get/clone. The obvious way to write this loop - reading the value back each time
+// with collections::map_get(core::clone(&m), "k") - allocates an 8-byte block a call for the clone,
+// which buries the 1,572,864 B step under a slope: it was the first version of this fixture and it read
+// 3,479,492 B at n=33,000 against 3,535,492 B at n=40,000, a plateau that was not one. The read
+// happens ONCE after the loop, and the answer it prints is what proves the map took every value.
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var m = collections::map_new();
+  var i: int64 = 0;
+  while i < n {
+    m = collections::map_set(m, "k", i);
+    i += 1;
+  }
+  let last = collections::map_get(core::clone(&m), "k") ?? -1;
+  print("len {collections::map_len(core::clone(&m))} last {last}");
+  print("done map-newval {n}");
+  return core::ok(());
+}
