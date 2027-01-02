@@ -248,11 +248,18 @@ pub fn draw_caret<M: Measure>(dst: &mut gfx::Canvas, i: &Input, f: &Field, m: &M
   let g = grapheme_list(i);
   let inner_x = f.x + f.pad;
   let inner_w = f.w - 2 * f.pad;
+  // A FIELD NARROWER THAN TWICE ITS OWN PADDING IS NOT A FIELD, and no caret is drawn for it. That is
+  // not an error and it is not silence either: draw() has already drawn the box, which is the honest
+  // drawing of what the caller asked for, and caret_x() below is how a caller finds out where the
+  // caret would be - or that there is no room for one.
   if inner_w <= 0 { return; }
   var cx = boundary_x(i, i.caret, m);
   if f.rtl { cx = inner_w - cx; }
   if cx > inner_w - 1 { cx = inner_w - 1; }
   if cx < 0 { cx = 0; }
+  // THE SAME FOR A FIELD TOO SHORT TO HOLD THE CARET'S VERTICAL RANGE: the loop below sets no pixel and
+  // nothing is reported. caret_x() answers the horizontal question only, so a caller that has to know
+  // whether a caret was drawn at all compares its own height against the border it passed in.
   var cy: int64 = f.border_w + 2;
   while cy < f.h - f.border_w - 2 {
     gfx::px_set(dst, (inner_x + cx) as int32, (f.y + cy) as int32, f.caret_c);
