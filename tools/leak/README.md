@@ -163,3 +163,14 @@ What it cannot see, and what it therefore cannot answer:
   single-threaded program and is not for a threaded one;
 - anything after the flush. Lines are buffered and written at exit, so a program that calls _exit
   or dies on a signal loses the tail of its log.
+
+## Before you push a row
+
+`node tools/leak-preflight.mjs` runs every row whose declaration you changed against
+`origin/main`, builds its fixture and prints its answer at the two sizes the answer check
+judges (137 and 1,001), and exits non-zero when the printed lines are not what the row
+declares. `--rows=a,b` names rows instead, `--base=<ref>` diffs against another base.
+
+It exists because two rows went red on 2 January for one reason: a declared answer that was
+reasoned from the code rather than run. Both were caught by the answer check after a full CI
+run. This costs two builds and refuses before the push.
