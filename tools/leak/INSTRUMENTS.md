@@ -36,6 +36,16 @@ They diverge on every shape that leaks in one class only: a leaked tuple or stru
 
 **A shape is clean only when it is clean in both counters.** A reading that names one instrument is a partial result, not a verdict. This applies to every leak claim in the repo, including the ones in commit messages.
 
+### What "flat" means, and what it does not
+
+Every sentence in this repository that says a shape is "flat at 0.00" is a claim about the blocks
+`mtrack_live.c` sees, which is the allocations that go through libc `malloc`. A block allocated by a
+path it does not interpose - a static buffer, an `mmap`, or a table an instrument keeps for itself -
+would be invisible to it by construction, and the reading would still say 0.00. That is not a reason
+to distrust a flat reading; it is the reason a flat reading names its instrument. The site counters
+cover the emitter's own blocks, which is exactly the class mtrack cannot see, and that is why the
+rule below is "both counters, or no verdict" rather than "the lower number wins".
+
 ## The one-funnel fix
 
 Put the counter where the allocation happens, not around it. `ruu_rt_alloc` is the single funnel every aggregate block goes through; give it the same bookkeeping `mtrack_live.c` does (a live-block table, a total, and a size histogram), and print both classes from one place at exit. Then one number answers "how many blocks are alive, of which class, of what size", and no leak can hide in the gap between two tools that each see half.
@@ -63,3 +73,18 @@ lines while the failure lines, the ones a reader most needs to recognise, went u
 | `RUU_SITE_INSTR` | `SITEINSTR table rows=` | the table's own resident cost, printed last in each dump |
 | `RUU_SITE_INSTR` | `SITEINSTR grow-failed cap=` | the table could not grow: a named error and a non-zero exit |
 | `RUU_SITE_INSTR` | `SITEINSTR installed cap=` | the capacity the table installed |
+
+Two facts about the site dump that cost a reader a run each. The closing `SITEINSTR lost=` line also
+carries `cap`, `used`, `grows`, `tab_bytes` and `drop_missed`: `used` is how many entries the table
+held at exit, and `drop_missed` counts drops of blocks the table never recorded - a block freed by
+the wrapped `free` that no `note()` had inserted. That is the opposite direction from a survivor
+count and cannot inflate one, but a `drop_missed` that grows with the loop says the note and drop
+paths are not seeing the same set. Measured 29 December at 4499df860, a loop of `Vec::from([1, 2,
+3])` reads `drop_missed=4007` at n=2,000 and `8007` at n=4,000 - 2.00 an iteration - while every
+site reads `live=0` and the exact counter reads a flat 8 blocks.
+
+And the dump prints TWICE when a program both calls `print("site dump")` and returns: the first
+block is the table at the call, the second is the destructor's, with its totals continued. Read the
+first and do not add the two together. The rows are `SITELIVE <id> total=<n> live=<n>`, not
+`site <id>`, so a grep for the shorter word finds the header lines and nothing else.
+
