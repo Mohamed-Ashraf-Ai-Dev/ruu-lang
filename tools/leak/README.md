@@ -94,6 +94,16 @@ reading the row against its own capture. Take the difference, divide by the DIFF
 write the number the division gives; a slope computed from the total and one of the sizes is how a row
 declares a number its own run does not print.
 
+## When a fix closes a row: flip the declaration in the same commit
+
+A row declared `leak` that stops leaking is a red, and that red is the point - it is how the table
+notices a fix landed. The row is then declared `freed` in the SAME commit, and a freed row is judged
+by pair equality across n and 2n: flat is the assertion, and a regression that starts growing again is
+a program red. There is nothing to add to the table for this, and no reason to lower a floor to keep a
+closed row quiet. The "THE SHAPE DID NOT RUN" heuristic applies only to rows still declared `leak`,
+which is why a correctly freed row never trips it: what trips it is a row that says it leaks and holds
+nothing, which is a leak that went missing rather than a false alarm.
+
 ## dfree.c - a block freed twice
 
     cc -shared -fPIC -O2 -o dfree.so dfree.c -ldl
