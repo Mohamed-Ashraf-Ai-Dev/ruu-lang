@@ -58,7 +58,43 @@ const argOf = (name, dflt) => {
 
 // Comments out first: a `return` inside a comment is not a return path, and one of the runtime's
 // comments quotes a return expression verbatim.
-const strip = (c) => c.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+// A COMMENT STRIPPER THAT KNOWS WHAT A STRING IS, and it did not until 2 Jan. The one-line version
+// removed `//` to end of line wherever it appeared - including inside a string literal - so a body
+// whose format string contains a URL lost everything after it, and a `return` written on that same
+// line went with it. fs::dirname showed this proof 3 returns where its C body has 4, and a return the
+// proof cannot see is a return path it cannot classify: the function is then judged on the paths that
+// survived, which is the direction that marks a native fresh when one of its arms is not.
+// Literal CONTENTS are replaced with spaces rather than kept, so a brace or a paren inside a string
+// cannot confuse the body scanner that runs next; the quotes stay, so a literal is still a token.
+const strip = (c) => {
+  let out = '', i = 0;
+  const n = c.length;
+  while (i < n) {
+    const ch = c[i], next = c[i + 1];
+    if (ch === '"' || ch === "'") {
+      out += ch;
+      let j = i + 1;
+      while (j < n && c[j] !== ch) {
+        if (c[j] === '\\') { out += '  '; j += 2; continue; }
+        out += ' ';
+        j += 1;
+      }
+      out += ch;
+      i = j + 1;
+    } else if (ch === '/' && next === '*') {
+      const end = c.indexOf('*/', i + 2);
+      out += ' ';
+      i = end < 0 ? n : end + 2;
+    } else if (ch === '/' && next === '/') {
+      const end = c.indexOf('\n', i);
+      i = end < 0 ? n : end;
+    } else {
+      out += ch;
+      i += 1;
+    }
+  }
+  return out;
+};
 
 function bodies(text) {
   const out = new Map();
@@ -315,6 +351,7 @@ if (process.argv.includes('--selftest')) {
     ['a local assigned twice', 'char* f(void) { char* o = bin_new(4); o = bin_new(8); return o; }', 'bytes', false],
     ['a ternary with one stale arm', 'char* f(int r) { return r == 0 ? g() : h(); } char* g(void) { return std_res(0, 0); } char* h(void) { static char b[8]; return b; }', 'result', false],
     ['a cycle that proves nothing', 'char* f(void) { return g(); } char* g(void) { return f(); }', 'bytes', false],
+    ['a return on the same line as a string containing //', 'char* f(void) { const char* u = "http://x"; return bin_new(4); }', 'bytes', true],
     ['one fresh return and one that is not', 'char* f(int r) { if (r) return std_err("a", "b"); return g(); } char* g(void) { static char b[4]; return b; }', 'result', false],
   ];
   let bad = 0;
@@ -411,5 +448,13 @@ if (process.argv.includes('--write')) {
 
 // A dead entry is not dangerous, but it is a false claim in a table that exists to be evidence, and
 // once removed it must not creep back: the check fails on both.
-const bad = (r.dangerous || []).length + (b.dangerous || []).length + (r.dead || []).length + (b.dead || []).length;
+// AN INSTRUMENT THAT CANNOT FAIL IS NOT AN INSTRUMENT. This exit code counted the use-after-free
+// direction and the dead entries, and NOT the leak direction - so a native that builds a block on every
+// return and is missing from the table printed a line and left the exit code at 0. The whole point of
+// the table is that a missing entry is a leak, and a check that reports the leak it will not fail on is
+// a check CI reads as green. It counts now, which is why the tables must equal the derivation in both
+// directions before this file can exit 0: 49 Result natives and 68 bytes natives were unmarked on
+// f454d766, and they are marked in the same commit that turned this on.
+const unmarked = (r.missing || []).length + (b.missing || []).length;
+const bad = (r.dangerous || []).length + (b.dangerous || []).length + (r.dead || []).length + (b.dead || []).length + unmarked;
 process.exit(bad ? 1 : 0);
