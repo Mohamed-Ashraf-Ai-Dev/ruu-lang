@@ -1,0 +1,261 @@
+// app-open: how long this app took to get a picture on this phone's screen.
+//
+// The number is measured by the app itself, on the device, in the same process that shows it:
+//
+//   start_ms  field 22 of /proc/self/stat, the instant the kernel created this process, in
+//             clock ticks since boot (10 ms each). Before any of our code ran.
+//   enter_ms  os::monotonic_ms() at the top of main(), i.e. the first instant a Ruu program
+//             exists. Everything between start_ms and enter_ms is ART, System.loadLibrary, the
+//             wrapper's onCreate and its wait for a surface: the platform's share.
+//   now_ms    os::monotonic_ms() immediately after ruu_gfx_swap() returned for the first frame,
+//             i.e. after the buffer holding that frame was handed to the display.
+//
+// cold_start_ms = now_ms - start_ms, and it is the sum of the two phases the screen shows:
+//   pre_main_ms = enter_ms - start_ms   process start to app entry
+//   app_ms      = now_ms - enter_ms     app entry to first frame presented
+//
+// The first frame is deliberately fontless: a background and one line of the built-in bitmap
+// font. Loading and shaping a real face costs more than this whole measurement is worth, and it
+// would land inside the number. The face is loaded after the frame is presented, so the screen
+// that reports the number is not part of it.
+import gfx;
+import font;
+import font_plex;
+
+extern "C" fn ruu_gfx_ready() -> int64;
+extern "C" fn ruu_gfx_width() -> int64;
+extern "C" fn ruu_gfx_height() -> int64;
+extern "C" fn ruu_gfx_blit(x: int64, y: int64) -> int64;
+extern "C" fn ruu_gfx_swap() -> int64;
+extern "C" fn ruu_gfx_sleep(ms: int64);
+
+// ---- the measurement ---------------------------------------------------------------------
+
+fn tick_ms() -> int64 { return 10; }
+
+fn read_proc(path: string) -> string {
+  return match fs::read_text(path) {
+    Ok(t) => { t }
+    Err(e) => { "" }
+  };
+}
+
+fn slice_or(s: string, a: int64, b: int64) -> string {
+  if a < 0 { return ""; }
+  if b < a { return ""; }
+  return match string::slice(s, a as uint64, b as uint64) {
+    Ok(v) => { v }
+    Err(e) => { "" }
+  };
+}
+
+fn int_or(s: string) -> int64 {
+  if string::byte_len(s) == 0 { return -1; }
+  return match string::parse_int(s) {
+    Ok(n) => { n }
+    Err(e) => { -1 }
+  };
+}
+
+// Field 22 of /proc/self/stat. Field 2 is the command name in parentheses and may contain spaces
+// and parentheses of its own, so the count starts after the LAST ')' : field 3 is index 0 there,
+// and field 22 is index 19.
+fn stat_start_ticks(stat: string) -> int64 {
+  if string::byte_len(stat) == 0 { return -1; }
+  let close = match string::rfind(stat, ")") {
+    some(i) => { i as int64 }
+    none => { return -1; }
+  };
+  let rest = slice_or(stat, close + 1, string::byte_len(stat) as int64);
+  let fields = string::split_whitespace(rest);
+  if fields.len() < 20 { return -1; }
+  return int_or(fields.get(19) ?? "");
+}
+
+fn stat_pid(stat: string) -> int64 {
+  let n = string::byte_len(stat) as int64;
+  if n == 0 { return -1; }
+  var i: int64 = 0;
+  while i < n {
+    let c = slice_or(stat, i, i + 1);
+    if c == " " || c == "(" { break; }
+    i += 1;
+  }
+  if i == 0 { return -1; }
+  return int_or(slice_or(stat, 0, i));
+}
+
+// A failed read is -1, never 0: a zero would read as a cold start of no time at all.
+fn cold_of(now_ms: int64, start_ticks: int64) -> int64 {
+  if start_ticks < 0 || now_ms <= 0 { return -1; }
+  return now_ms - start_ticks * tick_ms();
+}
+
+// ---- drawing -----------------------------------------------------------------------------
+
+fn S(w: int64, v: int64) -> int64 { return v * w / 1080; }
+
+const BG: uint32 = 0x0C1018FF;      // near-black navy
+const CARD: uint32 = 0x161C28FF;
+const ACCENT: uint32 = 0x5AC8FFFF;
+const INK: uint32 = 0xF0F6FFFF;
+const MUTED: uint32 = 0x8C98ACFF;
+const RULE: uint32 = 0x243044FF;
+
+fn load_face() -> font::Font {
+  var b64 = "";
+  let chunks = font_plex::font_b64();
+  var i: uint64 = 0;
+  while i < chunks.len() {
+    b64 = b64 + chunks[i];
+    i += 1;
+  }
+  var raw: bytes = binary::zero(0);
+  match binary::base64_decode(b64) {
+    Ok(d) => { raw = d; }
+    Err(e) => { raw = binary::zero(0); }
+  }
+  return match font::from_bytes(raw) {
+    Ok(f) => { f }
+    Err(e) => { font::empty() }
+  };
+}
+
+fn text_left(c: &mut gfx::Canvas, f: &font::Font, s: string, x: int64, y_top: int64, px: int64, weight: int64, color: uint32) {
+  font::draw(c, f, s, x, y_top + font::ascent(f, px), px, weight, color);
+}
+
+fn text_center(c: &mut gfx::Canvas, f: &font::Font, s: string, cx: int64, y_top: int64, px: int64, weight: int64, color: uint32) {
+  font::draw_center(c, f, s, cx, y_top + font::ascent(f, px), px, weight, color);
+}
+
+fn text_right(c: &mut gfx::Canvas, f: &font::Font, s: string, x_right: int64, y_top: int64, px: int64, weight: int64, color: uint32) {
+  font::draw_right(c, f, s, x_right, y_top + font::ascent(f, px), px, weight, color);
+}
+
+fn bitmap_center(c: &mut gfx::Canvas, s: string, cx: int64, y: int64, scale: int64, color: uint32) {
+  // 6 * scale per character in the built-in 5x7 font, which is what draw_text_bitmap lays down.
+  let wpx = (string::byte_len(s) as int64) * 6 * scale;
+  gfx::draw_text_bitmap(c, s, (cx - wpx / 2) as int32, y as int32, scale as int32, color);
+}
+
+// The measured frame: background, one accent rule, one line of the built-in bitmap font. No face
+// is parsed and no glyph is shaped here, so this frame costs the language's floor and not a text
+// stack's.
+fn draw_first_frame(c: &mut gfx::Canvas, w: int64, h: int64) {
+  gfx::clear(c, BG);
+  gfx::fill_rect(c, 0, 0, w as int32, S(w, 8) as int32, ACCENT);
+  bitmap_center(c, "measuring this launch", w / 2, h / 2 - S(w, 10), (S(w, 4) / 2) as int64, MUTED);
+}
+
+fn row(c: &mut gfx::Canvas, f: &font::Font, w: int64, y: int64, label: string, value: string, strong: bool) {
+  let m = S(w, 64);
+  gfx::hline(c, m as int32, y as int32, (w - 2 * m) as int32, RULE);
+  let lpx = S(w, 30);
+  let vpx = if strong { S(w, 46) } else { S(w, 40) };
+  text_left(c, f, label, m, y + S(w, 26), lpx, font::REGULAR, MUTED);
+  text_right(c, f, value, w - m, y + S(w, 16), vpx, font::REGULAR, if strong { ACCENT } else { INK });
+}
+
+fn draw_result(c: &mut gfx::Canvas, f: &font::Font, w: int64, h: int64, cold: int64, pre_main: int64, app: int64, draw_ms: int64, blit_ms: int64, swap_ms: int64, surface: string, pid: int64, ok: bool) {
+  gfx::clear(c, BG);
+  gfx::fill_rect(c, 0, 0, w as int32, S(w, 8) as int32, ACCENT);
+  let m = S(w, 64);
+
+  text_left(c, f, "Ruu app open", m, S(w, 96), S(w, 46), font::REGULAR, INK);
+  text_left(c, f, "cold start, this launch, this phone", m, S(w, 168), S(w, 28), font::REGULAR, MUTED);
+
+  // The headline. Big enough to read at arm's length without focusing.
+  let big = if ok { to_string(cold) } else { "-" };
+  text_center(c, f, big, w / 2, S(w, 330), S(w, 250), font::REGULAR, ACCENT);
+  text_center(c, f, "milliseconds, process start to first frame", w / 2, S(w, 660), S(w, 30), font::REGULAR, MUTED);
+
+  let y0 = S(w, 800);
+  let step = S(w, 170);
+  row(c, f, w, y0, "process start to app entry", to_string(pre_main), false);
+  row(c, f, w, y0 + step, "app entry to first frame", to_string(app), false);
+  row(c, f, w, y0 + step * 2, "total", to_string(cold), true);
+
+  text_left(c, f, "app entry is the first instant Ruu code runs.", m, S(w, 1440), S(w, 26), font::REGULAR, MUTED);
+  text_left(c, f, "Before it: ART, loading the library, the wrapper's onCreate, the surface.", m, S(w, 1492), S(w, 26), font::REGULAR, MUTED);
+  text_left(c, f, "The first frame is fontless on purpose: no face is parsed inside the number.", m, S(w, 1544), S(w, 26), font::REGULAR, MUTED);
+  text_left(c, f, "frame work: draw " + to_string(draw_ms) + " ms, blit " + to_string(blit_ms) + " ms, swap " + to_string(swap_ms) + " ms", m, S(w, 1650), S(w, 26), font::REGULAR, MUTED);
+  text_left(c, f, "surface " + surface + ", pid " + to_string(pid), m, S(w, 1702), S(w, 26), font::REGULAR, MUTED);
+  text_left(c, f, "resolution 10 ms: the kernel records the process start in 10 ms ticks.", m, S(w, 1810), S(w, 26), font::REGULAR, MUTED);
+  text_left(c, f, "Close it from the recents list and open it again to take another reading.", m, S(w, 1862), S(w, 26), font::REGULAR, MUTED);
+}
+
+fn main() {
+  // The earliest instant this process can observe about itself, read first.
+  let stat = read_proc("/proc/self/stat");
+  let start_ticks = stat_start_ticks(stat);
+  let pid = stat_pid(stat);
+  let enter = os::monotonic_ms();
+
+  var ready: int64 = 0;
+  var spins: int64 = 0;
+  while ready == 0 && spins < 2000 {
+    ready = unsafe { ruu_gfx_ready() };
+    if ready == 0 { unsafe { ruu_gfx_sleep(1); } }
+    spins += 1;
+  }
+  let w64 = unsafe { ruu_gfx_width() };
+  let h64 = unsafe { ruu_gfx_height() };
+  let w = w64;
+  let h = h64;
+
+  // Frame one. It is blitted and swapped before the clock is read, so the number below is the
+  // interval to a frame the display was actually given.
+  var c1 = gfx::new_canvas(w as int32, h as int32);
+  draw_first_frame(&mut c1, w, h);
+  let t_draw1 = os::monotonic_ms();
+  let blit = unsafe { ruu_gfx_blit(0, 0) };
+  let t_blit = os::monotonic_ms();
+  let swapped = unsafe { ruu_gfx_swap() };
+  let now_ms = os::monotonic_ms();
+
+  let start_ms = start_ticks * tick_ms();
+  let cold = cold_of(now_ms, start_ticks);
+  let pre_main: int64 = if start_ticks < 0 { -1 } else { enter - start_ms };
+  let app = now_ms - enter;
+  let draw_ms = t_draw1 - enter;
+  let blit_ms = t_blit - t_draw1;
+  let swap_ms = now_ms - t_blit;
+
+  // The same numbers on one logcat line, so a reading can be quoted from a log and not only read
+  // off a screen by eye.
+  print("appopen cold_start_ms=" + to_string(cold)
+    + " pre_main_ms=" + to_string(pre_main)
+    + " app_ms=" + to_string(app)
+    + " draw_ms=" + to_string(draw_ms)
+    + " blit_ms=" + to_string(blit_ms)
+    + " swap_ms=" + to_string(swap_ms)
+    + " start_ticks=" + to_string(start_ticks)
+    + " surface=" + to_string(w) + "x" + to_string(h)
+    + " ready=" + to_string(ready)
+    + " blit=" + to_string(blit)
+    + " swap=" + to_string(swapped)
+    + " pid=" + to_string(pid));
+
+  // Frame two: the reading, in a real face. Everything here is after the measurement.
+  let f = load_face();
+  var c2 = gfx::new_canvas(w as int32, h as int32);
+  let ok = cold > 0 && pre_main >= 0;
+  draw_result(&mut c2, &f, w, h, cold, pre_main, app, draw_ms, blit_ms, swap_ms,
+    to_string(w) + "x" + to_string(h), pid, ok);
+  unsafe {
+    ruu_gfx_blit(0, 0);
+    ruu_gfx_swap();
+  }
+
+  // A host run has no window to hold, and a killed process loses its buffered output, so
+  // APPOPEN_ONCE=1 returns after the reading has been printed and drawn. A device run leaves it
+  // unset and holds the frame on screen.
+  let once = os::env("APPOPEN_ONCE") ?? "";
+  if once == "1" { return; }
+
+  // Hold the process so the frame stays on screen; a process that exits takes its window with it.
+  while true {
+    unsafe { ruu_gfx_sleep(500); }
+  }
+}
