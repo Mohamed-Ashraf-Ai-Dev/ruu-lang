@@ -1,0 +1,36 @@
+// A WORKER THAT CARRIES A VALUE OF A TYPE THE USER WROTE. `concurrent::spawn_owned(worker, x)` starts a
+// top-level fn(T) -> int64 with an owned copy of x, and the payload type is read off the argument
+// (ecefef7f, #839). It reached main on 1 January as a capability with no measurement anywhere: the
+// tests assert the copy semantics through stdout, and a leak does not change stdout. This row is the
+// measurement.
+// THE SHAPE: every pass builds a struct holding a Vec, hands it to a worker, joins, and reads the
+// parent's own value afterwards - so a transfer that shares rather than copies, or a payload that is
+// never freed on either side, has somewhere to show.
+// n IS SMALL ON PURPOSE: each pass starts a thread, so this row is read at n=2000 against 4000 rather
+// than the table's usual 100,000. The pair equality is what carries the claim, not the loop count.
+// PREDICTION, written before the first run: freed, 0.00 blocks / 0.00 B at n=2000 and 4000, with the
+// answer below.
+struct Bag { items: Vec<int64>, tag: int64 }
+
+fn work(b: Bag) -> int64 {
+  var mine = b;
+  mine.items.push(99);
+  return mine.items.len() as int64;
+}
+
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var i: int64 = 0;
+  var total: int64 = 0;
+  while i < n {
+    var b: Bag = Bag { items: Vec::new(), tag: 1 };
+    b.items.push(1);
+    let h = concurrent::spawn_owned(work, b);
+    total += concurrent::join_int64(h) + b.items.len() as int64;
+    i += 1;
+  }
+  print("total={total}");
+  print("done spawn-owned-value {n}");
+  return core::ok(());
+}

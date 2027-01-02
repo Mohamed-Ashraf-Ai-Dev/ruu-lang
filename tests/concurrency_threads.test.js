@@ -25,6 +25,18 @@ for(const[description,body,code]of[
  ['clone tuple handle','let h=concurrent::spawn_int64(work,1);let p=(h,1);let c=core::clone(&p);','E0800'],
 ])test(description,()=>assert.ok(checkSource(worker+'fn main(){'+body+'}').diagnostics.some(d=>d.code===code)));
 
+// BOTH DIRECTIONS OF THE JOIN'S ONE-SHOT RULE, and the reason in the message rather than only the rule:
+// a reader who wrote two joins needs to know which line consumed the handle. The accepted arm is the same
+// program with the second join removed, so the rule is proved to refuse exactly one thing.
+test('a second join is refused, and the diagnostic names the join that consumed the handle',()=>{
+ const twice=worker+'\nfn main(){\n  let h = concurrent::spawn_int64(work,1);\n  concurrent::join_int64(h);\n  concurrent::join_int64(h);\n}';
+ const d=checkSource(twice).diagnostics.find(x=>x.code==='E0701');
+ assert.ok(d,'the second join is refused at check time');
+ assert.match(d.message,/consumed by the join on line 4/);
+ const once=worker+'\nfn main(){\n  let h = concurrent::spawn_int64(work,1);\n  concurrent::join_int64(h);\n}';
+ assert.deepEqual(checkSource(once).diagnostics.filter(x=>x.severity==='error'),[],'one join is accepted');
+});
+
 test('two actual worker threads rendezvous before either join completes',()=>{
  const module=join(dir,'barrier.mjs');writeFileSync(module,`export function work(state){const x=new Int32Array(state);Atomics.add(x,0,1);Atomics.notify(x,0);while(Atomics.load(x,0)<2){if(Atomics.wait(x,0,1,3000)==='timed-out')throw new Error('workers did not overlap');}return 7n;}`);
  const state=new SharedArrayBuffer(4),url=new URL('file://'+module).href;

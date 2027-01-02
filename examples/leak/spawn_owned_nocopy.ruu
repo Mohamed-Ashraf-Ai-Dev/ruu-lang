@@ -1,0 +1,18 @@
+struct Bag { items: Vec<int64>, tag: int64 }
+fn work(b: Bag) -> int64 { return b.tag; }
+fn main() -> Result<()> {
+  let a = os::args();
+  let n = string::parse_int(a[0])? as int64;
+  var i: int64 = 0;
+  var total: int64 = 0;
+  while i < n {
+    var b: Bag = Bag { items: Vec::new(), tag: 1 };
+    b.items.push(1);
+    let h = concurrent::spawn_owned(work, b);
+    total += concurrent::join_int64(h) + b.items.len() as int64;
+    i += 1;
+  }
+  print("total={total}");
+  print("done sp-bag-nocopy {n}");
+  return core::ok(());
+}

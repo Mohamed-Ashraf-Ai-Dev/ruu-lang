@@ -74,6 +74,36 @@ The guard prints the skipped tests by name for exactly this reason (a866326), an
 carries the skipped count beside tests, pass and fail. A skip that a reader cannot mistake for a pass
 is the whole requirement; a count alone says something did not run without saying what.
 
+## Writing a counter row: the two ways a fixture lies about itself
+
+Both of these were caught by the gate on 2 January, in rows written the same night, and both are the
+failure mode above wearing a fixture's clothes.
+
+A FIXTURE THAT CANNOT SAY IT RAN. The spawn row for a `Vec<int64>` payload printed one line, its
+total, and the baseline check read THE SHAPE DID NOT RUN with the line quoted back - because the
+counter's own baseline assertion wants a `done` line carrying n, and a program whose only output is a
+number is indistinguishable from one that exited before its loop. The fix was a second print, and the
+lesson is not "print more": it is that the row asserts both lines, so a fixture that stops reaching
+its end reds as a missing line rather than as a clean zero.
+
+A SLOPE DIVIDED BY THE WRONG DENOMINATOR. The nested-optional spawn row was written as 8.00 blocks a
+spawn from a reading of 18,007 blocks at n=2,000 against 36,007 at 4,000 - which is 18,000 blocks over
+2,000 passes, so 9.00, not 8.00. The gate printed 9.00 against a declared floor of 8 and the row
+passed anyway, because a floor is a floor: nothing would ever have caught the arithmetic except
+reading the row against its own capture. Take the difference, divide by the DIFFERENCE in passes, and
+write the number the division gives; a slope computed from the total and one of the sizes is how a row
+declares a number its own run does not print.
+
+## When a fix closes a row: flip the declaration in the same commit
+
+A row declared `leak` that stops leaking is a red, and that red is the point - it is how the table
+notices a fix landed. The row is then declared `freed` in the SAME commit, and a freed row is judged
+by pair equality across n and 2n: flat is the assertion, and a regression that starts growing again is
+a program red. There is nothing to add to the table for this, and no reason to lower a floor to keep a
+closed row quiet. The "THE SHAPE DID NOT RUN" heuristic applies only to rows still declared `leak`,
+which is why a correctly freed row never trips it: what trips it is a row that says it leaks and holds
+nothing, which is a leak that went missing rather than a false alarm.
+
 ## dfree.c - a block freed twice
 
     cc -shared -fPIC -O2 -o dfree.so dfree.c -ldl

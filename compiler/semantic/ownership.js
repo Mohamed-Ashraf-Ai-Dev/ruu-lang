@@ -170,7 +170,7 @@ export class Ownership {
       if (p.name === 'self') continue;
       this.locals.set(p.name, { ty: p.ty ?? p.tyResolved, isRef: isRefNode(p), isParam: true, blockId: 0 });
     }
-    this.state = { moved: new Map(), borrows: [], refs: new Map(), tuples: new Map(), targets:new Map(), dangling: new Map(), placeRefs: new Map(), danglingPlaces: new Map(), containerRefs: new Map() };
+    this.state = { moved: new Map(), movedReason: new Map(), borrows: [], refs: new Map(), tuples: new Map(), targets:new Map(), dangling: new Map(), placeRefs: new Map(), danglingPlaces: new Map(), containerRefs: new Map() };
     // Bindings that name the referent of a reference parameter: the parameters themselves, and any
     // local that copied one. A method that writes through one of these stores into the caller.
     this.referentAliases = new Set();
@@ -399,12 +399,21 @@ export class Ownership {
     if(this.locals.get(place.split('.')[0])?.isGlobal)return this.report('E0704','cannot move a non-Copy module var out; borrow it instead',n);
     const binding=this.locals.get(place.split('.')[0]);
     if(this.containsConcurrencyHandle(binding?.ty)&&this.loopBindings?.some(s=>s.has(binding)))return this.report('E0701','cannot consume an outer concurrency handle in a repeating loop; create or receive it inside the loop',n);
-    if (this.state.moved.has(place)) return this.report('E0701', `'${place}' was already moved`, n);
+    if (this.state.moved.has(place)) {
+      // NAME THE REASON, not only the rule. A reader who wrote `join(h); join(h);` needs to know
+      // which of the two lines is the error and why, and the move that consumed the handle is the
+      // answer: the first join takes the handle, so the second one is the one that cannot be written.
+      const why = this.state.movedReason.get(place);
+      const at = this.state.moved.get(place);
+      const where = why && at?.line ? ` (consumed by ${why} on line ${at.line})` : '';
+      return this.report('E0701', `'${place}' was already moved${where}`, n);
+    }
     if (this.ancestorMoved(place)) return this.report('E0700', `'${place}' was moved and cannot be used here`, n);
     if (this.partiallyMoved(place)) return this.report('E0701', `'${place}' was already partially moved`, n);
     const b = this.state.borrows.filter((x) => Ownership.overlaps(x.place, place));
     if (b.length) return this.report('E0704', `cannot move '${place}' while it is borrowed`, n);
     this.state.moved.set(place, n);
+    if (this.moveReason) this.state.movedReason.set(place, this.moveReason);
   }
 
   borrowPlace(place, mut, n) {
@@ -585,7 +594,7 @@ export class Ownership {
 
   withChild(fn) {
     const saved = this.state;
-    this.state = { moved: new Map(saved.moved), borrows: [...saved.borrows], refs: new Map(saved.refs), tuples: new Map(saved.tuples), targets:new Map(saved.targets), dangling: new Map(saved.dangling), placeRefs: new Map(saved.placeRefs), danglingPlaces: new Map(saved.danglingPlaces), containerRefs: new Map(saved.containerRefs) };
+    this.state = { moved: new Map(saved.moved), movedReason: new Map(saved.movedReason ?? []), borrows: [...saved.borrows], refs: new Map(saved.refs), tuples: new Map(saved.tuples), targets:new Map(saved.targets), dangling: new Map(saved.dangling), placeRefs: new Map(saved.placeRefs), danglingPlaces: new Map(saved.danglingPlaces), containerRefs: new Map(saved.containerRefs) };
     try { return fn(this.state); } finally {
       const mine = this.state;
       this.state = saved;
@@ -630,7 +639,7 @@ export class Ownership {
     const states = [];
     const results = [];
     for (const fn of fns) {
-      this.state = { moved: new Map(base.moved), borrows: [...base.borrows], refs: new Map(base.refs), tuples: new Map(base.tuples), targets: new Map(base.targets), dangling: new Map(base.dangling), placeRefs: new Map(base.placeRefs), danglingPlaces: new Map(base.danglingPlaces), containerRefs: new Map(base.containerRefs) };
+      this.state = { moved: new Map(base.moved), movedReason: new Map(base.movedReason ?? []), borrows: [...base.borrows], refs: new Map(base.refs), tuples: new Map(base.tuples), targets: new Map(base.targets), dangling: new Map(base.dangling), placeRefs: new Map(base.placeRefs), danglingPlaces: new Map(base.danglingPlaces), containerRefs: new Map(base.containerRefs) };
       results.push(fn(this.state));
       states.push(this.state);
     }
@@ -765,7 +774,7 @@ export class Ownership {
         // branch (`if c { take(v); break; } use(v);` is fine), but what it moved or
         // borrowed still reaches the loop exit, so it is kept for the loop's merge.
         const breaks = this.loopBreaks?.[this.loopBreaks.length - 1];
-        if (breaks) breaks.push({ moved: new Map(this.state.moved), borrows: [...this.state.borrows] });
+        if (breaks) breaks.push({ moved: new Map(this.state.moved), movedReason: new Map(this.state.movedReason), borrows: [...this.state.borrows] });
         this.state.diverged = true;
         break;
       }
@@ -1546,7 +1555,13 @@ export class Ownership {
     // its copy and the parent's Vec is unchanged - impossible to write at all.
     const segs = c.type === 'Path' ? (c.resolvedSegs ?? c.segments) : null;
     const transferred = !!segs && (segs.join('::') === 'concurrent::spawn_vec_int64' || segs.join('::') === 'concurrent::spawn_owned');
-    e.args.forEach((a, i) => this.expr(a, !((win && win.has(i)) || (transferred && i === 1))));
+    // A JOIN CONSUMES ITS HANDLE, and the move carries that fact so the diagnostic can name it.
+    const joinHandle = !!segs && segs.join('::') === 'concurrent::join_int64';
+    e.args.forEach((a, i) => {
+      if (joinHandle && i === 0) this.moveReason = 'the join';
+      this.expr(a, !((win && win.has(i)) || (transferred && i === 1)));
+      this.moveReason = null;
+    });
     // A callee that stores its reference parameter outlives this frame, so a reference to a value
     // THIS call owns may not be handed to it. The fact is per callee and computed to a fixed point,
     // so a chain of any depth is refused at the first hand-off, which is where the borrow is made.
