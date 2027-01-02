@@ -293,6 +293,13 @@ obstruction_shown() { # obstruction_shown <reference.png> <picture.png>: 0 when 
 # evidence, and neither is a wait that gave up.
 OBSTRUCTION_POLLS=20
 OBSTRUCTION_POLL_SECONDS=1
+# THE SENSOR SAMPLE ARRIVES ON THE EMULATOR'S SCHEDULE, NOT OURS. The watch is given 10 s to answer, and
+# the sample it writes can still be in flight when the read comes back; a single count one second later
+# therefore reds the device leg on delivery timing, which is what happened on main run 53266976585
+# ("accel answered a read but wrote no sample line") on a merge whose diff was three files with no
+# device code in them. Poll on the same 10 s budget the watch gets.
+SENSOR_SAMPLE_POLLS=10
+SENSOR_SAMPLE_POLL_SECONDS=1
 # The frame the poll saw is the evidence, so the poll KEEPS it rather than reporting that it saw
 # something and then letting a later capture stand in for it. On run 50465271009 the poll succeeded at
 # poll 2 - the screen had changed - and the stage then took a fresh capture 0 s later, compared THAT
@@ -1253,9 +1260,20 @@ if want_check sensor; then
           ''|*[!0-9-]*) fail "sensor: read $k is not three integers ($v)" ;;
           *) pass "sensor: read $k answers three integers" ;;
         esac
-        n=$(get "sensor_$k.txt" | grep -c . )
-        if [ "${n:-0}" -ge 1 ]; then pass "sensor: $k wrote $n sample line(s) to files/sensor_$k.txt"
-        else fail "sensor: $k answered a read but wrote no sample line"; fi
+        # POLL FOR THE SAMPLE, DO NOT COUNT IT ONCE. The watch is armed on the emulator's schedule, not
+        # ours: on main run 53266976585 the accelerometer answered a read while its first sample was
+        # still in flight, one count a second later read the file as empty, and the device leg reddened
+        # on delivery timing rather than on behaviour. Same 10 s budget the watch itself is given, and
+        # an exhausted bound is a red that names the count - a wait that gave up is not a pass.
+        sn=0; si=0
+        while [ "$si" -lt "$SENSOR_SAMPLE_POLLS" ]; do
+          sn=$(get "sensor_$k.txt" | grep -c . )
+          [ "${sn:-0}" -ge 1 ] && break
+          si=$((si+1))
+          [ "$si" -lt "$SENSOR_SAMPLE_POLLS" ] && sleep "$SENSOR_SAMPLE_POLL_SECONDS"
+        done
+        if [ "${sn:-0}" -ge 1 ]; then pass "sensor: $k wrote $sn sample line(s) to files/sensor_$k.txt"
+        else fail "sensor: $k answered a read but wrote no sample line in $((SENSOR_SAMPLE_POLLS * SENSOR_SAMPLE_POLL_SECONDS)) s ($SENSOR_SAMPLE_POLLS polls of $SENSOR_SAMPLE_POLL_SECONDS s, the same budget the watch is given)"; fi
         unproven "sensor: $k values ($v) - an emulator's sensors are synthetic, so this proves the path and not the readings"
         ;;
       *) fail "sensor: read $k ($v)" ;;
