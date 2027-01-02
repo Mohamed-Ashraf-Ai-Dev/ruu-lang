@@ -108,7 +108,10 @@ checked too: `random_bytes` and `random_secret` take 0..65536 bytes, `hkdf_sha25
 Vectors are values: `let b = a;` and passing by value copy every element. Mutations made
 inside an `atomic` block are rolled back if it traps. Not built in as methods: insert, remove,
 extend, slicing, sorting. `collections::` is wired in and callable from Ruu today: it covers
-sorting, slicing, concatenation, reversal, de-duplication, search, the integer summaries, and
+sorting (`sort_by` takes a comparator, `sort_with` uses the type's own `Ord` - stable, equal keys
+keep their input order, and it holds two buffers for the whole
+sort rather than allocating as it goes), slicing, concatenation, reversal, de-duplication,
+search, the integer summaries, and
 `collections::map(&v, f)` / `collections::filter(&v, f)`, which take a closure or a function
 value (`filter` needs `f` to return `bool`).
 

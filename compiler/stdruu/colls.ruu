@@ -120,13 +120,21 @@ pub fn max_int(v: &Vec<int64>) -> ?int64 {
 // A sorted copy of `v`, smallest first by `less` (strict: less(a, b) is true when a comes
 // before b). Stable: equal items keep their relative order. Bottom-up merge sort, O(n log n).
 pub fn sort_by<T>(v: &Vec<T>, less: fn(T, T) -> bool) -> Vec<T> {
+  // TWO BUFFERS, FILLED ONCE. `push` allocates on every call, so a merge that pushes its output
+  // costs one allocation per element per pass - for 2,000 elements that was 22,000 allocations
+  // across the passes, twelve per element. Both buffers are filled to the full length once and
+  // then written in place with `set`, which allocates nothing, so the whole sort costs the two
+  // buffers and nothing else.
   var src: Vec<T> = Vec::new();
+  var dst: Vec<T> = Vec::new();
   var i: uint64 = 0;
   while i < v.len() { src.push(v[i]); i = i + 1; }
   let n = src.len();
+  i = 0;
+  while i < n { dst.push(src[0]); i = i + 1; }
   var width: uint64 = 1;
   while width < n {
-    var dst: Vec<T> = Vec::new();
+    var w: uint64 = 0;
     var lo: uint64 = 0;
     while lo < n {
       var mid = lo + width;
@@ -136,17 +144,29 @@ pub fn sort_by<T>(v: &Vec<T>, less: fn(T, T) -> bool) -> Vec<T> {
       var a = lo;
       var b = mid;
       while a < mid && b < hi {
-        if less(src[b], src[a]) { dst.push(src[b]); b = b + 1; }
-        else { dst.push(src[a]); a = a + 1; }
+        if less(src[b], src[a]) { dst.set(w, src[b]); b = b + 1; }
+        else { dst.set(w, src[a]); a = a + 1; }
+        w = w + 1;
       }
-      while a < mid { dst.push(src[a]); a = a + 1; }
-      while b < hi { dst.push(src[b]); b = b + 1; }
+      while a < mid { dst.set(w, src[a]); a = a + 1; w = w + 1; }
+      while b < hi { dst.set(w, src[b]); b = b + 1; w = w + 1; }
       lo = hi;
     }
+    // The two buffers trade places: this pass's output is the next pass's input, and the buffer it
+    // came from is overwritten in place next time. One pair of buffers for the whole sort.
+    let done = src;
     src = dst;
+    dst = done;
     width = width * 2;
   }
   return src;
+}
+
+// A sorted copy of `v`, smallest first by the type's OWN order: `a.cmp(b)` is negative when a
+// comes before b. Stable, and the same two buffers as `sort_by` - the caller does not pass a
+// comparator, the type answers for itself. Call it with a borrow: `sort_with(&v)`.
+pub fn sort_with<T: Ord>(v: &Vec<T>) -> Vec<T> {
+  return sort_by(v, |a: T, b: T| a.cmp(b) < 0);
 }
 
 // Sorted copies, smallest first. A NaN compares equal to everything, so it stays in place.
