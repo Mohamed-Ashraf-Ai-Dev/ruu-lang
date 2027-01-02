@@ -22,11 +22,16 @@ pkg="${DEVICE_PKG:-}"
 # few hundred. One second per frame is the point where no assertion on that screen can mean
 # anything, so that is the line.
 max_frame_ms="${MAX_FRAME_MS:-1000}"
-# A percentile is only a frame duration when there are enough frames to take one from. Below
-# this many, the number is reported and not acted on (see frame_gate).
+# A percentile is only a frame duration when there are enough frames to take one from. Below this
+# many the frame gate has NOT JUDGED THE RUN, and it says so in the verdict rather than in a warning
+# (see frame_gate). The count is a precondition, not a footnote: a gate that cannot fire is not a
+# gate that passed, and three frames is exactly the state a broken app is in.
 min_frames="${MIN_FRAMES:-20}"
 # Set by invalid_run; the run still finishes and says so in its last line.
 invalid=""
+# What the frame gate decided: ok, unproven (too few frames), unmeasured (no frame time), wedged.
+# It is carried into the numbers notice so the state is readable where the numbers are.
+frame_gate_state="not-run"
 
 # The verdict is the one word the workflow's device gate reads, and every exit point writes one.
 # Four states, four meanings: GREEN measured and passed; INVALID the world refused and we make no
@@ -229,19 +234,34 @@ frame_gate() { # frame_gate: is the emulator drawing at a rate that makes a scre
   # The raw lines go in the log next to the number they produce, not only into the artifact.
   sed -n -e '/percentile:/p' -e '/Total frames rendered/p' "$out/gfxinfo.txt" 2>/dev/null | sed 's/^ */  /' | head -8 || true
   echo "frame time: $ft ms from ${frames:-0} frames (the threshold is $max_frame_ms ms, and a percentile is only a frame duration past $min_frames frames)"
+  # THE GATE HAS THREE WAYS TO NOT PASS, AND ALL THREE ARE NOW THE SAME KIND OF THING: this run
+  # cannot say the emulator was drawing, so its frame numbers are not evidence. That state used to
+  # be a ::warning:: in two of the three cases, which is how run 53222323510 came back GREEN with
+  # "only 3 frame(s) in gfxinfo.txt, so 4950 ms is a percentile over too few frames" - a frame gate
+  # that did not fire being read as a frame gate that held. Three frames is precisely the state a
+  # broken app is in, so the count is a PRECONDITION: below it the gate has judged nothing.
+  #
+  # This does NOT stop the battery. invalid_run marks the run and lets every script run to its own
+  # verdict, which is the difference between this and the old exit 3 that made four dispatches
+  # produce no device verdict at all: the numbers are still measured and still land in the artifact,
+  # and the one thing that changes is that the run cannot end GREEN over a gate that never judged.
   case "$ft" in
     unmeasurable)
-      echo "::warning::the platform reported no frame time for $pkg, so the frame gate cannot rule out a wedged emulator; the ANR check and the per-check front guard in the device scripts are what is left" ;;
+      frame_gate_state="unmeasured"
+      invalid_run "the frame gate cannot judge this run: the platform reported no frame time for $pkg at all, so a wedged emulator cannot be told from an idle app and no frame number here is evidence. The ANR check and the per-check front guard in the device scripts are what is left" ;;
     *)
       if [ "${frames:-0}" -lt "$min_frames" ]; then
         # Run 47602158994: 4950 ms, three heads in a row, to the millisecond, on a package that had
         # drawn a handful of frames and whose own logcat reported a 1028 ms worst frame. A percentile
-        # over a handful of frames is not a frame duration, and a gate that reads it as one stops
-        # every healthy run: four dispatches produced no device verdict at all. Say the number, say
-        # why it is not a measurement, and let the scripts run.
-        echo "::warning::only ${frames:-0} frame(s) in $out/gfxinfo.txt, so $ft ms is a percentile over too few frames to be a frame duration; this is not a wedge on that number"
+        # over a handful of frames is not a frame duration - and it is not a pass either. The number
+        # is reported, the scripts still run, and the run ends INVALID rather than GREEN.
+        frame_gate_state="unproven"
+        invalid_run "the frame gate cannot judge this run: ${frames:-0} frame(s) in $out/gfxinfo.txt is fewer than the $min_frames a percentile needs before it is a frame duration, so $ft ms says nothing about whether this emulator was wedged. The battery below still ran; its checks are in the log, and the frame number is not evidence"
       elif [ "$ft" -gt "$max_frame_ms" ]; then
+        frame_gate_state="wedged"
         invalid_run "emulator frame time $ft ms over $frames frames (threshold $max_frame_ms ms)"
+      else
+        frame_gate_state="ok"
       fi ;;
   esac
 }
@@ -713,7 +733,7 @@ ls -la "$out" "$out/screenshots" "$out/files" || true
 # run is a verdict and not a measurement, and a lane that reports it as a measurement is reporting
 # something it did not see.
 if [ -n "$ann_numbers" ]; then
-  echo "::notice title=device numbers::$(printf '%s' "$ann_numbers" | sed 's/|$//; s/|/ ; /g')"
+  echo "::notice title=device numbers::frame_gate=${frame_gate_state} ; $(printf '%s' "$ann_numbers" | sed 's/|$//; s/|/ ; /g')"
 else
   echo "::warning::this device run printed no measurement lines (no uppercase label, no kit_ line, no result line), so the verdict is the whole of what it produced"
 fi
